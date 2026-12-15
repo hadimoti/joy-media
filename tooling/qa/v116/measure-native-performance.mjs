@@ -8,6 +8,11 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { _electron as electron } from '@playwright/test';
 import { fileHash, seedMedia } from './fixtures.mjs';
 import {
+  detachedCensusError,
+  installDetachedRootCensus,
+  sampleDetachedRootCensus,
+} from './detached-root-census.mjs';
+import {
   measureInputs,
   measurePlayback,
   recordPerformance,
@@ -25,7 +30,7 @@ const root = resolve(import.meta.dirname, '../../..');
 const [stagePath, outputPath, ...flags] = process.argv.slice(2);
 if (!stagePath || !outputPath)
   throw Error(
-    'Usage: measure-native-performance.mjs <disposable stage> <new output directory> [--visible-focused] [--mcp-after] [--park-reopens] [--mixed-playback] [--profile] [--short] [--require-worker] [--diagnostic-listeners [--diagnostic-listener-brackets]]',
+    'Usage: measure-native-performance.mjs <disposable stage> <new output directory> [--visible-focused] [--mcp-after] [--park-reopens] [--mixed-playback] [--profile] [--short] [--require-worker] [--diagnostic-listeners [--diagnostic-listener-brackets]] [--diagnostic-detached-roots]',
   );
 const stage = resolve(stagePath);
 const output = resolve(outputPath);
@@ -38,6 +43,7 @@ const diagnosticWebGL2Prime = flags.includes('--diagnostic-webgl2-prime');
 const diagnosticPixiWorker = flags.includes('--diagnostic-pixi-worker');
 const diagnosticListeners = flags.includes('--diagnostic-listeners');
 const diagnosticListenerBrackets = flags.includes('--diagnostic-listener-brackets');
+const diagnosticDetachedRoots = flags.includes('--diagnostic-detached-roots');
 const requireWorker = flags.includes('--require-worker');
 const parkReopens = flags.includes('--park-reopens');
 const mixedPlayback = flags.includes('--mixed-playback');
@@ -117,7 +123,7 @@ write('source', {
   renderer: fileHash(join(stage, 'renderer/index.html')),
   electron: fileHash(executablePath),
   flags,
-  ...(diagnosticListenerBrackets ? { diagnosticOnly: true } : {}),
+  ...(diagnosticListenerBrackets || diagnosticDetachedRoots ? { diagnosticOnly: true } : {}),
   window: visibleFocused
     ? 'visible and focused on primary display, timed input scoped through CDP'
     : 'transparent, non-focusable, input scoped through CDP',
@@ -425,6 +431,33 @@ try {
     });
     write('diagnostic-worker-prime', workerResult);
   }
+  let detachedRootSetup;
+  if (diagnosticDetachedRoots) {
+    try {
+      detachedRootSetup = await page.evaluate(installDetachedRootCensus);
+    } catch (error) {
+      detachedRootSetup = detachedCensusError(error, 'install removal observer');
+    }
+    write('detached-root-census-setup', detachedRootSetup);
+  }
+  const detachedRootPhases = [];
+  const detachedRootCounters = async () => {
+    try {
+      return await cdp.send('Memory.getDOMCounters');
+    } catch (error) {
+      return detachedCensusError(error, 'Memory.getDOMCounters');
+    }
+  };
+  const sampleDetachedRootPhase = async (label, phase, baseline) => {
+    const before = baseline ?? (await detachedRootCounters());
+    const census =
+      detachedRootSetup.status === 'ready'
+        ? await sampleDetachedRootCensus(cdp)
+        : detachedRootSetup;
+    const after = await detachedRootCounters();
+    detachedRootPhases.push({ label, phase, before, census, after });
+    write('detached-root-census', detachedRootPhases);
+  };
   const listenerPhases = [];
   const sampleListenerPhase = async (label, phase) => {
     if (diagnosticListenerBrackets && label.startsWith('reopen-')) {
@@ -480,6 +513,9 @@ try {
   };
   const snapshot = async (label) => {
     const dom = await cdp.send('Memory.getDOMCounters');
+    if (diagnosticDetachedRoots && /^(warm-baseline|idle-1000)$/u.test(label)) {
+      await sampleDetachedRootPhase(label, 'snapshot', dom);
+    }
     const heap = diagnosticListeners ? await cdp.send('Runtime.getHeapUsage') : undefined;
     let activeDomListeners;
     let listenerProbeBracket;
@@ -638,9 +674,10 @@ try {
       }
       await openMenu(page, 'File');
       await page.getByRole('menuitem', { name: /Projects Library/u }).click();
-      if (diagnosticListenerBrackets && label.startsWith('reopen-')) {
+      if ((diagnosticListenerBrackets || diagnosticDetachedRoots) && label.startsWith('reopen-')) {
         await showcase.waitFor({ state: 'visible' });
         await sampleListenerPhase(label, 'library-visible');
+        if (diagnosticDetachedRoots) await sampleDetachedRootPhase(label, 'library-visible');
       }
     }
     await page.evaluate((name) => performance.mark(name), label);
@@ -652,6 +689,8 @@ try {
         .first()
         .waitFor({ timeout: 5000 });
     if (diagnosticListenerBrackets) await sampleListenerPhase(label, 'monitor-ready');
+    if (diagnosticDetachedRoots && label.startsWith('reopen-'))
+      await sampleDetachedRootPhase(label, 'monitor-ready');
     if (parkReopens)
       await page.waitForFunction(() => document.fonts.status === 'loaded', undefined, {
         timeout: 5000,

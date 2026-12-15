@@ -81,6 +81,7 @@ import {
   isDecodedPreviewClipVisible,
   renderFrameOptions,
   transitionClipTimes,
+  resolvePreviewTransition,
 } from '../preview-frame-helpers.js';
 import {
   useColorGradePreview,
@@ -1094,12 +1095,20 @@ function MonitorPanelContent({
     const hidden = hiddenClipIds(timelineProject, drawnProject);
     const unavailable =
       offlineClipIds.size === 0 ? hidden : new Set([...hidden, ...offlineClipIds]);
-    const transition = activeTransitionAt(
+    const pair = resolvePreviewTransition(
       gradedProject,
+      timelineProject,
       state.playheadUs,
-      transitionClipTimes(timelineProject),
       unavailable,
     );
+    const transition =
+      pair?.transition ??
+      activeTransitionAt(
+        gradedProject,
+        state.playheadUs,
+        transitionClipTimes(timelineProject),
+        unavailable,
+      );
     const seedBindings = seedVisibilityBindings(drawnProject, timelineProject);
     // Keep 2D playback moving while textures load. Only hold a previous scene
     // during playback and only within the same visible occurrence, never on a seek.
@@ -1160,6 +1169,8 @@ function MonitorPanelContent({
             state.playheadUs,
             { ...imageSizesFromCache(state.playheadUs), ...sceneSizes },
             unavailable,
+            false,
+            pair ?? null,
           ),
           // Nothing drawn means transparent here, so the Monitor shows its checkerboard (or the black or
           // grey it was set to) instead of a solid colour. Export keeps its own solid background.
@@ -1224,6 +1235,7 @@ function MonitorPanelContent({
       state.playheadUs,
       videoBitmaps,
       (grade) => colorLutResolverRef.current?.resolveColorLut(grade),
+      pair,
     );
     return { frame, bitmaps: videoBitmaps };
   };

@@ -26,7 +26,7 @@ describe('App loop and Space transport contract', () => {
     );
     expect(appSource).toContain('if (transition !== undefined && clip !== undefined && !play) {');
     expect(appSource).toContain(
-      'await captureTransitionPartnerFrames(playheadUs).catch(() => undefined);',
+      'await captureTransitionPartnerFrames(playheadUs, epoch).catch(() => undefined);',
     );
   });
   it('moves the authoritative playhead before loading the next or wrapped clip', () => {

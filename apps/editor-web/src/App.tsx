@@ -911,6 +911,7 @@ import {
   findVideoClipById,
   renderFrameOptions,
   transitionClipTimes,
+  resolvePreviewTransition,
 } from './preview-frame-helpers.js';
 import {
   appAgentPreviewStore,
@@ -5079,20 +5080,34 @@ function EditorWorkspace({
   );
 
   const captureTransitionPartnerFrames = useCallback(
-    async (playheadUs: number): Promise<void> => {
-      const transition = activeTransitionAt(
+    async (playheadUs: number, epoch: number): Promise<void> => {
+      const hidden = hiddenClipIds(session.timelineProject, session.visualProject);
+      const pair = resolvePreviewTransition(
         session.visualProject,
+        session.timelineProject,
         playheadUs,
-        transitionClipTimes(session.timelineProject),
-        hiddenClipIds(session.timelineProject, session.visualProject),
+        hidden,
       );
+      const transition =
+        pair?.transition ??
+        activeTransitionAt(
+          session.visualProject,
+          playheadUs,
+          transitionClipTimes(session.timelineProject),
+          hidden,
+        );
       if (transition === undefined) return;
       for (const clipId of [transition.leftClipId, transition.rightClipId]) {
-        const clip = findVideoClipById(session.timelineProject, clipId);
+        const clip = pair
+          ? clipId === pair.left.id
+            ? pair.left
+            : pair.right
+          : findVideoClipById(session.timelineProject, clipId);
         if (clip === undefined) continue;
         const resolvedAssetId = playbackAssetId(session.visualProject, clip);
         const assetKind = session.visualProject.assets[resolvedAssetId]?.kind ?? clip.kind;
         const source = await mediaResolver.resolvePreview(resolvedAssetId);
+        if (!playbackOperationRef.current.isCurrent(epoch)) return;
         const sourceUrl = new URL(source.url, window.location.href).href;
         if (assetKind === 'image') {
           if (
@@ -5102,6 +5117,7 @@ function EditorWorkspace({
             continue;
           }
           const bitmap = await decodeStillFrame(sourceUrl);
+          if (!playbackOperationRef.current.isCurrent(epoch)) return;
           rememberClipFrame(clip.id, bitmap);
           partnerStillSourceUrlRef.current.set(clip.id, sourceUrl);
           continue;
@@ -5129,8 +5145,10 @@ function EditorWorkspace({
             video.addEventListener('error', onError, { once: true });
           });
         }
+        if (!playbackOperationRef.current.isCurrent(epoch)) return;
         const sourceUs = sourceTimeForTransitionSample(clip, playheadUs, transition);
         await seekDetachedVideo(video, sourceUs);
+        if (!playbackOperationRef.current.isCurrent(epoch)) return;
         const token = scheduler.current.requestToken();
         const frame = decoder.captureCurrentFrame(token);
         if (frame.bitmap !== undefined) rememberClipFrame(clip.id, frame.bitmap);
@@ -5250,12 +5268,21 @@ function EditorWorkspace({
       }
       const composition =
         session.timelineProject.compositions[session.timelineProject.rootCompositionId];
-      const transition = activeTransitionAt(
+      const hidden = hiddenClipIds(session.timelineProject, session.visualProject);
+      const pair = resolvePreviewTransition(
         session.visualProject,
+        session.timelineProject,
         playheadUs,
-        transitionClipTimes(session.timelineProject),
-        hiddenClipIds(session.timelineProject, session.visualProject),
+        hidden,
       );
+      const transition =
+        pair?.transition ??
+        activeTransitionAt(
+          session.visualProject,
+          playheadUs,
+          transitionClipTimes(session.timelineProject),
+          hidden,
+        );
       const clip =
         activeVideoClipAt(
           session.timelineProject,
@@ -5265,7 +5292,8 @@ function EditorWorkspace({
           activeTimelineInstancePathRef.current,
         ) ??
         (transition !== undefined
-          ? rootTimelineVideoClipById(session.timelineProject, transition.leftClipId)
+          ? (pair?.left ??
+            rootTimelineVideoClipById(session.timelineProject, transition.leftClipId))
           : undefined);
       const clipAssetId =
         clip === undefined ? undefined : playbackAssetId(session.visualProject, clip);
@@ -5375,7 +5403,7 @@ function EditorWorkspace({
           }
         }
         if (transition !== undefined && clip !== undefined && !play) {
-          await captureTransitionPartnerFrames(playheadUs).catch(() => undefined);
+          await captureTransitionPartnerFrames(playheadUs, epoch).catch(() => undefined);
         }
         return false;
       }
@@ -5862,7 +5890,7 @@ function EditorWorkspace({
             setPreviewVideoFrame({ node, bitmap: frame.bitmap });
           }
         }
-        await captureTransitionPartnerFrames(playheadUs).catch(() => undefined);
+        await captureTransitionPartnerFrames(playheadUs, epoch).catch(() => undefined);
       }
       return true;
     },
@@ -6120,7 +6148,9 @@ function EditorWorkspace({
             setPreviewVideoFrame({ node, bitmap: frame.bitmap });
             scheduler.current.recordDecodedFrame(token, true, true);
             playbackDiagnostics.current.recordFrame(undefined, sourceTimeUs, performance.now());
-            void captureTransitionPartnerFrames(compositionTimeUs).catch(() => undefined);
+            void captureTransitionPartnerFrames(compositionTimeUs, reverse.epoch).catch(
+              () => undefined,
+            );
           }
           lastMediaTimeUsRef.current = sourceTimeUs;
           stateRef.current = { ...stateRef.current, playheadUs: compositionTimeUs };
@@ -6217,7 +6247,7 @@ function EditorWorkspace({
           sourceTimeUs,
           frameInfo?.observedAtMs,
         );
-        void captureTransitionPartnerFrames(compositionTimeUs).catch(() => undefined);
+        void captureTransitionPartnerFrames(compositionTimeUs, epoch).catch(() => undefined);
       }
       lastMediaTimeUsRef.current = sourceTimeUs;
       stateRef.current = { ...stateRef.current, playheadUs: compositionTimeUs };
@@ -9599,18 +9629,9 @@ function EditorWorkspace({
                 timeUs,
                 exportImageSizes,
                 exportHiddenClipIds,
+                false,
+                nestedTransition ?? null,
               ),
-              ...(nestedTransition === undefined
-                ? {}
-                : {
-                    transitions: [nestedTransition.transition],
-                    clipTimes: new Map([
-                      [
-                        nestedTransition.transition.rightClipId,
-                        { startUs: nestedTransition.rightStartUs },
-                      ],
-                    ]),
-                  }),
             }),
             exportVisualProject,
             exportHiddenClipIds,

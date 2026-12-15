@@ -1,4 +1,4 @@
-import { useCallback, useMemo } from 'react';
+import { useCallback, useId, useMemo } from 'react';
 import {
   hasKeyframeAtMotion,
   removeKeyframeAt,
@@ -756,6 +756,7 @@ function ShadowSection({
   readonly dispatch: (label: string, ...commands: SceneCommand[]) => void;
   readonly keyframes: KeyframeControls | undefined;
 }) {
+  const insetId = useId();
   const xs = selected.map((l) => l.shadows[0]?.x ?? 0);
   const ys = selected.map((l) => l.shadows[0]?.y ?? 0);
   const blurs = selected.map((l) => l.shadows[0]?.blur ?? 0);
@@ -835,9 +836,12 @@ function ShadowSection({
         />
       </div>
       <div className="ms-inspector-row">
-        <label className="ms-inspector-label">Inset</label>
+        <label className="ms-inspector-label" htmlFor={insetId}>
+          Inset
+        </label>
         <input
           type="checkbox"
+          id={insetId}
           checked={mixedBoolean(insets) === true}
           ref={(el) => {
             if (el) el.indeterminate = mixedBoolean(insets) === 'mixed';

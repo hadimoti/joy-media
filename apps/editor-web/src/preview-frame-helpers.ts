@@ -29,6 +29,11 @@ import { effectInstancesForTimelineClip, effectsByObjectIdAt } from './adjustmen
 import { stickerImageCache } from './editor-runtime-singletons.js';
 import { readClipObjectMap } from './sticker-bindings.js';
 import { monitorVisualLayerFractions } from './monitor/monitor-layer-order.js';
+import {
+  exportTransitionOccurrenceAt,
+  indexExportOccurrences,
+  type ExportTransitionOccurrence,
+} from './export-occurrences.js';
 
 /**
  * Frame-building helpers shared by the monitor preview and the export path.
@@ -45,6 +50,9 @@ export function renderFrameOptions(
   >,
   hiddenClipIds?: ReadonlySet<string>,
   sampleClippedRemaps = false,
+  previewPair: ExportTransitionOccurrence | null | undefined = sampleClippedRemaps
+    ? undefined
+    : resolvePreviewTransition(project, timeline, timeUs, hiddenClipIds),
 ): BuildRenderFrameOptions {
   const outputGrade =
     project.colorGrade !== undefined &&
@@ -77,6 +85,12 @@ export function renderFrameOptions(
         }
       : {}),
     clipTimes: transitionClipTimes(timeline),
+    ...(previewPair?.parentPath.length
+      ? {
+          transitions: [previewPair.transition],
+          clipTimes: new Map([[previewPair.right.id, { startUs: previewPair.rightStartUs }]]),
+        }
+      : {}),
     ...(imageSizesByObjectId !== undefined ? { imageSizesByObjectId } : {}),
     zIndexByObjectId: trackLayerOrder(project, timeline, timeUs),
   };
@@ -217,6 +231,45 @@ export function transitionClipTimes(timeline: SpikeProject): ClipTimingLookup {
   return composition === undefined ? new Map() : clipTimesFromTracks(composition.tracks);
 }
 
+/** Resolve both partners from the same placement. A bare leaf ID can name
+ * several different cuts when a child is placed more than once. */
+export function resolvePreviewTransition(
+  project: JoyProjectV1,
+  timeline: SpikeProject,
+  timeUs: number,
+  unavailable?: ReadonlySet<string>,
+): ExportTransitionOccurrence | undefined {
+  if (
+    !project.transitions?.length ||
+    !timeline.compositions[timeline.rootCompositionId]?.tracks.some((track) =>
+      track.clips.some((clip) => clip.kind === 'composition'),
+    )
+  )
+    return;
+  const leaves = flattenRootTimelineVideoClipsForFrameSampling(timeline, project);
+  const occurrences = indexExportOccurrences(leaves, undefined);
+  const paths = new Map<string, readonly string[]>([['[]', []]]);
+  for (const leaf of leaves) {
+    if (leaf.compositionPath.length === 1) continue;
+    const path = leaf.compositionPath.slice(0, -1);
+    paths.set(JSON.stringify(path), path);
+  }
+  for (const path of paths.values()) {
+    for (const transition of project.transitions) {
+      if (!hasVisiblePartners(transition, unavailable)) continue;
+      const pair = exportTransitionOccurrenceAt(
+        timeline,
+        transition,
+        path,
+        occurrences,
+        undefined,
+        timeUs,
+      );
+      if (pair) return pair;
+    }
+  }
+}
+
 /** Active transition (if any) at composition time. */
 export function activeTransitionAt(
   project: JoyProjectV1,
@@ -273,10 +326,15 @@ export function applyClipGradesToTransitionBitmaps(
   timeUs: number,
   bitmaps: Map<string, ImageDataLike>,
   resolveColorLut?: (grade: ColorGradeIR) => ParsedCubeLut | undefined,
+  pair?: ExportTransitionOccurrence,
 ): void {
   if (transition === undefined) return;
   for (const clipId of [transition.leftClipId, transition.rightClipId]) {
-    const clip = findVideoClipById(timeline, clipId);
+    const clip = pair
+      ? clipId === pair.left.id
+        ? pair.left
+        : pair.right
+      : findVideoClipById(timeline, clipId);
     const bitmap = bitmaps.get(clipId);
     if (clip === undefined || bitmap === undefined) continue;
     const grade = colorGradeForClipAtTime(project, clip, timeUs);
