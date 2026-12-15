@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import type { JoyCodeProjectSessionContract } from '@joy-media/project-persistence';
 import {
   projectJoyCodePublicSessionFromBrowser,
   projectJoyCodePublicSessionFromV3,
@@ -27,6 +28,7 @@ const conversation = {
       createdAt: at,
       failureKey: 'historical error',
       parts: [
+        { kind: 'text', text: 'Working' },
         { kind: 'text', text: 'Public detail' },
         { kind: 'edit-receipt', version: 1, changes: ['timeline', 'caption'] },
         { kind: 'image', jobId: 'generation-1', label: 'Preview' },
@@ -44,18 +46,78 @@ const conversation = {
   ],
 };
 
+const expected = {
+  version: 1,
+  projectId,
+  sessionId: 'legacy:thread',
+  messages: [
+    {
+      version: 1,
+      id: 'prompt',
+      role: 'user',
+      createdAt: at,
+      parts: [{ version: 1, kind: 'text', text: 'این کلیپ را کوتاه کن' }],
+    },
+    {
+      version: 1,
+      id: 'answer',
+      role: 'assistant',
+      createdAt: at,
+      parts: [
+        { version: 1, kind: 'text', text: 'Working' },
+        { version: 1, kind: 'text', text: 'Public detail' },
+        { version: 1, kind: 'legacy-edit-receipt', changes: ['timeline', 'caption'] },
+        {
+          version: 1,
+          kind: 'legacy-media',
+          jobId: 'generation-1',
+          mediaKind: 'image',
+          label: 'Preview',
+        },
+        {
+          version: 1,
+          kind: 'legacy-media',
+          jobId: 'generation-1',
+          mediaKind: 'image',
+          state: 'failed',
+          startedAt: at,
+          endedAt: at,
+        },
+        { version: 1, kind: 'legacy-failure', code: 'legacy-failure' },
+      ],
+    },
+  ],
+};
+
+const oversizedRows = [
+  { id: 'too-long', role: 'assistant', body: 'x'.repeat(8001), createdAt: at },
+  {
+    id: 'too-many',
+    role: 'assistant',
+    body: '',
+    createdAt: at,
+    parts: Array.from({ length: 17 }, () => ({ kind: 'text', text: 'overflow' })),
+  },
+];
+
 describe('public Joy Code session migration', () => {
   it.each([1, 2])(
     'reads legacy browser v%i through the existing v3 projection without writes',
     (format) => {
+      const damaged = {
+        ...conversation,
+        messages: [conversation.messages[0], ...oversizedRows, conversation.messages[1]],
+      };
       const raw =
         format === 1
-          ? conversation
+          ? damaged
           : {
               version: 2,
               projectId,
               activeSessionId: 'legacy:thread',
-              sessions: [{ id: 'legacy:thread', createdAt: at, updatedAt: at, conversation }],
+              sessions: [
+                { id: 'legacy:thread', createdAt: at, updatedAt: at, conversation: damaged },
+              ],
             };
       const key =
         format === 1 ? joyCodeConversationKey(projectId) : joyCodeSessionStoreKey(projectId);
@@ -68,27 +130,56 @@ describe('public Joy Code session migration', () => {
       };
       const original = records.get(key);
       const projected = projectJoyCodePublicSessionFromBrowser(storage, projectId);
-      expect(projected?.version).toBe(1);
-      expect(projected?.sessionId).toBe('legacy:thread');
-      expect(projected?.messages).toHaveLength(2);
-      expect(projected?.messages.every(({ attempt }) => attempt === undefined)).toBe(true);
-      expect(projected?.messages[1]?.parts.map(({ kind }) => kind)).toEqual([
-        'text',
-        'text',
-        'legacy-edit-receipt',
-        'legacy-media',
-        'legacy-media',
-        'legacy-failure',
-      ]);
-      expect(JSON.stringify(projected)).not.toContain('sensitive adapter detail');
-      const v3 = projectJoyCodeSessionContractFromBrowser(storage, projectId);
-      expect(v3).toBeDefined();
-      if (!v3) return;
-      expect(projectJoyCodePublicSessionFromV3(v3, projectId)).toEqual(projected);
-      expect(projectJoyCodePublicSessionFromV3(v3, 'another-project')).toBeUndefined();
-      expect(projectJoyCodePublicSessionFromV3(v3, projectId, 'missing-session')).toBeUndefined();
-      expect(projectJoyCodePublicSessionFromBrowser(storage, projectId)).toEqual(projected);
+      expect(projected).toEqual(expected);
+      expect(projectJoyCodeSessionContractFromBrowser(storage, projectId)).toBeUndefined();
+      expect(projectJoyCodePublicSessionFromBrowser(storage, projectId)).toEqual(expected);
       expect(records.get(key)).toBe(original);
     },
   );
+
+  it('recovers v3 rows independently and preserves valid siblings when the public byte budget fills', () => {
+    const largest = (id: string) => ({
+      id,
+      role: 'assistant' as const,
+      body: '',
+      createdAt: at,
+      parts: Array.from({ length: 16 }, () => ({ kind: 'text' as const, text: '字'.repeat(8000) })),
+    });
+    const source = {
+      schemaVersion: 3,
+      projectId,
+      revision: 0,
+      activeSessionId: 'legacy:thread',
+      events: [],
+      sessions: [
+        {
+          id: 'legacy:thread',
+          createdAt: at,
+          updatedAt: at,
+          conversation: {
+            ...conversation,
+            messages: [
+              conversation.messages[0],
+              { ...conversation.messages[1], body: 'Superseded duplicate' },
+              oversizedRows[0],
+              largest('older'),
+              conversation.messages[1],
+              oversizedRows[1],
+              largest('newer'),
+            ],
+          },
+        },
+      ],
+    } as JoyCodeProjectSessionContract;
+    const original = JSON.stringify(source);
+    const projected = projectJoyCodePublicSessionFromV3(source, projectId);
+    expect(projected?.messages.map(({ id }) => id)).toEqual(['prompt', 'answer', 'newer']);
+    expect(projected?.messages.slice(0, 2)).toEqual(expected.messages);
+    expect(projected?.messages[2]?.parts).toEqual(
+      Array.from({ length: 16 }, () => ({ version: 1, kind: 'text', text: '字'.repeat(8000) })),
+    );
+    expect(projectJoyCodePublicSessionFromV3(source, 'another-project')).toBeUndefined();
+    expect(projectJoyCodePublicSessionFromV3(source, projectId, 'missing-session')).toBeUndefined();
+    expect(JSON.stringify(source)).toBe(original);
+  });
 });

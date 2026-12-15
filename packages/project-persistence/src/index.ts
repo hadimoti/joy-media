@@ -30,6 +30,7 @@ export {
   JOY_CODE_SESSION_VALIDATION_MAX_SESSIONS,
   isJoyCodeProjectSessionContract,
   isJoyCodeSessionEvent,
+  recoverJoyCodeSessionMessages,
   validateJoyCodeProjectSessionRecord,
 } from './joy-code-session-validation.js';
 export type {

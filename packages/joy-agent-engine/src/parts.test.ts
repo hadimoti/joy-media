@@ -136,6 +136,96 @@ describe('public Joy Code reducer', () => {
     expect(reduceJoyCodePublicSession(source, terminal(2, 'completed')).status).toBe('applied');
   });
 
+  it('ignores late redelivery from an earlier attempt interleaved into the active retry', () => {
+    const first = reply(1, { kind: 'text', text: 'before retry' });
+    const failed = terminal(2, 'failed');
+    const retry = readEvent({
+      type: 'start',
+      sequence: 0,
+      attemptId: 'retry',
+      messageId: 'retry-reply',
+      at,
+    });
+    const next = readEvent({
+      type: 'part',
+      sequence: 1,
+      attemptId: 'retry',
+      part: { version: 1, kind: 'text', text: 'after retry' },
+    });
+    const done = readEvent({
+      type: 'terminal',
+      sequence: 2,
+      attemptId: 'retry',
+      status: 'completed',
+    });
+    const replay = replayJoyCodePublicSession(empty(), [
+      start,
+      first,
+      failed,
+      retry,
+      start,
+      first,
+      next,
+      failed,
+      first,
+      done,
+    ]);
+    expect(replay.status).toBe('applied');
+    expect(replay.session.messages.slice(1)).toEqual([
+      {
+        version: 1,
+        id: 'reply',
+        role: 'assistant',
+        createdAt: at,
+        parts: [{ version: 1, kind: 'text', text: 'before retry' }],
+        attempt: { runId: 'run', attemptId: 'attempt', lastSequence: 2, status: 'failed' },
+      },
+      {
+        version: 1,
+        id: 'retry-reply',
+        role: 'assistant',
+        createdAt: at,
+        parts: [{ version: 1, kind: 'text', text: 'after retry' }],
+        attempt: { runId: 'run', attemptId: 'retry', lastSequence: 2, status: 'completed' },
+      },
+    ]);
+  });
+
+  it.each(['conflict', 'limit'] as const)(
+    'replays through the accepted prefix and stops on %s',
+    (failure) => {
+      const text = { kind: 'text', text: 'x'.repeat(24000) };
+      const receipt = {
+        kind: 'receipt',
+        receiptId: 'applied',
+        operationCount: 1,
+        changes: ['text'],
+      };
+      const prefix =
+        failure === 'conflict'
+          ? [reply(1, receipt)]
+          : Array.from({ length: 21 }, (_, index) => reply(index + 1, text));
+      const sequence = prefix.length + 1;
+      const failing = reply(sequence, failure === 'conflict' ? receipt : text);
+      const done = terminal(sequence, 'completed');
+      function* recorded() {
+        yield start;
+        yield* prefix;
+        yield failing;
+        throw new Error('Replay read beyond the rejected event');
+      }
+      const replay = replayJoyCodePublicSession(empty(), recorded());
+      expect(replay.status).toBe(failure);
+      expect(replay.session.messages[1]?.parts).toHaveLength(prefix.length);
+      expect(replay.session.messages[1]?.attempt?.lastSequence).toBe(prefix.length);
+      expect(replay.session.messages[1]?.attempt?.status).toBe('running');
+      const restored = parseJoyCodePublicSession(JSON.stringify(replay.session));
+      expect(
+        replayJoyCodePublicSession(restored, [done]).session.messages[1]?.attempt?.status,
+      ).toBe('completed');
+    },
+  );
+
   it('rejects private payloads, malformed IDs, unknown versions and inconsistent checkpoints', () => {
     expect(() =>
       reply(1, { kind: 'summary', text: 'public', privateReasoning: 'opaque' }),
