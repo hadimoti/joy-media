@@ -56,8 +56,11 @@ function editorChunk(id: string): string | undefined {
   if (/\/apps\/editor-web\/src\/monitor\/(monitor-pixi-[^/]+|monitor-transform-maths|monitor-view-state)\.ts$/.test(moduleId))
     return 'joy-monitor';
   if (moduleId.endsWith('/apps/editor-web/src/playback-operation.ts')) return 'joy-monitor';
-  // Original and preview media resolution is shared by the shell and monitor.
-  if (moduleId.endsWith('/apps/editor-web/src/project-media-resolver.ts'))
+  // Keep original resolution and missing-file recovery outside the editor entry.
+  if (
+    moduleId.endsWith('/apps/editor-web/src/project-media-resolver.ts') ||
+    moduleId.endsWith('/apps/editor-web/src/missing-media-host.ts')
+  )
     return 'joy-media-resolver';
   // Font readiness and icon-assets are pure static leaves; keep them out of panel chunks to prevent circular chunk TDZ.
   if (moduleId.endsWith('/apps/editor-web/src/font-readiness.ts')) return 'joy-font-readiness';
