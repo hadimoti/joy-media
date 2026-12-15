@@ -111,6 +111,26 @@ async function probe(blob: Blob, signal: AbortSignal, compare: boolean) {
       throw new Error('Replacement requires a verifiable constant video frame clock.');
     let audioCoverage: { start: number; end: number } | undefined;
     if (audio !== null && audioSampleRate !== undefined) {
+      const firstSample = Math.round(
+        (await abortable(audio.getFirstTimestamp(), signal)) * audioSampleRate,
+      );
+      const audibleStart = Math.max(0, firstSample);
+      const audibleEnd = Math.round(
+        (await abortable(audio.computeDuration({ metadataOnly: true }), signal)) * audioSampleRate,
+      );
+      if (
+        !Number.isSafeInteger(firstSample) ||
+        !Number.isSafeInteger(audibleEnd) ||
+        audibleEnd <= audibleStart ||
+        audibleEnd > MAX_VIDEO_SECONDS * audioSampleRate
+      )
+        throw new Error('Replacement audio coverage cannot be verified.');
+      // The remapped mixer rejects missing source samples. Require coverage across
+      // the full video source so a saved curve can safely use either endpoint.
+      if (audibleStart !== 0 || audibleEnd < Math.ceil(duration * audioSampleRate))
+        throw new Error('Replacement audio does not cover the full video source.');
+
+      let cursor = audibleStart;
       const packets = new AudioSampleSink(audio).samples();
       for (let count = 0; ; count++) {
         const next = await abortable(packets.next(), signal);
@@ -125,19 +145,21 @@ async function probe(blob: Blob, signal: AbortSignal, compare: boolean) {
             sample.numberOfChannels !== audio.numberOfChannels ||
             !Number.isSafeInteger(start) ||
             !Number.isSafeInteger(end) ||
-            start < 0 ||
-            end <= start ||
-            end > MAX_VIDEO_SECONDS * audioSampleRate ||
-            (audioCoverage !== undefined && start !== audioCoverage.end)
+            end <= start
           )
             throw new Error('Replacement audio coverage cannot be verified.');
-          audioCoverage = { start: audioCoverage?.start ?? start, end };
+          // AAC may decode priming before zero and padding past the final MP4 packet.
+          const from = Math.max(start, audibleStart);
+          const to = Math.min(end, audibleEnd);
+          if (to <= from) continue;
+          if (from !== cursor) throw new Error('Replacement audio coverage cannot be verified.');
+          cursor = to;
         } finally {
           sample.close();
         }
       }
-      if (audioCoverage === undefined)
-        throw new Error('Replacement has no decoded audio coverage.');
+      if (cursor !== audibleEnd) throw new Error('Replacement audio coverage cannot be verified.');
+      audioCoverage = { start: audibleStart, end: audibleEnd };
     }
     abortIfCancelled(signal);
     return { clocks, duration, times, audioCoverage, channels: audio?.numberOfChannels };
