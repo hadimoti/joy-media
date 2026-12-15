@@ -1092,6 +1092,8 @@ function TimelineClip({
           title={`Relink ${missingName}`}
           style={{
             left: `${timeToPixel(displayStartUs, viewport) + Math.max(0, layoutWidthPx - 52)}px`,
+            // Reserve the trim edge when space permits. Center the action on tighter clips.
+            translate: `max(-${Math.max(0, (layoutWidthPx - 52) / 2)}px, calc(-0.45rem - 1px))`,
             width: `${Math.min(layoutWidthPx, 52)}px`,
           }}
           onPointerDown={(event) => event.stopPropagation()}
@@ -1433,8 +1435,9 @@ export function TimelinePanel({
   const liveConfirmedMissingAssetIds =
     panelContext?.confirmedMissingAssetIds ?? confirmedMissingAssetIds;
   const trimAuthority = useMemo(
-    () => visualProject && trimSourceAuthority(visualProject, liveConfirmedMissingAssetIds),
-    [visualProject, liveConfirmedMissingAssetIds],
+    () =>
+      visualProject && trimSourceAuthority(visualProject, liveConfirmedMissingAssetIds, project),
+    [visualProject, liveConfirmedMissingAssetIds, project],
   );
   const [localTrackFlags, setLocalTrackFlags] = useState<readonly TimelineTrackView[]>([]);
   const [localActiveCompositionId, setLocalActiveCompositionId] = useState(

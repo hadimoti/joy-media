@@ -9,9 +9,16 @@ import {
   CLASSIC_CAPTION_ASSET_ID,
   CLASSIC_CAPTION_KIND_MAP_KEY,
   CLASSIC_CLIP_OBJECT_MAP_KEY,
+  isUnresolvedImportAssetId,
   normalizeUniversalTimeline,
 } from '@joy-media/project-schema';
 import { readVideoMaskSourceMap } from './masking.js';
+import {
+  EFFECT_LAYER_TARGET_PLUGIN_KEY,
+  isAdjustmentTargetKind,
+  readTimelineElementKindMap,
+  timelineElementKindForClip,
+} from './timeline-element-kind.js';
 export function recordString(value: unknown, key: string): string | undefined {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return undefined;
   const entry = (value as Record<string, unknown>)[key];
@@ -85,6 +92,26 @@ export function classicCaptionBinding(
   return { projectComposition, visualTrackId: visual.track.id, document, boundItem };
 }
 
+function boundAuthoredComposition(
+  before: SpikeProject | undefined,
+  compositionId: string,
+  trackId: string,
+  clip: VideoClip,
+) {
+  const composition = before?.compositions[compositionId];
+  const matches = composition?.tracks.flatMap((track) =>
+    track.clips.filter((item) => item.id === clip.id).map((item) => ({ trackId: track.id, item })),
+  );
+  const match = matches?.[0];
+  if (
+    matches?.length === 1 &&
+    match?.trackId === trackId &&
+    match.item.kind === 'video' &&
+    match.item.assetId === clip.assetId
+  )
+    return composition;
+}
+
 /** Resolve per occurrence. A mask projected onto one clip must not change its siblings. */
 export function trimSourceAuthority(
   visual: JoyProjectV1,
@@ -96,44 +123,102 @@ export function trimSourceAuthority(
     const mask = masks[clipId];
     if ((mask !== undefined && mask !== clip.assetId) || offline?.has(clip.assetId))
       return 'unverified';
-    if (recordString(visual.pluginData[CLASSIC_CAPTION_KIND_MAP_KEY], clipId) === 'caption') {
-      const asset = visual.assets[clip.assetId];
-      // The first step of a left extension has already moved the Spike clip.
-      // Verify its binding against the paired pre-transaction documents.
+    if (clip.id !== clipId) return;
+    const asset = visual.assets[clip.assetId];
+    const kind = recordString(visual.pluginData[CLASSIC_CAPTION_KIND_MAP_KEY], clipId);
+    const nonFile =
+      asset?.kind === 'other' &&
+      asset.id === clip.assetId &&
+      !isUnresolvedImportAssetId(asset.id) &&
+      asset.originalIdentity === undefined &&
+      asset.descriptor?.durationUs === undefined;
+    if (kind === 'caption') {
+      // A head extension moves the Spike clip before adjusting its end.
       const original =
         before === undefined
           ? clip
           : before.compositions[compositionId]?.tracks
               .find((row) => row.id === trackId)
               ?.clips.find((item) => item.id === clipId);
-      return clipId === clip.id &&
-        asset?.kind === 'other' &&
-        asset.id === clip.assetId &&
-        asset.originalIdentity === undefined &&
-        asset.descriptor?.durationUs === undefined &&
+      return nonFile &&
         original?.kind === 'video' &&
         original.assetId === clip.assetId &&
         classicCaptionBinding(visual, compositionId, trackId, original)
         ? 'authored'
         : 'unverified';
     }
-    if (visual.assets[clip.assetId] !== undefined || !clip.assetId.startsWith('joy.text:')) return;
-    const items = visual.universalTimeline?.items.filter((item) => item.id === clipId);
-    if (items?.length !== 1) return;
-    const item = items[0]!;
+    const title = asset === undefined && clip.assetId.startsWith('joy.text:');
+    const html = clip.assetId.startsWith('html-scene:') && (asset === undefined || nonFile);
+    if (!title && !html && asset?.kind !== 'other') return;
+    const bindings = visual.pluginData[CLASSIC_CLIP_OBJECT_MAP_KEY];
+    const objectId = recordString(bindings, clipId);
+    const object = objectId === undefined ? undefined : visual.visualObjects[objectId];
+    const composition = boundAuthoredComposition(before, compositionId, trackId, clip);
+    if (kind === 'adjust' || kind === 'effect' || kind === 'filter') {
+      const targetId =
+        objectId === undefined
+          ? undefined
+          : recordString(visual.pluginData[EFFECT_LAYER_TARGET_PLUGIN_KEY], objectId);
+      const targets = composition?.tracks.flatMap((track) =>
+        track.clips.filter((item) => item.id === targetId),
+      );
+      const target = targets?.[0];
+      return nonFile &&
+        object?.kind === 'null' &&
+        object.id === objectId &&
+        object.assetId === clip.assetId &&
+        targets?.length === 1 &&
+        target?.kind === 'video' &&
+        target.id !== clipId &&
+        visual.assets[target.assetId]?.kind !== 'audio' &&
+        isAdjustmentTargetKind(
+          timelineElementKindForClip(target, readTimelineElementKindMap(visual)),
+        )
+        ? 'authored'
+        : 'unverified';
+    }
+    const items = visual.universalTimeline?.items.filter((item) => item.id === clipId) ?? [];
+    const item = items[0];
+    const paired =
+      items.length === 1 &&
+      item?.compositionId === compositionId &&
+      item.trackId === trackId &&
+      item.source.kind === 'object' &&
+      item.source.id === objectId;
+    const scene =
+      html &&
+      object?.kind === 'html-scene' &&
+      object.id === objectId &&
+      object.scenePackageId &&
+      clip.assetId === `html-scene:${object.scenePackageId}`;
+    const text = object?.kind === 'text' && object.id === objectId;
     if (
-      item.compositionId !== compositionId ||
-      item.trackId !== trackId ||
-      item.elementKind !== 'text' ||
-      item.source.kind !== 'object'
-    )
-      return;
-    const bindings = visual.pluginData['joy.clipObjects'];
-    if (!bindings || typeof bindings !== 'object' || Array.isArray(bindings)) return;
-    if (
-      (bindings as Record<string, unknown>)[clipId] === item.source.id &&
-      visual.visualObjects[item.source.id]?.kind === 'text'
+      paired &&
+      ((title && text && item.elementKind === 'text') ||
+        (scene && item.elementKind === 'html-scene'))
     )
       return 'authored';
+    // Older authored placements have only a Spike row and a clip-to-object binding.
+    if (asset?.kind !== 'other') return;
+    if (kind !== 'text' && kind !== 'motion' && kind !== 'scene3d' && !html) return;
+    if (
+      !nonFile ||
+      !composition ||
+      !object ||
+      object.id !== objectId ||
+      !bindings ||
+      typeof bindings !== 'object' ||
+      Array.isArray(bindings) ||
+      Object.values(bindings).filter((id) => id === objectId).length !== 1 ||
+      (object.assetId !== undefined && object.assetId !== asset.id) ||
+      (items.length !== 0 && (!paired || item.elementKind !== kind))
+    )
+      return 'unverified';
+    if ((kind === 'text' && text) || (kind === 'scene3d' && scene)) return 'authored';
+    return kind === 'motion' &&
+      object.kind === 'shape' &&
+      Object.values(object.animations ?? {}).some((curve) => (curve?.keyframes.length ?? 0) > 1)
+      ? 'authored'
+      : 'unverified';
   };
 }

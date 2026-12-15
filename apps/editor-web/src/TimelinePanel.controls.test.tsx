@@ -3,13 +3,15 @@ import { act, type ComponentProps } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CommandTransaction } from '@joy-media/commands';
-import { ProjectHistory } from '@joy-media/commands';
+import { buildPresetSceneDocument, ProjectHistory } from '@joy-media/commands';
 import { addClassicCaptionTimelinePlacement, frameStartUs } from '@joy-media/project-schema';
 import { emptySpikeProject, makeVideoClip } from '@joy-media/test-fixtures';
 import { TimelinePanel } from './TimelinePanel.js';
 import { clearTimelineClipClipboard, copyTimelineClips } from './timeline-clip-clipboard.js';
 import { INITIAL_EDITOR_PROJECT } from './editor-project.js';
 import { EditorSession } from './editor-session.js';
+import { addEditableSceneClipWithUndo } from './scene-clip-runtime.js';
+import { canTrimStill } from './timeline-static-trim.js';
 import { audioStateFromProject, prepareTimelinePresentation } from './timeline-presentation.js';
 
 (
@@ -332,6 +334,114 @@ describe('TimelinePanel toolbar and track controls', () => {
     expect(session.timelineProject).toEqual(afterTimeline);
     expect(session.visualProject).toEqual(afterProject);
   });
+  it.each([
+    {
+      edge: 'start',
+      key: 'ArrowLeft',
+      startUs: 1_900_000,
+      durationUs: 3_100_000,
+      commandTypes: ['timeline.moveClip', 'timeline.trimClipEnd'],
+    },
+    {
+      edge: 'start',
+      key: 'ArrowRight',
+      startUs: 2_100_000,
+      durationUs: 2_900_000,
+      commandTypes: ['timeline.trimClipEnd', 'timeline.moveClip'],
+    },
+    {
+      edge: 'end',
+      key: 'ArrowRight',
+      startUs: 2_000_000,
+      durationUs: 3_100_000,
+      commandTypes: ['timeline.trimClipEnd'],
+    },
+  ] as const)(
+    'keeps the editable 3D $edge trim paired through normal Timeline controls ($key)',
+    async ({ edge, key, startUs, durationUs, commandTypes }) => {
+      const values = new Map<string, string>();
+      const session = new EditorSession(
+        {
+          getItem: (id) => values.get(id) ?? null,
+          setItem: (id, value) => void values.set(id, value),
+          removeItem: (id) => void values.delete(id),
+        },
+        emptySpikeProject({ trackCount: 1, durationUs: 10 * SECOND_US }),
+        INITIAL_EDITOR_PROJECT,
+      );
+      const scene = buildPresetSceneDocument('studio-pedestal', { sceneId: 'timeline-trim-scene' });
+      const placement = addEditableSceneClipWithUndo(session, {
+        scene,
+        playheadUs: 2_000_000,
+        token: 'timeline-trim',
+        durationUs: 3_000_000,
+        sourceInUs: 250_000,
+        playbackMode: 'loop',
+        take: { animationId: 'turntable', loopDurationUs: 4_000_000 },
+      });
+      const beforeTimeline = session.timelineProject;
+      const beforeProject = session.visualProject;
+      const root = beforeTimeline.compositions[beforeTimeline.rootCompositionId]!;
+      const clip = root.tracks.find((track) => track.id === placement.trackId)!.clips[0]!;
+      if (clip.kind !== 'video') throw new Error('Expected the editable 3D clip');
+      expect(beforeProject.assets[clip.assetId]).toMatchObject({
+        id: clip.assetId,
+        kind: 'image',
+        descriptor: { mimeType: 'application/vnd.joy.scene+json' },
+      });
+      expect(canTrimStill(beforeTimeline, beforeProject, clip)).toBe(true);
+      mounted = await mount({
+        customProject: beforeTimeline,
+        visualProject: beforeProject,
+        selectedIds: [clip.id],
+        snapping: false,
+      });
+      const handle = mounted.container.querySelector<HTMLButtonElement>(
+        `[data-clip-id="${clip.id}"] [data-trim-edge="${edge}"]`,
+      );
+      expect(handle).not.toBeNull();
+      await act(async () =>
+        handle!.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true })),
+      );
+      expect(mounted.dispatch).toHaveBeenCalledOnce();
+      const transaction = mounted.dispatch.mock.calls[0]![0];
+      expect(transaction.commands.map((command) => command.type)).toEqual(commandTypes);
+      const prepared = prepareTimelinePresentation(
+        beforeProject,
+        audioStateFromProject(beforeProject),
+        beforeTimeline,
+        transaction,
+      );
+      session.dispatchCompound(transaction.label, {
+        timeline: transaction,
+        document: prepared.project,
+      });
+      const afterTimeline = session.timelineProject;
+      const afterProject = session.visualProject;
+      expect(
+        afterTimeline.compositions[root.id]!.tracks.find((track) => track.id === placement.trackId)!
+          .clips[0],
+      ).toEqual({ ...clip, startUs, durationUs });
+      expect(afterProject.sceneClips?.[clip.id]).toEqual({
+        ...beforeProject.sceneClips?.[clip.id],
+        startUs,
+        durationUs,
+      });
+      expect(afterProject.universalTimeline?.items.find((item) => item.id === clip.id)).toEqual({
+        ...beforeProject.universalTimeline?.items.find((item) => item.id === clip.id),
+        startUs,
+        durationUs,
+      });
+      expect(afterProject.sceneDocuments).toEqual(beforeProject.sceneDocuments);
+      session.undo();
+      expect(session.timelineProject).toEqual(beforeTimeline);
+      expect(session.visualProject).toEqual(beforeProject);
+      session.redo();
+      expect(session.timelineProject).toEqual(afterTimeline);
+      expect(session.visualProject).toEqual(afterProject);
+    },
+  );
+
   it('renders a verified still as an image while retaining its normal trim controls', async () => {
     const timeline = project();
     const clip = timeline.compositions.root!.tracks[0]!.clips[0]!;
@@ -601,6 +711,39 @@ describe('TimelinePanel toolbar and track controls', () => {
     expect(mounted.callbacks.toggleSelection).not.toHaveBeenCalled();
     await click(body);
     expect(mounted.callbacks.toggleSelection).toHaveBeenCalledExactlyOnceWith('clip-a');
+  });
+
+  it('insets the missing-media relink action for a wide clip while retaining a narrow action', async () => {
+    const wide = project();
+    const clip = wide.compositions.root!.tracks[0]!.clips[0]!;
+    if (clip.kind !== 'video') throw new Error('Expected video-shaped clip');
+    const options = {
+      missingAssetIds: new Set([clip.assetId]),
+      confirmedMissingAssetIds: new Set([clip.assetId]),
+      onRelinkMissing: vi.fn(),
+    };
+    mounted = await mount({ ...options, customProject: wide });
+    const wideButton =
+      mounted.container.querySelector<HTMLButtonElement>('[data-relink-asset-id]')!;
+    expect(wideButton.style.translate).toContain('0.45rem');
+    expect(wideButton.style.width).toBe('52px');
+    await unmount(mounted);
+    const composition = wide.compositions.root!;
+    const track = composition.tracks[0]!;
+    const narrow = {
+      ...wide,
+      compositions: {
+        ...wide.compositions,
+        root: { ...composition, tracks: [{ ...track, clips: [{ ...clip, durationUs: 100_000 }] }] },
+      },
+    };
+    mounted = await mount({ ...options, customProject: narrow });
+    const narrowButton =
+      mounted.container.querySelector<HTMLButtonElement>('[data-relink-asset-id]')!;
+    expect(narrowButton.style.left).toBe('40px');
+    expect(narrowButton.style.width).toBe('7px');
+    await act(async () => narrowButton.click());
+    expect(options.onRelinkMissing).toHaveBeenCalledWith(clip.assetId);
   });
 
   it('offers a separate keyboard accessible relink action only for confirmed missing clips', async () => {
