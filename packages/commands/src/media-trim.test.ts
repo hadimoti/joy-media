@@ -442,6 +442,84 @@ describe('saved media overruns', () => {
     });
   });
 
+  describe('transition source coverage', () => {
+    const left = {
+      ...clip,
+      id: 'left',
+      assetId: 'left-media',
+      startUs: 0,
+      sourceInUs: 0,
+      durationUs: 4_000_000,
+    };
+    const incoming = {
+      ...clip,
+      id: 'right',
+      startUs: 4_000_000,
+      sourceInUs: 3_000_000,
+      durationUs: 2_000_000,
+      reversed: true,
+    };
+    const transition = {
+      id: 'transition',
+      trackId: 'track-0',
+      leftClipId: 'left',
+      rightClipId: 'right',
+      type: 'dissolve' as const,
+      durationUs: 500_000,
+    };
+    const plainVisual = { pluginData: {}, transitions: [] };
+    const transitionVisual = { pluginData: {}, transitions: [transition] };
+
+    it.each([
+      { duration: 3_500_001, invalid: false },
+      { duration: 3_500_000, invalid: true },
+    ])(
+      'validates the reverse incoming transition handle at duration $duration',
+      ({ duration, invalid }) => {
+        const timeline = projectWith(left, incoming);
+        const assets = {
+          media: withDuration(asset, duration),
+          'left-media': { ...asset, id: 'left-media' },
+        };
+        const before = { timeline, assets, visual: plainVisual };
+        const after = { timeline, assets, visual: transitionVisual };
+        expect(findSavedMediaOverrun(before, after)).toEqual(
+          invalid ? { compositionId: 'root', clipId: 'right' } : undefined,
+        );
+      },
+    );
+
+    it('allows the forward incoming transition to hold the zero source frame', () => {
+      const timeline = projectWith(left, { ...incoming, sourceInUs: 0, reversed: false });
+      const assets = { media: asset, 'left-media': { ...asset, id: 'left-media' } };
+      expect(
+        findSavedMediaOverrun(
+          { timeline, assets, visual: plainVisual },
+          { timeline, assets, visual: transitionVisual },
+        ),
+      ).toBeUndefined();
+    });
+
+    it('does not apply a root transition to a nested child clip with the same ID', () => {
+      const root = projectWith(left, { ...incoming, sourceInUs: 0, reversed: false });
+      const child = projectWith({ ...incoming, startUs: 4_000_000 }).compositions.root!;
+      const timeline = {
+        ...root,
+        compositions: { ...root.compositions, child: { ...child, id: 'child' } },
+      };
+      const assets = {
+        media: withDuration(asset, 3_500_000),
+        'left-media': { ...asset, id: 'left-media' },
+      };
+      expect(
+        findSavedMediaOverrun(
+          { timeline, assets, visual: plainVisual },
+          { timeline, assets, visual: transitionVisual },
+        ),
+      ).toBeUndefined();
+    });
+  });
+
   it('distinguishes an offline record from a different unmeasured file at the same ID', () => {
     const timeline = projectWith(clip);
     const before = { timeline, assets: { media: { ...asset, sha256: 'a'.repeat(64) } } };

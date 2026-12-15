@@ -1048,7 +1048,9 @@ export class EditorSession {
     const timeline = this.#timeline.project;
     const assets = this.#visualObjects.present.assets;
     if (
-      (assets !== next.assets || this.#visualObjects.present.pluginData !== next.pluginData) &&
+      (assets !== next.assets ||
+        this.#visualObjects.present.pluginData !== next.pluginData ||
+        this.#visualObjects.present.transitions !== next.transitions) &&
       findSavedMediaOverrun(
         { timeline, assets, visual: this.#visualObjects.present },
         { timeline, assets: next.assets, visual: next },

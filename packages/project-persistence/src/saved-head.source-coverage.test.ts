@@ -136,6 +136,57 @@ describe('5A-07 SQLite saved-head source coverage', () => {
     },
   );
 
+  it('refuses a transition-only save that would seek past a reversed mask, without consuming its receipt', () => {
+    const database = new DatabaseSync(':memory:');
+    try {
+      const store = new SqliteProjectHeadStore({ database });
+      const bundle = {
+        ...maskBundle(1_000_000, true),
+        timeline: withClips(emptySpikeProject(), maskTarget.trackId, [
+          makeVideoClip('left', 0, 2_000_000, { assetId: 'original', sourceInUs: 0 }),
+          {
+            ...makeVideoClip('clip', 2_000_000, 1_000_000, {
+              assetId: 'original',
+              sourceInUs: 2_499_999,
+            }),
+            reversed: true,
+          },
+        ]),
+      };
+      const seed = maskCommit(store, bundle, null, 'seed');
+      const head = store.readHead(maskProjectId);
+      const save = (durationUs: number) =>
+        maskCommit(
+          store,
+          {
+            ...bundle,
+            visual: {
+              ...bundle.visual,
+              transitions: [
+                {
+                  id: 'fade',
+                  trackId: maskTarget.trackId,
+                  leftClipId: 'left',
+                  rightClipId: 'clip',
+                  durationUs,
+                  type: 'dissolve',
+                },
+              ],
+            },
+          },
+          seed.resultingRevision,
+          'dissolve',
+        );
+      expect(() => save(500_001)).toThrow(/source|coverage|duration/i);
+      expect(store.readHead(maskProjectId)).toEqual(head);
+      expect(store.readReceipt(maskProjectId, 'dissolve')).toBeUndefined();
+      expectNoRecordedCommand(database);
+      expect(save(500_000).resultingRevision).not.toBe(seed.resultingRevision);
+    } finally {
+      database.close();
+    }
+  });
+
   it.each([3_000_000, 3_000_001])(
     'checks map-only save of an existing video mask against a %i us clip',
     (durationUs) => {

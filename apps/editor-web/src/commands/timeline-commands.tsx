@@ -882,7 +882,7 @@ function boundCompoundGesture(
   compositionId: string,
   gesture: TimelineEditGesture,
   assets: Readonly<Record<string, AssetRecordV1>> | undefined,
-  visual?: Pick<JoyProjectV1, 'pluginData'>,
+  visual?: Pick<JoyProjectV1, 'pluginData' | 'transitions'>,
 ): TimelineEditGesture {
   if (
     !assets ||
@@ -993,7 +993,7 @@ export function compileTimelineEditGesture(
   compositionId: string,
   requested: TimelineEditGesture,
   assets?: Readonly<Record<string, AssetRecordV1>>,
-  visual?: Pick<JoyProjectV1, 'pluginData'>,
+  visual?: Pick<JoyProjectV1, 'pluginData' | 'transitions'>,
 ): CommandTransaction {
   const target = { compositionId, trackId: requested.trackId };
   const compile = (gesture: TimelineEditGesture) => {
@@ -1096,7 +1096,8 @@ export function compileTimelineEditGesture(
  */
 export interface TimelineEditSink {
   readonly timelineProject: SpikeProject;
-  readonly visualProject?: Pick<JoyProjectV1, 'assets'> & Partial<Pick<JoyProjectV1, 'pluginData'>>;
+  readonly visualProject?: Pick<JoyProjectV1, 'assets' | 'transitions'> &
+    Partial<Pick<JoyProjectV1, 'pluginData'>>;
   readonly projectRevisionId: string;
   dispatchTimeline(transaction: CommandTransaction): SpikeProject;
 }
@@ -1125,7 +1126,9 @@ export function dispatchTimelineEditGesture(
       compositionId,
       gesture,
       sink.visualProject?.assets,
-      sink.visualProject?.pluginData ? { pluginData: sink.visualProject.pluginData } : undefined,
+      sink.visualProject
+        ? { ...sink.visualProject, pluginData: sink.visualProject.pluginData ?? {} }
+        : undefined,
     ),
   );
 }

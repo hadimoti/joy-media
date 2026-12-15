@@ -45,6 +45,7 @@ export {
   normalizePlaybackRate,
   isValidPlaybackRate,
   sourceTimeAtVideoClipTime,
+  sourceTimeAtTransitionLead,
   sampleTimeRemap,
   createTimeRemapCursor,
   validateTimeRemap,

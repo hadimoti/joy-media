@@ -1,6 +1,7 @@
 import {
   normalizePlaybackRate,
   sourceTimeAtVideoClipTime,
+  sourceTimeAtTransitionLead,
   type TransitionV1,
   type VideoClip,
 } from '@joy-media/project-schema';
@@ -21,22 +22,7 @@ export function sourceTimeForTransitionSample(
 ): number {
   if (clip.timeRemap !== undefined) return sourceTimeAtRootTimelineRemap(clip, playheadUs);
   if (transition !== undefined && clip.id === transition.rightClipId && playheadUs < clip.startUs) {
-    const rate = normalizePlaybackRate(clip.playbackRate);
-    if (rate === 0) return clip.sourceInUs;
-    const windowStart = clip.startUs - transition.durationUs;
-    const direction = clip.reversed === true ? -1 : 1;
-    if (direction === 1) {
-      // The incoming clip's window starts one transition length before its in-point. Before the
-      // in-point there are only handle frames: a clip with no handle holds its first frame, and the
-      // window ends on the in-point frame, so the cut does not jump back to the first frame.
-      return Math.max(
-        0,
-        clip.sourceInUs - transition.durationUs * rate + (playheadUs - windowStart) * rate,
-      );
-    }
-    // A reversed clip plays downward from `sourceInUs`, so its window runs the other way: it starts
-    // one transition length above the in-point and comes down to it at the cut.
-    return clip.sourceInUs + Math.round((clip.startUs - playheadUs) * rate);
+    return sourceTimeAtTransitionLead(clip, clip.startUs - playheadUs);
   }
   if (playheadUs < clip.startUs) return clip.sourceInUs;
   if (playheadUs >= clip.startUs + clip.durationUs) {

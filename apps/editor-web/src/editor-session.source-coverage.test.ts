@@ -69,6 +69,39 @@ function fixture(clip: VideoClip, media = asset, timeline?: SpikeProject) {
   return { session, open, expectAtomicRejection };
 }
 
+describe('saved transition source handles', () => {
+  it('refuses a transition-only overrun atomically while allowing the exact last sample', () => {
+    const incoming: VideoClip = {
+      ...clipWithDuration(1_000_000),
+      startUs: 2_000_000,
+      reversed: true,
+      sourceInUs: 4_499_999,
+    };
+    const left = makeVideoClip('left', 0, 2_000_000, { assetId: asset.id, sourceInUs: 0 });
+    const timeline = withClips(emptySpikeProject(), target.trackId, [left, incoming]);
+    const { session, expectAtomicRejection } = fixture(incoming, asset, timeline);
+    const withHandle = (durationUs: number) => ({
+      ...session.visualProject,
+      transitions: [
+        {
+          id: 'fade',
+          type: 'dissolve',
+          trackId: target.trackId,
+          leftClipId: left.id,
+          rightClipId: incoming.id,
+          durationUs,
+        },
+      ],
+    });
+    expectAtomicRejection(() => session.replaceVisualProject(withHandle(500_001)));
+    session.replaceVisualProject(withHandle(500_000));
+    expect(session.visualProject.transitions?.[0]?.durationUs).toBe(500_000);
+    expectAtomicRejection(() =>
+      session.dispatchCompound('Longer dissolve', { document: withHandle(500_001) }),
+    );
+  });
+});
+
 function trimEnd(newEndUs: number): CommandTransaction {
   return {
     label: 'Trim media',

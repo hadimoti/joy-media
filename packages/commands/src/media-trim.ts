@@ -6,6 +6,7 @@ import {
   isValidPlaybackRate,
   normalizePlaybackRate,
   sourceTimeAtVideoClipTime,
+  sourceTimeAtTransitionLead,
 } from '@joy-media/project-schema';
 
 export type TrimMediaAssets = Readonly<Record<string, AssetRecordV1>>;
@@ -184,7 +185,7 @@ export function fitsUnknownRateWindow(
 export interface SavedMediaTrimView {
   readonly timeline: SpikeProject;
   readonly assets: TrimMediaAssets;
-  readonly visual?: Pick<JoyProjectV1, 'pluginData'> | undefined;
+  readonly visual?: Pick<JoyProjectV1, 'pluginData' | 'transitions'> | undefined;
 }
 
 // A saved split has no command metadata. Prove that the two pieces partition
@@ -230,15 +231,29 @@ export function findSavedMediaOverrun(
   before: SavedMediaTrimView,
   after: SavedMediaTrimView,
 ): { readonly compositionId: string; readonly clipId: string } | undefined {
-  const sampledSpan = (clip: VideoClip): readonly [number, number] => {
+  const incomingLeads = (view: SavedMediaTrimView) => {
+    const leads = new Map<string, number>();
+    for (const { rightClipId, durationUs } of view.visual?.transitions ?? []) {
+      leads.set(rightClipId, Math.max(durationUs, leads.get(rightClipId) ?? 0));
+    }
+    return leads;
+  };
+  const beforeLeads = incomingLeads(before);
+  const afterLeads =
+    before.visual?.transitions === after.visual?.transitions ? beforeLeads : incomingLeads(after);
+  const sampledSpan = (clip: VideoClip, leadUs: number): readonly [number, number] => {
     const first = sourceTimeAtVideoClipTime(clip, clip.startUs);
     const last = sourceTimeAtVideoClipTime(clip, clip.startUs + clip.durationUs - 1);
-    return [Math.min(first, last), Math.max(first, last)];
+    // Outgoing samples stay inside this span or hold an endpoint. Only the incoming
+    // partner needs extra samples, starting at the first reachable timeline time.
+    const lead =
+      leadUs > 0 ? sourceTimeAtTransitionLead(clip, Math.min(clip.startUs, leadUs)) : first;
+    return [Math.min(first, last, lead), Math.max(first, last, lead)];
   };
-  const ranges = (clip: VideoClip, duration: number): readonly [number, number] => {
+  const ranges = (clip: VideoClip, duration: number, leadUs: number): readonly [number, number] => {
     // Both constant-rate and validated remap curves are monotone. A hold can
     // skip its last key entirely, so sample playback rather than key extrema.
-    const [min, max] = sampledSpan(clip);
+    const [min, max] = sampledSpan(clip, leadUs);
     return [Math.max(0, -min), Math.max(0, max - duration + 1)];
   };
   const beforeMasks = before.visual && readVideoMaskSourceMap(before.visual);
@@ -257,6 +272,10 @@ export function findSavedMediaOverrun(
       for (const clip of track.clips) {
         if (clip.kind !== 'video') continue;
         const prior = priorClips.get(clip.id);
+        const oldLead =
+          compositionId === before.timeline.rootCompositionId ? (beforeLeads.get(clip.id) ?? 0) : 0;
+        const lead =
+          compositionId === after.timeline.rootCompositionId ? (afterLeads.get(clip.id) ?? 0) : 0;
         const maskId = afterMasks?.[clip.id];
         if (typeof maskId === 'string') {
           const mask = after.assets[maskId];
@@ -283,16 +302,17 @@ export function findSavedMediaOverrun(
           if (mask?.kind !== 'video' || mask.id !== maskId || limit === undefined) {
             // Opening an older project with a missing mask must still allow repairs.
             if (!sameMask || oldLimit !== undefined) return { compositionId, clipId: clip.id };
-            const [oldMin, oldMax] = sampledSpan(prior);
-            const [min, max] = sampledSpan(clip);
+            const [oldMin, oldMax] = sampledSpan(prior, oldLead);
+            const [min, max] = sampledSpan(clip, lead);
             if (min < oldMin || max > oldMax) return { compositionId, clipId: clip.id };
           } else {
             const [low, high] = ranges(
               clip,
               sameMask && oldLimit !== undefined ? Math.min(limit, oldLimit) : limit,
+              lead,
             );
             const [oldLow, oldHigh] =
-              sameMask && oldLimit !== undefined ? ranges(prior, oldLimit) : [0, 0];
+              sameMask && oldLimit !== undefined ? ranges(prior, oldLimit, oldLead) : [0, 0];
             if (low > oldLow || high > oldHigh) return { compositionId, clipId: clip.id };
           }
         }
@@ -301,7 +321,7 @@ export function findSavedMediaOverrun(
         if (nextAsset?.kind === 'image' || nextAsset?.kind === 'other') continue;
         const oldDuration = mediaDuration(oldAsset);
         const proposedDuration = mediaDuration(nextAsset);
-        if (prior === clip && oldAsset === nextAsset) continue;
+        if (prior === clip && oldAsset === nextAsset && lead === oldLead) continue;
         const sameSource =
           prior?.kind === 'video' &&
           prior.assetId === clip.assetId &&
@@ -319,8 +339,8 @@ export function findSavedMediaOverrun(
         }
         if (sameSource && oldDuration === undefined && isTimedMedia(oldAsset)) {
           // Unknown sources can reuse their existing window, never claim new samples.
-          const [oldMin, oldMax] = sampledSpan(prior);
-          const [min, max] = sampledSpan(clip);
+          const [oldMin, oldMax] = sampledSpan(prior, oldLead);
+          const [min, max] = sampledSpan(clip, lead);
           if (min < oldMin || max > oldMax) return { compositionId, clipId: clip.id };
         }
 
@@ -333,7 +353,7 @@ export function findSavedMediaOverrun(
               ? oldDuration
               : Math.min(oldDuration, proposedDuration);
         if (duration === undefined) continue;
-        const [low, high] = ranges(clip, duration);
+        const [low, high] = ranges(clip, duration, lead);
         if (low === 0 && high === 0) continue;
         const baseline = sameSource
           ? prior
@@ -349,7 +369,7 @@ export function findSavedMediaOverrun(
             : undefined;
         const [oldLow, oldHigh] =
           baseline !== undefined && oldDuration !== undefined
-            ? ranges(baseline, oldDuration)
+            ? ranges(baseline, oldDuration, baseline === prior ? oldLead : 0)
             : [0, 0];
         if (low > oldLow || high > oldHigh) return { compositionId, clipId: clip.id };
       }

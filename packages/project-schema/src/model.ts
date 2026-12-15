@@ -258,6 +258,15 @@ export function sourceTimeAtVideoClipTime(
   return clip.reversed === true ? clip.sourceInUs - deltaUs : clip.sourceInUs + deltaUs;
 }
 
+/** Incoming transition samples run toward the cut. Reverse handles start above the in-point. */
+export function sourceTimeAtTransitionLead(clip: VideoClip, leadUs: TimeUs): TimeUs {
+  if (clip.timeRemap !== undefined) return sourceTimeAtVideoClipTime(clip, clip.startUs);
+  const delta = leadUs * normalizePlaybackRate(clip.playbackRate);
+  return clip.reversed === true
+    ? clip.sourceInUs + Math.round(delta)
+    : Math.max(0, clip.sourceInUs - delta);
+}
+
 export interface CompositionClip extends ClipBase {
   readonly kind: 'composition';
   readonly compositionId: CompositionId;
