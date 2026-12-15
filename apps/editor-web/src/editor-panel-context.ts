@@ -36,7 +36,7 @@ import type { createEditorPluginHost } from './plugin-host.js';
 import type { ControlPlaneProjectBinding } from './project-control-plane.js';
 import type { ProjectWriterStorage } from './project-writer.js';
 import type { JoyCode3DRenderAsset } from './JoyCode3DViewer.js';
-import type { SpeechGenerationRequest, SpeechModelStatus } from './SpeechGenerationPanel.js';
+import type { SpeechGenerationRequest } from './SpeechGenerationPanel.js';
 import type { SpeechSynthesisTiming } from './local-media-client.js';
 import type { TimelineMediaPlacement } from './timeline-media-placement.js';
 import type { MonitorTransportControls } from './monitor/useMonitorTransportControls.js';
@@ -168,8 +168,6 @@ export interface EditorPanelContextValue {
   readonly canTrimTranscriptWords: (documentId: string) => boolean;
   readonly wordTrimError: string | undefined;
   readonly transcriptionError: string | undefined;
-  /** Which local speech engines are ready. Read from here: a dock panel keeps its first render's closure. */
-  readonly speechModelStatus: readonly SpeechModelStatus[];
   /** Makes a voice at the CURRENT playhead (a closure would use the playhead of the panel's first render). */
   readonly generateSpeech: (request: SpeechGenerationRequest) => Promise<{
     readonly availability: 'ready' | 'setup-required';

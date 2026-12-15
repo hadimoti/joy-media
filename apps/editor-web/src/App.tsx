@@ -440,7 +440,7 @@ import {
   withCaptionBurnIn,
   withCaptionBurnInNodes,
 } from './caption-burn-in.js';
-import { CaptionsPanel } from './CaptionsPanel.js';
+import { SpeechCaptionsPanel } from './SpeechCaptionsPanel.js';
 import { TextPanel, textObjectWithDraftText } from './TextPanel.js';
 import {
   MonitorTextDraftControls,
@@ -678,7 +678,6 @@ import {
   withSpeechCaptionClipPlacement,
 } from './speech-voice-placement.js';
 import type { SpeechGenerationRequest } from './SpeechGenerationPanel.js';
-import { useSpeechModelStatus } from './use-speech-model-status.js';
 import { ProjectMediaResolver } from './project-media-resolver.js';
 import { createProjectColorLutResolver } from './project-color-luts.js';
 import { createObservationCache } from './media-observation/observation-cache.js';
@@ -3264,7 +3263,6 @@ function EditorWorkspace({
   }, [paletteOpen]);
   const [transcriptionError, setTranscriptionError] = useState<string>();
   const [wordTrimError, setWordTrimError] = useState<string>();
-  const speechModelStatus = useSpeechModelStatus(mediaControlPlaneClient, projectId);
   const transcriptionControllerRef = useRef<AbortController | undefined>(undefined);
   const transcriptAuthorityRef = useRef(
     new Map<string, { session: typeof session; projectId: string; associations: Set<string> }>(),
@@ -12894,7 +12892,7 @@ function EditorWorkspace({
       );
     if (effectivePanelId === 'captions')
       return withFeatureHub(
-        <CaptionsPanel
+        <SpeechCaptionsPanel
           project={visualProject}
           getImportProject={() =>
             importOwnerIsCurrent() ? context.session.visualProject : undefined
@@ -12909,7 +12907,8 @@ function EditorWorkspace({
           transcriptionError={context.transcriptionError}
           onProjectChange={(next) => context.replaceVisualProject(next)}
           onCreateCaptionTrack={context.addCaptionLayer}
-          speechModelStatus={context.speechModelStatus}
+          speechStatusSource={mediaControlPlaneClient}
+          speechStatusResetKey={context.joyAgentRunProjectId}
           onGenerateSpeech={context.generateSpeech}
           {...(!isDesktopHost()
             ? {}
@@ -15122,7 +15121,6 @@ function EditorWorkspace({
               canTrimTranscriptWords,
               wordTrimError,
               transcriptionError,
-              speechModelStatus,
               generateSpeech,
               undo,
               redo,
