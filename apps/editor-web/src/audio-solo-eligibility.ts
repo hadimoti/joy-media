@@ -29,7 +29,7 @@ export function hasEligibleAudioClipSolo<
     ),
   );
   return hasEligibleClipSolo(
-    selectExportAudioClips([...occurrences], assets, sourceOverrides),
+    selectExportAudioClips([...occurrences].filter(isSupportedAudioClip), assets, sourceOverrides),
     configs,
   );
 }

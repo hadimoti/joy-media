@@ -112,6 +112,34 @@ describe('audio clip Solo eligibility', () => {
     ).toBe(true);
   });
 
+  it.each(['video', 'audio', 'override'] as const)(
+    'ignores a remapped %s occurrence without hiding an ordinary solo',
+    (kind) => {
+      const remap = {
+        version: 2 as const,
+        direction: 'forward' as const,
+        keyframes: [{ timeUs: 0, sourceTimeUs: 0, interpolation: 'hold' as const }],
+      };
+      const remapped = { id: 'remapped', assetId: 'source', timeRemap: remap };
+      const assets = {
+        source: { kind: kind === 'override' ? 'image' : kind },
+        ordinary: { kind: 'audio' },
+      };
+      const configs = {
+        remapped: { solo: true, ...(kind === 'override' ? { sourceAssetId: 'voice' } : {}) },
+        normal: { solo: true },
+      };
+      expect(hasEligibleAudioClipSolo([remapped], assets, configs)).toBe(false);
+      expect(
+        hasEligibleAudioClipSolo(
+          [remapped, { id: 'normal', assetId: 'ordinary' }],
+          assets,
+          configs,
+        ),
+      ).toBe(true);
+    },
+  );
+
   it('preserves offline Solo on a source that interactive preview does not support', () => {
     const config = { gain: 1, pan: 0, mute: false, solo: true };
     expect(audioConfigForOccurrence({ id: 'frozen', playbackRate: 0 }, config)).toBe(config);
