@@ -374,6 +374,7 @@ function buildLanes(
                 durationUs: clip.durationUs,
                 ...(clip.playbackRate === undefined ? {} : { playbackRate: clip.playbackRate }),
                 ...(clip.reversed === undefined ? {} : { reversed: clip.reversed }),
+                ...(clip.timeRemap === undefined ? {} : { timeRemap: clip.timeRemap }),
               },
             }),
         startUs: clip.startUs,

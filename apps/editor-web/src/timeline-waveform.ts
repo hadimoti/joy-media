@@ -1,0 +1,97 @@
+import type { WaveformBucket } from '@joy-media/audio-core';
+import { sampleTimeRemap, type TimeRemapV2 } from '@joy-media/project-schema';
+
+export const MAX_TIMELINE_WAVEFORM_BARS = 512;
+
+/**
+ * Source-peak preview in output order. Cached bins summarize entire source intervals.
+ * Use bins wholly inside one continuous source sweep, so a bin straddling a skipped
+ * span never imports a peak from that span. A held sample has no measured bin here.
+ */
+export function mapRemappedWaveformPeaks(
+  peaks: readonly WaveformBucket[],
+  sourceDurationUs: number | undefined,
+  remap: TimeRemapV2,
+  durationUs: number,
+  count: number,
+): readonly (WaveformBucket | undefined)[] | undefined {
+  if (
+    sourceDurationUs === undefined ||
+    !Number.isSafeInteger(sourceDurationUs) ||
+    sourceDurationUs <= 0 ||
+    !Number.isSafeInteger(durationUs) ||
+    durationUs <= 0 ||
+    !Number.isSafeInteger(count) ||
+    count < 1 ||
+    count > MAX_TIMELINE_WAVEFORM_BARS ||
+    peaks.length === 0 ||
+    !Number.isSafeInteger(durationUs * count) ||
+    !Number.isSafeInteger(sourceDurationUs * peaks.length)
+  )
+    return undefined;
+
+  const bars: (WaveformBucket | undefined)[] = Array(count).fill(undefined);
+  const bucketWidthUs = sourceDurationUs / peaks.length;
+  const bucketAt = (timeUs: number) =>
+    (Math.max(0, Math.min(timeUs, sourceDurationUs)) * peaks.length) / sourceDurationUs;
+  const barAt = (timeUs: number) => Math.floor((timeUs * count) / durationUs);
+  const barStart = (index: number) => Math.ceil((index * durationUs) / count);
+
+  const addMotion = (startUs: number, endUs: number) => {
+    if (endUs <= startUs) return;
+    const startSample = sampleTimeRemap(remap, startUs);
+    const endSample = sampleTimeRemap(remap, endUs - 1);
+    const firstSafeBucket = Math.max(0, Math.ceil(bucketAt(Math.min(startSample, endSample))));
+    const afterSafeBucket = Math.min(
+      peaks.length,
+      Math.floor(bucketAt(Math.max(startSample, endSample) + 1)),
+    );
+    if (firstSafeBucket >= afterSafeBucket) return;
+
+    const lastBar = barAt(endUs - 1);
+    for (let bar = barAt(startUs); bar <= lastBar; bar++) {
+      const firstUs = Math.max(startUs, barStart(bar));
+      const lastUs = Math.min(endUs, barStart(bar + 1)) - 1;
+      if (firstUs > lastUs) continue;
+      const firstSample = sampleTimeRemap(remap, firstUs);
+      const lastSample = sampleTimeRemap(remap, lastUs);
+      const firstBucket = Math.max(
+        firstSafeBucket,
+        Math.floor(bucketAt(Math.min(firstSample, lastSample))),
+      );
+      const afterBucket = Math.min(
+        afterSafeBucket,
+        Math.ceil(bucketAt(Math.max(firstSample, lastSample) + 1)),
+      );
+      if (firstBucket >= afterBucket) continue;
+      let min = bars[bar]?.min ?? Infinity;
+      let max = bars[bar]?.max ?? -Infinity;
+      for (let bucket = firstBucket; bucket < afterBucket; bucket++) {
+        min = Math.min(min, peaks[bucket]!.min);
+        max = Math.max(max, peaks[bucket]!.max);
+      }
+      bars[bar] = { min, max };
+    }
+  };
+
+  const keys = remap.keyframes;
+  let motionStart: number | undefined;
+  for (let i = 1; i < keys.length; i++) {
+    const left = keys[i - 1]!;
+    const right = keys[i]!;
+    // A legacy hold wins at its right knot. Any new source begins one microsecond later.
+    const startUs = i === 1 ? 0 : left.timeUs + 1;
+    const distance = Math.abs(right.sourceTimeUs - left.sourceTimeUs);
+    // Extremely steep legacy segments can skip entire bins even without a hold.
+    const maxStepUs = Math.ceil(distance / (right.timeUs - left.timeUs));
+    if (left.interpolation === 'linear' && distance > 0 && maxStepUs <= bucketWidthUs) {
+      motionStart ??= startUs;
+    } else if (motionStart !== undefined) {
+      addMotion(motionStart, Math.min(startUs, durationUs));
+      motionStart = undefined;
+    }
+  }
+  if (motionStart !== undefined)
+    addMotion(motionStart, Math.min(keys[keys.length - 1]!.timeUs + 1, durationUs));
+  return bars;
+}

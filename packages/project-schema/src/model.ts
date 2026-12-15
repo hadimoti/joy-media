@@ -246,7 +246,10 @@ export interface VideoClip extends ClipBase {
  * pass a time inside the clip; values outside are still useful for deterministic
  * boundary calculations.
  */
-export function sourceTimeAtVideoClipTime(clip: VideoClip, compositionTimeUs: TimeUs): TimeUs {
+export function sourceTimeAtVideoClipTime(
+  clip: Pick<VideoClip, 'startUs' | 'sourceInUs' | 'playbackRate' | 'reversed' | 'timeRemap'>,
+  compositionTimeUs: TimeUs,
+): TimeUs {
   if (clip.timeRemap !== undefined)
     return sampleTimeRemap(clip.timeRemap, compositionTimeUs - clip.startUs);
   const rate = normalizePlaybackRate(clip.playbackRate);

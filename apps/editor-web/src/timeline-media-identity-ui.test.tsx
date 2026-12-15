@@ -6,11 +6,18 @@ import { TimelineElementMedia } from './TimelineElementVisual.js';
 import { useAssetsWithAudio } from './TimelineLinkedAudio.js';
 import { clearTimelineMediaCaches, TimelineMediaCacheScope } from './timeline-media-cache.js';
 
-const synthetic = vi.hoisted(() => ({ sources: new WeakMap<Blob, string>() }));
+const synthetic = vi.hoisted(() => ({
+  sources: new WeakMap<Blob, string>(),
+  decoded: [] as number[][],
+}));
 vi.mock('./timeline-media-cache.js', async (original) => ({
   ...(await original<Record<string, unknown>>()),
-  decodeTimelineFilmstripFrames: async (blob: Blob, times: readonly number[]) =>
-    new Map(times.map((time) => [time, `data:image/png;base64,${synthetic.sources.get(blob)}`])),
+  decodeTimelineFilmstripFrames: async (blob: Blob, times: readonly number[]) => {
+    synthetic.decoded.push([...times]);
+    return new Map(
+      times.map((time) => [time, `data:image/png;base64,${synthetic.sources.get(blob)}`]),
+    );
+  },
   decodeTimelineWaveform: async (blob: Blob) =>
     synthetic.sources.get(blob) === 'YQ==' ? [{ min: -1, max: 1 }] : [],
 }));
@@ -165,6 +172,77 @@ it('does not render or cache a late old blob after a mounted clip changes genera
       'Yg==',
     );
     expect(load).toHaveBeenCalledTimes(2);
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+    clearTimelineMediaCaches();
+  }
+});
+
+it('updates mounted tile source times after a curve-only edit and reuses a cached sample', async () => {
+  clearTimelineMediaCaches();
+  synthetic.decoded.length = 0;
+  let observer!: IntersectionObserverCallback;
+  vi.stubGlobal(
+    'IntersectionObserver',
+    class {
+      constructor(callback: IntersectionObserverCallback) {
+        observer = callback;
+      }
+      observe() {}
+      disconnect() {}
+    },
+  );
+  const scope = new TimelineMediaCacheScope();
+  const host = document.createElement('div');
+  const root = createRoot(host);
+  const load = vi.fn(async () => new Blob(['synthetic']));
+  const render = (sourceUs: number) =>
+    root.render(
+      <TimelineElementMedia
+        cacheScope={scope}
+        kind="video"
+        widthPx={143}
+        pixelsPerSecond={36}
+        media={{
+          assetId: 'film',
+          sourceInUs: 0,
+          durationUs: 4_000_000,
+          timeRemap: {
+            version: 2,
+            direction: 'forward',
+            keyframes: [
+              { timeUs: 0, sourceTimeUs: 0, interpolation: 'hold' },
+              {
+                timeUs: 2_000_000,
+                sourceTimeUs: sourceUs,
+                interpolation: 'linear',
+              },
+              {
+                timeUs: 4_000_000,
+                sourceTimeUs: sourceUs + 2_000_000,
+                interpolation: 'linear',
+              },
+            ],
+          },
+        }}
+        loadAssetBlob={load}
+      />,
+    );
+  const painted = () =>
+    Array.from(host.querySelectorAll('.timeline-clip-cell.has-frame'), (cell) =>
+      cell.getAttribute('data-source-time-us'),
+    );
+  try {
+    await act(async () => render(4_000_000));
+    await act(async () => {
+      observer([{ isIntersecting: true } as IntersectionObserverEntry], {} as IntersectionObserver);
+    });
+    await vi.waitFor(() => expect(painted()).toEqual(['0', '0', '4777778']));
+    await act(async () => render(5_000_000));
+    await vi.waitFor(() => expect(painted()).toEqual(['0', '0', '5777778']));
+    expect(synthetic.decoded).toEqual([[0, 4_777_778], [5_777_778]]);
+    expect(load).toHaveBeenCalledOnce();
   } finally {
     await act(async () => root.unmount());
     vi.unstubAllGlobals();

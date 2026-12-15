@@ -12,14 +12,14 @@ import {
 } from './timeline-media.js';
 
 describe('timeline media scheduling', () => {
-  it('starts at the source in-point and spaces frames across the clip at the current zoom', () => {
+  it('samples the centers of the whole visible tiles at the current zoom', () => {
     expect(
       scheduleFilmstripFrameTimes({
         sourceInUs: 1_000_000,
         durationUs: 2_000_000,
         pixelsPerSecond: 56,
       }),
-    ).toEqual([1_000_000, 1_666_667, 2_333_333, 3_000_000]);
+    ).toEqual([1_785_714, 2_285_714]);
   });
 
   it('maps filmstrip samples through playback rate and reverse direction', () => {
@@ -27,11 +27,11 @@ describe('timeline media scheduling', () => {
       scheduleFilmstripFrameTimes({
         sourceInUs: 5_000_000,
         durationUs: 2_000_000,
-        pixelsPerSecond: 42,
+        pixelsPerSecond: 50,
         playbackRate: 2,
         reversed: true,
       }),
-    ).toEqual([5_000_000, 3_000_000, 1_000_000]);
+    ).toEqual([3_240_000, 2_120_000]);
   });
 
   it('reuses the held source frame for a freeze clip', () => {
@@ -39,10 +39,49 @@ describe('timeline media scheduling', () => {
       scheduleFilmstripFrameTimes({
         sourceInUs: 750_000,
         durationUs: 10_000_000,
-        pixelsPerSecond: 5,
+        pixelsPerSecond: 10,
         playbackRate: 0,
       }),
     ).toEqual([750_000, 750_000]);
+  });
+
+  it('samples a legacy hold at the right knot and the jump in the following tile', () => {
+    const timeRemap = {
+      version: 2 as const,
+      direction: 'forward' as const,
+      keyframes: [
+        { timeUs: 0, sourceTimeUs: 0, interpolation: 'hold' as const },
+        {
+          timeUs: 2_000_000,
+          sourceTimeUs: 4_000_000,
+          interpolation: 'linear' as const,
+        },
+        {
+          timeUs: 4_000_000,
+          sourceTimeUs: 6_000_000,
+          interpolation: 'linear' as const,
+        },
+      ],
+    };
+    expect(
+      scheduleFilmstripFrameTimes({
+        sourceInUs: 500_000,
+        durationUs: 4_000_000,
+        pixelsPerSecond: 36,
+        playbackRate: 2,
+        timeRemap,
+      }),
+    ).toEqual([0, 0, 4_777_778]);
+  });
+
+  it('uses the displayed tile count and never samples the exclusive clip end', () => {
+    const options = {
+      sourceInUs: 2_000_000,
+      durationUs: 2_000_000,
+      pixelsPerSecond: 50,
+    };
+    expect(scheduleFilmstripFrameTimes(options, 1)).toEqual([2_880_000]);
+    expect(scheduleFilmstripFrameTimes(options, 3)).toEqual([2_880_000, 3_440_000, 3_999_999]);
   });
 
   it('bounds frame count for very wide and narrow clips', () => {
@@ -52,7 +91,7 @@ describe('timeline media scheduling', () => {
         durationUs: 1_000_000,
         pixelsPerSecond: 1,
       }),
-    ).toHaveLength(2);
+    ).toHaveLength(0);
     expect(
       scheduleFilmstripFrameTimes({
         sourceInUs: 0,
@@ -92,9 +131,10 @@ describe('timeline media scheduling', () => {
 describe('filmstrip tiles', () => {
   it('shows only whole tiles and hides them all when the clip is too short', () => {
     expect(visibleFilmstripTiles(20)).toBe(0);
-    expect(visibleFilmstripTiles(60)).toBe(1);
-    expect(visibleFilmstripTiles(30 + 4 + 26 * 3 + 2 * 2)).toBe(3);
-    expect(visibleFilmstripTiles(30 + 4 + 26 * 3 + 2 * 2 - 1)).toBe(2);
+    expect(visibleFilmstripTiles(61)).toBe(0);
+    expect(visibleFilmstripTiles(62)).toBe(1);
+    expect(visibleFilmstripTiles(2 + 30 + 4 + 26 * 3 + 2 * 2)).toBe(3);
+    expect(visibleFilmstripTiles(2 + 30 + 4 + 26 * 3 + 2 * 2 - 1)).toBe(2);
     expect(visibleFilmstripTiles(Number.NaN)).toBe(0);
   });
 });

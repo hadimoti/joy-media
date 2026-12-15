@@ -37,14 +37,11 @@ import {
   visibleFilmstripTiles,
   type TimelineElementMediaSource,
 } from './timeline-media.js';
-
-function filmstripCellCount(widthPx: number): number {
-  return Math.max(2, Math.min(24, Math.floor(widthPx / 28)));
-}
+import { mapRemappedWaveformPeaks, MAX_TIMELINE_WAVEFORM_BARS } from './timeline-waveform.js';
 
 function waveformBarCount(widthPx: number, pixelsPerSecond: number): number {
   const barPitchPx = Math.max(1.25, Math.min(8, 140 / Math.max(5, pixelsPerSecond)));
-  return Math.max(8, Math.min(512, Math.round(widthPx / barPitchPx)));
+  return Math.max(8, Math.min(MAX_TIMELINE_WAVEFORM_BARS, Math.round(widthPx / barPitchPx)));
 }
 
 export function TimelineElementGlyph({ kind }: { readonly kind: TimelineElementPresentationKind }) {
@@ -76,20 +73,16 @@ export function TimelineElementGlyph({ kind }: { readonly kind: TimelineElementP
 }
 
 function Filmstrip({
-  widthPx,
+  count,
   frameTimesUs,
   frames,
   hostRef,
 }: {
-  readonly widthPx: number;
+  readonly count: number;
   readonly frameTimesUs: readonly number[];
   readonly frames: ReadonlyMap<number, string> | undefined;
   readonly hostRef: RefObject<HTMLSpanElement | null>;
 }) {
-  const count = Math.min(
-    frameTimesUs.length || filmstripCellCount(widthPx),
-    visibleFilmstripTiles(widthPx),
-  );
   return (
     <span className="timeline-clip-filmstrip" aria-hidden="true" ref={hostRef}>
       {Array.from({ length: count }, (_, index) => {
@@ -116,24 +109,49 @@ function Waveform({
   widthPx,
   pixelsPerSecond,
   peaks,
+  media,
+  frozen,
   hostRef,
 }: {
   readonly widthPx: number;
   readonly pixelsPerSecond: number;
   readonly peaks: readonly WaveformBucket[] | undefined;
+  readonly media: TimelineElementMediaSource | undefined;
+  readonly frozen: boolean;
   readonly hostRef: RefObject<HTMLSpanElement | null>;
 }) {
-  if (peaks === undefined || peaks.length === 0) {
+  const count = waveformBarCount(widthPx, pixelsPerSecond);
+  const bars = useMemo(() => {
+    if (frozen) return Array<WaveformBucket>(count).fill({ min: 0, max: 0 });
+    if (peaks === undefined || peaks.length === 0) return undefined;
+    const sourceDurationUs = getWaveformSourceDurationUs(peaks);
+    if (media?.timeRemap !== undefined)
+      return mapRemappedWaveformPeaks(
+        peaks,
+        sourceDurationUs,
+        media.timeRemap,
+        media.durationUs,
+        count,
+      );
+    const sliced = media === undefined ? peaks : sliceWaveformPeaks(peaks, sourceDurationUs, media);
+    return Array.from(
+      { length: count },
+      (_, index) => sliced[Math.floor((index * sliced.length) / count)],
+    );
+  }, [count, frozen, media, peaks]);
+
+  if (bars === undefined) {
     return (
       <span className="timeline-clip-waveform is-placeholder" aria-hidden="true" ref={hostRef} />
     );
   }
 
-  const count = waveformBarCount(widthPx, pixelsPerSecond);
   return (
     <span className="timeline-clip-waveform" aria-hidden="true" ref={hostRef}>
-      {Array.from({ length: count }, (_, index) => {
-        const peak = peaks[Math.min(peaks.length - 1, Math.floor((index * peaks.length) / count))]!;
+      {bars.map((peak, index) => {
+        if (peak === undefined) {
+          return <span key={index} className="timeline-clip-wave-bar" style={{ height: 0 }} />;
+        }
         const level = Math.max(Math.abs(peak.min), Math.abs(peak.max));
         const tone = level > 0.78 ? 'is-peak' : level > 0.48 ? '' : 'is-mid';
         return (
@@ -187,18 +205,13 @@ export const TimelineElementMedia = memo(function TimelineElementMedia({
       }
     | undefined
   >(undefined);
+  const tileCount = showsFilmstrip ? visibleFilmstripTiles(widthPx) : 0;
   const frameTimesUs = useMemo(
     () =>
-      media === undefined
+      media === undefined || tileCount === 0
         ? []
-        : scheduleFilmstripFrameTimes({
-            sourceInUs: media.sourceInUs,
-            durationUs: media.durationUs,
-            pixelsPerSecond,
-            ...(media.playbackRate === undefined ? {} : { playbackRate: media.playbackRate }),
-            ...(media.reversed === undefined ? {} : { reversed: media.reversed }),
-          }),
-    [media, pixelsPerSecond],
+        : scheduleFilmstripFrameTimes({ ...media, pixelsPerSecond }, tileCount),
+    [media, pixelsPerSecond, tileCount],
   );
   const assetId = media?.assetId;
   const assetKey = useSyncExternalStore(
@@ -220,7 +233,12 @@ export const TimelineElementMedia = memo(function TimelineElementMedia({
   }, [assetId, kind]);
 
   useEffect(() => {
-    if (!isInView || assetId === undefined || loadAssetBlob === undefined || !showsFilmstrip)
+    if (
+      !isInView ||
+      assetId === undefined ||
+      loadAssetBlob === undefined ||
+      frameTimesUs.length === 0
+    )
       return;
     let current = true;
     const controller = new AbortController();
@@ -247,19 +265,18 @@ export const TimelineElementMedia = memo(function TimelineElementMedia({
       current = false;
       controller.abort();
     };
-  }, [
-    assetId,
-    assetKey,
-    cacheScope,
-    frameTimesUs,
-    isInView,
-    loadAssetBlob,
-    mediaCacheScope,
-    showsFilmstrip,
-  ]);
+  }, [assetId, assetKey, cacheScope, frameTimesUs, isInView, loadAssetBlob, mediaCacheScope]);
 
+  const frozenAudio =
+    kind === 'audio' && media?.timeRemap === undefined && media?.playbackRate === 0;
   useEffect(() => {
-    if (!isInView || assetId === undefined || loadAssetBlob === undefined || kind !== 'audio')
+    if (
+      !isInView ||
+      assetId === undefined ||
+      loadAssetBlob === undefined ||
+      kind !== 'audio' ||
+      frozenAudio
+    )
       return;
     let current = true;
     const controller = new AbortController();
@@ -284,25 +301,21 @@ export const TimelineElementMedia = memo(function TimelineElementMedia({
       current = false;
       controller.abort();
     };
-  }, [assetId, assetKey, isInView, kind, loadAssetBlob, mediaCacheScope]);
+  }, [assetId, assetKey, frozenAudio, isInView, kind, loadAssetBlob, mediaCacheScope]);
 
   if (kind === 'audio') {
     return (
       <Waveform
         widthPx={widthPx}
         pixelsPerSecond={pixelsPerSecond}
+        media={media}
+        frozen={frozenAudio}
         peaks={
           waveformState !== undefined &&
           waveformState.scope === mediaCacheScope &&
           waveformState.assetId === assetId &&
           waveformState.assetKey === assetKey
-            ? media === undefined
-              ? waveformState.peaks
-              : sliceWaveformPeaks(
-                  waveformState.peaks,
-                  getWaveformSourceDurationUs(waveformState.peaks),
-                  media,
-                )
+            ? waveformState.peaks
             : undefined
         }
         hostRef={mediaRef}
@@ -312,7 +325,7 @@ export const TimelineElementMedia = memo(function TimelineElementMedia({
   if (showsFilmstrip) {
     return (
       <Filmstrip
-        widthPx={widthPx}
+        count={tileCount}
         frameTimesUs={frameTimesUs}
         frames={
           frameState !== undefined &&

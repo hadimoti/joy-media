@@ -4039,6 +4039,7 @@ label {
   outline: none;
 }
 .timeline-clip {
+  box-sizing: border-box;
   /* Defect 209: no text selection or native image/text drag on a clip, so a press-and-hold
      never turns into a browser copy-drag (the arrow with a small '+'). */
   user-select: none;

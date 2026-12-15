@@ -464,6 +464,52 @@ describe('TimelinePanel toolbar and track controls', () => {
     },
   );
 
+  it('uses the mapped source time for a Classic filmstrip tile', async () => {
+    const timeline = project();
+    const composition = timeline.compositions.root!;
+    const track = composition.tracks[0]!;
+    const clip = track.clips[0]!;
+    if (clip.kind !== 'video') throw new Error('Expected video clip');
+    mounted = await mount({
+      customProject: {
+        ...timeline,
+        compositions: {
+          ...timeline.compositions,
+          root: {
+            ...composition,
+            tracks: [
+              {
+                ...track,
+                clips: [
+                  {
+                    ...clip,
+                    timeRemap: {
+                      version: 2,
+                      direction: 'forward',
+                      keyframes: [
+                        { timeUs: 0, sourceTimeUs: 123_456, interpolation: 'hold' },
+                        {
+                          timeUs: 3 * SECOND_US,
+                          sourceTimeUs: 4 * SECOND_US,
+                          interpolation: 'linear',
+                        },
+                      ],
+                    },
+                  },
+                ],
+              },
+            ],
+          },
+        },
+      },
+    });
+
+    const cells = mounted.container.querySelectorAll('[data-clip-id="clip-a"] .timeline-clip-cell');
+    expect(Array.from(cells, (cell) => cell.getAttribute('data-source-time-us'))).toEqual([
+      '123456',
+    ]);
+  });
+
   it('renders a verified still as an image while retaining its normal trim controls', async () => {
     const timeline = project();
     const clip = timeline.compositions.root!.tracks[0]!.clips[0]!;
