@@ -485,13 +485,13 @@ import {
   type FolderDroppedReceipt,
   type FolderMediaImportTarget,
 } from './media-import.js';
-import { inspectFolderMediaImport } from './folder-media-preview.js';
 import {
   applyLiveTimelineMediaPlacement,
   commitLiveProjectAudioState,
   createFolderPublicationPersister,
   createImportProgressCoordinator,
   createLibraryFolderPlacementController,
+  createLibraryPlacementFolderAuthority,
   createPendingImportCleanupRegistry,
   importLibraryFolderAssetToProject,
   importOwnedLibraryFiles as runOwnedLibraryImport,
@@ -6669,6 +6669,13 @@ function EditorWorkspace({
     persistFolderPublication,
     retainImportFailure,
   };
+  const libraryPlacementFolder = useMemo(
+    () => createLibraryPlacementFolderAuthority(projectId),
+    [projectId],
+  );
+  useEffect(() => {
+    if (isDesktopHost()) void libraryPlacementFolder.inspectFolderImport(projectId);
+  }, [libraryPlacementFolder, projectId]);
   const libraryPlacementController = useMemo(
     () =>
       createLibraryFolderPlacementController(
@@ -6676,9 +6683,8 @@ function EditorWorkspace({
           isDesktopHost: () => isDesktopHost(),
           getDesktopBridge: () => window.joyDesktop,
           isOwnerCurrent: () => libraryPlacementHostRef.current.importOwnerIsCurrent(),
-          isFolderBound: () =>
-            nativeApprovalPanelPropsRef.current.nativeSave !== undefined ||
-            nativeApprovalPanelPropsRef.current.nativeApprovalRequired === true,
+          isFolderBound: libraryPlacementFolder.isFolderBound,
+          inspectFolderImport: libraryPlacementFolder.inspectFolderImport,
           getProjectId: () => projectId,
           getControlPlaneProject: () => libraryPlacementHostRef.current.controlPlaneProject,
           getClient: () => mediaControlPlaneClient,
@@ -6715,7 +6721,13 @@ function EditorWorkspace({
         },
         { cleanupRegistry: pendingImportCleanupRegistry },
       ),
-    [importProgressCoordinator, pendingImportCleanupRegistry, projectId, session],
+    [
+      importProgressCoordinator,
+      libraryPlacementFolder,
+      pendingImportCleanupRegistry,
+      projectId,
+      session,
+    ],
   );
   libraryPlacementControllerRef.current = libraryPlacementController;
   useEffect(() => {
@@ -13555,9 +13567,7 @@ function EditorWorkspace({
         beginPickerBatch(selected, true, librarySource),
       );
     };
-    const isFolderProjectBound = () =>
-      nativeApprovalPanelPropsRef.current.nativeSave !== undefined ||
-      nativeApprovalPanelPropsRef.current.nativeApprovalRequired === true;
+    const isFolderProjectBound = libraryPlacementFolder.isFolderBound;
     const resolveHtmlDraggedAssetForPlacement = async (
       assetId: string,
       surfaceGuard?: LibraryPlacementSurfaceGuard,
@@ -13631,9 +13641,7 @@ function EditorWorkspace({
           }
           return { kind: 'aborted' };
         }
-        const disposition = await inspectFolderMediaImport(projectId).catch(() => ({
-          kind: 'unavailable' as const,
-        }));
+        const disposition = await libraryPlacementFolder.inspectFolderImport(projectId);
         if (!fence.isCurrent()) return { kind: 'aborted' };
         if (disposition.kind !== 'unbound') {
           if (importOwnerIsCurrent()) {

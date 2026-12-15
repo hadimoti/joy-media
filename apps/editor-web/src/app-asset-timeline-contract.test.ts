@@ -5,6 +5,16 @@ const appSource = readFileSync(new URL('./App.tsx', import.meta.url), 'utf8');
 const timelinePanelSource = readFileSync(new URL('./TimelinePanel.tsx', import.meta.url), 'utf8');
 
 describe('App asset timeline integrity contract', () => {
+  it('shares actual folder authority between native library resolution and both asset surfaces', () => {
+    expect(appSource).toContain('() => createLibraryPlacementFolderAuthority(projectId)');
+    expect(appSource).toContain('isFolderBound: libraryPlacementFolder.isFolderBound,');
+    expect(appSource).toContain('inspectFolderImport: libraryPlacementFolder.inspectFolderImport,');
+    expect(appSource).toContain(
+      'const isFolderProjectBound = libraryPlacementFolder.isFolderBound;',
+    );
+    expect(appSource.match(/folderProjectBound=\{isFolderProjectBound\(\)\}/g)).toHaveLength(2);
+  });
+
   it('preserves the imported asset identity and verified bytes metadata', () => {
     const callback = appSource.slice(
       appSource.indexOf('const addAssetToTimeline = (asset:'),

@@ -106,6 +106,24 @@ import { LIBRARY_CATALOG_ASSET_ID_PATTERN } from './editor-pointer-dnd.js';
 export { LIBRARY_CATALOG_ASSET_ID_PATTERN };
 const MAX_WITNESSED_METADATA_PROBE_BYTES = 32 * 1024 * 1024;
 
+/** Once a workspace witnesses a folder, a later unbound response cannot authorize library fallback. */
+export function createLibraryPlacementFolderAuthority(
+  projectId: string,
+  inspect: typeof inspectFolderMediaImport = inspectFolderMediaImport,
+) {
+  let witnessedFolder = false;
+  return {
+    isFolderBound: () => witnessedFolder,
+    inspectFolderImport: async (targetId: string): ReturnType<typeof inspectFolderMediaImport> => {
+      if (targetId !== projectId) return { kind: 'unavailable' };
+      const disposition = await inspect(targetId).catch(() => ({ kind: 'unavailable' as const }));
+      if (disposition.kind === 'ready') witnessedFolder = true;
+      if (witnessedFolder && disposition.kind === 'unbound') return { kind: 'unavailable' };
+      return disposition;
+    },
+  };
+}
+
 export function isPlaceableCatalogBrowserAsset(value: unknown): value is BrowserAsset {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const record = value as Record<string, unknown>;
@@ -1814,7 +1832,7 @@ export function createLibraryFolderPlacementController(
             host.readWitnessedOriginal !== undefined ||
             host.readPrimaryLibraryCatalog !== undefined ||
             typeof bridgeCandidate?.invoke === 'function';
-          const preparePassthroughAttachment = async (): Promise<void> => {
+          const verifyPassthroughOriginal = async (): Promise<void> => {
             if (!stillWanted()) {
               throw new Error('The import destination changed; no media was attached.');
             }
@@ -1847,6 +1865,18 @@ export function createLibraryFolderPlacementController(
               throw new Error(
                 `The Media Library changed before ${source.asset.displayName} could be added; refresh Media and try again.`,
               );
+            }
+          };
+          const preparePassthroughAttachment = async (): Promise<void> => {
+            await verifyPassthroughOriginal();
+            if (host.inspectFolderImport !== undefined || supportsFolderStreamImport()) {
+              const destination = await inspectFolder(projectId).catch(() => ({
+                kind: 'unavailable' as const,
+              }));
+              if (!stillWanted() || host.isFolderBound() || destination.kind !== 'unbound')
+                throw new Error(
+                  'The project folder binding changed or is unavailable; no media was attached.',
+                );
             }
           };
 

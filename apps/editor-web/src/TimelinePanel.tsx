@@ -34,7 +34,7 @@ import {
   trimCommand,
   type TimelineViewport,
 } from '@joy-media/timeline-engine';
-import type { CommandTransaction } from '@joy-media/commands';
+import { CommandError, type CommandTransaction } from '@joy-media/commands';
 import { atMediaLimit, resolveOrdinaryTrim } from './timeline-feasible-trim.js';
 import type {
   Clip,
@@ -4367,10 +4367,23 @@ export function TimelinePanel({
               displayName: timelineAsset.displayName,
             });
             if (transaction === undefined) return false;
-            dispatchMediaPlacementsRef.current(
-              [{ asset: timelineAsset, clipId: liveClip.id }],
-              transaction,
-            );
+            try {
+              dispatchMediaPlacementsRef.current(
+                [{ asset: timelineAsset, clipId: liveClip.id }],
+                transaction,
+              );
+            } catch (error) {
+              if (
+                !(error instanceof CommandError) ||
+                error.code !== 'COMMAND_VALIDATION_SOURCE_BOUNDARY'
+              )
+                throw error;
+              showToastRef.current?.(
+                'The replacement cannot cover this clip’s source range. The original clip is unchanged.',
+                'error',
+              );
+              return false;
+            }
             return true;
           }
 

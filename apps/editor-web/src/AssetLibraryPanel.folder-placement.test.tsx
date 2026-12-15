@@ -2968,12 +2968,28 @@ describe('AssetLibraryPanel folder-bound .joyproj placement & drag-and-drop', ()
     ]);
   });
 
-  it.each(['asset', 'sourceIn', 'timeRemap', 'selection', 'selection-away-and-back'] as const)(
+  it.each([
+    'asset',
+    'sourceIn',
+    'timeRemap',
+    'selection',
+    'selection-away-and-back',
+    'shorter',
+  ] as const)(
     'refuses delayed Alt+Replace when target %s changes at the same range',
     async (change) => {
       let releaseImport!: () => void;
       installFolderProjectDesktopBridge({
-        primaryAssets: [PRIMARY_BADGE, PRIMARY_POSTER],
+        primaryAssets:
+          change === 'shorter'
+            ? [
+                {
+                  ...PRIMARY_BADGE,
+                  kind: 'video',
+                  descriptor: { mimeType: 'video/mp4', durationUs: 3 * SECOND_US },
+                },
+              ]
+            : [PRIMARY_BADGE, PRIMARY_POSTER],
         beforeFinalizeImport: () =>
           new Promise<void>((resolve) => {
             releaseImport = resolve;
@@ -2992,7 +3008,7 @@ describe('AssetLibraryPanel folder-bound .joyproj placement & drag-and-drop', ()
               {
                 ...rootComp.tracks[0]!,
                 clips: [
-                  makeVideoClip('target-clip', 0, 3 * SECOND_US, {
+                  makeVideoClip('target-clip', 0, (change === 'shorter' ? 5 : 3) * SECOND_US, {
                     assetId: 'orig-asset',
                     sourceInUs: 0,
                   }),
@@ -3004,6 +3020,18 @@ describe('AssetLibraryPanel folder-bound .joyproj placement & drag-and-drop', ()
       };
 
       const setup = createProductionPlacementSetup({ timeline: initialTimeline });
+      if (change === 'shorter')
+        setup.session.replaceVisualProject({
+          ...setup.session.visualProject,
+          assets: {
+            'orig-asset': {
+              id: 'orig-asset',
+              kind: 'video',
+              displayName: 'Original',
+              descriptor: { mimeType: 'video/mp4', durationUs: 5 * SECOND_US },
+            },
+          },
+        });
       const placement = vi.spyOn(setup, 'dispatchMediaPlacement');
       const showToast = vi.fn();
       const noop = vi.fn();
@@ -3177,15 +3205,35 @@ describe('AssetLibraryPanel folder-bound .joyproj placement & drag-and-drop', ()
           await flushAsync();
         });
       }
+      const beforeTimeline = setup.session.timelineProject;
+      const beforeVisual = setup.session.visualProject;
+      const beforeRevision = setup.session.projectRevisionId;
+      const beforeHistory = setup.session.historyEntries;
       await act(async () => {
         releaseImport();
         await flushAsync();
       });
-      expect(placement).not.toHaveBeenCalled();
-      expect(showToast).toHaveBeenCalledWith(
-        'The target clip changed before media replacement could finish.',
-        'info',
-      );
+      if (change === 'shorter') {
+        expect(placement).toHaveBeenCalledOnce();
+        expect(placement.mock.results[0]).toMatchObject({
+          type: 'throw',
+          value: { code: 'COMMAND_VALIDATION_SOURCE_BOUNDARY' },
+        });
+        expect(showToast).toHaveBeenCalledWith(
+          'The replacement cannot cover this clip’s source range. The original clip is unchanged.',
+          'error',
+        );
+        expect(setup.session.timelineProject).toStrictEqual(beforeTimeline);
+        expect(setup.session.visualProject).toStrictEqual(beforeVisual);
+        expect(setup.session.projectRevisionId).toBe(beforeRevision);
+        expect(setup.session.historyEntries).toStrictEqual(beforeHistory);
+      } else {
+        expect(placement).not.toHaveBeenCalled();
+        expect(showToast).toHaveBeenCalledWith(
+          'The target clip changed before media replacement could finish.',
+          'info',
+        );
+      }
       const live =
         setup.session.timelineProject.compositions[base.rootCompositionId]!.tracks[0]!.clips[0]!;
       if (change === 'asset')
