@@ -147,6 +147,35 @@ export const TIMELINE_CLIP_COMMAND_LABELS = Object.freeze({
   'clip.setRate': 'Set playback rate…',
 });
 
+export const CLIP_JOURNAL_VARIANT = 'clip-journal-undo-redo';
+
+export const CLIP_DOCUMENT_ROUTES = Object.freeze({
+  'timeline.removeClip': 'clip.delete',
+  'timeline.moveClip': 'clip.delete',
+  'timeline.splitClip': 'tool.split',
+  'timeline.duplicateClip': 'clip.duplicate',
+  'timeline.toggleClipReverse': 'clip.reverse',
+  'timeline.setClipRate': 'clip.setRate',
+  'timeline.trimClipEnd': 'clip.setRate',
+  'timeline.insertClip': 'clip.freezeFrame',
+});
+
+export function clipCommandTarget(command) {
+  // Slowing a clip doubles its occupied range, so use the last clip.
+  return command === 'clip.setRate' ? 'outro' : 'intro';
+}
+
+function isClipContextLeaf(row, trace, command) {
+  return (
+    row.path === 'apps/editor-web/src/TimelineContextMenu.tsx' &&
+    row.iterators?.includes('menu.items.map') === true &&
+    trace.handler === 'onClick' &&
+    trace.role === 'menuitem' &&
+    typeof trace.timelineContextLabel === 'string' &&
+    trace.timelineContextLabel === TIMELINE_CLIP_COMMAND_LABELS[command]
+  );
+}
+
 export const TRACK_DOCUMENT_COMMANDS = Object.freeze({
   'timeline.setTrackLocked': { button: 'Lock', field: 'locked', value: true },
   'timeline.setTrackMuted': { button: 'Mute', field: 'muted', value: true },
@@ -212,18 +241,13 @@ export function isSourceAction(registration, row, trace, variant) {
       : registration.menu?.replace(/^./u, (initial) => initial.toUpperCase());
   switch (registration.category) {
     case 'document-command':
+      if (variant === CLIP_JOURNAL_VARIANT)
+        return isClipContextLeaf(row, trace, CLIP_DOCUMENT_ROUTES[registration.target]);
       return (
         variant === 'track-journal-undo' && isTrackDocumentControl(registration.target, row, trace)
       );
     case 'timeline-command':
-      return (
-        row.path === 'apps/editor-web/src/TimelineContextMenu.tsx' &&
-        row.iterators?.includes('menu.items.map') === true &&
-        trace.handler === 'onClick' &&
-        trace.role === 'menuitem' &&
-        typeof trace.timelineContextLabel === 'string' &&
-        trace.timelineContextLabel === TIMELINE_CLIP_COMMAND_LABELS[registration.target]
-      );
+      return isClipContextLeaf(row, trace, registration.target);
     case 'workspace-preset':
       return (
         row.path === 'apps/editor-web/src/WorkspaceSwitcher.tsx' &&

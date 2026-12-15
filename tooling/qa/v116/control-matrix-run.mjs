@@ -9,11 +9,15 @@ import { newProject, openMenu as openAppMenu } from '../live/steps.mjs';
 import { domInventory } from './reproductions.mjs';
 import { inventory } from './inventory.mjs';
 import {
+  CLIP_DOCUMENT_ROUTES,
+  CLIP_JOURNAL_VARIANT,
+  clipCommandTarget,
   isSourceAction,
   TIMELINE_CLIP_COMMAND_LABELS,
   TRACK_DOCUMENT_COMMANDS,
 } from './control-source-evidence.mjs';
 import { sourceInventoryDigest } from './control-dispositions.mjs';
+import { assertClipJournal } from './control-clip-journal.mjs';
 import { TRACK_JOURNAL_VARIANT, assertTrackJournal } from './control-track-journal.mjs';
 
 const [origin, catalogPath, outputPath] = process.argv.slice(2);
@@ -240,6 +244,8 @@ try {
         assert(witnessed.length > 0, `Missing trusted Workspace preset witness for ${action}`);
       if (variant === TRACK_JOURNAL_VARIANT)
         assertTrackJournal(registration, details.documentCommandJournal, witnesses, staticRows);
+      if (variant === CLIP_JOURNAL_VARIANT)
+        assertClipJournal(registration, details.documentCommandJournal, witnesses, staticRows);
       if (registration.category === 'timeline-command') {
         const opened = witnesses.findIndex(
           (entry) =>
@@ -1798,7 +1804,7 @@ try {
   const clipPage = await openControlPage();
   try {
     await openReferenceProject(clipPage);
-    const readClipState = () => readReferenceState(clipPage);
+    const readClipState = (sinceRevision) => readReferenceState(clipPage, sinceRevision);
     const timelineMenu = clipPage.locator('.timeline-context-menu[role="menu"]');
 
     const timecode = clipPage.getByRole('textbox', { name: 'Timecode', exact: true });
@@ -1876,11 +1882,20 @@ try {
       },
     };
     let reference;
-    for (const [command, checkOutcome] of Object.entries(outcomeChecks)) {
+    const clipCases = [
+      ...Object.keys(outcomeChecks).map((command) => ({ command })),
+      ...Object.entries(CLIP_DOCUMENT_ROUTES).map(([documentCommand, command]) => ({
+        command,
+        documentCommand,
+      })),
+    ];
+    for (const { command, documentCommand } of clipCases) {
       const mutates = command !== 'clip.copy';
-      // Slowing a clip doubles its occupied range, so use the last clip.
-      const targetClip = command === 'clip.setRate' ? 'outro' : 'intro';
+      const targetClip = clipCommandTarget(command);
       const target = clipPage.locator(`.timeline-clip[data-clip-id="${targetClip}"]`);
+      const state = documentCommand
+        ? `clip-journal-${documentCommand.replace('.', '-')}`
+        : `clip-command-${command.replace('.', '-')}`;
       const expected = {
         targetClip,
         changedDocument: mutates,
@@ -1890,10 +1905,16 @@ try {
       let before;
       await verify(
         {
-          action: `timeline-command/${command}`,
-          state: `clip-command-${command.replace('.', '-')}`,
+          action: documentCommand
+            ? `document-command/${documentCommand}`
+            : `timeline-command/${command}`,
+          state,
           input: mutates ? 'pointer-and-undo' : 'pointer',
-          variant: mutates ? 'context-menu-undo-redo' : 'context-menu-copy',
+          variant: documentCommand
+            ? CLIP_JOURNAL_VARIANT
+            : mutates
+              ? 'context-menu-undo-redo'
+              : 'context-menu-copy',
           expected,
           casePage: clipPage,
           recover: async () => {
@@ -1917,8 +1938,12 @@ try {
             );
           },
         },
-        async () => {
+        async (details) => {
           const provenance = { before };
+          if (documentCommand) {
+            provenance.projectId = projectId;
+            details.documentCommandJournal = provenance;
+          }
           try {
             await target.click({ button: 'right' });
             await expect(timelineMenu).toBeVisible();
@@ -1929,14 +1954,15 @@ try {
               })
               .click();
             await expect(timelineMenu).toBeHidden();
-            const after = await readClipState();
+            const after = await readClipState(documentCommand ? before.revision : undefined);
             provenance.after = after;
+            if (documentCommand) provenance.transactions = after.transactions;
             const observed = {
               targetClip,
               changedDocument:
                 after.revision > before.revision &&
                 !isDeepStrictEqual(after.timeline, before.timeline),
-              commandEffect: checkOutcome(before, after, targetClip),
+              commandEffect: outcomeChecks[command](before, after, targetClip),
             };
             if (mutates && after.revision > before.revision) {
               await changeHistory('Undo');
@@ -1953,7 +1979,7 @@ try {
             }
             return observed;
           } finally {
-            write(`clip-command-${command.replace('.', '-')}-readback`, provenance);
+            write(`${state}-readback`, provenance);
           }
         },
       );
