@@ -18,8 +18,8 @@ const remap: TimeRemapV2 = { version: 2, direction: 'forward', keyframes };
 describe('remapped waveform source peaks', () => {
   it('requests separate forward and reverse PCM intervals around a skipped source range', () => {
     expect(fineWaveformIntervals(remap, 0, 8)).toEqual([
-      { startUs: 0, endUs: 3, reverse: false },
-      { startUs: 7, endUs: 10, reverse: false },
+      { startUs: 0, endUs: 3, outputStartUs: 0, outputEndUs: 3, reverse: false },
+      { startUs: 7, endUs: 10, outputStartUs: 5, outputEndUs: 8, reverse: false },
     ]);
     expect(fineWaveformIntervals(remap, 3, 5)).toEqual([]);
     expect(
@@ -33,8 +33,8 @@ describe('remapped waveform source peaks', () => {
         7,
       ),
     ).toEqual([
-      { startUs: 9, endUs: 11, reverse: true },
-      { startUs: 3, endUs: 5, reverse: true },
+      { startUs: 9, endUs: 11, outputStartUs: 1, outputEndUs: 3, reverse: true },
+      { startUs: 3, endUs: 5, outputStartUs: 5, outputEndUs: 7, reverse: true },
     ]);
   });
   it('keeps the incoming linear endpoint and starts after the exact right knot of a legacy hold', () => {

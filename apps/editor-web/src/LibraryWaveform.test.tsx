@@ -70,3 +70,77 @@ it('starts only when visible, releases old generation and never paints a late re
     vi.unstubAllGlobals();
   }
 });
+it.each(['missing', 'unsupported', 'stale', 'busy', 'unavailable', 'invalid'] as const)(
+  'reports %s distinctly without drawing invented bars',
+  async (kind) => {
+    api.request.mockReset().mockResolvedValue({ kind });
+    api.derive.mockReset();
+    vi.stubGlobal('IntersectionObserver', undefined);
+    const fillRect = vi.fn();
+    const canvas: { getContext(type: '2d'): CanvasRenderingContext2D | null } =
+      HTMLCanvasElement.prototype;
+    vi.spyOn(canvas, 'getContext').mockReturnValue({
+      setTransform: vi.fn(),
+      clearRect: vi.fn(),
+      fillRect,
+      fillText: vi.fn(),
+      createLinearGradient: () => ({ addColorStop: vi.fn() }),
+    } as unknown as CanvasRenderingContext2D);
+    const node = document.createElement('div');
+    document.body.append(node);
+    const root = createRoot(node);
+    try {
+      await act(async () => {
+        root.render(
+          <LibraryWaveform libraryWitness={'states-' + kind} assetId="a" playing={false} />,
+        );
+        await new Promise((r) => setTimeout(r, 0));
+      });
+      expect(node.querySelector('canvas')?.dataset.waveformState).toBe(kind);
+      expect(node.querySelector('canvas')?.getAttribute('aria-label')).not.toBe('Audio waveform');
+      expect(api.derive).not.toHaveBeenCalled();
+    } finally {
+      await act(async () => root.unmount());
+      node.remove();
+      vi.restoreAllMocks();
+      vi.unstubAllGlobals();
+    }
+  },
+);
+it('distinguishes measured silence from nonzero waveform', async () => {
+  vi.stubGlobal('IntersectionObserver', undefined);
+  const canvas: { getContext(type: '2d'): CanvasRenderingContext2D | null } =
+    HTMLCanvasElement.prototype;
+  vi.spyOn(canvas, 'getContext').mockReturnValue({
+    setTransform: vi.fn(),
+    clearRect: vi.fn(),
+    fillRect: vi.fn(),
+    fillText: vi.fn(),
+    createLinearGradient: () => ({ addColorStop: vi.fn() }),
+  } as unknown as CanvasRenderingContext2D);
+  const hash = 'ab'.repeat(32);
+  api.request.mockReset().mockResolvedValue({
+    kind: 'ready',
+    identity: { sha256: hash },
+    bytes: new Uint8Array(),
+  });
+  api.derive.mockReturnValue([[{ min: 0, max: 0 }]]);
+  const node = document.createElement('div');
+  document.body.append(node);
+  const root = createRoot(node);
+  try {
+    await act(async () => {
+      root.render(
+        <LibraryWaveform libraryWitness="silence" assetId={'joylib-' + hash} playing={false} />,
+      );
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    expect(node.querySelector('canvas')?.dataset.waveformState).toBe('silent');
+    expect(node.querySelector('canvas')?.getAttribute('aria-label')).toBe('Silent audio waveform');
+  } finally {
+    await act(async () => root.unmount());
+    node.remove();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  }
+});

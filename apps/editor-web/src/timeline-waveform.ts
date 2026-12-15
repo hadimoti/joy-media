@@ -1,34 +1,71 @@
 import type { WaveformBucket } from '@joy-media/audio-core';
-import { sampleTimeRemap, type TimeRemapV2 } from '@joy-media/project-schema';
+import {
+  MAX_SPEED_CURVE_REMAP_KEYS,
+  sampleTimeRemap,
+  type TimeRemapV2,
+  validateTimeRemap,
+} from '@joy-media/project-schema';
 
 export const MAX_TIMELINE_WAVEFORM_BARS = 512;
 
-/** Source windows in playback order. Holds and jumps request no intervening PCM. */
-export function fineWaveformIntervals(remap: TimeRemapV2, startUs: number, endUs: number) {
+export interface FineWaveformInterval {
+  readonly startUs: number;
+  readonly endUs: number;
+  readonly outputStartUs: number;
+  readonly outputEndUs: number;
+  readonly reverse: boolean;
+}
+
+/** Continuous source sweeps in playback order, excluding output holds and gaps. */
+export function fineWaveformIntervals(
+  remap: TimeRemapV2,
+  startUs: number,
+  endUs: number,
+): FineWaveformInterval[] {
   if (
     !Number.isSafeInteger(startUs) ||
     !Number.isSafeInteger(endUs) ||
     startUs < 0 ||
-    endUs <= startUs
+    endUs <= startUs ||
+    remap.keyframes.length > MAX_SPEED_CURVE_REMAP_KEYS ||
+    (remap.direction !== 'forward' && remap.direction !== 'reverse') ||
+    remap.keyframes.some((key) => key.interpolation !== 'linear' && key.interpolation !== 'hold') ||
+    validateTimeRemap(remap, Number.MAX_SAFE_INTEGER).length > 0
   )
-    throw new RangeError('Invalid waveform interval');
-  const windows: { startUs: number; endUs: number; reverse: boolean }[] = [];
-  for (let i = 1; i < remap.keyframes.length; i++) {
-    const left = remap.keyframes[i - 1]!,
-      right = remap.keyframes[i]!;
-    if (left.interpolation !== 'linear' || left.sourceTimeUs === right.sourceTimeUs) continue;
-    // The incoming segment owns its right knot, including after a legacy hold.
-    const first = Math.max(startUs, i === 1 ? 0 : left.timeUs + 1),
-      last = Math.min(endUs - 1, right.timeUs);
-    if (first > last) continue;
-    const a = sampleTimeRemap(remap, first),
-      b = sampleTimeRemap(remap, last);
+    throw new RangeError('Invalid waveform remap interval');
+
+  const reverse = remap.direction === 'reverse';
+  const windows: FineWaveformInterval[] = [];
+  let motionStart: number | undefined;
+  let motionEnd = 0;
+  const flush = () => {
+    if (motionStart === undefined) return;
+    const a = sampleTimeRemap(remap, motionStart);
+    const b = sampleTimeRemap(remap, motionEnd - 1);
     windows.push({
       startUs: Math.min(a, b),
       endUs: Math.max(a, b) + 1,
-      reverse: left.sourceTimeUs > right.sourceTimeUs,
+      outputStartUs: motionStart,
+      outputEndUs: motionEnd,
+      reverse,
     });
+    motionStart = undefined;
+  };
+  for (let i = 1; i < remap.keyframes.length; i++) {
+    const left = remap.keyframes[i - 1]!;
+    const right = remap.keyframes[i]!;
+    if (left.interpolation !== 'linear' || left.sourceTimeUs === right.sourceTimeUs) {
+      flush();
+      continue;
+    }
+    // The incoming segment owns its right knot, including after a legacy hold.
+    const first = Math.max(startUs, i === 1 ? 0 : left.timeUs + 1);
+    const last = Math.min(endUs - 1, right.timeUs);
+    if (first > last) continue;
+    motionStart ??= first;
+    motionEnd = last + 1;
   }
+  flush();
   return windows;
 }
 

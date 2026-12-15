@@ -4,7 +4,32 @@ import { requestDesktopWaveformPeaks } from './desktop-client.js';
 import { WaveformPendingScheduler } from './waveform-pending-scheduler.js';
 
 type Preview = ReturnType<typeof derivePackedWaveformCardPreview>;
-const scheduler = new WaveformPendingScheduler<Preview | undefined>(2, 256);
+type Failure =
+  'invalid' | 'cancelled' | 'stale' | 'missing' | 'unsupported' | 'unavailable' | 'busy';
+type Outcome = { kind: 'ready' | 'silent'; preview: Preview } | { kind: Failure };
+const scheduler = new WaveformPendingScheduler<Outcome>(2, 256);
+function previewKind(preview: Preview): 'ready' | 'silent' | 'unavailable' {
+  const samples = preview
+    .flat()
+    .filter((peak): peak is NonNullable<typeof peak> => peak !== undefined);
+  return samples.length === 0
+    ? 'unavailable'
+    : samples.every((p) => p.min === 0 && p.max === 0)
+      ? 'silent'
+      : 'ready';
+}
+const labels: Record<'pending' | 'ready' | 'silent' | Failure, string> = {
+  pending: 'Audio waveform loading',
+  ready: 'Audio waveform',
+  silent: 'Silent audio waveform',
+  invalid: 'Audio waveform request invalid',
+  cancelled: 'Audio waveform cancelled',
+  stale: 'Audio waveform source changed',
+  missing: 'Audio source missing',
+  unsupported: 'Audio waveform unsupported',
+  unavailable: 'Audio waveform unavailable',
+  busy: 'Audio waveform busy',
+};
 const cache = new Map<string, { value: Preview; bytes: number }>();
 const owners = new Map<string, number>();
 const MAX_PREVIEW_BYTES = 512 * 1024;
@@ -51,7 +76,7 @@ export function LibraryWaveform({
   const key = JSON.stringify([libraryWitness, assetId]);
   const [state, setState] = useState<{
     key: string;
-    kind: 'pending' | 'ready' | 'unavailable';
+    kind: 'pending' | 'ready' | 'silent' | Failure;
     preview?: Preview;
   }>({ key, kind: 'pending' });
   useEffect(() => {
@@ -65,7 +90,8 @@ export function LibraryWaveform({
       if (!alive || release) return;
       const cached = cache.get(key);
       if (cached) {
-        setState({ key, kind: 'ready', preview: cached.value });
+        const kind = previewKind(cached.value);
+        setState({ key, kind, preview: cached.value });
         return;
       }
       try {
@@ -78,20 +104,19 @@ export function LibraryWaveform({
               { kind: 'library', libraryWitness, assetId },
               signal,
             );
-            if (
-              signal.aborted ||
-              result.kind !== 'ready' ||
-              assetId !== 'joylib-' + result.identity.sha256
-            )
-              return undefined;
-            return derivePackedWaveformCardPreview(result.bytes, result.identity);
+            if (signal.aborted) return { kind: 'cancelled' } as const;
+            if (result.kind !== 'ready') return { kind: result.kind };
+            if (assetId !== 'joylib-' + result.identity.sha256) return { kind: 'stale' } as const;
+            const preview = derivePackedWaveformCardPreview(result.bytes, result.identity);
+            const kind = previewKind(preview);
+            return kind === 'unavailable' ? { kind } : { kind, preview };
           },
-          (preview) => {
+          (outcome) => {
             if (!alive) return;
-            if (preview) {
-              keep(key, preview);
-              setState({ key, kind: 'ready', preview });
-            } else setState({ key, kind: 'unavailable' });
+            if (outcome.kind === 'ready' || outcome.kind === 'silent') {
+              keep(key, outcome.preview);
+              setState({ key, kind: outcome.kind, preview: outcome.preview });
+            } else setState({ key, kind: outcome.kind });
           },
           () => {
             if (alive) setState({ key, kind: 'unavailable' });
@@ -134,9 +159,13 @@ export function LibraryWaveform({
       node.height = Math.max(1, Math.round(height * dpr));
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, width, height);
-      if (state.key !== key || state.kind !== 'ready' || !state.preview) {
+      if (
+        state.key !== key ||
+        (state.kind !== 'ready' && state.kind !== 'silent') ||
+        !state.preview
+      ) {
         ctx.fillStyle = '#9ca7b7';
-        if (state.key === key && state.kind === 'unavailable') {
+        if (state.key === key && state.kind !== 'pending') {
           ctx.font = '18px system-ui';
           ctx.textAlign = 'center';
           ctx.textBaseline = 'middle';
@@ -182,7 +211,8 @@ export function LibraryWaveform({
   return (
     <canvas
       ref={canvas}
-      aria-label="Audio waveform"
+      role="img"
+      aria-label={labels[state.key === key ? state.kind : 'pending']}
       data-waveform-state={state.key === key ? state.kind : 'pending'}
       style={{ width: '100%', height: '100%' }}
     />

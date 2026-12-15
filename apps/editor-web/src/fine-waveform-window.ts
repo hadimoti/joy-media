@@ -70,25 +70,39 @@ export function fineWaveformRequest(
     interval.endUs <= interval.startUs
   )
     throw new RangeError('Invalid waveform window');
+  const frames = fineWaveformFrameRange(identity, interval);
+  if (frames.endFrame === frames.startFrame) throw new RangeError('Empty waveform window');
+  return Object.freeze({ identity: Object.freeze({ ...identity }), generation, ...frames });
+}
+
+/** Converts a verified source interval, including sub-frame intervals, onto the PCM grid. */
+export function fineWaveformFrameRange(
+  { sampleRate, sampleCount }: WaveformPeakIdentity,
+  interval: { readonly startUs: number; readonly endUs: number },
+  includesSourceTail = false,
+) {
   const rate = BigInt(sampleRate);
   const ceil = (time: number) => (BigInt(time) * rate + 999999n) / 1000000n;
-  const start = ceil(interval.startUs);
+
   // The final sample edge may round up to the next integer microsecond.
   const tailUs = (BigInt(sampleCount) * 1000000n + rate - 1n) / rate;
-  const end = BigInt(interval.endUs) === tailUs ? BigInt(sampleCount) : ceil(interval.endUs);
+  const start =
+    includesSourceTail && BigInt(interval.startUs) === tailUs
+      ? BigInt(sampleCount)
+      : ceil(interval.startUs);
+  const endUs = BigInt(interval.endUs);
+  const end =
+    endUs === tailUs || (includesSourceTail && endUs === tailUs + 1n)
+      ? BigInt(sampleCount)
+      : ceil(interval.endUs);
   if (
     end > BigInt(sampleCount) ||
-    end <= start ||
+    end < start ||
     end - start > BigInt(MAX_FINE_WAVEFORM_FRAMES) ||
     end > BigInt(Number.MAX_SAFE_INTEGER)
   )
     throw new RangeError('Waveform window outside source or budget');
-  return Object.freeze({
-    identity: Object.freeze({ ...identity }),
-    generation,
-    startFrame: Number(start),
-    endFrame: Number(end),
-  });
+  return { startFrame: Number(start), endFrame: Number(end) };
 }
 /** Per-consumer monotonic generation fence; caller owns decode and cancellation. */
 export class FineWaveformWindow {

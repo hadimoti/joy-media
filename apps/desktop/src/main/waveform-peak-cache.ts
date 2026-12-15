@@ -24,6 +24,30 @@ export function waveformPeakKey(i: WaveformPeakIdentity): string {
     .digest('hex');
 }
 
+class DerivativeCacheUnavailable extends Error {}
+function isMissing(error: unknown): boolean {
+  return (error as NodeJS.ErrnoException)?.code === 'ENOENT';
+}
+function cacheError(error: unknown): never {
+  const code = (error as NodeJS.ErrnoException)?.code;
+  if (code === 'EACCES' || code === 'EPERM') throw new DerivativeCacheUnavailable();
+  throw error;
+}
+async function cacheIO<T>(operation: () => Promise<T>): Promise<T> {
+  try {
+    return await operation();
+  } catch (error) {
+    return cacheError(error);
+  }
+}
+function cacheSync<T>(operation: () => T): T {
+  try {
+    return operation();
+  } catch (error) {
+    return cacheError(error);
+  }
+}
+
 function check(current: () => boolean) {
   if (!current()) throw new DOMException('Waveform owner changed', 'AbortError');
 }
@@ -33,7 +57,7 @@ export class WaveformPeakCache {
   readonly #memory = new Map<string, Uint8Array>();
   #used = 0;
   #writes = Promise.resolve();
-  #startup?: Promise<void>;
+  #startup: Promise<void> | undefined;
   constructor(
     private readonly directory: string,
     private readonly memoryBytes: number,
@@ -55,10 +79,18 @@ export class WaveformPeakCache {
     check(isCurrent);
     const expected = { ...identity };
     const key = waveformPeakKey(expected);
+    let diskAvailable = true;
     this.#startup ??= this.#trim();
-    await this.#startup;
+    const startup = this.#startup;
+    try {
+      await startup;
+    } catch (error) {
+      if (this.#startup === startup) this.#startup = undefined;
+      if (!(error instanceof DerivativeCacheUnavailable)) throw error;
+      diskAvailable = false;
+    }
     check(isCurrent);
-    const hit = this.#memory.get(key);
+    const hit = diskAvailable ? this.#memory.get(key) : undefined;
     if (hit) {
       this.#memory.delete(key);
       this.#memory.set(key, hit);
@@ -66,17 +98,17 @@ export class WaveformPeakCache {
     }
     const path = join(this.directory, key + '.jwpk');
     let bytes: Uint8Array | undefined;
-    if (this.diskBytes) {
+    if (diskAvailable && this.diskBytes) {
       try {
-        const stat = await lstat(path);
+        const stat = await cacheIO(() => lstat(path));
         if (stat.isFile() && stat.size <= Math.min(this.diskBytes, 64 * 1024 * 1024)) {
-          const data = await readFile(path);
+          const data = await cacheIO(() => readFile(path));
           validateWaveformPeakFile(data, expected);
           bytes = new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
         }
       } catch (error) {
-        if (!(error instanceof RangeError) && (error as NodeJS.ErrnoException).code !== 'ENOENT')
-          throw error;
+        if (error instanceof DerivativeCacheUnavailable) diskAvailable = false;
+        else if (!(error instanceof RangeError) && !isMissing(error)) throw error;
       }
     }
     check(isCurrent);
@@ -87,10 +119,14 @@ export class WaveformPeakCache {
       check(isCurrent);
       validateWaveformPeakFile(built, expected);
       const packed = new Uint8Array(built);
-      if (packed.length <= this.diskBytes) {
+      if (diskAvailable && packed.length <= this.diskBytes) {
         const publish = this.#writes.then(() => this.#publish(path, packed, isCurrent, revalidate));
         this.#writes = publish.catch(() => {});
-        await publish;
+        try {
+          await publish;
+        } catch (error) {
+          if (!(error instanceof DerivativeCacheUnavailable)) throw error;
+        }
       }
       bytes = packed;
     }
@@ -110,9 +146,9 @@ export class WaveformPeakCache {
   async #trim(keep?: string) {
     let names: string[];
     try {
-      names = await readdir(this.directory);
+      names = await cacheIO(() => readdir(this.directory));
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+      if (isMissing(error)) return;
       throw error;
     }
     const entries = [];
@@ -123,10 +159,20 @@ export class WaveformPeakCache {
         /^[a-f0-9]{64}\.jwpk\.[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\.tmp$/.test(name);
       if (!abandoned && !/^[a-f0-9]{64}\.jwpk$/.test(name)) continue;
       const file = join(this.directory, name);
-      const stat = await lstat(file);
+      let stat;
+      try {
+        stat = await cacheIO(() => lstat(file));
+      } catch (error) {
+        if (isMissing(error)) continue;
+        throw error;
+      }
       if (!stat.isFile()) continue;
       if (abandoned) {
-        await unlink(file);
+        try {
+          await cacheIO(() => unlink(file));
+        } catch (error) {
+          if (!isMissing(error)) throw error;
+        }
         continue;
       }
       if (file !== keep) entries.push({ file, size: stat.size, time: stat.mtimeMs });
@@ -134,7 +180,11 @@ export class WaveformPeakCache {
     }
     for (const entry of entries.sort((a, b) => a.time - b.time)) {
       if (size <= this.diskBytes) break;
-      await unlink(entry.file);
+      try {
+        await cacheIO(() => unlink(entry.file));
+      } catch (error) {
+        if (!isMissing(error)) throw error;
+      }
       size -= entry.size;
     }
   }
@@ -146,20 +196,20 @@ export class WaveformPeakCache {
     revalidate?: () => Promise<boolean>,
   ) {
     check(current);
-    await mkdir(this.directory, { recursive: true });
+    await cacheIO(() => mkdir(this.directory, { recursive: true }));
     const tmp = path + '.' + randomUUID() + '.tmp';
     try {
-      await writeFile(tmp, bytes, { flag: 'wx' });
+      await cacheIO(() => writeFile(tmp, bytes, { flag: 'wx' }));
       if (revalidate && !(await revalidate()))
         throw new DOMException('Waveform owner changed', 'AbortError');
       // No event-loop turn between checking ownership and the atomic commit.
       // Only a committed file can displace an existing entry.
       check(current);
-      renameSync(tmp, path);
+      cacheSync(() => renameSync(tmp, path));
       await this.#trim(path);
     } finally {
-      await unlink(tmp).catch((error: NodeJS.ErrnoException) => {
-        if (error.code !== 'ENOENT') throw error;
+      await cacheIO(() => unlink(tmp)).catch((error: unknown) => {
+        if (!isMissing(error) && !(error instanceof DerivativeCacheUnavailable)) throw error;
       });
     }
   }
