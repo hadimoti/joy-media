@@ -322,7 +322,7 @@ function WitnessedWaveform({
       role="img"
       aria-label={labels[state.key === key ? state.kind : 'pending']}
       data-waveform-state={state.key === key ? state.kind : 'pending'}
-      style={{ width: '100%', height: '100%' }}
+      style={{ width: '100%', height: '100%', backgroundColor: '#242426' }}
     />
   );
 }

@@ -141,6 +141,7 @@ it('distinguishes measured silence from nonzero waveform', async () => {
       await new Promise((r) => setTimeout(r, 0));
     });
     expect(node.querySelector('canvas')?.dataset.waveformState).toBe('silent');
+    expect(node.querySelector('canvas')?.style.backgroundColor).toBe('rgb(36, 36, 38)');
     expect(node.querySelector('canvas')?.getAttribute('aria-label')).toBe('Silent audio waveform');
   } finally {
     await act(async () => root.unmount());

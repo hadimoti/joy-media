@@ -36,15 +36,10 @@ import {
   visibleFilmstripTiles,
   type TimelineElementMediaSource,
 } from './timeline-media.js';
-import {
-  aggregateTimelineWaveform,
-  mapRemappedWaveformPeaks,
-  MAX_TIMELINE_WAVEFORM_BARS,
-} from './timeline-waveform.js';
+import { aggregateTimelineWaveform, MAX_TIMELINE_WAVEFORM_BARS } from './timeline-waveform.js';
 
-function waveformBarCount(widthPx: number, pixelsPerSecond: number): number {
-  const barPitchPx = Math.max(1.25, Math.min(8, 140 / Math.max(5, pixelsPerSecond)));
-  return Math.max(8, Math.min(MAX_TIMELINE_WAVEFORM_BARS, Math.round(widthPx / barPitchPx)));
+function waveformBarCount(widthPx: number): number {
+  return Math.max(8, Math.min(MAX_TIMELINE_WAVEFORM_BARS, Math.round(widthPx / 1.5)));
 }
 
 export function TimelineElementGlyph({ kind }: { readonly kind: TimelineElementPresentationKind }) {
@@ -110,35 +105,94 @@ function Filmstrip({
 
 function Waveform({
   widthPx,
-  pixelsPerSecond,
   peaks,
   media,
   frozen,
   hostRef,
 }: {
   readonly widthPx: number;
-  readonly pixelsPerSecond: number;
   readonly peaks: readonly WaveformBucket[] | undefined;
   readonly media: TimelineElementMediaSource | undefined;
   readonly frozen: boolean;
   readonly hostRef: RefObject<HTMLSpanElement | null>;
 }) {
-  const count = waveformBarCount(widthPx, pixelsPerSecond);
+  const [visible, setVisible] = useState({ startPx: 0, endPx: widthPx });
+  useEffect(() => {
+    const node = hostRef.current;
+    if (!node) return;
+    if (widthPx <= 1024) {
+      setVisible((previous) =>
+        previous.startPx === 0 && previous.endPx === widthPx
+          ? previous
+          : { startPx: 0, endPx: widthPx },
+      );
+      return;
+    }
+    const measure = () => {
+      const rect = node.getBoundingClientRect();
+      let left = 0;
+      let right = widthPx;
+      if (widthPx > 1024 && rect.width > 0) {
+        let visibleLeft = 0;
+        let visibleRight = window.innerWidth;
+        for (let parent = node.parentElement; parent; parent = parent.parentElement) {
+          const overflow = getComputedStyle(parent).overflowX;
+          if (
+            overflow === 'hidden' ||
+            overflow === 'clip' ||
+            overflow === 'auto' ||
+            overflow === 'scroll'
+          ) {
+            const bounds = parent.getBoundingClientRect();
+            visibleLeft = Math.max(visibleLeft, bounds.left);
+            visibleRight = Math.min(visibleRight, bounds.right);
+          }
+        }
+        const scale = widthPx / rect.width;
+        left = Math.max(0, Math.min(widthPx, (visibleLeft - rect.left) * scale - 100));
+        right = Math.max(left, Math.min(widthPx, (visibleRight - rect.left) * scale + 100));
+      }
+      setVisible((previous) =>
+        previous.startPx === left && previous.endPx === right
+          ? previous
+          : { startPx: left, endPx: right },
+      );
+    };
+    measure();
+    window.addEventListener('scroll', measure, true);
+    window.addEventListener('resize', measure);
+    const resize = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(measure);
+    resize?.observe(node);
+    return () => {
+      window.removeEventListener('scroll', measure, true);
+      window.removeEventListener('resize', measure);
+      resize?.disconnect();
+    };
+  }, [hostRef, widthPx]);
+  const startPx = Math.max(0, Math.min(widthPx, visible.startPx));
+  const endPx = Math.max(startPx, Math.min(widthPx, visible.endPx));
+  const count = Math.min(
+    waveformBarCount(endPx - startPx),
+    media?.durationUs ?? MAX_TIMELINE_WAVEFORM_BARS,
+  );
+  const interval = useMemo(() => {
+    if (!media || widthPx <= 0 || endPx <= startPx) return undefined;
+    const startUs = Math.max(
+      0,
+      Math.min(media.durationUs - 1, Math.floor((media.durationUs * startPx) / widthPx)),
+    );
+    const endUs = Math.min(
+      media.durationUs,
+      Math.max(startUs + 1, Math.ceil((media.durationUs * endPx) / widthPx)),
+    );
+    return { startUs, endUs };
+  }, [media, widthPx, startPx, endPx]);
   const bars = useMemo(() => {
     if (frozen) return Array<WaveformBucket>(count).fill({ min: 0, max: 0 });
     if (peaks === undefined || peaks.length === 0) return undefined;
     const sourceDurationUs = getWaveformSourceDurationUs(peaks);
-    if (media?.timeRemap !== undefined)
-      return mapRemappedWaveformPeaks(
-        peaks,
-        sourceDurationUs,
-        media.timeRemap,
-        media.durationUs,
-        count,
-        media,
-      );
-    return aggregateTimelineWaveform(peaks, sourceDurationUs, media, count);
-  }, [count, frozen, media, peaks]);
+    return aggregateTimelineWaveform(peaks, sourceDurationUs, media, count, interval);
+  }, [count, frozen, media, peaks, interval]);
 
   if (bars === undefined) {
     return (
@@ -148,20 +202,27 @@ function Waveform({
 
   return (
     <span className="timeline-clip-waveform" aria-hidden="true" ref={hostRef}>
-      {bars.map((peak, index) => {
-        if (peak === undefined) {
-          return <span key={index} className="timeline-clip-wave-bar" style={{ height: 0 }} />;
-        }
-        const level = Math.max(Math.abs(peak.min), Math.abs(peak.max));
-        const tone = level > 0.78 ? 'is-peak' : level > 0.48 ? '' : 'is-mid';
-        return (
-          <span
-            key={index}
-            className={`timeline-clip-wave-bar ${tone}`.trim()}
-            style={{ height: `${Math.min(100, level * 100)}%`, minHeight: level > 0 ? 1 : 0 }}
-          />
-        );
-      })}
+      <span
+        className="timeline-clip-waveform-window"
+        style={{
+          left: `${widthPx > 0 ? (startPx / widthPx) * 100 : 0}%`,
+          width: `${widthPx > 0 ? ((endPx - startPx) / widthPx) * 100 : 0}%`,
+        }}
+      >
+        {bars.map((peak, index) => {
+          if (peak === undefined) {
+            return <span key={index} className="timeline-clip-wave-bar" style={{ height: 0 }} />;
+          }
+          const level = Math.max(Math.abs(peak.min), Math.abs(peak.max));
+          return (
+            <span
+              key={index}
+              className="timeline-clip-wave-bar"
+              style={{ height: `${Math.min(100, level * 100)}%`, minHeight: level > 0 ? 1 : 0 }}
+            />
+          );
+        })}
+      </span>
     </span>
   );
 }
@@ -328,7 +389,6 @@ export const TimelineElementMedia = memo(function TimelineElementMedia({
     return (
       <Waveform
         widthPx={widthPx}
-        pixelsPerSecond={pixelsPerSecond}
         media={media}
         frozen={frozenAudio}
         peaks={

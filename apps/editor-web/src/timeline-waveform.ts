@@ -34,6 +34,7 @@ export function aggregateTimelineWaveform(
   sourceDurationUs: number | undefined,
   media: Omit<TimelineElementMediaSource, 'assetId'> | undefined,
   count: number,
+  window?: { readonly startUs: number; readonly endUs: number },
 ): readonly (WaveformBucket | undefined)[] | undefined {
   if (
     !peaks.length ||
@@ -57,9 +58,19 @@ export function aggregateTimelineWaveform(
       (media.mappingClip !== undefined && media.mappingClip.durationUs !== media.durationUs))
   )
     return undefined;
+  if (
+    window !== undefined &&
+    (media === undefined ||
+      !Number.isSafeInteger(window.startUs) ||
+      !Number.isSafeInteger(window.endUs) ||
+      window.startUs < 0 ||
+      window.endUs > media.durationUs ||
+      window.endUs <= window.startUs)
+  )
+    return undefined;
   const remap = media?.mappingClip === undefined ? media?.timeRemap : media.mappingClip.timeRemap;
   if (media !== undefined && remap !== undefined)
-    return mapRemappedWaveformPeaks(peaks, duration, remap, media.durationUs, count, media);
+    return mapRemappedWaveformPeaks(peaks, duration, remap, media.durationUs, count, media, window);
   return Array.from({ length: count }, (_, bar) => {
     let lo: number, hi: number;
     if (media === undefined) {
@@ -68,9 +79,12 @@ export function aggregateTimelineWaveform(
     } else {
       // Match the remapped path: each integer output instant belongs to exactly
       // one half-open bar. Quotient/remainder avoids unsafe duration * bar.
-      const whole = Math.floor(media.durationUs / count);
-      const remainder = media.durationUs % count;
-      const boundary = (index: number) => whole * index + Math.ceil((remainder * index) / count);
+      const offset = window?.startUs ?? 0;
+      const span = (window?.endUs ?? media.durationUs) - offset;
+      const whole = Math.floor(span / count);
+      const remainder = span % count;
+      const boundary = (index: number) =>
+        offset + whole * index + Math.ceil((remainder * index) / count);
       const first = boundary(bar);
       const after = boundary(bar + 1);
       if (first === after) return undefined;
@@ -175,6 +189,7 @@ export function mapRemappedWaveformPeaks(
   durationUs: number,
   count: number,
   media?: Omit<TimelineElementMediaSource, 'assetId'>,
+  window?: { readonly startUs: number; readonly endUs: number },
 ): readonly (WaveformBucket | undefined)[] | undefined {
   if (
     sourceDurationUs === undefined ||
@@ -187,7 +202,13 @@ export function mapRemappedWaveformPeaks(
     count > MAX_TIMELINE_WAVEFORM_BARS ||
     peaks.length === 0 ||
     !Number.isSafeInteger(durationUs * count) ||
-    !Number.isSafeInteger(sourceDurationUs * peaks.length)
+    !Number.isSafeInteger(sourceDurationUs * peaks.length) ||
+    (window !== undefined &&
+      (!Number.isSafeInteger(window.startUs) ||
+        !Number.isSafeInteger(window.endUs) ||
+        window.startUs < 0 ||
+        window.endUs > durationUs ||
+        window.endUs <= window.startUs))
   )
     return undefined;
 
@@ -201,10 +222,15 @@ export function mapRemappedWaveformPeaks(
   const bucketWidthUs = sourceDurationUs / peaks.length;
   const bucketAt = (timeUs: number) =>
     (Math.max(0, Math.min(timeUs, sourceDurationUs)) * peaks.length) / sourceDurationUs;
-  const barAt = (timeUs: number) => Math.floor((timeUs * count) / durationUs);
-  const barStart = (index: number) => Math.ceil((index * durationUs) / count);
+  const windowStart = window?.startUs ?? 0;
+  const windowEnd = window?.endUs ?? durationUs;
+  const windowDuration = windowEnd - windowStart;
+  const barAt = (timeUs: number) => Math.floor(((timeUs - windowStart) * count) / windowDuration);
+  const barStart = (index: number) => windowStart + Math.ceil((index * windowDuration) / count);
 
   const addMotion = (startUs: number, endUs: number) => {
+    startUs = Math.max(startUs, windowStart);
+    endUs = Math.min(endUs, windowEnd);
     if (endUs <= startUs) return;
     const startSample = sample(startUs);
     const endSample = sample(endUs - 1);

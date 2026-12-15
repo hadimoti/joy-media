@@ -4367,11 +4367,20 @@ label {
   inset: 0;
   z-index: 0;
   display: flex;
-  align-items: center;
+  align-items: flex-end;
+  background: #242426;
   pointer-events: none;
   box-sizing: border-box;
   border-radius: inherit;
   overflow: hidden;
+}
+.timeline-clip-waveform-window {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  display: flex;
+  align-items: flex-end;
+  gap: 0;
 }
 .timeline-clip-waveform.is-placeholder::before {
   content: '';
@@ -4386,22 +4395,11 @@ label {
   align-items: flex-end;
   padding-inline: 2px;
 }
-/* A waveform is a whole clip's worth of pixels — far past the accent's size
-   budget (§1a). Bars are neutral; only the peaks earn amber. */
+/* Adjacent bars form the same bottom-aligned silhouette as the Assets preview. */
 .timeline-clip-wave-bar {
   flex: 1 1 0;
   min-width: 0;
-  border-radius: 1px;
-  background: var(--joy-text-secondary);
-  opacity: 0.55;
-}
-.timeline-clip-wave-bar.is-mid {
-  opacity: 0.4;
-  background: var(--joy-text-secondary);
-}
-.timeline-clip-wave-bar.is-peak {
-  opacity: 0.9;
-  background: var(--joy-accent);
+  background: #c4c4c7;
 }
 /* The audio of a video clip, drawn on A1 for display only: quieter than a real audio clip,
    no handles, never hit by the pointer. */
@@ -4472,6 +4470,15 @@ label {
   align-items: flex-start;
   padding-top: 0.15rem;
   background: transparent;
+}
+.timeline-clip--audio .timeline-clip-duration,
+.timeline-clip--voice .timeline-clip-duration {
+  color: #fff;
+  text-shadow: 0 1px 2px #242426, 0 0 2px #242426;
+}
+.timeline-clip--audio .timeline-clip-icon,
+.timeline-clip--voice .timeline-clip-icon {
+  filter: drop-shadow(0 1px 1px #242426);
 }
 .timeline-clip--text .timeline-clip-chrome,
 .timeline-clip--caption .timeline-clip-chrome,

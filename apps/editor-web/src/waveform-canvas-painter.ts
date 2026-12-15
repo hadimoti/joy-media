@@ -1,6 +1,6 @@
 import type { WaveformBucket } from '@joy-media/audio-core';
 export type WaveformPreview = readonly (readonly (WaveformBucket | undefined)[])[];
-/** Paints signed min/max in independent channels. Undefined buckets remain unpainted. */
+/** Paints the largest channel magnitude as a continuous, bottom-anchored silhouette. */
 export function paintWaveform(
   ctx: CanvasRenderingContext2D,
   preview: WaveformPreview,
@@ -21,21 +21,18 @@ export function paintWaveform(
     preview.length === 0
   )
     throw new RangeError('Invalid waveform canvas geometry');
-  const played = Math.min(1, Math.max(0, progress)) * width,
-    lane = height / preview.length;
+  const played = Math.min(1, Math.max(0, progress)) * width;
   ctx.save();
   ctx.beginPath();
   ctx.rect(0, 0, width, height);
   ctx.clip();
   try {
-    for (let channel = 0; channel < preview.length; channel++) {
-      const peaks = preview[channel]!;
-      const center = (channel + 0.5) * lane;
-      for (let i = 0; i < bars; i++) {
-        const from = Math.floor((i * peaks.length) / bars),
-          to = Math.ceil(((i + 1) * peaks.length) / bars);
-        let min = Infinity,
-          max = -Infinity;
+    for (let i = 0; i < bars; i++) {
+      let amplitude = 0;
+      let seen = false;
+      for (const peaks of preview) {
+        const from = Math.floor((i * peaks.length) / bars);
+        const to = Math.ceil(((i + 1) * peaks.length) / bars);
         for (let n = from; n < to; n++) {
           const peak = peaks[n];
           if (
@@ -44,27 +41,27 @@ export function paintWaveform(
             Number.isFinite(peak.max) &&
             peak.min <= peak.max
           ) {
-            min = Math.min(min, peak.min);
-            max = Math.max(max, peak.max);
+            seen = true;
+            amplitude = Math.max(amplitude, Math.abs(peak.min), Math.abs(peak.max));
           }
         }
-        if (min === Infinity) continue;
-        min = Math.max(-1, Math.min(1, min));
-        max = Math.max(-1, Math.min(1, max));
-        const x = (i * width) / bars,
-          w = width / bars - Math.min(1 / dpr, width / bars / 4);
-        const top = center - max * lane * 0.41,
-          bottom = center - min * lane * 0.41,
-          h = Math.max(1 / dpr, bottom - top);
-        const active = Math.max(0, Math.min(w, played - x));
-        if (active > 0) {
-          ctx.fillStyle = '#34d399';
-          ctx.fillRect(x, top, active, h);
-        }
-        if (w > active) {
-          ctx.fillStyle = '#60a5fa';
-          ctx.fillRect(x + active, top, w - active, h);
-        }
+      }
+      if (!seen) continue;
+      const boundary = (index: number) =>
+        Math.min(width, Math.round((index * width * dpr) / bars) / dpr);
+      const x = boundary(i);
+      const w = (i === bars - 1 ? width : boundary(i + 1)) - x;
+      if (w <= 0) continue;
+      const h = Math.min(height, Math.max(1 / dpr, Math.min(1, amplitude) * height));
+      const y = height - h;
+      const active = Math.max(0, Math.min(w, played - x));
+      if (active > 0) {
+        ctx.fillStyle = '#eeeeef';
+        ctx.fillRect(x, y, active, h);
+      }
+      if (w > active) {
+        ctx.fillStyle = '#c4c4c7';
+        ctx.fillRect(x + active, y, w - active, h);
       }
     }
   } finally {

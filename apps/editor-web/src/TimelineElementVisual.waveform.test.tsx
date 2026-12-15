@@ -134,3 +134,120 @@ it('shows a placeholder when decoded media has no measured source duration', asy
     vi.unstubAllGlobals();
   }
 });
+
+it('renders a dense visible region and moves the source window as a long clip scrolls', async () => {
+  waveformEvidence.duration = 600_000_000;
+  let observer!: IntersectionObserverCallback;
+  vi.stubGlobal(
+    'IntersectionObserver',
+    class {
+      constructor(callback: IntersectionObserverCallback) {
+        observer = callback;
+      }
+      observe() {}
+      disconnect() {}
+    },
+  );
+  let left = -3000;
+  const rect = (x: number, width: number) => ({
+    x,
+    y: 0,
+    left: x,
+    right: x + width,
+    top: 0,
+    bottom: 40,
+    width,
+    height: 40,
+    toJSON: () => ({}),
+  });
+  const original = Element.prototype.getBoundingClientRect;
+  vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+    if (this.classList.contains('timeline-clip-waveform')) return rect(left, 36_000);
+    if (this.classList.contains('test-timeline-viewport')) return rect(0, 800);
+    return original.call(this);
+  });
+  const viewport = document.createElement('div');
+  viewport.className = 'test-timeline-viewport';
+  viewport.style.overflowX = 'auto';
+  document.body.appendChild(viewport);
+  const root = createRoot(viewport);
+  try {
+    await act(async () =>
+      root.render(
+        <TimelineElementMedia
+          kind="audio"
+          widthPx={36_000}
+          pixelsPerSecond={60}
+          media={{ assetId: 'long', sourceInUs: 0, durationUs: 600_000_000 }}
+          loadAssetBlob={async () => new Blob(['synthetic'])}
+        />,
+      ),
+    );
+    await act(async () =>
+      observer([{ isIntersecting: true } as IntersectionObserverEntry], {} as IntersectionObserver),
+    );
+    await vi.waitFor(() =>
+      expect(viewport.querySelectorAll('.timeline-clip-wave-bar').length).toBeGreaterThan(300),
+    );
+    const strip = () => viewport.querySelector<HTMLElement>('.timeline-clip-waveform-window')!;
+    const heights = () =>
+      [...viewport.querySelectorAll<HTMLElement>('.timeline-clip-wave-bar')].map(
+        (e) => e.style.height,
+      );
+    expect(parseFloat(strip().style.left)).toBeCloseTo((2900 / 36000) * 100);
+    expect(parseFloat(strip().style.width)).toBeCloseTo((1000 / 36000) * 100);
+    const first = heights();
+    left = -27_000;
+    await act(async () => window.dispatchEvent(new Event('scroll')));
+    expect(parseFloat(strip().style.left)).toBeCloseTo((26900 / 36000) * 100);
+    expect(heights()).not.toEqual(first);
+  } finally {
+    await act(async () => root.unmount());
+    viewport.remove();
+    clearTimelineMediaCaches();
+    waveformEvidence.duration = 12;
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  }
+});
+
+it('renders at least 80 bars for a 144px six-second clip', async () => {
+  waveformEvidence.duration = 6_000_000;
+  let observer!: IntersectionObserverCallback;
+  vi.stubGlobal(
+    'IntersectionObserver',
+    class {
+      constructor(callback: IntersectionObserverCallback) {
+        observer = callback;
+      }
+      observe() {}
+      disconnect() {}
+    },
+  );
+  const host = document.createElement('div');
+  const root = createRoot(host);
+  try {
+    await act(async () =>
+      root.render(
+        <TimelineElementMedia
+          kind="audio"
+          widthPx={144}
+          pixelsPerSecond={24}
+          media={{ assetId: 'short-density', sourceInUs: 0, durationUs: 6_000_000 }}
+          loadAssetBlob={async () => new Blob(['synthetic'])}
+        />,
+      ),
+    );
+    await act(async () =>
+      observer([{ isIntersecting: true } as IntersectionObserverEntry], {} as IntersectionObserver),
+    );
+    await vi.waitFor(() =>
+      expect(host.querySelectorAll('.timeline-clip-wave-bar').length).toBeGreaterThanOrEqual(80),
+    );
+  } finally {
+    await act(async () => root.unmount());
+    clearTimelineMediaCaches();
+    waveformEvidence.duration = 12;
+    vi.unstubAllGlobals();
+  }
+});

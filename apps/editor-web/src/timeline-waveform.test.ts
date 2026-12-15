@@ -319,3 +319,25 @@ describe('shared playback sampling for waveform intervals', () => {
     ]);
   });
 });
+
+it('maps a visible window through ordinary and remapped playback without stretching the whole clip', () => {
+  const peaks = Array.from({ length: 12 }, (_, i) => peak(i / 12));
+  const media = { sourceInUs: 0, durationUs: 12 };
+  expect(aggregateTimelineWaveform(peaks, 12, media, 4, { startUs: 4, endUs: 8 })).toEqual(
+    peaks.slice(4, 8),
+  );
+  const curve: TimeRemapV2 = {
+    version: 2,
+    direction: 'reverse',
+    keyframes: [
+      { timeUs: 0, sourceTimeUs: 11, interpolation: 'linear' },
+      { timeUs: 11, sourceTimeUs: 0, interpolation: 'linear' },
+    ],
+  };
+  expect(
+    aggregateTimelineWaveform(peaks, 12, { ...media, timeRemap: curve, playbackRate: 7 }, 4, {
+      startUs: 4,
+      endUs: 8,
+    }),
+  ).toEqual([peaks[7], peaks[6], peaks[5], peaks[4]]);
+});
