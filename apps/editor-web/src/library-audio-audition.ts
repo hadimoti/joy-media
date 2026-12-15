@@ -4,6 +4,7 @@ export interface AuditionSource {
   readonly owner: symbol;
   readonly key: string;
   readonly duration?: number;
+  readOriginal?(signal: AbortSignal): Promise<Blob>;
   resolve(signal: AbortSignal): Promise<AuditionMedia>;
 }
 

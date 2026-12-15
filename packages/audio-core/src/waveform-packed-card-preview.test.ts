@@ -64,13 +64,21 @@ function reference(
       const firstSample = boundary(i);
       if (firstSample >= samples || firstSample >= boundary(i + 1)) continue;
       const offset = start + (channel * count + i) * 4;
-      const bin = Number((firstSample * BigInt(BINS)) / samples);
       const min = scale(view.getInt16(offset, true));
       const max = scale(view.getInt16(offset + 2, true));
-      const prev = bins[bin];
-      bins[bin] = prev
-        ? { min: Math.min(prev.min, min), max: Math.max(prev.max, max) }
-        : { min, max };
+      // Independent interval intersection, without integer division or rounding.
+      const end = boundary(i + 1);
+      for (let bin = 0; bin < BINS; bin++) {
+        if (
+          BigInt(bin) * samples >= end * BigInt(BINS) ||
+          BigInt(bin + 1) * samples <= firstSample * BigInt(BINS)
+        )
+          continue;
+        const prev = bins[bin];
+        bins[bin] = prev
+          ? { min: Math.min(prev.min, min), max: Math.max(prev.max, max) }
+          : { min, max };
+      }
     }
     return bins;
   });
@@ -84,10 +92,10 @@ function resign(bytes: Uint8Array): void {
 describe('checked packed waveform card projection', () => {
   it.each([
     [48_000, 188, 256],
-    [1001, 2002, 64],
-    [1001, 9009, 16],
-    [1001, 33_037, 4],
-    [3, 8, 64],
+    [1001, 2002, 256],
+    [1001, 9009, 64],
+    [1001, 33_037, 16],
+    [3, 8, 256],
     [0xffffffff, 7, 256],
   ])('matches both references for %i Hz, %i samples, %i buckets/s', (rate, frames, chosen) => {
     const { bytes, identity } = fixture(rate, frames);

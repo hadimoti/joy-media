@@ -101,8 +101,9 @@ export function AssetCardAudition({
         onPointerCancel={cancel}
         onLostPointerCapture={cancel}
       >
-        {libraryWitness ? (
+        {libraryWitness || source.readOriginal ? (
           <LibraryWaveform
+            original={source}
             libraryWitness={libraryWitness}
             assetId={assetId}
             playing={state?.phase === 'playing' || state?.phase === 'paused'}

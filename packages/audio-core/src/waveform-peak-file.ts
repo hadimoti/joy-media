@@ -282,16 +282,24 @@ export class WaveformPeakPyramidBuilder {
   }
 }
 
-function cardPreviewLevel(levels: readonly PeakLevelLayout[]): number {
+function validatePreviewBins(bins: number): void {
+  if (!Number.isSafeInteger(bins) || bins < 1 || bins > 4096)
+    throw new RangeError('Invalid waveform preview bin count');
+}
+
+function cardPreviewLevel(levels: readonly PeakLevelLayout[], bins: number): number {
   // Use the coarsest level with enough groups. Short sources use their finest level.
   let k = 0;
-  for (let n = 1; n < levels.length; n++) if (levels[n]!.count >= WAVEFORM_CARD_PREVIEW_BINS) k = n;
+  for (let n = 1; n < levels.length; n++) if (levels[n]!.count >= bins) k = n;
+  // One finer level improves time localization without unbounded extra scans.
+  if (k > 0 && levels[k - 1]!.count <= Math.max(4096, bins * 8)) return k - 1;
   return k;
 }
 
 function visitCardBuckets(
   identity: WaveformPeakIdentity,
   level: PeakLevelLayout,
+  bins: number,
   visit: (bucket: number, bin: number) => void,
 ): void {
   const sampleCount = BigInt(identity.sampleCount);
@@ -302,18 +310,22 @@ function visitCardBuckets(
       sampleBoundary(bucket + 1, level.rate, identity.sampleRate),
     );
     if (start >= stop) continue;
-    const bin = Number((BigInt(start) * BigInt(WAVEFORM_CARD_PREVIEW_BINS)) / sampleCount);
-    visit(bucket, bin);
+    const firstBin = Number((BigInt(start) * BigInt(bins)) / sampleCount);
+    const lastBin = Number((BigInt(stop) * BigInt(bins) + sampleCount - 1n) / sampleCount - 1n);
+    // Preserve extrema in each display interval intersecting this source bucket.
+    for (let bin = firstBin; bin <= lastBin; bin++) visit(bucket, bin);
   }
 }
 
 /** Derives display bins from the checked file. Slots with no source evidence are undefined. */
 export function deriveWaveformCardPreview(
   file: WaveformPeakFile,
+  bins = WAVEFORM_CARD_PREVIEW_BINS,
 ): readonly (readonly (WaveformBucket | undefined)[])[] {
+  validatePreviewBins(bins);
   const { identity } = file;
   const { levels } = peakFileLayout(identity);
-  const k = cardPreviewLevel(levels);
+  const k = cardPreviewLevel(levels, bins);
   const level = levels[k]!;
   const peaks = file.levels[k];
   if (
@@ -322,10 +334,8 @@ export function deriveWaveformCardPreview(
     peaks.channels.some((channel) => channel.length !== level.count)
   )
     fail();
-  const preview = peaks.channels.map(() =>
-    Array<WaveformBucket | undefined>(WAVEFORM_CARD_PREVIEW_BINS).fill(undefined),
-  );
-  visitCardBuckets(identity, level, (bucket, bin) => {
+  const preview = peaks.channels.map(() => Array<WaveformBucket | undefined>(bins).fill(undefined));
+  visitCardBuckets(identity, level, bins, (bucket, bin) => {
     for (let channel = 0; channel < identity.channels; channel++) {
       const p = peaks.channels[channel]![bucket]!;
       const current = preview[channel]![bin];
@@ -345,23 +355,25 @@ export function deriveWaveformCardPreview(
 export function derivePackedWaveformCardPreview(
   bytes: Uint8Array,
   expected: WaveformPeakIdentity,
+  bins = WAVEFORM_CARD_PREVIEW_BINS,
 ): readonly (readonly (WaveformBucket | undefined)[])[] {
+  validatePreviewBins(bins);
   const { identity, view, levels } = checkedPackedPeaks(bytes, expected);
-  const level = levels[cardPreviewLevel(levels)]!;
-  const size = identity.channels * WAVEFORM_CARD_PREVIEW_BINS;
+  const level = levels[cardPreviewLevel(levels, bins)]!;
+  const size = identity.channels * bins;
   const minimums = new Int16Array(size).fill(32767);
   const maximums = new Int16Array(size).fill(-32768);
-  visitCardBuckets(identity, level, (bucket, bin) => {
+  visitCardBuckets(identity, level, bins, (bucket, bin) => {
     for (let channel = 0; channel < identity.channels; channel++) {
       const offset = peakOffset(level, channel, bucket);
-      const index = channel * WAVEFORM_CARD_PREVIEW_BINS + bin;
+      const index = channel * bins + bin;
       minimums[index] = Math.min(minimums[index]!, view.getInt16(offset, true));
       maximums[index] = Math.max(maximums[index]!, view.getInt16(offset + 2, true));
     }
   });
   return Array.from({ length: identity.channels }, (_, channel) =>
-    Array.from({ length: WAVEFORM_CARD_PREVIEW_BINS }, (_, bin) => {
-      const index = channel * WAVEFORM_CARD_PREVIEW_BINS + bin;
+    Array.from({ length: bins }, (_, bin) => {
+      const index = channel * bins + bin;
       const min = minimums[index]!;
       const max = maximums[index]!;
       return min > max ? undefined : decodePair(min, max);

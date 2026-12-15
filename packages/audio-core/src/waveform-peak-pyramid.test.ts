@@ -138,7 +138,8 @@ describe('checked waveform peak pyramid', () => {
       decodeWaveformPeakFile(build(short, [Float32Array.of(1)], 1), short),
     );
     expect(previewShort[0]).toHaveLength(128);
-    expect(previewShort[0]!.filter((peak) => peak !== undefined)).toEqual([{ min: 1, max: 1 }]);
+    // One source sample spans the whole clip. Each display interval overlaps it.
+    expect(previewShort[0]).toEqual(Array.from({ length: 128 }, () => ({ min: 1, max: 1 })));
   });
 
   it('refuses gaps, overlap, unequal channel lengths, overruns, and incomplete files', () => {

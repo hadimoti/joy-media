@@ -2932,7 +2932,7 @@ export function AssetLibraryPanel({
                             ...(Number.isFinite(durationUs) && durationUs > 0
                               ? { duration: durationUs / 1_000_000 }
                               : {}),
-                            async resolve(signal) {
+                            async readOriginal(signal) {
                               signal.throwIfAborted();
                               const blob =
                                 libraryWitness !== undefined
@@ -2946,6 +2946,11 @@ export function AssetLibraryPanel({
                                   (await sha256OfBlob(blob, { signal })) !== asset.sha256)
                               )
                                 throw new Error('Audio original unavailable');
+                              signal.throwIfAborted();
+                              return blob;
+                            },
+                            async resolve(signal) {
+                              const blob = await this.readOriginal!(signal);
                               signal.throwIfAborted();
                               const url = URL.createObjectURL(blob);
                               return { url, revoke: () => revokeDetachedObjectUrl(url) };

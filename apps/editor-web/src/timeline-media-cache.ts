@@ -7,7 +7,7 @@ import type { TimelineMediaCacheScope } from './timeline-media-cache-scope.js';
 export { TimelineMediaCacheScope } from './timeline-media-cache-scope.js';
 
 const MAX_SOURCE_CACHE_BYTES = 8 * 1024 * 1024;
-const WAVEFORM_BUCKETS = 512;
+const MAX_SOURCE_PEAKS = 8192;
 
 const assetBlobs = new BoundedFrameStore<string, Blob>({
   maxEntries: 8,
@@ -283,11 +283,19 @@ export function getCachedWaveformPeaks(
   return subscribe(task, signal);
 }
 
-/** Decode source audio in chunks and retain only 512 real min/max peaks. */
 export async function decodeTimelineWaveform(
   blob: Blob,
   signal?: AbortSignal,
 ): Promise<readonly WaveformBucket[] | undefined> {
+  return (await decodeSourcePeaks(blob, false, signal))?.[0];
+}
+
+/** Cards retain independent channel extrema. Timeline bars combine extrema without summing PCM. */
+export async function decodeSourcePeaks(
+  blob: Blob,
+  separateChannels: boolean,
+  signal?: AbortSignal,
+): Promise<readonly (readonly WaveformBucket[])[] | undefined> {
   if (signal?.aborted) return undefined;
   const { ALL_FORMATS, AudioBufferSink, BlobSource, Input } = await import('mediabunny');
   const input = new Input({
@@ -313,22 +321,35 @@ export async function decodeTimelineWaveform(
       Math.abs(frames - nearest) <= 4 * Number.EPSILON * frames ? nearest : Math.ceil(frames);
     if (!Number.isSafeInteger(sampleCount) || sampleCount < 1) return undefined;
 
-    const peaks = new WaveformPeakAccumulator(sampleCount, WAVEFORM_BUCKETS);
+    const peaks: WaveformPeakAccumulator[] = [];
     const sink = new AudioBufferSink(track);
     let covered = 0;
     for await (const wrapped of sink.buffers(startTime, endTime)) {
       if (signal?.aborted) return undefined;
       const offset = Math.max(0, Math.round((wrapped.timestamp - startTime) * sampleRate));
-      if (wrapped.buffer.numberOfChannels < 1 || offset > covered) return undefined;
+      const channels = wrapped.buffer.numberOfChannels;
+      if (channels < 1 || channels > 32 || offset > covered) return undefined;
+      const lanes = separateChannels ? channels : 1;
+      if (!peaks.length) {
+        // Retain finer timing for trimmed clips while bounding each cached source.
+        const timelineBins = Math.min(
+          MAX_SOURCE_PEAKS,
+          Math.max(512, Math.ceil(durationSeconds * 128)),
+        );
+        const buckets = Math.min(sampleCount, separateChannels ? 80 : timelineBins);
+        for (let lane = 0; lane < lanes; lane++)
+          peaks.push(new WaveformPeakAccumulator(sampleCount, buckets));
+      }
+      if (peaks.length !== lanes) return undefined;
       const length = wrapped.buffer.length;
       if (!Number.isSafeInteger(length) || length < 1) return undefined;
       for (let channel = 0; channel < wrapped.buffer.numberOfChannels; channel += 1)
-        peaks.add(wrapped.buffer.getChannelData(channel), offset);
+        peaks[separateChannels ? channel : 0]!.add(wrapped.buffer.getChannelData(channel), offset);
       covered = Math.max(covered, offset + length);
     }
     if (signal?.aborted || covered < sampleCount) return undefined;
-    const finished = peaks.finish();
-    waveformSourceDurationUs.set(finished, Math.round(durationSeconds * 1_000_000));
+    const finished = peaks.map((lane) => lane.finish());
+    waveformSourceDurationUs.set(finished[0]!, Math.round(durationSeconds * 1_000_000));
     return finished;
   } finally {
     signal?.removeEventListener('abort', abort);

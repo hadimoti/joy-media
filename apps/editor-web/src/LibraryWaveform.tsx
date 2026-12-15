@@ -1,4 +1,6 @@
 import { paintWaveform } from './waveform-canvas-painter.js';
+import type { AuditionSource } from './library-audio-audition.js';
+import { decodeSourcePeaks } from './timeline-media-cache.js';
 import { useEffect, useRef, useState } from 'react';
 import {
   derivePackedWaveformCardPreview,
@@ -69,18 +71,21 @@ function releaseOwner(key: string) {
 /** Caller must rotate libraryWitness when its source generation changes. */
 export function LibraryWaveform({
   libraryWitness,
+  original,
   assetId,
   playing,
   progress = 0,
 }: {
-  readonly libraryWitness: string;
+  readonly libraryWitness: string | undefined;
+  readonly original?: AuditionSource;
   readonly assetId: string;
   readonly playing: boolean;
   readonly progress?: number;
 }) {
   return (
     <WitnessedWaveform
-      source={{ kind: 'library', libraryWitness, assetId }}
+      source={libraryWitness ? { kind: 'library', libraryWitness, assetId } : undefined}
+      original={original}
       playing={playing}
       progress={progress}
     />
@@ -113,17 +118,23 @@ export function ProjectWaveform({
 }
 function WitnessedWaveform({
   source,
+  original,
   expectedHash,
   playing,
   progress,
 }: {
-  readonly source: WaveformPeakSourceRequest;
+  readonly source: WaveformPeakSourceRequest | undefined;
+  readonly original?: AuditionSource | undefined;
   readonly expectedHash?: string;
   readonly playing: boolean;
   readonly progress: number;
 }) {
   const canvas = useRef<HTMLCanvasElement>(null);
-  const key = JSON.stringify([source, expectedHash]);
+  const key = JSON.stringify([source, expectedHash, original?.key]);
+  const reader = useRef(original?.readOriginal);
+  useEffect(() => {
+    reader.current = original?.readOriginal;
+  }, [original]);
   const [state, setState] = useState<{
     key: string;
     kind: 'pending' | 'ready' | 'silent' | Failure;
@@ -132,7 +143,11 @@ function WitnessedWaveform({
   useEffect(() => {
     const node = canvas.current;
     if (!node) return;
-    const [requestSource, hash] = JSON.parse(key) as [WaveformPeakSourceRequest, string | null];
+    const [requestSource, hash] = JSON.parse(key) as [
+      WaveformPeakSourceRequest | null,
+      string | null,
+    ];
+    const readOriginal = reader.current;
     let alive = true,
       visible = false,
       visibilityEpoch = 0,
@@ -154,8 +169,20 @@ function WitnessedWaveform({
           key,
           true,
           async (signal) => {
-            const result = await requestDesktopWaveformPeaks(requestSource, signal);
+            const result =
+              requestSource && (await requestDesktopWaveformPeaks(requestSource, signal));
             if (signal.aborted) return { kind: 'cancelled' } as const;
+            // Only unsupported formats or browser originals can bypass the packed WAV path.
+            // A stale or missing desktop source must never fall back to another generation.
+            if (readOriginal && (!result || result.kind === 'unsupported')) {
+              const blob = await readOriginal(signal);
+              const preview = await decodeSourcePeaks(blob, true, signal);
+              if (signal.aborted) return { kind: 'cancelled' } as const;
+              if (!preview) return { kind: 'unsupported' } as const;
+              const kind = previewKind(preview);
+              return kind === 'unavailable' ? { kind } : { kind, preview };
+            }
+            if (!requestSource || !result) return { kind: 'unavailable' } as const;
             if (result.kind !== 'ready') return { kind: result.kind };
             if (
               requestSource.kind === 'library'
@@ -163,7 +190,7 @@ function WitnessedWaveform({
                 : hash !== result.identity.sha256
             )
               return { kind: 'stale' } as const;
-            const preview = derivePackedWaveformCardPreview(result.bytes, result.identity);
+            const preview = derivePackedWaveformCardPreview(result.bytes, result.identity, 80);
             const kind = previewKind(preview);
             return kind === 'unavailable' ? { kind } : { kind, preview };
           },

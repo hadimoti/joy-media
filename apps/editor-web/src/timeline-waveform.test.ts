@@ -1,6 +1,7 @@
 import type { TimeRemapV2 } from '@joy-media/project-schema';
 import { describe, expect, it } from 'vitest';
 import {
+  aggregateTimelineWaveform,
   fineWaveformIntervals,
   mapRemappedWaveformPeaks,
   MAX_TIMELINE_WAVEFORM_BARS,
@@ -130,5 +131,41 @@ describe('remapped waveform source peaks', () => {
     expect(
       mapRemappedWaveformPeaks(peaks, 12, remap, 8, MAX_TIMELINE_WAVEFORM_BARS + 1),
     ).toBeUndefined();
+  });
+});
+
+describe('ordinary waveform interval aggregation', () => {
+  it('retains a short impulse between sample points when downsampling', () => {
+    const peaks = Array.from({ length: 16 }, (_, i) => peak(i === 3 ? 1 : 0));
+    expect(aggregateTimelineWaveform(peaks, 16, { sourceInUs: 0, durationUs: 16 }, 4)).toEqual([
+      peak(1),
+      peak(0),
+      peak(0),
+      peak(0),
+    ]);
+  });
+  it('respects trim, speed, reverse and source bounds', () => {
+    const peaks = Array.from({ length: 8 }, (_, i) => peak(i / 10));
+    expect(
+      aggregateTimelineWaveform(peaks, 8, { sourceInUs: 2, durationUs: 2, playbackRate: 2 }, 2),
+    ).toEqual([peak(0.3), peak(0.5)]);
+    expect(
+      aggregateTimelineWaveform(
+        peaks,
+        8,
+        { sourceInUs: 6, durationUs: 2, playbackRate: 2, reversed: true },
+        2,
+      ),
+    ).toEqual([peak(0.5), peak(0.3)]);
+    expect(aggregateTimelineWaveform(peaks, 8, { sourceInUs: 7, durationUs: 3 }, 3)).toEqual([
+      peak(0.7),
+      undefined,
+      undefined,
+    ]);
+  });
+  it('preserves silence and handles bars narrower than source buckets', () => {
+    expect(
+      aggregateTimelineWaveform([peak(0), peak(1)], 2, { sourceInUs: 0, durationUs: 2 }, 4),
+    ).toEqual([peak(0), peak(0), peak(1), peak(1)]);
   });
 });

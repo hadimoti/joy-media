@@ -8,6 +8,52 @@ import {
 
 export const MAX_TIMELINE_WAVEFORM_BARS = 512;
 
+/** Aggregate every source bucket intersecting each displayed output interval. */
+export function aggregateTimelineWaveform(
+  peaks: readonly WaveformBucket[],
+  sourceDurationUs: number | undefined,
+  media:
+    | {
+        readonly sourceInUs: number;
+        readonly durationUs: number;
+        readonly playbackRate?: number;
+        readonly reversed?: boolean;
+      }
+    | undefined,
+  count: number,
+): readonly (WaveformBucket | undefined)[] | undefined {
+  if (
+    !peaks.length ||
+    !Number.isSafeInteger(count) ||
+    count < 1 ||
+    count > MAX_TIMELINE_WAVEFORM_BARS
+  )
+    return undefined;
+  const known =
+    sourceDurationUs !== undefined && Number.isFinite(sourceDurationUs) && sourceDurationUs > 0;
+  const duration = known ? sourceDurationUs : peaks.length;
+  const start = known && media ? media.sourceInUs : 0;
+  const span = known && media ? media.durationUs * (media.playbackRate ?? 1) : duration;
+  if (!Number.isFinite(start) || !Number.isFinite(span) || span <= 0) return undefined;
+  const direction = known && media?.reversed ? -1 : 1;
+  return Array.from({ length: count }, (_, bar) => {
+    const a = start + (direction * span * bar) / count;
+    const b = start + (direction * span * (bar + 1)) / count;
+    const lo = Math.max(0, Math.min(a, b));
+    const hi = Math.min(duration, Math.max(a, b));
+    if (hi <= lo) return undefined;
+    const first = Math.max(0, Math.floor((lo * peaks.length) / duration));
+    const after = Math.min(peaks.length, Math.ceil((hi * peaks.length) / duration));
+    let min = Infinity,
+      max = -Infinity;
+    for (let i = first; i < after; i++) {
+      min = Math.min(min, peaks[i]!.min);
+      max = Math.max(max, peaks[i]!.max);
+    }
+    return min === Infinity ? undefined : { min, max };
+  });
+}
+
 export interface FineWaveformInterval {
   readonly startUs: number;
   readonly endUs: number;

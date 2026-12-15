@@ -33,11 +33,14 @@ import {
 } from './timeline-media-cache.js';
 import {
   scheduleFilmstripFrameTimes,
-  sliceWaveformPeaks,
   visibleFilmstripTiles,
   type TimelineElementMediaSource,
 } from './timeline-media.js';
-import { mapRemappedWaveformPeaks, MAX_TIMELINE_WAVEFORM_BARS } from './timeline-waveform.js';
+import {
+  aggregateTimelineWaveform,
+  mapRemappedWaveformPeaks,
+  MAX_TIMELINE_WAVEFORM_BARS,
+} from './timeline-waveform.js';
 
 function waveformBarCount(widthPx: number, pixelsPerSecond: number): number {
   const barPitchPx = Math.max(1.25, Math.min(8, 140 / Math.max(5, pixelsPerSecond)));
@@ -133,11 +136,7 @@ function Waveform({
         media.durationUs,
         count,
       );
-    const sliced = media === undefined ? peaks : sliceWaveformPeaks(peaks, sourceDurationUs, media);
-    return Array.from(
-      { length: count },
-      (_, index) => sliced[Math.floor((index * sliced.length) / count)],
-    );
+    return aggregateTimelineWaveform(peaks, sourceDurationUs, media, count);
   }, [count, frozen, media, peaks]);
 
   if (bars === undefined) {
@@ -158,7 +157,7 @@ function Waveform({
           <span
             key={index}
             className={`timeline-clip-wave-bar ${tone}`.trim()}
-            style={{ height: `${Math.max(1, Math.round(level * 100))}%` }}
+            style={{ height: `${Math.round(level * 100)}%` }}
           />
         );
       })}

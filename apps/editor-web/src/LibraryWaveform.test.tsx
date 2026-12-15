@@ -2,7 +2,8 @@
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { it, expect, vi } from 'vitest';
-const api = vi.hoisted(() => ({ request: vi.fn(), derive: vi.fn() }));
+const api = vi.hoisted(() => ({ request: vi.fn(), derive: vi.fn(), decode: vi.fn() }));
+vi.mock('./timeline-media-cache.js', () => ({ decodeSourcePeaks: api.decode }));
 vi.mock('./desktop-client.js', () => ({
   requestDesktopWaveformPeaks: api.request,
 }));
@@ -141,6 +142,48 @@ it('distinguishes measured silence from nonzero waveform', async () => {
     });
     expect(node.querySelector('canvas')?.dataset.waveformState).toBe('silent');
     expect(node.querySelector('canvas')?.getAttribute('aria-label')).toBe('Silent audio waveform');
+  } finally {
+    await act(async () => root.unmount());
+    node.remove();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  }
+});
+
+it('decodes verified originals for browser and unsupported assets, never for a stale source', async () => {
+  vi.stubGlobal('IntersectionObserver', undefined);
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
+  const node = document.createElement('div');
+  document.body.append(node);
+  const root = createRoot(node);
+  const blob = new Blob(['audio']);
+  const readOriginal = vi.fn().mockResolvedValue(blob);
+  const original = { key: 'verified', owner: Symbol(), resolve: vi.fn(), readOriginal };
+  api.decode.mockResolvedValue([[{ min: -0.5, max: 0.75 }]]);
+  api.request
+    .mockReset()
+    .mockResolvedValueOnce({ kind: 'unsupported' })
+    .mockResolvedValueOnce({ kind: 'stale' });
+  try {
+    for (const libraryWitness of [undefined, 'compressed', 'changed']) {
+      await act(async () =>
+        root.render(
+          <LibraryWaveform
+            libraryWitness={libraryWitness}
+            assetId="a"
+            playing={false}
+            original={original}
+          />,
+        ),
+      );
+      expect(node.querySelector('canvas')?.dataset.waveformState).toBe(
+        libraryWitness === 'changed' ? 'stale' : 'ready',
+      );
+    }
+    expect(api.request).toHaveBeenCalledTimes(2);
+    expect(readOriginal).toHaveBeenCalledTimes(2);
+    expect(api.decode).toHaveBeenCalledTimes(2);
+    expect(api.decode).toHaveBeenCalledWith(blob, true, expect.any(AbortSignal));
   } finally {
     await act(async () => root.unmount());
     node.remove();

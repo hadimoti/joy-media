@@ -58,7 +58,7 @@ it('paints from the curve after a same-asset edit and does not read media for a 
     await act(async () => {
       observer([{ isIntersecting: true } as IntersectionObserverEntry], {} as IntersectionObserver);
     });
-    expect(painted()).toEqual(Array(8).fill('1%'));
+    expect(painted()).toEqual(Array(8).fill('0%'));
     expect(load).not.toHaveBeenCalled();
 
     await act(async () =>
