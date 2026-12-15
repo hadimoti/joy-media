@@ -370,6 +370,7 @@ function buildLanes(
           : {
               media: {
                 assetId: clip.assetId,
+                mappingClip: clip,
                 sourceInUs: clip.sourceInUs,
                 durationUs: clip.durationUs,
                 ...(clip.playbackRate === undefined ? {} : { playbackRate: clip.playbackRate }),

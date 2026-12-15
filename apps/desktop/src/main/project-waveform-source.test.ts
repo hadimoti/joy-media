@@ -20,7 +20,7 @@ const request = { projectId: 'project', projectAssetId: 'asset', revision: 'r1' 
 const token = 'ab'.repeat(24);
 function fixture() {
   const folder = {
-    openSavedOriginal: vi.fn(async () => ({
+    openSavedOriginalForWaveform: vi.fn(async () => ({
       kind: 'opened',
       token,
       projectId: request.projectId,
@@ -29,7 +29,7 @@ function fixture() {
       sha256,
       bytes: bytes.length,
     })),
-    checkSavedOriginalLive: vi.fn(async () => ({ kind: 'current', revision: 'r1' })),
+    checkSavedOriginalLive: vi.fn(async () => ({ kind: 'current' as const, revision: 'r1' })),
     releaseSavedOriginal: vi.fn(async () => undefined),
     serveSavedOriginal: vi.fn(
       async () =>
@@ -55,6 +55,17 @@ function resolver(folder: ReturnType<typeof fixture>, root: string) {
 }
 
 describe('project waveform source lease', () => {
+  it('passes through typed missing and stale saved-source outcomes without a lease', async () => {
+    const root = await directory();
+    for (const kind of ['stale', 'missing'] as const) {
+      const folder = { ...fixture(), openSavedOriginalForWaveform: vi.fn(async () => ({ kind })) };
+      const resolve = createProjectWaveformResolver(folder, root);
+      expect(await resolve(request, new AbortController().signal)).toEqual({ kind });
+      expect(folder.serveSavedOriginal).not.toHaveBeenCalled();
+      expect(folder.releaseSavedOriginal).not.toHaveBeenCalled();
+    }
+  });
+
   it('streams verified blocks to a private file and retains the lease until release', async () => {
     const root = await directory();
     const folder = fixture();

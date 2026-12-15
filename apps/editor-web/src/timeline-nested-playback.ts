@@ -38,6 +38,11 @@ export interface RootTimelineVideoClip extends VideoClip {
   readonly isTrackHidden?: true;
 }
 
+/** Original curve time at the beginning of a projected nested occurrence. */
+export function projectedTimeRemapOffsetUs(clip: VideoClip): number {
+  return (clip as RootTimelineVideoClip)[remapOrigin]?.offsetUs ?? 0;
+}
+
 export function hasProjectedTimeRemap(clip: VideoClip): boolean {
   return remapOrigin in clip;
 }

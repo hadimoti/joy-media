@@ -1068,6 +1068,14 @@ export function createProjectFolderControl(client: ProjectFolderWorkerClient) {
         ? Promise.resolve({ kind: 'unavailable' })
         : savedOriginals.open(projectId, request);
     },
+    openSavedOriginalForWaveform(
+      projectId: string,
+      request: SavedOriginalRequest,
+    ): Promise<unknown> {
+      return stopped || recoveryClosing || closingProjects.has(projectId)
+        ? Promise.resolve({ kind: 'unavailable' })
+        : savedOriginals.open(projectId, request, true);
+    },
     /** Main-process only; staged bytes remain provisional until the caller verifies its held descriptor. */
     copySavedOriginalForSpeech(
       projectId: string,

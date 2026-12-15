@@ -7,7 +7,10 @@ import type { WaveformSourceResolution } from './waveform-peak-ipc.js';
 
 type SavedSources = Pick<
   ReturnType<typeof createProjectFolderControl>,
-  'openSavedOriginal' | 'checkSavedOriginalLive' | 'releaseSavedOriginal' | 'serveSavedOriginal'
+  | 'openSavedOriginalForWaveform'
+  | 'checkSavedOriginalLive'
+  | 'releaseSavedOriginal'
+  | 'serveSavedOriginal'
 >;
 interface ProjectRequest {
   readonly projectId: string;
@@ -22,9 +25,13 @@ export function createProjectWaveformResolver(folder: SavedSources, tempRoot: st
     signal: AbortSignal,
   ): Promise<WaveformSourceResolution> => {
     signal.throwIfAborted();
-    const opened = await folder.openSavedOriginal(projectId, { assetId: projectAssetId, revision });
+    const opened = await folder.openSavedOriginalForWaveform(projectId, {
+      assetId: projectAssetId,
+      revision,
+    });
     if (!opened || typeof opened !== 'object' || !('kind' in opened))
       return { kind: 'unavailable' };
+    if (opened.kind === 'stale' || opened.kind === 'missing') return { kind: opened.kind };
     if (opened.kind === 'busy') return { kind: 'busy' };
     if (opened.kind === 'unsupported-size') return { kind: 'unsupported' };
     if (

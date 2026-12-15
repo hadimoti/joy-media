@@ -1,4 +1,5 @@
 import { sourceTimeAtVideoClipTime, type VideoClip } from '@joy-media/project-schema';
+import { sourceTimeAtRootTimelineRemap } from './timeline-nested-playback.js';
 
 const MAX_FILMSTRIP_FRAMES = 24;
 /** A filmstrip tile is a small picture: 26 px wide and 2 px apart (the 28 px frame spacing), after the kind icon. */
@@ -24,6 +25,8 @@ export interface FilmstripScheduleOptions {
   readonly playbackRate?: number;
   readonly reversed?: boolean;
   readonly timeRemap?: VideoClip['timeRemap'];
+  /** Preserves nested occurrence metadata when available. */
+  readonly mappingClip?: VideoClip;
 }
 
 export interface TimelineElementMediaSource extends Omit<
@@ -31,6 +34,25 @@ export interface TimelineElementMediaSource extends Omit<
   'pixelsPerSecond'
 > {
   readonly assetId: string;
+}
+
+/** Resolve a local output sample using the playback sampler, including nested occurrences. */
+export function sampleTimelineMediaSource(
+  media: Omit<FilmstripScheduleOptions, 'pixelsPerSecond'>,
+  localUs: number,
+): number {
+  if (media.mappingClip !== undefined)
+    return sourceTimeAtRootTimelineRemap(media.mappingClip, media.mappingClip.startUs + localUs);
+  return sourceTimeAtVideoClipTime(
+    {
+      startUs: 0,
+      sourceInUs: media.sourceInUs,
+      ...(media.playbackRate === undefined ? {} : { playbackRate: media.playbackRate }),
+      ...(media.reversed === undefined ? {} : { reversed: media.reversed }),
+      ...(media.timeRemap === undefined ? {} : { timeRemap: media.timeRemap }),
+    },
+    localUs,
+  );
 }
 
 /** Convert the center of each whole tile to the same integer time used for timeline seeks. */
@@ -42,6 +64,7 @@ export function scheduleFilmstripFrameTimes(
     playbackRate = 1,
     reversed = false,
     timeRemap,
+    mappingClip,
   }: FilmstripScheduleOptions,
   tileCount = visibleFilmstripTiles((durationUs * pixelsPerSecond) / 1_000_000),
   borderPx = CLIP_BORDER_PX,
@@ -66,12 +89,14 @@ export function scheduleFilmstripFrameTimes(
     playbackRate,
     reversed,
     ...(timeRemap === undefined ? {} : { timeRemap }),
+    ...(mappingClip === undefined ? {} : { mappingClip }),
+    durationUs,
   };
   return Array.from({ length: count }, (_, index) => {
     const centerPx =
       borderPx + FILMSTRIP_LEAD_PX + FILMSTRIP_TILE_PX / 2 + index * FILMSTRIP_PITCH_PX;
     const localUs = Math.min(durationUs - 1, Math.round((centerPx / pixelsPerSecond) * 1_000_000));
-    return Math.max(0, sourceTimeAtVideoClipTime(mapping, localUs));
+    return Math.max(0, sampleTimelineMediaSource(mapping, localUs));
   });
 }
 

@@ -135,6 +135,7 @@ function Waveform({
         media.timeRemap,
         media.durationUs,
         count,
+        media,
       );
     return aggregateTimelineWaveform(peaks, sourceDurationUs, media, count);
   }, [count, frozen, media, peaks]);

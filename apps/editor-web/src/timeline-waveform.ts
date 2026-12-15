@@ -5,6 +5,8 @@ import {
   type TimeRemapV2,
   validateTimeRemap,
 } from '@joy-media/project-schema';
+import { sampleTimelineMediaSource, type TimelineElementMediaSource } from './timeline-media.js';
+import { projectedTimeRemapOffsetUs } from './timeline-nested-playback.js';
 
 export const MAX_TIMELINE_WAVEFORM_BARS = 512;
 
@@ -128,6 +130,7 @@ export function mapRemappedWaveformPeaks(
   remap: TimeRemapV2,
   durationUs: number,
   count: number,
+  media?: TimelineElementMediaSource,
 ): readonly (WaveformBucket | undefined)[] | undefined {
   if (
     sourceDurationUs === undefined ||
@@ -144,6 +147,12 @@ export function mapRemappedWaveformPeaks(
   )
     return undefined;
 
+  const offsetUs =
+    media?.mappingClip === undefined ? 0 : projectedTimeRemapOffsetUs(media.mappingClip);
+  const sample = (localUs: number) =>
+    media === undefined
+      ? sampleTimelineMediaSource({ sourceInUs: 0, durationUs, timeRemap: remap }, localUs)
+      : sampleTimelineMediaSource(media, localUs);
   const bars: (WaveformBucket | undefined)[] = Array(count).fill(undefined);
   const bucketWidthUs = sourceDurationUs / peaks.length;
   const bucketAt = (timeUs: number) =>
@@ -153,8 +162,8 @@ export function mapRemappedWaveformPeaks(
 
   const addMotion = (startUs: number, endUs: number) => {
     if (endUs <= startUs) return;
-    const startSample = sampleTimeRemap(remap, startUs);
-    const endSample = sampleTimeRemap(remap, endUs - 1);
+    const startSample = sample(startUs);
+    const endSample = sample(endUs - 1);
     const firstSafeBucket = Math.max(0, Math.ceil(bucketAt(Math.min(startSample, endSample))));
     const afterSafeBucket = Math.min(
       peaks.length,
@@ -167,8 +176,8 @@ export function mapRemappedWaveformPeaks(
       const firstUs = Math.max(startUs, barStart(bar));
       const lastUs = Math.min(endUs, barStart(bar + 1)) - 1;
       if (firstUs > lastUs) continue;
-      const firstSample = sampleTimeRemap(remap, firstUs);
-      const lastSample = sampleTimeRemap(remap, lastUs);
+      const firstSample = sample(firstUs);
+      const lastSample = sample(lastUs);
       const firstBucket = Math.max(
         firstSafeBucket,
         Math.floor(bucketAt(Math.min(firstSample, lastSample))),
@@ -194,7 +203,9 @@ export function mapRemappedWaveformPeaks(
     const left = keys[i - 1]!;
     const right = keys[i]!;
     // A legacy hold wins at its right knot. Any new source begins one microsecond later.
-    const startUs = i === 1 ? 0 : left.timeUs + 1;
+    const startUs = Math.max(0, (i === 1 ? 0 : left.timeUs + 1) - offsetUs);
+    const endUs = Math.min(durationUs, right.timeUs + 1 - offsetUs);
+    if (endUs <= startUs) continue;
     const distance = Math.abs(right.sourceTimeUs - left.sourceTimeUs);
     // Extremely steep legacy segments can skip entire bins even without a hold.
     const maxStepUs = Math.ceil(distance / (right.timeUs - left.timeUs));
@@ -206,6 +217,6 @@ export function mapRemappedWaveformPeaks(
     }
   }
   if (motionStart !== undefined)
-    addMotion(motionStart, Math.min(keys[keys.length - 1]!.timeUs + 1, durationUs));
+    addMotion(motionStart, Math.min(keys[keys.length - 1]!.timeUs + 1 - offsetUs, durationUs));
   return bars;
 }

@@ -1,5 +1,5 @@
 import type { VideoClip } from '@joy-media/project-schema';
-import { sourceTimeAtRootTimelineRemap } from './timeline-nested-playback.js';
+import { sampleTimelineMediaSource } from './timeline-media.js';
 
 export interface FilmstripSourceIdentity {
   readonly sha256: string;
@@ -106,7 +106,7 @@ export function planClipFilmstripTiles(
       clip.durationUs - 1,
       Math.max(0, Math.floor((center / clipWidthPx) * clip.durationUs)),
     );
-    const sourceUs = sourceTimeAtRootTimelineRemap(clip, clip.startUs + localUs);
+    const sourceUs = sampleTimelineMediaSource({ ...clip, mappingClip: clip }, localUs);
     if (!Number.isSafeInteger(sourceUs) || sourceUs < 0 || sourceUs >= identity.durationUs)
       throw new RangeError('Filmstrip source outside verified duration');
     let low = 0,

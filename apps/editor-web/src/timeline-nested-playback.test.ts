@@ -9,10 +9,13 @@ import {
 } from '@joy-media/test-fixtures';
 import {
   flattenRootTimelineVideoClips,
+  flattenRootTimelineVideoClipsForFrameSampling,
   rootTimelineVideoClipAt,
   timelineClipOccurrencesAt,
   withFlattenedRootTimeline,
 } from './timeline-nested-playback.js';
+import { sampleTimelineMediaSource } from './timeline-media.js';
+import { mapRemappedWaveformPeaks } from './timeline-waveform.js';
 import { playbackStartAtOrAfter, playbackTargetAfterClip } from './timeline-playback.js';
 import { collectTimelineSnapAnchors, snapTimelineTimeUs } from './timeline-snapping.js';
 import { applyRecordedTransaction } from '@joy-media/commands';
@@ -57,6 +60,29 @@ describe('nested timeline playback projection', () => {
       ...root,
       compositions: { ...root.compositions, ...childProject.compositions },
     };
+    const projected = flattenRootTimelineVideoClipsForFrameSampling(project)[0]!;
+    const media = {
+      assetId: projected.assetId,
+      sourceInUs: projected.sourceInUs,
+      durationUs: projected.durationUs,
+      timeRemap: projected.timeRemap!,
+      mappingClip: projected,
+    };
+    for (const local of [0, 1_000_000, 3_000_000, 3_999_999])
+      expect(sampleTimelineMediaSource(media, local)).toBe(
+        sourceTimeAtVideoClipTime(leaf, 2_000_000 + local),
+      );
+    const peaks = Array.from({ length: 100 }, (_, i) => ({ min: -i / 100, max: i / 100 }));
+    const full = mapRemappedWaveformPeaks(peaks, 10_000_000, leaf.timeRemap!, 10_000_000, 10)!;
+    const clipped = mapRemappedWaveformPeaks(
+      peaks,
+      10_000_000,
+      leaf.timeRemap!,
+      4_000_000,
+      4,
+      media,
+    )!;
+    expect(clipped).toEqual(full.slice(2, 6));
     expect(validateSpikeProject(project)).toEqual([]);
     expect(sourceTimeAtVideoClipTime(leaf, 2_000_000)).toBe(2_200_000);
     expect(() => flattenRootTimelineVideoClips(project)).toThrow(/clipped time remap.*remapped/i);

@@ -528,6 +528,7 @@ function TimelineClip({
         ? undefined
         : {
             assetId: clip.assetId,
+            mappingClip: clip,
             sourceInUs: clip.sourceInUs,
             durationUs: clip.durationUs,
             ...(clip.playbackRate === undefined ? {} : { playbackRate: clip.playbackRate }),
