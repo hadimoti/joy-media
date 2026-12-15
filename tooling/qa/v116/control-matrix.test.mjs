@@ -3,6 +3,7 @@ import test from 'node:test';
 import { reconcileMatrix } from './control-matrix.mjs';
 import { inspectSource } from './inventory.mjs';
 import { isSourceAction } from './control-source-evidence.mjs';
+import { TRACK_JOURNAL_VARIANT } from './control-track-journal.mjs';
 import { readFileSync } from 'node:fs';
 import {
   evidenceDigest,
@@ -161,6 +162,99 @@ function fixture() {
     observations: [],
   };
 }
+
+test('requires a new typed track command, recovered change and Undo before crediting a document case', () => {
+  const input = fixture();
+  const path = 'apps/editor-web/src/TimelinePanel.tsx';
+  const [row] = inspectSource(
+    path,
+    readFileSync(new URL(`../../../${path}`, import.meta.url), 'utf8'),
+  ).filter(({ props }) => props?.onClick === "{() => toggle(track.id, 'locked')}");
+  const target = 'timeline.setTrackLocked';
+  const action = `document-command/${target}`;
+  const observed = { command: target, restored: true };
+  input.inventory.rows = [row];
+  input.catalog.rows = [{ id: action, target, category: 'document-command' }];
+  Object.assign(input.expected[0], {
+    action,
+    variant: TRACK_JOURNAL_VARIANT,
+    expected: observed,
+    sourceRefs: [row.id],
+  });
+  const tracks = [
+    { id: 'track-0', enabled: true },
+    { id: 'track-1', enabled: true },
+  ];
+  input.observations.push({
+    id: 'open-a',
+    status: 'passed',
+    witnessVersion: 2,
+    observed,
+    witnesses: [
+      {
+        source: row.id,
+        domSource: row.id,
+        match: 'semantic-action',
+        handler: 'onClick',
+        trusted: true,
+        name: 'Lock V2',
+        timelineTrackId: 'track-0',
+      },
+    ],
+    documentCommandJournal: {
+      projectId: 'golden-social-edit',
+      before: { revision: 4, tracks },
+      after: { revision: 5, tracks: [{ ...tracks[0], locked: true }, tracks[1]] },
+      undo: { revision: 6, tracks },
+      transactions: [
+        {
+          revision: 5,
+          checksum: 'a2b81da5',
+          payload: {
+            commands: [
+              {
+                type: target,
+                payload: { compositionId: 'root', trackId: 'track-0', locked: true },
+              },
+            ],
+          },
+        },
+      ],
+    },
+  });
+  assert.equal(reconcileMatrix(input).counts.passed, 1);
+  assert.equal(reconcileMatrix(input).complete, false);
+  for (const change of [
+    ({ documentCommandJournal: journal }) => {
+      journal.transactions[0].revision = 4;
+    },
+    ({ documentCommandJournal: journal }) => {
+      journal.transactions[0].payload.commands[0].type = 'timeline.setTrackMuted';
+    },
+    ({ documentCommandJournal: journal }) => {
+      journal.transactions[0].payload.commands[0].payload.trackId = 'track-1';
+    },
+    ({ documentCommandJournal: journal }) => {
+      journal.after.tracks[0].locked = false;
+    },
+    ({ documentCommandJournal: journal }) => {
+      journal.undo.tracks = journal.after.tracks;
+    },
+    ({ witnesses }) => {
+      witnesses[0].timelineTrackId = 'track-1';
+    },
+    ({ witnesses }) => {
+      witnesses[0].trusted = false;
+    },
+    (result) => {
+      delete result.documentCommandJournal;
+    },
+  ]) {
+    const changed = structuredClone(input);
+    change(changed.observations[0]);
+    assert.throws(() => reconcileMatrix(changed));
+  }
+});
 
 test('expands template anchors and loop context without crediting a label as an exercised control', () => {
   const input = fixture();

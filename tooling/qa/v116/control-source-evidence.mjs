@@ -147,6 +147,49 @@ export const TIMELINE_CLIP_COMMAND_LABELS = Object.freeze({
   'clip.setRate': 'Set playback rate…',
 });
 
+export const TRACK_DOCUMENT_COMMANDS = Object.freeze({
+  'timeline.setTrackLocked': { button: 'Lock', field: 'locked', value: true },
+  'timeline.setTrackMuted': { button: 'Mute', field: 'muted', value: true },
+  'timeline.setTrackSolo': { button: 'Solo', field: 'solo', value: true },
+  'property.setTrackEnabled': { button: 'Hide', field: 'enabled', value: false },
+  'timeline.setTrackLabelColor': { button: 'Forest', field: 'labelColor', value: 'forest' },
+  'timeline.addTrack': { button: 'Add track' },
+});
+
+function isTrackDocumentControl(type, row, trace) {
+  const command = TRACK_DOCUMENT_COMMANDS[type];
+  if (!command || row.tag !== 'button' || trace.handler !== 'onClick') return false;
+  const panel = 'apps/editor-web/src/TimelinePanel.tsx';
+  if (type === 'timeline.setTrackLabelColor')
+    return (
+      row.path === 'apps/editor-web/src/TimelineTrackColorMenu.tsx' &&
+      row.iterators?.includes('TRACK_LABEL_COLORS.map') &&
+      trace.role === 'menuitemradio' &&
+      trace.name === command.button
+    );
+  if (type === 'timeline.addTrack')
+    return (
+      row.path === panel &&
+      row.props?.onClick === "{() => addTrack('visual')}" &&
+      trace.name === command.button
+    );
+  if (
+    trace.timelineTrackId !== 'track-0' ||
+    !new RegExp(`^${command.button} V[1-9]\\d*$`, 'u').test(trace.name)
+  )
+    return false;
+  if (type === 'property.setTrackEnabled')
+    return (
+      row.path === 'apps/editor-web/src/TimelineTrackVisibilityButton.tsx' &&
+      row.props?.onClick === '{() => onToggle(!visible)}'
+    );
+  return (
+    row.path === panel &&
+    row.iterators?.includes('visible.map') &&
+    row.props?.onClick === `{() => toggle(track.id, '${command.field}')}`
+  );
+}
+
 export function isSourceAction(registration, row, trace, variant) {
   if (
     row?.kind !== 'jsx' ||
@@ -168,6 +211,10 @@ export function isSourceAction(registration, row, trace, variant) {
       ? 'Joy Code'
       : registration.menu?.replace(/^./u, (initial) => initial.toUpperCase());
   switch (registration.category) {
+    case 'document-command':
+      return (
+        variant === 'track-journal-undo' && isTrackDocumentControl(registration.target, row, trace)
+      );
     case 'timeline-command':
       return (
         row.path === 'apps/editor-web/src/TimelineContextMenu.tsx' &&

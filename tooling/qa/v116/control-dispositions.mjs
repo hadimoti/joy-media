@@ -68,7 +68,15 @@ export function matrixQualification({
 
 export function observedCaseContent(result) {
   return Object.fromEntries(
-    ['id', 'status', 'observed', 'witnessVersion', 'witnesses', 'sourceProofs']
+    [
+      'id',
+      'status',
+      'observed',
+      'witnessVersion',
+      'witnesses',
+      'sourceProofs',
+      'documentCommandJournal',
+    ]
       .filter((key) => result[key] !== undefined)
       .map((key) => [key, result[key]]),
   );

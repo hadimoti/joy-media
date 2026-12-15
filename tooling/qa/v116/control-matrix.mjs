@@ -3,8 +3,13 @@ import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 
-import { isSourceAction, reconcileSourceControls } from './control-source-evidence.mjs';
+import {
+  TRACK_DOCUMENT_COMMANDS,
+  isSourceAction,
+  reconcileSourceControls,
+} from './control-source-evidence.mjs';
 import { reconcileSourceDispositions } from './control-dispositions.mjs';
+import { TRACK_JOURNAL_VARIANT, assertTrackJournal } from './control-track-journal.mjs';
 
 const acceptedStatuses = new Set(['passed', 'failed', 'blocked']);
 
@@ -72,11 +77,27 @@ export function reconcileMatrix({
     assert(Object.hasOwn(result, 'observed'), `Missing observed outcome for ${result.id}`);
     if (result.status === 'passed') {
       const item = cases.get(result.id);
+      const registration = registrations.get(item.action);
       assert.deepEqual(
         result.observed,
         item.expected,
         `Passed case ${result.id} does not prove its postcondition`,
       );
+      if (
+        item.variant === TRACK_JOURNAL_VARIANT ||
+        (result.witnessVersion === 2 &&
+          registration.category === 'document-command' &&
+          Object.hasOwn(TRACK_DOCUMENT_COMMANDS, registration.target))
+      ) {
+        assert.equal(item.variant, TRACK_JOURNAL_VARIANT);
+        assert.equal(result.witnessVersion, 2);
+        assertTrackJournal(
+          registration,
+          result.documentCommandJournal,
+          result.witnesses ?? [],
+          sourceIds,
+        );
+      }
       verifiedActions.add(item.action);
       for (const witness of result.witnesses ?? []) {
         if (witness.match !== 'supporting-event' && witness.match !== 'semantic-action') continue;
@@ -88,7 +109,7 @@ export function reconcileMatrix({
         supportingSource.add(witness.source);
         if (witness.match === 'semantic-action' && result.witnessVersion === 2) {
           assert(
-            isSourceAction(registrations.get(item.action), row, witness, item.variant),
+            isSourceAction(registration, row, witness, item.variant),
             `Unverified source identity for ${item.id}: ${witness.source}`,
           );
         }

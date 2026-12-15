@@ -8,8 +8,13 @@ import { chromium, expect } from '@playwright/test';
 import { newProject, openMenu as openAppMenu } from '../live/steps.mjs';
 import { domInventory } from './reproductions.mjs';
 import { inventory } from './inventory.mjs';
-import { isSourceAction, TIMELINE_CLIP_COMMAND_LABELS } from './control-source-evidence.mjs';
+import {
+  isSourceAction,
+  TIMELINE_CLIP_COMMAND_LABELS,
+  TRACK_DOCUMENT_COMMANDS,
+} from './control-source-evidence.mjs';
 import { sourceInventoryDigest } from './control-dispositions.mjs';
+import { TRACK_JOURNAL_VARIANT, assertTrackJournal } from './control-track-journal.mjs';
 
 const [origin, catalogPath, outputPath] = process.argv.slice(2);
 if (!origin || !catalogPath || !outputPath) {
@@ -104,6 +109,9 @@ const openControlPage = async () => {
               .trim()
               .slice(0, 100),
             feature: node.getAttribute('data-feature-tool'),
+            timelineTrackId: node
+              .closest('.timeline-track[data-track-id]')
+              ?.getAttribute('data-track-id'),
             timelineClipId: node.matches('.timeline-clip[data-clip-id]')
               ? node.getAttribute('data-clip-id')
               : undefined,
@@ -195,6 +203,7 @@ try {
     const documentId = await beginWitness();
     let prepared = prepare === undefined;
     let observed;
+    const details = {};
     try {
       if (prepare !== undefined) {
         await prepare();
@@ -202,7 +211,7 @@ try {
         assert.equal(await beginWitness(), documentId, 'Control document reloaded during setup');
         prepared = true;
       }
-      observed = await perform();
+      observed = await perform(details);
       assert.deepEqual(observed, expected);
       const eventTrace = await casePage.evaluate((expectedDocument) => {
         if (window.__joyControlDocument !== expectedDocument)
@@ -229,6 +238,8 @@ try {
         );
       if (registration.category === 'workspace-preset')
         assert(witnessed.length > 0, `Missing trusted Workspace preset witness for ${action}`);
+      if (variant === TRACK_JOURNAL_VARIANT)
+        assertTrackJournal(registration, details.documentCommandJournal, witnesses, staticRows);
       if (registration.category === 'timeline-command') {
         const opened = witnesses.findIndex(
           (entry) =>
@@ -251,6 +262,7 @@ try {
         observed,
         witnessVersion: 2,
         witnesses,
+        ...details,
         elapsedMs: performance.now() - started,
       });
     } catch (error) {
@@ -272,6 +284,7 @@ try {
         id,
         status: reloaded || !prepared ? 'blocked' : 'failed',
         observed: observed ?? { error: error.message },
+        ...details,
         ...(reloaded
           ? { blockedReason: 'Control document reloaded during the case' }
           : !prepared
@@ -1742,14 +1755,13 @@ try {
     await workspacePage.context().close();
   }
 
-  // Use the unmodified reference fixture in a separate browser profile. Read
-  // browser-persisted transactions with the editor's recovery adapter.
-  const clipPage = await openControlPage();
-  try {
-    await clipPage.goto(`${origin}/`, { waitUntil: 'load', timeout: 20_000 });
-    const persistenceUrl = `/@fs/${resolve(import.meta.dirname, '../../../packages/project-persistence/dist/browser.js').replaceAll('\\', '/')}`;
-    const readClipState = () =>
-      clipPage.evaluate(async (persistence) => {
+  // Recover the disposable reference project without granting the witness
+  // write access to the browser store.
+  const projectId = 'golden-social-edit';
+  const persistenceUrl = `/@fs/${resolve(import.meta.dirname, '../../../packages/project-persistence/dist/browser.js').replaceAll('\\', '/')}`;
+  const readReferenceState = (fixturePage, sinceRevision) =>
+    fixturePage.evaluate(
+      async ({ persistence, id, since }) => {
         const { BrowserProjectStore, LocalProjectPersistence } = await import(persistence);
         const { TIMELINE_PROJECT_LOG_KEY, timelineAdapter } =
           await import('/src/editor-session.ts');
@@ -1757,20 +1769,36 @@ try {
         const readOnly = {
           getItem: (key) => window.localStorage.getItem(key),
           setItem: () => {
-            throw new Error('Clip witness may not write project storage');
+            throw new Error('Browser witness may not write project storage');
           },
         };
         const store = new BrowserProjectStore(readOnly, TIMELINE_PROJECT_LOG_KEY, true);
-        const saved = new LocalProjectPersistence(store, timelineAdapter).recover(
-          'golden-social-edit',
-        );
+        const saved = new LocalProjectPersistence(store, timelineAdapter).recover(id);
         if (saved.recoveredWithWarnings) throw new Error(saved.warnings.join('; '));
         return {
           timeline: saved.project,
           revision: saved.revision,
+          ...(since === undefined
+            ? {}
+            : { transactions: store.transactions(id).filter(({ revision }) => revision > since) }),
           clipboard: getTimelineClipClipboard()?.items ?? [],
         };
-      }, persistenceUrl);
+      },
+      { persistence: persistenceUrl, id: projectId, since: sinceRevision },
+    );
+  const openReferenceProject = async (fixturePage) => {
+    await fixturePage.goto(`${origin}/`, { waitUntil: 'load', timeout: 20_000 });
+    await fixturePage.getByRole('button', { name: /^Local editor project,/u }).click();
+  };
+  const clickEditHistory = async (fixturePage, direction) => {
+    await openAppMenu(fixturePage, 'Edit');
+    await fixturePage.getByRole('menuitem', { name: new RegExp(`^${direction}\\b`, 'u') }).click();
+  };
+
+  const clipPage = await openControlPage();
+  try {
+    await openReferenceProject(clipPage);
+    const readClipState = () => readReferenceState(clipPage);
     const timelineMenu = clipPage.locator('.timeline-context-menu[role="menu"]');
 
     const timecode = clipPage.getByRole('textbox', { name: 'Timecode', exact: true });
@@ -1782,10 +1810,7 @@ try {
       clipsOnSourceTrack(state).find((clip) => clip.id === id);
     const added = (before, after) =>
       clipsOnSourceTrack(after).filter((clip) => !findClip(before, clip.id));
-    const changeHistory = async (direction) => {
-      await openAppMenu(clipPage, 'Edit');
-      await clipPage.getByRole('menuitem', { name: new RegExp(`^${direction}\\b`, 'u') }).click();
-    };
+    const changeHistory = (direction) => clickEditHistory(clipPage, direction);
     const outcomeChecks = {
       'clip.copy': (before, after) =>
         before.clipboard.length === 0 &&
@@ -1876,7 +1901,6 @@ try {
           },
           prepare: async () => {
             if (reference === undefined) {
-              await clipPage.getByRole('button', { name: /^Local editor project,/u }).click();
               await expect(target).toBeVisible();
               reference = (await readClipState()).timeline;
             }
@@ -1936,6 +1960,80 @@ try {
     }
   } finally {
     await clipPage.context().close();
+  }
+
+  const trackPage = await openControlPage();
+  try {
+    await openReferenceProject(trackPage);
+    const trackRow = trackPage.locator('.timeline-track[data-track-id="track-0"]');
+    const readTracks = async (sinceRevision) => {
+      const { timeline, revision, transactions } = await readReferenceState(
+        trackPage,
+        sinceRevision,
+      );
+      return {
+        state: { revision, tracks: timeline.compositions[timeline.rootCompositionId].tracks },
+        transactions,
+      };
+    };
+    let referenceTracks;
+    for (const [command, spec] of Object.entries(TRACK_DOCUMENT_COMMANDS)) {
+      let before;
+      let trackCode;
+      await verify(
+        {
+          action: `document-command/${command}`,
+          state: `track-command-${command.replace('.', '-')}`,
+          input: 'pointer-and-undo',
+          variant: TRACK_JOURNAL_VARIANT,
+          expected: { command, restored: true },
+          casePage: trackPage,
+          recover: () => trackPage.keyboard.press('Escape'),
+          prepare: async () => {
+            await expect(trackRow).toBeVisible();
+            const label = await trackRow
+              .locator('.timeline-track-controls')
+              .getAttribute('aria-label');
+            trackCode = label?.match(/^(V[1-9]\d*) track controls$/u)?.[1];
+            assert(trackCode, 'Missing label for reference visual track');
+            ({ state: before } = await readTracks());
+            referenceTracks ??= before.tracks;
+            assert.deepEqual(
+              before.tracks,
+              referenceTracks,
+              'Restore the track fixture before each case',
+            );
+          },
+        },
+        async (details) => {
+          const journal = { projectId, before };
+          details.documentCommandJournal = journal;
+          if (command === 'timeline.setTrackLabelColor') {
+            await trackRow.getByRole('button', { name: /^Change label color for /u }).click();
+            await trackPage.getByRole('menuitemradio', { name: spec.button, exact: true }).click();
+          } else if (command === 'timeline.addTrack') {
+            await trackPage.getByRole('button', { name: spec.button, exact: true }).click();
+          } else {
+            await trackRow
+              .getByRole('button', { name: `${spec.button} ${trackCode}`, exact: true })
+              .click();
+          }
+          ({ state: journal.after, transactions: journal.transactions } = await readTracks(
+            before.revision,
+          ));
+          if (journal.after.revision > before.revision) {
+            await clickEditHistory(trackPage, 'Undo');
+            ({ state: journal.undo } = await readTracks());
+          }
+          return {
+            command: journal.transactions[0]?.payload.commands[0]?.type,
+            restored: isDeepStrictEqual(journal.undo?.tracks, before.tracks),
+          };
+        },
+      );
+    }
+  } finally {
+    await trackPage.context().close();
   }
 
   run.finished = true;
