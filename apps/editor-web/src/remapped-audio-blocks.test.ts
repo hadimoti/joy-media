@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { VideoClip } from '@joy-media/project-schema';
 import { remappedAudioBlocks } from './remapped-audio-blocks.js';
 import {
+  renderRemappedAudio,
   remappedAudioOutputFrames,
   remappedAudioSourceWindow,
   type RemappedAudioSelection,
@@ -89,4 +90,64 @@ describe('bounded remapped audio windows', () => {
   it('yields nothing for an empty root-grid interval', () => {
     expect([...remappedAudioBlocks(clip(0, 1, 1), rate, rate)]).toEqual([]);
   });
+});
+
+describe('remapped PCM block equivalence', () => {
+  const duration = 1_003_001;
+  const forward = clip(100_000, 2_100_000, duration);
+  const reverse = clip(2_100_000, 100_000, duration);
+  const held: VideoClip = {
+    ...forward,
+    timeRemap: {
+      version: 2,
+      direction: 'forward',
+      keyframes: [
+        { timeUs: 0, sourceTimeUs: 100_000, interpolation: 'hold' },
+        { timeUs: 401_001, sourceTimeUs: 1_500_000, interpolation: 'linear' },
+        { timeUs: duration, sourceTimeUs: 2_100_000, interpolation: 'linear' },
+      ],
+    },
+  };
+  it.each([
+    ['forward', forward],
+    ['reverse', reverse],
+    ['hold and jump', held],
+  ] as const)(
+    'renders %s identically in independently ordered partial windows',
+    async (name, c) => {
+      const source = Float32Array.from({ length: 3 * rate }, (_, i) =>
+        i >= 0.2 * rate && i < 1.4 * rate ? 0.9375 : i / (4 * rate),
+      );
+      const signal = new AbortController().signal;
+      const selection = { rootRange: { startUs: 1_003, endUs: c.startUs + duration - 19 } };
+      const frames = remappedAudioOutputFrames(c, rate, selection);
+      const whole = (await renderRemappedAudio([source], rate, rate, c, 0, signal, selection))[0]!;
+      expect(whole).toHaveLength(frames.endFrame - frames.firstFrame);
+      if (name === 'hold and jump') expect(whole.includes(0.9375)).toBe(false);
+
+      for (const size of [137, 1_024, 5_003]) {
+        const pieces: Array<{ firstFrame: number; endFrame: number }> = [];
+        for (let firstFrame = frames.firstFrame; firstFrame < frames.endFrame; firstFrame += size) {
+          pieces.push({ firstFrame, endFrame: Math.min(firstFrame + size, frames.endFrame) });
+        }
+        const joined = new Float32Array(whole.length);
+        for (const piece of pieces.reverse()) {
+          const partSelection = { ...selection, frames: piece };
+          const window = remappedAudioSourceWindow(c, rate, rate, partSelection);
+          const pcm = await renderRemappedAudio(
+            [source.slice(window.startSample, window.endSample)],
+            rate,
+            rate,
+            c,
+            window.startSample,
+            signal,
+            partSelection,
+          );
+          expect(pcm[0]).toHaveLength(piece.endFrame - piece.firstFrame);
+          joined.set(pcm[0]!, piece.firstFrame - frames.firstFrame);
+        }
+        expect(joined.findIndex((value, i) => value !== whole[i])).toBe(-1);
+      }
+    },
+  );
 });

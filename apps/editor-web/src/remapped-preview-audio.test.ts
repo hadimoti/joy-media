@@ -4,7 +4,6 @@ import {
   resolveSpeedCurveEdit,
   type VideoClip,
 } from '@joy-media/project-schema';
-import { remappedAudioOutputFrames } from './export-audio.js';
 import * as savedAudio from './export-saved-remapped-audio.js';
 import type { ExportMediaSource } from './project-media-resolver.js';
 import { startRemappedPreviewAudio } from './remapped-preview-audio.js';
@@ -19,7 +18,12 @@ const source: ExportMediaSource = {
   url: 'https://fixture.invalid/speed-preview.wav',
 };
 
-function fixtureClip(endUs = 375_000, direction: 'forward' | 'reverse' = 'forward'): VideoClip {
+function fixtureClip(
+  endUs = 375_000,
+  direction: 'forward' | 'reverse' = 'forward',
+  durationUs = 500_000,
+  mediaDurationUs = 1_000_000,
+): VideoClip {
   const placement = createSpeedCurvePlacement(
     {
       version: 1,
@@ -29,8 +33,8 @@ function fixtureClip(endUs = 375_000, direction: 'forward' | 'reverse' = 'forwar
         { at: 1, speed: 0.5, easing: 'hold' },
       ],
     },
-    { startUs: endUs - 250_000, endUs, mediaDurationUs: 1_000_000, direction },
-    500_000,
+    { startUs: endUs - durationUs / 2, endUs, mediaDurationUs, direction },
+    durationUs,
   );
   const sourceFrameRate = { num: 30, den: 1 };
   const compiled = resolveSpeedCurveEdit(placement, {
@@ -43,7 +47,7 @@ function fixtureClip(endUs = 375_000, direction: 'forward' | 'reverse' = 'forwar
     kind: 'video',
     assetId: 'original',
     startUs: 1_000_000,
-    durationUs: 500_000,
+    durationUs,
     sourceInUs: compiled.remap.keyframes[0]!.sourceTimeUs,
     timeRemap: compiled.remap,
     speedCurve: {
@@ -105,8 +109,8 @@ it.each(['forward', 'reverse'] as const)(
   },
 );
 
-function setup() {
-  const node = {
+function makeNode() {
+  return {
     buffer: null,
     playbackRate: { value: 7 },
     onended: null as (() => void) | null,
@@ -115,25 +119,27 @@ function setup() {
     start: vi.fn(),
     stop: vi.fn(),
   };
+}
+
+function setup(clip = fixtureClip()) {
+  const nodes: ReturnType<typeof makeNode>[] = [];
   const createBuffer = vi.fn((channels: number, frames: number, _rate: number) => {
     const data = Array.from({ length: channels }, () => new Float32Array(frames));
     return { getChannelData: (index: number) => data[index]! };
   });
-  const createBufferSource = vi.fn(() => node);
+  const createBufferSource = vi.fn(() => {
+    const node = makeNode();
+    nodes.push(node);
+    return node;
+  });
   const context = { sampleRate, currentTime: 9, createBufferSource, createBuffer };
   const controller = new AbortController();
   const assertCurrent = vi.fn(async () => {});
-  const clip = fixtureClip();
-  const { firstFrame, endFrame } = remappedAudioOutputFrames(clip, sampleRate, {
-    rootRange: { startUs: seekUs, endUs: clip.startUs + clip.durationUs },
-  });
-  const pcm = [new Float32Array(endFrame - firstFrame)];
   return {
-    node,
+    nodes,
     context,
     controller,
     assertCurrent,
-    pcm,
     options: {
       clip,
       playheadUs: seekUs,
@@ -147,82 +153,232 @@ function setup() {
   };
 }
 
+async function silentWindow({
+  startSample,
+  endSample,
+}: {
+  startSample: number;
+  endSample: number;
+}) {
+  return {
+    status: 'complete' as const,
+    sampleRate,
+    firstSample: startSample,
+    channels: [new Float32Array(endSample - startSample)],
+  };
+}
+
+function mockDecoder() {
+  const read = vi.fn(silentWindow);
+  const dispose = vi.fn();
+  const open = vi.spyOn(savedAudio, 'openVerifiedRemappedAudio').mockResolvedValue({
+    status: 'ready',
+    sampleRate,
+    read,
+    dispose,
+  });
+  return { read, dispose, open };
+}
+
+function longClip() {
+  // At 8 kHz the remaining output exceeds the export buffer's one-million-frame cap.
+  return fixtureClip(70_000_000, 'forward', 135_000_000, 90_000_000);
+}
+
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
 it('seeks the real remapped original on the absolute sample grid and plays PCM at unity rate', async () => {
-  const { node, context, controller, options } = setup();
-  vi.stubGlobal(
-    'fetch',
-    vi.fn(async () => new Response(rampWav())),
-  );
-  const prepare = vi.spyOn(savedAudio, 'prepareSavedRemappedAudio');
-  await startRemappedPreviewAudio(options);
-  expect(prepare).toHaveBeenCalledWith(
-    expect.objectContaining({ selection: { rootRange: { startUs: seekUs, endUs: 1_500_000 } } }),
-  );
+  const { nodes, context, controller, options } = setup();
+  const fetcher = vi.fn(async () => new Response(rampWav()));
+  vi.stubGlobal('fetch', fetcher);
+  const playback = await startRemappedPreviewAudio(options);
+  const [node] = nodes;
+  expect(fetcher).toHaveBeenCalledOnce();
   expect(context.createBuffer).toHaveBeenCalledExactlyOnceWith(1, 3199, sampleRate);
   const pcm = context.createBuffer.mock.results[0]!.value.getChannelData(0);
   expect(pcm[0]).toBeCloseTo(1400.5 / 32768, 6);
   expect(pcm[1]).toBeCloseTo(1401 / 32768, 6);
-  expect(node.playbackRate.value).toBe(1);
-  expect(node.connect).toHaveBeenCalledExactlyOnceWith(options.destination);
-  expect(node.start).toHaveBeenCalledExactlyOnceWith(9.000124);
+  expect(node!.playbackRate.value).toBe(1);
+  expect(node!.connect).toHaveBeenCalledExactlyOnceWith(options.destination);
+  expect(node!.start).toHaveBeenCalledExactlyOnceWith(9.000124);
 
-  node.onended?.();
+  node!.onended?.();
+  await playback!.finished;
   controller.abort();
-  expect(node.stop).not.toHaveBeenCalled();
-  expect(node.disconnect).toHaveBeenCalledTimes(1);
+  expect(node!.stop).not.toHaveBeenCalled();
+  expect(node!.disconnect).toHaveBeenCalledTimes(1);
 });
 
 it('stops and disconnects once when playback is aborted even if ended is already queued', async () => {
-  const { node, controller, options, pcm } = setup();
-  vi.spyOn(savedAudio, 'prepareSavedRemappedAudio').mockResolvedValue(pcm);
-  await startRemappedPreviewAudio(options);
-  const ended = node.onended;
+  const { nodes, controller, options } = setup();
+  const { dispose } = mockDecoder();
+  const playback = await startRemappedPreviewAudio(options);
+  const [node] = nodes;
+  const ended = node!.onended;
   controller.abort();
   ended?.();
-  expect(node.stop).toHaveBeenCalledTimes(1);
-  expect(node.disconnect).toHaveBeenCalledTimes(1);
-  expect(node.onended).toBeNull();
+  await playback!.finished;
+  expect(node!.stop).toHaveBeenCalledTimes(1);
+  expect(node!.disconnect).toHaveBeenCalledTimes(1);
+  expect(node!.onended).toBeNull();
+  expect(dispose).toHaveBeenCalledOnce();
 });
 
 it('never creates an audio node when a read completes after cancellation', async () => {
-  const { context, controller, options, pcm } = setup();
-  let finishRead!: (value: readonly Float32Array[]) => void;
-  const read = new Promise<readonly Float32Array[]>((resolve) => {
-    finishRead = resolve;
-  });
-  vi.spyOn(savedAudio, 'prepareSavedRemappedAudio').mockReturnValue(read);
+  const { context, controller, options } = setup();
+  const { read, dispose } = mockDecoder();
+  let finishRead!: () => void;
+  read.mockImplementationOnce(
+    (window) =>
+      new Promise((resolve) => {
+        finishRead = () => resolve(silentWindow(window));
+      }),
+  );
   const starting = startRemappedPreviewAudio(options);
+  const failure = expect(starting).rejects.toMatchObject({ name: 'AbortError' });
+  await vi.waitFor(() => expect(read).toHaveBeenCalledOnce());
   controller.abort();
-  finishRead(pcm);
-  await expect(starting).rejects.toMatchObject({ name: 'AbortError' });
+  await failure;
+  finishRead();
   expect(context.createBufferSource).not.toHaveBeenCalled();
+  expect(dispose).toHaveBeenCalledOnce();
 });
 
 it('rechecks the saved revision before playback and disconnects a node if start fails', async () => {
-  const { node, context, assertCurrent, controller, options, pcm } = setup();
-  vi.spyOn(savedAudio, 'prepareSavedRemappedAudio').mockResolvedValue(pcm);
+  const { options, context, nodes, assertCurrent } = setup();
+  mockDecoder();
   assertCurrent.mockRejectedValueOnce(new Error('Saved revision changed'));
   await expect(startRemappedPreviewAudio(options)).rejects.toThrow('Saved revision changed');
   expect(context.createBufferSource).not.toHaveBeenCalled();
 
+  const node = makeNode();
   node.start.mockImplementationOnce(() => {
     throw new Error('AudioContext closed');
   });
+  context.createBufferSource.mockImplementationOnce(() => {
+    nodes.push(node);
+    return node;
+  });
   await expect(startRemappedPreviewAudio(options)).rejects.toThrow('AudioContext closed');
-  controller.abort();
   expect(node.disconnect).toHaveBeenCalledTimes(1);
   expect(node.stop).not.toHaveBeenCalled();
 });
 
 it('does not open a window at the exclusive end of the clip', async () => {
   const { context, options } = setup();
-  const prepare = vi.spyOn(savedAudio, 'prepareSavedRemappedAudio');
+  const { open } = mockDecoder();
   await startRemappedPreviewAudio({ ...options, playheadUs: 1_500_000 });
-  expect(prepare).not.toHaveBeenCalled();
+  expect(open).not.toHaveBeenCalled();
   expect(context.createBufferSource).not.toHaveBeenCalled();
+});
+
+it('queues bounded windows on one seek phase and refills only when a node ends', async () => {
+  const { nodes, context, controller, options, assertCurrent } = setup(longClip());
+  const { open, read, dispose } = mockDecoder();
+  const playback = await startRemappedPreviewAudio(options);
+  try {
+    await vi.waitFor(() => expect(nodes).toHaveLength(3));
+    expect(open).toHaveBeenCalledOnce();
+    expect(read).toHaveBeenCalledTimes(3);
+    const anchor = 9.000124;
+    expect(nodes[0]!.start).toHaveBeenCalledExactlyOnceWith(anchor);
+    expect(nodes[1]!.start).toHaveBeenCalledExactlyOnceWith(anchor + 16384 / sampleRate);
+    expect(nodes[2]!.start).toHaveBeenCalledExactlyOnceWith(anchor + 32768 / sampleRate);
+    expect(context.createBuffer.mock.calls.every(([, frames]) => frames <= 16_384)).toBe(true);
+    expect(
+      read.mock.calls.every(([window]) => window.endSample - window.startSample <= 65_536),
+    ).toBe(true);
+
+    context.currentTime = anchor + 16384 / sampleRate;
+    nodes[0]!.onended?.();
+    await vi.waitFor(() => expect(nodes).toHaveLength(4));
+    expect(nodes[3]!.start).toHaveBeenCalledExactlyOnceWith(anchor + 49152 / sampleRate);
+    expect(assertCurrent).toHaveBeenCalledTimes(3);
+    expect(nodes[0]!.stop).not.toHaveBeenCalled();
+  } finally {
+    controller.abort();
+    await playback!.finished;
+  }
+  expect(nodes.slice(1).every((node) => node.stop.mock.calls.length === 1)).toBe(true);
+  expect(nodes.every((node) => node.disconnect.mock.calls.length === 1)).toBe(true);
+  expect(dispose).toHaveBeenCalledOnce();
+});
+
+it('unlinks all naturally ended windows and releases the decoder when the queue drains', async () => {
+  const { nodes, options } = setup(fixtureClip(3_000_000, 'forward', 5_000_000, 4_000_000));
+  const { dispose } = mockDecoder();
+  const playback = await startRemappedPreviewAudio(options);
+  await vi.waitFor(() => expect(nodes).toHaveLength(3));
+  for (const node of nodes) {
+    expect(dispose).not.toHaveBeenCalled();
+    node.onended?.();
+    expect(node.disconnect).toHaveBeenCalledOnce();
+    expect(node.stop).not.toHaveBeenCalled();
+    expect(node.onended).toBeNull();
+  }
+  await playback!.finished;
+  expect(dispose).toHaveBeenCalledOnce();
+});
+
+it('cancels a pending refill immediately and ignores its late decoded result', async () => {
+  const { nodes, controller, options } = setup(longClip());
+  const { read, dispose } = mockDecoder();
+  let finishRead!: () => void;
+  read
+    .mockImplementationOnce(silentWindow)
+    .mockImplementationOnce(silentWindow)
+    .mockImplementationOnce(
+      (window) =>
+        new Promise((resolve) => {
+          finishRead = () => resolve(silentWindow(window));
+        }),
+    );
+  const playback = await startRemappedPreviewAudio(options);
+  controller.abort();
+  await playback!.finished;
+  expect(dispose).toHaveBeenCalledOnce();
+  finishRead();
+  await Promise.resolve();
+  expect(nodes).toHaveLength(2);
+  expect(nodes.every((node) => node.stop.mock.calls.length === 1)).toBe(true);
+  expect(nodes.every((node) => node.disconnect.mock.calls.length === 1)).toBe(true);
+});
+
+it('rejects a future window if decoding drifts past its scheduled audio time', async () => {
+  const { nodes, context, options } = setup(longClip());
+  const { read, dispose } = mockDecoder();
+  let finishRead!: () => void;
+  read
+    .mockImplementationOnce(silentWindow)
+    .mockImplementationOnce(silentWindow)
+    .mockImplementationOnce(
+      (window) =>
+        new Promise((resolve) => {
+          finishRead = () => resolve(silentWindow(window));
+        }),
+    );
+  const playback = await startRemappedPreviewAudio(options);
+  const failure = expect(playback!.finished).rejects.toThrow('arrived too late');
+  context.currentTime = 13.25; // The third window was due at 13.096124.
+  finishRead();
+  await failure;
+  expect(nodes.filter((node) => node.start.mock.calls.length > 0)).toHaveLength(2);
+  expect(nodes.slice(0, 2).every((node) => node.stop.mock.calls.length === 1)).toBe(true);
+  expect(nodes.every((node) => node.disconnect.mock.calls.length === 1)).toBe(true);
+  expect(dispose).toHaveBeenCalledOnce();
+});
+
+it('stops queued audio if the saved revision changes during a refill', async () => {
+  const { nodes, options, assertCurrent } = setup(longClip());
+  const { dispose } = mockDecoder();
+  assertCurrent.mockResolvedValueOnce().mockRejectedValueOnce(new Error('Saved revision changed'));
+  const playback = await startRemappedPreviewAudio(options);
+  await expect(playback!.finished).rejects.toThrow('Saved revision changed');
+  expect(nodes).toHaveLength(2);
+  expect(nodes.every((node) => node.stop.mock.calls.length === 1)).toBe(true);
+  expect(nodes.every((node) => node.disconnect.mock.calls.length === 1)).toBe(true);
+  expect(dispose).toHaveBeenCalledOnce();
 });

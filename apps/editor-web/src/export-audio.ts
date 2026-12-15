@@ -371,22 +371,57 @@ function exportAudioRate(playbackRate: number | undefined): number {
 }
 
 /** Output frames one clip fills. */
-function exportAudioFrameCount(durationUs: number, outputSampleRate: number): number {
-  return Math.max(1, Math.ceil((durationUs * outputSampleRate) / 1_000_000));
+export function ordinaryAudioOutputFrames(
+  clip: ExportAudioClipTiming,
+  outputSampleRate: number,
+  selection?: RemappedAudioSelection,
+): AbsoluteAudioFrames {
+  return remappedAudioOutputFrames(
+    { startUs: 0, durationUs: clip.durationUs },
+    outputSampleRate,
+    selection,
+  );
 }
 
-/** Source sample position of one output frame. The window math shares this formula. */
-function exportAudioSourceSample(
+/** Exact binary rational for the playback rate accepted by the timeline. */
+function rateRatio(value: number): [bigint, bigint] {
+  const view = new DataView(new ArrayBuffer(8));
+  view.setFloat64(0, value);
+  const bits = view.getBigUint64(0);
+  const exponent = Number((bits >> 52n) & 0x7ffn);
+  const mantissa = (bits & ((1n << 52n) - 1n)) | (exponent === 0 ? 0n : 1n << 52n);
+  const shift = (exponent === 0 ? -1022 : exponent - 1023) - 52;
+  return shift >= 0 ? [mantissa << BigInt(shift), 1n] : [mantissa, 1n << BigInt(-shift)];
+}
+
+/** Compute the integer source sample before converting its fractional phase to a number. */
+function ordinarySourceClock(
   clip: ExportAudioClipTiming,
-  index: number,
-  sourceSampleRate: number,
-  outputSampleRate: number,
-): number {
-  const rate = exportAudioRate(clip.playbackRate);
-  return (
-    (clip.sourceInUs * sourceSampleRate) / 1_000_000 +
-    ((clip.reversed ? -1 : 1) * index * rate * sourceSampleRate) / outputSampleRate
-  );
+  sourceRate: number,
+  outputRate: number,
+  offsetUs: number,
+) {
+  if (
+    ![clip.sourceInUs, sourceRate, outputRate, offsetUs].every(Number.isSafeInteger) ||
+    sourceRate <= 0 ||
+    outputRate <= 0
+  )
+    throw new RangeError('Invalid ordinary audio clock');
+  const [rateNum, rateDen] = rateRatio(exportAudioRate(clip.playbackRate));
+  const output = BigInt(outputRate);
+  const denominator = US_PER_SECOND * output * rateDen;
+  const base = BigInt(clip.sourceInUs) * output * rateDen;
+  const direction = clip.reversed ? -1n : 1n;
+  return (frame: number) => {
+    const delta = BigInt(frame) * US_PER_SECOND + BigInt(offsetUs) * output;
+    const numerator = BigInt(sourceRate) * (base + direction * delta * rateNum);
+    const quotient =
+      numerator >= 0n ? numerator / denominator : -((-numerator + denominator - 1n) / denominator);
+    const sample = Number(quotient);
+    if (!Number.isSafeInteger(sample))
+      throw new RangeError('Invalid ordinary audio source position');
+    return { sample, fraction: Number(numerator - quotient * denominator) / Number(denominator) };
+  };
 }
 
 /**
@@ -399,18 +434,37 @@ export function prepareExportAudioChannels(
   outputSampleRate: number,
   clip: ExportAudioClipTiming,
   sourceFirstSample = 0,
+  selection?: RemappedAudioSelection,
 ): readonly Float32Array[] {
-  const length = exportAudioFrameCount(clip.durationUs, outputSampleRate);
-  return channels.map((channel) =>
-    Float32Array.from({ length }, (_, index) => {
-      const source = exportAudioSourceSample(clip, index, sourceSampleRate, outputSampleRate);
-      const local = source - sourceFirstSample;
-      if (source < 0 || local < 0 || local >= channel.length) return 0;
-      const before = Math.floor(local);
-      const fraction = local - before;
-      return channel[before]! * (1 - fraction) + (channel[before + 1] ?? 0) * fraction;
-    }),
+  const frames = ordinaryAudioOutputFrames(clip, outputSampleRate, selection);
+  const occurrence = remappedAudioOccurrence(
+    { startUs: 0, durationUs: clip.durationUs },
+    selection,
   );
+  const phaseOffsetUs = occurrence.clipOffsetUs - occurrence.rootStartUs;
+  const length = frames.endFrame - frames.firstFrame;
+  const sourceAt = ordinarySourceClock(clip, sourceSampleRate, outputSampleRate, phaseOffsetUs);
+  const output = channels.map(() => new Float32Array(length));
+  const unitStep =
+    sourceSampleRate === outputSampleRate && exportAudioRate(clip.playbackRate) === 1;
+  const initial = length > 0 && unitStep ? sourceAt(frames.firstFrame) : undefined;
+  if (initial && !Number.isSafeInteger(initial.sample + (clip.reversed ? -length : length)))
+    throw new RangeError('Invalid ordinary audio source position');
+  for (let index = 0; index < length; index++) {
+    const { sample, fraction } =
+      initial === undefined
+        ? sourceAt(frames.firstFrame + index)
+        : { sample: initial.sample + (clip.reversed ? -index : index), fraction: initial.fraction };
+    if (sample < 0) continue;
+    const before = sample - sourceFirstSample;
+    for (let channelIndex = 0; channelIndex < channels.length; channelIndex++) {
+      const channel = channels[channelIndex]!;
+      if (before < 0 || before >= channel.length) continue;
+      output[channelIndex]![index] =
+        channel[before]! * (1 - fraction) + (channel[before + 1] ?? 0) * fraction;
+    }
+  }
+  return output;
 }
 
 /**
@@ -422,13 +476,21 @@ export function exportAudioSourceWindow(
   sourceSampleRate: number,
   outputSampleRate: number,
   margin = 2,
+  selection?: RemappedAudioSelection,
 ): { readonly startSample: number; readonly endSample: number } {
-  const last = exportAudioFrameCount(clip.durationUs, outputSampleRate) - 1;
-  const first = exportAudioSourceSample(clip, 0, sourceSampleRate, outputSampleRate);
-  const end = exportAudioSourceSample(clip, last, sourceSampleRate, outputSampleRate);
+  const frames = ordinaryAudioOutputFrames(clip, outputSampleRate, selection);
+  if (frames.firstFrame === frames.endFrame) return { startSample: 0, endSample: 0 };
+  const occurrence = remappedAudioOccurrence(
+    { startUs: 0, durationUs: clip.durationUs },
+    selection,
+  );
+  const offset = occurrence.clipOffsetUs - occurrence.rootStartUs;
+  const sourceAt = ordinarySourceClock(clip, sourceSampleRate, outputSampleRate, offset);
+  const first = sourceAt(frames.firstFrame).sample;
+  const end = sourceAt(frames.endFrame - 1).sample;
   return {
-    startSample: Math.max(0, Math.floor(Math.min(first, end)) - margin),
-    endSample: Math.floor(Math.max(first, end)) + 1 + margin,
+    startSample: Math.max(0, Math.min(first, end) - margin),
+    endSample: Math.max(0, Math.max(first, end) + 1 + margin),
   };
 }
 
@@ -436,8 +498,10 @@ export function exportAudioSourceWindow(
 export function silentExportAudioChannels(
   clip: ExportAudioClipTiming,
   outputSampleRate: number,
+  selection?: RemappedAudioSelection,
 ): readonly Float32Array[] {
-  return [new Float32Array(exportAudioFrameCount(clip.durationUs, outputSampleRate))];
+  const frames = ordinaryAudioOutputFrames(clip, outputSampleRate, selection);
+  return [new Float32Array(frames.endFrame - frames.firstFrame)];
 }
 
 /** Allocate a mono AudioBuffer in the correct `(1, length, sampleRate)` order. */

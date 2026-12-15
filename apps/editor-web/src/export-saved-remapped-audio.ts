@@ -10,20 +10,17 @@ import type { ExportMediaSource } from './project-media-resolver.js';
 
 const MAX_OUTPUT_FRAMES = 1_000_000;
 
-/** Prepare only revision-bound folder originals; every await is followed by a fresh guard. */
-export async function prepareSavedRemappedAudio(options: {
+interface SavedRemappedSource {
   readonly clip: VideoClip;
-  readonly selection?: RemappedAudioSelection;
-  readonly muted?: boolean;
   readonly source: ExportMediaSource;
   readonly revision: string | undefined;
   readonly replacementAssetId: string | undefined;
-  readonly outputSampleRate: number;
   readonly signal: AbortSignal;
   readonly assertCurrent: (signal: AbortSignal) => Promise<void>;
-}): Promise<readonly Float32Array[]> {
-  const { clip, source, revision, replacementAssetId, outputSampleRate, signal, assertCurrent } =
-    options;
+}
+
+async function verifySavedSource(options: SavedRemappedSource) {
+  const { clip, source, revision, replacementAssetId, signal, assertCurrent } = options;
   signal.throwIfAborted();
   if (
     clip.timeRemap === undefined ||
@@ -38,18 +35,39 @@ export async function prepareSavedRemappedAudio(options: {
     );
   await assertCurrent(signal);
   signal.throwIfAborted();
+}
+
+/** The caller owns the decoder until export or playback ends. */
+export async function openVerifiedRemappedAudio(options: SavedRemappedSource) {
+  await verifySavedSource(options);
+  const { source, signal, clip } = options;
+  const response = await fetch(source.url, { signal, cache: 'no-store' });
+  if (!response.ok) throw new Error('Saved original audio is unavailable');
+  const blob = await response.blob();
+  signal.throwIfAborted();
+  return openStrictExportAudioWindowSession({ blob, signal, label: clip.assetId });
+}
+
+export async function prepareSavedRemappedAudio(
+  options: SavedRemappedSource & {
+    readonly selection?: RemappedAudioSelection;
+    readonly muted?: boolean;
+    readonly outputSampleRate: number;
+  },
+): Promise<readonly Float32Array[]> {
+  const { clip, outputSampleRate, signal, assertCurrent } = options;
+  signal.throwIfAborted();
   const { firstFrame, endFrame } = remappedAudioOutputFrames(
     clip,
     outputSampleRate,
     options.selection,
   );
-  if (options.muted || firstFrame === endFrame) return [new Float32Array(0)];
+  if (options.muted || firstFrame === endFrame) {
+    await verifySavedSource(options);
+    return [new Float32Array(0)];
+  }
   const length = endFrame - firstFrame;
-  const response = await fetch(source.url, { signal, cache: 'no-store' });
-  if (!response.ok) throw new Error('Saved original audio is unavailable');
-  const blob = await response.blob();
-  signal.throwIfAborted();
-  const session = await openStrictExportAudioWindowSession({ blob, signal, label: clip.assetId });
+  const session = await openVerifiedRemappedAudio(options);
   if (session.status === 'no-audio') {
     signal.throwIfAborted();
     if (clip.speedCurve?.kind !== 'video')

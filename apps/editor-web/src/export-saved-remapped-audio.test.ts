@@ -419,3 +419,90 @@ it('decodes an unaligned marked range at exactly the full-render phase', async (
   });
   expect(part[0]).toEqual(full[0]!.slice(4, 2001));
 });
+
+function fastLongSource() {
+  const sampleAt = (frame: number) => ((frame % 1024) - 512) * 32;
+  const original = wav(161, sampleAt);
+  const fast: VideoClip = {
+    ...clip,
+    durationUs: 2_000_000,
+    sourceInUs: 0,
+    timeRemap: {
+      version: 2,
+      direction: 'forward',
+      keyframes: [
+        { timeUs: 0, sourceTimeUs: 0, interpolation: 'linear' },
+        { timeUs: 2_000_000, sourceTimeUs: 160_000_000, interpolation: 'linear' },
+      ],
+    },
+  };
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () => new Response(original)),
+  );
+  return { fast, sampleAt };
+}
+
+it('reads a short fast output from over one million source frames in bounded continuous windows', async () => {
+  const { fast, sampleAt } = fastLongSource();
+  const open = decoder.openStrictExportAudioWindowSession;
+  const windows: Array<{ startSample: number; endSample: number }> = [];
+  const dispose = vi.fn();
+  vi.spyOn(decoder, 'openStrictExportAudioWindowSession').mockImplementation(async (args) => {
+    const session = await open(args);
+    if (session.status !== 'ready') throw new Error('Expected WAV audio');
+    return {
+      ...session,
+      read: async (window) => {
+        windows.push(window);
+        return session.read(window);
+      },
+      dispose: () => {
+        dispose();
+        session.dispose();
+      },
+    };
+  });
+  const output = await prepareSavedRemappedAudio({ ...options(), clip: fast });
+  expect(output[0]).toHaveLength(2 * rate);
+  expect(windows.length).toBeGreaterThan(1);
+  expect(windows.at(-1)!.endSample - windows[0]!.startSample).toBeGreaterThan(1_000_000);
+  for (const window of windows) {
+    expect(window.endSample - window.startSample).toBeLessThanOrEqual(65_536);
+  }
+  // Check every output frame, including both sides of each decode boundary.
+  for (let frame = 0; frame < 2 * rate; frame++) {
+    expect(output[0]![frame]).toBe(sampleAt(frame * 80) / 32768);
+  }
+  expect(dispose).toHaveBeenCalledOnce();
+});
+
+it('cancels during a bounded source read and disposes the real audio session', async () => {
+  const { fast } = fastLongSource();
+  const controller = new AbortController();
+  const open = decoder.openStrictExportAudioWindowSession;
+  const read = vi.fn();
+  const dispose = vi.fn();
+  vi.spyOn(decoder, 'openStrictExportAudioWindowSession').mockImplementation(async (args) => {
+    const session = await open(args);
+    if (session.status !== 'ready') throw new Error('Expected WAV audio');
+    return {
+      ...session,
+      read: (window) => {
+        read(window);
+        const pending = session.read(window);
+        queueMicrotask(() => controller.abort());
+        return pending;
+      },
+      dispose: () => {
+        dispose();
+        session.dispose();
+      },
+    };
+  });
+  await expect(
+    prepareSavedRemappedAudio({ ...options(), clip: fast, signal: controller.signal }),
+  ).rejects.toThrow();
+  expect(read).toHaveBeenCalledOnce();
+  expect(dispose).toHaveBeenCalledOnce();
+});

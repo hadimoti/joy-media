@@ -23,7 +23,11 @@ import {
 } from 'mediabunny';
 import type { InputAudioTrack, InputVideoTrack } from 'mediabunny';
 import { audioStateFromProject } from './timeline-presentation.js';
-import { prepareExportAudioChannels, selectExportAudioClips } from './export-audio.js';
+import {
+  ordinaryAudioOutputFrames,
+  prepareExportAudioChannels,
+  selectExportAudioClips,
+} from './export-audio.js';
 import { decodeExportAudioWindow } from './export-audio-window.js';
 import {
   assertScene3dBindingsValid,
@@ -294,6 +298,7 @@ export async function renderHeadlessMp4({
               channelData,
               sampleRate: settings.audio.sampleRate,
               durationUs,
+              rootStartUs: sourceRange?.startUs ?? 0,
               bitrate: settings.audio.bitrate,
             }),
           }),
@@ -389,13 +394,19 @@ export async function mixHeadlessAudio(
     if (selectedInputs !== undefined && !selectedInputs.has(occurrenceKey)) continue;
     const binding = occurrenceAudio.get(occurrenceKey);
     const config = binding.config;
+    const timing = { ...clip, playbackRate: normalizePlaybackRate(clip.playbackRate) };
+    const selection = {
+      occurrence: { rootStartUs: clip.startUs, clipOffsetUs: 0, durationUs: clip.durationUs },
+    };
+    const frames = ordinaryAudioOutputFrames(timing, sampleRate, selection);
+    if (frames.firstFrame === frames.endFrame) continue;
     const id = config.sourceAssetId ?? clip.assetId;
     const blob = await loadAsset(id);
     if (blob === undefined) throw new Error('An authored audio source is missing.');
-    const timing = { ...clip, playbackRate: normalizePlaybackRate(clip.playbackRate) };
     const decoded = await decodeExportAudioWindow({
       blob,
       clip: timing,
+      selection,
       outputSampleRate: sampleRate,
       label: visual.assets[id]?.displayName ?? id,
       signal,
@@ -410,6 +421,7 @@ export async function mixHeadlessAudio(
       sampleRate,
       timing,
       decoded.firstSample,
+      selection,
     );
     const samples = channelData[0];
     if (samples === undefined) throw new Error('An authored audio source has no channels.');
@@ -418,6 +430,7 @@ export async function mixHeadlessAudio(
       samples,
       channelData,
       startUs: clip.startUs,
+      rootFrame: { firstFrame: frames.firstFrame, sampleRate },
       config,
       effects: binding.effects.map((effect) => effect.effect),
     });
@@ -425,6 +438,7 @@ export async function mixHeadlessAudio(
   return renderOfflineAudio(inputs, buses, {
     sampleRate,
     channels: 2,
+    outputInterval: 'absolute-frame',
     startUs: sourceRange?.startUs ?? 0,
     endUs: sourceRange?.endUs ?? durationUs,
     ...(busEffects === undefined ? {} : { busEffects }),

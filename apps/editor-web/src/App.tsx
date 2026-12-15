@@ -5760,12 +5760,17 @@ function EditorWorkspace({
                 undefined,
                 savedRevision,
               );
+              let streaming = false;
+              const reportPreviewFailure = () => {
+                if (!signal.aborted && operation.isCurrent(epoch) && originalOwnerCurrent())
+                  showToast('Could not verify or decode curve audio. Preview is silent.', 'info');
+              };
               try {
                 const { startRemappedPreviewAudio } = await import('./remapped-preview-audio.js');
                 signal.throwIfAborted();
                 const original = await resolver.resolveForExport(activeAssetId);
                 signal.throwIfAborted();
-                await startRemappedPreviewAudio({
+                const playback = await startRemappedPreviewAudio({
                   clip,
                   playheadUs,
                   context,
@@ -5784,12 +5789,20 @@ function EditorWorkspace({
                       throw new Error('The saved project changed during playback preparation.');
                   },
                 });
-                if (!signal.aborted) scheduledCurveAudio.current = { epoch, clipId: clip.id };
+                if (playback) {
+                  const scheduled = { epoch, clipId: clip.id };
+                  if (!signal.aborted) scheduledCurveAudio.current = scheduled;
+                  streaming = true;
+                  void playback.finished.catch(reportPreviewFailure).finally(() => {
+                    if (scheduledCurveAudio.current === scheduled)
+                      scheduledCurveAudio.current = undefined;
+                    resolver.clear();
+                  });
+                }
               } catch {
-                if (!signal.aborted && originalOwnerCurrent())
-                  showToast('Could not verify or decode curve audio. Preview is silent.', 'info');
+                reportPreviewFailure();
               } finally {
-                resolver.clear();
+                if (!streaming) resolver.clear();
               }
               if (!operation.isCurrent(epoch)) return false;
               if (!originalOwnerCurrent()) {
@@ -6951,7 +6964,9 @@ function EditorWorkspace({
       owner: () => trimOwnerRef.current,
       instancePath: () => activeTimelineInstancePathRef.current,
       trackLocked: (id) =>
-        latestImportPlacementRef.current.timelineTrackFlags.some((row) => row.id === id && row.locked),
+        latestImportPlacementRef.current.timelineTrackFlags.some(
+          (row) => row.id === id && row.locked,
+        ),
       forkResolver: (visual, revision) => mediaResolver.forkForProject(visual, undefined, revision),
       dispatch: dispatchTimeline,
     });
@@ -10046,6 +10061,14 @@ function EditorWorkspace({
           // Only the window the clip plays is decoded (export-audio-window.ts). A muted clip is left
           // out of the mix, so it is silent without fetching or decoding anything.
           const clipTiming = { ...clip, playbackRate: normalizePlaybackRate(clip.playbackRate) };
+          const selection = {
+            occurrence: {
+              rootStartUs: clip.startUs,
+              clipOffsetUs: 0,
+              durationUs: clip.durationUs,
+            },
+          };
+          const { firstFrame, endFrame } = remappedAudioOutputFrames(clip, audioContext.sampleRate);
           let channelData: readonly Float32Array[];
           if (
             audioClips.has(clip) &&
@@ -10070,6 +10093,8 @@ function EditorWorkspace({
                     }),
                   EXPORT_AUDIO_DECODE_TIMEOUT_MS,
                 );
+              } else if (firstFrame === endFrame) {
+                channelData = [new Float32Array(0)];
               } else {
                 // A Blob points at the file on disk; arrayBuffer() would copy all of it into memory.
                 const authoredAudioBlob = await preloadStage(
@@ -10091,6 +10116,7 @@ function EditorWorkspace({
                     return decodeExportAudioWindow({
                       blob: authoredAudioBlob,
                       clip: clipTiming,
+                      selection,
                       outputSampleRate: audioContext.sampleRate,
                       label:
                         clipPreflight.audioAssetLabel ?? clipPreflight.audioAssetId ?? clip.assetId,
@@ -10102,13 +10128,14 @@ function EditorWorkspace({
                 // A source with no audio track is silent for its clip.
                 channelData =
                   decodedAudio === undefined
-                    ? silentExportAudioChannels(clipTiming, audioContext.sampleRate)
+                    ? silentExportAudioChannels(clipTiming, audioContext.sampleRate, selection)
                     : prepareExportAudioChannels(
                         decodedAudio.channels,
                         decodedAudio.sampleRate,
                         audioContext.sampleRate,
                         clipTiming,
                         decodedAudio.firstSample,
+                        selection,
                       );
               }
             } catch (error) {
@@ -10120,7 +10147,7 @@ function EditorWorkspace({
               );
             }
           } else {
-            channelData = silentExportAudioChannels(clipTiming, audioContext.sampleRate);
+            channelData = [new Float32Array(0)];
           }
           exportMedia.push({
             clip,
@@ -10181,14 +10208,10 @@ function EditorWorkspace({
               samples: media.audio.channelData[0]!,
               channelData: media.audio.channelData,
               startUs: media.clip.startUs,
-              ...(media.clip.timeRemap === undefined
-                ? {}
-                : {
-                    rootFrame: {
-                      firstFrame: remappedAudioOutputFrames(media.clip, audioSampleRate).firstFrame,
-                      sampleRate: audioSampleRate,
-                    },
-                  }),
+              rootFrame: {
+                firstFrame: remappedAudioOutputFrames(media.clip, audioSampleRate).firstFrame,
+                sampleRate: audioSampleRate,
+              },
               config: occurrenceAudio.get(occurrenceAudio.key(media.clip)).config,
               effects: occurrenceAudio
                 .get(occurrenceAudio.key(media.clip))
@@ -10198,11 +10221,7 @@ function EditorWorkspace({
           {
             sampleRate: audioSampleRate,
             channels: 2,
-            ...(audioMixClips.some(
-              (clip) => clip.timeRemap !== undefined && clip.isTrackMuted !== true,
-            )
-              ? { outputInterval: 'absolute-frame' as const }
-              : {}),
+            outputInterval: 'absolute-frame',
             startUs: markedPlan?.sourceRange.startUs ?? 0,
             endUs: markedPlan?.sourceRange.endUs ?? durationUs,
             automation: {
@@ -10629,6 +10648,7 @@ function EditorWorkspace({
             audio: createOfflineAacTrack({
               channelData: offlineAudio.channelData,
               sampleRate: audioSampleRate,
+              rootStartUs: markedPlan?.sourceRange.startUs ?? 0,
               durationUs,
               bitrate: audio.bitrate,
             }),

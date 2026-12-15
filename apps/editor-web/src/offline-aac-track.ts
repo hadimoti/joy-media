@@ -1,4 +1,5 @@
 import { AudioSample, AudioSampleSource, type Output } from 'mediabunny';
+import { absoluteAudioFrames } from './timeline-remap-audio-grid.js';
 
 /**
  * The AAC profile every offline export encodes its audio with: AAC-LC.
@@ -23,6 +24,7 @@ export interface OfflineAacTrackOptions {
   readonly channelData: readonly Float32Array[];
   readonly sampleRate: number;
   readonly durationUs: number;
+  readonly rootStartUs?: number;
   readonly bitrate?: number;
 }
 
@@ -85,7 +87,16 @@ export function createOfflineAacTrack(
     throw new RangeError('channelData channels must all have the same length');
   }
 
-  const totalSamples = Math.round((durationUs * sampleRate) / 1_000_000);
+  const interval =
+    options.rootStartUs === undefined
+      ? undefined
+      : absoluteAudioFrames(options.rootStartUs, options.rootStartUs + durationUs, sampleRate);
+  const totalSamples =
+    interval === undefined
+      ? Math.round((durationUs * sampleRate) / 1_000_000)
+      : interval.endFrame - interval.firstFrame;
+  if (interval !== undefined && channelData.some((channel) => channel.length !== totalSamples))
+    throw new RangeError('channelData length must match the absolute audio interval');
   if (!Number.isSafeInteger(totalSamples)) {
     throw new RangeError('durationUs produces an unsupported sample count');
   }

@@ -1,5 +1,9 @@
 import { ALL_FORMATS, AudioSampleSink, BlobSource, Input, type AudioSample } from 'mediabunny';
-import { exportAudioSourceWindow, type ExportAudioClipTiming } from './export-audio.js';
+import {
+  exportAudioSourceWindow,
+  type ExportAudioClipTiming,
+  type RemappedAudioSelection,
+} from './export-audio.js';
 
 /**
  * The longest window one clip may decode. A window this long means a whole-file decode has come
@@ -64,6 +68,7 @@ export interface DecodeExportAudioWindowOptions {
   readonly blob: Blob;
   readonly clip: ExportAudioClipTiming;
   readonly outputSampleRate: number;
+  readonly selection?: RemappedAudioSelection;
   /** Names the source in errors. */
   readonly label: string;
   readonly signal: AbortSignal;
@@ -87,12 +92,20 @@ export async function decodeExportAudioWindow(
     if (track === null) return undefined;
     if (track.numberOfChannels > 2)
       throw new Error('Export currently supports mono or stereo source audio');
-    const range = exportAudioSourceWindow(clip, track.sampleRate, outputSampleRate);
+    const range = exportAudioSourceWindow(
+      clip,
+      track.sampleRate,
+      outputSampleRate,
+      2,
+      options.selection,
+    );
     const frames = range.endSample - range.startSample;
     const seconds = frames / track.sampleRate;
     if (seconds > EXPORT_AUDIO_MAX_WINDOW_SECONDS)
       throw new Error(`Export audio window too long: ${Math.ceil(seconds)} s for ${label}`);
     const channels = Array.from({ length: track.numberOfChannels }, () => new Float32Array(frames));
+    if (frames === 0)
+      return { channels, sampleRate: track.sampleRate, firstSample: range.startSample };
     const sink = new AudioSampleSink(track);
     for await (const sample of sink.samples(
       range.startSample / track.sampleRate,
