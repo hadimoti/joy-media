@@ -1,0 +1,94 @@
+import { clampMediaTrimBoundary } from '@joy-media/commands';
+import {
+  frameIndexAtUs,
+  frameStartUs,
+  type AssetRecordV1,
+  type Clip,
+  type Rational,
+} from '@joy-media/project-schema';
+
+interface OrdinaryTrimRequest {
+  readonly clip: Clip;
+  readonly asset?: AssetRecordV1 | undefined;
+  readonly edge: 'start' | 'end';
+  readonly requestedUs: number;
+  readonly frameRate: Rational;
+  readonly snapping: boolean;
+  readonly previousEndUs?: number | undefined;
+  readonly nextStartUs?: number | undefined;
+  readonly childDurationUs?: number | undefined;
+}
+
+function oneFrameFrom(fixedUs: number, direction: -1 | 1, frameRate: Rational): number {
+  const index = frameIndexAtUs(fixedUs, frameRate);
+  if (index + direction >= 0 && frameStartUs(index, frameRate) === fixedUs) {
+    return frameStartUs(index + direction, frameRate);
+  }
+  // Legacy edges between frame starts still need a full frame of duration.
+  return fixedUs + direction * frameStartUs(1, frameRate);
+}
+
+function gridTowardsCurrent(timeUs: number, direction: number, frameRate: Rational): number {
+  const index = frameIndexAtUs(timeUs, frameRate);
+  const at = frameStartUs(index, frameRate);
+  return direction < 0 && at !== timeUs ? frameStartUs(index + 1, frameRate) : at;
+}
+
+/** Resolve an ordinary edge request after the caller has checked edit authority. */
+export function resolveOrdinaryTrim({
+  clip,
+  asset,
+  edge,
+  requestedUs,
+  frameRate,
+  snapping,
+  previousEndUs,
+  nextStartUs,
+  childDurationUs,
+}: OrdinaryTrimRequest): number {
+  const start = clip.startUs;
+  const end = start + clip.durationUs;
+  const current = edge === 'start' ? start : end;
+  if (
+    !Number.isSafeInteger(requestedUs) ||
+    requestedUs === current ||
+    (clip.kind === 'video' && clip.timeRemap !== undefined)
+  )
+    return current;
+
+  const direction = Math.sign(requestedUs - current);
+  let minimum =
+    edge === 'start' ? Math.max(0, previousEndUs ?? 0) : oneFrameFrom(start, 1, frameRate);
+  let maximum =
+    edge === 'start' ? oneFrameFrom(end, -1, frameRate) : (nextStartUs ?? Number.MAX_SAFE_INTEGER);
+  if (clip.kind === 'composition') {
+    if (edge === 'start') {
+      minimum = Math.max(minimum, start - clip.childOffsetUs);
+    } else {
+      const available = childDurationUs === undefined ? 0 : childDurationUs - clip.childOffsetUs;
+      maximum = Math.min(maximum, Math.max(current, start + available));
+    }
+  }
+  if (minimum > maximum) return current;
+
+  const advances = (timeUs: number) =>
+    timeUs >= minimum && timeUs <= maximum && (timeUs - current) * direction > 0;
+  const media = clip.kind === 'video' && asset?.id === clip.assetId ? asset : undefined;
+  const limit = (timeUs: number) => clampMediaTrimBoundary(clip, media, edge, timeUs);
+  let candidate = limit(Math.min(maximum, Math.max(minimum, requestedUs)));
+  if (!advances(candidate)) return current;
+  // Pointer requests have already picked a grid point. A legal keyboard
+  // nudge is exactly 100 ms / 1 s, even at fractional frame rates.
+  if (!snapping || candidate === requestedUs) return candidate;
+
+  // Recheck each snapped boundary against the actual source mapping. Fractional
+  // rates can make a nearby exact frame fail even when the unsnapped edge fits.
+  for (let attempt = 0; attempt < 8; attempt += 1) {
+    const snapped = gridTowardsCurrent(candidate, direction, frameRate);
+    if (!advances(snapped)) return current;
+    candidate = limit(snapped);
+    if (candidate === snapped) return snapped;
+    if (!advances(candidate) || (candidate - snapped) * direction >= 0) return current;
+  }
+  return current;
+}

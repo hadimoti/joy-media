@@ -1156,6 +1156,141 @@ describe('TimelinePanel toolbar and track controls', () => {
     },
   );
 
+  it('clamps a keyboard start trim to the previous clip without snapping and treats an abutting retry as a no-op', async () => {
+    const base = project();
+    const composition = base.compositions.root!;
+    const track = composition.tracks[0]!;
+    const target = makeVideoClip('clip-a', 2 * SECOND_US, 4 * SECOND_US, {
+      sourceInUs: 2 * SECOND_US,
+    });
+    const previous = makeVideoClip('previous', 0, 1_950_000);
+    const timeline = {
+      ...base,
+      compositions: {
+        ...base.compositions,
+        root: { ...composition, tracks: [{ ...track, clips: [previous, target] }] },
+      },
+    };
+    mounted = await mount({ customProject: timeline, snapping: false });
+    const trim = mounted.container.querySelector<HTMLButtonElement>(
+      '[data-clip-id="clip-a"] [data-trim-edge="start"]',
+    )!;
+    await act(async () =>
+      trim.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'ArrowLeft', shiftKey: true, bubbles: true }),
+      ),
+    );
+    expect(mounted.dispatch).toHaveBeenCalledOnce();
+    const changed = new ProjectHistory(timeline).apply(mounted.dispatch.mock.calls[0]![0]);
+    expect(
+      changed.compositions.root!.tracks[0]!.clips.find((clip) => clip.id === 'clip-a'),
+    ).toMatchObject({ startUs: 1_950_000, durationUs: 4_050_000, sourceInUs: 1_950_000 });
+    await unmount(mounted);
+    mounted = await mount({ customProject: changed, snapping: false });
+    const abuttingTrim = mounted.container.querySelector<HTMLButtonElement>(
+      '[data-clip-id="clip-a"] [data-trim-edge="start"]',
+    )!;
+    await act(async () =>
+      abuttingTrim.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'ArrowLeft', shiftKey: true, bubbles: true }),
+      ),
+    );
+    expect(mounted.dispatch).not.toHaveBeenCalled();
+  });
+
+  it('clamps a pointer end trim to the next clip without snapping and treats an abutting retry as a no-op', async () => {
+    const base = project();
+    const composition = base.compositions.root!;
+    const track = composition.tracks[0]!;
+    const target = makeVideoClip('clip-a', 2 * SECOND_US, 4 * SECOND_US, {
+      sourceInUs: 2 * SECOND_US,
+    });
+    const next = makeVideoClip('next', 6_250_000, SECOND_US);
+    const timeline = {
+      ...base,
+      compositions: {
+        ...base.compositions,
+        root: { ...composition, tracks: [{ ...track, clips: [target, next] }] },
+      },
+    };
+    const dragEnd = async () => {
+      const handle = mounted!.container.querySelector<HTMLButtonElement>(
+        '[data-clip-id="clip-a"] [data-trim-edge="end"]',
+      )!;
+      const body = handle.parentElement!;
+      body.setPointerCapture = () => undefined;
+      body.hasPointerCapture = () => false;
+      body.releasePointerCapture = () => undefined;
+      await act(async () =>
+        handle.dispatchEvent(
+          new MouseEvent('pointerdown', { bubbles: true, clientX: 100, button: 0 }),
+        ),
+      );
+      await act(async () =>
+        body.dispatchEvent(
+          new MouseEvent('pointermove', { bubbles: true, clientX: 120, button: 0 }),
+        ),
+      );
+      await act(async () =>
+        body.dispatchEvent(new MouseEvent('pointerup', { bubbles: true, clientX: 120, button: 0 })),
+      );
+    };
+    mounted = await mount({ customProject: timeline, snapping: false });
+    await dragEnd();
+    expect(mounted.dispatch).toHaveBeenCalledOnce();
+    const changed = new ProjectHistory(timeline).apply(mounted.dispatch.mock.calls[0]![0]);
+    expect(
+      changed.compositions.root!.tracks[0]!.clips.find((clip) => clip.id === 'clip-a'),
+    ).toMatchObject({ startUs: 2_000_000, durationUs: 4_250_000, sourceInUs: 2_000_000 });
+    await unmount(mounted);
+    mounted = await mount({ customProject: changed, snapping: false });
+    await dragEnd();
+    expect(mounted.dispatch).not.toHaveBeenCalled();
+  });
+
+  it('frame-trims an isolated confirmed still at 30000/1001 without shifting its source and undoes exactly', async () => {
+    const base = project();
+    const composition = base.compositions.root!;
+    const track = composition.tracks[0]!;
+    const rate = { num: 30_000, den: 1001 };
+    const frame = (index: number) => frameStartUs(index, rate);
+    const still = makeVideoClip('clip-a', frame(10), frame(200) - frame(10), {
+      assetId: 'still',
+      sourceInUs: 0,
+    });
+    const timeline = {
+      ...base,
+      compositions: {
+        ...base.compositions,
+        root: { ...composition, frameRate: rate, tracks: [{ ...track, clips: [still] }] },
+      },
+    };
+    mounted = await mount({
+      customProject: timeline,
+      visualProject: {
+        ...INITIAL_EDITOR_PROJECT,
+        assets: { still: { id: 'still', kind: 'image', displayName: 'Still' } },
+      },
+    });
+    const handle = mounted.container.querySelector<HTMLButtonElement>(
+      '[data-clip-id="clip-a"] [data-trim-edge="start"]',
+    )!;
+    await act(async () =>
+      handle.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'ArrowRight', altKey: true, bubbles: true }),
+      ),
+    );
+    expect(mounted.dispatch).toHaveBeenCalledOnce();
+    const history = new ProjectHistory(timeline);
+    const changed = history.apply(mounted.dispatch.mock.calls[0]![0]);
+    expect(changed.compositions.root!.tracks[0]!.clips[0]).toMatchObject({
+      startUs: frame(11),
+      durationUs: frame(200) - frame(11),
+      sourceInUs: 0,
+    });
+    expect(history.undo()).toEqual(timeline);
+  });
+
   it('trims both edges from their accessible keyboard controls', async () => {
     mounted = await mount();
     const start = mounted.container.querySelector<HTMLButtonElement>(

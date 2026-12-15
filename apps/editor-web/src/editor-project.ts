@@ -66,7 +66,7 @@ export const INITIAL_EDITOR_PROJECT: JoyProjectV1 = {
       displayName: 'Sample intro',
       sha256: '251bfbd224c94447c39fbd8f5d58b58130e9c773e6a304a3de6e74f5325b66a7',
       bytes: 466_206,
-      descriptor: { mimeType: 'video/mp4' },
+      descriptor: { mimeType: 'video/mp4', durationUs: 30_000_000 },
     },
     'asset-product': {
       id: 'asset-product',
@@ -74,7 +74,7 @@ export const INITIAL_EDITOR_PROJECT: JoyProjectV1 = {
       displayName: 'Sample product',
       sha256: '908ad9eaf7bb739fab7565b77126816c333e8d952df0abca08f837b455868484',
       bytes: 474_001,
-      descriptor: { mimeType: 'video/mp4' },
+      descriptor: { mimeType: 'video/mp4', durationUs: 30_000_000 },
     },
     'asset-outro': {
       id: 'asset-outro',
@@ -82,7 +82,7 @@ export const INITIAL_EDITOR_PROJECT: JoyProjectV1 = {
       displayName: 'Sample outro',
       sha256: '6f2f49088596919d2b406d994e54b896b416a89ed3ffd21d573feedc7bcf20d8',
       bytes: 439_333,
-      descriptor: { mimeType: 'video/mp4' },
+      descriptor: { mimeType: 'video/mp4', durationUs: 30_000_000 },
     },
   },
   variables: {},

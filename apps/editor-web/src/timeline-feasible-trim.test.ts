@@ -1,0 +1,151 @@
+import { frameStartUs, type AssetRecordV1, type VideoClip } from '@joy-media/project-schema';
+import { describe, expect, it } from 'vitest';
+import { resolveOrdinaryTrim } from './timeline-feasible-trim.js';
+
+const rate = { num: 30, den: 1 };
+const frame = (index: number) => frameStartUs(index, rate);
+const clip: VideoClip = {
+  id: 'clip',
+  kind: 'video',
+  assetId: 'media',
+  startUs: frame(3),
+  durationUs: frame(9) - frame(3),
+  sourceInUs: 200_000,
+};
+const base = { clip, frameRate: rate, snapping: true };
+
+function media(durationUs: number): AssetRecordV1 {
+  return {
+    id: clip.assetId,
+    kind: 'video',
+    displayName: 'Media',
+    descriptor: { mimeType: 'video/mp4', durationUs },
+  };
+}
+
+describe('ordinary feasible trim', () => {
+  it('quantizes neighbor constraints inward and preserves an exact feasible anchor', () => {
+    expect(
+      resolveOrdinaryTrim({ ...base, edge: 'start', requestedUs: 0, previousEndUs: 45_000 }),
+    ).toBe(frame(2));
+    expect(
+      resolveOrdinaryTrim({ ...base, edge: 'end', requestedUs: frame(13), nextStartUs: 345_000 }),
+    ).toBe(frame(10));
+    expect(
+      resolveOrdinaryTrim({ ...base, edge: 'end', requestedUs: frame(10), nextStartUs: 345_000 }),
+    ).toBe(frame(10));
+  });
+
+  it('intersects source and neighbor limits before snapping and retains raw precision when disabled', () => {
+    const request = {
+      ...base,
+      clip: { ...clip, startUs: 0, sourceInUs: 0, durationUs: frame(3), playbackRate: 0.5 },
+      asset: media(75_000),
+      edge: 'end' as const,
+      requestedUs: frame(6),
+      nextStartUs: 165_000,
+    };
+    expect(resolveOrdinaryTrim(request)).toBe(frame(4));
+    expect(resolveOrdinaryTrim({ ...request, nextStartUs: 126_000 })).toBe(frame(3));
+    expect(resolveOrdinaryTrim({ ...request, snapping: false })).toBe(149_999);
+  });
+
+  it('enforces a full rational frame at both edges, including legacy off-grid edges', () => {
+    const frameRate = { num: 30_000, den: 1_001 };
+    const at = (index: number) => frameStartUs(index, frameRate);
+    const exact = { ...clip, startUs: at(10), durationUs: at(16) - at(10) };
+    const request = { ...base, frameRate, clip: exact };
+    expect(resolveOrdinaryTrim({ ...request, edge: 'end', requestedUs: at(10) })).toBe(at(11));
+    expect(resolveOrdinaryTrim({ ...request, edge: 'start', requestedUs: at(16) })).toBe(at(15));
+    const legacy = { ...exact, startUs: at(10) + 1 };
+    expect(
+      resolveOrdinaryTrim({ ...request, clip: legacy, edge: 'end', requestedUs: at(10) }),
+    ).toBe(at(12));
+  });
+
+  it('does not cross the current edge when an outward request leaves no legal frame', () => {
+    const offGrid = { ...clip, startUs: frame(3) - 100, durationUs: clip.durationUs + 200 };
+    expect(
+      resolveOrdinaryTrim({
+        ...base,
+        clip: offGrid,
+        edge: 'start',
+        requestedUs: 0,
+        previousEndUs: frame(2) + 1,
+      }),
+    ).toBe(offGrid.startUs);
+    expect(
+      resolveOrdinaryTrim({
+        ...base,
+        clip: offGrid,
+        edge: 'end',
+        requestedUs: frame(12),
+        nextStartUs: frame(10) - 1,
+      }),
+    ).toBe(offGrid.startUs + offGrid.durationUs);
+    expect(resolveOrdinaryTrim({ ...base, edge: 'start', requestedUs: -20_000 })).toBe(0);
+  });
+
+  it.each([false, true])(
+    'rechecks signed fractional source ties after snapping (reverse %s)',
+    (reversed) => {
+      const fractional = { ...clip, startUs: 0, durationUs: frame(5), playbackRate: 0.5, reversed };
+      const request = { ...base, clip: fractional, asset: media(500_000), edge: 'start' as const };
+      expect(resolveOrdinaryTrim({ ...request, requestedUs: frame(2) })).toBe(frame(1));
+      expect(resolveOrdinaryTrim({ ...request, requestedUs: frame(2), snapping: false })).toBe(
+        frame(2) - 1,
+      );
+    },
+  );
+
+  it('bounds nested heads by child offset and tails by verified child duration', () => {
+    const nested = {
+      id: clip.id,
+      kind: 'composition' as const,
+      compositionId: 'child',
+      startUs: clip.startUs,
+      durationUs: clip.durationUs,
+      childOffsetUs: 70_000,
+    };
+    const request = { ...base, clip: nested };
+    expect(resolveOrdinaryTrim({ ...request, edge: 'start', requestedUs: 0 })).toBe(frame(1));
+    expect(resolveOrdinaryTrim({ ...request, edge: 'end', requestedUs: frame(12) })).toBe(frame(9));
+    expect(
+      resolveOrdinaryTrim({
+        ...request,
+        edge: 'end',
+        requestedUs: frame(12),
+        childDurationUs: 325_000,
+      }),
+    ).toBe(frame(10));
+    expect(resolveOrdinaryTrim({ ...request, edge: 'end', requestedUs: frame(8) })).toBe(frame(8));
+  });
+
+  it('keeps remaps stationary and propagates confirmed unknown media refusal', () => {
+    const remapped: VideoClip = {
+      ...clip,
+      timeRemap: {
+        version: 2,
+        direction: 'forward',
+        keyframes: [{ timeUs: 0, sourceTimeUs: clip.sourceInUs, interpolation: 'hold' }],
+      },
+    };
+    expect(
+      resolveOrdinaryTrim({
+        ...base,
+        clip: remapped,
+        asset: media(500_000),
+        edge: 'start',
+        requestedUs: frame(4),
+      }),
+    ).toBe(frame(3));
+    const { descriptor: _, ...unknown } = media(500_000);
+    expect(
+      resolveOrdinaryTrim({ ...base, asset: unknown, edge: 'end', requestedUs: frame(10) }),
+    ).toBe(frame(9));
+    expect(
+      resolveOrdinaryTrim({ ...base, asset: unknown, edge: 'end', requestedUs: frame(8) }),
+    ).toBe(frame(8));
+    expect(resolveOrdinaryTrim({ ...base, edge: 'end', requestedUs: frame(10) })).toBe(frame(10));
+  });
+});
