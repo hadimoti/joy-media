@@ -680,6 +680,66 @@ describe('AudioLaneMonitor', () => {
     monitor.dispose();
   });
 
+  it('does not start a curve in the legacy lane or let its unsupported Solo suppress an ordinary voice', async () => {
+    const { input, nodes, decode, clip } = setup();
+    const root = input.timeline.compositions.root!;
+    const curve = {
+      ...clip,
+      id: 'authored-video-curve',
+      assetId: 'camera.mp4',
+      timeRemap: {
+        version: 2 as const,
+        direction: 'forward' as const,
+        keyframes: [{ timeUs: 0, sourceTimeUs: 0, interpolation: 'hold' as const }],
+      },
+    };
+    const visual = {
+      ...INITIAL_EDITOR_PROJECT,
+      assets: {
+        'voice.wav': { kind: 'audio' },
+        'camera.mp4': { kind: 'video' },
+      },
+    } as unknown as NonNullable<AudioLaneMonitorInput['visual']>;
+    const timeline = {
+      ...input.timeline,
+      compositions: {
+        ...input.timeline.compositions,
+        root: {
+          ...root,
+          tracks: root.tracks.map((track) =>
+            track.id === 'A1' ? { ...track, clips: [clip, curve] } : track,
+          ),
+        },
+      },
+    };
+    const monitor = new AudioLaneMonitor();
+    try {
+      monitor.sync({
+        ...input,
+        visual,
+        timeline,
+        audio: {
+          ...input.audio,
+          clips: {
+            [clip.id]: { gain: 0.5, pan: 0, mute: false, solo: false },
+            [curve.id]: { gain: 1, pan: 0, mute: false, solo: true },
+          },
+        },
+      });
+      await vi.waitFor(() => expect(nodes).toHaveLength(1));
+      expect(decode).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ id: clip.id }),
+        'voice.wav',
+        48_000,
+        expect.any(AbortSignal),
+      );
+      expect(nodes[0]!.source.start).toHaveBeenCalledTimes(1);
+      expect(nodes[0]!.gain.gain.value).toBe(0.4);
+    } finally {
+      monitor.dispose();
+    }
+  });
+
   it('rechecks full-source Solo eligibility when a pending audio decode completes', async () => {
     const { input, nodes, clip, startGainValues } = setup();
     const root = input.timeline.compositions.root!;

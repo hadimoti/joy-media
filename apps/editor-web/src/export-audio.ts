@@ -119,6 +119,15 @@ function prepareRemappedAudio(
   const { rootStartUs, clipOffsetUs } = remappedAudioOccurrence(clip, selection);
   const clock = BigInt(outputSampleRate);
   const sourceRate = BigInt(sourceSampleRate);
+  // The last source sample owns the interval up to the exclusive authored edge.
+  // Do not request its interpolation neighbour outside the verified source span.
+  const endSample =
+    clip.speedCurve?.audioSampleRate === sourceSampleRate
+      ? Number(
+          (BigInt(clip.speedCurve.placement.source.endUs) * sourceRate + US_PER_SECOND - 1n) /
+            US_PER_SECOND,
+        )
+      : undefined;
   // Express output and key times in units of 1/outputSampleRate microseconds.
   // This retains both the sub-microsecond source phase and translation over
   // a large absolute root time without subtracting floating-point timestamps.
@@ -160,6 +169,7 @@ function prepareRemappedAudio(
     if (!Number.isSafeInteger(sample) || sample < 0)
       throw new RangeError('Invalid remapped audio source position');
     const remainder = numerator % denominator;
+    if (endSample !== undefined && sample === endSample - 1) return { sample, fraction: 0 };
     return { sample, fraction: Number(remainder) / Number(denominator) };
   }
   return { ...frames, sourcePhaseAtFrame };

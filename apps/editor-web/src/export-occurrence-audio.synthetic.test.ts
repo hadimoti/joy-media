@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { renderOfflineAudio } from '@joy-media/audio-core/offline';
 import type { AudioState } from '@joy-media/commands';
 import { makeVideoClip } from '@joy-media/test-fixtures';
+import { createSpeedCurvePlacement, resolveSpeedCurveEdit } from '@joy-media/project-schema';
 import { createExportOccurrenceAudioBindings } from './export-occurrence-audio.js';
 import { exportOccurrenceKey } from './export-occurrences.js';
 import { selectExportAudioClips } from './export-audio.js';
@@ -57,6 +58,102 @@ function mix(
 }
 
 describe('revision-scoped export audio occurrences', () => {
+  it('keeps muted curve Solo from suppressing ordinary audio through automation and admits a verified audible curve', () => {
+    const placement = createSpeedCurvePlacement(
+      {
+        version: 1,
+        preservePitch: false,
+        points: [
+          { at: 0, speed: 1, easing: 'hold' },
+          { at: 1, speed: 1, easing: 'hold' },
+        ],
+      },
+      { startUs: 0, endUs: 1_000_000, mediaDurationUs: 1_000_000, direction: 'forward' },
+      1_000_000,
+    );
+    const sourceFrameRate = { num: 30, den: 1 };
+    const audioSampleRate = 8_000;
+    const edit = resolveSpeedCurveEdit(placement, { sourceFrameRate, audioSampleRate });
+    if (!edit.ok) throw new Error(edit.reason);
+    const curve = {
+      ...makeVideoClip('curve', 0, 1_000_000, { assetId: 'camera' }),
+      compositionPath: ['curve'],
+      timeRemap: edit.remap,
+      speedCurve: {
+        version: 1 as const,
+        assetId: 'camera',
+        kind: 'video' as const,
+        pitchMode: 'follow-rate' as const,
+        sha256: 'a'.repeat(64),
+        bytes: 42,
+        placement,
+        effectiveSpeedScale: edit.effectiveSpeedScale,
+        sourceFrameRate,
+        audioSampleRate,
+      },
+    };
+    const ordinary = { ...makeVideoClip('ordinary', 0, 1_000_000), compositionPath: ['ordinary'] };
+    const run = (trackMuted: boolean, clipMuted: boolean, admitted: boolean) => {
+      const selected = trackMuted ? { ...curve, isTrackMuted: true as const } : curve;
+      const state: AudioState = {
+        clips: { curve: { ...config, mute: clipMuted, solo: true }, ordinary: config },
+        effects: [],
+        buses: [],
+      };
+      const bindings = createExportOccurrenceAudioBindings(
+        [selected, ordinary],
+        revision,
+        state,
+        undefined,
+        () => admitted,
+      );
+      const curveKey = bindings.key(selected);
+      const normalKey = bindings.key(ordinary);
+      const samples = new Float32Array(4).fill(1);
+      const curveSamples = new Float32Array(4).fill(0.25);
+      const configs = [bindings.get(curveKey).config, bindings.get(normalKey).config];
+      const audio = renderOfflineAudio(
+        [curveKey, normalKey].map((key, index) => ({
+          clipId: key,
+          samples: index === 0 ? curveSamples : samples,
+          channelData: index === 0 ? [curveSamples, curveSamples] : [samples, samples],
+          startUs: 0,
+          config: configs[index]!,
+          effects: [],
+        })),
+        bindings.buses,
+        {
+          sampleRate: 4,
+          channels: 2,
+          startUs: 0,
+          endUs: 1_000_000,
+          automation: {
+            blockSize: 2,
+            clipAt: (key) =>
+              bindings.applyAutomation(
+                key,
+                key === curveKey ? { ...config, mute: clipMuted, solo: true } : config,
+              ),
+          },
+        },
+      );
+      return { curveConfig: configs[0]!, left: [...audio.channelData[0]!] };
+    };
+    for (const [trackMuted, clipMuted] of [
+      [true, false],
+      [false, true],
+    ] as const) {
+      const result = run(trackMuted, clipMuted, true);
+      expect(result.curveConfig.solo).toBe(false);
+      expect(result.left).toEqual([1, 1, 1, 1]);
+    }
+      const unsupported = run(false, false, false);
+      expect(unsupported.curveConfig.solo).toBe(false);
+      expect(unsupported.left).toEqual([1.25, 1.25, 1.25, 1.25]);
+    const eligible = run(false, false, true);
+    expect(eligible.curveConfig.solo).toBe(true);
+    expect(eligible.left).toEqual([0.25, 0.25, 0.25, 0.25]);
+  });
   it('keeps reused leaves at their own placements and bus gains', () => {
     const state: AudioState = {
       clips: { leaf: config },

@@ -372,7 +372,7 @@ export function findSavedMediaOverrun(
         }
         const oldAsset = before.assets[clip.assetId];
         const nextAsset = after.assets[clip.assetId];
-        if (nextAsset?.kind === 'image' || nextAsset?.kind === 'other') continue;
+        if (nextAsset?.kind === 'image') continue;
         const oldDuration = mediaDuration(oldAsset);
         const proposedDuration = mediaDuration(nextAsset);
         if (prior === clip && oldAsset === nextAsset && lead === oldLead) continue;
@@ -391,6 +391,9 @@ export function findSavedMediaOverrun(
         ) {
           return { compositionId, clipId: clip.id };
         }
+        // Existing untimed placements need no duration check. A reassignment
+        // from timed media must pass the source check above first.
+        if (nextAsset?.kind === 'other') continue;
         if (sameSource && oldDuration === undefined && isTimedMedia(oldAsset)) {
           // Unknown sources can reuse their existing window, never claim new samples.
           const [oldMin, oldMax] = sampledSpan(prior, oldLead);

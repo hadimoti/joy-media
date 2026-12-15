@@ -205,7 +205,8 @@ export function trimSourceAuthority(
       return 'authored';
     // Older authored placements have only a Spike row and a clip-to-object binding.
     if (asset?.kind !== 'other') return;
-    if (kind !== 'text' && kind !== 'motion' && kind !== 'scene3d' && !html) return;
+    if (kind !== 'text' && kind !== 'motion' && kind !== 'scene3d' && !html)
+      return 'unverified';
     if (
       !nonFile ||
       !composition ||

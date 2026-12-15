@@ -552,7 +552,11 @@ import {
 } from './preview-mix-bus.js';
 import { PreviewMasterLimiter, type PreviewLimiterStatus } from './preview-master-limiter.js';
 import masterLimiterWorkletUrl from '../../../packages/audio-core/src/master-limiter-worklet.ts?worker&url';
-import { clipAudioAudibleBySolo, hasEligibleAudioClipSolo } from './audio-solo-eligibility.js';
+import {
+  clipAudioAudibleBySolo,
+  hasEligibleAudioClipSolo,
+  isAuthoredVideoCurveAudioCandidate,
+} from './audio-solo-eligibility.js';
 import { createExportOccurrenceAudioBindings } from './export-occurrence-audio.js';
 import type { AudioState } from '@joy-media/commands';
 import { renderOfflineAudio } from '@joy-media/audio-core/offline';
@@ -3179,6 +3183,14 @@ function EditorWorkspace({
         }
     >(),
   );
+  const scheduledCurveAudio = useRef<{ epoch: number; clipId: string } | undefined>(undefined);
+  const canPlayAuthoredRemap = useCallback((clip: RootTimelineVideoClip) => {
+    const scheduled = scheduledCurveAudio.current;
+    return (
+      scheduled?.clipId === clip.id &&
+      playbackOperationRef.current.liveMediaEpoch === scheduled.epoch
+    );
+  }, []);
   /** Shared by Timeline + Dual Lens Time View so clip widths stay one layout. */
   const [timelineViewport, setTimelineViewport] = useState<TimelineViewport>({
     originUs: 0,
@@ -4301,6 +4313,7 @@ function EditorWorkspace({
         flattenRootTimelineVideoClips(session.timelineProject, undefined, session.visualProject),
         session.visualProject.assets,
         mix.clips,
+        canPlayAuthoredRemap,
       );
       const clipAudible =
         !activeTrackMuted &&
@@ -4319,7 +4332,7 @@ function EditorWorkspace({
       videoPan.pan.value = pan;
       replacementPan.pan.value = pan;
     },
-    [session],
+    [session, canPlayAuthoredRemap],
   );
   // Sync's async continuation reads the latest mixer and samples automation at
   // its exact requested time before native playback starts.
@@ -4817,6 +4830,7 @@ function EditorWorkspace({
     const monitor = audioLaneMonitorRef.current;
     if (context === null || output === null || monitor === null) return;
     monitor.sync({
+      canPlayAuthoredRemap,
       projectId,
       timeline: session.timelineProject,
       visual: session.visualProject,
@@ -4830,6 +4844,7 @@ function EditorWorkspace({
     });
   }, [
     previewAudioGraphReady,
+    canPlayAuthoredRemap,
     decodeAudioLane,
     mediaReadyRevision,
     previewAudioState,
@@ -5715,11 +5730,11 @@ function EditorWorkspace({
           freezeWallStartRef.current = undefined;
           if (
             mode === 'curve' &&
-            clip.speedCurve?.kind === 'video' &&
-            clip.speedCurve.pitchMode === 'follow-rate' &&
-            clip.speedCurve.audioSampleRate !== undefined &&
-            clip.isTrackMuted !== true &&
-            clip.compositionPath.length === 1 &&
+            isAuthoredVideoCurveAudioCandidate(
+              clip,
+              asset,
+              previewAudioStateRef.current.clips[clip.id],
+            ) &&
             activeAssetId === clip.assetId &&
             replacementSource === undefined &&
             transition === undefined
@@ -5768,6 +5783,7 @@ function EditorWorkspace({
                       throw new Error('The saved project changed during playback preparation.');
                   },
                 });
+                if (!signal.aborted) scheduledCurveAudio.current = { epoch, clipId: clip.id };
               } catch {
                 if (!signal.aborted && originalOwnerCurrent())
                   showToast('Could not verify or decode curve audio. Preview is silent.', 'info');
@@ -9777,6 +9793,13 @@ function EditorWorkspace({
           savedExportRevision,
           exportAudioState,
           exportTimelineProject,
+          (clip) =>
+            savedExportRevision !== undefined &&
+            isAuthoredVideoCurveAudioCandidate(
+              clip,
+              exportVisualProject.assets[clip.assetId],
+              exportAudioState.clips[clip.id],
+            ),
         );
         const audioMixClips = selectExportAudioClips(
           filterMissingExportOccurrences(

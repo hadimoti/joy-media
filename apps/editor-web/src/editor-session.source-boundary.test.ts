@@ -23,8 +23,47 @@ import {
 } from './inspector-speed-curve.js';
 import { livePlaybackMode, shouldAdvanceReadyMediaAtEof } from './playback-operation.js';
 import { sourceTimeForTransitionSample } from './transition-source-time.js';
+import { trimSourceAuthority } from './timeline-trim-authority.js';
 
 describe('EditorSession replacement source boundaries', () => {
+  it('refuses unbound other-media extension while preserving safe inward trim and history', () => {
+    const clip = makeVideoClip('unbound', 2_000_000, 3_000_000, { sourceInUs: 0 });
+    const timeline = withClips(emptySpikeProject({ trackCount: 1 }), 'track-0', [clip]);
+    const asset = { id: clip.assetId, kind: 'other' as const, displayName: 'Unmeasured' };
+    const visual = { ...INITIAL_EDITOR_PROJECT, pluginData: {}, assets: { [asset.id]: asset } };
+    const values = new Map<string, string>();
+    const storage = {
+      getItem: (key: string) => values.get(key) ?? null,
+      setItem: vi.fn((key: string, value: string) => void values.set(key, value)),
+      removeItem: vi.fn((key: string) => void values.delete(key)),
+    };
+    const target = { compositionId: 'root', trackId: 'track-0', clipId: clip.id };
+    expect(trimSourceAuthority(visual, undefined, timeline)(target, clip)).toBe('unverified');
+    const session = new EditorSession(storage, timeline, visual);
+    const revision = session.projectRevisionId;
+    storage.setItem.mockClear();
+    const trim = (newEndUs: number): CommandTransaction => ({
+      label: 'Trim',
+      commands: [{ type: 'timeline.trimClipEnd', payload: { ...target, newEndUs } }],
+    });
+    expect(() => session.dispatchTimeline(trim(6_000_000))).toThrow(
+      expect.objectContaining({ code: 'COMMAND_VALIDATION_SOURCE_BOUNDARY' }),
+    );
+    expect(session.projectRevisionId).toBe(revision);
+    expect(session.timelineProject).toStrictEqual(timeline);
+    expect(session.canUndo).toBe(false);
+    expect(storage.setItem).not.toHaveBeenCalled();
+    session.dispatchTimeline(trim(4_000_000));
+    expect(session.timelineProject.compositions.root!.tracks[0]!.clips[0]!.durationUs).toBe(
+      2_000_000,
+    );
+    session.undo();
+    expect(session.timelineProject).toStrictEqual(timeline);
+    session.redo();
+    expect(session.timelineProject.compositions.root!.tracks[0]!.clips[0]!.durationUs).toBe(
+      2_000_000,
+    );
+  });
   it.each(['timeline', 'timeline-only compound', 'companion document'] as const)(
     'rejects a shorter replacement atomically through %s',
     (route) => {

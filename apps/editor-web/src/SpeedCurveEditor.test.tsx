@@ -362,6 +362,18 @@ describe('SpeedCurveEditor', () => {
     expect(commit).toHaveBeenCalledTimes(3);
   });
 
+  it('keeps the three curve actions together and reachable in order', async () => {
+    await mount();
+    const row = container.querySelector('.speed-curve-row')!;
+    const actions = [...row.querySelectorAll('button')];
+    expect(actions.map((action) => action.textContent?.trim())).toEqual([
+      'Add point',
+      'Smooth all',
+      'Reset 1×',
+    ]);
+    expect(actions.every((action) => !action.disabled)).toBe(true);
+  });
+
   it('keeps curve actions inert for a disabled editor', async () => {
     const graph = await mount(original, true);
     expect(points().every((point) => point.disabled)).toBe(true);

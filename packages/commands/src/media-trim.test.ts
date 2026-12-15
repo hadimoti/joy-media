@@ -713,6 +713,68 @@ describe('saved media overruns', () => {
     ).toBeUndefined();
   });
 
+  it.each(['video', 'audio'] as const)(
+    'refuses a timed %s reassignment to an unverified other asset before saving',
+    (kind) => {
+      const currentAsset = { ...asset, kind };
+      const other: AssetRecordV1 = { id: 'opaque', kind: 'other', displayName: 'Unmeasured' };
+      const assets = { [asset.id]: currentAsset, [other.id]: other };
+      const timeline = projectWith(clip);
+      const command: SpikeCommand = {
+        type: 'timeline.setClipAsset',
+        payload: { ...identity, assetId: other.id },
+      };
+      const next = applyCommand(timeline, command).project;
+
+      expect(findSavedMediaOverrun({ timeline, assets }, { timeline: next, assets })).toEqual(
+        offender,
+      );
+      expect(() =>
+        applyTransaction(timeline, { label: 'Replace source', commands: [command] }, assets),
+      ).toThrow(expect.objectContaining({ code: 'COMMAND_VALIDATION_SOURCE_BOUNDARY' }));
+      expect(timeline.compositions.root!.tracks[0]!.clips[0]).toEqual(clip);
+
+      const repair = applyTransaction(
+        next,
+        {
+          label: 'Restore measured source',
+          commands: [{ ...command, payload: { ...identity, assetId: asset.id } }],
+        },
+        assets,
+      );
+      expect(repair.project).toEqual(timeline);
+      expect(applyRecordedTransaction(repair.project, repair.record, 'undo')).toEqual(next);
+    },
+  );
+
+  it('keeps still-image replacements and existing untimed asset edits', () => {
+    const still: AssetRecordV1 = { id: 'still', kind: 'image', displayName: 'Still' };
+    const authored: AssetRecordV1 = { id: 'authored', kind: 'other', displayName: 'Authored' };
+    const assets = { [asset.id]: asset, [still.id]: still, [authored.id]: authored };
+    const command: SpikeCommand = {
+      type: 'timeline.setClipAsset',
+      payload: { ...identity, assetId: still.id },
+    };
+    const timeline = projectWith(clip);
+    const result = applyTransaction(
+      timeline,
+      { label: 'Replace with still', commands: [command] },
+      assets,
+    );
+    expect(result.project.compositions.root!.tracks[0]!.clips[0]).toMatchObject({
+      assetId: still.id,
+    });
+    expect(applyRecordedTransaction(result.project, result.record, 'undo')).toEqual(timeline);
+
+    const existing = { ...clip, assetId: authored.id };
+    expect(
+      findSavedMediaOverrun(
+        { timeline: projectWith(existing), assets },
+        { timeline: projectWith({ ...existing, durationUs: existing.durationUs + 1 }), assets },
+      ),
+    ).toBeUndefined();
+  });
+
   it('rejects a fixed-duration rate change that introduces out-of-range samples', () => {
     const before = { timeline: projectWith(clip), assets: { [asset.id]: asset } };
     const { project: fast } = applyCommand(before.timeline, {

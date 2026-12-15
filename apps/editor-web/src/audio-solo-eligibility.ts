@@ -1,4 +1,4 @@
-import type { VideoClip } from '@joy-media/project-schema';
+import type { AssetRecordV1, VideoClip } from '@joy-media/project-schema';
 import { selectExportAudioClips } from './export-audio.js';
 
 export interface AudioSoloOccurrence {
@@ -6,6 +6,9 @@ export interface AudioSoloOccurrence {
   readonly isTrackMuted?: true;
   readonly timeRemap?: VideoClip['timeRemap'] | undefined;
   readonly playbackRate?: number | undefined;
+  readonly compositionPath?: readonly string[];
+  readonly isTrackHidden?: true;
+  readonly speedCurve?: VideoClip['speedCurve'] | undefined;
 }
 
 export interface AudioClipSoloConfig {
@@ -14,24 +17,79 @@ export interface AudioClipSoloConfig {
   readonly sourceAssetId?: string;
 }
 
-export function hasEligibleAudioClipSolo<
-  T extends AudioSoloOccurrence & { readonly assetId: string },
->(
-  occurrences: Iterable<T>,
-  assets: Readonly<Record<string, { readonly kind: string }>>,
-  configs: Readonly<
-    Record<string, { readonly solo?: boolean; readonly sourceAssetId?: string } | undefined>
-  >,
+type AudioSoloClip = AudioSoloOccurrence & { readonly assetId: string };
+type AudioSoloAsset = {
+  readonly kind: string;
+  readonly sha256?: AssetRecordV1['sha256'];
+  readonly bytes?: AssetRecordV1['bytes'];
+  readonly descriptor?: AssetRecordV1['descriptor'];
+};
+type AudioSoloCandidateConfig = Partial<AudioClipSoloConfig>;
+
+function audibleAuthoredRootVideoCurve(
+  clip: AudioSoloOccurrence,
+  config: AudioSoloCandidateConfig | undefined,
+) {
+  const speed = clip.speedCurve;
+  const occurrence = clip.compositionPath;
+  if (
+    clip.timeRemap !== undefined &&
+    clip.isTrackMuted !== true &&
+    clip.isTrackHidden !== true &&
+    occurrence?.length === 1 &&
+    occurrence[0] === clip.id &&
+    config?.mute !== true &&
+    config?.sourceAssetId === undefined &&
+    speed?.kind === 'video' &&
+    speed.pitchMode === 'follow-rate' &&
+    speed.audioSampleRate !== undefined &&
+    Number.isSafeInteger(speed.audioSampleRate) &&
+    speed.audioSampleRate > 0
+  )
+    return speed;
+}
+
+/** Local eligibility only. Callers must also confirm the saved original and their playback route. */
+export function isAuthoredVideoCurveAudioCandidate(
+  clip: AudioSoloClip,
+  asset: AudioSoloAsset | undefined,
+  config: AudioSoloCandidateConfig | undefined,
 ): boolean {
-  const sourceOverrides = Object.fromEntries(
-    Object.entries(configs).flatMap(([id, config]) =>
-      config?.sourceAssetId === undefined ? [] : [[id, { sourceAssetId: config.sourceAssetId }]],
-    ),
+  const speed = audibleAuthoredRootVideoCurve(clip, config);
+  return (
+    speed !== undefined &&
+    speed.assetId === clip.assetId &&
+    asset?.kind === 'video' &&
+    asset.sha256 === speed.sha256 &&
+    asset.bytes === speed.bytes &&
+    asset.descriptor?.durationUs === speed.placement.source.mediaDurationUs
   );
-  return hasEligibleClipSolo(
-    selectExportAudioClips([...occurrences].filter(isSupportedAudioClip), assets, sourceOverrides),
-    configs,
-  );
+}
+
+export function hasEligibleAudioClipSolo<T extends AudioSoloClip>(
+  occurrences: Iterable<T>,
+  assets: Readonly<Record<string, AudioSoloAsset>>,
+  configs: Readonly<Record<string, AudioSoloCandidateConfig | undefined>>,
+  canPlayAuthoredRemap?: (clip: T) => boolean,
+): boolean {
+  for (const clip of occurrences) {
+    const config = configs[clip.id];
+    if (clip.isTrackMuted === true || config?.solo !== true) continue;
+    if (clip.timeRemap !== undefined) {
+      if (
+        canPlayAuthoredRemap !== undefined &&
+        isAuthoredVideoCurveAudioCandidate(clip, assets[clip.assetId], config) &&
+        canPlayAuthoredRemap(clip)
+      )
+        return true;
+    } else if (
+      isSupportedAudioClip(clip) &&
+      selectExportAudioClips([clip], assets, {}, { configForClip: () => config }).length > 0
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export function isSupportedAudioClip(
@@ -60,22 +118,41 @@ export function hasEligibleClipSolo(
 export function audioConfigForOccurrence<T extends AudioClipSoloConfig>(
   occurrence: AudioSoloOccurrence,
   config: T,
+  canPlayAuthoredRemap = false,
 ): Omit<T, 'mute' | 'solo'> & AudioClipSoloConfig {
-  if (occurrence.isTrackMuted !== true) return config;
-  return { ...config, mute: true, solo: false };
+  if (occurrence.isTrackMuted === true) return { ...config, mute: true, solo: false };
+  if (
+    occurrence.timeRemap !== undefined &&
+    config.solo &&
+    (!canPlayAuthoredRemap || !audibleAuthoredRootVideoCurve(occurrence, config))
+  )
+    return { ...config, solo: false };
+  return config;
 }
 
 /** Keep track mute separate from an authored clip mute when resolving export automation. */
 export function createExportOccurrenceAudioConfigs() {
   const trackMuted = new WeakSet<object>();
+  const noRemapSolo = new WeakSet<object>();
   return {
-    forOccurrence<T extends AudioClipSoloConfig>(occurrence: AudioSoloOccurrence, config: T) {
-      const result = audioConfigForOccurrence(occurrence, config);
+    forOccurrence<T extends AudioClipSoloConfig>(
+      occurrence: AudioSoloOccurrence,
+      config: T,
+      canPlayAuthoredRemap = false,
+    ) {
+      let result = audioConfigForOccurrence(occurrence, config, canPlayAuthoredRemap);
       if (occurrence.isTrackMuted === true) trackMuted.add(result);
+      if (occurrence.timeRemap !== undefined && !result.solo) {
+        if (result === config) result = { ...result };
+        noRemapSolo.add(result);
+      }
       return result;
     },
     applyAutomation<T extends AudioClipSoloConfig>(fallback: object, evaluated: T): T {
-      return trackMuted.has(fallback) ? { ...evaluated, mute: true } : evaluated;
+      const muted = trackMuted.has(fallback);
+      if (noRemapSolo.has(fallback))
+        return { ...evaluated, mute: muted || evaluated.mute, solo: false };
+      return muted ? { ...evaluated, mute: true } : evaluated;
     },
   };
 }

@@ -19,7 +19,7 @@ const source: ExportMediaSource = {
   url: 'https://fixture.invalid/speed-preview.wav',
 };
 
-function fixtureClip(): VideoClip {
+function fixtureClip(endUs = 375_000, direction: 'forward' | 'reverse' = 'forward'): VideoClip {
   const placement = createSpeedCurvePlacement(
     {
       version: 1,
@@ -29,7 +29,7 @@ function fixtureClip(): VideoClip {
         { at: 1, speed: 0.5, easing: 'hold' },
       ],
     },
-    { startUs: 125_000, endUs: 375_000, mediaDurationUs: 1_000_000, direction: 'forward' },
+    { startUs: endUs - 250_000, endUs, mediaDurationUs: 1_000_000, direction },
     500_000,
   );
   const sourceFrameRate = { num: 30, den: 1 };
@@ -82,6 +82,28 @@ function rampWav(): Blob {
   for (let frame = 0; frame < sampleRate; frame++) view.setInt16(44 + frame * 2, frame, true);
   return new Blob([bytes], { type: 'audio/wav' });
 }
+
+it.each(['forward', 'reverse'] as const)(
+  'holds the last real sample at a fractional %s endpoint',
+  async (direction) => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(rampWav())),
+    );
+    const clip = fixtureClip(1_000_000, direction);
+    const [pcm] = await savedAudio.prepareSavedRemappedAudio({
+      clip,
+      source,
+      revision: source.savedRevision,
+      replacementAssetId: undefined,
+      outputSampleRate: sampleRate,
+      signal: new AbortController().signal,
+      assertCurrent: async () => {},
+    });
+    expect(pcm).toHaveLength(4_000);
+    expect(pcm![direction === 'forward' ? 3999 : 0]).toBe(7999 / 32768);
+  },
+);
 
 function setup() {
   const node = {

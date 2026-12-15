@@ -152,7 +152,7 @@ describe('HTML scene trim authority', () => {
     expect(trimSourceAuthority(withRecord(record))(target, clip)).toBe('authored');
     expect(
       trimSourceAuthority(withRecord({ ...record, id: 'other' }))(target, clip),
-    ).toBeUndefined();
+    ).toBe('unverified');
     expect(
       trimSourceAuthority(withRecord({ ...record, kind: 'video' }))(target, clip),
     ).toBeUndefined();
@@ -160,7 +160,7 @@ describe('HTML scene trim authority', () => {
       ...record,
       originalIdentity: { state: 'unresolved-import' },
     };
-    expect(trimSourceAuthority(withRecord(unresolved))(target, clip)).toBeUndefined();
+    expect(trimSourceAuthority(withRecord(unresolved))(target, clip)).toBe('unverified');
     expect(trimSourceAuthority(visual, new Set([clip.assetId]))(target, clip)).toBe('unverified');
   });
 });
