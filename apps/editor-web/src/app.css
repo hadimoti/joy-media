@@ -13562,6 +13562,7 @@ body:has(.joy-code-composer[data-agent-processing='true'])
 }
 .joy-code-3d-section {
   display: flex;
+  min-inline-size: 0;
   flex-direction: column;
   gap: 0.3rem;
   margin: 0;
@@ -13584,6 +13585,17 @@ body:has(.joy-code-composer[data-agent-processing='true'])
   display: inline-flex;
   align-items: center;
   gap: 0.2rem;
+}
+.joy-code-3d-row label,
+.joy-code-3d-node-props label {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  flex-wrap: wrap;
+}
+.joy-code-3d-sidebar input,
+.joy-code-3d-sidebar select {
+  min-inline-size: 0;
+  max-inline-size: 100%;
 }
 .joy-code-3d-row input[type='number'] {
   width: 3.4rem;
