@@ -5,6 +5,8 @@ import {
   DEFAULT_VIEW_MODE,
   dockLayoutKey,
   legacySeedDockLayout,
+  seedDockLayout,
+  serializeDockLayout,
   verticalDockLayout,
 } from './dock-layout.js';
 import {
@@ -308,6 +310,24 @@ describe('first-run layout', () => {
     expect(leafIds(plan.layout)).toContain('agent-col');
   });
 
+  it('keeps both unreadable layouts when the recovery slot contains different bytes', () => {
+    const key = workspacePresetLayoutKey('vertical', 'edit');
+    const initial = { [key]: '{new broken', [`${key}.unreadable`]: '{older broken' };
+    const storage = memoryStorage(initial);
+    expect(() => planWorkspaceLayout(storage, 'edit', 'vertical')).toThrow(
+      /different saved bytes/u,
+    );
+    expect(Object.fromEntries(storage.entries())).toEqual(initial);
+  });
+
+  it('keeps unreadable layout bytes in place when quarantine cannot be read back', () => {
+    const key = workspacePresetLayoutKey('vertical', 'edit');
+    const storage = memoryStorage({ [key]: '{broken' });
+    storage.setItem = () => undefined;
+    expect(() => planWorkspaceLayout(storage, 'edit', 'vertical')).toThrow(/readback/u);
+    expect(storage.getItem(key)).toBe('{broken');
+  });
+
   it('gives a fresh profile the preview-first Edit layout (T-D12)', () => {
     const storage = memoryStorage();
 
@@ -368,6 +388,81 @@ describe('first-run layout', () => {
 });
 
 describe('compact workspace recovery', () => {
+  it.each(['vertical', 'widescreen'] as const)(
+    'round trips the exact full %s layout across repeated compact operations',
+    (mode) => {
+      const key = workspacePresetLayoutKey(mode, 'edit');
+      const other = workspacePresetLayoutKey(mode, 'automate');
+      const storage = memoryStorage({ [other]: 'other-preset' });
+      const layout = seedDockLayout(mode);
+      enterCompactWorkspace(storage, 'edit', mode, layout, true);
+      const { backup, saved } = compactWorkspaceKeys(mode, 'edit');
+      const original = storage.getItem(backup);
+      expect(original).toBe(serializeDockLayout(layout));
+      enterCompactWorkspace(storage, 'edit', mode, { different: true }, true);
+      expect(storage.getItem(backup)).toBe(original);
+      const compact = planWorkspaceLayout(storage, 'edit', mode).layout;
+      expect(leaveCompactWorkspace(storage, 'edit', mode, compact)).toBe(true);
+      expect(storage.getItem(key)).toBe(original);
+      expect(storage.getItem(saved)).toBe(serializeDockLayout(compact));
+      expect(storage.getItem(other)).toBe('other-preset');
+      expect(leaveCompactWorkspace(storage, 'edit', mode, compact)).toBe(false);
+    },
+  );
+
+  it.each(['compact save', 'full restore', 'backup retirement'] as const)(
+    'retains all recoverable bytes and allows a retry when compact exit loses its %s',
+    (failure) => {
+      const mode = 'vertical';
+      const preset = 'edit';
+      const key = workspacePresetLayoutKey(mode, preset);
+      const { backup, saved } = compactWorkspaceKeys(mode, preset);
+      const storedCompact = { ...(seedDockLayout(mode) as object), testResize: 99 };
+      const storage = memoryStorage({
+        [saved]: serializeDockLayout(storedCompact),
+        unrelated: 'keep',
+      });
+      enterCompactWorkspace(storage, preset, mode, seedDockLayout(mode), true);
+      const before = Object.fromEntries(storage.entries());
+      const compact = { ...(seedDockLayout(mode) as object), testResize: 123 };
+      const set = storage.setItem;
+      const remove = storage.removeItem;
+      storage.setItem = (name, value) => {
+        if (failure === 'compact save' && name === saved) return;
+        if (failure === 'full restore' && name === key) return;
+        set(name, value);
+      };
+      storage.removeItem = (name) => {
+        if (failure !== 'backup retirement' || name !== backup) remove(name);
+      };
+
+      expect(() => leaveCompactWorkspace(storage, preset, mode, compact)).toThrow(/readback/u);
+      expect(Object.fromEntries(storage.entries())).toEqual(before);
+      storage.setItem = set;
+      storage.removeItem = remove;
+      expect(leaveCompactWorkspace(storage, preset, mode, compact)).toBe(true);
+      expect(storage.getItem(key)).toBe(before[backup]);
+    },
+  );
+
+  it.each(['{broken', '{}', 'null'])(
+    'does not consume an unusable full-layout backup %s',
+    (raw) => {
+      const mode = 'vertical';
+      const key = workspacePresetLayoutKey(mode, 'edit');
+      const { backup, saved } = compactWorkspaceKeys(mode, 'edit');
+      const initial = {
+        [key]: serializeDockLayout(seedDockLayout(mode)),
+        [backup]: raw,
+        [saved]: 'also retain these bytes',
+        unrelated: 'keep',
+      };
+      const storage = memoryStorage(initial);
+      expect(leaveCompactWorkspace(storage, 'edit', mode, seedDockLayout(mode))).toBe(false);
+      expect(Object.fromEntries(storage.entries())).toEqual(initial);
+    },
+  );
+
   it.each([
     ['edit', 'media'],
     ['enhance', 'effects'],
@@ -401,8 +496,47 @@ describe('compact workspace recovery', () => {
   it('restores a custom floating layout and keeps compact changes separately across restart', () => {
     const storage = memoryStorage();
     const custom = {
-      ...(verticalDockLayout() as Record<string, unknown>),
-      floatingGroups: [{ data: { id: 'personal-float', views: ['jobs'] } }],
+      grid: {
+        width: 1332,
+        height: 704,
+        orientation: 'HORIZONTAL',
+        root: {
+          type: 'branch',
+          size: 704,
+          data: [
+            {
+              type: 'leaf',
+              size: 719,
+              data: { id: 'custom-main', views: ['media', 'flow'], activeView: 'flow' },
+            },
+            {
+              type: 'leaf',
+              size: 613,
+              data: { id: 'custom-preview', views: ['monitor'], activeView: 'monitor' },
+            },
+          ],
+        },
+      },
+      panels: {
+        media: { id: 'media' },
+        flow: { id: 'flow' },
+        monitor: { id: 'monitor' },
+        jobs: { id: 'jobs' },
+        workflows: { id: 'workflows' },
+      },
+      activeGroup: 'custom-main',
+      floatingGroups: [
+        {
+          data: { id: 'personal-float', views: ['jobs'], activeView: 'jobs' },
+          position: { left: 71, top: 45, width: 400, height: 300 },
+        },
+      ],
+      popoutGroups: [
+        {
+          data: { id: 'personal-popout', views: ['workflows'], activeView: 'workflows' },
+          gridReferenceGroup: 'custom-main',
+        },
+      ],
       customMarker: 'retained',
     };
     enterCompactWorkspace(storage, 'custom', 'vertical', custom, true);
@@ -420,13 +554,27 @@ describe('compact workspace recovery', () => {
       string,
       unknown
     >;
-    expect(restored.customMarker).toBe('retained');
-    expect(restored.floatingGroups).toEqual(custom.floatingGroups);
+    expect(restored).toMatchObject(custom);
     enterCompactWorkspace(storage, 'custom', 'vertical', restored, true);
     expect(
       (planWorkspaceLayout(storage, 'custom', 'vertical').layout as Record<string, unknown>)
         .compactMarker,
     ).toBe('changed');
+  });
+
+  it('keeps an unreadable saved compact layout as recovery bytes across open and exit', () => {
+    const mode = 'vertical';
+    const key = workspacePresetLayoutKey(mode, 'edit');
+    const { backup, saved } = compactWorkspaceKeys(mode, 'edit');
+    const storage = memoryStorage({ [saved]: '{broken compact' });
+    enterCompactWorkspace(storage, 'edit', mode, seedDockLayout(mode), true);
+    const previousFull = storage.getItem(backup);
+    const plan = planWorkspaceLayout(storage, 'edit', mode);
+    expect(plan.restored).toBe(false);
+    expect(storage.getItem(`${key}.unreadable`)).toBe('{broken compact');
+    expect(leaveCompactWorkspace(storage, 'edit', mode, plan.layout)).toBe(true);
+    expect(storage.getItem(`${key}.unreadable`)).toBe('{broken compact');
+    expect(storage.getItem(key)).toBe(previousFull);
   });
 
   it('retains separate remembered widths for hidden full and compact rails', () => {
@@ -871,6 +1019,30 @@ describe('workspace preset layout persistence', () => {
     );
   });
 
+  it.each(['throws', 'silently drops'] as const)(
+    'rolls back Reset Workspace when a late removal %s',
+    (failure) => {
+      const later = compactWorkspaceKeys('widescreen', 'automate').backup;
+      const storage = memoryStorage({
+        [WORKSPACE_RESET_SNAPSHOT_KEY]: 'prior recovery',
+        [EDITOR_UI_PREFERENCES_KEY]: JSON.stringify({
+          ...DEFAULT_EDITOR_UI_PREFERENCES,
+          viewMode: 'vertical',
+        }),
+        [workspacePresetLayoutKey('vertical', 'edit')]: 'current edit',
+        [later]: 'full layout',
+      });
+      const before = storage.entries();
+      const remove = storage.removeItem;
+      storage.removeItem = (key) => {
+        if (key !== later) return remove(key);
+        if (failure === 'throws') throw new Error('removal failed');
+      };
+      expect(() => resetWorkspaceStorage(storage)).toThrow();
+      expect(new Map(storage.entries())).toEqual(new Map(before));
+    },
+  );
+
   it('keeps the last successful reset snapshot when a later reset is refused', () => {
     const key = workspacePresetLayoutKey('vertical', 'edit');
     const storage = memoryStorage({
@@ -896,6 +1068,80 @@ describe('workspace preset layout persistence', () => {
     refuse = false;
     expect(restoreWorkspaceResetSnapshot(storage)).toBe(true);
     expect(storage.getItem(key)).toBe('original geometry');
+  });
+
+  it.each(['throws', 'silently drops'] as const)(
+    'rolls back reset restoration when a later geometry write %s',
+    (failure) => {
+      const first = workspacePresetLayoutKey('vertical', 'edit');
+      const later = compactWorkspaceKeys('widescreen', 'automate').backup;
+      const storage = memoryStorage({
+        [EDITOR_UI_PREFERENCES_KEY]: JSON.stringify({
+          ...DEFAULT_EDITOR_UI_PREFERENCES,
+          viewMode: 'vertical',
+        }),
+        [first]: 'old edit geometry',
+        [later]: '{old unreadable backup',
+        unrelated: 'keep',
+      });
+      resetWorkspaceStorage(storage);
+      storage.setItem(first, 'new edit geometry');
+      const before = Object.fromEntries(storage.entries());
+      const set = storage.setItem;
+      storage.setItem = (name, value) => {
+        if (name === later) {
+          if (failure === 'throws') throw new Error('injected write failure');
+          return;
+        }
+        set(name, value);
+      };
+      expect(() => restoreWorkspaceResetSnapshot(storage)).toThrow(/write failure|readback/u);
+      expect(Object.fromEntries(storage.entries())).toEqual(before);
+      storage.setItem = set;
+      expect(restoreWorkspaceResetSnapshot(storage)).toBe(true);
+      expect(storage.getItem(later)).toBe('{old unreadable backup');
+      expect(storage.getItem(first)).toBe('old edit geometry');
+    },
+  );
+
+  it.each(['{broken', '{"other":"partial"}'])(
+    'does not change current values while retaining unreadable or partial reset snapshots',
+    (raw) => {
+      const initial = {
+        [WORKSPACE_RESET_SNAPSHOT_KEY]: raw,
+        [workspacePresetLayoutKey('vertical', 'edit')]: 'current',
+        unrelated: 'keep',
+      };
+      const storage = memoryStorage(initial);
+      expect(restoreWorkspaceResetSnapshot(storage)).toBe(false);
+      expect(Object.fromEntries(storage.entries())).toEqual(initial);
+    },
+  );
+
+  it('round trips reset geometry and raw compact backups across both orientations', () => {
+    const keys = (['vertical', 'widescreen'] as const).flatMap((mode) => [
+      workspacePresetLayoutKey(mode, 'edit'),
+      workspacePresetLayoutKey(mode, 'automate'),
+      ...Object.values(compactWorkspaceKeys(mode, 'edit')),
+    ]);
+    const raw = Object.fromEntries(keys.map((key, index) => [key, `saved-${index}`]));
+    const storage = memoryStorage(raw);
+    resetWorkspaceStorage(storage);
+    expect(keys.every((key) => storage.getItem(key) === null)).toBe(true);
+    expect(restoreWorkspaceResetSnapshot(storage)).toBe(true);
+    expect(restoreWorkspaceResetSnapshot(storage)).toBe(true);
+    expect(Object.fromEntries(keys.map((key) => [key, storage.getItem(key)]))).toEqual(raw);
+  });
+
+  it('does not clear current geometry if the Reset Workspace snapshot cannot be read back', () => {
+    const key = workspacePresetLayoutKey('vertical', 'edit');
+    const storage = memoryStorage({ [key]: 'current', unrelated: 'keep' });
+    const set = storage.setItem;
+    storage.setItem = (name, value) => {
+      if (name !== WORKSPACE_RESET_SNAPSHOT_KEY) set(name, value);
+    };
+    expect(() => resetWorkspaceStorage(storage)).toThrow(/readback/u);
+    expect(Object.fromEntries(storage.entries())).toEqual({ [key]: 'current', unrelated: 'keep' });
   });
 
   it('persists real preference defaults and resets every saved workspace layout and legacy view key', () => {

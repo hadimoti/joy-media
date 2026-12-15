@@ -50,6 +50,80 @@ export function isCompactWorkspace(
   return storage.getItem(compactWorkspaceKeys(mode, preset).backup) !== null;
 }
 
+function readWorkspaceValue(storage: ViewModeStorage, key: string): string | null {
+  // The desktop adapter must keep using its already-observed authority revision.
+  return key === EDITOR_UI_PREFERENCES_KEY && storage.peekItem !== undefined
+    ? storage.peekItem(key)
+    : storage.getItem(key);
+}
+
+function writeWorkspaceValue(storage: ViewModeStorage, key: string, value: string | null): void {
+  if (value === null) storage.removeItem(key);
+  else storage.setItem(key, value);
+  // The desktop authority acknowledges removal and exposes its default for this key.
+  if (key === EDITOR_UI_PREFERENCES_KEY && value === null && storage.peekItem !== undefined) return;
+  if (readWorkspaceValue(storage, key) !== value)
+    throw new Error(`Workspace storage readback failed for ${key}`);
+}
+
+function applyWorkspaceValues(
+  storage: ViewModeStorage,
+  changes: readonly (readonly [string, string | null])[],
+): void {
+  const previous = new Map(changes.map(([key]) => [key, readWorkspaceValue(storage, key)]));
+  const attempted: string[] = [];
+  try {
+    for (const [key, value] of changes) {
+      // The preference write is also the authority check for this operation.
+      if (key !== EDITOR_UI_PREFERENCES_KEY && value === previous.get(key)) continue;
+      attempted.push(key);
+      writeWorkspaceValue(storage, key, value);
+    }
+  } catch (error) {
+    const failures: unknown[] = [];
+    for (const key of attempted.reverse()) {
+      try {
+        const value = previous.get(key)!;
+        if (readWorkspaceValue(storage, key) !== value) writeWorkspaceValue(storage, key, value);
+      } catch (rollbackError) {
+        failures.push(rollbackError);
+      }
+    }
+    if (failures.length > 0)
+      throw new AggregateError([error, ...failures], 'Workspace storage rollback failed');
+    throw error;
+  }
+}
+
+function canRestoreDockLayout(raw: string): boolean {
+  try {
+    return dockLayoutForReuse(migrateDockLayout(JSON.parse(raw), true)) !== undefined;
+  } catch {
+    return false;
+  }
+}
+
+function archiveUnreadableWorkspaceLayout(
+  storage: ViewModeStorage,
+  key: string,
+  raw: string,
+): void {
+  const recoveryKey = `${key}.unreadable`;
+  const recovery = storage.getItem(recoveryKey);
+  if (recovery === raw) return;
+  if (recovery !== null)
+    throw new Error(`Workspace recovery already holds different saved bytes for ${key}`);
+  writeWorkspaceValue(storage, recoveryKey, raw);
+}
+
+/** Retire unreadable geometry only after preserving the original bytes. */
+export function retireUnreadableWorkspaceLayout(storage: ViewModeStorage, key: string): void {
+  const raw = storage.getItem(key);
+  if (raw === null) return;
+  archiveUnreadableWorkspaceLayout(storage, key, raw);
+  writeWorkspaceValue(storage, key, null);
+}
+
 export function enterCompactWorkspace(
   storage: ViewModeStorage,
   preset: WorkspacePresetId,
@@ -70,11 +144,13 @@ export function enterCompactWorkspace(
           ? 'workflows'
           : 'media';
   const seed = compactDockLayout(mode, activeTool, preset === 'automate');
-  storage.setItem(keys.backup, original);
-  storage.setItem(
-    workspacePresetLayoutKey(mode, preset),
-    compact ?? serializeDockLayout(railVisible ? seed : collapseJoyCodeGroup(seed)),
-  );
+  applyWorkspaceValues(storage, [
+    [keys.backup, original],
+    [
+      workspacePresetLayoutKey(mode, preset),
+      compact ?? serializeDockLayout(railVisible ? seed : collapseJoyCodeGroup(seed)),
+    ],
+  ]);
 }
 
 export function leaveCompactWorkspace(
@@ -85,10 +161,21 @@ export function leaveCompactWorkspace(
 ): boolean {
   const keys = compactWorkspaceKeys(mode, preset);
   const original = storage.getItem(keys.backup);
-  if (original === null) return false;
-  storage.setItem(keys.saved, serializeDockLayout(currentLayout));
-  storage.setItem(workspacePresetLayoutKey(mode, preset), original);
-  storage.removeItem(keys.backup);
+  if (original === null || !canRestoreDockLayout(original)) return false;
+  const key = workspacePresetLayoutKey(mode, preset);
+  const compact = serializeDockLayout(currentLayout);
+  const previousCompact = storage.getItem(keys.saved);
+  if (
+    previousCompact !== null &&
+    previousCompact !== compact &&
+    !canRestoreDockLayout(previousCompact)
+  )
+    archiveUnreadableWorkspaceLayout(storage, key, previousCompact);
+  applyWorkspaceValues(storage, [
+    [keys.saved, compact],
+    [key, original],
+    [keys.backup, null],
+  ]);
   return true;
 }
 
@@ -146,16 +233,14 @@ export function restoreWorkspaceResetSnapshot(storage: ViewModeStorage): boolean
   if (snapshot === null || typeof snapshot !== 'object' || Array.isArray(snapshot)) return false;
   const values = snapshot as Record<string, unknown>;
   const keys = resetSnapshotKeys();
-  if (!keys.every((key) => values[key] === null || typeof values[key] === 'string')) return false;
+  const hasSavedValue = (key: string) =>
+    Object.hasOwn(values, key) && (values[key] === null || typeof values[key] === 'string');
+  if (!keys.every(hasSavedValue)) return false;
   // Restore the authority-backed preference first. A refusal leaves geometry untouched.
-  const prefs = values[EDITOR_UI_PREFERENCES_KEY];
-  if (typeof prefs === 'string') storage.setItem(EDITOR_UI_PREFERENCES_KEY, prefs);
-  else storage.removeItem(EDITOR_UI_PREFERENCES_KEY);
-  for (const key of keys.slice(1)) {
-    const value = values[key];
-    if (typeof value === 'string') storage.setItem(key, value);
-    else storage.removeItem(key);
-  }
+  applyWorkspaceValues(
+    storage,
+    keys.map((key) => [key, values[key] as string | null]),
+  );
   return true;
 }
 
@@ -167,33 +252,13 @@ export function resetWorkspaceStorage(storage: ViewModeStorage): {
   // Do not remove the authority record: its imported legacy default may differ
   // from Reset Workspace's deliberate widescreen/Edit target. This direct write
   // must succeed before any geometry is removed, including on a malformed profile.
-  const previousSnapshot = storage.getItem(WORKSPACE_RESET_SNAPSHOT_KEY);
-  const snapshot = Object.fromEntries(
-    resetSnapshotKeys().map((key) => [
-      key,
-      key === EDITOR_UI_PREFERENCES_KEY && storage.peekItem !== undefined
-        ? storage.peekItem(key)
-        : storage.getItem(key),
-    ]),
-  );
-  storage.setItem(WORKSPACE_RESET_SNAPSHOT_KEY, JSON.stringify(snapshot));
-  try {
-    storage.setItem(EDITOR_UI_PREFERENCES_KEY, JSON.stringify(DEFAULT_EDITOR_UI_PREFERENCES));
-  } catch (error) {
-    if (previousSnapshot === null) storage.removeItem(WORKSPACE_RESET_SNAPSHOT_KEY);
-    else storage.setItem(WORKSPACE_RESET_SNAPSHOT_KEY, previousSnapshot);
-    throw error;
-  }
-  for (const mode of ['vertical', 'widescreen'] as const) {
-    for (const preset of WORKSPACE_PRESETS) {
-      storage.removeItem(workspacePresetLayoutKey(mode, preset.id));
-      storage.removeItem(joyCodeWidthKey(mode, preset.id));
-      storage.removeItem(joyCodeWidthKey(mode, preset.id, true));
-      storage.removeItem(compactWorkspaceKeys(mode, preset.id).backup);
-      storage.removeItem(compactWorkspaceKeys(mode, preset.id).saved);
-    }
-  }
-  storage.removeItem(VIEW_MODE_KEY);
+  const keys = resetSnapshotKeys();
+  const snapshot = Object.fromEntries(keys.map((key) => [key, readWorkspaceValue(storage, key)]));
+  applyWorkspaceValues(storage, [
+    [WORKSPACE_RESET_SNAPSHOT_KEY, JSON.stringify(snapshot)],
+    [EDITOR_UI_PREFERENCES_KEY, JSON.stringify(DEFAULT_EDITOR_UI_PREFERENCES)],
+    ...keys.filter((key) => key !== EDITOR_UI_PREFERENCES_KEY).map((key) => [key, null] as const),
+  ]);
   return resetWorkspaceTarget();
 }
 
@@ -468,9 +533,7 @@ export function planWorkspaceLayout(
   } catch {
     // If the recovery copy cannot be written, keep the original and surface
     // the storage error instead of destroying the only remaining bytes.
-    const recoveryKey = `${key}.unreadable`;
-    if (storage.getItem(recoveryKey) === null) storage.setItem(recoveryKey, saved);
-    storage.removeItem(key);
+    retireUnreadableWorkspaceLayout(storage, key);
     return { key, layout: firstRunWorkspaceLayout(preset, mode), restored: false };
   }
 
@@ -483,7 +546,7 @@ export function planWorkspaceLayout(
     const previousBackup = storage.getItem(backupKey);
     if (previousBackup !== null && previousBackup !== saved)
       return { key, layout: migrateDockLayout(parsed, true), restored: true };
-    if (previousBackup === null) storage.setItem(backupKey, saved);
+    if (previousBackup === null) writeWorkspaceValue(storage, backupKey, saved);
     const replacement = firstRunWorkspaceLayout(preset, mode);
     return {
       key,

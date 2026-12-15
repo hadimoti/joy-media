@@ -717,6 +717,7 @@ import {
   planWorkspaceLayout,
   persistWorkspacePresetLayout,
   resetWorkspaceStorage,
+  retireUnreadableWorkspaceLayout,
   restoreWorkspaceResetSnapshot,
 } from './workspace-presets.js';
 import {
@@ -8159,12 +8160,7 @@ function EditorWorkspace({
         } catch (error) {
           if (plan.restored) {
             // Preserve the original bytes before using a fresh layout.
-            const original = storage.getItem(plan.key);
-            const recoveryKey = `${plan.key}.unreadable`;
-            if (original !== null && storage.getItem(recoveryKey) === null) {
-              storage.setItem(recoveryKey, original);
-            }
-            storage.removeItem(plan.key);
+            retireUnreadableWorkspaceLayout(storage, plan.key);
             restoredSavedLayout = false;
             try {
               api.fromJSON(firstRunWorkspaceLayout(preset, mode) as never, {
