@@ -111,6 +111,13 @@ export interface EditorPanelContextValue {
     placement: SpeedCurvePlacement,
     startUs?: number,
   ) => void;
+  readonly replaceAuthoredCurveSource?: (
+    trackId: string,
+    clip: VideoClip,
+    assetId: string,
+    signal: AbortSignal,
+    isCurrent: () => boolean,
+  ) => Promise<void>;
   readonly editTool?: TimelineEditTool | undefined;
   readonly setEditTool?: (tool: TimelineEditTool | undefined) => void;
   readonly playback: PlaybackDiagnosticsSnapshot;

@@ -163,6 +163,12 @@ export interface SetTrackLabelColorPayload extends TrackTarget {
 export interface SetClipAssetPayload extends TrackTarget {
   readonly clipId: string;
   readonly assetId: string;
+  /** Editor-owned replacement after comparison of both revision-bound originals. */
+  readonly curveReplacement?: {
+    readonly before: VideoClip;
+    readonly sha256: string;
+    readonly bytes: number;
+  };
 }
 export interface DuplicateClipPayload extends TrackTarget {
   readonly clipId: string;
@@ -419,7 +425,10 @@ export function validateCommandEnvelope(envelope: CommandEnvelope): void {
     throw new CommandError('COMMAND_VALIDATION_INVALID_ENVELOPE', 'invalid command envelope');
   }
 
-  if (!isCommandPayload(command)) {
+  if (
+    !isCommandPayload(command) ||
+    (command.type === 'timeline.setClipAsset' && command.payload.curveReplacement !== undefined)
+  ) {
     throw new CommandError('COMMAND_VALIDATION_INVALID_ENVELOPE', 'invalid command envelope');
   }
   assertLinkAuthorityAvailable(command);
@@ -828,7 +837,9 @@ export function applyCommand(
       ? applyRetimeClip(project, command.payload, trimMediaAssets, readTrimSourceAuthority)
       : command.type === 'timeline.slipClip'
         ? applySlipClip(project, command.payload, trimMediaAssets, readTrimSourceAuthority)
-        : applyCommandUnchecked(project, command));
+        : command.type === 'timeline.setClipAsset'
+          ? applySetClipAsset(project, command.payload, trimMediaAssets, readTrimSourceAuthority)
+          : applyCommandUnchecked(project, command));
   // An old unresolved reference must never start referring to a newly created
   // clip, and other edit paths must not leave a live member dangling. The
   // retained references must keep their matching clips and track placement unchanged.
@@ -868,7 +879,10 @@ export function applyCommand(
 
 function applyCommandUnchecked(
   project: SpikeProject,
-  command: Exclude<SpikeCommand, { readonly type: 'timeline.retimeClip' | 'timeline.slipClip' }>,
+  command: Exclude<
+    SpikeCommand,
+    { readonly type: 'timeline.retimeClip' | 'timeline.slipClip' | 'timeline.setClipAsset' }
+  >,
 ): ApplyResult {
   switch (command.type) {
     case 'timeline.insertClip':
@@ -895,8 +909,6 @@ function applyCommandUnchecked(
       return applyDuplicateClip(project, command.payload);
     case 'timeline.setClipRate':
       return applySetClipRate(project, command.payload);
-    case 'timeline.setClipAsset':
-      return applySetClipAsset(project, command.payload);
     case 'timeline.freezeFrame':
       return applyFreezeFrame(project, command.payload);
     case 'timeline.toggleClipReverse':
@@ -1917,7 +1929,12 @@ function applySetClipRate(project: SpikeProject, payload: SetClipRatePayload): A
   };
 }
 
-function applySetClipAsset(project: SpikeProject, payload: SetClipAssetPayload): ApplyResult {
+function applySetClipAsset(
+  project: SpikeProject,
+  payload: SetClipAssetPayload,
+  assets?: TrimMediaAssets,
+  readAuthority?: TrimSourceAuthority,
+): ApplyResult {
   if (payload.assetId.length === 0 || payload.assetId.length > 256)
     throw new CommandError(
       'COMMAND_VALIDATION_RANGE',
@@ -1933,7 +1950,54 @@ function applySetClipAsset(project: SpikeProject, payload: SetClipAssetPayload):
   }
   if (clip.assetId === payload.assetId)
     return { project, inverse: { type: 'timeline.setClipAsset', payload } };
-  const updated = { ...clip, assetId: payload.assetId };
+  const speed = clip.speedCurve;
+  const replacement = payload.curveReplacement;
+  if (speed !== undefined || replacement !== undefined) {
+    const asset = assets?.[payload.assetId];
+    if (
+      !speed ||
+      !replacement ||
+      speed.kind !== 'video' ||
+      speed.pitchMode !== 'follow-rate' ||
+      !sameClipState(clip, replacement.before) ||
+      track.locked === true ||
+      payload.compositionId !== project.rootCompositionId ||
+      project.linkGroups?.some(
+        (group) => group.compositionId === payload.compositionId && group.clipIds.includes(clip.id),
+      ) ||
+      !/^[a-f0-9]{64}$/u.test(replacement.sha256) ||
+      !Number.isSafeInteger(replacement.bytes) ||
+      replacement.bytes < 1 ||
+      isUnresolvedImportAssetId(payload.assetId) ||
+      readAuthority?.(payload, clip) === 'unverified' ||
+      (assets !== undefined &&
+        (!asset ||
+          asset.id !== payload.assetId ||
+          asset.kind !== speed.kind ||
+          asset.originalIdentity !== undefined ||
+          asset.sha256 !== replacement.sha256 ||
+          asset.bytes !== replacement.bytes ||
+          asset.descriptor?.durationUs !== speed.placement.source.mediaDurationUs))
+    )
+      throw new CommandError(
+        'COMMAND_VALIDATION_SOURCE_BOUNDARY',
+        'The authored curve requires a standalone clip and verified equivalent original media.',
+      );
+  }
+  const updated = {
+    ...clip,
+    assetId: payload.assetId,
+    ...(speed && replacement
+      ? {
+          speedCurve: {
+            ...speed,
+            assetId: payload.assetId,
+            sha256: replacement.sha256,
+            bytes: replacement.bytes,
+          },
+        }
+      : {}),
+  };
   const composition = project.compositions[payload.compositionId]!;
   return {
     project: {
@@ -1960,6 +2024,11 @@ function applySetClipAsset(project: SpikeProject, payload: SetClipAssetPayload):
         trackId: payload.trackId,
         clipId: clip.id,
         assetId: clip.assetId,
+        ...(speed && replacement
+          ? {
+              curveReplacement: { before: updated, sha256: speed.sha256, bytes: speed.bytes },
+            }
+          : {}),
       },
     },
   };

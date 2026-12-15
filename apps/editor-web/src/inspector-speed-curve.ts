@@ -2,6 +2,7 @@ import {
   createSpeedCurvePlacement,
   isValidPlaybackRate,
   resolveSpeedCurveEdit,
+  readVideoMaskSourceMap,
   speedCurveOutputLimitUs,
   type JoyProjectV1,
   type VideoClip,
@@ -11,6 +12,58 @@ import {
 import type { CommandTransaction } from '@joy-media/commands';
 
 type Asset = JoyProjectV1['assets'][string];
+
+export function prepareAuthoredCurveSourceReplacement(
+  visual: JoyProjectV1,
+  compositionId: string,
+  trackId: string,
+  before: VideoClip,
+  assetId: string,
+): CommandTransaction {
+  const speed = before.speedCurve;
+  const original = visual.assets[before.assetId];
+  const replacement = visual.assets[assetId];
+  const durationUs = speed?.placement.source.mediaDurationUs;
+  if (
+    !speed ||
+    speed.kind !== 'video' ||
+    speed.pitchMode !== 'follow-rate' ||
+    assetId === before.assetId ||
+    original?.id !== before.assetId ||
+    original.sha256 !== speed.sha256 ||
+    original.bytes !== speed.bytes ||
+    original.descriptor?.durationUs !== durationUs ||
+    original.bytes > 128 * 1024 * 1024 ||
+    replacement?.id !== assetId ||
+    replacement.kind !== 'video' ||
+    replacement.descriptor?.durationUs !== durationUs ||
+    !replacement.sha256 ||
+    !replacement.bytes ||
+    replacement.bytes > 128 * 1024 * 1024 ||
+    replacement.originalIdentity !== undefined ||
+    Object.hasOwn(readVideoMaskSourceMap(visual), before.id) ||
+    visual.audio?.clips[before.id]?.sourceAssetId !== undefined ||
+    visual.transitions?.some((row) => row.leftClipId === before.id || row.rightClipId === before.id)
+  )
+    throw new Error(
+      'Choose a saved video of the same original duration for this standalone speed curve.',
+    );
+  return {
+    label: 'Replace speed curve source',
+    commands: [
+      {
+        type: 'timeline.setClipAsset',
+        payload: {
+          compositionId,
+          trackId,
+          clipId: before.id,
+          assetId,
+          curveReplacement: { before, sha256: replacement.sha256, bytes: replacement.bytes },
+        },
+      },
+    ],
+  };
+}
 
 export function editableSpeedPlacement(clip: VideoClip, asset: Asset | undefined) {
   const duration = asset?.descriptor?.durationUs;
@@ -137,7 +190,9 @@ export function prepareInspectorCurve(
   if (placement.durationUs > outputLimitUs) {
     if (outputLimitUs === 0) throw new Error('This source is not supported for speed editing.');
     const seconds = Math.floor(outputLimitUs / 1_000) / 1_000;
-    throw new Error(`Shorten the output duration to at most ${seconds} seconds before editing speed.`);
+    throw new Error(
+      `Shorten the output duration to at most ${seconds} seconds before editing speed.`,
+    );
   }
   const deadline = performance.now() + 100;
   const edit = resolveSpeedCurveEdit(placement, {

@@ -1,6 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import { makeVideoClip } from '@joy-media/test-fixtures';
-import { editableSpeedPlacement, prepareInspectorCurve } from './inspector-speed-curve.js';
+import { emptySpikeProject, makeVideoClip, withClips } from '@joy-media/test-fixtures';
+import { validateCommandEnvelope } from '@joy-media/commands';
+import { EditorSession } from './editor-session.js';
+import { INITIAL_EDITOR_PROJECT } from './editor-project.js';
+import {
+  editableSpeedPlacement,
+  prepareInspectorCurve,
+  prepareAuthoredCurveSourceReplacement,
+} from './inspector-speed-curve.js';
+import { audioStateFromProject, prepareTimelinePresentation } from './timeline-presentation.js';
 
 describe('inspector speed duration guidance', () => {
   const clip = makeVideoClip('fast', 0, 2_000_000, {
@@ -56,5 +64,153 @@ describe('inspector speed duration guidance', () => {
       0,
     );
     expect(transaction).toBeDefined();
+  });
+
+  it('updates the curve, controller and universal asset together and preserves exact history', () => {
+    const placement = editableSpeedPlacement(clip, asset)!;
+    const authored = prepareInspectorCurve(
+      'root',
+      'track-0',
+      clip,
+      asset,
+      {
+        ...placement,
+        curve: {
+          ...placement.curve,
+          points: [
+            { at: 0, speed: 1, easing: 'linear' },
+            { at: 1, speed: 1.5, easing: 'linear' },
+          ],
+        },
+      },
+      clocks,
+    )!.commands[0]!;
+    if (authored.type !== 'timeline.retimeClip') throw new Error('Expected curve fixture');
+    const before = authored.payload.after;
+    const replacement = { ...asset, id: 'alternate', sha256: 'b'.repeat(64), bytes: 2000 };
+    const timeline = withClips(emptySpikeProject(), 'track-0', [before]);
+    const visual = {
+      ...INITIAL_EDITOR_PROJECT,
+      assets: { source: asset, alternate: replacement },
+      pluginData: { 'joy.clipObjects': { [before.id]: 'source-controller' } },
+      visualObjects: {
+        'source-controller': {
+          kind: 'null' as const,
+          id: 'source-controller',
+          assetId: asset.id,
+          transform: {
+            x: 7,
+            y: 8,
+            scaleX: 1,
+            scaleY: 1,
+            rotationDeg: 0,
+            opacity: 1,
+            crop: { left: 0, right: 0, top: 0, bottom: 0 },
+          },
+        },
+      },
+      universalTimeline: {
+        schemaVersion: 1 as const,
+        items: [
+          {
+            id: before.id,
+            compositionId: 'root',
+            trackId: 'track-0',
+            elementKind: 'video' as const,
+            startUs: before.startUs,
+            durationUs: before.durationUs,
+            sourceInUs: before.sourceInUs,
+            source: { kind: 'asset' as const, id: asset.id },
+            withinTrackOrder: 0,
+          },
+        ],
+      },
+    };
+    const records = new Map<string, string>();
+    const storage = {
+      getItem: (key: string) => records.get(key) ?? null,
+      setItem: (key: string, value: string) => void records.set(key, value),
+    };
+    const session = new EditorSession(storage, timeline, visual);
+    const transaction = prepareAuthoredCurveSourceReplacement(
+      session.visualProject,
+      'root',
+      'track-0',
+      before,
+      replacement.id,
+    );
+    expect(() =>
+      validateCommandEnvelope({
+        projectId: 'fixture',
+        expectedRevision: 'revision',
+        requestId: 'test',
+        actor: { type: 'human', id: 'fixture' },
+        command: transaction.commands[0]!,
+      }),
+    ).toThrow(/invalid command envelope/i);
+    expect(() =>
+      prepareAuthoredCurveSourceReplacement(
+        {
+          ...visual,
+          assets: {
+            source: asset,
+            alternate: {
+              ...replacement,
+              descriptor: { ...replacement.descriptor, durationUs: 29_000_000 },
+            },
+          },
+        },
+        'root',
+        'track-0',
+        before,
+        replacement.id,
+      ),
+    ).toThrow(/same original duration/);
+    const prepared = prepareTimelinePresentation(
+      session.visualProject,
+      audioStateFromProject(session.visualProject),
+      session.timelineProject,
+      transaction,
+    );
+    const { universalTimeline: _binding, ...unbound } = session.visualProject;
+    expect(() =>
+      prepareTimelinePresentation(
+        unbound,
+        audioStateFromProject(unbound),
+        session.timelineProject,
+        transaction,
+      ),
+    ).toThrow(/saved timeline placement/);
+    session.dispatchCompound(transaction.label, {
+      timeline: transaction,
+      document: prepared.project,
+    });
+    const updated = session.timelineProject;
+    const paired = session.visualProject;
+    expect(updated.compositions.root!.tracks[0]!.clips[0]).toEqual({
+      ...before,
+      assetId: replacement.id,
+      speedCurve: {
+        ...before.speedCurve,
+        assetId: replacement.id,
+        sha256: replacement.sha256,
+        bytes: replacement.bytes,
+      },
+    });
+    expect(paired.visualObjects['source-controller']).toEqual({
+      ...visual.visualObjects['source-controller'],
+      assetId: replacement.id,
+    });
+    expect(paired.universalTimeline?.items[0]?.source).toEqual({
+      kind: 'asset',
+      id: replacement.id,
+    });
+    session.undo();
+    expect(session.timelineProject).toEqual(timeline);
+    expect(session.visualProject).toEqual(visual);
+    session.redo();
+    const reopened = new EditorSession(storage, timeline, visual);
+    expect(reopened.timelineProject).toEqual(updated);
+    expect(reopened.visualProject).toEqual(paired);
   });
 });

@@ -6927,6 +6927,86 @@ function EditorWorkspace({
     }
   };
 
+  const replaceAuthoredCurveSource = async (
+    trackId: string,
+    clip: VideoClip,
+    assetId: string,
+    signal: AbortSignal,
+    isCurrent: () => boolean,
+  ) => {
+    const visual = session.visualProject;
+    const timeline = session.timelineProject;
+    const revision = nativeSave?.readConfirmedRevision();
+    const history = session.historyCursorSequence;
+    if (!revision || !nativeSave?.matchesSavedDraft)
+      throw new Error('Save the project in its folder before replacing a speed curve source.');
+    const assertCurrent = () => {
+      signal.throwIfAborted();
+      const owner = trimOwnerRef.current;
+      if (
+        !isCurrent() ||
+        owner.session !== session ||
+        owner.projectId !== projectId ||
+        nativeSave.readConfirmedRevision() !== revision ||
+        history !== session.historyCursorSequence ||
+        visual !== session.visualProject ||
+        timeline !== session.timelineProject ||
+        activeTimelineInstancePathRef.current.length !== 0 ||
+        latestImportPlacementRef.current.timelineTrackFlags.some(
+          (row) => row.id === trackId && row.locked,
+        ) ||
+        timeline.linkGroups?.some(
+          (group) =>
+            group.compositionId === timeline.rootCompositionId && group.clipIds.includes(clip.id),
+        )
+      )
+        throw new Error('The saved project or target clip changed.');
+    };
+    const resolver = mediaResolver.forkForProject(visual, undefined, revision);
+    try {
+      assertCurrent();
+      const { prepareAuthoredCurveSourceReplacement } = await import('./inspector-speed-curve.js');
+      const transaction = prepareAuthoredCurveSourceReplacement(
+        visual,
+        timeline.rootCompositionId,
+        trackId,
+        clip,
+        assetId,
+      );
+      if (
+        !(await nativeSave.matchesSavedDraft(revision, () =>
+          readCompleteEditorSessionBundle(session),
+        ))
+      )
+        throw new Error('Wait for the project to finish saving.');
+      assertCurrent();
+      const [old, replacement] = await Promise.all([
+        resolver.loadExportOriginalBlob(clip.assetId, signal),
+        resolver.loadExportOriginalBlob(assetId, signal),
+      ]);
+      assertCurrent();
+      const { assertEquivalentSpeedSourceTiming } = await import('./speed-source-clocks.js');
+      await assertEquivalentSpeedSourceTiming(
+        old,
+        replacement,
+        clip.speedCurve!,
+        signal,
+        clip.speedCurve!.placement.source.mediaDurationUs,
+      );
+      if (
+        !(await nativeSave.matchesSavedDraft(revision, () =>
+          readCompleteEditorSessionBundle(session),
+        ))
+      )
+        throw new Error('The saved project changed before replacement.');
+      await resolver.assertExportOriginalsCurrent(signal);
+      assertCurrent();
+      dispatchTimeline(transaction);
+    } finally {
+      resolver.clear();
+    }
+  };
+
   const applyOriginalImageFit = useCallback(
     (clipId: string, objectId: string, mode: 'fit' | 'fill') => {
       void (async () => {
@@ -13900,6 +13980,9 @@ function EditorWorkspace({
           onImportFiles={handleDroppedFiles}
           onMediaPlacement={context.dispatchMediaPlacement}
           folderProjectBound={isFolderProjectBound()}
+          {...(context.replaceAuthoredCurveSource === undefined
+            ? {}
+            : { onReplaceAuthoredCurveSource: context.replaceAuthoredCurveSource })}
           onResolveLibraryAssetForPlacement={(source, surfaceGuard, commitInQueue) =>
             libraryPlacementController.resolve(source, {
               toastOnError: true,
@@ -15318,7 +15401,7 @@ function EditorWorkspace({
               setEditTool,
               ...(nativeSave?.confirmedRevision !== undefined &&
               libraryPlacementFolder.isFolderBound()
-                ? { editSpeedCurve }
+                ? { editSpeedCurve, replaceAuthoredCurveSource }
                 : {}),
               playback: playbackDiagnostics.current.snapshot(),
               canUndo: session.canUndo,

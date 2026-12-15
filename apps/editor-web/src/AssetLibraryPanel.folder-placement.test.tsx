@@ -3004,6 +3004,8 @@ describe('AssetLibraryPanel folder-bound .joyproj placement & drag-and-drop', ()
         resolvedGeneration ||
         change === 'project-switch-during-attachment' ||
         change === 'selection-during-attachment';
+      const observeAttachment =
+        resolvedPending || change === 'selection-away-and-back' || change === 'original-generation';
       let ownerIsCurrent = true;
       let releaseImport: (() => void) | undefined;
       let releaseAttachment: (() => void) | undefined;
@@ -3228,10 +3230,10 @@ describe('AssetLibraryPanel folder-bound .joyproj placement & drag-and-drop', ()
                   pointerDrop = active.controller.resolve(source, {
                     toastOnError: true,
                     ...(surfaceGuard === undefined ? {} : { surfaceGuard }),
-                    ...(commitInQueue !== undefined
+                    ...(commitInQueue !== undefined && (observeAttachment || projectSwitch)
                       ? {
                           commitInQueue: async (resolution) => {
-                            if (resolution.kind !== 'resolved') {
+                            if (!observeAttachment || resolution.kind !== 'resolved') {
                               await commitInQueue(resolution);
                               return;
                             }
@@ -3317,7 +3319,7 @@ describe('AssetLibraryPanel folder-bound .joyproj placement & drag-and-drop', ()
 
       if (change === 'authored-initial') {
         expect(showToast).toHaveBeenCalledWith(
-          'Replacing media on a speed curve is not supported yet. The original clip is unchanged.',
+          'Speed curve replacement requires verified saved folder originals.',
           'info',
         );
         expect(pointerDrop).toBeUndefined();

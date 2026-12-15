@@ -1,4 +1,4 @@
-import { ALL_FORMATS, BlobSource, EncodedPacketSink, Input } from 'mediabunny';
+import { ALL_FORMATS, AudioSampleSink, BlobSource, EncodedPacketSink, Input } from 'mediabunny';
 import { abortable, abortIfCancelled } from './export-seek-target.js';
 
 const MAX_VIDEO_SECONDS = 60;
@@ -9,6 +9,36 @@ export async function probeSpeedSourceClocks(
   blob: Blob,
   signal: AbortSignal,
 ): Promise<{ sourceFrameRate: { num: number; den: number }; audioSampleRate?: number }> {
+  const { clocks } = await probe(blob, signal, false);
+  return clocks;
+}
+
+/** Compare complete bounded media clocks. Nominal frame rate alone is not source compatibility. */
+export async function assertEquivalentSpeedSourceTiming(
+  original: Blob,
+  replacement: Blob,
+  expected: {
+    readonly sourceFrameRate?: { readonly num: number; readonly den: number };
+    readonly audioSampleRate?: number;
+  },
+  signal: AbortSignal,
+  expectedDurationUs?: number,
+): Promise<void> {
+  const old = await probe(original, signal, true);
+  const next = await probe(replacement, signal, true);
+  if (
+    expected.sourceFrameRate === undefined ||
+    old.clocks.sourceFrameRate.num * expected.sourceFrameRate.den !==
+      expected.sourceFrameRate.num * old.clocks.sourceFrameRate.den ||
+    old.clocks.audioSampleRate !== expected.audioSampleRate ||
+    (expectedDurationUs !== undefined &&
+      Math.round(old.duration! * 1_000_000) !== expectedDurationUs) ||
+    JSON.stringify(old) !== JSON.stringify(next)
+  )
+    throw new Error('The replacement does not have the same verified source timing.');
+}
+
+async function probe(blob: Blob, signal: AbortSignal, compare: boolean) {
   abortIfCancelled(signal);
   const input = new Input({ formats: ALL_FORMATS, source: new BlobSource(blob) });
   try {
@@ -33,7 +63,7 @@ export async function probeSpeedSourceClocks(
       if (!Number.isSafeInteger(audioSampleRate) || audioSampleRate <= 0)
         throw new Error('Audio sample rate is invalid.');
     }
-    const times: number[] = [];
+    const times: { time: number; duration: number }[] = [];
     let shortest = Infinity;
     const packets = new EncodedPacketSink(video).packets(undefined, undefined, {
       metadataOnly: true,
@@ -51,13 +81,13 @@ export async function probeSpeedSourceClocks(
         throw new Error('Video packet timing is invalid.');
       if (times.length >= MAX_VIDEO_PACKETS)
         throw new Error('Video packet timing exceeds the probe budget.');
-      times.push(timestamp);
+      times.push({ time: timestamp, duration: frameDuration });
       shortest = Math.min(shortest, frameDuration);
     }
     if (times.length < 2) throw new Error('Insufficient video packet timing.');
-    times.sort((a, b) => a - b);
+    times.sort((a, b) => a.time - b.time);
     for (let index = 1; index < times.length; index += 1) {
-      const interval = times[index]! - times[index - 1]!;
+      const interval = times[index]!.time - times[index - 1]!.time;
       if (!(interval > 0)) throw new Error('Video presentation timestamps are ambiguous.');
       shortest = Math.min(shortest, interval);
     }
@@ -65,10 +95,52 @@ export async function probeSpeedSourceClocks(
     if (!Number.isSafeInteger(shortestUs) || shortestUs < 1)
       throw new Error('Video frame interval is not representable.');
     abortIfCancelled(signal);
-    return {
+    const clocks = {
       sourceFrameRate: { num: 1_000_000, den: shortestUs },
       ...(audioSampleRate === undefined ? {} : { audioSampleRate }),
     };
+    if (!compare) return { clocks };
+    const interval = (times.at(-1)!.time - times[0]!.time) / (times.length - 1);
+    if (
+      times.some(
+        ({ time, duration: frameDuration }, index) =>
+          Math.abs(time - (times[0]!.time + index * interval)) > 1e-6 ||
+          Math.abs(frameDuration - interval) > 1e-6,
+      )
+    )
+      throw new Error('Replacement requires a verifiable constant video frame clock.');
+    let audioCoverage: { start: number; end: number } | undefined;
+    if (audio !== null && audioSampleRate !== undefined) {
+      const packets = new AudioSampleSink(audio).samples();
+      for (let count = 0; ; count++) {
+        const next = await abortable(packets.next(), signal);
+        if (next.done) break;
+        const sample = next.value;
+        try {
+          const start = Math.round(sample.timestamp * audioSampleRate);
+          const end = start + sample.numberOfFrames;
+          if (
+            count >= MAX_VIDEO_PACKETS ||
+            sample.sampleRate !== audioSampleRate ||
+            sample.numberOfChannels !== audio.numberOfChannels ||
+            !Number.isSafeInteger(start) ||
+            !Number.isSafeInteger(end) ||
+            start < 0 ||
+            end <= start ||
+            end > MAX_VIDEO_SECONDS * audioSampleRate ||
+            (audioCoverage !== undefined && start !== audioCoverage.end)
+          )
+            throw new Error('Replacement audio coverage cannot be verified.');
+          audioCoverage = { start: audioCoverage?.start ?? start, end };
+        } finally {
+          sample.close();
+        }
+      }
+      if (audioCoverage === undefined)
+        throw new Error('Replacement has no decoded audio coverage.');
+    }
+    abortIfCancelled(signal);
+    return { clocks, duration, times, audioCoverage, channels: audio?.numberOfChannels };
   } finally {
     input.dispose();
   }

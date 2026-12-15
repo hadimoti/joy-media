@@ -1467,6 +1467,7 @@ export function TimelinePanel({
   onMediaPlacement,
   folderProjectBound = false,
   onResolveLibraryAssetForPlacement,
+  onReplaceAuthoredCurveSource,
   onResolveHtmlDraggedAssetForPlacement,
   onPasteClips,
   visualProject,
@@ -1551,6 +1552,13 @@ export function TimelinePanel({
   ) => void;
   /** True when the active Desktop project is bound to a native `.joyproj` folder. */
   readonly folderProjectBound?: boolean;
+  readonly onReplaceAuthoredCurveSource?: (
+    trackId: string,
+    clip: VideoClip,
+    assetId: string,
+    signal: AbortSignal,
+    isCurrent: () => boolean,
+  ) => Promise<void>;
   /** Imports or reuses a witnessed library original inside the active `.joyproj` folder before placement. */
   readonly onResolveLibraryAssetForPlacement?: (
     source: WitnessedLibrarySource,
@@ -4410,6 +4418,7 @@ export function TimelinePanel({
 
         let dropUs = 0;
         let capturedTrackIntent: CapturedPointerTrackIntent | undefined;
+        let authoredReplacement: VideoClip | undefined;
         if (target.kind === 'timeline-empty') {
           // Valid empty-timeline target.
         } else if (target.kind === 'timeline-runway') {
@@ -4447,11 +4456,14 @@ export function TimelinePanel({
               return;
             }
             if (existingClip.kind === 'video' && existingClip.speedCurve !== undefined) {
-              showToast?.(
-                'Replacing media on a speed curve is not supported yet. The original clip is unchanged.',
-                'info',
-              );
-              return;
+              if (!folderProjectBound || !onReplaceAuthoredCurveSource || instancePath.length > 0) {
+                showToast?.(
+                  'Speed curve replacement requires verified saved folder originals.',
+                  'info',
+                );
+                return;
+              }
+              authoredReplacement = existingClip;
             }
             const occurrenceKey = liveTrimKey.current(existingClip.id);
             if (occurrenceKey === undefined) {
@@ -4530,6 +4542,7 @@ export function TimelinePanel({
         }
 
         if (
+          authoredReplacement === undefined &&
           LIBRARY_CATALOG_ASSET_ID_PATTERN.test(asset.assetId) &&
           ((folderProjectBound &&
             (payload.librarySource === undefined ||
@@ -4578,6 +4591,23 @@ export function TimelinePanel({
             return;
           return clip;
         };
+
+        if (authoredReplacement !== undefined && capturedTrackIntent?.mode === 'replace') {
+          const before = authoredReplacement;
+          const signal = AbortSignal.any([
+            surfaceAbortRef.current.signal,
+            mediaCacheScope.assetSignal(asset.assetId),
+            mediaCacheScope.assetSignal(before.assetId),
+          ]);
+          void onReplaceAuthoredCurveSource?.(
+            capturedTrackIntent.trackId,
+            before,
+            asset.assetId,
+            signal,
+            () => !signal.aborted && currentReplacementClip() === before,
+          ).catch(reportDropError);
+          return;
+        }
 
         const applyMediaDrop = (
           rawResolvedAsset: EditorPointerMediaAsset,
@@ -4902,6 +4932,7 @@ export function TimelinePanel({
       onEffectDrop,
       mediaCacheScope,
       onResolveLibraryAssetForPlacement,
+      onReplaceAuthoredCurveSource,
       onTransitionDrop,
       libraryDragAutoScroll,
       resolveAuthoritativeDropAsset,

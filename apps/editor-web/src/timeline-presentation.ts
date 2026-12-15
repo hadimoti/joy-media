@@ -229,8 +229,46 @@ export function prepareTimelinePresentation(
     switch (command.type) {
       case 'timeline.setClipAsset': {
         const document = preparedProject.universalTimeline;
+        const { compositionId, trackId, clipId, assetId, curveReplacement } = command.payload;
+        if (curveReplacement !== undefined) {
+          const before = curveReplacement.before;
+          const bindings = readClipObjectMap(preparedProject);
+          const controllerId = bindings[clipId];
+          const controller =
+            controllerId === undefined ? undefined : preparedProject.visualObjects[controllerId];
+          const matches = document?.items.filter(
+            (item) => item.id === clipId && item.compositionId === compositionId,
+          );
+          const item = matches?.[0];
+          if (
+            controllerId === undefined ||
+            controller?.kind !== 'null' ||
+            controller.assetId !== before.assetId ||
+            Object.values(bindings).filter((id) => id === controllerId).length !== 1 ||
+            preparedProject.compositions[compositionId]?.tracks.some((track) =>
+              track.clips.some((clip) => clip.id === clipId),
+            ) ||
+            matches?.length !== 1 ||
+            item?.trackId !== trackId ||
+            item.source.kind !== 'asset' ||
+            item.source.id !== before.assetId ||
+            item.startUs !== before.startUs ||
+            item.durationUs !== before.durationUs ||
+            (item.sourceInUs ?? 0) !== before.sourceInUs
+          )
+            throw new CommandError(
+              'COMMAND_VALIDATION_SOURCE_BOUNDARY',
+              'The saved timeline placement does not match the speed curve source.',
+            );
+          preparedProject = {
+            ...preparedProject,
+            visualObjects: {
+              ...preparedProject.visualObjects,
+              [controllerId]: { ...controller, assetId },
+            },
+          };
+        }
         if (!document) break;
-        const { compositionId, trackId, clipId, assetId } = command.payload;
         const items = document.items.map((item) =>
           item.id === clipId &&
           item.compositionId === compositionId &&

@@ -105,6 +105,10 @@ export function assertAuthoredTimingCompanionSupport(
 ): void {
   let ids: readonly string[];
   switch (command.type) {
+    case 'timeline.setClipAsset':
+      if (command.payload.curveReplacement === undefined) return;
+      ids = [command.payload.clipId];
+      break;
     case 'timeline.retimeClip':
       // Returning to legacy timing is permitted even if a companion was added
       // since authoring. It removes the unsupported combination.
