@@ -3072,6 +3072,22 @@ type ImportDestination = {
   readonly instancePath: readonly string[];
 };
 
+export function retainAttachmentOwner(
+  previous: JoyCodeAttachmentOwner | undefined,
+  next: JoyCodeAttachmentOwner | undefined,
+): JoyCodeAttachmentOwner | undefined {
+  return previous?.projectId === next?.projectId && previous?.sessionId === next?.sessionId
+    ? previous
+    : next;
+}
+
+export function retainEmptyMissingMedia(
+  previous: readonly MissingMediaEntry[],
+  next: readonly MissingMediaEntry[],
+): readonly MissingMediaEntry[] {
+  return previous.length === 0 && next.length === 0 ? previous : next;
+}
+
 /** Identity is independent of current selection, playback and async renderer closure identity. */
 export function sameImportDestination(a: ImportDestination, b: ImportDestination): boolean {
   return (
@@ -3918,9 +3934,12 @@ function EditorWorkspace({
         `session-${Date.now()}`,
     };
   });
-  const [joyCodeAttachmentOwner, setJoyCodeAttachmentOwner] = useState<
+  const [joyCodeAttachmentOwner, setJoyCodeAttachmentOwnerState] = useState<
     JoyCodeAttachmentOwner | undefined
   >(initialJoyCodeAttachmentOwner);
+  const setJoyCodeAttachmentOwner = useCallback((next: JoyCodeAttachmentOwner | undefined) => {
+    setJoyCodeAttachmentOwnerState((previous) => retainAttachmentOwner(previous, next));
+  }, []);
   useLayoutEffect(() => {
     if (joyCodeAttachmentOwner !== undefined)
       joyCodeLastSessionByProject.current.set(
@@ -4210,7 +4229,8 @@ function EditorWorkspace({
       .list()
       .then(
         (next) => {
-          if (current) setMissingMediaEntries(next);
+          if (current)
+            setMissingMediaEntries((previous) => retainEmptyMissingMedia(previous, next));
         },
         () => undefined,
       );
