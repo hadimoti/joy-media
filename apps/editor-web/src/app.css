@@ -4364,12 +4364,10 @@ label {
 }
 .timeline-clip-waveform {
   position: absolute;
-  inset: 0 0 0 3px;
+  inset: 0;
   z-index: 0;
   display: flex;
   align-items: center;
-  gap: 1px;
-  padding: 0 4px;
   pointer-events: none;
   box-sizing: border-box;
   border-radius: inherit;
@@ -4388,15 +4386,11 @@ label {
   align-items: flex-end;
   padding-inline: 2px;
 }
-.timeline-clip-waveform.is-compact .timeline-clip-wave-bar {
-  max-width: 2px;
-}
 /* A waveform is a whole clip's worth of pixels — far past the accent's size
    budget (§1a). Bars are neutral; only the peaks earn amber. */
 .timeline-clip-wave-bar {
   flex: 1 1 0;
-  min-width: 1px;
-  max-width: 4px;
+  min-width: 0;
   border-radius: 1px;
   background: var(--joy-text-secondary);
   opacity: 0.55;

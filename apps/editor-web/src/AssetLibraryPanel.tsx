@@ -2917,6 +2917,23 @@ export function AssetLibraryPanel({
                     const selected = selectedAssetKeys.has(itemKey);
                     const libraryWitness = item.source?.witness;
                     const durationUs = asset.descriptor.durationUs ?? 0;
+                    const readOriginal = async (signal: AbortSignal) => {
+                      signal.throwIfAborted();
+                      const blob =
+                        libraryWitness !== undefined
+                          ? await readDesktopLibraryOriginal(libraryWitness, asset)
+                          : await (await originalAssetCache).get(asset.id);
+                      signal.throwIfAborted();
+                      if (
+                        !blob ||
+                        blob.size !== asset.bytes ||
+                        (libraryWitness === undefined &&
+                          (await sha256OfBlob(blob, { signal })) !== asset.sha256)
+                      )
+                        throw new Error('Audio original unavailable');
+                      signal.throwIfAborted();
+                      return blob;
+                    };
                     const audition: AuditionSource | undefined =
                       asset.kind !== 'audio'
                         ? undefined
@@ -2932,25 +2949,9 @@ export function AssetLibraryPanel({
                             ...(Number.isFinite(durationUs) && durationUs > 0
                               ? { duration: durationUs / 1_000_000 }
                               : {}),
-                            async readOriginal(signal) {
-                              signal.throwIfAborted();
-                              const blob =
-                                libraryWitness !== undefined
-                                  ? await readDesktopLibraryOriginal(libraryWitness, asset)
-                                  : await (await originalAssetCache).get(asset.id);
-                              signal.throwIfAborted();
-                              if (
-                                !blob ||
-                                blob.size !== asset.bytes ||
-                                (libraryWitness === undefined &&
-                                  (await sha256OfBlob(blob, { signal })) !== asset.sha256)
-                              )
-                                throw new Error('Audio original unavailable');
-                              signal.throwIfAborted();
-                              return blob;
-                            },
+                            readOriginal,
                             async resolve(signal) {
-                              const blob = await this.readOriginal!(signal);
+                              const blob = await readOriginal(signal);
                               signal.throwIfAborted();
                               const url = URL.createObjectURL(blob);
                               return { url, revoke: () => revokeDetachedObjectUrl(url) };

@@ -146,7 +146,12 @@ function Waveform({
   }
 
   return (
-    <span className="timeline-clip-waveform" aria-hidden="true" ref={hostRef}>
+    <span
+      className="timeline-clip-waveform"
+      aria-hidden="true"
+      ref={hostRef}
+      style={{ columnGap: `min(1px, ${50 / count}%)` }}
+    >
       {bars.map((peak, index) => {
         if (peak === undefined) {
           return <span key={index} className="timeline-clip-wave-bar" style={{ height: 0 }} />;
