@@ -24,6 +24,10 @@ const clip: VideoClip = {
   durationUs: 3_000_000,
 };
 const identity = { compositionId: 'root', trackId: 'track-0', clipId: clip.id };
+const trimStart = (newStartUs: number): SpikeCommand => ({
+  type: 'timeline.trimClipStart',
+  payload: { ...identity, newStartUs },
+});
 const trimEnd = (newEndUs: number): SpikeCommand => ({
   type: 'timeline.trimClipEnd',
   payload: { ...identity, newEndUs },
@@ -101,7 +105,7 @@ describe('media trim boundaries', () => {
     }
   });
 
-  it('leaves stills, freeze holds and unresolved metadata extendable', () => {
+  it('preserves stills, known freeze holds and unpaired legacy behavior', () => {
     expect(clampMediaTrimBoundary(clip, { ...asset, kind: 'image' }, 'end', 15_000_000)).toBe(
       15_000_000,
     );
@@ -109,9 +113,97 @@ describe('media trim boundaries', () => {
       15_000_000,
     );
     expect(clampMediaTrimBoundary(clip, undefined, 'end', 15_000_000)).toBe(15_000_000);
+    const mismatched: AssetRecordV1 = { id: 'other-id', kind: 'video', displayName: 'Different' };
+    expect(clampMediaTrimBoundary(clip, mismatched, 'end', 15_000_000)).toBe(15_000_000);
     expect(clampMediaTrimBoundary({ ...clip, playbackRate: 0 }, asset, 'end', 15_000_000)).toBe(
       15_000_000,
     );
+  });
+
+  it.each(['video', 'audio'] as const)(
+    'allows only inward trims on confirmed %s with unknown duration',
+    (kind) => {
+      const media: AssetRecordV1 = { id: asset.id, kind, displayName: 'Unknown duration' };
+      const assets = { [media.id]: media };
+      const project = withClips(emptySpikeProject(), 'track-0', [clip]);
+      const sourceBoundaryError = expect.objectContaining({
+        code: 'COMMAND_VALIDATION_SOURCE_BOUNDARY',
+      });
+      expect(clampMediaTrimBoundary(clip, media, 'start', 2_500_000)).toBe(clip.startUs);
+      expect(clampMediaTrimBoundary(clip, media, 'end', 6_500_000)).toBe(6_000_000);
+      expect(() => applyCommand(project, trimStart(2_500_000), assets)).toThrow(
+        sourceBoundaryError,
+      );
+      expect(() => applyCommand(project, trimEnd(6_500_000), assets)).toThrow(sourceBoundaryError);
+      expect(applyCommand(project, trimEnd(6_000_000), assets).project).toBe(project);
+      const edit = applyTransaction(
+        project,
+        { label: 'Trim inward', commands: [trimStart(3_500_000), trimEnd(5_500_000)] },
+        assets,
+      );
+      expect(edit.project.compositions.root!.tracks[0]!.clips[0]).toEqual({
+        ...clip,
+        startUs: 3_500_000,
+        durationUs: 2_000_000,
+        sourceInUs: 2_500_000,
+      });
+      expect(applyRecordedTransaction(edit.project, edit.record, 'undo')).toEqual(project);
+      expect(applyRecordedTransaction(project, edit.record, 'redo')).toEqual(edit.project);
+      expect(applyCommand(project, trimEnd(6_500_000)).project).not.toEqual(project);
+    },
+  );
+
+  it.each([
+    { reversed: false, known: false },
+    { reversed: true, known: false },
+    { reversed: false, known: true },
+    { reversed: true, known: true },
+  ])(
+    'rejects fractional start cuts that break Undo (reversed $reversed, known $known)',
+    ({ reversed, known }) => {
+      const media: AssetRecordV1 = known
+        ? asset
+        : { id: asset.id, kind: 'video', displayName: 'Unknown duration' };
+      // 23 microseconds makes the one-microsecond cut add a sample after rounding twice.
+      // At 24 microseconds that cut stays inside the old range but its inverse still
+      // rounds the negative half-sample differently and misses the old head.
+      for (const durationUs of [23, 24]) {
+        const candidate = { ...clip, startUs: 0, durationUs, playbackRate: 0.5, reversed };
+        const project = withClips(emptySpikeProject(), 'track-0', [candidate]);
+        const assets = { [media.id]: media };
+        expect(clampMediaTrimBoundary(candidate, media, 'start', 1)).toBe(0);
+        expect(() => applyCommand(project, trimStart(1), assets)).toThrow(
+          expect.objectContaining({ code: 'COMMAND_VALIDATION_SOURCE_BOUNDARY' }),
+        );
+        expect(clampMediaTrimBoundary(candidate, media, 'start', 3)).toBe(2);
+        const edit = applyTransaction(
+          project,
+          { label: 'Trim inward', commands: [trimStart(2)] },
+          assets,
+        );
+        const result = edit.project.compositions.root!.tracks[0]!.clips[0] as VideoClip;
+        expect(lastSample(result, durationUs)).toBe(lastSample(candidate, durationUs));
+        expect(applyRecordedTransaction(edit.project, edit.record, 'undo')).toEqual(project);
+        expect(applyRecordedTransaction(project, edit.record, 'redo')).toEqual(edit.project);
+      }
+    },
+  );
+
+  it('bounds unknown-duration holds and refuses to trim unknown remaps', () => {
+    const media: AssetRecordV1 = { id: asset.id, kind: 'video', displayName: 'Unknown duration' };
+    const hold = { ...clip, playbackRate: 0 };
+    expect(clampMediaTrimBoundary(hold, media, 'end', 6_500_000)).toBe(6_000_000);
+    expect(clampMediaTrimBoundary(hold, media, 'end', 5_500_000)).toBe(5_500_000);
+    const remapped: VideoClip = {
+      ...clip,
+      timeRemap: {
+        version: 2,
+        direction: 'forward',
+        keyframes: [{ timeUs: 0, sourceTimeUs: clip.sourceInUs, interpolation: 'hold' }],
+      },
+    };
+    expect(clampMediaTrimBoundary(remapped, media, 'end', 5_500_000)).toBe(6_000_000);
+    expect(clampMediaTrimBoundary(remapped, media, 'start', 3_500_000)).toBe(3_000_000);
   });
 
   it('rejects direct trim overruns with paired authority, ignores a boundary no-op and preserves exact history', () => {

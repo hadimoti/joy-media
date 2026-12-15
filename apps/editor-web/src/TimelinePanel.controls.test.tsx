@@ -237,6 +237,139 @@ describe('TimelinePanel toolbar and track controls', () => {
     expect(body.querySelectorAll('button[data-trim-edge]')).toHaveLength(2);
   });
 
+  it.each([
+    { input: 'pointer', sourceInUs: 0 },
+    { input: 'pointer', sourceInUs: SECOND_US },
+    { input: 'keyboard', sourceInUs: 0 },
+    { input: 'keyboard', sourceInUs: SECOND_US },
+  ] as const)(
+    'extends a confirmed still earlier by $input without changing sourceInUs $sourceInUs',
+    async ({ input, sourceInUs }) => {
+      const base = project();
+      const composition = base.compositions.root!;
+      const track = composition.tracks[0]!;
+      const still = makeVideoClip('clip-a', 2 * SECOND_US, 4 * SECOND_US, {
+        assetId: 'still',
+        sourceInUs,
+      });
+      const timeline = {
+        ...base,
+        compositions: {
+          ...base.compositions,
+          root: { ...composition, tracks: [{ ...track, clips: [still] }] },
+        },
+      };
+      mounted = await mount({
+        customProject: timeline,
+        snapping: false,
+        visualProject: {
+          ...INITIAL_EDITOR_PROJECT,
+          assets: {
+            ...INITIAL_EDITOR_PROJECT.assets,
+            still: { id: 'still', kind: 'image', displayName: 'Still' },
+          },
+        },
+      });
+      const handle = mounted.container.querySelector<HTMLButtonElement>(
+        'button[data-trim-edge="start"]',
+      )!;
+      if (input === 'keyboard') {
+        await act(async () =>
+          handle.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true })),
+        );
+      } else {
+        const body = handle.parentElement!;
+        body.setPointerCapture = () => undefined;
+        body.hasPointerCapture = () => false;
+        body.releasePointerCapture = () => undefined;
+        await act(async () =>
+          handle.dispatchEvent(
+            new MouseEvent('pointerdown', { bubbles: true, clientX: 100, button: 0 }),
+          ),
+        );
+        await act(async () =>
+          body.dispatchEvent(
+            new MouseEvent('pointermove', { bubbles: true, clientX: 90, button: 0 }),
+          ),
+        );
+        await act(async () =>
+          body.dispatchEvent(
+            new MouseEvent('pointerup', { bubbles: true, clientX: 90, button: 0 }),
+          ),
+        );
+      }
+      expect(mounted.dispatch).toHaveBeenCalledOnce();
+      const changed = new ProjectHistory(timeline).apply(mounted.dispatch.mock.calls[0]![0]);
+      expect(changed.compositions.root!.tracks[0]!.clips[0]).toMatchObject({
+        startUs: input === 'pointer' ? 1_500_000 : 1_900_000,
+        durationUs: input === 'pointer' ? 4_500_000 : 4_100_000,
+        sourceInUs,
+      });
+    },
+  );
+
+  it('does not expose still trim handles on a locked track', async () => {
+    const timeline = project(true);
+    const clip = timeline.compositions.root!.tracks[0]!.clips[0]!;
+    if (clip.kind !== 'video') throw new Error('Expected video-shaped clip');
+    mounted = await mount({
+      customProject: timeline,
+      visualProject: {
+        ...INITIAL_EDITOR_PROJECT,
+        assets: { [clip.assetId]: { id: clip.assetId, kind: 'image', displayName: 'Still' } },
+      },
+    });
+    expect(mounted.container.querySelector('button[data-trim-edge]')).toBeNull();
+    expect(mounted.dispatch).not.toHaveBeenCalled();
+  });
+
+  it('keeps ordinary video source-relative start trim commands', async () => {
+    const base = project();
+    const composition = base.compositions.root!;
+    const track = composition.tracks[0]!;
+    const video = makeVideoClip('clip-a', 2 * SECOND_US, 4 * SECOND_US, {
+      assetId: 'video',
+      sourceInUs: SECOND_US,
+    });
+    const timeline = {
+      ...base,
+      compositions: {
+        ...base.compositions,
+        root: { ...composition, tracks: [{ ...track, clips: [video] }] },
+      },
+    };
+    mounted = await mount({
+      customProject: timeline,
+      visualProject: {
+        ...INITIAL_EDITOR_PROJECT,
+        assets: {
+          video: {
+            id: 'video',
+            kind: 'video',
+            displayName: 'Video',
+            descriptor: { mimeType: 'video/mp4', durationUs: 10 * SECOND_US },
+          },
+        },
+      },
+    });
+    const handle = mounted.container.querySelector<HTMLButtonElement>(
+      'button[data-trim-edge="start"]',
+    )!;
+    await act(async () =>
+      handle.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true })),
+    );
+    expect(mounted.dispatch).toHaveBeenCalledOnce();
+    const transaction = mounted.dispatch.mock.calls[0]![0];
+    expect(transaction.commands).toHaveLength(1);
+    expect(transaction.commands[0]).toMatchObject({
+      type: 'timeline.trimClipStart',
+      payload: { newStartUs: 1_900_000 },
+    });
+    expect(
+      new ProjectHistory(timeline).apply(transaction).compositions.root!.tracks[0]!.clips[0],
+    ).toMatchObject({ startUs: 1_900_000, sourceInUs: 900_000 });
+  });
+
   it('retains the trim click handlers across tool changes without selecting the clip', async () => {
     mounted = await mount({ selectedIds: [] });
     const body = mounted.container.querySelector<HTMLElement>('[data-clip-id="clip-a"]')!;

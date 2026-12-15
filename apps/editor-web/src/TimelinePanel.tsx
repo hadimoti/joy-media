@@ -13,6 +13,7 @@ import {
 import './designer-ui-polish.css';
 import type { TimelineSurfaceAnchors } from './timeline-surface-anchors.js';
 import { trimGestureKey } from './timeline-trim-gesture.js';
+import { canTrimStill, staticTrimCommands } from './timeline-static-trim.js';
 import {
   buildRulerTicks,
   applyFrameTrim,
@@ -2518,9 +2519,16 @@ export function TimelinePanel({
         const boundaryUs = clampMediaTrimBoundary(clip, asset, edge, timeUs);
         const currentUs = edge === 'start' ? clip.startUs : clip.startUs + clip.durationUs;
         if (boundaryUs === currentUs) return false;
+        const still =
+          clip.kind === 'video' &&
+          asset?.kind === 'image' &&
+          visualProject !== undefined &&
+          canTrimStill(project, visualProject, clip);
         onDispatch({
           label: `Trim ${edge} ${clipHistoryName(composition.tracks, clipId, assetDisplayNames)}`,
-          commands: [trimCommand(composition.id, trackId, clipId, edge, boundaryUs)],
+          commands: still
+            ? staticTrimCommands(composition.id, trackId, clip, edge, boundaryUs)
+            : [trimCommand(composition.id, trackId, clipId, edge, boundaryUs)],
         });
         return true;
       } catch {

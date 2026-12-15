@@ -14,7 +14,7 @@ function largestStep(distance: number, valid: (step: number) => boolean): number
   return low;
 }
 
-/** Limit ordinary constant-rate trims when the paired document has a media duration. */
+/** Bound trims to a known duration or to previously playable samples of confirmed media. */
 export function clampMediaTrimBoundary(
   clip: Clip,
   asset: AssetRecordV1 | undefined,
@@ -22,23 +22,27 @@ export function clampMediaTrimBoundary(
   requestedUs: number,
 ): number {
   const mediaUs = mediaDuration(asset);
-  if (
-    clip.kind !== 'video' ||
-    clip.timeRemap !== undefined ||
-    mediaUs === undefined ||
-    !Number.isSafeInteger(requestedUs) ||
-    requestedUs < 0
-  )
+  if (clip.kind !== 'video' || !Number.isSafeInteger(requestedUs) || requestedUs < 0)
     return requestedUs;
 
-  if (normalizePlaybackRate(clip.playbackRate) === 0) return requestedUs;
+  const durationUnknown = mediaUs === undefined;
+  if (durationUnknown && (asset?.id !== clip.assetId || !isTimedMedia(asset))) return requestedUs;
+
   const start = clip.startUs;
   const end = start + clip.durationUs;
+  const current = edge === 'start' ? start : end;
+  const extending = edge === 'start' ? requestedUs < start : requestedUs > end;
+  if (durationUnknown && (extending || clip.timeRemap !== undefined)) return current;
+
+  const rate = normalizePlaybackRate(clip.playbackRate);
+  if (clip.timeRemap !== undefined || (!durationUnknown && rate === 0)) return requestedUs;
+
   const first = sourceTimeAtVideoClipTime(clip, start);
   const last = sourceTimeAtVideoClipTime(clip, end - 1);
-  // A pre-existing overrun may be reduced without an implicit rewrite.
-  const sourceMin = Math.min(0, first, last);
-  const sourceMax = Math.max(mediaUs - 1, first, last);
+  // With a known duration, a pre-existing overrun may be reduced without an
+  // implicit rewrite. Otherwise the old interval is our only source evidence.
+  const sourceMin = durationUnknown ? Math.min(first, last) : Math.min(0, first, last);
+  const sourceMax = durationUnknown ? Math.max(first, last) : Math.max(mediaUs - 1, first, last);
   const contains = (sample: number) => sample >= sourceMin && sample <= sourceMax;
 
   if (edge === 'end') {
@@ -63,6 +67,8 @@ export function clampMediaTrimBoundary(
     // Start trims round the new source-in and then round subsequent offsets
     // relative to the new start. Check the actual final sample after both.
     const trimmed = { ...clip, startUs: newStart, sourceInUs };
+    // The inverse rounds a signed shift. Half-sample ties can lose the old head.
+    if (sourceTimeAtVideoClipTime(trimmed, start) !== first) return false;
     return contains(sourceInUs) && contains(sourceTimeAtVideoClipTime(trimmed, end - 1));
   };
   if (fits(candidate)) return candidate;
@@ -77,9 +83,13 @@ export function clampMediaTrimBoundary(
   return start;
 }
 
+function isTimedMedia(asset: AssetRecordV1 | undefined): boolean {
+  return asset?.kind === 'video' || asset?.kind === 'audio';
+}
+
 function mediaDuration(asset: AssetRecordV1 | undefined): number | undefined {
   const duration = asset?.descriptor?.durationUs;
-  return (asset?.kind === 'video' || asset?.kind === 'audio') &&
+  return isTimedMedia(asset) &&
     duration !== undefined &&
     Number.isSafeInteger(duration) &&
     duration > 0
