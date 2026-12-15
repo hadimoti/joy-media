@@ -2673,13 +2673,17 @@ h2 {
 .monitor-transport-btn[data-guide] {
   position: relative;
 }
-.monitor-header-scale {
-  display: inline-flex;
+/* Align the entire Monitor action row to Dockview's tab height, not the text baseline. */
+.dv-right-actions-container > .dv-react-part:has(> .monitor-header-scale) {
+  display: flex;
   align-items: center;
-  vertical-align: middle;
 }
-.monitor-header-scale .monitor-transport-end {
-  flex-wrap: nowrap;
+.monitor-header-scale {
+  display: flex;
+  align-items: center;
+}
+.monitor-header-scale .monitor-preview-control {
+  margin-block: 0;
 }
 .monitor-time-group:first-child {
   border-inline-start: 0;

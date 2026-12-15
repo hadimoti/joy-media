@@ -209,7 +209,7 @@ export function MonitorViewMenu({
         aria-controls={MONITOR_VIEW_POPOVER_ID}
         aria-pressed={menu.open}
         title="View: safe areas, grid, rulers, background and the preview overlay"
-        data-guide="View"
+        data-guide={menu.open ? undefined : 'View'}
         data-popup-trigger={POPUP_IDS.monitorView}
         onClick={(event) => menu.toggle(event.currentTarget)}
       >
