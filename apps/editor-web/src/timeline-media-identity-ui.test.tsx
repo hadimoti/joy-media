@@ -12,6 +12,7 @@ const synthetic = vi.hoisted(() => ({
 }));
 vi.mock('./timeline-media-cache.js', async (original) => ({
   ...(await original<Record<string, unknown>>()),
+  getWaveformSourceDurationUs: () => 1_000_000,
   decodeTimelineFilmstripFrames: async (blob: Blob, times: readonly number[]) => {
     synthetic.decoded.push([...times]);
     return new Map(

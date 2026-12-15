@@ -6,14 +6,17 @@ import { TimelineElementMedia } from './TimelineElementVisual.js';
 import { clearTimelineMediaCaches, TimelineMediaCacheScope } from './timeline-media-cache.js';
 import type { TimelineElementMediaSource } from './timeline-media.js';
 
+const waveformEvidence = vi.hoisted(() => ({ duration: 12 as number | undefined, decoded: 0 }));
 vi.mock('./timeline-media-cache.js', async (original) => ({
   ...(await original<Record<string, unknown>>()),
-  decodeTimelineWaveform: async () =>
-    [0.1, 0.2, 0.3, 1, 1, 1, 1, 0.4, 0.5, 0.6, 1, 1].map((amplitude) => ({
+  decodeTimelineWaveform: async () => {
+    waveformEvidence.decoded++;
+    return [0.1, 0.2, 0.3, 1, 1, 1, 1, 0.4, 0.5, 0.6, 1, 1].map((amplitude) => ({
       min: -amplitude,
       max: amplitude,
-    })),
-  getWaveformSourceDurationUs: () => 12,
+    }));
+  },
+  getWaveformSourceDurationUs: () => waveformEvidence.duration,
 }));
 
 (
@@ -83,6 +86,51 @@ it('paints from the curve after a same-asset edit and does not read media for a 
   } finally {
     await act(async () => root.unmount());
     clearTimelineMediaCaches();
+    vi.unstubAllGlobals();
+  }
+});
+
+it('shows a placeholder when decoded media has no measured source duration', async () => {
+  waveformEvidence.duration = undefined;
+  waveformEvidence.decoded = 0;
+  let observer!: IntersectionObserverCallback;
+  vi.stubGlobal(
+    'IntersectionObserver',
+    class {
+      constructor(callback: IntersectionObserverCallback) {
+        observer = callback;
+      }
+      observe() {}
+      disconnect() {}
+    },
+  );
+  const scope = new TimelineMediaCacheScope();
+  const host = document.createElement('div');
+  const root = createRoot(host);
+  try {
+    await act(async () => {
+      root.render(
+        <TimelineElementMedia
+          cacheScope={scope}
+          kind="audio"
+          widthPx={30}
+          pixelsPerSecond={20}
+          media={{ assetId: 'duration-unknown', sourceInUs: 1_000_000, durationUs: 500_000 }}
+          loadAssetBlob={async () => new Blob(['synthetic'])}
+        />,
+      );
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    await act(async () => {
+      observer([{ isIntersecting: true } as IntersectionObserverEntry], {} as IntersectionObserver);
+    });
+    await vi.waitFor(() => expect(waveformEvidence.decoded).toBe(1));
+    expect(host.querySelector('.timeline-clip-waveform.is-placeholder')).not.toBeNull();
+    expect(host.querySelectorAll('.timeline-clip-wave-bar')).toHaveLength(0);
+  } finally {
+    await act(async () => root.unmount());
+    clearTimelineMediaCaches();
+    waveformEvidence.duration = 12;
     vi.unstubAllGlobals();
   }
 });

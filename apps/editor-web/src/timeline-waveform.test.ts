@@ -135,6 +135,29 @@ describe('remapped waveform source peaks', () => {
 });
 
 describe('ordinary waveform interval aggregation', () => {
+  it('refuses to map a media placement when the source duration is missing or invalid', () => {
+    const peaks = [peak(0.1), peak(0.9)];
+    for (const duration of [undefined, 0, -1, NaN, Infinity]) {
+      expect(
+        aggregateTimelineWaveform(
+          peaks,
+          duration,
+          { sourceInUs: 1_000_000, durationUs: 500_000, playbackRate: 2, reversed: true },
+          2,
+        ),
+      ).toBeUndefined();
+    }
+    expect(aggregateTimelineWaveform(peaks, undefined, undefined, 2)).toEqual(peaks);
+    expect(
+      aggregateTimelineWaveform(
+        peaks,
+        2_000_000,
+        { sourceInUs: 1_000_000, durationUs: 500_000 },
+        1,
+      ),
+    ).toEqual([peak(0.9)]);
+  });
+
   it('retains a short impulse between sample points when downsampling', () => {
     const peaks = Array.from({ length: 16 }, (_, i) => peak(i === 3 ? 1 : 0));
     expect(aggregateTimelineWaveform(peaks, 16, { sourceInUs: 0, durationUs: 16 }, 4)).toEqual([

@@ -204,3 +204,37 @@ describe('Shift+Delete is left to the ripple delete key', () => {
     expect(dispatched).toHaveLength(1);
   });
 });
+
+it('allows a semantic click after cancelling a drag', async () => {
+  const select = vi.fn();
+  const clear = vi.fn();
+  const host = await mountPanel(['a'], () => undefined, select, clear);
+  const clip = host.querySelector<HTMLElement>('[data-clip-id="a"]')!;
+  await act(async () => clip.dispatchEvent(pointer('pointerdown', 0)));
+  await act(async () => clip.dispatchEvent(pointer('pointermove', 100)));
+  await act(async () =>
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })),
+  );
+  select.mockClear();
+  clear.mockClear();
+  await act(async () => clip.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 0 })));
+  expect(select).toHaveBeenCalledWith('a');
+  expect(clear).toHaveBeenCalled();
+});
+
+it('suppresses a trailing physical click after cancelling a drag', async () => {
+  const select = vi.fn();
+  const clear = vi.fn();
+  const host = await mountPanel(['a'], () => undefined, select, clear);
+  const clip = host.querySelector<HTMLElement>('[data-clip-id="a"]')!;
+  await act(async () => clip.dispatchEvent(pointer('pointerdown', 0)));
+  await act(async () => clip.dispatchEvent(pointer('pointermove', 100)));
+  await act(async () =>
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })),
+  );
+  select.mockClear();
+  clear.mockClear();
+  await act(async () => clip.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 })));
+  expect(select).not.toHaveBeenCalled();
+  expect(clear).not.toHaveBeenCalled();
+});

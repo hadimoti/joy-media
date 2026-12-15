@@ -31,6 +31,8 @@ export function aggregateTimelineWaveform(
     return undefined;
   const known =
     sourceDurationUs !== undefined && Number.isFinite(sourceDurationUs) && sourceDurationUs > 0;
+  // A media placement cannot be mapped to source bins without a measured source duration.
+  if (media !== undefined && !known) return undefined;
   const duration = known ? sourceDurationUs : peaks.length;
   const start = known && media ? media.sourceInUs : 0;
   const span = known && media ? media.durationUs * (media.playbackRate ?? 1) : duration;
