@@ -157,6 +157,7 @@ export interface JoyAgentRunRequest {
   readonly context?: unknown;
   /** A user execution policy, never a claim about provider capability. */
   readonly mode?: 'tool-loop' | 'plan-only';
+  readonly streamVersion?: 1;
   /**
    * Exact, host-approved structured-tool subset for this one run. The client
    * derives this from the main-thread host rather than trusting UI text or a
@@ -244,6 +245,8 @@ export type WorkerToMainMessage =
       readonly baseUrl: string;
       readonly modelId: string;
       readonly body: Readonly<Record<string, unknown>>;
+      /** Present for a real turn. Probes and private observation stay on their existing buffered path. */
+      readonly run?: { readonly runId: string; readonly epoch: number };
     }
   | {
       readonly protocolVersion: typeof JOY_AGENT_PROTOCOL_VERSION;
@@ -641,6 +644,8 @@ export function isMainToWorkerMessage(value: unknown): value is MainToWorkerMess
       (request.mode === undefined ||
         request.mode === 'tool-loop' ||
         request.mode === 'plan-only') &&
+      (request.streamVersion === undefined ||
+        (request.streamVersion === 1 && request.mode === 'tool-loop')) &&
       (request.context === undefined || isSafeRunContext(request.context)) &&
       (request.mode !== 'tool-loop' || request.context === undefined) &&
       (request.allowedToolNames === undefined ||
@@ -657,6 +662,7 @@ export function isMainToWorkerMessage(value: unknown): value is MainToWorkerMess
           'context',
           'mode',
           'allowedToolNames',
+          'streamVersion',
         ].includes(key),
       )
     );
@@ -695,6 +701,7 @@ export function isWorkerToMainMessage(value: unknown): value is WorkerToMainMess
         'baseUrl',
         'modelId',
         'body',
+        ...(value.run === undefined ? [] : ['run']),
       ]) &&
       typeof value.requestId === 'string' &&
       OPAQUE_ID.test(value.requestId) &&
@@ -704,6 +711,14 @@ export function isWorkerToMainMessage(value: unknown): value is WorkerToMainMess
       value.baseUrl.length > 0 &&
       value.baseUrl.length <= 2_048 &&
       isSafePublicModelId(value.modelId) &&
+      (value.run === undefined ||
+        (isRecord(value.run) &&
+          exactKeys(value.run, ['runId', 'epoch']) &&
+          typeof value.run.runId === 'string' &&
+          OPAQUE_ID.test(value.run.runId) &&
+          typeof value.run.epoch === 'number' &&
+          Number.isSafeInteger(value.run.epoch) &&
+          value.run.epoch > 0)) &&
       isRecord(value.body) &&
       isBoundedBody(value.body)
     );

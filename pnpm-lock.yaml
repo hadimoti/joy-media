@@ -177,6 +177,9 @@ importers:
       '@joy-media/job-protocol':
         specifier: workspace:*
         version: link:../../packages/job-protocol
+      '@joy-media/joy-agent-engine':
+        specifier: workspace:*
+        version: link:../../packages/joy-agent-engine
       '@joy-media/project-persistence':
         specifier: workspace:*
         version: link:../../packages/project-persistence

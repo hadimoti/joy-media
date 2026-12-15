@@ -3069,6 +3069,92 @@ describe('legacy provider profiles (v1.1.0)', () => {
     });
   });
 
+  it('lets only the originating page and full attempt cancel a versioned agent stream', async () => {
+    const d = deps();
+    const handlers = createIpcHandlers(d);
+    const baseUrl = 'http://127.0.0.1:1234/v1';
+    const saved = await dispatchIpcRequest(handlers, {
+      origin: renderer,
+      channel: 'desktop.provider-profile.save',
+      payload: { provider: 'openai-compatible', baseUrl, modelId: 'local' },
+    });
+    expect(saved.ok).toBe(true);
+    let providerSignal: AbortSignal | undefined;
+    d.providerFetch.mockImplementationOnce(async (_url, init) => {
+      providerSignal = init.signal ?? undefined;
+      return new Response(new ReadableStream(), {
+        headers: { 'content-type': 'text/event-stream' },
+      });
+    });
+    const identity = {
+      pageId: 'page',
+      windowGeneration: 'gen-1',
+      projectId: 'project',
+      sessionId: 'session',
+      runId: 'run',
+      attemptId: 'attempt',
+      requestId: 'joy-stream-test',
+    };
+    const publish = vi.fn();
+    const owner = { agentStream: { page: {}, publish } };
+    const foreign = { agentStream: { page: {}, publish: vi.fn() } };
+    const start = {
+      origin: renderer,
+      channel: 'desktop.agent.stream-v1.start' as const,
+      payload: {
+        command: { ...identity, version: 1, type: 'start', seq: 0 },
+        request: {
+          requestId: identity.requestId,
+          baseUrl,
+          profileId: (saved.data as { id: string }).id,
+          body: { messages: [{ role: 'user', content: 'hi' }] },
+        },
+      },
+    };
+    await expect(dispatchIpcRequest(handlers, start)).resolves.toMatchObject({ ok: false });
+    const call = dispatchIpcRequest(handlers, start, owner);
+    await vi.waitFor(() =>
+      expect(publish).toHaveBeenCalledWith({
+        ...identity,
+        version: 1,
+        type: 'accepted',
+        seq: 0,
+        capability: 'streaming',
+      }),
+    );
+    const cancel = {
+      origin: renderer,
+      channel: 'desktop.agent.stream-v1.cancel' as const,
+      payload: { ...identity, version: 1, type: 'cancel', seq: 1 },
+    };
+    await dispatchIpcRequest(handlers, cancel, foreign);
+    await dispatchIpcRequest(
+      handlers,
+      { ...cancel, payload: { ...cancel.payload, attemptId: 'old' } },
+      owner,
+    );
+    await dispatchIpcRequest(handlers, {
+      ...cancel,
+      channel: 'desktop.agent.cancel',
+      payload: { requestId: identity.requestId },
+    });
+    expect(providerSignal?.aborted).toBe(false);
+    await dispatchIpcRequest(handlers, cancel, owner);
+    expect(providerSignal?.aborted).toBe(true);
+    await expect(call).resolves.toMatchObject({ ok: true, data: { ok: false } });
+    expect(publish).toHaveBeenLastCalledWith({
+      ...identity,
+      version: 1,
+      type: 'terminal',
+      seq: 1,
+      status: 'cancelled',
+    });
+    expect(publish).toHaveBeenCalledTimes(2);
+    expect(foreign.agentStream.publish).not.toHaveBeenCalled();
+    expect(d.providerFetch).toHaveBeenCalledTimes(1);
+    d.localDatabase.close();
+  });
+
   it('refuses a cancel request whose id is not a plain call id', async () => {
     const handlers = createIpcHandlers(deps());
 

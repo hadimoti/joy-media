@@ -110,6 +110,10 @@ try {
         const target = event.target instanceof Element && event.target.closest('.app-menu-item');
         if (target)
           window.__nativeMenuActions.push({
+            group: target
+              .closest('.app-menu')
+              ?.querySelector('.app-menu-trigger')
+              ?.textContent?.trim(),
             label: target.querySelector('.app-menu-item-label')?.textContent?.trim(),
             trusted: event.isTrusted,
           });
@@ -151,6 +155,21 @@ try {
       })
       .click();
   };
+  // These references describe the source route. Native captures cannot attest JSX execution.
+  const sourceLocation = (path, needle, opening = needle) => {
+    const source = readFileSync(join(root, path), 'utf8');
+    const marker = source.indexOf(needle);
+    assert(marker >= 0 && marker === source.lastIndexOf(needle), `Ambiguous source: ${needle}`);
+    const offset = source.lastIndexOf(opening, marker);
+    assert(offset >= 0, `Missing source opening: ${opening}`);
+    const lines = source.slice(0, offset).split('\n');
+    return `${path}:${lines.length}:${lines.at(-1).length + 1}`;
+  };
+  const menuItemSource = sourceLocation(
+    'apps/editor-web/src/AppMenuBar.tsx',
+    'className="app-menu-item"',
+    '<button',
+  );
   const verify = async (route, expected, perform) => {
     const action = `menu/${route}`;
     const id = `${action}@native-disposable-window/pointer/default`;
@@ -160,8 +179,19 @@ try {
       state: 'native-disposable-window',
       input: 'pointer',
       expected,
+      sourceContext: {
+        menuItem: menuItemSource,
+        dispatch: sourceLocation(
+          'apps/editor-web/src/App.tsx',
+          `case '${route.split('/').at(-1)}':`,
+        ),
+      },
     });
     try {
+      // Each receipt must come from this action, even when a label appeared earlier.
+      await page.evaluate(() => {
+        window.__nativeMenuActions.length = 0;
+      });
       const observed = await perform();
       assert.deepEqual(observed, expected);
       run.observations.push({ id, status: 'passed', observed });
@@ -170,10 +200,14 @@ try {
       console.error(id, error.message);
     }
   };
-  const trusted = async (label) =>
+  const trusted = async (group, label, count = 1) =>
     page.evaluate(
-      (name) => window.__nativeMenuActions.some((event) => event.trusted && event.label === name),
-      label,
+      ({ group, label, count }) =>
+        window.__nativeMenuActions.length === count &&
+        window.__nativeMenuActions.every(
+          (event) => event.trusted && event.group === group && event.label === label,
+        ),
+      { group, label, count },
     );
 
   await verify('file/file.export', { exported: true, trusted: true }, async () => {
@@ -193,7 +227,7 @@ try {
     const mediaInfo = checkExportProbe(probe, { seconds: 2, audio: true });
     assert(manifest.every(({ name, sha256 }) => fileHash(join(media, name)) === sha256));
     write('export', { file, sha256: fileHash(path), mediaInfo, probe });
-    return { exported: true, trusted: await trusted('Export') };
+    return { exported: true, trusted: await trusted('File', 'Export') };
   });
   await verify(
     'window/window.maximize',
@@ -208,7 +242,7 @@ try {
       return {
         maximized,
         restored: restored?.maximized === false,
-        trusted: await trusted('Zoom / Maximize'),
+        trusted: await trusted('Window', 'Zoom / Maximize', 2),
         focused: restored?.focused,
       };
     },
@@ -222,7 +256,7 @@ try {
       const state = await windowState();
       const result = {
         minimized: state?.minimized,
-        trusted: await trusted('Minimize'),
+        trusted: await trusted('Window', 'Minimize'),
         focused: state?.focused,
       };
       await app.evaluate(({ BrowserWindow }) => {

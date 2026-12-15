@@ -1,9 +1,25 @@
-import type { AudioBus, AudioEffect } from '@joy-media/audio-core';
+import type { AudioBus, AudioEffect, AudioEffectInstance } from '@joy-media/audio-core';
 import { absoluteAudioFrames } from './timeline-remap-audio-grid.js';
 
 interface AudioTimeRange {
   readonly startUs: number;
   readonly endUs: number;
+}
+
+/** Keep authored FX order. Clip effects are handled separately by the occurrence bindings. */
+export function exportBusEffects(
+  buses: readonly AudioBus[],
+  effects: readonly AudioEffectInstance[],
+) {
+  const ids = new Set(buses.map((bus) => bus.id));
+  const grouped = new Map<string, AudioEffect[]>();
+  for (const { targetId, effect } of effects) {
+    if (!ids.has(targetId)) continue;
+    const chain = grouped.get(targetId) ?? [];
+    chain.push(effect);
+    grouped.set(targetId, chain);
+  }
+  return grouped;
 }
 
 /** Stateful mix stages need the same prefix as a full export. Clip FX already receive whole clips. */

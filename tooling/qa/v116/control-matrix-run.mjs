@@ -314,6 +314,7 @@ try {
         id,
         status: reloaded || !prepared ? 'blocked' : 'failed',
         observed: observed ?? { error: error.message },
+        failureReason: error.message,
         ...details,
         ...(reloaded
           ? { blockedReason: 'Control document reloaded during the case' }
@@ -2110,6 +2111,8 @@ try {
       },
       async () => {
         await button('Select tool').click();
+        await expect(button('Select tool')).toHaveAttribute('aria-pressed', 'true');
+        await expect(button('Split tool')).toHaveAttribute('aria-pressed', 'false');
         return {
           selectActive: (await button('Select tool').getAttribute('aria-pressed')) === 'true',
           splitInactive: (await button('Split tool').getAttribute('aria-pressed')) === 'false',

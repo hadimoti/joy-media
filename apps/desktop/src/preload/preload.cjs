@@ -15,6 +15,7 @@ const {
 } = require('./ipc-channels.cjs');
 
 const IPC_ENDPOINT = 'joy-desktop-ipc';
+const AGENT_STREAM_EVENT_CHANNEL = 'joy-desktop-agent-stream-v1-event';
 const DROP_AUTH_WINDOW_MS = 2000;
 const TEST_API_BASE_ARGUMENT = '--joy-media-test-api-base-url=';
 const enabledChannels = Object.freeze(
@@ -165,6 +166,23 @@ async function invoke(channel, payload) {
 contextBridge.exposeInMainWorld('joyDesktop', {
   channels: enabledChannels,
   invoke,
+  ...(process.isMainFrame === true
+    ? {
+        onAgentStreamV1(listener) {
+          if (typeof listener !== 'function') throw new TypeError('Invalid stream listener');
+          let active = true;
+          const receive = (_event, message) => {
+            if (active) listener(message);
+          };
+          ipcRenderer.on(AGENT_STREAM_EVENT_CHANNEL, receive);
+          return () => {
+            if (!active) return;
+            active = false;
+            ipcRenderer.removeListener(AGENT_STREAM_EVENT_CHANNEL, receive);
+          };
+        },
+      }
+    : {}),
   ...(process.platform === 'win32'
     ? {
         async signInChatGptChrome(id) {

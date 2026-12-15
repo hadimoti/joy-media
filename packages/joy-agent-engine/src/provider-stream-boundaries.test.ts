@@ -33,14 +33,17 @@ describe('stream boundaries', () => {
     expect(() => parser.end()).toThrow();
   });
 
-  it('rejects unterminated fields and handles CR-only delimiters', () => {
-    const parser = new ProviderSseDecoder();
-    expect(parser.push(new TextEncoder().encode('data: a\r\r'))).toEqual([
-      { event: 'message', data: 'a' },
-    ]);
-    parser.push(new TextEncoder().encode('event: pending\n'));
-    expect(() => parser.end()).toThrow();
-  });
+  it.each(['id: 42', 'retry: 1000', 'event: pending'])(
+    'rejects unfinished %s after CR-only delimiters',
+    (field) => {
+      const parser = new ProviderSseDecoder();
+      expect(parser.push(new TextEncoder().encode('data: a\r\r'))).toEqual([
+        { event: 'message', data: 'a' },
+      ]);
+      parser.push(new TextEncoder().encode(field + '\n'));
+      expect(() => parser.end()).toThrow();
+    },
+  );
 
   it('poisons an attempt after invalid sequence even if success was received', () => {
     const a = new PrivateToolAssembly();

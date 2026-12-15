@@ -997,7 +997,14 @@ export async function executeFilmRenderPipeline(
   }
 }
 
-if (!isMainThread && parentPort !== null) {
+// Other workers import the reusable pipeline too. Only a film job owns its parent port.
+if (
+  !isMainThread &&
+  parentPort !== null &&
+  typeof workerData?.runId === 'string' &&
+  typeof workerData?.outputPath === 'string' &&
+  workerData.bundle !== undefined
+) {
   const controller = new AbortController();
   parentPort.on('message', (msg: unknown) => {
     if (msg !== null && typeof msg === 'object' && (msg as { type?: unknown }).type === 'abort') {

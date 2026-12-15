@@ -1,6 +1,7 @@
 import { assertAllowedEditorOrigin } from './origin-policy.js';
 export const PAIRED_TITLE_CHANNEL = 'desktop.media.project.folder.paired-title';
 export const SAVED_FOLDER_ORIGINAL_CHANNEL = 'desktop.media.project.folder.export-original';
+export const AGENT_STREAM_EVENT_CHANNEL = 'joy-desktop-agent-stream-v1-event';
 export const IPC_CHANNELS = [
   'desktop.select-file',
   'desktop.revoke-file',
@@ -29,6 +30,8 @@ export const IPC_CHANNELS = [
   'desktop.provider.speech.cancel',
   'desktop.agent.request',
   'desktop.agent.cancel',
+  'desktop.agent.stream-v1.start',
+  'desktop.agent.stream-v1.cancel',
   'desktop.agent-slots.list',
   'desktop.agent-slots.save',
   'desktop.agent-capability',

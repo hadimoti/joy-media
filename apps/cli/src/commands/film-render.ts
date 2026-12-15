@@ -34,6 +34,7 @@ import {
   planFilmProgramAndRange,
   type WorkprintQuality,
 } from './film-render-compositor.js';
+import { FilmAudioTimingUnsupportedError } from './film-render-audio-timing.js';
 import { filmFileWitness, hashFilmFile, verifyQcEvidence } from './film-render-qc.js';
 import {
   executeFilmRenderPipeline,
@@ -62,6 +63,18 @@ export class FilmRenderCommandError extends Error {
     this.code = code;
     this.exitCode = exitCode;
     if (details !== undefined) this.details = details;
+  }
+}
+
+function planFilmCommand(...args: Parameters<typeof planFilmProgramAndRange>) {
+  try {
+    return planFilmProgramAndRange(...args);
+  } catch (error) {
+    if (error instanceof FilmRangeExceededError)
+      throw new FilmRenderCommandError(error.code, error.message);
+    if (error instanceof FilmAudioTimingUnsupportedError)
+      throw new FilmRenderCommandError(error.code, error.message, 1, { clipId: error.clipId });
+    throw error;
   }
 }
 
@@ -835,24 +848,16 @@ export async function runWorkprintRender(input: {
   }
 
   const quality: WorkprintQuality = input.quality ?? 'standard';
-  let plan;
-  try {
-    plan = planFilmProgramAndRange(loaded.bundle, {
-      preset: 'workprint',
-      quality,
-      ...(input.startSec === undefined ? {} : { startSec: input.startSec }),
-      ...(input.endSec === undefined ? {} : { endSec: input.endSec }),
-      ...(input.width === undefined ? {} : { width: input.width }),
-      ...(input.height === undefined ? {} : { height: input.height }),
-      ...(input.rateSpec === undefined ? {} : { rateSpec: input.rateSpec }),
-      ...(input.strictRange === undefined ? {} : { strictRange: input.strictRange }),
-    });
-  } catch (error) {
-    if (error instanceof FilmRangeExceededError) {
-      throw new FilmRenderCommandError('WORKPRINT_RANGE_EXCEEDED', error.message, 1);
-    }
-    throw error;
-  }
+  const plan = planFilmCommand(loaded.bundle, {
+    preset: 'workprint',
+    quality,
+    ...(input.startSec === undefined ? {} : { startSec: input.startSec }),
+    ...(input.endSec === undefined ? {} : { endSec: input.endSec }),
+    ...(input.width === undefined ? {} : { width: input.width }),
+    ...(input.height === undefined ? {} : { height: input.height }),
+    ...(input.rateSpec === undefined ? {} : { rateSpec: input.rateSpec }),
+    ...(input.strictRange === undefined ? {} : { strictRange: input.strictRange }),
+  });
 
   const proofIdx =
     input.proofFrameIndex !== undefined
@@ -1043,7 +1048,7 @@ export async function submitMasterRenderJob(input: {
     );
   }
 
-  const plan = planFilmProgramAndRange(loaded.bundle, {
+  const plan = planFilmCommand(loaded.bundle, {
     preset: 'master',
     quality: 'high',
     ...(input.startSec === undefined ? {} : { startSec: input.startSec }),
@@ -1739,9 +1744,11 @@ export async function runFilmWorkerSubcommand(args: string[], flags: CliFlags): 
     const msg = error instanceof Error ? error.message : String(error);
     const code = controller.signal.aborted
       ? 'JOB_CANCELED'
-      : msg.includes('TIMEOUT')
-        ? 'RENDER_TIMEOUT'
-        : 'RENDER_FAILED';
+      : error instanceof FilmAudioTimingUnsupportedError
+        ? error.code
+        : msg.includes('TIMEOUT')
+          ? 'RENDER_TIMEOUT'
+          : 'RENDER_FAILED';
     const db = openFilmSqlite(dbPath);
     try {
       if (renamed) {

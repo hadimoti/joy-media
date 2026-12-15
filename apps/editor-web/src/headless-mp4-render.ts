@@ -4,7 +4,11 @@ import {
   planHeadlessFrames,
 } from './export-frame-range.js';
 import { renderOfflineAudio } from '@joy-media/audio-core/offline';
-import { exportAudioMixStartUs, sliceExportAudioRange } from './export-audio-range.js';
+import {
+  exportAudioMixStartUs,
+  exportBusEffects,
+  sliceExportAudioRange,
+} from './export-audio-range.js';
 import { preflightExportPcm } from './export-pcm-budget.js';
 import { evaluateAudioBusAtTime, evaluateAudioClipAtTime } from '@joy-media/evaluator';
 import {
@@ -390,18 +394,7 @@ export async function mixHeadlessAudio(
           { ...selectedBus, solo: true },
           ...(savedMaster === undefined ? [] : [{ ...savedMaster, solo: false }]),
         ];
-  const busEffects =
-    selectedBus === undefined
-      ? undefined
-      : new Map<string, (typeof state.effects)[number]['effect'][]>();
-  if (selectedBus !== undefined && busEffects !== undefined) {
-    for (const instance of state.effects) {
-      if (instance.targetId !== selectedBus.id && instance.targetId !== 'master') continue;
-      const effects = busEffects.get(instance.targetId) ?? [];
-      effects.push(instance.effect);
-      busEffects.set(instance.targetId, effects);
-    }
-  }
+  const busEffects = exportBusEffects(buses, state.effects);
   const sampleRate = settings.audio.sampleRate;
   const inputs: Parameters<typeof renderOfflineAudio>[0][number][] = [];
   const outputInterval = sourceRange ?? { startUs: 0, endUs: durationUs };
@@ -427,7 +420,7 @@ export async function mixHeadlessAudio(
     outputInterval: 'absolute-frame',
     startUs: mixStartUs,
     endUs: outputInterval.endUs,
-    ...(busEffects === undefined ? {} : { busEffects }),
+    ...(busEffects.size === 0 ? {} : { busEffects }),
   } as const;
   const maxSourceBytes = preflightExportPcm(
     mixInterval,

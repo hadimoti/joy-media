@@ -3,9 +3,11 @@ import {
   desktopWorkhorseCapability,
   isDesktopHost,
   requestAgentCompletion,
+  requestAgentCompletionStream,
   testDesktopWorkhorseCapability,
 } from '../desktop-client.js';
 import { normalizeBaseUrl, parseAgentSlotId } from '@joy-media/provider-sdk';
+import type { JoyCodeStreamEvent, JoyCodeStreamIdentity } from '@joy-media/joy-agent-engine';
 import { ProviderCallError, type ProviderCall } from './provider-call.js';
 import {
   createHostRpcHost,
@@ -73,6 +75,11 @@ export interface JoyAgentRunLifecycleHooks {
    * only; it never grants editor authority.
    */
   readonly onConnectionCleared?: () => void;
+  readonly stream?: {
+    readonly projectId: string;
+    readonly sessionId: string;
+    readonly onBatch: (events: readonly JoyCodeStreamEvent[]) => void;
+  };
 }
 
 /**
@@ -200,6 +207,8 @@ interface RunQueue {
   host?: HostRpcHost;
   onCancelled?: () => void;
   onConnectionCleared?: () => void;
+  stream?: NonNullable<JoyAgentRunLifecycleHooks['stream']>;
+  streamCall?: AbortController;
   done: boolean;
   lastSeq: number;
   keepHostUntilCancel: boolean;
@@ -355,6 +364,7 @@ export function createSingleWorkerEngineClient(
   const abortGraceMs = clientOptions.abortGraceMs ?? 500;
   let worker: Worker | undefined;
   let generation = 0;
+  let pageId: string | undefined;
   // Provider calls this client started and has not finished, by the Worker's request id. Ending the worker
   // ends them all, and a `provider-cancel` ends the one it names.
   const activeProviderCalls = new Map<string, AbortController>();
@@ -439,6 +449,7 @@ export function createSingleWorkerEngineClient(
     clearRunWatchdog(runQueueKey(queue.run));
     if (queue.done) return;
     queue.done = true;
+    queue.streamCall?.abort();
     while (queue.waiters.length) queue.waiters.shift()!.resolve({ value: undefined, done: true });
     if (!queue.keepHostUntilCancel || options.cancelled) {
       disposeHost(queue, options.cancelled);
@@ -451,6 +462,7 @@ export function createSingleWorkerEngineClient(
     if (queue.done) return;
     queue.error = error;
     queue.done = true;
+    queue.streamCall?.abort();
     while (queue.waiters.length) queue.waiters.shift()!.reject(error);
     disposeHost(queue, true);
     removeQueue(queue);
@@ -707,15 +719,52 @@ export function createSingleWorkerEngineClient(
       if (message.type === 'provider-request') {
         // An id still in use is ignored: the call it names keeps running, and a second call cannot replace it.
         if (activeProviderCalls.has(message.requestId)) return;
+        const scopedRun = message.run;
+        const queue =
+          scopedRun === undefined ? undefined : queueFor(scopedRun.runId, scopedRun.epoch);
+        if (
+          scopedRun !== undefined &&
+          (queue === undefined || queue.done || queue.streamCall !== undefined)
+        )
+          return;
         const call = new AbortController();
         activeProviderCalls.set(message.requestId, call);
+        const subscriber = queue?.stream;
+        let runProviderCall = providerCall;
+        if (
+          queue !== undefined &&
+          subscriber !== undefined &&
+          providerCall === requestAgentCompletion
+        ) {
+          queue.streamCall = call;
+          pageId ??= `page-${crypto.randomUUID()}`;
+          const identity: Omit<JoyCodeStreamIdentity, 'requestId'> = {
+            pageId,
+            windowGeneration: `worker-${expectedGeneration}`,
+            projectId: subscriber.projectId,
+            sessionId: subscriber.sessionId,
+            runId: queue.run.runId,
+            attemptId: `epoch-${queue.run.epoch}.${message.requestId}`,
+          };
+          runProviderCall = (request) =>
+            requestAgentCompletionStream(request, identity, (events) => {
+              if (
+                !call.signal.aborted &&
+                generation === expectedGeneration &&
+                queueFor(queue.run.runId, queue.run.epoch) === queue &&
+                !queue.done
+              )
+                subscriber.onBatch(events);
+            });
+        }
         void answerProviderRequest(
           owner,
           message,
-          providerCall,
+          runProviderCall,
           configured ? activeSession : undefined,
           call.signal,
         ).finally(() => {
+          if (queue?.streamCall === call) delete queue.streamCall;
           if (activeProviderCalls.get(message.requestId) === call) {
             activeProviderCalls.delete(message.requestId);
           }
@@ -923,6 +972,7 @@ export function createSingleWorkerEngineClient(
 
   const cancelQueue = (queue: RunQueue): void => {
     if (!queue.done || queue.keepHostUntilCancel) {
+      queue.streamCall?.abort();
       worker?.postMessage({
         protocolVersion: JOY_AGENT_PROTOCOL_VERSION,
         type: 'cancel',
@@ -1091,6 +1141,10 @@ export function createSingleWorkerEngineClient(
       const epoch = (latestEpochByRunId.get(request.runId) ?? 0) + 1;
       latestEpochByRunId.set(request.runId, epoch);
       const run = Object.freeze({ runId: request.runId, epoch });
+      const stream =
+        request.mode === 'tool-loop' && providerCall === requestAgentCompletion
+          ? lifecycleHooks?.stream
+          : undefined;
       const workerRequest: JoyAgentRunRequest = {
         runId: request.runId,
         runEpoch: epoch,
@@ -1098,6 +1152,7 @@ export function createSingleWorkerEngineClient(
         ...(request.taskKind === undefined ? {} : { taskKind: request.taskKind }),
         ...(request.baseRevision === undefined ? {} : { baseRevision: request.baseRevision }),
         ...(request.mode === undefined ? {} : { mode: request.mode }),
+        ...(stream === undefined ? {} : { streamVersion: 1 }),
         ...(structured && runHost?.allowedToolNames !== undefined
           ? { allowedToolNames: [...runHost.allowedToolNames] }
           : {}),
@@ -1114,6 +1169,7 @@ export function createSingleWorkerEngineClient(
       };
       if (lifecycleHooks?.onConnectionCleared !== undefined)
         queue.onConnectionCleared = lifecycleHooks.onConnectionCleared;
+      if (stream !== undefined) queue.stream = stream;
       if (runHost !== undefined) {
         if (runHost.onCancelled !== undefined) queue.onCancelled = runHost.onCancelled;
         queue.host = createHostRpcHost({

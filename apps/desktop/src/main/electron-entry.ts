@@ -64,6 +64,7 @@ import { resolvePackagedPairedTitleCli } from './paired-title-action.js';
 import { registerJoyProtocol } from './protocol-registration.js';
 import type { IpcRequest } from '../ipc.js';
 import {
+  AGENT_STREAM_EVENT_CHANNEL,
   isApprovedProjectHeadChannel,
   isJoyCodeSessionChannel,
   isStockChannel,
@@ -382,6 +383,7 @@ if (invalidManagedProfile) {
   });
   // The provider calls in progress. A reload of the page ends them, since nothing will read their replies.
   const agentRequests = new AgentRequestRegistry();
+  let agentStreamPage = {};
   const originals = createLocalOriginalWriter({
     directory: join(paths.mediaRoot, 'originals'),
     assets: localDatabase.localAssets,
@@ -875,6 +877,9 @@ if (invalidManagedProfile) {
     const pickerChannel = request?.channel === 'desktop.media.project.folder.pick';
     const nativeExportSave = request?.channel === 'desktop.media.render.save-verified';
     const agentCapability = request?.channel === 'desktop.agent-capability';
+    const agentStream =
+      request?.channel === 'desktop.agent.stream-v1.start' ||
+      request?.channel === 'desktop.agent.stream-v1.cancel';
     if (agentCapability && (shuttingDown || !isProfileSettingsMainFrame(event, mainWindow)))
       return { ok: false, error: 'Blocked IPC request' };
     if (nativeExportSave && (shuttingDown || !isProfileSettingsMainFrame(event, mainWindow)))
@@ -911,6 +916,32 @@ if (invalidManagedProfile) {
     )
       return { ok: false, error: 'Blocked IPC request' };
     const senderOrigin = originOfPageUrl(event.senderFrame?.url ?? '');
+    if (agentStream) {
+      const frame = event.senderFrame;
+      if (
+        frame === null ||
+        senderOrigin === undefined ||
+        senderOrigin !== request.origin ||
+        !isAllowedEditorOrigin(senderOrigin, !isDev) ||
+        !isProfileSettingsMainFrame(event, mainWindow)
+      )
+        return { ok: false, error: 'Blocked IPC request' };
+      const page = agentStreamPage;
+      return dispatchIpcRequest(ipcHandlers, request, {
+        agentStream: {
+          page,
+          publish(message) {
+            if (
+              page === agentStreamPage &&
+              !shuttingDown &&
+              originOfPageUrl(frame.url) === senderOrigin &&
+              isProfileSettingsMainFrame(event, mainWindow)
+            )
+              frame.send(AGENT_STREAM_EVENT_CHANNEL, message);
+          },
+        },
+      });
+    }
     const packagedScopedChannel =
       packageImportChannel ||
       pickerChannel ||
@@ -1317,6 +1348,12 @@ if (invalidManagedProfile) {
       });
     });
     cancelWhenPageGoes(agentRequests, win);
+    const replaceAgentStreamPage = (): void => {
+      agentStreamPage = {};
+    };
+    win.webContents.on('did-start-loading', replaceAgentStreamPage);
+    win.webContents.on('render-process-gone', replaceAgentStreamPage);
+    win.on('closed', replaceAgentStreamPage);
     const cancelPairedTitle = () => {
       if (mainWindow === win) pairedTitle.cancel();
     };

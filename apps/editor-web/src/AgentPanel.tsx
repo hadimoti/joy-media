@@ -1233,6 +1233,15 @@ export function AgentPanel({
     }
   }, []);
   const [thinkingThreadId, setThinkingThreadId] = useState<string | undefined>(undefined);
+  const [replyPreview, setReplyPreview] = useState<
+    | {
+        readonly runId: string;
+        readonly threadId: string;
+        readonly scope: GenerationPollScope;
+        readonly text: string;
+      }
+    | undefined
+  >(undefined);
   const [agentPhase, setAgentPhase] = useState<JoyAgentPhase | undefined>(undefined);
   const [agentRunId, setAgentRunId] = useState<string | undefined>(undefined);
   const [composerCapability, setComposerCapability] = useState<ComposerCapability>('edit');
@@ -5108,6 +5117,7 @@ export function AgentPanel({
           if (routeInfo.routeKind === 'disabled') {
             throw new Error('Configured connection route is disabled before run dispatch.');
           }
+          const runScope = currentGenerationScope();
           const runIterator = joyAgentEngineClient.startRun(
             {
               runId,
@@ -5118,7 +5128,38 @@ export function AgentPanel({
               ...(contextSnapshot === undefined ? {} : { context: contextSnapshot }),
             },
             host,
-            { onConnectionCleared: terminalizeConnectionReset },
+            {
+              onConnectionCleared: terminalizeConnectionReset,
+              ...(routeInfo.isLocalEndpoint && mode === 'tool-loop'
+                ? {
+                    stream: {
+                      projectId: runScope.projectId,
+                      sessionId: runScope.sessionId,
+                      onBatch(events) {
+                        if (
+                          activeModelRunIdRef.current !== runId ||
+                          !isCurrentGenerationScope(runScope) ||
+                          activeRevocationGuardRef.current?.isRevoked() === true
+                        )
+                          return;
+                        const reset = events.some((event) => event.type === 'accepted');
+                        const text = events
+                          .flatMap((event) => (event.type === 'part' ? [event.text] : []))
+                          .join('');
+                        if (!reset && text === '') return;
+                        setReplyPreview((current) => ({
+                          runId,
+                          threadId,
+                          scope: runScope,
+                          text: (
+                            (reset || current?.runId !== runId ? '' : current.text) + text
+                          ).slice(0, 4096),
+                        }));
+                      },
+                    },
+                  }
+                : {}),
+            },
           );
           runDispatched = true;
           lifecycleRun = runIterator.run;
@@ -5426,6 +5467,7 @@ export function AgentPanel({
           );
           setAgentPhase('failed');
         } finally {
+          setReplyPreview((current) => (current?.runId === runId ? undefined : current));
           if (runDispatched) {
             const finalOutcome =
               activeRevocationGuardRef.current?.isRevoked() === true ? 'cancelled' : runOutcome;
@@ -8282,6 +8324,17 @@ export function AgentPanel({
                 </span>
               </div>
             )}
+            {isProcessing &&
+              runLifecycle.state !== 'cancel-requested' &&
+              replyPreview !== undefined &&
+              replyPreview.runId === activeRunId &&
+              replyPreview.threadId === activeThread?.id &&
+              isCurrentGenerationScope(replyPreview.scope) &&
+              replyPreview.text !== '' && (
+                <p dir="auto" style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
+                  {replyPreview.text}
+                </p>
+              )}
             {hasDecisionCards && (
               <div className="joy-code-decision-cards">
                 {generationCostRequest !== undefined && (

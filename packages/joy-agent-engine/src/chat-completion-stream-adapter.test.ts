@@ -14,6 +14,7 @@ it('admits only after a complete mapped chat-completion and keeps arguments out 
   const adapter = new ChatCompletionStreamAdapter(id, (e) => events.push(e));
   adapter.start();
   const frames = [
+    { choices: [{ index: 0, delta: { role: 'assistant', content: '' }, finish_reason: null }] },
     {
       choices: [
         {

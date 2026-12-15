@@ -15,6 +15,10 @@
       "types": "./dist/contracts.d.ts",
       "default": "./dist/contracts.js"
     },
+    "./desktop-stream": {
+      "types": "./dist/desktop-stream.d.ts",
+      "default": "./dist/desktop-stream.js"
+    },
     "./node": {
       "types": "./dist/process-tree.d.ts",
       "default": "./dist/process-tree.js"

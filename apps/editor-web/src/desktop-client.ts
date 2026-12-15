@@ -4,6 +4,11 @@ import {
   type RegistryProviderId,
 } from '@joy-media/provider-sdk';
 import { ProviderCallError, type ProviderCallRequest } from './joy-agent/provider-call.js';
+import {
+  beginScopedStream,
+  type JoyCodeStreamEvent,
+  type JoyCodeStreamIdentity,
+} from '@joy-media/joy-agent-engine';
 import type {
   ProfileSettingsBridgeRequest,
   ProfileSettingsSnapshot,
@@ -35,6 +40,7 @@ export interface DesktopJoyBridge {
   endVoiceoverMicrophoneAccess?(id: string): void;
   readonly channels: readonly string[];
   invoke(channel: string, payload?: unknown): Promise<unknown>;
+  onAgentStreamV1?(listener: (event: unknown) => void): () => void;
   importDroppedFiles?(files: readonly File[]): Promise<DesktopDroppedFileBatch>;
   onDroppedImportProgress?(listener: (progress: DesktopDroppedImportProgress) => void): () => void;
 }
@@ -376,23 +382,122 @@ export async function requestAgentCompletion(request: ProviderCallRequest): Prom
   };
   signal?.addEventListener('abort', cancel, { once: true });
   try {
-    const data = (await bridge.invoke('desktop.agent.request', { ...payload, requestId })) as
-      | {
-          readonly ok?: unknown;
-          readonly text?: unknown;
-          readonly code?: unknown;
-          readonly message?: unknown;
-        }
-      | undefined;
+    const data = await bridge.invoke('desktop.agent.request', { ...payload, requestId });
     // A reply that lands after the caller aborted is not returned: the caller has stopped waiting for it.
     if (signal?.aborted) throw new ProviderCallError('NETWORK_ERROR', 'The request was cancelled.');
-    if (data?.ok === true && typeof data.text === 'string') return data.text;
-    throw new ProviderCallError(
-      typeof data?.code === 'string' ? data.code : 'NETWORK_ERROR',
-      typeof data?.message === 'string' ? data.message : 'The provider request failed',
-    );
+    return agentCompletionText(data);
   } finally {
     signal?.removeEventListener('abort', cancel);
+  }
+}
+
+function agentCompletionText(value: unknown): string {
+  const data =
+    typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : undefined;
+  if (data?.ok === true && typeof data.text === 'string') return data.text;
+  throw new ProviderCallError(
+    typeof data?.code === 'string' ? data.code : 'NETWORK_ERROR',
+    typeof data?.message === 'string' ? data.message : 'The provider request failed',
+  );
+}
+
+export async function requestAgentCompletionStream(
+  request: ProviderCallRequest,
+  scope: Omit<JoyCodeStreamIdentity, 'requestId'>,
+  onBatch: (events: readonly JoyCodeStreamEvent[]) => void,
+): Promise<string> {
+  const bridge = requireBridge();
+  const subscribe = bridge.onAgentStreamV1?.bind(bridge);
+  if (
+    subscribe === undefined ||
+    !bridge.channels.includes('desktop.agent.stream-v1.start') ||
+    !bridge.channels.includes('desktop.agent.stream-v1.cancel')
+  )
+    return requestAgentCompletion(request);
+  const { signal, ...payload } = request;
+  signal?.throwIfAborted();
+  const identity = { ...scope, requestId: `joy-stream-${crypto.randomUUID()}` };
+  let reply: Promise<unknown> | undefined;
+  let accepted = false;
+  let terminal: Extract<JoyCodeStreamEvent, { type: 'terminal' }> | undefined;
+  let session: Awaited<ReturnType<typeof beginScopedStream>> | undefined;
+  let resolveTerminal: (() => void) | undefined;
+  let interrupt: ((error: Error) => void) | undefined;
+  const terminalReady = new Promise<void>((resolve) => {
+    resolveTerminal = resolve;
+  });
+  const interrupted = new Promise<never>((_resolve, reject) => {
+    interrupt = reject;
+  });
+  void interrupted.catch(() => undefined);
+  let cancelSent = false;
+  const stop = (): void => {
+    if (reply === undefined || terminal !== undefined || cancelSent) return;
+    cancelSent = true;
+    void bridge
+      .invoke('desktop.agent.stream-v1.cancel', {
+        ...identity,
+        version: 1,
+        seq: 1,
+        type: 'cancel',
+      })
+      .catch(() => undefined);
+  };
+  const cancel = (): void => {
+    stop();
+    interrupt?.(new ProviderCallError('NETWORK_ERROR', 'The request was cancelled.'));
+  };
+  signal?.addEventListener('abort', cancel, { once: true });
+  let deliveryDeadline: ReturnType<typeof setTimeout> | undefined;
+  try {
+    session = await beginScopedStream(
+      {
+        subscribe: (listener) => subscribe((event) => listener(event as JoyCodeStreamEvent)),
+        async start(command) {
+          reply = bridge.invoke('desktop.agent.stream-v1.start', {
+            command,
+            request: { ...payload, requestId: identity.requestId },
+          });
+          void reply.catch(() => undefined);
+        },
+        async cancel(command) {
+          await bridge.invoke('desktop.agent.stream-v1.cancel', command);
+        },
+      },
+      identity,
+      (events) => {
+        if (signal?.aborted) return;
+        for (const event of events) {
+          if (event.type === 'accepted' && !accepted) accepted = true;
+          else if (event.type === 'terminal' && (accepted || event.status !== 'completed')) {
+            terminal = event;
+            resolveTerminal?.();
+          } else if (!accepted || event.type === 'accepted' || event.type === 'terminal') {
+            throw new ProviderCallError('PROVIDER_INCOMPATIBLE', 'Invalid agent stream lifecycle.');
+          }
+        }
+        onBatch(events);
+      },
+      (error) => {
+        stop();
+        interrupt?.(error);
+      },
+    );
+    const result = await Promise.race([reply, interrupted]);
+    // Stream delivery and invoke settlement travel independently across Electron.
+    // Keep the listener for an in-flight terminal, with a bound if the channel closed.
+    deliveryDeadline = setTimeout(() => resolveTerminal?.(), 500);
+    await Promise.race([terminalReady, interrupted]);
+    signal?.throwIfAborted();
+    const text = agentCompletionText(result);
+    if (terminal?.status !== 'completed')
+      throw new ProviderCallError('PROVIDER_INCOMPATIBLE', 'The agent stream did not complete.');
+    return text;
+  } finally {
+    signal?.removeEventListener('abort', cancel);
+    if (deliveryDeadline !== undefined) clearTimeout(deliveryDeadline);
+    session?.dispose();
+    stop();
   }
 }
 

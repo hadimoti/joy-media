@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
-import { IPC_CHANNELS, PAIRED_TITLE_CHANNEL } from '../ipc.js';
+import { AGENT_STREAM_EVENT_CHANNEL, IPC_CHANNELS, PAIRED_TITLE_CHANNEL } from '../ipc.js';
 
 const require = createRequire(import.meta.url);
 
@@ -60,6 +60,7 @@ function loadPreloadForTest(argv: string[] = [], isMainFrame = true) {
       profileSettings(request: unknown): unknown;
       claimFreshAgentPolicy(): boolean;
       invoke(channel: string, payload?: unknown): Promise<unknown>;
+      onAgentStreamV1?: (listener: (event: unknown) => void) => () => void;
       signInChatGptChrome(id?: string): Promise<boolean>;
       copyChatGptSignInLink(): Promise<boolean>;
       copySupportReport(text: string): Promise<boolean>;
@@ -78,6 +79,26 @@ function loadPreloadForTest(argv: string[] = [], isMainFrame = true) {
 }
 
 describe('preload channel allow-list', () => {
+  it('offers the scoped agent subscription only to the main frame and disposes its exact listener', () => {
+    const { api, ipcRenderer } = loadPreloadForTest();
+    const listener = vi.fn();
+    const dispose = api.onAgentStreamV1?.(listener);
+    const receive = (
+      ipcRenderer.on.mock.calls as unknown as [string, (...args: unknown[]) => void][]
+    )[0]?.[1];
+    expect(ipcRenderer.on).toHaveBeenCalledExactlyOnceWith(AGENT_STREAM_EVENT_CHANNEL, receive);
+    receive?.({ privateSender: 'redacted' }, { type: 'accepted' });
+    expect(listener).toHaveBeenCalledExactlyOnceWith({ type: 'accepted' });
+    dispose?.();
+    dispose?.();
+    receive?.({}, { type: 'part' });
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(ipcRenderer.removeListener).toHaveBeenCalledExactlyOnceWith(
+      AGENT_STREAM_EVENT_CHANNEL,
+      receive,
+    );
+    expect(loadPreloadForTest([], false).api.onAgentStreamV1).toBeUndefined();
+  });
   it('asks main to spend fresh provenance only for the actual main-frame policy state', () => {
     const fresh = loadPreloadForTest();
     fresh.ipcRenderer.sendSync.mockReturnValueOnce(true);

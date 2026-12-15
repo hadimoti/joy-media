@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createJoyAgentEngineClient } from './engine-client.js';
+import { createJoyAgentEngineClient, createSingleWorkerEngineClient } from './engine-client.js';
 import { ProviderCallError, type ProviderCall } from './provider-call.js';
 import { JOY_AGENT_PROTOCOL_VERSION } from './protocol.js';
 
@@ -58,6 +58,82 @@ function answers(worker: RecordingWorker): Record<string, unknown>[] {
 }
 
 describe('engine client provider calls', () => {
+  it('subscribes before a scoped desktop turn, paints admitted parts and sends the private reply exactly once', async () => {
+    const worker = new RecordingWorker();
+    const client = createSingleWorkerEngineClient(() => worker as unknown as Worker);
+    let receive: ((event: unknown) => void) | undefined;
+    let command: Record<string, unknown> | undefined;
+    let settleReply: ((reply: unknown) => void) | undefined;
+    const dispose = vi.fn(() => {
+      receive = undefined;
+    });
+    const invoke = vi.fn((channel: string, payload: { command: Record<string, unknown> }) => {
+      expect(channel).toBe('desktop.agent.stream-v1.start');
+      expect(receive).toBeDefined();
+      command = payload.command;
+      receive?.({ ...command, type: 'accepted', capability: 'streaming' });
+      return new Promise<unknown>((resolve) => {
+        settleReply = resolve;
+      });
+    });
+    vi.stubGlobal('window', {
+      joyDesktop: {
+        invoke,
+        channels: ['desktop.agent.stream-v1.start', 'desktop.agent.stream-v1.cancel'],
+        onAgentStreamV1(listener: (event: unknown) => void) {
+          receive = listener;
+          return dispose;
+        },
+      },
+    });
+    try {
+      await client.configure(CONFIG);
+      const onBatch = vi.fn();
+      const { run } = client.startRun(
+        { runId: 'run-1', mode: 'tool-loop', prompt: 'hello' },
+        { methods: {} },
+        { stream: { projectId: 'project-1', sessionId: 'session-1', onBatch } },
+      );
+      expect(worker.messages.at(-1)).toMatchObject({ type: 'run', request: { streamVersion: 1 } });
+      worker.emit({ ...PROVIDER_REQUEST, run });
+      await vi.waitFor(() => expect(invoke).toHaveBeenCalledTimes(1));
+      expect(command).toMatchObject({
+        runId: run.runId,
+        attemptId: `epoch-${run.epoch}.provider-1`,
+        projectId: 'project-1',
+        sessionId: 'session-1',
+        version: 1,
+      });
+      receive?.({
+        ...command,
+        requestId: 'other',
+        seq: 1,
+        type: 'part',
+        partId: 'text',
+        kind: 'text',
+        text: 'foreign',
+      });
+      receive?.({ ...command, seq: 1, type: 'part', partId: 'text', kind: 'text', text: 'سلام' });
+      await vi.waitFor(() =>
+        expect(onBatch).toHaveBeenCalledWith(
+          expect.arrayContaining([expect.objectContaining({ type: 'part', text: 'سلام' })]),
+        ),
+      );
+      expect(answers(worker)).toHaveLength(0);
+      settleReply?.({ ok: true, text: '{"choices":[]}' });
+      receive?.({ ...command, seq: 2, type: 'terminal', status: 'completed' });
+      await vi.waitFor(() => expect(answers(worker)).toHaveLength(1));
+      expect(answers(worker)[0]).toMatchObject({ result: { ok: true, text: '{"choices":[]}' } });
+      expect(onBatch.mock.calls.flat(2)).not.toContainEqual(
+        expect.objectContaining({ text: 'foreign' }),
+      );
+      expect(dispose).toHaveBeenCalledTimes(1);
+    } finally {
+      client.dispose();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('refuses a provider request that names another profile, model or URL than the session', async () => {
     const providerCall = vi.fn<ProviderCall>(async () => '{}');
     const worker = await startedClient(providerCall);

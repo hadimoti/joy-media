@@ -15,6 +15,7 @@ export function prepareChatCompletion(input: {
   readonly apiKey: string | undefined;
   readonly modelId: string;
   readonly body: CompletionBody;
+  readonly stream?: boolean;
   /** The name the completion limit is sent under. Only OpenAI's newer models differ. */
   readonly tokenLimitKey?: 'max_tokens' | 'max_completion_tokens';
   /** The provider state a tool call carries back unchanged, by the call and its message index (see ContinuationState). */
@@ -33,7 +34,7 @@ export function prepareChatCompletion(input: {
         : messages.map((message, index) => withExtraContent(message, (call) => carry(call, index))),
     ...(maxTokens === undefined ? {} : { [limitKey]: maxTokens }),
     model: input.modelId,
-    stream: false,
+    stream: input.stream ?? false,
   };
   return {
     method: 'POST',

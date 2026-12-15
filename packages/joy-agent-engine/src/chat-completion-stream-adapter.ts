@@ -79,7 +79,7 @@ export class ChatCompletionStreamAdapter {
       throw Error();
     const delta = c.delta as Record<string, unknown>;
     if (delta.refusal != null) throw Error();
-    if (delta.content != null) {
+    if (delta.content != null && delta.content !== '') {
       if (
         typeof delta.content !== 'string' ||
         new TextEncoder().encode(delta.content).length > 8192

@@ -6,6 +6,7 @@
     { "path": "../../packages/provider-sdk" },
     { "path": "../../packages/provider-oauth" },
     { "path": "../../packages/job-protocol" },
+    { "path": "../../packages/joy-agent-engine" },
     { "path": "../../packages/project-persistence" },
     { "path": "../../packages/project-schema" },
     { "path": "../../packages/test-fixtures" }

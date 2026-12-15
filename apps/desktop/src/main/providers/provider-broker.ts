@@ -6,6 +6,11 @@
  */
 import { lookup } from 'node:dns/promises';
 import {
+  readDesktopChatStream,
+  type JoyCodeStreamEvent,
+  type JoyCodeStreamIdentity,
+} from '@joy-media/joy-agent-engine/desktop-stream';
+import {
   type DirectProviderErrorCode,
   type DirectProviderProbeReport,
   type GenerationKind,
@@ -267,6 +272,7 @@ export interface ProviderBroker {
     readonly maxRequestBytes?: number;
     /** Ends the provider call when the caller has gone, so a request nobody reads is not paid for. */
     readonly signal?: AbortSignal | undefined;
+    readonly stream?: BrokerCompletionStream;
   }): Promise<BrokerResult<{ readonly text: string }>>;
   /** One OpenAI-compatible TTS request. The saved profile supplies the model, endpoint and credential. */
   synthesizeSpeech(request: {
@@ -301,6 +307,12 @@ export interface ProviderBroker {
     readonly fileId: string;
     readonly baseUrl?: string | undefined;
   }): Promise<BrokerResult<{ readonly downloadUrl: string }>>;
+}
+
+interface BrokerCompletionStream {
+  readonly identity: JoyCodeStreamIdentity;
+  readonly accept: (capability: 'buffered' | 'streaming') => void;
+  readonly part: (event: Extract<JoyCodeStreamEvent, { type: 'part' }>) => void;
 }
 
 /** A generation reply as the transport returns it: its status and its text, whatever the status. */
@@ -721,9 +733,29 @@ export function createProviderBroker(deps: ProviderBrokerDeps): ProviderBroker {
     timeoutMs: number,
     maxBytes: number,
     signal?: AbortSignal,
+    stream?: BrokerCompletionStream,
   ): Promise<string> {
     const history = historyDigests(body.messages);
-    const call = prepareCompletion(endpoint, body, continuation, history, maxBytes);
+    // The first streaming route is a saved, explicitly selected loopback endpoint with no key.
+    // All endpoint and credential-binding checks ran in resolveProfile before this decision.
+    const streamVerdict =
+      stream === undefined ? undefined : evaluateEndpoint(endpoint.provider, endpoint.baseUrl);
+    const streamRoute =
+      stream !== undefined &&
+      endpoint.api === 'chat-completions' &&
+      screenedOf(endpoint).length === 0 &&
+      streamVerdict?.allowed === true &&
+      streamVerdict.kind === 'loopback'
+        ? stream
+        : undefined;
+    const call = prepareCompletion(
+      endpoint,
+      body,
+      continuation,
+      history,
+      maxBytes,
+      streamRoute !== undefined,
+    );
     // The state a call carries back is part of the body, so the limit holds for the body that is sent.
     if (Buffer.byteLength(call.body ?? '') > maxBytes) throw requestTooLarge(maxBytes);
     const reply = assertNoCredential(
@@ -734,9 +766,39 @@ export function createProviderBroker(deps: ProviderBrokerDeps): ProviderBroker {
         screenedOf(endpoint),
         signal,
         endpoint.api === 'chatgpt-responses',
+        stream === undefined
+          ? undefined
+          : async (response, responseSignal) => {
+              const mime = response.headers
+                .get('content-type')
+                ?.split(';')[0]
+                ?.trim()
+                .toLowerCase();
+              if (!streamRoute || mime !== 'text/event-stream') {
+                stream.accept('buffered');
+                return readBounded(response, MAX_RESPONSE_BYTES);
+              }
+              if (response.body === null) return notUnderstood();
+              try {
+                return await readDesktopChatStream(
+                  response.body,
+                  streamRoute.identity,
+                  requestedToolNames(body),
+                  responseSignal,
+                  (event) => {
+                    if (event.type === 'accepted') streamRoute.accept(event.capability);
+                    else streamRoute.part(event);
+                  },
+                );
+              } catch (error) {
+                if (responseSignal.aborted) throw error;
+                return notUnderstood();
+              }
+            },
       ),
       endpoint,
     );
+    signal?.throwIfAborted();
     const text = checkedReply(completionText(reply, endpoint, requestedToolNames(body)), endpoint);
     // Kept only once the reply is accepted, so a refused reply leaves nothing behind for a later request.
     rememberContinuation(continuation, endpoint, history.at(-1) ?? '', reply);
@@ -767,7 +829,14 @@ export function createProviderBroker(deps: ProviderBrokerDeps): ProviderBroker {
             ? resolved
             : { ...resolved, modelId: safeModelId(request.modelId) };
         await assertChatGptModelListed(endpoint);
-        const text = await run(endpoint, parsed.body, completeMs, limit, request.signal);
+        const text = await run(
+          endpoint,
+          parsed.body,
+          completeMs,
+          limit,
+          request.signal,
+          request.stream,
+        );
         return { ok: true, data: { text } };
       } catch (error) {
         return failureOf(error);
@@ -1508,6 +1577,7 @@ function prepareCompletion(
   continuation: ContinuationState,
   history: readonly string[],
   maxBytes: number,
+  stream = false,
 ): PreparedCall {
   // The state a call carries back is counted as it is attached. When the engine continues a conversation as it was, every
   // counted state is sent, and the sent body is at most the limit, so state above twice the limit could never be sent.
@@ -1552,6 +1622,7 @@ function prepareCompletion(
       apiKey: endpoint.apiKey,
       modelId: endpoint.modelId,
       body,
+      stream,
       // OpenAI's newer models take the completion limit under this name.
       tokenLimitKey: endpoint.provider === 'openai' ? 'max_completion_tokens' : 'max_tokens',
       extraContentFor: stateFor,
@@ -1588,7 +1659,7 @@ async function exchange<T>(
   timeoutMs: number,
   secrets: readonly string[],
   signal: AbortSignal | undefined,
-  handle: (response: Response) => Promise<T>,
+  handle: (response: Response, signal: AbortSignal) => Promise<T>,
 ): Promise<T> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -1610,7 +1681,8 @@ async function exchange<T>(
         `The provider redirected${named === '' ? '' : ` to ${named}`}. Redirects are not followed.`,
       );
     }
-    return await handle(response);
+    controller.signal.throwIfAborted();
+    return await handle(response, controller.signal);
   } catch (error) {
     if (error instanceof BrokerError) throw error;
     if (signal?.aborted) throw new BrokerError('NETWORK_ERROR', 'The request was cancelled.');
@@ -1634,8 +1706,10 @@ async function send(
   secrets: readonly string[],
   signal?: AbortSignal,
   planLimits = false,
+  read: (response: Response, signal: AbortSignal) => Promise<string> = (response) =>
+    readBounded(response, MAX_RESPONSE_BYTES),
 ): Promise<string> {
-  return exchange(fetchImpl, call, timeoutMs, secrets, signal, async (response) => {
+  return exchange(fetchImpl, call, timeoutMs, secrets, signal, async (response, responseSignal) => {
     if (planLimits && !response.ok && (await isPlanLimitReply(response))) {
       throw new BrokerError('PLAN_LIMIT_REACHED', PLAN_LIMIT_MESSAGE);
     }
@@ -1658,7 +1732,7 @@ async function send(
         `The provider returned HTTP ${response.status}.`,
       );
     }
-    return await readBounded(response, MAX_RESPONSE_BYTES);
+    return await read(response, responseSignal);
   });
 }
 

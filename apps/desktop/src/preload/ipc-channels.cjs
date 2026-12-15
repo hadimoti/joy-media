@@ -34,6 +34,8 @@ const IPC_CHANNELS = Object.freeze([
   'desktop.provider.speech.cancel',
   'desktop.agent.request',
   'desktop.agent.cancel',
+  'desktop.agent.stream-v1.start',
+  'desktop.agent.stream-v1.cancel',
   'desktop.agent-slots.list',
   'desktop.agent-slots.save',
   'desktop.agent-capability',

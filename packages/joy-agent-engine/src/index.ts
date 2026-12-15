@@ -97,6 +97,7 @@ export {
 } from './engine.js';
 
 export * from './joy-code-stream-contract.js';
+export { beginScopedStream } from './scoped-stream-client.js';
 export { ProviderSseDecoder, type ProviderSseEvent } from './provider-sse.js';
 export {
   PrivateToolAssembly,

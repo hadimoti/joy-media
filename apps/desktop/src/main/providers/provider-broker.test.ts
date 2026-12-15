@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createMemorySecretStore, PROVIDER_REGISTRY } from '@joy-media/provider-sdk';
 import { encodeKimiTokenRecord, KIMI_CODE_CLIENT_ID, type KimiTokenRecord } from '../oauth/kimi.js';
 import {
@@ -375,6 +375,139 @@ describe('provider broker: the session model', () => {
 });
 
 describe('provider broker: local models (D8)', () => {
+  const identity = {
+    pageId: 'page-1',
+    windowGeneration: 'window-1',
+    projectId: 'project-1',
+    sessionId: 'session-1',
+    runId: 'run-1',
+    attemptId: 'attempt-1',
+    requestId: 'joy-stream-1',
+  };
+  const chunk = (delta: unknown, finish_reason: string | null = null) =>
+    `data: ${JSON.stringify({ choices: [{ index: 0, delta, finish_reason }] })}\r\n\r\n`;
+
+  it('streams safe local text before EOF and returns a tool reply only after successful finish', async () => {
+    const profile = bound('local', 'openai-compatible', 'http://127.0.0.1:1234/v1');
+    let response: ReadableStreamDefaultController<Uint8Array> | undefined;
+    const encoder = new TextEncoder();
+    const { broker, sent } = harness({
+      profiles: [profile],
+      reply: () =>
+        new Response(
+          new ReadableStream({
+            start: (controller) => {
+              response = controller;
+            },
+          }),
+          {
+            headers: { 'content-type': 'text/event-stream; charset=utf-8' },
+          },
+        ),
+    });
+    const accept = vi.fn();
+    const part = vi.fn();
+    const complete = broker.complete({
+      profileId: profile.id,
+      body: { ...CHAT_BODY, tools: READ_FILE },
+      stream: { identity, accept, part },
+    });
+    const settled = vi.fn();
+    void complete.then(settled);
+    await vi.waitFor(() => expect(accept).toHaveBeenCalledWith('streaming'));
+    const greeting = encoder.encode(chunk({ content: 'سلام', reasoning_content: 'private' }));
+    const utf8Boundary = greeting.findIndex((byte) => byte > 127) + 1;
+    response!.enqueue(greeting.subarray(0, utf8Boundary));
+    response!.enqueue(greeting.subarray(utf8Boundary));
+    await vi.waitFor(() =>
+      expect(part).toHaveBeenCalledWith(expect.objectContaining({ text: 'سلام' })),
+    );
+    expect(settled).not.toHaveBeenCalled();
+    response!.enqueue(
+      encoder.encode(
+        chunk({
+          tool_calls: [
+            {
+              index: 0,
+              id: 'tool-1',
+              type: 'function',
+              function: { name: 'read_file', arguments: '{"id":' },
+            },
+          ],
+        }),
+      ),
+    );
+    response!.enqueue(
+      encoder.encode(chunk({ tool_calls: [{ index: 0, function: { arguments: '1}' } }] })),
+    );
+    response!.enqueue(encoder.encode(chunk({}, 'tool_calls') + 'data: [DONE]\r\n\r\n'));
+    response!.close();
+    const result = await complete;
+    expect(result.ok && JSON.parse(result.data.text)).toMatchObject({
+      choices: [
+        {
+          message: {
+            content: 'سلام',
+            tool_calls: [{ id: 'tool-1', function: { name: 'read_file', arguments: '{"id":1}' } }],
+          },
+        },
+      ],
+    });
+    expect(part).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(String(sent[0]?.init.body))).toHaveProperty('stream', true);
+    expect(headerOf(sent[0]!.init, 'authorization')).toBeNull();
+    expect(sent).toHaveLength(1);
+  });
+
+  it.each([false, true])(
+    'accepts a buffered JSON response without retry (saved credential %s)',
+    async (keyed) => {
+      const profile = bound('local', 'openai-compatible', 'http://127.0.0.1:1234/v1');
+      const { broker, sent } = harness({
+        profiles: [profile],
+        keys: keyed ? { [profile.secretHandleId]: KEY } : {},
+        reply: () => jsonReply({ choices: [{ message: { content: 'buffered' } }] }),
+      });
+      const accept = vi.fn(),
+        part = vi.fn();
+      expect(
+        await broker.complete({
+          profileId: profile.id,
+          body: CHAT_BODY,
+          stream: { identity, accept, part },
+        }),
+      ).toMatchObject({ ok: true });
+      expect(accept).toHaveBeenCalledExactlyOnceWith('buffered');
+      expect(part).not.toHaveBeenCalled();
+      expect(sent).toHaveLength(1);
+      expect(JSON.parse(String(sent[0]?.init.body))).toHaveProperty('stream', !keyed);
+    },
+  );
+
+  it('rejects a truncated local stream and never retries a tool reply', async () => {
+    const profile = bound('local', 'openai-compatible', 'http://127.0.0.1:1234/v1');
+    const { broker, sent } = harness({
+      profiles: [profile],
+      reply: () =>
+        new Response(
+          chunk({
+            tool_calls: [
+              { index: 0, id: 'tool-1', function: { name: 'read_file', arguments: '{}' } },
+            ],
+          }) + chunk({}, 'tool_calls'),
+          { headers: { 'content-type': 'text/event-stream' } },
+        ),
+    });
+    expect(
+      await broker.complete({
+        profileId: profile.id,
+        body: { ...CHAT_BODY, tools: READ_FILE },
+        stream: { identity, accept: vi.fn(), part: vi.fn() },
+      }),
+    ).toMatchObject({ ok: false, code: 'PROVIDER_INCOMPATIBLE' });
+    expect(sent).toHaveLength(1);
+  });
+
   it('sends a loopback custom request with no authorization header when no key is stored', async () => {
     const p = bound('p1', 'openai-compatible', 'http://127.0.0.1:1234/v1', 'local-model');
     const { broker, sent } = harness({ profiles: [p] });

@@ -239,6 +239,38 @@ describe('headless audio occurrence boundary', () => {
     expect(overlapOptions).toMatchObject({ startUs: 2, endUs: 6 });
   });
 
+  it('applies saved master effects on normal exports and warms their marked slice', async () => {
+    const original = fixture();
+    const audio = {
+      ...original.visual.audio,
+      buses: [
+        { ...original.visual.audio.buses[0]!, gain: 1 },
+        { ...original.visual.audio.buses[1]!, gain: 0.1 },
+        { id: 'master', name: 'Master', gain: 1, pan: 0, mute: false, solo: false, inputs: [] },
+      ],
+    };
+    const dry = { ...original, visual: { ...original.visual, audio } };
+    const fx = {
+      id: 'master-limiter',
+      targetId: 'master',
+      effect: { kind: 'limiter' as const, ceiling: -12, releaseUs: 100_000 },
+    };
+    const wet = { ...dry, visual: { ...dry.visual, audio: { ...audio, effects: [fx] } } };
+    const clips = flattenRootTimelineVideoClips(wet.timeline);
+    const load = vi.fn(async () => new Blob(['synthetic']));
+    const signal = new AbortController().signal;
+    const plain = await mixHeadlessAudio(dry, clips, load, settings, 8, signal, revision);
+    const full = await mixHeadlessAudio(wet, clips, load, settings, 8, signal, revision);
+    load.mockClear();
+    const marked = await mixHeadlessAudio(wet, clips, load, settings, 4, signal, revision, {
+      startUs: 4,
+      endUs: 8,
+    });
+    expect(load).toHaveBeenCalledTimes(2);
+    expect(marked).toEqual(full.map((channel) => channel.slice(4, 8)));
+    expect(marked[0]![0]).toBeLessThan(plain[0]![4]!);
+  });
+
   it('warms the marked-range master limiter from a completed prefix clip', async () => {
     const original = fixture();
     const lowThenHigh = {

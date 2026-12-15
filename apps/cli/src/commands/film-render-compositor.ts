@@ -34,6 +34,10 @@ import {
 import { captionCuesAt, segmentDisplayText } from '@joy-media/captions-core';
 import { spawnManagedTreeProcess } from '@joy-media/joy-agent-engine/node';
 import type { WorkprintTextCropCandidate } from './film-render-qc.js';
+import {
+  assertFilmAudioTimingSupported,
+  clipRequiresFilmAudioRetime,
+} from './film-render-audio-timing.js';
 
 export const WORKPRINT_MAX_DURATION_US = 6_000_000;
 export const WORKPRINT_MAX_FRAMES = 180;
@@ -429,6 +433,8 @@ export function planFilmProgramAndRange(
     rangeStartUs + alignedDurationUs,
   ];
 
+  assertFilmAudioTimingSupported(bundle, ...coveredRangeUs);
+
   const cutTimesUs = [
     ...new Set(
       inventory.map((e) => e.timeUs).filter((t) => t > coveredRangeUs[0] && t < coveredRangeUs[1]),
@@ -664,6 +670,7 @@ export function mixOfflineAudioRange(
   readonly audioPeakDb: number;
   readonly sampleCount: number;
 } {
+  assertFilmAudioTimingSupported(bundle, plan.rangeStartUs, plan.rangeEndUs);
   const sampleRate = FILM_AUDIO_SAMPLE_RATE;
   const totalSamples = Math.max(
     1,
@@ -678,6 +685,15 @@ export function mixOfflineAudioRange(
     bundle.timeline.compositions[bundle.visual.rootCompositionId];
   const tracks = [...(comp?.tracks ?? []), ...(tlComp?.tracks ?? [])];
   const seenClipIds = new Set<string>();
+  // The legacy visual representation may omit the canonical remap. A
+  // noncontributing retime approved by the guard must stay silent in PCM.
+  const retimedClipIds = new Set(
+    tlComp?.tracks.flatMap((track) =>
+      track.clips.flatMap((clip) =>
+        clip.kind === 'video' && clipRequiresFilmAudioRetime(clip) ? [clip.id] : [],
+      ),
+    ),
+  );
   const synthMeta = isPlainRecord(bundle.visual.pluginData?.['joy.audio.cues.v1'])
     ? (bundle.visual.pluginData['joy.audio.cues.v1'] as Record<string, unknown>)
     : undefined;
@@ -688,7 +704,13 @@ export function mixOfflineAudioRange(
   for (const track of tracks) {
     if (!track.enabled) continue;
     for (const clip of track.clips) {
-      if (clip.kind !== 'video' || seenClipIds.has(clip.id)) continue;
+      if (
+        clip.kind !== 'video' ||
+        seenClipIds.has(clip.id) ||
+        retimedClipIds.has(clip.id) ||
+        clipRequiresFilmAudioRetime(clip)
+      )
+        continue;
       const asset = bundle.visual.assets[clip.assetId];
       const trackIsAudio = 'family' in track && track.family === 'audio';
       const clipAudioCfg = projectAudioClips[clip.id] ?? {

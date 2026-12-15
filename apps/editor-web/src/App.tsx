@@ -560,7 +560,11 @@ import {
 import { createExportOccurrenceAudioBindings } from './export-occurrence-audio.js';
 import type { AudioState } from '@joy-media/commands';
 import { renderOfflineAudio } from '@joy-media/audio-core/offline';
-import { exportAudioMixStartUs, sliceExportAudioRange } from './export-audio-range.js';
+import {
+  exportAudioMixStartUs,
+  exportBusEffects,
+  sliceExportAudioRange,
+} from './export-audio-range.js';
 import { preflightExportPcm } from './export-pcm-budget.js';
 import {
   AgentPanel,
@@ -9222,6 +9226,7 @@ function EditorWorkspace({
       // A let: the missing-clip check below may replace the transitions on this private copy.
       let exportVisualProject = structuredClone(session.visualProject);
       const exportAudioState = structuredClone(audioState);
+      const busEffects = exportBusEffects(exportAudioState.buses, exportAudioState.effects);
       const exportArtifacts = structuredClone(session.artifacts);
       const exportWorkflowGraph = structuredClone(session.workflowGraph);
       const compositionV1 = exportVisualProject.compositions[exportVisualProject.rootCompositionId];
@@ -9438,6 +9443,7 @@ function EditorWorkspace({
             audioStartUs: exportAudioMixStartUs(
               markedPlan.sourceRange.startUs,
               exportAudioState.buses,
+              busEffects,
             ),
             legacyPreset: frameRateRational === undefined,
             signal: abortController.signal,
@@ -9948,7 +9954,9 @@ function EditorWorkspace({
           startUs: exportAudioMixStartUs(
             markedPlan?.sourceRange.startUs ?? 0,
             occurrenceAudio.buses,
+            busEffects,
           ),
+          ...(busEffects.size === 0 ? {} : { busEffects }),
           endUs: markedPlan?.sourceRange.endUs ?? durationUs,
         } as const;
         const maxSourceBytes = preflightExportPcm(

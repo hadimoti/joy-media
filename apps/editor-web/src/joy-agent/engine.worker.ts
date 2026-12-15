@@ -817,6 +817,7 @@ async function callProvider(
   body: Record<string, unknown>,
   signal: AbortSignal,
   maxBytes: number,
+  run?: HostRpcRun,
 ): Promise<BoundedProviderResponse> {
   if (signal.aborted) throw new JoyAgentWorkerError('JOY_AGENT_ABORTED', 'Run cancelled');
   if (jsonUtf8Size(body, MAX_MULTIMODAL_REQUEST_BYTES) === undefined) {
@@ -844,6 +845,7 @@ async function callProvider(
       baseUrl: connection.baseUrl,
       modelId: connection.modelId,
       body,
+      ...(run === undefined ? {} : { run }),
     });
   });
   if (!result.ok) throw new JoyAgentWorkerError(providerErrorCode(result.code), result.message);
@@ -1659,6 +1661,7 @@ async function run(request: JoyAgentRunRequest): Promise<void> {
         },
         controller.signal,
         remaining,
+        request.streamVersion === 1 ? active.rpcRun : undefined,
       );
       consumeBudget(active, { outputBytes: response.bytes });
       assertNotOutOfRoom(response.text);

@@ -3,6 +3,13 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
+  parseJoyCodeStreamCommand,
+  parseJoyCodeStreamEvent,
+  type JoyCodeStreamCommand,
+  type JoyCodeStreamEvent,
+  type JoyCodeStreamIdentity,
+} from '@joy-media/joy-agent-engine/desktop-stream';
+import {
   isAllowedIpcRequest,
   isApprovedProjectHeadChannel,
   isJoyCodeSessionChannel,
@@ -45,6 +52,7 @@ import {
 } from '../store/agent-slots.js';
 import { resolveSlotRequest } from './agent-slot-request.js';
 import { AgentRequestRegistry } from './agent-requests.js';
+import { isRecord } from './providers/request-body.js';
 import { OAuthFlowError } from './oauth/errors.js';
 import { decodeTokenRecord, type ChatGptTokenRecord } from './oauth/chatgpt.js';
 import { decodeXaiTokenRecord } from './oauth/xai.js';
@@ -198,6 +206,10 @@ interface IpcHandlerContext {
   readonly stockSearchOwner?: string;
   readonly signal?: AbortSignal;
   readonly onProfileSaved?: () => void;
+  readonly agentStream?: {
+    readonly page: object;
+    readonly publish: (event: JoyCodeStreamEvent) => void;
+  };
 }
 
 export type IpcHandler = (
@@ -244,6 +256,31 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
   const now = deps.now ?? (() => new Date().toISOString());
   const newId = deps.newId ?? (() => crypto.randomUUID());
   const agentRequests = deps.agentRequests ?? new AgentRequestRegistry();
+  const activeAgentStreams = new Map<
+    string,
+    {
+      readonly page: object;
+      readonly identity: JoyCodeStreamIdentity;
+      readonly controller: AbortController;
+    }
+  >();
+
+  function agentTarget(request: AgentRequestInput): TargetResult {
+    // A slot's stored profile, model, and instructions remain authoritative (D17).
+    return request.kind === 'slot'
+      ? slotTarget(deps.localDatabase, request.slot, request.body)
+      : request.slot !== undefined
+        ? slotBoundTarget(deps.localDatabase, request.slot, request)
+        : {
+            ok: true,
+            value: {
+              profileId: request.profileId,
+              baseUrl: request.baseUrl,
+              body: request.body,
+              ...(request.modelId === undefined ? {} : { modelId: request.modelId }),
+            },
+          };
+  }
   const workhorseProbe: { current?: AbortController | undefined } = {};
   const providerSpeechRequests = new Map<string, AbortController>();
   const activeStockDownloads = new Map<string, AbortController>();
@@ -919,22 +956,9 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
     },
     'desktop.agent.request': async (payload): Promise<IpcResult> => {
       const request = asAgentRequest(payload);
-      if (request === undefined) return { ok: false, error: 'Invalid agent request' };
-      // A slot request takes its profile, model and instructions from the stored slot (D17), not from the renderer.
-      const target: TargetResult =
-        request.kind === 'slot'
-          ? slotTarget(deps.localDatabase, request.slot, request.body)
-          : request.slot !== undefined
-            ? slotBoundTarget(deps.localDatabase, request.slot, request)
-            : {
-                ok: true,
-                value: {
-                  profileId: request.profileId,
-                  baseUrl: request.baseUrl,
-                  body: request.body,
-                  ...(request.modelId === undefined ? {} : { modelId: request.modelId }),
-                },
-              };
+      if (request === undefined || request.requestId.startsWith('joy-stream-'))
+        return { ok: false, error: 'Invalid agent request' };
+      const target = agentTarget(request);
       if (!target.ok) return { ok: false, error: target.error };
       const { requestId } = request;
       // Every call has an id the renderer can cancel. An id already in use is refused, not shared.
@@ -957,6 +981,84 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
       } finally {
         agentRequests.finish(requestId, controller);
       }
+    },
+    'desktop.agent.stream-v1.start': async (payload, context): Promise<IpcResult> => {
+      const delivery = context?.agentStream;
+      if (delivery === undefined || !isRecord(payload))
+        return { ok: false, error: 'Invalid agent stream request' };
+      const command = agentStreamCommand(payload.command, 'start');
+      const request = asAgentRequest(payload.request);
+      if (command === undefined || request?.requestId !== command.requestId)
+        return { ok: false, error: 'Invalid agent stream request' };
+      const target = agentTarget(request);
+      if (!target.ok) return { ok: false, error: target.error };
+      if (activeAgentStreams.size >= 8)
+        return { ok: false, error: 'Too many active agent streams' };
+      const controller = agentRequests.begin(command.requestId);
+      if (controller === undefined)
+        return { ok: false, error: 'That agent request id is already in use' };
+      const { version, type: _type, seq: _seq, ...identity } = command;
+      const attempt = { page: delivery.page, identity, controller };
+      activeAgentStreams.set(command.requestId, attempt);
+      let seq = 0;
+      let accepted = false;
+      const emit = (event: Record<string, unknown>): void => {
+        delivery.publish(parseJoyCodeStreamEvent({ ...event, ...identity, version, seq: seq++ }));
+      };
+      try {
+        const result = await deps.providerBroker.complete({
+          ...target.value,
+          signal: controller.signal,
+          stream: {
+            identity,
+            accept(capability) {
+              if (accepted || controller.signal.aborted) return;
+              accepted = true;
+              emit({ type: 'accepted', capability });
+            },
+            part(event) {
+              if (accepted && !controller.signal.aborted)
+                emit({ type: 'part', partId: event.partId, kind: event.kind, text: event.text });
+            },
+          },
+        });
+        if (controller.signal.aborted) {
+          emit({ type: 'terminal', status: 'cancelled' });
+          return {
+            ok: true,
+            data: { ok: false, code: 'NETWORK_ERROR', message: 'The request was cancelled.' },
+          };
+        }
+        emit(
+          result.ok
+            ? { type: 'terminal', status: 'completed' }
+            : { type: 'terminal', status: 'failed', code: 'JOY_AGENT_PROVIDER_INCOMPATIBLE' },
+        );
+        return {
+          ok: true,
+          data: result.ok
+            ? { ok: true, text: result.data.text }
+            : { ok: false, code: result.code, message: result.message },
+        };
+      } finally {
+        if (activeAgentStreams.get(command.requestId) === attempt)
+          activeAgentStreams.delete(command.requestId);
+        agentRequests.finish(command.requestId, controller);
+      }
+    },
+    'desktop.agent.stream-v1.cancel': (payload, context): IpcResult => {
+      const command = agentStreamCommand(payload, 'cancel');
+      const attempt = command === undefined ? undefined : activeAgentStreams.get(command.requestId);
+      if (
+        command !== undefined &&
+        attempt !== undefined &&
+        context?.agentStream?.page === attempt.page &&
+        Object.entries(attempt.identity).every(
+          ([key, value]) => command[key as keyof JoyCodeStreamIdentity] === value,
+        )
+      )
+        attempt.controller.abort();
+      return { ok: true, data: undefined };
     },
     'desktop.agent-slots.list': (): IpcResult => ({
       ok: true,
@@ -1004,7 +1106,8 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
           ? (payload as Record<string, unknown>)['requestId']
           : undefined,
       );
-      if (requestId === undefined) return { ok: false, error: 'Invalid agent request id' };
+      if (requestId === undefined || requestId.startsWith('joy-stream-'))
+        return { ok: false, error: 'Invalid agent request id' };
       agentRequests.cancel(requestId);
       return { ok: true, data: undefined };
     },
@@ -2222,6 +2325,25 @@ function slotIssueMessage(result: Extract<AgentSlotResult, { ok: false }>): stri
 /** A cancellable call's id: short, and only letters, digits, dashes and underscores. */
 function asAgentRequestId(value: unknown): string | undefined {
   return typeof value === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(value) ? value : undefined;
+}
+
+function agentStreamCommand<T extends JoyCodeStreamCommand['type']>(
+  value: unknown,
+  type: T,
+): Extract<JoyCodeStreamCommand, { type: T }> | undefined {
+  try {
+    const command = parseJoyCodeStreamCommand(value);
+    if (
+      command.type === type &&
+      command.seq === (type === 'start' ? 0 : 1) &&
+      command.requestId.startsWith('joy-stream-') &&
+      asAgentRequestId(command.requestId) !== undefined
+    )
+      return command as Extract<JoyCodeStreamCommand, { type: T }>;
+  } catch {
+    return undefined;
+  }
+  return undefined;
 }
 
 interface SaveProviderProfileRequest {
