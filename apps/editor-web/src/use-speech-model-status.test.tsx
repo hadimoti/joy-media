@@ -46,6 +46,64 @@ describe('useSpeechModelStatus', () => {
     expect(seen).toEqual(READY);
   });
 
+  it('retains identical ordered results and updates each changed field or empty result', async () => {
+    const base: SpeechModelStatus = {
+      modelId: 'kokoro-82m',
+      state: 'last-observed',
+      reasonCode: 'old',
+      lastObservedState: 'preflight-ready',
+      lastObservedAt: '2026-01-01',
+    };
+    const responses: SpeechModelStatus[][] = [
+      [base],
+      [{ ...base }],
+      [{ ...base, reasonCode: 'new' }],
+      [{ ...base, lastObservedAt: '2026-01-02' }],
+      [{ ...base, lastObservedState: 'setup-required' }],
+      [{ ...base, state: 'preflight-ready' }],
+      [],
+      [base],
+    ];
+    const speechStatus = vi
+      .fn<SpeechStatusSource['speechStatus']>()
+      .mockImplementation(async () => ({ models: responses.shift()! }));
+    await act(async () => root.render(<Probe source={{ speechStatus }} resetKey="p1" />));
+    const initial = seen;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_000);
+    });
+    expect(seen).toBe(initial);
+    for (let index = 0; index < 6; index += 1) {
+      const previous = seen;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1_000);
+      });
+      expect(seen).not.toBe(previous);
+    }
+    expect(seen).toEqual([base]);
+  });
+
+  it('updates when model identity or order changes', async () => {
+    const first: SpeechModelStatus = { modelId: 'kokoro-82m', state: 'preflight-ready' };
+    const second: SpeechModelStatus = {
+      modelId: 'faster-whisper-large-v3-turbo',
+      state: 'preflight-ready',
+    };
+    const results = [[first], [second], [first, second], [second, first]];
+    const speechStatus = vi
+      .fn<SpeechStatusSource['speechStatus']>()
+      .mockImplementation(async () => ({ models: results.shift()! }));
+    await act(async () => root.render(<Probe source={{ speechStatus }} resetKey="p1" />));
+    for (const expected of [[second], [first, second], [second, first]]) {
+      const previous = seen;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1_000);
+      });
+      expect(seen).not.toBe(previous);
+      expect(seen).toEqual(expected);
+    }
+  });
+
   it('keeps the last known state when a read fails instead of flashing back to setup required', async () => {
     const speechStatus = vi
       .fn<SpeechStatusSource['speechStatus']>()

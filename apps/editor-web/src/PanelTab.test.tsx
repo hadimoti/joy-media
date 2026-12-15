@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { IDockviewPanelHeaderProps } from 'dockview';
 import { LABELLED_TAB_STRIP_WIDTH, PanelTab, stripHasRoomForLabels } from './PanelTab.js';
 import { panelLabel, panelTabIconUrl } from './panel-tab-icons.js';
@@ -79,6 +79,42 @@ describe('PanelTab', () => {
     expect(markup).toContain(cubeUrl as string);
     expect(cubeUrl).not.toBe(panelTabIconUrl('motion'));
   });
+});
+
+it('keeps native close pointerdown independent from Dockview tab activation', async () => {
+  const wrapper = document.createElement('div');
+  const host = document.createElement('div');
+  wrapper.className = 'dv-tab';
+  wrapper.append(host);
+  document.body.append(wrapper);
+  const dockPointerDown = vi.fn();
+  wrapper.addEventListener('pointerdown', dockPointerDown);
+  const close = vi.fn();
+  const setActive = vi.fn();
+  const props = {
+    api: { id: 'media', group: { activePanel: { id: 'other' } }, close, setActive },
+  } as unknown as IDockviewPanelHeaderProps;
+  const root = createRoot(host);
+  await act(async () => root.render(<PanelTab {...props} />));
+  const activate = host.querySelector<HTMLButtonElement>('.panel-tab-activate')!;
+  const closeButton = host.querySelector<HTMLButtonElement>('.panel-tab-close')!;
+  expect(activate.contains(closeButton)).toBe(false);
+  await act(async () => {
+    closeButton.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 0 }));
+    closeButton.click();
+  });
+  expect(dockPointerDown).not.toHaveBeenCalled();
+  expect(setActive).not.toHaveBeenCalled();
+  expect(close).toHaveBeenCalledOnce();
+  await act(async () => {
+    activate.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 0 }));
+    activate.click();
+  });
+  expect(dockPointerDown).toHaveBeenCalledOnce();
+  expect(setActive).toHaveBeenCalledOnce();
+  expect(close).toHaveBeenCalledOnce();
+  await act(async () => root.unmount());
+  wrapper.remove();
 });
 
 describe('the Joy Code tab close guard (T-A03)', () => {

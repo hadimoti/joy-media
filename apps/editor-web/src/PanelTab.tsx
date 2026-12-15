@@ -82,8 +82,18 @@ export function PanelTab({ api }: IDockviewPanelHeaderProps) {
   const iconUrl = panelTabIconUrl(api.id);
   const presence = useAgentPanelPresence(api.id as PanelId);
   const tabRef = useRef<HTMLDivElement>(null);
+  const closeRef = useRef<HTMLButtonElement>(null);
   const [namesItsTab, setNamesItsTab] = useState(false);
   const [selected, setSelected] = useState(() => api.group?.activePanel?.id === api.id);
+
+  useEffect(() => {
+    const close = closeRef.current;
+    if (!close) return;
+    // Dockview listens on the native tab wrapper before React's delegated handler.
+    const stopPointerDown = (event: PointerEvent): void => event.stopPropagation();
+    close.addEventListener('pointerdown', stopPointerDown);
+    return () => close.removeEventListener('pointerdown', stopPointerDown);
+  }, []);
 
   useEffect(() => {
     if (!api.group?.element) return;
@@ -192,6 +202,7 @@ export function PanelTab({ api }: IDockviewPanelHeaderProps) {
       {
         <button
           type="button"
+          ref={closeRef}
           className="panel-tab-close"
           aria-label={api.id === 'agent' ? 'Close Joy Code panel' : `Close ${label} panel`}
           title={
