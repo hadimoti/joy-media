@@ -30,6 +30,7 @@ import type { MonitorElement } from './monitor-selection.js';
 import {
   clampPan,
   fitView,
+  nextWheelZoom,
   nextZoomStep,
   screenToCanvasPoint,
   wheelZoomFactor,
@@ -42,8 +43,8 @@ import {
 /**
  * The Monitor viewport (ADR-0046 sections 1 and 8): the clipping frame that
  * hosts the panel-sized canvas, plus the zoom and pan controller. The view is
- * drawn by the renderer (`setView`), never by a CSS scale. Wheel zooms toward the
- * cursor (Ctrl + wheel is a trackpad pinch); Ctrl+0, Ctrl+1, Ctrl+plus and
+ * drawn by the renderer (`setView`), never by a CSS scale. Wheel zooms around
+ * the centre; Shift and trackpad pinch zoom around the cursor. Ctrl+0, Ctrl+1, Ctrl+plus and
  * Ctrl+minus work while the pointer is over the Monitor or focus is inside it
  * (through the scoped key table, scope `monitor`). The viewport is also the
  * pointer router for the tools (ADR-0046 section 3): the Hand pans, a Space
@@ -80,6 +81,27 @@ export interface MonitorViewController {
 }
 
 const EMPTY_SIZE: MonitorSize = { width: 0, height: 0 };
+const ORBIT_SURFACE = '.joy-code-3d-viewport, [data-joy-surface="scene3d"]';
+const OWNED_WHEEL_SURFACE = [
+  ORBIT_SURFACE,
+  'dialog, [role="dialog"], [role="menu"], [role="listbox"]',
+  '[data-monitor-crop-box]',
+  '[data-monitor-eyedropper]',
+  '[data-monitor-handle]',
+  '[data-monitor-anchor]',
+  '[data-monitor-guide]',
+  '[data-monitor-gradient]',
+  '.monitor-scrollbar',
+  '.monitor-navigator',
+].join(', ');
+
+function ownsWheelInput(target: EventTarget | null): boolean {
+  return (
+    isEditableTarget(target) ||
+    isInteractiveTarget(target) ||
+    (target instanceof Element && target.closest(OWNED_WHEEL_SURFACE) !== null)
+  );
+}
 
 function sameSize(a: MonitorSize, b: MonitorSize): boolean {
   return a.width === b.width && a.height === b.height;
@@ -120,6 +142,7 @@ export function useMonitorView(
   zoomHeader?: HTMLElement | null,
 ): MonitorViewController {
   const viewportRef = useRef<HTMLDivElement | null>(null);
+  const activePointers = useRef(new Set<number>());
   const [viewportSize, setViewportSize] = useState<MonitorSize>(EMPTY_SIZE);
   const [fit, setFitMode] = useState(true);
   const [manualView, setManualView] = useState<MonitorViewState>({ zoom: 1, panX: 0, panY: 0 });
@@ -151,14 +174,11 @@ export function useMonitorView(
     return () => observer.disconnect();
   }, [active]);
 
-  const setZoom = useCallback((zoom: number, anchor?: MonitorPoint) => {
-    const { view: current, viewportSize: size, frame: frameSize } = latest.current;
-    const point = anchor ?? { x: size.width / 2, y: size.height / 2 };
-    setManualView(zoomViewAt(current, zoom, point, size, frameSize));
-    setFitMode(false);
+  const setFit = useCallback(() => {
+    const { viewportSize: size, frame: frameSize } = latest.current;
+    latest.current = { ...latest.current, view: fitView(size, frameSize) };
+    setFitMode(true);
   }, []);
-
-  const setFit = useCallback(() => setFitMode(true), []);
 
   const setView = useCallback((next: MonitorViewState) => {
     const { viewportSize: size, frame: frameSize } = latest.current;
@@ -168,6 +188,15 @@ export function useMonitorView(
     setManualView(clamped);
     setFitMode(false);
   }, []);
+
+  const setZoom = useCallback(
+    (zoom: number, anchor?: MonitorPoint) => {
+      const { view: current, viewportSize: size, frame: frameSize } = latest.current;
+      const point = anchor ?? { x: size.width / 2, y: size.height / 2 };
+      setView(zoomViewAt(current, zoom, point, size, frameSize));
+    },
+    [setView],
+  );
 
   const stepZoom = useCallback(
     (direction: 1 | -1) => setZoom(nextZoomStep(latest.current.view.zoom, direction)),
@@ -179,20 +208,57 @@ export function useMonitorView(
   useEffect(() => {
     const element = viewportRef.current;
     if (!active || element === null) return;
-    const onWheel = (event: WheelEvent) => {
-      const delta = event.deltaY || (event.shiftKey && !event.ctrlKey ? event.deltaX : 0);
-      if (delta === 0) return;
-      event.preventDefault();
-      const rect = element.getBoundingClientRect();
-      const factor = wheelZoomFactor(delta, event.deltaMode, event.ctrlKey, element.clientHeight);
-      setZoom(latest.current.view.zoom * factor, {
-        x: event.clientX - rect.left,
-        y: event.clientY - rect.top,
-      });
+    const pointers = activePointers.current;
+    const onPointerDown = (event: PointerEvent) => {
+      pointers.add(event.pointerId);
     };
+    const onPointerEnd = (event: PointerEvent) => {
+      pointers.delete(event.pointerId);
+    };
+    const clearPointers = () => pointers.clear();
+    const onWheel = (event: WheelEvent) => {
+      if (
+        event.defaultPrevented ||
+        !event.cancelable ||
+        event.altKey ||
+        event.metaKey ||
+        event.buttons !== 0 ||
+        pointers.size > 0 ||
+        monitorSpaceGesture.isDown() ||
+        ownsWheelInput(event.target)
+      )
+        return;
+      // Windows remaps Shift-wheel to deltaX. A Ctrl/pinch event keeps its vertical owner.
+      const delta =
+        event.deltaY !== 0 ? event.deltaY : event.shiftKey && !event.ctrlKey ? event.deltaX : 0;
+      const { view: current, viewportSize: size, frame: frameSize } = latest.current;
+      if (size.width <= 0 || size.height <= 0) return;
+      const factor = wheelZoomFactor(delta, event.deltaMode, event.ctrlKey, size.height);
+      if (factor === 1) return;
+      const pointer = event.shiftKey || event.ctrlKey ? viewportPoint(event, element) : undefined;
+      const next = nextWheelZoom(current, factor, size, frameSize, pointer);
+      if (next === undefined) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (next.fit) setFit();
+      else setView(next.view);
+    };
+    element.addEventListener('pointerdown', onPointerDown, true);
+    element.addEventListener('lostpointercapture', onPointerEnd, true);
+    window.addEventListener('pointerup', onPointerEnd, true);
+    window.addEventListener('pointercancel', onPointerEnd, true);
+    window.addEventListener('blur', clearPointers);
     element.addEventListener('wheel', onWheel, { passive: false });
-    return () => element.removeEventListener('wheel', onWheel);
-  }, [active, setZoom]);
+    return () => {
+      element.removeEventListener('pointerdown', onPointerDown, true);
+      element.removeEventListener('lostpointercapture', onPointerEnd, true);
+      window.removeEventListener('pointerup', onPointerEnd, true);
+      window.removeEventListener('pointercancel', onPointerEnd, true);
+      window.removeEventListener('blur', clearPointers);
+      element.removeEventListener('wheel', onWheel);
+      clearPointers();
+    };
+  }, [active, setFit, setView]);
 
   // Zoom shortcuts only while the pointer is over the Monitor or focus is in
   // it: the Monitor scope of the shared key table. Outside it the global keys apply.
@@ -221,7 +287,11 @@ export function useMonitorView(
       scope: MONITOR_KEY_SCOPE,
       // The zoom box and other fields in the Monitor keep these keys, as before.
       inTextFields: true,
-      match: (event) => zoomShortcutOf(event) !== undefined,
+      match: (event) =>
+        activePointers.current.size === 0 &&
+        !monitorSpaceGesture.isDown() &&
+        !(event.target instanceof Element && event.target.closest(ORBIT_SURFACE) !== null) &&
+        zoomShortcutOf(event) !== undefined,
       run: (event) => {
         const action = zoomShortcutOf(event);
         if (action === 'fit') setFit();
@@ -295,7 +365,7 @@ export interface MonitorViewportProps {
   readonly readThumbnail?: MonitorThumbnailReader | undefined;
   /** Click and marquee selection with the Select tool (T-M04). */
   readonly selection?: MonitorViewportSelection | undefined;
-  /** The Monitor background (View menu): checkerboard by default. */
+  /** The Monitor background selected in View. The default is black. */
   readonly background?: MonitorBackground | undefined;
   /** Hide the hover outline while the Monitor is playing. */
   readonly playing?: boolean | undefined;
@@ -683,7 +753,7 @@ export function MonitorViewport({
       data-monitor-pan-x={Math.round(controller.view.panX)}
       data-monitor-pan-y={Math.round(controller.view.panY)}
       data-monitor-tool={tool}
-      data-monitor-background={background ?? 'checkerboard'}
+      data-monitor-background={background ?? 'black'}
       data-monitor-cursor={cursor}
       style={cursor === 'default' ? undefined : { cursor }}
       onDragOver={onDragOver}

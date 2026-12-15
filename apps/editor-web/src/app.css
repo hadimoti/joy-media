@@ -2003,24 +2003,31 @@ h2 {
   min-height: 0;
   position: relative;
   overflow: hidden;
+  background: #0d0d0f;
+}
+/* The matte is confined to the authored frame, including during zoom and pan. */
+.monitor-frame-matte {
+  position: absolute;
+  overflow: hidden;
+  pointer-events: none;
+  background: #000000;
+}
+.monitor-frame-matte[data-background='grey'] {
+  background: #7d7d84;
+}
+.monitor-frame-matte[data-background='checkerboard'] {
   background:
     linear-gradient(45deg, #2a2a2f 25%, transparent 25%),
     linear-gradient(-45deg, #2a2a2f 25%, transparent 25%),
     linear-gradient(45deg, transparent 75%, #2a2a2f 75%),
     linear-gradient(-45deg, transparent 75%, #2a2a2f 75%);
+  background-color: #151518;
   background-size: 16px 16px;
   background-position:
     0 0,
     0 8px,
     8px -8px,
     -8px 0;
-  background-color: #151518;
-}
-.monitor-canvas-wrap[data-monitor-background='black'] {
-  background: #000000;
-}
-.monitor-canvas-wrap[data-monitor-background='grey'] {
-  background: #7d7d84;
 }
 .monitor-canvas-wrap.drag-over {
   outline: 3px dashed var(--joy-accent);

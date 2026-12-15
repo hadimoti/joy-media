@@ -184,7 +184,10 @@ describe('AssetLibraryPanel successful import contract', () => {
       'sourceItems.filter(({ asset }) => asset.kind === entry.id).length',
     );
     expect(panelSource).toContain('activeTab={category}');
-    expect(panelSource).toContain('setCategory(id as AssetCategory)');
-    expect(panelSource).toContain("setCollection('browse')");
+    expect(panelSource).toContain('setCategory(nextCategory)');
+    expect(panelSource).toMatch(
+      /setCollection\(\s*initialAssetLibraryView\([\s\S]*?category: nextCategory/,
+    );
+    expect(panelSource).toContain('aria-selected={effectiveCollection === entry.id}');
   });
 });

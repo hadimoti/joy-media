@@ -11,6 +11,7 @@ import {
   fitView,
   fitZoom,
   formatZoomPercent,
+  nextWheelZoom,
   nextZoomStep,
   parseZoomPercent,
   screenToCanvasPoint,
@@ -96,6 +97,54 @@ describe('zoom toward the cursor', () => {
     expect(zoomAtPoint({ zoom: 1, panX: 0, panY: 0 }, 0.001, cursor).zoom).toBe(MONITOR_MIN_ZOOM);
     expect(clampZoom(Number.NaN)).toBe(1);
     expect(clampZoom(0)).toBe(1);
+  });
+});
+
+describe('wheel Fit crossing', () => {
+  it('enters Fit from both sides and leaves it on the next small delta', () => {
+    const fit = fitView(viewport, landscape);
+    expect(
+      nextWheelZoom(centredView(fit.zoom * 0.9, viewport, landscape), 1.2, viewport, landscape),
+    ).toEqual({ fit: true });
+    expect(
+      nextWheelZoom(centredView(fit.zoom * 1.1, viewport, landscape), 0.8, viewport, landscape),
+    ).toEqual({ fit: true });
+    expect(nextWheelZoom(fit, 0.9999, viewport, landscape)).toMatchObject({
+      fit: false,
+      view: { zoom: fit.zoom * 0.9999 },
+    });
+    expect(nextWheelZoom(fit, 1.0001, viewport, landscape)).toMatchObject({
+      fit: false,
+      view: { zoom: fit.zoom * 1.0001 },
+    });
+  });
+
+  it('lets pointer-anchored gestures pass through Fit and clamps an extreme pan', () => {
+    const fit = fitView(viewport, landscape);
+    const before = centredView(fit.zoom * 1.1, viewport, landscape);
+    const cursor = { x: 220, y: 120 };
+    const result = nextWheelZoom(before, 0.8, viewport, landscape, cursor);
+    if (result === undefined || result.fit) throw new Error('Expected pointer-anchored zoom');
+    const target = screenToCanvasPoint(before, cursor);
+    const screen = canvasToScreenPoint(result.view, target);
+    expect(screen.x).toBeCloseTo(cursor.x);
+    expect(screen.y).toBeCloseTo(cursor.y);
+    const extreme = nextWheelZoom(
+      { zoom: 2, panX: -9000, panY: 3000 },
+      1.1,
+      viewport,
+      landscape,
+      cursor,
+    );
+    if (extreme === undefined || extreme.fit) throw new Error('Expected clamped zoom');
+    expect(clampPan(extreme.view, viewport, landscape)).toEqual(extreme.view);
+  });
+
+  it('returns no action for a zero delta or a zoom beyond the limit', () => {
+    expect(nextWheelZoom(fitView(viewport, landscape), 1, viewport, landscape)).toBeUndefined();
+    expect(
+      nextWheelZoom(centredView(MONITOR_MAX_ZOOM, viewport, landscape), 2, viewport, landscape),
+    ).toBeUndefined();
   });
 });
 

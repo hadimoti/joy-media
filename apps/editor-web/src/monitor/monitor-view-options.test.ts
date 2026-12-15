@@ -48,7 +48,7 @@ describe('Monitor View options: defaults and saved values', () => {
       canvasBorder: false,
       pixelGrid: true,
       showPerformanceStats: false,
-      background: 'checkerboard',
+      background: 'black',
       previewAspect: 'none',
       guides: [],
     });
@@ -142,7 +142,7 @@ describe('sanitizeMonitorViewOptions', () => {
     });
     expect(cleaned.titleSafe).toBe(true);
     expect(cleaned.grid).toBe(false);
-    expect(cleaned.background).toBe('checkerboard');
+    expect(cleaned.background).toBe('black');
     expect(cleaned.previewAspect).toBe('none');
     expect(cleaned.guides).toEqual([{ axis: 'x', position: 12 }]);
   });
@@ -161,7 +161,7 @@ describe('switch and choice updates', () => {
     expect(withMonitorSwitch(DEFAULT_MONITOR_VIEW_OPTIONS, 'grid', false)).toBe(
       DEFAULT_MONITOR_VIEW_OPTIONS,
     );
-    expect(withMonitorBackground(DEFAULT_MONITOR_VIEW_OPTIONS, 'checkerboard')).toBe(
+    expect(withMonitorBackground(DEFAULT_MONITOR_VIEW_OPTIONS, 'black')).toBe(
       DEFAULT_MONITOR_VIEW_OPTIONS,
     );
   });

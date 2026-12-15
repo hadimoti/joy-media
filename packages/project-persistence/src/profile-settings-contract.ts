@@ -42,7 +42,7 @@ export const DEFAULT_PROFILE_MONITOR_VIEW = {
   canvasBorder: false,
   pixelGrid: true,
   showPerformanceStats: false,
-  background: 'checkerboard' as const,
+  background: 'black' as const,
   previewAspect: 'none' as const,
   guides: [],
 };

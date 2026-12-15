@@ -1,3 +1,4 @@
+import { MonitorFrameMatte } from './MonitorFrameMatte.js';
 import { useMonitorScenes } from './use-monitor-scenes.js';
 import { isSceneOccurrenceActiveAt, withSceneOccurrenceNodes } from '../scene-frame-surface.js';
 import { isSyntheticScene3dAssetRecord } from '../export-media-readiness.js';
@@ -1836,6 +1837,7 @@ function MonitorPanelContent({
         playing={state.playing}
         onContextMenu={openMonitorContextMenu}
       >
+        <MonitorFrameMatte background={viewOptions.background} rect={frameRect} />
         <div
           ref={containerRef}
           className="monitor-canvas"

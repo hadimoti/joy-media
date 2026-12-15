@@ -1,3 +1,4 @@
+import { initialAssetLibraryView, readAssetScope } from './asset-library-preferences.js';
 import {
   useCallback,
   useDeferredValue,
@@ -303,11 +304,15 @@ export function AssetLibraryPanel({
   const [category, setCategory] = useState<AssetCategory>(
     initialUiPreferences.current.assetLibrary.category,
   );
-  const [collection, setCollection] = useState<AssetCollectionId>('browse');
+  const [collection, setCollection] = useState<AssetCollectionId>(
+    () => initialAssetLibraryView(initialUiPreferences.current.assetLibrary).collection,
+  );
   const [query, setQuery] = useState('');
   const deferredQuery = useDeferredValue(query);
   const [availability, setAvailability] = useState<AssetAvailability>('all');
-  const [sort, setSort] = useState<AssetSort>('name');
+  const [sort, setSort] = useState<AssetSort>(
+    () => initialAssetLibraryView(initialUiPreferences.current.assetLibrary).sort,
+  );
   const [viewMode, setViewMode] = useState<AssetViewMode>(
     initialUiPreferences.current.assetLibrary.view,
   );
@@ -328,7 +333,9 @@ export function AssetLibraryPanel({
   const [importOpen, setImportOpen] = useState(false);
   const [importProgress, setImportProgress] = useState<number | undefined>(undefined);
   const [dropActive, setDropActive] = useState(false);
-  const [cloudOpen, setCloudOpen] = useState(false);
+  const [cloudOpen, setCloudOpen] = useState(
+    () => readAssetScope(initialUiPreferences.current.assetLibrary).location === 'stock',
+  );
   const [cloudQuery, setCloudQuery] = useState('');
   const [cloudProvider, setCloudProvider] = useState<'all' | StockProviderId>('all');
   const [cloudProviders, setCloudProviders] = useState<readonly DesktopStockProviderStatus[]>([]);
@@ -366,22 +373,40 @@ export function AssetLibraryPanel({
   const filterActive = availability !== 'all' || sort !== 'name';
   const canImport = selectedFile !== undefined && importProgress === undefined;
 
+  const lastSavedAssetView = useRef({ category, collection, sort, viewMode, cloudOpen });
   useEffect(() => {
+    const previous = lastSavedAssetView.current;
+    if (
+      previous.category === category &&
+      previous.collection === collection &&
+      previous.sort === sort &&
+      previous.viewMode === viewMode &&
+      previous.cloudOpen === cloudOpen
+    )
+      return;
+    lastSavedAssetView.current = { category, collection, sort, viewMode, cloudOpen };
     const current = loadEditorUiPreferences(storage);
     saveEditorUiPreferences(storage, {
       ...current,
       assetLibrary: {
         ...current.assetLibrary,
-        category,
-        view: viewMode,
-        sort,
-        collectionByCategory: {
-          ...current.assetLibrary.collectionByCategory,
-          [category]: collection,
-        },
+        ...(previous.cloudOpen !== cloudOpen
+          ? { location: cloudOpen ? ('stock' as const) : ('library' as const) }
+          : {}),
+        ...(previous.category !== category ? { category } : {}),
+        ...(previous.viewMode !== viewMode ? { view: viewMode } : {}),
+        ...(previous.sort !== sort ? { sort } : {}),
+        ...(previous.collection !== collection
+          ? {
+              collectionByCategory: {
+                ...current.assetLibrary.collectionByCategory,
+                [category]: collection,
+              },
+            }
+          : {}),
       },
     });
-  }, [category, collection, sort, storage, viewMode]);
+  }, [category, collection, sort, storage, viewMode, cloudOpen]);
 
   const clearPreview = useCallback(() => {
     previewSeqRef.current += 1;
@@ -791,13 +816,20 @@ export function AssetLibraryPanel({
     () => assetCollectionsForCategory(sourceItems, category),
     [sourceItems, category],
   );
-  useEffect(() => {
-    if (collections.some((entry) => entry.id === collection)) return;
-    setCollection('browse');
-  }, [collection, collections]);
+  const effectiveCollection = collections.some((entry) => entry.id === collection)
+    ? collection
+    : 'browse';
   const visible = useMemo(
-    () => filterAssetLibrary(sourceItems, category, collection, deferredQuery, availability, sort),
-    [sourceItems, category, collection, deferredQuery, availability, sort],
+    () =>
+      filterAssetLibrary(
+        sourceItems,
+        category,
+        effectiveCollection,
+        deferredQuery,
+        availability,
+        sort,
+      ),
+    [sourceItems, category, effectiveCollection, deferredQuery, availability, sort],
   );
   /** Imports one media file: the same path the import drawer uses. */
   const importFile = useCallback(
@@ -2084,8 +2116,14 @@ export function AssetLibraryPanel({
         if ((id as AssetCategory) !== category) {
           invalidateCloudResults();
         }
-        setCategory(id as AssetCategory);
-        setCollection('browse');
+        const nextCategory = id as AssetCategory;
+        setCategory(nextCategory);
+        setCollection(
+          initialAssetLibraryView({
+            ...loadEditorUiPreferences(storage).assetLibrary,
+            category: nextCategory,
+          }).collection,
+        );
       }}
       search={{ value: query, onChange: setQuery, placeholder: 'Search media…' }}
       note={status}
@@ -2234,7 +2272,7 @@ export function AssetLibraryPanel({
                   className="asset-library-collection-tab"
                   aria-label={`${entry.label} (${entry.count})`}
                   title={`${entry.label} (${entry.count})`}
-                  aria-selected={collection === entry.id}
+                  aria-selected={effectiveCollection === entry.id}
                   onClick={() => setCollection(entry.id)}
                 >
                   {collectionIcon !== undefined && (

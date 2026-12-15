@@ -24,6 +24,10 @@ export interface EditorUiPreferencesV2 {
   };
   readonly assetLibrary: {
     readonly source: 'user' | 'cloud';
+    /** Additive fields: legacy source/category keep their original meanings. */
+    readonly location?: 'project' | 'library' | 'stock';
+    readonly contentOrigin?: 'all' | 'user' | 'cloud';
+    readonly mediaKind?: 'all' | 'video' | 'audio' | 'image' | '3d';
     readonly category: 'all' | 'video' | 'audio' | 'image';
     readonly view: 'large' | 'medium' | 'list';
     readonly sort: string;
