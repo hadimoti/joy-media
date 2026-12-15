@@ -1,4 +1,4 @@
-import { useRef, type KeyboardEvent, type ReactNode } from 'react';
+import { useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 
 export interface LibraryRailItem {
   readonly id: string;
@@ -36,6 +36,35 @@ export function LibraryRail({
   readonly panelId: string;
 }) {
   const listRef = useRef<HTMLDivElement>(null);
+  const [orientation, setOrientation] = useState<'horizontal' | 'vertical'>('vertical');
+
+  useLayoutEffect(() => {
+    const list = listRef.current;
+    if (!list) return;
+    const update = () => {
+      const horizontal = getComputedStyle(list).flexDirection.startsWith('row');
+      setOrientation(horizontal ? 'horizontal' : 'vertical');
+      const selected = list.querySelector<HTMLButtonElement>('[role="tab"][aria-selected="true"]');
+      if (!selected) return;
+      const viewport = list.getBoundingClientRect();
+      const item = selected.getBoundingClientRect();
+      const delta = horizontal
+        ? item.left < viewport.left
+          ? item.left - viewport.left
+          : Math.max(0, item.right - viewport.right)
+        : item.top < viewport.top
+          ? item.top - viewport.top
+          : Math.max(0, item.bottom - viewport.bottom);
+      if (delta !== 0) list.scrollBy(horizontal ? { left: delta } : { top: delta });
+    };
+    update();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(update);
+    observer.observe(list);
+    const container = list.closest('.library-panel');
+    if (container) observer.observe(container);
+    return () => observer.disconnect();
+  }, []);
 
   const moveSelection = (event: KeyboardEvent<HTMLDivElement>) => {
     const currentIndex = items.findIndex((item) => item.id === selectedId);
@@ -76,7 +105,7 @@ export function LibraryRail({
         className="library-rail-list"
         role="tablist"
         aria-label={label}
-        aria-orientation="vertical"
+        aria-orientation={orientation}
         onKeyDown={moveSelection}
       >
         {items.map((item, index) => {

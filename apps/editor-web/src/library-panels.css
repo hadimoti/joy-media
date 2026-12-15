@@ -629,6 +629,25 @@
     box-shadow: inset 0 -2px 0 var(--joy-accent);
   }
 
+  /* Effects and Filters use the compact single-row category strip. */
+  :is(.effects-panel, .filters-panel) .library-rail-list {
+    box-sizing: border-box;
+    block-size: 28px;
+    min-block-size: 28px;
+    padding: 0 8px;
+    gap: 4px;
+    scrollbar-width: none;
+  }
+  :is(.effects-panel, .filters-panel) .library-rail-list::-webkit-scrollbar {
+    display: none;
+  }
+  :is(.effects-panel, .filters-panel) .library-rail-item {
+    box-sizing: border-box;
+    block-size: 28px;
+    min-block-size: 28px;
+    padding-block: 0;
+  }
+
   .joy-panel-root .library-card-grid {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -804,7 +823,11 @@
   color: #e0e5e3;
   font-size: 0.75rem;
 }
-.asset-stock-thumbnail-observer { position: absolute; inset: 0; display: block; }
+.asset-stock-thumbnail-observer {
+  position: absolute;
+  inset: 0;
+  display: block;
+}
 
 .asset-card--stock .asset-card-media img {
   width: 100%;
@@ -844,10 +867,30 @@
 }
 
 /* Keep stock controls and labels usable in narrow editor panes. */
-.asset-cloud-stock-toolbar, .asset-cloud-stock-pills { min-width: 0; }
-.asset-cloud-stock-keys-btn { flex: 0 0 auto; }
-.asset-card--stock .asset-stock-provider-pill { top: auto; bottom: 0.34rem; max-width: 45%; overflow: hidden; text-overflow: ellipsis; }
-.asset-stock-saved { color: var(--joy-accent); font-size: var(--joy-type-xs); }
-.asset-preview video, .asset-preview img { justify-self: center; object-fit: contain; }
+.asset-cloud-stock-toolbar,
+.asset-cloud-stock-pills {
+  min-width: 0;
+}
+.asset-cloud-stock-keys-btn {
+  flex: 0 0 auto;
+}
+.asset-card--stock .asset-stock-provider-pill {
+  top: auto;
+  bottom: 0.34rem;
+  max-width: 45%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.asset-stock-saved {
+  color: var(--joy-accent);
+  font-size: var(--joy-type-xs);
+}
+.asset-preview video,
+.asset-preview img {
+  justify-self: center;
+  object-fit: contain;
+}
 
-.asset-library-content--cloud .asset-library-main { grid-column: 1 / -1; }
+.asset-library-content--cloud .asset-library-main {
+  grid-column: 1 / -1;
+}
