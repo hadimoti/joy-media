@@ -9,7 +9,12 @@
 
 import type { SpikeProject } from '@joy-media/project-schema';
 import type { SpikeCommand } from './commands.js';
-import { findSavedMediaOverrun, type TrimMediaAssets } from './media-trim.js';
+import {
+  findSavedMediaOverrun,
+  fitsUnknownRateWindow,
+  hasUnknownTimedMediaDuration,
+  type TrimMediaAssets,
+} from './media-trim.js';
 import { applyCommand, CommandError } from './commands.js';
 
 export interface CommandTransaction {
@@ -37,6 +42,57 @@ export interface HistoryMutation {
   readonly record: TransactionRecord;
 }
 
+/** A rational rate edit can grow in timeline time without adding source samples. */
+function proveUnknownRateTail(
+  project: SpikeProject,
+  commands: readonly SpikeCommand[],
+  assets: TrimMediaAssets | undefined,
+): SpikeCommand | undefined {
+  if (!assets || commands.length < 2) return undefined;
+  const trim = commands.find((c) => c.type === 'timeline.trimClipEnd');
+  if (!trim) return undefined;
+  const rate = commands.find((c) => {
+    if (c.type !== 'timeline.setClipRate' || c.payload.preserveSourceRange !== false) return false;
+    const { compositionId, trackId, clipId } = c.payload;
+    const clip = project.compositions[compositionId]?.tracks
+      .find((t) => t.id === trackId)
+      ?.clips.find((item) => item.id === clipId);
+    if (clip?.kind !== 'video') return false;
+    const asset = assets[clip.assetId];
+    return !asset || hasUnknownTimedMediaDuration(asset);
+  });
+  if (rate?.type !== 'timeline.setClipRate') return undefined;
+
+  const { compositionId, trackId, clipId, playbackRate } = rate.payload;
+  const track = project.compositions[compositionId]?.tracks.find((item) => item.id === trackId);
+  const clip = track?.clips.find((item) => item.id === clipId);
+  if (clip?.kind !== 'video') return undefined;
+  const asset = assets[clip.assetId];
+
+  const sameTarget =
+    trim.payload.compositionId === compositionId &&
+    trim.payload.trackId === trackId &&
+    trim.payload.clipId === clipId;
+  if (
+    commands.length === 2 &&
+    commands[0] === rate &&
+    (asset
+      ? asset.id === clip.assetId && asset.originalIdentity === undefined
+      : trim.payload.newEndUs <= clip.startUs + clip.durationUs) &&
+    track?.locked !== true &&
+    !project.linkGroups?.some(
+      (group) => group.compositionId === compositionId && group.clipIds.includes(clipId),
+    ) &&
+    sameTarget &&
+    fitsUnknownRateWindow(clip, playbackRate, trim.payload.newEndUs)
+  )
+    return trim;
+  throw new CommandError(
+    'COMMAND_VALIDATION_SOURCE_BOUNDARY',
+    `rate trim would change the unverified source range of clip "${clipId}"`,
+  );
+}
+
 /** Applies all commands atomically. Throws (leaving the input untouched) if any command fails. */
 export function applyTransaction(
   project: SpikeProject,
@@ -46,10 +102,14 @@ export function applyTransaction(
   if (transaction.commands.length === 0) {
     throw new CommandError('COMMAND_VALIDATION_EMPTY_TRANSACTION', 'a transaction needs commands');
   }
+  const provenRateTail = proveUnknownRateTail(project, transaction.commands, trimMediaAssets);
   let current = project;
   const inverses: SpikeCommand[] = [];
   for (const command of transaction.commands) {
-    const result = applyCommand(current, command, trimMediaAssets);
+    // Per-edge validation would compare this tail with the intermediate rate
+    // edit. The proof compares it with the original placement instead.
+    const assets = command === provenRateTail ? undefined : trimMediaAssets;
+    const result = applyCommand(current, command, assets);
     current = result.project;
     inverses.unshift(result.inverse);
   }

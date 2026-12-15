@@ -1,5 +1,9 @@
 import type { AssetRecordV1, Clip, SpikeProject, VideoClip } from '@joy-media/project-schema';
-import { normalizePlaybackRate, sourceTimeAtVideoClipTime } from '@joy-media/project-schema';
+import {
+  isValidPlaybackRate,
+  normalizePlaybackRate,
+  sourceTimeAtVideoClipTime,
+} from '@joy-media/project-schema';
 
 export type TrimMediaAssets = Readonly<Record<string, AssetRecordV1>>;
 
@@ -95,6 +99,43 @@ function mediaDuration(asset: AssetRecordV1 | undefined): number | undefined {
     duration > 0
     ? duration
     : undefined;
+}
+
+export function hasUnknownTimedMediaDuration(asset: AssetRecordV1 | undefined): boolean {
+  return isTimedMedia(asset) && mediaDuration(asset) === undefined;
+}
+
+/** Prove a constant-rate edit plays within its original half-open source window. */
+export function fitsUnknownRateWindow(
+  clip: VideoClip,
+  playbackRate: number,
+  newEndUs: number,
+): boolean {
+  const oldRate = normalizePlaybackRate(clip.playbackRate);
+  if (
+    clip.timeRemap !== undefined ||
+    oldRate <= 0 ||
+    !isValidPlaybackRate(playbackRate) ||
+    playbackRate <= 0 ||
+    playbackRate === oldRate ||
+    !Number.isSafeInteger(newEndUs) ||
+    newEndUs <= clip.startUs
+  )
+    return false;
+
+  // Fixed head and direction make both maps monotone over their played intervals.
+  const first = sourceTimeAtVideoClipTime(clip, clip.startUs);
+  const last = sourceTimeAtVideoClipTime(clip, clip.startUs + clip.durationUs - 1);
+  const resized = { ...clip, playbackRate, durationUs: newEndUs - clip.startUs };
+  const finalLast = sourceTimeAtVideoClipTime(resized, newEndUs - 1);
+  return (
+    Number.isSafeInteger(first) &&
+    Number.isSafeInteger(last) &&
+    Number.isSafeInteger(finalLast) &&
+    first >= 0 &&
+    finalLast >= Math.max(0, Math.min(first, last)) &&
+    finalLast <= Math.max(first, last)
+  );
 }
 
 export interface SavedMediaTrimView {

@@ -1291,6 +1291,25 @@ describe('TimelinePanel toolbar and track controls', () => {
     expect(history.undo()).toEqual(timeline);
   });
 
+  it('refuses Alt+Right if the remaining off-grid tail is shorter than one frame', async () => {
+    const base = project();
+    const root = base.compositions.root!;
+    const track = { ...root.tracks[0]!, clips: [makeVideoClip('short', 0, 40_000)] };
+    mounted = await mount({
+      customProject: {
+        ...base,
+        compositions: { root: { ...root, frameRate: { num: 30, den: 1 }, tracks: [track] } },
+      },
+    });
+    const handle = mounted.container.querySelector<HTMLButtonElement>('[data-trim-edge="start"]')!;
+    await act(async () =>
+      handle.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'ArrowRight', altKey: true, bubbles: true }),
+      ),
+    );
+    expect(mounted.dispatch).not.toHaveBeenCalled();
+  });
+
   it('trims both edges from their accessible keyboard controls', async () => {
     mounted = await mount();
     const start = mounted.container.querySelector<HTMLButtonElement>(

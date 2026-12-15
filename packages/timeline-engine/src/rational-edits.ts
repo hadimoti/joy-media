@@ -1,7 +1,17 @@
-import { applyTransaction } from '@joy-media/commands';
+import {
+  applyTransaction,
+  fitsUnknownRateWindow,
+  hasUnknownTimedMediaDuration,
+} from '@joy-media/commands';
 import type { SpikeCommand, TransactionResult } from '@joy-media/commands';
 import { frameIndexAtUs, frameStartUs, rational } from '@joy-media/project-schema';
-import type { Clip, Composition, SpikeProject, VideoClip } from '@joy-media/project-schema';
+import type {
+  AssetRecordV1,
+  Clip,
+  Composition,
+  SpikeProject,
+  VideoClip,
+} from '@joy-media/project-schema';
 
 /**
  * EDIT-01-T1: frame-exact ripple, roll, slip and slide on the composition's
@@ -368,6 +378,7 @@ export function applyRationalClipRate(
   target: RationalEditTarget,
   clipId: string,
   playbackRate: number,
+  assets?: Readonly<Record<string, AssetRecordV1>>,
 ): TransactionResult {
   const context = editContext(project, target);
   const clip = retimableVideo(clipOnTrack(context, clipId));
@@ -381,7 +392,23 @@ export function applyRationalClipRate(
   // duration and an explicit end trim sets it. Both inverses are exact, so Undo
   // restores the original microseconds instead of re-deriving them from the rate.
   const rescaledUs = Math.max(1, Math.floor(clip.durationUs * (oldRate / playbackRate) + 1e-6));
-  const endFrame = frameIndexAtUs(clip.startUs + rescaledUs, context.rate);
+  let endFrame = frameIndexAtUs(clip.startUs + rescaledUs, context.rate);
+  const asset = assets?.[clip.assetId];
+  if (assets && !asset && playbackRate < oldRate)
+    throw new RangeError('Cannot extend a clip with no source record');
+  if (asset && asset.id !== clip.assetId) throw new RangeError('Mismatched rate source');
+  if (hasUnknownTimedMediaDuration(asset)) {
+    // At half speed the final rounded sample can be the exclusive old end.
+    // Find the last safe whole frame without inventing a source duration.
+    let low = context.frameOf(clip.startUs);
+    let high = endFrame;
+    while (low < high) {
+      const mid = low + Math.ceil((high - low) / 2);
+      if (fitsUnknownRateWindow(clip, playbackRate, context.frame(mid))) low = mid;
+      else high = mid - 1;
+    }
+    endFrame = low;
+  }
   if (endFrame <= context.frameOf(clip.startUs)) {
     throw new RangeError('speed change must leave at least one frame');
   }

@@ -383,3 +383,161 @@ describe('saved media overruns', () => {
     ).toEqual({ compositionId: identity.compositionId, clipId: other.id });
   });
 });
+
+describe('unknown-duration rate transactions', () => {
+  const unknown: AssetRecordV1 = { id: asset.id, kind: 'video', displayName: 'Unknown duration' };
+  const assets = { [unknown.id]: unknown };
+  const startUs = clip.startUs;
+  const target = { ...clip, durationUs: 24 };
+  const safeEnd = startUs + 47;
+  const boundaryError = expect.objectContaining({ code: 'COMMAND_VALIDATION_SOURCE_BOUNDARY' });
+  const rate = (playbackRate = 0.5): SpikeCommand => ({
+    type: 'timeline.setClipRate',
+    payload: { ...identity, playbackRate, preserveSourceRange: false },
+  });
+
+  it.each([false, true])(
+    'preserves the original sampled window and exact history (reverse %s)',
+    (reversed) => {
+      const original = { ...target, reversed };
+      const project = withClips(emptySpikeProject(), 'track-0', [original]);
+      const edit = applyTransaction(
+        project,
+        { label: 'Slow down', commands: [rate(), trimEnd(safeEnd)] },
+        assets,
+      );
+      const actual = edit.project.compositions.root!.tracks[0]!.clips[0] as VideoClip;
+      expect(actual).toEqual({ ...original, playbackRate: 0.5, durationUs: 47 });
+      expect(lastSample(actual, safeEnd)).toBe(lastSample(original, startUs + original.durationUs));
+      expect(applyRecordedTransaction(edit.project, edit.record, 'undo')).toEqual(project);
+      expect(applyRecordedTransaction(project, edit.record, 'redo')).toEqual(edit.project);
+
+      const faster = applyTransaction(
+        edit.project,
+        {
+          label: 'Speed up',
+          commands: [rate(1), trimEnd(startUs + original.durationUs)],
+        },
+        assets,
+      );
+      expect(faster.project).toEqual(project);
+    },
+  );
+
+  it('refuses one extra played sample, an ordinary extension, and a non-preserving inward pair', () => {
+    const project = withClips(emptySpikeProject(), 'track-0', [target]);
+    const before = structuredClone(project);
+    expect(() =>
+      applyTransaction(
+        project,
+        { label: 'One extra sample', commands: [rate(), trimEnd(safeEnd + 1)] },
+        assets,
+      ),
+    ).toThrow(boundaryError);
+    expect(() =>
+      applyTransaction(
+        project,
+        { label: 'Direct extension', commands: [trimEnd(safeEnd)] },
+        assets,
+      ),
+    ).toThrow(boundaryError);
+    expect(() =>
+      applyTransaction(
+        project,
+        { label: 'Faster but worse', commands: [rate(2), trimEnd(startUs + 23)] },
+        assets,
+      ),
+    ).toThrow(boundaryError);
+    expect(project).toEqual(before);
+  });
+
+  it('does not authorize an unrelated target, extra commands, or a mismatched asset record', () => {
+    const other = { ...target, startUs: target.startUs + 1_000_000, id: 'other' };
+    const project = withClips(emptySpikeProject(), 'track-0', [target, other]);
+    const wrongTarget: SpikeCommand = {
+      type: 'timeline.trimClipEnd',
+      payload: { ...identity, clipId: other.id, newEndUs: other.startUs + 23 },
+    };
+    expect(() =>
+      applyTransaction(
+        project,
+        { label: 'Unrelated tail', commands: [rate(), wrongTarget] },
+        assets,
+      ),
+    ).toThrow(boundaryError);
+    expect(() =>
+      applyTransaction(
+        project,
+        { label: 'Non-adjacent rate trim', commands: [rate(), wrongTarget, trimEnd(safeEnd)] },
+        assets,
+      ),
+    ).toThrow(boundaryError);
+    expect(() =>
+      applyTransaction(
+        project,
+        { label: 'Mismatched asset', commands: [rate(), trimEnd(safeEnd)] },
+        { [unknown.id]: { ...unknown, id: 'different' } },
+      ),
+    ).toThrow(boundaryError);
+  });
+
+  it('rejects a missing record extension and an unsafe faster tail hidden in a longer edit', () => {
+    const project = withClips(emptySpikeProject(), 'track-0', [target]);
+    expect(() =>
+      applyTransaction(
+        project,
+        {
+          label: 'No source',
+          commands: [rate(), trimEnd(startUs + 48)],
+        },
+        {},
+      ),
+    ).toThrow(boundaryError);
+    expect(() =>
+      applyTransaction(
+        project,
+        {
+          label: 'Extra trim',
+          commands: [rate(2), trimEnd(startUs + 20), trimEnd(startUs + 19)],
+        },
+        assets,
+      ),
+    ).toThrow(boundaryError);
+  });
+
+  it('refuses unresolved media and linked members even when the tail fits', () => {
+    const other = { ...target, id: 'partner', startUs: target.startUs + 1_000_000 };
+    const project = withClips(emptySpikeProject(), 'track-0', [target, other]);
+    const change = { label: 'Slow down', commands: [rate(), trimEnd(safeEnd)] };
+    expect(() =>
+      applyTransaction(project, change, {
+        [unknown.id]: { ...unknown, originalIdentity: { state: 'unresolved-import' } },
+      }),
+    ).toThrow(boundaryError);
+    const group = { id: 'pair', compositionId: 'root', clipIds: [target.id, other.id] };
+    expect(() => applyTransaction({ ...project, linkGroups: [group] }, change, assets)).toThrow(
+      boundaryError,
+    );
+  });
+
+  it('refuses a rate pair on holds and remaps with unknown duration', () => {
+    const remapped: VideoClip = {
+      ...target,
+      timeRemap: {
+        version: 2,
+        direction: 'forward',
+        keyframes: [{ timeUs: 0, sourceTimeUs: target.sourceInUs, interpolation: 'hold' }],
+      },
+    };
+    for (const original of [{ ...target, playbackRate: 0 }, remapped]) {
+      const project = withClips(emptySpikeProject(), 'track-0', [original]);
+      expect(() =>
+        applyTransaction(
+          project,
+          { label: 'Unsupported rate pair', commands: [rate(), trimEnd(safeEnd)] },
+          assets,
+        ),
+      ).toThrow(boundaryError);
+    }
+  });
+});

@@ -2432,7 +2432,10 @@ export function TimelinePanel({
   const runEditGesture = (gesture: TimelineEditGesture): boolean => {
     try {
       if (onEditGesture !== undefined) onEditGesture(composition.id, gesture, projectRevisionId);
-      else onDispatch(compileTimelineEditGesture(project, composition.id, gesture));
+      else
+        onDispatch(
+          compileTimelineEditGesture(project, composition.id, gesture, visualProject?.assets),
+        );
       return true;
     } catch (error) {
       showToast?.(errorMessage(error), 'info');
@@ -2587,10 +2590,11 @@ export function TimelinePanel({
           edge === 'start'
             ? index + 1
             : index - (frameStartUs(index, composition.frameRate) === boundary ? 1 : 0);
+        if (frameIndex < 0 || readTrimKey(clipId) === undefined) return false;
+        const target = frameStartUs(frameIndex, composition.frameRate);
+        if (resolveTrackTrim(trackId)(clip, edge, target) !== target) return false;
         if (visualProject?.assets[clip.assetId]?.kind === 'image') {
-          if (!canTrimStill(project, visualProject, clip) || frameIndex < 0) return false;
-          const target = frameStartUs(frameIndex, composition.frameRate);
-          if (resolveTrackTrim(trackId)(clip, edge, target) !== target) return false;
+          if (!canTrimStill(project, visualProject, clip)) return false;
           return trimClip(trackId)(clipId, edge, target);
         }
         const result = applyFrameTrim(project, composition.id, trackId, clipId, edge, frameIndex);

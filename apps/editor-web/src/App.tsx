@@ -13745,6 +13745,7 @@ function EditorWorkspace({
             dispatchTimelineEditGesture(
               {
                 timelineProject: context.session.timelineProject,
+                visualProject: context.session.visualProject,
                 projectRevisionId: context.session.projectRevisionId,
                 dispatchTimeline: (transaction) => {
                   context.dispatchTimeline(transaction);

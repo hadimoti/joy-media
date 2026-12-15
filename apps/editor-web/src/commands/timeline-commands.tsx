@@ -5,6 +5,7 @@
 
 import {
   normalizePlaybackRate,
+  type AssetRecordV1,
   type SpikeProject,
   type Clip,
   type Track,
@@ -872,6 +873,7 @@ export function compileTimelineEditGesture(
   project: SpikeProject,
   compositionId: string,
   gesture: TimelineEditGesture,
+  assets?: Readonly<Record<string, AssetRecordV1>>,
 ): CommandTransaction {
   const target = { compositionId, trackId: gesture.trackId };
   const result = (() => {
@@ -891,7 +893,7 @@ export function compileTimelineEditGesture(
       case 'slide':
         return applySlideEdit(project, target, gesture.clipId, gesture.deltaFrames);
       case 'speed':
-        return applyRationalClipRate(project, target, gesture.clipId, gesture.playbackRate);
+        return applyRationalClipRate(project, target, gesture.clipId, gesture.playbackRate, assets);
       case 'freeze':
         return applyRationalFreezeFrame(
           project,
@@ -926,6 +928,7 @@ export function compileTimelineEditGesture(
  */
 export interface TimelineEditSink {
   readonly timelineProject: SpikeProject;
+  readonly visualProject?: { readonly assets: Readonly<Record<string, AssetRecordV1>> };
   readonly projectRevisionId: string;
   dispatchTimeline(transaction: CommandTransaction): SpikeProject;
 }
@@ -949,7 +952,12 @@ export function dispatchTimelineEditGesture(
     throw new TimelineGestureConflictError(expectedRevisionId, sink.projectRevisionId);
   }
   return sink.dispatchTimeline(
-    compileTimelineEditGesture(sink.timelineProject, compositionId, gesture),
+    compileTimelineEditGesture(
+      sink.timelineProject,
+      compositionId,
+      gesture,
+      sink.visualProject?.assets,
+    ),
   );
 }
 

@@ -1,9 +1,14 @@
 import { describe, expect, it, vi } from 'vitest';
 import { emptySpikeProject, makeVideoClip, withClips } from '@joy-media/test-fixtures';
-import { frameIndexAtUs, frameStartUs, type SpikeProject } from '@joy-media/project-schema';
+import {
+  frameIndexAtUs,
+  frameStartUs,
+  type AssetRecordV1,
+  type SpikeProject,
+} from '@joy-media/project-schema';
 import { INITIAL_EDITOR_PROJECT } from '../editor-project.js';
 import { EditorSession } from '../editor-session.js';
-import { ProjectHistory } from '@joy-media/commands';
+import { ProjectHistory, applyTransaction, applyRecordedTransaction } from '@joy-media/commands';
 import { buildTimelineDeletePlan } from '../delete-timeline-elements.js';
 import {
   buildClipContextMenu,
@@ -372,4 +377,65 @@ describe('EDIT-01-T3 timeline gestures on the shared OPS-01 Undo stack', () => {
       expect(session.timelineProject).toEqual(opened);
     });
   }
+});
+
+describe('duration-aware speed gestures', () => {
+  it.each([
+    { label: 'missing duration', durationUs: undefined, expectedFrame: 59 },
+    { label: 'known ample duration', durationUs: 3_000_000, expectedFrame: 60 },
+  ] as const)(
+    'compiles half-speed against $label and preserves exact undo',
+    ({ durationUs, expectedFrame }) => {
+      const rate = { num: 30, den: 1 };
+      const frame = (index: number) => frameStartUs(index, rate);
+      const base = withClips(
+        emptySpikeProject({ trackCount: 1, durationUs: 10_000_000 }),
+        'track-0',
+        [makeVideoClip('clip-a', frame(0), frame(30), { assetId: 'source', sourceInUs: 0 })],
+      );
+      const project = {
+        ...base,
+        compositions: {
+          ...base.compositions,
+          root: { ...base.compositions.root!, frameRate: rate },
+        },
+      };
+      const source: AssetRecordV1 = {
+        id: 'source',
+        kind: 'video',
+        displayName: 'Source',
+        descriptor: { mimeType: 'video/mp4', ...(durationUs === undefined ? {} : { durationUs }) },
+      };
+      const assets = { source };
+      const transaction = compileTimelineEditGesture(
+        project,
+        'root',
+        {
+          kind: 'speed',
+          trackId: 'track-0',
+          clipId: 'clip-a',
+          playbackRate: 0.5,
+        },
+        assets,
+      );
+      expect(transaction.commands).toContainEqual({
+        type: 'timeline.trimClipEnd',
+        payload: {
+          compositionId: 'root',
+          trackId: 'track-0',
+          clipId: 'clip-a',
+          newEndUs: frame(expectedFrame),
+        },
+      });
+      const result = applyTransaction(project, transaction, assets);
+      expect(result.project.compositions.root!.tracks[0]!.clips[0]).toMatchObject({
+        id: 'clip-a',
+        startUs: frame(0),
+        durationUs: frame(expectedFrame),
+        sourceInUs: 0,
+        playbackRate: 0.5,
+      });
+      expect(applyRecordedTransaction(result.project, result.record, 'undo')).toEqual(project);
+    },
+  );
 });
