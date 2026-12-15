@@ -215,6 +215,7 @@ it('previews, applies, reopens and undoes both catalog-bound authored video spee
     expect(staleStretch.code).toBe(0);
     writeFileSync(planPath, JSON.stringify(preparedShape.value));
     expect((await run([...apply, '--dry-run'])).code).toBe(0);
+    expect((await run([...apply, '--apply', '--fps', '60'])).code).not.toBe(0);
     expect(readHead()).toEqual(initial);
     const original = readFileSync(originalPath);
     const changed = Buffer.from(original);

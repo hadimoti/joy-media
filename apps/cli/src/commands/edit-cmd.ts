@@ -9543,14 +9543,15 @@ export async function handleFolderAwareEdit(args: string[], flags: CliFlags): Pr
               args[1] === undefined
                 ? validatePlan(flags.machine?.editPlan, id)
                 : loadPlan(args[1], id);
-            if (
-              isSpeedEditKind(plan.operation.kind) &&
-              (flags.projectFolder !== undefined || flags.project === undefined)
-            )
-              throw new CommandFailure(
-                'PROJECT_FOLDER_REQUIRED',
-                'Speed edits require a catalog-bound project folder selected with --project.',
-              );
+            if (isSpeedEdit(plan.operation)) {
+              if (flags.projectFolder !== undefined || flags.project === undefined)
+                throw new CommandFailure(
+                  'PROJECT_FOLDER_REQUIRED',
+                  'Speed edits require a catalog-bound project folder selected with --project.',
+                );
+              if (flags.fps !== undefined || (flags.repeatedOptions?.length ?? 0) > 0)
+                throw usageFailure('Speed plans use saved timing and accept no repeated options.');
+            }
             if (
               plan.operation.kind === 'timeline.setTrackLabelColor' &&
               flags.projectFolder !== undefined
