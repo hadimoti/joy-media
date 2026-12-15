@@ -1,6 +1,13 @@
 import type { TimeRemapV2 } from '@joy-media/project-schema';
 import { describe, expect, it } from 'vitest';
 import {
+  emptySpikeProject,
+  makeCompositionClip,
+  makeVideoClip,
+  withClips,
+} from '@joy-media/test-fixtures';
+import { flattenRootTimelineVideoClipsForFrameSampling } from './timeline-nested-playback.js';
+import {
   aggregateTimelineWaveform,
   fineWaveformIntervals,
   mapRemappedWaveformPeaks,
@@ -171,7 +178,7 @@ describe('ordinary waveform interval aggregation', () => {
     const peaks = Array.from({ length: 8 }, (_, i) => peak(i / 10));
     expect(
       aggregateTimelineWaveform(peaks, 8, { sourceInUs: 2, durationUs: 2, playbackRate: 2 }, 2),
-    ).toEqual([peak(0.3), peak(0.5)]);
+    ).toEqual([peak(0.2), peak(0.4)]);
     expect(
       aggregateTimelineWaveform(
         peaks,
@@ -179,7 +186,7 @@ describe('ordinary waveform interval aggregation', () => {
         { sourceInUs: 6, durationUs: 2, playbackRate: 2, reversed: true },
         2,
       ),
-    ).toEqual([peak(0.5), peak(0.3)]);
+    ).toEqual([peak(0.6), peak(0.4)]);
     expect(aggregateTimelineWaveform(peaks, 8, { sourceInUs: 7, durationUs: 3 }, 3)).toEqual([
       peak(0.7),
       undefined,
@@ -189,6 +196,126 @@ describe('ordinary waveform interval aggregation', () => {
   it('preserves silence and handles bars narrower than source buckets', () => {
     expect(
       aggregateTimelineWaveform([peak(0), peak(1)], 2, { sourceInUs: 0, durationUs: 2 }, 4),
-    ).toEqual([peak(0), peak(0), peak(1), peak(1)]);
+    ).toEqual([peak(0), undefined, peak(1), undefined]);
+  });
+});
+
+describe('shared playback sampling for waveform intervals', () => {
+  it('uses the mapped starting sample for reverse and preserves a zero-rate hold', () => {
+    const peaks = Array.from({ length: 8 }, (_, i) => peak(i / 10));
+    expect(
+      aggregateTimelineWaveform(peaks, 8, { sourceInUs: 6, durationUs: 2, reversed: true }, 2),
+    ).toEqual([peak(0.6), peak(0.5)]);
+    expect(
+      aggregateTimelineWaveform(peaks, 8, { sourceInUs: 3, durationUs: 4, playbackRate: 0 }, 4),
+    ).toEqual(Array(4).fill(peak(0.3)));
+    expect(
+      aggregateTimelineWaveform(peaks, 8, { sourceInUs: 0, durationUs: 3, reversed: true }, 3),
+    ).toEqual([peak(0), undefined, undefined]);
+  });
+  it('assigns non-divisible half-open bar boundaries without leaking a neighboring transient', () => {
+    const linear: TimeRemapV2 = {
+      version: 2,
+      direction: 'forward',
+      keyframes: [
+        { timeUs: 0, sourceTimeUs: 0, interpolation: 'linear' },
+        { timeUs: 5, sourceTimeUs: 5, interpolation: 'linear' },
+      ],
+    };
+    for (const [at, expected] of [
+      [2, [peak(1), peak(0)]],
+      [3, [peak(0), peak(1)]],
+    ] as const) {
+      const peaks = Array.from({ length: 5 }, (_, i) => peak(i === at ? 1 : 0));
+      const actual = aggregateTimelineWaveform(peaks, 5, { sourceInUs: 0, durationUs: 5 }, 2);
+      expect(actual).toEqual(expected);
+      expect(actual).toEqual(mapRemappedWaveformPeaks(peaks, 5, linear, 5, 2));
+    }
+  });
+  it('keeps exact 100-bin source boundaries and large integer products', () => {
+    const bins = Array.from({ length: 100 }, (_, i) => peak(i === 28 || i === 7 ? 1 : 0));
+    expect(aggregateTimelineWaveform(bins, 100, { sourceInUs: 29, durationUs: 1 }, 1)).toEqual([
+      peak(0),
+    ]);
+    expect(aggregateTimelineWaveform(bins, 100, { sourceInUs: 0, durationUs: 7 }, 1)).toEqual([
+      peak(0),
+    ]);
+    const largeDuration = 9_000_000_000_000_000;
+    expect(
+      aggregateTimelineWaveform(
+        bins,
+        largeDuration,
+        { sourceInUs: 2_610_000_000_000_000, durationUs: 1 },
+        1,
+      ),
+    ).toEqual([peak(0)]);
+    const linear: TimeRemapV2 = {
+      version: 2,
+      direction: 'forward',
+      keyframes: [
+        { timeUs: 0, sourceTimeUs: 0, interpolation: 'linear' },
+        { timeUs: 100, sourceTimeUs: 100, interpolation: 'linear' },
+      ],
+    };
+    const result = mapRemappedWaveformPeaks(bins, 100, linear, 100, 100)!;
+    expect(result[29]).toEqual(peak(0));
+    expect(result[6]).toEqual(peak(0));
+    expect(result[7]).toEqual(peak(1));
+  });
+  it('treats the exact source end as out of bounds before reverse enters the source', () => {
+    const peaks = Array.from({ length: 5 }, (_, i) => peak(i / 10));
+    expect(
+      aggregateTimelineWaveform(peaks, 5, { sourceInUs: 5, durationUs: 3, reversed: true }, 3),
+    ).toEqual([undefined, peak(0.4), peak(0.3)]);
+  });
+  it('gives a remap precedence over playback rate and reverse flags', () => {
+    const peaks = Array.from({ length: 12 }, (_, i) => peak(i / 12));
+    const media = {
+      sourceInUs: 11,
+      durationUs: 8,
+      playbackRate: 7,
+      reversed: true,
+      timeRemap: remap,
+    };
+    expect(aggregateTimelineWaveform(peaks, 12, media, 8)).toEqual(
+      mapRemappedWaveformPeaks(peaks, 12, remap, 8, 8),
+    );
+  });
+  it('samples the endpoints of a clipped reversed nested occurrence', () => {
+    const base = emptySpikeProject({ durationUs: 8_000_000 });
+    const child = withClips(
+      {
+        ...base,
+        rootCompositionId: 'child',
+        compositions: {
+          child: { ...base.compositions.root!, id: 'child' },
+        },
+      },
+      'track-0',
+      [makeVideoClip('leaf', 0, 8_000_000, { sourceInUs: 7_000_000, reversed: true })],
+    );
+    const root = withClips(base, 'track-0', [
+      makeCompositionClip('nested', 0, 4_000_000, 'child', 2_000_000),
+    ]);
+    const projected = flattenRootTimelineVideoClipsForFrameSampling({
+      ...root,
+      compositions: {
+        ...root.compositions,
+        ...child.compositions,
+      },
+    })[0]!;
+    const peaks = Array.from({ length: 8 }, (_, i) => peak(i / 10));
+    const media = {
+      sourceInUs: projected.sourceInUs,
+      durationUs: projected.durationUs,
+      reversed: true,
+      mappingClip: projected,
+    };
+    expect(aggregateTimelineWaveform(peaks, 8_000_000, media, 4)).toEqual([
+      peak(0.5),
+      peak(0.4),
+      peak(0.3),
+      peak(0.2),
+    ]);
   });
 });

@@ -2,7 +2,7 @@ import { paintWaveform } from './waveform-canvas-painter.js';
 import { useDevicePixelRatio } from './monitor/MonitorViewport.js';
 import type { AuditionSource } from './library-audio-audition.js';
 import { decodeSourcePeaks } from './timeline-media-cache.js';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   derivePackedWaveformCardPreview,
   type WaveformPeakSourceRequest,
@@ -15,6 +15,26 @@ type Failure =
   'invalid' | 'cancelled' | 'stale' | 'missing' | 'unsupported' | 'unavailable' | 'busy';
 type Outcome = { kind: 'ready' | 'silent'; preview: Preview } | { kind: Failure };
 const scheduler = new WaveformPendingScheduler<Outcome>(2, 256);
+
+// Symbol owners distinguish independent library lifetimes even when their logical
+// source keys coincide. Weak keys do not retain closed panels. Older engines (or
+// registered symbols) fall back to per-view isolation.
+const ownerIds = new WeakMap<object, number>();
+let nextOwnerId = 0;
+function waveformOwnerId(owner: symbol, fallback: number): number {
+  try {
+    const key = owner as unknown as object;
+    let id = ownerIds.get(key);
+    if (id === undefined) {
+      id = ++nextOwnerId;
+      ownerIds.set(key, id);
+    }
+    return id;
+  } catch {
+    return fallback;
+  }
+}
+
 function previewKind(preview: Preview): 'ready' | 'silent' | 'unavailable' {
   const samples = preview
     .flat()
@@ -132,7 +152,12 @@ function WitnessedWaveform({
 }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const pixelRatio = useDevicePixelRatio();
-  const key = JSON.stringify([source, expectedHash, original?.key]);
+  const fallbackOwner = useMemo(
+    () => ({ owner: original?.owner, id: ++nextOwnerId }),
+    [original?.owner],
+  );
+  const ownerId = original ? waveformOwnerId(original.owner, fallbackOwner.id) : undefined;
+  const key = JSON.stringify([source, expectedHash, original?.key, ownerId]);
   const reader = useRef(original?.readOriginal);
   useEffect(() => {
     reader.current = original?.readOriginal;
@@ -178,6 +203,7 @@ function WitnessedWaveform({
             // A stale or missing desktop source must never fall back to another generation.
             if (readOriginal && (!result || result.kind === 'unsupported')) {
               const blob = await readOriginal(signal);
+              if (signal.aborted) return { kind: 'cancelled' } as const;
               const preview = await decodeSourcePeaks(blob, true, signal);
               if (signal.aborted) return { kind: 'cancelled' } as const;
               if (!preview) return { kind: 'unsupported' } as const;

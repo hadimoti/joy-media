@@ -485,3 +485,126 @@ it('reallocates the canvas on resolution changes without a resize and removes li
     vi.unstubAllGlobals();
   }
 });
+
+it.each([
+  ['local symbols', Symbol('old'), Symbol('new')],
+  ['registered symbols', Symbol.for('waveform-test-old'), Symbol.for('waveform-test-new')],
+])(
+  'retires an old fallback owner with %s when the source key is unchanged',
+  async (_label, oldOwner, nextOwner) => {
+    vi.stubGlobal('IntersectionObserver', undefined);
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
+    api.decode.mockReset().mockResolvedValue([[{ min: -0.5, max: 0.5 }]]);
+    let finishOld!: (blob: Blob) => void;
+    let oldSignal!: AbortSignal;
+    const old = {
+      owner: oldOwner,
+      key: 'same',
+      resolve: vi.fn(),
+      readOriginal: vi.fn((signal: AbortSignal) => {
+        oldSignal = signal;
+        return new Promise<Blob>((resolve) => {
+          finishOld = resolve;
+        });
+      }),
+    };
+    const next = {
+      owner: nextOwner,
+      key: 'same',
+      resolve: vi.fn(),
+      readOriginal: vi.fn(async () => new Blob(['new'])),
+    };
+    const node = document.createElement('div');
+    document.body.append(node);
+    const root = createRoot(node);
+    try {
+      await act(async () => {
+        root.render(
+          <LibraryWaveform libraryWitness={undefined} assetId="a" original={old} playing={false} />,
+        );
+        await Promise.resolve();
+      });
+      expect(old.readOriginal).toHaveBeenCalledOnce();
+      await act(async () => {
+        root.render(
+          <LibraryWaveform
+            libraryWitness={undefined}
+            assetId="a"
+            original={next}
+            playing={false}
+          />,
+        );
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+      expect(oldSignal.aborted).toBe(true);
+      expect(next.readOriginal).toHaveBeenCalledOnce();
+      expect(node.querySelector('canvas')?.dataset.waveformState).toBe('ready');
+      await act(async () => {
+        finishOld(new Blob(['old']));
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+      expect(api.decode).toHaveBeenCalledOnce();
+      expect(node.querySelector('canvas')?.dataset.waveformState).toBe('ready');
+    } finally {
+      await act(async () => root.unmount());
+      node.remove();
+      vi.restoreAllMocks();
+      vi.unstubAllGlobals();
+    }
+  },
+);
+
+it('coalesces original reads for consumers owned by the same panel', async () => {
+  vi.stubGlobal('IntersectionObserver', undefined);
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
+  api.decode.mockReset().mockResolvedValue([[{ min: -1, max: 1 }]]);
+  let finish!: (blob: Blob) => void;
+  const original = {
+    owner: Symbol(),
+    key: 'shared-fallback',
+    resolve: vi.fn(),
+    readOriginal: vi.fn(
+      () =>
+        new Promise<Blob>((resolve) => {
+          finish = resolve;
+        }),
+    ),
+  };
+  const node = document.createElement('div');
+  document.body.append(node);
+  const root = createRoot(node);
+  try {
+    await act(async () => {
+      root.render(
+        <>
+          <LibraryWaveform
+            libraryWitness={undefined}
+            assetId="a"
+            original={original}
+            playing={false}
+          />
+          <LibraryWaveform
+            libraryWitness={undefined}
+            assetId="a"
+            original={original}
+            playing={false}
+          />
+        </>,
+      );
+      await Promise.resolve();
+    });
+    expect(original.readOriginal).toHaveBeenCalledOnce();
+    await act(async () => {
+      finish(new Blob(['audio']));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(
+      [...node.querySelectorAll('canvas')].map((canvas) => canvas.dataset.waveformState),
+    ).toEqual(['ready', 'ready']);
+  } finally {
+    await act(async () => root.unmount());
+    node.remove();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  }
+});

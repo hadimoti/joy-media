@@ -10,18 +10,29 @@ import { projectedTimeRemapOffsetUs } from './timeline-nested-playback.js';
 
 export const MAX_TIMELINE_WAVEFORM_BARS = 512;
 
+/** Exact integer source boundary to bin index; BigInt is needed only for large products. */
+function sourceBucketBoundary(
+  timeUs: number,
+  durationUs: number,
+  bins: number,
+  roundUp: boolean,
+): number {
+  const product = timeUs * bins;
+  if (Number.isSafeInteger(product)) {
+    const remainder = product % durationUs;
+    return (product - remainder) / durationUs + (roundUp && remainder !== 0 ? 1 : 0);
+  }
+  const numerator = BigInt(timeUs) * BigInt(bins);
+  const denominator = BigInt(durationUs);
+  const quotient = numerator / denominator;
+  return Number(quotient + (roundUp && numerator % denominator !== 0n ? 1n : 0n));
+}
+
 /** Aggregate every source bucket intersecting each displayed output interval. */
 export function aggregateTimelineWaveform(
   peaks: readonly WaveformBucket[],
   sourceDurationUs: number | undefined,
-  media:
-    | {
-        readonly sourceInUs: number;
-        readonly durationUs: number;
-        readonly playbackRate?: number;
-        readonly reversed?: boolean;
-      }
-    | undefined,
+  media: Omit<TimelineElementMediaSource, 'assetId'> | undefined,
   count: number,
 ): readonly (WaveformBucket | undefined)[] | undefined {
   if (
@@ -32,22 +43,55 @@ export function aggregateTimelineWaveform(
   )
     return undefined;
   const known =
-    sourceDurationUs !== undefined && Number.isFinite(sourceDurationUs) && sourceDurationUs > 0;
-  // A media placement cannot be mapped to source bins without a measured source duration.
+    sourceDurationUs !== undefined &&
+    Number.isSafeInteger(sourceDurationUs) &&
+    sourceDurationUs > 0;
   if (media !== undefined && !known) return undefined;
   const duration = known ? sourceDurationUs : peaks.length;
-  const start = known && media ? media.sourceInUs : 0;
-  const span = known && media ? media.durationUs * (media.playbackRate ?? 1) : duration;
-  if (!Number.isFinite(start) || !Number.isFinite(span) || span <= 0) return undefined;
-  const direction = known && media?.reversed ? -1 : 1;
+  if (
+    media !== undefined &&
+    (!Number.isSafeInteger(media.durationUs) ||
+      media.durationUs < 1 ||
+      !Number.isSafeInteger(media.sourceInUs) ||
+      media.sourceInUs < 0 ||
+      (media.mappingClip !== undefined && media.mappingClip.durationUs !== media.durationUs))
+  )
+    return undefined;
+  const remap = media?.mappingClip === undefined ? media?.timeRemap : media.mappingClip.timeRemap;
+  if (media !== undefined && remap !== undefined)
+    return mapRemappedWaveformPeaks(peaks, duration, remap, media.durationUs, count, media);
   return Array.from({ length: count }, (_, bar) => {
-    const a = start + (direction * span * bar) / count;
-    const b = start + (direction * span * (bar + 1)) / count;
-    const lo = Math.max(0, Math.min(a, b));
-    const hi = Math.min(duration, Math.max(a, b));
+    let lo: number, hi: number;
+    if (media === undefined) {
+      lo = (duration * bar) / count;
+      hi = (duration * (bar + 1)) / count;
+    } else {
+      // Match the remapped path: each integer output instant belongs to exactly
+      // one half-open bar. Quotient/remainder avoids unsafe duration * bar.
+      const whole = Math.floor(media.durationUs / count);
+      const remainder = media.durationUs % count;
+      const boundary = (index: number) => whole * index + Math.ceil((remainder * index) / count);
+      const first = boundary(bar);
+      const after = boundary(bar + 1);
+      if (first === after) return undefined;
+      const last = after - 1;
+      const a = sampleTimelineMediaSource(media, first);
+      const b = sampleTimelineMediaSource(media, last);
+      if (!Number.isSafeInteger(a) || !Number.isSafeInteger(b)) return undefined;
+      lo = Math.min(a, b);
+      hi = Math.max(a, b) + 1;
+    }
+    lo = Math.max(0, lo);
+    hi = Math.min(duration, hi);
     if (hi <= lo) return undefined;
-    const first = Math.max(0, Math.floor((lo * peaks.length) / duration));
-    const after = Math.min(peaks.length, Math.ceil((hi * peaks.length) / duration));
+    const first =
+      media === undefined
+        ? Math.floor((bar * peaks.length) / count)
+        : sourceBucketBoundary(lo, duration, peaks.length, false);
+    const after =
+      media === undefined
+        ? Math.ceil(((bar + 1) * peaks.length) / count)
+        : sourceBucketBoundary(hi, duration, peaks.length, true);
     let min = Infinity,
       max = -Infinity;
     for (let i = first; i < after; i++) {
@@ -130,7 +174,7 @@ export function mapRemappedWaveformPeaks(
   remap: TimeRemapV2,
   durationUs: number,
   count: number,
-  media?: TimelineElementMediaSource,
+  media?: Omit<TimelineElementMediaSource, 'assetId'>,
 ): readonly (WaveformBucket | undefined)[] | undefined {
   if (
     sourceDurationUs === undefined ||
