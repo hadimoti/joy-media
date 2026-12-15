@@ -134,6 +134,19 @@ export function reconcileSourceControls(rows, states) {
   return { sourceCandidates, runtimeControls: controls };
 }
 
+// These catalog entries explicitly feed buildClipContextMenu. The other
+// timeline registrations must not borrow a same-named toolbar operation.
+export const TIMELINE_CLIP_COMMAND_LABELS = Object.freeze({
+  'tool.split': 'Split at playhead',
+  'clip.copy': 'Copy clip',
+  'clip.cut': 'Cut clip',
+  'clip.duplicate': 'Duplicate',
+  'clip.delete': 'Ripple delete',
+  'clip.freezeFrame': 'Freeze frame at playhead',
+  'clip.reverse': 'Reverse clip',
+  'clip.setRate': 'Set playback rate…',
+});
+
 export function isSourceAction(registration, row, trace, variant) {
   if (
     row?.kind !== 'jsx' ||
@@ -155,6 +168,15 @@ export function isSourceAction(registration, row, trace, variant) {
       ? 'Joy Code'
       : registration.menu?.replace(/^./u, (initial) => initial.toUpperCase());
   switch (registration.category) {
+    case 'timeline-command':
+      return (
+        row.path === 'apps/editor-web/src/TimelineContextMenu.tsx' &&
+        row.iterators?.includes('menu.items.map') === true &&
+        trace.handler === 'onClick' &&
+        trace.role === 'menuitem' &&
+        typeof trace.timelineContextLabel === 'string' &&
+        trace.timelineContextLabel === TIMELINE_CLIP_COMMAND_LABELS[registration.target]
+      );
     case 'workspace-preset':
       return (
         row.path === 'apps/editor-web/src/WorkspaceSwitcher.tsx' &&

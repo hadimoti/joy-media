@@ -11,6 +11,39 @@ import {
   sourceInventoryDigest,
 } from './control-dispositions.mjs';
 
+test('timeline command evidence identifies a trusted clip context leaf and exact routed label', () => {
+  const path = 'apps/editor-web/src/TimelineContextMenu.tsx';
+  const code = readFileSync(new URL(`../../../${path}`, import.meta.url), 'utf8');
+  const [row] = inspectSource(path, code).filter(
+    ({ props, iterators }) => props?.role === '"menuitem"' && iterators?.includes('menu.items.map'),
+  );
+  const trace = {
+    trusted: true,
+    source: row.id,
+    domSource: row.id,
+    handler: 'onClick',
+    role: 'menuitem',
+    timelineContextLabel: 'Split at playhead',
+  };
+  assert.equal(
+    isSourceAction({ category: 'timeline-command', target: 'tool.split' }, row, trace),
+    true,
+  );
+  for (const [target, change] of [
+    ['tool.split', { timelineContextLabel: 'Split tool (razor)' }],
+    ['clip.delete', {}],
+    ['tool.split', { role: 'button' }],
+    ['tool.split', { domSource: 'different-source' }],
+    ['tool.split', { trusted: false }],
+    ['zoom.in', { timelineContextLabel: 'Zoom in' }],
+  ]) {
+    assert.equal(
+      isSourceAction({ category: 'timeline-command', target }, row, { ...trace, ...change }),
+      false,
+    );
+  }
+});
+
 test('workspace preset evidence requires the correct trusted mapped radio handler', () => {
   const path = 'apps/editor-web/src/WorkspaceSwitcher.tsx';
   const code = readFileSync(new URL(`../../../${path}`, import.meta.url), 'utf8');

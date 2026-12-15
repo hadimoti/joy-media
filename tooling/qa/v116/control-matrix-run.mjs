@@ -3,11 +3,12 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { chromium, expect } from '@playwright/test';
-import { newProject } from '../live/steps.mjs';
+import { newProject, openMenu as openAppMenu } from '../live/steps.mjs';
 import { domInventory } from './reproductions.mjs';
 import { inventory } from './inventory.mjs';
-import { isSourceAction } from './control-source-evidence.mjs';
+import { isSourceAction, TIMELINE_CLIP_COMMAND_LABELS } from './control-source-evidence.mjs';
 import { sourceInventoryDigest } from './control-dispositions.mjs';
 
 const [origin, catalogPath, outputPath] = process.argv.slice(2);
@@ -81,8 +82,9 @@ const openControlPage = async () => {
         ) {
           const menu = node.closest('.app-menubar .app-menu');
           const menuTrigger = menu?.querySelector('.app-menu-trigger');
-          const hubClass = [...(node.closest('.feature-hub')?.classList ?? [])]
-            .find((name) => name.startsWith('feature-hub--'));
+          const hubClass = [...(node.closest('.feature-hub')?.classList ?? [])].find((name) =>
+            name.startsWith('feature-hub--'),
+          );
           window.__joyControlTrace.push({
             source,
             domSource: node.getAttribute('data-joy-qa-source'),
@@ -90,7 +92,8 @@ const openControlPage = async () => {
             trusted: true,
             role: node.getAttribute('role'),
             menu: menuTrigger?.textContent?.trim(),
-            menuRole: menuTrigger === node ? 'trigger' : node.matches('.app-menu-item') ? 'item' : null,
+            menuRole:
+              menuTrigger === node ? 'trigger' : node.matches('.app-menu-item') ? 'item' : null,
             hub: hubClass?.slice('feature-hub--'.length),
             name: (
               node.getAttribute('aria-label') ??
@@ -101,6 +104,12 @@ const openControlPage = async () => {
               .trim()
               .slice(0, 100),
             feature: node.getAttribute('data-feature-tool'),
+            timelineClipId: node.matches('.timeline-clip[data-clip-id]')
+              ? node.getAttribute('data-clip-id')
+              : undefined,
+            timelineContextLabel: node.closest('.timeline-context-menu')
+              ? node.querySelector('.timeline-context-label')?.textContent?.trim()
+              : undefined,
             workspacePresetLabel: node.closest('.workspace-switcher-menu')
               ? node.querySelector('strong')?.textContent?.trim()
               : undefined,
@@ -151,9 +160,19 @@ try {
     if (await shortcuts().isVisible())
       await shortcuts().getByRole('button', { name: 'Close shortcuts', exact: true }).click();
   };
-  const verify = async ({
-    action, state, input, variant = 'default', expected, prepare, casePage = page, recover = reset,
-  }, perform) => {
+  const verify = async (
+    {
+      action,
+      state,
+      input,
+      variant = 'default',
+      expected,
+      prepare,
+      casePage = page,
+      recover = reset,
+    },
+    perform,
+  ) => {
     assert(map.has(action), `Missing registered action ${action}`);
     const id = `${action}@${state}/${input}/${variant}`;
     const started = performance.now();
@@ -168,10 +187,11 @@ try {
       sourceRefs: registration.sourceRef ? [registration.sourceRef] : [],
     };
     run.expected.push(planned);
-    const beginWitness = () => casePage.evaluate(() => {
-      window.__joyControlTrace.length = 0;
-      return window.__joyControlDocument;
-    });
+    const beginWitness = () =>
+      casePage.evaluate(() => {
+        window.__joyControlTrace.length = 0;
+        return window.__joyControlDocument;
+      });
     const documentId = await beginWitness();
     let prepared = prepare === undefined;
     let observed;
@@ -209,6 +229,21 @@ try {
         );
       if (registration.category === 'workspace-preset')
         assert(witnessed.length > 0, `Missing trusted Workspace preset witness for ${action}`);
+      if (registration.category === 'timeline-command') {
+        const opened = witnesses.findIndex(
+          (entry) =>
+            entry.trusted &&
+            entry.handler === 'onContextMenu' &&
+            entry.domSource === entry.source &&
+            entry.timelineClipId === planned.expected.targetClip &&
+            staticRows.get(entry.source)?.path === 'apps/editor-web/src/TimelinePanel.tsx',
+        );
+        assert(
+          opened >= 0 &&
+            witnesses.slice(opened + 1).some(({ match }) => match === 'semantic-action'),
+          `Missing trusted clip context opener and command witness for ${action}`,
+        );
+      }
       planned.sourceRefs = witnessed;
       run.observations.push({
         id,
@@ -219,7 +254,9 @@ try {
         elapsedMs: performance.now() - started,
       });
     } catch (error) {
-      const currentDocument = await casePage.evaluate(() => window.__joyControlDocument).catch(() => undefined);
+      const currentDocument = await casePage
+        .evaluate(() => window.__joyControlDocument)
+        .catch(() => undefined);
       const reloaded = currentDocument !== documentId;
       if (prepare !== undefined && !run.states.some(({ id: captured }) => captured === state)) {
         const reason = 'Required before-state could not be established';
@@ -276,7 +313,10 @@ try {
     if (!(await drawer.isVisible())) await scale.click();
   };
   const monitorCheck = (target, input, expected, perform) =>
-    verify({ action: `monitor-control/${target}`, state: 'empty-editor', input, expected }, perform);
+    verify(
+      { action: `monitor-control/${target}`, state: 'empty-editor', input, expected },
+      perform,
+    );
   await monitorCheck('scale', 'pointer', { opened: true }, async () => {
     await scale.click();
     await remember('monitor-scale-drawer');
@@ -291,7 +331,10 @@ try {
     await openScale();
     await drawer.getByRole('button', { name: 'Zoom 100%', exact: true }).click();
     await expect(stage).toHaveAttribute('data-monitor-zoom', '1');
-    return { zoom: await stage.getAttribute('data-monitor-zoom'), closed: !(await drawer.isVisible()) };
+    return {
+      zoom: await stage.getAttribute('data-monitor-zoom'),
+      closed: !(await drawer.isVisible()),
+    };
   });
   await monitorCheck('zoom-percent', 'keyboard', { zoom: '1.75' }, async () => {
     await openScale();
@@ -1697,6 +1740,202 @@ try {
     }
   } finally {
     await workspacePage.context().close();
+  }
+
+  // Use the unmodified reference fixture in a separate browser profile. Read
+  // browser-persisted transactions with the editor's recovery adapter.
+  const clipPage = await openControlPage();
+  try {
+    await clipPage.goto(`${origin}/`, { waitUntil: 'load', timeout: 20_000 });
+    const persistenceUrl = `/@fs/${resolve(import.meta.dirname, '../../../packages/project-persistence/dist/browser.js').replaceAll('\\', '/')}`;
+    const readClipState = () =>
+      clipPage.evaluate(async (persistence) => {
+        const { BrowserProjectStore, LocalProjectPersistence } = await import(persistence);
+        const { TIMELINE_PROJECT_LOG_KEY, timelineAdapter } =
+          await import('/src/editor-session.ts');
+        const { getTimelineClipClipboard } = await import('/src/timeline-clip-clipboard.ts');
+        const readOnly = {
+          getItem: (key) => window.localStorage.getItem(key),
+          setItem: () => {
+            throw new Error('Clip witness may not write project storage');
+          },
+        };
+        const store = new BrowserProjectStore(readOnly, TIMELINE_PROJECT_LOG_KEY, true);
+        const saved = new LocalProjectPersistence(store, timelineAdapter).recover(
+          'golden-social-edit',
+        );
+        if (saved.recoveredWithWarnings) throw new Error(saved.warnings.join('; '));
+        return {
+          timeline: saved.project,
+          revision: saved.revision,
+          clipboard: getTimelineClipClipboard()?.items ?? [],
+        };
+      }, persistenceUrl);
+    const timelineMenu = clipPage.locator('.timeline-context-menu[role="menu"]');
+
+    const timecode = clipPage.getByRole('textbox', { name: 'Timecode', exact: true });
+    const playhead = clipPage.getByRole('slider', { name: 'Playhead', exact: true });
+    const clipsOnSourceTrack = ({ timeline }) =>
+      timeline.compositions[timeline.rootCompositionId].tracks.find(({ id }) => id === 'track-0')
+        .clips;
+    const findClip = (state, id = 'intro') =>
+      clipsOnSourceTrack(state).find((clip) => clip.id === id);
+    const added = (before, after) =>
+      clipsOnSourceTrack(after).filter((clip) => !findClip(before, clip.id));
+    const changeHistory = async (direction) => {
+      await openAppMenu(clipPage, 'Edit');
+      await clipPage.getByRole('menuitem', { name: new RegExp(`^${direction}\\b`, 'u') }).click();
+    };
+    const outcomeChecks = {
+      'clip.copy': (before, after) =>
+        before.clipboard.length === 0 &&
+        after.clipboard.length === 1 &&
+        before.revision === after.revision &&
+        isDeepStrictEqual(before.timeline, after.timeline) &&
+        isDeepStrictEqual(after.clipboard[0].clip, findClip(before)),
+      'clip.cut': (before, after) =>
+        findClip(after) === undefined &&
+        findClip(after, 'product')?.startUs === findClip(before, 'product').startUs &&
+        after.clipboard.length === 1 &&
+        after.clipboard[0].cutSourceLane !== undefined &&
+        isDeepStrictEqual(after.clipboard[0].clip, findClip(before)),
+      'tool.split': (before, after) => {
+        const created = added(before, after);
+        return (
+          created.length === 1 &&
+          findClip(after)?.durationUs === 2_000_000 &&
+          created[0].startUs === 2_000_000 &&
+          created[0].durationUs === 8_000_000 &&
+          created[0].assetId === findClip(before).assetId
+        );
+      },
+      'clip.duplicate': (before, after) => {
+        const created = added(before, after);
+        const original = findClip(before);
+        return (
+          created.length === 1 &&
+          isDeepStrictEqual(findClip(after), original) &&
+          created[0].assetId === original.assetId &&
+          created[0].durationUs === original.durationUs &&
+          created[0].startUs >= original.startUs + original.durationUs
+        );
+      },
+      'clip.delete': (before, after) =>
+        findClip(after) === undefined &&
+        findClip(after, 'product')?.startUs ===
+          findClip(before, 'product').startUs - findClip(before).durationUs,
+      'clip.freezeFrame': (before, after) => {
+        const original = findClip(before);
+        const held = added(before, after).find(({ playbackRate }) => playbackRate === 0);
+        return (
+          held?.startUs === 2_000_000 &&
+          held.durationUs === 1_000_000 &&
+          held.sourceInUs === original.sourceInUs + 2_000_000 &&
+          held.assetId === original.assetId &&
+          findClip(after, 'product').startUs ===
+            findClip(before, 'product').startUs + held.durationUs
+        );
+      },
+      'clip.reverse': (before, after) =>
+        findClip(before).reversed !== true && findClip(after)?.reversed === true,
+      'clip.setRate': (before, after, targetClip) => {
+        const original = findClip(before, targetClip);
+        const changed = findClip(after, targetClip);
+        return (
+          (original.playbackRate ?? 1) === 1 &&
+          changed?.playbackRate === 0.5 &&
+          changed.startUs === original.startUs &&
+          changed.sourceInUs === original.sourceInUs &&
+          changed.durationUs === original.durationUs * 2
+        );
+      },
+    };
+    let reference;
+    for (const [command, checkOutcome] of Object.entries(outcomeChecks)) {
+      const mutates = command !== 'clip.copy';
+      // Slowing a clip doubles its occupied range, so use the last clip.
+      const targetClip = command === 'clip.setRate' ? 'outro' : 'intro';
+      const target = clipPage.locator(`.timeline-clip[data-clip-id="${targetClip}"]`);
+      const expected = {
+        targetClip,
+        changedDocument: mutates,
+        commandEffect: true,
+        ...(mutates ? { undoRestored: true, redoRestored: true, finalRestored: true } : {}),
+      };
+      let before;
+      await verify(
+        {
+          action: `timeline-command/${command}`,
+          state: `clip-command-${command.replace('.', '-')}`,
+          input: mutates ? 'pointer-and-undo' : 'pointer',
+          variant: mutates ? 'context-menu-undo-redo' : 'context-menu-copy',
+          expected,
+          casePage: clipPage,
+          recover: async () => {
+            if (await timelineMenu.isVisible()) await clipPage.keyboard.press('Escape');
+          },
+          prepare: async () => {
+            if (reference === undefined) {
+              await clipPage.getByRole('button', { name: /^Local editor project,/u }).click();
+              await expect(target).toBeVisible();
+              reference = (await readClipState()).timeline;
+            }
+            await target.click();
+            await expect(target).toHaveAttribute('aria-pressed', 'true');
+            await timecode.fill('00:00:02:00');
+            await timecode.press('Enter');
+            await expect(playhead).toHaveAttribute('aria-valuenow', '2000000');
+            before = await readClipState();
+            assert.deepEqual(
+              before.timeline,
+              reference,
+              'Restore the fixture before the next case',
+            );
+          },
+        },
+        async () => {
+          const provenance = { before };
+          try {
+            await target.click({ button: 'right' });
+            await expect(timelineMenu).toBeVisible();
+            await timelineMenu
+              .getByRole('menuitem')
+              .filter({
+                has: clipPage.getByText(TIMELINE_CLIP_COMMAND_LABELS[command], { exact: true }),
+              })
+              .click();
+            await expect(timelineMenu).toBeHidden();
+            const after = await readClipState();
+            provenance.after = after;
+            const observed = {
+              targetClip,
+              changedDocument:
+                after.revision > before.revision &&
+                !isDeepStrictEqual(after.timeline, before.timeline),
+              commandEffect: checkOutcome(before, after, targetClip),
+            };
+            if (mutates && after.revision > before.revision) {
+              await changeHistory('Undo');
+              provenance.undo = await readClipState();
+              await changeHistory('Redo');
+              provenance.redo = await readClipState();
+              await changeHistory('Undo');
+              provenance.final = await readClipState();
+              Object.assign(observed, {
+                undoRestored: isDeepStrictEqual(provenance.undo.timeline, before.timeline),
+                redoRestored: isDeepStrictEqual(provenance.redo.timeline, after.timeline),
+                finalRestored: isDeepStrictEqual(provenance.final.timeline, before.timeline),
+              });
+            }
+            return observed;
+          } finally {
+            write(`clip-command-${command.replace('.', '-')}-readback`, provenance);
+          }
+        },
+      );
+    }
+  } finally {
+    await clipPage.context().close();
   }
 
   run.finished = true;
