@@ -823,6 +823,7 @@ import {
 } from './preview-media-seek.js';
 import { timelineEffectiveDurationUs } from './timeline-layout.js';
 import { prepareInspectorCurve, restoreInspectorConstant } from './inspector-speed-curve.js';
+import { replaceSavedCurveSource } from './replace-saved-curve-source.js';
 import {
   flattenRootTimelineVideoClips,
   isPlayablePreviewVideo,
@@ -6934,77 +6935,26 @@ function EditorWorkspace({
     signal: AbortSignal,
     isCurrent: () => boolean,
   ) => {
-    const visual = session.visualProject;
-    const timeline = session.timelineProject;
-    const revision = nativeSave?.readConfirmedRevision();
-    const history = session.historyCursorSequence;
-    if (!revision || !nativeSave?.matchesSavedDraft)
+    if (!nativeSave?.matchesSavedDraft)
       throw new Error('Save the project in its folder before replacing a speed curve source.');
-    const assertCurrent = () => {
-      signal.throwIfAborted();
-      const owner = trimOwnerRef.current;
-      if (
-        !isCurrent() ||
-        owner.session !== session ||
-        owner.projectId !== projectId ||
-        nativeSave.readConfirmedRevision() !== revision ||
-        history !== session.historyCursorSequence ||
-        visual !== session.visualProject ||
-        timeline !== session.timelineProject ||
-        activeTimelineInstancePathRef.current.length !== 0 ||
-        latestImportPlacementRef.current.timelineTrackFlags.some(
-          (row) => row.id === trackId && row.locked,
-        ) ||
-        timeline.linkGroups?.some(
-          (group) =>
-            group.compositionId === timeline.rootCompositionId && group.clipIds.includes(clip.id),
-        )
-      )
-        throw new Error('The saved project or target clip changed.');
-    };
-    const resolver = mediaResolver.forkForProject(visual, undefined, revision);
-    try {
-      assertCurrent();
-      const { prepareAuthoredCurveSourceReplacement } = await import('./inspector-speed-curve.js');
-      const transaction = prepareAuthoredCurveSourceReplacement(
-        visual,
-        timeline.rootCompositionId,
-        trackId,
-        clip,
-        assetId,
-      );
-      if (
-        !(await nativeSave.matchesSavedDraft(revision, () =>
-          readCompleteEditorSessionBundle(session),
-        ))
-      )
-        throw new Error('Wait for the project to finish saving.');
-      assertCurrent();
-      const [old, replacement] = await Promise.all([
-        resolver.loadExportOriginalBlob(clip.assetId, signal),
-        resolver.loadExportOriginalBlob(assetId, signal),
-      ]);
-      assertCurrent();
-      const { assertEquivalentSpeedSourceTiming } = await import('./speed-source-clocks.js');
-      await assertEquivalentSpeedSourceTiming(
-        old,
-        replacement,
-        clip.speedCurve!,
-        signal,
-        clip.speedCurve!.placement.source.mediaDurationUs,
-      );
-      if (
-        !(await nativeSave.matchesSavedDraft(revision, () =>
-          readCompleteEditorSessionBundle(session),
-        ))
-      )
-        throw new Error('The saved project changed before replacement.');
-      await resolver.assertExportOriginalsCurrent(signal);
-      assertCurrent();
-      dispatchTimeline(transaction);
-    } finally {
-      resolver.clear();
-    }
+    await replaceSavedCurveSource({
+      session,
+      projectId,
+      trackId,
+      clip,
+      assetId,
+      signal,
+      isCurrent,
+      readRevision: () => nativeSave.readConfirmedRevision(),
+      matchesSavedDraft: (revision) =>
+        nativeSave.matchesSavedDraft!(revision, () => readCompleteEditorSessionBundle(session)),
+      owner: () => trimOwnerRef.current,
+      instancePath: () => activeTimelineInstancePathRef.current,
+      trackLocked: (id) =>
+        latestImportPlacementRef.current.timelineTrackFlags.some((row) => row.id === id && row.locked),
+      forkResolver: (visual, revision) => mediaResolver.forkForProject(visual, undefined, revision),
+      dispatch: dispatchTimeline,
+    });
   };
 
   const applyOriginalImageFit = useCallback(
