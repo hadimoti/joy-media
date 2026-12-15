@@ -226,21 +226,68 @@ function splitParent(
   return original;
 }
 
+// A child can be reused with different offsets. Only a window containing both
+// partners and the cut can supply incoming samples for that occurrence.
+function incomingLeads({ timeline, visual }: SavedMediaTrimView) {
+  const leads = new Map<VideoClip, number>();
+  const transitions = visual?.transitions;
+  if (!transitions?.length) return leads;
+  const path = new Set<string>();
+  const seen = new Set<string>();
+  const visit = (id: string, start: number, end: number) => {
+    const composition = timeline.compositions[id];
+    if (!composition || path.has(id) || start >= end) return;
+    // Repeated placements with the same local window contribute identical bounds.
+    const windowKey = JSON.stringify([id, start, end]);
+    if (seen.has(windowKey)) return;
+    seen.add(windowKey);
+    path.add(id);
+    for (const track of composition.tracks) {
+      const clips = new Map(track.clips.map((clip) => [clip.id, clip]));
+      for (const transition of transitions) {
+        if (transition.trackId !== track.id) continue;
+        const left = clips.get(transition.leftClipId);
+        const right = clips.get(transition.rightClipId);
+        if (
+          left?.kind !== 'video' ||
+          right?.kind !== 'video' ||
+          left.startUs >= end ||
+          left.startUs + left.durationUs <= start ||
+          right.startUs <= start ||
+          right.startUs >= end
+        )
+          continue;
+        const lead = Math.min(transition.durationUs, right.startUs - start);
+        leads.set(right, Math.max(lead, leads.get(right) ?? 0));
+      }
+      for (const clip of track.clips) {
+        if (clip.kind !== 'composition') continue;
+        const from = Math.max(start, clip.startUs);
+        const to = Math.min(end, clip.startUs + clip.durationUs);
+        if (from >= to) continue;
+        visit(
+          clip.compositionId,
+          clip.childOffsetUs + (from - clip.startUs),
+          clip.childOffsetUs + (to - clip.startUs),
+        );
+      }
+    }
+    path.delete(id);
+  };
+  visit(timeline.rootCompositionId, 0, Number.MAX_SAFE_INTEGER);
+  return leads;
+}
+
 /** Find edits which worsen a known source overrun in a paired saved document. */
 export function findSavedMediaOverrun(
   before: SavedMediaTrimView,
   after: SavedMediaTrimView,
 ): { readonly compositionId: string; readonly clipId: string } | undefined {
-  const incomingLeads = (view: SavedMediaTrimView) => {
-    const leads = new Map<string, number>();
-    for (const { rightClipId, durationUs } of view.visual?.transitions ?? []) {
-      leads.set(rightClipId, Math.max(durationUs, leads.get(rightClipId) ?? 0));
-    }
-    return leads;
-  };
   const beforeLeads = incomingLeads(before);
   const afterLeads =
-    before.visual?.transitions === after.visual?.transitions ? beforeLeads : incomingLeads(after);
+    before.timeline === after.timeline && before.visual?.transitions === after.visual?.transitions
+      ? beforeLeads
+      : incomingLeads(after);
   const sampledSpan = (clip: VideoClip, leadUs: number): readonly [number, number] => {
     const first = sourceTimeAtVideoClipTime(clip, clip.startUs);
     const last = sourceTimeAtVideoClipTime(clip, clip.startUs + clip.durationUs - 1);
@@ -272,10 +319,8 @@ export function findSavedMediaOverrun(
       for (const clip of track.clips) {
         if (clip.kind !== 'video') continue;
         const prior = priorClips.get(clip.id);
-        const oldLead =
-          compositionId === before.timeline.rootCompositionId ? (beforeLeads.get(clip.id) ?? 0) : 0;
-        const lead =
-          compositionId === after.timeline.rootCompositionId ? (afterLeads.get(clip.id) ?? 0) : 0;
+        const oldLead = prior?.kind === 'video' ? (beforeLeads.get(prior) ?? 0) : 0;
+        const lead = afterLeads.get(clip) ?? 0;
         const maskId = afterMasks?.[clip.id];
         if (typeof maskId === 'string') {
           const mask = after.assets[maskId];

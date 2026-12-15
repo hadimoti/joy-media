@@ -5,7 +5,12 @@ import {
   makeVideoClip,
   withClips,
 } from '@joy-media/test-fixtures';
-import type { SpikeProject } from '@joy-media/project-schema';
+import {
+  readVideoMaskSourceMap,
+  VIDEO_MASK_SOURCE_PLUGIN_KEY,
+  type SpikeProject,
+} from '@joy-media/project-schema';
+import { buildRenderFrameIR } from '@joy-media/visual-object-renderer';
 import {
   exportOccurrenceKey,
   exportTransitionOccurrenceAt,
@@ -15,6 +20,7 @@ import {
   setExportOccurrenceValue,
 } from './export-occurrences.js';
 import { flattenRootTimelineVideoClips } from './timeline-nested-playback.js';
+import { sourceTimeForTransitionSample } from './transition-source-time.js';
 
 const transition = {
   id: 'transition',
@@ -314,5 +320,75 @@ describe('export transition occurrences', () => {
     expect(
       exportTransitionOccurrenceAt(root, transition, [], index, undefined, 4_499_999),
     ).toBeUndefined();
+  });
+});
+
+describe('reverse transition into a masked child', () => {
+  const childDurationUs = 6_000_000;
+  const maskDurationUs = 3_000_000;
+  const maskId = 'short-mask';
+  const base = emptySpikeProject({ durationUs: 12_000_000, frameRate: { num: 30, den: 1 } });
+  const child = {
+    ...withClips(base, 'track-0', [
+      makeVideoClip('left', 0, 4_000_000, { sourceInUs: 0 }),
+      makeVideoClip('right', 4_000_000, 2_000_000, {
+        sourceInUs: 2_499_999,
+        reversed: true,
+      }),
+    ]).compositions.root!,
+    id: 'transition-child',
+    durationUs: childDurationUs,
+  };
+  const root = withClips(base, 'track-0', [
+    makeCompositionClip('clipped-first', 0, 2_250_000, child.id, 3_750_000),
+    makeCompositionClip('full-second', 6_000_000, childDurationUs, child.id),
+  ]);
+  const timeline = { ...root, compositions: { ...root.compositions, [child.id]: child } };
+  const occurrences = indexExportOccurrences(flattenRootTimelineVideoClips(timeline), 'saved-a');
+  const maskSource = readVideoMaskSourceMap({
+    pluginData: { [VIDEO_MASK_SOURCE_PLUGIN_KEY]: { right: maskId } },
+  });
+  const pairAt = (parent: string, timeUs: number) =>
+    exportTransitionOccurrenceAt(timeline, transition, [parent], occurrences, 'saved-a', timeUs);
+
+  it.each([
+    { parent: 'clipped-first', first: 0, cut: 250_000, firstRight: 2_749_999, progress: 0.5 },
+    {
+      parent: 'full-second',
+      first: 9_500_000,
+      cut: 10_000_000,
+      firstRight: 2_999_999,
+      progress: 0,
+    },
+  ])(
+    'requests the correct mask sample and blend phase in $parent',
+    ({ parent, first, cut, firstRight, progress }) => {
+      expect(pairAt(parent, first - 1)).toBeUndefined();
+      const pair = pairAt(parent, first)!;
+      expect(pair.right.compositionPath).toEqual([parent, 'right']);
+      expect(pair.left.compositionPath).toEqual([parent, 'left']);
+      expect(pair.rightStartUs).toBe(cut);
+      expect(maskSource[pair.right.id]).toBe(maskId);
+      expect(sourceTimeForTransitionSample(pair.right, first, pair.transition)).toBe(firstRight);
+      expect(sourceTimeForTransitionSample(pair.right, cut - 1, pair.transition)).toBe(2_500_000);
+      expect(sourceTimeForTransitionSample(pair.right, cut, undefined)).toBe(2_499_999);
+      expect(sourceTimeForTransitionSample(pair.left, cut - 1, pair.transition)).toBe(3_999_999);
+      expect(firstRight).toBeLessThan(maskDurationUs);
+      expect(pairAt(parent, cut)).toBeUndefined();
+
+      const frame = buildRenderFrameIR(timeline.rootCompositionId, first, 1080, 1920, [], {
+        transitions: [pair.transition],
+        clipTimes: new Map([[pair.right.id, { startUs: pair.rightStartUs }]]),
+      });
+      expect(frame.nodes).toMatchObject([
+        { kind: 'transition', leftClipId: 'left', rightClipId: 'right', progress },
+      ]);
+    },
+  );
+
+  it('refuses this simultaneous saved graph at the legacy editor export admission check', () => {
+    expect(() => assertLegacyExportOccurrencesUnambiguous(occurrences)).toThrow(
+      /Reused nested clips cannot yet be exported/u,
+    );
   });
 });

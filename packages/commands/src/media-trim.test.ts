@@ -500,6 +500,101 @@ describe('saved media overruns', () => {
       ).toBeUndefined();
     });
 
+    it('checks a reverse transition into a masked child shared by two occurrences', () => {
+      const reverseHeadUs = 2_499_999;
+      const child = {
+        ...projectWith(left, { ...incoming, sourceInUs: reverseHeadUs }).compositions.root!,
+        id: 'transition-child',
+        durationUs: 6_000_000,
+      };
+      const root = withClips(emptySpikeProject({ durationUs: 12_000_000 }), 'track-0', [
+        {
+          kind: 'composition',
+          id: 'first-occurrence',
+          compositionId: child.id,
+          startUs: 0,
+          durationUs: child.durationUs,
+          childOffsetUs: 0,
+        },
+        {
+          kind: 'composition',
+          id: 'second-occurrence',
+          compositionId: child.id,
+          startUs: child.durationUs,
+          durationUs: child.durationUs,
+          childOffsetUs: 0,
+        },
+      ]);
+      const timeline = { ...root, compositions: { ...root.compositions, [child.id]: child } };
+      expect(validateSpikeProject(timeline)).toEqual([]);
+
+      const mask = { ...withDuration(asset, 3_000_000), id: 'transition-mask' };
+      const assets = {
+        media: asset,
+        'left-media': { ...asset, id: 'left-media' },
+        [mask.id]: mask,
+      };
+      const pluginData = { [VIDEO_MASK_SOURCE_PLUGIN_KEY]: { [incoming.id]: mask.id } };
+      const before = { timeline, assets, visual: { pluginData, transitions: [] } };
+      const withLead = (durationUs: number) => ({
+        ...before,
+        visual: { pluginData, transitions: [{ ...transition, durationUs }] },
+      });
+      const legal = withLead(500_000);
+      expect(findSavedMediaOverrun(before, legal)).toBeUndefined();
+      // The child starts the incoming side at 2,499,999. The first
+      // pre-roll sample at a 500,001us lead hits the exclusive mask end.
+      expect(findSavedMediaOverrun(legal, withLead(500_001))).toEqual({
+        compositionId: child.id,
+        clipId: incoming.id,
+      });
+      // Only the last 500,000us of the lead is visible. Reopening the
+      // earlier window must recheck the same transition and leaf objects.
+      const full = withLead(500_001);
+      const clippedParent = withClips(emptySpikeProject(), 'track-0', [
+        {
+          kind: 'composition',
+          id: 'clipped',
+          compositionId: child.id,
+          startUs: 0,
+          childOffsetUs: 3_500_000,
+          durationUs: 2_500_000,
+        },
+        {
+          kind: 'composition',
+          id: 'ends-at-cut',
+          compositionId: child.id,
+          startUs: 2_500_000,
+          childOffsetUs: 0,
+          durationUs: 4_000_000,
+        },
+      ]);
+      const clipped = {
+        ...full,
+        timeline: {
+          ...clippedParent,
+          compositions: {
+            ...clippedParent.compositions,
+            [child.id]: child,
+          },
+        },
+      };
+      expect(validateSpikeProject(clipped.timeline)).toEqual([]);
+      expect(findSavedMediaOverrun(legal, clipped)).toBeUndefined();
+      expect(findSavedMediaOverrun(clipped, full)).toEqual({
+        compositionId: child.id,
+        clipId: incoming.id,
+      });
+      const otherTrack = {
+        ...full,
+        visual: {
+          pluginData,
+          transitions: [{ ...transition, trackId: 'other', durationUs: 500_001 }],
+        },
+      };
+      expect(findSavedMediaOverrun(legal, otherTrack)).toBeUndefined();
+    });
+
     it('does not apply a root transition to a nested child clip with the same ID', () => {
       const root = projectWith(left, { ...incoming, sourceInUs: 0, reversed: false });
       const child = projectWith({ ...incoming, startUs: 4_000_000 }).compositions.root!;
