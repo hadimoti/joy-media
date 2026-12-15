@@ -217,6 +217,61 @@ afterEach(async () => {
 });
 
 describe('TimelinePanel toolbar and track controls', () => {
+  it('keeps unchanged tool and track color handlers installed across unrelated commits', async () => {
+    const currentProject = emptySpikeProject({ trackCount: 3, durationUs: 10 * SECOND_US });
+    mounted = await mount({ customProject: currentProject });
+    const panel = mounted;
+    const trackId = currentProject.compositions.root!.tracks[1]!.id;
+    const trackTrigger = panel.container.querySelector<HTMLButtonElement>(
+      `.timeline-track-header[data-track-id="${trackId}"] .timeline-track-kind-button`,
+    )!;
+    const stableControls = new Set(
+      panel.container.querySelectorAll<HTMLButtonElement>(
+        '.timeline-track-kind-button, button[aria-label="Select tool"], button[aria-label="Split tool"]',
+      ),
+    );
+    expect(stableControls.size).toBe(5);
+
+    const writes = vi.spyOn(HTMLElement.prototype, 'onclick', 'set');
+    for (const revision of ['revision-b', 'revision-c', 'revision-d']) {
+      await act(async () => panel.setRevision(revision));
+    }
+    const writesToStableControls = writes.mock.contexts.filter((node) =>
+      stableControls.has(node as HTMLButtonElement),
+    );
+    writes.mockRestore();
+    expect(writesToStableControls).toHaveLength(0);
+
+    const select = panel.container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Select tool"]',
+    )!;
+    const split = panel.container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Split tool"]',
+    )!;
+    await click(split);
+    expect(split.getAttribute('aria-pressed')).toBe('true');
+    expect(select.getAttribute('aria-pressed')).toBe('false');
+    await click(select);
+    expect(split.getAttribute('aria-pressed')).toBe('false');
+    expect(select.getAttribute('aria-pressed')).toBe('true');
+
+    await act(async () => {
+      trackTrigger.querySelector('svg')!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    const swatch = document.querySelector<HTMLButtonElement>(
+      '[role="menuitemradio"][aria-label="Forest"]',
+    )!;
+    expect(swatch).not.toBeNull();
+    await click(swatch);
+    expect(panel.dispatch.mock.lastCall?.[0].commands).toEqual([
+      {
+        type: 'timeline.setTrackLabelColor',
+        payload: { compositionId: 'root', trackId, labelColor: 'forest' },
+      },
+    ]);
+    expect(document.activeElement).toBe(trackTrigger);
+  });
+
   it('trims a paired Classic caption with the keyboard and restores it through history', async () => {
     const source = {
       ...INITIAL_EDITOR_PROJECT,

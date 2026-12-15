@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { frameStartUs } from './time.js';
-import { sampleTimeRemap, validateTimeRemap } from './model.js';
+import { createTimeRemapCursor, sampleTimeRemap, validateTimeRemap } from './model.js';
 import {
   MAX_SPEED_CURVE_POINTS,
   MIN_SPEED_CURVE_POINT_SPACING,
@@ -644,6 +644,71 @@ describe('bounded TimeRemapV2 compilation', () => {
       expect(compiled.worstCaseErrorUs).toBeLessThanOrEqual(
         (1_000_000 * ntsc.den) / (4 * ntsc.num),
       );
+    },
+  );
+
+  it.each(['forward', 'reverse'] as const)(
+    'matches binary seeks and sequential cursor on a compiled %s curve with backward jumps',
+    (direction) => {
+      const placement = createSpeedCurvePlacement(
+        curve('smooth'),
+        source(8_192_000, direction),
+        4_096_000,
+      );
+      const { remap } = compileSpeedCurveRemap(placement, {
+        sourceFrameRate: ntsc,
+        audioSampleRate: 48_000,
+      });
+      const cursor = createTimeRemapCursor(remap);
+      const knots = remap.keyframes.flatMap(({ timeUs }) => [
+        Math.max(0, timeUs - 1),
+        timeUs,
+        Math.min(placement.durationUs, timeUs + 1),
+      ]);
+      let state = 0x12345678;
+      const seeks = Array.from({ length: 256 }, () => {
+        state = (Math.imul(state, 1_664_525) + 1_013_904_223) >>> 0;
+        return state % (placement.durationUs + 1);
+      });
+      const forward = [...knots].sort((a, b) => a - b);
+      for (const timeUs of [...forward, ...seeks, ...forward.reverse(), 0, placement.durationUs]) {
+        expect(cursor(timeUs)).toBe(sampleTimeRemap(remap, timeUs));
+      }
+    },
+  );
+
+  it.each([
+    { num: 24_000, den: 1_001 },
+    { num: 30_000, den: 1_001 },
+    { num: 60_000, den: 1_001 },
+  ] as const)(
+    'keeps one-frame compiled endpoints in bounds at $num/$den and both PCM rates',
+    (rate) => {
+      const duration = frameStartUs(1, rate);
+      for (const direction of ['forward', 'reverse'] as const) {
+        const placement = createSpeedCurvePlacement(
+          curve('hold', 1, 1),
+          source(duration, direction, 27),
+          duration,
+        );
+        for (const audioSampleRate of [44_100, 48_000]) {
+          const result = compileSpeedCurveRemap(placement, {
+            sourceFrameRate: rate,
+            audioSampleRate,
+          });
+          const first = direction === 'forward' ? 27 : 27 + duration - 1;
+          const last = direction === 'forward' ? 27 + duration - 1 : 27;
+          expect(sampleTimeRemap(result.remap, 0)).toBe(first);
+          expect(sampleTimeRemap(result.remap, duration - 1)).toBe(last);
+          expect(sampleTimeRemap(result.remap, duration)).toBe(last);
+          expect(
+            result.remap.keyframes.every(
+              (key) => key.sourceTimeUs >= 27 && key.sourceTimeUs < 27 + duration,
+            ),
+          ).toBe(true);
+          expect(result.worstCaseErrorUs).toBeLessThanOrEqual(1_000_000 / audioSampleRate);
+        }
+      }
     },
   );
 

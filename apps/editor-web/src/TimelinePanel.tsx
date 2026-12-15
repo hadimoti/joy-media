@@ -1520,6 +1520,22 @@ export function TimelinePanel({
   const [selectToolActive, setSelectToolActive] = useState(true);
   const [splitToolActive, setSplitToolActive] = useState(false);
   const [editTool, setEditTool] = useState<TimelineEditTool | undefined>(undefined);
+  const handleSelectToolClick = useCallback(() => {
+    setEditTool(undefined);
+    setSelectToolActive((active) => {
+      if (active) return false;
+      setSplitToolActive(false);
+      return true;
+    });
+  }, []);
+  const handleSplitToolClick = useCallback(() => {
+    setEditTool(undefined);
+    setSplitToolActive((active) => {
+      if (active) return false;
+      setSelectToolActive(false);
+      return true;
+    });
+  }, []);
   const toggleEditTool = (tool: TimelineEditTool) => {
     const next = editTool === tool ? undefined : tool;
     setEditTool(next);
@@ -1582,6 +1598,14 @@ export function TimelinePanel({
   >(undefined);
   const [colorMenuTrackId, setColorMenuTrackId] = useState<string | undefined>();
   const colorMenuTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const handleTrackColorClick = useCallback((event: MouseEvent<HTMLButtonElement>) => {
+    event.stopPropagation();
+    const trigger = event.currentTarget;
+    const trackId = trigger.closest<HTMLElement>('.timeline-track-header')?.dataset.trackId;
+    if (trackId === undefined) return;
+    colorMenuTriggerRef.current = trigger;
+    setColorMenuTrackId((current) => (current === trackId ? undefined : trackId));
+  }, []);
   const [marqueeRect, setMarqueeRect] = useState<TimelineRect | undefined>(undefined);
   const marqueeRef = useRef<{
     origin: TimelinePoint;
@@ -4902,14 +4926,7 @@ export function TimelinePanel({
             aria-label="Select tool"
             title="Select tool (V)"
             aria-pressed={selectToolActive}
-            onClick={() => {
-              setEditTool(undefined);
-              setSelectToolActive((active) => {
-                if (active) return false;
-                setSplitToolActive(false);
-                return true;
-              });
-            }}
+            onClick={handleSelectToolClick}
           >
             <SelectIcon />
           </button>
@@ -4920,14 +4937,7 @@ export function TimelinePanel({
             aria-label="Split tool"
             title="Split tool (B)"
             aria-pressed={splitToolActive}
-            onClick={() => {
-              setEditTool(undefined);
-              setSplitToolActive((active) => {
-                if (active) return false;
-                setSelectToolActive(false);
-                return true;
-              });
-            }}
+            onClick={handleSplitToolClick}
           >
             <ScissorsIcon />
           </button>
@@ -5362,13 +5372,7 @@ export function TimelinePanel({
                         aria-description={`Current color: ${trackLabelColor ?? 'default'}`}
                         aria-haspopup="menu"
                         aria-expanded={colorMenuTrackId === track.id}
-                        onClick={(event) => {
-                          event.stopPropagation();
-                          colorMenuTriggerRef.current = event.currentTarget;
-                          setColorMenuTrackId((current) =>
-                            current === track.id ? undefined : track.id,
-                          );
-                        }}
+                        onClick={handleTrackColorClick}
                       >
                         <TimelineTrackKindIcon kind={kind} />
                       </button>

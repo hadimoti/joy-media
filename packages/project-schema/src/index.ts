@@ -81,6 +81,7 @@ export {
 } from './speed-curve.js';
 export type { SpeedCurveCompileOptions, CompiledSpeedCurve } from './speed-curve-remap.js';
 export { compileSpeedCurveRemap, MAX_SPEED_CURVE_REMAP_KEYS } from './speed-curve-remap.js';
+export { previewLegacySpeedCurve, resolveSpeedCurveEdit } from './speed-curve-edit.js';
 
 export type { TimelineTrackDeckRow, TimelineTrackDeckDocument } from './timeline-track-deck.js';
 export { validateTimelineTrackDeckDocument } from './timeline-track-deck.js';
