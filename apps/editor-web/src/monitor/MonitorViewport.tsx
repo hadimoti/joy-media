@@ -365,7 +365,7 @@ export interface MonitorViewportProps {
   readonly readThumbnail?: MonitorThumbnailReader | undefined;
   /** Click and marquee selection with the Select tool (T-M04). */
   readonly selection?: MonitorViewportSelection | undefined;
-  /** The Monitor background selected in View. The default is black. */
+  /** The Monitor background selected in View. The default matches the panel surface. */
   readonly background?: MonitorBackground | undefined;
   /** Hide the hover outline while the Monitor is playing. */
   readonly playing?: boolean | undefined;
@@ -753,7 +753,7 @@ export function MonitorViewport({
       data-monitor-pan-x={Math.round(controller.view.panX)}
       data-monitor-pan-y={Math.round(controller.view.panY)}
       data-monitor-tool={tool}
-      data-monitor-background={background ?? 'black'}
+      data-monitor-background={background ?? 'grey'}
       data-monitor-cursor={cursor}
       style={cursor === 'default' ? undefined : { cursor }}
       onDragOver={onDragOver}

@@ -392,9 +392,11 @@ export async function decodeSourcePeaks(
     signature[3] === 0x43
   ) {
     try {
-      return await decodeBoundedFlacPeaks(blob, separateChannels, signal);
+      const decoded = await decodeBoundedFlacPeaks(blob, separateChannels, signal);
+      if (decoded || signal?.aborted) return decoded;
     } catch {
-      return undefined;
+      if (signal?.aborted) return undefined;
+      // A native decoder rejection can still be handled by the streaming decoder.
     }
   }
   const { ALL_FORMATS, AudioBufferSink, BlobSource, Input } = await import('mediabunny');

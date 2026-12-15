@@ -290,7 +290,7 @@ describe('MonitorViewport interactions', () => {
   it('reports right-clicks as canvas points', () => {
     const onContextMenu = vi.fn();
     const { stage } = mount({ onContextMenu });
-    expect(stage.dataset.monitorBackground).toBe('black');
+    expect(stage.dataset.monitorBackground).toBe('grey');
     const event = new MouseEvent('contextmenu', {
       bubbles: true,
       cancelable: true,

@@ -48,7 +48,7 @@ describe('Monitor View options: defaults and saved values', () => {
       canvasBorder: false,
       pixelGrid: true,
       showPerformanceStats: false,
-      background: 'black',
+      background: 'grey',
       previewAspect: 'none',
       guides: [],
     });
@@ -75,7 +75,7 @@ describe('Monitor View options: defaults and saved values', () => {
   it('saves and restores the background, the preview aspect and the user guides together', () => {
     const store = storage();
     const chosen: MonitorViewOptions = {
-      ...withPreviewAspect(withMonitorBackground(DEFAULT_MONITOR_VIEW_OPTIONS, 'grey'), '4:5'),
+      ...withPreviewAspect(withMonitorBackground(DEFAULT_MONITOR_VIEW_OPTIONS, 'black'), '4:5'),
       guides: [
         { axis: 'x', position: 960 },
         { axis: 'y', position: 540 },
@@ -142,7 +142,7 @@ describe('sanitizeMonitorViewOptions', () => {
     });
     expect(cleaned.titleSafe).toBe(true);
     expect(cleaned.grid).toBe(false);
-    expect(cleaned.background).toBe('black');
+    expect(cleaned.background).toBe('grey');
     expect(cleaned.previewAspect).toBe('none');
     expect(cleaned.guides).toEqual([{ axis: 'x', position: 12 }]);
   });
@@ -161,7 +161,7 @@ describe('switch and choice updates', () => {
     expect(withMonitorSwitch(DEFAULT_MONITOR_VIEW_OPTIONS, 'grid', false)).toBe(
       DEFAULT_MONITOR_VIEW_OPTIONS,
     );
-    expect(withMonitorBackground(DEFAULT_MONITOR_VIEW_OPTIONS, 'black')).toBe(
+    expect(withMonitorBackground(DEFAULT_MONITOR_VIEW_OPTIONS, 'grey')).toBe(
       DEFAULT_MONITOR_VIEW_OPTIONS,
     );
   });
