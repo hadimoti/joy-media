@@ -7,6 +7,7 @@ import {
   type RefObject,
 } from 'react';
 import {
+  agentTargetIdentity,
   useAgentPresenceSnapshot,
   useAgentPresenceStore,
   type AgentPresenceState,
@@ -77,6 +78,10 @@ function nowMs(): number {
     : Date.now();
 }
 
+function diagnosticTargetKey(state: AgentPresenceState, surface: JoyAgentRunTargetSurface): string {
+  return JSON.stringify([surface, agentTargetIdentity(state.targets[0])]);
+}
+
 export function AgentPresenceOverlay({
   store: storeProp,
   rootRef,
@@ -145,6 +150,33 @@ export function AgentPresenceOverlay({
     }
   }, []);
 
+  const discardAnchor = useCallback(
+    (keepStationary = false) => {
+      cancelFlightLoop();
+      const cur = internalsRef.current;
+      cur.fromPoint = undefined;
+      cur.currentPoint = undefined;
+      cur.targetPoint = undefined;
+      setRenderState((prev) => {
+        if (!keepStationary) return HIDDEN_RENDER_STATE;
+        return prev.position === undefined ? prev : { ...prev, position: undefined };
+      });
+    },
+    [cancelFlightLoop],
+  );
+
+  const scheduleHandoff = useCallback(
+    (runId: string, delay: number) => {
+      const cur = internalsRef.current;
+      if (cur.settleTimerId !== undefined) window.clearTimeout(cur.settleTimerId);
+      cur.settleTimerId = window.setTimeout(() => {
+        cur.settleTimerId = undefined;
+        store.completeHandoff(runId);
+      }, delay);
+    },
+    [store],
+  );
+
   useEffect(() => {
     if (typeof window === 'undefined') return undefined;
     setReducedMotion(prefersReducedMotion(window));
@@ -159,7 +191,7 @@ export function AgentPresenceOverlay({
       reason: string,
     ) => {
       if (!snapshot.runId) return;
-      const key = `${snapshot.projectId ?? ''}:${snapshot.runId}:${surface}`;
+      const key = diagnosticTargetKey(snapshot, surface);
       if (internalsRef.current.diagnosedKeys.has(key)) return;
       internalsRef.current.diagnosedKeys.add(key);
       store.recordTargetDiagnostic({
@@ -272,14 +304,9 @@ export function AgentPresenceOverlay({
         position: cur.targetPoint,
         wiggle: ZERO_WIGGLE_TRANSFORM,
       });
-      const expectedRunId = latest.runId;
-      if (cur.settleTimerId !== undefined) window.clearTimeout(cur.settleTimerId);
-      cur.settleTimerId = window.setTimeout(() => {
-        cur.settleTimerId = undefined;
-        store.completeHandoff(expectedRunId);
-      }, AGENT_PRESENCE_TIMING.SETTLE_HIDE_DELAY_MS);
+      scheduleHandoff(latest.runId, AGENT_PRESENCE_TIMING.SETTLE_HIDE_DELAY_MS);
     }
-  }, [store]);
+  }, [scheduleHandoff]);
 
   const startFlightTo = useCallback(
     (surface: JoyAgentRunTargetSurface, destination: Point2D, returning: boolean) => {
@@ -341,6 +368,18 @@ export function AgentPresenceOverlay({
 
     const root = resolveRoot();
     const targetSurface = state.targetSurface ?? 'composer';
+    const activeSampleIsCurrent = () => {
+      // The store can receive a new target before React commits its next render.
+      const live = store.getState();
+      return (
+        live.status === 'active' &&
+        live.projectId === state.projectId &&
+        live.runId === state.runId &&
+        live.revision === state.revision &&
+        live.seq === state.seq
+      );
+    };
+    if (state.status === 'active' && !activeSampleIsCurrent()) return;
 
     // Auto-open hidden/collapsed/overflow target tabs cleanly without stealing focus.
     if (shouldRevealPresenceTarget(state)) {
@@ -362,26 +401,21 @@ export function AgentPresenceOverlay({
           const waitBudgetMs =
             onRevealSurface !== undefined ? AGENT_PRESENCE_TIMING.REVEAL_POLL_TIMEOUT_MS : 48;
           cur.revealTimerId = window.setTimeout(() => {
+            if (!activeSampleIsCurrent()) return;
             cur.revealTimerId = undefined;
-            const latest = latestStateRef.current;
-            if (
-              latest.runId !== state.runId ||
-              latest.projectId !== state.projectId ||
-              latest.status !== 'active'
-            ) {
-              return;
-            }
             const retry = resolveSemanticSurfaceAnchor(resolveRoot(), targetSurface);
             if (!retry.verified) {
-              recordDiagnosticOnce(latest, targetSurface, retry.diagnosticCode, retry.reason);
+              recordDiagnosticOnce(state, targetSurface, retry.diagnosticCode, retry.reason);
             }
           }, waitBudgetMs);
         }
       }
 
       const composerCheck = resolveSemanticSurfaceAnchor(root, 'composer');
-      const stationPoint = composerCheck.verified ? composerCheck.anchor : cur.currentPoint;
-      if (stationPoint) cur.currentPoint = stationPoint;
+      const stationPoint = composerCheck.verified ? composerCheck.anchor : undefined;
+      cur.fromPoint = undefined;
+      cur.currentPoint = stationPoint;
+      cur.targetPoint = stationPoint;
 
       setRenderState({
         visible: true,
@@ -397,11 +431,7 @@ export function AgentPresenceOverlay({
         state.status === 'cancelled' ||
         state.status === 'failed'
       ) {
-        const expectedRunId = state.runId;
-        cur.settleTimerId = window.setTimeout(() => {
-          cur.settleTimerId = undefined;
-          store.completeHandoff(expectedRunId);
-        }, AGENT_PRESENCE_TIMING.REDUCED_MOTION_HOLD_MS);
+        scheduleHandoff(state.runId, AGENT_PRESENCE_TIMING.REDUCED_MOTION_HOLD_MS);
       }
       return;
     }
@@ -411,75 +441,56 @@ export function AgentPresenceOverlay({
         window.clearTimeout(cur.revealTimerId);
         cur.revealTimerId = undefined;
       }
-      const diagKey = `${state.projectId ?? ''}:${state.runId}:${targetSurface}`;
-      if (cur.diagnosedKeys.has(diagKey)) {
+      if (!activeSampleIsCurrent()) return;
+      const resolved = resolveSemanticSurfaceAnchor(root, targetSurface);
+      if (resolved.verified) {
+        if (
+          cur.surface === targetSurface &&
+          cur.currentPoint &&
+          cur.phase !== 'returning' &&
+          cur.phase !== 'reduced-stationary'
+        ) {
+          // Keep tracking the same surface without restarting its current flight.
+          cur.targetPoint = resolved.anchor;
+          if (cur.phase === 'idle') {
+            cur.currentPoint = resolved.anchor;
+            setRenderState({
+              visible: true,
+              mode: 'flight',
+              phase: 'idle',
+              surface: targetSurface,
+              position: resolved.anchor,
+              wiggle: ZERO_WIGGLE_TRANSFORM,
+            });
+          }
+          return;
+        }
+        startFlightTo(targetSurface, resolved.anchor, false);
         return;
       }
 
-      const attemptSample = (allowRetry: boolean) => {
-        const latest = latestStateRef.current;
-        if (
-          latest.runId !== state.runId ||
-          latest.projectId !== state.projectId ||
-          latest.status !== 'active'
-        ) {
+      discardAnchor();
+      cur.phase = 'idle';
+      cur.surface = targetSurface;
+      if (cur.diagnosedKeys.has(diagnosticTargetKey(state, targetSurface))) return;
+      const deadline =
+        nowMs() +
+        (onRevealSurface !== undefined ? AGENT_PRESENCE_TIMING.REVEAL_POLL_TIMEOUT_MS : 48);
+      const poll = () => {
+        if (!activeSampleIsCurrent()) return;
+        cur.revealTimerId = undefined;
+        const retry = resolveSemanticSurfaceAnchor(resolveRoot(), targetSurface);
+        if (retry.verified) {
+          startFlightTo(targetSurface, retry.anchor, false);
           return;
         }
-        const resolved = resolveSemanticSurfaceAnchor(resolveRoot(), targetSurface);
-        if (resolved.verified) {
-          if (cur.surface === targetSurface && cur.currentPoint && cur.phase !== 'returning') {
-            // Same target already tracked: keep position aligned on resize/update without resetting wiggle.
-            cur.targetPoint = resolved.anchor;
-            if (cur.phase === 'idle') {
-              cur.currentPoint = resolved.anchor;
-              setRenderState({
-                visible: true,
-                mode: 'flight',
-                phase: 'idle',
-                surface: targetSurface,
-                position: resolved.anchor,
-                wiggle: ZERO_WIGGLE_TRANSFORM,
-              });
-            }
-            return;
-          }
-          startFlightTo(targetSurface, resolved.anchor, false);
+        if (nowMs() < deadline) {
+          cur.revealTimerId = window.setTimeout(poll, 32);
           return;
         }
-
-        if (!allowRetry) {
-          recordDiagnosticOnce(latest, targetSurface, resolved.diagnosticCode, resolved.reason);
-          return;
-        }
-
-        const deadline =
-          nowMs() +
-          (onRevealSurface !== undefined ? AGENT_PRESENCE_TIMING.REVEAL_POLL_TIMEOUT_MS : 48);
-        const poll = () => {
-          cur.revealTimerId = undefined;
-          const activeLatest = latestStateRef.current;
-          if (
-            activeLatest.runId !== state.runId ||
-            activeLatest.projectId !== state.projectId ||
-            activeLatest.status !== 'active'
-          ) {
-            return;
-          }
-          const retry = resolveSemanticSurfaceAnchor(resolveRoot(), targetSurface);
-          if (retry.verified) {
-            startFlightTo(targetSurface, retry.anchor, false);
-            return;
-          }
-          if (nowMs() < deadline) {
-            cur.revealTimerId = window.setTimeout(poll, 32);
-            return;
-          }
-          recordDiagnosticOnce(activeLatest, targetSurface, retry.diagnosticCode, retry.reason);
-        };
-        cur.revealTimerId = window.setTimeout(poll, 16);
+        recordDiagnosticOnce(state, targetSurface, retry.diagnosticCode, retry.reason);
       };
-
-      attemptSample(true);
+      cur.revealTimerId = window.setTimeout(poll, 16);
       return;
     }
 
@@ -496,19 +507,17 @@ export function AgentPresenceOverlay({
     }
 
     // If composer anchor is unmounted during shutdown/error, settle cleanly without fabricating (0, 0).
-    const expectedRunId = state.runId;
+    discardAnchor();
     cur.phase = 'settled';
-    setRenderState(HIDDEN_RENDER_STATE);
-    cur.settleTimerId = window.setTimeout(() => {
-      cur.settleTimerId = undefined;
-      store.completeHandoff(expectedRunId);
-    }, AGENT_PRESENCE_TIMING.SETTLE_HIDE_DELAY_MS);
+    scheduleHandoff(state.runId, AGENT_PRESENCE_TIMING.SETTLE_HIDE_DELAY_MS);
   }, [
     cancelAsyncWork,
+    discardAnchor,
     onRevealSurface,
     recordDiagnosticOnce,
     reducedMotion,
     resolveRoot,
+    scheduleHandoff,
     startFlightTo,
     state,
     store,
@@ -521,14 +530,38 @@ export function AgentPresenceOverlay({
 
     const resample = () => {
       const cur = internalsRef.current;
-      const latest = latestStateRef.current;
-      if (latest.status === 'idle' || latest.runId === undefined) return;
-      const surface =
-        reducedMotionRef.current || cur.phase === 'returning' || cur.phase === 'settled'
-          ? 'composer'
-          : (cur.surface ?? latest.targetSurface ?? 'composer');
+      const latest = store.getState();
+      if (
+        latest !== latestStateRef.current ||
+        latest.status === 'idle' ||
+        latest.runId === undefined
+      )
+        return;
+      const active = latest.status === 'active';
+      const reduced = reducedMotionRef.current;
+      const surface = reduced || !active ? 'composer' : (latest.targetSurface ?? 'composer');
+      if (active && !reduced && cur.surface !== surface) return;
       const resolved = resolveSemanticSurfaceAnchor(resolveRoot(), surface);
-      if (!resolved.verified) return;
+      if (!resolved.verified) {
+        discardAnchor(reduced);
+        if (cur.phase === 'returning') {
+          cur.phase = 'settled';
+          scheduleHandoff(latest.runId, AGENT_PRESENCE_TIMING.SETTLE_HIDE_DELAY_MS);
+        } else if (active && !reduced) {
+          cur.phase = 'idle';
+        }
+        return;
+      }
+      if (!reduced && cur.currentPoint === undefined) {
+        if (active) {
+          if (cur.revealTimerId !== undefined) {
+            window.clearTimeout(cur.revealTimerId);
+            cur.revealTimerId = undefined;
+          }
+          startFlightTo(surface, resolved.anchor, false);
+        }
+        return;
+      }
       cur.targetPoint = resolved.anchor;
       if (
         cur.phase === 'idle' ||
@@ -554,7 +587,15 @@ export function AgentPresenceOverlay({
       window.removeEventListener('resize', resample);
       window.removeEventListener('scroll', resample, true);
     };
-  }, [resolveRoot, state.runId, state.status]);
+  }, [
+    discardAnchor,
+    resolveRoot,
+    scheduleHandoff,
+    startFlightTo,
+    state.runId,
+    state.status,
+    store,
+  ]);
 
   useEffect(() => () => cancelAsyncWork(), [cancelAsyncWork]);
 

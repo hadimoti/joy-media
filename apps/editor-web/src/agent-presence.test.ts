@@ -335,7 +335,156 @@ describe('AgentPresenceOverlay live flight & workspace fidelity (AI-03-T2)', () 
     }
     vi.useRealTimers();
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
   });
+
+  function mountOverlay(fixture: ReturnType<typeof makeWorkspaceFixture>, reducedMotion = false) {
+    vi.stubGlobal(
+      'matchMedia',
+      vi.fn(() => ({
+        matches: reducedMotion,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      })),
+    );
+    cleanupContainer = fixture.container;
+    const store = createAgentPresenceStore();
+    const overlayHost = document.createElement('div');
+    fixture.container.appendChild(overlayHost);
+    activeRoot = createRoot(overlayHost);
+    act(() => {
+      activeRoot!.render(
+        createElement(AgentPresenceOverlay, {
+          store,
+          rootRef: { current: fixture.container },
+          onRevealSurface: fixture.revealSurface,
+        }),
+      );
+    });
+    const overlay = () => fixture.container.querySelector<HTMLElement>('.joy-presence-overlay');
+    return { store, overlay };
+  }
+
+  it.each([false, true])(
+    'retires unverified coordinates and recovers on scroll (reduced motion %s)',
+    (reduced) => {
+      vi.useFakeTimers();
+      const fixture = makeWorkspaceFixture();
+      fixture.composerInput.value = 'Draft text';
+      fixture.composerInput.focus();
+      fixture.composerInput.setSelectionRange(2, 6);
+      const { store, overlay } = mountOverlay(fixture, reduced);
+
+      act(() => {
+        store.beginRun('run-1', 4);
+        store.dispatch(event({ seq: 1, targetSurface: 'timeline' }));
+      });
+      act(() => vi.advanceTimersByTime(640));
+      const anchorSurface = reduced ? 'composer' : 'timeline';
+      const original = fixture.rects[anchorSurface];
+      expect(Number(overlay()?.dataset.presenceX)).toBeCloseTo(
+        anchorPointForSurface(original, anchorSurface).x,
+        0,
+      );
+
+      act(() => {
+        fixture.rects[anchorSurface] = { left: 0, top: 0, width: 0, height: 0 };
+        window.dispatchEvent(new Event('resize'));
+      });
+      expect(overlay()?.dataset.presenceX).toBeUndefined();
+      expect(overlay()?.querySelector('.joy-presence-trail')).toBeFalsy();
+      if (reduced) {
+        expect(overlay()?.querySelector('[role="status"]')).not.toBeNull();
+      } else {
+        expect(overlay()?.querySelector('.joy-presence-logo')).toBeFalsy();
+      }
+
+      const recovered = { ...original, left: original.left + 90 };
+      act(() => {
+        fixture.rects[anchorSurface] = recovered;
+        window.dispatchEvent(new Event('scroll'));
+        vi.advanceTimersByTime(640);
+      });
+      expect(Number(overlay()?.dataset.presenceX)).toBeCloseTo(
+        anchorPointForSurface(recovered, anchorSurface).x,
+        0,
+      );
+      expect(document.activeElement).toBe(fixture.composerInput);
+      expect([fixture.composerInput.selectionStart, fixture.composerInput.selectionEnd]).toEqual([
+        2, 6,
+      ]);
+    },
+  );
+
+  it('settles a completed run if Composer disappears during the return flight', () => {
+    vi.useFakeTimers();
+    const fixture = makeWorkspaceFixture();
+    const { store, overlay } = mountOverlay(fixture);
+    act(() => {
+      store.beginRun('run-1', 4);
+      store.dispatch(event({ seq: 1, targetSurface: 'timeline' }));
+    });
+    act(() => vi.advanceTimersByTime(640));
+    act(() => {
+      store.dispatch(
+        event({ seq: 2, kind: 'completed', phase: 'completed', targetSurface: 'composer' }),
+      );
+    });
+    expect(overlay()?.dataset.presencePhase).toBe('returning');
+    act(() => {
+      fixture.rects.composer = { left: 0, top: 0, width: 0, height: 0 };
+      window.dispatchEvent(new Event('resize'));
+    });
+    expect(overlay()).toBeNull();
+    act(() => vi.advanceTimersByTime(140));
+    expect(store.getState().status).toBe('idle');
+    expect(overlay()).toBeNull();
+  });
+
+  it.each([false, true])(
+    'rejects a pending same-run retry after a newer target (reduced motion %s)',
+    (reduced) => {
+      vi.useFakeTimers();
+      const fixture = makeWorkspaceFixture('media', false);
+      const { store } = mountOverlay(fixture, reduced);
+      const clip = (id: string) => ({
+        panelId: 'media' as const,
+        sectionId: 'captions',
+        entity: { kind: 'clip' as const, id },
+      });
+      act(() => {
+        store.beginRun('run-1', 4);
+        store.dispatch(
+          event({
+            seq: 1,
+            operationKind: 'caption.setSegmentText',
+            targetSurface: 'captions',
+            targets: [clip('older')],
+            autoOpenTarget: true,
+          }),
+        );
+      });
+      act(() => {
+        store.dispatch(
+          event({
+            seq: 2,
+            operationKind: 'caption.setSegmentTiming',
+            targetSurface: 'captions',
+            targets: [clip('newer')],
+            autoOpenTarget: true,
+          }),
+        );
+        // The store has advanced, but React has not committed the newer snapshot yet.
+        vi.advanceTimersByTime(400);
+      });
+      expect(store.getState().seq).toBe(2);
+      expect(store.getState().diagnostics).toHaveLength(0);
+      expect(store.getState().targets).toEqual([clip('newer')]);
+      act(() => vi.advanceTimersByTime(400));
+      expect(store.getState().diagnostics).toHaveLength(1);
+      expect(store.getState().diagnostics[0]?.operationKind).toBe('caption.setSegmentTiming');
+    },
+  );
 
   it('animates the real logo.png along validated targets, auto-opens hidden tabs, leaves the last opened tab open, preserves focus & selection, and returns home', () => {
     vi.useFakeTimers();
