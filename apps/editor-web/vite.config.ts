@@ -47,6 +47,10 @@ function editorChunk(id: string): string | undefined {
   // and editing-command surface. Keeping it independently cacheable avoids
   // making every editor-shell release invalidate the main entry chunk.
   if (moduleId.includes('/apps/editor-web/src/TimelinePanel')) return 'joy-timeline';
+  // The shell and lazy overlay share presence state and geometry. Keep this
+  // dependency one-way so the registry never pulls panel code into the entry.
+  if (/\/apps\/editor-web\/src\/(agent-presence(-flight)?|agent-surface-specs|timeline-surface-anchors)\.ts$/.test(moduleId))
+    return 'joy-presence';
   // Keep the worker bridge and shared geometry independent of panel modules
   // that consume Monitor utilities (Color, Audio and Inspector).
   if (/\/apps\/editor-web\/src\/monitor\/(monitor-pixi-[^/]+|monitor-transform-maths|monitor-view-state)\.ts$/.test(moduleId))
