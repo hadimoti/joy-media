@@ -1,3 +1,5 @@
+import { AssetCardAudition, handleAuditionKey } from './AssetCardAudition.js';
+import { libraryAudioAudition, type AuditionSource } from './library-audio-audition.js';
 import { LibraryWaveform } from './LibraryWaveform.js';
 import { initialAssetLibraryView, readAssetScope } from './asset-library-preferences.js';
 import {
@@ -12,6 +14,7 @@ import {
 } from 'react';
 import { confirmDialog } from './app-dialogs.js';
 import { AuthorizedDerivativeResolver } from './asset-resolver.js';
+import { sha256OfBlob } from './blob-sha256.js';
 import {
   BrowserControlPlaneClient,
   type BrowserAsset,
@@ -49,6 +52,7 @@ import {
   releaseMediaObjectUrl,
   usePendingObjectUrlOwner,
   useReleasableObjectUrl,
+  revokeDetachedObjectUrl,
 } from './media-object-url.js';
 import './library-panels.css';
 import {
@@ -286,6 +290,7 @@ export function AssetLibraryPanel({
   const originalAssetCache = useMemo(() => openOpfsOriginalAssetCache(), []);
   const timelineAddRef = useRef<Set<string>>(new Set());
   const mountedRef = useRef(true);
+  const auditionOwner = useRef(Symbol('library audition')).current;
   const surfaceAbortRef = useRef<AbortController>(new AbortController());
   const refreshSeqRef = useRef(0);
   const deleteNoticeSeqRef = useRef(0);
@@ -320,7 +325,6 @@ export function AssetLibraryPanel({
   const [importRevealVersion, setImportRevealVersion] = useState(0);
   const [status, setStatus] = useState<string | { error: string; catalogFailed?: true }>();
   const [preview, setPreview] = useState<Preview | undefined>(undefined);
-  const [audioPreviewPlaying, setAudioPreviewPlaying] = useState(false);
   // Owns an async preview URL from creation until the hook adopts it on commit.
   const pendingPreviewOwner = usePendingObjectUrlOwner();
   const previewMediaRef = useReleasableObjectUrl<HTMLMediaElement | HTMLImageElement>(
@@ -414,8 +418,10 @@ export function AssetLibraryPanel({
     // A superseded or cleared request may own a URL React never committed.
     pendingPreviewOwner.revokePending();
     setPreview(undefined);
-    setAudioPreviewPlaying(false);
   }, [pendingPreviewOwner]);
+  useLayoutEffect(() => () => {
+    libraryAudioAudition.stop(auditionOwner);
+  }, [auditionOwner, projectId, cloudOpen, category, collection]);
   useLayoutEffect(() => {
     activeCatalogContextRef.current = undefined;
     projectGenerationRef.current += 1;
@@ -429,6 +435,7 @@ export function AssetLibraryPanel({
 
   const refresh = useCallback(
     async (retryMedia = false) => {
+      libraryAudioAudition.stop(auditionOwner);
       const requestId = ++refreshSeqRef.current;
       const deleteNoticeAtStart = deleteNoticeSeqRef.current;
       // A confirmation made against the previous catalog must not outlive a reload.
@@ -600,7 +607,7 @@ export function AssetLibraryPanel({
         setStatus({ error: `Failed to load media catalog: ${detail}`, catalogFailed: true });
       }
     },
-    [client, projectId],
+    [auditionOwner, client, projectId],
   );
 
   useEffect(() => {
@@ -1051,7 +1058,6 @@ export function AssetLibraryPanel({
     (item: DesktopStockAssetItem) => {
       previewSeqRef.current += 1;
       pendingPreviewOwner.revokePending();
-      setAudioPreviewPlaying(false);
       setPreview({
         derivativeId: `stock:${item.id}`,
         displayName: `${item.title} (${item.author})`,
@@ -1789,16 +1795,9 @@ export function AssetLibraryPanel({
 
   const openPreview = useCallback(
     async (asset: BrowserAsset, assetDerivatives: readonly BrowserDerivative[]) => {
-      // A picture already shows on its card, and a big copy above the grid only pushes the cards down.
-      // Sound and video keep their player here so they can be heard and watched before use.
-      if (asset.kind === 'image') return;
-      const stopAudio =
-        asset.kind === 'audio' && audioPreviewPlaying && preview?.derivativeId === asset.id;
+      if (asset.kind !== 'video') return;
+      libraryAudioAudition.stop(auditionOwner);
       clearPreview();
-      if (stopAudio) {
-        setStatus(undefined);
-        return;
-      }
       const requestId = previewSeqRef.current;
       setStatus(`Opening ${asset.kind} preview…`);
       try {
@@ -1844,11 +1843,10 @@ export function AssetLibraryPanel({
       }
     },
     [
-      audioPreviewPlaying,
+      auditionOwner,
       clearPreview,
       originalAssetCache,
       pendingPreviewOwner,
-      preview?.derivativeId,
       projectId,
       resolver,
     ],
@@ -2605,23 +2603,6 @@ export function AssetLibraryPanel({
                   controls
                   autoPlay
                 />
-              ) : preview.mimeType.startsWith('audio/') ? (
-                <audio
-                  ref={previewMediaRef}
-                  key={preview.derivativeId}
-                  src={preview.url}
-                  controls
-                  autoPlay
-                  onPlaying={() => setAudioPreviewPlaying(true)}
-                  onPause={() => setAudioPreviewPlaying(false)}
-                  onEnded={() => setAudioPreviewPlaying(false)}
-                  onError={() => {
-                    clearPreview();
-                    setStatus({
-                      error: `Could not play ${preview.displayName}. Check the original file and audio format.`,
-                    });
-                  }}
-                />
               ) : (
                 <img
                   ref={previewMediaRef}
@@ -2934,6 +2915,42 @@ export function AssetLibraryPanel({
                     const { asset, derivatives } = item;
                     const itemKey = assetLibraryItemKey(item);
                     const selected = selectedAssetKeys.has(itemKey);
+                    const libraryWitness = item.source?.witness;
+                    const durationUs = asset.descriptor.durationUs ?? 0;
+                    const audition: AuditionSource | undefined =
+                      asset.kind !== 'audio'
+                        ? undefined
+                        : {
+                            owner: auditionOwner,
+                            key: JSON.stringify([
+                              projectId,
+                              itemKey,
+                              libraryWitness,
+                              asset.sha256,
+                              asset.bytes,
+                            ]),
+                            ...(Number.isFinite(durationUs) && durationUs > 0
+                              ? { duration: durationUs / 1_000_000 }
+                              : {}),
+                            async resolve(signal) {
+                              signal.throwIfAborted();
+                              const blob =
+                                libraryWitness !== undefined
+                                  ? await readDesktopLibraryOriginal(libraryWitness, asset)
+                                  : await (await originalAssetCache).get(asset.id);
+                              signal.throwIfAborted();
+                              if (
+                                !blob ||
+                                blob.size !== asset.bytes ||
+                                (libraryWitness === undefined &&
+                                  (await sha256OfBlob(blob, { signal })) !== asset.sha256)
+                              )
+                                throw new Error('Audio original unavailable');
+                              signal.throwIfAborted();
+                              const url = URL.createObjectURL(blob);
+                              return { url, revoke: () => revokeDetachedObjectUrl(url) };
+                            },
+                          };
                     const isAdditional =
                       item.source?.root !== undefined && item.source.root !== libraryRoot;
                     const assetCollection = assetCollectionLabel(assetCollectionId(asset));
@@ -2989,15 +3006,15 @@ export function AssetLibraryPanel({
                         // The editor's pointer drag above moves the card; the browser's own image drag
                         // would start first on the thumbnail and drop it as a skipped file.
                         onDragStart={(event) => event.preventDefault()}
+                        onKeyDown={(event) => {
+                          if (audition && event.target === event.currentTarget)
+                            handleAuditionKey(event, audition);
+                        }}
                         onClick={(event) => {
-                          if (
-                            isAdditional ||
-                            (event.target as HTMLElement).closest('button, input, label') !== null
-                          )
-                            return;
-                          if (asset.kind === 'video' || asset.kind === 'audio') {
+                          if ((event.target as HTMLElement).closest('button, input, label')) return;
+                          if (audition !== undefined) libraryAudioAudition.toggle(audition);
+                          else if (!isAdditional && asset.kind === 'video')
                             void openPreview(asset, derivatives);
-                          }
                         }}
                       >
                         <label
@@ -3014,8 +3031,13 @@ export function AssetLibraryPanel({
                           />
                         </label>
                         <div className="asset-card-media-wrap">
-                          {isAdditional && asset.kind === 'audio' && item.source?.witness ? (
-                            <LibraryWaveform libraryWitness={item.source.witness} assetId={asset.id} playing={false} />
+                          {audition !== undefined ? (
+                            <AssetCardAudition
+                              name={asset.displayName}
+                              assetId={asset.id}
+                              source={audition}
+                              libraryWitness={libraryWitness}
+                            />
                           ) : isAdditional ? (
                             <span aria-label="Additional library item">{asset.kind}</span>
                           ) : (
@@ -3028,10 +3050,7 @@ export function AssetLibraryPanel({
                               libraryRoot={libraryRoot}
                               {...(item.source?.witness ? { libraryWitness: item.source.witness } : {})}
                               retryKey={mediaRetryKey}
-                              audioPlaying={
-                                audioPreviewPlaying && preview?.derivativeId === asset.id
-                              }
-                              {...(asset.kind === 'video' || asset.kind === 'audio'
+                              {...(asset.kind === 'video'
                                 ? { onOpenDerivative: () => void openPreview(asset, derivatives) }
                                 : {})}
                             />

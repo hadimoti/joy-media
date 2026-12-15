@@ -441,6 +441,7 @@ import {
   type InspectorSpeedChange,
   type InspectorTabRequest,
 } from './InspectorPanel.js';
+import { ProjectWaveform } from './LibraryWaveform.js';
 import { MotionPanel } from './MotionPanel.js';
 import { CameraPanel } from './CameraPanel.js';
 import { JobsPanel } from './JobsPanel.js';
@@ -12708,8 +12709,27 @@ function EditorWorkspace({
         ) ?? [];
       const adjustmentTargetId =
         objectId === undefined ? undefined : readEffectLayerTargetMap(visualProject)[objectId];
+      const sourceClip = selectedTimelineVideo?.clip;
+      const original = sourceClip && visualProject.assets[sourceClip.assetId];
       return (
         <InspectorPanel
+          savedAudioWaveform={
+            sourceClip && sourceClip.id === state.selectedIds[0] &&
+            original?.kind === 'audio' && original.sha256 && nativeSave?.confirmedRevision ? (
+              <div aria-label="Saved audio source" role="group">
+                <span>Source waveform</span>
+                <div style={{ height: 48 }}>
+                  <ProjectWaveform
+                    projectId={projectId}
+                    projectAssetId={sourceClip.assetId}
+                    revision={nativeSave.confirmedRevision}
+                    expectedHash={original.sha256}
+                    playing={false}
+                  />
+                </div>
+              </div>
+            ) : null
+          }
           compositionTiming={
             <CompositionFrameRate
               rate={activeTimelineView.composition.frameRate}

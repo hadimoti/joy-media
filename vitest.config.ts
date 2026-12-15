@@ -53,6 +53,7 @@ export default defineConfig({
       ),
       '@joy-media/project-persistence': pkg('./packages/project-persistence/src/index.ts'),
       '@joy-media/joy-agent-engine/node': pkg('./packages/joy-agent-engine/src/process-tree.ts'),
+      '@joy-media/joy-agent-engine/parts': pkg('./packages/joy-agent-engine/src/parts.ts'),
       '@joy-media/joy-agent-engine/desktop-stream': pkg(
         './packages/joy-agent-engine/src/desktop-stream.ts',
       ),

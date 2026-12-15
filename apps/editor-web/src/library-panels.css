@@ -894,3 +894,51 @@
 .asset-library-content--cloud .asset-library-main {
   grid-column: 1 / -1;
 }
+
+.asset-card-audition {
+  position: relative;
+  width: 100%;
+  height: 100%;
+}
+.asset-card-audition .asset-card-audition-waveform {
+  touch-action: pan-y;
+  cursor: ew-resize;
+}
+.asset-card-audition .asset-card-audition-toggle {
+  position: absolute;
+  inset-inline-start: 0.35rem;
+  bottom: 0.35rem;
+  width: 1.65rem;
+  height: 1.65rem;
+  background: var(--joy-bg-inset);
+  color: var(--joy-text-primary);
+}
+.asset-card-audition-time {
+  position: absolute;
+  inset-inline-end: 0.35rem;
+  top: 0.35rem;
+  border-radius: 0.2rem;
+  padding: 0.125rem 0.3rem;
+  background: var(--joy-bg-inset);
+  color: var(--joy-text-primary);
+  font-size: 0.7rem;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+
+.asset-grid--list .asset-card-audition .asset-card-audition-toggle {
+  inset-inline-start: 0.1rem;
+  bottom: 0.1rem;
+  width: 1.125rem;
+  height: 1.125rem;
+  padding: 0.1rem;
+}
+.asset-grid--list .asset-card-audition-time {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}

@@ -1,5 +1,9 @@
+import { paintWaveform } from './waveform-canvas-painter.js';
 import { useEffect, useRef, useState } from 'react';
-import { derivePackedWaveformCardPreview } from '@joy-media/audio-core';
+import {
+  derivePackedWaveformCardPreview,
+  type WaveformPeakSourceRequest,
+} from '@joy-media/audio-core';
 import { requestDesktopWaveformPeaks } from './desktop-client.js';
 import { WaveformPendingScheduler } from './waveform-pending-scheduler.js';
 
@@ -67,13 +71,59 @@ export function LibraryWaveform({
   libraryWitness,
   assetId,
   playing,
+  progress = 0,
 }: {
   readonly libraryWitness: string;
   readonly assetId: string;
   readonly playing: boolean;
+  readonly progress?: number;
+}) {
+  return (
+    <WitnessedWaveform
+      source={{ kind: 'library', libraryWitness, assetId }}
+      playing={playing}
+      progress={progress}
+    />
+  );
+}
+/** Project requests are bound to a saved project revision and project-owned asset ID. */
+export function ProjectWaveform({
+  projectId,
+  projectAssetId,
+  revision,
+  expectedHash,
+  playing,
+  progress = 0,
+}: {
+  readonly projectId: string;
+  readonly projectAssetId: string;
+  readonly revision: string;
+  readonly expectedHash: string;
+  readonly playing: boolean;
+  readonly progress?: number;
+}) {
+  return (
+    <WitnessedWaveform
+      source={{ kind: 'project', projectId, projectAssetId, revision }}
+      expectedHash={expectedHash}
+      playing={playing}
+      progress={progress}
+    />
+  );
+}
+function WitnessedWaveform({
+  source,
+  expectedHash,
+  playing,
+  progress,
+}: {
+  readonly source: WaveformPeakSourceRequest;
+  readonly expectedHash?: string;
+  readonly playing: boolean;
+  readonly progress: number;
 }) {
   const canvas = useRef<HTMLCanvasElement>(null);
-  const key = JSON.stringify([libraryWitness, assetId]);
+  const key = JSON.stringify([source, expectedHash]);
   const [state, setState] = useState<{
     key: string;
     kind: 'pending' | 'ready' | 'silent' | Failure;
@@ -82,6 +132,7 @@ export function LibraryWaveform({
   useEffect(() => {
     const node = canvas.current;
     if (!node) return;
+    const [requestSource, hash] = JSON.parse(key) as [WaveformPeakSourceRequest, string | null];
     let alive = true,
       release: (() => void) | undefined;
     owners.set(key, (owners.get(key) ?? 0) + 1);
@@ -100,13 +151,15 @@ export function LibraryWaveform({
           key,
           true,
           async (signal) => {
-            const result = await requestDesktopWaveformPeaks(
-              { kind: 'library', libraryWitness, assetId },
-              signal,
-            );
+            const result = await requestDesktopWaveformPeaks(requestSource, signal);
             if (signal.aborted) return { kind: 'cancelled' } as const;
             if (result.kind !== 'ready') return { kind: result.kind };
-            if (assetId !== 'joylib-' + result.identity.sha256) return { kind: 'stale' } as const;
+            if (
+              requestSource.kind === 'library'
+                ? requestSource.assetId !== 'joylib-' + result.identity.sha256
+                : hash !== result.identity.sha256
+            )
+              return { kind: 'stale' } as const;
             const preview = derivePackedWaveformCardPreview(result.bytes, result.identity);
             const kind = previewKind(preview);
             return kind === 'unavailable' ? { kind } : { kind, preview };
@@ -144,7 +197,7 @@ export function LibraryWaveform({
       release?.();
       releaseOwner(key);
     };
-  }, [key, libraryWitness, assetId]);
+  }, [key]);
   useEffect(() => {
     const node = canvas.current;
     if (!node) return;
@@ -155,8 +208,10 @@ export function LibraryWaveform({
       const width = Math.max(1, rect.width),
         height = Math.max(1, rect.height),
         dpr = window.devicePixelRatio || 1;
-      node.width = Math.max(1, Math.round(width * dpr));
-      node.height = Math.max(1, Math.round(height * dpr));
+      const pixelsWide = Math.max(1, Math.round(width * dpr));
+      const pixelsHigh = Math.max(1, Math.round(height * dpr));
+      if (node.width !== pixelsWide) node.width = pixelsWide;
+      if (node.height !== pixelsHigh) node.height = pixelsHigh;
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, width, height);
       if (
@@ -170,44 +225,23 @@ export function LibraryWaveform({
           ctx.textAlign = 'center';
           ctx.textBaseline = 'middle';
           ctx.fillText('♪', width / 2, height / 2);
-        } else ctx.fillRect(width * 0.12, height / 2, width * 0.76, 1 / dpr);
+        } else {
+          ctx.textAlign = 'center';
+          ctx.fillText('…', width / 2, height / 2);
+        }
         return;
       }
-      const gradient = ctx.createLinearGradient(0, 0, 0, height);
-      gradient.addColorStop(0, playing ? '#34d399' : '#60a5fa');
-      gradient.addColorStop(1, playing ? '#5eead4' : '#3b6ea5');
-      ctx.fillStyle = gradient;
-      const bars = 80;
-      for (let i = 0; i < bars; i++) {
-        let amplitude = 0,
-          seen = false;
-        for (const channel of state.preview) {
-          const from = Math.floor((i * channel.length) / bars),
-            to = Math.floor(((i + 1) * channel.length) / bars);
-          for (let n = from; n < to; n++) {
-            const peak = channel[n];
-            if (peak) {
-              seen = true;
-              amplitude = Math.max(amplitude, Math.abs(peak.min), Math.abs(peak.max));
-            }
-          }
-        }
-        if (seen) {
-          const h = Math.max(1 / dpr, Math.min(1, amplitude) * height * 0.82);
-          ctx.fillRect(
-            (i * width) / bars,
-            (height - h) / 2,
-            amplitude === 0 ? width / bars : Math.max(1 / dpr, width / bars - 1 / dpr),
-            h,
-          );
-        }
-      }
+      paintWaveform(ctx, state.preview, width, height, dpr, playing ? progress : 0);
     };
     draw();
     const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(draw);
     observer?.observe(node);
-    return () => observer?.disconnect();
-  }, [key, state, playing]);
+    window.addEventListener('resize', draw);
+    return () => {
+      window.removeEventListener('resize', draw);
+      observer?.disconnect();
+    };
+  }, [key, state, playing, progress]);
   return (
     <canvas
       ref={canvas}

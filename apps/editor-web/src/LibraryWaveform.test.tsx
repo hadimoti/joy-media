@@ -9,7 +9,7 @@ vi.mock('./desktop-client.js', () => ({
 vi.mock('@joy-media/audio-core', () => ({
   derivePackedWaveformCardPreview: api.derive,
 }));
-import { LibraryWaveform } from './LibraryWaveform.js';
+import { LibraryWaveform, ProjectWaveform } from './LibraryWaveform.js';
 (
   globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true;
@@ -116,7 +116,11 @@ it('distinguishes measured silence from nonzero waveform', async () => {
     clearRect: vi.fn(),
     fillRect: vi.fn(),
     fillText: vi.fn(),
-    createLinearGradient: () => ({ addColorStop: vi.fn() }),
+    save: vi.fn(),
+    restore: vi.fn(),
+    beginPath: vi.fn(),
+    rect: vi.fn(),
+    clip: vi.fn(),
   } as unknown as CanvasRenderingContext2D);
   const hash = 'ab'.repeat(32);
   api.request.mockReset().mockResolvedValue({
@@ -137,6 +141,82 @@ it('distinguishes measured silence from nonzero waveform', async () => {
     });
     expect(node.querySelector('canvas')?.dataset.waveformState).toBe('silent');
     expect(node.querySelector('canvas')?.getAttribute('aria-label')).toBe('Silent audio waveform');
+  } finally {
+    await act(async () => root.unmount());
+    node.remove();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  }
+});
+
+it('scopes project requests by revision and ignores a late prior result', async () => {
+  vi.stubGlobal('IntersectionObserver', undefined);
+  const canvas: { getContext(type: '2d'): CanvasRenderingContext2D | null } =
+    HTMLCanvasElement.prototype;
+  vi.spyOn(canvas, 'getContext').mockReturnValue({
+    setTransform: vi.fn(),
+    clearRect: vi.fn(),
+    fillRect: vi.fn(),
+    fillText: vi.fn(),
+    createLinearGradient: () => ({ addColorStop: vi.fn() }),
+  } as unknown as CanvasRenderingContext2D);
+  let oldResolve!: (value: unknown) => void;
+  api.request
+    .mockReset()
+    .mockImplementationOnce(() => new Promise((r) => (oldResolve = r)))
+    .mockResolvedValueOnce({ kind: 'missing' });
+  api.derive.mockReset();
+  const node = document.createElement('div');
+  document.body.append(node);
+  const root = createRoot(node);
+  try {
+    await act(async () => {
+      root.render(
+        <ProjectWaveform
+          expectedHash={'ab'.repeat(32)}
+          projectId="project"
+          projectAssetId="asset"
+          revision="rev1"
+          playing={false}
+        />,
+      );
+      await Promise.resolve();
+    });
+    expect(api.request.mock.calls[0]![0]).toEqual({
+      kind: 'project',
+      projectId: 'project',
+      projectAssetId: 'asset',
+      revision: 'rev1',
+    });
+    await act(async () => {
+      root.render(
+        <ProjectWaveform
+          expectedHash={'ab'.repeat(32)}
+          projectId="project"
+          projectAssetId="asset"
+          revision="rev2"
+          playing={false}
+        />,
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await act(async () => {
+      oldResolve({
+        kind: 'ready',
+        identity: { sha256: 'ab'.repeat(32) },
+        bytes: new Uint8Array(),
+      });
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    expect(api.request.mock.calls[1]![0]).toEqual({
+      kind: 'project',
+      projectId: 'project',
+      projectAssetId: 'asset',
+      revision: 'rev2',
+    });
+    expect(api.derive).not.toHaveBeenCalled();
+    expect(node.querySelector('canvas')?.dataset.waveformState).toBe('missing');
   } finally {
     await act(async () => root.unmount());
     node.remove();

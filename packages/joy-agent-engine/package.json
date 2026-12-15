@@ -19,6 +19,10 @@
       "types": "./dist/desktop-stream.d.ts",
       "default": "./dist/desktop-stream.js"
     },
+    "./parts": {
+      "types": "./dist/parts.d.ts",
+      "default": "./dist/parts.js"
+    },
     "./node": {
       "types": "./dist/process-tree.d.ts",
       "default": "./dist/process-tree.js"

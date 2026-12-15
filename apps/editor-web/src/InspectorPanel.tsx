@@ -211,6 +211,7 @@ const IDLE_OBJECT: VisualObjectV1 = {
 interface InspectorPanelProps {
   readonly object: VisualObjectV1 | undefined;
   readonly selectedClipId?: string;
+  readonly savedAudioWaveform?: React.ReactNode;
   readonly compositionTiming?: React.ReactNode;
   readonly onMakeSampleTitleEditable?: (() => void) | undefined;
   /** Human-readable selection metadata supplied by the timeline controller. */
@@ -649,6 +650,7 @@ function CropPropertyControl({
 
 export function InspectorPanel({
   object,
+  savedAudioWaveform,
   selectedClipId,
   compositionTiming,
   onMakeSampleTitleEditable,
@@ -1506,6 +1508,7 @@ export function InspectorPanel({
         tab === 'audio' &&
         (clipAudio !== undefined && selectedClipId !== undefined ? (
           <AudioSection
+            savedAudioWaveform={savedAudioWaveform}
             open={audioOpen}
             onToggle={() => setAudioOpen((v) => !v)}
             clipId={selectedClipId}
@@ -2702,6 +2705,7 @@ function AudioNumericControl({
 }
 
 function AudioSection({
+  savedAudioWaveform,
   open,
   onToggle,
   clipId,
@@ -2711,6 +2715,7 @@ function AudioSection({
   project,
   onProjectDispatch,
 }: {
+  readonly savedAudioWaveform?: React.ReactNode;
   readonly open: boolean;
   readonly onToggle: () => void;
   readonly clipId: string;
@@ -2750,6 +2755,7 @@ function AudioSection({
       </button>
       {open && (
         <>
+          {savedAudioWaveform}
           <PropertyRow
             layout="grid"
             label="Volume"
