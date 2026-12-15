@@ -670,3 +670,37 @@ it('cancels a project request on close and ignores a late result on reopen', asy
     vi.unstubAllGlobals();
   }
 });
+
+it('labels a mounted waveform busy after all four attempts', async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal('IntersectionObserver', undefined);
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
+  api.request.mockReset().mockResolvedValue({ kind: 'busy' });
+  const node = document.createElement('div');
+  document.body.append(node);
+  const root = createRoot(node);
+  try {
+    await act(async () => {
+      root.render(<LibraryWaveform libraryWitness="terminal-busy" assetId="a" playing={false} />);
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    const canvas = node.querySelector('canvas')!;
+    expect(api.request).toHaveBeenCalledTimes(1);
+    expect(canvas.dataset.waveformState).toBe('pending');
+    for (const [delay, attempts] of [[150, 2], [300, 3], [600, 4]] as const) {
+      await act(async () => { await vi.advanceTimersByTimeAsync(delay); });
+      expect(api.request).toHaveBeenCalledTimes(attempts);
+    }
+    expect(canvas.dataset.waveformState).toBe('busy');
+    expect(canvas.getAttribute('aria-label')).toBe('Audio waveform busy');
+    await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+    expect(api.request).toHaveBeenCalledTimes(4);
+  } finally {
+    await act(async () => root.unmount());
+    node.remove();
+    vi.clearAllTimers();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  }
+});
