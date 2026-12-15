@@ -209,21 +209,21 @@ it('shares checked peaks across saved project card and timeline and retires them
     });
     await vi.waitFor(() => {
       expect(host.querySelector('canvas')?.dataset.waveformState).toBe('ready');
-      expect(heights()).toHaveLength(107);
+      expect(heights()).toHaveLength(46);
       expect(origin()).toBe('packed');
       expect(desktop.request).toHaveBeenCalledOnce();
       expect(load).not.toHaveBeenCalled();
     });
-    expect(draws).toHaveLength(80);
+    expect(draws.length).toBeLessThan(5);
     // PCM impulse at 0.5s, 75% magnitude; a separate 50% impulse is at the final sample.
     expect(draws.some((d) => d.x >= 36 && d.x <= 42 && Math.abs(d.h - 30) < 0.01)).toBe(true);
     expect(draws.some((d) => d.x >= 156 && Math.abs(d.h - 20) < 0.01)).toBe(true);
-    expect(heights().some((h, i) => i >= 25 && i <= 27 && Math.abs(h - 75) < 0.004)).toBe(true);
+    expect(heights().some((h, i) => i >= 10 && i <= 12 && Math.abs(h - 75) < 0.004)).toBe(true);
     expect(Math.abs(heights().at(-1)! - 50)).toBeLessThan(0.004);
     expect(heights().filter((h) => h > 0).length).toBeLessThan(5);
     // Zoom projects a fresh bar count from the same checked record.
     await act(async () => render(loud, 'w1', 240));
-    expect(heights()).toHaveLength(160);
+    expect(heights()).toHaveLength(68);
     expect(origin()).toBe('packed');
     expect(desktop.request).toHaveBeenCalledOnce();
     await act(async () => {
@@ -232,11 +232,11 @@ it('shares checked peaks across saved project card and timeline and retires them
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 500));
     });
-    expect(origin()).toBe('fine');
-    expect(heights()).toHaveLength(511);
-    expect(heights().filter((h) => h > 0)).toEqual([75]);
+    expect(origin()).toBe('packed');
+    expect(heights()).toHaveLength(219);
+    expect(heights().filter((h) => h > 0)).toEqual([75, 75]);
     expect(desktop.request).toHaveBeenCalledOnce();
-    expect(load).toHaveBeenCalledOnce();
+    expect(load).not.toHaveBeenCalled();
     current = silent;
     await act(async () => {
       scope.invalidateAsset('project-audio');
@@ -247,13 +247,12 @@ it('shares checked peaks across saved project card and timeline and retires them
     });
     await vi.waitFor(() => {
       expect(host.querySelector('canvas')?.dataset.waveformState).toBe('silent');
-      expect(heights()).toEqual(Array(107).fill(0));
+      expect(heights()).toEqual(Array(46).fill(0));
       expect(origin()).toBe('packed');
     });
-    expect(draws).toHaveLength(80);
-    expect(draws.every((d) => d.h === 1)).toBe(true);
+    expect(draws).toHaveLength(0);
     expect(desktop.request).toHaveBeenCalledTimes(2);
-    expect(load).toHaveBeenCalledOnce();
+    expect(load).not.toHaveBeenCalled();
 
     // Same native witness with a replacement generation must reacquire, then refuse wrong data.
     desktop.request.mockResolvedValueOnce({ kind: 'ready', ...loudPacked });
@@ -261,7 +260,7 @@ it('shares checked peaks across saved project card and timeline and retires them
     expect(desktop.request).toHaveBeenCalledTimes(3);
     expect(host.querySelector('canvas')?.dataset.waveformState).toBe('stale');
     expect(origin()).toBeUndefined();
-    expect(load).toHaveBeenCalledOnce();
+    expect(load).not.toHaveBeenCalled();
   } finally {
     await act(async () => root.unmount());
     host.remove();

@@ -1,6 +1,6 @@
 import type { WaveformBucket } from '@joy-media/audio-core';
 export type WaveformPreview = readonly (readonly (WaveformBucket | undefined)[])[];
-/** Paints the largest channel magnitude as a continuous, bottom-anchored silhouette. */
+/** Paints the largest channel magnitude as separated, bottom-aligned bars. */
 export function paintWaveform(
   ctx: CanvasRenderingContext2D,
   preview: WaveformPreview,
@@ -21,6 +21,7 @@ export function paintWaveform(
     preview.length === 0
   )
     throw new RangeError('Invalid waveform canvas geometry');
+  bars = Math.min(bars, Math.max(1, Math.floor((width + 1 / dpr) / (2.5 + 1 / dpr))));
   const played = Math.min(1, Math.max(0, progress)) * width;
   ctx.save();
   ctx.beginPath();
@@ -32,7 +33,7 @@ export function paintWaveform(
       let seen = false;
       for (const peaks of preview) {
         const from = Math.floor((i * peaks.length) / bars);
-        const to = Math.ceil(((i + 1) * peaks.length) / bars);
+        const to = Math.floor(((i + 1) * peaks.length) / bars);
         for (let n = from; n < to; n++) {
           const peak = peaks[n];
           if (
@@ -46,11 +47,11 @@ export function paintWaveform(
           }
         }
       }
-      if (!seen) continue;
+      if (!seen || amplitude === 0) continue;
       const boundary = (index: number) =>
         Math.min(width, Math.round((index * width * dpr) / bars) / dpr);
       const x = boundary(i);
-      const w = (i === bars - 1 ? width : boundary(i + 1)) - x;
+      const w = Math.max(0, (i === bars - 1 ? width : boundary(i + 1) - 1 / dpr) - x);
       if (w <= 0) continue;
       const h = Math.min(height, Math.max(1 / dpr, Math.min(1, amplitude) * height));
       const y = height - h;

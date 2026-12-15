@@ -173,9 +173,22 @@ input[type='checkbox']:checked::after {
   width: 4px;
   height: 8px;
   margin: 1px 0 0 4px;
-  border: solid var(--joy-text);
+  border: solid var(--joy-accent);
   border-width: 0 1.5px 1.5px 0;
   transform: rotate(45deg);
+}
+input[type='checkbox']:indeterminate {
+  border-color: var(--joy-accent);
+}
+input[type='checkbox']:indeterminate::after {
+  content: '';
+  display: block;
+  width: 8px;
+  height: 0;
+  margin: 5px 0 0 2px;
+  border: 0;
+  border-top: 2px solid var(--joy-accent);
+  transform: none;
 }
 input[type='checkbox']:focus-visible:not([data-joy-pointer-focus]) {
   outline: 2px solid color-mix(in srgb, var(--joy-accent) 70%, transparent);
@@ -4402,7 +4415,7 @@ label {
   align-items: flex-end;
   padding-inline: 2px;
 }
-/* Adjacent bars form the same bottom-aligned silhouette as the Assets preview. */
+/* Bottom-aligned bars match the Assets preview. */
 .timeline-clip-wave-bar {
   flex: 1 1 0;
   min-width: 0;
@@ -4441,9 +4454,6 @@ label {
   background: linear-gradient(180deg, rgb(0 0 0 / 12%), rgb(0 0 0 / 26%));
   border-radius: inherit;
   overflow: hidden;
-}
-.timeline-clip--audio .timeline-clip-chrome {
-  background: transparent;
 }
 .timeline-clip-icon {
   flex: none;
@@ -22073,19 +22083,6 @@ html[dir='rtl']
   :root input[type='checkbox'] {
     background: var(--joy-bg-input) !important;
   }
-  :root input[type='checkbox']:indeterminate {
-    border-color: var(--joy-accent);
-  }
-  :root input[type='checkbox']:indeterminate::after {
-    content: '';
-    display: block;
-    width: 8px;
-    height: 0;
-    margin: 5px 0 0 2px;
-    border: 0;
-    border-top: 2px solid var(--joy-text);
-    transform: none;
-  }
   :root input[type='checkbox']:disabled {
     border-color: var(--joy-border-input);
   }
@@ -22123,8 +22120,25 @@ input[type='number']::-webkit-outer-spin-button {
     background: Canvas;
     border-color: ButtonText;
   }
-  :root input[type='checkbox']::after {
+  :root input[type='checkbox']:not(:checked):not(:indeterminate)::after {
     content: none;
+  }
+  :root input[type='checkbox']:is(:checked, :indeterminate) {
+    -webkit-appearance: none;
+    appearance: none;
+    forced-color-adjust: none;
+    background: #000;
+    border-color: var(--joy-accent);
+  }
+  :root input[type='checkbox']:is(:checked, :indeterminate):disabled {
+    border-color: GrayText;
+  }
+  :root input[type='checkbox']:is(:checked, :indeterminate):disabled::after {
+    border-color: GrayText;
+  }
+  :root input[type='checkbox']:focus-visible:not([data-joy-pointer-focus]) {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
   }
 }
 

@@ -9,6 +9,7 @@ import {
 } from 'react';
 import type { WaveformBucket, WaveformPeakIdentity } from '@joy-media/audio-core';
 import type { VideoClip } from '@joy-media/project-schema';
+import { useDevicePixelRatio } from './monitor/MonitorViewport.js';
 import { WaveformPendingScheduler } from './waveform-pending-scheduler.js';
 import {
   AudioIcon,
@@ -55,8 +56,12 @@ const fineWaveformScheduler = new WaveformPendingScheduler<
   readonly (WaveformBucket | undefined)[] | undefined
 >(2, 256);
 
-function waveformBarCount(widthPx: number): number {
-  return Math.max(8, Math.min(MAX_TIMELINE_WAVEFORM_BARS, Math.round(widthPx / 1.5)));
+function waveformBarCount(widthPx: number, pixelRatio: number): number {
+  const gap = 1 / pixelRatio;
+  return Math.max(
+    1,
+    Math.min(MAX_TIMELINE_WAVEFORM_BARS, Math.floor((widthPx + gap) / (2.5 + gap))),
+  );
 }
 
 export function TimelineElementGlyph({ kind }: { readonly kind: TimelineElementPresentationKind }) {
@@ -145,6 +150,7 @@ function Waveform({
     ((assetId: string, signal?: AbortSignal) => Promise<Blob | undefined>) | undefined;
   readonly projectWaveform?: ProjectWaveformWitness | undefined;
 }) {
+  const pixelRatio = useDevicePixelRatio();
   const [visible, setVisible] = useState({ startPx: 0, endPx: widthPx });
   useEffect(() => {
     const node = hostRef.current;
@@ -201,7 +207,7 @@ function Waveform({
   const startPx = Math.max(0, Math.min(widthPx, visible.startPx));
   const endPx = Math.max(startPx, Math.min(widthPx, visible.endPx));
   const count = Math.min(
-    waveformBarCount(endPx - startPx),
+    waveformBarCount(endPx - startPx, pixelRatio),
     media?.durationUs ?? MAX_TIMELINE_WAVEFORM_BARS,
   );
   const interval = useMemo(() => {
@@ -460,6 +466,7 @@ function Waveform({
       <span
         className="timeline-clip-waveform-window"
         style={{
+          gap: `${1 / pixelRatio}px`,
           left: `${widthPx > 0 ? (startPx / widthPx) * 100 : 0}%`,
           width: `${widthPx > 0 ? ((endPx - startPx) / widthPx) * 100 : 0}%`,
         }}

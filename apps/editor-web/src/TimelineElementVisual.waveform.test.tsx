@@ -189,7 +189,7 @@ it('renders a dense visible region and moves the source window as a long clip sc
       observer([{ isIntersecting: true } as IntersectionObserverEntry], {} as IntersectionObserver),
     );
     await vi.waitFor(() =>
-      expect(viewport.querySelectorAll('.timeline-clip-wave-bar').length).toBeGreaterThan(300),
+      expect(viewport.querySelectorAll('.timeline-clip-wave-bar').length).toBeGreaterThan(250),
     );
     const strip = () => viewport.querySelector<HTMLElement>('.timeline-clip-waveform-window')!;
     const heights = () =>
@@ -213,7 +213,7 @@ it('renders a dense visible region and moves the source window as a long clip sc
   }
 });
 
-it('renders at least 80 bars for a 144px six-second clip', async () => {
+it('renders separated bars for a 144px six-second clip', async () => {
   waveformEvidence.duration = 6_000_000;
   let observer!: IntersectionObserverCallback;
   vi.stubGlobal(
@@ -244,7 +244,10 @@ it('renders at least 80 bars for a 144px six-second clip', async () => {
       observer([{ isIntersecting: true } as IntersectionObserverEntry], {} as IntersectionObserver),
     );
     await vi.waitFor(() =>
-      expect(host.querySelectorAll('.timeline-clip-wave-bar').length).toBeGreaterThanOrEqual(80),
+      expect(host.querySelectorAll('.timeline-clip-wave-bar').length).toBe(41),
+    );
+    expect(host.querySelector<HTMLElement>('.timeline-clip-waveform-window')?.style.gap).toBe(
+      '1px',
     );
   } finally {
     await act(async () => root.unmount());
