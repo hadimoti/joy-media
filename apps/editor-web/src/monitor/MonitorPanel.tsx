@@ -15,7 +15,11 @@ import {
   type RefObject,
 } from 'react';
 import { createPortal } from 'react-dom';
-import { EditorPanelContext, type EditorPanelContextValue } from '../editor-panel-context.js';
+import {
+  EditorPanelContext,
+  MonitorHeaderContext,
+  type EditorPanelContextValue,
+} from '../editor-panel-context.js';
 import { withVideoFrameNode } from '@joy-media/playback-engine';
 import type { EditorOverlayIR, RenderFrameIR } from '@joy-media/render-ir';
 import {
@@ -301,7 +305,6 @@ function MonitorPanelContent({
   const {
     state,
     previewVideoFrame,
-    monitorHeader,
     clipFrameCache,
     clipFrameTick,
     visualProject,
@@ -511,7 +514,8 @@ function MonitorPanelContent({
     programActive,
   );
   const frameSize = useMemo(() => ({ width, height }), [width, height]);
-  const zoomHeader = programActive && !fullscreen ? (monitorHeader ?? null) : null;
+  const monitorHeader = useContext(MonitorHeaderContext);
+  const zoomHeader = programActive && !fullscreen ? monitorHeader : null;
   const monitorView = useMonitorView(frameSize, programSurfaceRef, programActive, zoomHeader);
   useLayoutEffect(() => {
     if (restoreProgramFocus && document.activeElement === document.body) {

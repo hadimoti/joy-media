@@ -232,8 +232,6 @@ export interface EditorPanelContextValue {
     instancePath: readonly string[],
   ) => void;
   /** The Monitor's frame, J K L, in and out, loop and timecode controls (T-M10). */
-  readonly monitorHeader?: HTMLSpanElement | null;
-  readonly setMonitorHeader?: (element: HTMLSpanElement | null) => void;
   readonly monitorTransport?: MonitorTransportControls;
   /** Reads the preview audio tap for the Monitor level meter; null until audio starts. */
   readonly readPreviewMeterAnalyser?: () => AnalyserNode | null;
@@ -252,6 +250,11 @@ export interface EditorPanelContextValue {
     | undefined;
 }
 
+// Only the Monitor needs to render again when its header slot moves.
+export const MonitorHeaderContext = createContext<HTMLSpanElement | null>(null);
+export const MonitorHeaderRefContext = createContext<
+  ((node: HTMLSpanElement | null) => void) | undefined
+>(undefined);
 export const EditorPanelContext = createContext<EditorPanelContextValue | undefined>(undefined);
 
 /** Prefer the live context value when a dock panel still holds first-render props. */

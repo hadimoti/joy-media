@@ -1,4 +1,5 @@
-import { useEffect, useRef, type FunctionComponent } from 'react';
+import { useEffect, useRef, useState, type FunctionComponent } from 'react';
+import { MonitorHeaderContext, MonitorHeaderRefContext } from './editor-panel-context.js';
 import {
   createDockview,
   DockviewCompositeDisposable,
@@ -160,6 +161,7 @@ export function WorkspaceDock({
 }) {
   const containerRef = useRef<HTMLDivElement>(null);
   const [portals, addPortal] = usePortalsLifecycle();
+  const [monitorHeader, setMonitorHeader] = useState<HTMLSpanElement | null>(null);
   useEffect(() => {
     const container = containerRef.current;
     if (container === null) return;
@@ -198,7 +200,11 @@ export function WorkspaceDock({
   }, [actions, addPortal, onReady, panel, tab]);
   return (
     <div ref={containerRef} style={{ height: '100%', width: '100%' }}>
-      {portals}
+      <MonitorHeaderRefContext.Provider value={setMonitorHeader}>
+        <MonitorHeaderContext.Provider value={monitorHeader}>
+          {portals}
+        </MonitorHeaderContext.Provider>
+      </MonitorHeaderRefContext.Provider>
     </div>
   );
 }

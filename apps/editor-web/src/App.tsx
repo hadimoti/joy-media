@@ -6472,7 +6472,6 @@ function EditorWorkspace({
   // Monitor transport (T-M10): one frame step, J K L, in and out, loop, timecode.
   const monitorRootComposition =
     session.timelineProject.compositions[session.timelineProject.rootCompositionId];
-  const [monitorHeader, setMonitorHeader] = useState<HTMLSpanElement | null>(null);
   const monitorTransport = useMonitorTransportControls({
     playheadUs: state.playheadUs,
     playing: state.playing,
@@ -15176,8 +15175,6 @@ function EditorWorkspace({
               activeTimelineInstancePath,
               onActiveTimelineCompositionChange: setActiveTimelineCompositionId,
               monitorTransport,
-              monitorHeader,
-              setMonitorHeader,
               readPreviewMeterAnalyser,
               readAudioLaneAnalyser,
               readAudioTrackAnalyser,
