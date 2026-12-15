@@ -1694,6 +1694,10 @@ export function TimelinePanel({
     [composition.tracks, onToggleSelection, openCompoundComposition, replaceSelection],
   );
   const compositionRef = useRef(composition);
+  const replacementOwner = useRef({ mediaCacheScope, projectRevisionId });
+  useLayoutEffect(() => {
+    replacementOwner.current = { mediaCacheScope, projectRevisionId };
+  }, [mediaCacheScope, projectRevisionId]);
   const visualProjectRef = useRef(visualProject);
   const instancePathRef = useRef(instancePath);
   const tracksRef = useRef(tracks);
@@ -3912,13 +3916,9 @@ export function TimelinePanel({
               readonly mode: 'replace';
               readonly trackId: string;
               readonly clipId: string;
-              readonly clipKind: Clip['kind'];
-              readonly assetId: string | undefined;
-              readonly sourceInUs: number | undefined;
-              readonly playbackRate: number | undefined;
-              readonly reversed: boolean | undefined;
-              readonly startUs: number;
-              readonly durationUs: number;
+              readonly clipSnapshot: string;
+              readonly sourceKey: string | undefined;
+              readonly replacementKey: string;
             }
           | {
               readonly mode: 'insert-before-clip';
@@ -3991,13 +3991,13 @@ export function TimelinePanel({
               mode: 'replace',
               trackId: track.id,
               clipId: existingClip.id,
-              clipKind: existingClip.kind,
-              assetId: 'assetId' in existingClip ? existingClip.assetId : undefined,
-              sourceInUs: 'sourceInUs' in existingClip ? existingClip.sourceInUs : undefined,
-              playbackRate: 'playbackRate' in existingClip ? existingClip.playbackRate : undefined,
-              reversed: 'reversed' in existingClip ? existingClip.reversed : undefined,
-              startUs: existingClip.startUs,
-              durationUs: existingClip.durationUs,
+              // Preserve the complete mapping, including holds, jumps and link identity.
+              clipSnapshot: JSON.stringify(existingClip),
+              sourceKey:
+                existingClip.kind === 'video'
+                  ? mediaCacheScope.assetKey(existingClip.assetId)
+                  : undefined,
+              replacementKey: mediaCacheScope.assetKey(asset.assetId),
             };
           } else if (insertMode) {
             let insertStartUs = dropUs;
@@ -4139,25 +4139,17 @@ export function TimelinePanel({
             const liveClip = liveTrack.clips.find(
               (candidate) => candidate.id === capturedTrackIntent.clipId,
             );
-            const liveAssetId =
-              liveClip !== undefined && 'assetId' in liveClip ? liveClip.assetId : undefined;
-            const liveSourceInUs =
-              liveClip !== undefined && 'sourceInUs' in liveClip ? liveClip.sourceInUs : undefined;
-            const livePlaybackRate =
-              liveClip !== undefined && 'playbackRate' in liveClip
-                ? liveClip.playbackRate
-                : undefined;
-            const liveReversed =
-              liveClip !== undefined && 'reversed' in liveClip ? liveClip.reversed : undefined;
+            const owner = replacementOwner.current;
+            const currentRevision =
+              panelContext?.session?.projectRevisionId ?? owner.projectRevisionId;
             if (
               liveClip === undefined ||
-              liveClip.kind !== capturedTrackIntent.clipKind ||
-              liveAssetId !== capturedTrackIntent.assetId ||
-              liveSourceInUs !== capturedTrackIntent.sourceInUs ||
-              livePlaybackRate !== capturedTrackIntent.playbackRate ||
-              liveReversed !== capturedTrackIntent.reversed ||
-              liveClip.startUs !== capturedTrackIntent.startUs ||
-              liveClip.durationUs !== capturedTrackIntent.durationUs
+              JSON.stringify(liveClip) !== capturedTrackIntent.clipSnapshot ||
+              (projectRevisionId !== undefined && currentRevision !== projectRevisionId) ||
+              owner.mediaCacheScope.assetKey(asset.assetId) !==
+                capturedTrackIntent.replacementKey ||
+              (liveClip.kind === 'video' &&
+                owner.mediaCacheScope.assetKey(liveClip.assetId) !== capturedTrackIntent.sourceKey)
             ) {
               showToastRef.current?.(
                 'The target clip changed before media replacement could finish.',
@@ -4271,8 +4263,19 @@ export function TimelinePanel({
             resolution: Extract<LibraryPlacementResolution, { kind: 'resolved' | 'passthrough' }>,
           ) => {
             committedInQueue = true;
+            // Folder imports can resolve a catalog ID to a different project
+            // asset. Guard that generation too while its attachment is prepared.
+            const resolvedId =
+              resolution.kind === 'resolved'
+                ? resolution.asset.id
+                : (resolution.verifiedAsset?.id ?? asset.assetId);
+            const generation =
+              capturedTrackIntent?.mode === 'replace'
+                ? mediaCacheScope.assetSignal(resolvedId)
+                : undefined;
             const isCancelled = () =>
               !mountedRef.current ||
+              generation?.aborted === true ||
               surfaceAbortRef.current.signal.aborted ||
               resolution.fence?.signal?.aborted === true;
             if (
@@ -4400,6 +4403,9 @@ export function TimelinePanel({
       folderProjectBound,
       instancePath,
       onEffectDrop,
+      mediaCacheScope,
+      panelContext?.session,
+      projectRevisionId,
       onResolveLibraryAssetForPlacement,
       onTransitionDrop,
       libraryDragAutoScroll,
