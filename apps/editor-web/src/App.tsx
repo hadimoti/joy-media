@@ -5142,12 +5142,22 @@ function EditorWorkspace({
   const proxyInterruptedRef = useRef(false);
   const proxyOwnerRef = useRef({ projectId, session, revision: nativeSave?.confirmedRevision });
   proxyOwnerRef.current = { projectId, session, revision: nativeSave?.confirmedRevision };
-  const changedOriginalsRef = useRef({ projectId, session, assets: new Set<string>() });
+  const changedOriginalsRef = useRef({
+    projectId,
+    session,
+    assets: new Set<string>(),
+    witnessedFolder: false,
+  });
   if (
     changedOriginalsRef.current.projectId !== projectId ||
     changedOriginalsRef.current.session !== session
   )
-    changedOriginalsRef.current = { projectId, session, assets: new Set<string>() };
+    changedOriginalsRef.current = {
+      projectId,
+      session,
+      assets: new Set<string>(),
+      witnessedFolder: false,
+    };
   const previewOriginalLeasesRef = useRef(new PreviewOriginalLeases());
   const activePreviewOriginalRef = useRef<
     { assetId: string; key: string; check(): Promise<void> } | undefined
@@ -5389,6 +5399,8 @@ function EditorWorkspace({
         proxyOwnerRef.current.session === session &&
         proxyOwnerRef.current.revision === savedRevision;
       let activeOriginal: { assetId: string; key: string; check(): Promise<void> } | undefined;
+      let verifiedLocalPreview:
+        Awaited<ReturnType<typeof mediaResolver.resolvePreview>> | undefined;
       if (
         savedRevision !== undefined &&
         matchesSavedDraft !== undefined &&
@@ -5419,10 +5431,25 @@ function EditorWorkspace({
             if (!originalOwnerCurrent()) return undefined;
             const { openMonitorOriginal } = await import('./monitor-proxy-playback.js');
             if (!originalOwnerCurrent()) return undefined;
-            return openMonitorOriginal(projectId, savedRevision, activeAssetId, asset);
+            return openMonitorOriginal(
+              projectId,
+              savedRevision,
+              activeAssetId,
+              asset,
+              async (packagedSample) => {
+                if (!originalOwnerCurrent()) throw new Error('Playback owner changed');
+                const originals = changedOriginalsRef.current;
+                if (originals.witnessedFolder || originals.assets.has(activeAssetId))
+                  throw new Error('The saved folder original is unavailable.');
+                if (!packagedSample)
+                  verifiedLocalPreview =
+                    await mediaResolver.resolveVerifiedLocalPreview(activeAssetId);
+              },
+            );
           });
           if (!originalOwnerCurrent()) return false;
           if (lease !== undefined) {
+            changedOriginalsRef.current.witnessedFolder = true;
             activeOriginal = { assetId: activeAssetId, key, check: lease.check };
             activePreviewOriginalRef.current = activeOriginal;
             await activeOriginal.check();
@@ -5444,7 +5471,8 @@ function EditorWorkspace({
           throw new Error('Playback owner changed');
       };
       let source: Awaited<ReturnType<typeof mediaResolver.resolvePreview>>;
-      if (changedOriginalsRef.current.assets.has(activeAssetId)) {
+      if (verifiedLocalPreview !== undefined) source = verifiedLocalPreview;
+      else if (changedOriginalsRef.current.assets.has(activeAssetId)) {
         try {
           const revision = nativeSave?.confirmedRevision;
           if (revision === undefined) throw new Error('The saved original is unavailable.');

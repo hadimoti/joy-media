@@ -20,6 +20,7 @@ vi.mock('./saved-folder-export-original.js', () => ({
 }));
 afterEach(() => {
   vi.useRealTimers();
+  vi.unstubAllGlobals();
   request.mockReset();
   openOriginal.mockReset();
 });
@@ -238,6 +239,53 @@ it('keeps an unbound sharp sample outside the folder-proxy preparation boundary'
   );
   expect(original).toBeUndefined();
   expect(appProxyEligible(original)).toBe(false);
+  expect(request).not.toHaveBeenCalled();
+});
+
+it('allows pinned local playback only when an explicitly unbound project remains unbound', async () => {
+  const projectId = 'legacy-native-project';
+  const asset: AssetRecordV1 = {
+    id: 'joylib-' + 'b'.repeat(64),
+    kind: 'video',
+    displayName: 'Imported',
+    bytes: 42,
+    sha256: 'b'.repeat(64),
+  };
+  const inspect = vi.fn().mockResolvedValueOnce({ kind: 'unbound' }).mockResolvedValueOnce({
+    kind: 'ready',
+    revision: 'new-folder-revision',
+  });
+  vi.stubGlobal('window', {
+    location: { origin: 'joy-media-app://renderer' },
+    joyDesktop: {
+      channels: [
+        'desktop.media.project.folder.preview',
+        'desktop.media.project.folder.preview.release',
+        'desktop.media.project.folder.import-stream',
+      ],
+      invoke: inspect,
+    },
+  });
+  const pinned = vi.fn(async () => {});
+  openOriginal.mockResolvedValueOnce(undefined);
+  const lease = await openMonitorOriginal(projectId, 'r', asset.id, asset, pinned);
+  expect(pinned).toHaveBeenCalledWith(false);
+  expect(inspect).toHaveBeenCalledWith('desktop.media.project.folder.import-stream', {
+    version: 1,
+    projectId,
+    request: { action: 'inspect' },
+  });
+  expect(appProxyEligible(lease)).toBe(false);
+
+  openOriginal.mockResolvedValueOnce(undefined);
+  await expect(openMonitorOriginal(projectId, 'r', asset.id, asset, pinned)).rejects.toThrow(
+    'The saved project folder binding changed or is unavailable.',
+  );
+  openOriginal.mockRejectedValueOnce(new SavedOriginalTransientError());
+  await expect(openMonitorOriginal(projectId, 'r', asset.id, asset, pinned)).rejects.toBeInstanceOf(
+    SavedOriginalTransientError,
+  );
+  expect(pinned).toHaveBeenCalledTimes(2);
   expect(request).not.toHaveBeenCalled();
 });
 

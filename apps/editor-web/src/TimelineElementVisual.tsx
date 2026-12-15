@@ -205,13 +205,14 @@ export const TimelineElementMedia = memo(function TimelineElementMedia({
       }
     | undefined
   >(undefined);
-  const tileCount = showsFilmstrip ? visibleFilmstripTiles(widthPx) : 0;
+  const [borderPx, setBorderPx] = useState(1);
+  const tileCount = showsFilmstrip ? visibleFilmstripTiles(widthPx, borderPx) : 0;
   const frameTimesUs = useMemo(
     () =>
       media === undefined || tileCount === 0
         ? []
-        : scheduleFilmstripFrameTimes({ ...media, pixelsPerSecond }, tileCount),
-    [media, pixelsPerSecond, tileCount],
+        : scheduleFilmstripFrameTimes({ ...media, pixelsPerSecond }, tileCount, borderPx),
+    [media, pixelsPerSecond, tileCount, borderPx],
   );
   const assetId = media?.assetId;
   const assetKey = useSyncExternalStore(
@@ -224,13 +225,33 @@ export const TimelineElementMedia = memo(function TimelineElementMedia({
     const host = mediaRef.current;
     if (host === null || assetId === undefined || typeof IntersectionObserver === 'undefined')
       return;
+    // Chromium snaps a 1px border to physical pixels (0.571 CSS px at 175%).
+    // Read it before requesting frames and on display-scale changes.
+    const clip = showsFilmstrip ? host.closest('.timeline-clip') : null;
+    const measureBorder = () => {
+      if (!clip) return;
+      const border = parseFloat(getComputedStyle(clip).borderLeftWidth);
+      if (Number.isFinite(border)) setBorderPx(border);
+    };
+    const resize =
+      clip && typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measureBorder) : undefined;
     const observer = new IntersectionObserver(
-      (entries) => setIsInView(entries.some((entry) => entry.isIntersecting)),
+      (entries) => {
+        const visible = entries.some((entry) => entry.isIntersecting);
+        if (visible && clip) {
+          measureBorder();
+          resize?.observe(clip);
+        } else resize?.disconnect();
+        setIsInView(visible);
+      },
       { rootMargin: '0px' },
     );
     observer.observe(host);
-    return () => observer.disconnect();
-  }, [assetId, kind]);
+    return () => {
+      observer.disconnect();
+      resize?.disconnect();
+    };
+  }, [assetId, kind, showsFilmstrip]);
 
   useEffect(() => {
     if (

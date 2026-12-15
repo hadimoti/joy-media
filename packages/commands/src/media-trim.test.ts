@@ -478,6 +478,85 @@ describe('saved media overruns', () => {
     expect(findSavedMediaOverrun(before, { ...before, timeline: reversed })).toBeUndefined();
   });
 
+  it('allows a source-neutral reverse split of an old overrun', () => {
+    const legacy = {
+      ...clip,
+      startUs: 0,
+      sourceInUs: 4_000_000,
+      durationUs: 6_000_000,
+      reversed: true,
+    };
+    const before = { timeline: projectWith(legacy), assets: { [asset.id]: asset } };
+    const { project: timeline } = applyCommand(before.timeline, {
+      type: 'timeline.splitClip',
+      payload: { ...identity, atUs: 3_000_000, newClipId: 'right' },
+    });
+    const [left, right] = timeline.compositions.root!.tracks[0]!.clips;
+    expect(left).toEqual({ ...legacy, durationUs: 3_000_000 });
+    expect(right).toEqual({
+      ...legacy,
+      id: 'right',
+      startUs: 3_000_000,
+      durationUs: 3_000_000,
+      sourceInUs: 1_000_000,
+    });
+    expect(findSavedMediaOverrun(before, { ...before, timeline })).toBeUndefined();
+  });
+
+  it.each(['overlap', 'moved', 'other track', 'other asset', 'rate', 'remap'] as const)(
+    'does not grandfather a forged %s right sibling as a neutral split',
+    (change) => {
+      const legacy = { ...clip, startUs: 0, sourceInUs: 0, durationUs: 12_000_000 };
+      const before = {
+        timeline: projectWith(legacy),
+        assets: { [asset.id]: asset, replacement: { ...asset, id: 'replacement' } },
+      };
+      const { project: split } = applyCommand(before.timeline, {
+        type: 'timeline.splitClip',
+        payload: { ...identity, atUs: 6_000_000, newClipId: 'right' },
+      });
+      const root = split.compositions.root!;
+      const track = root.tracks[0]!;
+      const [left, originalRight] = track.clips;
+      if (originalRight?.kind !== 'video' || left === undefined)
+        throw new Error('Expected split video');
+      const right: VideoClip = {
+        ...originalRight,
+        ...(change === 'overlap' ? { startUs: originalRight.startUs - 1 } : {}),
+        ...(change === 'moved' ? { startUs: originalRight.startUs + 1 } : {}),
+        ...(change === 'other asset' ? { assetId: 'replacement' } : {}),
+        ...(change === 'rate' ? { playbackRate: 1.5 } : {}),
+        ...(change === 'remap'
+          ? {
+              timeRemap: {
+                version: 2 as const,
+                direction: 'forward' as const,
+                keyframes: [
+                  { timeUs: 0, sourceTimeUs: 6_000_000, interpolation: 'linear' as const },
+                  { timeUs: 6_000_000, sourceTimeUs: 12_000_000, interpolation: 'linear' as const },
+                ],
+              },
+            }
+          : {}),
+      };
+      const tracks =
+        change === 'other track'
+          ? [
+              { ...track, clips: [left] },
+              { ...track, id: 'track-1', clips: [right] },
+            ]
+          : [{ ...track, clips: [left, right] }];
+      const timeline = {
+        ...split,
+        compositions: { ...split.compositions, root: { ...root, tracks } },
+      };
+      expect(findSavedMediaOverrun(before, { ...before, timeline })).toEqual({
+        compositionId: 'root',
+        clipId: 'right',
+      });
+    },
+  );
+
   it('allows reducing an old overrun without recertifying other legacy clips', () => {
     const legacy = { ...clip, durationUs: 9_000_000 };
     const other = { ...legacy, id: 'other-legacy-clip', startUs: 15_000_000 };

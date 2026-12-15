@@ -184,6 +184,44 @@ export interface SavedMediaTrimView {
   readonly assets: TrimMediaAssets;
 }
 
+// A saved split has no command metadata. Prove that the two pieces partition
+// exactly one old occurrence on the same track before sharing its allowance.
+function splitParent(
+  right: VideoClip,
+  siblings: readonly Clip[],
+  originals: readonly Clip[] | undefined,
+): VideoClip | undefined {
+  if (!originals || right.timeRemap !== undefined) return;
+  const end = right.startUs + right.durationUs;
+  const original = originals.find(
+    (c) =>
+      c.kind === 'video' &&
+      c.startUs < right.startUs &&
+      c.startUs + c.durationUs === end &&
+      c.assetId === right.assetId &&
+      c.timeRemap === undefined,
+  );
+  if (original?.kind !== 'video') return;
+  const left = siblings.find((c) => c.id === original.id);
+  if (
+    left?.kind !== 'video' ||
+    left.startUs !== original.startUs ||
+    left.startUs + left.durationUs !== right.startUs ||
+    left.assetId !== original.assetId ||
+    left.timeRemap !== undefined
+  )
+    return;
+  for (const piece of [left, right]) {
+    if (
+      piece.reversed !== original.reversed ||
+      normalizePlaybackRate(piece.playbackRate) !== normalizePlaybackRate(original.playbackRate) ||
+      piece.sourceInUs !== sourceTimeAtVideoClipTime(original, piece.startUs)
+    )
+      return;
+  }
+  return original;
+}
+
 /** Find edits which worsen a known source overrun in a paired saved document. */
 export function findSavedMediaOverrun(
   before: SavedMediaTrimView,
@@ -249,8 +287,22 @@ export function findSavedMediaOverrun(
         if (duration === undefined) continue;
         const [low, high] = ranges(clip, duration);
         if (low === 0 && high === 0) continue;
+        const baseline = sameSource
+          ? prior
+          : prior === undefined &&
+              oldAsset?.sha256 === nextAsset?.sha256 &&
+              oldDuration !== undefined
+            ? splitParent(
+                clip,
+                track.clips,
+                before.timeline.compositions[compositionId]?.tracks.find((t) => t.id === track.id)
+                  ?.clips,
+              )
+            : undefined;
         const [oldLow, oldHigh] =
-          sameSource && oldDuration !== undefined ? ranges(prior, oldDuration) : [0, 0];
+          baseline !== undefined && oldDuration !== undefined
+            ? ranges(baseline, oldDuration)
+            : [0, 0];
         if (low > oldLow || high > oldHigh) return { compositionId, clipId: clip.id };
       }
     }

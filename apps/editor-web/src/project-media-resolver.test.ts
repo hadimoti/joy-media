@@ -67,6 +67,52 @@ describe('ProjectMediaResolver', () => {
     vi.unstubAllGlobals();
   });
 
+  it('pins OPFS bytes verified by an unbound project record and revokes their URL with the resolver', async () => {
+    const text = 'imported original';
+    const assetId = 'joylib-' + sha256Hex(new TextEncoder().encode(text));
+    const blob = new Blob([text], { type: 'video/mp4' });
+    const get = vi.fn(async () => blob);
+    const create = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:verified-local');
+    const revoke = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+    const resolver = new ProjectMediaResolver({
+      projectId: 'native-head',
+      project: projectNaming(text, assetId),
+      client: { assets: vi.fn(async () => []) },
+      originalCache: { get },
+    });
+    const source = await resolver.resolveVerifiedLocalPreview(assetId);
+    expect(source).toEqual({ url: 'blob:verified-local', mimeType: 'video/mp4', source: 'opfs' });
+    expect(create).toHaveBeenCalledWith(blob);
+    await expect(resolver.resolveVerifiedLocalPreview(assetId)).resolves.toBe(source);
+    expect(get).toHaveBeenCalledOnce();
+    expect(resolver.ownsUrl(source.url)).toBe(true);
+    resolver.clear();
+    expect(revoke).toHaveBeenCalledWith(source.url);
+    expect(resolver.ownsUrl(source.url)).toBe(false);
+  });
+
+  it.each([undefined, new Blob(['tampered'])])(
+    'refuses missing or wrong pinned bytes even when a shared catalog URL is already cached',
+    async (blob) => {
+      const text = 'authored';
+      const digest = sha256Hex(new TextEncoder().encode(text));
+      const assetId = 'joylib-' + digest;
+      vi.stubGlobal('window', { joyDesktop: { channels: [] } });
+      const create = vi.spyOn(URL, 'createObjectURL');
+      const resolver = new ProjectMediaResolver({
+        projectId: 'native-head',
+        project: projectNaming(text, assetId),
+        client: { assets: vi.fn(async () => [{ ...catalogAsset(digest, 8), id: assetId }]) },
+        originalCache: { get: vi.fn(async () => blob) },
+      });
+      await expect(resolver.resolve(assetId)).resolves.toMatchObject({ source: 'desktop' });
+      await expect(resolver.resolveVerifiedLocalPreview(assetId)).rejects.toThrow(
+        /unavailable|changed/,
+      );
+      expect(create).not.toHaveBeenCalled();
+    },
+  );
+
   it('invalidates a pending local read on clear without creating or caching a stale URL', async () => {
     const local = deferred<Blob | undefined>();
     const get = vi.fn(() => local.promise);

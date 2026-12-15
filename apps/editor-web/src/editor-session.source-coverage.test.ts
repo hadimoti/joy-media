@@ -66,7 +66,35 @@ function trimEnd(newEndUs: number): CommandTransaction {
   };
 }
 
+function split(atUs: number): CommandTransaction {
+  return {
+    label: 'Split media',
+    commands: [{ type: 'timeline.splitClip', payload: { ...target, atUs, newClipId: 'right' } }],
+  };
+}
+
 describe('paired editor source coverage', () => {
+  it('allows a source-neutral split of an old overrun with exact Undo and Redo', () => {
+    const clip = clipWithDuration(6_000_000);
+    const { session, open } = fixture(clip);
+    const before = session.timelineProject;
+    const after = session.dispatchTimeline(split(3_000_000));
+    expect(after.compositions.root!.tracks[0]!.clips).toEqual([
+      { ...clip, durationUs: 3_000_000 },
+      { ...clip, id: 'right', startUs: 3_000_000, durationUs: 3_000_000, sourceInUs: 3_000_000 },
+    ]);
+    expect(session.historyEntries.at(-1)?.label).toBe('Split media');
+    session.undo();
+    expect(session.timelineProject).toEqual(before);
+    session.redo();
+    expect(open().timelineProject).toEqual(after);
+  });
+
+  it('still rejects a fractional split that adds a sample beyond the old overrun', () => {
+    const clip = { ...clipWithDuration(23), playbackRate: 0.5 };
+    const { session, expectAtomicRejection } = fixture(clip, withDuration(11));
+    expectAtomicRejection(() => session.dispatchTimeline(split(1)));
+  });
   it.each(['missing-record', 'folder-different-file-no-duration'] as const)(
     'refuses a timed repoint with no proven coverage (%s)',
     (route) => {

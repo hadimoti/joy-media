@@ -11,10 +11,9 @@ const CLIP_BORDER_PX = 1;
 const FILMSTRIP_PITCH_PX = FILMSTRIP_TILE_PX + FILMSTRIP_GAP_PX;
 
 /** Whole tiles that fit in a clip of this width; a part that does not fit is hidden, never cut. */
-export function visibleFilmstripTiles(widthPx: number): number {
+export function visibleFilmstripTiles(widthPx: number, borderPx = CLIP_BORDER_PX): number {
   if (!Number.isFinite(widthPx)) return 0;
-  const room =
-    widthPx - 2 * CLIP_BORDER_PX - FILMSTRIP_LEAD_PX - FILMSTRIP_TRAIL_PX + FILMSTRIP_GAP_PX;
+  const room = widthPx - 2 * borderPx - FILMSTRIP_LEAD_PX - FILMSTRIP_TRAIL_PX + FILMSTRIP_GAP_PX;
   return Math.max(0, Math.min(MAX_FILMSTRIP_FRAMES, Math.floor(room / FILMSTRIP_PITCH_PX)));
 }
 
@@ -45,6 +44,7 @@ export function scheduleFilmstripFrameTimes(
     timeRemap,
   }: FilmstripScheduleOptions,
   tileCount = visibleFilmstripTiles((durationUs * pixelsPerSecond) / 1_000_000),
+  borderPx = CLIP_BORDER_PX,
 ): readonly number[] {
   if (
     !Number.isFinite(sourceInUs) ||
@@ -69,7 +69,7 @@ export function scheduleFilmstripFrameTimes(
   };
   return Array.from({ length: count }, (_, index) => {
     const centerPx =
-      CLIP_BORDER_PX + FILMSTRIP_LEAD_PX + FILMSTRIP_TILE_PX / 2 + index * FILMSTRIP_PITCH_PX;
+      borderPx + FILMSTRIP_LEAD_PX + FILMSTRIP_TILE_PX / 2 + index * FILMSTRIP_PITCH_PX;
     const localUs = Math.min(durationUs - 1, Math.round((centerPx / pixelsPerSecond) * 1_000_000));
     return Math.max(0, sourceTimeAtVideoClipTime(mapping, localUs));
   });

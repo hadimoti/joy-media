@@ -12,6 +12,19 @@ import {
 } from './timeline-media.js';
 
 describe('timeline media scheduling', () => {
+  it('uses the rendered border at 175% display scale for both fit and center', () => {
+    const border = 1 / 1.75;
+    expect(visibleFilmstripTiles(61.5, border)).toBe(1);
+    expect(visibleFilmstripTiles(61.5)).toBe(0);
+    expect(
+      scheduleFilmstripFrameTimes(
+        { sourceInUs: 0, durationUs: 12_000_000, pixelsPerSecond: 25 },
+        2,
+        border,
+      ),
+    ).toEqual([1_742_857, 2_862_857]);
+  });
+
   it('samples the centers of the whole visible tiles at the current zoom', () => {
     expect(
       scheduleFilmstripFrameTimes({
