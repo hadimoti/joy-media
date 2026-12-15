@@ -1,0 +1,106 @@
+import { type CommandTransaction } from '@joy-media/commands';
+import type { AssetRecordV1, SpikeProject, VideoClip } from '@joy-media/project-schema';
+import { emptySpikeProject, makeVideoClip, withClips } from '@joy-media/test-fixtures';
+import { describe, expect, it, vi } from 'vitest';
+import { INITIAL_EDITOR_PROJECT } from './editor-project.js';
+import { EditorSession } from './editor-session.js';
+
+const asset: AssetRecordV1 = {
+  id: 'media',
+  kind: 'video',
+  displayName: 'Media',
+  sha256: 'a'.repeat(64),
+  bytes: 42,
+  descriptor: { mimeType: 'video/mp4', durationUs: 5_000_000, width: 1920, height: 1080 },
+};
+const target = { compositionId: 'root', trackId: 'track-0', clipId: 'clip' };
+const sourceError = expect.objectContaining({ code: 'COMMAND_VALIDATION_SOURCE_BOUNDARY' });
+
+function clipWithDuration(durationUs: number): VideoClip {
+  return makeVideoClip('clip', 0, durationUs, { assetId: asset.id, sourceInUs: 0 });
+}
+
+function withDuration(durationUs: number): AssetRecordV1 {
+  return { ...asset, descriptor: { ...asset.descriptor!, durationUs } };
+}
+
+function fixture(clip: VideoClip, media = asset, timeline?: SpikeProject) {
+  const values = new Map<string, string>();
+  const storage = {
+    getItem: (key: string) => values.get(key) ?? null,
+    setItem: vi.fn((key: string, value: string) => values.set(key, value)),
+    removeItem: vi.fn((key: string) => values.delete(key)),
+  };
+  const initial = timeline ?? withClips(emptySpikeProject(), target.trackId, [clip]);
+  const document = {
+    ...INITIAL_EDITOR_PROJECT,
+    assets: { ...INITIAL_EDITOR_PROJECT.assets, [media.id]: media },
+  };
+  const open = () => new EditorSession(storage, initial, document);
+  const session = open();
+  const snapshot = () => ({
+    revision: session.projectRevisionId,
+    timeline: session.timelineProject,
+    document: session.visualProject,
+    history: session.historyEntries,
+    historyCursor: session.historyCursorSequence,
+    redo: session.canRedo,
+    storage: [...values],
+  });
+  const expectAtomicRejection = (operation: () => void) => {
+    const before = snapshot();
+    storage.setItem.mockClear();
+    storage.removeItem.mockClear();
+    expect(operation).toThrow(sourceError);
+    expect(snapshot()).toStrictEqual(before);
+    expect(storage.setItem).not.toHaveBeenCalled();
+    expect(storage.removeItem).not.toHaveBeenCalled();
+  };
+  return { session, open, expectAtomicRejection };
+}
+
+function trimEnd(newEndUs: number): CommandTransaction {
+  return {
+    label: 'Trim media',
+    commands: [{ type: 'timeline.trimClipEnd', payload: { ...target, newEndUs } }],
+  };
+}
+
+describe('paired editor source coverage', () => {
+  it.each(['replaceVisualProject', 'synchronizeVisualProject'] as const)(
+    'refuses a metadata shrink that worsens an old overrun through %s',
+    (method) => {
+      const { session, expectAtomicRejection } = fixture(clipWithDuration(6_000_000));
+      expectAtomicRejection(() =>
+        session[method]({
+          ...session.visualProject,
+          assets: { ...session.visualProject.assets, [asset.id]: withDuration(4_000_000) },
+        }),
+      );
+    },
+  );
+
+  it('allows a paired descriptor shrink and corrective trim that do not worsen old coverage', () => {
+    const { session, open } = fixture(clipWithDuration(6_000_000));
+    const original = session.timelineProject;
+    const oldVisual = session.visualProject;
+    const trim = trimEnd(5_000_000);
+    session.dispatchCompound(trim.label, {
+      timeline: trim,
+      document: {
+        ...oldVisual,
+        assets: { ...oldVisual.assets, [asset.id]: withDuration(4_000_000) },
+      },
+    });
+    expect(session.timelineProject.compositions.root!.tracks[0]!.clips[0]!.durationUs).toBe(
+      5_000_000,
+    );
+    expect(open().visualProject.assets[asset.id]?.descriptor?.durationUs).toBe(4_000_000);
+    const changed = session.timelineProject;
+    session.undo();
+    expect(session.timelineProject).toEqual(original);
+    expect(session.visualProject).toEqual(oldVisual);
+    session.redo();
+    expect(session.timelineProject).toEqual(changed);
+  });
+});

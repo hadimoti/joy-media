@@ -1038,8 +1038,22 @@ export class EditorSession {
     return { operations, persistencePlans, commandCount };
   }
 
+  #assertSnapshotCoverage(next: JoyProjectV1): void {
+    const timeline = this.#timeline.project;
+    const assets = this.#visualObjects.present.assets;
+    if (
+      assets !== next.assets &&
+      findSavedMediaOverrun({ timeline, assets }, { timeline, assets: next.assets })
+    )
+      throw new CommandError(
+        'COMMAND_VALIDATION_SOURCE_BOUNDARY',
+        'The media edit would exceed its known source duration.',
+      );
+  }
+
   replaceVisualProject(next: JoyProjectV1): JoyProjectV1 {
     this.#assertPersistenceReady();
+    this.#assertSnapshotCoverage(next);
     const before = this.#visualObjects.present;
     // Was persisting an empty transaction, which the object adapter rejects and
     // which would have replayed to the previous document even if it did not.
@@ -1087,6 +1101,7 @@ export class EditorSession {
    */
   synchronizeVisualProject(next: JoyProjectV1): JoyProjectV1 {
     this.#assertPersistenceReady();
+    this.#assertSnapshotCoverage(next);
     // Persist and validate before swapping the live document. Quota or schema
     // failures must leave the in-memory session on the last durable revision.
     const project = this.#visualObjectPersistence.saveSnapshot(next, false);

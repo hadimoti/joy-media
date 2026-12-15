@@ -2968,7 +2968,7 @@ describe('AssetLibraryPanel folder-bound .joyproj placement & drag-and-drop', ()
     ]);
   });
 
-  it.each(['asset', 'sourceIn', 'timeRemap'] as const)(
+  it.each(['asset', 'sourceIn', 'timeRemap', 'selection', 'selection-away-and-back'] as const)(
     'refuses delayed Alt+Replace when target %s changes at the same range',
     async (change) => {
       let releaseImport!: () => void;
@@ -3012,7 +3012,7 @@ describe('AssetLibraryPanel folder-bound .joyproj placement & drag-and-drop', ()
       document.body.append(container);
       root = createRoot(container);
 
-      const renderWithTimeline = (project: SpikeProject) =>
+      const renderWithTimeline = (project: SpikeProject, selectedIds: readonly string[] = []) =>
         root?.render(
           <div>
             <AssetLibraryPanel
@@ -3033,7 +3033,7 @@ describe('AssetLibraryPanel folder-bound .joyproj placement & drag-and-drop', ()
               visualProject={setup.session.visualProject}
               playheadUs={0}
               playing={false}
-              selectedIds={[]}
+              selectedIds={selectedIds}
               viewport={{ originUs: 0, pixelsPerSecond: 50 }}
               onViewportChange={noop}
               autoFit={false}
@@ -3165,9 +3165,18 @@ describe('AssetLibraryPanel folder-bound .joyproj placement & drag-and-drop', ()
             }
           : setup.session.timelineProject;
       await act(async () => {
-        renderWithTimeline(editedTimeline);
+        renderWithTimeline(
+          editedTimeline,
+          change === 'selection' || change === 'selection-away-and-back' ? ['target-clip'] : [],
+        );
         await flushAsync();
       });
+      if (change === 'selection-away-and-back') {
+        await act(async () => {
+          renderWithTimeline(editedTimeline, []);
+          await flushAsync();
+        });
+      }
       await act(async () => {
         releaseImport();
         await flushAsync();

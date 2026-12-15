@@ -1791,10 +1791,23 @@ export function TimelinePanel({
     [composition.tracks, onToggleSelection, openCompoundComposition, replaceSelection],
   );
   const compositionRef = useRef(composition);
-  const replacementOwner = useRef({ mediaCacheScope, projectRevisionId });
+  const selectionKey = JSON.stringify(selectedIds);
+  const replacementOwner = useRef({
+    mediaCacheScope,
+    projectRevisionId,
+    selectionKey,
+    selectionRevision: 0,
+  });
   useLayoutEffect(() => {
-    replacementOwner.current = { mediaCacheScope, projectRevisionId };
-  }, [mediaCacheScope, projectRevisionId]);
+    const previous = replacementOwner.current;
+    replacementOwner.current = {
+      mediaCacheScope,
+      projectRevisionId,
+      selectionKey,
+      selectionRevision:
+        previous.selectionRevision + Number(previous.selectionKey !== selectionKey),
+    };
+  }, [mediaCacheScope, projectRevisionId, selectionKey]);
   const visualProjectRef = useRef(visualProject);
   const instancePathRef = useRef(instancePath);
   const tracksRef = useRef(tracks);
@@ -4102,6 +4115,7 @@ export function TimelinePanel({
               readonly trackId: string;
               readonly clipId: string;
               readonly clipSnapshot: string;
+              readonly selectionRevision: number;
               readonly sourceKey: string | undefined;
               readonly replacementKey: string;
             }
@@ -4178,6 +4192,7 @@ export function TimelinePanel({
               clipId: existingClip.id,
               // Preserve the complete mapping, including holds, jumps and link identity.
               clipSnapshot: JSON.stringify(existingClip),
+              selectionRevision: replacementOwner.current.selectionRevision,
               sourceKey:
                 existingClip.kind === 'video'
                   ? mediaCacheScope.assetKey(existingClip.assetId)
@@ -4329,6 +4344,8 @@ export function TimelinePanel({
               panelContext?.session?.projectRevisionId ?? owner.projectRevisionId;
             if (
               liveClip === undefined ||
+              owner.selectionRevision !== capturedTrackIntent.selectionRevision ||
+              owner.mediaCacheScope !== mediaCacheScope ||
               JSON.stringify(liveClip) !== capturedTrackIntent.clipSnapshot ||
               (projectRevisionId !== undefined && currentRevision !== projectRevisionId) ||
               owner.mediaCacheScope.assetKey(asset.assetId) !==
