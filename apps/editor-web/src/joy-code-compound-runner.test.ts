@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import type { ProjectDocumentBundle } from '@joy-media/project-persistence';
-import { buildReferenceSpikeProject } from '@joy-media/test-fixtures';
+import {
+  buildReferenceSpikeProject,
+  emptySpikeProject,
+  makeVideoClip,
+  withClips,
+} from '@joy-media/test-fixtures';
+import { writeVideoMaskSource } from './masking.js';
 import { EditorSession } from './editor-session.js';
 import { buildRenderFrameIR, isBoundObjectActive } from '@joy-media/visual-object-renderer';
 import { readClipObjectMap, readClipMediaKindMap } from './sticker-bindings.js';
@@ -96,6 +102,110 @@ function attemptMutation(callback: () => void): void {
 }
 
 describe('Joy Code compound runner', () => {
+  it.each([3_000_000, 3_000_001])(
+    'checks approved staging of a timed trim to %i us against the resolved mask',
+    (newEndUs) => {
+      const durable = storage();
+      const clip = makeVideoClip('masked-clip', 0, 2_000_000, {
+        assetId: 'original',
+        sourceInUs: 0,
+      });
+      const initial = withClips(emptySpikeProject({ trackCount: 1 }), 'track-0', [clip]);
+      const visual = writeVideoMaskSource(
+        {
+          ...INITIAL_EDITOR_PROJECT,
+          assets: {
+            ...INITIAL_EDITOR_PROJECT.assets,
+            original: {
+              id: 'original',
+              kind: 'video',
+              displayName: 'Original',
+              sha256: 'a'.repeat(64),
+              bytes: 20,
+              descriptor: { mimeType: 'video/mp4', durationUs: 5_000_000 },
+            },
+            'short-mask': {
+              id: 'short-mask',
+              kind: 'video',
+              displayName: 'Mask result',
+              sha256: 'b'.repeat(64),
+              bytes: 11,
+              descriptor: { mimeType: 'video/webm', durationUs: 3_000_000 },
+            },
+          },
+        },
+        clip.id,
+        'short-mask',
+      );
+      const session = new EditorSession(durable, initial, visual);
+      const visualBefore = session.visualProject;
+      const baseRevision = session.projectRevisionId;
+      const draft = compileJoyCodeCompoundDraft({
+        planId: `native-mask-trim-${newEndUs}`,
+        baseRevision,
+        timeline: session.timelineProject,
+        visualProject: session.visualProject,
+        registeredAssetIds: [],
+        operations: [
+          {
+            id: 'trim',
+            kind: 'timeline.trimClip',
+            dependsOn: [],
+            compositionId: 'root',
+            trackId: 'track-0',
+            clipId: clip.id,
+            newStartUs: 0,
+            newEndUs,
+          },
+        ],
+      });
+      if (!draft.ok) throw new Error(draft.error.code);
+      const authority = authorityFor(session);
+      const prepared = prepareApproved(draft, authority);
+      const before = new Map(durable.values);
+      const historyBefore = session.historyEntries;
+      const stage = () =>
+        new JoyCodeCompoundRunner().stage(
+          session,
+          prepared.store,
+          prepared.approval,
+          authority,
+          'native-opaque-r1',
+        );
+
+      if (newEndUs === 3_000_000) {
+        const result = stage();
+        expect(result).toMatchObject({
+          kind: 'staged',
+          change: {
+            bundle: {
+              timeline: {
+                compositions: {
+                  root: {
+                    tracks: [
+                      expect.objectContaining({
+                        clips: [expect.objectContaining({ durationUs: newEndUs })],
+                      }),
+                    ],
+                  },
+                },
+              },
+            },
+          },
+        });
+      } else {
+        expect(stage).toThrow(
+          expect.objectContaining({ code: 'COMMAND_VALIDATION_SOURCE_BOUNDARY' }),
+        );
+      }
+      expect(durable.values).toEqual(before);
+      expect(session.projectRevisionId).toBe(baseRevision);
+      expect(session.timelineProject).toEqual(initial);
+      expect(session.visualProject).toEqual(visualBefore);
+      expect(session.historyEntries).toEqual(historyBefore);
+    },
+  );
+
   it('refuses to stage an approved native trim beyond a known source and leaves local state untouched', () => {
     const durable = storage();
     const initial = buildReferenceSpikeProject();

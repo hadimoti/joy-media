@@ -2535,6 +2535,20 @@ function diagnostic(code: string, message: string, path: string): ProjectDiagnos
   return { code, message, path };
 }
 
+export const VIDEO_MASK_SOURCE_PLUGIN_KEY = 'joy.videoMaskSource';
+export function readVideoMaskSourceMap(
+  project: Pick<JoyProjectV1, 'pluginData'>,
+): Readonly<Record<string, string>> {
+  const raw = project.pluginData[VIDEO_MASK_SOURCE_PLUGIN_KEY];
+  if (!isRecord(raw)) return {};
+  return Object.fromEntries(
+    Object.entries(raw).filter(
+      (entry): entry is [string, string] =>
+        entry[0].length > 0 && typeof entry[1] === 'string' && entry[1].length > 0,
+    ),
+  );
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }

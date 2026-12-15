@@ -774,8 +774,8 @@ export class SqliteProjectHeadStore {
         const prior = JSON.parse(head.bundle_json) as ProjectDocumentBundle;
         if (
           findSavedMediaOverrun(
-            { timeline: prior.timeline, assets: prior.visual.assets },
-            { timeline: bundle.timeline, assets: bundle.visual.assets },
+            { timeline: prior.timeline, assets: prior.visual.assets, visual: prior.visual },
+            { timeline: bundle.timeline, assets: bundle.visual.assets, visual: bundle.visual },
           ) !== undefined &&
           !this.#matchesRecordedUndo(head, prior, bundle, keepUndo, historyChange)
         ) {

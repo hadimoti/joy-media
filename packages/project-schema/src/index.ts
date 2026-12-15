@@ -386,6 +386,8 @@ export {
   audioEffectPropertyBinding,
 } from './audio.js';
 export {
+  readVideoMaskSourceMap,
+  VIDEO_MASK_SOURCE_PLUGIN_KEY,
   validateJoyProjectV1,
   validateAnimationCurve,
   ANIMATABLE_PROPERTIES,

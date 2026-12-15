@@ -7,7 +7,7 @@
  * reverse order); redo re-applies the original commands.
  */
 
-import type { SpikeProject } from '@joy-media/project-schema';
+import type { JoyProjectV1, SpikeProject } from '@joy-media/project-schema';
 import type { SpikeCommand, TrimSourceAuthority } from './commands.js';
 import {
   findSavedMediaOverrun,
@@ -99,7 +99,7 @@ export function applyTransaction(
   transaction: CommandTransaction,
   trimMediaAssets?: TrimMediaAssets,
   authority?: TrimSourceAuthority,
-  finalAssets: TrimMediaAssets | undefined = trimMediaAssets,
+  visual?: { readonly before: JoyProjectV1; readonly after: JoyProjectV1 },
 ): TransactionResult {
   if (transaction.commands.length === 0) {
     throw new CommandError('COMMAND_VALIDATION_EMPTY_TRANSACTION', 'a transaction needs commands');
@@ -132,8 +132,8 @@ export function applyTransaction(
     trimMediaAssets &&
     current !== project &&
     findSavedMediaOverrun(
-      { timeline: project, assets: trimMediaAssets },
-      { timeline: current, assets: finalAssets ?? trimMediaAssets },
+      { timeline: project, assets: trimMediaAssets, visual: visual?.before },
+      { timeline: current, assets: visual?.after.assets ?? trimMediaAssets, visual: visual?.after },
     )
   )
     throw new CommandError(

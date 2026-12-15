@@ -1,3 +1,4 @@
+import { readVideoMaskSourceMap, VIDEO_MASK_SOURCE_PLUGIN_KEY } from '@joy-media/project-schema';
 import type { MaskJobPayload, MaskProvider, MaskSelectionMode } from '@joy-media/job-protocol';
 import type { JoyProjectV1, JsonValue } from '@joy-media/project-schema';
 import type {
@@ -9,7 +10,7 @@ import type {
 } from '@joy-media/visual-effects';
 
 export const MASKING_PLUGIN_KEY = 'joy.masking';
-export const VIDEO_MASK_SOURCE_PLUGIN_KEY = 'joy.videoMaskSource';
+export { readVideoMaskSourceMap, VIDEO_MASK_SOURCE_PLUGIN_KEY };
 
 export interface MaskTarget {
   readonly targetId: string;
@@ -217,19 +218,6 @@ export function writeMaskSettings(
     },
     updatedAt: new Date().toISOString(),
   };
-}
-
-export function readVideoMaskSourceMap(
-  project: Pick<JoyProjectV1, 'pluginData'>,
-): Readonly<Record<string, string>> {
-  const raw = record(project.pluginData[VIDEO_MASK_SOURCE_PLUGIN_KEY]);
-  if (raw === undefined) return {};
-  return Object.fromEntries(
-    Object.entries(raw).filter(
-      (entry): entry is [string, string] =>
-        entry[0].length > 0 && typeof entry[1] === 'string' && entry[1].length > 0,
-    ),
-  );
 }
 
 export function writeVideoMaskSource(

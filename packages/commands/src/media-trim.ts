@@ -1,5 +1,7 @@
 import type { AssetRecordV1, Clip, SpikeProject, VideoClip } from '@joy-media/project-schema';
 import {
+  type JoyProjectV1,
+  readVideoMaskSourceMap,
   isUnresolvedImportAssetId,
   isValidPlaybackRate,
   normalizePlaybackRate,
@@ -182,6 +184,7 @@ export function fitsUnknownRateWindow(
 export interface SavedMediaTrimView {
   readonly timeline: SpikeProject;
   readonly assets: TrimMediaAssets;
+  readonly visual?: Pick<JoyProjectV1, 'pluginData'> | undefined;
 }
 
 // A saved split has no command metadata. Prove that the two pieces partition
@@ -238,6 +241,11 @@ export function findSavedMediaOverrun(
     const [min, max] = sampledSpan(clip);
     return [Math.max(0, -min), Math.max(0, max - duration + 1)];
   };
+  const beforeMasks = before.visual && readVideoMaskSourceMap(before.visual);
+  const afterMasks =
+    after.visual === before.visual
+      ? beforeMasks
+      : after.visual && readVideoMaskSourceMap(after.visual);
   for (const [compositionId, composition] of Object.entries(after.timeline.compositions)) {
     const priorClips = new Map(
       before.timeline.compositions[compositionId]?.tracks.flatMap((track) =>
@@ -247,12 +255,38 @@ export function findSavedMediaOverrun(
     for (const track of composition.tracks) {
       for (const clip of track.clips) {
         if (clip.kind !== 'video') continue;
+        const prior = priorClips.get(clip.id);
+        const maskId = afterMasks?.[clip.id];
+        if (typeof maskId === 'string') {
+          const mask = after.assets[maskId];
+          const oldMask = before.assets[maskId];
+          const sameMask =
+            prior?.kind === 'video' &&
+            beforeMasks?.[clip.id] === maskId &&
+            oldMask?.sha256 === mask?.sha256;
+          const limit = mediaDuration(mask);
+          const oldLimit = mediaDuration(oldMask);
+          if (mask?.kind !== 'video' || mask.id !== maskId || limit === undefined) {
+            // Opening an older project with a missing mask must still allow repairs.
+            if (!sameMask || oldLimit !== undefined) return { compositionId, clipId: clip.id };
+            const [oldMin, oldMax] = sampledSpan(prior);
+            const [min, max] = sampledSpan(clip);
+            if (min < oldMin || max > oldMax) return { compositionId, clipId: clip.id };
+          } else {
+            const [low, high] = ranges(
+              clip,
+              sameMask && oldLimit !== undefined ? Math.min(limit, oldLimit) : limit,
+            );
+            const [oldLow, oldHigh] =
+              sameMask && oldLimit !== undefined ? ranges(prior, oldLimit) : [0, 0];
+            if (low > oldLow || high > oldHigh) return { compositionId, clipId: clip.id };
+          }
+        }
         const oldAsset = before.assets[clip.assetId];
         const nextAsset = after.assets[clip.assetId];
         if (nextAsset?.kind === 'image' || nextAsset?.kind === 'other') continue;
         const oldDuration = mediaDuration(oldAsset);
         const proposedDuration = mediaDuration(nextAsset);
-        const prior = priorClips.get(clip.id);
         if (prior === clip && oldAsset === nextAsset) continue;
         const sameSource =
           prior?.kind === 'video' &&

@@ -4,6 +4,7 @@ import { emptySpikeProject, makeVideoClip, withClips } from '@joy-media/test-fix
 import { describe, expect, it, vi } from 'vitest';
 import { INITIAL_EDITOR_PROJECT } from './editor-project.js';
 import { EditorSession } from './editor-session.js';
+import { readVideoMaskSourceMap, writeVideoMaskSource } from './masking.js';
 
 const asset: AssetRecordV1 = {
   id: 'media',
@@ -14,6 +15,15 @@ const asset: AssetRecordV1 = {
   descriptor: { mimeType: 'video/mp4', durationUs: 5_000_000, width: 1920, height: 1080 },
 };
 const target = { compositionId: 'root', trackId: 'track-0', clipId: 'clip' };
+const maskDurationUs = 3_000_000;
+const mask: AssetRecordV1 = {
+  id: 'short-mask',
+  kind: 'video',
+  displayName: 'Mask result',
+  sha256: 'b'.repeat(64),
+  bytes: 11,
+  descriptor: { mimeType: 'video/webm', durationUs: maskDurationUs },
+};
 const sourceError = expect.objectContaining({ code: 'COMMAND_VALIDATION_SOURCE_BOUNDARY' });
 
 function clipWithDuration(durationUs: number): VideoClip {
@@ -65,6 +75,122 @@ function trimEnd(newEndUs: number): CommandTransaction {
     commands: [{ type: 'timeline.trimClipEnd', payload: { ...target, newEndUs } }],
   };
 }
+
+function holdAt(sourceTimeUs: number, clipId = target.clipId): CommandTransaction {
+  return {
+    label: 'Hold source sample',
+    commands: [
+      {
+        type: 'timeline.setTimeRemap',
+        payload: {
+          ...target,
+          clipId,
+          timeRemap: {
+            version: 2,
+            direction: 'forward',
+            keyframes: [{ timeUs: 0, sourceTimeUs, interpolation: 'hold' }],
+          },
+        },
+      },
+    ],
+  };
+}
+
+function withMaskRecord(session: EditorSession) {
+  return {
+    ...session.visualProject,
+    assets: { ...session.visualProject.assets, [mask.id]: mask },
+  };
+}
+
+describe('paired effective video mask coverage', () => {
+  it.each([maskDurationUs - 1, maskDurationUs])(
+    'checks a remap that holds at source time %i us',
+    (sourceTimeUs) => {
+      const { session, open, expectAtomicRejection } = fixture(clipWithDuration(maskDurationUs));
+      session.replaceVisualProject(
+        writeVideoMaskSource(withMaskRecord(session), target.clipId, mask.id),
+      );
+      const original = session.timelineProject;
+      if (sourceTimeUs === maskDurationUs) {
+        expectAtomicRejection(() => session.dispatchTimeline(holdAt(sourceTimeUs)));
+        return;
+      }
+
+      session.dispatchTimeline(holdAt(sourceTimeUs));
+      const saved = session.timelineProject;
+      expect(open().timelineProject).toEqual(saved);
+      expect(open().visualProject.assets[mask.id]).toEqual(mask);
+      session.undo();
+      expect(session.timelineProject).toEqual(original);
+      session.redo();
+      expect(session.timelineProject).toEqual(saved);
+    },
+  );
+
+  it.each(['replaceVisualProject', 'synchronizeVisualProject'] as const)(
+    'checks map-only attachment through %s even with the same asset map',
+    (method) => {
+      const { session, expectAtomicRejection } = fixture(clipWithDuration(4_000_000));
+      session.replaceVisualProject(withMaskRecord(session));
+      const attach = () => writeVideoMaskSource(session.visualProject, target.clipId, mask.id);
+      expect(attach().assets).toBe(session.visualProject.assets);
+      expectAtomicRejection(() => session[method](attach()));
+
+      session.dispatchTimeline(trimEnd(maskDurationUs));
+      session[method](attach());
+      expect(readVideoMaskSourceMap(session.visualProject)[target.clipId]).toBe(mask.id);
+    },
+  );
+
+  it('checks a mask attached by the same compound that introduces a remap', () => {
+    const { session, expectAtomicRejection } = fixture(clipWithDuration(maskDurationUs));
+    const document = writeVideoMaskSource(withMaskRecord(session), target.clipId, mask.id);
+    expectAtomicRejection(() =>
+      session.dispatchCompound('Attach mask and retime', {
+        timeline: holdAt(4_000_000),
+        document,
+      }),
+    );
+    session.dispatchCompound('Attach mask and hold its last sample', {
+      timeline: holdAt(maskDurationUs - 1),
+      document,
+    });
+    expect(readVideoMaskSourceMap(session.visualProject)[target.clipId]).toBe(mask.id);
+  });
+
+  it('rejects a metadata-only mask shrink after a valid attachment', () => {
+    const { session, expectAtomicRejection } = fixture(clipWithDuration(maskDurationUs));
+    session.replaceVisualProject(
+      writeVideoMaskSource(withMaskRecord(session), target.clipId, mask.id),
+    );
+    expectAtomicRejection(() =>
+      session.replaceVisualProject({
+        ...session.visualProject,
+        assets: {
+          ...session.visualProject.assets,
+          [mask.id]: {
+            ...mask,
+            descriptor: { ...mask.descriptor!, durationUs: maskDurationUs - 1 },
+          },
+        },
+      }),
+    );
+  });
+
+  it('does not impose a masked clip’s bound on another clip using the same original', () => {
+    const clip = clipWithDuration(maskDurationUs);
+    const timeline = withClips(emptySpikeProject(), target.trackId, [
+      clip,
+      { ...clip, id: 'unmasked-sibling', startUs: maskDurationUs },
+    ]);
+    const { session } = fixture(clip, asset, timeline);
+    session.replaceVisualProject(
+      writeVideoMaskSource(withMaskRecord(session), target.clipId, mask.id),
+    );
+    expect(() => session.dispatchTimeline(holdAt(4_000_000, 'unmasked-sibling'))).not.toThrow();
+  });
+});
 
 function split(atUs: number): CommandTransaction {
   return {

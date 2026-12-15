@@ -1,5 +1,10 @@
 import { DatabaseSync } from 'node:sqlite';
-import { executeSqliteProjectCommand } from './command-head-writer.js';
+import {
+  executeSqliteProjectCommand,
+  redoSqliteProjectCommand,
+  undoSqliteProjectCommand,
+} from './command-head-writer.js';
+import type { ProjectDocumentBundle } from './project-package.js';
 import { SqliteProjectHeadStore } from './project-head-store.js';
 import {
   createLegacyAnimationFixture,
@@ -9,7 +14,165 @@ import {
 } from '@joy-media/test-fixtures';
 import { describe, expect, it } from 'vitest';
 
+const maskProjectId = 'mask-coverage';
+const maskDurationUs = 3_000_000;
+const maskTarget = { compositionId: 'root', trackId: 'track-0', clipId: 'clip' };
+
+function maskBundle(durationUs: number, attached = false): ProjectDocumentBundle {
+  const visual = createLegacyAnimationFixture();
+  return {
+    timeline: withClips(emptySpikeProject(), maskTarget.trackId, [
+      makeVideoClip(maskTarget.clipId, 0, durationUs, { assetId: 'original', sourceInUs: 0 }),
+    ]),
+    visual: {
+      ...visual,
+      assets: {
+        ...visual.assets,
+        original: {
+          id: 'original',
+          kind: 'video',
+          displayName: 'Original',
+          sha256: 'a'.repeat(64),
+          bytes: 20,
+          descriptor: { mimeType: 'video/mp4', durationUs: 5_000_000 },
+        },
+        'short-mask': {
+          id: 'short-mask',
+          kind: 'video',
+          displayName: 'Mask result',
+          sha256: 'b'.repeat(64),
+          bytes: 11,
+          descriptor: { mimeType: 'video/webm', durationUs: maskDurationUs },
+        },
+      },
+      pluginData: {
+        ...visual.pluginData,
+        // Exact serialized form written by the editor's writeVideoMaskSource.
+        ...(attached ? { 'joy.videoMaskSource': { [maskTarget.clipId]: 'short-mask' } } : {}),
+      },
+    },
+    lookInstances: { id: 'looks', schemaVersion: 1, instances: {} },
+  };
+}
+
+function maskCommit(
+  store: SqliteProjectHeadStore,
+  bundle: ProjectDocumentBundle,
+  expectedRevision: string | null,
+  requestKey: string,
+) {
+  return store.commit({
+    projectId: maskProjectId,
+    expectedRevision,
+    requestKey,
+    operationDigest: requestKey,
+    policyDigest: 'source-coverage-test',
+    bundle,
+  });
+}
+
+function expectNoRecordedCommand(database: DatabaseSync) {
+  for (const table of ['project_head_undo', 'project_head_command_history']) {
+    expect(database.prepare(`SELECT COUNT(*) AS count FROM ${table}`).get()).toEqual({ count: 0 });
+  }
+}
+
 describe('5A-07 SQLite saved-head source coverage', () => {
+  it.each([maskDurationUs - 1, maskDurationUs])(
+    'checks native remap holding source time %i us with exact history at a valid sample',
+    (sourceTimeUs) => {
+      const database = new DatabaseSync(':memory:');
+      try {
+        const store = new SqliteProjectHeadStore({ database });
+        const bundle = maskBundle(maskDurationUs, true);
+        const seed = maskCommit(store, bundle, null, 'seed');
+        const head = store.readHead(maskProjectId);
+        const request = {
+          projectId: maskProjectId,
+          expectedRevision: seed.resultingRevision,
+          actor: { type: 'human' as const, id: 'coverage-test' },
+        };
+        const hold = (requestId: string) =>
+          executeSqliteProjectCommand(store, {
+            ...request,
+            requestId,
+            command: {
+              type: 'timeline.setTimeRemap',
+              payload: {
+                ...maskTarget,
+                timeRemap: {
+                  version: 2,
+                  direction: 'forward',
+                  keyframes: [{ timeUs: 0, sourceTimeUs, interpolation: 'hold' }],
+                },
+              },
+            },
+          });
+        if (sourceTimeUs === maskDurationUs) {
+          expect(() => hold('at-eof')).toThrow(/source|coverage|duration/i);
+          expect(store.readHead(maskProjectId)).toEqual(head);
+          expect(store.readReceipt(maskProjectId, 'at-eof')).toBeUndefined();
+          expectNoRecordedCommand(database);
+          return;
+        }
+
+        const valid = hold('last-sample');
+        const changed = store.readHead(maskProjectId)!.bundle;
+        const undone = undoSqliteProjectCommand(store, {
+          ...request,
+          expectedRevision: valid.resultingRevision,
+          requestId: 'undo-sample',
+        });
+        expect(store.readHead(maskProjectId)!.bundle).toEqual(head!.bundle);
+        redoSqliteProjectCommand(store, {
+          ...request,
+          expectedRevision: undone.resultingRevision,
+          requestId: 'redo-sample',
+        });
+        expect(store.readHead(maskProjectId)!.bundle).toEqual(changed);
+      } finally {
+        database.close();
+      }
+    },
+  );
+
+  it.each([3_000_000, 3_000_001])(
+    'checks map-only save of an existing video mask against a %i us clip',
+    (durationUs) => {
+      const database = new DatabaseSync(':memory:');
+      try {
+        const store = new SqliteProjectHeadStore({ database });
+        const bundle = maskBundle(durationUs);
+        const seed = maskCommit(store, bundle, null, 'seed');
+        const head = store.readHead(maskProjectId);
+        const bound = {
+          ...bundle,
+          visual: {
+            ...bundle.visual,
+            pluginData: {
+              ...bundle.visual.pluginData,
+              'joy.videoMaskSource': { clip: 'short-mask' },
+            },
+          },
+        };
+        const commit = () => maskCommit(store, bound, seed.resultingRevision, 'attach-mask');
+        if (durationUs === maskDurationUs) {
+          expect(commit().resultingRevision).not.toBe(seed.resultingRevision);
+          expect(store.readHead(maskProjectId)?.bundle.visual.pluginData).toEqual(
+            bound.visual.pluginData,
+          );
+        } else {
+          expect(commit).toThrow(/source|coverage|duration/i);
+          expect(store.readHead(maskProjectId)).toEqual(head);
+          expect(store.readReceipt(maskProjectId, 'attach-mask')).toBeUndefined();
+          expectNoRecordedCommand(database);
+        }
+      } finally {
+        database.close();
+      }
+    },
+  );
+
   it('cannot publish a timed relink without verified coverage or write receipts and Undo', () => {
     const projectId = 'coverage-probe';
     const database = new DatabaseSync(':memory:');
@@ -80,11 +243,8 @@ describe('5A-07 SQLite saved-head source coverage', () => {
   });
 });
 
-
 describe('5A-07 SQLite neutral legacy split', () => {
-  it('commits and replays a neutral split of an existing overrun', async () => {
-    const { undoSqliteProjectCommand, redoSqliteProjectCommand } =
-      await import('./command-head-writer.js');
+  it('commits and replays a neutral split of an existing overrun', () => {
     const projectId = 'coverage-split';
     const database = new DatabaseSync(':memory:');
     try {

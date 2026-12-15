@@ -606,6 +606,7 @@ export class EditorSession {
         transaction,
         visual.assets,
         trimSourceAuthority(visual, this.#trimMissingAssets, before),
+        { before: visual, after: visual },
       ).project === before
     )
       return before;
@@ -905,14 +906,17 @@ export class EditorSession {
               this.#trimMissingAssets,
               timelineBefore,
             ),
-            parts.document?.assets,
+            {
+              before: this.#visualObjects.present,
+              after: parts.document ?? this.#visualObjects.present,
+            },
           ).project;
     if (
       parts.document !== undefined &&
       timelineAfter === timelineBefore &&
       findSavedMediaOverrun(
-        { timeline: timelineBefore, assets: assetsBefore },
-        { timeline: timelineAfter, assets: parts.document.assets },
+        { timeline: timelineBefore, assets: assetsBefore, visual: this.#visualObjects.present },
+        { timeline: timelineAfter, assets: parts.document.assets, visual: parts.document },
       ) !== undefined
     )
       throw new CommandError(
@@ -1044,8 +1048,11 @@ export class EditorSession {
     const timeline = this.#timeline.project;
     const assets = this.#visualObjects.present.assets;
     if (
-      assets !== next.assets &&
-      findSavedMediaOverrun({ timeline, assets }, { timeline, assets: next.assets })
+      (assets !== next.assets || this.#visualObjects.present.pluginData !== next.pluginData) &&
+      findSavedMediaOverrun(
+        { timeline, assets, visual: this.#visualObjects.present },
+        { timeline, assets: next.assets, visual: next },
+      )
     )
       throw new CommandError(
         'COMMAND_VALIDATION_SOURCE_BOUNDARY',

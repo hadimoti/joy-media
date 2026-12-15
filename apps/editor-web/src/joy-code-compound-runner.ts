@@ -267,19 +267,16 @@ export class JoyCodeCompoundRunner {
     const expectedTimeline =
       draft.timeline === undefined
         ? undefined
-        : applyTransaction(
-            timelineBefore,
-            draft.timeline,
-            documentBefore.assets,
-            undefined,
-            document?.assets,
-          ).project;
+        : applyTransaction(timelineBefore, draft.timeline, documentBefore.assets, undefined, {
+            before: documentBefore,
+            after: document ?? documentBefore,
+          }).project;
     if (
       document !== undefined &&
       (expectedTimeline === undefined || expectedTimeline === timelineBefore) &&
       findSavedMediaOverrun(
-        { timeline: timelineBefore, assets: documentBefore.assets },
-        { timeline: expectedTimeline ?? timelineBefore, assets: document.assets },
+        { timeline: timelineBefore, assets: documentBefore.assets, visual: documentBefore },
+        { timeline: expectedTimeline ?? timelineBefore, assets: document.assets, visual: document },
       ) !== undefined
     )
       throw new CommandError(
