@@ -2984,6 +2984,7 @@ describe('AssetLibraryPanel folder-bound .joyproj placement & drag-and-drop', ()
     'timeRemap',
     'selection',
     'selection-away-and-back',
+    'selection-during-attachment',
     'shorter',
     'authored-initial',
     'mask-identity',
@@ -2999,13 +3000,17 @@ describe('AssetLibraryPanel folder-bound .joyproj placement & drag-and-drop', ()
       const projectSwitch =
         change === 'project-switch' || change === 'project-switch-during-attachment';
       const resolvedGeneration = change === 'resolved-replacement-generation';
-      const resolvedPending = resolvedGeneration || change === 'project-switch-during-attachment';
+      const resolvedPending =
+        resolvedGeneration ||
+        change === 'project-switch-during-attachment' ||
+        change === 'selection-during-attachment';
       let ownerIsCurrent = true;
       let releaseImport: (() => void) | undefined;
       let releaseAttachment: (() => void) | undefined;
       let resolvedId: string | undefined;
       let pointerDrop: Promise<LibraryPlacementResolution> | undefined;
       const rollbackAttachment = vi.fn();
+      const prepareAttachment = vi.fn();
       installFolderProjectDesktopBridge({
         primaryAssets:
           change === 'shorter'
@@ -3223,10 +3228,10 @@ describe('AssetLibraryPanel folder-bound .joyproj placement & drag-and-drop', ()
                   pointerDrop = active.controller.resolve(source, {
                     toastOnError: true,
                     ...(surfaceGuard === undefined ? {} : { surfaceGuard }),
-                    ...(commitInQueue !== undefined && (projectSwitch || resolvedGeneration)
+                    ...(commitInQueue !== undefined
                       ? {
                           commitInQueue: async (resolution) => {
-                            if (!resolvedPending || resolution.kind !== 'resolved') {
+                            if (resolution.kind !== 'resolved') {
                               await commitInQueue(resolution);
                               return;
                             }
@@ -3234,11 +3239,13 @@ describe('AssetLibraryPanel folder-bound .joyproj placement & drag-and-drop', ()
                             await commitInQueue({
                               ...resolution,
                               prepareAttachment: async () => {
+                                prepareAttachment();
                                 // Keep the real folder resolution and pause only the pre-attachment await.
                                 await resolution.prepareAttachment?.();
-                                await new Promise<void>((resolve) => {
-                                  releaseAttachment = resolve;
-                                });
+                                if (resolvedPending)
+                                  await new Promise<void>((resolve) => {
+                                    releaseAttachment = resolve;
+                                  });
                               },
                               rollbackAttachment: async () => {
                                 rollbackAttachment();
@@ -3438,7 +3445,11 @@ describe('AssetLibraryPanel folder-bound .joyproj placement & drag-and-drop', ()
       await act(async () => {
         renderWithTimeline(
           next?.session.timelineProject ?? editedTimeline,
-          change === 'selection' || change === 'selection-away-and-back' ? ['target-clip'] : [],
+          change === 'selection' ||
+            change === 'selection-away-and-back' ||
+            change === 'selection-during-attachment'
+            ? ['target-clip']
+            : [],
           next,
         );
         await flushAsync();
@@ -3463,7 +3474,7 @@ describe('AssetLibraryPanel folder-bound .joyproj placement & drag-and-drop', ()
         await pointerDrop;
         await flushAsync();
       });
-      if (projectSwitch || resolvedGeneration) {
+      if (projectSwitch || resolvedGeneration || change === 'selection-during-attachment') {
         expect(placement).not.toHaveBeenCalled();
         expect(setup.session.timelineProject).toStrictEqual(beforeTimeline);
         expect(setup.session.visualProject).toStrictEqual(beforeVisual);
@@ -3482,6 +3493,11 @@ describe('AssetLibraryPanel folder-bound .joyproj placement & drag-and-drop', ()
           if (resolvedPending) expect(rollbackAttachment).toHaveBeenCalled();
         } else {
           expect(rollbackAttachment).toHaveBeenCalled();
+          if (change === 'selection-during-attachment')
+            expect(showToast).toHaveBeenCalledWith(
+              'The target clip changed before media replacement could finish.',
+              'info',
+            );
         }
       } else if (change === 'shorter') {
         expect(placement).toHaveBeenCalledOnce();
@@ -3503,6 +3519,8 @@ describe('AssetLibraryPanel folder-bound .joyproj placement & drag-and-drop', ()
           'The target clip changed before media replacement could finish.',
           'info',
         );
+        if (change === 'selection-away-and-back' || change === 'original-generation')
+          expect(prepareAttachment).not.toHaveBeenCalled();
       }
       const live =
         setup.session.timelineProject.compositions[base.rootCompositionId]!.tracks[0]!.clips[0]!;

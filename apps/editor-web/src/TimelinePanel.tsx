@@ -4557,6 +4557,28 @@ export function TimelinePanel({
           );
         };
 
+        const currentReplacementClip = () => {
+          if (capturedTrackIntent?.mode !== 'replace') return;
+          const intent = capturedTrackIntent;
+          const live = compositionRef.current;
+          const track = live.tracks.find((candidate) => candidate.id === intent.trackId);
+          const clip = track?.clips.find((candidate) => candidate.id === intent.clipId);
+          const owner = replacementOwner.current;
+          if (
+            !mountedRef.current ||
+            live.id !== compositionIdAtDrop ||
+            JSON.stringify(instancePathRef.current) !== instancePathKeyAtDrop ||
+            track?.locked === true ||
+            clip === undefined ||
+            owner.selectionRevision !== intent.selectionRevision ||
+            owner.mediaCacheScope !== mediaCacheScope ||
+            liveTrimKey.current(clip.id) !== intent.occurrenceKey ||
+            owner.mediaCacheScope.assetKey(asset.assetId) !== intent.replacementKey
+          )
+            return;
+          return clip;
+        };
+
         const applyMediaDrop = (
           rawResolvedAsset: EditorPointerMediaAsset,
           fence?: LibraryPlacementFence,
@@ -4603,17 +4625,8 @@ export function TimelinePanel({
             return false;
 
           if (capturedTrackIntent.mode === 'replace') {
-            const liveClip = liveTrack.clips.find(
-              (candidate) => candidate.id === capturedTrackIntent.clipId,
-            );
-            const owner = replacementOwner.current;
-            if (
-              liveClip === undefined ||
-              owner.selectionRevision !== capturedTrackIntent.selectionRevision ||
-              owner.mediaCacheScope !== mediaCacheScope ||
-              liveTrimKey.current(liveClip.id) !== capturedTrackIntent.occurrenceKey ||
-              owner.mediaCacheScope.assetKey(asset.assetId) !== capturedTrackIntent.replacementKey
-            ) {
+            const liveClip = currentReplacementClip();
+            if (liveClip === undefined) {
               showToastRef.current?.(
                 'The target clip changed before media replacement could finish.',
                 'info',
@@ -4761,6 +4774,14 @@ export function TimelinePanel({
               if (resolution.kind === 'resolved') {
                 await resolution.rollbackAttachment?.();
               }
+              return;
+            }
+            if (capturedTrackIntent?.mode === 'replace' && currentReplacementClip() === undefined) {
+              showToastRef.current?.(
+                'The target clip changed before media replacement could finish.',
+                'info',
+              );
+              if (resolution.kind === 'resolved') await resolution.rollbackAttachment?.();
               return;
             }
             if (resolution.kind === 'passthrough') {

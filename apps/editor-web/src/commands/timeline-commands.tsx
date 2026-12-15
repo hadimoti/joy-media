@@ -10,6 +10,7 @@ import {
   isUnresolvedImportAssetId,
   type AssetRecordV1,
   type JoyProjectV1,
+  type Rational,
   readVideoMaskSourceMap,
   type SpikeProject,
   type Clip,
@@ -989,6 +990,128 @@ function boundCompoundGesture(
   return { ...gesture, deltaFrames: next - sourceFrame };
 }
 
+type FramePhaseBound = {
+  readonly kind: 'shift' | 'ripple-head';
+  readonly startFrame: number;
+  readonly endFrame: number;
+};
+type ResidueInterval = readonly [bigint, bigint];
+
+function modulo(value: bigint, modulus: bigint): bigint {
+  const residue = value % modulus;
+  return residue < 0n ? residue + modulus : residue;
+}
+
+/** Sum floor((i * step + offset) / period) for 0 <= i < count. */
+function floorSum(count: bigint, period: bigint, step: bigint, offset: bigint): bigint {
+  let sum = 0n;
+  for (;;) {
+    sum += ((count * (count - 1n)) / 2n) * (step / period) + count * (offset / period);
+    step %= period;
+    offset %= period;
+    const top = count * step + offset;
+    if (top < period) return sum;
+    count = top / period;
+    offset = top % period;
+    [period, step] = [step, period];
+  }
+}
+
+/**
+ * Find the closest nonzero displacement toward zero where all constrained
+ * spans take their shorter phase. Ripple heads need the shorter sum of their
+ * source-head frame and displaced tail frame instead of the shorter difference.
+ */
+export function nearestFramePhaseShift(
+  rate: Rational,
+  requestedDelta: number,
+  bounds: readonly FramePhaseBound[],
+): number | undefined {
+  if (!requestedDelta) return;
+  if (bounds.length === 0) return requestedDelta;
+  const period = BigInt(rate.num);
+  const step = BigInt(rate.den) * 1_000_000n;
+  let allowed: ResidueInterval[] = [[0n, period]];
+  for (const bound of bounds) {
+    const start = BigInt(bound.startFrame);
+    const end = BigInt(bound.endFrame);
+    let first: bigint;
+    let width: bigint;
+    if (bound.kind === 'shift') {
+      // Difference of two ceils: the shorter span does not carry into
+      // the next microsecond at the shifted start phase.
+      first = modulo(1n - start * step, period);
+      width = period - modulo((end - start) * step, period);
+    } else {
+      // Sum of two ceils with a constant exact sum: the shorter sum is
+      // possible at residue zero or at/above the residue of that sum.
+      const remainder = modulo((start + end) * step, period);
+      first = modulo(remainder - end * step, period);
+      width = remainder === 0n ? 1n : period - remainder + 1n;
+    }
+    const last = first + width;
+    const parts: ResidueInterval[] =
+      last <= period
+        ? [[first, last]]
+        : [
+            [first, period],
+            [0n, last - period],
+          ];
+    allowed = allowed.flatMap(([low, high]) =>
+      parts.flatMap(([left, right]) => {
+        const from = low > left ? low : left;
+        const to = high < right ? high : right;
+        return from < to ? [[from, to] as const] : [];
+      }),
+    );
+    if (allowed.length === 0) return;
+  }
+
+  const direction = Math.sign(requestedDelta);
+  const stride = modulo(BigInt(direction) * step, period);
+  // Count visits to the allowed residue intervals before a magnitude.
+  // The difference of two floor sums counts visits to a half-open interval.
+  const countBefore = (count: bigint) =>
+    allowed.reduce(
+      (sum, [from, to]) =>
+        sum +
+        floorSum(count, period, stride, period - from) -
+        floorSum(count, period, stride, period - to),
+      0n,
+    );
+  let low = 1n;
+  let high = BigInt(Math.abs(requestedDelta));
+  const rank = countBefore(high + 1n);
+  if (rank === countBefore(low)) return;
+  while (low < high) {
+    const middle = (low + high + 1n) / 2n;
+    if (countBefore(middle) < rank) low = middle;
+    else high = middle - 1n;
+  }
+  return Number(low) * direction;
+}
+
+function displacedPhaseBound(
+  prior: Clip,
+  next: Clip,
+  kind: FramePhaseBound['kind'],
+  rate: Rational,
+): FramePhaseBound | undefined {
+  const oldSource = prior.kind === 'video' ? prior.sourceInUs : prior.childOffsetUs;
+  const newSource = next.kind === 'video' ? next.sourceInUs : next.childOffsetUs;
+  if (
+    newSource < 0 ||
+    newSource + next.durationUs !== oldSource + prior.durationUs + 1 ||
+    (kind === 'shift' && oldSource !== newSource)
+  )
+    return;
+  return {
+    kind,
+    startFrame: frameIndexAtUs(prior.startUs, rate),
+    endFrame: frameIndexAtUs(prior.startUs + prior.durationUs, rate),
+  };
+}
+
 /**
  * Compile one gesture into one replayable transaction. It keeps no history of its
  * own: the caller dispatches the result on the shared editor stack.
@@ -1044,16 +1167,17 @@ export function compileTimelineEditGesture(
     }
   };
   let candidate = boundCompoundGesture(project, compositionId, requested, assets, visual);
-  // Shifting a span on a fractional grid can add a microsecond to its
-  // duration. Check the actual result, including every displaced neighbour.
-  for (let attempt = 0; attempt < 8; attempt++) {
+  const phaseBounds = new Map<string, FramePhaseBound>();
+  const masks = visual && readVideoMaskSourceMap(visual);
+  let conservativeAttempts = 0;
+  for (;;) {
     const { record, project: after } = compile(candidate);
     if (!assets || (candidate.kind !== 'rippleTrim' && candidate.kind !== 'slide'))
       return { label: record.label, commands: record.commands };
     const row = after.compositions[compositionId]!.tracks.find((t) => t.id === target.trackId)!;
     const composition = project.compositions[compositionId]!;
     const originalRow = composition.tracks.find((t) => t.id === target.trackId)!;
-    const nestedOverrun = row.clips.some((c) => {
+    const nestedOverrun = row.clips.find((c) => {
       if (c.kind !== 'composition') return false;
       const end = c.childOffsetUs + c.durationUs;
       if (end <= (after.compositions[c.compositionId]?.durationUs ?? 0)) return false;
@@ -1064,29 +1188,67 @@ export function compileTimelineEditGesture(
         end > prior.childOffsetUs + prior.durationUs
       );
     });
-    if (
-      !nestedOverrun &&
-      !findSavedMediaOverrun(
+    const measuredOverrun =
+      nestedOverrun === undefined &&
+      findSavedMediaOverrun(
         { timeline: project, assets, visual },
         { timeline: after, assets, visual },
-      )
-    )
-      return { label: record.label, commands: record.commands };
-    if (candidate.kind === 'slide') {
-      const deltaFrames = candidate.deltaFrames - Math.sign(candidate.deltaFrames);
-      if (!deltaFrames) break;
-      candidate = { ...candidate, deltaFrames };
-    } else {
-      const id = candidate.clipId;
-      const clip = originalRow.clips.find((c) => c.id === id)!;
-      const original = frameIndexAtUs(
-        clip.startUs + (candidate.edge === 'end' ? clip.durationUs : 0),
-        composition.frameRate,
       );
-      const frameIndex = candidate.frameIndex + Math.sign(original - candidate.frameIndex);
-      if (frameIndex === original) break;
-      candidate = { ...candidate, frameIndex };
+    if (!nestedOverrun && !measuredOverrun)
+      return { label: record.label, commands: record.commands };
+
+    const clipId = candidate.clipId;
+    const clip = originalRow.clips.find((c) => c.id === clipId)!;
+    const isHead = candidate.kind === 'rippleTrim' && candidate.edge === 'start';
+    const rate = composition.frameRate;
+    const originalFrame = frameIndexAtUs(clip.startUs + (isHead ? 0 : clip.durationUs), rate);
+    const sign = isHead ? -1 : 1;
+    const delta =
+      candidate.kind === 'slide'
+        ? candidate.deltaFrames
+        : sign * (candidate.frameIndex - originalFrame);
+
+    // Use the exact validator's failing clip. Length changes by one microsecond
+    // are phase-only for a shifted clip or the compensated ripple head, unless
+    // an incoming transition can change the set of requested source samples.
+    const blocked =
+      nestedOverrun ??
+      (measuredOverrun && measuredOverrun.compositionId === compositionId
+        ? row.clips.find((c) => c.id === measuredOverrun.clipId)
+        : undefined);
+    const prior = blocked && originalRow.clips.find((c) => c.id === blocked.id);
+    let phase: FramePhaseBound | undefined;
+    if (prior && blocked && prior.kind === blocked.kind) {
+      const moved = candidate.kind === 'slide' ? prior.id === clip.id : prior.id !== clip.id;
+      const head = isHead && prior.id === clip.id;
+      const asset = occurrenceTrimAsset(prior, assets, masks);
+      const duration = asset?.descriptor?.durationUs;
+      const measured =
+        prior.kind === 'video' &&
+        asset?.id === prior.assetId &&
+        (asset.kind === 'video' || asset.kind === 'audio') &&
+        asset.originalIdentity === undefined &&
+        !isUnresolvedImportAssetId(prior.assetId) &&
+        duration !== undefined &&
+        Number.isSafeInteger(duration) &&
+        duration > 0 &&
+        !prior.timeRemap &&
+        !visual?.transitions?.some((transition) => transition.rightClipId === prior.id);
+      if ((moved || head) && (nestedOverrun || measured))
+        phase = displacedPhaseBound(prior, blocked, head ? 'ripple-head' : 'shift', rate);
     }
+    const key = phase && `${phase.kind}:${phase.startFrame}:${phase.endFrame}`;
+    if (phase && key && !phaseBounds.has(key)) phaseBounds.set(key, phase);
+    else if (++conservativeAttempts >= 8) break;
+
+    const nextDelta = nearestFramePhaseShift(rate, delta - Math.sign(delta), [
+      ...phaseBounds.values(),
+    ]);
+    if (nextDelta === undefined) break;
+    candidate =
+      candidate.kind === 'slide'
+        ? { ...candidate, deltaFrames: nextDelta }
+        : { ...candidate, frameIndex: originalFrame + sign * nextDelta };
   }
   throw new CommandError(
     'COMMAND_VALIDATION_SOURCE_BOUNDARY',
