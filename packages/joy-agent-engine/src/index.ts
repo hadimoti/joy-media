@@ -95,3 +95,5 @@ export {
   type JoyAgentRunResult,
   type JoyAgentSlotSettings,
 } from './engine.js';
+
+export * from './joy-code-stream-contract.js';

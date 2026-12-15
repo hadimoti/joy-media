@@ -131,6 +131,21 @@ afterEach(() => {
 });
 
 describe('decodeExportAudioWindow', () => {
+  it('refuses oversized source PCM before opening a sink and disposes the input', async () => {
+    await expect(
+      decodeExportAudioWindow({
+        blob: new Blob([]),
+        clip: { sourceInUs: 0, durationUs: 1_000_000, playbackRate: 4 },
+        outputSampleRate: fake.rate,
+        maxSourceBytes: 16_000,
+        label: 'Fast.wav',
+        signal: new AbortController().signal,
+      }),
+    ).rejects.toThrow(/offline PCM budget/);
+    expect(fake.sinks).toBe(0);
+    expect(fake.disposed).toBe(1);
+  });
+
   it('resolves undefined, without reading samples, when the source has no audio track', async () => {
     fake.track = null;
     expect(await decode({ sourceInUs: 0, durationUs: 1_000_000 })).toBeUndefined();

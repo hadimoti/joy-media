@@ -48,45 +48,40 @@ export interface LoudnessMeasurement {
   readonly range: number;
 }
 
-export function measureLoudness(samples: Float32Array, sampleRate: number): LoudnessMeasurement {
-  // ITU-R BS.1770-style K-weighting pre-filter is intentionally omitted here:
-  // the previous second-order high-shelf implementation produced huge resonant
-  // gain and positive LUFS values for ordinary signals. A correct K-weighted
-  // design can be restored later; this version returns a stable, monotonic
-  // loudness estimate based on gated RMS blocks.
+function blockLoudness(samples: Float32Array, start: number, length: number): number {
+  let sum = 0;
+  for (let i = start; i < start + length; i++) {
+    const sample = samples[i]!;
+    sum += sample * sample;
+  }
+  return -0.691 + 10 * Math.log10(sum / length + 1e-10);
+}
+
+/** The integrated loudness measure without storing a value for every analysed block. */
+export function measureIntegratedLoudness(samples: Float32Array, sampleRate: number): number {
   const blockSamples = Math.max(1, Math.floor(0.4 * sampleRate));
   const hopSamples = Math.max(1, Math.floor(0.1 * sampleRate));
-  const blocks: number[] = [];
-
+  let sum = 0;
+  let count = 0;
   for (let i = 0; i + blockSamples <= samples.length; i += hopSamples) {
-    let sum = 0;
-    for (let j = 0; j < blockSamples; j++) {
-      const sample = samples[i + j]!;
-      sum += sample * sample;
+    const loudness = blockLoudness(samples, i, blockSamples);
+    if (loudness > -70) {
+      sum += loudness;
+      count++;
     }
-    const meanSquare = sum / blockSamples;
-    const loudness = -0.691 + 10 * Math.log10(meanSquare + 1e-10);
-    blocks.push(loudness);
   }
+  return count > 0 ? sum / count : -70;
+}
 
-  const absoluteThreshold = -70;
-  const gatedBlocks = blocks.filter((l) => l > absoluteThreshold);
-  const integrated =
-    gatedBlocks.length > 0 ? gatedBlocks.reduce((sum, l) => sum + l, 0) / gatedBlocks.length : -70;
-
+export function measureLoudness(samples: Float32Array, sampleRate: number): LoudnessMeasurement {
+  // The unweighted gated RMS measure remains stable until a validated K-weighting filter is added.
+  const integrated = measureIntegratedLoudness(samples, sampleRate);
+  const hopSamples = Math.max(1, Math.floor(0.1 * sampleRate));
   const shortTermSamples = Math.max(1, Math.floor(3 * sampleRate));
   const shortTermBlocks: number[] = [];
 
-  for (let i = 0; i + shortTermSamples <= samples.length; i += hopSamples) {
-    let sum = 0;
-    for (let j = 0; j < shortTermSamples; j++) {
-      const sample = samples[i + j]!;
-      sum += sample * sample;
-    }
-    const meanSquare = sum / shortTermSamples;
-    const loudness = -0.691 + 10 * Math.log10(meanSquare + 1e-10);
-    shortTermBlocks.push(loudness);
-  }
+  for (let i = 0; i + shortTermSamples <= samples.length; i += hopSamples)
+    shortTermBlocks.push(blockLoudness(samples, i, shortTermSamples));
 
   const shortTerm =
     shortTermBlocks.length > 0

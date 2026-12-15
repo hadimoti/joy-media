@@ -20,7 +20,7 @@ import {
   WORKFLOW_GRAPH_LOG_KEY,
 } from './editor-session.js';
 import { MOTION_SCENE_LOG_KEY, motionSceneAdapter } from './motion-scene-catalog.js';
-import type { SceneCommand } from './motion-studio/state/sceneCommands.js';
+import type { SceneCommand } from './motion-scene-commands.js';
 
 // Only commands understood by the released capture format may be replayed.
 // Newer commands must remain excluded until authentic legacy evidence supports them.
@@ -155,22 +155,22 @@ export function recoverLegacyBrowserFixture<T extends SuppliedCapture>(source: T
     for (const [projectId, row] of Object.entries(parsed.projects)) {
       switch (key) {
         case TIMELINE_PROJECT_LOG_KEY:
-          documents.push(recoverRow(key, projectId, row, timelineAdapter));
+          documents.push(recoverLegacyLogRow(key, projectId, row, timelineAdapter));
           break;
         case VISUAL_OBJECT_PROJECT_LOG_KEY:
-          documents.push(recoverRow(key, projectId, row, visualObjectAdapter));
+          documents.push(recoverLegacyLogRow(key, projectId, row, visualObjectAdapter));
           break;
         case WORKFLOW_GRAPH_LOG_KEY:
-          documents.push(recoverRow(key, projectId, row, graphAdapter));
+          documents.push(recoverLegacyLogRow(key, projectId, row, graphAdapter));
           break;
         case CREATIVE_ARTIFACT_LOG_KEY:
-          documents.push(recoverRow(key, projectId, row, artifactAdapter));
+          documents.push(recoverLegacyLogRow(key, projectId, row, artifactAdapter));
           break;
         case LOOK_INSTANCES_LOG_KEY:
-          documents.push(recoverRow(key, projectId, row, lookInstancesAdapter, true));
+          documents.push(recoverLegacyLogRow(key, projectId, row, lookInstancesAdapter, true));
           break;
         case MOTION_SCENE_LOG_KEY:
-          documents.push(recoverRow(key, projectId, row, motionSceneAdapter));
+          documents.push(recoverLegacyLogRow(key, projectId, row, motionSceneAdapter));
           break;
       }
     }
@@ -185,7 +185,7 @@ export function recoverLegacyBrowserFixture<T extends SuppliedCapture>(source: T
   };
 }
 
-function recoverRow<P, T>(
+export function recoverLegacyLogRow<P, T>(
   storageKey: string,
   projectId: string,
   row: unknown,

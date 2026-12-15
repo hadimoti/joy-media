@@ -65,6 +65,8 @@ export type StrictExportAudioWindowSession =
     };
 
 export interface DecodeExportAudioWindowOptions {
+  /** Available during source decode, after reserving the retained clip PCM. */
+  readonly maxSourceBytes?: number;
   readonly blob: Blob;
   readonly clip: ExportAudioClipTiming;
   readonly outputSampleRate: number;
@@ -103,6 +105,12 @@ export async function decodeExportAudioWindow(
     const seconds = frames / track.sampleRate;
     if (seconds > EXPORT_AUDIO_MAX_WINDOW_SECONDS)
       throw new Error(`Export audio window too long: ${Math.ceil(seconds)} s for ${label}`);
+    const bytes = frames * track.numberOfChannels * Float32Array.BYTES_PER_ELEMENT;
+    if (
+      options.maxSourceBytes !== undefined &&
+      (!Number.isSafeInteger(options.maxSourceBytes) || bytes > options.maxSourceBytes)
+    )
+      throw new RangeError(`Source audio exceeds the offline PCM budget for ${label}`);
     const channels = Array.from({ length: track.numberOfChannels }, () => new Float32Array(frames));
     if (frames === 0)
       return { channels, sampleRate: track.sampleRate, firstSample: range.startSample };

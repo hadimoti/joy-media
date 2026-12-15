@@ -560,6 +560,7 @@ import {
 import { createExportOccurrenceAudioBindings } from './export-occurrence-audio.js';
 import type { AudioState } from '@joy-media/commands';
 import { renderOfflineAudio } from '@joy-media/audio-core/offline';
+import { preflightExportPcm } from './export-pcm-budget.js';
 import {
   AgentPanel,
   type ActiveAgentConnectionRoute,
@@ -9935,6 +9936,19 @@ function EditorWorkspace({
         setExportProgress(0.05);
         const audioContext = new AudioContext({ sampleRate: audio.sampleRate });
         activeAudioContext = audioContext;
+        const mixInterval = {
+          sampleRate: audioContext.sampleRate,
+          channels: 2,
+          outputInterval: 'absolute-frame',
+          startUs: markedPlan?.sourceRange.startUs ?? 0,
+          endUs: markedPlan?.sourceRange.endUs ?? durationUs,
+        } as const;
+        const maxSourceBytes = preflightExportPcm(
+          mixInterval,
+          audioMixClips.filter((clip) => clip.isTrackMuted !== true),
+          occurrenceAudio.buses.some((bus) => bus.track !== undefined),
+          (clip) => occurrenceAudio.get(occurrenceAudio.key(clip)),
+        );
         const audioDestination = audioContext.createMediaStreamDestination();
         // Video elements opened late, for a clip whose forward-only source had to give up because
         // its source times went backwards. Keyed by occurrence and saved revision.
@@ -10115,6 +10129,7 @@ function EditorWorkspace({
                     const { decodeExportAudioWindow } = await import('./export-audio-window.js');
                     return decodeExportAudioWindow({
                       blob: authoredAudioBlob,
+                      maxSourceBytes,
                       clip: clipTiming,
                       selection,
                       outputSampleRate: audioContext.sampleRate,
@@ -10219,11 +10234,7 @@ function EditorWorkspace({
             })),
           occurrenceAudio.buses,
           {
-            sampleRate: audioSampleRate,
-            channels: 2,
-            outputInterval: 'absolute-frame',
-            startUs: markedPlan?.sourceRange.startUs ?? 0,
-            endUs: markedPlan?.sourceRange.endUs ?? durationUs,
+            ...mixInterval,
             automation: {
               clipAt: (occurrenceKey, timeUs, fallback) => {
                 const binding = occurrenceAudio.get(occurrenceKey);

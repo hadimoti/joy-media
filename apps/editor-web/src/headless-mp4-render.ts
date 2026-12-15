@@ -4,6 +4,7 @@ import {
   planHeadlessFrames,
 } from './export-frame-range.js';
 import { renderOfflineAudio } from '@joy-media/audio-core/offline';
+import { preflightExportPcm } from './export-pcm-budget.js';
 import { evaluateAudioBusAtTime, evaluateAudioClipAtTime } from '@joy-media/evaluator';
 import {
   normalizePlaybackRate,
@@ -375,23 +376,38 @@ export async function mixHeadlessAudio(
   }
   const sampleRate = settings.audio.sampleRate;
   const inputs: Parameters<typeof renderOfflineAudio>[0][number][] = [];
-  for (const clip of selectExportAudioClips(
+  const candidates = selectExportAudioClips(
     clips,
     visual.assets,
     {},
     {
       configForClip: (clip) => occurrenceAudio.get(occurrenceAudio.key(clip)).config,
     },
-  )) {
+  ).filter(
+    (clip) =>
+      clip.isTrackMuted !== true &&
+      (sourceRange === undefined ||
+        (clip.startUs < sourceRange.endUs &&
+          clip.startUs + clip.durationUs > sourceRange.startUs)) &&
+      (selectedInputs === undefined || selectedInputs.has(occurrenceAudio.key(clip))),
+  );
+  const mixInterval = {
+    sampleRate,
+    channels: 2,
+    outputInterval: 'absolute-frame',
+    startUs: sourceRange?.startUs ?? 0,
+    endUs: sourceRange?.endUs ?? durationUs,
+    ...(busEffects === undefined ? {} : { busEffects }),
+  } as const;
+  const maxSourceBytes = preflightExportPcm(
+    mixInterval,
+    candidates,
+    buses.some((bus) => bus.track !== undefined),
+    (clip) => occurrenceAudio.get(occurrenceAudio.key(clip)),
+  );
+  for (const clip of candidates) {
     signal.throwIfAborted();
-    if (clip.isTrackMuted === true) continue;
-    if (
-      sourceRange !== undefined &&
-      (clip.startUs >= sourceRange.endUs || clip.startUs + clip.durationUs <= sourceRange.startUs)
-    )
-      continue;
     const occurrenceKey = occurrenceAudio.key(clip);
-    if (selectedInputs !== undefined && !selectedInputs.has(occurrenceKey)) continue;
     const binding = occurrenceAudio.get(occurrenceKey);
     const config = binding.config;
     const timing = { ...clip, playbackRate: normalizePlaybackRate(clip.playbackRate) };
@@ -405,6 +421,7 @@ export async function mixHeadlessAudio(
     if (blob === undefined) throw new Error('An authored audio source is missing.');
     const decoded = await decodeExportAudioWindow({
       blob,
+      maxSourceBytes,
       clip: timing,
       selection,
       outputSampleRate: sampleRate,
@@ -436,12 +453,7 @@ export async function mixHeadlessAudio(
     });
   }
   return renderOfflineAudio(inputs, buses, {
-    sampleRate,
-    channels: 2,
-    outputInterval: 'absolute-frame',
-    startUs: sourceRange?.startUs ?? 0,
-    endUs: sourceRange?.endUs ?? durationUs,
-    ...(busEffects === undefined ? {} : { busEffects }),
+    ...mixInterval,
     automation: {
       clipAt: (occurrenceKey, timeUs, fallback) => {
         const clipId = occurrenceAudio.get(occurrenceKey).clip.id;

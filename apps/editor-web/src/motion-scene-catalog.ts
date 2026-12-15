@@ -13,7 +13,7 @@ import {
 } from '@joy-media/project-persistence';
 import type { MotionSceneDocument } from '@joy-media/motion-core';
 import { createBlankScene, validateMotionSceneDocument } from '@joy-media/motion-core';
-import { applySceneCommand, type SceneCommand } from './motion-studio/state/sceneCommands.js';
+import { applySceneCommand, type SceneCommand } from './motion-scene-commands.js';
 
 export const MOTION_SCENE_CATALOG_KEY = 'joy-media.motion-scene-catalog.v1';
 export const MOTION_SCENE_LOG_KEY = 'joy-media.motion-scene-project-log.v1';

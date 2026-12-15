@@ -8,7 +8,7 @@ import {
   applyGate,
   StereoPeakLimiter,
 } from './effects.js';
-import { measurePeak, measureLoudness, detectClipping } from './analysis.js';
+import { measurePeak, measureIntegratedLoudness } from './analysis.js';
 
 export interface OfflineRenderConfig {
   readonly sampleRate: number;
@@ -52,6 +52,20 @@ export interface AudioClipRenderSpec {
 }
 
 const US_PER_SECOND = 1_000_000n;
+const MASTER_LIMITER_BLOCK_FRAMES = 16_384;
+const TRACK_MIX_BLOCK_FRAMES = 16_384;
+
+/** Maximum live PCM in the full-array stereo mixer, including its resident input buffers. */
+export const MAX_OFFLINE_STEREO_PCM_BYTES = 512 * 1024 * 1024;
+
+interface OfflineStereoBudgetEstimate {
+  readonly residentInputBytes?: number;
+  /** Longest input channel that could allocate temporary clip effect or fade PCM. */
+  readonly longestChannelFrames?: number;
+  readonly hasBoundTracks?: boolean;
+  /** A bound track with clip or bus effects needs a complete work buffer. */
+  readonly usesFullTrackBuffer?: boolean;
+}
 
 function floorDiv(numerator: bigint, denominator: bigint): bigint {
   return numerator >= 0n
@@ -96,6 +110,70 @@ function renderInterval(config: OfflineRenderConfig) {
         'Absolute audio sample exceeds safe time range',
       ),
   };
+}
+
+/**
+ * Check a full-array stereo render before preparing its sources. Hosts may supply a
+ * conservative estimate; the mixer checks again with actual input buffer sizes.
+ * Returns the total reserved PCM bytes, including estimated resident input.
+ */
+export function assertOfflineStereoOutputBudget(
+  config: OfflineRenderConfig,
+  estimate: OfflineStereoBudgetEstimate = {},
+): number {
+  if (config.channels !== 2) throw new RangeError('The offline PCM budget requires stereo output');
+  return checkStereoPcmBudget(config, renderInterval(config).length, estimate);
+}
+
+function hasStatefulEffects(effects: readonly AudioEffect[] = []): boolean {
+  return effects.some((effect) => effect.kind !== 'eq' || effect.bands.length > 0);
+}
+
+function checkStereoPcmBudget(
+  config: OfflineRenderConfig,
+  frames: number,
+  {
+    residentInputBytes = 0,
+    longestChannelFrames = 0,
+    hasBoundTracks = true,
+    usesFullTrackBuffer,
+  }: OfflineStereoBudgetEstimate,
+): number {
+  if (
+    !Number.isSafeInteger(frames) ||
+    !Number.isSafeInteger(residentInputBytes) ||
+    !Number.isSafeInteger(longestChannelFrames) ||
+    Math.min(frames, residentInputBytes, longestChannelFrames) < 0
+  )
+    throw new RangeError('Invalid offline stereo PCM allocation size');
+
+  const sampleBytes = Float32Array.BYTES_PER_ELEMENT;
+  const outputBytes = sampleBytes * frames * 3; // Left, right and the mono compatibility result.
+  let busEffectFrames = 0;
+  for (const effects of config.busEffects?.values() ?? []) {
+    if (hasStatefulEffects(effects)) {
+      busEffectFrames = frames;
+      break;
+    }
+  }
+  const fullTrack = usesFullTrackBuffer ?? (longestChannelFrames > 0 || busEffectFrames > 0);
+  const trackFrames = fullTrack ? frames : Math.min(frames, TRACK_MIX_BLOCK_FRAMES);
+  const trackBytes = hasBoundTracks ? sampleBytes * trackFrames * 2 : 0;
+  // FX stages run sequentially. A stereo EQ stage can hold two prior
+  // channels plus four transient channels while constructing its result.
+  const temporaryBytes =
+    sampleBytes *
+    Math.max(
+      6 * longestChannelFrames,
+      6 * busEffectFrames,
+      Math.min(frames, MASTER_LIMITER_BLOCK_FRAMES) * 2,
+    );
+  const total = residentInputBytes + outputBytes + trackBytes + temporaryBytes;
+  if (total > MAX_OFFLINE_STEREO_PCM_BYTES)
+    throw new RangeError(
+      `Offline stereo mix exceeds the ${MAX_OFFLINE_STEREO_PCM_BYTES / (1024 * 1024)} MiB PCM budget`,
+    );
+  return total;
 }
 
 function clipSampleOffset(
@@ -264,15 +342,21 @@ function limitMasterOutput(
   if (setting?.enabled !== true) return;
 
   const limiter = new StereoPeakLimiter(setting.ceiling, setting.releaseUs, sampleRate);
-  const empty = new Float32Array(0);
-  for (let start = 0; start < left.length; start += blockSize) {
-    const end = Math.min(left.length, start + blockSize);
-    const [limitedLeft, limitedRight] = limiter.process(
+  const frames = Math.min(blockSize, left.length, MASTER_LIMITER_BLOCK_FRAMES);
+  const limitedLeft = new Float32Array(frames);
+  const limitedRight = new Float32Array(right === undefined ? 0 : frames);
+  for (let start = 0; start < left.length; start += frames) {
+    const end = Math.min(left.length, start + frames);
+    const windowLeft = limitedLeft.subarray(0, end - start);
+    const windowRight = limitedRight.subarray(0, end - start);
+    limiter.processInto(
       left.subarray(start, end),
-      right?.subarray(start, end) ?? empty,
+      right?.subarray(start, end) ?? limitedRight,
+      windowLeft,
+      windowRight,
     );
-    left.set(limitedLeft, start);
-    right?.set(limitedRight, start);
+    left.set(windowLeft, start);
+    right?.set(windowRight, start);
   }
 }
 
@@ -402,8 +486,7 @@ export function renderOfflineAudio(
 
   limitMasterOutput(output, undefined, master, config.sampleRate, blockSize);
   const peakMeasurement = measurePeak(output);
-  const loudnessMeasurement = measureLoudness(output, config.sampleRate);
-  const clippingDetection = detectClipping(output);
+  const loudness = measureIntegratedLoudness(output, config.sampleRate);
 
   return {
     samples: output,
@@ -412,8 +495,8 @@ export function renderOfflineAudio(
     channels: config.channels,
     durationUs,
     peakLevel: peakMeasurement.peakDb,
-    loudness: loudnessMeasurement.integrated,
-    clipping: clippingDetection.clipping,
+    loudness,
+    clipping: peakMeasurement.clipping,
   };
 }
 
@@ -430,14 +513,27 @@ function stereoPan(left: number, right: number, pan: number, mono: boolean): [nu
     : [left * Math.cos(angle), right + left * Math.sin(angle)];
 }
 
+/** Match the two separate Float32 writes in applyFade, including overlapping fades. */
+function fadedStereoSample(
+  channel: Float32Array | undefined,
+  index: number,
+  fadeInFrames: number,
+  fadeOutFrames: number,
+): number {
+  if (channel === undefined || index >= channel.length) return 0;
+  let sample = channel[index]!;
+  if (index < fadeInFrames) sample = Math.fround(sample * (index / fadeInFrames));
+  const tail = index - (channel.length - fadeOutFrames);
+  if (tail >= 0) sample = Math.fround(sample * (1 - tail / fadeOutFrames));
+  return sample;
+}
+
 function renderStereoAudio(
   clips: readonly AudioClipRenderSpec[],
   buses: readonly AudioBus[],
   config: OfflineRenderConfig,
 ): OfflineRenderResult {
   const { durationUs, length, firstFrame, timeUs } = renderInterval(config);
-  const left = new Float32Array(length);
-  const right = new Float32Array(length);
   const blockSize = config.automation?.blockSize ?? 256;
   if (!Number.isSafeInteger(blockSize) || blockSize < 1)
     throw new RangeError('automation blockSize must be a positive safe integer');
@@ -446,37 +542,95 @@ function renderStereoAudio(
   const anyBusSolo = buses.some((bus) => bus.solo);
   const master =
     buses.find((bus) => bus.id === 'master') ?? buses.find((bus) => bus.track === undefined);
-  const trackBuffers = new Map<string, [Float32Array, Float32Array]>();
+
+  const firstBusByInput = new Map<string, AudioBus>();
   for (const bus of buses)
-    if (bus.track !== undefined)
-      trackBuffers.set(bus.id, [new Float32Array(length), new Float32Array(length)]);
+    for (const input of bus.inputs)
+      if (!firstBusByInput.has(input)) firstBusByInput.set(input, bus);
+
+  const trackClips = new Map<string, AudioClipRenderSpec[]>();
+  const wetTracks = new Set<string>();
+  const directClips: { clip: AudioClipRenderSpec; bus: AudioBus | undefined }[] = [];
+  const inputBuffers = new Set<ArrayBufferLike>();
+  let longestChannelFrames = 0;
   for (const clip of clips) {
+    inputBuffers.add(clip.samples.buffer);
+    for (const channel of clip.channelData ?? []) inputBuffers.add(channel.buffer);
     if (anySolo && !clip.config.solo) continue;
-    const bus = buses.find((candidate) => candidate.inputs.includes(clip.clipId)) ?? master;
+    const bus = firstBusByInput.get(clip.clipId) ?? master;
     if (anyBusSolo && !bus?.solo) continue;
+    const clipHasEffects = hasStatefulEffects(clip.effects);
+    if (clipHasEffects) {
+      for (const channel of clip.channelData ?? [clip.samples])
+        longestChannelFrames = Math.max(longestChannelFrames, channel.length);
+    }
+    if (bus?.track === undefined) directClips.push({ clip, bus });
+    else {
+      if (clipHasEffects || hasStatefulEffects(config.busEffects?.get(bus.id)))
+        wetTracks.add(bus.id);
+      const group = trackClips.get(bus.id);
+      if (group === undefined) trackClips.set(bus.id, [clip]);
+      else group.push(clip);
+    }
+  }
+  let residentInputBytes = 0;
+  for (const buffer of inputBuffers) residentInputBytes += buffer.byteLength;
+  checkStereoPcmBudget(config, length, {
+    residentInputBytes,
+    longestChannelFrames,
+    hasBoundTracks: trackClips.size > 0,
+    usesFullTrackBuffer: wetTracks.size > 0,
+  });
+
+  const left = new Float32Array(length);
+  const right = new Float32Array(length);
+
+  function prepareClip(clip: AudioClipRenderSpec) {
     const channels = clip.channelData ?? [clip.samples];
     if (channels.length < 1 || channels.length > 2)
       throw new RangeError('offline audio supports mono or stereo sources');
-    let processed = applyChannelEffects(channels, clip.effects, config.sampleRate);
-    processed = processed.map((samples) =>
-      applyClipConfig(samples, clip.config, config.sampleRate),
-    );
+    const processed = hasStatefulEffects(clip.effects)
+      ? applyChannelEffects(channels, clip.effects, config.sampleRate)
+      : channels;
     const offset = clipSampleOffset(clip, config, firstFrame);
-    const first = Math.max(0, offset);
-    const end = Math.min(length, offset + Math.max(...processed.map((channel) => channel.length)));
+    const fadeInFrames = Math.floor(((clip.config.fadeInUs ?? 0) * config.sampleRate) / 1_000_000);
+    const fadeOutFrames = Math.floor(
+      ((clip.config.fadeOutUs ?? 0) * config.sampleRate) / 1_000_000,
+    );
+    return {
+      clip,
+      channels: processed,
+      offset,
+      fadeInFrames,
+      fadeOutFrames,
+      first: Math.max(0, offset),
+      end: Math.min(length, offset + Math.max(...processed.map((channel) => channel.length))),
+    };
+  }
+
+  function mixClip(
+    prepared: ReturnType<typeof prepareClip>,
+    destinationLeft: Float32Array,
+    destinationRight: Float32Array,
+    windowStart: number,
+    windowEnd: number,
+    clipBus?: AudioBus,
+  ) {
+    const { clip, channels, offset, fadeInFrames, fadeOutFrames } = prepared;
+    const first = Math.max(prepared.first, windowStart);
+    const end = Math.min(prepared.end, windowEnd);
+    if (first >= end) return;
     for (
       let block = Math.floor((first + phase) / blockSize) * blockSize - phase;
       block < end;
       block += blockSize
     ) {
-      if (first >= end) break;
       const blockEnd =
         firstFrame === undefined ? Math.min(length, block + blockSize) : block + blockSize;
       const startUs = timeUs(block);
       const endUs = timeUs(blockEnd);
       const from = config.automation?.clipAt?.(clip.clipId, startUs, clip.config) ?? clip.config;
       const to = config.automation?.clipAt?.(clip.clipId, endUs, clip.config) ?? clip.config;
-      const clipBus = bus?.track === undefined ? bus : undefined;
       const busFrom =
         clipBus && (config.automation?.busAt?.(clipBus.id, startUs, clipBus) ?? clipBus);
       const busTo = clipBus && (config.automation?.busAt?.(clipBus.id, endUs, clipBus) ?? clipBus);
@@ -492,30 +646,32 @@ function renderStereoAudio(
           interpolate(busFrom?.pan ?? 0, busTo?.pan ?? 0, fraction);
         const sourceIndex = i - offset;
         const [l, r] = stereoPan(
-          processed[0]![sourceIndex] ?? 0,
-          processed[1]?.[sourceIndex] ?? 0,
+          fadedStereoSample(channels[0], sourceIndex, fadeInFrames, fadeOutFrames),
+          fadedStereoSample(channels[1], sourceIndex, fadeInFrames, fadeOutFrames),
           pan,
           channels.length === 1,
         );
-        const target = bus?.track === undefined ? undefined : trackBuffers.get(bus.id);
-        (target?.[0] ?? left)[i]! += l * gain;
-        (target?.[1] ?? right)[i]! += r * gain;
+        destinationLeft[i - windowStart]! += l * gain;
+        destinationRight[i - windowStart]! += r * gain;
       }
     }
   }
-  // Bound buses are true post-sum groups. Legacy buses retain their existing path.
-  for (const bus of buses) {
-    const buffer = trackBuffers.get(bus.id);
-    if (buffer === undefined) continue;
-    const [trackBufferLeft, trackBufferRight] = applyChannelEffects(
-      buffer,
-      config.busEffects?.get(bus.id) ?? [],
-      config.sampleRate,
-    );
-    for (let block = -phase; length > 0 && block < length; block += blockSize) {
-      const end = Math.min(length, block + blockSize);
+
+  function sumTrack(
+    bus: AudioBus,
+    [trackLeft, trackRight]: [Float32Array, Float32Array],
+    windowStart: number,
+    windowEnd: number,
+  ) {
+    for (
+      let block = Math.floor((windowStart + phase) / blockSize) * blockSize - phase;
+      block < windowEnd;
+      block += blockSize
+    ) {
+      const end = Math.min(windowEnd, block + blockSize);
       const startUs = timeUs(block);
-      const blockEnd = firstFrame === undefined ? end : block + blockSize;
+      const blockEnd =
+        firstFrame === undefined ? Math.min(length, block + blockSize) : block + blockSize;
       const endUs = timeUs(blockEnd);
       const from = config.automation?.busAt?.(bus.id, startUs, bus) ?? bus;
       const to = config.automation?.busAt?.(bus.id, endUs, bus) ?? bus;
@@ -523,17 +679,17 @@ function renderStereoAudio(
         master && (config.automation?.busAt?.(master.id, startUs, master) ?? master);
       const masterTo = master && (config.automation?.busAt?.(master.id, endUs, master) ?? master);
       if (from.mute || masterFrom?.mute) continue;
-      for (let i = Math.max(0, block); i < end; i++) {
+      for (let i = Math.max(windowStart, block); i < end; i++) {
         const fraction = (i - block) / (blockEnd - block);
-        const [trackLeft, trackRight] = stereoPan(
-          trackBufferLeft![i]!,
-          trackBufferRight![i]!,
+        const [pannedLeft, pannedRight] = stereoPan(
+          trackLeft[i - windowStart]!,
+          trackRight[i - windowStart]!,
           interpolate(from.pan, to.pan, fraction),
           false,
         );
         const [outLeft, outRight] = stereoPan(
-          trackLeft,
-          trackRight,
+          pannedLeft,
+          pannedRight,
           interpolate(masterFrom?.pan ?? 0, masterTo?.pan ?? 0, fraction),
           false,
         );
@@ -545,8 +701,54 @@ function renderStereoAudio(
       }
     }
   }
+
+  // Direct clips contribute first, followed by each bound track in bus order.
+  for (const { clip, bus } of directClips) mixClip(prepareClip(clip), left, right, 0, length, bus);
+
+  if (trackClips.size > 0) {
+    const trackFrames = wetTracks.size > 0 ? length : Math.min(length, TRACK_MIX_BLOCK_FRAMES);
+    const track: [Float32Array, Float32Array] = [
+      new Float32Array(trackFrames),
+      new Float32Array(trackFrames),
+    ];
+    for (const bus of buses) {
+      const group = trackClips.get(bus.id);
+      if (group === undefined) continue;
+      if (wetTracks.has(bus.id)) {
+        // Preserve uninterrupted effect history while sharing one full track pair.
+        track[0].fill(0);
+        track[1].fill(0);
+        for (const clip of group) mixClip(prepareClip(clip), ...track, 0, length);
+        const processed = applyChannelEffects(
+          track,
+          config.busEffects?.get(bus.id) ?? [],
+          config.sampleRate,
+        );
+        sumTrack(bus, [processed[0]!, processed[1]!], 0, length);
+        continue;
+      }
+
+      // Dry clips need only source references and offsets. Accumulate in fixed
+      // windows without repeating PCM preparation or resetting automation phase.
+      const prepared = group.map(prepareClip);
+      let first = length;
+      let end = 0;
+      for (const clip of prepared) {
+        if (clip.first >= clip.end) continue;
+        first = Math.min(first, clip.first);
+        end = Math.max(end, clip.end);
+      }
+      for (let start = first; start < end; start += TRACK_MIX_BLOCK_FRAMES) {
+        const windowEnd = Math.min(end, start + TRACK_MIX_BLOCK_FRAMES);
+        track[0].fill(0, 0, windowEnd - start);
+        track[1].fill(0, 0, windowEnd - start);
+        for (const clip of prepared) mixClip(clip, ...track, start, windowEnd);
+        sumTrack(bus, track, start, windowEnd);
+      }
+    }
+  }
   const masterEffects = master === undefined ? [] : (config.busEffects?.get(master.id) ?? []);
-  if (masterEffects.length > 0) {
+  if (hasStatefulEffects(masterEffects)) {
     const [masterLeft, masterRight] = applyChannelEffects(
       [left, right],
       masterEffects,
@@ -557,15 +759,17 @@ function renderStereoAudio(
   }
   limitMasterOutput(left, right, master, config.sampleRate, blockSize);
   const samples = Float32Array.from(left, (sample, i) => (sample + right[i]!) / 2);
+  const peakLeft = measurePeak(left);
+  const peakRight = measurePeak(right);
   return {
     samples,
     channelData: [left, right],
     sampleRate: config.sampleRate,
     channels: 2,
     durationUs,
-    peakLevel: Math.max(measurePeak(left).peakDb, measurePeak(right).peakDb),
-    loudness: measureLoudness(samples, config.sampleRate).integrated,
-    clipping: detectClipping(left).clipping || detectClipping(right).clipping,
+    peakLevel: Math.max(peakLeft.peakDb, peakRight.peakDb),
+    loudness: measureIntegratedLoudness(samples, config.sampleRate),
+    clipping: peakLeft.clipping || peakRight.clipping,
   };
 }
 
