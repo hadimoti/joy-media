@@ -72,6 +72,7 @@ export {
   editSpeedCurvePoints,
   integrateSpeedCurveV1,
   createSpeedCurvePlacement,
+  prepareSpeedCurvePlacement,
   createSpeedCurveSampler,
   trimSpeedCurve,
   splitSpeedCurve,
@@ -79,9 +80,16 @@ export {
   speedCurveDurationBounds,
   resolveSpeedCurveGrid,
 } from './speed-curve.js';
+export {
+  SPEED_CURVE_PRESETS,
+  applySpeedCurvePreset,
+  makeSpeedCurveCustom,
+  type SpeedCurvePresetId,
+} from './speed-curve-presets.js';
 export type { SpeedCurveCompileOptions, CompiledSpeedCurve } from './speed-curve-remap.js';
 export { compileSpeedCurveRemap, MAX_SPEED_CURVE_REMAP_KEYS } from './speed-curve-remap.js';
 export { previewLegacySpeedCurve, resolveSpeedCurveEdit } from './speed-curve-edit.js';
+export { validateAuthoredSpeedSources, type AuthoredSpeedCurveV1 } from './authored-speed.js';
 
 export type { TimelineTrackDeckRow, TimelineTrackDeckDocument } from './timeline-track-deck.js';
 export { validateTimelineTrackDeckDocument } from './timeline-track-deck.js';
@@ -492,6 +500,7 @@ export {
   normalizeUniversalTimeline,
   universalTimelineForProject,
 } from './universal-timeline.js';
+export { projectUniversalRetime } from './universal-timeline-retime.js';
 export { mixedElementTimelineFixture } from './universal-timeline-fixture.js';
 export {
   addClassicCaptionTimelinePlacement,

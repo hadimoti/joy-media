@@ -1,4 +1,4 @@
-import { sampleTimeRemap, validateTimeRemap, type TimeRemapV2 } from './model.js';
+import { sampleTimeRemap, validateTimeRemap, type TimeRemapV2 } from './time-remap.js';
 import {
   createSpeedCurvePlacement,
   MAX_SPEED_CURVE_POINTS,

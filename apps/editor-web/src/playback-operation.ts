@@ -1,4 +1,12 @@
-export type LivePlaybackMode = 'forward' | 'reverse' | 'freeze';
+import type { VideoClip } from '@joy-media/project-schema';
+
+export type LivePlaybackMode = 'forward' | 'reverse' | 'freeze' | 'curve';
+
+export function livePlaybackMode(clip: VideoClip): LivePlaybackMode {
+  if (clip.speedCurve && clip.timeRemap) return 'curve';
+  if (clip.playbackRate === 0) return 'freeze';
+  return clip.reversed ? 'reverse' : 'forward';
+}
 
 /** The native ended event may precede readiness (for example, a slow replacement audio start).
  * Reconcile the current forward source's EOF at every ready scheduling entry. Manual modes

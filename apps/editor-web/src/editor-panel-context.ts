@@ -14,6 +14,8 @@ import type {
   AnimatablePropertyV1,
   JoyProjectV1,
   SpikeProject,
+  SpeedCurvePlacement,
+  VideoClip,
   WorkflowGraphV2,
 } from '@joy-media/project-schema';
 import type { TimelineTrackView, TimelineViewport } from '@joy-media/timeline-engine';
@@ -102,6 +104,11 @@ export interface EditorPanelContextValue {
   readonly controlPlaneReady: boolean;
   readonly loadProjectAssetBlob: (assetId: string) => Promise<Blob | undefined>;
   readonly applyOriginalImageFit?: (clipId: string, objectId: string, mode: 'fit' | 'fill') => void;
+  readonly editSpeedCurve?: (
+    trackId: string,
+    clip: VideoClip,
+    placement: SpeedCurvePlacement,
+  ) => void;
   readonly playback: PlaybackDiagnosticsSnapshot;
   readonly canUndo: boolean;
   readonly canRedo: boolean;

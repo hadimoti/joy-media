@@ -1,3 +1,4 @@
+import { audioStateFromProject, prepareTimelinePresentation } from './timeline-presentation.js';
 import { describe, expect, it, vi } from 'vitest';
 import type { CommandTransaction } from '@joy-media/commands';
 import {
@@ -7,8 +8,21 @@ import {
   withClips,
 } from '@joy-media/test-fixtures';
 import { INITIAL_EDITOR_PROJECT } from './editor-project.js';
-import { EditorSession } from './editor-session.js';
+import {
+  EditorSession,
+  editorSessionCompoundJournalKey,
+  VISUAL_OBJECT_PROJECT_LOG_KEY,
+} from './editor-session.js';
+import { isProjectHeadBundle } from './project-head-client.js';
+import { createSpeedCurvePlacement, resolveSpeedCurveEdit } from '@joy-media/project-schema';
 import { writeVideoMaskSource } from './masking.js';
+import {
+  editableSpeedPlacement,
+  prepareInspectorCurve,
+  restoreInspectorConstant,
+} from './inspector-speed-curve.js';
+import { livePlaybackMode, shouldAdvanceReadyMediaAtEof } from './playback-operation.js';
+import { sourceTimeForTransitionSample } from './transition-source-time.js';
 
 describe('EditorSession replacement source boundaries', () => {
   it.each(['timeline', 'timeline-only compound', 'companion document'] as const)(
@@ -293,5 +307,370 @@ describe('EditorSession ordinary trim source boundaries', () => {
     expect(durations(reopened)).toEqual([2_000_000, 3_000_000]);
     expect(reopened.timelineProject).toStrictEqual(session.timelineProject);
     expect(reopened.projectRevisionId).toBe(session.projectRevisionId);
+  });
+});
+
+function authoredSpeedFixture() {
+  const sourceFrameRate = { num: 30, den: 1 };
+  const placement = createSpeedCurvePlacement(
+    {
+      version: 1,
+      preservePitch: false,
+      points: [
+        { at: 0, speed: 1, easing: 'hold' },
+        { at: 1, speed: 1, easing: 'hold' },
+      ],
+    },
+    { startUs: 0, endUs: 4_000_000, mediaDurationUs: 12_000_000, direction: 'forward' },
+    4_000_000,
+  );
+  const compiled = resolveSpeedCurveEdit(placement, { sourceFrameRate });
+  if (!compiled.ok) throw new Error(compiled.reason);
+  const bytes = 123;
+  const asset = {
+    id: 'authored-source',
+    kind: 'video' as const,
+    displayName: 'Authored media',
+    sha256: 'a'.repeat(64),
+    bytes,
+    descriptor: { mimeType: 'video/mp4', durationUs: 12_000_000 },
+  };
+  const clip = makeVideoClip('authored-clip', 0, placement.durationUs, {
+    assetId: asset.id,
+    sourceInUs: compiled.remap.keyframes[0]!.sourceTimeUs,
+    timeRemap: compiled.remap,
+    speedCurve: {
+      version: 1,
+      placement,
+      effectiveSpeedScale: compiled.effectiveSpeedScale,
+      pitchMode: 'follow-rate',
+      assetId: asset.id,
+      kind: asset.kind,
+      sha256: asset.sha256,
+      bytes,
+      sourceFrameRate,
+    },
+  });
+  return { asset, clip };
+}
+
+describe('EditorSession authored speed source binding', () => {
+  it('mirrors Inspector direction to the scoped placement and keeps one exact Undo and Redo', () => {
+    const { storage, visual, asset, clip, empty } = fixture();
+    const before = makeVideoClip(clip.id, clip.startUs, clip.durationUs, {
+      assetId: asset.id,
+      sourceInUs: 0,
+    });
+    const timeline = withClips(empty, 'track-0', [before]);
+    const item = {
+      id: before.id,
+      compositionId: 'root',
+      trackId: 'track-0',
+      elementKind: 'video' as const,
+      startUs: before.startUs,
+      durationUs: before.durationUs,
+      source: { kind: 'asset' as const, id: asset.id },
+      sourceInUs: 0,
+      withinTrackOrder: 11,
+    };
+    const paired = { ...visual, universalTimeline: { schemaVersion: 2 as const, items: [item] } };
+    const authored = clip.speedCurve!;
+    const compiled = resolveSpeedCurveEdit(
+      { ...authored.placement, source: { ...authored.placement.source, direction: 'reverse' } },
+      { sourceFrameRate: authored.sourceFrameRate! },
+    );
+    if (!compiled.ok) throw new Error(compiled.reason);
+    const after = {
+      ...before,
+      sourceInUs: compiled.remap.keyframes[0]!.sourceTimeUs,
+      timeRemap: compiled.remap,
+      speedCurve: {
+        ...authored,
+        placement: compiled.placement,
+        effectiveSpeedScale: compiled.effectiveSpeedScale,
+      },
+    };
+    const transaction: CommandTransaction = {
+      label: 'Reverse authored timing',
+      commands: [
+        {
+          type: 'timeline.retimeClip',
+          payload: { compositionId: 'root', trackId: 'track-0', clipId: before.id, before, after },
+        },
+      ],
+    };
+    const prepared = prepareTimelinePresentation(
+      paired,
+      audioStateFromProject(paired),
+      timeline,
+      transaction,
+    );
+    expect(prepared.project.universalTimeline).toEqual({
+      schemaVersion: 2,
+      items: [{ ...item, sourceInUs: 3_999_999 }],
+    });
+    const stale = {
+      ...paired,
+      universalTimeline: { ...paired.universalTimeline, items: [{ ...item, sourceInUs: 1 }] },
+    };
+    expect(() =>
+      prepareTimelinePresentation(stale, audioStateFromProject(stale), timeline, transaction),
+    ).toThrow(/placement does not match/);
+    const session = new EditorSession(storage, timeline, paired);
+    session.dispatchCompound(transaction.label, {
+      timeline: transaction,
+      document: prepared.project,
+    });
+    expect(session.timelineProject.compositions.root!.tracks[0]!.clips).toEqual([after]);
+    expect(session.visualProject.universalTimeline).toEqual(prepared.project.universalTimeline);
+    session.undo();
+    expect(session.timelineProject).toEqual(timeline);
+    expect(session.visualProject).toEqual(paired);
+    session.redo();
+    const reopened = new EditorSession(storage, timeline, paired);
+    expect(reopened.timelineProject.compositions.root!.tracks[0]!.clips).toEqual([after]);
+    expect(reopened.visualProject.universalTimeline).toEqual(prepared.project.universalTimeline);
+  });
+
+  function fixture() {
+    const values = new Map<string, string>();
+    const storage = {
+      getItem: (key: string) => values.get(key) ?? null,
+      setItem: vi.fn((key: string, value: string) => void values.set(key, value)),
+      removeItem: vi.fn((key: string) => void values.delete(key)),
+    };
+    const { asset, clip } = authoredSpeedFixture();
+    const empty = emptySpikeProject();
+    const timeline = withClips(empty, 'track-0', [clip]);
+    const visual = {
+      ...INITIAL_EDITOR_PROJECT,
+      assets: { ...INITIAL_EDITOR_PROJECT.assets, [asset.id]: asset },
+    };
+    const changed = {
+      ...visual,
+      assets: {
+        ...visual.assets,
+        [asset.id]: { ...asset, descriptor: { ...asset.descriptor, durationUs: 11_000_000 } },
+      },
+    };
+    return { storage, values, asset, clip, empty, timeline, visual, changed };
+  }
+
+  it('round-trips an Inspector curve in one history step and refuses stale submits without writes', () => {
+    const { storage, values, visual, asset, empty } = fixture();
+    const clip = makeVideoClip('speed-target', 0, 4_000_000, {
+      assetId: asset.id,
+      sourceInUs: 100_000,
+    });
+    const initial = withClips(empty, 'track-0', [clip]);
+    const session = new EditorSession(storage, initial, visual);
+    const base = editableSpeedPlacement(clip, asset)!;
+    const clocks = { sourceFrameRate: { num: 30, den: 1 }, audioSampleRate: 48_000 };
+    const prepare = (placement: typeof base) =>
+      prepareInspectorCurve(empty.rootCompositionId, 'track-0', clip, asset, placement, clocks);
+    expect(prepare(base)).toBeUndefined();
+    expect(() => prepare({ ...base, durationUs: 1 })).toThrow(/range/);
+    const next = {
+      ...base,
+      curve: {
+        ...base.curve,
+        points: [
+          { at: 0, speed: 0.5, easing: 'smooth' as const },
+          { at: 1, speed: 1.5, easing: 'linear' as const },
+        ],
+      },
+    };
+    const transaction = prepare(next)!;
+    const command = transaction.commands[0]!;
+    if (command.type !== 'timeline.retimeClip') throw new Error('Expected atomic retime');
+    const { after } = command.payload;
+    expect(livePlaybackMode(clip)).toBe('forward');
+    expect(livePlaybackMode(after)).toBe('curve');
+    expect(
+      shouldAdvanceReadyMediaAtEof(livePlaybackMode(after), { ended: true, seeking: false }),
+    ).toBe(false);
+    expect(sourceTimeForTransitionSample(after, 2_000_000, undefined)).toBeCloseTo(1_475_000, -2);
+    session.dispatchTimeline(transaction);
+    const saved = session.timelineProject;
+    expect(saved.compositions[empty.rootCompositionId]!.tracks[0]!.clips[0]).toMatchObject({
+      speedCurve: { placement: next },
+      timeRemap: { version: 2 },
+    });
+    const snapshot = [...values];
+    expect(() => session.dispatchTimeline(transaction)).toThrow(/changed/);
+    expect([...values]).toEqual(snapshot);
+    session.undo();
+    expect(session.timelineProject).toEqual(initial);
+    expect(session.canUndo).toBe(false);
+    session.redo();
+    expect(session.timelineProject).toEqual(saved);
+    expect(new EditorSession(storage, initial, visual).timelineProject).toEqual(saved);
+    session.dispatchTimeline(restoreInspectorConstant(empty.rootCompositionId, 'track-0', after));
+    expect(session.timelineProject).toEqual(initial);
+    session.undo();
+    expect(session.timelineProject).toEqual(saved);
+  });
+
+  it('rejects a mismatched native envelope or browser seed before creating logs', () => {
+    const { storage, values, timeline, visual, changed } = fixture();
+    const lookInstances = { id: timeline.id, schemaVersion: 1 as const, instances: {} };
+    expect(isProjectHeadBundle({ timeline, visual, lookInstances })).toBe(true);
+    expect(isProjectHeadBundle({ timeline, visual: changed, lookInstances })).toBe(false);
+    expect(() => new EditorSession(storage, timeline, changed)).toThrow(
+      /Authored speed source changed/,
+    );
+    expect(storage.setItem).not.toHaveBeenCalled();
+    expect(storage.removeItem).not.toHaveBeenCalled();
+    expect(values.size).toBe(0);
+  });
+
+  it('moves reversed constant timing to a single reverse map without applying direction twice', () => {
+    const { storage, visual, asset, empty } = fixture();
+    const clip = makeVideoClip('reverse-curve', 0, 4_000_000, {
+      assetId: asset.id,
+      sourceInUs: 4_099_999,
+      reversed: true,
+      playbackRate: 1,
+    });
+    const initial = withClips(empty, 'track-0', [clip]);
+    const session = new EditorSession(storage, initial, visual);
+    const base = editableSpeedPlacement(clip, asset)!;
+    expect(base.source).toMatchObject({ startUs: 100_000, endUs: 4_100_000, direction: 'reverse' });
+    const transaction = prepareInspectorCurve(
+      empty.rootCompositionId,
+      'track-0',
+      clip,
+      asset,
+      {
+        ...base,
+        curve: {
+          ...base.curve,
+          points: [
+            { at: 0, speed: 1, easing: 'smooth' },
+            { at: 1, speed: 2, easing: 'linear' },
+          ],
+        },
+      },
+      { sourceFrameRate: { num: 30, den: 1 } },
+    )!;
+    session.dispatchTimeline(transaction);
+    const saved = new EditorSession(storage, initial, visual).timelineProject;
+    const result = saved.compositions[empty.rootCompositionId]!.tracks[0]!.clips[0]!;
+    if (result.kind !== 'video') throw new Error('Expected video');
+    expect(result.reversed).toBeUndefined();
+    expect(result.timeRemap?.direction).toBe('reverse');
+    expect(sourceTimeForTransitionSample(result, 0, undefined)).toBe(4_099_999);
+    session.undo();
+    expect(session.timelineProject).toEqual(initial);
+  });
+
+  it.each(['snapshot', 'compound', 'synchronization'] as const)(
+    'refuses a descriptor change before the %s can write',
+    (route) => {
+      const { storage, values, timeline, visual, changed } = fixture();
+      const session = new EditorSession(storage, timeline, visual);
+      const before = [...values];
+      const revision = session.projectRevisionId;
+      storage.setItem.mockClear();
+      storage.removeItem.mockClear();
+      const mutate = () => {
+        if (route === 'snapshot') return session.replaceVisualProject(changed);
+        if (route === 'compound')
+          return session.dispatchCompound('Change source', { document: changed });
+        return session.synchronizeVisualProject(changed);
+      };
+      expect(mutate).toThrow(/Authored speed source changed/);
+      expect(storage.setItem).not.toHaveBeenCalled();
+      expect(storage.removeItem).not.toHaveBeenCalled();
+      expect([...values]).toEqual(before);
+      expect(session.projectRevisionId).toBe(revision);
+      expect(session.timelineProject).toEqual(timeline);
+      expect(session.visualProject).toEqual(visual);
+      expect(session.canUndo).toBe(false);
+    },
+  );
+
+  it('leaves a prepared journal byte-identical if its restored source conflicts with the timeline', () => {
+    const { storage, values, empty, timeline, visual, changed } = fixture();
+    new EditorSession(storage, empty, changed);
+    const invalidPreimage = JSON.parse(storage.getItem(VISUAL_OBJECT_PROJECT_LOG_KEY)!).projects[
+      visual.id
+    ];
+    values.clear();
+    new EditorSession(storage, timeline, visual);
+    const journalKey = editorSessionCompoundJournalKey(timeline.id);
+    values.set(
+      journalKey,
+      JSON.stringify({
+        version: 2,
+        state: 'prepared',
+        projectId: timeline.id,
+        previous: [
+          {
+            storageKey: VISUAL_OBJECT_PROJECT_LOG_KEY,
+            projectId: visual.id,
+            storageKind: 'project-log',
+            serialized: JSON.stringify(invalidPreimage),
+          },
+        ],
+      }),
+    );
+    const before = [...values];
+    storage.setItem.mockClear();
+    storage.removeItem.mockClear();
+    expect(() => new EditorSession(storage, timeline, visual)).toThrow(
+      /Authored speed source changed/,
+    );
+    expect(storage.setItem).not.toHaveBeenCalled();
+    expect(storage.removeItem).not.toHaveBeenCalled();
+    expect([...values]).toEqual(before);
+  });
+
+  it('checks the final paired document before saving a clip, and refuses stale history before writing', () => {
+    const { storage, values, asset, clip, empty, timeline, visual, changed } = fixture();
+    const session = new EditorSession(storage, empty, changed);
+    const insert: CommandTransaction = {
+      label: 'Insert persisted authored clip fixture',
+      commands: [
+        {
+          type: 'timeline.insertClip',
+          payload: { compositionId: 'root', trackId: 'track-0', clip },
+        },
+      ],
+    };
+    const emptyHistoryState = [...values];
+    storage.setItem.mockClear();
+    expect(() => session.dispatchTimeline(insert)).toThrow(/Authored speed source changed/);
+    expect(storage.setItem).not.toHaveBeenCalled();
+    expect([...values]).toEqual(emptyHistoryState);
+    session.dispatchCompound(insert.label, { timeline: insert, document: visual });
+    expect(session.timelineProject).toEqual(timeline);
+    expect(session.visualProject).toEqual(visual);
+
+    session.setTrimMissingAssets(new Set([asset.id]));
+    session.synchronizeVisualProject({ ...visual, title: 'Source offline' });
+    const reopened = new EditorSession(storage, empty, changed);
+    expect(reopened.timelineProject).toEqual(timeline);
+    expect(reopened.visualProject).toEqual({ ...visual, title: 'Source offline' });
+    reopened.dispatchTimeline({
+      label: 'Remove authored clip',
+      commands: [
+        {
+          type: 'timeline.removeClip',
+          payload: { compositionId: 'root', trackId: 'track-0', clipId: clip.id },
+        },
+      ],
+    });
+    reopened.synchronizeVisualProject(changed);
+    const beforeUndo = [...values];
+    storage.setItem.mockClear();
+    storage.removeItem.mockClear();
+    expect(() => reopened.undo()).toThrow(/Authored speed source changed/);
+    expect(reopened.timelineProject).toEqual(empty);
+    expect(reopened.visualProject).toEqual(changed);
+    expect(reopened.canUndo).toBe(true);
+    expect(storage.setItem).not.toHaveBeenCalled();
+    expect(storage.removeItem).not.toHaveBeenCalled();
+    expect([...values]).toEqual(beforeUndo);
   });
 });

@@ -33,6 +33,7 @@ export type {
   FreezeFramePayload,
   ToggleClipReversePayload,
   SetTimeRemapPayload,
+  RetimeClipPayload,
   CreateCompoundPayload,
   RestoreCompoundPayload,
   RestoreTrackClipsPayload,

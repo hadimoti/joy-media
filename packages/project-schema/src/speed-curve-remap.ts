@@ -1,4 +1,4 @@
-import { validateTimeRemap, type TimeRemapKeyframe, type TimeRemapV2 } from './model.js';
+import { validateTimeRemap, type TimeRemapKeyframe, type TimeRemapV2 } from './time-remap.js';
 import { rational, type Rational } from './time.js';
 import {
   prepareSpeedCurvePlacement,

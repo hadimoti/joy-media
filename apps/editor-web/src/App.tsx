@@ -83,14 +83,11 @@ import type {
   ExportPresetId,
   JoyProjectV1,
   SpikeProject,
+  SpeedCurvePlacement,
   VideoClip,
   VisualObjectV1,
 } from '@joy-media/project-schema';
-import {
-  emptyLookInstancesDocument,
-  normalizePlaybackRate,
-  sourceTimeAtVideoClipTime,
-} from '@joy-media/project-schema';
+import { emptyLookInstancesDocument, normalizePlaybackRate } from '@joy-media/project-schema';
 import { BUILT_IN_LOOK_PACKS } from '@joy-media/motion-core';
 import { sessionProviderFor } from './joy-agent/provider-call.js';
 import { sourceTimeForTransitionSample } from './transition-source-time.js';
@@ -810,6 +807,7 @@ import {
   playMediaWhenCurrent,
   shouldAdvanceReadyMediaAtEof,
   type LivePlaybackMode,
+  livePlaybackMode,
 } from './playback-operation.js';
 import { resolveOptionalPlaybackSource } from './optional-playback-source.js';
 import { PreviewOriginalLeases } from './preview-original-leases.js';
@@ -820,6 +818,7 @@ import {
 } from './preview-media-seek.js';
 import { timelineEffectiveDurationUs } from './timeline-layout.js';
 import { buildSpeedRampPresentation, buildSpeedRampTransaction } from './speed-ramp.js';
+import { prepareInspectorCurve, restoreInspectorConstant } from './inspector-speed-curve.js';
 import {
   flattenRootTimelineVideoClips,
   isPlayablePreviewVideo,
@@ -1011,11 +1010,6 @@ function activeVideoClipAt(
 
 function playbackAssetId(project: JoyProjectV1, clip: VideoClip): string {
   return readVideoMaskSourceMap(project)[clip.id] ?? clip.assetId;
-}
-
-/** Composition playhead → source media time, honoring clip.playbackRate (0 = freeze). */
-function sourceTimeForPlayhead(clip: VideoClip, playheadUs: number): number {
-  return sourceTimeAtVideoClipTime(clip, playheadUs);
 }
 
 /** Source media time → composition playhead (freeze holds last mapped start). */
@@ -5698,12 +5692,12 @@ function EditorWorkspace({
           }
           if (!operation.isCurrent(epoch)) return false;
         }
-        const mode: LivePlaybackMode =
-          rate === 0 ? 'freeze' : clip.reversed === true ? 'reverse' : 'forward';
+        const mode = livePlaybackMode(clip);
+        const manual = mode === 'reverse' || mode === 'curve';
         if (!operation.prepareMedia(epoch, { clip, mode, video, sourceUrl })) return false;
         applyPreparedAudioMixRef.current(clip, playheadUs);
-        video.muted = replacementSource !== undefined || clip.reversed === true;
-        replacementAudio.muted = clip.reversed === true;
+        video.muted = replacementSource !== undefined || manual;
+        replacementAudio.muted = manual;
         if (rate === 0) {
           video.pause();
           replacementAudio.pause();
@@ -5712,10 +5706,8 @@ function EditorWorkspace({
             playheadUs,
           };
           reverseWallStartRef.current = undefined;
-        } else if (clip.reversed === true) {
-          // Browsers do not support negative HTMLMediaElement playback rates.
-          // Keep decode paused and advance the root playhead on rAF while
-          // seeking each visual frame to the canonical reverse source time.
+        } else if (manual) {
+          // A constant media clock cannot follow reverse or curved source time.
           video.pause();
           replacementAudio.pause();
           freezeWallStartRef.current = undefined;
@@ -6022,7 +6014,7 @@ function EditorWorkspace({
           stopPlaybackForEpoch(epoch);
         });
     };
-    const captureReverseFrame = (
+    const captureMappedFrame = (
       clip: VideoClip,
       reverse: { readonly wallMs: number; readonly playheadUs: number; readonly epoch: number },
     ): void => {
@@ -6040,7 +6032,7 @@ function EditorWorkspace({
         advancePlaybackAfterClip(reverse.epoch);
         return;
       }
-      const sourceTimeUs = sourceTimeForPlayhead(clip, compositionTimeUs);
+      const sourceTimeUs = sourceTimeForTransitionSample(clip, compositionTimeUs, undefined);
       reverseFrameInFlightRef.current = reverse.epoch;
       void seekDetachedVideo(video, sourceTimeUs)
         .then(() => {
@@ -6103,7 +6095,7 @@ function EditorWorkspace({
       // Selection and timeline navigation may change while transport continues.
       // The source clock belongs to the exact clip resolved for this ready epoch.
       const { clip, mode } = live.owner;
-      if (mode === 'reverse') {
+      if (mode === 'reverse' || mode === 'curve') {
         const reverse = reverseWallStartRef.current;
         // A cold OPFS/cloud source can still be loading when the first rAF
         // arrives. Keep the manual decoder cadence alive until sync installs
@@ -6113,7 +6105,7 @@ function EditorWorkspace({
           requestFrame();
           return;
         }
-        captureReverseFrame(clip, reverse);
+        captureMappedFrame(clip, reverse);
         return;
       }
       let compositionTimeUs: number;
@@ -6770,6 +6762,73 @@ function EditorWorkspace({
     },
     [session],
   );
+
+  const pendingCurve = useRef<AbortController | null>(null);
+  useEffect(() => () => pendingCurve.current?.abort(), [session]);
+  const editSpeedCurve = async (
+    trackId: string,
+    clip: VideoClip,
+    placement: SpeedCurvePlacement,
+  ) => {
+    pendingCurve.current?.abort();
+    const visual = session.visualProject;
+    const timeline = session.timelineProject;
+    const history = session.historyCursorSequence;
+    const revision = nativeSave?.readConfirmedRevision();
+    const asset = visual.assets[clip.assetId];
+    if (!revision || !asset || !nativeSave?.matchesSavedDraft) {
+      showToast('Save the project with its original video before editing speed.', 'info');
+      return;
+    }
+    const controller = new AbortController();
+    pendingCurve.current = controller;
+    const { signal } = controller;
+    const resolver = mediaResolver.forkForProject(visual, undefined, revision);
+    try {
+      const { probeSpeedSourceClocks } = await import('./speed-source-clocks.js');
+      const blob = await resolver.loadExportOriginalBlob(clip.assetId, signal);
+      const clocks = await probeSpeedSourceClocks(blob, signal);
+      const transaction = prepareInspectorCurve(
+        timeline.rootCompositionId,
+        trackId,
+        clip,
+        asset,
+        placement,
+        clocks,
+      );
+      if (!transaction) return;
+      if (
+        !(await nativeSave.matchesSavedDraft(revision, () =>
+          readCompleteEditorSessionBundle(session),
+        ))
+      )
+        throw new Error('Wait for the project to finish saving.');
+      await resolver.assertExportOriginalsCurrent(signal);
+      signal.throwIfAborted();
+      const owner = trimOwnerRef.current;
+      if (
+        owner.session !== session ||
+        owner.projectId !== projectId ||
+        owner.revision !== revision ||
+        session.visualProject !== visual ||
+        session.timelineProject !== timeline ||
+        session.historyCursorSequence !== history ||
+        stateRef.current.selectedIds.length !== 1 ||
+        stateRef.current.selectedIds[0] !== clip.id
+      )
+        throw new Error('The project or selection changed.');
+      dispatchTimeline(transaction);
+    } catch (error) {
+      if (!signal.aborted)
+        showToast(
+          `Could not change speed: ${error instanceof Error ? error.message : String(error)}`,
+          'error',
+        );
+    } finally {
+      resolver.clear();
+      if (pendingCurve.current === controller) pendingCurve.current = null;
+    }
+  };
 
   const applyOriginalImageFit = useCallback(
     (clipId: string, objectId: string, mode: 'fit' | 'fill') => {
@@ -12239,6 +12298,15 @@ function EditorWorkspace({
       if (selectedTimelineVideo === undefined) return;
       const { composition, track, clip } = selectedTimelineVideo;
       try {
+        if (change.restoreConstant) {
+          pendingCurve.current?.abort();
+          context.dispatchTimeline(restoreInspectorConstant(composition.id, track.id, clip));
+          return;
+        }
+        if (change.placement) {
+          context.editSpeedCurve?.(track.id, clip, change.placement);
+          return;
+        }
         if (Object.hasOwn(change, 'timeRemap')) {
           context.dispatchTimeline({
             label,
@@ -12340,6 +12408,27 @@ function EditorWorkspace({
       }
     };
     if (api.id === 'inspector') {
+      const curveTarget = selectedTimelineVideo?.clip;
+      const curveAsset =
+        curveTarget &&
+        context.editSpeedCurve &&
+        state.selectedIds.length === 1 &&
+        selectedTimelineVideo.composition.id === context.timelineProject.rootCompositionId &&
+        !selectedTimelineVideo.track.locked &&
+        !context.timelineTrackFlags.some(
+          (flag) => flag.id === selectedTimelineVideo.track.id && flag.locked,
+        ) &&
+        !context.timelineProject.linkGroups?.some((group) =>
+          group.clipIds.includes(curveTarget.id),
+        ) &&
+        !visualProject.transitions?.some(
+          (t) => t.leftClipId === curveTarget.id || t.rightClipId === curveTarget.id,
+        ) &&
+        !readVideoMaskSourceMap(visualProject)[curveTarget.id] &&
+        !context.missingAssetIds.has(curveTarget.assetId) &&
+        context.audioState.clips[curveTarget.id]?.sourceAssetId === undefined
+          ? visualProject.assets[curveTarget.assetId]
+          : undefined;
       const objectId = resolveObjectIdForSelection(visualProject, state.selectedIds);
       const object =
         objectId === undefined ? undefined : previewVisualProject.visualObjects[objectId];
@@ -12540,6 +12629,10 @@ function EditorWorkspace({
                     normalizePlaybackRate(selectedTimelineVideo.clip.playbackRate) * 0.75 >= 0.1 &&
                     normalizePlaybackRate(selectedTimelineVideo.clip.playbackRate) * 2 <= 8,
                   timeRemap: selectedTimelineVideo.clip.timeRemap,
+                  curveAsset,
+                  curveClip: curveTarget,
+                  authored: selectedTimelineVideo.clip.speedCurve !== undefined,
+                  playheadUs: state.playheadUs - selectedTimelineVideo.clip.startUs,
                   durationUs: selectedTimelineVideo.clip.durationUs,
                   sourceInUs: selectedTimelineVideo.clip.sourceInUs,
                 },
@@ -15133,6 +15226,10 @@ function EditorWorkspace({
               controlPlaneReady: controlPlaneProjectReady,
               loadProjectAssetBlob,
               applyOriginalImageFit,
+              ...(nativeSave?.confirmedRevision !== undefined &&
+              libraryPlacementFolder.isFolderBound()
+                ? { editSpeedCurve }
+                : {}),
               playback: playbackDiagnostics.current.snapshot(),
               canUndo: session.canUndo,
               canRedo: session.canRedo,

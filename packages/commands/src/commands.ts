@@ -17,6 +17,7 @@ import type {
   CompositionId,
   CreativeActorRef,
   SpikeProject,
+  SpeedCurvePlacement,
   TimeUs,
   Track,
   TrackId,
@@ -27,9 +28,14 @@ import type {
 } from '@joy-media/project-schema';
 import {
   clipTimeRange,
+  isUnresolvedImportAssetId,
   isValidPlaybackRate,
   normalizePlaybackRate,
   rangeEndUs,
+  resolveSpeedCurveEdit,
+  sourceTimeAtVideoClipTime,
+  splitSpeedCurve,
+  trimSpeedCurve,
   validateSpikeProject,
   validateTimeRemap,
 } from '@joy-media/project-schema';
@@ -188,6 +194,12 @@ export interface SetTimeRemapPayload extends TrackTarget {
   /** Omit to restore the legacy playback-rate mapping. */
   readonly timeRemap?: TimeRemapV2;
 }
+/** Compare and swap the complete timing state, including optional fields for exact history. */
+export interface RetimeClipPayload extends TrackTarget {
+  readonly clipId: string;
+  readonly before: VideoClip;
+  readonly after: VideoClip;
+}
 /**
  * Turn a contiguous run of clips on one track into a nested composition clip.
  * IDs are supplied by the caller so the command can be persisted and replayed
@@ -207,6 +219,8 @@ export interface RestoreCompoundPayload extends TrackTarget {
 }
 export interface RestoreTrackClipsPayload extends TrackTarget {
   readonly clips: readonly Clip[];
+  /** Guard an authored split inverse against edits to the track after the split. */
+  readonly expectedClips?: readonly Clip[];
 }
 /** Update a composition canvas while preserving all timeline content. */
 export interface SetCompositionDimensionsPayload {
@@ -240,6 +254,7 @@ export type SpikeCommand =
   | { readonly type: 'timeline.freezeFrame'; readonly payload: FreezeFramePayload }
   | { readonly type: 'timeline.toggleClipReverse'; readonly payload: ToggleClipReversePayload }
   | { readonly type: 'timeline.setTimeRemap'; readonly payload: SetTimeRemapPayload }
+  | { readonly type: 'timeline.retimeClip'; readonly payload: RetimeClipPayload }
   | { readonly type: 'timeline.createCompound'; readonly payload: CreateCompoundPayload }
   | { readonly type: 'timeline.restoreCompound'; readonly payload: RestoreCompoundPayload }
   | { readonly type: 'timeline.restoreTrackClips'; readonly payload: RestoreTrackClipsPayload }
@@ -309,6 +324,10 @@ export const COMMAND_REGISTRY: Readonly<
   },
   'timeline.setTimeRemap': {
     description: 'Set or clear a validated monotonic clip-local source-time remap.',
+  },
+  'timeline.retimeClip': {
+    description: 'Atomically replace a clip’s authored timing with exact prior-state matching.',
+    internalOnly: true,
   },
   'timeline.createCompound': {
     description: 'Merge a contiguous run of clips into an editable nested composition.',
@@ -468,6 +487,8 @@ function isCommandPayload(command: SpikeCommand): boolean {
       return hasClip;
     case 'timeline.setTimeRemap':
       return hasClip && (payload.timeRemap === undefined || isTimeRemapPayload(payload.timeRemap));
+    case 'timeline.retimeClip':
+      return hasClip && isVideoClipSnapshot(payload.before) && isVideoClipSnapshot(payload.after);
     case 'timeline.createCompound':
       return (
         hasTrack &&
@@ -484,7 +505,11 @@ function isCommandPayload(command: SpikeCommand): boolean {
         isArrayOf(payload.clips, isClipPayload)
       );
     case 'timeline.restoreTrackClips':
-      return hasTrack && isArrayOf(payload.clips, isClipPayload);
+      return (
+        hasTrack &&
+        isArrayOf(payload.clips, isClipPayload) &&
+        (payload.expectedClips === undefined || isArrayOf(payload.expectedClips, isClipPayload))
+      );
     case 'timeline.setCompositionFrameRate':
       return validFrameRate(payload.frameRate);
     case 'timeline.setCompositionDimensions':
@@ -644,6 +669,15 @@ function isClipPayload(value: unknown): boolean {
   );
 }
 
+function isVideoClipSnapshot(value: unknown): value is VideoClip {
+  return (
+    isRecord(value) &&
+    value.kind === 'video' &&
+    isClipPayload(value) &&
+    (value.speedCurve === undefined || isRecord(value.speedCurve))
+  );
+}
+
 function isTrackPayload(value: unknown): boolean {
   return (
     isRecord(value) &&
@@ -709,7 +743,14 @@ export function applyCommand(
       'removing a linked member requires trusted identity provenance for undo',
     );
   }
+  const authoredRangeEdit =
+    command.type === 'timeline.trimClipStart' ||
+    command.type === 'timeline.trimClipEnd' ||
+    command.type === 'timeline.splitClip'
+      ? applyAuthoredRangeEdit(project, command, trimMediaAssets, readTrimSourceAuthority)
+      : undefined;
   if (
+    authoredRangeEdit === undefined &&
     trimMediaAssets !== undefined &&
     (command.type === 'timeline.trimClipStart' || command.type === 'timeline.trimClipEnd')
   ) {
@@ -741,7 +782,11 @@ export function applyCommand(
       }
     }
   }
-  const result = applyCommandUnchecked(project, command);
+  const result =
+    authoredRangeEdit ??
+    (command.type === 'timeline.retimeClip'
+      ? applyRetimeClip(project, command.payload, trimMediaAssets, readTrimSourceAuthority)
+      : applyCommandUnchecked(project, command));
   // An old unresolved reference must never start referring to a newly created
   // clip, and other edit paths must not leave a live member dangling. The
   // retained references must keep their matching clips and track placement unchanged.
@@ -779,7 +824,10 @@ export function applyCommand(
   return result;
 }
 
-function applyCommandUnchecked(project: SpikeProject, command: SpikeCommand): ApplyResult {
+function applyCommandUnchecked(
+  project: SpikeProject,
+  command: Exclude<SpikeCommand, { readonly type: 'timeline.retimeClip' }>,
+): ApplyResult {
   switch (command.type) {
     case 'timeline.insertClip':
       return applyInsertClip(project, command.payload);
@@ -918,11 +966,15 @@ function withTrackClips(
   project: SpikeProject,
   target: TrackTarget,
   clips: readonly Clip[],
+  preserveOrder = false,
 ): SpikeProject {
   const comp = project.compositions[target.compositionId]!;
   const tracks = comp.tracks.map((track) =>
     track.id === target.trackId
-      ? { ...track, clips: [...clips].sort((a, b) => a.startUs - b.startUs) }
+      ? {
+          ...track,
+          clips: preserveOrder ? [...clips] : [...clips].sort((a, b) => a.startUs - b.startUs),
+        }
       : track,
   );
   return {
@@ -1490,6 +1542,107 @@ function assertExpectedFamily(
   }
 }
 
+function applyAuthoredRangeEdit(
+  project: SpikeProject,
+  command: Extract<
+    SpikeCommand,
+    { readonly type: 'timeline.trimClipStart' | 'timeline.trimClipEnd' | 'timeline.splitClip' }
+  >,
+  assets?: TrimMediaAssets,
+  authority?: TrimSourceAuthority,
+): ApplyResult | undefined {
+  const target = command.payload;
+  const track = getTrack(project, target);
+  const clip = getClip(track, target.clipId);
+  if (clip.kind !== 'video' || clip.speedCurve === undefined) return;
+  const metadata = clip.speedCurve;
+  const { placement, sourceFrameRate, audioSampleRate } = metadata;
+  const endUs = rangeEndUs(clip);
+  const buildClip = (part: SpeedCurvePlacement, startUs: number): VideoClip => {
+    const edit = resolveSpeedCurveEdit(part, {
+      ...(sourceFrameRate === undefined ? {} : { sourceFrameRate }),
+      ...(audioSampleRate === undefined ? {} : { audioSampleRate }),
+    });
+    if (!edit.ok) {
+      throw new CommandError('COMMAND_VALIDATION_SOURCE_BOUNDARY', edit.reason);
+    }
+    return {
+      ...clip,
+      startUs,
+      durationUs: edit.placement.durationUs,
+      sourceInUs: edit.remap.keyframes[0]!.sourceTimeUs,
+      timeRemap: edit.remap,
+      speedCurve: {
+        ...metadata,
+        placement: edit.placement,
+        effectiveSpeedScale: edit.effectiveSpeedScale,
+      },
+    };
+  };
+
+  if (command.type === 'timeline.splitClip') {
+    const { atUs, newClipId } = command.payload;
+    if (!Number.isSafeInteger(atUs) || atUs <= clip.startUs || atUs >= endUs) {
+      throw new CommandError(
+        'COMMAND_VALIDATION_RANGE',
+        'splitClip: split must be inside the clip',
+      );
+    }
+    if (!isBoundedText(newClipId) || track.clips.some((item) => item.id === newClipId)) {
+      throw new CommandError(
+        'COMMAND_VALIDATION_DUPLICATE_ID',
+        'splitClip: invalid or duplicate new clip id',
+      );
+    }
+    if (endUs > project.compositions[target.compositionId]!.durationUs) {
+      throw new CommandError(
+        'COMMAND_VALIDATION_RANGE',
+        'splitClip: exceeds the composition duration',
+      );
+    }
+    const [leftPart, rightPart] = splitSpeedCurve(placement, atUs - clip.startUs);
+    const left = buildClip(leftPart, clip.startUs);
+    const { linkIdentity: _originalLinkIdentity, ...right } = buildClip(rightPart, atUs);
+    // Validate the same target, source identity, track lock and neighbor
+    // bounds as a retime. Both new ranges stay inside the original interval.
+    applyRetimeClip(project, { ...target, before: clip, after: left }, assets, authority);
+    const nextClips = track.clips.flatMap((item) =>
+      item.id === clip.id ? [left, { ...right, id: newClipId }] : [item],
+    );
+    return {
+      project: withTrackClips(project, target, nextClips, true),
+      inverse: {
+        type: 'timeline.restoreTrackClips',
+        payload: {
+          compositionId: target.compositionId,
+          trackId: target.trackId,
+          clips: structuredClone(track.clips),
+          expectedClips: structuredClone(nextClips),
+        },
+      },
+    };
+  }
+
+  const start =
+    command.type === 'timeline.trimClipStart' ? command.payload.newStartUs : clip.startUs;
+  const end = command.type === 'timeline.trimClipEnd' ? command.payload.newEndUs : endUs;
+  if (start === clip.startUs && end === endUs) return { project, inverse: command };
+  assertClipRange(start, end - start, command.type);
+  let retained: SpeedCurvePlacement;
+  try {
+    retained = trimSpeedCurve(placement, start - clip.startUs, end - clip.startUs);
+  } catch (error) {
+    if (!(error instanceof RangeError)) throw error;
+    throw new CommandError('COMMAND_VALIDATION_SOURCE_BOUNDARY', error.message);
+  }
+  return applyRetimeClip(
+    project,
+    { ...target, before: clip, after: buildClip(retained, start) },
+    assets,
+    authority,
+  );
+}
+
 function applyTrimClipStart(project: SpikeProject, payload: TrimClipStartPayload): ApplyResult {
   const track = getTrack(project, payload);
   const clip = getClip(track, payload.clipId);
@@ -1860,6 +2013,165 @@ function applyFreezeFrame(project: SpikeProject, payload: FreezeFramePayload): A
  * to the opposite end of the existing source window. The `-1` is the same
  * end-exclusive boundary convention used by preview sampling.
  */
+const RETIMED_CLIP_FIELDS = new Set([
+  'startUs',
+  'durationUs',
+  'sourceInUs',
+  'playbackRate',
+  'reversed',
+  'timeRemap',
+  'speedCurve',
+]);
+
+function applyRetimeClip(
+  project: SpikeProject,
+  payload: RetimeClipPayload,
+  assets?: TrimMediaAssets,
+  readAuthority?: TrimSourceAuthority,
+): ApplyResult {
+  const { compositionId, clipId, before, after } = payload;
+  if (!isVideoClipSnapshot(before) || !isVideoClipSnapshot(after)) {
+    throw new CommandError('COMMAND_VALIDATION_RANGE', 'retimeClip: invalid clip timing snapshot');
+  }
+  const track = getTrack(project, payload);
+  const clip = getClip(track, clipId);
+  if (!sameClipState(clip, before) || clip.kind !== 'video') {
+    throw new CommandError('COMMAND_CONFLICT_STALE_TARGET', 'retimeClip: the target clip changed');
+  }
+  if (compositionId !== project.rootCompositionId) {
+    throw new CommandError(
+      'COMMAND_VALIDATION_UNSUPPORTED',
+      'retimeClip: nested composition occurrences require separate authority',
+    );
+  }
+  if (track.locked === true) {
+    throw new CommandError('COMMAND_VALIDATION_TRACK_LOCKED', 'retimeClip: track is locked');
+  }
+  if (
+    project.linkGroups?.some(
+      (group) => group.compositionId === compositionId && group.clipIds.includes(clipId),
+    )
+  ) {
+    throw new CommandError(
+      'COMMAND_CONFLICT_LINK_AUTHORITY_UNAVAILABLE',
+      'retimeClip: linked clip requires an atomic linked edit',
+    );
+  }
+
+  const otherFields = (snapshot: VideoClip) =>
+    Object.fromEntries(
+      Object.entries(snapshot).filter(([field]) => !RETIMED_CLIP_FIELDS.has(field)),
+    );
+  const authored = after.speedCurve ?? clip.speedCurve;
+  if (!sameClipState(otherFields(clip), otherFields(after)) || !authored) {
+    throw new CommandError(
+      'COMMAND_VALIDATION_UNSUPPORTED',
+      'retimeClip: only authored timing on the same clip and asset can change',
+    );
+  }
+  const asset = assets?.[clip.assetId];
+  if (
+    readAuthority?.(payload, clip) === 'unverified' ||
+    isUnresolvedImportAssetId(clip.assetId) ||
+    (assets !== undefined &&
+      (!asset ||
+        asset.id !== clip.assetId ||
+        asset.originalIdentity !== undefined ||
+        asset.kind !== authored.kind ||
+        asset.sha256 !== authored.sha256 ||
+        asset.bytes !== authored.bytes ||
+        asset.descriptor?.durationUs !== authored.placement?.source?.mediaDurationUs)) ||
+    (clip.speedCurve !== undefined &&
+      after.speedCurve !== undefined &&
+      (clip.speedCurve.sha256 !== after.speedCurve.sha256 ||
+        clip.speedCurve.bytes !== after.speedCurve.bytes ||
+        clip.speedCurve.kind !== after.speedCurve.kind ||
+        clip.speedCurve.placement.source.mediaDurationUs !==
+          after.speedCurve.placement?.source?.mediaDurationUs))
+  ) {
+    throw new CommandError(
+      'COMMAND_VALIDATION_SOURCE_BOUNDARY',
+      'retimeClip: the verified source changed',
+    );
+  }
+
+  assertClipRange(after.startUs, after.durationUs, 'retimeClip');
+  const endUs = rangeEndUs(after);
+  if (endUs > project.compositions[compositionId]!.durationUs) {
+    throw new CommandError(
+      'COMMAND_VALIDATION_RANGE',
+      'retimeClip: exceeds the composition duration',
+    );
+  }
+  const oldEndUs = rangeEndUs(clip);
+  const outsideGap = track.clips.some((neighbor) => {
+    if (neighbor.id === clip.id) return false;
+    if (rangeEndUs(neighbor) <= clip.startUs) return rangeEndUs(neighbor) > after.startUs;
+    if (neighbor.startUs >= oldEndUs) return neighbor.startUs < endUs;
+    return true;
+  });
+  if (outsideGap) {
+    throw new CommandError(
+      'COMMAND_VALIDATION_OVERLAP',
+      'retimeClip: would cross a neighboring clip',
+    );
+  }
+
+  // On first authoring or its inverse, the legacy snapshot must also fit the
+  // authored side’s verified source. A valid legacy map is monotone, so its
+  // two playable samples at the interval ends bound all intermediate samples.
+  const legacy =
+    after.speedCurve === undefined ? after : clip.speedCurve === undefined ? clip : undefined;
+  if (legacy !== undefined) {
+    if (
+      legacy.timeRemap !== undefined &&
+      validateTimeRemap(legacy.timeRemap, legacy.durationUs).length
+    ) {
+      throw new CommandError('COMMAND_VALIDATION_RANGE', 'retimeClip: invalid legacy mapping');
+    }
+    const sourceDurationUs = authored.placement?.source?.mediaDurationUs;
+    const first = sourceTimeAtVideoClipTime(legacy, legacy.startUs);
+    const last = sourceTimeAtVideoClipTime(legacy, rangeEndUs(legacy) - 1);
+    if (
+      typeof sourceDurationUs !== 'number' ||
+      !Number.isSafeInteger(sourceDurationUs) ||
+      !Number.isSafeInteger(first) ||
+      !Number.isSafeInteger(last) ||
+      Math.min(first, last) < 0 ||
+      Math.max(first, last) >= sourceDurationUs
+    ) {
+      throw new CommandError(
+        'COMMAND_VALIDATION_SOURCE_BOUNDARY',
+        'retimeClip: legacy timing exceeds the verified source',
+      );
+    }
+  }
+
+  if (sameClipState(clip, after)) {
+    return { project, inverse: { type: 'timeline.retimeClip', payload } };
+  }
+  const replacement = structuredClone(after);
+  // Preserve the imported clip order for exact undo.
+  return {
+    project: withTrackClips(
+      project,
+      payload,
+      track.clips.map((item) => (item.id === clipId ? replacement : item)),
+      true,
+    ),
+    inverse: {
+      type: 'timeline.retimeClip',
+      payload: {
+        compositionId,
+        trackId: track.id,
+        clipId,
+        before: structuredClone(replacement),
+        after: structuredClone(clip),
+      },
+    },
+  };
+}
+
 function applySetTimeRemap(project: SpikeProject, payload: SetTimeRemapPayload): ApplyResult {
   const track = getTrack(project, payload);
   const clip = getClip(track, payload.clipId);
@@ -2188,6 +2500,16 @@ function applyRestoreTrackClips(
 ): ApplyResult {
   const track = getTrack(project, payload);
   const previousClips = track.clips;
+  if (payload.expectedClips !== undefined && !sameClipState(previousClips, payload.expectedClips)) {
+    throw new CommandError(
+      'COMMAND_CONFLICT_STALE_TARGET',
+      'restoreTrackClips: the track clips changed',
+    );
+  }
+  const exact = payload.expectedClips !== undefined;
+  if (exact && track.locked === true) {
+    throw new CommandError('COMMAND_VALIDATION_TRACK_LOCKED', 'restoreTrackClips: track is locked');
+  }
   const ids = new Set<string>();
   for (const clip of payload.clips) {
     if (ids.has(clip.id)) {
@@ -2211,13 +2533,19 @@ function applyRestoreTrackClips(
     }
   }
   return {
-    project: withTrackClips(project, payload, payload.clips),
+    project: withTrackClips(
+      project,
+      payload,
+      exact ? structuredClone(payload.clips) : payload.clips,
+      exact,
+    ),
     inverse: {
       type: 'timeline.restoreTrackClips',
       payload: {
         compositionId: payload.compositionId,
         trackId: payload.trackId,
         clips: previousClips,
+        ...(exact ? { expectedClips: structuredClone(payload.clips) } : {}),
       },
     },
   };

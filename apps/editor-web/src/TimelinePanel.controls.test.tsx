@@ -4,7 +4,14 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CommandTransaction } from '@joy-media/commands';
 import { buildPresetSceneDocument, ProjectHistory } from '@joy-media/commands';
-import { addClassicCaptionTimelinePlacement, frameStartUs } from '@joy-media/project-schema';
+import {
+  addClassicCaptionTimelinePlacement,
+  createSpeedCurvePlacement,
+  frameStartUs,
+  resolveSpeedCurveEdit,
+  trimSpeedCurve,
+  type VideoClip,
+} from '@joy-media/project-schema';
 import { emptySpikeProject, makeVideoClip } from '@joy-media/test-fixtures';
 import { TimelinePanel } from './TimelinePanel.js';
 import { clearTimelineClipClipboard, copyTimelineClips } from './timeline-clip-clipboard.js';
@@ -1763,6 +1770,122 @@ describe('TimelinePanel toolbar and track controls', () => {
         .root!.tracks.flatMap((track) => track.clips)
         .find((clip) => clip.id === id)!;
       expect(actual.startUs + actual.durationUs).toBe(expectedEnd);
+    },
+  );
+
+  it.each(['pointer', 'keyboard', 'masked'] as const)(
+    'routes only eligible authored trim through the ordinary %s control path',
+    async (mode) => {
+      const timeline = project();
+      const root = timeline.compositions.root!;
+      const track = root.tracks[0]!;
+      const base = track.clips[0] as VideoClip;
+      const full = createSpeedCurvePlacement(
+        {
+          version: 1,
+          preservePitch: false,
+          points: [
+            { at: 0, speed: 1, easing: 'smooth' },
+            { at: 1, speed: 2, easing: 'linear' },
+          ],
+        },
+        { startUs: 0, endUs: 6_000_000, mediaDurationUs: 7_000_000, direction: 'forward' },
+        4_000_000,
+      );
+      const clocks = { sourceFrameRate: root.frameRate };
+      const edit = resolveSpeedCurveEdit(trimSpeedCurve(full, 1_000_000, 3_000_000), clocks);
+      if (!edit.ok) throw new Error(edit.reason);
+      const asset = {
+        id: base.assetId,
+        kind: 'video' as const,
+        displayName: 'Curve source',
+        sha256: 'a'.repeat(64),
+        bytes: 42,
+        descriptor: { mimeType: 'video/mp4', durationUs: 7_000_000 },
+      };
+      const clip: VideoClip = {
+        ...base,
+        durationUs: edit.placement.durationUs,
+        sourceInUs: edit.remap.keyframes[0]!.sourceTimeUs,
+        timeRemap: edit.remap,
+        speedCurve: {
+          version: 1,
+          placement: edit.placement,
+          effectiveSpeedScale: edit.effectiveSpeedScale,
+          pitchMode: 'follow-rate',
+          assetId: asset.id,
+          kind: asset.kind,
+          sha256: asset.sha256,
+          bytes: asset.bytes,
+          ...clocks,
+        },
+      };
+      const authored = {
+        ...timeline,
+        compositions: { root: { ...root, tracks: [{ ...track, clips: [clip] }] } },
+      };
+      const visual = {
+        ...INITIAL_EDITOR_PROJECT,
+        assets: { [asset.id]: asset, mask: { ...asset, id: 'mask' } },
+        pluginData: mode === 'masked' ? { 'joy.videoMaskSource': { [clip.id]: 'mask' } } : {},
+      };
+      mounted = await mount({ customProject: authored, visualProject: visual, snapping: false });
+      const body = mounted.container.querySelector<HTMLElement>('[data-clip-id="clip-a"]')!;
+      const handle = body.querySelector<HTMLButtonElement>('[data-trim-edge="end"]')!;
+      if (mode === 'pointer') {
+        body.setPointerCapture = () => undefined;
+        body.hasPointerCapture = () => false;
+        body.releasePointerCapture = () => undefined;
+        await act(async () =>
+          handle.dispatchEvent(
+            new MouseEvent('pointerdown', { bubbles: true, clientX: 100, button: 0 }),
+          ),
+        );
+        await act(async () =>
+          body.dispatchEvent(
+            new MouseEvent('pointermove', { bubbles: true, clientX: 140, button: 0 }),
+          ),
+        );
+        expect(mounted!.container.querySelector('[role="tooltip"]')?.textContent).toBe(
+          'Trim end at 5s',
+        );
+        expect(handle.hasAttribute('data-source-limit')).toBe(true);
+        await act(async () =>
+          body.dispatchEvent(
+            new MouseEvent('pointerup', { bubbles: true, clientX: 140, button: 0 }),
+          ),
+        );
+      } else {
+        await act(async () =>
+          handle.dispatchEvent(
+            new KeyboardEvent('keydown', { bubbles: true, key: 'ArrowRight', shiftKey: true }),
+          ),
+        );
+      }
+      if (mode === 'masked') {
+        expect(mounted.dispatch).not.toHaveBeenCalled();
+      } else {
+        expect(mounted.dispatch).toHaveBeenCalledOnce();
+        const transaction = mounted.dispatch.mock.calls[0]![0];
+        expect(transaction.commands).toEqual([
+          {
+            type: 'timeline.trimClipEnd',
+            payload: {
+              compositionId: root.id,
+              trackId: track.id,
+              clipId: clip.id,
+              newEndUs: 5_000_000,
+            },
+          },
+        ]);
+        const history = new ProjectHistory(authored);
+        const changed = history.apply(transaction);
+        expect(changed.compositions.root!.tracks[0]!.clips[0]).toMatchObject({
+          durationUs: 3_000_000,
+          speedCurve: { placement: { domain: { start: 0.25, end: 1 } } },
+        });
+        expect(history.undo()).toStrictEqual(authored);
+      }
     },
   );
 

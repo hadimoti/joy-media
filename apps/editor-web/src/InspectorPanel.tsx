@@ -7,6 +7,8 @@
  */
 
 import './InspectorPanel.css';
+import { SpeedCurveEditor } from './SpeedCurveEditor.js';
+import { canRestoreConstant, editableSpeedPlacement } from './inspector-speed-curve.js';
 import { SectionAccordion } from './components/SectionAccordion.js';
 import './designer-ui-polish.css';
 import { useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
@@ -16,6 +18,8 @@ import {
   type AnimatablePropertyV1,
   type JoyProjectV1,
   type PropertyBindingV2,
+  type SpeedCurvePlacement,
+  type VideoClip,
   type TimeRemapV2,
   type VisualObjectV1,
 } from '@joy-media/project-schema';
@@ -120,6 +124,10 @@ export type SpeedRampPreset = 'ease-in' | 'ease-out' | 'ease-in-out';
 
 /** The playback capabilities and current value of the selected timeline clip. */
 export interface InspectorClipSpeed {
+  readonly curveClip?: VideoClip | undefined;
+  readonly curveAsset?: JoyProjectV1['assets'][string] | undefined;
+  readonly authored?: boolean;
+  readonly playheadUs?: number;
   /** A signed multiplier. Negative values represent reverse playback. */
   readonly rate: number;
   /** Reverse is exposed only when the timeline/media pipeline supports it. */
@@ -156,6 +164,8 @@ export function consumeInspectorTabRequest(
 
 /** A small, controller-facing change request emitted by the Speed tab. */
 export interface InspectorSpeedChange {
+  readonly restoreConstant?: boolean;
+  readonly placement?: SpeedCurvePlacement;
   /** When set, replace the selected clip's constant playback multiplier. */
   readonly rate?: number | undefined;
   /** Apply the selected source-continuous three-segment ramp. */
@@ -174,7 +184,7 @@ export interface InspectorAdjustmentLayer {
   readonly targets: readonly InspectorAdjustmentTarget[];
 }
 
-export const SPEED_RATE_PRESETS = [0.25, 0.5, 1, 1.25, 1.5, 2] as const;
+export const SPEED_RATE_PRESETS = [0.25, 0.5, 1, 1.5, 2, 4] as const;
 export const MIN_INSPECTOR_SPEED_RATE = 0.1;
 export const MAX_INSPECTOR_SPEED_RATE = 8;
 
@@ -1524,6 +1534,7 @@ export function InspectorPanel({
 
       {!inspectorInactive && tab === 'speed' && (
         <SpeedSection
+          key={selectedClipId}
           open={speedOpen}
           onToggle={() => setSpeedOpen((value) => !value)}
           clipId={selectedClipId ?? 'none'}
@@ -2106,6 +2117,12 @@ export function SpeedSection({
   readonly onChange?: ((change: InspectorSpeedChange, label: string) => void) | undefined;
 }) {
   const frozen = speed.rate === 0;
+  const [curveMode, setCurveMode] = useState(false);
+  const placement = useMemo(
+    () => speed.curveClip && editableSpeedPlacement(speed.curveClip, speed.curveAsset),
+    [speed.curveClip, speed.curveAsset],
+  );
+  const showCurve = speed.authored || (curveMode && placement !== undefined);
   const canChange = onChange !== undefined && !frozen;
   const supportsReverse = speed.supportsReverse === true;
   const supportsRamps = speed.supportsRamps === true;
@@ -2114,9 +2131,22 @@ export function SpeedSection({
   const remapStartUs = speed.timeRemap?.keyframes[0]?.sourceTimeUs ?? speed.sourceInUs ?? 0;
   const remapEndUs =
     speed.timeRemap?.keyframes.at(-1)?.sourceTimeUs ??
-    remapStartUs + Math.round(remapDurationUs * rate);
-  const [draftRemapStartUs, setDraftRemapStartUs] = useState(String(remapStartUs));
-  const [draftRemapEndUs, setDraftRemapEndUs] = useState(String(remapEndUs));
+    Math.max(0, remapStartUs + Math.round(remapDurationUs * rate));
+  const formatSeconds = (microseconds: number) => {
+    const whole = Math.floor(microseconds / 1_000_000);
+    const fraction = String(microseconds % 1_000_000)
+      .padStart(6, '0')
+      .replace(/0+$/, '');
+    return fraction ? `${whole}.${fraction}` : String(whole);
+  };
+  const parseSeconds = (value: string): number | undefined => {
+    if (!/^(?:\d{1,10}(?:\.\d{0,6})?|\.\d{1,6})$/.test(value)) return;
+    const [whole, fraction = ''] = value.split('.');
+    const microseconds = BigInt(whole!) * 1_000_000n + BigInt(fraction.padEnd(6, '0'));
+    return microseconds <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(microseconds) : undefined;
+  };
+  const [draftRemapStartUs, setDraftRemapStartUs] = useState(formatSeconds(remapStartUs));
+  const [draftRemapEndUs, setDraftRemapEndUs] = useState(formatSeconds(remapEndUs));
   const [remapError, setRemapError] = useState<string | undefined>();
   const rateInputMin = supportsReverse ? -MAX_INSPECTOR_SPEED_RATE : MIN_INSPECTOR_SPEED_RATE;
   const rateInputMax = MAX_INSPECTOR_SPEED_RATE;
@@ -2124,6 +2154,7 @@ export function SpeedSection({
   const rateOutputId = `${rateControlId}-value`;
   const rampHintId = `insp-speed-ramp-support-${clipId}`;
   const [draftRate, setDraftRate] = useState(String(rate));
+  const [sliderRate, setSliderRate] = useState<number>();
   const [rateError, setRateError] = useState<string | undefined>();
   const rateCommittedRef = useRef(false);
   const rateEscapeRef = useRef(false);
@@ -2131,10 +2162,11 @@ export function SpeedSection({
 
   useEffect(() => {
     rateCommittedRef.current = false;
+    setSliderRate(undefined);
     setDraftRate(String(rate));
     setRateError(undefined);
-    setDraftRemapStartUs(String(remapStartUs));
-    setDraftRemapEndUs(String(remapEndUs));
+    setDraftRemapStartUs(formatSeconds(remapStartUs));
+    setDraftRemapEndUs(formatSeconds(remapEndUs));
     setRemapError(undefined);
   }, [clipId, rate, remapStartUs, remapEndUs]);
 
@@ -2208,10 +2240,10 @@ export function SpeedSection({
   };
 
   const requestTimeRemap = () => {
-    const start = Number(draftRemapStartUs);
-    const end = Number(draftRemapEndUs);
-    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end < 0) {
-      setRemapError('Source times must be non-negative whole microseconds.');
+    const start = parseSeconds(draftRemapStartUs);
+    const end = parseSeconds(draftRemapEndUs);
+    if (start === undefined || end === undefined) {
+      setRemapError('Enter non-negative seconds with up to six decimal places.');
       return;
     }
     setRemapError(undefined);
@@ -2235,7 +2267,9 @@ export function SpeedSection({
       read: () => Number(draftRemapStartUs),
       preview: (next) =>
         setDraftRemapStartUs(
-          String(Math.max(0, Math.min(Number.MAX_SAFE_INTEGER, Math.round(next)))),
+          formatSeconds(
+            Math.max(0, Math.min(Number.MAX_SAFE_INTEGER, Math.round(next * 1_000_000))),
+          ),
         ),
       restore: (previous) => setDraftRemapStartUs(String(previous)),
       commit: () => undefined,
@@ -2247,7 +2281,9 @@ export function SpeedSection({
       read: () => Number(draftRemapEndUs),
       preview: (next) =>
         setDraftRemapEndUs(
-          String(Math.max(0, Math.min(Number.MAX_SAFE_INTEGER, Math.round(next)))),
+          formatSeconds(
+            Math.max(0, Math.min(Number.MAX_SAFE_INTEGER, Math.round(next * 1_000_000))),
+          ),
         ),
       restore: (previous) => setDraftRemapEndUs(String(previous)),
       commit: () => undefined,
@@ -2258,19 +2294,21 @@ export function SpeedSection({
     value: Number(draftRemapStartUs),
     adapter: remapStartAdapter,
     min: 0,
-    max: Number.MAX_SAFE_INTEGER,
-    step: 1,
+    max: Number.MAX_SAFE_INTEGER / 1_000_000,
+    step: 0.000001,
     disabled: !canChange,
-    normalize: (next) => Math.max(0, Math.min(Number.MAX_SAFE_INTEGER, Math.round(next))),
+    normalize: (next) =>
+      Math.max(0, Math.min(Number.MAX_SAFE_INTEGER, Math.round(next * 1_000_000))) / 1_000_000,
   });
   const remapEndScrub = useNumberScrub({
     value: Number(draftRemapEndUs),
     adapter: remapEndAdapter,
     min: 0,
-    max: Number.MAX_SAFE_INTEGER,
-    step: 1,
+    max: Number.MAX_SAFE_INTEGER / 1_000_000,
+    step: 0.000001,
     disabled: !canChange,
-    normalize: (next) => Math.max(0, Math.min(Number.MAX_SAFE_INTEGER, Math.round(next))),
+    normalize: (next) =>
+      Math.max(0, Math.min(Number.MAX_SAFE_INTEGER, Math.round(next * 1_000_000))) / 1_000_000,
   });
 
   return (
@@ -2281,9 +2319,55 @@ export function SpeedSection({
         aria-expanded={open}
         onClick={onToggle}
       >
-        <h3>Speed</h3>
+        <h3>Speed &amp; Time</h3>
+        {speed.durationUs !== undefined && (
+          <span className="inspector-speed-value">
+            {speed.timeRemap ? '' : formatInspectorSpeedRate(rate) + ' · '}
+            {formatSeconds(speed.durationUs)} s
+          </span>
+        )}
       </button>
-      {open && (
+      {open && (placement || speed.authored) && (
+        <div className="inspector-speed-presets" role="group" aria-label="Speed mode">
+          <button
+            type="button"
+            className="inspector-speed-preset"
+            disabled={
+              speed.authored && (!canChange || !placement || !canRestoreConstant(placement))
+            }
+            aria-pressed={!showCurve}
+            onClick={() => {
+              if (speed.authored) onChange?.({ restoreConstant: true }, 'Restore constant speed');
+              setCurveMode(false);
+            }}
+          >
+            Constant
+          </button>
+          <button
+            type="button"
+            className="inspector-speed-preset"
+            aria-pressed={!!showCurve}
+            onClick={() => setCurveMode(true)}
+          >
+            Curve
+          </button>
+        </div>
+      )}
+      {open &&
+        showCurve &&
+        (placement ? (
+          <SpeedCurveEditor
+            placement={placement}
+            disabled={!canChange}
+            {...(speed.playheadUs === undefined ? {} : { playheadUs: speed.playheadUs })}
+            onCommit={(placement) => onChange?.({ placement }, 'Edit speed curve')}
+          />
+        ) : (
+          <p className="inspector-speed-support-note">
+            This curve is read-only for the current selection.
+          </p>
+        ))}
+      {open && !showCurve && (
         <>
           {frozen && (
             <p className="inspector-speed-support-note" role="status">
@@ -2299,7 +2383,7 @@ export function SpeedSection({
                 className="inspector-speed-preset"
                 aria-pressed={rate >= 0}
                 disabled={!canChange}
-                onClick={() => requestRate(Math.max(Math.abs(rate), 1))}
+                onClick={() => requestRate(Math.abs(rate))}
               >
                 Forward
               </button>
@@ -2315,16 +2399,66 @@ export function SpeedSection({
                 }
                 disabled={!canChange || !supportsReverse}
                 title={supportsReverse ? 'Play backwards' : 'Reverse is unavailable for this clip'}
-                onClick={() => requestRate(-Math.max(Math.abs(rate), 1))}
+                onClick={() => requestRate(-Math.abs(rate))}
               >
                 Reverse
               </button>
             </div>
           </div>
 
-          {!frozen && (
+          {!frozen && !speed.timeRemap && (
             <div className="inspector-speed-control">
               <span className="inspector-speed-label">Constant speed</span>
+              <input
+                aria-label="Speed multiplier"
+                type="range"
+                min={Math.log(MIN_INSPECTOR_SPEED_RATE)}
+                max={Math.log(MAX_INSPECTOR_SPEED_RATE)}
+                step="any"
+                disabled={!canChange}
+                value={Math.log(Math.abs(sliderRate ?? rate))}
+                aria-valuetext={formatInspectorSpeedRate(sliderRate ?? rate)}
+                onPointerDown={(event) => event.currentTarget.setPointerCapture(event.pointerId)}
+                onChange={(event) => {
+                  const magnitude = Number(Math.exp(event.currentTarget.valueAsNumber).toFixed(3));
+                  setSliderRate(rate < 0 ? -magnitude : magnitude);
+                }}
+                onPointerCancel={() => setSliderRate(undefined)}
+                onPointerUp={() => {
+                  if (sliderRate !== undefined && sliderRate !== rate) requestRate(sliderRate);
+                  setSliderRate(undefined);
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === 'Escape') {
+                    event.stopPropagation();
+                    setSliderRate(undefined);
+                    return;
+                  }
+                  const step = {
+                    ArrowLeft: -1,
+                    ArrowDown: -1,
+                    ArrowRight: 1,
+                    ArrowUp: 1,
+                    PageUp: 10,
+                    PageDown: -10,
+                    Home: -200,
+                    End: 200,
+                  }[event.key];
+                  if (!step) return;
+                  event.preventDefault();
+                  event.stopPropagation();
+                  requestRate(
+                    Math.sign(rate) *
+                      Math.max(
+                        MIN_INSPECTOR_SPEED_RATE,
+                        Math.min(
+                          MAX_INSPECTOR_SPEED_RATE,
+                          Number((Math.abs(rate) + step * 0.05).toFixed(3)),
+                        ),
+                      ),
+                  );
+                }}
+              />
               <div className="inspector-grid-row-plain inspector-speed-rate">
                 <label htmlFor={rateControlId}>Rate</label>
                 <input
@@ -2373,10 +2507,10 @@ export function SpeedSection({
                   disabled={!canChange}
                   onClick={commitDraftRate}
                 >
-                  Apply
+                  Set rate
                 </button>
                 <output id={rateOutputId} className="inspector-speed-value" aria-live="polite">
-                  {formatInspectorSpeedRate(rate)}
+                  {formatInspectorSpeedRate(sliderRate ?? rate)}
                 </output>
               </div>
               {rateError !== undefined && (
@@ -2387,34 +2521,64 @@ export function SpeedSection({
             </div>
           )}
 
-          <div className="inspector-speed-control">
-            <span className="inspector-speed-label">Speed presets</span>
-            <div className="inspector-speed-presets" role="group" aria-label="Speed presets">
-              {SPEED_RATE_PRESETS.map((preset) => (
-                <button
-                  key={preset}
-                  type="button"
-                  className="inspector-speed-preset"
-                  aria-label={`Set speed to ${formatInspectorSpeedRate(preset)}`}
-                  aria-pressed={rate === preset}
-                  disabled={!canChange}
-                  onClick={() => requestRate(preset)}
-                >
-                  {formatInspectorSpeedRate(preset)}
-                </button>
-              ))}
+          {speed.durationUs !== undefined && !speed.timeRemap && !frozen && (
+            <label className="inspector-speed-duration">
+              Duration (s)
+              <input
+                key={speed.durationUs}
+                type="number"
+                min="0.000001"
+                step="0.000001"
+                defaultValue={formatSeconds(speed.durationUs)}
+                disabled={!canChange}
+                onKeyDown={(event) => {
+                  if (event.key === 'Escape')
+                    event.currentTarget.value = formatSeconds(remapDurationUs);
+                  if (event.key === 'Escape' || event.key === 'Enter') {
+                    event.stopPropagation();
+                    event.currentTarget.blur();
+                  }
+                }}
+                onBlur={(event) => {
+                  const duration = parseSeconds(event.currentTarget.value);
+                  event.currentTarget.value = formatSeconds(remapDurationUs);
+                  if (!duration) setRateError('Enter a positive duration in seconds.');
+                  else if (duration !== remapDurationUs)
+                    requestRate((rate * remapDurationUs) / duration);
+                }}
+              />
+            </label>
+          )}
+          {!speed.timeRemap && (
+            <div className="inspector-speed-control">
+              <span className="inspector-speed-label">Speed presets</span>
+              <div className="inspector-speed-presets" role="group" aria-label="Speed presets">
+                {SPEED_RATE_PRESETS.map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    className="inspector-speed-preset"
+                    aria-label={`Set speed to ${formatInspectorSpeedRate(preset)}`}
+                    aria-pressed={Math.abs(rate) === preset}
+                    disabled={!canChange}
+                    onClick={() => requestRate(rate < 0 ? -preset : preset)}
+                  >
+                    {formatInspectorSpeedRate(preset)}
+                  </button>
+                ))}
+              </div>
             </div>
-          </div>
+          )}
 
           <div className="inspector-speed-control" aria-label="Time remap">
             <span className="inspector-speed-label">Time remap</span>
             <div className="inspector-grid-row-plain">
-              <label htmlFor={`insp-remap-start-${clipId}`}>Start source µs</label>
+              <label htmlFor={`insp-remap-start-${clipId}`}>Start source (seconds)</label>
               <input
                 id={`insp-remap-start-${clipId}`}
                 type="number"
                 min={0}
-                step={1}
+                step={0.000001}
                 value={draftRemapStartUs}
                 disabled={!canChange}
                 style={{ cursor: remapStartScrub.cursorStyle }}
@@ -2429,12 +2593,12 @@ export function SpeedSection({
               />
             </div>
             <div className="inspector-grid-row-plain">
-              <label htmlFor={`insp-remap-end-${clipId}`}>End source µs</label>
+              <label htmlFor={`insp-remap-end-${clipId}`}>End source (seconds)</label>
               <input
                 id={`insp-remap-end-${clipId}`}
                 type="number"
                 min={0}
-                step={1}
+                step={0.000001}
                 value={draftRemapEndUs}
                 disabled={!canChange}
                 style={{ cursor: remapEndScrub.cursorStyle }}
@@ -2455,7 +2619,7 @@ export function SpeedSection({
                 disabled={!canChange}
                 onClick={requestTimeRemap}
               >
-                {speed.timeRemap === undefined ? 'Enable' : 'Apply'}
+                {speed.timeRemap === undefined ? 'Set source range' : 'Update source range'}
               </button>
               {speed.timeRemap !== undefined && (
                 <button
@@ -2466,7 +2630,7 @@ export function SpeedSection({
                     onChange?.({ timeRemap: undefined }, `Clear time remap for ${clipId}`)
                   }
                 >
-                  Clear
+                  Clear source range
                 </button>
               )}
             </div>
@@ -2477,35 +2641,37 @@ export function SpeedSection({
             )}
           </div>
 
-          <div className="inspector-speed-control">
-            <span className="inspector-speed-label">Speed ramp</span>
-            <div
-              className="inspector-speed-presets"
-              role="group"
-              aria-label="Speed ramp presets"
-              aria-describedby={supportsRamps ? undefined : rampHintId}
-            >
-              {SPEED_RAMP_PRESETS.map((preset) => (
-                <button
-                  key={preset.id}
-                  type="button"
-                  className="inspector-speed-preset"
-                  aria-label={preset.label}
-                  aria-description={preset.description}
-                  aria-pressed={speed.ramp === preset.id}
-                  disabled={!canChange || !supportsRamps}
-                  onClick={() => requestRamp(preset.id)}
-                >
-                  {preset.label}
-                </button>
-              ))}
+          {!placement && (
+            <div className="inspector-speed-control">
+              <span className="inspector-speed-label">Legacy ramp · splits into three clips</span>
+              <div
+                className="inspector-speed-presets"
+                role="group"
+                aria-label="Speed ramp presets"
+                aria-describedby={supportsRamps ? undefined : rampHintId}
+              >
+                {SPEED_RAMP_PRESETS.map((preset) => (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    className="inspector-speed-preset"
+                    aria-label={preset.label}
+                    aria-description={preset.description}
+                    aria-pressed={speed.ramp === preset.id}
+                    disabled={!canChange || !supportsRamps}
+                    onClick={() => requestRamp(preset.id)}
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+              </div>
+              {!supportsRamps && (
+                <p id={rampHintId} className="inspector-speed-support-note">
+                  Speed ramps are unavailable for this clip.
+                </p>
+              )}
             </div>
-            {!supportsRamps && (
-              <p id={rampHintId} className="inspector-speed-support-note">
-                Speed ramps are unavailable for this clip.
-              </p>
-            )}
-          </div>
+          )}
         </>
       )}
     </section>

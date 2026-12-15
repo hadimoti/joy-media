@@ -4,6 +4,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { createSpeedCurvePlacement, resolveSpeedCurveEdit } from '@joy-media/project-schema';
 import type {
   CreativeArtifactV2,
   LookInstancesDocument,
@@ -119,7 +120,207 @@ function request(
   };
 }
 
+function authoredSpeedFixture() {
+  const sourceFrameRate = { num: 30, den: 1 };
+  const placement = createSpeedCurvePlacement(
+    {
+      version: 1,
+      preservePitch: false,
+      points: [
+        { at: 0, speed: 1, easing: 'hold' },
+        { at: 1, speed: 1, easing: 'hold' },
+      ],
+    },
+    { startUs: 0, endUs: 4_000_000, mediaDurationUs: 12_000_000, direction: 'forward' },
+    4_000_000,
+  );
+  const compiled = resolveSpeedCurveEdit(placement, { sourceFrameRate });
+  if (!compiled.ok) throw new Error(compiled.reason);
+  const originalBytes = Buffer.alloc(123, 1);
+  const asset = {
+    id: 'authored-source',
+    kind: 'video' as const,
+    displayName: 'Authored media',
+    sha256: createHash('sha256').update(originalBytes).digest('hex'),
+    bytes: originalBytes.length,
+    descriptor: { mimeType: 'video/mp4', durationUs: 12_000_000 },
+  };
+  const clip = makeVideoClip('authored-clip', 0, placement.durationUs, {
+    assetId: asset.id,
+    sourceInUs: compiled.remap.keyframes[0]!.sourceTimeUs,
+    timeRemap: compiled.remap,
+    speedCurve: {
+      version: 1,
+      placement,
+      effectiveSpeedScale: compiled.effectiveSpeedScale,
+      pitchMode: 'follow-rate',
+      assetId: asset.id,
+      kind: asset.kind,
+      sha256: asset.sha256,
+      bytes: asset.bytes,
+      sourceFrameRate,
+    },
+  });
+  return { asset, clip, originalBytes };
+}
+
 describe('SqliteProjectHeadStore', () => {
+
+  it('saves paired retime direction and restores the exact pair through native history', () => {
+    const database = new DatabaseSync(':memory:');
+    try {
+      const store = new SqliteProjectHeadStore({ database });
+      const projectId = 'authored-retime-pair';
+      const { asset, clip } = authoredSpeedFixture();
+      const before = makeVideoClip(clip.id, clip.startUs, clip.durationUs, { assetId: asset.id, sourceInUs: 0 });
+      const authored = clip.speedCurve!;
+      const compiled = resolveSpeedCurveEdit(
+        { ...authored.placement, source: { ...authored.placement.source, direction: 'reverse' } },
+        { sourceFrameRate: authored.sourceFrameRate! },
+      );
+      if (!compiled.ok) throw new Error(compiled.reason);
+      const after = {
+        ...before,
+        sourceInUs: compiled.remap.keyframes[0]!.sourceTimeUs,
+        timeRemap: compiled.remap,
+        speedCurve: {
+          ...authored,
+          placement: compiled.placement,
+          effectiveSpeedScale: compiled.effectiveSpeedScale,
+        },
+      };
+      const baseline = bundle();
+      const item = {
+        id: before.id, compositionId: 'root', trackId: 'track-0', elementKind: 'video' as const,
+        startUs: before.startUs, durationUs: before.durationUs,
+        source: { kind: 'asset' as const, id: asset.id }, sourceInUs: 0, withinTrackOrder: 11,
+      };
+      const initial: ProjectDocumentBundle = {
+        ...baseline,
+        timeline: withClips(baseline.timeline, 'track-0', [before]),
+        visual: {
+          ...baseline.visual,
+          assets: { ...baseline.visual.assets, [asset.id]: asset },
+          universalTimeline: { schemaVersion: 2, items: [item] },
+        },
+      };
+      const meta = { projectId, actor: { type: 'human' as const, id: 'qa' } };
+      const seed = store.commit(request(projectId, initial, 'seed', null));
+      const savedBefore = store.readHead(projectId)!.bundle;
+      const changed = executeSqliteProjectCommand(store, {
+        ...meta,
+        requestId: 'reverse-curve',
+        expectedRevision: seed.resultingRevision,
+        command: {
+          type: 'timeline.retimeClip',
+          payload: { compositionId: 'root', trackId: 'track-0', clipId: before.id, before, after },
+        },
+      });
+      const savedAfter = store.readHead(projectId)!.bundle;
+      expect(savedAfter.timeline.compositions.root!.tracks[0]!.clips).toEqual([after]);
+      expect(savedAfter.visual.universalTimeline).toEqual({
+        schemaVersion: 2,
+        items: [{ ...item, sourceInUs: 3_999_999 }],
+      });
+      const undo = undoSqliteProjectCommand(store, {
+        ...meta, requestId: 'undo-reverse', expectedRevision: changed.resultingRevision,
+      });
+      expect(store.readHead(projectId)!.bundle).toEqual(savedBefore);
+      redoSqliteProjectCommand(store, {
+        ...meta, requestId: 'redo-reverse', expectedRevision: undo.resultingRevision,
+      });
+      expect(store.readHead(projectId)!.bundle).toEqual(savedAfter);
+
+      const beforeNoop = store.readHead(projectId)!;
+      const counters = () => ({
+        receipts: database.prepare('SELECT count(*) AS count FROM project_head_receipts').get(),
+        history: database.prepare('SELECT count(*) AS count FROM project_head_command_history').get(),
+      });
+      const beforeCounters = counters();
+      expect(() =>
+        executeSqliteProjectCommand(store, {
+          ...meta,
+          requestId: 'identical-curve',
+          expectedRevision: beforeNoop.revision,
+          command: {
+            type: 'timeline.retimeClip',
+            payload: { compositionId: 'root', trackId: 'track-0', clipId: before.id, before: after, after },
+          },
+        }),
+      ).toThrow(expect.objectContaining({ code: 'COMMAND_VALIDATION_NO_CHANGE' }));
+      expect(store.readHead(projectId)).toEqual(beforeNoop);
+      expect(counters()).toEqual(beforeCounters);
+    } finally { database.close(); }
+  });
+
+
+  it('reopens the exact authored speed pair and rejects changed identity before saving', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'joy-authored-speed-head-'));
+    const filename = join(directory, 'head.sqlite3');
+    const projectId = 'authored-speed-native';
+    try {
+      const { asset, clip, originalBytes } = authoredSpeedFixture();
+      const seed = bundle();
+      const original = {
+        ...seed,
+        timeline: withClips(seed.timeline, 'track-0', [clip]),
+        visual: { ...seed.visual, assets: { ...seed.visual.assets, [asset.id]: asset } },
+      };
+      // The project head validates saved identity. The source file need not be online.
+      const sourceFile = join(directory, 'offline-source.mp4');
+      writeFileSync(sourceFile, originalBytes);
+      const first = new SqliteProjectHeadStore(filename);
+      let revision: string;
+      try {
+        revision = first.commit(request(projectId, original, 'seed', null)).resultingRevision;
+      } finally {
+        first.close();
+      }
+      rmSync(sourceFile);
+      const database = new DatabaseSync(filename);
+      try {
+        const store = new SqliteProjectHeadStore({ database });
+        const before = store.readHead(projectId)!;
+        expect(before.revision).toBe(revision);
+        expect(before.bundle.timeline.compositions.root!.tracks[0]!.clips).toEqual(
+          original.timeline.compositions.root!.tracks[0]!.clips,
+        );
+        const receiptsBefore = database.prepare('SELECT count(*) AS count FROM project_head_receipts').get();
+        const historyBefore = database.prepare('SELECT count(*) AS count FROM project_head_undo').get();
+        expect(() => store.commit(request(projectId, before.bundle, 'stale', 'stale'))).toThrow(
+          StaleProjectHeadError,
+        );
+        const canonical = before.bundle.visual.assets[asset.id]!;
+        for (const [key, changed] of [
+          ['hash', { ...canonical, sha256: 'b'.repeat(64) }],
+          ['bytes', { ...canonical, bytes: asset.bytes + 1 }],
+          ['duration', { ...canonical, descriptor: { ...asset.descriptor, durationUs: 11_000_000 } }],
+        ] as const) {
+          const invalid = {
+            ...before.bundle,
+            visual: {
+              ...before.bundle.visual,
+              assets: { ...before.bundle.visual.assets, [asset.id]: changed },
+            },
+          };
+          // The 4s map still fits the 11s descriptor. Exact source authority is the refusal.
+          expect(() => store.commitWithUndo(request(projectId, invalid, key, revision))).toThrow(
+            /Authored speed source changed for clip authored-clip/,
+          );
+        }
+        expect(store.readHead(projectId)).toEqual(before);
+        expect(database.prepare('SELECT count(*) AS count FROM project_head_receipts').get()).toEqual(receiptsBefore);
+        expect(database.prepare('SELECT count(*) AS count FROM project_head_undo').get()).toEqual(historyBefore);
+        const offlineSave = { ...before.bundle, visual: { ...before.bundle.visual, title: 'Source offline' } };
+        expect(store.commit(request(projectId, offlineSave, 'offline-title', revision)).resultingRevision).not.toBe(revision);
+        expect(store.readHead(projectId)?.bundle).toEqual(offlineSave);
+      } finally {
+        database.close();
+      }
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
 
   it('refuses a known-duration trim or mixed asset shrink without advancing the head, receipts or history', () => {
     const database = new DatabaseSync(':memory:');

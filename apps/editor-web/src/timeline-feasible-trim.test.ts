@@ -1,4 +1,11 @@
-import { frameStartUs, type AssetRecordV1, type VideoClip } from '@joy-media/project-schema';
+import {
+  createSpeedCurvePlacement,
+  frameStartUs,
+  resolveSpeedCurveEdit,
+  trimSpeedCurve,
+  type AssetRecordV1,
+  type VideoClip,
+} from '@joy-media/project-schema';
 import { describe, expect, it } from 'vitest';
 import {
   atMediaLimit,
@@ -223,4 +230,63 @@ describe('per-occurrence video mask trim authority', () => {
       expect(occurrenceTrimAsset(clip, assets, { [clip.id]: 'mask' })).toBeUndefined();
     }
   });
+});
+
+it('uses the inward rational grid at an authored retained-domain cap only after opt-in', () => {
+  const parent = createSpeedCurvePlacement(
+    {
+      version: 1,
+      preservePitch: false,
+      points: [
+        { at: 0, speed: 1, easing: 'linear' },
+        { at: 1, speed: 1, easing: 'linear' },
+      ],
+    },
+    { startUs: 0, endUs: 400_000, mediaDurationUs: 500_000, direction: 'reverse' },
+    400_000,
+  );
+  const clocks = { sourceFrameRate: { num: 30_000, den: 1_001 } };
+  const compiled = resolveSpeedCurveEdit(trimSpeedCurve(parent, 100_000, 300_000), clocks);
+  if (!compiled.ok) throw new Error(compiled.reason);
+  const asset = { ...media(500_000), sha256: 'a'.repeat(64), bytes: 42 };
+  const remapped: VideoClip = {
+    ...clip,
+    startUs: 200_000,
+    durationUs: compiled.placement.durationUs,
+    sourceInUs: compiled.remap.keyframes[0]!.sourceTimeUs,
+    timeRemap: compiled.remap,
+    speedCurve: {
+      version: 1,
+      placement: compiled.placement,
+      effectiveSpeedScale: compiled.effectiveSpeedScale,
+      pitchMode: 'follow-rate',
+      assetId: asset.id,
+      kind: asset.kind as 'video',
+      sha256: asset.sha256,
+      bytes: asset.bytes,
+      ...clocks,
+    },
+  };
+  const request = {
+    clip: remapped,
+    asset,
+    edge: 'end' as const,
+    requestedUs: 550_000,
+    frameRate: clocks.sourceFrameRate,
+    snapping: true,
+  };
+  expect(resolveOrdinaryTrim(request)).toBe(400_000);
+  expect(resolveOrdinaryTrim({ ...request, allowAuthoredCurve: true })).toBe(467_134);
+  expect(resolveOrdinaryTrim({ ...request, allowAuthoredCurve: true, snapping: false })).toBe(
+    500_000,
+  );
+  expect(resolveOrdinaryTrim({ ...request, allowAuthoredCurve: true, source: 'unverified' })).toBe(
+    400_000,
+  );
+  expect(
+    resolveOrdinaryTrim({ ...request, allowAuthoredCurve: true, asset: { ...asset, bytes: 43 } }),
+  ).toBe(400_000);
+  expect(
+    resolveOrdinaryTrim({ ...request, allowAuthoredCurve: true, edge: 'start', requestedUs: 0 }),
+  ).toBe(100_100);
 });

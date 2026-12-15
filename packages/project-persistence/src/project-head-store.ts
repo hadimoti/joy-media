@@ -21,6 +21,7 @@ import {
   type AssetRecordV1,
   validateArtifactContentRef,
   validateArtifactProvenance,
+  validateAuthoredSpeedSources,
   validateCreativeArtifact,
   validateJoyProjectV1,
   validateLookInstancesDocument,
@@ -2351,6 +2352,10 @@ function validateBundle(value: unknown): readonly string[] {
     diagnostics.push(...validateWorkflowGraph(value.graph, 'graph').map((item) => item.message));
   }
   if (value.artifacts !== undefined) diagnostics.push(...validateArtifactStore(value.artifacts));
+  if (diagnostics.length === 0) {
+    const bundle = value as unknown as ProjectDocumentBundle;
+    diagnostics.push(...validateAuthoredSpeedSources(bundle.timeline, bundle.visual));
+  }
   return diagnostics;
 }
 

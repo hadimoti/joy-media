@@ -482,6 +482,7 @@ describe('applyCommand', () => {
       'timeline.reorderTracks',
       'timeline.restoreCompound',
       'timeline.restoreTrackClips',
+      'timeline.retimeClip',
       'timeline.setClipAsset',
       'timeline.setClipRate',
       'timeline.setCompositionDimensions',

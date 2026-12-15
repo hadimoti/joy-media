@@ -161,10 +161,7 @@ const TIMELINE_TOOLBAR_ROUTES = {
     ['Add marker at playhead'],
     '{() => onAddMarker(playheadUs, nextTimelineMarkerLabel(markers))}',
   ],
-  'tool.select': [
-    ['Select tool'],
-    '{() => { setEditTool(undefined); setSelectToolActive((active) => { if (active) return false; setSplitToolActive(false); return true; }); }}',
-  ],
+  'tool.select': [['Select tool'], '{handleSelectToolClick}'],
   'tool.snapping': [['Snapping enabled', 'Snapping disabled'], '{handleToggleSnapping}'],
   'clip.paste': [['Paste clip'], '{handlePaste}'],
   'zoom.out': [['Zoom out'], '{() => applyZoom(viewport.pixelsPerSecond / 1.25)}'],

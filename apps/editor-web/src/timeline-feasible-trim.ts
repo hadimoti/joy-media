@@ -3,9 +3,13 @@ import {
   frameIndexAtUs,
   isUnresolvedImportAssetId,
   frameStartUs,
+  resolveSpeedCurveEdit,
+  speedCurveDurationBounds,
+  trimSpeedCurve,
   type AssetRecordV1,
   type Clip,
   type Rational,
+  type AuthoredSpeedCurveV1,
 } from '@joy-media/project-schema';
 
 /** Only narrow the editor's transient bound. Never change the original asset or its siblings. */
@@ -52,6 +56,8 @@ interface OrdinaryTrimRequest {
   readonly previousEndUs?: number | undefined;
   readonly nextStartUs?: number | undefined;
   readonly childDurationUs?: number | undefined;
+  /** Only the ordinary, revision-checked root clip gesture may opt in. */
+  readonly allowAuthoredCurve?: boolean;
 }
 
 function oneFrameFrom(fixedUs: number, direction: -1 | 1, frameRate: Rational): number {
@@ -69,6 +75,75 @@ function gridTowardsCurrent(timeUs: number, direction: number, frameRate: Ration
   return direction < 0 && at !== timeUs ? frameStartUs(index + 1, frameRate) : at;
 }
 
+function verifiedCurve(
+  clip: Clip,
+  asset: AssetRecordV1 | undefined,
+): AuthoredSpeedCurveV1 | undefined {
+  if (clip.kind !== 'video' || !clip.timeRemap || !clip.speedCurve || !asset) return;
+  const curve = clip.speedCurve;
+  if (
+    asset.id !== clip.assetId ||
+    curve.assetId !== clip.assetId ||
+    asset.kind !== curve.kind ||
+    asset.sha256 !== curve.sha256 ||
+    asset.bytes !== curve.bytes ||
+    asset.originalIdentity !== undefined ||
+    isUnresolvedImportAssetId(asset.id) ||
+    asset.descriptor?.durationUs !== curve.placement.source.mediaDurationUs ||
+    clip.durationUs !== curve.placement.durationUs ||
+    curve.pitchMode !== 'follow-rate'
+  )
+    return;
+  return curve;
+}
+
+function feasibleCurvePlacement(
+  curve: AuthoredSpeedCurveV1,
+  edge: 'start' | 'end',
+  offsetUs: number,
+) {
+  const prior = curve.placement;
+  try {
+    const next = trimSpeedCurve(
+      prior,
+      edge === 'start' ? offsetUs : 0,
+      edge === 'end' ? offsetUs : prior.durationUs,
+    );
+    const { minUs, maxUs } = speedCurveDurationBounds(next);
+    if (next.durationUs < minUs || next.durationUs > maxUs || next.durationUs > 60_000_000) return;
+    if (
+      curve.audioSampleRate !== undefined &&
+      ((prior.source.endUs - prior.source.startUs) * curve.audioSampleRate > 999_998 * 1_000_000 ||
+        next.durationUs * 96_000 > 1_000_000 * 1_000_000)
+    )
+      return;
+    return next;
+  } catch (error) {
+    if (!(error instanceof RangeError)) throw error;
+  }
+}
+
+function clampCurveEdge(
+  curve: AuthoredSpeedCurveV1,
+  edge: 'start' | 'end',
+  startUs: number,
+  currentUs: number,
+  requestedUs: number,
+): number {
+  if (feasibleCurvePlacement(curve, edge, requestedUs - startUs)) return requestedUs;
+  const direction = Math.sign(requestedUs - currentUs);
+  let low = 0;
+  let high = Math.abs(requestedUs - currentUs);
+  // Restricting the current interval preserves its velocity; re-extension
+  // can only add extrema and increase its duration.
+  while (low < high) {
+    const middle = low + Math.ceil((high - low) / 2);
+    if (feasibleCurvePlacement(curve, edge, currentUs + direction * middle - startUs)) low = middle;
+    else high = middle - 1;
+  }
+  return currentUs + direction * low;
+}
+
 /** A cap represents a media boundary, independent of neighbours and timeline origin.
  * Probe one further frame (one microsecond with snapping off) against the original
  * mapping, including during a drag. A negative probe is translated into timeline space. */
@@ -81,9 +156,10 @@ export function atMediaLimit(
   snapping: boolean,
 ): boolean {
   const duration = asset?.descriptor?.durationUs;
+  const curve = verifiedCurve(clip, asset);
   if (
     clip.kind !== 'video' ||
-    clip.timeRemap !== undefined ||
+    (clip.timeRemap !== undefined && !curve) ||
     clip.playbackRate === 0 ||
     !asset ||
     asset.id !== clip.assetId ||
@@ -106,6 +182,7 @@ export function atMediaLimit(
           ? frameStartUs(index - 1, frameRate)
           : -frameStartUs(1, frameRate);
   if (start ? probeUs >= clip.startUs : probeUs <= clip.startUs + clip.durationUs) return false;
+  if (curve) return feasibleCurvePlacement(curve, edge, probeUs - clip.startUs) === undefined;
   const translated = probeUs < 0 ? { ...clip, startUs: clip.startUs - probeUs } : clip;
   const requestedUs = Math.max(0, probeUs);
   return clampPairedMediaTrimBoundary(translated, asset, edge, requestedUs) !== requestedUs;
@@ -123,14 +200,17 @@ export function resolveOrdinaryTrim({
   previousEndUs,
   nextStartUs,
   childDurationUs,
+  allowAuthoredCurve,
 }: OrdinaryTrimRequest): number {
   const start = clip.startUs;
   const end = start + clip.durationUs;
   const current = edge === 'start' ? start : end;
+  const curve =
+    allowAuthoredCurve && source !== 'unverified' ? verifiedCurve(clip, asset) : undefined;
   if (
     !Number.isSafeInteger(requestedUs) ||
     requestedUs === current ||
-    (clip.kind === 'video' && clip.timeRemap !== undefined)
+    (clip.kind === 'video' && clip.timeRemap !== undefined && !curve)
   )
     return current;
 
@@ -153,21 +233,37 @@ export function resolveOrdinaryTrim({
     timeUs >= minimum && timeUs <= maximum && (timeUs - current) * direction > 0;
   const media = clip.kind === 'video' && asset?.id === clip.assetId ? asset : undefined;
   const limit = (timeUs: number) =>
-    source === undefined
-      ? clampMediaTrimBoundary(clip, media, edge, timeUs)
-      : clampPairedMediaTrimBoundary(
-          clip,
-          asset,
-          edge,
-          timeUs,
-          source === 'authored',
-          source === 'unverified',
-        );
+    curve
+      ? clampCurveEdge(curve, edge, start, current, timeUs)
+      : source === undefined
+        ? clampMediaTrimBoundary(clip, media, edge, timeUs)
+        : clampPairedMediaTrimBoundary(
+            clip,
+            asset,
+            edge,
+            timeUs,
+            source === 'authored',
+            source === 'unverified',
+          );
+  const accept = (timeUs: number) => {
+    if (!curve) return timeUs;
+    const placement = feasibleCurvePlacement(curve, edge, timeUs - start);
+    if (!placement) return current;
+    // The geometric bound is monotone. The integer remap budget need not
+    // be, so a failed compile refuses this candidate instead of guessing.
+    const { sourceFrameRate, audioSampleRate } = curve;
+    return resolveSpeedCurveEdit(placement, {
+      ...(sourceFrameRate === undefined ? {} : { sourceFrameRate }),
+      ...(audioSampleRate === undefined ? {} : { audioSampleRate }),
+    }).ok
+      ? timeUs
+      : current;
+  };
   let candidate = limit(Math.min(maximum, Math.max(minimum, requestedUs)));
   if (!advances(candidate)) return current;
   // Pointer requests have already picked a grid point. A legal keyboard
   // nudge is exactly 100 ms / 1 s, even at fractional frame rates.
-  if (!snapping || candidate === requestedUs) return candidate;
+  if (!snapping || candidate === requestedUs) return accept(candidate);
 
   // Recheck each snapped boundary against the actual source mapping. Fractional
   // rates can make a nearby exact frame fail even when the unsnapped edge fits.
@@ -175,7 +271,7 @@ export function resolveOrdinaryTrim({
     const snapped = gridTowardsCurrent(candidate, direction, frameRate);
     if (!advances(snapped)) return current;
     candidate = limit(snapped);
-    if (candidate === snapped) return snapped;
+    if (candidate === snapped) return accept(snapped);
     if (!advances(candidate) || (candidate - snapped) * direction >= 0) return current;
   }
   return current;

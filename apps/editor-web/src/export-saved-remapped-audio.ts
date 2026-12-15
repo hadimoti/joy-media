@@ -1,5 +1,9 @@
 import type { VideoClip } from '@joy-media/project-schema';
-import { remappedAudioSourceWindow, renderRemappedAudio } from './export-audio.js';
+import {
+  remappedAudioSourceWindow,
+  renderRemappedAudio,
+  silentExportAudioChannels,
+} from './export-audio.js';
 import { decodeStrictExportAudioWindow } from './export-audio-window.js';
 import type { ExportMediaSource } from './project-media-resolver.js';
 
@@ -40,6 +44,11 @@ export async function prepareSavedRemappedAudio(options: {
     sourceWindow: (rate) => remappedAudioSourceWindow(clip, rate, outputSampleRate),
   });
   signal.throwIfAborted();
+  if (decoded.status === 'no-audio' && clip.speedCurve?.kind === 'video') {
+    await assertCurrent(signal);
+    signal.throwIfAborted();
+    return silentExportAudioChannels(clip, outputSampleRate);
+  }
   if (decoded.status !== 'complete')
     throw new Error('Time-remapped audio has missing decoded coverage');
   const channels = await renderRemappedAudio(

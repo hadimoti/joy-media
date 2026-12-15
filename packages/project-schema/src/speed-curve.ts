@@ -1,4 +1,4 @@
-import { MAX_PLAYBACK_RATE, MIN_PLAYBACK_RATE } from './model.js';
+import { MAX_PLAYBACK_RATE, MIN_PLAYBACK_RATE } from './time-remap.js';
 import { frameIndexAtUs, frameStartUs, rational, type Rational } from './time.js';
 
 const presets = [
@@ -16,43 +16,43 @@ const presets = [
 export const MAX_SPEED_CURVE_POINTS = 64;
 export const MIN_SPEED_CURVE_POINT_SPACING = 1e-6;
 
-export interface SpeedCurvePointV1 {
+export type SpeedCurvePointV1 = {
   /** Original normalized output-time coordinate; the full shape spans 0 through 1. */
   readonly at: number;
   /** Positive velocity magnitude. Source direction is stored separately. */
   readonly speed: number;
   /** Interpolates velocity in multiplier space until the next point. */
   readonly easing: 'smooth' | 'linear' | 'hold';
-}
+};
 
-export interface SpeedCurveV1 {
+export type SpeedCurveV1 = {
   readonly version: 1;
   readonly presetId?: (typeof presets)[number];
   readonly points: readonly SpeedCurvePointV1[];
   readonly preservePitch: boolean;
-}
+};
 
-export interface SpeedCurveSource {
+export type SpeedCurveSource = {
   /** Lower source boundary, inclusive. */
   readonly startUs: number;
   /** Upper source boundary, exclusive, including on reverse. */
   readonly endUs: number;
   readonly mediaDurationUs: number;
   readonly direction: 'forward' | 'reverse';
-}
+};
 
-export interface SpeedCurveDomain {
+export type SpeedCurveDomain = {
   /** Retained section of the original normalized output domain. */
   readonly start: number;
   readonly end: number;
-}
+};
 
-export interface SpeedCurvePlacement {
+export type SpeedCurvePlacement = {
   readonly curve: SpeedCurveV1;
   readonly source: SpeedCurveSource;
   readonly domain: SpeedCurveDomain;
   readonly durationUs: number;
-}
+};
 
 export interface SpeedCurveLimits {
   readonly min: number;

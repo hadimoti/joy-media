@@ -7,7 +7,11 @@
  * reverse order); redo re-applies the original commands.
  */
 
-import type { JoyProjectV1, SpikeProject } from '@joy-media/project-schema';
+import {
+  readVideoMaskSourceMap,
+  type JoyProjectV1,
+  type SpikeProject,
+} from '@joy-media/project-schema';
 import type { SpikeCommand, TrimSourceAuthority } from './commands.js';
 import {
   findSavedMediaOverrun,
@@ -123,6 +127,41 @@ export function applyTransaction(
         );
     }
     const result = applyCommand(current, command, assets, authority);
+    if (
+      visual &&
+      result.project !== current &&
+      (command.type === 'timeline.trimClipStart' ||
+        command.type === 'timeline.trimClipEnd' ||
+        command.type === 'timeline.splitClip')
+    ) {
+      const { compositionId, trackId, clipId } = command.payload;
+      const clip = current.compositions[compositionId]?.tracks
+        .find((track) => track.id === trackId)
+        ?.clips.find((item) => item.id === clipId);
+      if (clip?.kind === 'video' && clip.speedCurve !== undefined) {
+        const ids =
+          command.type === 'timeline.splitClip' ? [clipId, command.payload.newClipId] : [clipId];
+        const hasCompanion = (document: JoyProjectV1) => {
+          const masks = readVideoMaskSourceMap(document);
+          return (
+            ids.some(
+              (id) =>
+                Object.hasOwn(masks, id) || document.audio?.clips[id]?.sourceAssetId !== undefined,
+            ) ||
+            document.transitions?.some(
+              (transition) =>
+                ids.includes(transition.leftClipId) || ids.includes(transition.rightClipId),
+            )
+          );
+        };
+        if (hasCompanion(visual.before) || hasCompanion(visual.after)) {
+          throw new CommandError(
+            'COMMAND_VALIDATION_UNSUPPORTED',
+            'Authored split or trim requires a standalone clip without a mask, transition or replacement audio.',
+          );
+        }
+      }
+    }
     current = result.project;
     inverses.unshift(result.inverse);
   }
@@ -222,6 +261,17 @@ export class ProjectHistory {
       commands: structuredClone(commands),
       ...(coalesceKey === undefined ? {} : { coalesceKey }),
     });
+    if (
+      result.project === this.#present &&
+      commands.every(
+        (command) =>
+          command.type === 'timeline.retimeClip' ||
+          command.type === 'timeline.trimClipStart' ||
+          command.type === 'timeline.trimClipEnd',
+      )
+    ) {
+      return this.#present;
+    }
     this.#present = result.project;
     const previous = this.#undo[this.#undo.length - 1];
     if (

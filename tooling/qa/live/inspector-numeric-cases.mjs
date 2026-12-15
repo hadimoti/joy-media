@@ -326,7 +326,7 @@ const SPEED_CASES = [
   buildCase({
     section: 'Speed',
     control: 'remap-start',
-    label: 'Start source µs',
+    label: 'Start source (seconds)',
     input: {
       id: 'insp-remap-start-<clipId>',
       ariaLabel: null,
@@ -335,17 +335,17 @@ const SPEED_CASES = [
     },
     min: 0,
     max: null,
-    step: 1,
+    step: 0.000001,
     // The default is the clip's source in-point, so it has no fixed value.
     defaultValue: null,
-    unit: 'µs',
+    unit: 'seconds',
     animatable: false,
     expressionable: false,
   }),
   buildCase({
     section: 'Speed',
     control: 'remap-end',
-    label: 'End source µs',
+    label: 'End source (seconds)',
     input: {
       id: 'insp-remap-end-<clipId>',
       ariaLabel: null,
@@ -354,9 +354,9 @@ const SPEED_CASES = [
     },
     min: 0,
     max: null,
-    step: 1,
+    step: 0.000001,
     defaultValue: null,
-    unit: 'µs',
+    unit: 'seconds',
     animatable: false,
     expressionable: false,
   }),

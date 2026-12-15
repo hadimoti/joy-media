@@ -1,5 +1,6 @@
 import { applyCommand, CommandError } from '@joy-media/commands';
 import type { SpikeCommand } from '@joy-media/commands';
+import { projectUniversalRetime } from '@joy-media/project-schema';
 import type { ProjectDocumentBundle } from './project-package.js';
 
 /** Apply the same typed command and mirrored editor-deck update as the saved head. */
@@ -16,6 +17,15 @@ export function projectCommandTimeline(
   timeline: ProjectDocumentBundle['timeline'],
   command: SpikeCommand,
 ): ProjectDocumentBundle {
+  if (command.type === 'timeline.retimeClip') {
+    const visual = projectUniversalRetime(bundle.visual, command.payload);
+    if (!visual)
+      throw new CommandError(
+        'COMMAND_HISTORY_INVERSE_MISMATCH',
+        'The saved timeline placement does not match the clip being retimed.',
+      );
+    return { ...bundle, timeline, visual };
+  }
   if (command.type !== 'timeline.setTrackLabelColor') return { ...bundle, timeline };
   const { compositionId, trackId, labelColor } = command.payload;
   const deck = bundle.visual.timelineTrackDeck;

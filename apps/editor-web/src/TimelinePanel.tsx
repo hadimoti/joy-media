@@ -2605,8 +2605,26 @@ export function TimelinePanel({
       });
     };
 
+  const canTrimAuthoredCurve = (trackId: string, clip: Clip) =>
+    clip.kind === 'video' &&
+    clip.speedCurve !== undefined &&
+    visualProject !== undefined &&
+    composition.id === project.rootCompositionId &&
+    instancePath.length === 0 &&
+    !trackFlags.some((flag) => flag.id === trackId && flag.locked) &&
+    !project.linkGroups?.some(
+      (group) => group.compositionId === composition.id && group.clipIds.includes(clip.id),
+    ) &&
+    !trimMasks?.[clip.id] &&
+    !visualProject.transitions?.some(
+      (transition) => transition.leftClipId === clip.id || transition.rightClipId === clip.id,
+    ) &&
+    (panelContext?.audioState.clips[clip.id]?.sourceAssetId ??
+      visualProject.audio?.clips[clip.id]?.sourceAssetId) === undefined;
+
   const trimAssetFor = (trackId: string, clip: Clip) => {
     if (clip.kind !== 'video') return;
+    if (clip.speedCurve !== undefined && !canTrimAuthoredCurve(trackId, clip)) return;
     const asset = occurrenceTrimAsset(clip, visualProject?.assets, trimMasks);
     if (asset?.kind !== 'video' && asset?.kind !== 'audio') return;
     if (
@@ -2642,6 +2660,7 @@ export function TimelinePanel({
       const current = edge === 'start' ? clip.startUs : clip.startUs + clip.durationUs;
       const track = composition.tracks.find((item) => item.id === trackId);
       if (!track || track.locked) return current;
+      const allowAuthoredCurve = canTrimAuthoredCurve(trackId, clip);
       // Use the entire track, including clips outside the virtualized viewport.
       let previousEndUs = 0;
       let nextStartUs: number | undefined;
@@ -2668,7 +2687,10 @@ export function TimelinePanel({
         previousEndUs,
         frameRate: composition.frameRate,
         asset: occurrenceTrimAsset(clip, visualProject?.assets, trimMasks),
-        ...(nextStartUs === undefined ? {} : { nextStartUs }),
+        allowAuthoredCurve,
+        nextStartUs: allowAuthoredCurve
+          ? Math.min(nextStartUs ?? composition.durationUs, composition.durationUs)
+          : nextStartUs,
         ...(child === undefined ? {} : { childDurationUs: child.durationUs }),
       });
     };
@@ -2741,6 +2763,7 @@ export function TimelinePanel({
         if (frameIndex < 0 || readTrimKey(clipId) === undefined) return false;
         const target = frameStartUs(frameIndex, composition.frameRate);
         if (resolveTrackTrim(trackId)(clip, edge, target) !== target) return false;
+        if (clip.speedCurve !== undefined) return trimClip(trackId)(clipId, edge, target);
         if (visualProject?.assets[clip.assetId]?.kind === 'image') {
           if (!canTrimStill(project, visualProject, clip)) return false;
           return trimClip(trackId)(clipId, edge, target);

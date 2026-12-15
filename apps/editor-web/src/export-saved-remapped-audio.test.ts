@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import type { VideoClip } from '@joy-media/project-schema';
 import * as decoder from './export-audio-window.js';
+import { silentExportAudioChannels } from './export-audio.js';
 import { prepareSavedRemappedAudio } from './export-saved-remapped-audio.js';
 import type { ExportMediaSource } from './project-media-resolver.js';
 
@@ -149,4 +150,67 @@ it('observes cancellation after decoding while rendering cooperatively', async (
     prepareSavedRemappedAudio({ ...input, signal: controller.signal }),
   ).rejects.toThrow();
   expect(input.assertCurrent).toHaveBeenCalledTimes(1);
+});
+
+it('returns standard silence only for authored video whose verified original has no audio stream', async () => {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () => new Response(wav())),
+  );
+  vi.spyOn(decoder, 'decodeStrictExportAudioWindow').mockResolvedValue({ status: 'no-audio' });
+  const { createSpeedCurvePlacement, resolveSpeedCurveEdit } =
+    await import('@joy-media/project-schema');
+  const placement = createSpeedCurvePlacement(
+    {
+      version: 1,
+      preservePitch: true,
+      points: [
+        { at: 0, speed: 1, easing: 'hold' },
+        { at: 1, speed: 1, easing: 'hold' },
+      ],
+    },
+    { startUs: 0, endUs: 500_000, mediaDurationUs: 500_000, direction: 'forward' },
+    500_000,
+  );
+  const compiled = resolveSpeedCurveEdit(placement, { sourceFrameRate: { num: 30, den: 1 } });
+  if (!compiled.ok) throw new Error(compiled.reason);
+  const authored: VideoClip = {
+    ...clip,
+    sourceInUs: compiled.remap.keyframes[0]!.sourceTimeUs,
+    timeRemap: compiled.remap,
+    speedCurve: {
+      version: 1,
+      placement,
+      effectiveSpeedScale: compiled.effectiveSpeedScale,
+      pitchMode: 'preserve',
+      assetId: clip.assetId,
+      kind: 'video',
+      sha256: 'a'.repeat(64),
+      bytes: 42,
+      sourceFrameRate: { num: 30, den: 1 },
+    },
+  };
+  const input = options();
+  const output = await prepareSavedRemappedAudio({ ...input, clip: authored });
+  expect(input.assertCurrent).toHaveBeenCalledTimes(2);
+  expect(output).toEqual(silentExportAudioChannels(authored, rate));
+  expect(output).toHaveLength(1);
+  expect(output[0]).toHaveLength(4_000);
+  expect(output[0]!.every((sample) => sample === 0)).toBe(true);
+  await expect(prepareSavedRemappedAudio({ ...options(), clip })).rejects.toThrow(/coverage/i);
+  await expect(
+    prepareSavedRemappedAudio({
+      ...options(),
+      clip: { ...authored, speedCurve: { ...authored.speedCurve!, kind: 'audio' } },
+    }),
+  ).rejects.toThrow(/coverage/i);
+  const stale = options();
+  stale.assertCurrent.mockResolvedValueOnce().mockRejectedValueOnce(new Error('stale after probe'));
+  await expect(prepareSavedRemappedAudio({ ...stale, clip: authored })).rejects.toThrow(
+    /stale after probe/i,
+  );
+  vi.mocked(decoder.decodeStrictExportAudioWindow).mockRejectedValueOnce(new Error('demux failed'));
+  await expect(prepareSavedRemappedAudio({ ...options(), clip: authored })).rejects.toThrow(
+    /demux failed/i,
+  );
 });

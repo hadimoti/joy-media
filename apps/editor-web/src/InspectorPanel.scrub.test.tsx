@@ -330,7 +330,44 @@ describe('Inspector numeric scrubbing', () => {
     expect(onAudioChange.mock.calls[1]?.[0].clips['clip-1']?.pan).toBe(-1);
   });
 
-  it('commits a valid speed rate once without crossing direction and defers remap until Apply', () => {
+  it('converts a target duration to one source-preserving rate request and cancels with Escape', () => {
+    const onChange = vi.fn();
+    mountSpeed(onChange);
+    const input = element<HTMLInputElement>('.inspector-speed-duration input');
+    act(() => {
+      input.focus();
+      input.value = '2';
+      input.blur();
+    });
+    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(onChange.mock.calls[0]?.[0]).toEqual({ rate: 0.5 });
+    act(() => {
+      input.focus();
+      input.value = '3';
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    });
+    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(input.value).toBe('1');
+  });
+
+  it('preserves reverse slow motion on the slider, presets and direction toggle', () => {
+    const onChange = vi.fn();
+    mountSpeed(onChange, {
+      rate: -0.5,
+      supportsReverse: true,
+      durationUs: 1_000_000,
+      sourceInUs: 499_999,
+    });
+    const slider = element<HTMLInputElement>('[aria-label="Speed multiplier"]');
+    act(() =>
+      slider.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })),
+    );
+    act(() => element<HTMLButtonElement>('[aria-label="Set speed to 0.25×"]').click());
+    act(() => element<HTMLButtonElement>('[aria-label="Playback direction"] button').click());
+    expect(onChange.mock.calls.map(([change]) => change.rate)).toEqual([-0.55, -0.25, 0.5]);
+  });
+
+  it('commits a valid speed rate once without crossing direction and defers source range until set', () => {
     const onChange = vi.fn();
     mountSpeed(onChange);
     const rate = element<HTMLInputElement>('#insp-speed-rate-clip-1');
@@ -347,11 +384,62 @@ describe('Inspector numeric scrubbing', () => {
     pointer(remap, 'pointerdown', 0);
     pointer(remap, 'pointermove', 8);
     pointer(remap, 'pointerup', 8);
-    expect(remap.value).toBe('2');
+    expect(remap.value).toBe('0.000002');
     expect(onChange).not.toHaveBeenCalled();
     act(() => element<HTMLButtonElement>('.inspector-speed-actions button').click());
     expect(onChange).toHaveBeenCalledTimes(1);
-    expect(onChange.mock.calls[0]?.[0].timeRemap).toBeDefined();
+    expect(onChange.mock.calls[0]?.[0].timeRemap.keyframes[0].sourceTimeUs).toBe(2);
+  });
+
+  it('edits source times in seconds without losing microsecond precision', () => {
+    const onChange = vi.fn();
+    mountSpeed(onChange, {
+      rate: 1,
+      supportsReverse: true,
+      sourceInUs: 1_234_567,
+      durationUs: 1_000_000,
+      timeRemap: {
+        version: 2,
+        direction: 'reverse',
+        keyframes: [
+          { timeUs: 0, sourceTimeUs: 1_234_567, interpolation: 'linear' },
+          { timeUs: 1_000_000, sourceTimeUs: 123_456, interpolation: 'linear' },
+        ],
+      },
+    });
+    const start = element<HTMLInputElement>('#insp-remap-start-clip-1');
+    const end = element<HTMLInputElement>('#insp-remap-end-clip-1');
+    expect(start.value).toBe('1.234567');
+    expect(end.value).toBe('0.123456');
+    expect(container!.querySelector('label[for="insp-remap-start-clip-1"]')?.textContent).toBe(
+      'Start source (seconds)',
+    );
+    const buttons = [
+      ...container!.querySelectorAll<HTMLButtonElement>('.inspector-speed-actions button'),
+    ];
+    expect(buttons.map((button) => button.textContent)).toEqual([
+      'Update source range',
+      'Clear source range',
+    ]);
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(
+        end,
+        '0.000001',
+      );
+      end.dispatchEvent(new Event('input', { bubbles: true }));
+      buttons[0]!.click();
+    });
+    expect(onChange).toHaveBeenCalledOnce();
+    expect(onChange.mock.calls[0]![0].timeRemap).toEqual({
+      version: 2,
+      direction: 'reverse',
+      keyframes: [
+        { timeUs: 0, sourceTimeUs: 1_234_567, interpolation: 'linear' },
+        { timeUs: 1_000_000, sourceTimeUs: 1, interpolation: 'linear' },
+      ],
+    });
+    act(() => buttons[1]!.click());
+    expect(onChange.mock.calls[1]![0]).toEqual({ timeRemap: undefined });
   });
 
   it('restores the speed-rate draft on Escape and does not commit when it blurs', () => {
