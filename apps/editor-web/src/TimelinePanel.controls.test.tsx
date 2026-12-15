@@ -4,7 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CommandTransaction } from '@joy-media/commands';
 import { ProjectHistory } from '@joy-media/commands';
-import { frameStartUs } from '@joy-media/project-schema';
+import { addClassicCaptionTimelinePlacement, frameStartUs } from '@joy-media/project-schema';
 import { emptySpikeProject, makeVideoClip } from '@joy-media/test-fixtures';
 import { TimelinePanel } from './TimelinePanel.js';
 import { clearTimelineClipClipboard, copyTimelineClips } from './timeline-clip-clipboard.js';
@@ -215,6 +215,123 @@ afterEach(async () => {
 });
 
 describe('TimelinePanel toolbar and track controls', () => {
+  it('trims a paired Classic caption with the keyboard and restores it through history', async () => {
+    const source = {
+      ...INITIAL_EDITOR_PROJECT,
+      captionDocuments: {
+        captions: {
+          id: 'captions',
+          language: 'en-US',
+          direction: 'auto' as const,
+          speakers: [],
+          words: { word: { id: 'word', text: 'hello', startUs: 500_000, endUs: 1_000_000 } },
+          segments: [{ id: 'segment', startUs: 500_000, endUs: 1_000_000, wordIds: ['word'] }],
+        },
+      },
+      compositions: {
+        ...INITIAL_EDITOR_PROJECT.compositions,
+        root: {
+          ...INITIAL_EDITOR_PROJECT.compositions.root!,
+          tracks: [
+            {
+              id: 'caption-track',
+              kind: 'caption' as const,
+              name: 'CC',
+              order: 10,
+              enabled: true,
+              locked: false,
+              clips: [
+                {
+                  id: 'caption-clip',
+                  kind: 'caption' as const,
+                  startUs: 2_000_000,
+                  durationUs: 2_000_000,
+                  captionDocumentId: 'captions',
+                },
+              ],
+            },
+          ],
+        },
+      },
+    };
+    const placement = addClassicCaptionTimelinePlacement({
+      timeline: emptySpikeProject({ trackCount: 1, durationUs: 10 * SECOND_US }),
+      project: source,
+      clipId: 'caption-clip',
+      documentId: 'captions',
+      controllerId: 'caption-controller',
+      trackId: 'classic-captions',
+      startUs: 2_000_000,
+      durationUs: 2_000_000,
+    });
+    const values = new Map<string, string>();
+    const session = new EditorSession(
+      {
+        getItem: (key) => values.get(key) ?? null,
+        setItem: (key, value) => void values.set(key, value),
+        removeItem: (key) => void values.delete(key),
+      },
+      placement.timeline,
+      placement.project,
+    );
+    const beforeTimeline = session.timelineProject;
+    const beforeProject = session.visualProject;
+    mounted = await mount({
+      customProject: beforeTimeline,
+      visualProject: beforeProject,
+      selectedIds: [placement.clip.id],
+      snapping: false,
+    });
+    const handle = mounted.container.querySelector<HTMLButtonElement>(
+      `[data-clip-id="${placement.clip.id}"] [data-trim-edge="start"]`,
+    );
+    expect(handle).not.toBeNull();
+    await act(async () =>
+      handle!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true })),
+    );
+    expect(mounted.dispatch).toHaveBeenCalledOnce();
+    const transaction = mounted.dispatch.mock.calls[0]![0];
+    const prepared = prepareTimelinePresentation(
+      beforeProject,
+      audioStateFromProject(beforeProject),
+      beforeTimeline,
+      transaction,
+    );
+    session.dispatchCompound(transaction.label, {
+      timeline: transaction,
+      document: prepared.project,
+    });
+    const afterTimeline = session.timelineProject;
+    const afterProject = session.visualProject;
+    expect(
+      afterTimeline.compositions.root!.tracks.find((track) => track.id === placement.track.id)!
+        .clips[0],
+    ).toEqual({ ...placement.clip, startUs: 1_900_000, durationUs: 2_100_000 });
+    expect(
+      afterProject.compositions.root!.tracks.find((track) => track.id === 'caption-track')!
+        .clips[0],
+    ).toMatchObject({
+      kind: 'caption',
+      startUs: 1_900_000,
+      durationUs: 2_100_000,
+      captionDocumentId: 'captions',
+    });
+    expect(
+      afterProject.universalTimeline!.items.find((item) => item.id === placement.clip.id),
+    ).toMatchObject({
+      startUs: 1_900_000,
+      durationUs: 2_100_000,
+      trackId: placement.track.id,
+      source: { kind: 'caption', id: 'captions' },
+    });
+    expect(afterProject.captionDocuments).toEqual(beforeProject.captionDocuments);
+    session.undo();
+    expect(session.timelineProject).toEqual(beforeTimeline);
+    expect(session.visualProject).toEqual(beforeProject);
+    session.redo();
+    expect(session.timelineProject).toEqual(afterTimeline);
+    expect(session.visualProject).toEqual(afterProject);
+  });
   it('renders a verified still as an image while retaining its normal trim controls', async () => {
     const timeline = project();
     const clip = timeline.compositions.root!.tracks[0]!.clips[0]!;

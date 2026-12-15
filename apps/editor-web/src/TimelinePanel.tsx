@@ -15,7 +15,7 @@ import type { TimelineSurfaceAnchors } from './timeline-surface-anchors.js';
 import { trimGestureKey } from './timeline-trim-gesture.js';
 import { trimSourceAuthority } from './timeline-trim-authority.js';
 import { readVideoMaskSourceMap } from './masking.js';
-import { canTrimStill, staticTrimCommands } from './timeline-static-trim.js';
+import { canTrimStill, hasStaticTiming, staticTrimCommands } from './timeline-static-trim.js';
 import {
   buildRulerTicks,
   applyFrameTrim,
@@ -2556,14 +2556,21 @@ export function TimelinePanel({
         const boundaryUs = resolveTrackTrim(trackId)(clip, edge, timeUs);
         const currentUs = edge === 'start' ? clip.startUs : clip.startUs + clip.durationUs;
         if (boundaryUs === currentUs) return false;
-        const still =
+        const authority =
+          clip.kind === 'video'
+            ? trimAuthority?.({ compositionId: composition.id, trackId, clipId }, clip)
+            : undefined;
+        const authored = authority === 'authored';
+        const staticSource =
           clip.kind === 'video' &&
-          asset?.kind === 'image' &&
           visualProject !== undefined &&
-          canTrimStill(project, visualProject, clip);
+          (authored
+            ? hasStaticTiming(project, clip)
+            : asset?.kind === 'image' && canTrimStill(project, visualProject, clip));
+        if (authored && !staticSource) return false;
         onDispatch({
           label: `Trim ${edge} ${clipHistoryName(composition.tracks, clipId, assetDisplayNames)}`,
-          commands: still
+          commands: staticSource
             ? staticTrimCommands(composition.id, trackId, clip, edge, boundaryUs)
             : [trimCommand(composition.id, trackId, clipId, edge, boundaryUs)],
         });

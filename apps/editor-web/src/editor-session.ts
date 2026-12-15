@@ -605,7 +605,7 @@ export class EditorSession {
         before,
         transaction,
         visual.assets,
-        trimSourceAuthority(visual, this.#trimMissingAssets),
+        trimSourceAuthority(visual, this.#trimMissingAssets, before),
       ).project === before
     )
       return before;
@@ -900,7 +900,11 @@ export class EditorSession {
             timelineBefore,
             parts.timeline,
             assetsBefore,
-            trimSourceAuthority(this.#visualObjects.present, this.#trimMissingAssets),
+            trimSourceAuthority(
+              this.#visualObjects.present,
+              this.#trimMissingAssets,
+              timelineBefore,
+            ),
           ).project;
     if (
       parts.document !== undefined &&

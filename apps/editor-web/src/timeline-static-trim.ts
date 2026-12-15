@@ -4,6 +4,19 @@ import { trimCommand } from '@joy-media/timeline-engine';
 import { CLIP_OBJECTS_PLUGIN_KEY } from './sticker-bindings.js';
 
 /** A move also updates the visual document by clip ID, so require a unique owner. */
+export function hasStaticTiming(timeline: SpikeProject, clip: VideoClip): boolean {
+  return (
+    clip.timeRemap === undefined &&
+    !clip.reversed &&
+    (clip.playbackRate ?? 1) === 1 &&
+    !timeline.linkGroups?.some((group) => group.clipIds.includes(clip.id)) &&
+    Object.values(timeline.compositions)
+      .flatMap((composition) => composition.tracks)
+      .flatMap((track) => track.clips)
+      .filter((other) => other.id === clip.id).length === 1
+  );
+}
+
 export function canTrimStill(
   timeline: SpikeProject,
   visual: JoyProjectV1,
@@ -14,14 +27,7 @@ export function canTrimStill(
     asset?.kind !== 'image' ||
     asset.id !== clip.assetId ||
     asset.originalIdentity !== undefined ||
-    clip.timeRemap !== undefined ||
-    clip.reversed ||
-    (clip.playbackRate ?? 1) !== 1 ||
-    timeline.linkGroups?.some((group) => group.clipIds.includes(clip.id)) ||
-    Object.values(timeline.compositions)
-      .flatMap((composition) => composition.tracks)
-      .flatMap((track) => track.clips)
-      .filter((other) => other.id === clip.id).length !== 1
+    !hasStaticTiming(timeline, clip)
   )
     return false;
   const bindings = visual.pluginData[CLIP_OBJECTS_PLUGIN_KEY];
