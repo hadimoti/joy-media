@@ -103,7 +103,7 @@ try {
       };
     };
   });
-  await page.goto(`${origin}/`, { waitUntil: 'load' });
+  await page.goto(`${origin}/`, { waitUntil: 'load', timeout: 20_000 });
   const menu = page.locator('.app-menu-dropdown:visible');
   const menubar = page.locator('.app-menubar');
   const menuButton = (label) => menubar.getByRole('button', { name: label, exact: true });
@@ -138,7 +138,7 @@ try {
     if (await shortcuts().isVisible())
       await shortcuts().getByRole('button', { name: 'Close shortcuts', exact: true }).click();
   };
-  const verify = async ({ action, state, input, variant = 'default', expected }, perform) => {
+  const verify = async ({ action, state, input, variant = 'default', expected, prepare }, perform) => {
     assert(map.has(action), `Missing registered action ${action}`);
     const id = `${action}@${state}/${input}/${variant}`;
     const started = performance.now();
@@ -153,12 +153,20 @@ try {
       sourceRefs: registration.sourceRef ? [registration.sourceRef] : [],
     };
     run.expected.push(planned);
-    const documentId = await page.evaluate(() => {
+    const beginWitness = () => page.evaluate(() => {
       window.__joyControlTrace.length = 0;
       return window.__joyControlDocument;
     });
+    const documentId = await beginWitness();
+    let prepared = prepare === undefined;
     let observed;
     try {
+      if (prepare !== undefined) {
+        await prepare();
+        await remember(state);
+        assert.equal(await beginWitness(), documentId, 'Control document reloaded during setup');
+        prepared = true;
+      }
       observed = await perform();
       assert.deepEqual(observed, expected);
       const eventTrace = await page.evaluate((expectedDocument) => {
@@ -196,11 +204,25 @@ try {
     } catch (error) {
       const currentDocument = await page.evaluate(() => window.__joyControlDocument).catch(() => undefined);
       const reloaded = currentDocument !== documentId;
+      if (prepare !== undefined && !run.states.some(({ id: captured }) => captured === state)) {
+        const reason = 'Required before-state could not be established';
+        const dom = reloaded ? [] : await domInventory(page).catch(() => []);
+        write(`state-${state}`, dom);
+        run.states.push({
+          id: state,
+          dom,
+          evidence: { path: `state-${state}.json`, unavailable: reason },
+        });
+      }
       run.observations.push({
         id,
-        status: reloaded ? 'blocked' : 'failed',
+        status: reloaded || !prepared ? 'blocked' : 'failed',
         observed: observed ?? { error: error.message },
-        ...(reloaded ? { blockedReason: 'Control document reloaded during the case' } : {}),
+        ...(reloaded
+          ? { blockedReason: 'Control document reloaded during the case' }
+          : !prepared
+            ? { blockedReason: 'Required before-state could not be established' }
+            : {}),
         elapsedMs: performance.now() - started,
       });
       console.error(id, error.message.split('\n')[0]);
@@ -972,15 +994,335 @@ try {
       return { removedFromTrash, visibleInProjects: await cardNamed(renamed).isVisible() };
     },
   );
-  await page.getByRole('button', { name: /^Local editor project,/u }).click();
-  await openMenuAction(map.get('menu/view/view.panel.monitor'));
-  await openMenuAction(map.get('menu/view/view.panel.timeline'));
+  const showMonitorTimeline = async () => {
+    await openMenuAction(map.get('menu/view/view.panel.monitor'));
+    await openMenuAction(map.get('menu/view/view.panel.timeline'));
+  };
+  const openReference = async () => {
+    await page.getByRole('button', { name: /^Local editor project,/u }).click();
+    await showMonitorTimeline();
+  };
+  await openReference();
+  const playhead = page.getByRole('slider', { name: 'Playhead', exact: true });
+  const timecode = page.getByRole('textbox', { name: 'Timecode', exact: true });
+  const transport = monitor.locator('.monitor-time-controls');
+  const marks = transport.locator('.monitor-time-marks');
+  const speed = transport.locator('.monitor-time-speed');
+  const pause = page
+    .locator('.timeline-toolbar')
+    .getByRole('button', { name: 'Pause', exact: true });
+  const monitorButton = (target) =>
+    page.getByRole('button', { name: map.get(`monitor-control/${target}`).label, exact: true });
+  const readPosition = async () => {
+    const timeUs = await playhead.getAttribute('aria-valuenow');
+    assert.match(timeUs, /^\d+$/u);
+    return Number(timeUs);
+  };
+  const stopMonitor = async () => {
+    if ((await pause.isVisible()) || (await speed.textContent()).trim()) {
+      await monitorButton('jkl-stop').click();
+      await expect(pause).toBeHidden();
+      await expect(speed).toHaveText('');
+    }
+  };
+  const seek = async (second) => {
+    await stopMonitor();
+    await timecode.fill(`00:00:${String(second).padStart(2, '0')}:00`);
+    await timecode.press('Enter');
+    await expect(playhead).toHaveAttribute('aria-valuenow', String(second * 1_000_000));
+  };
+  const setRange = async () => {
+    await monitorButton('clear-marks').click();
+    await seek(1);
+    await monitorButton('mark-in').click();
+    await seek(2);
+    await monitorButton('mark-out').click();
+    await expect(marks).toHaveText('00:00:01:00 00:00:02:00');
+  };
+  const newMonitorCase = (target, variant, expected, prepare, perform) =>
+    verify(
+      {
+        action: `monitor-control/${target}`,
+        state: `monitor-${variant}`,
+        input: 'pointer',
+        expected,
+        prepare,
+      },
+      perform,
+    );
+
+  await newMonitorCase(
+    'view',
+    'view-in-header',
+    {
+      inHeader: true,
+      opened: true,
+      gridChanged: true,
+      gridRestored: true,
+      closed: true,
+      focusRestored: true,
+    },
+    async () => {
+      await expect(monitorButton('view')).toBeVisible();
+      await expect(page.getByRole('dialog', { name: 'Monitor view', exact: true })).toBeHidden();
+    },
+    async () => {
+      const trigger = monitorButton('view');
+      const inHeader = await trigger.evaluate(
+        (node) => node.closest('.monitor-header-scale') !== null,
+      );
+      await trigger.click();
+      const view = page.getByRole('dialog', { name: 'Monitor view', exact: true });
+      await expect(view).toBeVisible();
+      const opened = await view.isVisible();
+      const grid = view.getByRole('switch', { name: 'Grid', exact: true });
+      const before = await grid.getAttribute('aria-checked');
+      assert(before === 'true' || before === 'false');
+      await grid.click();
+      const gridChanged = (await grid.getAttribute('aria-checked')) === String(before === 'false');
+      await grid.click();
+      const gridRestored = (await grid.getAttribute('aria-checked')) === before;
+      await page.keyboard.press('Escape');
+      return {
+        inHeader,
+        opened,
+        gridChanged,
+        gridRestored,
+        closed: !(await view.isVisible()),
+        focusRestored: await active(trigger),
+      };
+    },
+  );
+  await newMonitorCase(
+    'crop',
+    'crop-selected-picture',
+    { enabled: true, handles: 4, closed: true },
+    async () => {
+      await openMenuAction(map.get('menu/file/file.projects'));
+      await page.getByRole('button', { name: /^Timeline Elements Showcase,/u }).click();
+      await showMonitorTimeline();
+      await seek(13);
+      const picture = page.locator('.timeline-clip[data-clip-id="showcase-b-roll-a"]');
+      await picture.click();
+      await expect(picture).toHaveAttribute('aria-pressed', 'true');
+      await expect(monitorButton('crop')).toBeEnabled();
+      await expect(monitorButton('crop')).toHaveAttribute('aria-pressed', 'false');
+    },
+    async () => {
+      const crop = monitorButton('crop');
+      const handles = monitor.locator('[data-crop-handle]');
+      await crop.click();
+      await expect(crop).toHaveAttribute('aria-pressed', 'true');
+      await expect(handles).toHaveCount(4);
+      const handleCount = await handles.count();
+      const enabled = (await crop.getAttribute('aria-pressed')) === 'true';
+      await crop.click();
+      await expect(handles).toHaveCount(0);
+      return {
+        enabled,
+        handles: handleCount,
+        closed: (await crop.getAttribute('aria-pressed')) === 'false',
+      };
+    },
+  );
+  if (!(await page.getByRole('heading', { name: 'Projects', exact: true }).isVisible()))
+    await openMenuAction(map.get('menu/file/file.projects'));
+  await openReference();
+  for (const [target, afterUs] of [
+    ['step-back', 1_966_667],
+    ['step-forward', 2_033_334],
+  ]) {
+    await newMonitorCase(
+      target,
+      `${target}-from-2s`,
+      { beforeUs: 2_000_000, afterUs },
+      () => seek(2),
+      async () => {
+        const beforeUs = await readPosition();
+        await monitorButton(target).click();
+        await expect(playhead).toHaveAttribute('aria-valuenow', String(afterUs));
+        return { beforeUs, afterUs: await readPosition() };
+      },
+    );
+  }
+  for (const [target, direction, unitSpeed, fastSpeed] of [
+    ['jkl-reverse', -1, '-1x', '-2x'],
+    ['jkl-forward', 1, '1x', '2x'],
+  ]) {
+    await newMonitorCase(
+      target,
+      `${target}-from-paused`,
+      {
+        unitSpeed,
+        fastSpeed,
+        movedAtUnitSpeed: true,
+        movedAtFastSpeed: true,
+      },
+      () => seek(4),
+      async () => {
+        const button = monitorButton(target);
+        const before = await readPosition();
+        const moved = async (from) => direction * ((await readPosition()) - from) > 0;
+        await button.click();
+        await expect(speed).toHaveText(unitSpeed);
+        const unit = await speed.textContent();
+        await expect.poll(() => moved(before)).toBe(true);
+        await button.click();
+        await expect(speed).toHaveText(fastSpeed);
+        const fastStart = await readPosition();
+        const fast = await speed.textContent();
+        await expect.poll(() => moved(fastStart)).toBe(true);
+        return {
+          unitSpeed: unit,
+          fastSpeed: fast,
+          movedAtUnitSpeed: direction * (fastStart - before) > 0,
+          movedAtFastSpeed: await moved(fastStart),
+        };
+      },
+    );
+  }
+  await newMonitorCase(
+    'jkl-stop',
+    'jkl-stop-from-playing',
+    {
+      beforeSpeed: '1x',
+      afterSpeed: '',
+      enginePaused: true,
+      playheadStable: true,
+    },
+    async () => {
+      await seek(2);
+      await monitorButton('jkl-forward').click();
+      await expect(speed).toHaveText('1x');
+      await expect(pause).toBeVisible();
+      await expect.poll(readPosition).toBeGreaterThan(2_000_000);
+    },
+    async () => {
+      const beforeSpeed = await speed.textContent();
+      await monitorButton('jkl-stop').click();
+      await expect(speed).toHaveText('');
+      await expect(pause).toBeHidden();
+      const pausedAt = await readPosition();
+      await page.evaluate(
+        () =>
+          new Promise((resolve) =>
+            window.requestAnimationFrame(() => window.requestAnimationFrame(resolve)),
+          ),
+      );
+      return {
+        beforeSpeed,
+        afterSpeed: await speed.textContent(),
+        enginePaused: !(await pause.isVisible()),
+        playheadStable: (await readPosition()) === pausedAt,
+      };
+    },
+  );
+  for (const [target, second, after] of [
+    ['mark-in', 1, '00:00:01:00 --'],
+    ['mark-out', 2, '-- 00:00:02:00'],
+  ]) {
+    await newMonitorCase(
+      target,
+      `${target}-from-clear`,
+      { before: '-- --', after },
+      async () => {
+        await monitorButton('clear-marks').click();
+        await seek(second);
+        await expect(marks).toHaveText('-- --');
+      },
+      async () => {
+        const before = await marks.textContent();
+        await monitorButton(target).click();
+        await expect(marks).toHaveText(after);
+        return { before, after: await marks.textContent() };
+      },
+    );
+  }
+  await newMonitorCase(
+    'clear-marks',
+    'clear-both-marked-points',
+    {
+      before: '00:00:01:00 00:00:02:00',
+      after: '-- --',
+    },
+    setRange,
+    async () => {
+      const before = await marks.textContent();
+      await monitorButton('clear-marks').click();
+      await expect(marks).toHaveText('-- --');
+      return { before, after: await marks.textContent() };
+    },
+  );
+  await newMonitorCase(
+    'play-in-out',
+    'play-between-marked-points',
+    {
+      startedOutsideUs: 4_000_000,
+      enteredRange: true,
+      stoppedAtOut: true,
+    },
+    async () => {
+      await setRange();
+      await seek(4);
+    },
+    async () => {
+      const startedOutsideUs = await readPosition();
+      await monitorButton('play-in-out').click();
+      await expect(pause).toBeVisible();
+      const inRange = async () => {
+        const position = await readPosition();
+        return position >= 1_000_000 && position < 2_000_000;
+      };
+      await expect.poll(inRange).toBe(true);
+      const enteredRange = await inRange();
+      await expect(pause).toBeHidden({ timeout: 5000 });
+      const stoppedAt = await readPosition();
+      return {
+        startedOutsideUs,
+        enteredRange,
+        stoppedAtOut: stoppedAt >= 2_000_000 && stoppedAt < 2_150_000,
+      };
+    },
+  );
+  await newMonitorCase(
+    'loop',
+    'loop-marked-points',
+    {
+      initiallyOff: true,
+      enabled: true,
+      wrapped: true,
+      turnedOff: true,
+    },
+    async () => {
+      await setRange();
+      await expect(monitorButton('loop')).toHaveAttribute('aria-pressed', 'false');
+    },
+    async () => {
+      const loop = monitorButton('loop');
+      const initiallyOff = (await loop.getAttribute('aria-pressed')) === 'false';
+      await loop.click();
+      const enabled = (await loop.getAttribute('aria-pressed')) === 'true';
+      await monitorButton('play-in-out').click();
+      await expect(pause).toBeVisible();
+      await expect.poll(readPosition).toBeGreaterThan(1_700_000);
+      await expect.poll(readPosition).toBeLessThan(1_400_000);
+      const wrapped = (await readPosition()) < 1_400_000 && (await pause.isVisible());
+      await loop.click();
+      const turnedOff = (await loop.getAttribute('aria-pressed')) === 'false';
+      return { initiallyOff, enabled, wrapped, turnedOff };
+    },
+  );
+  await stopMonitor();
+  if ((await monitorButton('loop').getAttribute('aria-pressed')) === 'true')
+    await monitorButton('loop').click();
+  await monitorButton('clear-marks').click();
+  await seek(0);
+
   // Both pointer and focus affect shortcut scope. The static brand is outside
   // the timeline and monitor, which each own some of these keys.
   await page.getByRole('group', { name: 'Brand', exact: true }).locator('.app-brand').click();
   assert.equal(await page.evaluate(() => document.activeElement === document.body), true);
   await remember('reference-shortcuts');
-  const playhead = page.getByRole('slider', { name: 'Playhead', exact: true });
   const endUs = Number(await playhead.getAttribute('aria-valuemax'));
   assert(endUs > 1_100_000, 'Fixture must allow both playhead distances');
   const positionCases = [
