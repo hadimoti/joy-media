@@ -8,6 +8,7 @@ import {
   sourceTimeAtVideoClipTime,
   sourceTimeAtTransitionLead,
 } from '@joy-media/project-schema';
+import { savedTrimSourceAuthority } from './saved-trim-source-authority.js';
 
 export type TrimMediaAssets = Readonly<Record<string, AssetRecordV1>>;
 
@@ -53,7 +54,7 @@ export function clampPairedMediaTrimBoundary(
     (asset !== undefined && asset.id !== clip.assetId)
   )
     return clampTimedTrimBoundary(clip, edge, requestedUs, undefined);
-  if (asset === undefined)
+  if (asset === undefined || asset.kind === 'other')
     return authoredSource
       ? requestedUs
       : clampTimedTrimBoundary(clip, edge, requestedUs, undefined);
@@ -185,7 +186,7 @@ export function fitsUnknownRateWindow(
 export interface SavedMediaTrimView {
   readonly timeline: SpikeProject;
   readonly assets: TrimMediaAssets;
-  readonly visual?: Pick<JoyProjectV1, 'pluginData' | 'transitions'> | undefined;
+  readonly visual?: JoyProjectV1 | Pick<JoyProjectV1, 'pluginData' | 'transitions'> | undefined;
 }
 
 // A saved split has no command metadata. Prove that the two pieces partition
@@ -304,6 +305,10 @@ export function findSavedMediaOverrun(
     return [Math.max(0, -min), Math.max(0, max - duration + 1)];
   };
   const beforeMasks = before.visual && readVideoMaskSourceMap(before.visual);
+  const beforeAuthority =
+    before.visual !== undefined && 'schemaVersion' in before.visual
+      ? savedTrimSourceAuthority(before.visual, before.timeline)
+      : undefined;
   const afterMasks =
     after.visual === before.visual
       ? beforeMasks
@@ -312,13 +317,14 @@ export function findSavedMediaOverrun(
   for (const [compositionId, composition] of Object.entries(after.timeline.compositions)) {
     const priorClips = new Map(
       before.timeline.compositions[compositionId]?.tracks.flatMap((track) =>
-        track.clips.map((clip) => [clip.id, clip] as const),
+        track.clips.map((clip) => [clip.id, { clip, trackId: track.id }] as const),
       ) ?? [],
     );
     for (const track of composition.tracks) {
       for (const clip of track.clips) {
         if (clip.kind !== 'video') continue;
-        const prior = priorClips.get(clip.id);
+        const priorPlacement = priorClips.get(clip.id);
+        const prior = priorPlacement?.clip;
         const oldLead = prior?.kind === 'video' ? (beforeLeads.get(prior) ?? 0) : 0;
         const lead = afterLeads.get(clip) ?? 0;
         const maskId = afterMasks?.[clip.id];
@@ -391,9 +397,22 @@ export function findSavedMediaOverrun(
         ) {
           return { compositionId, clipId: clip.id };
         }
-        // Existing untimed placements need no duration check. A reassignment
-        // from timed media must pass the source check above first.
-        if (nextAsset?.kind === 'other') continue;
+        if (nextAsset?.kind === 'other') {
+          if (prior?.kind === 'video' && priorPlacement !== undefined) {
+            const [oldMin, oldMax] = sampledSpan(prior, oldLead);
+            const [min, max] = sampledSpan(clip, lead);
+            if (
+              (clip.durationUs > prior.durationUs || min < oldMin || max > oldMax) &&
+              (!sameSource ||
+                beforeAuthority?.(
+                  { compositionId, trackId: priorPlacement.trackId, clipId: clip.id },
+                  prior,
+                ) !== 'authored')
+            )
+              return { compositionId, clipId: clip.id };
+          }
+          continue;
+        }
         if (sameSource && oldDuration === undefined && isTimedMedia(oldAsset)) {
           // Unknown sources can reuse their existing window, never claim new samples.
           const [oldMin, oldMax] = sampledSpan(prior, oldLead);

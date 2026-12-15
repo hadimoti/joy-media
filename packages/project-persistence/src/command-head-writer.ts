@@ -5,6 +5,7 @@ import {
   applyRecordedTransaction,
   assertAuthoredTimingCompanionSupport,
   CommandError,
+  savedTrimSourceAuthority,
   validateCommandEnvelope,
 } from '@joy-media/commands';
 import type { CommandEnvelope, SpikeCommand } from '@joy-media/commands';
@@ -96,7 +97,12 @@ export function executeSqliteProjectCommand(
     }
     throw new StaleProjectHeadError(head?.revision ?? null);
   }
-  const applied = applyCommand(head.bundle.timeline, command, head.bundle.visual.assets);
+  const applied = applyCommand(
+    head.bundle.timeline,
+    command,
+    head.bundle.visual.assets,
+    savedTrimSourceAuthority(head.bundle.visual, head.bundle.timeline),
+  );
   if (command.type === 'timeline.retimeClip' && applied.project === head.bundle.timeline)
     throw new CommandError('COMMAND_VALIDATION_NO_CHANGE', 'The clip timing is unchanged.');
   if (applied.project !== head.bundle.timeline)

@@ -747,10 +747,10 @@ describe('saved media overruns', () => {
     },
   );
 
-  it('keeps still-image replacements and existing untimed asset edits', () => {
+  it('keeps still-image replacements and inward correction of unverified other placements', () => {
     const still: AssetRecordV1 = { id: 'still', kind: 'image', displayName: 'Still' };
-    const authored: AssetRecordV1 = { id: 'authored', kind: 'other', displayName: 'Authored' };
-    const assets = { [asset.id]: asset, [still.id]: still, [authored.id]: authored };
+    const other: AssetRecordV1 = { id: 'opaque', kind: 'other', displayName: 'Unmeasured' };
+    const assets = { [asset.id]: asset, [still.id]: still, [other.id]: other };
     const command: SpikeCommand = {
       type: 'timeline.setClipAsset',
       payload: { ...identity, assetId: still.id },
@@ -766,13 +766,22 @@ describe('saved media overruns', () => {
     });
     expect(applyRecordedTransaction(result.project, result.record, 'undo')).toEqual(timeline);
 
-    const existing = { ...clip, assetId: authored.id };
+    const existing = { ...clip, assetId: other.id };
+    const previous = { timeline: projectWith(existing), assets };
     expect(
-      findSavedMediaOverrun(
-        { timeline: projectWith(existing), assets },
-        { timeline: projectWith({ ...existing, durationUs: existing.durationUs + 1 }), assets },
-      ),
+      findSavedMediaOverrun(previous, {
+        timeline: projectWith({ ...existing, durationUs: existing.durationUs - 1 }),
+        assets,
+      }),
     ).toBeUndefined();
+    expect(
+      findSavedMediaOverrun(previous, {
+        timeline: projectWith({ ...existing, durationUs: existing.durationUs + 1 }),
+        assets,
+      }),
+    ).toEqual(offender);
+    expect(clampPairedMediaTrimBoundary(existing, other, 'end', 6_500_000)).toBe(6_000_000);
+    expect(clampPairedMediaTrimBoundary(existing, other, 'end', 6_500_000, true)).toBe(6_500_000);
   });
 
   it('rejects a fixed-duration rate change that introduces out-of-range samples', () => {

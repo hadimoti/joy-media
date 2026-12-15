@@ -14,6 +14,7 @@ import {
   emptySpikeProject,
   makeVideoClip,
   SECOND_US,
+  withClips,
 } from '@joy-media/test-fixtures';
 import type { ProjectDocumentBundle } from './project-package.js';
 import {
@@ -235,6 +236,100 @@ function seed(store: SqliteProjectHeadStore): string {
 }
 
 describe('SQLite command head writer', () => {
+  it.each(['unbound', 'tag-only', 'bound-text'] as const)(
+    'limits other media in paired commands and preserves exact history with %s authority',
+    (kind) => {
+      const database = new DatabaseSync(':memory:');
+      try {
+        const store = new SqliteProjectHeadStore({ database });
+        const base = bundle();
+        const clip = makeVideoClip('range-clip', 2_000_000, 3_000_000, {
+          assetId: 'other-original',
+          sourceInUs: 0,
+        });
+        const input = {
+          ...base,
+          timeline: withClips(base.timeline, 'track-0', [clip]),
+          visual: {
+            ...base.visual,
+            assets: {
+              ...base.visual.assets,
+              [clip.assetId]: { id: clip.assetId, kind: 'other' as const, displayName: 'Non-file' },
+            },
+            pluginData: {
+              ...base.visual.pluginData,
+              ...(kind === 'unbound' ? {} : { 'joy.timelineElementKinds': { [clip.id]: 'text' } }),
+              ...(kind === 'bound-text'
+                ? { 'joy.clipObjects': { [clip.id]: 'legacy-title' } }
+                : {}),
+            },
+          },
+        };
+        const saved = store.commit({
+          projectId: PROJECT_ID,
+          expectedRevision: null,
+          requestKey: 'seed',
+          policyDigest: 'fixture',
+          operationDigest: 'fixture',
+          bundle: input,
+        });
+        const actor = { type: 'human', id: 'trim-test' } as const;
+        const baseHead = store.readHead(PROJECT_ID)!;
+        const extend = {
+          ...envelope(saved.resultingRevision, actor),
+          requestId: 'extend',
+          command: {
+            type: 'timeline.trimClipEnd' as const,
+            payload: {
+              compositionId: 'root',
+              trackId: 'track-0',
+              clipId: clip.id,
+              newEndUs: 6_000_000,
+            },
+          },
+        };
+        if (kind !== 'bound-text') {
+          expect(() => executeSqliteProjectCommand(store, extend)).toThrow(
+            expect.objectContaining({ code: 'COMMAND_VALIDATION_SOURCE_BOUNDARY' }),
+          );
+          expect(store.readHead(PROJECT_ID)).toEqual(baseHead);
+          expect(store.readReceipt(PROJECT_ID, extend.requestId)).toBeUndefined();
+          for (const table of ['project_head_undo', 'project_head_command_history'])
+            expect(database.prepare(`SELECT count(*) AS count FROM ${table}`).get()).toEqual({
+              count: 0,
+            });
+        }
+        const endUs = kind === 'bound-text' ? 6_000_000 : 4_000_000;
+        const applied = executeSqliteProjectCommand(store, {
+          ...extend,
+          requestId: 'edit',
+          command: { ...extend.command, payload: { ...extend.command.payload, newEndUs: endUs } },
+        });
+        const after = store.readHead(PROJECT_ID)!;
+        expect(after.bundle.timeline.compositions.root!.tracks[0]!.clips[0]).toMatchObject({
+          durationUs: endUs - clip.startUs,
+          sourceInUs: 0,
+        });
+        const undone = undoSqliteProjectCommand(store, {
+          projectId: PROJECT_ID,
+          expectedRevision: applied.resultingRevision,
+          requestId: 'undo',
+          actor,
+        });
+        expect(store.readHead(PROJECT_ID)!.bundle).toEqual(baseHead.bundle);
+        redoSqliteProjectCommand(store, {
+          projectId: PROJECT_ID,
+          expectedRevision: undone.resultingRevision,
+          requestId: 'redo',
+          actor,
+        });
+        expect(store.readHead(PROJECT_ID)!.bundle).toEqual(after.bundle);
+      } finally {
+        database.close();
+      }
+    },
+  );
+
   it('R4-04 clears reused attribution on failure and an ignoring fake commit', () => {
     withStores((first) => {
       const command = envelope(seed(first), { type: 'agent', id: 'Agent' });

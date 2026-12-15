@@ -71,6 +71,11 @@ export {
   fitsUnknownRateWindow,
   hasUnknownTimedMediaDuration,
 } from './media-trim.js';
+export {
+  classicCaptionBinding,
+  recordString,
+  savedTrimSourceAuthority,
+} from './saved-trim-source-authority.js';
 
 export type { AudioState, AudioCommand, AudioApplyResult } from './audio-commands.js';
 export { applyAudioCommand, AudioCommandError } from './audio-commands.js';

@@ -21,7 +21,12 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { emptySpikeProject, makeVideoClip, SECOND_US } from '@joy-media/test-fixtures';
 import type { AudioState, CommandTransaction } from '@joy-media/commands';
-import type { Composition, SpikeProject } from '@joy-media/project-schema';
+import {
+  createSpeedCurvePlacement,
+  resolveSpeedCurveEdit,
+  type Composition,
+  type SpikeProject,
+} from '@joy-media/project-schema';
 import { AssetLibraryPanel } from './AssetLibraryPanel.js';
 import type { DroppedImportProgressState } from './DroppedImportProgress.js';
 import type { OpfsDirectoryHandle } from './opfs-asset-cache.js';
@@ -609,6 +614,7 @@ function createProductionPlacementSetup(options?: {
   readonly projectId?: string;
   readonly folderBound?: boolean;
   readonly originalAssetCache?: Promise<OpfsOriginalAssetCache>;
+  readonly assets?: typeof INITIAL_EDITOR_PROJECT.assets;
   readonly hostOverrides?: Partial<LibraryFolderPlacementHost>;
 }) {
   const projectId = options?.projectId ?? 'project-folder-1';
@@ -617,7 +623,7 @@ function createProductionPlacementSetup(options?: {
   const session = new EditorSession(storage, timeline, {
     ...INITIAL_EDITOR_PROJECT,
     ...(options?.projectId === undefined ? {} : { id: projectId }),
-    assets: {},
+    assets: options?.assets ?? {},
     visualObjects: {},
   });
   const audioStateRef: { current: AudioState } = {
@@ -2979,6 +2985,7 @@ describe('AssetLibraryPanel folder-bound .joyproj placement & drag-and-drop', ()
     'selection',
     'selection-away-and-back',
     'shorter',
+    'authored-initial',
     'mask-identity',
     'mask-generation',
     'replacement-generation',
@@ -3019,6 +3026,21 @@ describe('AssetLibraryPanel folder-bound .joyproj placement & drag-and-drop', ()
       const base = emptySpikeProject({ trackCount: 1, durationUs: 30 * SECOND_US });
       const rootComp = base.compositions[base.rootCompositionId]!;
       const trackId = rootComp.tracks[0]!.id;
+      const sourceFrameRate = { num: 30, den: 1 };
+      const speedPlacement = createSpeedCurvePlacement(
+        {
+          version: 1,
+          preservePitch: false,
+          points: [
+            { at: 0, speed: 1, easing: 'linear' },
+            { at: 1, speed: 1, easing: 'linear' },
+          ],
+        },
+        { startUs: 0, endUs: 3 * SECOND_US, mediaDurationUs: 3 * SECOND_US, direction: 'forward' },
+        3 * SECOND_US,
+      );
+      const speedEdit = resolveSpeedCurveEdit(speedPlacement, { sourceFrameRate });
+      if (!speedEdit.ok) throw new Error(speedEdit.reason);
       const initialTimeline: SpikeProject = {
         ...base,
         compositions: {
@@ -3031,6 +3053,22 @@ describe('AssetLibraryPanel folder-bound .joyproj placement & drag-and-drop', ()
                   makeVideoClip('target-clip', 0, (change === 'shorter' ? 5 : 3) * SECOND_US, {
                     assetId: 'orig-asset',
                     sourceInUs: 0,
+                    ...(change === 'authored-initial'
+                      ? {
+                          timeRemap: speedEdit.remap,
+                          speedCurve: {
+                            version: 1,
+                            placement: speedEdit.placement,
+                            effectiveSpeedScale: speedEdit.effectiveSpeedScale,
+                            pitchMode: 'follow-rate',
+                            assetId: 'orig-asset',
+                            kind: 'video',
+                            sha256: 'a'.repeat(64),
+                            bytes: 42,
+                            sourceFrameRate,
+                          },
+                        }
+                      : {}),
                   }),
                 ],
               },
@@ -3041,6 +3079,20 @@ describe('AssetLibraryPanel folder-bound .joyproj placement & drag-and-drop', ()
 
       const setup = createProductionPlacementSetup({
         timeline: initialTimeline,
+        ...(change === 'authored-initial'
+          ? {
+              assets: {
+                'orig-asset': {
+                  id: 'orig-asset',
+                  kind: 'video' as const,
+                  displayName: 'Original',
+                  sha256: 'a'.repeat(64),
+                  bytes: 42,
+                  descriptor: { mimeType: 'video/mp4', durationUs: 3 * SECOND_US },
+                },
+              },
+            }
+          : {}),
         ...(projectSwitch ? { hostOverrides: { isOwnerCurrent: () => ownerIsCurrent } } : {}),
       });
       if (change === 'shorter')
@@ -3221,6 +3273,9 @@ describe('AssetLibraryPanel folder-bound .joyproj placement & drag-and-drop', ()
         document.elementFromPoint = priorElementFromPoint;
       };
 
+      const initialRevision = setup.session.projectRevisionId;
+      const initialHistory = setup.session.historyEntries;
+
       // Hold the real library import until the target is edited.
       await act(async () => {
         badgeCard.dispatchEvent(pointerEvent('pointerdown', 10, 10));
@@ -3228,6 +3283,20 @@ describe('AssetLibraryPanel folder-bound .joyproj placement & drag-and-drop', ()
         document.dispatchEvent(pointerEvent('pointerup', 30, 30, { altKey: true }));
         await flushAsync();
       });
+
+      if (change === 'authored-initial') {
+        expect(showToast).toHaveBeenCalledWith(
+          'Replacing media on a speed curve is not supported yet. The original clip is unchanged.',
+          'info',
+        );
+        expect(pointerDrop).toBeUndefined();
+        expect(releaseImport).toBeUndefined();
+        expect(placement).not.toHaveBeenCalled();
+        expect(setup.session.projectRevisionId).toBe(initialRevision);
+        expect(setup.session.historyEntries).toEqual(initialHistory);
+        expect(setup.session.timelineProject).toEqual(initialTimeline);
+        return;
+      }
 
       if (resolvedGeneration) {
         expect(releaseAttachment).toBeTypeOf('function');

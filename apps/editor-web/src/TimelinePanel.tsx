@@ -4427,6 +4427,13 @@ export function TimelinePanel({
               showToast?.('Drop onto a clip while holding Alt to replace it.', 'info');
               return;
             }
+            if (existingClip.kind === 'video' && existingClip.speedCurve !== undefined) {
+              showToast?.(
+                'Replacing media on a speed curve is not supported yet. The original clip is unchanged.',
+                'info',
+              );
+              return;
+            }
             const occurrenceKey = liveTrimKey.current(existingClip.id);
             if (occurrenceKey === undefined) {
               showToast?.('This clip cannot be replaced in its current state.', 'info');
