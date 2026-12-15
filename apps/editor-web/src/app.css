@@ -2467,8 +2467,10 @@ h2 {
 .monitor-transport {
   position: relative;
   display: flex;
-  flex-wrap: wrap;
   flex: none;
+  justify-content: safe center;
+  overflow-x: auto;
+  scrollbar-width: thin;
   align-items: center;
   gap: 0 0.25rem;
   min-height: 2rem;
@@ -2476,19 +2478,17 @@ h2 {
   border-top: 1px solid var(--joy-border);
   background: var(--joy-bg-panel);
 }
-/* Wrap controls onto visible rows when a dock is narrow, including populated in/out marks. */
+/* Keep the transport in a single row even when both range marks are populated. */
 .monitor-time-controls {
   display: contents;
 }
 .monitor-transport-end {
   display: flex;
-  flex-wrap: wrap;
-  max-width: 100%;
   align-items: center;
   justify-content: flex-end;
   min-width: 0;
   min-height: 2rem;
-  margin-inline-start: auto;
+  flex: none;
 }
 .monitor-transport-end > .monitor-preview-control,
 .monitor-transport-end > .monitor-performance-readout,
@@ -2500,8 +2500,6 @@ h2 {
 }
 .monitor-time-group {
   display: inline-flex;
-  flex-wrap: wrap;
-  max-width: 100%;
   min-height: 2rem;
   align-items: center;
   gap: 0.15rem;
@@ -2511,9 +2509,12 @@ h2 {
 }
 .monitor-time-btn {
   flex: none;
-  min-width: 1.5rem;
-  height: 1.25rem;
-  padding: 0 0.3rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.5rem;
+  height: 1.5rem;
+  padding: 0;
   border: 1px solid var(--joy-border);
   border-radius: 0.2rem;
   background: transparent;
@@ -2674,7 +2675,36 @@ h2 {
 }
 .monitor-header-scale {
   display: inline-flex;
+  align-items: center;
   vertical-align: middle;
+}
+.monitor-header-scale .monitor-transport-end {
+  flex-wrap: nowrap;
+}
+.monitor-time-group:first-child {
+  border-inline-start: 0;
+}
+@container monitor-panel (max-width: 36rem) {
+  .monitor-transport {
+    padding-inline: 0.25rem;
+    column-gap: 0.125rem;
+  }
+  .monitor-time-group {
+    gap: 0.0625rem;
+    padding-inline: 0.125rem;
+  }
+  .monitor-time-speed {
+    min-width: 0;
+  }
+  .monitor-time-marks {
+    font-size: 0.6875rem;
+  }
+  .monitor-meter {
+    margin-inline: 0;
+  }
+  .monitor-meter-track {
+    width: 2rem;
+  }
 }
 .monitor-program-surface {
   position: relative;

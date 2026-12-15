@@ -83,11 +83,61 @@ export function MonitorTransport({
       aria-expanded={zoomDrawer.open}
       aria-controls="monitor-zoom-drawer"
       aria-pressed={zoomDrawer.open}
-      data-guide="Scale"
+      data-guide={zoomDrawer.open ? undefined : 'Scale'}
       onClick={(event) => zoomDrawer.toggle(event.currentTarget)}
     >
       <ZoomInIcon />
     </button>
+  );
+  const transportEnd = (
+    <div className="monitor-transport-end">
+      <label className="monitor-preview-control" title="Preview quality">
+        <MonitorIcon />
+        <select
+          aria-label="Preview quality"
+          value={previewQuality}
+          onChange={(event) => setPreviewQuality(event.target.value as PreviewQuality)}
+        >
+          {(['auto', 'full', 'half', 'quarter'] as const).map((quality) => {
+            return (
+              <option
+                key={quality}
+                value={quality}
+                title={
+                  quality === 'quarter'
+                    ? 'Quarter uses fewer pixels for speed, so the picture looks softer.'
+                    : undefined
+                }
+              >
+                {previewQualityLabel(quality)}
+              </option>
+            );
+          })}
+        </select>
+      </label>
+      <button
+        type="button"
+        className="monitor-transport-btn monitor-crop-toggle"
+        aria-label="Crop"
+        aria-pressed={cropMode}
+        disabled={!cropAvailable && !cropMode}
+        title={cropMode ? 'Leave crop mode (Esc)' : 'Crop the selected picture'}
+        onClick={onCropToggle}
+      >
+        <CropIcon />
+      </button>
+      <MonitorViewMenu options={viewOptions} onChange={onViewOptionsChange} />
+      {viewOptions.showPerformanceStats && (
+        <span
+          className="monitor-performance-readout"
+          aria-label={`Preview performance: ${performanceStats.fps} frames per second; ${performanceStats.droppedFrames} dropped frames`}
+          title="Rendered frame rate and dropped frames during playback"
+        >
+          {performanceStats.fps} FPS · {performanceStats.droppedFrames} dropped
+        </span>
+      )}
+      {scaleButton}
+    </div>
   );
   return (
     <>
@@ -179,54 +229,7 @@ export function MonitorTransport({
       )}
       <div className="monitor-transport">
         <MonitorTimeControls />
-        <div className="monitor-transport-end">
-          <label className="monitor-preview-control" title="Preview quality">
-            <MonitorIcon />
-            <select
-              aria-label="Preview quality"
-              value={previewQuality}
-              onChange={(event) => setPreviewQuality(event.target.value as PreviewQuality)}
-            >
-              {(['auto', 'full', 'half', 'quarter'] as const).map((quality) => {
-                return (
-                  <option
-                    key={quality}
-                    value={quality}
-                    title={
-                      quality === 'quarter'
-                        ? 'Quarter uses fewer pixels for speed, so the picture looks softer.'
-                        : undefined
-                    }
-                  >
-                    {previewQualityLabel(quality)}
-                  </option>
-                );
-              })}
-            </select>
-          </label>
-          <button
-            type="button"
-            className="monitor-transport-btn monitor-crop-toggle"
-            aria-label="Crop"
-            aria-pressed={cropMode}
-            disabled={!cropAvailable && !cropMode}
-            title={cropMode ? 'Leave crop mode (Esc)' : 'Crop the selected picture'}
-            onClick={onCropToggle}
-          >
-            <CropIcon />
-          </button>
-          <MonitorViewMenu options={viewOptions} onChange={onViewOptionsChange} />
-          {viewOptions.showPerformanceStats && (
-            <span
-              className="monitor-performance-readout"
-              aria-label={`Preview performance: ${performanceStats.fps} frames per second; ${performanceStats.droppedFrames} dropped frames`}
-              title="Rendered frame rate and dropped frames during playback"
-            >
-              {performanceStats.fps} FPS · {performanceStats.droppedFrames} dropped
-            </span>
-          )}
-          {zoomHeader ? createPortal(scaleButton, zoomHeader) : scaleButton}
-        </div>
+        {zoomHeader ? createPortal(transportEnd, zoomHeader) : transportEnd}
       </div>
     </>
   );

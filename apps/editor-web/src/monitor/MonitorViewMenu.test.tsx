@@ -237,6 +237,61 @@ describe('Monitor View menu', () => {
     expect(disconnect).toHaveBeenCalledTimes(1);
   });
 
+  it('opens below the header tools and clamps to the narrow viewport without stealing focus', () => {
+    vi.stubGlobal('innerWidth', 220);
+    vi.stubGlobal('innerHeight', 168);
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      if (this.classList.contains('monitor-header-scale')) return new DOMRect(90, 34, 128, 28);
+      if (this.classList.contains('monitor-view-trigger')) return new DOMRect(196, 36, 22, 22);
+      return new DOMRect();
+    });
+    mount(
+      <div className="monitor-header-scale">
+        <MonitorViewMenu options={DEFAULT_MONITOR_VIEW_OPTIONS} onChange={() => undefined} />
+      </div>,
+    );
+    const dialog = openMenu()!;
+    expect(dialog.parentElement).toBe(document.body);
+    expect(dialog.style.top).toBe('66px');
+    expect(dialog.style.bottom).toBe('');
+    expect(dialog.style.width).toBe('204px');
+    expect(dialog.style.left).toBe('8px');
+    expect(dialog.style.maxHeight).toBe('min(20rem, 94px)');
+    expect(document.activeElement).toBe(button('Title safe area'));
+    act(() => button('Grid').focus());
+
+    vi.stubGlobal('innerHeight', 138);
+    act(() => window.dispatchEvent(new Event('resize')));
+    expect(dialog.style.maxHeight).toBe('min(20rem, 64px)');
+    expect(document.activeElement).toBe(button('Grid'));
+  });
+
+  it('keeps the fullscreen fallback popup inside the fullscreen panel', () => {
+    mount(
+      <div className="monitor-panel">
+        <MonitorViewMenu options={DEFAULT_MONITOR_VIEW_OPTIONS} onChange={() => undefined} />
+      </div>,
+    );
+    const panel = container!.querySelector('.monitor-panel')!;
+    const trigger = panel.querySelector('[data-guide="View"]');
+    Object.defineProperty(document, 'fullscreenElement', { configurable: true, value: panel });
+    try {
+      const dialog = openMenu()!;
+      expect(dialog.parentElement).toBe(panel);
+      expect(dialog.style.top).toBe('');
+      expect(dialog.style.bottom).not.toBe('');
+      act(() =>
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })),
+      );
+      expect(dialog.isConnected).toBe(false);
+      expect(document.activeElement).toBe(trigger);
+    } finally {
+      Reflect.deleteProperty(document, 'fullscreenElement');
+    }
+  });
+
   it('disables Clear guides when there are none', () => {
     mount(<MonitorViewMenu options={DEFAULT_MONITOR_VIEW_OPTIONS} onChange={() => undefined} />);
     openMenu();

@@ -17,12 +17,14 @@ import { POPUP_IDS } from './popup-ids.js';
  */
 interface FormatHarnessProps {
   readonly showStats?: boolean;
+  readonly noHeader?: boolean;
   readonly onProxyPlaybackChange?: (enabled: boolean) => void;
   readonly onApplyCanvas?: () => void;
 }
 
 function FormatHarness({
   showStats = false,
+  noHeader = false,
   onProxyPlaybackChange,
   onApplyCanvas = () => undefined,
 }: FormatHarnessProps) {
@@ -78,7 +80,7 @@ function FormatHarness({
           />
         )}
       </div>
-      <span className="monitor-header-scale" ref={setZoomHeader} />
+      {!noHeader && <span className="monitor-header-scale" ref={setZoomHeader} />}
       <MonitorTransport {...props} />
     </>
   );
@@ -118,18 +120,40 @@ afterEach(() => {
   host = undefined;
 });
 
-it('moves the single scale trigger to the header and restores focus on Escape', () => {
-  const panel = mount();
+it('moves the tools to the header once and restores focus on Escape', () => {
+  const panel = mount(true);
+  const header = panel.querySelector('.monitor-header-scale')!;
+  const footer = panel.querySelector('.monitor-transport')!;
+  expect(header.querySelectorAll('.monitor-transport-end')).toHaveLength(1);
+  expect(panel.querySelectorAll('.monitor-transport-end')).toHaveLength(1);
+  expect(footer.querySelector('.monitor-transport-end')).toBeNull();
+  for (const selector of [
+    'select[aria-label="Preview quality"]',
+    'button[aria-label="Crop"]',
+    '.monitor-performance-readout',
+    'button[aria-label="Preview scale (Fit)"]',
+  ]) {
+    expect(header.querySelectorAll(selector)).toHaveLength(1);
+    expect(footer.querySelector(selector)).toBeNull();
+  }
+  expect(header.querySelector('.monitor-view-root')).not.toBeNull();
   const selector = 'button[aria-label="Preview scale (Fit)"]';
   const trigger = panel.querySelector<HTMLButtonElement>(`.monitor-header-scale ${selector}`)!;
   expect(panel.querySelectorAll(selector)).toHaveLength(1);
   act(() => trigger.click());
   expect(panel.querySelector('#monitor-zoom-drawer')).not.toBeNull();
+  expect(trigger.hasAttribute('data-guide')).toBe(false);
   act(() => {
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
   });
   expect(panel.querySelector('#monitor-zoom-drawer')).toBeNull();
   expect(document.activeElement).toBe(trigger);
+});
+
+it('keeps one tool group in the footer when the header is unavailable', () => {
+  const panel = mount(false, { noHeader: true });
+  expect(panel.querySelectorAll('.monitor-transport-end')).toHaveLength(1);
+  expect(panel.querySelector('.monitor-transport .monitor-transport-end')).not.toBeNull();
 });
 
 describe('Format popover opened from the header Format button', () => {

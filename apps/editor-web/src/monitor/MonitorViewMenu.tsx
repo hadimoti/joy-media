@@ -129,27 +129,37 @@ export function MonitorViewMenu({
   const triggerRef = useRef<HTMLButtonElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
   const [popoverStyle, setPopoverStyle] = useState<CSSProperties>();
+  const fullscreenHost = menu.open ? document.fullscreenElement : null;
 
   useLayoutEffect(() => {
     if (!menu.open) return;
     const trigger = triggerRef.current;
     if (trigger === null) return;
+    const header = trigger.closest('.monitor-header-scale');
     const panel = trigger.closest('.monitor-panel');
+    const anchor = header ?? panel;
     const updatePosition = () => {
       const bounds = trigger.getBoundingClientRect();
       const availableWidth = Math.max(0, window.innerWidth - 16);
       const width = Math.min(248, availableWidth);
+      const left = Math.max(8, Math.min(bounds.right - width, window.innerWidth - width - 8));
+      if (header !== null) {
+        const below = Math.max(bounds.bottom, header.getBoundingClientRect().bottom) + 4;
+        const top = Math.max(8, Math.min(below, window.innerHeight - 8));
+        const availableHeight = Math.max(0, window.innerHeight - top - 8);
+        setPopoverStyle({ left, top, width, maxHeight: `min(20rem, ${availableHeight}px)` });
+        return;
+      }
       const panelTop = Math.max(8, (panel?.getBoundingClientRect().top ?? 0) + 8);
       const availableHeight = Math.max(0, bounds.top - 4 - panelTop);
       setPopoverStyle({
-        left: Math.max(8, Math.min(bounds.right - width, window.innerWidth - width - 8)),
+        left,
         bottom: Math.max(8, window.innerHeight - bounds.top + 4),
         width,
         maxHeight: `min(20rem, ${availableHeight}px)`,
       });
     };
     updatePosition();
-    // A body portal avoids the dock and narrow transport's clipping boundaries.
     // Move focus once; resizing or switching an option must not steal it.
     dialogRef.current?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus({
       preventScroll: true,
@@ -157,7 +167,7 @@ export function MonitorViewMenu({
     const observer =
       typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(updatePosition);
     observer?.observe(trigger);
-    if (panel !== null) observer?.observe(panel);
+    if (anchor !== null) observer?.observe(anchor);
     window.addEventListener('resize', updatePosition);
     window.addEventListener('scroll', updatePosition, true);
     return () => {
@@ -299,7 +309,10 @@ export function MonitorViewMenu({
               ))}
             </div>
           </div>,
-          document.body,
+          // A body portal escapes the dock. In fullscreen, only the fullscreen host can show it.
+          fullscreenHost?.contains(triggerRef.current) && !fullscreenHost.contains(document.body)
+            ? fullscreenHost
+            : document.body,
         )}
     </div>
   );
