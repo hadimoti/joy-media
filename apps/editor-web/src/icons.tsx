@@ -22,6 +22,20 @@ function Svg({ children, size = 14 }: { readonly children: ReactNode; readonly s
   );
 }
 
+/** Grip for a draggable item. */
+export function GripIcon() {
+  return (
+    <Svg>
+      <circle cx="5" cy="4" r="0.7" fill="currentColor" stroke="none" />
+      <circle cx="11" cy="4" r="0.7" fill="currentColor" stroke="none" />
+      <circle cx="5" cy="8" r="0.7" fill="currentColor" stroke="none" />
+      <circle cx="11" cy="8" r="0.7" fill="currentColor" stroke="none" />
+      <circle cx="5" cy="12" r="0.7" fill="currentColor" stroke="none" />
+      <circle cx="11" cy="12" r="0.7" fill="currentColor" stroke="none" />
+    </Svg>
+  );
+}
+
 /** 24×24 PNG masked to currentColor (matches dockview panel tabs). */
 export function PngMaskIcon({ src, size = 14 }: { readonly src: string; readonly size?: number }) {
   return (

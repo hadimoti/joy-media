@@ -48,6 +48,7 @@ import {
   InterpBezierIcon,
   InterpEasedIcon,
   InterpHoldIcon,
+  GripIcon,
   InterpLinearIcon,
   SlidersIcon,
   TrashIcon,
@@ -1695,7 +1696,7 @@ export function EffectsSection({
                     }}
                     onDragEnd={() => setDraggedEffectId(null)}
                   >
-                    ⠿
+                    <GripIcon />
                   </button>
                   <span className="inspector-effect-label" title={effect.effectId}>
                     {label}
