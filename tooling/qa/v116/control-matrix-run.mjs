@@ -62,6 +62,7 @@ try {
   page.setDefaultTimeout(4_000);
   await page.addInitScript(() => {
     window.localStorage.setItem('joy-media-session-token', 'joy-media-e2e-token');
+    window.__joyControlDocument = window.crypto.randomUUID();
     window.__joyControlTrace = [];
     window.__joyWrapControl = (source, handler, callback) => {
       if (typeof callback !== 'function') return callback;
@@ -152,14 +153,19 @@ try {
       sourceRefs: registration.sourceRef ? [registration.sourceRef] : [],
     };
     run.expected.push(planned);
-    await page.evaluate(() => {
+    const documentId = await page.evaluate(() => {
       window.__joyControlTrace.length = 0;
+      return window.__joyControlDocument;
     });
     let observed;
     try {
       observed = await perform();
       assert.deepEqual(observed, expected);
-      const eventTrace = await page.evaluate(() => window.__joyControlTrace);
+      const eventTrace = await page.evaluate((expectedDocument) => {
+        if (window.__joyControlDocument !== expectedDocument)
+          throw new Error('Control document reloaded during the case');
+        return window.__joyControlTrace;
+      }, documentId);
       const witnesses = eventTrace.flatMap((entry) => {
         const row = staticRows.get(entry.source);
         if (!row?.handlers.includes(entry.handler)) return [];
@@ -188,10 +194,13 @@ try {
         elapsedMs: performance.now() - started,
       });
     } catch (error) {
+      const currentDocument = await page.evaluate(() => window.__joyControlDocument).catch(() => undefined);
+      const reloaded = currentDocument !== documentId;
       run.observations.push({
         id,
-        status: 'failed',
+        status: reloaded ? 'blocked' : 'failed',
         observed: observed ?? { error: error.message },
+        ...(reloaded ? { blockedReason: 'Control document reloaded during the case' } : {}),
         elapsedMs: performance.now() - started,
       });
       console.error(id, error.message.split('\n')[0]);
@@ -223,7 +232,7 @@ try {
   const monitor = page.locator('.monitor-panel');
   const stage = monitor.locator('[data-monitor-stage]');
   const scale = page.getByRole('button', { name: /^Preview scale \(/u });
-  const drawer = monitor.locator('#monitor-zoom-drawer');
+  const drawer = page.getByRole('dialog', { name: 'Preview scale', exact: true });
   const openScale = async () => {
     if (!(await drawer.isVisible())) await scale.click();
   };
@@ -1194,8 +1203,9 @@ try {
   console.log({
     executed: run.observations.length,
     failed: run.observations.filter(({ status }) => status === 'failed').length,
+    blocked: run.observations.filter(({ status }) => status === 'blocked').length,
   });
-  if (run.observations.some(({ status }) => status === 'failed')) process.exitCode = 1;
+  if (run.observations.some(({ status }) => status !== 'passed')) process.exitCode = 1;
 } finally {
   write('run', run);
   write('denied-origins', [...new Set(denied)].sort());
