@@ -275,6 +275,30 @@ describe('SQLite command head writer', () => {
         });
         const actor = { type: 'human', id: 'trim-test' } as const;
         const baseHead = store.readHead(PROJECT_ID)!;
+        if (kind === 'bound-text') {
+          const before = database.prepare('SELECT total_changes() AS n').get();
+          expect(() =>
+            store.commit({
+              projectId: PROJECT_ID,
+              expectedRevision: saved.resultingRevision,
+              requestKey: 'detach-and-extend',
+              policyDigest: 'fixture',
+              operationDigest: 'detach-and-extend',
+              bundle: {
+                ...input,
+                timeline: withClips(input.timeline, 'track-0', [
+                  { ...clip, durationUs: 4_000_000 },
+                ]),
+                visual: {
+                  ...input.visual,
+                  pluginData: { ...input.visual.pluginData, 'joy.clipObjects': {} },
+                },
+              },
+            }),
+          ).toThrow();
+          expect(store.readHead(PROJECT_ID)).toEqual(baseHead);
+          expect(database.prepare('SELECT total_changes() AS n').get()).toEqual(before);
+        }
         const extend = {
           ...envelope(saved.resultingRevision, actor),
           requestId: 'extend',

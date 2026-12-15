@@ -1,6 +1,14 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ProjectMediaResolver } from './project-media-resolver.js';
-import type { AssetRecordV1, JoyProjectV1, SpikeProject } from '@joy-media/project-schema';
+import {
+  createEmptyEditorProject,
+  createSpeedCurvePlacement,
+  resolveSpeedCurveEdit,
+  type AssetRecordV1,
+  type JoyProjectV1,
+  type SpikeProject,
+} from '@joy-media/project-schema';
+import { EditorSession } from './editor-session.js';
 import { applyTransaction, type CommandTransaction } from '@joy-media/commands';
 import {
   emptySpikeProject,
@@ -25,6 +33,11 @@ beforeEach(() => {
     mimeType,
     durationUs: 8 * SECOND_US,
   }));
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 const replacementFile = (bytes = encode('a different file'), mimeType = 'video/mp4'): File =>
@@ -503,6 +516,131 @@ describe('missing media host', () => {
     });
     expect(cache.stored.size).toBe(0);
   });
+
+  it.each(['browser cache', 'saved folder'] as const)(
+    'refuses a fitting replacement for a live authored speed source before writing to %s',
+    async (storageRoute) => {
+      const originalBytes = encode('authored speed original');
+      const original = {
+        ...(await recordFor('curve-source', originalBytes)),
+        descriptor: { mimeType: 'video/mp4', durationUs: 5 * SECOND_US },
+      };
+      const initial = createEmptyEditorProject({
+        projectId: 'native-project-id',
+        title: 'Speed source review',
+        now: '2026-12-01T00:00:00Z',
+        width: 320,
+        height: 180,
+        fps: 30,
+      });
+      const placement = createSpeedCurvePlacement(
+        {
+          version: 1,
+          preservePitch: false,
+          points: [
+            { at: 0, speed: 1, easing: 'hold' },
+            { at: 1, speed: 1, easing: 'hold' },
+          ],
+        },
+        { startUs: 0, endUs: SECOND_US, mediaDurationUs: 5 * SECOND_US, direction: 'forward' },
+        SECOND_US,
+      );
+      const sourceFrameRate = { num: 30, den: 1 };
+      const compiled = resolveSpeedCurveEdit(placement, { sourceFrameRate });
+      if (!compiled.ok) throw new Error(compiled.reason);
+      const clip = makeVideoClip('authored-clip', 0, SECOND_US, {
+        assetId: original.id,
+        sourceInUs: compiled.remap.keyframes[0]!.sourceTimeUs,
+        timeRemap: compiled.remap,
+        speedCurve: {
+          version: 1,
+          placement: compiled.placement,
+          effectiveSpeedScale: compiled.effectiveSpeedScale,
+          pitchMode: 'follow-rate',
+          assetId: original.id,
+          kind: 'video',
+          sha256: original.sha256!,
+          bytes: original.bytes!,
+          sourceFrameRate,
+        },
+      });
+      const timeline = withClips(initial.timeline, 'track-0', [clip]);
+      const values = new Map<string, string>();
+      const storage = {
+        getItem: (key: string) => values.get(key) ?? null,
+        setItem: vi.fn((key: string, value: string) => void values.set(key, value)),
+      };
+      const session = new EditorSession(storage, timeline, {
+        ...initial.visual,
+        assets: { [original.id]: original },
+      });
+      const cache = memoryCache([]);
+      const put = vi.spyOn(cache, 'put');
+      const preview = 'desktop.media.project.folder.preview';
+      const restore = 'desktop.media.project.folder.restore-original';
+      const replace = 'desktop.media.project.folder.import-replacement';
+      const invoke = vi.fn(async (channel: string, payload: Record<string, unknown>) => {
+        if (channel === restore) return { kind: 'restored', revision: 'revision-1' };
+        if (channel === replace)
+          return {
+            kind: 'imported',
+            revision: 'revision-1',
+            replacementId: payload.replacementId,
+            sha256: payload.sha256,
+            bytes: payload.bytes,
+          };
+        return {
+          kind: 'missing',
+          revision: 'revision-1',
+          sha256: original.sha256,
+          bytes: original.bytes,
+          mimeType: 'video/mp4',
+        };
+      });
+      if (storageRoute === 'saved folder')
+        vi.stubGlobal('window', {
+          location: { origin: 'joy-media-app://renderer' },
+          joyDesktop: { channels: [preview, restore, replace], invoke },
+        });
+      const host = createMissingMediaHost(session, async () => cache);
+      const [entry] = await host.list();
+      expect(entry).toBeDefined();
+      if (storageRoute === 'saved folder')
+        expect(entry!.folderExactRestoreRevision).toBe('revision-1');
+
+      const before = {
+        revision: session.projectRevisionId,
+        visual: session.visualProject,
+        timeline: session.timelineProject,
+        history: session.historyEntries,
+        journal: [...values],
+      };
+      storage.setItem.mockClear();
+      vi.mocked(describeMedia).mockClear();
+      const different = replacementFile();
+      const readDifferent = vi.spyOn(different, 'arrayBuffer');
+      expect(await host.useDifferentFile(entry!, different)).toEqual({
+        ok: false,
+        reason: 'authored-speed-source',
+      });
+      expect(vi.mocked(describeMedia)).not.toHaveBeenCalled();
+      expect(readDifferent).not.toHaveBeenCalled();
+      expect(put).not.toHaveBeenCalled();
+      expect(invoke.mock.calls.some(([channel]) => channel === replace)).toBe(false);
+
+      if (storageRoute === 'saved folder') {
+        expect(await host.relink(entry!, replacementFile(originalBytes))).toEqual({ ok: true });
+        expect(invoke.mock.calls.some(([channel]) => channel === restore)).toBe(true);
+      }
+      expect(session.projectRevisionId).toBe(before.revision);
+      expect(session.visualProject).toBe(before.visual);
+      expect(session.timelineProject).toBe(before.timeline);
+      expect(session.historyEntries).toEqual(before.history);
+      expect([...values]).toEqual(before.journal);
+      expect(storage.setItem).not.toHaveBeenCalled();
+      expect(cache.stored.size).toBe(0);
+    },
+  );
 
   it('use-different-file adds a replacement asset, repoints the clips, and keeps the original intact', async () => {
     const originalBytes = encode('original clip');

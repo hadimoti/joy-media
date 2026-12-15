@@ -56,6 +56,17 @@ import {
 } from './asset-uses.js';
 import type { ExportAudioClipSources } from './export-missing-media.js';
 
+function hasAuthoredSpeedSource(timeline: SpikeProject, assetId: string): boolean {
+  return Object.values(timeline.compositions).some((composition) =>
+    composition.tracks.some((track) =>
+      track.clips.some(
+        (clip) =>
+          clip.kind === 'video' && clip.assetId === assetId && clip.speedCurve !== undefined,
+      ),
+    ),
+  );
+}
+
 /** Reads only the live documents and the descriptor measured for the chosen file. */
 function fitsReplacementSource(
   timelineProject: SpikeProject,
@@ -147,6 +158,8 @@ export type UseDifferentFileRefusal =
   | 'intrinsic-text-conflict'
   /** A use cannot show an asset of this kind (an image object on a video asset, say). */
   | 'kind-conflict'
+  /** Saved curve metadata is bound to the exact original and cannot survive repointing. */
+  | 'authored-speed-source'
   /** A replacement cannot cover the sampled range of a repointed timed use. */
   | 'source-boundary'
   /** The project, the session or this entry changed while the file was hashed or stored. */
@@ -605,6 +618,8 @@ export function createMissingMediaHost(
     if (folder && file.size > folderReplacementLimit())
       return { ok: false, reason: 'folder-replacement-too-large' };
     if (!stillCurrent(fence, entry)) return { ok: false, reason: 'stale' };
+    if (hasAuthoredSpeedSource(session.timelineProject, entry.assetId))
+      return { ok: false, reason: 'authored-speed-source' };
     if (
       usesFor(entry.assetId).length === 0 &&
       unsupportedUseLabels(
@@ -642,18 +657,23 @@ export function createMissingMediaHost(
       return { ok: false, reason: 'folder-replacement-same-original' };
     let checkedTimeline = session.timelineProject;
     let checkedVisual = session.visualProject;
-    let fits = fitsReplacementSource(checkedTimeline, checkedVisual, entry.record, record);
-    const sourceFits = () => {
+    const checkSource = (): UseDifferentFileRefusal | undefined => {
+      if (hasAuthoredSpeedSource(checkedTimeline, entry.assetId)) return 'authored-speed-source';
+      if (!fitsReplacementSource(checkedTimeline, checkedVisual, entry.record, record))
+        return 'source-boundary';
+    };
+    let refusal = checkSource();
+    const sourceRefusal = () => {
       const timeline = session.timelineProject;
       const visual = session.visualProject;
       if (timeline !== checkedTimeline || visual !== checkedVisual) {
         checkedTimeline = timeline;
         checkedVisual = visual;
-        fits = fitsReplacementSource(timeline, visual, entry.record, record);
+        refusal = checkSource();
       }
-      return fits;
+      return refusal;
     };
-    if (!fits) return { ok: false, reason: 'source-boundary' };
+    if (refusal !== undefined) return { ok: false, reason: refusal };
     let store: RelinkCache | undefined;
     let cleanupWarning = false;
     if (folder) {
@@ -663,7 +683,7 @@ export function createMissingMediaHost(
         entry.folderExactRestoreRevision!,
         record,
         file,
-        () => stillCurrent(fence, entry) && sourceFits(),
+        () => stillCurrent(fence, entry) && sourceRefusal() === undefined,
         controls,
         typeof entry.record.bytes === 'number' && entry.record.bytes > MAX_RESTORE_BYTES,
       );
@@ -680,7 +700,8 @@ export function createMissingMediaHost(
       }
       if (controls?.signal?.aborted) return { ok: false, reason: 'cancelled' };
       if (!stillCurrent(fence, entry)) return { ok: false, reason: 'stale' };
-      if (!sourceFits()) return { ok: false, reason: 'source-boundary' };
+      const currentRefusal = sourceRefusal();
+      if (currentRefusal !== undefined) return { ok: false, reason: currentRefusal };
       const descriptor = {
         assetId: replacementId,
         sha256: record.sha256!,
@@ -712,7 +733,7 @@ export function createMissingMediaHost(
     }
     // The folder retains verified owned bytes even if the edit is abandoned; history may
     // refer to these later. Never delete durable originals as a renderer-side rollback.
-    if (!stillCurrent(fence, entry) || !sourceFits()) {
+    if (!stillCurrent(fence, entry) || sourceRefusal() !== undefined) {
       if (store !== undefined) await rollBack(store, replacementId);
       return {
         ok: false,

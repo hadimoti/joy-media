@@ -762,6 +762,8 @@ function refusalText(
       return `${name} was not used: this media ID is also used by a text title. Nothing was changed.`;
     case 'kind-conflict':
       return `${name} was not used: ${uses.join(', ')} cannot show media of this kind. Nothing was changed.`;
+    case 'authored-speed-source':
+      return 'A speed curve uses this original. Restore the exact original or remove the curve before choosing a different file.';
     case 'source-boundary':
       return `The existing edit needs a source range that ${name} could not verify. Nothing was changed.`;
     case 'stale-entry':

@@ -309,6 +309,10 @@ export function findSavedMediaOverrun(
     before.visual !== undefined && 'schemaVersion' in before.visual
       ? savedTrimSourceAuthority(before.visual, before.timeline)
       : undefined;
+  const afterAuthority =
+    after.visual !== undefined && 'schemaVersion' in after.visual
+      ? savedTrimSourceAuthority(after.visual, after.timeline)
+      : undefined;
   const afterMasks =
     after.visual === before.visual
       ? beforeMasks
@@ -407,7 +411,9 @@ export function findSavedMediaOverrun(
                 beforeAuthority?.(
                   { compositionId, trackId: priorPlacement.trackId, clipId: clip.id },
                   prior,
-                ) !== 'authored')
+                ) !== 'authored' ||
+                afterAuthority?.({ compositionId, trackId: track.id, clipId: clip.id }, clip) !==
+                  'authored')
             )
               return { compositionId, clipId: clip.id };
           }

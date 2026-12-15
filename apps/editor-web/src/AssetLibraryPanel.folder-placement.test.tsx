@@ -2988,14 +2988,18 @@ describe('AssetLibraryPanel folder-bound .joyproj placement & drag-and-drop', ()
     'authored-initial',
     'mask-identity',
     'mask-generation',
+    'original-generation',
     'replacement-generation',
     'project-switch',
+    'project-switch-during-attachment',
     'resolved-replacement-generation',
   ] as const)(
     'refuses delayed Alt+Replace when target %s changes at the same range',
     async (change) => {
-      const projectSwitch = change === 'project-switch';
+      const projectSwitch =
+        change === 'project-switch' || change === 'project-switch-during-attachment';
       const resolvedGeneration = change === 'resolved-replacement-generation';
+      const resolvedPending = resolvedGeneration || change === 'project-switch-during-attachment';
       let ownerIsCurrent = true;
       let releaseImport: (() => void) | undefined;
       let releaseAttachment: (() => void) | undefined;
@@ -3013,7 +3017,7 @@ describe('AssetLibraryPanel folder-bound .joyproj placement & drag-and-drop', ()
                 },
               ]
             : [PRIMARY_BADGE, PRIMARY_POSTER],
-        ...(resolvedGeneration
+        ...(resolvedPending
           ? {}
           : {
               beforeFinalizeImport: () =>
@@ -3107,9 +3111,24 @@ describe('AssetLibraryPanel folder-bound .joyproj placement & drag-and-drop', ()
             },
           },
         });
+      if (change === 'original-generation')
+        setup.session.replaceVisualProject({
+          ...setup.session.visualProject,
+          assets: {
+            'orig-asset': {
+              id: 'orig-asset',
+              kind: 'video',
+              displayName: 'Original',
+              sha256: 'a'.repeat(64),
+              bytes: 42,
+              descriptor: { mimeType: 'video/mp4', durationUs: 10 * SECOND_US },
+            },
+          },
+        });
       const generationCase =
         change === 'mask-identity' ||
         change === 'mask-generation' ||
+        change === 'original-generation' ||
         change === 'replacement-generation' ||
         resolvedGeneration;
       if (change === 'mask-identity' || change === 'mask-generation') {
@@ -3140,7 +3159,12 @@ describe('AssetLibraryPanel folder-bound .joyproj placement & drag-and-drop', ()
         });
       }
       const scope = setup.session.timelineMediaCacheScope;
-      const generationId = change === 'replacement-generation' ? PRIMARY_BADGE.id : 'mask';
+      const generationId =
+        change === 'replacement-generation'
+          ? PRIMARY_BADGE.id
+          : change === 'original-generation'
+            ? 'orig-asset'
+            : 'mask';
       const initialGenerationKey =
         generationCase && !resolvedGeneration ? scope.assetKey(generationId) : undefined;
       const placement = vi.spyOn(setup, 'dispatchMediaPlacement');
@@ -3202,7 +3226,7 @@ describe('AssetLibraryPanel folder-bound .joyproj placement & drag-and-drop', ()
                     ...(commitInQueue !== undefined && (projectSwitch || resolvedGeneration)
                       ? {
                           commitInQueue: async (resolution) => {
-                            if (!resolvedGeneration || resolution.kind !== 'resolved') {
+                            if (!resolvedPending || resolution.kind !== 'resolved') {
                               await commitInQueue(resolution);
                               return;
                             }
@@ -3298,7 +3322,7 @@ describe('AssetLibraryPanel folder-bound .joyproj placement & drag-and-drop', ()
         return;
       }
 
-      if (resolvedGeneration) {
+      if (resolvedPending) {
         expect(releaseAttachment).toBeTypeOf('function');
         expect(resolvedId).toBe(`folder-import-${'0'.repeat(31)}1`);
         expect(resolvedId).not.toBe(PRIMARY_BADGE.id);
@@ -3372,8 +3396,12 @@ describe('AssetLibraryPanel folder-bound .joyproj placement & drag-and-drop', ()
           ...visual,
           assets: { ...visual.assets, mask: { ...visual.assets.mask!, sha256: 'c'.repeat(64) } },
         });
-      } else if (change === 'mask-generation' || change === 'replacement-generation') {
-        scope.invalidateAsset(generationId);
+      } else if (
+        change === 'mask-generation' ||
+        change === 'replacement-generation' ||
+        change === 'original-generation'
+      ) {
+        await act(async () => scope.invalidateAsset(generationId));
       }
       if (generationCase && !resolvedGeneration)
         expect(scope.assetKey(generationId)).not.toBe(initialGenerationKey);
@@ -3430,9 +3458,9 @@ describe('AssetLibraryPanel folder-bound .joyproj placement & drag-and-drop', ()
       const nextRevision = next?.session.projectRevisionId;
       const nextHistory = next?.session.historyEntries;
       await act(async () => {
-        if (resolvedGeneration) releaseAttachment?.();
+        if (resolvedPending) releaseAttachment?.();
         else releaseImport?.();
-        if (projectSwitch || resolvedGeneration) await pointerDrop;
+        await pointerDrop;
         await flushAsync();
       });
       if (projectSwitch || resolvedGeneration) {
@@ -3451,6 +3479,7 @@ describe('AssetLibraryPanel folder-bound .joyproj placement & drag-and-drop', ()
           expect(
             next.session.timelineProject.compositions[base.rootCompositionId]!.tracks[0]!.name,
           ).toBe('New project edit');
+          if (resolvedPending) expect(rollbackAttachment).toHaveBeenCalled();
         } else {
           expect(rollbackAttachment).toHaveBeenCalled();
         }
@@ -3481,7 +3510,7 @@ describe('AssetLibraryPanel folder-bound .joyproj placement & drag-and-drop', ()
         expect(live).toMatchObject({ id: 'target-clip', assetId: 'newer-user-asset' });
       if (change === 'timeRemap')
         expect(live).toMatchObject({ id: 'target-clip', assetId: 'orig-asset', timeRemap });
-      if (generationCase) {
+      if (generationCase || change === 'selection' || change === 'selection-away-and-back') {
         expect(setup.session.timelineProject).toStrictEqual(beforeTimeline);
         expect(setup.session.visualProject).toStrictEqual(beforeVisual);
         expect(setup.session.projectRevisionId).toBe(beforeRevision);
