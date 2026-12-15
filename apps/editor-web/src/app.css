@@ -112,6 +112,10 @@ textarea:focus:not(:focus-visible:not([data-joy-pointer-focus])) {
   --timeline-gutter-bg: color-mix(in srgb, var(--joy-bg-panel) 45%, var(--joy-bg-inset));
   --timeline-lane-bg: color-mix(in srgb, var(--joy-bg-inset) 92%, var(--joy-bg-deep));
 }
+/* Empty workspace and untinted lanes match the surrounding panel body. */
+.timeline-panel {
+  --timeline-lane-bg: var(--joy-bg-panel);
+}
 
 /* Persian explainer/guidance copy stays centered and layout-neutral. Titles,
    controls, ids, filenames, and timeline chrome keep their existing direction. */
