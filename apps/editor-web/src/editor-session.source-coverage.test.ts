@@ -1,4 +1,4 @@
-import { type CommandTransaction } from '@joy-media/commands';
+import { repointClipsTransaction, type CommandTransaction } from '@joy-media/commands';
 import type { AssetRecordV1, SpikeProject, VideoClip } from '@joy-media/project-schema';
 import { emptySpikeProject, makeVideoClip, withClips } from '@joy-media/test-fixtures';
 import { describe, expect, it, vi } from 'vitest';
@@ -67,6 +67,70 @@ function trimEnd(newEndUs: number): CommandTransaction {
 }
 
 describe('paired editor source coverage', () => {
+  it.each(['missing-record', 'folder-different-file-no-duration'] as const)(
+    'refuses a timed repoint with no proven coverage (%s)',
+    (route) => {
+      const clip = clipWithDuration(4_000_000);
+      const { session, expectAtomicRejection } = fixture(clip);
+      session.dispatchTimeline(trimEnd(3_000_000));
+      session.undo();
+      expect(session.canRedo).toBe(true);
+      const newId = 'different-file';
+      const transaction = repointClipsTransaction(
+        session.timelineProject,
+        asset.id,
+        newId,
+        'Relink',
+      );
+      const replacement: AssetRecordV1 = {
+        id: newId,
+        kind: 'video',
+        displayName: 'Different file',
+        sha256: 'b'.repeat(64),
+        bytes: 3,
+        descriptor: { mimeType: 'video/mp4' },
+      };
+      expectAtomicRejection(() => {
+        if (route === 'missing-record') {
+          session.dispatchTimeline(transaction);
+          return;
+        }
+        session.dispatchCompound(transaction.label, {
+          timeline: transaction,
+          document: {
+            ...session.visualProject,
+            assets: { ...session.visualProject.assets, [newId]: replacement },
+          },
+        });
+      });
+    },
+  );
+
+  it('refuses a remap that adds unproved samples when a same-source duration is unknown', () => {
+    const { descriptor, ...identity } = asset;
+    const { session, expectAtomicRejection } = fixture(clipWithDuration(4_000_000), {
+      ...identity,
+      descriptor: { mimeType: descriptor!.mimeType },
+    });
+    expectAtomicRejection(() =>
+      session.dispatchTimeline({
+        label: 'Remap to unverified sample',
+        commands: [
+          {
+            type: 'timeline.setTimeRemap',
+            payload: {
+              ...target,
+              timeRemap: {
+                version: 2,
+                direction: 'forward',
+                keyframes: [{ timeUs: 0, sourceTimeUs: 7_000_000, interpolation: 'hold' }],
+              },
+            },
+          },
+        ],
+      }),
+    );
+  });
   it.each(['replaceVisualProject', 'synchronizeVisualProject'] as const)(
     'refuses a metadata shrink that worsens an old overrun through %s',
     (method) => {

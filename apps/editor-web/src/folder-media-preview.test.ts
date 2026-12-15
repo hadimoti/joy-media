@@ -8,12 +8,20 @@ import {
 } from './folder-media-preview.js';
 import { ProjectMediaResolver } from './project-media-resolver.js';
 import { deriveMissingMedia } from './missing-media.js';
+import { describeMedia } from './media-import.js';
 import { createMissingMediaHost } from './missing-media-host.js';
 import { createEmptyEditorProject } from '@joy-media/project-schema';
 import { withoutLibraryServedEntries } from './library-media-available.js';
 import { integrityClaims } from './media-identity.js';
 import { preflightExportClipSources, runExportPreloadStage } from './export-preload.js';
 import { prepareExportStickerImageCache } from './sticker-image-cache.js';
+
+vi.mock('./media-import.js', () => ({
+  describeMedia: vi.fn(async (_file: File, _kind: string, mimeType: string) => ({
+    mimeType,
+    durationUs: 2_000_000,
+  })),
+}));
 
 const bytes = new TextEncoder().encode('verified saved original');
 const sha256 = createHash('sha256').update(bytes).digest('hex');
@@ -1167,7 +1175,16 @@ describe('folder preview consumers', () => {
     });
     const host = createMissingMediaHost(session, async () => ({ get, put }));
     const [entry] = await host.list();
-    const result = await host.useDifferentFile(entry!, new Blob([newBytes], { type: 'audio/wav' }));
+    const file = new File([newBytes], 'replacement.wav', { type: 'audio/wav' });
+    vi.mocked(describeMedia).mockResolvedValueOnce({ mimeType: 'audio/wav', durationUs: 999_999 });
+    expect(await host.useDifferentFile(entry!, file)).toEqual({
+      ok: false,
+      reason: 'source-boundary',
+    });
+    expect(invoke.mock.calls.some(([name]) => name === replacementChannel)).toBe(false);
+    expect(session.dispatchCompound).not.toHaveBeenCalled();
+
+    const result = await host.useDifferentFile(entry!, file);
     expect(result.ok).toBe(true);
     if (!result.ok) throw new Error(result.reason);
     expect(result.replacementId).toMatch(/^folder-replacement-[a-f0-9]{16}$/);
@@ -1180,6 +1197,7 @@ describe('folder preview consumers', () => {
     expect(change.document.assets[result.replacementId]).toMatchObject({
       sha256: digest,
       bytes: newBytes.length,
+      descriptor: { mimeType: 'audio/wav', durationUs: 2_000_000 },
     });
     expect(change.timeline).toBeDefined();
     expect(get).not.toHaveBeenCalled();
@@ -1232,7 +1250,7 @@ describe('folder preview consumers', () => {
     };
     const get = vi.fn(async () => undefined),
       put = vi.fn(async () => {});
-    const file = new Blob(['different original'], { type: 'audio/wav' }),
+    const file = new File(['different original'], 'replacement.wav', { type: 'audio/wav' }),
       digest = createHash('sha256').update('different original').digest('hex');
     const replacementChannel = 'desktop.media.project.folder.replacement-stream',
       token = 'a'.repeat(48);

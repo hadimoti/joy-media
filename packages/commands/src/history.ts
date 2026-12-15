@@ -99,6 +99,7 @@ export function applyTransaction(
   transaction: CommandTransaction,
   trimMediaAssets?: TrimMediaAssets,
   authority?: TrimSourceAuthority,
+  finalAssets: TrimMediaAssets | undefined = trimMediaAssets,
 ): TransactionResult {
   if (transaction.commands.length === 0) {
     throw new CommandError('COMMAND_VALIDATION_EMPTY_TRANSACTION', 'a transaction needs commands');
@@ -132,7 +133,7 @@ export function applyTransaction(
     current !== project &&
     findSavedMediaOverrun(
       { timeline: project, assets: trimMediaAssets },
-      { timeline: current, assets: trimMediaAssets },
+      { timeline: current, assets: finalAssets ?? trimMediaAssets },
     )
   )
     throw new CommandError(

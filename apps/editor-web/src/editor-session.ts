@@ -905,9 +905,11 @@ export class EditorSession {
               this.#trimMissingAssets,
               timelineBefore,
             ),
+            parts.document?.assets,
           ).project;
     if (
       parts.document !== undefined &&
+      timelineAfter === timelineBefore &&
       findSavedMediaOverrun(
         { timeline: timelineBefore, assets: assetsBefore },
         { timeline: timelineAfter, assets: parts.document.assets },

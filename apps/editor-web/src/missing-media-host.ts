@@ -1,8 +1,10 @@
-import type {
-  AssetRecordV1,
-  JoyProjectV1,
-  SpikeProject,
-  WorkflowGraphV2,
+import {
+  sourceTimeAtVideoClipTime,
+  type AssetRecordV1,
+  type JoyProjectV1,
+  type SpikeProject,
+  type VideoClip,
+  type WorkflowGraphV2,
 } from '@joy-media/project-schema';
 import type { ArtifactStore, CommandTransaction } from '@joy-media/commands';
 import { withoutLibraryServedEntries } from './library-media-available.js';
@@ -36,7 +38,6 @@ import {
   type RelinkCache,
   type ReplacementVerdict,
 } from './media-relink.js';
-import { assetMediaMimeType } from './asset-mime-type.js';
 import {
   buildReplacementAsset,
   repointClipsTransaction,
@@ -53,6 +54,61 @@ import {
   type AssetUse,
 } from './asset-uses.js';
 import type { ExportAudioClipSources } from './export-missing-media.js';
+
+/** Reads only the live documents and the descriptor measured for the chosen file. */
+function fitsReplacementSource(
+  timelineProject: SpikeProject,
+  visualProject: JoyProjectV1,
+  original: AssetRecordV1,
+  replacement: AssetRecordV1,
+): boolean {
+  if (replacement.kind !== 'video' && replacement.kind !== 'audio') return true;
+  if (
+    replacement.sha256 === original.sha256 &&
+    (original.bytes === undefined || original.bytes === replacement.bytes)
+  )
+    return true;
+
+  const duration = replacement.descriptor?.durationUs;
+  if (duration === undefined || !Number.isSafeInteger(duration) || duration <= 0) return false;
+  const fits = (clip: VideoClip) => {
+    const first = sourceTimeAtVideoClipTime(clip, clip.startUs);
+    const last = sourceTimeAtVideoClipTime(clip, clip.startUs + clip.durationUs - 1);
+    return Math.min(first, last) >= 0 && Math.max(first, last) < duration;
+  };
+  const namesOriginal = (clip: VideoClip) =>
+    clip.assetId === original.id ||
+    visualProject.audio?.clips[clip.id]?.sourceAssetId === original.id;
+
+  for (const composition of Object.values(timelineProject.compositions))
+    for (const track of composition.tracks)
+      for (const clip of track.clips)
+        if (clip.kind === 'video' && namesOriginal(clip) && !fits(clip)) return false;
+
+  // Prefer the live Spike range, which retains remaps omitted from V1.
+  const coveredInSpike = (compositionId: string, trackId: string, clipId: string) =>
+    timelineProject.compositions[compositionId]?.tracks
+      .find((track) => track.id === trackId)
+      ?.clips.some((clip) => clip.kind === 'video' && clip.id === clipId && namesOriginal(clip));
+  for (const [compositionId, composition] of Object.entries(visualProject.compositions ?? {}))
+    for (const track of composition.tracks)
+      for (const clip of track.clips)
+        if (
+          clip.kind === 'video' &&
+          namesOriginal(clip) &&
+          !coveredInSpike(compositionId, track.id, clip.id) &&
+          !fits(clip)
+        )
+          return false;
+
+  for (const item of visualProject.universalTimeline?.items ?? []) {
+    if (item.source.kind !== 'asset' || item.source.id !== original.id) continue;
+    if (coveredInSpike(item.compositionId, item.trackId, item.id)) continue;
+    const sourceIn = item.sourceInUs ?? 0;
+    if (sourceIn < 0 || sourceIn + item.durationUs > duration) return false;
+  }
+  return true;
+}
 
 /** The editor session surface that missing-media operations need. */
 export interface MissingMediaSession {
@@ -90,6 +146,8 @@ export type UseDifferentFileRefusal =
   | 'intrinsic-text-conflict'
   /** A use cannot show an asset of this kind (an image object on a video asset, say). */
   | 'kind-conflict'
+  /** A replacement cannot cover the sampled range of a repointed timed use. */
+  | 'source-boundary'
   /** The project, the session or this entry changed while the file was hashed or stored. */
   | 'stale'
   /**
@@ -573,26 +631,38 @@ export function createMissingMediaHost(
     let record: AssetRecordV1;
     try {
       record = await buildReplacementAsset(entry.record, replacementId, file, controls?.signal);
-      // Different source bytes must not inherit the old source's dimensions, duration or animation.
-      if (folder) record = { ...record, descriptor: { mimeType: record.descriptor!.mimeType } };
     } catch {
       return { ok: false, reason: controls?.signal?.aborted ? 'cancelled' : 'read-failed' };
     }
     if (controls?.signal?.aborted) return { ok: false, reason: 'cancelled' };
-    // Fence 1: after hashing. Nothing has been written yet.
+    // Hashing and metadata probing can outlast the original row.
     if (!stillCurrent(fence, entry)) return { ok: false, reason: 'stale' };
+    if (folder && record.sha256 === entry.record.sha256)
+      return { ok: false, reason: 'folder-replacement-same-original' };
+    let checkedTimeline = session.timelineProject;
+    let checkedVisual = session.visualProject;
+    let fits = fitsReplacementSource(checkedTimeline, checkedVisual, entry.record, record);
+    const sourceFits = () => {
+      const timeline = session.timelineProject;
+      const visual = session.visualProject;
+      if (timeline !== checkedTimeline || visual !== checkedVisual) {
+        checkedTimeline = timeline;
+        checkedVisual = visual;
+        fits = fitsReplacementSource(timeline, visual, entry.record, record);
+      }
+      return fits;
+    };
+    if (!fits) return { ok: false, reason: 'source-boundary' };
     let store: RelinkCache | undefined;
     let cleanupWarning = false;
     if (folder) {
-      if (record.sha256 === entry.record.sha256)
-        return { ok: false, reason: 'folder-replacement-same-original' };
       const result = await importFolderReplacement(
         session.visualProject.id,
         entry.assetId,
         entry.folderExactRestoreRevision!,
         record,
         file,
-        () => stillCurrent(fence, entry),
+        () => stillCurrent(fence, entry) && sourceFits(),
         controls,
         typeof entry.record.bytes === 'number' && entry.record.bytes > MAX_RESTORE_BYTES,
       );
@@ -607,14 +677,14 @@ export function createMissingMediaHost(
       } catch {
         return { ok: false, reason: 'write-failed' };
       }
+      if (controls?.signal?.aborted) return { ok: false, reason: 'cancelled' };
+      if (!stillCurrent(fence, entry)) return { ok: false, reason: 'stale' };
+      if (!sourceFits()) return { ok: false, reason: 'source-boundary' };
       const descriptor = {
         assetId: replacementId,
         sha256: record.sha256!,
         bytes: record.bytes!,
-        mimeType: assetMediaMimeType(entry.record.kind, [
-          file.type,
-          entry.record.descriptor?.mimeType,
-        ]),
+        mimeType: record.descriptor!.mimeType,
       };
       if (store.putIfAbsent !== undefined) {
         // Under the cross-window lock; a failed write removes its own partial file.
@@ -641,7 +711,7 @@ export function createMissingMediaHost(
     }
     // The folder retains verified owned bytes even if the edit is abandoned; history may
     // refer to these later. Never delete durable originals as a renderer-side rollback.
-    if (!stillCurrent(fence, entry)) {
+    if (!stillCurrent(fence, entry) || !sourceFits()) {
       if (store !== undefined) await rollBack(store, replacementId);
       return {
         ok: false,
@@ -842,7 +912,11 @@ export function createMissingMediaHost(
         file,
       );
       if (!verdict.ok) throw new Error('The shipped sample file is not the file this app shipped.');
-      return replaceWithFile(entry, new Blob([file], { type: sample.mimeType }), fence);
+      const chosen =
+        typeof File === 'undefined'
+          ? new Blob([file], { type: sample.mimeType })
+          : new File([file], entry.record.displayName, { type: sample.mimeType });
+      return replaceWithFile(entry, chosen, fence);
     },
 
     async useCachedFile(entry) {
@@ -859,7 +933,11 @@ export function createMissingMediaHost(
         return { ok: false, reason: 'read-failed' };
       }
       if (stored === undefined) return { ok: false, reason: 'no-file' };
-      return replaceWithFile(entry, stored, fence);
+      const chosen =
+        typeof File === 'undefined' || stored instanceof File
+          ? stored
+          : new File([stored], entry.record.displayName, { type: stored.type });
+      return replaceWithFile(entry, chosen, fence);
     },
 
     async matchFiles(files, signal) {

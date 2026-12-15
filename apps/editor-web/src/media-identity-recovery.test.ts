@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AssetRecordV1, JoyProjectV1, SpikeProject } from '@joy-media/project-schema';
+import { describeMedia } from './media-import.js';
 import { EditorSession } from './editor-session.js';
 import { INITIAL_EDITOR_PROJECT } from './editor-project.js';
 import {
@@ -104,6 +105,17 @@ function realCache() {
 // ---------------------------------------------------------------------------------------------
 // Fixtures: the shipped sample files themselves, sessions over in-memory storage.
 // ---------------------------------------------------------------------------------------------
+
+vi.mock('./media-import.js', () => ({ describeMedia: vi.fn() }));
+
+beforeEach(() => {
+  vi.mocked(describeMedia).mockImplementation(async (_file, _kind, mimeType) => ({
+    mimeType,
+    durationUs: 120_000_000,
+  }));
+});
+
+const replacementFile = (blob: Blob) => new File([blob], 'replacement', { type: blob.type });
 
 const shippedBytes = (assetId: string): Blob => {
   const sample = SHIPPED_SAMPLES.get(assetId)!;
@@ -905,7 +917,7 @@ describe('concurrent writers on one id never replace a stored file', () => {
     const [copied, relinked, overridden] = await Promise.all([
       registerSampleMedia(['asset-intro'], { cache, fetchFile: fetchShipped }),
       host.relink(entry, shippedBytes('asset-intro')),
-      host.useDifferentFile(entry, other),
+      host.useDifferentFile(entry, replacementFile(other)),
     ]);
     expect(relinked).toEqual({ ok: true });
     expect(copied.length).toBeLessThanOrEqual(1);
@@ -1585,7 +1597,7 @@ describe('recovery re-checks the session, project and entry after hashing and af
       const gated = gatedBlob(new Blob(['synthetic video'], { type: 'video/mp4' }));
       const pending = host.useDifferentFile(
         row,
-        phase === 'hash' ? gated.file : new Blob(['video']),
+        phase === 'hash' ? gated.file : replacementFile(new Blob(['video'])),
       );
       if (phase === 'hash') await gated.started;
       else await watched.written;
@@ -1666,7 +1678,7 @@ describe('recovery re-checks the session, project and entry after hashing and af
     const { cache, files } = realCache();
     const host = hostFor(session, cache);
     const entry = (await host.list()).find((candidate) => candidate.assetId === 'asset-intro')!;
-    const gated = gatedBlob(shippedBytes('asset-intro'));
+    const gated = gatedBlob(replacementFile(shippedBytes('asset-intro')));
     const pending = host.useDifferentFile(entry, gated.file);
     await gated.started;
     host.retire();
@@ -1683,7 +1695,7 @@ describe('recovery re-checks the session, project and entry after hashing and af
     const { cache } = realCache();
     const host = hostFor(session, cache);
     const entry = (await host.list()).find((candidate) => candidate.assetId === 'asset-intro')!;
-    const gated = gatedBlob(shippedBytes('asset-intro'));
+    const gated = gatedBlob(replacementFile(shippedBytes('asset-intro')));
     const pending = host.useDifferentFile(entry, gated.file);
     await gated.started;
     session.replaceVisualProject({ ...session.visualProject, title: 'Retitled' });
@@ -1847,7 +1859,10 @@ describe('the list finds every use recovery re-points, and checks the kind again
     const host = hostFor(session, cache);
     const entry = (await host.list()).find((candidate) => candidate.assetId === 'v-only')!;
     expect(entry.uses).toEqual(['visual-composition-clip:v-only-clip']);
-    const outcome = await host.useDifferentFile(entry, new Blob(['v'], { type: 'video/mp4' }));
+    const outcome = await host.useDifferentFile(
+      entry,
+      replacementFile(new Blob(['v'], { type: 'video/mp4' })),
+    );
     if (!outcome.ok) throw new Error(outcome.reason);
     expect(outcome.repointed).toEqual(['visual-composition-clip:v-only-clip']);
     expect(usesOf(session, outcome.replacementId)).toEqual(['visual-clip:v-only-clip']);
@@ -1866,7 +1881,10 @@ describe('the list finds every use recovery re-points, and checks the kind again
     const host = hostFor(session, cache);
     const entry = (await host.list()).find((candidate) => candidate.assetId === 'u-only')!;
     expect(entry.uses).toEqual(['universal-item:u-only-item']);
-    const outcome = await host.useDifferentFile(entry, new Blob(['u'], { type: 'video/mp4' }));
+    const outcome = await host.useDifferentFile(
+      entry,
+      replacementFile(new Blob(['u'], { type: 'video/mp4' })),
+    );
     if (!outcome.ok) throw new Error(outcome.reason);
     expect(outcome.repointed).toEqual(['universal-item:u-only-item']);
     expect(usesOf(session, outcome.replacementId)).toEqual(['universal:u-only-item']);
@@ -2264,13 +2282,16 @@ describe('a row is used only while it matches what it was listed with', () => {
     // While it is open, another recovery moves every use of the id to new media.
     const other = await host.useDifferentFile(
       await listed(session, host, 'asset-intro'),
-      new Blob(['picked elsewhere'], { type: 'video/mp4' }),
+      replacementFile(new Blob(['picked elsewhere'], { type: 'video/mp4' })),
     );
     expect(other.ok).toBe(true);
     const writes = watched.writes.length;
     const history = session.historyEntries.length;
     await expect(
-      host.useDifferentFile(entry, new Blob(['picked here'], { type: 'video/mp4' })),
+      host.useDifferentFile(
+        entry,
+        replacementFile(new Blob(['picked here'], { type: 'video/mp4' })),
+      ),
     ).resolves.toEqual({ ok: false, reason: 'stale-entry' });
     expect(watched.writes.length).toBe(writes);
     expect(session.historyEntries.length).toBe(history);

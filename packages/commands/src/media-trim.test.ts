@@ -356,6 +356,18 @@ describe('saved media overruns', () => {
   });
   const offender = { compositionId: identity.compositionId, clipId: identity.clipId };
 
+  it('distinguishes an offline record from a different unmeasured file at the same ID', () => {
+    const timeline = projectWith(clip);
+    const before = { timeline, assets: { media: { ...asset, sha256: 'a'.repeat(64) } } };
+    const offline = { timeline, assets: {} };
+    expect(findSavedMediaOverrun(before, offline)).toBeUndefined();
+    expect(findSavedMediaOverrun(offline, before)).toBeUndefined();
+    const unmeasured = { ...asset, sha256: 'b'.repeat(64), descriptor: { mimeType: 'video/mp4' } };
+    expect(findSavedMediaOverrun(before, { timeline, assets: { media: unmeasured } })).toEqual(
+      offender,
+    );
+  });
+
   it.each([
     ['video', 'forward'],
     ['video', 'reverse'],

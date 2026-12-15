@@ -111,6 +111,60 @@ describe('EditorSession replacement source boundaries', () => {
       expect([...values]).toStrictEqual(before.values);
     },
   );
+
+  it('accepts a paired replacement whose newly added source exactly covers the clip and replays it', () => {
+    const values = new Map<string, string>();
+    const storage = {
+      getItem: (key: string) => values.get(key) ?? null,
+      setItem: (key: string, value: string) => void values.set(key, value),
+      removeItem: (key: string) => void values.delete(key),
+    };
+    const timeline = buildReferenceSpikeProject();
+    const compositionId = timeline.rootCompositionId;
+    const track = timeline.compositions[compositionId]!.tracks[0]!;
+    const clip = track.clips.find((candidate) => candidate.id === 'product');
+    if (clip?.kind !== 'video') throw new Error('Expected the product video fixture');
+    const replacement = {
+      id: 'exact-product-source',
+      kind: 'video' as const,
+      displayName: 'Exact replacement',
+      descriptor: { mimeType: 'video/mp4', durationUs: clip.sourceInUs + clip.durationUs },
+    };
+    const session = new EditorSession(storage, timeline, INITIAL_EDITOR_PROJECT);
+    const beforeTimeline = session.timelineProject;
+    const beforeDocument = session.visualProject;
+    expect(beforeDocument.assets[replacement.id]).toBeUndefined();
+    const transaction: CommandTransaction = {
+      label: 'Replace product media',
+      commands: [
+        {
+          type: 'timeline.setClipAsset',
+          payload: { compositionId, trackId: track.id, clipId: clip.id, assetId: replacement.id },
+        },
+      ],
+    };
+    session.dispatchCompound(transaction.label, {
+      timeline: transaction,
+      document: {
+        ...beforeDocument,
+        assets: { ...beforeDocument.assets, [replacement.id]: replacement },
+      },
+    });
+    const afterTimeline = session.timelineProject;
+    const afterDocument = session.visualProject;
+    expect(
+      afterTimeline.compositions[compositionId]!.tracks[0]!.clips.find(
+        (item) => item.id === clip.id,
+      ),
+    ).toEqual({ ...clip, assetId: replacement.id });
+    expect(afterDocument.assets[replacement.id]).toEqual(replacement);
+    session.undo();
+    expect(session.timelineProject).toStrictEqual(beforeTimeline);
+    expect(session.visualProject).toStrictEqual(beforeDocument);
+    session.redo();
+    expect(session.timelineProject).toStrictEqual(afterTimeline);
+    expect(session.visualProject).toStrictEqual(afterDocument);
+  });
 });
 
 function trimFixture(masked: boolean) {

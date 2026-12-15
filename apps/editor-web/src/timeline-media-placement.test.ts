@@ -101,14 +101,36 @@ describe('timeline media placement history', () => {
     expect(transaction).toBeDefined();
     if (transaction === undefined) return;
 
+    if (sourceClip.kind !== 'video') throw new Error('Expected the product video fixture');
+    const beforeTimeline = session.timelineProject;
+    const beforeVisual = session.visualProject;
+    const beforeRevision = session.projectRevisionId;
+    const beforeHistory = session.historyEntries;
+    const unmeasured = {
+      id: replacementAssetId,
+      kind: 'video' as const,
+      displayName: 'Replacement product video',
+      descriptor: { mimeType: 'video/mp4' },
+    };
+    expect(() =>
+      applyTimelineMediaPlacement(session, audioStateFromProject(initialVisual), transaction, [
+        { clipId, asset: unmeasured },
+      ]),
+    ).toThrow(expect.objectContaining({ code: 'COMMAND_VALIDATION_SOURCE_BOUNDARY' }));
+    expect(session.timelineProject).toBe(beforeTimeline);
+    expect(session.visualProject).toBe(beforeVisual);
+    expect(session.projectRevisionId).toBe(beforeRevision);
+    expect(session.historyEntries).toEqual(beforeHistory);
+
     applyTimelineMediaPlacement(session, audioStateFromProject(initialVisual), transaction, [
       {
         clipId,
         asset: {
-          id: replacementAssetId,
-          kind: 'video',
-          displayName: 'Replacement product video',
-          descriptor: { mimeType: 'video/mp4' },
+          ...unmeasured,
+          descriptor: {
+            ...unmeasured.descriptor,
+            durationUs: sourceClip.sourceInUs + sourceClip.durationUs,
+          },
         },
       },
     ]);

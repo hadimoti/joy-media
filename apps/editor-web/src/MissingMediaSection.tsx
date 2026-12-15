@@ -762,6 +762,8 @@ function refusalText(
       return `${name} was not used: this media ID is also used by a text title. Nothing was changed.`;
     case 'kind-conflict':
       return `${name} was not used: ${uses.join(', ')} cannot show media of this kind. Nothing was changed.`;
+    case 'source-boundary':
+      return `The existing edit needs a source range that ${name} could not verify. Nothing was changed.`;
     case 'stale-entry':
       return `${name} was not used: this row is out of date (the project changed after it was listed). Nothing was changed; review the list again.`;
     case 'stale':

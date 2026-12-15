@@ -189,12 +189,16 @@ export function findSavedMediaOverrun(
   before: SavedMediaTrimView,
   after: SavedMediaTrimView,
 ): { readonly compositionId: string; readonly clipId: string } | undefined {
+  const sampledSpan = (clip: VideoClip): readonly [number, number] => {
+    const first = sourceTimeAtVideoClipTime(clip, clip.startUs);
+    const last = sourceTimeAtVideoClipTime(clip, clip.startUs + clip.durationUs - 1);
+    return [Math.min(first, last), Math.max(first, last)];
+  };
   const ranges = (clip: VideoClip, duration: number): readonly [number, number] => {
     // Both constant-rate and validated remap curves are monotone. A hold can
     // skip its last key entirely, so sample playback rather than key extrema.
-    const first = sourceTimeAtVideoClipTime(clip, clip.startUs);
-    const last = sourceTimeAtVideoClipTime(clip, clip.startUs + clip.durationUs - 1);
-    return [Math.max(0, -Math.min(first, last)), Math.max(0, Math.max(first, last) - duration + 1)];
+    const [min, max] = sampledSpan(clip);
+    return [Math.max(0, -min), Math.max(0, max - duration + 1)];
   };
   for (const [compositionId, composition] of Object.entries(after.timeline.compositions)) {
     const priorClips = new Map(
@@ -215,7 +219,24 @@ export function findSavedMediaOverrun(
         const sameSource =
           prior?.kind === 'video' &&
           prior.assetId === clip.assetId &&
-          oldAsset?.sha256 === nextAsset?.sha256;
+          // Removing or restoring an offline record doesn't repoint the clip.
+          (oldAsset === undefined ||
+            nextAsset === undefined ||
+            oldAsset.sha256 === nextAsset.sha256);
+        if (
+          prior?.kind === 'video' &&
+          !sameSource &&
+          proposedDuration === undefined &&
+          (isTimedMedia(before.assets[prior.assetId]) || isTimedMedia(nextAsset))
+        ) {
+          return { compositionId, clipId: clip.id };
+        }
+        if (sameSource && oldDuration === undefined && isTimedMedia(oldAsset)) {
+          // Unknown sources can reuse their existing window, never claim new samples.
+          const [oldMin, oldMax] = sampledSpan(prior);
+          const [min, max] = sampledSpan(clip);
+          if (min < oldMin || max > oldMax) return { compositionId, clipId: clip.id };
+        }
 
         // A simultaneous metadata increase cannot authorize additional source
         // samples in the same edit. A decrease has to fit every surviving use.
