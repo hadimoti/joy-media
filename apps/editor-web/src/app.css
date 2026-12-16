@@ -16224,8 +16224,11 @@ body:has(.joy-code-composer[data-agent-processing='true'])
 .property-row.has-error .property-row-description {
   color: var(--joy-danger);
 }
+/* Keep disabled property rows opaque so nested entry interiors stay #000000;
+   use muted text color rather than ancestor opacity. */
 .property-row.is-disabled {
-  opacity: 0.62;
+  opacity: 1;
+  color: var(--joy-text-disabled);
 }
 .property-row-two-line {
   grid-template-columns: minmax(0, 1fr) auto;
