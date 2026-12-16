@@ -122,7 +122,6 @@ describe('Inspector contextual Edit/Color shell & black rows (4B-01 / 4B-02)', (
     await act(async () => {
       root!.render(
         <InspectorPanel
-          useContextualShell
           object={CLIP_OBJ}
           selectedClipId="clip-1"
           selectedName="Hero Shot"

@@ -1,0 +1,41 @@
+/* 6E-04: Warm studio amber flight aura, pure #000000 stationary badge, and pointer transparency. */
+.joy-presence-overlay,
+.joy-presence-logo,
+.joy-presence-trail,
+.joy-presence-stationary-badge {
+  pointer-events: none;
+  user-select: none;
+}
+
+.joy-presence-logo {
+  border-color: #e7be5d;
+  box-shadow:
+    0 0 0 1px rgba(231, 190, 93, 0.55),
+    0 0 14px rgba(231, 190, 93, 0.42);
+}
+
+.joy-presence-trail {
+  background: linear-gradient(
+    90deg,
+    rgba(231, 190, 93, 0.42) 0%,
+    rgba(231, 190, 93, 0.14) 55%,
+    rgba(231, 190, 93, 0) 100%
+  );
+}
+
+.joy-presence-stationary-badge {
+  background: var(--joy-bg-input, #000000);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: var(--joy-text, #f4f4f5);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.55);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .joy-presence-logo.is-arrived-wiggle {
+    animation: none;
+    transition: none;
+  }
+  .joy-presence-trail {
+    display: none;
+  }
+}

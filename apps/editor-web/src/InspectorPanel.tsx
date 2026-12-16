@@ -737,7 +737,7 @@ export function InspectorPanel({
   onOpenAnimationGraph,
   tabRequest,
   onTabRequestApplied,
-  useContextualShell = false,
+  useContextualShell,
   contextualMode,
   onContextualModeChange,
   outputColorControls,
@@ -1290,10 +1290,10 @@ export function InspectorPanel({
     </div>
   );
 
-  const contextualSequenceIdle =
-    inspectorInactive &&
-    (useContextualShell || project !== undefined || compositionTiming !== undefined);
-  const showContextualModeBar = useContextualShell || contextualSequenceIdle;
+  const effectiveContextualShell =
+    useContextualShell ?? (project !== undefined || compositionTiming !== undefined);
+  const contextualSequenceIdle = inspectorInactive && effectiveContextualShell;
+  const showContextualModeBar = effectiveContextualShell || contextualSequenceIdle;
   const sequenceSummary = useMemo(
     () => extractInspectorSequenceSummary(project),
     [project],
@@ -1512,7 +1512,7 @@ export function InspectorPanel({
           </div>
         </div>
       )}
-      {!inspectorInactive && useContextualShell && shellMode === 'color' && (
+      {!inspectorInactive && effectiveContextualShell && shellMode === 'color' && (
         <SectionAccordion
           title={contextualSelection.targetKind === 'audio' ? 'Output Color' : 'Clip Color'}
           summary={title}
@@ -1592,7 +1592,7 @@ export function InspectorPanel({
         </div>
       )}
 
-      {!inspectorInactive && (useContextualShell ? shellMode === 'edit' : tab === 'visual') && (
+      {!inspectorInactive && (effectiveContextualShell ? shellMode === 'edit' : tab === 'visual') && (
         <section className="inspector-section">
           <div className="inspector-section-head">
             <button
@@ -1722,12 +1722,12 @@ export function InspectorPanel({
       )}
 
       {!inspectorInactive &&
-        (useContextualShell ? shellMode === 'edit' : tab === 'visual') &&
-        (target.kind === 'image' || (useContextualShell && onToggleMonitorCrop !== undefined)) && (
+        (effectiveContextualShell ? shellMode === 'edit' : tab === 'visual') &&
+        (target.kind === 'image' || (effectiveContextualShell && onToggleMonitorCrop !== undefined)) && (
           <SectionAccordion
             title="Crop & fill"
             anchorId="inspector-crop-fill"
-            open={useContextualShell ? contextualOpen['crop-fill'] : true}
+            open={effectiveContextualShell ? contextualOpen['crop-fill'] : true}
             onOpenChange={(open) => setContextualSectionOpen('crop-fill', open)}
           >
             {onToggleMonitorCrop !== undefined && (
@@ -1759,9 +1759,9 @@ export function InspectorPanel({
         )}
 
       {!inspectorInactive &&
-        (useContextualShell ? shellMode === 'edit' : tab === 'visual') &&
+        (effectiveContextualShell ? shellMode === 'edit' : tab === 'visual') &&
         (onNavigateCreateAdjustment !== undefined ||
-          (!useContextualShell && onCreateAdjustmentLayer !== undefined)) && (
+          (!effectiveContextualShell && onCreateAdjustmentLayer !== undefined)) && (
           <section className="inspector-section" aria-label="Adjustment layer">
             <h3>Adjustment layer</h3>
             <button
@@ -1786,7 +1786,7 @@ export function InspectorPanel({
         )}
 
       {!inspectorInactive &&
-        (useContextualShell ? shellMode === 'edit' : tab === 'adjust') &&
+        (effectiveContextualShell ? shellMode === 'edit' : tab === 'adjust') &&
         adjustmentLayer !== undefined && (
           <AdjustmentLayerSection
             object={target}
@@ -1801,7 +1801,7 @@ export function InspectorPanel({
         )}
 
       {!inspectorInactive &&
-        (useContextualShell ? shellMode === 'edit' && !idle : tab === 'effects') && (
+        (effectiveContextualShell ? shellMode === 'edit' && !idle : tab === 'effects') && (
           <EffectsSection
             object={target}
             {...(project === undefined ? {} : { project })}
@@ -1813,7 +1813,7 @@ export function InspectorPanel({
         )}
 
       {!inspectorInactive &&
-        tab === 'mask' &&
+        (effectiveContextualShell ? shellMode === 'edit' : tab === 'mask') &&
         maskTarget !== undefined &&
         project !== undefined &&
         maskProjectId !== undefined &&
@@ -1838,7 +1838,7 @@ export function InspectorPanel({
         )}
 
       {!inspectorInactive &&
-        tab === 'enhance' &&
+        (effectiveContextualShell ? shellMode === 'edit' : tab === 'enhance') &&
         upscaleTarget !== undefined &&
         project !== undefined &&
         upscaleProjectId !== undefined &&
@@ -1856,7 +1856,7 @@ export function InspectorPanel({
         )}
 
       {!inspectorInactive &&
-        (useContextualShell ? shellMode === 'edit' && clipAudio !== undefined : tab === 'audio') &&
+        (effectiveContextualShell ? shellMode === 'edit' && clipAudio !== undefined : tab === 'audio') &&
         (clipAudio !== undefined && selectedClipId !== undefined ? (
           <AudioSection
             savedAudioWaveform={savedAudioWaveform}
@@ -1876,7 +1876,7 @@ export function InspectorPanel({
         ))}
 
       {!inspectorInactive &&
-        (useContextualShell ? shellMode === 'edit' && clipSpeed !== undefined : tab === 'speed') && (
+        (effectiveContextualShell ? shellMode === 'edit' && clipSpeed !== undefined : tab === 'speed') && (
           <SpeedSection
             key={selectedClipId}
             open={speedOpen}

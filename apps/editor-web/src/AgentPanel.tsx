@@ -405,8 +405,16 @@ import {
   type JoyAgentPresenceBridge,
 } from './joy-agent/presence-dispatch-bridge.js';
 import type { JoyCodeJobState, JoyCodeMessagePart } from './joy-code-history.js';
+import {
+  evaluateReceiptUndoEligibility,
+  type LiveHistoryHeadSnapshot,
+  type ReceiptUndoBinding,
+} from '@joy-media/joy-agent-engine';
+import { isAcceptedProjectMediaKind } from './joy-agent/attachment-intake.js';
+import { JoyAttachmentChips } from './joy-agent/ui/JoyAttachmentChips.js';
 import { JoyCodeHeader } from './joy-agent/ui/JoyCodeHeader.js';
 import { JoyComposer } from './joy-agent/ui/JoyComposer.js';
+import { JoyUsageMeter } from './joy-agent/ui/JoyUsageMeter.js';
 
 /** Every edit this panel commits is attributed to the built-in JOY engine. */
 const AGENT_ACTOR: AgentActor = { type: 'agent', id: 'joy-agent' };
@@ -1228,6 +1236,8 @@ export function AgentPanel({
   const [pending, setPending] = useState<PendingPlan | undefined>(undefined);
   const [lastRun, setLastRun] = useState<LastRun | undefined>(undefined);
   const [committedEdits, setCommittedEdits] = useState<readonly JoyCodeCommittedEditSummary[]>([]);
+  const committedReceiptBindingsRef = useRef<Map<string, ReceiptUndoBinding>>(new Map());
+  const receiptUndoInFlightRef = useRef<Set<string>>(new Set());
   const [attachImportProgress, setAttachImportProgress] = useState<
     DroppedImportProgressState | undefined
   >(undefined);
@@ -1320,6 +1330,8 @@ export function AgentPanel({
     attachmentProjectRef.current = attachmentProjectId ?? project.id;
     sessionScopeEpochRef.current += 1;
     cancelAttachmentIntake(false);
+    committedReceiptBindingsRef.current.clear();
+    receiptUndoInFlightRef.current.clear();
     setCommittedEdits([]);
   }, [attachmentProjectId, cancelAttachmentIntake, project.id]);
   useLayoutEffect(
@@ -6977,10 +6989,12 @@ export function AgentPanel({
               idempotencyKey: prepared.changeSetId,
               confirmed: options?.autoApprovedByPolicy !== true,
               undo: {
-                undoEntryId: prepared.executionId,
+                undoEntryId: `policy-step-${prepared.executionId}`,
                 inverseOperation: 'restore-prior-revision',
                 revisionBefore: session.historyCursorSequence,
-                revisionAfter: session.historyCursorSequence + 1,
+                get revisionAfter() {
+                  return latestSessionRef.current.historyCursorSequence;
+                },
               },
               execute: ({ commitIfActive }) => executeNativeStep(commitIfActive),
             });
@@ -7024,10 +7038,12 @@ export function AgentPanel({
             idempotencyKey: prepared.changeSetId,
             confirmed: options?.autoApprovedByPolicy !== true,
             undo: {
-              undoEntryId: prepared.executionId,
+              undoEntryId: `policy-step-${prepared.executionId}`,
               inverseOperation: 'restore-prior-revision',
               revisionBefore: session.historyCursorSequence,
-              revisionAfter: session.historyCursorSequence + 1,
+              get revisionAfter() {
+                return latestSessionRef.current.historyCursorSequence;
+              },
             },
             execute: ({ commitIfActive }) => {
               const gate = commitIfActive(() =>
@@ -7146,6 +7162,39 @@ export function AgentPanel({
         afterVisual: previewDraftForCard?.document ?? session.visualProject,
         groups: prepared.groups,
       });
+      const committedHistorySequence = latestSessionRef.current.historyCursorSequence;
+      const receiptHistoryMatch =
+        typeof applied.receipt.undoEntryId === 'string'
+          ? /^history-(\d+)$/u.exec(applied.receipt.undoEntryId)
+          : null;
+      const committedHistoryEntryId =
+        committedHistorySequence > 0
+          ? receiptHistoryMatch !== null &&
+            Number(receiptHistoryMatch[1]) === committedHistorySequence
+            ? applied.receipt.undoEntryId!
+            : `history-${committedHistorySequence}`
+          : '';
+      const policyStepId =
+        typeof applied.receipt.undoEntryId === 'string' &&
+        receiptHistoryMatch === null &&
+        applied.receipt.undoEntryId.length > 0
+          ? applied.receipt.undoEntryId
+          : draftStep.id;
+      committedReceiptBindingsRef.current.set(
+        applied.receipt.executionId,
+        Object.freeze({
+          policyStepId,
+          executionId: applied.receipt.executionId,
+          projectId: project.id,
+          writerOwnerId: latestSessionRef.current.timelineProject.id,
+          operationDigest: applied.receipt.operationDigest,
+          baseRevision: beforeRevisionForCard,
+          resultRevision: String(applied.receipt.resultRevision),
+          committedHistoryEntryId,
+          committedHistorySequence,
+          persistenceState: 'durable' as const,
+        }),
+      );
       setCommittedEdits((current) => [
         ...current,
         {
@@ -7737,7 +7786,7 @@ export function AgentPanel({
           sessionContractRef.current.projectId !== generationProjectRef.current ||
           payload.kind !== 'media' ||
           onAttachAsset === undefined ||
-          (payload.asset.kind !== 'image' && payload.asset.kind !== 'video')
+          !isAcceptedProjectMediaKind(payload.asset.kind)
         )
           return;
         onAttachAsset(
@@ -7813,7 +7862,7 @@ export function AgentPanel({
               displayName?: string;
             };
             if (
-              (asset.kind !== 'image' && asset.kind !== 'video') ||
+              !isAcceptedProjectMediaKind(asset.kind) ||
               typeof asset.assetId !== 'string' ||
               asset.assetId.length === 0 ||
               (asset.displayName !== undefined && typeof asset.displayName !== 'string')
@@ -8038,6 +8087,22 @@ export function AgentPanel({
                 )}
               />
             </div>
+            {displayedPublicUsage !== undefined && (
+              <JoyUsageMeter
+                snapshot={{
+                  accuracy: displayedPublicUsage.accuracy,
+                  ...(displayedPublicUsage.accuracy === 'unknown'
+                    ? {}
+                    : { totalTokens: displayedPublicUsage.totalTokens }),
+                  timerMode: liveAgentBusy
+                    ? 'active'
+                    : pending !== undefined
+                      ? 'approval-paused'
+                      : 'idle',
+                }}
+                onOpenSettings={onOpenSettings}
+              />
+            )}
           </div>
           {sessionPersistenceNotice !== undefined && (
             <div
@@ -8465,7 +8530,7 @@ export function AgentPanel({
                         aria-label="Committed Joy Code edit"
                       >
                         <div>
-                          <strong>{committedEdit.undone ? 'Edit undone' : 'Edit applied'}</strong>
+                          <strong>{committedEdit.undone ? 'Reverted' : 'Edit applied'}</strong>
                           <span dir="auto">{committedEdit.title}</span>
                         </div>
                         <JoyCodeEditPreviewDetails
@@ -8475,38 +8540,94 @@ export function AgentPanel({
                             committedEdit.undone ? 'Reverted' : committedEdit.resultRevision
                           }
                         />
-                        <RunActions
-                          rollbackAvailable={
-                            committedEdit.undone !== true &&
-                            session.canUndo &&
-                            session.projectRevisionId === committedEdit.resultRevision
-                          }
-                          canVerifiedUndo={
-                            session.canUndo &&
-                            committedEdit.undone !== true &&
-                            session.projectRevisionId === committedEdit.resultRevision &&
-                            !sessionTransition
-                          }
-                          onVerifiedUndo={() => {
-                            if (
-                              sessionTransitionRef.current ||
-                              !session.canUndo ||
-                              session.projectRevisionId !== committedEdit.resultRevision
-                            ) {
-                              return;
-                            }
-                            onUndo();
-                            setCommittedEdits((current) =>
-                              current.map((edit) =>
-                                edit.executionId === committedEdit.executionId
-                                  ? { ...edit, undone: true }
-                                  : edit,
-                              ),
-                            );
-                          }}
-                          canSave={false}
-                          onSave={() => undefined}
-                        />
+                        {(() => {
+                          const receiptBinding = committedReceiptBindingsRef.current.get(
+                            committedEdit.executionId,
+                          );
+                          const liveHead: LiveHistoryHeadSnapshot = {
+                            projectId: project.id,
+                            writerOwnerId: session.timelineProject.id,
+                            canUndo: session.canUndo,
+                            currentRevision: session.projectRevisionId,
+                            topHistoryEntryId:
+                              session.historyCursorSequence > 0
+                                ? `history-${session.historyCursorSequence}`
+                                : undefined,
+                            topHistorySequence: session.historyCursorSequence,
+                            persistenceState: 'durable',
+                          };
+                          const eligibility =
+                            receiptBinding !== undefined
+                              ? evaluateReceiptUndoEligibility(receiptBinding, liveHead, {
+                                  alreadyReverted: committedEdit.undone === true,
+                                })
+                              : { eligible: false as const, code: 'HISTORY_AUTHORITY_UNAVAILABLE' as const };
+                          const rollbackReady = eligibility.eligible;
+                          return (
+                            <RunActions
+                              rollbackAvailable={rollbackReady}
+                              canVerifiedUndo={
+                                rollbackReady &&
+                                !sessionTransition &&
+                                !receiptUndoInFlightRef.current.has(committedEdit.executionId)
+                              }
+                              onVerifiedUndo={() => {
+                                if (
+                                  sessionTransitionRef.current ||
+                                  receiptBinding === undefined ||
+                                  receiptUndoInFlightRef.current.has(committedEdit.executionId)
+                                ) {
+                                  return;
+                                }
+                                const currentHead: LiveHistoryHeadSnapshot = {
+                                  projectId: project.id,
+                                  writerOwnerId: latestSessionRef.current.timelineProject.id,
+                                  canUndo: latestSessionRef.current.canUndo,
+                                  currentRevision: latestSessionRef.current.projectRevisionId,
+                                  topHistoryEntryId:
+                                    latestSessionRef.current.historyCursorSequence > 0
+                                      ? `history-${latestSessionRef.current.historyCursorSequence}`
+                                      : undefined,
+                                  topHistorySequence: latestSessionRef.current.historyCursorSequence,
+                                  persistenceState: 'durable',
+                                };
+                                const recheck = evaluateReceiptUndoEligibility(
+                                  receiptBinding,
+                                  currentHead,
+                                  { alreadyReverted: committedEdit.undone === true },
+                                );
+                                if (!recheck.eligible) {
+                                  return;
+                                }
+                                receiptUndoInFlightRef.current.add(committedEdit.executionId);
+                                try {
+                                  onUndo();
+                                  // Read back resulting durable history/revision state before showing Reverted (`6B.2-03`).
+                                  const readBackRevision = latestSessionRef.current.projectRevisionId;
+                                  const readBackSequence =
+                                    latestSessionRef.current.historyCursorSequence;
+                                  const revertedVerified =
+                                    readBackRevision === committedEdit.beforeRevision ||
+                                    (readBackRevision !== committedEdit.resultRevision &&
+                                      readBackSequence < receiptBinding.committedHistorySequence);
+                                  if (revertedVerified) {
+                                    setCommittedEdits((current) =>
+                                      current.map((edit) =>
+                                        edit.executionId === committedEdit.executionId
+                                          ? { ...edit, undone: true }
+                                          : edit,
+                                      ),
+                                    );
+                                  }
+                                } finally {
+                                  receiptUndoInFlightRef.current.delete(committedEdit.executionId);
+                                }
+                              }}
+                              canSave={false}
+                              onSave={() => undefined}
+                            />
+                          );
+                        })()}
                       </section>
                     )}
                 </article>
@@ -8965,30 +9086,43 @@ export function AgentPanel({
                   />
                 )}
                 {attachedAssets.length > 0 && (
-                  <ul className="joy-code-attachments" aria-label="Attached media">
-                    {attachedAssets.map((asset) => (
-                      <li key={asset.assetId}>
-                        <span>{asset.kind}</span>
-                        <strong dir="auto" title={asset.assetId}>
-                          {asset.displayName}
-                        </strong>
-                        {onDetachAsset !== undefined && (
-                          <button
-                            type="button"
-                            aria-label={`Detach ${asset.displayName}`}
-                            title={`Detach ${asset.displayName}`}
-                            disabled={sessionTransition}
-                            onClick={() => {
-                              if (attachmentOwner !== undefined && !sessionTransitionRef.current)
-                                onDetachAsset(asset.assetId, attachmentOwner);
-                            }}
-                          >
-                            <CloseIcon />
-                          </button>
-                        )}
-                      </li>
-                    ))}
-                  </ul>
+                  <JoyAttachmentChips
+                    items={attachedAssets.map((asset) => ({
+                      id: `${sessionContract.activeSessionId}:${asset.assetId}`,
+                      assetId: asset.assetId,
+                      kind: asset.kind,
+                      source: asset.source === 'project-folder' ? 'project-media' : 'disk',
+                      displayName: asset.displayName,
+                      originalName: asset.displayName,
+                      mimeType:
+                        asset.kind === 'audio'
+                          ? 'audio/mpeg'
+                          : asset.kind === 'video'
+                            ? 'video/mp4'
+                            : asset.kind === 'markdown'
+                              ? 'text/markdown'
+                              : 'image/png',
+                      bytes: asset.verifiedIdentity?.bytes ?? 0,
+                      ...(asset.verifiedIdentity?.sha256 === undefined
+                        ? {}
+                        : { sha256: asset.verifiedIdentity.sha256 }),
+                      trustLevel: asset.kind === 'markdown' ? 'untrusted-content' : 'media-reference',
+                      owner: {
+                        projectId: attachmentProjectRef.current,
+                        sessionId: sessionContract.activeSessionId,
+                      },
+                      remoteDeliveryApproved: false,
+                    }))}
+                    disabled={sessionTransition}
+                    onRemove={
+                      onDetachAsset === undefined
+                        ? undefined
+                        : (assetId) => {
+                            if (attachmentOwner !== undefined && !sessionTransitionRef.current)
+                              onDetachAsset(assetId, attachmentOwner);
+                          }
+                    }
+                  />
                 )}
                 {attachedAssets.length > 0 && (
                   <p className="empty-hint">

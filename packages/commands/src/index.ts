@@ -123,6 +123,13 @@ export {
   type TrimMediaAssets,
 } from './media-trim.js';
 export {
+  qualifyRetimeAuthoringLifecycle,
+  type RetimeAuthoringRouteKind,
+  type RetimeLifecycleQualificationReport,
+  type RetimeRouteLifecycleOutcome,
+  type RetimeRouteSubmission,
+} from './retime-lifecycle-qualification.js';
+export {
   evaluateSpeedCurveDowngrade,
   roundTripSpeedCurveBundle,
   verifySpeedCurveHistoricalRestore,

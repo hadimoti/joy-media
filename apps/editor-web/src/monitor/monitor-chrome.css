@@ -116,3 +116,50 @@
   color: var(--joy-text-secondary, #a1a1aa);
   padding: 0.15rem 0.25rem;
 }
+
+/* 3B-07 Transient Monitor Zoom HUD (non-obstructing overlay, reduced-motion safe) */
+.monitor-zoom-hud-layer {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: flex-end;
+  justify-content: flex-end;
+  padding: 0.5rem;
+  pointer-events: none;
+  z-index: 4;
+}
+
+.monitor-zoom-hud {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  height: 1.65rem;
+  padding: 0 0.55rem;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 999px;
+  background: var(--joy-bg-input, #000000);
+  color: var(--joy-text, #f4f4f6);
+  font-size: var(--joy-type-xs, 12px);
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  opacity: 0.96;
+  transition: opacity 180ms ease;
+}
+
+.monitor-zoom-hud[data-hud-faded='true'] {
+  opacity: 0.45;
+}
+
+.monitor-zoom-hud:hover,
+.monitor-zoom-hud:focus-visible:not([data-joy-pointer-focus]) {
+  opacity: 1;
+  outline: 1.5px solid var(--joy-accent, #ffffff);
+  outline-offset: 1px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .monitor-zoom-hud {
+    transition: none;
+  }
+}

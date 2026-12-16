@@ -5,10 +5,12 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { buildEditorContext } from '@joy-media/agent-tools';
 import { buildReferenceSpikeProject } from '@joy-media/test-fixtures';
 import { AgentPanel } from '../../AgentPanel.js';
-import { DEFAULT_AGENT_POLICY } from '../../agent-policy-settings.js';
+import { CLEAN_PROFILE_AGENT_POLICY, DEFAULT_AGENT_POLICY } from '../../agent-policy-settings.js';
 import { EditorSession } from '../../editor-session.js';
 import { INITIAL_EDITOR_PROJECT } from '../../editor-project.js';
-import type { JoyAgentEngineClient } from '../engine-client.js';
+import { DUAL_LENS_FLAG_KEY } from '@joy-media/project-schema';
+import type { JoyAgentEngineClient, JoyAgentRunHost } from '../engine-client.js';
+import type { HostRpcHandlerContext, HostRpcMethod } from '../host-rpc.js';
 import type { ByokSessionStatus } from '../protocol.js';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -130,5 +132,219 @@ describe('AgentPanel live JoyCodeHeader (6D-01) and JoyComposer (6C-01) wiring',
     expect(modelTrigger?.getAttribute('data-composer-provider-id')).toBe('deepseek');
     await act(async () => modelTrigger?.click());
     expect(onOpenSettings).toHaveBeenCalledTimes(2);
+  });
+
+  it('accepts internal audio drops from Media into Joy Code attachment intake (6C-04)', async () => {
+    const project = buildReferenceSpikeProject();
+    const session = new EditorSession(memoryStorage(), project, INITIAL_EDITOR_PROJECT);
+    const onAttachAsset = vi.fn();
+
+    container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+
+    await act(async () => {
+      root?.render(
+        <AgentPanel
+          project={project}
+          selectedClipIds={[]}
+          playheadUs={0}
+          agentContext={buildEditorContext(project)}
+          onUndo={() => undefined}
+          session={session}
+          settings={DEFAULT_AGENT_POLICY}
+          storage={memoryStorage() as never}
+          onAttachAsset={onAttachAsset}
+        />,
+      );
+    });
+
+    const dropTarget = container.querySelector<HTMLElement>('.joy-code-drop-target');
+    expect(dropTarget).not.toBeNull();
+    const dropEvent = new Event('drop', { bubbles: true, cancelable: true });
+    Object.defineProperty(dropEvent, 'dataTransfer', {
+      value: {
+        files: [],
+        types: ['application/x-joy-media-asset'],
+        getData: (type: string) =>
+          type === 'application/x-joy-media-asset'
+            ? JSON.stringify({
+                assetId: 'audio-track-1',
+                kind: 'audio',
+                displayName: 'winter.mp3',
+              })
+            : '',
+      },
+    });
+    await act(async () => {
+      dropTarget?.dispatchEvent(dropEvent);
+    });
+    expect(onAttachAsset).toHaveBeenCalledWith(
+      {
+        assetId: 'audio-track-1',
+        kind: 'audio',
+        displayName: 'winter.mp3',
+      },
+      expect.objectContaining({ projectId: project.id }),
+    );
+  });
+
+  it('enables live receipt Undo on a freshly committed edit, restores beforeRevision to Reverted, and disables Undo when superseded (6B.2-03)', async () => {
+    const sessionStorage = memoryStorage();
+    sessionStorage.setItem(DUAL_LENS_FLAG_KEY, 'on');
+    const project = buildReferenceSpikeProject();
+    const session = new EditorSession(sessionStorage, project, INITIAL_EDITOR_PROJECT);
+    const beforeRev = session.projectRevisionId;
+
+    const stageProposalRun = (titleContent: string) =>
+      vi.fn((request: { runId: string }, host?: JoyAgentRunHost) => {
+        const iterator = (async function* () {
+          await Promise.resolve();
+          const validate = host?.methods.validate_proposal as
+            | HostRpcMethod<Record<string, unknown>, Record<string, unknown>>
+            | undefined;
+          if (validate === undefined) throw new Error('validate_proposal missing');
+          const rpcContext: HostRpcHandlerContext = {
+            run: { runId: request.runId, epoch: 1 },
+            requestId: `proposal-${titleContent}`,
+            signal: new AbortController().signal,
+            deadlineAt: Number.MAX_SAFE_INTEGER,
+          };
+          const parsedProposal = validate.parseArgs({
+            summary: `Insert ${titleContent}`,
+            operations: [
+              {
+                id: `op-${titleContent.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`,
+                dependsOn: [],
+                kind: 'text.insertTemplate',
+                templateId: 'clean-title',
+                content: titleContent,
+                startUs: 0,
+                durationUs: 1_000_000,
+                placementPreset: 'center',
+              },
+            ],
+          });
+          const prepared = await validate.execute(parsedProposal, rpcContext);
+          yield {
+            protocolVersion: 1,
+            runId: request.runId,
+            runEpoch: 1,
+            seq: 1,
+            at: '2026-12-17T00:00:00.000Z',
+            phase: 'previewing',
+            proposal: prepared,
+          } as never;
+          yield {
+            protocolVersion: 1,
+            runId: request.runId,
+            runEpoch: 1,
+            seq: 2,
+            at: '2026-12-17T00:00:01.000Z',
+            phase: 'awaiting-approval',
+          } as never;
+        })();
+        return Object.assign(iterator, { run: { runId: request.runId, epoch: 1 } });
+      });
+
+    let runIdx = 0;
+    const runs = [stageProposalRun('Edit A'), stageProposalRun('Edit B')];
+    const client = {
+      getStatus: () => ({
+        provider: 'openai-compatible',
+        providerId: 'deepseek',
+        modelId: 'deepseek-reasoner',
+        capability: 'tool-loop',
+      }),
+      getMediaCapabilities: () => undefined,
+      startRun: (req: { runId: string }, host?: JoyAgentRunHost) => runs[runIdx++]!(req, host),
+      cancel: vi.fn(async () => undefined),
+    } as unknown as JoyAgentEngineClient;
+
+    const panelStorage = memoryStorage();
+    const renderPanel = () => (
+      <AgentPanel
+        project={project}
+        selectedClipIds={[]}
+        playheadUs={0}
+        agentContext={buildEditorContext(project)}
+        onUndo={() => {
+          session.undo();
+        }}
+        session={session}
+        settings={{ ...CLEAN_PROFILE_AGENT_POLICY, privacyMode: 'ask-before-remote' }}
+        storage={panelStorage as never}
+        joyAgentEngineClient={client}
+        creativeBriefOptedIn
+        creativeBriefRunner={() => new Promise(() => undefined)}
+      />
+    );
+
+    container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+    await act(async () => root?.render(renderPanel()));
+
+    const sendPrompt = async (prompt: string) => {
+      const ta = container!.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message Joy Code"]')!;
+      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!;
+      await act(async () => {
+        setter.call(ta, prompt);
+        ta.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      const send = container!.querySelector<HTMLButtonElement>(
+        '.joy-code-footer .joy-code-input button.joy-code-send',
+      )!;
+      await act(async () => {
+        send.click();
+        await new Promise((resolve) => setTimeout(resolve, 40));
+      });
+    };
+
+    // 1. Commit Edit A -> live receipt card Undo button MUST be enabled!
+    await sendPrompt('Add Edit A');
+    await vi.waitFor(() => {
+      const cards = container!.querySelectorAll('[aria-label="Committed Joy Code edit"]');
+      expect(cards.length).toBe(1);
+    });
+    const revAfterA = session.projectRevisionId;
+    const seqAfterA = session.historyCursorSequence;
+    expect(revAfterA).not.toBe(beforeRev);
+    expect(seqAfterA).toBe(1);
+    await act(async () => root?.render(renderPanel()));
+
+    const undoBtnA = container.querySelector<HTMLButtonElement>(
+      '[aria-label="Committed Joy Code edit"] button',
+    );
+    expect(undoBtnA).not.toBeNull();
+    expect(undoBtnA?.disabled).toBe(false);
+
+    // 2. Commit Edit B superseding Edit A -> Edit A's Undo button becomes disabled, Edit B's is enabled!
+    await sendPrompt('Add Edit B');
+    await vi.waitFor(() => {
+      const cards = container!.querySelectorAll('[aria-label="Committed Joy Code edit"]');
+      expect(cards.length).toBe(2);
+    });
+    await act(async () => root?.render(renderPanel()));
+
+    const cards = Array.from(container.querySelectorAll('[aria-label="Committed Joy Code edit"]'));
+    const cardAUndo = cards[0]?.querySelector<HTMLButtonElement>('button');
+    const cardBUndo = cards[1]?.querySelector<HTMLButtonElement>('button');
+    // Card A is superseded -> Undo unavailable/disabled!
+    expect(cardAUndo == null || cardAUndo.disabled).toBe(true);
+    // Card B is the actual top history entry -> Undo is enabled!
+    expect(cardBUndo).not.toBeNull();
+    expect(cardBUndo?.disabled).toBe(false);
+
+    // 3. Click Card B's Undo -> pops Edit B back to Edit A's history cursor & document state and displays Reverted / Edit undone!
+    await act(async () => {
+      cardBUndo?.click();
+    });
+    expect(session.historyCursorSequence).toBe(seqAfterA);
+    expect(JSON.stringify(session.visualProject)).toContain('Edit A');
+    expect(JSON.stringify(session.visualProject)).not.toContain('Edit B');
+    expect(cards[1]?.textContent).toContain('Reverted');
+    // Repeated click impossible once reverted.
+    expect(cards[1]?.querySelector('button')).toBeNull();
   });
 });

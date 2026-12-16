@@ -25,6 +25,7 @@ import { panByDrag } from './monitor-hand.js';
 import type { MonitorBackground } from './monitor-view-options.js';
 import { MonitorNavigation, type MonitorThumbnailReader } from './MonitorNavigator.js';
 import { MonitorHoverOutline } from './MonitorHoverOutline.js';
+import { MonitorZoomHud } from './MonitorZoomHud.js';
 import { updateMonitorHoverCanvasPoint } from './monitor-hover.js';
 import type { MonitorElement } from './monitor-selection.js';
 import {
@@ -836,6 +837,7 @@ export function MonitorViewport({
         />
       )}
       <MonitorNavigation controller={controller} readThumbnail={readThumbnail} />
+      <MonitorZoomHud fit={controller.fit} zoom={controller.view.zoom} onFit={controller.setFit} />
     </div>
   );
 }

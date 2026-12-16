@@ -237,3 +237,17 @@ export type {
   RestrictedNonEditActionKind,
 } from './commit-arbitration.js';
 export { JoyHostCommitArbitrator } from './commit-arbitration.js';
+export type {
+  ConditionalReceiptUndoAuthority,
+  ConditionalReceiptUndoOutcome,
+  LiveHistoryHeadSnapshot,
+  ReceiptUndoBinding,
+  ReceiptUndoCardStatus,
+  ReceiptUndoEligibility,
+  ReceiptUndoPersistenceState,
+  ReceiptUndoRefusalCode,
+} from './receipt-undo.js';
+export {
+  JoyReceiptUndoCoordinator,
+  evaluateReceiptUndoEligibility,
+} from './receipt-undo.js';

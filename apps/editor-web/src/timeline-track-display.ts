@@ -69,8 +69,8 @@ function isRedundantDefaultName(
   if (normalized === codeLower || normalized === idLower || normalized === defaultHuman) {
     return true;
   }
-  // Match generic numbered defaults like "Video 2", "Audio 1", "V3", "A2", "CC1", "S1", "Track 1".
-  if (/^(?:v|a|cc|s|video|audio|caption|captions|script|track)\s*\d+$/i.test(trimmed)) {
+  // Match generic numbered defaults like "Video 2", "Visual 1", "Audio 1", "V3", "A2", "CC1", "S1", "Track 1".
+  if (/^(?:v|a|cc|s|video|visual|audio|caption|captions|script|track)\s*\d+$/i.test(trimmed)) {
     return true;
   }
   return false;

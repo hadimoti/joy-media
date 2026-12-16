@@ -97,26 +97,104 @@ export function TimelineElementGlyph({ kind }: { readonly kind: TimelineElementP
   }
 }
 
+export type FilmstripSourceDisplayStatus =
+  | 'ready'
+  | 'pending'
+  | 'offline'
+  | 'unsupported'
+  | 'error';
+
+export interface ResolvedFilmstripTileDisplay {
+  readonly state: 'ready' | 'pending' | 'pending-fallback' | 'offline' | 'unsupported' | 'error';
+  readonly frameUrl: string | undefined;
+  readonly isFallback: boolean;
+}
+
+/**
+ * Resolve one filmstrip tile's visual state truthfully (5B-08):
+ * - Exact cached frame in the verified generation -> `'ready'`.
+ * - Pending tile in the SAME verified generation -> nearest valid cached frame (`'pending-fallback'`)
+ *   within `maxFallbackDeltaUs` (or `'pending'` if none), NEVER borrowing across invalid generations.
+ * - Offline / unsupported / error -> NEVER invents a frame or borrows a stale image.
+ */
+export function resolveFilmstripTileFrame(
+  sourceTimeUs: number,
+  frames: ReadonlyMap<number, string> | undefined,
+  options: {
+    readonly sourceStatus?: FilmstripSourceDisplayStatus | undefined;
+    readonly generationMatches?: boolean | undefined;
+    readonly maxFallbackDeltaUs?: number | undefined;
+  } = {},
+): ResolvedFilmstripTileDisplay {
+  const status = options.sourceStatus ?? 'ready';
+  const generationMatches = options.generationMatches !== false;
+  if (status === 'offline' || status === 'unsupported' || status === 'error') {
+    return { state: status, frameUrl: undefined, isFallback: false };
+  }
+  if (!generationMatches || frames === undefined || frames.size === 0) {
+    return { state: 'pending', frameUrl: undefined, isFallback: false };
+  }
+  const exact = frames.get(sourceTimeUs);
+  if (exact !== undefined) {
+    return { state: 'ready', frameUrl: exact, isFallback: false };
+  }
+  const maxDelta = options.maxFallbackDeltaUs ?? 2_000_000;
+  let nearestUrl: string | undefined;
+  let nearestDelta = Infinity;
+  for (const [candidateTimeUs, url] of frames.entries()) {
+    const delta = Math.abs(candidateTimeUs - sourceTimeUs);
+    if (delta <= maxDelta && delta < nearestDelta) {
+      nearestDelta = delta;
+      nearestUrl = url;
+    }
+  }
+  if (nearestUrl !== undefined) {
+    return { state: 'pending-fallback', frameUrl: nearestUrl, isFallback: true };
+  }
+  return { state: 'pending', frameUrl: undefined, isFallback: false };
+}
+
 function Filmstrip({
   tiles,
   frames,
   hostRef,
+  mediaBand,
+  sourceStatus,
+  generationMatches,
 }: {
   readonly tiles: readonly ScheduledFilmstripTile[];
   readonly frames: ReadonlyMap<number, string> | undefined;
   readonly hostRef: RefObject<HTMLSpanElement | null>;
+  readonly mediaBand: 'motion-filmstrip' | 'still-image';
+  readonly sourceStatus?: FilmstripSourceDisplayStatus | undefined;
+  readonly generationMatches: boolean;
 }) {
   return (
-    <span className="timeline-clip-filmstrip" aria-hidden="true" ref={hostRef}>
+    <span
+      className={
+        mediaBand === 'still-image'
+          ? 'timeline-clip-filmstrip timeline-clip-still-band'
+          : 'timeline-clip-filmstrip'
+      }
+      data-media-band={mediaBand}
+      data-filmstrip-fit="cover"
+      aria-hidden="true"
+      ref={hostRef}
+    >
       {tiles.map((tile) => {
         const { index, sourceTimeUs, leftPx, widthPx, ptsUs, cacheKey } = tile;
-        const frame = frames?.get(sourceTimeUs);
+        const resolved = resolveFilmstripTileFrame(sourceTimeUs, frames, {
+          sourceStatus,
+          generationMatches,
+        });
+        const frame = resolved.frameUrl;
         return (
           <span
             key={cacheKey ?? index}
-            className={`timeline-clip-cell${frame === undefined ? ' is-placeholder' : ' has-frame'}`}
+            className={`timeline-clip-cell${frame === undefined ? ' is-placeholder' : ' has-frame'}${resolved.isFallback ? ' is-nearest-fallback' : ''}`}
             data-tile-index={index}
             data-source-time-us={sourceTimeUs}
+            data-tile-state={resolved.state}
             {...(ptsUs === undefined ? {} : { 'data-pts-us': ptsUs })}
             {...(cacheKey === undefined ? {} : { 'data-cache-key': cacheKey })}
             style={{
@@ -127,7 +205,12 @@ function Filmstrip({
               ...(widthPx === undefined ? {} : { width: widthPx }),
               ...(frame === undefined
                 ? {}
-                : { backgroundImage: `url("${frame}")`, backgroundPosition: 'center' }),
+                : {
+                    backgroundImage: `url("${frame}")`,
+                    backgroundPosition: 'center',
+                    backgroundSize: 'cover',
+                    backgroundRepeat: 'no-repeat',
+                  }),
             }}
           />
         );
@@ -786,18 +869,19 @@ export const TimelineElementMedia = memo(function TimelineElementMedia({
     );
   }
   if (showsFilmstrip) {
+    const generationMatches =
+      frameState !== undefined &&
+      frameState.scope === mediaCacheScope &&
+      frameState.assetId === assetId &&
+      frameState.assetKey === assetKey;
     return (
       <Filmstrip
         tiles={filmstripTiles}
-        frames={
-          frameState !== undefined &&
-          frameState.scope === mediaCacheScope &&
-          frameState.assetId === assetId &&
-          frameState.assetKey === assetKey
-            ? frameState.frames
-            : undefined
-        }
+        frames={generationMatches ? frameState.frames : undefined}
         hostRef={mediaRef}
+        mediaBand={kind === 'image' ? 'still-image' : 'motion-filmstrip'}
+        sourceStatus={loadAssetBlob === undefined ? 'offline' : generationMatches ? 'ready' : 'pending'}
+        generationMatches={generationMatches}
       />
     );
   }

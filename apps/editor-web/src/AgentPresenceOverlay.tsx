@@ -17,6 +17,7 @@ import {
 import {
   AGENT_PRESENCE_TIMING,
   ZERO_WIGGLE_TRANSFORM,
+  classifyPresenceReturnChoreography,
   computeArrivalWiggle,
   createPresenceGeometryObserver,
   formatPresenceStatusLabel,
@@ -33,6 +34,7 @@ import {
 } from './agent-presence-flight.js';
 import { JoyMovingLogoMark } from './JoyCodeProcessingIcon.js';
 import type { JoyAgentRunTargetSurface } from './joy-agent/run-events.js';
+import './AgentPresenceOverlay.css';
 
 export interface AgentPresenceOverlayProps {
   readonly resolveTimeline?: (
@@ -42,6 +44,8 @@ export interface AgentPresenceOverlayProps {
   readonly store?: AgentPresenceStore;
   readonly rootRef?: RefObject<HTMLElement | null>;
   readonly onRevealSurface?: (surface: JoyAgentRunTargetSurface, target?: JoyAgentTarget) => void;
+  /** 6E-04: Explicit CI contextual pause holds the working anchor without running terminal return. */
+  readonly ciPaused?: boolean;
 }
 
 interface OverlayRenderState {
@@ -93,6 +97,7 @@ export function AgentPresenceOverlay({
   onRevealSurface,
   resolveTimeline,
   subscribeTimeline,
+  ciPaused = false,
 }: AgentPresenceOverlayProps) {
   const contextStore = useAgentPresenceStore();
   const store = storeProp ?? contextStore;
@@ -663,12 +668,19 @@ export function AgentPresenceOverlay({
         }
       : { pointerEvents: 'none' };
 
+  const choreography = classifyPresenceReturnChoreography({
+    status: state.status,
+    phase: state.phase,
+    ciPaused,
+  });
+
   return (
     <div
       className="joy-presence-overlay"
       dir="ltr"
       data-presence-mode={renderState.mode}
       data-presence-phase={renderState.phase}
+      data-presence-choreography={choreography.mode}
       data-presence-status={state.status}
       data-presence-surface={renderState.surface ?? state.targetSurface ?? 'composer'}
       data-presence-run-id={state.runId}

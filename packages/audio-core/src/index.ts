@@ -82,6 +82,11 @@ export {
   evaluateRetimeSourceBinding,
 } from './retime-source-binding.js';
 export type {
+  LongSourceBoundsBudget,
+  LongSourceBoundsMeasurement,
+} from './retime-bounds-measurement.js';
+export { measureLongSourceRetimeBounds } from './retime-bounds-measurement.js';
+export type {
   CompositionAudioMapEntry,
   CompositionAudioSampleLookup,
   TransportDecodeRequest,

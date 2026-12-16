@@ -623,6 +623,60 @@ export function createPresenceGeometryObserver(options: {
   };
 }
 
+export type PresenceReturnChoreographyMode =
+  | 'track-working-target'
+  | 'hold-working-anchor'
+  | 'return-approval-stationary'
+  | 'return-terminal-settle';
+
+export interface PresenceReturnChoreographyDecision {
+  readonly mode: PresenceReturnChoreographyMode;
+  readonly shouldReturnToComposer: boolean;
+  readonly clearWorkingAnchor: boolean;
+}
+
+/**
+ * 6E-04: Distinguish explicit CI contextual pause (which holds the working
+ * anchor without returning or settling) from awaiting-approval return
+ * (stationary status at composer) and terminal completion/stop/failure return.
+ */
+export function classifyPresenceReturnChoreography(input: {
+  readonly status: AgentPresenceState['status'];
+  readonly phase: AgentPresenceState['phase'];
+  readonly ciPaused?: boolean;
+}): PresenceReturnChoreographyDecision {
+  if (input.ciPaused === true && input.status === 'active') {
+    return {
+      mode: 'hold-working-anchor',
+      shouldReturnToComposer: false,
+      clearWorkingAnchor: false,
+    };
+  }
+  if (input.phase === 'awaiting-approval') {
+    return {
+      mode: 'return-approval-stationary',
+      shouldReturnToComposer: true,
+      clearWorkingAnchor: false,
+    };
+  }
+  if (
+    input.status === 'completed' ||
+    input.status === 'cancelled' ||
+    input.status === 'failed'
+  ) {
+    return {
+      mode: 'return-terminal-settle',
+      shouldReturnToComposer: true,
+      clearWorkingAnchor: true,
+    };
+  }
+  return {
+    mode: 'track-working-target',
+    shouldReturnToComposer: false,
+    clearWorkingAnchor: false,
+  };
+}
+
 export function easeInOutCubic(progress: number): number {
   const t = Math.max(0, Math.min(1, progress));
   return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;

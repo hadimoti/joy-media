@@ -1,0 +1,91 @@
+/* Compact composer attachment chips (6C-04).
+ * Every :focus-visible selector includes :not([data-joy-pointer-focus]) for 7A-09 compliance.
+ */
+
+.joy-attachment-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.joy-attachment-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 220px;
+  padding: 3px 6px 3px 3px;
+  border: 1px solid var(--joy-border-strong, rgba(255, 255, 255, 0.14));
+  border-radius: var(--radius-sm, 6px);
+  background: var(--joy-bg-input, #000000);
+  color: var(--joy-text, #f4f4f5);
+}
+
+.joy-attachment-chip-thumb {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 4px;
+  background: var(--joy-bg-surface, #141416);
+  color: var(--joy-text-secondary, rgba(255, 255, 255, 0.78));
+  overflow: hidden;
+}
+
+.joy-attachment-chip-thumb img {
+  width: 32px;
+  height: 32px;
+  object-fit: cover;
+  display: block;
+}
+
+.joy-attachment-chip-meta {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 1px;
+}
+
+.joy-attachment-chip-name {
+  font-size: var(--joy-type-xs, 11px);
+  font-weight: 500;
+  color: var(--joy-text, #f4f4f5);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.joy-attachment-chip-sub {
+  font-size: 10px;
+  color: var(--joy-text-secondary, rgba(255, 255, 255, 0.68));
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.joy-attachment-chip-remove {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--joy-text-secondary, rgba(255, 255, 255, 0.72));
+  cursor: pointer;
+}
+
+.joy-attachment-chip-remove:hover:not(:disabled) {
+  border-color: var(--joy-border-strong, rgba(255, 255, 255, 0.16));
+  color: var(--joy-text, #f4f4f5);
+}
+
+.joy-attachment-chip-remove:focus-visible:not([data-joy-pointer-focus]) {
+  outline: 2px solid var(--joy-accent, #e7be5d);
+  outline-offset: 1px;
+}
