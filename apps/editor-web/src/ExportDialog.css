@@ -1,0 +1,329 @@
+/* Dedicated Export Dialog (7B.1 / Rules 1-6). Scoped outside app.css. */
+
+.export-dialog-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  background: rgba(0, 0, 0, 0.72);
+}
+
+.export-dialog {
+  container-type: inline-size;
+  width: min(460px, calc(100vw - 24px));
+  min-width: min(300px, calc(100vw - 24px));
+  max-height: calc(100vh - 24px);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 8px;
+  background: #151517;
+  color: #f4f4f5;
+  font-size: 12px;
+  line-height: 1.4;
+  box-shadow: 0 20px 48px rgba(0, 0, 0, 0.65);
+}
+
+.export-dialog-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 14px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  background: #000000;
+}
+
+.export-dialog-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: #f4f4f5;
+}
+
+.export-dialog-close {
+  display: inline-grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 5px;
+  background: #000000;
+  color: rgba(255, 255, 255, 0.72);
+  cursor: pointer;
+}
+
+.export-dialog-close:hover {
+  border-color: rgba(255, 255, 255, 0.28);
+  color: #ffffff;
+}
+
+.export-dialog-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px;
+  overflow-y: auto;
+  min-height: 0;
+}
+
+.export-dialog-segmented {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: 4px;
+  padding: 3px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 6px;
+  background: #000000;
+}
+
+.export-dialog-segment {
+  min-height: 28px;
+  padding: 4px 8px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: #000000;
+  color: rgba(255, 255, 255, 0.72);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.export-dialog-segment[aria-selected='true'],
+.export-dialog-segment[aria-checked='true'] {
+  border-color: var(--joy-accent, #e9b949);
+  background: #141416;
+  color: #ffffff;
+}
+
+.export-dialog-segment:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.export-dialog-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.export-dialog-label {
+  font-size: 11px;
+  font-weight: 500;
+  color: rgba(255, 255, 255, 0.72);
+}
+
+.export-dialog-row-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.export-dialog-input {
+  width: 100%;
+  min-width: 0;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 5px;
+  background: #000000;
+  color: #f4f4f5;
+  font-size: 12px;
+  box-sizing: border-box;
+}
+
+.export-dialog-input:hover {
+  border-color: rgba(255, 255, 255, 0.24);
+}
+
+.export-dialog-input:focus-visible:not([data-joy-pointer-focus]) {
+  outline: 2px solid var(--joy-accent, #e9b949);
+  outline-offset: 1px;
+  border-color: var(--joy-accent, #e9b949);
+}
+
+.export-dialog-output-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 6px;
+}
+
+.export-dialog-ext {
+  padding: 0 8px;
+  height: 28px;
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 5px;
+  background: #000000;
+  color: rgba(255, 255, 255, 0.72);
+  font-variant-numeric: tabular-nums;
+}
+
+.export-dialog-batch-preview {
+  margin: 0;
+  font-size: 11px;
+  color: rgba(255, 255, 255, 0.64);
+  font-variant-numeric: tabular-nums;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.export-dialog-checkbox-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.export-dialog-checkbox {
+  appearance: none;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  border-radius: 4px;
+  background: #000000;
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  cursor: pointer;
+}
+
+.export-dialog-checkbox:checked {
+  border-color: var(--joy-accent, #e9b949);
+  background: #000000;
+}
+
+.export-dialog-checkbox:checked::after {
+  content: '✓';
+  color: #ffffff;
+  font-size: 11px;
+  line-height: 1;
+}
+
+.export-dialog-specs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  padding: 8px 10px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 5px;
+  background: #000000;
+  font-size: 11px;
+  color: rgba(255, 255, 255, 0.72);
+  font-variant-numeric: tabular-nums;
+}
+
+.export-dialog-error {
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid rgba(239, 68, 68, 0.45);
+  border-radius: 5px;
+  background: rgba(127, 29, 29, 0.28);
+  color: #fecaca;
+  font-size: 11px;
+}
+
+.export-dialog-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  background: #000000;
+}
+
+.export-dialog-summary {
+  min-width: 0;
+  font-size: 11px;
+  color: rgba(255, 255, 255, 0.72);
+  font-variant-numeric: tabular-nums;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.export-dialog-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.export-dialog-btn {
+  height: 28px;
+  padding: 0 12px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 5px;
+  background: #000000;
+  color: #f4f4f5;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.export-dialog-btn--primary {
+  border-color: var(--joy-accent, #e9b949);
+  background: var(--joy-accent, #e9b949);
+  color: #000000;
+  font-weight: 600;
+}
+
+.export-dialog-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.export-dialog-close:focus-visible:not([data-joy-pointer-focus]),
+.export-dialog-segment:focus-visible:not([data-joy-pointer-focus]),
+.export-dialog-checkbox:focus-visible:not([data-joy-pointer-focus]),
+.export-dialog-btn:focus-visible:not([data-joy-pointer-focus]) {
+  outline: 2px solid var(--joy-accent, #e9b949);
+  outline-offset: 1px;
+}
+
+.export-dialog .joy-accessible-select,
+.export-dialog .joy-accessible-select-trigger {
+  width: 100%;
+  min-width: 0;
+  background: #000000;
+}
+
+@container (max-width: 340px) {
+  .export-dialog-footer {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+
+  .export-dialog-summary {
+    flex: 1 0 100%;
+  }
+}
+
+@media (forced-colors: active) {
+  .export-dialog,
+  .export-dialog-header,
+  .export-dialog-footer,
+  .export-dialog-input,
+  .export-dialog-checkbox,
+  .export-dialog-segment,
+  .export-dialog-btn {
+    border-color: CanvasText;
+    forced-color-adjust: auto;
+  }
+}

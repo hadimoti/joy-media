@@ -459,3 +459,234 @@ export function findSavedMediaOverrun(
   }
   return undefined;
 }
+
+export interface TransitionHandleEvaluation {
+  readonly ok: boolean;
+  /** Maximum feasible transition duration (us) intersecting both outgoing and incoming sample bounds. */
+  readonly maxFeasibleDurationUs: number;
+  /** Outgoing (left) clip available overlap duration (us) under actual sampling. */
+  readonly leftMaxDurationUs: number;
+  /** Incoming (right) clip available lead duration (us) under actual sampling. */
+  readonly rightMaxDurationUs: number;
+  readonly reason?: string;
+}
+
+/**
+ * Evaluate both sides of an A->B cut transition under actual requested samples (5A-09):
+ * - Outgoing side (`left`): verifies the outgoing overlap `[cut - d, cut)` stays inside `left`'s
+ *   duration and verified source bounds (still/authored layers remain unbounded by media length).
+ * - Incoming side (`right`): evaluates actual `sourceTimeAtTransitionLead(right, leadUs)` against
+ *   `right`'s verified source bounds (forward, reverse, speed, remap, mask, or nested child bounds),
+ *   never using a blanket half-duration estimate.
+ * - Walks every reachable occurrence window across nested/repeated compositions so no nested
+ *   placement can bypass verified source bounds.
+ */
+export function evaluateTransitionHandleBounds(options: {
+  readonly timeline: SpikeProject;
+  readonly compositionId: string;
+  readonly trackId: string;
+  readonly leftClipId: string;
+  readonly rightClipId: string;
+  readonly requestedDurationUs: number;
+  readonly assets: TrimMediaAssets;
+  readonly visual?: JoyProjectV1 | Pick<JoyProjectV1, 'pluginData' | 'transitions'> | undefined;
+}): TransitionHandleEvaluation {
+  const {
+    timeline,
+    compositionId,
+    trackId,
+    leftClipId,
+    rightClipId,
+    requestedDurationUs,
+    assets,
+    visual,
+  } = options;
+  if (!Number.isSafeInteger(requestedDurationUs) || requestedDurationUs < 1) {
+    return {
+      ok: false,
+      maxFeasibleDurationUs: 0,
+      leftMaxDurationUs: 0,
+      rightMaxDurationUs: 0,
+      reason: 'Transition duration must be a positive integer microsecond value.',
+    };
+  }
+  const composition = timeline.compositions[compositionId];
+  const track = composition?.tracks.find((row) => row.id === trackId);
+  const left = track?.clips.find((c) => c.id === leftClipId);
+  const right = track?.clips.find((c) => c.id === rightClipId);
+  if (!composition || !track || !left || !right || left.startUs + left.durationUs !== right.startUs) {
+    return {
+      ok: false,
+      maxFeasibleDurationUs: 0,
+      leftMaxDurationUs: 0,
+      rightMaxDurationUs: 0,
+      reason: 'Transition requires two adjacent clips on the same track.',
+    };
+  }
+
+  const masks = visual ? readVideoMaskSourceMap(visual) : undefined;
+  const authority =
+    visual !== undefined && 'schemaVersion' in visual
+      ? savedTrimSourceAuthority(visual, timeline)
+      : undefined;
+
+  // Determine the tightest visible window containing this cut across all reachable occurrences.
+  let maxOccurrenceLead = right.startUs;
+  let maxOccurrenceOutgoing = left.durationUs;
+  if (compositionId !== timeline.rootCompositionId) {
+    const path = new Set<string>();
+    let foundOccurrence = false;
+    const visit = (id: string, start: number, end: number) => {
+      const comp = timeline.compositions[id];
+      if (!comp || path.has(id) || start >= end) return;
+      path.add(id);
+      if (id === compositionId) {
+        if (left.startUs < end && left.startUs + left.durationUs > start && right.startUs > start && right.startUs < end) {
+          foundOccurrence = true;
+          maxOccurrenceLead = Math.min(maxOccurrenceLead, right.startUs - start);
+          maxOccurrenceOutgoing = Math.min(
+            maxOccurrenceOutgoing,
+            Math.min(end, left.startUs + left.durationUs) - Math.max(start, left.startUs),
+          );
+        }
+      }
+      for (const row of comp.tracks) {
+        for (const clip of row.clips) {
+          if (clip.kind !== 'composition') continue;
+          const from = Math.max(start, clip.startUs);
+          const to = Math.min(end, clip.startUs + clip.durationUs);
+          if (from >= to) continue;
+          visit(
+            clip.compositionId,
+            clip.childOffsetUs + (from - clip.startUs),
+            clip.childOffsetUs + (to - clip.startUs),
+          );
+        }
+      }
+      path.delete(id);
+    };
+    visit(timeline.rootCompositionId, 0, Number.MAX_SAFE_INTEGER);
+    if (!foundOccurrence) {
+      maxOccurrenceLead = right.startUs;
+      maxOccurrenceOutgoing = left.durationUs;
+    }
+  }
+
+  const effectiveMediaDuration = (
+    clip: VideoClip,
+  ): { readonly unbounded: boolean; readonly durationUs?: number | undefined } => {
+    const asset = assets[clip.assetId];
+    const maskId = masks?.[clip.id];
+    const mask = typeof maskId === 'string' ? assets[maskId] : undefined;
+    const maskLimit = mask?.kind === 'video' && mask.id === maskId ? mediaDuration(mask) : undefined;
+    if (typeof maskId === 'string' && maskLimit === undefined) {
+      return { unbounded: false, durationUs: undefined };
+    }
+    if (asset?.kind === 'image') {
+      return maskLimit === undefined ? { unbounded: true } : { unbounded: false, durationUs: maskLimit };
+    }
+    const auth = authority?.({ compositionId, trackId, clipId: clip.id }, clip);
+    if (auth === 'authored') {
+      return maskLimit === undefined ? { unbounded: true } : { unbounded: false, durationUs: maskLimit };
+    }
+    if (
+      auth === 'unverified' ||
+      isUnresolvedImportAssetId(clip.assetId) ||
+      asset?.originalIdentity !== undefined ||
+      (asset !== undefined && asset.id !== clip.assetId)
+    ) {
+      return { unbounded: false, durationUs: undefined };
+    }
+    const primary = mediaDuration(asset);
+    if (primary === undefined) return { unbounded: false, durationUs: undefined };
+    return {
+      unbounded: false,
+      durationUs: maskLimit === undefined ? primary : Math.min(primary, maskLimit),
+    };
+  };
+
+  // Evaluate outgoing side (left): verify overlap fits inside left's timeline duration and source bounds.
+  let leftMaxDurationUs = Math.max(0, Math.min(left.durationUs, maxOccurrenceOutgoing));
+  if (left.kind === 'composition') {
+    const child = timeline.compositions[left.compositionId];
+    if (!child || left.childOffsetUs + left.durationUs > child.durationUs) {
+      leftMaxDurationUs = 0;
+    }
+  } else {
+    const leftBound = effectiveMediaDuration(left);
+    if (!leftBound.unbounded) {
+      if (leftBound.durationUs === undefined) {
+        leftMaxDurationUs = 0;
+      } else {
+        const first = sourceTimeAtVideoClipTime(left, left.startUs);
+        const last = sourceTimeAtVideoClipTime(left, left.startUs + left.durationUs - 1);
+        if (Math.min(first, last) < 0 || Math.max(first, last) >= leftBound.durationUs) {
+          leftMaxDurationUs = 0;
+        }
+      }
+    }
+  }
+
+  // Evaluate incoming side (right): find largest leadUs <= min(right.durationUs, maxOccurrenceLead)
+  // whose actual requested sample stays within verified source bounds.
+  const rightCeiling = Math.max(0, Math.min(right.durationUs, maxOccurrenceLead));
+  let rightMaxDurationUs = rightCeiling;
+  if (right.kind === 'composition') {
+    const child = timeline.compositions[right.compositionId];
+    if (!child || right.childOffsetUs + right.durationUs > child.durationUs) {
+      rightMaxDurationUs = 0;
+    } else {
+      rightMaxDurationUs = Math.min(rightCeiling, right.childOffsetUs);
+    }
+  } else {
+    const rightBound = effectiveMediaDuration(right);
+    if (right.timeRemap !== undefined) {
+      // Remapped incoming clips hold their visible first sample at lead times; validate that sample.
+      if (!rightBound.unbounded) {
+        if (rightBound.durationUs === undefined) {
+          rightMaxDurationUs = 0;
+        } else {
+          const first = sourceTimeAtVideoClipTime(right, right.startUs);
+          const last = sourceTimeAtVideoClipTime(right, right.startUs + right.durationUs - 1);
+          if (Math.min(first, last) < 0 || Math.max(first, last) >= rightBound.durationUs) {
+            rightMaxDurationUs = 0;
+          }
+        }
+      }
+    } else if (!rightBound.unbounded) {
+      if (rightBound.durationUs === undefined) {
+        rightMaxDurationUs = 0;
+      } else {
+        const limit = rightBound.durationUs;
+        const first = sourceTimeAtVideoClipTime(right, right.startUs);
+        const last = sourceTimeAtVideoClipTime(right, right.startUs + right.durationUs - 1);
+        if (Math.min(first, last) < 0 || Math.max(first, last) >= limit) {
+          rightMaxDurationUs = 0;
+        } else {
+          const leadFits = (leadUs: number): boolean => {
+            const sample = sourceTimeAtTransitionLead(right, leadUs);
+            return Number.isSafeInteger(sample) && sample >= 0 && sample < limit;
+          };
+          rightMaxDurationUs = largestStep(rightCeiling, leadFits);
+        }
+      }
+    }
+  }
+
+  const maxFeasibleDurationUs = Math.min(leftMaxDurationUs, rightMaxDurationUs);
+  if (requestedDurationUs > maxFeasibleDurationUs) {
+    return {
+      ok: false,
+      maxFeasibleDurationUs,
+      leftMaxDurationUs,
+      rightMaxDurationUs,
+      reason: `Transition duration ${requestedDurationUs}us exceeds feasible handle bound ${maxFeasibleDurationUs}us.`,
+    };
+  }
+  return {
+    ok: true,
+    maxFeasibleDurationUs,
+    leftMaxDurationUs,
+    rightMaxDurationUs,
+  };
+}

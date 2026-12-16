@@ -1,0 +1,405 @@
+/* Unified Settings Host (Slice 7C — Rules 1-6).
+ * Uses strictly `--joy-*` design tokens (`--joy-bg-input` / `--joy-bg-deep` = #000000).
+ */
+
+.unified-settings-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1020;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  background: color-mix(in srgb, var(--joy-bg-deep) 68%, transparent);
+}
+
+.unified-settings-dialog {
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  width: min(960px, calc(100vw - 32px));
+  height: min(680px, calc(100vh - 32px));
+  max-width: calc(100vw - 32px);
+  max-height: calc(100vh - 32px);
+  overflow: clip;
+  border: 1px solid var(--joy-border-strong);
+  border-radius: var(--radius-lg);
+  background: var(--joy-bg-panel);
+  color: var(--joy-text);
+  font-family: var(--joy-font-ui);
+  font-size: var(--joy-type-sm);
+}
+
+.unified-settings-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 44px;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--joy-border);
+  background: var(--joy-bg-deep);
+}
+
+.unified-settings-header h2 {
+  margin: 0;
+  font-size: var(--joy-type-md);
+  font-weight: 600;
+  color: var(--joy-text);
+}
+
+.unified-settings-body {
+  display: grid;
+  grid-template-columns: 210px minmax(0, 1fr);
+  flex: 1 1 0;
+  min-height: 0;
+  overflow: clip;
+}
+
+.unified-settings-sidebar {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px 8px;
+  overflow-y: auto;
+  border-inline-end: 1px solid var(--joy-border);
+  background: var(--joy-bg-deep);
+}
+
+.unified-settings-nav-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  min-height: 32px;
+  padding: 6px 10px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--joy-text-secondary);
+  font: inherit;
+  font-size: var(--joy-type-sm);
+  text-align: start;
+  cursor: pointer;
+}
+
+.unified-settings-nav-item:hover {
+  background: var(--joy-bg-hover);
+  color: var(--joy-text);
+}
+
+.unified-settings-nav-item.is-active {
+  border-color: var(--joy-border-strong);
+  background: var(--joy-bg-panel);
+  color: var(--joy-accent);
+  font-weight: 600;
+}
+
+.unified-settings-dirty-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--joy-accent);
+  flex: none;
+}
+
+.unified-settings-content {
+  min-width: 0;
+  min-height: 0;
+  padding: 16px;
+  overflow-y: auto;
+}
+
+.unified-settings-section {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.unified-settings-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.unified-settings-section-head h3 {
+  margin: 0;
+  font-size: var(--joy-type-md);
+  font-weight: 600;
+  color: var(--joy-text);
+}
+
+.unified-settings-scope-badge {
+  padding: 2px 8px;
+  border: 1px solid var(--joy-border);
+  border-radius: var(--radius-sm);
+  background: var(--joy-bg-deep);
+  color: var(--joy-text-secondary);
+  font-size: var(--joy-type-xs);
+}
+
+.unified-settings-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--joy-border);
+  border-radius: var(--radius-md);
+  background: var(--joy-bg-elevated);
+}
+
+.unified-settings-card-title {
+  margin: 0;
+  font-size: var(--joy-type-sm);
+  font-weight: 600;
+  color: var(--joy-text);
+}
+
+/* Rule 3 & 4: Full-width 3-column triplet row (Provider | Model | Effort) with zero orphan gaps. */
+.unified-settings-triplet {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  width: 100%;
+}
+
+.unified-settings-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  width: 100%;
+}
+
+.unified-settings-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.unified-settings-field > label {
+  font-size: var(--joy-type-xs);
+  color: var(--joy-text-secondary);
+}
+
+/* Rule 1 / 7C-03: Solid black interiors for every text, password, number, select, option, textarea, and checkbox. */
+.unified-settings-dialog input:not([type='checkbox']):not([type='radio']),
+.unified-settings-dialog select,
+.unified-settings-dialog textarea {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 32px;
+  padding: 6px 10px;
+  border: 1px solid var(--joy-border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--joy-bg-input);
+  color: var(--joy-text);
+  font: inherit;
+  font-size: var(--joy-type-sm);
+}
+
+.unified-settings-dialog select option,
+.unified-settings-dialog input:disabled,
+.unified-settings-dialog select:disabled,
+.unified-settings-dialog textarea:disabled {
+  background: var(--joy-bg-input);
+  color: var(--joy-text);
+}
+
+.unified-settings-dialog input[type='number']::-webkit-outer-spin-button,
+.unified-settings-dialog input[type='number']::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+.unified-settings-dialog input[type='number'] {
+  -moz-appearance: textfield;
+}
+
+.unified-settings-dialog input[type='checkbox'] {
+  appearance: none;
+  display: inline-grid;
+  flex: none;
+  place-content: center;
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  border: 1px solid var(--joy-border-strong);
+  border-radius: 3px;
+  background: var(--joy-bg-input);
+  cursor: pointer;
+}
+
+.unified-settings-dialog input[type='checkbox']:checked {
+  border-color: var(--joy-accent);
+  background: var(--joy-bg-input);
+}
+
+.unified-settings-dialog input[type='checkbox']:checked::after {
+  content: '';
+  width: 4px;
+  height: 8px;
+  border-right: 2px solid var(--joy-accent);
+  border-bottom: 2px solid var(--joy-accent);
+  transform: translateY(-1px) rotate(45deg);
+}
+
+.unified-settings-dialog input[type='checkbox']:indeterminate {
+  border-color: var(--joy-accent);
+  background: var(--joy-bg-input);
+}
+
+.unified-settings-dialog input[type='checkbox']:indeterminate::after {
+  content: '';
+  width: 8px;
+  height: 2px;
+  background: var(--joy-accent);
+}
+
+.unified-settings-dialog input[type='checkbox']:disabled {
+  background: var(--joy-bg-input);
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.unified-settings-checkbox-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--joy-type-sm);
+  color: var(--joy-text);
+  cursor: pointer;
+}
+
+.unified-settings-intent-banner,
+.unified-settings-notice {
+  padding: 8px 10px;
+  border: 1px solid var(--joy-border);
+  border-radius: var(--radius-sm);
+  background: var(--joy-bg-deep);
+  color: var(--joy-text-secondary);
+  font-size: var(--joy-type-xs);
+}
+
+.unified-runtime-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.unified-runtime-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--joy-border);
+  border-radius: var(--radius-md);
+  background: var(--joy-bg-elevated);
+}
+
+.unified-runtime-row.is-focused {
+  border-color: var(--joy-accent);
+}
+
+.unified-runtime-info {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.unified-runtime-title-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.unified-runtime-name {
+  font-weight: 600;
+  color: var(--joy-text);
+}
+
+.unified-runtime-status {
+  padding: 1px 6px;
+  border: 1px solid var(--joy-border);
+  border-radius: var(--radius-sm);
+  background: var(--joy-bg-deep);
+  font-size: var(--joy-type-xs);
+  color: var(--joy-text-secondary);
+}
+
+.unified-runtime-status.is-ready {
+  color: var(--joy-accent);
+}
+
+.unified-runtime-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  color: var(--joy-text-secondary);
+  font-size: var(--joy-type-xs);
+}
+
+.unified-runtime-reason {
+  color: var(--joy-text-secondary);
+  font-size: var(--joy-type-xs);
+}
+
+.unified-runtime-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.unified-settings-pa-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.unified-settings-pa-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px;
+  border: 1px dashed var(--joy-border);
+  border-radius: var(--radius-sm);
+  background: var(--joy-bg-deep);
+  opacity: 0.78;
+}
+
+.unified-settings-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 16px;
+  border-top: 1px solid var(--joy-border);
+  background: var(--joy-bg-deep);
+}
+
+.unified-settings-footer-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+@media (max-width: 720px) {
+  .unified-settings-body {
+    grid-template-columns: 1fr;
+  }
+  .unified-settings-sidebar {
+    flex-direction: row;
+    overflow-x: auto;
+    border-inline-end: 0;
+    border-bottom: 1px solid var(--joy-border);
+  }
+  .unified-settings-triplet,
+  .unified-settings-pair,
+  .unified-settings-pa-grid {
+    grid-template-columns: 1fr;
+  }
+}

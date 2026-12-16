@@ -353,3 +353,60 @@ it('projects a clipped nested occurrence from its original map and shares its ex
   ).toEqual(expected);
   expect(expected[0]).toHaveLength(96);
 });
+
+it('renders qualified follow-rate (880Hz) and preserve-pitch (440Hz) DSP over the shared TimeRemapV2 clock', () => {
+  const sampleRate = 48_000;
+  const sourceFrames = sampleRate * 2;
+  const tone = Float32Array.from(
+    { length: sourceFrames },
+    (_, i) => Math.sin((2 * Math.PI * 440 * i) / sampleRate) * 0.7,
+  );
+  const twoXClip: VideoClip = {
+    id: 'dsp-2x',
+    kind: 'video',
+    assetId: 'tone',
+    startUs: 0,
+    durationUs: 1_000_000,
+    sourceInUs: 0,
+    timeRemap: {
+      version: 2,
+      direction: 'forward',
+      keyframes: [
+        { timeUs: 0, sourceTimeUs: 0, interpolation: 'linear' },
+        { timeUs: 1_000_000, sourceTimeUs: 2_000_000, interpolation: 'linear' },
+      ],
+    },
+  };
+  const freq = (buf: Float32Array) => {
+    const start = Math.floor(buf.length * 0.2);
+    const end = Math.floor(buf.length * 0.8);
+    const xs: number[] = [];
+    for (let i = start + 1; i < end; i++) {
+      if (buf[i - 1]! <= 0 && buf[i]! > 0) xs.push(i - 1 + -buf[i - 1]! / (buf[i]! - buf[i - 1]!));
+    }
+    return ((xs.length - 1) * sampleRate) / (xs.at(-1)! - xs[0]!);
+  };
+  const signal = new AbortController().signal;
+  const follow = audio.renderQualifiedRetimedAudio(
+    [tone, tone],
+    sampleRate,
+    sampleRate,
+    twoXClip,
+    0,
+    signal,
+    { mode: 'follow-rate' },
+  );
+  const preserve = audio.renderQualifiedRetimedAudio(
+    [tone, tone],
+    sampleRate,
+    sampleRate,
+    twoXClip,
+    0,
+    signal,
+    { mode: 'preserve-pitch' },
+  );
+  expect(follow[0]).toHaveLength(sampleRate);
+  expect(preserve[0]).toHaveLength(sampleRate);
+  expect(Math.abs(freq(follow[0]!) - 880) / 880).toBeLessThan(0.01);
+  expect(Math.abs(freq(preserve[0]!) - 440) / 440).toBeLessThan(0.01);
+});

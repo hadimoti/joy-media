@@ -341,7 +341,9 @@ describe('html-scene-thumbs (1B-07: versioned 16:9 template previews)', () => {
     // Late resolution of first template MUST NOT populate second template's card
     await act(async () => {
       resolveFirst({ width: 540, height: 960, data: new Uint8ClampedArray(540 * 960 * 4) });
-      await new Promise((resolve) => setTimeout(resolve, 10));
+      for (let attempt = 0; attempt < 40 && typeof resolveSecond !== 'function'; attempt += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
     });
     expect(container.querySelector('img')).toBeNull();
     expect(container.querySelector('.template-card-preview')?.getAttribute('data-thumb-scene-id')).toBe(
@@ -349,9 +351,12 @@ describe('html-scene-thumbs (1B-07: versioned 16:9 template previews)', () => {
     );
 
     // Resolve second template -> renders 320x180 still
+    expect(typeof resolveSecond).toBe('function');
     await act(async () => {
       resolveSecond({ width: 540, height: 960, data: new Uint8ClampedArray(540 * 960 * 4) });
-      await new Promise((resolve) => setTimeout(resolve, 10));
+      for (let attempt = 0; attempt < 40 && container?.querySelector('img.template-card-preview-img') === null; attempt += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
     });
     const img = container.querySelector<HTMLImageElement>('img.template-card-preview-img');
     expect(img).not.toBeNull();

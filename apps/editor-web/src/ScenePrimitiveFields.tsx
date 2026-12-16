@@ -52,8 +52,10 @@ function radius(text: string): number {
 
 export function ScenePrimitiveFields({
   onAdd,
+  bare = false,
 }: {
   readonly onAdd: (spec: ScenePrimitiveSpecV1) => void;
+  readonly bare?: boolean;
 }) {
   const prefix = useId();
   const [cube, setCube] = useState({ width: '1', height: '1', depth: '1' });
@@ -83,9 +85,8 @@ export function ScenePrimitiveFields({
       ),
     });
   };
-  return (
-    <fieldset className="joy-code-3d-section joy-code-3d-primitives">
-      <legend>Primitives</legend>
+  const content = (
+    <>
       <CompactFieldGroup label="Cube dimensions">
         {(
           [
@@ -176,6 +177,13 @@ export function ScenePrimitiveFields({
           + Sphere
         </button>
       </div>
+    </>
+  );
+  if (bare) return <div className="joy-code-3d-primitives">{content}</div>;
+  return (
+    <fieldset className="joy-code-3d-section joy-code-3d-primitives">
+      <legend>Primitives</legend>
+      {content}
     </fieldset>
   );
 }

@@ -527,12 +527,11 @@ describe('Scene3DPanel', () => {
 
     await renderPanel(session);
 
-    // Strictly LTR shell & OF-072 prompt-cue distinction banner
+    // Strictly LTR shell & retired SceneDocumentV1 developer disclaimer (7A-11 / 3C-05)
     const shell = container.querySelector('.joy-code-3d');
     expect(shell?.getAttribute('dir')).toBe('ltr');
-    const cueBanner = container.querySelector('[data-testid="scene3d-camera-cue-distinction"]');
-    expect(cueBanner?.textContent).toMatch(/image generation/i);
-    expect(cueBanner?.textContent).toMatch(/SceneDocumentV1/);
+    expect(container.querySelector('[data-testid="scene3d-camera-cue-distinction"]')).toBeNull();
+    expect(container.textContent).not.toContain('SceneDocumentV1');
 
     const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
     const setSelect = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!;

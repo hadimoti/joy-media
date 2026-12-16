@@ -169,6 +169,12 @@ export interface SetClipAssetPayload extends TrackTarget {
     readonly sha256: string;
     readonly bytes: number;
   };
+  /** Explicit authored-curve recompilation or invalidation during replace/relink/undo. */
+  readonly curveReconciliation?: {
+    readonly before: VideoClip;
+    readonly mode: 'recompile' | 'invalidate' | 'restore';
+    readonly after: VideoClip;
+  };
 }
 export interface DuplicateClipPayload extends TrackTarget {
   readonly clipId: string;
@@ -206,6 +212,10 @@ export interface RetimeClipPayload extends TrackTarget {
   readonly clipId: string;
   readonly before: VideoClip;
   readonly after: VideoClip;
+  /** Explicitly reconcile (recompile or invalidate) stale curve metadata after relink/shrink. */
+  readonly reconcileStaleSource?: true;
+  /** Inverse-only marker allowing exact undo back to a pre-reconciliation stale snapshot. */
+  readonly restoreStaleSnapshot?: true;
 }
 /**
  * Turn a contiguous run of clips on one track into a nested composition clip.
@@ -502,8 +512,18 @@ function isCommandPayload(command: SpikeCommand): boolean {
         Number.isFinite(payload.playbackRate) &&
         isOptionalBoolean(payload.preserveSourceRange)
       );
-    case 'timeline.setClipAsset':
-      return hasClip && typeof payload.assetId === 'string';
+    case 'timeline.setClipAsset': {
+      const recon = payload.curveReconciliation;
+      return (
+        hasClip &&
+        typeof payload.assetId === 'string' &&
+        (recon === undefined ||
+          (isRecord(recon) &&
+            (recon.mode === 'recompile' || recon.mode === 'invalidate' || recon.mode === 'restore') &&
+            isVideoClipSnapshot(recon.before) &&
+            isVideoClipSnapshot(recon.after)))
+      );
+    }
     case 'timeline.freezeFrame':
       return (
         hasClip &&
@@ -518,7 +538,13 @@ function isCommandPayload(command: SpikeCommand): boolean {
     case 'timeline.setTimeRemap':
       return hasClip && (payload.timeRemap === undefined || isTimeRemapPayload(payload.timeRemap));
     case 'timeline.retimeClip':
-      return hasClip && isVideoClipSnapshot(payload.before) && isVideoClipSnapshot(payload.after);
+      return (
+        hasClip &&
+        isVideoClipSnapshot(payload.before) &&
+        isVideoClipSnapshot(payload.after) &&
+        (payload.reconcileStaleSource === undefined || payload.reconcileStaleSource === true) &&
+        (payload.restoreStaleSnapshot === undefined || payload.restoreStaleSnapshot === true)
+      );
     case 'timeline.slipClip': {
       const source = payload.source;
       return (
@@ -1952,6 +1978,117 @@ function applySetClipAsset(
     return { project, inverse: { type: 'timeline.setClipAsset', payload } };
   const speed = clip.speedCurve;
   const replacement = payload.curveReplacement;
+  const reconciliation = payload.curveReconciliation;
+  if (replacement !== undefined && reconciliation !== undefined) {
+    throw new CommandError(
+      'COMMAND_VALIDATION_UNSUPPORTED',
+      'setClipAsset: curveReplacement and curveReconciliation are mutually exclusive',
+    );
+  }
+  if (reconciliation !== undefined) {
+    if (
+      track.locked === true ||
+      payload.compositionId !== project.rootCompositionId ||
+      project.linkGroups?.some(
+        (group) => group.compositionId === payload.compositionId && group.clipIds.includes(clip.id),
+      ) ||
+      !sameClipState(clip, reconciliation.before) ||
+      reconciliation.after.id !== clip.id ||
+      reconciliation.after.assetId !== payload.assetId ||
+      isUnresolvedImportAssetId(payload.assetId) ||
+      readAuthority?.(payload, clip) === 'unverified'
+    ) {
+      throw new CommandError(
+        'COMMAND_VALIDATION_SOURCE_BOUNDARY',
+        'setClipAsset: curve reconciliation requires a matching standalone unlocked root clip.',
+      );
+    }
+    const after = structuredClone(reconciliation.after);
+    assertClipRange(after.startUs, after.durationUs, 'setClipAsset');
+    const endUs = rangeEndUs(after);
+    if (endUs > project.compositions[payload.compositionId]!.durationUs) {
+      throw new CommandError(
+        'COMMAND_VALIDATION_RANGE',
+        'setClipAsset: reconciled clip exceeds composition duration',
+      );
+    }
+    assertNoOverlap(track, after.startUs, after.durationUs, clip.id, 'setClipAsset');
+    const asset = assets?.[payload.assetId];
+    if (reconciliation.mode === 'recompile') {
+      const nextCurve = after.speedCurve;
+      if (
+        !nextCurve ||
+        (assets !== undefined &&
+          (!asset ||
+            asset.id !== payload.assetId ||
+            asset.kind !== nextCurve.kind ||
+            asset.originalIdentity !== undefined ||
+            asset.sha256 !== nextCurve.sha256 ||
+            asset.bytes !== nextCurve.bytes ||
+            asset.descriptor?.durationUs !== nextCurve.placement.source.mediaDurationUs))
+      ) {
+        throw new CommandError(
+          'COMMAND_VALIDATION_SOURCE_BOUNDARY',
+          'setClipAsset: recompiled curve does not match verified replacement asset.',
+        );
+      }
+    } else if (reconciliation.mode === 'invalidate') {
+      if (after.speedCurve !== undefined) {
+        throw new CommandError(
+          'COMMAND_VALIDATION_RESULT_INVALID',
+          'setClipAsset: curve invalidation must clear speedCurve metadata.',
+        );
+      }
+      if (
+        asset !== undefined &&
+        asset.kind !== 'image' &&
+        asset.descriptor?.durationUs !== undefined
+      ) {
+        const first = sourceTimeAtVideoClipTime(after, after.startUs);
+        const last = sourceTimeAtVideoClipTime(after, rangeEndUs(after) - 1);
+        if (Math.min(first, last) < 0 || Math.max(first, last) >= asset.descriptor.durationUs) {
+          throw new CommandError(
+            'COMMAND_VALIDATION_SOURCE_BOUNDARY',
+            'setClipAsset: invalidated clip timing exceeds replacement media bounds.',
+          );
+        }
+      }
+    }
+    const composition = project.compositions[payload.compositionId]!;
+    return {
+      project: {
+        ...project,
+        compositions: {
+          ...project.compositions,
+          [payload.compositionId]: {
+            ...composition,
+            tracks: composition.tracks.map((current) =>
+              current.id === track.id
+                ? {
+                    ...current,
+                    clips: track.clips.map((entry) => (entry.id === clip.id ? after : entry)),
+                  }
+                : current,
+            ),
+          },
+        },
+      },
+      inverse: {
+        type: 'timeline.setClipAsset',
+        payload: {
+          compositionId: payload.compositionId,
+          trackId: payload.trackId,
+          clipId: clip.id,
+          assetId: clip.assetId,
+          curveReconciliation: {
+            before: structuredClone(after),
+            mode: 'restore',
+            after: structuredClone(clip),
+          },
+        },
+      },
+    };
+  }
   if (speed !== undefined || replacement !== undefined) {
     const asset = assets?.[payload.assetId];
     if (
@@ -2267,7 +2404,39 @@ function applyRetimeClip(
     );
   }
   const asset = assets?.[clip.assetId];
-  if (
+  const reconciling = payload.reconcileStaleSource === true;
+  const restoringStale = reconciling && payload.restoreStaleSnapshot === true;
+  if (restoringStale) {
+    // Undo of a corrective stale-source edit restores the exact pre-reconciliation snapshot.
+  } else if (reconciling) {
+    if (
+      readAuthority?.(payload, clip) === 'unverified' ||
+      isUnresolvedImportAssetId(clip.assetId)
+    ) {
+      throw new CommandError(
+        'COMMAND_VALIDATION_SOURCE_BOUNDARY',
+        'retimeClip: the verified source changed',
+      );
+    }
+    if (after.speedCurve !== undefined) {
+      const nextCurve = after.speedCurve;
+      if (
+        assets !== undefined &&
+        (!asset ||
+          asset.id !== clip.assetId ||
+          asset.originalIdentity !== undefined ||
+          asset.kind !== nextCurve.kind ||
+          asset.sha256 !== nextCurve.sha256 ||
+          asset.bytes !== nextCurve.bytes ||
+          asset.descriptor?.durationUs !== nextCurve.placement?.source?.mediaDurationUs)
+      ) {
+        throw new CommandError(
+          'COMMAND_VALIDATION_SOURCE_BOUNDARY',
+          'retimeClip: recompiled curve does not match the current verified asset',
+        );
+      }
+    }
+  } else if (
     readAuthority?.(payload, clip) === 'unverified' ||
     isUnresolvedImportAssetId(clip.assetId) ||
     (assets !== undefined &&
@@ -2319,28 +2488,35 @@ function applyRetimeClip(
   // two playable samples at the interval ends bound all intermediate samples.
   const legacy =
     after.speedCurve === undefined ? after : clip.speedCurve === undefined ? clip : undefined;
-  if (legacy !== undefined) {
+  if (legacy !== undefined && !restoringStale) {
     if (
       legacy.timeRemap !== undefined &&
       validateTimeRemap(legacy.timeRemap, legacy.durationUs).length
     ) {
       throw new CommandError('COMMAND_VALIDATION_RANGE', 'retimeClip: invalid legacy mapping');
     }
-    const sourceDurationUs = authored.placement?.source?.mediaDurationUs;
-    const first = sourceTimeAtVideoClipTime(legacy, legacy.startUs);
-    const last = sourceTimeAtVideoClipTime(legacy, rangeEndUs(legacy) - 1);
-    if (
-      typeof sourceDurationUs !== 'number' ||
-      !Number.isSafeInteger(sourceDurationUs) ||
-      !Number.isSafeInteger(first) ||
-      !Number.isSafeInteger(last) ||
-      Math.min(first, last) < 0 ||
-      Math.max(first, last) >= sourceDurationUs
-    ) {
-      throw new CommandError(
-        'COMMAND_VALIDATION_SOURCE_BOUNDARY',
-        'retimeClip: legacy timing exceeds the verified source',
-      );
+    const sourceDurationUs =
+      reconciling && after.speedCurve === undefined
+        ? asset?.kind === 'image'
+          ? undefined
+          : asset?.descriptor?.durationUs
+        : authored.placement?.source?.mediaDurationUs;
+    if (sourceDurationUs !== undefined || !reconciling) {
+      const first = sourceTimeAtVideoClipTime(legacy, legacy.startUs);
+      const last = sourceTimeAtVideoClipTime(legacy, rangeEndUs(legacy) - 1);
+      if (
+        typeof sourceDurationUs !== 'number' ||
+        !Number.isSafeInteger(sourceDurationUs) ||
+        !Number.isSafeInteger(first) ||
+        !Number.isSafeInteger(last) ||
+        Math.min(first, last) < 0 ||
+        Math.max(first, last) >= sourceDurationUs
+      ) {
+        throw new CommandError(
+          'COMMAND_VALIDATION_SOURCE_BOUNDARY',
+          'retimeClip: legacy timing exceeds the verified source',
+        );
+      }
     }
   }
 
@@ -2364,6 +2540,8 @@ function applyRetimeClip(
         clipId,
         before: structuredClone(replacement),
         after: structuredClone(clip),
+        ...(reconciling ? { reconcileStaleSource: true as const } : {}),
+        ...(reconciling && !restoringStale ? { restoreStaleSnapshot: true as const } : {}),
       },
     },
   };

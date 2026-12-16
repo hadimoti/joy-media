@@ -156,3 +156,223 @@ export function matchesLibraryQuery(descriptor: EffectDescriptor, query: string)
     descriptor.tags.some((tag) => tag.toLowerCase().includes(needle))
   );
 }
+
+/* ─── Unified 6-Category Merged Effects + Filters Catalog (2B-04) ─── */
+
+export type UnifiedEffectCategoryId =
+  | 'blur-focus'
+  | 'glow-light'
+  | 'color-tone'
+  | 'distort'
+  | 'stylized'
+  | 'edge-mask';
+
+export interface UnifiedEffectCategory {
+  readonly id: UnifiedEffectCategoryId;
+  readonly label: string;
+  readonly effectIds: readonly string[];
+}
+
+/**
+ * Single merged catalog of all 37 `@joy-media/visual-effects` IDs across 6 categories
+ * (Part 2 §4.1 / 2B-04). Registry IDs are never renamed so serialized projects,
+ * clip effects, and saved favorites keep exact identity and rendered output.
+ */
+export const UNIFIED_EFFECT_CATEGORIES: readonly UnifiedEffectCategory[] = Object.freeze([
+  Object.freeze({
+    id: 'blur-focus',
+    label: 'Blur & Focus',
+    effectIds: Object.freeze(['gaussian-blur', 'zoom-blur', 'radial-blur', 'tilt-shift']),
+  }),
+  Object.freeze({
+    id: 'glow-light',
+    label: 'Glow & Light',
+    effectIds: Object.freeze(['bloom', 'glow', 'drop-shadow', 'color-overlay']),
+  }),
+  Object.freeze({
+    id: 'color-tone',
+    label: 'Color & Tone',
+    effectIds: Object.freeze([
+      'brightness-contrast',
+      'curves',
+      'hue-saturation',
+      'vibrance',
+      'vignette',
+      'monochrome',
+      'sepia',
+      'posterize',
+      'bayer-dither',
+      'log100-input',
+    ]),
+  }),
+  Object.freeze({
+    id: 'distort',
+    label: 'Distort',
+    effectIds: Object.freeze(['bulge', 'twist', 'ripple', 'pixel-sort', 'scatter-mosaic']),
+  }),
+  Object.freeze({
+    id: 'stylized',
+    label: 'Stylized',
+    effectIds: Object.freeze([
+      'noise',
+      'pixelate',
+      'crt',
+      'mosaic',
+      'halftone',
+      'tone-geometry',
+      'contour-map',
+      'glyph-matrix',
+    ]),
+  }),
+  Object.freeze({
+    id: 'edge-mask',
+    label: 'Edge & Mask',
+    effectIds: Object.freeze([
+      'chroma-key',
+      'unsharp-mask',
+      'bezier-mask',
+      'rectangle-mask',
+      'edge-detect',
+      'emboss',
+    ]),
+  }),
+]);
+
+export const UNIFIED_EFFECT_LIBRARY: Readonly<Record<UnifiedEffectCategoryId, readonly string[]>> =
+  Object.freeze(
+    Object.fromEntries(
+      UNIFIED_EFFECT_CATEGORIES.map((category) => [category.id, category.effectIds]),
+    ) as Record<UnifiedEffectCategoryId, readonly string[]>,
+  );
+
+const UNIFIED_EFFECT_IDS: readonly string[] = Object.freeze(
+  UNIFIED_EFFECT_CATEGORIES.flatMap((category) => category.effectIds),
+);
+
+/** Legacy filter/effect category slugs mapped to their unified 6-category home. */
+const LEGACY_CATEGORY_TO_UNIFIED: Readonly<Record<string, UnifiedEffectCategoryId>> = Object.freeze({
+  'black-white': 'color-tone',
+  'blur-focus': 'blur-focus',
+  'grain-texture': 'stylized',
+  'light-glow': 'glow-light',
+  'tone-colour': 'color-tone',
+  'colour-light': 'color-tone',
+  'depth-shadow': 'glow-light',
+  'distort-move': 'distort',
+  'drawn-printed': 'stylized',
+  'edge-detail': 'edge-mask',
+  'retro-screen': 'stylized',
+});
+
+/** Returns all 37 merged effect/filter IDs in deterministic unified order. */
+export function unifiedEffectIds(): readonly string[] {
+  return UNIFIED_EFFECT_IDS;
+}
+
+/** Resolves the unified 6-category home for any registered effect ID. */
+export function unifiedEffectCategoryOf(effectId: string): UnifiedEffectCategory | undefined {
+  return UNIFIED_EFFECT_CATEGORIES.find((category) => category.effectIds.includes(effectId));
+}
+
+/** Maps any current or legacy Filters/Effects category slug to its unified category ID. */
+export function resolveUnifiedEffectCategoryId(
+  categoryId: string,
+): UnifiedEffectCategoryId | 'all' | 'favorites' {
+  if (categoryId === 'all' || categoryId === 'favorites') return categoryId;
+  if (UNIFIED_EFFECT_CATEGORIES.some((c) => c.id === categoryId)) {
+    return categoryId as UnifiedEffectCategoryId;
+  }
+  return LEGACY_CATEGORY_TO_UNIFIED[categoryId] ?? 'all';
+}
+
+export type EffectCompatibilityRecord =
+  | {
+      readonly status: 'registered';
+      readonly effectId: string;
+      readonly category: UnifiedEffectCategory;
+      readonly descriptor: EffectDescriptor;
+    }
+  | {
+      readonly status: 'legacy-unregistered';
+      readonly effectId: string;
+      readonly displayLabel: string;
+      readonly preservedForProjectReadability: true;
+    };
+
+/**
+ * Resolves an effect ID from a saved project or favorites list with explicit compatibility
+ * handling for missing/legacy IDs so serialized projects stay readable without crashing.
+ */
+export function resolveEffectCompatibility(
+  effectId: string,
+  lookupDescriptor: (id: string) => EffectDescriptor | undefined,
+): EffectCompatibilityRecord {
+  const descriptor = lookupDescriptor(effectId);
+  const category = unifiedEffectCategoryOf(effectId);
+  if (descriptor !== undefined && category !== undefined) {
+    return Object.freeze({
+      status: 'registered',
+      effectId,
+      category,
+      descriptor,
+    });
+  }
+  const readableLabel = effectId
+    .replace(/[-_]+/g, ' ')
+    .trim()
+    .replace(/\b\w/g, (ch) => ch.toUpperCase());
+  return Object.freeze({
+    status: 'legacy-unregistered',
+    effectId,
+    displayLabel: readableLabel.length > 0 ? `${readableLabel} (Legacy)` : 'Legacy Effect',
+    preservedForProjectReadability: true,
+  });
+}
+
+export interface UnifiedEffectSearchResult {
+  readonly items: readonly {
+    readonly descriptor: EffectDescriptor;
+    readonly category: UnifiedEffectCategory;
+  }[];
+  /** Always false: unified search never redirects between separate Effects and Filters panels. */
+  readonly redirectedToLegacyPanel: false;
+}
+
+/**
+ * Searches all 37 merged effects/filters directly in one catalog with zero cross-panel
+ * redirection. Active query searches across all 6 categories (or within Favorites when selected).
+ */
+export function searchUnifiedEffectsCatalog(input: {
+  readonly descriptors: readonly EffectDescriptor[];
+  readonly category: UnifiedEffectCategoryId | 'all' | 'favorites';
+  readonly query: string;
+  readonly favorites?: ReadonlySet<string>;
+}): UnifiedEffectSearchResult {
+  const byId = new Map(input.descriptors.map((descriptor) => [descriptor.id, descriptor]));
+  const needle = input.query.trim();
+  const candidates: { readonly descriptor: EffectDescriptor; readonly category: UnifiedEffectCategory }[] =
+    [];
+
+  for (const cat of UNIFIED_EFFECT_CATEGORIES) {
+    if (
+      needle.length === 0 &&
+      input.category !== 'all' &&
+      input.category !== 'favorites' &&
+      cat.id !== input.category
+    ) {
+      continue;
+    }
+    for (const id of cat.effectIds) {
+      if (input.category === 'favorites' && input.favorites?.has(id) !== true) continue;
+      const descriptor = byId.get(id);
+      if (descriptor === undefined) continue;
+      if (!matchesLibraryQuery(descriptor, needle)) continue;
+      candidates.push(Object.freeze({ descriptor, category: cat }));
+    }
+  }
+
+  return Object.freeze({
+    items: Object.freeze(candidates),
+    redirectedToLegacyPanel: false,
+  });
+}

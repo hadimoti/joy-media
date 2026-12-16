@@ -1,4 +1,9 @@
-import type { TransitionV1 } from '@joy-media/project-schema';
+import type { JoyProjectV1, SpikeProject, TransitionV1 } from '@joy-media/project-schema';
+import {
+  evaluateTransitionHandleBounds,
+  type TransitionHandleEvaluation,
+  type TrimMediaAssets,
+} from '@joy-media/commands';
 import type { BrowserKeyValueStore } from '@joy-media/project-persistence';
 
 export const TRANSITION_FAVORITES_KEY = 'joy-media.transition-favorites.v1';
@@ -45,4 +50,25 @@ export function transitionAtJunction(
       transition.leftClipId === junction.leftClipId &&
       transition.rightClipId === junction.rightClipId,
   );
+}
+
+/** Resolve exact both-side transition handle bounds using actual requested samples (5A-09). */
+export function resolveTransitionHandleBounds(options: {
+  readonly timeline: SpikeProject;
+  readonly compositionId: string;
+  readonly junction: TransitionJunction;
+  readonly requestedDurationUs: number;
+  readonly assets: TrimMediaAssets;
+  readonly visual?: JoyProjectV1 | Pick<JoyProjectV1, 'pluginData' | 'transitions'> | undefined;
+}): TransitionHandleEvaluation {
+  return evaluateTransitionHandleBounds({
+    timeline: options.timeline,
+    compositionId: options.compositionId,
+    trackId: options.junction.trackId,
+    leftClipId: options.junction.leftClipId,
+    rightClipId: options.junction.rightClipId,
+    requestedDurationUs: options.requestedDurationUs,
+    assets: options.assets,
+    visual: options.visual,
+  });
 }

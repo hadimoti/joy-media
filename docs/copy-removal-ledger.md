@@ -1,5 +1,8 @@
 # Copy removal ledger
 
-| Surface            | Removed                                                 | Retained                                                                        | Reason                                                                                    |
-| ------------------ | ------------------------------------------------------- | ------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| Surface | Removed | Retained | Reason |
+| --- | --- | --- | --- |
 | Camera → Transform | Persistent parallax tutorial and schema/ADR references. | Active-camera render condition, field labels, empty state and editing feedback. | Removes developer-oriented coaching while preserving a consequential operating condition. |
+| 3D Scene → Stage Header | Permanent `"Prompt camera/lens cues are advisory for image generation only; controls below edit real 3D camera keyframes and lights saved in SceneDocumentV1."` banner. | Camera projection, FOV, focal length, target, keyframe and scrub controls, plus actionable capture/import/context-loss errors. | Retires internal schema (`SceneDocumentV1`) jargon and tutorial prose while keeping all real camera and lighting controls discoverable. |
+| 3D Scene → Status Bar | Static coaching hints (`"Ready — drag to orbit, scroll to zoom"`, `"Scene ready — add primitives or load a GLB/GLTF file"`). | Dynamic operational status for model loading, capture, export, missing source diagnostics, WebGL context loss/recovery, and validation errors. | Eliminates redundant idle coaching text while keeping every actionable error and recovery message intact. |
+| 3D Scene → Presets & Framing | Raw kebab-case identifier slugs (`proportioned-human`, `full-body-three-quarter`, `medium-reaction`, `fit`) as visible dropdown text. | Human-readable option labels (`Proportioned Human`, `Stylized Character`, `Full Body 3/4`, `Medium Reaction`, `Fit`) backed by unchanged canonical command/schema IDs. | Replaces developer slugs with readable studio copy without altering saved scene data or command contracts. |

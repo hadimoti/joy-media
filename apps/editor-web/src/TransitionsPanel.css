@@ -1,0 +1,83 @@
+/* Flattened Transitions browser (2C-01 / Rules 1-6). Scoped outside app.css. */
+
+.transitions-panel {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  background: #151517;
+}
+
+.transitions-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 34px;
+  padding: 4px 8px;
+}
+
+.transitions-search-input {
+  flex: 1 1 0;
+  min-width: 0;
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 5px;
+  background: #000000;
+  color: #f4f4f5;
+  font-size: 12px;
+  box-sizing: border-box;
+}
+
+.transitions-search-input:focus-visible:not([data-joy-pointer-focus]) {
+  outline: 2px solid var(--joy-accent, #e9b949);
+  outline-offset: 1px;
+  border-color: var(--joy-accent, #e9b949);
+}
+
+.transitions-duration-select {
+  flex: 0 0 auto;
+  width: 4.5rem;
+  min-width: 4.25rem;
+}
+
+.transitions-duration-select .joy-accessible-select-trigger {
+  height: 26px;
+  min-height: 26px;
+  padding: 0 6px;
+  background: #000000;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.transitions-toolbar-btn {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 26px;
+  height: 26px;
+  min-width: 26px;
+  min-height: 26px;
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 5px;
+  background: #000000;
+  color: rgba(255, 255, 255, 0.68);
+  cursor: pointer;
+}
+
+.transitions-toolbar-btn[aria-pressed='true'] {
+  border-color: var(--joy-accent, #e9b949);
+  color: var(--joy-accent, #e9b949);
+}
+
+.transitions-toolbar-btn:focus-visible:not([data-joy-pointer-focus]) {
+  outline: 2px solid var(--joy-accent, #e9b949);
+  outline-offset: 1px;
+}
+
+.transitions-panel .transition-card .library-card-preview {
+  aspect-ratio: 16 / 9;
+  background: #131417;
+  padding: 0;
+}

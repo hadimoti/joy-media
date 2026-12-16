@@ -20,11 +20,10 @@ import {
 import type { VisualObjectTransaction } from '@joy-media/property-system';
 import { beginEditorPointerDrag } from './editor-pointer-dnd.js';
 import { LibraryCard } from './LibraryCard.js';
-import { LibraryRail, libraryTabPanelProps } from './LibraryRail.js';
 import { TransitionStripPreview } from './TransitionStripPreview.js';
-import { LayersIcon, StarIcon } from './icons.js';
-import { PanelShell } from './PanelShell.js';
-import { panelTabIconUrl } from './panel-tab-icons.js';
+import { StarIcon } from './icons.js';
+import { AccessibleSelect, type AccessibleSelectOption } from './components/AccessibleSelect.js';
+import { PanelPillStrip, PanelToolbar, SingleScrollShell } from './components/PanelToolbar.js';
 import {
   readTransitionFavorites,
   toggleTransitionFavorite,
@@ -37,8 +36,19 @@ import {
 import { PropertyRow, type PropertyAnimationState } from './components/PropertyRow.js';
 import type { BrowserKeyValueStore } from '@joy-media/project-persistence';
 import './library-panels.css';
+import './TransitionsPanel.css';
 
 const SHADER_CATALOG = listTransitionShaders();
+
+export const TRANSITION_DURATION_OPTIONS: readonly AccessibleSelectOption<string>[] = Object.freeze([
+  Object.freeze({ value: '300000', label: '0.3s' }),
+  Object.freeze({ value: '500000', label: '0.5s' }),
+  Object.freeze({ value: '800000', label: '0.8s' }),
+  Object.freeze({ value: '1000000', label: '1.0s' }),
+  Object.freeze({ value: '1500000', label: '1.5s' }),
+]);
+
+export const DEFAULT_TRANSITION_DURATION_US = 500_000;
 
 interface TransitionsPanelProps {
   readonly project: JoyProjectV1;
@@ -297,8 +307,9 @@ export function TransitionsPanel({
   storage,
 }: TransitionsPanelProps) {
   const rootComp = timelineProject.compositions[timelineProject.rootCompositionId];
-  const railPanelId = useId();
+  const viewportId = useId();
   const [pendingType, setPendingType] = useState('gl:fade');
+  const [defaultDurationUs, setDefaultDurationUs] = useState(DEFAULT_TRANSITION_DURATION_US);
   const [storedFavorites, setFavorites] = useState<Set<string>>(() =>
     storage === undefined ? new Set() : readTransitionFavorites(storage),
   );
@@ -416,7 +427,7 @@ export function TransitionsPanel({
           leftClipId: selectedJunction.leftClipId,
           rightClipId: selectedJunction.rightClipId,
           type,
-          durationUs: 500_000,
+          durationUs: defaultDurationUs,
           ...(Object.keys(params).length > 0 ? { params } : {}),
         });
         showToast(`Added ${entry?.label ?? type}`, 'success');
@@ -430,6 +441,7 @@ export function TransitionsPanel({
       setPendingType(type);
     },
     [
+      defaultDurationUs,
       selectedJunction,
       selectedTransition,
       selectedClipIds,
@@ -455,90 +467,123 @@ export function TransitionsPanel({
     entries: catalog.filter((entry) => entry.category === item.id),
   })).filter((group) => group.entries.length > 0);
 
+  const pillItems = useMemo(
+    () => [
+      { id: 'all', label: 'All', count: SHADER_CATALOG.length },
+      ...TRANSITION_CATEGORIES.map((item) => ({
+        id: item.id,
+        label: item.label,
+        count: SHADER_CATALOG.filter((entry) => entry.category === item.id).length,
+      })),
+    ],
+    [],
+  );
+
   return (
-    <PanelShell
-      title="Transitions"
-      iconUrl={panelTabIconUrl('transitions')}
+    <SingleScrollShell
       className="transitions-panel library-panel"
-      search={{ value: query, onChange: setQuery, placeholder: 'Search transitions…' }}
-      actions={
-        <>
-          {selectedTransition !== undefined && (
-            <button
-              type="button"
-              className="icon-button"
-              aria-label="Remove selected transition"
-              title="Remove transition"
-              data-transition-id={selectedTransition.id}
-              onClick={() => {
-                onRemoveTransition(selectedTransition.id);
-                showToast('Transition removed', 'info');
-              }}
-            >
-              ×
-            </button>
-          )}
-        </>
+      viewportClassName="library-browser-main transition-category-groups"
+      viewportId={viewportId}
+      header={
+        <div className="transitions-header">
+          <PanelToolbar
+            className="transitions-toolbar"
+            actions={
+              <>
+                <AccessibleSelect<string>
+                  value={String(defaultDurationUs)}
+                  options={TRANSITION_DURATION_OPTIONS}
+                  ariaLabel="Default transition duration"
+                  className="transitions-duration-select"
+                  onChange={(value) => {
+                    const parsed = Number(value);
+                    if (Number.isSafeInteger(parsed) && parsed > 0) setDefaultDurationUs(parsed);
+                  }}
+                />
+                <button
+                  type="button"
+                  className="transitions-toolbar-btn"
+                  aria-label="Show favorite transitions"
+                  title="Favorites"
+                  aria-pressed={category === 'favorites'}
+                  onClick={() =>
+                    setCategory((current) => (current === 'favorites' ? 'all' : 'favorites'))
+                  }
+                >
+                  <StarIcon />
+                </button>
+                {selectedTransition !== undefined && (
+                  <button
+                    type="button"
+                    className="transitions-toolbar-btn"
+                    aria-label="Remove selected transition"
+                    title="Remove transition"
+                    data-transition-id={selectedTransition.id}
+                    onClick={() => {
+                      onRemoveTransition(selectedTransition.id);
+                      showToast('Transition removed', 'info');
+                    }}
+                  >
+                    ×
+                  </button>
+                )}
+              </>
+            }
+          >
+            <input
+              type="search"
+              role="searchbox"
+              className="transitions-search-input"
+              value={query}
+              placeholder="Search transitions…"
+              aria-label="Search transitions"
+              onChange={(event) => setQuery(event.currentTarget.value)}
+            />
+          </PanelToolbar>
+          <PanelPillStrip
+            ariaLabel="Transition categories"
+            items={pillItems}
+            activeId={category === 'favorites' ? 'all' : category}
+            onSelect={(id) => setCategory(id as TransitionCategoryId | 'all')}
+          />
+        </div>
       }
     >
-      <div className="library-browser transitions-browser">
-        <LibraryRail
-          label="Transition categories"
-          panelId={railPanelId}
-          selectedId={category}
-          onSelect={(id) => setCategory(id as TransitionCategoryId | 'all' | 'favorites')}
-          items={[
-            { id: 'all', label: 'All', icon: <LayersIcon />, count: SHADER_CATALOG.length },
-            { id: 'favorites', label: 'Favorites', icon: <StarIcon />, count: favorites.size },
-            ...TRANSITION_CATEGORIES.map((item) => ({
-              id: item.id,
-              label: item.label,
-              icon: <LayersIcon />,
-              count: SHADER_CATALOG.filter((entry) => entry.category === item.id).length,
-            })),
-          ]}
-        />
-        <div
-          className="library-browser-main transition-category-groups"
-          {...libraryTabPanelProps(railPanelId, category)}
+      {catalogGroups.length === 0 && <p className="empty-hint">No transitions match.</p>}
+      {catalogGroups.map((group) => (
+        <section
+          key={group.id}
+          className="transition-category-section"
+          data-transition-category={group.id}
+          aria-label={group.label}
         >
-          {catalogGroups.length === 0 && <p className="empty-hint">No transitions match.</p>}
-          {catalogGroups.map((group) => (
-            <section
-              key={group.id}
-              className="transition-category-section"
-              data-transition-category={group.id}
-              aria-label={group.label}
-            >
-              <h5 className="transition-category-heading">{group.label}</h5>
-              <div className="transition-type-picker library-card-grid">
-                {group.entries.map((entry) => (
-                  <TransitionCard
-                    key={entry.id}
-                    entry={entry}
-                    isActive={
-                      selectedShaderId === entry.id ||
-                      (selectedTransition === undefined && pendingType === entry.id)
-                    }
-                    isFavorite={favorites.has(entry.id)}
-                    onAdd={() => handleAddTransition(entry.id)}
-                    onToggleFavorite={() => toggleFavorite(entry.id)}
-                  />
-                ))}
-              </div>
-            </section>
-          ))}
-          {selectedTransition !== undefined && (
-            <SelectedTransitionInspector
-              transition={selectedTransition}
-              project={project}
-              transitionTimeUs={selectedTransitionTimeUs}
-              onUpdateTransition={onUpdateTransition}
-              onDispatch={onDispatch}
-            />
-          )}
-        </div>
-      </div>
-    </PanelShell>
+          <h5 className="transition-category-heading">{group.label}</h5>
+          <div className="transition-type-picker library-card-grid">
+            {group.entries.map((entry) => (
+              <TransitionCard
+                key={entry.id}
+                entry={entry}
+                isActive={
+                  selectedShaderId === entry.id ||
+                  (selectedTransition === undefined && pendingType === entry.id)
+                }
+                isFavorite={favorites.has(entry.id)}
+                onAdd={() => handleAddTransition(entry.id)}
+                onToggleFavorite={() => toggleFavorite(entry.id)}
+              />
+            ))}
+          </div>
+        </section>
+      ))}
+      {selectedTransition !== undefined && (
+        <SelectedTransitionInspector
+          transition={selectedTransition}
+          project={project}
+          transitionTimeUs={selectedTransitionTimeUs}
+          onUpdateTransition={onUpdateTransition}
+          onDispatch={onDispatch}
+        />
+      )}
+    </SingleScrollShell>
   );
 }

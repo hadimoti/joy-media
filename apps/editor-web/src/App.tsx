@@ -403,6 +403,7 @@ import type { NewProjectSpec } from './new-project-format.js';
 import {
   duplicateProject as duplicateProjectLifecycle,
   purgeProject as purgeProjectLifecycle,
+  renameLocalProject,
   renameProject as renameProjectLifecycle,
   restoreProject as restoreProjectLifecycle,
   trashProject as trashProjectLifecycle,
@@ -430,6 +431,10 @@ import {
   withCaptionBurnInNodes,
 } from './caption-burn-in.js';
 import { SpeechCaptionsPanel } from './SpeechCaptionsPanel.js';
+import { ProjectTitleEditor } from './components/ProjectTitleEditor.js';
+import { libraryAudioAudition } from './library-audio-audition.js';
+
+const VOICES_AUDITION_OWNER = Symbol('voices audition');
 import { TextPanel, textObjectWithDraftText } from './TextPanel.js';
 import {
   MonitorTextDraftControls,
@@ -3194,6 +3199,7 @@ function EditorWorkspace({
     appAgentPresenceStore.resetForProjectSwitch(projectId);
     return () => {
       appAgentPresenceStore.resetForProjectSwitch(undefined);
+      libraryAudioAudition.stopAll();
     };
   }, [projectId]);
   const [state, setState] = useState<EditorRuntimeState>({ ...EMPTY_EDITOR_STATE, playing: false });
@@ -4050,6 +4056,129 @@ function EditorWorkspace({
   useEffect(() => {
     requestNativeSave?.();
   }, [requestNativeSave, session.projectRevisionId]);
+  const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
+  const [savingProjectTitle, setSavingProjectTitle] = useState(false);
+  const activeProjectTitleIdRef = useRef(projectId);
+  activeProjectTitleIdRef.current = projectId;
+  const lastConfirmedRevisionByProjectRef = useRef<{
+    projectId: string;
+    confirmedRevision: string | undefined;
+    projectRevisionId: string;
+  }>({
+    projectId,
+    confirmedRevision: nativeSave?.confirmedRevision,
+    projectRevisionId: session.projectRevisionId,
+  });
+  useEffect(() => {
+    setHasUnsavedChanges(false);
+    setSavingProjectTitle(false);
+    lastConfirmedRevisionByProjectRef.current = {
+      projectId,
+      confirmedRevision: nativeSave?.confirmedRevision,
+      projectRevisionId: session.projectRevisionId,
+    };
+  }, [projectId]);
+  const nativeConfirmedRevision = nativeSave?.confirmedRevision;
+  const nativeMatchesSavedDraft = nativeSave?.matchesSavedDraft;
+  const nativeSaveHasNotice =
+    nativeSave?.notice !== undefined || nativeSave?.recoveryHint !== undefined;
+  const currentProjectRevisionId = session.projectRevisionId;
+  useEffect(() => {
+    if (nativeSave === undefined) {
+      setHasUnsavedChanges(false);
+      return;
+    }
+    if (nativeSaveHasNotice) {
+      setHasUnsavedChanges(true);
+      return;
+    }
+    const previous = lastConfirmedRevisionByProjectRef.current;
+    if (nativeMatchesSavedDraft !== undefined && nativeConfirmedRevision !== undefined) {
+      let cancelled = false;
+      if (
+        previous.projectId === projectId &&
+        previous.projectRevisionId !== currentProjectRevisionId
+      ) {
+        setHasUnsavedChanges(true);
+      }
+      void nativeMatchesSavedDraft(nativeConfirmedRevision, () =>
+        readCompleteEditorSessionBundle(session),
+      )
+        .then((matches) => {
+          if (cancelled || activeProjectTitleIdRef.current !== projectId) return;
+          if (matches) {
+            lastConfirmedRevisionByProjectRef.current = {
+              projectId,
+              confirmedRevision: nativeConfirmedRevision,
+              projectRevisionId: currentProjectRevisionId,
+            };
+          }
+          setHasUnsavedChanges(!matches);
+        })
+        .catch(() => {
+          if (!cancelled && activeProjectTitleIdRef.current === projectId) {
+            setHasUnsavedChanges(true);
+          }
+        });
+      return () => {
+        cancelled = true;
+      };
+    }
+    if (previous.projectId !== projectId || previous.confirmedRevision !== nativeConfirmedRevision) {
+      lastConfirmedRevisionByProjectRef.current = {
+        projectId,
+        confirmedRevision: nativeConfirmedRevision,
+        projectRevisionId: currentProjectRevisionId,
+      };
+      setHasUnsavedChanges(false);
+      return;
+    }
+    setHasUnsavedChanges(previous.projectRevisionId !== currentProjectRevisionId);
+  }, [
+    currentProjectRevisionId,
+    nativeConfirmedRevision,
+    nativeMatchesSavedDraft,
+    nativeSave,
+    nativeSaveHasNotice,
+    projectId,
+    session,
+  ]);
+  const handleInlineProjectRename = useCallback(
+    async (nextTitle: string) => {
+      const ownerProjectId = projectId;
+      setSavingProjectTitle(true);
+      try {
+        writer.assertActive();
+        const entry = getCatalogProject(storage, ownerProjectId);
+        if (entry !== undefined) {
+          renameLocalProject(storage, entry, nextTitle, session);
+        } else {
+          const cleanTitle = nextTitle.trim();
+          if (cleanTitle.length === 0) return;
+          session.renameProjectTitle(cleanTitle);
+        }
+        if (activeProjectTitleIdRef.current !== ownerProjectId) return;
+        setRevision((current) => current + 1);
+        nativeSave?.requestSave();
+        if (nativeSave?.flushSave !== undefined) {
+          await nativeSave.flushSave();
+        }
+      } catch (error) {
+        if (activeProjectTitleIdRef.current === ownerProjectId) {
+          showToast(
+            error instanceof Error ? error.message : 'Unable to rename the project.',
+            'error',
+          );
+        }
+        throw error;
+      } finally {
+        if (activeProjectTitleIdRef.current === ownerProjectId) {
+          setSavingProjectTitle(false);
+        }
+      }
+    },
+    [nativeSave, projectId, session, showToast, storage, writer],
+  );
   const nativeApprovalRequired = nativeSave !== undefined;
   const [nativeApprovalHost, setNativeApprovalHost] = useState<AgentPanelNativeApproval['host']>();
   useEffect(() => {
@@ -13622,6 +13751,34 @@ function EditorWorkspace({
             resyncTimelineMedia();
             setRevision((revision) => revision + 1);
           }}
+          onAuditionSpeechReference={(assetId) => {
+            const asset = visualProject.assets[assetId];
+            if (asset === undefined || asset.kind !== 'audio') return undefined;
+            const witness = context.getProjectWaveformWitness?.(assetId);
+            const durationUs = asset.descriptor?.durationUs;
+            const duration =
+              durationUs !== undefined && durationUs > 0 ? durationUs / 1_000_000 : undefined;
+            return {
+              source: {
+                key: `project:${context.joyAgentRunProjectId}:asset:${assetId}`,
+                owner: VOICES_AUDITION_OWNER,
+                ...(duration === undefined ? {} : { duration }),
+                readOriginal: async (signal) => {
+                  const blob = await context.loadProjectAssetBlob(assetId, signal);
+                  if (blob === undefined) throw new Error('Audio source is not available yet.');
+                  return blob;
+                },
+                resolve: async (signal) => {
+                  const blob = await context.loadProjectAssetBlob(assetId, signal);
+                  if (blob === undefined) throw new Error('Audio source is not available yet.');
+                  const url = URL.createObjectURL(blob);
+                  return { url, revoke: () => revokeDetachedObjectUrl(url) };
+                },
+              },
+              ...(witness === undefined ? {} : { projectWitness: witness }),
+              ...(asset.sha256 === undefined ? {} : { streamVersion: asset.sha256 }),
+            };
+          }}
           onOpenLocalAssets={() => context.activatePanel('media')}
         />,
       );
@@ -14514,6 +14671,7 @@ function EditorWorkspace({
           projectId={controlPlaneProject.controlPlaneProjectId}
           projectTitle={controlPlaneProject.title}
           storage={context.storage}
+          getProjectWaveformWitness={context.getProjectWaveformWitness}
           onAddSticker={(asset) => {
             if (isFolderProjectBound() && LIBRARY_CATALOG_ASSET_ID_PATTERN.test(asset.assetId)) {
               context.showToast(
@@ -15394,6 +15552,14 @@ function EditorWorkspace({
             )}
             <EditPlanStatus status={editPlanStatus} />
             <div className="header-spacer" aria-hidden="true" />
+            <ProjectTitleEditor
+              projectId={projectId}
+              title={session.visualProject.title}
+              unsaved={hasUnsavedChanges}
+              disabled={savingProjectTitle}
+              onRename={handleInlineProjectRename}
+            />
+            <div className="header-title-spacer-trailing" aria-hidden="true" />
             <div className="header-group" role="group" aria-label="Edit">
               <button
                 className="icon-button"

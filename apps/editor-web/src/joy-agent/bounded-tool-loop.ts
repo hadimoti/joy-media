@@ -8,15 +8,19 @@ import {
   JoyAgentPolicyError,
   ReadConcurrencyGate,
   assertJoyAgentPermission,
+  compactClosedContextChains,
   createJoyAgentBudgetLedger,
   evaluateJoyAgentPermission,
   resolveJoyAgentPolicy,
+  type CompactClosedContextResult,
   type JoyAgentBudgetLedger,
   type JoyAgentBudgetPolicy,
   type JoyAgentBudgetPolicyInput,
   type JoyAgentBudgetUsageInput,
   type JoyAgentPermissionClass,
   type JoyAgentPermissionPolicy,
+  type JoyContextMessage,
+  type JoyPreservedAuthority,
 } from '@joy-media/joy-agent-engine';
 import { JOY_CAPTION_TEMPLATES } from '@joy-media/captions-core';
 import { TEXT_TEMPLATES } from '../text-template-catalog.js';
@@ -1075,6 +1079,17 @@ export async function runBoundedToolExchange(
     readonly onToolCall?: (name: JoyAgentHostToolName) => void;
     readonly reserveToolSlots?: (count: number) => void;
     readonly onRepairAttempt?: () => void;
+    /**
+     * Optional 6B.1-04 bounded public compaction hook. When `knownContextTokens` is
+     * provided, closed context chains at >=75% of usable context are compacted
+     * into an outbound projection without mutating accepted provider history.
+     */
+    readonly compaction?: {
+      readonly knownContextTokens: number | undefined;
+      readonly reservedResponseTokens?: number | undefined;
+      readonly authority?: Partial<JoyPreservedAuthority> | undefined;
+      readonly onCompacted?: (result: CompactClosedContextResult) => void;
+    };
   } = {},
 ): Promise<BrowserToolExchangeOutcome> {
   const basePolicy = options.ledger?.policy ?? resolveJoyAgentPolicy(options.policy);
@@ -1129,6 +1144,13 @@ export async function runBoundedToolExchange(
   const readGate = new ReadConcurrencyGate(maxConcurrentReads);
   const allowedToolNameSet = new Set(allowedToolNames);
   const messages = [...initialMessages];
+  // Active outbound projection preserves compacted spans across exchanges without
+  // mutating `initialMessages` or the accepted provider history in `messages`.
+  let outboundProjection: unknown[] = [...initialMessages];
+  const appendMessage = (entry: unknown): void => {
+    messages.push(entry);
+    outboundProjection.push(entry);
+  };
   let toolCount = 0;
   let contextRead = false;
   let contextReadStep = -1;
@@ -1157,10 +1179,72 @@ export async function runBoundedToolExchange(
     readonly function: { readonly name: JoyAgentHostToolName; readonly arguments: string };
   }
 
+  const toCompactionMessages = (items: readonly unknown[]): readonly JoyContextMessage[] =>
+    items.map((raw, index) => {
+      const rec = isRecord(raw) ? raw : {};
+      const role =
+        rec.role === 'system' ||
+        rec.role === 'user' ||
+        rec.role === 'assistant' ||
+        rec.role === 'tool'
+          ? rec.role
+          : 'user';
+      const content = typeof rec.content === 'string' ? rec.content : JSON.stringify(rec.content ?? '');
+      const toolCalls = Array.isArray(rec.tool_calls)
+        ? rec.tool_calls
+            .map((tc) => (isRecord(tc) && typeof tc.id === 'string' ? tc.id : undefined))
+            .filter((id): id is string => id !== undefined)
+        : undefined;
+      const toolCallId = typeof rec.tool_call_id === 'string' ? rec.tool_call_id : undefined;
+      const isPriorCompactionSummary =
+        role === 'system' && content.startsWith('[JOY Public Compaction v');
+      return Object.freeze({
+        id: `msg-${index}`,
+        role,
+        content,
+        ...(toolCalls !== undefined && toolCalls.length > 0 ? { toolCallIds: toolCalls } : {}),
+        ...(toolCallId === undefined ? {} : { toolCallId }),
+        pinned: isPriorCompactionSummary ? false : role === 'system' && index === 0,
+      });
+    });
+
   for (let step = 0; step < maxExchanges; step += 1) {
     options.signal?.throwIfAborted();
     ledger.checkTimers();
-    const raw = await request(messages);
+    if (options.compaction !== undefined) {
+      const currentProjectionTokens = Math.ceil(
+        utf8Encoder.encode(JSON.stringify(outboundProjection)).byteLength / 4,
+      );
+      const compacted = await compactClosedContextChains({
+        messages: toCompactionMessages(outboundProjection),
+        authority: options.compaction.authority,
+        budgetContext: {
+          knownContextTokens: options.compaction.knownContextTokens,
+          reservedResponseTokens:
+            options.compaction.reservedResponseTokens ?? basePolicy.maxOutputTokensPerResponse,
+          currentUsedTokens: currentProjectionTokens,
+        },
+        ledger,
+      });
+      options.compaction.onCompacted?.(compacted);
+      if (compacted.compacted) {
+        const compactedIds = new Set(compacted.compactedMessageIds);
+        const nextProjection: unknown[] = [];
+        let insertedSummary = false;
+        for (let idx = 0; idx < outboundProjection.length; idx += 1) {
+          if (compactedIds.has(`msg-${idx}`)) {
+            if (!insertedSummary) {
+              nextProjection.push({ role: 'system', content: compacted.summaryMessage.content });
+              insertedSummary = true;
+            }
+            continue;
+          }
+          nextProjection.push(outboundProjection[idx]!);
+        }
+        outboundProjection = nextProjection;
+      }
+    }
+    const raw = await request(outboundProjection);
     options.signal?.throwIfAborted();
     const envelope = JSON.parse(raw) as {
       choices?: { message?: { content?: unknown; tool_calls?: unknown } }[];
@@ -1203,7 +1287,7 @@ export async function runBoundedToolExchange(
       });
     }
     options.reserveToolSlots?.(calls.length);
-    messages.push({ role: 'assistant', content: null, tool_calls: calls });
+    appendMessage({ role: 'assistant', content: null, tool_calls: calls });
     // The model receives all argument diagnostics together. It can correct
     // this stock batch only on the next turn. Every call still costs a slot.
     const stockBatch =
@@ -1293,7 +1377,7 @@ export async function runBoundedToolExchange(
           if ('repaired' in item && item.repaired) {
             options.onRepairAttempt?.();
           }
-          messages.push({ role: 'tool', tool_call_id: item.callId, content: item.content });
+          appendMessage({ role: 'tool', tool_call_id: item.callId, content: item.content });
         }
         continue;
       }
@@ -1319,7 +1403,7 @@ export async function runBoundedToolExchange(
           );
           const content = boundedJson(result);
           ledger.recordToolCall({ bytes: utf8Encoder.encode(content).byteLength });
-          messages.push({ role: 'tool', tool_call_id: call.id, content });
+          appendMessage({ role: 'tool', tool_call_id: call.id, content });
           continue;
         }
         if (
@@ -1332,7 +1416,7 @@ export async function runBoundedToolExchange(
           );
           const content = boundedJson(result);
           ledger.recordToolCall({ bytes: utf8Encoder.encode(content).byteLength });
-          messages.push({ role: 'tool', tool_call_id: call.id, content });
+          appendMessage({ role: 'tool', tool_call_id: call.id, content });
           continue;
         }
         if (name === 'generate_media') {
@@ -1348,7 +1432,7 @@ export async function runBoundedToolExchange(
             );
             const content = boundedJson(result);
             ledger.recordToolCall({ bytes: utf8Encoder.encode(content).byteLength });
-            messages.push({ role: 'tool', tool_call_id: call.id, content });
+            appendMessage({ role: 'tool', tool_call_id: call.id, content });
             continue;
           }
           const cap = kind === 'image' ? maxGeneratedPictures : maxGeneratedVideos;
@@ -1359,7 +1443,7 @@ export async function runBoundedToolExchange(
             );
             const content = boundedJson(result);
             ledger.recordToolCall({ bytes: utf8Encoder.encode(content).byteLength });
-            messages.push({ role: 'tool', tool_call_id: call.id, content });
+            appendMessage({ role: 'tool', tool_call_id: call.id, content });
             continue;
           }
           generationCardsRaised[kind] += 1;
@@ -1425,7 +1509,7 @@ export async function runBoundedToolExchange(
         }
         const content = boundedJson(result);
         ledger.recordToolCall({ bytes: utf8Encoder.encode(content).byteLength });
-        messages.push({ role: 'tool', tool_call_id: call.id, content });
+        appendMessage({ role: 'tool', tool_call_id: call.id, content });
       } catch (error) {
         // Cancellation and policy errors are terminal: never convert them into
         // a repairable diagnostic that would charge a repair attempt and keep going.
@@ -1442,7 +1526,7 @@ export async function runBoundedToolExchange(
           if (!chargedStockArguments) options.onRepairAttempt?.();
           chargedStockArguments = true;
         } else options.onRepairAttempt?.();
-        messages.push({ role: 'tool', tool_call_id: call.id, content: boundedJson(result) });
+        appendMessage({ role: 'tool', tool_call_id: call.id, content: boundedJson(result) });
       }
     }
   }

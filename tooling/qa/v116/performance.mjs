@@ -204,3 +204,135 @@ export function recordPerformance(outDir, values, unavailable = {}) {
   writeFileSync(join(outDir, 'performance.json'), JSON.stringify(results, null, 2) + '\n');
   return results;
 }
+
+const HEX_SHA_PATTERN = /^[a-f0-9]{7,64}$/u;
+const SHA256_PATTERN = /^[a-f0-9]{64}$/u;
+
+/**
+ * Qualify a sustained worker + playback baseline capture against the original
+ * 0A-04 budgets without relaxing thresholds or relabelling historical captures.
+ */
+export function evaluateSustainedPlaybackBaseline({
+  candidateSha,
+  buildIdentity,
+  runs = [],
+  workerSelection,
+  fallbackObserved = false,
+  resizeVerified = false,
+  metrics = {},
+  trackOutcomes = [],
+  minimumFrames = 60,
+}) {
+  const failures = [];
+  if (typeof candidateSha !== 'string' || !HEX_SHA_PATTERN.test(candidateSha)) {
+    failures.push('missing-or-invalid-candidate-sha');
+  }
+  if (typeof buildIdentity !== 'string' || !SHA256_PATTERN.test(buildIdentity)) {
+    failures.push('missing-or-invalid-build-identity');
+  }
+
+  if (
+    !workerSelection ||
+    (workerSelection.mode !== 'worker' && workerSelection.mode !== 'fallback') ||
+    typeof workerSelection.actualRenderer !== 'string' ||
+    workerSelection.actualRenderer.trim().length === 0
+  ) {
+    failures.push('missing-worker-selection-provenance');
+  } else {
+    if (workerSelection.coldEntryVerified !== true) failures.push('cold-entry-unverified');
+    if (workerSelection.videoAndTransitionVerified !== true) {
+      failures.push('video-transition-unverified');
+    }
+  }
+  if (fallbackObserved !== true) failures.push('worker-fallback-unverified');
+  if (resizeVerified !== true) failures.push('resize-presentation-unverified');
+
+  if (!Array.isArray(runs) || runs.length === 0) {
+    failures.push('missing-sustained-playback-runs');
+  }
+  const normalizedRuns = [];
+  for (const run of runs) {
+    if (run.candidateSha !== candidateSha || run.buildIdentity !== buildIdentity) {
+      failures.push(`stale-or-relabelled-run:${run.scenario ?? 'unknown'}`);
+      continue;
+    }
+    const summary = Array.isArray(run.samples)
+      ? summarizePlayback(run.samples)
+      : {
+          total: run.total,
+          dropped: run.dropped ?? 0,
+          counterResets: run.counterResets ?? 0,
+          droppedFramePercent: run.droppedFramePercent,
+        };
+    if (!Number.isFinite(summary.total) || summary.total < minimumFrames) {
+      failures.push(`insufficient-sample-duration:${run.scenario ?? 'unknown'}`);
+    }
+    normalizedRuns.push({
+      scenario: run.scenario ?? 'unnamed',
+      candidateSha: run.candidateSha,
+      buildIdentity: run.buildIdentity,
+      ...summary,
+    });
+  }
+
+  const worstDropRate = worstPlaybackDropRate(normalizedRuns, minimumFrames);
+  if (worstDropRate === undefined) {
+    failures.push('missing-qualified-drop-rate');
+  } else if (worstDropRate > budgets.droppedFramePercent) {
+    failures.push(`dropped-frame-over-budget:${worstDropRate.toFixed(2)}`);
+  }
+
+  const enforcedMetrics = [
+    'firstDecodedFrameMs',
+    'longestRendererTaskMs',
+    'peakConcurrentDecoders',
+    'rssGrowthMiB',
+    'listenerGrowth',
+  ];
+  const metricVerdicts = {};
+  for (const key of enforcedMetrics) {
+    const value = metrics[key];
+    const limit = budgets[key];
+    if (!Number.isFinite(value)) {
+      metricVerdicts[key] = { observed: null, budget: limit, status: 'unmeasured' };
+      failures.push(`unmeasured-metric:${key}`);
+    } else if (value > limit) {
+      metricVerdicts[key] = { observed: value, budget: limit, status: 'over-budget' };
+      failures.push(`over-budget:${key}:${value}>${limit}`);
+    } else {
+      metricVerdicts[key] = { observed: value, budget: limit, status: 'within-budget' };
+    }
+  }
+
+  const retainedTrackOutcomes = trackOutcomes.map((outcome) => {
+    const stale =
+      outcome.candidateSha !== candidateSha ||
+      (outcome.buildIdentity !== undefined && outcome.buildIdentity !== buildIdentity);
+    if (stale) failures.push(`stale-track-outcome:${outcome.action ?? 'unknown'}`);
+    if (outcome.status !== 'passed') {
+      failures.push(`track-outcome-failed:${outcome.action ?? 'unknown'}`);
+    }
+    return {
+      action: outcome.action,
+      status: outcome.status,
+      candidateSha: outcome.candidateSha,
+      ...(outcome.buildIdentity !== undefined ? { buildIdentity: outcome.buildIdentity } : {}),
+      ...(outcome.detail !== undefined ? { detail: outcome.detail } : {}),
+    };
+  });
+
+  return {
+    candidateSha,
+    buildIdentity,
+    status: failures.length === 0 ? 'pass' : 'fail',
+    worstDropRate: worstDropRate ?? null,
+    budgets: { ...budgets },
+    metrics: metricVerdicts,
+    workerSelection: workerSelection ?? null,
+    fallbackObserved,
+    resizeVerified,
+    runs: normalizedRuns,
+    trackOutcomes: retainedTrackOutcomes,
+    failures,
+  };
+}

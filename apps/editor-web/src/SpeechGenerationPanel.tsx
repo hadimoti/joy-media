@@ -8,6 +8,9 @@ import type {
 import { parseSpeechSynthesisTiming } from '@joy-media/job-protocol';
 import type { SpeechLibraryReference } from './speech-library-reference.js';
 import type { DesktopProviderProfile } from './desktop-client.js';
+import { AssetCardAudition } from './AssetCardAudition.js';
+import type { AuditionSource } from './library-audio-audition.js';
+import type { ProjectWaveformWitness } from './witnessed-waveform.js';
 import './SpeechGenerationPanel.css';
 
 export type SpeechModelId = SpeechSynthesizeV1['modelId'] | 'faster-whisper-large-v3-turbo';
@@ -69,6 +72,15 @@ export interface SpeechGenerationPanelProps {
   readonly onOpenLocalAssets: () => void;
   readonly onOpenSavedSetup?: () => void;
   readonly progress?: number;
+  /** Optional shared singleton inline audition binding for selected Voices reference audio. */
+  readonly onAuditionReference?: (assetId: string) =>
+    | {
+        readonly source: AuditionSource;
+        readonly projectWitness?: ProjectWaveformWitness | undefined;
+        readonly streamVersion?: string | undefined;
+        readonly channelCount?: number | undefined;
+      }
+    | undefined;
 }
 
 const ENGINE_LABEL: Readonly<Record<SpeechModelId, string>> = {
@@ -136,6 +148,7 @@ export function SpeechGenerationPanel({
   onOpenLocalAssets,
   onOpenSavedSetup,
   progress,
+  onAuditionReference,
 }: SpeechGenerationPanelProps): ReactElement {
   const statusId = useId();
   const textId = useId();
@@ -599,6 +612,25 @@ export function SpeechGenerationPanel({
                 ))}
               </select>
             </div>
+            {selectedEngine !== 'kokoro-82m' &&
+              referenceAssetId !== '' &&
+              (() => {
+                const refAudition = onAuditionReference?.(referenceAssetId);
+                const refAsset = referenceAssets.find((item) => item.id === referenceAssetId);
+                if (!refAudition || !refAsset) return null;
+                return (
+                  <div className="speech-reference-audition" data-speech-reference-audition="">
+                    <AssetCardAudition
+                      source={refAudition.source}
+                      name={refAsset.label}
+                      assetId={refAsset.id}
+                      projectWitness={refAudition.projectWitness}
+                      streamVersion={refAudition.streamVersion}
+                      channelCount={refAudition.channelCount}
+                    />
+                  </div>
+                );
+              })()}
             {selectedEngine !== 'kokoro-82m' &&
               onImportLibraryReference !== undefined &&
               onLoadLibraryReferences !== undefined && (

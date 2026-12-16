@@ -19,6 +19,13 @@ import {
 } from '@joy-media/test-fixtures';
 import { applyCommand, validateCommandEnvelope, type SpikeCommand } from './commands.js';
 import { applyRecordedTransaction, applyTransaction, ProjectHistory } from './history.js';
+import { repointClipsTransaction } from './media-replacement.js';
+import {
+  assessAuthoredCurveCoherence,
+  planCurveAssetReplacement,
+  planCurveDirectionChange,
+  planCurveRateChange,
+} from './speed-curve-lifecycle.js';
 
 const original = createSpeedCurvePlacement(
   {
@@ -351,5 +358,183 @@ describe('retained-domain authored trim and split', () => {
         ),
       ).toThrow(expect.objectContaining({ code: 'COMMAND_VALIDATION_UNSUPPORTED' }));
     }
+  });
+});
+
+describe('authored speed curve lifecycle coherency (4C.2-05)', () => {
+  it('inspects legacy and stale documents read-only without mutating them', () => {
+    const legacyClip = makeVideoClip('legacy', 0, 1_000_000);
+    const beforeLegacy = JSON.stringify(legacyClip);
+    expect(assessAuthoredCurveCoherence(legacyClip, asset)).toEqual({ status: 'none' });
+    expect(JSON.stringify(legacyClip)).toBe(beforeLegacy);
+
+    const beforeAuthored = JSON.stringify(clip);
+    expect(assessAuthoredCurveCoherence(clip, asset)).toEqual({ status: 'coherent' });
+    const shrunkAsset: AssetRecordV1 = {
+      ...asset,
+      descriptor: { ...asset.descriptor!, durationUs: 4_000_000 },
+    };
+    expect(assessAuthoredCurveCoherence(clip, shrunkAsset).status).toBe('descriptor-shrunk');
+    expect(
+      assessAuthoredCurveCoherence(clip, { ...asset, sha256: 'b'.repeat(64) }).status,
+    ).toBe('stale-identity');
+    expect(assessAuthoredCurveCoherence(clip, undefined).status).toBe('unverified');
+    expect(JSON.stringify(clip)).toBe(beforeAuthored);
+  });
+
+  it('recompiles direction flip and explicitly invalidates on constant rate change with exact Undo/Redo', () => {
+    const dirPlan = planCurveDirectionChange(target, clip, asset);
+    expect(dirPlan.action).toBe('recompile');
+    const dirTx = applyTransaction(
+      project,
+      { label: 'Flip authored curve direction', commands: [dirPlan.command] },
+      assets,
+    );
+    const flipped = authoredClip(dirTx.project);
+    expect(flipped.speedCurve!.placement.source.direction).toBe('reverse');
+    expect(flipped.timeRemap!.direction).toBe('reverse');
+    expect(validateSpikeProject(dirTx.project)).toEqual([]);
+    expect(applyRecordedTransaction(dirTx.project, dirTx.record, 'undo')).toStrictEqual(project);
+    expect(applyRecordedTransaction(project, dirTx.record, 'redo')).toStrictEqual(dirTx.project);
+
+    const ratePlan = planCurveRateChange(target, clip, 2, asset);
+    expect(ratePlan.action).toBe('invalidate');
+    const rateTx = applyTransaction(
+      project,
+      { label: 'Apply constant 2x rate', commands: [ratePlan.command] },
+      assets,
+    );
+    const constantClip = rateTx.project.compositions.root!.tracks[0]!.clips[0] as VideoClip;
+    expect(constantClip.speedCurve).toBeUndefined();
+    expect(constantClip.timeRemap).toBeUndefined();
+    expect(constantClip.playbackRate).toBe(2);
+    expect(validateSpikeProject(rateTx.project)).toEqual([]);
+    expect(applyRecordedTransaction(rateTx.project, rateTx.record, 'undo')).toStrictEqual(project);
+    expect(applyRecordedTransaction(project, rateTx.record, 'redo')).toStrictEqual(rateTx.project);
+  });
+
+  it('recompiles compatible replace/relink/moderate-shrink and invalidates incompatible shrink while keeping corrective edits possible', () => {
+    // 1. Replace with a longer verified asset via repointClipsTransaction -> recompiles curve cleanly.
+    const longerReplacement: AssetRecordV1 = {
+      id: 'asset-b',
+      kind: 'video',
+      displayName: 'Longer replacement',
+      sha256: 'b'.repeat(64),
+      bytes: 999,
+      descriptor: { mimeType: 'video/mp4', durationUs: 12_000_000 },
+    };
+    const replaceTx = applyTransaction(
+      project,
+      repointClipsTransaction(project, asset.id, longerReplacement.id, 'Replace media', {
+        [asset.id]: asset,
+        [longerReplacement.id]: longerReplacement,
+      }),
+      { [asset.id]: asset, [longerReplacement.id]: longerReplacement },
+    );
+    const replaced = authoredClip(replaceTx.project);
+    expect(replaced.assetId).toBe('asset-b');
+    expect(replaced.speedCurve!.sha256).toBe('b'.repeat(64));
+    expect(replaced.speedCurve!.placement.source.mediaDurationUs).toBe(12_000_000);
+    expect(validateSpikeProject(replaceTx.project)).toEqual([]);
+    expect(applyRecordedTransaction(replaceTx.project, replaceTx.record, 'undo')).toStrictEqual(
+      project,
+    );
+    expect(applyRecordedTransaction(project, replaceTx.record, 'redo')).toStrictEqual(
+      replaceTx.project,
+    );
+
+    // 2. Relink same assetId with new sha256/bytes and moderate shrink (still >= source.endUs 8_192_030) -> recompiles!
+    const relinkedModShrink: AssetRecordV1 = {
+      ...asset,
+      sha256: 'c'.repeat(64),
+      bytes: 512,
+      descriptor: { mimeType: 'video/mp4', durationUs: 8_500_000 },
+    };
+    const relinkPlan = planCurveAssetReplacement(target, clip, relinkedModShrink);
+    expect(relinkPlan.action).toBe('recompile');
+    const relinkTx = applyTransaction(
+      project,
+      { label: 'Relink & recompile curve', commands: [relinkPlan.command] },
+      { [asset.id]: relinkedModShrink },
+    );
+    const relinked = authoredClip(relinkTx.project);
+    expect(relinked.speedCurve!.sha256).toBe('c'.repeat(64));
+    expect(relinked.speedCurve!.placement.source.mediaDurationUs).toBe(8_500_000);
+    expect(validateSpikeProject(relinkTx.project)).toEqual([]);
+    expect(applyRecordedTransaction(relinkTx.project, relinkTx.record, 'undo')).toStrictEqual(
+      project,
+    );
+    expect(applyRecordedTransaction(project, relinkTx.record, 'redo')).toStrictEqual(
+      relinkTx.project,
+    );
+
+    // 3. Descriptor shrink below source.endUs (9s -> 4s) -> explicitly invalidates stale curve, clamps into 4s,
+    //    allows subsequent corrective trim, and supports exact Undo back to pre-correction snapshot!
+    const shrunkAsset: AssetRecordV1 = {
+      ...asset,
+      sha256: 'd'.repeat(64),
+      bytes: 300,
+      descriptor: { mimeType: 'video/mp4', durationUs: 4_000_000 },
+    };
+    const shrinkPlan = planCurveAssetReplacement(target, clip, shrunkAsset);
+    expect(shrinkPlan.action).toBe('invalidate');
+    const shrinkTx = applyTransaction(
+      project,
+      { label: 'Invalidate shrunk curve', commands: [shrinkPlan.command] },
+      { [asset.id]: shrunkAsset },
+    );
+    const invalidated = shrinkTx.project.compositions.root!.tracks[0]!.clips[0] as VideoClip;
+    expect(invalidated.speedCurve).toBeUndefined();
+    expect(invalidated.timeRemap).toBeUndefined();
+    expect(invalidated.sourceInUs + invalidated.durationUs).toBeLessThanOrEqual(4_000_000);
+    expect(validateSpikeProject(shrinkTx.project)).toEqual([]);
+    // Subsequent corrective trim edit on the invalidated clip works cleanly!
+    const trimmedAfterInvalidation = applyCommand(
+      shrinkTx.project,
+      {
+        type: 'timeline.trimClipEnd',
+        payload: { ...target, newEndUs: invalidated.startUs + 1_000_000 },
+      },
+      { [asset.id]: shrunkAsset },
+    );
+    expect(trimmedAfterInvalidation.project.compositions.root!.tracks[0]!.clips[0]!.durationUs).toBe(
+      1_000_000,
+    );
+    expect(applyRecordedTransaction(shrinkTx.project, shrinkTx.record, 'undo')).toStrictEqual(
+      project,
+    );
+    expect(applyRecordedTransaction(project, shrinkTx.record, 'redo')).toStrictEqual(
+      shrinkTx.project,
+    );
+
+    // 4. Replace with much shorter different asset -> explicitly invalidates stale curve with exact Undo/Redo!
+    const shortOther: AssetRecordV1 = {
+      id: 'asset-short',
+      kind: 'video',
+      displayName: 'Short clip',
+      sha256: 'e'.repeat(64),
+      bytes: 200,
+      descriptor: { mimeType: 'video/mp4', durationUs: 1_500_000 },
+    };
+    const shortReplaceTx = applyTransaction(
+      project,
+      repointClipsTransaction(project, asset.id, shortOther.id, 'Replace with shorter media', {
+        [asset.id]: asset,
+        [shortOther.id]: shortOther,
+      }),
+      { [asset.id]: asset, [shortOther.id]: shortOther },
+    );
+    const shortReplaced = shortReplaceTx.project.compositions.root!.tracks[0]!.clips[0] as VideoClip;
+    expect(shortReplaced.assetId).toBe('asset-short');
+    expect(shortReplaced.speedCurve).toBeUndefined();
+    expect(shortReplaced.timeRemap).toBeUndefined();
+    expect(shortReplaced.sourceInUs + shortReplaced.durationUs).toBeLessThanOrEqual(1_500_000);
+    expect(validateSpikeProject(shortReplaceTx.project)).toEqual([]);
+    expect(
+      applyRecordedTransaction(shortReplaceTx.project, shortReplaceTx.record, 'undo'),
+    ).toStrictEqual(project);
+    expect(
+      applyRecordedTransaction(project, shortReplaceTx.record, 'redo'),
+    ).toStrictEqual(shortReplaceTx.project);
   });
 });

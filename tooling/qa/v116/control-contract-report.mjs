@@ -158,6 +158,84 @@ export function buildV3ContractReceipt({ inventory, catalog, requirements, repor
   };
 }
 
+/**
+ * Assemble non-JSX contract dispositions (`registration`, `catalog`, `wiring`,
+ * `dependency`, `retirement`) from a v3 contract receipt for 0A-05 reconciliation.
+ * Interactive JSX rows are never substituted and every failed or unresolved row
+ * is preserved verbatim.
+ */
+export function assembleContractDispositions({ inventory, receipt, evidenceId }) {
+  assert.equal(receipt.candidate_sha, inventory.sha, 'Stale inventory source');
+  assert(sha256Pattern.test(receipt.build_identity), 'Missing exact build identity');
+  assert.equal(
+    receipt.source_inventory_sha256,
+    sourceInventoryDigest(inventory),
+    'Stale inventory digest',
+  );
+  const inventoryById = new Map(inventory.rows.map((row) => [row.id, row]));
+  const dispositions = [];
+  const failedObservations = [];
+  const coveredNonJsxSources = new Set();
+
+  for (const observation of receipt.observations ?? []) {
+    if (observation.status !== 'passed') {
+      failedObservations.push({
+        id: observation.id,
+        status: observation.status,
+        observed: observation.observed,
+      });
+      continue;
+    }
+    for (const proof of observation.sourceProofs ?? []) {
+      const row = inventoryById.get(proof.source);
+      assert(row, `Unknown contract proof source: ${proof.source}`);
+      assert(
+        row.kind !== 'jsx',
+        `Interactive JSX control cannot receive a contract disposition: ${proof.source}`,
+      );
+      assert(
+        ['registration', 'catalog', 'wiring', 'dependency', 'retirement'].includes(proof.kind),
+        `Unsupported contract disposition kind: ${proof.kind}`,
+      );
+      coveredNonJsxSources.add(row.id);
+      dispositions.push({
+        source: row.id,
+        kind: proof.kind,
+        action: proof.action,
+        caseId: observation.id,
+        candidate_sha: receipt.candidate_sha,
+        build_identity: receipt.build_identity,
+        sourceSha256: row.sourceSha256,
+        referenceSha256: row.referenceSha256,
+        ...(evidenceId ? { evidenceId } : {}),
+      });
+    }
+  }
+
+  const unresolvedNonJsxSources = inventory.rows
+    .filter((row) => row.kind !== 'jsx' && !coveredNonJsxSources.has(row.id))
+    .map((row) => row.id);
+  const interactiveJsxSources = inventory.rows
+    .filter((row) => row.kind === 'jsx')
+    .map((row) => row.id);
+
+  return {
+    candidate_sha: receipt.candidate_sha,
+    build_identity: receipt.build_identity,
+    source_inventory_sha256: receipt.source_inventory_sha256,
+    dispositions,
+    failedObservations,
+    failedWitnesses: receipt.failedWitnesses ?? [],
+    unresolvedNonJsxSources,
+    interactiveJsxSources,
+    readyForNonJsxClosure:
+      receipt.finished === true &&
+      failedObservations.length === 0 &&
+      (receipt.failedWitnesses?.length ?? 0) === 0 &&
+      unresolvedNonJsxSources.length === 0,
+  };
+}
+
 function loadContractReportFromDisk(evidence, catalog) {
   const source = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim();
   const read = (file) => readFileSync(file, 'utf8');

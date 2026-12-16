@@ -48,4 +48,16 @@ describe('Media list view in a narrow panel', () => {
       /\.asset-library-content \{\n {2}box-sizing: border-box;\n {2}container-type: inline-size;/u,
     );
   });
+
+  it('constrains .asset-card to minmax(0, 1fr) and ellipsizes .asset-card-source on one line (1A-04 audio card regression)', () => {
+    expect(appCss).toMatch(/\.asset-card\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\);/s);
+    const sourceRule = /\.asset-card-collection,\s*\.asset-card-source\s*\{([^}]*)\}/s.exec(appCss);
+    expect(sourceRule, '.asset-card-source shares ellipsis styling with .asset-card-collection').toBeTruthy();
+    expect(sourceRule?.[1]).toContain('min-width: 0;');
+    expect(sourceRule?.[1]).toContain('overflow: hidden;');
+    expect(sourceRule?.[1]).toContain('text-overflow: ellipsis;');
+    expect(sourceRule?.[1]).toContain('white-space: nowrap;');
+    expect(appCss).toContain('.asset-grid--large .asset-card-source');
+    expect(appCss).toContain('.asset-grid--medium .asset-card-source');
+  });
 });

@@ -88,10 +88,23 @@ export {
 export {
   clampMediaTrimBoundary,
   clampPairedMediaTrimBoundary,
+  evaluateTransitionHandleBounds,
   findSavedMediaOverrun,
   fitsUnknownRateWindow,
   hasUnknownTimedMediaDuration,
+  type TransitionHandleEvaluation,
+  type TrimMediaAssets,
 } from './media-trim.js';
+export {
+  assessAuthoredCurveCoherence,
+  planCurveAssetReplacement,
+  planCurveDirectionChange,
+  planCurveRateChange,
+  type AuthoredCurveCoherenceAssessment,
+  type AuthoredCurveCoherenceStatus,
+  type AuthoredCurveLifecyclePlan,
+  type CurveClipTarget,
+} from './speed-curve-lifecycle.js';
 export {
   classicCaptionBinding,
   recordString,

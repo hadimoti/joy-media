@@ -95,6 +95,18 @@ export function Scene3DPanel({
   }, [host, portalRoot]);
 
   const project = session.visualProject;
+  const rootComposition =
+    project.compositions !== undefined && project.rootCompositionId !== undefined
+      ? project.compositions[project.rootCompositionId]
+      : undefined;
+  const outputSize =
+    rootComposition !== undefined &&
+    Number.isFinite(rootComposition.width) &&
+    Number.isFinite(rootComposition.height) &&
+    rootComposition.width > 0 &&
+    rootComposition.height > 0
+      ? { width: rootComposition.width, height: rootComposition.height }
+      : undefined;
   const draft = workspace?.draft;
   const editingIds =
     workspace === undefined ? selectedClipIds : draft?.kind === 'clip' ? [draft.clipId] : [];
@@ -248,6 +260,7 @@ export function Scene3DPanel({
                   ? { onCommitSceneDocument: commitSceneDocument }
                   : { sourceClipId })}
                 prepareCaptureGuard={prepareCaptureGuard}
+                {...(outputSize === undefined ? {} : { outputSize })}
                 {...(onExportScene === undefined ? {} : { onExportScene })}
                 onAddToTimeline={onAdd3DRender}
               />

@@ -439,6 +439,8 @@ export function AudioPanel({
   useEffect(() => {
     if (tab !== 'mix' || readClipAnalyser === undefined) return;
     const ids = JSON.parse(meterKey) as string[];
+    let scratchLeft = new Float32Array(0);
+    let scratchRight = new Float32Array(0);
     const sample = () => {
       if (document.visibilityState === 'hidden') return;
       const next: Record<
@@ -456,13 +458,19 @@ export function AudioPanel({
           continue;
         }
         try {
-          const left = new Float32Array(meter.left.fftSize);
-          const right = new Float32Array(meter.right.fftSize);
-          meter.left.getFloatTimeDomainData(left);
-          meter.right.getFloatTimeDomainData(right);
+          if (scratchLeft.length !== meter.left.fftSize) {
+            scratchLeft = new Float32Array(meter.left.fftSize);
+          }
+          if (scratchRight.length !== meter.right.fftSize) {
+            scratchRight = new Float32Array(meter.right.fftSize);
+          }
+          meter.left.getFloatTimeDomainData(scratchLeft);
+          meter.right.getFloatTimeDomainData(scratchRight);
           next[id] = {
             peak: Math.round(
-              meterFill(Math.max(computeMeter(left).peakDb, computeMeter(right).peakDb)) * 100,
+              meterFill(
+                Math.max(computeMeter(scratchLeft).peakDb, computeMeter(scratchRight).peakDb),
+              ) * 100,
             ),
             position: meter.position,
           };

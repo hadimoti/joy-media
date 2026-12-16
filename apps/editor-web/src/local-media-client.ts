@@ -199,6 +199,99 @@ interface TrackedJob {
 const trackedJobs = new Map<string, TrackedJob>();
 const projectTitles = new Map<string, string>();
 const registeredAssets = new Map<string, BrowserAsset>();
+const DEFAULT_DERIVATIVE_JOB_CONCURRENCY = 4;
+
+export interface DerivativeQueryTelemetry {
+  readonly assetIterations: number;
+  readonly assetsWithTrackedJobs: number;
+  readonly activeJobsMatched: number;
+  readonly actualIpcCalls: number;
+  readonly dedupedJobQueries: number;
+  readonly batchedRuns: number;
+  readonly cancelledQueries: number;
+  readonly peakInFlightIpc: number;
+}
+
+export interface DerivativeBatchTargetRequest {
+  readonly itemKey: string;
+  readonly projectId: string;
+  readonly assetId: string;
+}
+
+export interface DerivativeBatchEntry {
+  readonly derivatives: readonly BrowserDerivative[];
+  readonly activeJobs: readonly BrowserJob[];
+}
+
+interface MutableDerivativeTelemetry {
+  assetIterations: number;
+  assetsWithTrackedJobs: number;
+  activeJobsMatched: number;
+  actualIpcCalls: number;
+  dedupedJobQueries: number;
+  batchedRuns: number;
+  cancelledQueries: number;
+  peakInFlightIpc: number;
+  currentInFlightIpc: number;
+}
+
+const derivativeTelemetry: MutableDerivativeTelemetry = {
+  assetIterations: 0,
+  assetsWithTrackedJobs: 0,
+  activeJobsMatched: 0,
+  actualIpcCalls: 0,
+  dedupedJobQueries: 0,
+  batchedRuns: 0,
+  cancelledQueries: 0,
+  peakInFlightIpc: 0,
+  currentInFlightIpc: 0,
+};
+
+export function getDerivativeQueryTelemetry(): DerivativeQueryTelemetry {
+  return {
+    assetIterations: derivativeTelemetry.assetIterations,
+    assetsWithTrackedJobs: derivativeTelemetry.assetsWithTrackedJobs,
+    activeJobsMatched: derivativeTelemetry.activeJobsMatched,
+    actualIpcCalls: derivativeTelemetry.actualIpcCalls,
+    dedupedJobQueries: derivativeTelemetry.dedupedJobQueries,
+    batchedRuns: derivativeTelemetry.batchedRuns,
+    cancelledQueries: derivativeTelemetry.cancelledQueries,
+    peakInFlightIpc: derivativeTelemetry.peakInFlightIpc,
+  };
+}
+
+export function resetDerivativeQueryTelemetry(): void {
+  derivativeTelemetry.assetIterations = 0;
+  derivativeTelemetry.assetsWithTrackedJobs = 0;
+  derivativeTelemetry.activeJobsMatched = 0;
+  derivativeTelemetry.actualIpcCalls = 0;
+  derivativeTelemetry.dedupedJobQueries = 0;
+  derivativeTelemetry.batchedRuns = 0;
+  derivativeTelemetry.cancelledQueries = 0;
+  derivativeTelemetry.peakInFlightIpc = 0;
+  derivativeTelemetry.currentInFlightIpc = 0;
+}
+
+function normalizeConcurrency(value: number | undefined): number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 1) {
+    return DEFAULT_DERIVATIVE_JOB_CONCURRENCY;
+  }
+  return Math.max(1, Math.floor(value));
+}
+
+function raceWithAbort<T>(promise: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+  if (signal === undefined) return promise;
+  if (signal.aborted) {
+    return Promise.reject(new DOMException('Derivative query cancelled', 'AbortError'));
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = (): void => {
+      reject(new DOMException('Derivative query cancelled', 'AbortError'));
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort));
+  });
+}
 const LIBRARY_ASSET_ID_PATTERN = /^joylib-[a-f0-9]{64}$/;
 const MAX_LOCAL_WHISPER_MEDIA_BYTES = 200 * 1024 * 1024;
 const LOCAL_WHISPER_MEDIA_TOO_LARGE = 'Local Whisper media exceeds the 200 MB limit.';
@@ -528,10 +621,78 @@ const DEFAULT_ORIGINAL_UPLOAD_LIMITS: OriginalUploadLimits = {
 };
 
 export class BrowserControlPlaneClient {
+  private readonly inFlightJobStatus = new Map<string, Promise<DesktopJobView>>();
+
   constructor(
     private readonly bridge: DesktopMediaBridge = defaultBridge(),
     private readonly uploads: OriginalUploadLimits = DEFAULT_ORIGINAL_UPLOAD_LIMITS,
   ) {}
+
+  private queryJobStatusDeduped(
+    desktopJobId: string,
+    signal?: AbortSignal,
+  ): Promise<DesktopJobView> {
+    if (signal?.aborted) {
+      derivativeTelemetry.cancelledQueries += 1;
+      return Promise.reject(new DOMException('Derivative query cancelled', 'AbortError'));
+    }
+    const existing = this.inFlightJobStatus.get(desktopJobId);
+    if (existing !== undefined) {
+      derivativeTelemetry.dedupedJobQueries += 1;
+      return raceWithAbort(existing, signal).catch((error) => {
+        if (signal?.aborted) derivativeTelemetry.cancelledQueries += 1;
+        throw error;
+      });
+    }
+    derivativeTelemetry.actualIpcCalls += 1;
+    derivativeTelemetry.currentInFlightIpc += 1;
+    if (derivativeTelemetry.currentInFlightIpc > derivativeTelemetry.peakInFlightIpc) {
+      derivativeTelemetry.peakInFlightIpc = derivativeTelemetry.currentInFlightIpc;
+    }
+    const request = call<DesktopJobView>(this.bridge, 'desktop.media.job.status', {
+      jobId: desktopJobId,
+    }).finally(() => {
+      derivativeTelemetry.currentInFlightIpc = Math.max(
+        0,
+        derivativeTelemetry.currentInFlightIpc - 1,
+      );
+      this.inFlightJobStatus.delete(desktopJobId);
+    });
+    this.inFlightJobStatus.set(desktopJobId, request);
+    return raceWithAbort(request, signal).catch((error) => {
+      if (signal?.aborted) derivativeTelemetry.cancelledQueries += 1;
+      throw error;
+    });
+  }
+
+  private async fetchJobViewsBounded(
+    jobs: readonly TrackedJob[],
+    maxConcurrency: number,
+    signal?: AbortSignal,
+  ): Promise<ReadonlyMap<string, DesktopJobView>> {
+    const results = new Map<string, DesktopJobView>();
+    if (jobs.length === 0) return results;
+    const limit = Math.min(normalizeConcurrency(maxConcurrency), jobs.length);
+    let nextIndex = 0;
+    const worker = async (): Promise<void> => {
+      while (nextIndex < jobs.length) {
+        if (signal?.aborted) {
+          derivativeTelemetry.cancelledQueries += 1;
+          throw new DOMException('Derivative batch cancelled', 'AbortError');
+        }
+        const job = jobs[nextIndex];
+        nextIndex += 1;
+        if (job === undefined) continue;
+        const view = await this.queryJobStatusDeduped(job.desktopJobId, signal);
+        if (signal?.aborted) {
+          throw new DOMException('Derivative batch cancelled', 'AbortError');
+        }
+        results.set(job.desktopJobId, view);
+      }
+    };
+    await Promise.all(Array.from({ length: limit }, () => worker()));
+    return results;
+  }
 
   async workers(): Promise<readonly BrowserWorker[]> {
     const workers = await call<readonly DesktopWorkerView[]>(
@@ -600,22 +761,113 @@ export class BrowserControlPlaneClient {
     projectTitles.set(id, title);
   }
 
+  trackedDerivativeJobCount(projectId: string, assetId: string): number {
+    let count = 0;
+    for (const job of trackedJobs.values()) {
+      if (
+        job.projectId === projectId &&
+        job.assetId === assetId &&
+        !job.type.startsWith('speech.')
+      ) {
+        count += 1;
+      }
+    }
+    return count;
+  }
+
   async derivatives(projectId: string, assetId: string): Promise<readonly BrowserDerivative[]> {
+    derivativeTelemetry.assetIterations += 1;
     const tracked = [...trackedJobs.values()].filter(
       (job) =>
         job.projectId === projectId && job.assetId === assetId && !job.type.startsWith('speech.'),
     );
-    const views = await Promise.all(
-      tracked.map(async (job) => {
-        const view = await call<DesktopJobView>(this.bridge, 'desktop.media.job.status', {
-          jobId: job.desktopJobId,
-        });
-        return { job, view };
-      }),
+    if (tracked.length === 0) return [];
+    derivativeTelemetry.assetsWithTrackedJobs += 1;
+    derivativeTelemetry.activeJobsMatched += tracked.length;
+    const uniqueByDesktopId = new Map<string, TrackedJob>();
+    for (const job of tracked) {
+      if (uniqueByDesktopId.has(job.desktopJobId)) {
+        derivativeTelemetry.dedupedJobQueries += 1;
+      } else {
+        uniqueByDesktopId.set(job.desktopJobId, job);
+      }
+    }
+    const views = await this.fetchJobViewsBounded(
+      [...uniqueByDesktopId.values()],
+      DEFAULT_DERIVATIVE_JOB_CONCURRENCY,
     );
-    return views
-      .filter(({ view }) => view.status === 'done' && view.derivative !== undefined)
-      .map(({ job, view }) => toBrowserDerivative(job, view));
+    const ready: BrowserDerivative[] = [];
+    for (const job of tracked) {
+      const view = views.get(job.desktopJobId);
+      if (view !== undefined && view.status === 'done' && view.derivative !== undefined) {
+        ready.push(toBrowserDerivative(job, view));
+      }
+    }
+    return ready;
+  }
+
+  async derivativesBatch(
+    targets: readonly DerivativeBatchTargetRequest[],
+    options: {
+      readonly maxConcurrency?: number;
+      readonly signal?: AbortSignal;
+    } = {},
+  ): Promise<ReadonlyMap<string, DerivativeBatchEntry>> {
+    if (options.signal?.aborted) {
+      derivativeTelemetry.cancelledQueries += 1;
+      throw new DOMException('Derivative batch cancelled', 'AbortError');
+    }
+    derivativeTelemetry.batchedRuns += 1;
+    derivativeTelemetry.assetIterations += targets.length;
+    const matchedByTarget = new Map<string, readonly TrackedJob[]>();
+    const uniqueJobs = new Map<string, TrackedJob>();
+    for (const target of targets) {
+      const tracked = [...trackedJobs.values()].filter(
+        (job) =>
+          job.projectId === target.projectId &&
+          job.assetId === target.assetId &&
+          !job.type.startsWith('speech.'),
+      );
+      matchedByTarget.set(target.itemKey, tracked);
+      if (tracked.length > 0) {
+        derivativeTelemetry.assetsWithTrackedJobs += 1;
+        derivativeTelemetry.activeJobsMatched += tracked.length;
+        for (const job of tracked) {
+          if (uniqueJobs.has(job.desktopJobId)) {
+            derivativeTelemetry.dedupedJobQueries += 1;
+          } else {
+            uniqueJobs.set(job.desktopJobId, job);
+          }
+        }
+      }
+    }
+    const entries = new Map<string, DerivativeBatchEntry>();
+    if (uniqueJobs.size === 0) {
+      for (const target of targets) {
+        entries.set(target.itemKey, { derivatives: [], activeJobs: [] });
+      }
+      return entries;
+    }
+    const views = await this.fetchJobViewsBounded(
+      [...uniqueJobs.values()],
+      normalizeConcurrency(options.maxConcurrency),
+      options.signal,
+    );
+    for (const target of targets) {
+      const tracked = matchedByTarget.get(target.itemKey) ?? [];
+      const derivatives: BrowserDerivative[] = [];
+      const activeJobs: BrowserJob[] = [];
+      for (const job of tracked) {
+        const view = views.get(job.desktopJobId);
+        if (view === undefined) continue;
+        activeJobs.push(toBrowserJob(job, view));
+        if (view.status === 'done' && view.derivative !== undefined) {
+          derivatives.push(toBrowserDerivative(job, view));
+        }
+      }
+      entries.set(target.itemKey, { derivatives, activeJobs });
+    }
+    return entries;
   }
 
   async registerAsset(projectId: string, asset: BrowserAssetRegistration): Promise<BrowserAsset> {

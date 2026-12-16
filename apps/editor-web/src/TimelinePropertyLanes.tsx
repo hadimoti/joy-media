@@ -1,15 +1,36 @@
-import { useMemo } from 'react';
-import type { VisualObjectV1 } from '@joy-media/project-schema';
-import type { VisualObjectTransaction } from '@joy-media/property-system';
-import { VISUAL_INSPECTOR } from '@joy-media/property-system';
+import { useContext, useMemo, useState } from 'react';
+import {
+  canonicalBindingKey,
+  frameIndexAtUs,
+  frameStartUs,
+  type AnimationCurveV1,
+  type JoyProjectV1,
+  type PropertyBindingV2,
+  type Rational,
+  type VisualObjectV1,
+} from '@joy-media/project-schema';
+import {
+  compileVisualTransformAnimationEdit,
+  isVisualTransformAnimationProperty,
+  resolveVisualTransformAnimation,
+  sampleVisualTransformAnimation,
+  VISUAL_INSPECTOR,
+  type ResolvedVisualTransformAnimation,
+  type VisualObjectTransaction,
+} from '@joy-media/property-system';
 import {
   hasKeyframeAtCurve,
   removeKeyframe,
   sampleCurve,
   setKeyframe,
 } from '@joy-media/motion-core';
+import { EditorPanelContext } from './editor-panel-context.js';
 import { KeyframeActiveIcon, KeyframeNoneIcon, KeyNextIcon, KeyPrevIcon } from './icons.js';
 import { objectDisplayLabel } from './object-display-label.js';
+import {
+  currentVisualObjectEditProject,
+  visualObjectEditBlockReason,
+} from './visual-object-edit-scope.js';
 
 const TRANSFORM_KEYS = ['x', 'y', 'scaleX', 'scaleY', 'rotationDeg', 'opacity'] as const;
 type TransformKey = (typeof TRANSFORM_KEYS)[number];
@@ -23,6 +44,10 @@ export interface TimelinePropertyLane {
   readonly property: TransformKey;
   readonly label: string;
   readonly keys: readonly TimelinePropertyKey[];
+  readonly curve?: AnimationCurveV1 | undefined;
+  readonly resolved?: ResolvedVisualTransformAnimation | undefined;
+  readonly v2Binding?: PropertyBindingV2 | undefined;
+  readonly blockedReason?: string | undefined;
 }
 
 export function buildLegacyTransformPropertyLanes(
@@ -34,6 +59,83 @@ export function buildLegacyTransformPropertyLanes(
     return {
       property,
       label: descriptor?.label ?? property,
+      curve,
+      keys: curve?.keyframes.map((key) => ({ timeUs: key.timeUs, value: key.value })) ?? [],
+    };
+  });
+}
+
+/**
+ * Resolve every transform lane through the canonical binding-aware V2/legacy resolver
+ * shared by Inspector and GraphEditor (5E.1-01). Never shadows V2 curves or crashes on
+ * expression/spatial-path ownership; records per-lane refusal reasons cleanly.
+ */
+export function buildResolvedTransformPropertyLanes(
+  object: VisualObjectV1,
+  project?: JoyProjectV1,
+): readonly TimelinePropertyLane[] {
+  if (project === undefined) return buildLegacyTransformPropertyLanes(object);
+  return TRANSFORM_KEYS.map((property) => {
+    const descriptor = VISUAL_INSPECTOR.find((candidate) => candidate.key === property);
+    const label = descriptor?.label ?? property;
+    if (isVisualTransformAnimationProperty(property)) {
+      try {
+        const resolved = resolveVisualTransformAnimation(project, object.id, property);
+        const curve = resolved.curve;
+        return {
+          property,
+          label,
+          curve,
+          resolved,
+          keys: curve?.keyframes.map((key) => ({ timeUs: key.timeUs, value: key.value })) ?? [],
+        };
+      } catch (error) {
+        return {
+          property,
+          label,
+          keys: [],
+          blockedReason: error instanceof Error ? error.message : 'Animation channel is read-only.',
+        };
+      }
+    }
+    if (object.expressions?.[property] !== undefined && object.expressions[property]!.trim() !== '') {
+      return {
+        property,
+        label,
+        keys: [],
+        blockedReason: `${label} is driven by an expression.`,
+      };
+    }
+    const namespacedBinding: PropertyBindingV2 = {
+      ownerKind: 'visual-object',
+      ownerId: object.id,
+      propertyId: `visual.transform.${property}`,
+      timeDomain: 'composition',
+    };
+    const shortBinding: PropertyBindingV2 = {
+      ownerKind: 'visual-object',
+      ownerId: object.id,
+      propertyId: property,
+      timeDomain: 'composition',
+    };
+    const v2Entry =
+      project.propertyAnimations?.[canonicalBindingKey(namespacedBinding)] ??
+      project.propertyAnimations?.[canonicalBindingKey(shortBinding)];
+    if (v2Entry !== undefined && v2Entry.value.kind === 'scalar') {
+      const curve = v2Entry.value.curve;
+      return {
+        property,
+        label,
+        curve,
+        v2Binding: v2Entry.binding,
+        keys: curve.keyframes.map((key) => ({ timeUs: key.timeUs, value: key.value })),
+      };
+    }
+    const curve = object.animations?.[property];
+    return {
+      property,
+      label,
+      curve,
       keys: curve?.keyframes.map((key) => ({ timeUs: key.timeUs, value: key.value })) ?? [],
     };
   });
@@ -65,14 +167,20 @@ export function visiblePropertyKeys(
   return keys.slice(first, low);
 }
 
-function snapToFrame(timeUs: number, frameUs: number): number {
-  return Math.max(0, Math.round(timeUs / frameUs) * frameUs);
+function snapToFrame(timeUs: number, frameUs: number, frameRate?: Rational): number {
+  const clamped = Math.max(0, Math.round(timeUs));
+  if (frameRate !== undefined && frameRate.num > 0 && frameRate.den > 0) {
+    return frameStartUs(frameIndexAtUs(clamped, frameRate), frameRate);
+  }
+  return Math.max(0, Math.round(clamped / frameUs) * frameUs);
 }
 
 export function TimelinePropertyLanes({
   object,
+  project,
   playheadUs,
   frameUs,
+  frameRate,
   pixelsPerSecond,
   laneWidthPx,
   scrollLeft,
@@ -83,8 +191,10 @@ export function TimelinePropertyLanes({
   onDispatch,
 }: {
   readonly object: VisualObjectV1;
+  readonly project?: JoyProjectV1 | undefined;
   readonly playheadUs: number;
   readonly frameUs: number;
+  readonly frameRate?: Rational | undefined;
   readonly pixelsPerSecond: number;
   readonly laneWidthPx: number;
   readonly scrollLeft: number;
@@ -94,14 +204,20 @@ export function TimelinePropertyLanes({
   readonly onSeek: (timeUs: number) => void;
   readonly onDispatch: (transaction: VisualObjectTransaction) => void;
 }) {
-  const lanes = useMemo(() => buildLegacyTransformPropertyLanes(object), [object]);
+  const editorContext = useContext(EditorPanelContext);
+  const ownerLockReason = visualObjectEditBlockReason(editorContext, project, object.id);
+  const [editError, setEditError] = useState<string | undefined>(undefined);
+  const lanes = useMemo(
+    () => buildResolvedTransformPropertyLanes(object, project),
+    [object, project],
+  );
   const objectLabel = objectDisplayLabel(object);
   const visibleLanes = showAnimatedOnly ? lanes.filter((lane) => lane.keys.length > 0) : lanes;
   const viewportStartUs = Math.max(0, (scrollLeft / pixelsPerSecond) * 1_000_000);
   const viewportEndUs = ((scrollLeft + viewportWidthPx) / pixelsPerSecond) * 1_000_000;
   const overscanUs = Math.max(1_000_000, ((viewportWidthPx * 0.4) / pixelsPerSecond) * 1_000_000);
 
-  const dispatchCurve = (
+  const dispatchLegacyCurve = (
     property: TransformKey,
     curve: ReturnType<typeof setKeyframe> | undefined,
   ) =>
@@ -119,22 +235,109 @@ export function TimelinePropertyLanes({
     });
 
   const addOrRemove = (lane: TimelinePropertyLane) => {
-    const atUs = snapToFrame(playheadUs, frameUs);
-    const curve = object.animations?.[lane.property];
+    if (ownerLockReason !== undefined || lane.blockedReason !== undefined) {
+      setEditError(ownerLockReason ?? lane.blockedReason);
+      return;
+    }
+    const atUs = snapToFrame(playheadUs, frameUs, frameRate);
+    if (project !== undefined && isVisualTransformAnimationProperty(lane.property)) {
+      try {
+        const latestProject = currentVisualObjectEditProject(editorContext, project, object.id);
+        if (latestProject === undefined) return;
+        const resolved = resolveVisualTransformAnimation(latestProject, object.id, lane.property);
+        const hasKey = resolved.curve !== undefined && hasKeyframeAtCurve(resolved.curve, atUs);
+        const compiled = compileVisualTransformAnimationEdit(
+          latestProject,
+          object.id,
+          lane.property,
+          hasKey
+            ? { kind: 'remove', timeUs: atUs }
+            : {
+                kind: 'set',
+                timeUs: atUs,
+                value: sampleVisualTransformAnimation(resolved, atUs),
+                interpolation: 'linear',
+              },
+        );
+        if (compiled.commands.length > 0) {
+          onDispatch({
+            label: hasKey ? `Remove ${lane.property} keyframe` : `Keyframe ${lane.property}`,
+            commands: compiled.commands,
+          });
+        }
+        setEditError(undefined);
+      } catch (error) {
+        setEditError(error instanceof Error ? error.message : 'Unable to edit animation channel.');
+      }
+      return;
+    }
+    if (project !== undefined && lane.v2Binding !== undefined) {
+      try {
+        const latestProject = currentVisualObjectEditProject(editorContext, project, object.id);
+        if (latestProject === undefined) return;
+        const latestEntry = latestProject.propertyAnimations?.[canonicalBindingKey(lane.v2Binding)];
+        if (latestEntry !== undefined && latestEntry.value.kind === 'scalar') {
+          const curve = latestEntry.value.curve;
+          const hasKey = hasKeyframeAtCurve(curve, atUs);
+          if (hasKey) {
+            onDispatch({
+              label: `Remove ${lane.property} keyframe`,
+              commands: [
+                curve.keyframes.length <= 1
+                  ? {
+                      type: 'propertyAnimation.disable',
+                      payload: { binding: latestEntry.binding },
+                    }
+                  : {
+                      type: 'propertyAnimation.removeKey',
+                      payload: { binding: latestEntry.binding, timeUs: atUs },
+                    },
+              ],
+            });
+          } else {
+            onDispatch({
+              label: `Keyframe ${lane.property}`,
+              commands: [
+                {
+                  type: 'propertyAnimation.setKey',
+                  payload: {
+                    binding: latestEntry.binding,
+                    key: {
+                      kind: 'scalar',
+                      keyframe: {
+                        timeUs: atUs,
+                        value: sampleCurve(curve, atUs),
+                        interpolation: 'linear',
+                      },
+                    },
+                  },
+                },
+              ],
+            });
+          }
+          setEditError(undefined);
+          return;
+        }
+      } catch (error) {
+        setEditError(error instanceof Error ? error.message : 'Unable to edit animation channel.');
+        return;
+      }
+    }
+    const curve = lane.curve ?? object.animations?.[lane.property];
     if (curve !== undefined && hasKeyframeAtCurve(curve, atUs)) {
-      dispatchCurve(lane.property, removeKeyframe(curve, atUs));
+      dispatchLegacyCurve(lane.property, removeKeyframe(curve, atUs));
       return;
     }
     const current =
       curve === undefined ? object.transform[lane.property] : sampleCurve(curve, atUs);
-    dispatchCurve(
+    dispatchLegacyCurve(
       lane.property,
       setKeyframe(curve, { timeUs: atUs, value: current, interpolation: 'linear' }),
     );
   };
 
   const seekKey = (keys: readonly TimelinePropertyKey[], direction: -1 | 1) => {
-    const current = snapToFrame(playheadUs, frameUs);
+    const current = snapToFrame(playheadUs, frameUs, frameRate);
     const candidates =
       direction < 0
         ? keys.filter((key) => key.timeUs < current)
@@ -159,19 +362,29 @@ export function TimelinePropertyLanes({
           Show animated
         </label>
       </header>
+      {editError !== undefined && (
+        <p className="timeline-property-lanes-error" role="status">
+          {editError}
+        </p>
+      )}
       {visibleLanes.length === 0 ? (
         <p className="timeline-property-lanes-empty">No animated properties on this object.</p>
       ) : (
         visibleLanes.map((lane) => {
-          const curve = object.animations?.[lane.property];
-          const keyed =
-            curve !== undefined && hasKeyframeAtCurve(curve, snapToFrame(playheadUs, frameUs));
+          const curve = lane.curve;
+          const atUs = snapToFrame(playheadUs, frameUs, frameRate);
+          const keyed = curve !== undefined && hasKeyframeAtCurve(curve, atUs);
+          const blocked = ownerLockReason ?? lane.blockedReason;
           const keys = visiblePropertyKeys(lane.keys, viewportStartUs, viewportEndUs, overscanUs);
           return (
             <div
               className="timeline-property-lane"
               key={lane.property}
               data-property-lane={lane.property}
+              data-animation-authority={
+                lane.resolved?.authority.source ?? (lane.v2Binding !== undefined ? 'v2' : undefined)
+              }
+              data-animation-blocked={blocked !== undefined ? 'true' : undefined}
             >
               <div className="timeline-property-lane-header">
                 <span>{lane.label}</span>
@@ -187,8 +400,9 @@ export function TimelinePropertyLanes({
                   <button
                     type="button"
                     aria-label={`${keyed ? 'Remove' : 'Add'} ${lane.label} keyframe`}
-                    title={`${keyed ? 'Remove' : 'Add'} ${lane.label} keyframe`}
+                    title={blocked ?? `${keyed ? 'Remove' : 'Add'} ${lane.label} keyframe`}
                     aria-pressed={keyed}
+                    disabled={blocked !== undefined}
                     onClick={() => addOrRemove(lane)}
                   >
                     {keyed ? <KeyframeActiveIcon /> : <KeyframeNoneIcon />}

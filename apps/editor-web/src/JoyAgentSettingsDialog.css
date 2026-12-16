@@ -860,7 +860,8 @@
 }
 
 .joy-settings-field input:not([type='checkbox']):not([type='radio']),
-.joy-settings-field select {
+.joy-settings-field select,
+.joy-settings-field textarea {
   box-sizing: border-box;
   width: 100%;
   min-height: var(--joy-control-height);
@@ -876,17 +877,103 @@
     box-shadow 0.15s ease;
 }
 
+.joy-agent-settings-dialog select option,
+.joy-agent-settings-dialog input:disabled,
+.joy-agent-settings-dialog select:disabled,
+.joy-agent-settings-dialog textarea:disabled {
+  background: var(--joy-bg-input);
+  color: var(--joy-text);
+}
+
+.joy-agent-settings-dialog input[type='number']::-webkit-outer-spin-button,
+.joy-agent-settings-dialog input[type='number']::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+.joy-agent-settings-dialog input[type='number'] {
+  -moz-appearance: textfield;
+}
+
 .joy-settings-field input:focus,
-.joy-settings-field select:focus {
+.joy-settings-field select:focus,
+.joy-settings-field textarea:focus {
   border-color: var(--joy-accent);
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--joy-accent) 22%, transparent);
 }
 
-/* The app's own radio and checkbox: a gold tick on a dark control. */
-.joy-agent-settings-dialog input[type='radio'],
+/* Solid-black checkbox & radio interiors (unchecked, checked, indeterminate, disabled — 7C-03). */
 .joy-agent-settings-dialog input[type='checkbox'] {
-  accent-color: var(--joy-accent);
+  appearance: none;
+  display: inline-grid;
+  flex: none;
+  place-content: center;
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  border: 1px solid var(--joy-border-strong);
+  border-radius: 3px;
+  background: var(--joy-bg-input);
   cursor: pointer;
+}
+
+.joy-agent-settings-dialog input[type='checkbox']:checked {
+  border-color: var(--joy-accent);
+  background: var(--joy-bg-input);
+}
+
+.joy-agent-settings-dialog input[type='checkbox']:checked::after {
+  content: '';
+  width: 4px;
+  height: 8px;
+  border-right: 2px solid var(--joy-accent);
+  border-bottom: 2px solid var(--joy-accent);
+  transform: translateY(-1px) rotate(45deg);
+}
+
+.joy-agent-settings-dialog input[type='checkbox']:indeterminate {
+  border-color: var(--joy-accent);
+  background: var(--joy-bg-input);
+}
+
+.joy-agent-settings-dialog input[type='checkbox']:indeterminate::after {
+  content: '';
+  width: 8px;
+  height: 2px;
+  background: var(--joy-accent);
+}
+
+.joy-agent-settings-dialog input[type='checkbox']:disabled {
+  background: var(--joy-bg-input);
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.joy-agent-settings-dialog input[type='radio'] {
+  appearance: none;
+  display: inline-grid;
+  flex: none;
+  place-content: center;
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  border: 1px solid var(--joy-border-strong);
+  border-radius: 999px;
+  background: var(--joy-bg-input);
+  cursor: pointer;
+}
+
+.joy-agent-settings-dialog input[type='radio']:checked {
+  border-color: var(--joy-accent);
+  background: var(--joy-bg-input);
+}
+
+.joy-agent-settings-dialog input[type='radio']:checked::after {
+  content: '';
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--joy-accent);
 }
 
 /* An input with its action beside it, on one centred line. */

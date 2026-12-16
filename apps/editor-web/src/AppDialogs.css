@@ -58,11 +58,54 @@ label.app-dialog-message {
   cursor: pointer;
 }
 
-.app-dialog-remember input {
-  accent-color: var(--joy-accent);
+.app-dialog-remember input[type='checkbox'] {
+  appearance: none;
+  display: inline-grid;
+  place-content: center;
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  border: 1px solid var(--joy-border-strong);
+  border-radius: 3px;
+  background: var(--joy-bg-input);
+  cursor: pointer;
 }
 
-.app-dialog-input {
+.app-dialog-remember input[type='checkbox']:checked {
+  border-color: var(--joy-accent);
+  background: var(--joy-bg-input);
+}
+
+.app-dialog-remember input[type='checkbox']:checked::after {
+  content: '';
+  width: 4px;
+  height: 8px;
+  border-right: 2px solid var(--joy-accent);
+  border-bottom: 2px solid var(--joy-accent);
+  transform: translateY(-1px) rotate(45deg);
+}
+
+.app-dialog-remember input[type='checkbox']:indeterminate {
+  border-color: var(--joy-accent);
+  background: var(--joy-bg-input);
+}
+
+.app-dialog-remember input[type='checkbox']:indeterminate::after {
+  content: '';
+  width: 8px;
+  height: 2px;
+  background: var(--joy-accent);
+}
+
+.app-dialog-remember input[type='checkbox']:disabled {
+  background: var(--joy-bg-input);
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.app-dialog-input,
+.app-dialog select,
+.app-dialog textarea {
   box-sizing: border-box;
   width: 100%;
   min-height: var(--control-md);
@@ -73,6 +116,21 @@ label.app-dialog-message {
   color: var(--joy-text);
   font: inherit;
   font-size: var(--joy-type-sm);
+}
+
+.app-dialog select option {
+  background: var(--joy-bg-input);
+  color: var(--joy-text);
+}
+
+.app-dialog input[type='number']::-webkit-outer-spin-button,
+.app-dialog input[type='number']::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+.app-dialog input[type='number'] {
+  -moz-appearance: textfield;
 }
 
 .app-dialog-input:focus-visible:not([data-joy-pointer-focus]) {

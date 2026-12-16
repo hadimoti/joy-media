@@ -63,8 +63,26 @@ const labels: Record<'pending' | 'ready' | 'silent' | Failure, string> = {
 const cache = new WaveformPreviewCache(512 * 1024);
 const durations = new Map<string, number>();
 const owners = new Map<string, number>();
-function keep(key: string, value: Preview): void {
-  if (owners.has(key)) cache.put(key, value);
+
+export function libraryWaveformCacheStats() {
+  return {
+    ...cache.stats(),
+    activeOwners: owners.size,
+    retainedDurations: durations.size,
+  };
+}
+
+export function clearLibraryWaveformCache(): void {
+  cache.clear();
+  durations.clear();
+  owners.clear();
+}
+
+function keep(key: string, value: Preview, durationUs?: number): void {
+  if (!owners.has(key)) return;
+  cache.put(key, value);
+  if (durationUs !== undefined) durations.set(key, durationUs);
+  else durations.delete(key);
 }
 function releaseOwner(key: string) {
   const count = (owners.get(key) ?? 1) - 1;
@@ -78,23 +96,35 @@ function releaseOwner(key: string) {
 /** Caller must rotate libraryWitness when its source generation changes. */
 export function LibraryWaveform({
   libraryWitness,
+  rootId,
+  streamVersion,
+  channelCount,
   original,
   assetId,
   playing,
   progress = 0,
+  onDuration,
 }: {
   readonly libraryWitness: string | undefined;
+  readonly rootId?: string | undefined;
+  readonly streamVersion?: string | undefined;
+  readonly channelCount?: number | undefined;
   readonly original?: AuditionSource;
   readonly assetId: string;
   readonly playing: boolean;
   readonly progress?: number;
+  readonly onDuration?: ((durationSeconds: number) => void) | undefined;
 }) {
   return (
     <WitnessedWaveform
       source={libraryWitness ? { kind: 'library', libraryWitness, assetId } : undefined}
+      rootId={rootId}
+      streamVersion={streamVersion}
+      channelCount={channelCount}
       original={original}
       playing={playing}
       progress={progress}
+      onDuration={onDuration}
     />
   );
 }
@@ -105,22 +135,28 @@ export function ProjectWaveform({
   revision,
   expectedHash,
   expectedBytes,
+  streamVersion,
+  channelCount,
   cacheScope,
   readOriginal,
   playing,
   progress = 0,
   sourceTimeUs,
+  onDuration,
 }: {
   readonly projectId: string;
   readonly projectAssetId: string;
   readonly revision: string;
   readonly expectedHash: string;
   readonly expectedBytes?: number;
+  readonly streamVersion?: string | undefined;
+  readonly channelCount?: number | undefined;
   readonly cacheScope?: TimelineMediaCacheScope;
   readonly readOriginal?: (signal: AbortSignal) => Promise<Blob | undefined>;
   readonly playing: boolean;
   readonly progress?: number;
   readonly sourceTimeUs?: number | undefined;
+  readonly onDuration?: ((durationSeconds: number) => void) | undefined;
 }) {
   const generation = useSyncExternalStore(
     cacheScope?.subscribe ?? subscribeNoScope,
@@ -132,12 +168,15 @@ export function ProjectWaveform({
       source={{ kind: 'project', projectId, projectAssetId, revision }}
       expectedHash={expectedHash}
       expectedBytes={expectedBytes}
+      streamVersion={streamVersion}
+      channelCount={channelCount}
       generation={generation}
       lifetime={cacheScope?.assetSignal(projectAssetId)}
       readProjectOriginal={readOriginal}
       playing={playing}
       progress={progress}
       sourceTimeUs={sourceTimeUs}
+      onDuration={onDuration}
     />
   );
 }
@@ -145,26 +184,34 @@ const subscribeNoScope = () => () => {};
 
 function WitnessedWaveform({
   source,
-  original,
+  rootId,
   expectedHash,
   expectedBytes,
+  streamVersion,
+  channelCount,
   generation,
   lifetime,
   readProjectOriginal,
+  original,
   playing,
   progress,
   sourceTimeUs,
+  onDuration,
 }: {
   readonly source: WaveformPeakSourceRequest | undefined;
+  readonly rootId?: string | undefined;
   readonly original?: AuditionSource | undefined;
   readonly expectedHash?: string;
   readonly expectedBytes?: number | undefined;
+  readonly streamVersion?: string | undefined;
+  readonly channelCount?: number | undefined;
   readonly generation?: string | undefined;
   readonly lifetime?: AbortSignal | undefined;
   readonly readProjectOriginal?: ((signal: AbortSignal) => Promise<Blob | undefined>) | undefined;
   readonly playing: boolean;
   readonly progress: number;
   readonly sourceTimeUs?: number | undefined;
+  readonly onDuration?: ((durationSeconds: number) => void) | undefined;
 }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const pixelRatio = useDevicePixelRatio();
@@ -175,16 +222,23 @@ function WitnessedWaveform({
   const ownerId = original ? waveformOwnerId(original.owner, fallbackOwner.id) : undefined;
   const key = JSON.stringify([
     source,
+    rootId,
     expectedHash,
     expectedBytes,
+    streamVersion,
+    channelCount,
     generation,
     original?.key,
     ownerId,
   ]);
   const reader = useRef(readProjectOriginal ?? original?.readOriginal);
+  const onDurationRef = useRef(onDuration);
   useEffect(() => {
     reader.current = readProjectOriginal ?? original?.readOriginal;
   }, [original, readProjectOriginal]);
+  useEffect(() => {
+    onDurationRef.current = onDuration;
+  }, [onDuration]);
   const [state, setState] = useState<{
     key: string;
     kind: 'pending' | 'ready' | 'silent' | Failure;
@@ -194,8 +248,13 @@ function WitnessedWaveform({
   useEffect(() => {
     const node = canvas.current;
     if (!node) return;
-    const [requestSource, hash, bytes, sourceGeneration] = JSON.parse(key) as [
+    const [requestSource, root, hash, bytes, version, channels, sourceGeneration] = JSON.parse(
+      key,
+    ) as [
       WaveformPeakSourceRequest | null,
+      string | null,
+      string | null,
+      number | null,
       string | null,
       number | null,
       string | null,
@@ -213,7 +272,10 @@ function WitnessedWaveform({
       const cached = cache.get(key);
       if (cached) {
         const kind = previewKind(cached);
-        setState({ key, kind, preview: cached, durationUs: durations.get(key) });
+        const cachedDurationUs = durations.get(key);
+        if (cachedDurationUs !== undefined && cachedDurationUs > 0)
+          onDurationRef.current?.(cachedDurationUs / 1_000_000);
+        setState({ key, kind, preview: cached, durationUs: cachedDurationUs });
         return;
       }
       try {
@@ -232,6 +294,12 @@ function WitnessedWaveform({
                 bytes ?? undefined,
                 sourceGeneration ?? undefined,
                 lifetime,
+                {
+                  rootId: root ?? undefined,
+                  streamVersion: version ?? undefined,
+                  channelCount: channels ?? undefined,
+                  visible: true,
+                },
               ));
             if (signal.aborted) return { kind: 'cancelled' } as const;
             // Only unsupported formats or browser originals can bypass the packed WAV path.
@@ -267,9 +335,9 @@ function WitnessedWaveform({
           (outcome) => {
             if (!alive || !visible || lifetime?.aborted || epoch !== visibilityEpoch) return;
             if (outcome.kind === 'ready' || outcome.kind === 'silent') {
-              keep(key, outcome.preview);
-              if (outcome.durationUs !== undefined) durations.set(key, outcome.durationUs);
-              else durations.delete(key);
+              keep(key, outcome.preview, outcome.durationUs);
+              if (outcome.durationUs !== undefined && outcome.durationUs > 0)
+                onDurationRef.current?.(outcome.durationUs / 1_000_000);
               setState({
                 key,
                 kind: outcome.kind,

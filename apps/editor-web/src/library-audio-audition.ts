@@ -45,6 +45,17 @@ export class LibraryAudioAudition {
     return this.#state?.owner === owner && this.#state.key === key ? this.#state : undefined;
   }
 
+  activeState(): AuditionState | undefined {
+    return this.#state;
+  }
+
+  stopAll(): boolean {
+    if (!this.#session && !this.#state) return false;
+    this.#release();
+    this.#setState(undefined);
+    return true;
+  }
+
   subscribe = (listener: () => void) => {
     this.#listeners.add(listener);
     return () => {

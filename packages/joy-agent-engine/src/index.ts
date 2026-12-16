@@ -152,3 +152,62 @@ export {
   type AdmittedTool,
 } from './private-tool-assembly.js';
 export * from './pause-protocol.js';
+export type {
+  CompactClosedContextInput,
+  CompactClosedContextResult,
+  ContinuationExpiryRecoveryInput,
+  ContinuationExpiryRecoveryResult,
+  JoyCompactionBudgetContext,
+  JoyCompactionThresholdVerdict,
+  JoyContextMessage,
+  JoyPreservedApproval,
+  JoyPreservedAuthority,
+  JoyPreservedReceiptReference,
+  OpenToolChainAnalysis,
+} from './compaction.js';
+export {
+  DEFAULT_COMPACTION_MAX_SUMMARY_BYTES,
+  DEFAULT_PRESERVE_RECENT_CLOSED_MESSAGES,
+  JOY_COMPACTION_TRIGGER_RATIO,
+  JOY_COMPACTION_VERSION,
+  analyzeOpenToolCallChains,
+  compactClosedContextChains,
+  evaluateCompactionThreshold,
+  extractPreservedAuthorityFromPublicSession,
+  normalizePreservedAuthority,
+  recoverFromExpiredContinuation,
+} from './compaction.js';
+export type {
+  JoyHostRollbackPlan,
+  JoyParityCancellationOutcome,
+  JoyParityComparison,
+  JoyParityDomain,
+  JoyParityEnginePath,
+  JoyParityHost,
+  JoyParityMismatch,
+  JoyParityNormalizedOutcome,
+  JoyParityNormalizedProposal,
+  JoyParityNormalizedReceipt,
+  JoyParityReport,
+  JoyParityScriptedStep,
+  JoyParitySnapshot,
+  JoyParityTraceInput,
+  RunParitySuiteOptions,
+} from './parity.js';
+export {
+  CANONICAL_PARITY_TRACES,
+  JOY_PARITY_CONTRACT_VERSION,
+  JOY_PARITY_DOMAINS,
+  SnapshotReadWriteCoordinator,
+  compareParityOutcomes,
+  computeOperationDigest,
+  executeCommonEngineParityTrace,
+  runParitySuite,
+} from './parity.js';
+export type { HostSwitchEligibilityResult, JoyParityManifest } from './parity-manifest.js';
+export {
+  JOY_PARITY_MANIFEST_SCHEMA_VERSION,
+  joyParityManifestSchema,
+  parseJoyParityManifest,
+  validateHostSwitchEligibility,
+} from './parity-manifest.js';

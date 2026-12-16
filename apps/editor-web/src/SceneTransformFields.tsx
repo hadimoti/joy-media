@@ -76,6 +76,7 @@ export function SceneTransformFields({
   node,
   readCurrent,
   onCommitScene,
+  bare = false,
 }: {
   readonly sceneId: string;
   readonly node: SceneNodeV1;
@@ -84,11 +85,11 @@ export function SceneTransformFields({
     selectedNodeId: string | undefined;
   };
   readonly onCommitScene: (scene: SceneDocumentV1, label: string) => void;
+  readonly bare?: boolean;
 }) {
   const prefix = useId();
-  return (
-    <fieldset className="joy-code-3d-section joy-code-3d-transform">
-      <legend>Transform</legend>
+  const content = (
+    <>
       {(
         [
           ['Position', 'translation', 0.1],
@@ -141,6 +142,13 @@ export function SceneTransformFields({
           </CompactFieldGroup>
         </div>
       ))}
+    </>
+  );
+  if (bare) return <div className="joy-code-3d-transform">{content}</div>;
+  return (
+    <fieldset className="joy-code-3d-section joy-code-3d-transform">
+      <legend>Transform</legend>
+      {content}
     </fieldset>
   );
 }

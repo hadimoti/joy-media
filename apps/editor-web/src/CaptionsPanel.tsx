@@ -55,6 +55,7 @@ import {
 } from '@joy-media/captions-core';
 import './CaptionsTranscript.css';
 import type {
+  SpeechGenerationPanelProps,
   SpeechModelStatus,
   SpeechGenerationRequest,
   SpeechReferenceAsset,
@@ -140,6 +141,7 @@ export function CaptionsPanel({
   onLoadSpeechLibraryReferences,
   onImportSpeechLibraryReference,
   onAddSpeechCaptions,
+  onAuditionSpeechReference,
   onOpenLocalAssets,
   getImportProject,
 }: {
@@ -174,6 +176,7 @@ export function CaptionsPanel({
     clipStartUs: number,
     clipEndUs: number,
   ) => void;
+  readonly onAuditionSpeechReference?: SpeechGenerationPanelProps['onAuditionReference'];
   readonly onOpenLocalAssets?: () => void;
   /** Returns the live project only while this editor still owns the selection. */
   readonly getImportProject?: () => JoyProjectV1 | undefined;
@@ -307,6 +310,9 @@ export function CaptionsPanel({
                   {...(onImportSpeechLibraryReference === undefined
                     ? {}
                     : { onImportLibraryReference: onImportSpeechLibraryReference })}
+                  {...(onAuditionSpeechReference === undefined
+                    ? {}
+                    : { onAuditionReference: onAuditionSpeechReference })}
                   referenceAssets={Object.values(project.assets)
                     .filter((asset) => asset.kind === 'audio')
                     .map((asset) => ({ id: asset.id, label: asset.displayName }))}

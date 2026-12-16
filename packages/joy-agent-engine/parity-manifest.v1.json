@@ -1,0 +1,110 @@
+{
+  "schemaVersion": 1,
+  "candidate": {
+    "commitSha": "bfbdb687412135ba6eeadc27e7cd896041985c9a",
+    "branch": "codex/joy-media-v116",
+    "recordedAt": "2026-12-17T00:25:00.000Z"
+  },
+  "sourcePresence": {
+    "provesParity": false,
+    "commonEngine": "packages/joy-agent-engine/src/engine.ts",
+    "compactionModule": "packages/joy-agent-engine/src/compaction.ts",
+    "parityHarness": "packages/joy-agent-engine/src/parity.ts",
+    "desktopParityHarness": "apps/editor-web/src/joy-agent/host-parity-harness.ts",
+    "currentDesktopLoop": "apps/editor-web/src/joy-agent/bounded-tool-loop.ts",
+    "currentCliHarness": "apps/cli/src/agent/joy-agent.ts"
+  },
+  "observedHostParity": {
+    "syntheticReplay": {
+      "executed": true,
+      "traceIds": [
+        "parity-01-plan-only",
+        "parity-02-ordinary-editing",
+        "parity-03-stock",
+        "parity-04-qc",
+        "parity-05-media",
+        "parity-06-staging",
+        "parity-07-suggest-preview",
+        "parity-08-cancellation",
+        "parity-09-recovery",
+        "parity-10-usage",
+        "parity-11-receipt"
+      ],
+      "domainsCovered": [
+        "plan-only",
+        "ordinary-editing",
+        "stock",
+        "qc",
+        "media",
+        "staging",
+        "suggest-preview",
+        "cancellation",
+        "recovery",
+        "usage",
+        "receipt"
+      ],
+      "desktopMatched": true,
+      "cliMatched": true,
+      "sideEffectsPerformed": 0
+    },
+    "liveDesktopReplay": {
+      "executed": false,
+      "evidenceRefs": [],
+      "note": "Held pending Candidate 109 native agent-desktop loopback verification against synthetic media and local provider fixtures."
+    },
+    "liveCliReplay": {
+      "executed": false,
+      "evidenceRefs": [],
+      "note": "Held pending Candidate 109 offline CLI parity execution against the same recorded traces."
+    }
+  },
+  "acceptedGates": {
+    "syntheticParityPassed": true,
+    "liveDesktopGateAccepted": false,
+    "liveCliGateAccepted": false,
+    "hostSwitchApproved": false,
+    "grantsAcceptanceCredit": false
+  },
+  "authoritativeWriter": {
+    "active": "current-host",
+    "maxConcurrentWriters": 1,
+    "dualWriteForbidden": true,
+    "switchState": "held-pending-live-parity"
+  },
+  "retainedOldPathFixtures": {
+    "obsoleteEngineDeleted": false,
+    "deletionBlockedUntil": "6B.2-host-switch-verified-and-rollback-proven",
+    "paths": [
+      "apps/editor-web/src/joy-agent/bounded-tool-loop.ts",
+      "apps/editor-web/src/joy-agent/bounded-tool-loop.test.ts",
+      "apps/editor-web/src/joy-agent/domain-parity.test.ts",
+      "apps/editor-web/src/joy-agent/stop-receipt-race.test.ts",
+      "apps/editor-web/src/joy-agent/qc-repair.e2e.test.ts",
+      "apps/cli/src/agent/joy-agent.ts"
+    ]
+  },
+  "rollbackContract": {
+    "reversibleSwitchAdapterPath": "apps/editor-web/src/joy-agent/host-parity-harness.ts",
+    "preserveOldLoopFixtures": true,
+    "reconcilePendingReceiptsBeforeSwitch": true,
+    "maxRollbackDurationMs": 5000,
+    "prerequisites": [
+      "All 11 parity domains pass synthetic replay with zero mismatches and zero side effects on both Desktop and CLI.",
+      "Live native Desktop replay and CLI replay both record matching proposals, previews, errors, usage, and receipts.",
+      "Exactly one authoritative writer is active at any point; dual-writing to project state or Undo history is forbidden.",
+      "All retained old-path fixtures remain intact until post-switch rollback verification closes in 6B.2."
+    ],
+    "steps": [
+      "Call rollbackToCurrentHost(reason) on JoyDesktopEngineSwitchAdapter to restore activeAuthoritativeWriter to current-host.",
+      "Close admission on any in-flight common-engine turn via versioned desktop.agent.cancel-v1 / stream-v1.cancel.",
+      "Reconcile any already committed edits via existing session CAS receipts without replaying side effects.",
+      "Re-run retained bounded-tool-loop.ts and domain-parity.test.ts fixtures to confirm restored baseline."
+    ]
+  },
+  "unresolvedMismatches": [],
+  "blockingLiveGatesFor6B2": [
+    "6B.1-03 live native loopback tool 11+ / budget / permission check",
+    "6B.1-04 live native long-conversation 75% compaction with pending approval check",
+    "6B.1-05 live native Desktop vs CLI recorded-trace parity execution"
+  ]
+}

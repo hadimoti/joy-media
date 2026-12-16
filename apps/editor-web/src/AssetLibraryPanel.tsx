@@ -1,6 +1,7 @@
 import { AssetCardAudition, handleAuditionKey } from './AssetCardAudition.js';
 import { libraryAudioAudition, type AuditionSource } from './library-audio-audition.js';
-import { LibraryWaveform } from './LibraryWaveform.js';
+import { LibraryWaveform, ProjectWaveform } from './LibraryWaveform.js';
+import type { ProjectWaveformWitness } from './witnessed-waveform.js';
 import { initialAssetLibraryView, readAssetScope } from './asset-library-preferences.js';
 import {
   useCallback,
@@ -220,6 +221,7 @@ export function AssetLibraryPanel({
   droppedImportProgress,
   onCancelDroppedImport,
   missingMedia,
+  getProjectWaveformWitness,
 }: {
   readonly projectId: string;
   readonly projectTitle?: string;
@@ -283,6 +285,10 @@ export function AssetLibraryPanel({
     readonly reviewTargetAssetId?: string | undefined;
     readonly onReviewRequestHandled?: (() => void) | undefined;
   };
+  /** Verified project-folder waveform witness for project-owned audio cards. */
+  readonly getProjectWaveformWitness?:
+    | ((assetId: string) => ProjectWaveformWitness | undefined)
+    | undefined;
 }) {
   const client = useMemo(() => new BrowserControlPlaneClient(), []);
   const resolver = useMemo(
@@ -3270,6 +3276,13 @@ export function AssetLibraryPanel({
                               assetId={asset.id}
                               source={audition}
                               libraryWitness={libraryWitness}
+                              projectWitness={
+                                libraryWitness === undefined
+                                  ? getProjectWaveformWitness?.(asset.id)
+                                  : undefined
+                              }
+                              rootId={item.source?.root ?? libraryRoot}
+                              streamVersion={asset.sha256}
                             />
                           ) : isAdditional ? (
                             <button
@@ -3291,6 +3304,11 @@ export function AssetLibraryPanel({
                               {...(item.source?.witness
                                 ? { libraryWitness: item.source.witness }
                                 : {})}
+                              projectWitness={
+                                item.source?.witness === undefined
+                                  ? getProjectWaveformWitness?.(asset.id)
+                                  : undefined
+                              }
                               retryKey={mediaRetryKey}
                               {...(canAdd ? { addLabel } : asset.kind === 'video' ? { onOpenDerivative: () => void openPreview(item) } : {})}
                             />
@@ -3463,6 +3481,7 @@ export function AssetCardMedia({
   originalCachePromise,
   libraryRoot = '',
   libraryWitness,
+  projectWitness,
   onOpenDerivative,
   addLabel,
   audioPlaying = false,
@@ -3476,6 +3495,7 @@ export function AssetCardMedia({
   /** In-memory source identity only; never rendered or persisted. */
   readonly libraryRoot?: string;
   readonly libraryWitness?: string;
+  readonly projectWitness?: ProjectWaveformWitness | undefined;
   readonly onOpenDerivative?: () => void;
   readonly addLabel?: string;
   readonly audioPlaying?: boolean;
@@ -3633,8 +3653,24 @@ export function AssetCardMedia({
         data-source={source}
       >
         {asset.kind === 'audio' ? (
-          libraryWitness ? (
-            <LibraryWaveform libraryWitness={libraryWitness} assetId={asset.id} playing={audioPlaying} />
+          projectWitness ? (
+            <ProjectWaveform
+              projectId={projectWitness.source.projectId}
+              projectAssetId={projectWitness.source.projectAssetId}
+              revision={projectWitness.source.revision}
+              expectedHash={projectWitness.expectedHash}
+              expectedBytes={projectWitness.expectedBytes}
+              streamVersion={asset.sha256}
+              playing={audioPlaying}
+            />
+          ) : libraryWitness ? (
+            <LibraryWaveform
+              libraryWitness={libraryWitness}
+              rootId={libraryRoot}
+              streamVersion={asset.sha256}
+              assetId={asset.id}
+              playing={audioPlaying}
+            />
           ) : (
             <span className="asset-card-placeholder" aria-hidden>♪</span>
           )

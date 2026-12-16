@@ -433,6 +433,7 @@ function formatTrimSeconds(timeUs: number): string {
 function TimelineClip({
   clip,
   trimAsset,
+  childDurationUs,
   elementKind,
   resolveTrim,
   resolveCompoundTrim,
@@ -473,6 +474,7 @@ function TimelineClip({
 }: {
   readonly clip: Clip;
   readonly trimAsset?: JoyProjectV1['assets'][string] | undefined;
+  readonly childDurationUs?: number | undefined;
   readonly elementKind: TimelineElementPresentationKind;
   readonly resolveTrim: (clip: Clip, edge: 'start' | 'end', timeUs: number) => number;
   readonly resolveCompoundTrim?:
@@ -790,6 +792,33 @@ function TimelineClip({
   const kindClass =
     clip.kind === 'composition' ? 'timeline-clip--comp' : `timeline-clip--${elementKind}`;
   const laneClass = `timeline-clip--lane-${Math.min(laneIndex, 3)}`;
+
+  const atStartLimit =
+    !rateStretch &&
+    frameRate !== undefined &&
+    atMediaLimit(
+      clip,
+      trimAsset,
+      'start',
+      ordinaryTrimPreview?.edge === 'start' ? ordinaryTrimPreview.timeUs : clip.startUs,
+      frameRate,
+      snapping,
+      childDurationUs,
+    );
+  const atEndLimit =
+    !rateStretch &&
+    frameRate !== undefined &&
+    atMediaLimit(
+      clip,
+      trimAsset,
+      'end',
+      ordinaryTrimPreview?.edge === 'end'
+        ? ordinaryTrimPreview.timeUs
+        : clip.startUs + clip.durationUs,
+      frameRate,
+      snapping,
+      childDurationUs,
+    );
 
   const clipElement = (
     <div
@@ -1118,25 +1147,13 @@ function TimelineClip({
             type="button"
             className="timeline-clip-trim timeline-clip-trim-start"
             data-trim-edge="start"
-            data-source-limit={
-              (!rateStretch &&
-                frameRate &&
-                atMediaLimit(
-                  clip,
-                  trimAsset,
-                  'start',
-                  ordinaryTrimPreview?.edge === 'start' ? ordinaryTrimPreview.timeUs : clip.startUs,
-                  frameRate,
-                  snapping,
-                )) ||
-              undefined
-            }
+            data-source-limit={atStartLimit || undefined}
             aria-label={`${rateStretch ? 'Stretch' : 'Trim'} start of ${label}`}
             aria-keyshortcuts="ArrowLeft ArrowRight Shift+ArrowLeft Shift+ArrowRight Alt+ArrowRight"
             title={
               rateStretch
                 ? 'Rate Stretch · Arrow keys move the edge'
-                : 'Trim start · Arrow keys nudge 0.1s; Shift nudges 1s; Alt+Right trims one frame inward'
+                : `Trim start · Arrow keys nudge 0.1s; Shift nudges 1s; Alt+Right trims one frame inward${atStartLimit ? ' · Source limit reached' : ''}`
             }
             onPointerDown={(event) => beginTrim(event, 'start')}
             onClick={stopTrimClick}
@@ -1165,6 +1182,7 @@ function TimelineClip({
               if (timeUs === undefined) return;
               event.preventDefault();
               event.stopPropagation();
+              if (!rateStretch && resolveTrim(clip, 'start', timeUs) === clip.startUs) return;
               onTrim(clip.id, 'start', timeUs);
             }}
           />
@@ -1172,27 +1190,13 @@ function TimelineClip({
             type="button"
             className="timeline-clip-trim timeline-clip-trim-end"
             data-trim-edge="end"
-            data-source-limit={
-              (!rateStretch &&
-                frameRate &&
-                atMediaLimit(
-                  clip,
-                  trimAsset,
-                  'end',
-                  ordinaryTrimPreview?.edge === 'end'
-                    ? ordinaryTrimPreview.timeUs
-                    : clip.startUs + clip.durationUs,
-                  frameRate,
-                  snapping,
-                )) ||
-              undefined
-            }
+            data-source-limit={atEndLimit || undefined}
             aria-label={`${rateStretch ? 'Stretch' : 'Trim'} end of ${label}`}
             aria-keyshortcuts="ArrowLeft ArrowRight Shift+ArrowLeft Shift+ArrowRight Alt+ArrowLeft"
             title={
               rateStretch
                 ? 'Rate Stretch · Arrow keys move the edge'
-                : 'Trim end · Arrow keys nudge 0.1s; Shift nudges 1s; Alt+Left trims one frame inward'
+                : `Trim end · Arrow keys nudge 0.1s; Shift nudges 1s; Alt+Left trims one frame inward${atEndLimit ? ' · Source limit reached' : ''}`
             }
             onPointerDown={(event) => beginTrim(event, 'end')}
             onClick={stopTrimClick}
@@ -1221,6 +1225,11 @@ function TimelineClip({
               if (timeUs === undefined) return;
               event.preventDefault();
               event.stopPropagation();
+              if (
+                !rateStretch &&
+                resolveTrim(clip, 'end', timeUs) === clip.startUs + clip.durationUs
+              )
+                return;
               onTrim(clip.id, 'end', timeUs);
             }}
           />
@@ -2885,6 +2894,13 @@ export function TimelinePanel({
       }
       const child =
         clip.kind === 'composition' ? project.compositions[clip.compositionId] : undefined;
+      const incomingTransitionLeadUs = visualProject?.transitions?.reduce(
+        (maxLead, transition) =>
+          transition.trackId === trackId && transition.rightClipId === clip.id
+            ? Math.max(maxLead, transition.durationUs)
+            : maxLead,
+        0,
+      );
       return resolveOrdinaryTrim({
         source:
           clip.kind === 'video' && trimAuthority
@@ -2903,6 +2919,7 @@ export function TimelinePanel({
           ? Math.min(nextStartUs ?? composition.durationUs, composition.durationUs)
           : nextStartUs,
         ...(child === undefined ? {} : { childDurationUs: child.durationUs }),
+        ...(incomingTransitionLeadUs ? { incomingTransitionLeadUs } : {}),
       });
     };
 
@@ -6130,6 +6147,11 @@ export function TimelinePanel({
                         )}
                         readTrimKey={readTrimKey}
                         trimAsset={trimAssetFor(track.id, clip)}
+                        childDurationUs={
+                          clip.kind === 'composition'
+                            ? project.compositions[clip.compositionId]?.durationUs
+                            : undefined
+                        }
                         resolveTrim={resolveTrackTrim(track.id)}
                         resolveCompoundTrim={(mode, targetClip, edge, requestedUs) =>
                           resolveCompoundPreviewEdge({
@@ -6361,8 +6383,10 @@ export function TimelinePanel({
             {selectedObject !== undefined && onPropertyDispatch !== undefined && (
               <TimelinePropertyLanes
                 object={selectedObject}
+                project={visualProject}
                 playheadUs={playheadUs}
                 frameUs={frameUs}
+                frameRate={composition.frameRate}
                 pixelsPerSecond={viewport.pixelsPerSecond}
                 laneWidthPx={laneWidthPx}
                 scrollLeft={tracksScrollLeft}

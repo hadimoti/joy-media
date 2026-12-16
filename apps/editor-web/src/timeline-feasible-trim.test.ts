@@ -290,3 +290,83 @@ it('uses the inward rational grid at an authored retained-domain cap only after 
     resolveOrdinaryTrim({ ...request, allowAuthoredCurve: true, edge: 'start', requestedUs: 0 }),
   ).toBe(100_100);
 });
+
+describe('nested limit cues and incoming transition lead protection (5A-06 / 5A-09)', () => {
+  it('detects nested composition start and tail limits from childOffsetUs and childDurationUs', () => {
+    const nested = {
+      id: 'nested-1',
+      kind: 'composition' as const,
+      compositionId: 'child',
+      startUs: frame(3),
+      durationUs: frame(6),
+      childOffsetUs: 0,
+    };
+    // At childOffsetUs = 0, start is at limit; tail is at limit when childOffsetUs + durationUs === childDurationUs.
+    expect(atMediaLimit(nested, undefined, 'start', frame(3), rate, true, frame(6))).toBe(true);
+    expect(atMediaLimit(nested, undefined, 'end', frame(9), rate, true, frame(6))).toBe(true);
+    expect(atMediaLimit(nested, undefined, 'end', frame(9), rate, true, frame(10))).toBe(false);
+    // With positive childOffsetUs, start is no longer at limit.
+    const offsetNested = { ...nested, childOffsetUs: frame(2) };
+    expect(atMediaLimit(offsetNested, undefined, 'start', frame(3), rate, true, frame(10))).toBe(
+      false,
+    );
+    expect(atMediaLimit(offsetNested, undefined, 'end', frame(9), rate, true, frame(8))).toBe(true);
+  });
+
+  it('protects incoming transition lead samples on outward start trims (reverse & forward hold-zero)', () => {
+    const mediaAsset = media(1_000_000);
+    // Forward clip holds frame 0 on transition lead (matching sourceTimeAtTransitionLead),
+    // so outward start trim still reaches frame(3) (sourceInUs = 0).
+    const incomingForward: VideoClip = {
+      id: 'incoming-fwd',
+      kind: 'video',
+      assetId: mediaAsset.id,
+      startUs: frame(12),
+      durationUs: frame(6),
+      sourceInUs: frame(9),
+    };
+    const withLeadFwd = resolveOrdinaryTrim({
+      clip: incomingForward,
+      asset: mediaAsset,
+      edge: 'start',
+      requestedUs: 0,
+      frameRate: rate,
+      snapping: true,
+      incomingTransitionLeadUs: frame(6),
+    });
+    expect(withLeadFwd).toBe(frame(3));
+
+    // Reverse clip with sourceInUs = 700_000 - 1 (frame 21) in 1_000_000us media (frame 30).
+    // Without transition lead: outward start trim can go 9 frames back to frame(3) (sourceInUs = 999_999).
+    // With 6-frame transition lead: lead reads sourceInUs + 200_000, so sourceInUs must stay <= 799_999,
+    // capping outward start trim at frame(9) (only 3 frames of head remain)!
+    const incomingReverse: VideoClip = {
+      id: 'incoming-rev',
+      kind: 'video',
+      assetId: mediaAsset.id,
+      startUs: frame(12),
+      durationUs: frame(6),
+      sourceInUs: frame(21) - 1,
+      reversed: true,
+    };
+    const revWithoutLead = resolveOrdinaryTrim({
+      clip: incomingReverse,
+      asset: mediaAsset,
+      edge: 'start',
+      requestedUs: 0,
+      frameRate: rate,
+      snapping: true,
+    });
+    const revWithLead = resolveOrdinaryTrim({
+      clip: incomingReverse,
+      asset: mediaAsset,
+      edge: 'start',
+      requestedUs: 0,
+      frameRate: rate,
+      snapping: true,
+      incomingTransitionLeadUs: frame(6),
+    });
+    expect(revWithoutLead).toBe(frame(3));
+    expect(revWithLead).toBe(frame(9));
+  });
+});

@@ -4,6 +4,8 @@ import {
   isUnresolvedImportAssetId,
   frameStartUs,
   resolveSpeedCurveEdit,
+  sourceTimeAtTransitionLead,
+  sourceTimeAtVideoClipTime,
   speedCurveDurationBounds,
   speedCurveOutputLimitUs,
   trimSpeedCurve,
@@ -57,6 +59,8 @@ interface OrdinaryTrimRequest {
   readonly previousEndUs?: number | undefined;
   readonly nextStartUs?: number | undefined;
   readonly childDurationUs?: number | undefined;
+  /** If an active transition leads into this clip's start edge, protect those lead samples on start trims. */
+  readonly incomingTransitionLeadUs?: number | undefined;
   /** Only the ordinary, revision-checked root clip gesture may opt in. */
   readonly allowAuthoredCurve?: boolean;
 }
@@ -154,7 +158,25 @@ export function atMediaLimit(
   boundaryUs: number,
   frameRate: Rational,
   snapping: boolean,
+  childDurationUs?: number,
 ): boolean {
+  if (clip.kind === 'composition') {
+    if (childDurationUs === undefined || !Number.isSafeInteger(childDurationUs) || childDurationUs <= 0)
+      return false;
+    const start = edge === 'start';
+    const index = frameIndexAtUs(boundaryUs, frameRate);
+    const probeUs = !snapping
+      ? boundaryUs + (start ? -1 : 1)
+      : !start
+        ? frameStartUs(index + 1, frameRate)
+        : frameStartUs(index, frameRate) !== boundaryUs
+          ? frameStartUs(index, frameRate)
+          : index > 0
+            ? frameStartUs(index - 1, frameRate)
+            : -frameStartUs(1, frameRate);
+    if (start) return clip.childOffsetUs + (probeUs - clip.startUs) < 0;
+    return clip.childOffsetUs + (probeUs - clip.startUs) > childDurationUs;
+  }
   const duration = asset?.descriptor?.durationUs;
   const curve = verifiedCurve(clip, asset);
   if (
@@ -200,6 +222,7 @@ export function resolveOrdinaryTrim({
   previousEndUs,
   nextStartUs,
   childDurationUs,
+  incomingTransitionLeadUs,
   allowAuthoredCurve,
 }: OrdinaryTrimRequest): number {
   const start = clip.startUs;
@@ -232,8 +255,8 @@ export function resolveOrdinaryTrim({
   const advances = (timeUs: number) =>
     timeUs >= minimum && timeUs <= maximum && (timeUs - current) * direction > 0;
   const media = clip.kind === 'video' && asset?.id === clip.assetId ? asset : undefined;
-  const limit = (timeUs: number) =>
-    curve
+  const limit = (timeUs: number) => {
+    const bounded = curve
       ? clampCurveEdge(curve, edge, start, current, timeUs)
       : source === undefined
         ? clampMediaTrimBoundary(clip, media, edge, timeUs)
@@ -245,6 +268,43 @@ export function resolveOrdinaryTrim({
             source === 'authored',
             source === 'unverified',
           );
+    // Protect actual incoming transition lead samples when extending start outward on bounded video/audio.
+    if (
+      edge === 'start' &&
+      !curve &&
+      clip.kind === 'video' &&
+      incomingTransitionLeadUs !== undefined &&
+      incomingTransitionLeadUs > 0 &&
+      bounded < start &&
+      media &&
+      (media.kind === 'video' || media.kind === 'audio') &&
+      media.descriptor?.durationUs !== undefined &&
+      Number.isSafeInteger(media.descriptor.durationUs) &&
+      media.descriptor.durationUs > 0
+    ) {
+      const mediaLimit = media.descriptor.durationUs;
+      const leadFitsAt = (candidateStart: number): boolean => {
+        const newSourceIn = sourceTimeAtVideoClipTime(clip, candidateStart);
+        const shifted = { ...clip, startUs: candidateStart, sourceInUs: newSourceIn };
+        const leadSample = sourceTimeAtTransitionLead(
+          shifted,
+          Math.min(candidateStart, incomingTransitionLeadUs),
+        );
+        return Number.isSafeInteger(leadSample) && leadSample >= 0 && leadSample < mediaLimit;
+      };
+      if (!leadFitsAt(bounded)) {
+        let low = 0;
+        let high = start - bounded;
+        while (low < high) {
+          const mid = low + Math.ceil((high - low) / 2);
+          if (leadFitsAt(start - mid)) low = mid;
+          else high = mid - 1;
+        }
+        return start - low;
+      }
+    }
+    return bounded;
+  };
   const accept = (timeUs: number) => {
     if (!curve) return timeUs;
     const placement = feasibleCurvePlacement(curve, edge, timeUs - start);

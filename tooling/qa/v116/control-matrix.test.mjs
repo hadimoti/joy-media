@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { buildContractReport, buildV3ContractReceipt } from './control-contract-report.mjs';
+import {
+  assembleContractDispositions,
+  buildContractReport,
+  buildV3ContractReceipt,
+} from './control-contract-report.mjs';
 import { reconcileMatrix } from './control-matrix.mjs';
 import { inspectSource } from './inventory.mjs';
 import { isSourceAction, TIMELINE_TOOLBAR_VARIANT } from './control-source-evidence.mjs';
@@ -596,5 +600,37 @@ test('v3 contract receipt binds non-JSX registration proofs and refuses JSX cont
         report,
       }),
     /cannot substitute for interactive JSX control/u,
+  );
+
+  // 0A-05: assembleContractDispositions preserves non-JSX proofs, isolates JSX rows,
+  // and retains failed observations + unresolved sources without hiding them.
+  const assembled = assembleContractDispositions({
+    inventory,
+    receipt,
+    evidenceId: 'isolated-contract/test-sha',
+  });
+  assert.equal(assembled.readyForNonJsxClosure, true);
+  assert.equal(assembled.dispositions.length, 1);
+  assert.equal(assembled.dispositions[0].source, callRow.id);
+  assert.equal(assembled.dispositions[0].kind, 'registration');
+  assert.deepEqual(assembled.interactiveJsxSources, [jsxRow.id]);
+  assert.deepEqual(assembled.unresolvedNonJsxSources, []);
+
+  const failingReceipt = structuredClone(receipt);
+  failingReceipt.observations[0].status = 'failed';
+  const failedAssembled = assembleContractDispositions({
+    inventory,
+    receipt: failingReceipt,
+    evidenceId: 'isolated-contract/test-sha',
+  });
+  assert.equal(failedAssembled.readyForNonJsxClosure, false);
+  assert.equal(failedAssembled.failedObservations.length, 1);
+  assert.deepEqual(failedAssembled.unresolvedNonJsxSources, [callRow.id]);
+
+  const forgedJsxReceipt = structuredClone(receipt);
+  forgedJsxReceipt.observations[0].sourceProofs[0].source = jsxRow.id;
+  assert.throws(
+    () => assembleContractDispositions({ inventory, receipt: forgedJsxReceipt }),
+    /Interactive JSX control cannot receive a contract disposition/u,
   );
 });

@@ -11,6 +11,7 @@ export function TimelineTransitionJunction({
   rightClipId,
   boundaryUs,
   viewport,
+  maxFeasibleDurationUs,
   onSeek,
 }: {
   readonly transition?: TransitionV1;
@@ -19,8 +20,13 @@ export function TimelineTransitionJunction({
   readonly rightClipId: string;
   readonly boundaryUs: number;
   readonly viewport: TimelineViewport;
+  readonly maxFeasibleDurationUs?: number | undefined;
   readonly onSeek: (timeUs: number) => void;
 }) {
+  const handleLimited =
+    transition !== undefined &&
+    maxFeasibleDurationUs !== undefined &&
+    transition.durationUs >= maxFeasibleDurationUs;
   const rawWidthPx = (transition?.durationUs ?? 0) * (viewport.pixelsPerSecond / 1_000_000);
   const widthPx = transition === undefined ? 22 : Math.max(22, Math.min(96, rawWidthPx));
   const leftPx = timeToPixel(boundaryUs, { ...viewport, originUs: 0 }) - widthPx / 2;
@@ -39,6 +45,7 @@ export function TimelineTransitionJunction({
       className={`timeline-transition-junction${transition === undefined ? ' timeline-transition-junction--empty' : ''}`}
       {...(transition === undefined ? {} : { 'data-transition-id': transition.id })}
       {...(transition === undefined ? {} : { 'data-transition-type': transition.type })}
+      {...(handleLimited ? { 'data-handle-limited': 'true' } : {})}
       data-editor-pointer-dnd-target="timeline-cut"
       data-track-id={trackId}
       data-left-clip-id={leftClipId}
@@ -51,7 +58,7 @@ export function TimelineTransitionJunction({
       title={
         transition === undefined
           ? 'Drop a transition at this cut'
-          : `${label} · ${(transition.durationUs / 1_000_000).toFixed(2)}s`
+          : `${label} · ${(transition.durationUs / 1_000_000).toFixed(2)}s${handleLimited ? ' · Handle limit reached' : ''}`
       }
       style={{ left: `${leftPx}px`, width: `${widthPx}px` }}
       onClick={(event) => {

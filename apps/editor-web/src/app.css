@@ -8243,6 +8243,7 @@ label {
 .asset-card {
   position: relative;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   align-content: start;
   gap: 0;
   min-height: 0;
@@ -17130,7 +17131,8 @@ body:has(.joy-code-composer[data-agent-processing='true'])
   color: var(--joy-text);
   font-weight: 620;
 }
-.asset-card-collection {
+.asset-card-collection,
+.asset-card-source {
   display: none;
   min-width: 0;
   overflow: hidden;
@@ -17141,14 +17143,17 @@ body:has(.joy-code-composer[data-agent-processing='true'])
   white-space: nowrap;
 }
 .asset-grid--large .asset-card-collection,
-.asset-grid--medium .asset-card-collection {
+.asset-grid--medium .asset-card-collection,
+.asset-grid--large .asset-card-source,
+.asset-grid--medium .asset-card-source {
   display: block;
   padding: 0.12rem 0.5rem 0.46rem;
 }
 .asset-grid--medium .asset-card-name {
   padding: 0.34rem 0.4rem 0;
 }
-.asset-grid--medium .asset-card-collection {
+.asset-grid--medium .asset-card-collection,
+.asset-grid--medium .asset-card-source {
   padding: 0.1rem 0.4rem 0.38rem;
   font-size: var(--joy-type-xs);
 }
@@ -22520,6 +22525,108 @@ input[type='number']::-webkit-outer-spin-button {
   .joy-accessible-select-option[aria-selected='true'] {
     background: Highlight;
     color: HighlightText;
+    forced-color-adjust: none;
+  }
+}
+
+/* 7B.2-02: Centered inline project title editor and quiet unsaved indicator. */
+.header-title-spacer-trailing {
+  flex: 1;
+  min-width: 0;
+}
+.app-header-title-editor {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: min(20rem, 34vw);
+  align-self: center;
+  -webkit-app-region: no-drag;
+}
+.app-header-title-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  max-width: 100%;
+  height: 1.75rem;
+  padding: 0 0.5rem;
+  border: 1px solid transparent;
+  border-radius: var(--joy-radius-inner, 4px);
+  background: transparent;
+  color: var(--joy-text);
+  font: inherit;
+  font-size: var(--joy-type-sm, 0.75rem);
+  font-weight: 500;
+  cursor: pointer;
+  -webkit-app-region: no-drag;
+}
+.app-header-title-btn:hover:not(:disabled) {
+  border-color: var(--joy-border-soft, #27272a);
+  background: rgba(255, 255, 255, 0.04);
+}
+.app-header-title-btn:disabled {
+  opacity: 0.65;
+  cursor: default;
+}
+.app-header-title-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.app-header-title-unsaved-dot {
+  flex: 0 0 auto;
+  width: 0.375rem;
+  height: 0.375rem;
+  border-radius: 999px;
+  background: var(--joy-accent, #f59e0b);
+}
+.app-header-title-input {
+  width: min(18rem, 32vw);
+  min-width: 8rem;
+  max-width: 100%;
+  height: 1.75rem;
+  padding: 0 0.5rem;
+  border: 1px solid var(--joy-border, #3f3f46);
+  border-radius: var(--joy-radius-inner, 4px);
+  background: #000000;
+  color: var(--joy-text, #f4f4f5);
+  font: inherit;
+  font-size: var(--joy-type-sm, 0.75rem);
+  font-weight: 500;
+  text-align: center;
+  outline: none;
+  -webkit-app-region: no-drag;
+}
+.app-header-title-input:focus-visible:not([data-joy-pointer-focus]) {
+  border-color: var(--joy-accent, #f59e0b);
+}
+@media (max-width: 80rem) {
+  .app-header > .header-title-spacer-trailing {
+    display: none;
+  }
+}
+@media (min-width: 45.001rem) and (max-width: 96rem) {
+  .app-header:has(> .window-controls) > .header-title-spacer-trailing {
+    display: none;
+  }
+  .app-header:has(> .window-controls) > .app-header-title-editor {
+    grid-area: spacer;
+    justify-self: center;
+    align-self: center;
+    z-index: 1;
+    max-width: 100%;
+  }
+}
+@media (forced-colors: active) {
+  .app-header-title-input {
+    background: Field;
+    color: FieldText;
+    border-color: ButtonBorder;
+  }
+  .app-header-title-unsaved-dot {
+    background: Highlight;
     forced-color-adjust: none;
   }
 }

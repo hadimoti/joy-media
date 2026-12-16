@@ -9,6 +9,11 @@
  * mistake cannot be reintroduced.
  */
 
+import {
+  renderQualifiedRetimePcm,
+  type QualifiedRetimeAudioMode,
+  type RetimeSamplePoint,
+} from '@joy-media/audio-core';
 import { validateTimeRemap, type VideoClip } from '@joy-media/project-schema';
 import { absoluteAudioFrames, type AbsoluteAudioFrames } from './timeline-remap-audio-grid.js';
 
@@ -92,6 +97,8 @@ export function remappedAudioOutputFrames(
 type SourcePhase = {
   readonly sample: number;
   readonly fraction: number;
+  readonly localRate: number;
+  readonly direction: -1 | 0 | 1;
 };
 
 function prepareRemappedAudio(
@@ -160,17 +167,27 @@ function prepareRemappedAudio(
     // The left key still holds at the exact right knot, as in the visual remap.
     let numerator = left.source;
     let denominator = US_PER_SECOND;
+    let localRate = 0;
+    let direction: -1 | 0 | 1 = 0;
     if (right !== undefined && left.interpolation === 'linear') {
       const span = right.tick - left.tick;
-      numerator = left.source * span + (right.source - left.source) * (tick - left.tick);
+      const sourceDelta = right.source - left.source;
+      numerator = left.source * span + sourceDelta * (tick - left.tick);
       denominator *= span;
+      if (sourceDelta !== 0n) {
+        direction = sourceDelta > 0n ? 1 : -1;
+        localRate =
+          (Math.abs(Number(sourceDelta)) / Number(span)) *
+          (outputSampleRate / sourceSampleRate);
+      }
     }
     const sample = Number(numerator / denominator);
     if (!Number.isSafeInteger(sample) || sample < 0)
       throw new RangeError('Invalid remapped audio source position');
     const remainder = numerator % denominator;
-    if (endSample !== undefined && sample === endSample - 1) return { sample, fraction: 0 };
-    return { sample, fraction: Number(remainder) / Number(denominator) };
+    if (endSample !== undefined && sample === endSample - 1)
+      return { sample, fraction: 0, localRate, direction };
+    return { sample, fraction: Number(remainder) / Number(denominator), localRate, direction };
   }
   return { ...frames, sourcePhaseAtFrame };
 }
@@ -282,6 +299,47 @@ export async function renderRemappedAudio(
   }
   signal.throwIfAborted();
   return output;
+}
+
+/**
+ * Qualified deterministic DSP path shared by preview and export (4C.3-04).
+ * Uses band-limited windowed-sinc resampling for `follow-rate` and joint-stereo WSOLA
+ * for `preserve-pitch` over the exact rational `TimeRemapV2` phase clock.
+ */
+export function renderQualifiedRetimedAudio(
+  channels: readonly Float32Array[],
+  sourceSampleRate: number,
+  outputSampleRate: number,
+  clip: VideoClip,
+  sourceFirstSample: number,
+  signal: AbortSignal,
+  options?: {
+    readonly mode?: QualifiedRetimeAudioMode;
+    readonly selection?: RemappedAudioSelection;
+  },
+): readonly Float32Array[] {
+  signal.throwIfAborted();
+  const mode: QualifiedRetimeAudioMode =
+    options?.mode ?? (clip.speedCurve?.pitchMode === 'preserve' ? 'preserve-pitch' : 'follow-rate');
+  const clock = prepareRemappedAudio(clip, sourceSampleRate, outputSampleRate, options?.selection);
+  const outputFrames = clock.endFrame - clock.firstFrame;
+  const sampleAtOutputFrame = (index: number): RetimeSamplePoint => {
+    const phase = clock.sourcePhaseAtFrame(clock.firstFrame + index);
+    return {
+      sourceSample: phase.sample + phase.fraction - sourceFirstSample,
+      localRate: phase.localRate,
+      direction: phase.direction,
+    };
+  };
+  return renderQualifiedRetimePcm({
+    mode,
+    channels,
+    sourceSampleRate,
+    outputSampleRate,
+    outputFrames,
+    sampleAtOutputFrame,
+    signal,
+  });
 }
 
 /** Exact sample interval used by the monotonic remap and the interpolation neighbour. */

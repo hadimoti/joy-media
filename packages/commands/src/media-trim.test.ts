@@ -12,6 +12,7 @@ import { applyRecordedTransaction, applyTransaction } from './history.js';
 import {
   clampMediaTrimBoundary,
   clampPairedMediaTrimBoundary,
+  evaluateTransitionHandleBounds,
   findSavedMediaOverrun,
   hasUnknownTimedMediaDuration,
 } from './media-trim.js';
@@ -1064,5 +1065,306 @@ describe('unknown-duration rate transactions', () => {
         ),
       ).toThrow(boundaryError);
     }
+  });
+});
+
+describe('evaluateTransitionHandleBounds (5A-09)', () => {
+  const media10s: AssetRecordV1 = {
+    id: 'media-10s',
+    kind: 'video',
+    displayName: '10s media',
+    descriptor: { mimeType: 'video/mp4', durationUs: 10_000_000 },
+  };
+  const mask3s: AssetRecordV1 = {
+    id: 'mask-3s',
+    kind: 'video',
+    displayName: '3s mask',
+    descriptor: { mimeType: 'video/webm', durationUs: 3_000_000 },
+  };
+  const stillImg: AssetRecordV1 = {
+    id: 'still-img',
+    kind: 'image',
+    displayName: 'Still PNG',
+  };
+
+  it('evaluates actual incoming lead under forward hold-zero, reverse 1x/2x, and masked video bounds', () => {
+    const left: VideoClip = {
+      id: 'left',
+      kind: 'video',
+      assetId: media10s.id,
+      startUs: 0,
+      durationUs: 2_000_000,
+      sourceInUs: 0,
+    };
+    // Forward incoming clip holds frame 0 on lead (matching sourceTimeAtTransitionLead),
+    // so the feasible bound is limited by the clip durations (2_000_000us), not artificially 600_000us.
+    const rightFwd: VideoClip = {
+      id: 'right',
+      kind: 'video',
+      assetId: media10s.id,
+      startUs: 2_000_000,
+      durationUs: 2_000_000,
+      sourceInUs: 600_000,
+    };
+    const timelineFwd = withClips(emptySpikeProject({ durationUs: 6_000_000 }), 'track-0', [
+      left,
+      rightFwd,
+    ]);
+    const assets = { [media10s.id]: media10s, [mask3s.id]: mask3s, [stillImg.id]: stillImg };
+
+    const okFwd = evaluateTransitionHandleBounds({
+      timeline: timelineFwd,
+      compositionId: 'root',
+      trackId: 'track-0',
+      leftClipId: 'left',
+      rightClipId: 'right',
+      requestedDurationUs: 2_000_000,
+      assets,
+    });
+    expect(okFwd.ok).toBe(true);
+    expect(okFwd.rightMaxDurationUs).toBe(2_000_000);
+    expect(okFwd.maxFeasibleDurationUs).toBe(2_000_000);
+
+    const overFwd = evaluateTransitionHandleBounds({
+      timeline: timelineFwd,
+      compositionId: 'root',
+      trackId: 'track-0',
+      leftClipId: 'left',
+      rightClipId: 'right',
+      requestedDurationUs: 2_000_001,
+      assets,
+    });
+    expect(overFwd.ok).toBe(false);
+    expect(overFwd.maxFeasibleDurationUs).toBe(2_000_000);
+
+    // Reverse incoming clip with sourceInUs = 9_399_999 in 10s media has 600ms of source head:
+    // at 1x => 600_000us lead; at 2x => 300_000us lead!
+    const rightRev: VideoClip = {
+      id: 'right',
+      kind: 'video',
+      assetId: media10s.id,
+      startUs: 2_000_000,
+      durationUs: 2_000_000,
+      sourceInUs: 9_399_999,
+      reversed: true,
+    };
+    const timelineRev1x = withClips(emptySpikeProject({ durationUs: 6_000_000 }), 'track-0', [
+      left,
+      rightRev,
+    ]);
+    expect(
+      evaluateTransitionHandleBounds({
+        timeline: timelineRev1x,
+        compositionId: 'root',
+        trackId: 'track-0',
+        leftClipId: 'left',
+        rightClipId: 'right',
+        requestedDurationUs: 600_000,
+        assets,
+      }),
+    ).toMatchObject({ ok: true, rightMaxDurationUs: 600_000, maxFeasibleDurationUs: 600_000 });
+    expect(
+      evaluateTransitionHandleBounds({
+        timeline: timelineRev1x,
+        compositionId: 'root',
+        trackId: 'track-0',
+        leftClipId: 'left',
+        rightClipId: 'right',
+        requestedDurationUs: 600_001,
+        assets,
+      }).ok,
+    ).toBe(false);
+
+    const timelineRev2x = withClips(emptySpikeProject({ durationUs: 6_000_000 }), 'track-0', [
+      left,
+      { ...rightRev, playbackRate: 2 },
+    ]);
+    const res2x = evaluateTransitionHandleBounds({
+      timeline: timelineRev2x,
+      compositionId: 'root',
+      trackId: 'track-0',
+      leftClipId: 'left',
+      rightClipId: 'right',
+      requestedDurationUs: 300_000,
+      assets,
+    });
+    expect(res2x.ok).toBe(true);
+    expect(res2x.rightMaxDurationUs).toBe(300_000);
+    expect(
+      evaluateTransitionHandleBounds({
+        timeline: timelineRev2x,
+        compositionId: 'root',
+        trackId: 'track-0',
+        leftClipId: 'left',
+        rightClipId: 'right',
+        requestedDurationUs: 300_001,
+        assets,
+      }).ok,
+    ).toBe(false);
+
+    // Reverse incoming clip with sourceInUs = 2_499_999 over 3s mask (effective duration = 3_000_000):
+    // lead advances upward in source time up to 2_999_999 => exact max 500_000us; 500_001us refused!
+    const rightRevMasked: VideoClip = {
+      id: 'right',
+      kind: 'video',
+      assetId: media10s.id,
+      startUs: 2_000_000,
+      durationUs: 2_000_000,
+      sourceInUs: 2_499_999,
+      reversed: true,
+    };
+    const timelineRev = withClips(emptySpikeProject({ durationUs: 6_000_000 }), 'track-0', [
+      left,
+      rightRevMasked,
+    ]);
+    const visualMask = {
+      pluginData: { [VIDEO_MASK_SOURCE_PLUGIN_KEY]: { right: mask3s.id } },
+      transitions: [],
+    };
+    const revOk = evaluateTransitionHandleBounds({
+      timeline: timelineRev,
+      compositionId: 'root',
+      trackId: 'track-0',
+      leftClipId: 'left',
+      rightClipId: 'right',
+      requestedDurationUs: 500_000,
+      assets,
+      visual: visualMask,
+    });
+    expect(revOk.ok).toBe(true);
+    expect(revOk.maxFeasibleDurationUs).toBe(500_000);
+    const revOver = evaluateTransitionHandleBounds({
+      timeline: timelineRev,
+      compositionId: 'root',
+      trackId: 'track-0',
+      leftClipId: 'left',
+      rightClipId: 'right',
+      requestedDurationUs: 500_001,
+      assets,
+      visual: visualMask,
+    });
+    expect(revOver.ok).toBe(false);
+    expect(revOver.maxFeasibleDurationUs).toBe(500_000);
+  });
+
+  it('clamps nested transitions to the tightest repeated occurrence window and keeps stills unbounded by media length', () => {
+    const leftStill: VideoClip = {
+      id: 'left',
+      kind: 'video',
+      assetId: stillImg.id,
+      startUs: 0,
+      durationUs: 2_000_000,
+      sourceInUs: 0,
+    };
+    const rightStill: VideoClip = {
+      id: 'right',
+      kind: 'video',
+      assetId: stillImg.id,
+      startUs: 2_000_000,
+      durationUs: 2_000_000,
+      sourceInUs: 0,
+    };
+    const base = emptySpikeProject({ durationUs: 10_000_000 });
+    const rootComp = base.compositions.root!;
+    // Two occurrences of nested 'child': occ1 shows [0, 4_000_000), occ2 starts at childOffsetUs = 1_600_000
+    // leaving only 400_000us before the cut at 2_000_000!
+    const nestedTimeline = {
+      ...base,
+      compositions: {
+        root: {
+          ...rootComp,
+          tracks: [
+            {
+              ...rootComp.tracks[0]!,
+              clips: [
+                {
+                  id: 'occ-1',
+                  kind: 'composition' as const,
+                  compositionId: 'child',
+                  startUs: 0,
+                  durationUs: 4_000_000,
+                  childOffsetUs: 0,
+                },
+                {
+                  id: 'occ-2',
+                  kind: 'composition' as const,
+                  compositionId: 'child',
+                  startUs: 5_000_000,
+                  durationUs: 2_400_000,
+                  childOffsetUs: 1_600_000,
+                },
+              ],
+            },
+          ],
+        },
+        child: {
+          ...rootComp,
+          id: 'child',
+          durationUs: 4_000_000,
+          tracks: [{ ...rootComp.tracks[0]!, id: 'child-track', clips: [leftStill, rightStill] }],
+        },
+      },
+    };
+    const assets = { [stillImg.id]: stillImg };
+
+    // On a root still pair, full 2_000_000us is feasible (stills are not limited by sourceInUs=0).
+    const rootStillTimeline = withClips(emptySpikeProject({ durationUs: 6_000_000 }), 'track-0', [
+      leftStill,
+      rightStill,
+    ]);
+    const rootStillEval = evaluateTransitionHandleBounds({
+      timeline: rootStillTimeline,
+      compositionId: 'root',
+      trackId: 'track-0',
+      leftClipId: 'left',
+      rightClipId: 'right',
+      requestedDurationUs: 2_000_000,
+      assets,
+    });
+    expect(rootStillEval.ok).toBe(true);
+    expect(rootStillEval.maxFeasibleDurationUs).toBe(2_000_000);
+
+    // Inside repeated nested child, occ-2 limits lead to 400_000us even for stills!
+    const nestedOk = evaluateTransitionHandleBounds({
+      timeline: nestedTimeline,
+      compositionId: 'child',
+      trackId: 'child-track',
+      leftClipId: 'left',
+      rightClipId: 'right',
+      requestedDurationUs: 400_000,
+      assets,
+    });
+    expect(nestedOk.ok).toBe(true);
+    expect(nestedOk.maxFeasibleDurationUs).toBe(400_000);
+
+    const nestedOver = evaluateTransitionHandleBounds({
+      timeline: nestedTimeline,
+      compositionId: 'child',
+      trackId: 'child-track',
+      leftClipId: 'left',
+      rightClipId: 'right',
+      requestedDurationUs: 400_001,
+      assets,
+    });
+    expect(nestedOver.ok).toBe(false);
+    expect(nestedOver.maxFeasibleDurationUs).toBe(400_000);
+
+    // Unknown/missing asset duration fails closed (maxFeasibleDurationUs === 0).
+    const unknownAsset: AssetRecordV1 = { id: 'unk', kind: 'video', displayName: 'Unknown' };
+    const unkTimeline = withClips(emptySpikeProject({ durationUs: 6_000_000 }), 'track-0', [
+      leftStill,
+      { ...rightStill, assetId: unknownAsset.id, sourceInUs: 500_000 },
+    ]);
+    const unkEval = evaluateTransitionHandleBounds({
+      timeline: unkTimeline,
+      compositionId: 'root',
+      trackId: 'track-0',
+      leftClipId: 'left',
+      rightClipId: 'right',
+      requestedDurationUs: 100_000,
+      assets: { [stillImg.id]: stillImg, [unknownAsset.id]: unknownAsset },
+    });
+    expect(unkEval.ok).toBe(false);
+    expect(unkEval.maxFeasibleDurationUs).toBe(0);
   });
 });

@@ -46,8 +46,32 @@ export type {
 } from './analysis.js';
 export { measurePeak, detectClipping, measureLoudness, detectSilence } from './analysis.js';
 
-export type { AudioMeter } from './meter.js';
-export { computeMeter } from './meter.js';
+export type {
+  AudioMeter,
+  ChannelMeterReading,
+  StereoMeterSnapshot,
+  StereoMeterStatus,
+} from './meter.js';
+export {
+  NEAR_FULL_SCALE_LINEAR,
+  StereoMeterAccumulator,
+  computeMeter,
+  measureStereoBlock,
+} from './meter.js';
+export type {
+  QualifiedRetimeAudioMode,
+  QualifiedRetimePcmRequest,
+  RetimeSamplePoint,
+} from './retime-dsp.js';
+export {
+  QUALIFIED_RETIME_AUDIO_POLICY,
+  assertQualifiedRetimePolicy,
+  constantRateSampleMapper,
+  isQualifiedRetimeRate,
+  renderQualifiedRetimePcm,
+  resampleBandLimitedFollowRate,
+  timeStretchPreservePitch,
+} from './retime-dsp.js';
 
 export type { DialogueNormalizationConfig, NormalizationResult } from './normalization.js';
 export { normalizeDialogue } from './normalization.js';
