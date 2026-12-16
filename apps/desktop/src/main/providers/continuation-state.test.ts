@@ -97,6 +97,53 @@ describe('ContinuationState', () => {
 
     expect(state.recall(scope('p1', 'call-1'))?.bytes).toBe(Buffer.byteLength('{"sig":"é"}'));
   });
+
+  it('tracks explicit invalidation reasons across expiry, eviction, account replacement, and restart while staying in-memory only (6A-07)', () => {
+    let now = 1_000;
+    const state = new ContinuationState(() => now);
+    const s1 = { ...scope('p1', 'call-1'), credentialGeneration: 'acct-gen-1' };
+    state.remember(s1, { thoughtSignature: 'opaque-sig-1' });
+    expect(state.stats()).toMatchObject({
+      inMemoryOnly: true,
+      entryCount: 1,
+      maxEntries: 512,
+      maxRetainedBytes: 32 * 1024 * 1024,
+      lifetimeMs: HOUR_MS,
+    });
+
+    // 1. Account generation mismatch invalidates explicitly.
+    expect(state.recallWithStatus({ ...s1, credentialGeneration: 'acct-gen-2' })).toEqual({
+      found: false,
+      reason: 'account-replaced',
+      recoveryAction: 'start-clean-public-continuation',
+    });
+
+    // 2. Expiry invalidates explicitly after 1 hour.
+    now += HOUR_MS + 1;
+    expect(state.recallWithStatus(s1)).toEqual({
+      found: false,
+      reason: 'expired',
+      recoveryAction: 'start-clean-public-continuation',
+    });
+
+    // 3. Explicit account replacement drops only that profile.
+    const a1 = { ...scope('p1', 'call-a'), credentialGeneration: 'gen-2' };
+    const b1 = { ...scope('p2', 'call-b'), credentialGeneration: 'gen-b' };
+    state.remember(a1, 'a');
+    state.remember(b1, 'b');
+    expect(state.invalidateAccount('p1')).toBe(1);
+    expect(state.recallWithStatus(a1)).toMatchObject({ found: false, reason: 'account-replaced' });
+    expect(state.recallWithStatus(b1)).toMatchObject({ found: true, state: { value: 'b' } });
+
+    // 4. Restart clears all entries and reports 'restarted'.
+    state.resetOnRestart();
+    expect(state.stats().entryCount).toBe(0);
+    expect(state.recallWithStatus(b1)).toEqual({
+      found: false,
+      reason: 'restarted',
+      recoveryAction: 'start-clean-public-continuation',
+    });
+  });
 });
 
 describe('callFingerprint', () => {

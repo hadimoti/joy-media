@@ -11,6 +11,7 @@ import {
   type AgentTargetSnapshot,
   type JoyAgentOperationDispatchInput,
 } from '../agent-ui-targets.js';
+import { migrateLegacyPresenceIntent } from '../agent-surface-specs.js';
 import {
   isAuthorizedPresenceOrigin,
   type JoyAgentActiveRunState,
@@ -98,11 +99,16 @@ export function describeHostRpcPresence(
   }
 
   if (methodName === 'media_transcript') {
+    const migrated = migrateLegacyPresenceIntent({
+      panelId: 'media',
+      sectionId: 'captions',
+      operationKind: 'tool.media_transcript',
+    });
     return {
-      surface: 'captions',
-      target: { panelId: 'media', sectionId: 'captions' },
+      surface: migrated.surface,
+      target: { panelId: migrated.panelId, sectionId: migrated.sectionId },
       operationKind: 'tool.create_captions',
-      stepLabel: 'Inspecting transcript in Captions',
+      stepLabel: 'Inspecting transcript in Timeline CC',
       autoOpenTarget: true,
     };
   }

@@ -228,3 +228,12 @@ export {
   assertNonDeferredCapability,
   isDeferredAgentCapability,
 } from './host-port.js';
+export type {
+  ApprovedChangeBinding,
+  CommitArbitrationOutcome,
+  CommitAuthorizedActionKind,
+  CommitExecutionAuthority,
+  DurableCommitReceipt,
+  RestrictedNonEditActionKind,
+} from './commit-arbitration.js';
+export { JoyHostCommitArbitrator } from './commit-arbitration.js';

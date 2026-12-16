@@ -7,6 +7,7 @@ import {
   type JoyAgentExecutionMode,
   type JoyAgentPermissionPolicy,
 } from './policy.js';
+import { JoyHostCommitArbitrator } from './commit-arbitration.js';
 import type { JoyParityEnginePath, JoyParityHost, JoyParityReport } from './parity.js';
 import { validateHostSwitchEligibility, type JoyParityManifest } from './parity-manifest.js';
 
@@ -113,6 +114,7 @@ export interface JoyHostEnginePortOptions<TInput, TOutput> {
  * - Supports qualified switching to `'common-engine'` and instant rollback to `'current-host'`.
  */
 export class JoyHostEnginePort<TInput, TOutput> {
+  readonly commitArbitrator = new JoyHostCommitArbitrator();
   private readonly host: JoyParityHost;
   private readonly runCurrentHost: JoyHostEnginePortOptions<TInput, TOutput>['runCurrentHost'];
   private readonly runCommonEngine: JoyHostEnginePortOptions<TInput, TOutput>['runCommonEngine'];

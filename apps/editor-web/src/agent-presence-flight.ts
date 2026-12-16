@@ -3,6 +3,7 @@ import {
   resolveScopedEntitySelectors,
   semanticSurfaceSpec,
   verifyResolvedTargetGeometry,
+  WORKING_TARGET_MIGRATION_SPECS,
 } from './agent-surface-specs.js';
 import {
   scopedTargetRefKey,
@@ -386,6 +387,239 @@ export function resolveScopedPresenceAnchor(
     match: 'stationary',
     diagnosticCode: 'unverified-target',
     reason: `Visible ${ref.entity.kind} "${ref.entity.id}" is not mounted in the active ${semanticSurfaceSpec(ref.surface).label} scope.`,
+  };
+}
+
+export type WorkingSurfaceDrawerResolution = SurfaceAnchorResolution & {
+  /** 'body' when the actual drawer/panel body is visible; 'parent' for verified parent fallback; 'stationary' when only a tab exists or nothing is mounted. */
+  readonly granularity: 'body' | 'parent' | 'stationary';
+};
+
+/**
+ * 6E-02: Visible tab existence is NOT proof that a drawer or panel body is
+ * visible. Probes preferred body selectors first; if only a tab header exists
+ * (drawer collapsed/hidden), falls back to a verified parent surface or
+ * stationary status rather than reporting a false drawer anchor.
+ */
+export function resolveWorkingDrawerTarget(
+  root: ParentNode | null | undefined,
+  surface: JoyAgentRunTargetSurface,
+  parentFallbackSurface?: JoyAgentRunTargetSurface,
+): WorkingSurfaceDrawerResolution {
+  const spec = WORKING_TARGET_MIGRATION_SPECS[surface];
+  if (!root || typeof root.querySelectorAll !== 'function') {
+    return {
+      verified: false,
+      surface,
+      granularity: 'stationary',
+      diagnosticCode: 'unavailable',
+      reason: `${semanticSurfaceSpec(surface).label} workspace root is not mounted.`,
+    };
+  }
+
+  for (const selector of spec.preferredSelectors) {
+    for (const element of root.querySelectorAll<HTMLElement>(selector)) {
+      if (selector.includes('.panel-tab')) continue;
+      if (!isElementVisibleInLayout(element)) continue;
+      const raw = element.getBoundingClientRect();
+      const check = verifyResolvedTargetGeometry(
+        { left: raw.left, top: raw.top, width: raw.width, height: raw.height, visible: true },
+        surface,
+        true,
+      );
+      if (check.verified) {
+        return {
+          verified: true,
+          surface,
+          granularity: 'body',
+          element,
+          rect: check.rect,
+          anchor: anchorPointForSurface(check.rect, surface),
+        };
+      }
+    }
+  }
+
+  if (parentFallbackSurface && parentFallbackSurface !== surface) {
+    const parentSpec = WORKING_TARGET_MIGRATION_SPECS[parentFallbackSurface];
+    for (const selector of parentSpec.preferredSelectors) {
+      for (const element of root.querySelectorAll<HTMLElement>(selector)) {
+        if (selector.includes('.panel-tab')) continue;
+        if (!isElementVisibleInLayout(element)) continue;
+        const raw = element.getBoundingClientRect();
+        const check = verifyResolvedTargetGeometry(
+          { left: raw.left, top: raw.top, width: raw.width, height: raw.height, visible: true },
+          parentFallbackSurface,
+          true,
+        );
+        if (check.verified) {
+          return {
+            verified: true,
+            surface: parentFallbackSurface,
+            granularity: 'parent',
+            element,
+            rect: check.rect,
+            anchor: anchorPointForSurface(check.rect, parentFallbackSurface),
+          };
+        }
+      }
+    }
+  }
+
+  return {
+    verified: false,
+    surface,
+    granularity: 'stationary',
+    diagnosticCode: 'unverified-target',
+    reason: `${semanticSurfaceSpec(surface).label} drawer body is not visible (tab-only presence cannot prove drawer visibility).`,
+  };
+}
+
+export interface PresenceGeometryObserverHandle {
+  /** Schedule one coalesced rAF resample (safe to call many times per frame). */
+  readonly schedule: () => void;
+  /** Update the currently tracked target element so splitter/container resizes trigger resamples. */
+  readonly trackElement: (element: Element | null | undefined) => void;
+  /** Disconnect all observers, DPI listeners, DOM listeners, and pending rAFs cleanly. */
+  readonly dispose: () => void;
+  /** Diagnostic count of active subscriptions (0 after dispose). */
+  readonly activeSubscriptionCount: () => number;
+}
+
+/**
+ * 6E-03: Coalesced single-rAF geometry observer covering splitter translation,
+ * dock collapse, tab move, virtualization, scroll, resize, and DPI changes,
+ * with complete lifecycle disposal and zero ghost callbacks after dispose.
+ */
+export function createPresenceGeometryObserver(options: {
+  readonly root: ParentNode | null;
+  readonly onFrame: () => void;
+  readonly subscribeExternal?: (listener: () => void) => () => void;
+  readonly win?: Window;
+  /** When true, window resize/scroll sample immediately to retire lost targets without a 1-frame ghost delay. */
+  readonly immediateWindowEvents?: boolean;
+}): PresenceGeometryObserverHandle {
+  const win = options.win ?? (typeof window !== 'undefined' ? window : undefined);
+  let disposed = false;
+  let rafId: number | undefined;
+  let trackedElement: Element | null = null;
+  let subscriptions = 0;
+
+  const schedule = () => {
+    if (disposed || !win) return;
+    if (rafId !== undefined) return;
+    rafId = win.requestAnimationFrame(() => {
+      rafId = undefined;
+      if (disposed) return;
+      options.onFrame();
+    });
+  };
+
+  const onWindowLayoutEvent = () => {
+    if (disposed) return;
+    if (options.immediateWindowEvents) {
+      if (rafId !== undefined && win) {
+        win.cancelAnimationFrame(rafId);
+        rafId = undefined;
+      }
+      options.onFrame();
+      return;
+    }
+    schedule();
+  };
+
+  let resizeObserver: ResizeObserver | undefined;
+  if (typeof ResizeObserver !== 'undefined') {
+    resizeObserver = new ResizeObserver(schedule);
+    if (options.root instanceof Element) {
+      resizeObserver.observe(options.root);
+      subscriptions += 1;
+    }
+  }
+
+  let mutationObserver: MutationObserver | undefined;
+  if (typeof MutationObserver !== 'undefined' && options.root instanceof Node) {
+    mutationObserver = new MutationObserver(schedule);
+    mutationObserver.observe(options.root, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['class', 'style', 'hidden', 'data-clip-id', 'data-joy-surface'],
+    });
+    subscriptions += 1;
+  }
+
+  let dprMediaQuery: MediaQueryList | undefined;
+  const onDprChange = () => {
+    bindDprWatcher();
+    schedule();
+  };
+  const bindDprWatcher = () => {
+    if (dprMediaQuery !== undefined) {
+      dprMediaQuery.removeEventListener?.('change', onDprChange);
+      dprMediaQuery = undefined;
+      subscriptions = Math.max(0, subscriptions - 1);
+    }
+    if (disposed || !win || typeof win.matchMedia !== 'function') return;
+    const dpr = win.devicePixelRatio || 1;
+    dprMediaQuery = win.matchMedia(`(resolution: ${dpr}dppx)`);
+    dprMediaQuery.addEventListener?.('change', onDprChange);
+    subscriptions += 1;
+  };
+  bindDprWatcher();
+
+  if (win) {
+    win.addEventListener('resize', onWindowLayoutEvent, { passive: true });
+    win.addEventListener('scroll', onWindowLayoutEvent, { capture: true, passive: true });
+    subscriptions += 2;
+  }
+
+  const unsubscribeExternal = options.subscribeExternal?.(schedule);
+  if (unsubscribeExternal !== undefined) subscriptions += 1;
+
+  return {
+    schedule,
+    trackElement(element) {
+      if (disposed || !resizeObserver) return;
+      if (trackedElement === (element ?? null)) return;
+      if (trackedElement !== null) {
+        resizeObserver.unobserve(trackedElement);
+        subscriptions = Math.max(0, subscriptions - 1);
+      }
+      trackedElement = element ?? null;
+      if (trackedElement !== null) {
+        resizeObserver.observe(trackedElement);
+        subscriptions += 1;
+      }
+    },
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      if (rafId !== undefined && win) {
+        win.cancelAnimationFrame(rafId);
+        rafId = undefined;
+      }
+      if (resizeObserver) {
+        resizeObserver.disconnect();
+        resizeObserver = undefined;
+      }
+      if (mutationObserver) {
+        mutationObserver.disconnect();
+        mutationObserver = undefined;
+      }
+      if (dprMediaQuery) {
+        dprMediaQuery.removeEventListener?.('change', onDprChange);
+        dprMediaQuery = undefined;
+      }
+      if (win) {
+        win.removeEventListener('resize', onWindowLayoutEvent);
+        win.removeEventListener('scroll', onWindowLayoutEvent, true);
+      }
+      unsubscribeExternal?.();
+      trackedElement = null;
+      subscriptions = 0;
+    },
+    activeSubscriptionCount: () => subscriptions,
   };
 }
 

@@ -110,7 +110,8 @@ describe('Inspector contextual Edit/Color shell & black rows (4B-01 / 4B-02)', (
     expect(colorTab).toBeDefined();
     await act(async () => colorTab.click());
     expect(container.querySelector('[data-color-target="output"]')).not.toBeNull();
-    expect(container.textContent).toContain('Output Grade');
+    expect(container.textContent).toContain('Output Color');
+    expect(container.textContent).toContain('Primary');
   });
 
   it('replaces 7 subtabs in contextual shell mode and preserves clip target + accordion state across Edit/Color toggles', async () => {

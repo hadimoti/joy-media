@@ -248,6 +248,12 @@ import {
   timelineClipGeometryForKind,
 } from './timeline-clip-chrome.js';
 import './timeline-clip-chrome.css';
+import {
+  buildStableTimelineTrackDisplay,
+  type TimelineTrackDisplayEntry,
+} from './timeline-track-display.js';
+import { shouldTrackControlActivateOnSpace } from './timeline-runway-state.js';
+import './timeline-track-chrome.css';
 import { isClipMissing } from './missing-media.js';
 import { nextTimelineMarkerLabel } from './timeline-marker-id.js';
 import { AgentTimelineOverlay, hasRenderableAgentTimelineOverlay } from './AgentTimelineOverlay.js';
@@ -1405,32 +1411,57 @@ function TimelineRunway({
   readonly onFilesDrop: (files: readonly File[], clientX: number, rect: DOMRect) => void;
   readonly onActivate: () => void;
 }) {
+  const [dragActive, setDragActive] = useState(false);
   return (
     <div
       className={`timeline-track timeline-runway timeline-runway--${family}`}
       data-track-family={family}
+      data-runway-quiet="true"
+      data-runway-drag-active={dragActive ? 'true' : 'false'}
       role="button"
       tabIndex={0}
       aria-label={`${family === 'audio' ? 'Audio' : 'Visual'} runway. Open media library to add a layer.`}
       aria-keyshortcuts="Enter Space"
       onClick={onActivate}
       onKeyDown={(event) => {
-        if (event.key !== 'Enter' && event.key !== ' ') return;
+        if (event.key === ' ') {
+          if (!shouldTrackControlActivateOnSpace(event.currentTarget, event.nativeEvent)) return;
+          event.preventDefault();
+          onActivate();
+          return;
+        }
+        if (event.key !== 'Enter') return;
         event.preventDefault();
         onActivate();
+      }}
+      onDragEnter={(event) => {
+        if (
+          event.dataTransfer.types.includes('Files') ||
+          event.dataTransfer.types.includes(JOY_MEDIA_ASSET_DND)
+        ) {
+          setDragActive(true);
+        }
+      }}
+      onDragLeave={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+          setDragActive(false);
+        }
       }}
       onDragOver={(event) => {
         if (event.dataTransfer.types.includes('Files')) {
           event.preventDefault();
           event.stopPropagation();
           event.dataTransfer.dropEffect = 'copy';
+          if (!dragActive) setDragActive(true);
           return;
         }
         if (!event.dataTransfer.types.includes(JOY_MEDIA_ASSET_DND)) return;
         event.preventDefault();
         event.dataTransfer.dropEffect = 'copy';
+        if (!dragActive) setDragActive(true);
       }}
       onDrop={(event) => {
+        setDragActive(false);
         if (event.dataTransfer.types.includes('Files') || event.dataTransfer.files.length > 0) {
           event.preventDefault();
           event.stopPropagation();
@@ -1459,17 +1490,13 @@ function TimelineRunway({
         }
       }}
     >
-      <div className="timeline-track-header timeline-runway-header">
-        <span className="timeline-runway-label">
-          {family === 'audio' ? 'Audio runway' : 'Visual runway'}
-        </span>
-      </div>
+      <div className="timeline-track-header timeline-runway-header" aria-hidden="true" />
       <span
         className="timeline-lane timeline-runway-canvas"
         data-editor-pointer-dnd-target="timeline-runway"
         style={{ minWidth: `${laneWidthPx}px` }}
       >
-        Drop compatible media here to create a new layer
+        {dragActive ? `Drop to create a new ${family} layer` : null}
       </span>
     </div>
   );
@@ -2017,6 +2044,40 @@ export function TimelinePanel({
       };
     },
   );
+  // 5C-02: Compute stable bottom-up visual (Vn..V1) and top-down audio (A1..An) codes
+  // across the full displayed stack BEFORE virtualization without altering track IDs or order.
+  const stableTrackDisplayById = new Map<string, TimelineTrackDisplayEntry>(
+    buildStableTimelineTrackDisplay(
+      tracks.map((track) => {
+        const source = composition.tracks.find((item) => item.id === track.id);
+        const kind: TimelineTrackKind = track.family === 'audio' ? 'audio' : 'video';
+        const dspEffects =
+          source !== undefined &&
+          'effects' in source &&
+          Array.isArray((source as { readonly effects?: readonly unknown[] }).effects)
+            ? (
+                source as {
+                  readonly effects: readonly {
+                    readonly enabled?: boolean;
+                    readonly bypassed?: boolean;
+                    readonly active?: boolean;
+                  }[];
+                }
+              ).effects
+            : undefined;
+        return {
+          id: track.id,
+          kind,
+          ...(source?.name === undefined ? {} : { name: source.name }),
+          visible: track.visible,
+          locked: track.locked,
+          muted: track.muted,
+          solo: track.solo,
+          ...(dspEffects === undefined ? {} : { dspEffects }),
+        };
+      }),
+    ).map((entry) => [entry.id, entry] as const),
+  );
   /**
    * Selection must be committed in one render.  The fallback keeps standalone
    * TimelinePanel consumers compatible while the controlled App path uses its
@@ -2187,6 +2248,8 @@ export function TimelinePanel({
 
   // Undo labels and menus name a track by its code (V1, A1), never by its id.
   const trackCodeFor = (id: string): string => {
+    const stable = stableTrackDisplayById.get(id);
+    if (stable !== undefined) return stable.code;
     const shown = tracks.find((track) => track.id === id);
     return shown === undefined ? 'track' : professionalTrackCode(shown.family, shown.familyIndex);
   };
@@ -5685,9 +5748,12 @@ export function TimelinePanel({
               // The deck row follows every colour change and Undo; a local override here kept the old colour after Undo.
               const trackLabelColor = trackLabelColors?.[track.id] ?? source.labelColor;
               const kind: TimelineTrackKind = track.family === 'audio' ? 'audio' : 'video';
-              const trackCode = professionalTrackCode(track.family, track.familyIndex);
-              // An unnamed track shows its track code (V1, A1), never its id.
-              const trackName = source.name?.trim() ? source.name.trim() : trackCode;
+              const trackDisplay = stableTrackDisplayById.get(track.id);
+              const trackCode =
+                trackDisplay?.code ?? professionalTrackCode(track.family, track.familyIndex);
+              // 5C-02: Default codes display once; custom names survive cleanly.
+              const customTrackName = trackDisplay?.customName;
+              const trackName = customTrackName ?? trackCode;
               const trackLabel = trackName === trackCode ? trackCode : `${trackCode} ${trackName}`;
               const startsAudioStack =
                 track.family === 'audio' && (index === 0 || visible[index - 1]?.family !== 'audio');
@@ -5782,10 +5848,18 @@ export function TimelinePanel({
                       <span className="track-code" dir="ltr">
                         {trackCode}
                       </span>
-                      {trackName !== trackCode && (
-                        <span className="track-name" dir="auto" title={trackName}>
-                          {trackName}
+                      {customTrackName !== undefined && (
+                        <span className="track-name" dir="auto" title={customTrackName}>
+                          {customTrackName}
                         </span>
+                      )}
+                      {trackDisplay?.hasActiveDsp === true && (
+                        <span
+                          className="timeline-track-dsp-dot"
+                          data-track-dsp-active="true"
+                          title={`Active DSP (${trackDisplay.activeDspCount})`}
+                          aria-label={`${trackCode} has active DSP`}
+                        />
                       )}
                     </div>
                     <div
@@ -6390,7 +6464,7 @@ export function TimelinePanel({
             <div className="timeline-add-track-row" role="group" aria-label="Add an empty track">
               <button
                 type="button"
-                className="icon-button timeline-add-track-button"
+                className="icon-button timeline-add-track-button timeline-add-track-compact"
                 aria-label="Add track"
                 data-guide="Add empty visual track"
                 title="Add an empty track for pictures, overlays and clips: drag assets into it"
@@ -6400,7 +6474,7 @@ export function TimelinePanel({
               </button>
               <button
                 type="button"
-                className="icon-button timeline-add-track-button"
+                className="icon-button timeline-add-track-button timeline-add-track-compact"
                 aria-label="Add audio track"
                 data-guide="Add empty audio track"
                 title="Add an empty audio track: drag sounds into it"

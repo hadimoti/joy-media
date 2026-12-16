@@ -20,16 +20,18 @@
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.65);
 }
 
-.joy-composer-input-row {
+.joy-composer-shell .joy-composer-input-row {
   display: flex;
   align-items: flex-end;
   gap: 6px;
   width: 100%;
   min-width: 0;
+  padding: 0;
+  border: 0;
   background: var(--joy-bg-input, #000000);
 }
 
-.joy-composer-textarea {
+.joy-composer-shell .joy-composer-textarea {
   flex: 1 1 auto;
   box-sizing: border-box;
   width: 100%;
@@ -49,16 +51,16 @@
   outline: none;
 }
 
-.joy-composer-textarea::placeholder {
+.joy-composer-shell .joy-composer-textarea::placeholder {
   color: var(--joy-text-faint, rgba(255, 255, 255, 0.45));
 }
 
-.joy-composer-textarea:focus-visible:not([data-joy-pointer-focus]) {
+.joy-composer-shell .joy-composer-textarea:focus-visible:not([data-joy-pointer-focus]) {
   outline: 2px solid var(--joy-accent, #e7be5d);
   outline-offset: -2px;
 }
 
-.joy-composer-submit-btn {
+.joy-composer-shell .joy-composer-submit-btn {
   display: inline-grid;
   flex: none;
   place-items: center;
@@ -73,22 +75,27 @@
   cursor: pointer;
 }
 
-.joy-composer-submit-btn:hover:not(:disabled) {
+.joy-composer-shell .joy-composer-submit-btn:hover:not(:disabled) {
   border-color: var(--joy-accent, #e7be5d);
   color: var(--joy-accent, #e7be5d);
 }
 
-.joy-composer-submit-btn[data-composer-action='stop'] {
+.joy-composer-shell .joy-composer-submit-btn[data-composer-action='stop'],
+.joy-composer-shell .joy-composer-submit-btn[data-agent-action='stop'] {
   border-color: var(--joy-accent, #e7be5d);
+  background: var(--joy-bg-input, #000000);
   color: var(--joy-accent, #e7be5d);
 }
 
-.joy-composer-submit-btn:disabled {
+.joy-composer-shell .joy-composer-submit-btn:disabled {
   opacity: 0.4;
+  border-color: var(--joy-border, rgba(255, 255, 255, 0.12));
+  background: var(--joy-bg-input, #000000);
+  color: var(--joy-text-secondary, rgba(255, 255, 255, 0.72));
   cursor: not-allowed;
 }
 
-.joy-composer-submit-btn:focus-visible:not([data-joy-pointer-focus]) {
+.joy-composer-shell .joy-composer-submit-btn:focus-visible:not([data-joy-pointer-focus]) {
   outline: 2px solid var(--joy-accent, #e7be5d);
   outline-offset: 1px;
 }

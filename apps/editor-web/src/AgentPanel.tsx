@@ -196,7 +196,6 @@ import {
   TrashIcon,
   ListIcon,
   PlayIcon,
-  PlusIcon,
   SaveIcon,
   SettingsGearIcon,
 } from './icons.js';
@@ -406,6 +405,8 @@ import {
   type JoyAgentPresenceBridge,
 } from './joy-agent/presence-dispatch-bridge.js';
 import type { JoyCodeJobState, JoyCodeMessagePart } from './joy-code-history.js';
+import { JoyCodeHeader } from './joy-agent/ui/JoyCodeHeader.js';
+import { JoyComposer } from './joy-agent/ui/JoyComposer.js';
 
 /** Every edit this panel commits is attributed to the built-in JOY engine. */
 const AGENT_ACTOR: AgentActor = { type: 'agent', id: 'joy-agent' };
@@ -1264,6 +1265,8 @@ export function AgentPanel({
   const [agentPhase, setAgentPhase] = useState<JoyAgentPhase | undefined>(undefined);
   const [agentRunId, setAgentRunId] = useState<string | undefined>(undefined);
   const [composerCapability, setComposerCapability] = useState<ComposerCapability>('edit');
+  const [historyPopoverOpen, setHistoryPopoverOpen] = useState(false);
+  const [studioToolsOpen, setStudioToolsOpen] = useState(false);
   const [looksActivityOpen, setLooksActivityOpen] = useState(false);
   const updateGenerationPartEvent = useEffectEvent(updateGenerationPart);
   useEffect(() => {
@@ -3427,7 +3430,7 @@ export function AgentPanel({
     }
   };
 
-  const saveSessionRename = async () => {
+  const saveSessionRename = async (overrideTitle?: string) => {
     if (sessionTransitionRef.current) return;
     sessionTransitionRef.current = true;
     const transitionEpoch = ++sessionScopeEpochRef.current;
@@ -3439,7 +3442,7 @@ export function AgentPanel({
       const next = renameJoyCodeProjectSession(
         current,
         current.activeSessionId,
-        sessionRenameValue,
+        overrideTitle ?? sessionRenameValue,
         now,
         makeSessionEventId(),
       );
@@ -7864,158 +7867,177 @@ export function AgentPanel({
           data-transfer-remote-bytes={runTransferSummary?.totalRemoteBytesSent ?? 0}
           data-agent-processing={isProcessing ? 'true' : undefined}
         >
-          {activeUsageRoute === 'unknown' && (
-            <div className="joy-code-billing-notice" role="status">
-              Billing route unavailable; provider charges may apply.{' '}
-              {onRefreshConnectionRoute && (
-                <button type="button" onClick={onRefreshConnectionRoute}>
-                  Retry billing route
-                </button>
-              )}
-            </div>
-          )}
+          {(() => {
+            const activeStatus = joyAgentEngineClient?.getStatus();
+            const headerTitle =
+              activeSession?.title !== undefined && activeSession.title.trim().length > 0
+                ? activeSession.title.trim()
+                : 'New conversation';
+            return (
+              <JoyCodeHeader
+                title={headerTitle}
+                projectId={project.id}
+                providerId={activeStatus?.providerId ?? activeStatus?.provider ?? null}
+                modelId={activeStatus?.modelId ?? null}
+                onRenameTitle={(nextTitle) => {
+                  setSessionRenameValue(nextTitle);
+                  void saveSessionRename(nextTitle);
+                }}
+                onNewConversation={() => {
+                  setHistoryPopoverOpen(false);
+                  setStudioToolsOpen(false);
+                  void createJoyCodeSession();
+                }}
+                onToggleHistory={() => {
+                  setStudioToolsOpen(false);
+                  setHistoryPopoverOpen((open) => !open);
+                }}
+                onToggleStudioTools={() => {
+                  setHistoryPopoverOpen(false);
+                  setStudioToolsOpen((open) => !open);
+                }}
+                onOpenSettings={onOpenSettings}
+                historyOpen={historyPopoverOpen}
+                studioToolsOpen={studioToolsOpen}
+                newConversationAriaLabel="New session"
+                newConversationDisabled={sessionTransition}
+                settingsSlot={
+                  onOpenSettings !== undefined ? (
+                    <button
+                      type="button"
+                      className="joy-code-settings-trigger-btn"
+                      data-header-action="settings"
+                      aria-label="Joy Code Settings"
+                      title="Joy Code Settings"
+                      onClick={onOpenSettings}
+                    >
+                      <SettingsGearIcon />
+                    </button>
+                  ) : undefined
+                }
+              />
+            );
+          })()}
           <div
-            className="joy-code-capabilities joy-code-session-controls"
+            className="joy-code-header-popover"
+            data-header-popover="history"
             role="group"
             aria-label="Joy Code sessions"
+            hidden={!historyPopoverOpen}
           >
-            {(() => {
-              const activeStatus = joyAgentEngineClient?.getStatus();
-              if (!activeStatus?.modelId) return null;
-              const activeProviderDisplay = providerLabel(
-                activeStatus.providerId ?? activeStatus.provider,
-              );
-              const effortSuffix =
-                activeStatus.reasoningEffort === undefined
-                  ? ''
-                  : ` · ${activeStatus.reasoningEffort}`;
-              return (
-                <span
-                  className="joy-code-model-pill"
-                  aria-label={`Active model: ${activeProviderDisplay} · ${activeStatus.modelId}${effortSuffix}`}
-                >
-                  {activeProviderDisplay} · {activeStatus.modelId}
-                  {effortSuffix}
-                </span>
-              );
-            })()}
-            {displayedPublicUsage !== undefined && (
-              <span
-                className="joy-code-usage-pill"
-                data-testid="joy-code-usage-summary"
-                data-usage-accuracy={displayedPublicUsage.accuracy}
-                {...(displayedPublicUsage.accuracy === 'unknown'
-                  ? {}
-                  : { 'data-usage-total-tokens': String(displayedPublicUsage.totalTokens) })}
-                role="status"
-              >
-                {formatJoyCodePublicUsage(displayedPublicUsage)}
-              </span>
+            {activeUsageRoute === 'unknown' && (
+              <div className="joy-code-billing-notice" role="status">
+                Billing route unavailable; provider charges may apply.{' '}
+                {onRefreshConnectionRoute && (
+                  <button type="button" onClick={onRefreshConnectionRoute}>
+                    Retry billing route
+                  </button>
+                )}
+              </div>
             )}
-            <select
-              aria-label="Project session"
-              value={sessionContract.activeSessionId}
-              disabled={sessionTransition}
-              onChange={(event) => switchJoyCodeSession(event.currentTarget.value)}
-            >
-              {sessionContract.sessions.map((item) => (
-                <option key={item.id} value={item.id}>
-                  {item.title ?? `Session ${item.id.slice(0, 8)}`}
-                </option>
-              ))}
-            </select>
-            <button
-              type="button"
-              className="joy-code-session-icon"
-              aria-label="New session"
-              title="New session"
-              disabled={sessionTransition}
-              onClick={createJoyCodeSession}
-            >
-              <svg
-                aria-hidden="true"
-                viewBox="0 0 16 16"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.5"
-                strokeLinecap="round"
+            <div className="joy-code-header-popover-row">
+              {displayedPublicUsage !== undefined && (
+                <span
+                  className="joy-code-usage-pill"
+                  data-testid="joy-code-usage-summary"
+                  data-usage-accuracy={displayedPublicUsage.accuracy}
+                  {...(displayedPublicUsage.accuracy === 'unknown'
+                    ? {}
+                    : { 'data-usage-total-tokens': String(displayedPublicUsage.totalTokens) })}
+                  role="status"
+                >
+                  {formatJoyCodePublicUsage(displayedPublicUsage)}
+                </span>
+              )}
+              <select
+                aria-label="Project session"
+                value={sessionContract.activeSessionId}
+                disabled={sessionTransition}
+                onChange={(event) => {
+                  void switchJoyCodeSession(event.currentTarget.value);
+                  setHistoryPopoverOpen(false);
+                }}
               >
-                <path d="M8 3v10M3 8h10" />
-              </svg>
-            </button>
-            <button
-              type="button"
-              className="joy-code-session-icon"
-              aria-label="Rename"
-              title="Rename"
-              disabled={sessionTransition}
-              onClick={() => manageJoyCodeSession('rename')}
-            >
-              <svg
-                aria-hidden="true"
-                viewBox="0 0 16 16"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.5"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              >
-                <path d="m3 11.5-.5 2 2-.5 8-8-1.5-1.5-8 8ZM9.5 5.5 11 7" />
-              </svg>
-            </button>
-            {activeSession?.archivedAt === undefined ? (
+                {sessionContract.sessions.map((item) => (
+                  <option key={item.id} value={item.id}>
+                    {item.title ?? `Session ${item.id.slice(0, 8)}`}
+                  </option>
+                ))}
+              </select>
               <button
                 type="button"
                 className="joy-code-session-icon"
-                aria-label="Archive"
-                title="Archive"
+                aria-label="Rename"
+                title="Rename"
                 disabled={sessionTransition}
-                onClick={() => manageJoyCodeSession('archive')}
+                onClick={() => manageJoyCodeSession('rename')}
               >
                 <svg
                   aria-hidden="true"
-                  viewBox="0 0 24 24"
+                  viewBox="0 0 16 16"
                   fill="none"
                   stroke="currentColor"
-                  strokeWidth="2"
+                  strokeWidth="1.5"
                   strokeLinecap="round"
                   strokeLinejoin="round"
                 >
-                  <path d="M3 4h18v5H3zM5 9v11h14V9M10 13h4" />
+                  <path d="m3 11.5-.5 2 2-.5 8-8-1.5-1.5-8 8ZM9.5 5.5 11 7" />
                 </svg>
               </button>
-            ) : (
+              {activeSession?.archivedAt === undefined ? (
+                <button
+                  type="button"
+                  className="joy-code-session-icon"
+                  aria-label="Archive"
+                  title="Archive"
+                  disabled={sessionTransition}
+                  onClick={() => manageJoyCodeSession('archive')}
+                >
+                  <svg
+                    aria-hidden="true"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  >
+                    <path d="M3 4h18v5H3zM5 9v11h14V9M10 13h4" />
+                  </svg>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={sessionTransition}
+                  onClick={() => manageJoyCodeSession('restore')}
+                >
+                  Restore
+                </button>
+              )}
               <button
                 type="button"
+                className="joy-code-session-icon"
+                aria-label="Delete"
+                title="Delete"
                 disabled={sessionTransition}
-                onClick={() => manageJoyCodeSession('restore')}
+                onClick={() => manageJoyCodeSession('delete')}
               >
-                Restore
+                <TrashIcon />
               </button>
-            )}
-            <button
-              type="button"
-              className="joy-code-session-icon"
-              aria-label="Delete"
-              title="Delete"
-              disabled={sessionTransition}
-              onClick={() => manageJoyCodeSession('delete')}
-            >
-              <TrashIcon />
-            </button>
-            <JoyCodeSessionDiagnostics
-              report={projectJoyCodeSessionSupportReport(
-                sessionContract,
-                sessionContract.activeSessionId,
-                runLifecycle,
-                joyAgentRunProjectId ?? joyCodeRunConversationId(project.id),
-                {
-                  runId: presenceState.runId,
-                  phase: presenceState.phase,
-                  phaseStartedAt: presenceState.phaseStartedAt,
-                },
-              )}
-            />
+              <JoyCodeSessionDiagnostics
+                report={projectJoyCodeSessionSupportReport(
+                  sessionContract,
+                  sessionContract.activeSessionId,
+                  runLifecycle,
+                  joyAgentRunProjectId ?? joyCodeRunConversationId(project.id),
+                  {
+                    runId: presenceState.runId,
+                    phase: presenceState.phase,
+                    phaseStartedAt: presenceState.phaseStartedAt,
+                  },
+                )}
+              />
+            </div>
           </div>
           {sessionPersistenceNotice !== undefined && (
             <div
@@ -8053,7 +8075,7 @@ export function AgentPanel({
               <form
                 onSubmit={(event) => {
                   event.preventDefault();
-                  saveSessionRename();
+                  void saveSessionRename();
                 }}
               >
                 <label id="joy-code-session-rename-title" htmlFor="joy-code-session-rename-input">
@@ -8082,65 +8104,73 @@ export function AgentPanel({
               </form>
             </div>
           )}
-          <div className="joy-code-capabilities" role="toolbar" aria-label="Composer capabilities">
-            <button
-              type="button"
-              className={`joy-code-capability ${composerCapability === 'edit' ? 'is-active' : ''}`}
-              aria-pressed={composerCapability === 'edit'}
-              onClick={() => setComposerCapability('edit')}
-            >
-              Edit
-            </button>
-            <button
-              type="button"
-              className={`joy-code-capability ${
-                composerCapability === 'creative-brief' ? 'is-active' : ''
-              } ${creativeBriefContext !== undefined ? 'has-artifact' : ''}`}
-              aria-pressed={composerCapability === 'creative-brief'}
-              onClick={() => setComposerCapability('creative-brief')}
-            >
-              <span className="joy-code-capability-spark" aria-hidden="true">
-                <EnhanceIcon />
-              </span>
-              Creative Brief
-              {creativeBriefContext !== undefined && (
-                <span className="joy-code-capability-dot" aria-label="Brief attached" />
-              )}
-            </button>
-            <button
-              type="button"
-              className={`joy-code-capability ${composerCapability === 'recipes' ? 'is-active' : ''}`}
-              aria-pressed={composerCapability === 'recipes'}
-              onClick={() => setComposerCapability('recipes')}
-            >
-              <span className="joy-code-capability-spark" aria-hidden="true">
-                <ListIcon />
-              </span>
-              Recipes
-            </button>
-            <button
-              type="button"
-              className={`joy-code-capability ${composerCapability === 'looks' ? 'is-active' : ''}`}
-              aria-pressed={composerCapability === 'looks'}
-              onClick={() => setComposerCapability('looks')}
-            >
-              <span className="joy-code-capability-spark" aria-hidden="true">
-                <ColorAdjustIcon />
-              </span>
-              Looks
-            </button>
-
-            {onOpenSettings !== undefined && (
+          <div
+            className="joy-code-header-popover"
+            data-header-popover="studio-tools"
+            role="toolbar"
+            aria-label="Composer capabilities"
+            hidden={!studioToolsOpen}
+          >
+            <div className="joy-code-header-popover-row">
               <button
                 type="button"
-                className="joy-code-settings-trigger-btn"
-                aria-label="Joy Code Settings"
-                title="Joy Code Settings"
-                onClick={onOpenSettings}
+                className={`joy-code-capability ${composerCapability === 'edit' ? 'is-active' : ''}`}
+                aria-pressed={composerCapability === 'edit'}
+                onClick={() => {
+                  setComposerCapability('edit');
+                  setStudioToolsOpen(false);
+                }}
               >
-                <SettingsGearIcon />
+                Edit
               </button>
-            )}
+              <button
+                type="button"
+                className={`joy-code-capability ${
+                  composerCapability === 'creative-brief' ? 'is-active' : ''
+                } ${creativeBriefContext !== undefined ? 'has-artifact' : ''}`}
+                aria-pressed={composerCapability === 'creative-brief'}
+                onClick={() => {
+                  setComposerCapability('creative-brief');
+                  setStudioToolsOpen(false);
+                }}
+              >
+                <span className="joy-code-capability-spark" aria-hidden="true">
+                  <EnhanceIcon />
+                </span>
+                Creative Brief
+                {creativeBriefContext !== undefined && (
+                  <span className="joy-code-capability-dot" aria-label="Brief attached" />
+                )}
+              </button>
+              <button
+                type="button"
+                className={`joy-code-capability ${composerCapability === 'recipes' ? 'is-active' : ''}`}
+                aria-pressed={composerCapability === 'recipes'}
+                onClick={() => {
+                  setComposerCapability('recipes');
+                  setStudioToolsOpen(false);
+                }}
+              >
+                <span className="joy-code-capability-spark" aria-hidden="true">
+                  <ListIcon />
+                </span>
+                Recipes
+              </button>
+              <button
+                type="button"
+                className={`joy-code-capability ${composerCapability === 'looks' ? 'is-active' : ''}`}
+                aria-pressed={composerCapability === 'looks'}
+                onClick={() => {
+                  setComposerCapability('looks');
+                  setStudioToolsOpen(false);
+                }}
+              >
+                <span className="joy-code-capability-spark" aria-hidden="true">
+                  <ColorAdjustIcon />
+                </span>
+                Looks
+              </button>
+            </div>
           </div>
           {creativeBriefContext !== undefined && (
             <section className="joy-code-brief-artifact" aria-label="Attached Creative Brief">
@@ -9025,230 +9055,206 @@ export function AgentPanel({
                     })}
                   </ul>
                 )}
-                <div className="joy-code-input">
-                  <button
-                    type="button"
-                    className="icon-button joy-code-attach"
-                    aria-label={
-                      desktopAttachmentIntakeAvailable()
-                        ? 'Attach media or Markdown'
-                        : 'Attach image or Markdown'
-                    }
-                    title={
-                      desktopAttachmentIntakeAvailable()
-                        ? 'Attach media or Markdown'
-                        : 'Attach image or Markdown'
-                    }
-                    disabled={sessionTransition || attaching || onAttachAsset === undefined}
-                    onClick={() => {
-                      if (sessionTransitionRef.current || pickerScopeRef.current !== undefined)
-                        return;
-                      pickerScopeRef.current = {
-                        scope: currentGenerationScope(),
-                        draftEpoch: draftEditEpochRef.current,
-                        owner: {
-                          projectId: attachmentProjectRef.current,
-                          sessionId: sessionContractRef.current.activeSessionId,
-                        },
-                      };
-                      attachInputRef.current?.click();
-                    }}
-                  >
-                    <PlusIcon />
-                  </button>
-                  <textarea
-                    ref={composerTextareaRef}
-                    rows={3}
-                    value={draft}
-                    dir="auto"
-                    aria-label="Message Joy Code"
-                    placeholder="Describe the timeline edit you want…"
-                    readOnly={sessionTransition}
-                    role="combobox"
-                    aria-autocomplete="list"
-                    aria-haspopup="listbox"
-                    aria-expanded={mentionMenuOpen}
-                    aria-controls={mentionMenuOpen ? mentionListboxId : undefined}
-                    aria-activedescendant={
-                      activeMentionCandidate === undefined
-                        ? undefined
-                        : `${mentionListboxId}-${activeMentionCandidate.id}`
-                    }
-                    onChange={(event) => {
-                      // Native UI marks the field read-only during a transition.
-                      // Still preserve a queued input event from a browser/test
-                      // already in flight so it remains attached to session A.
-                      draftEditEpochRef.current += 1;
-                      if (
-                        intakeScopeRef.current !== undefined &&
-                        intakeScopeRef.current.draftEpoch !== draftEditEpochRef.current
-                      ) {
-                        cancelAttachmentIntake(false);
+                {(() => {
+                  const activeStatus = joyAgentEngineClient?.getStatus();
+                  const attachLabel = desktopAttachmentIntakeAvailable()
+                    ? 'Attach media or Markdown'
+                    : 'Attach image or Markdown';
+                  const stopActionActive = liveAgentBusy && activeRunId !== undefined;
+                  const sendActionDisabled =
+                    sessionTransition ||
+                    (isThinking && !stopActionActive) ||
+                    (!isThinking && liveAgentBusy && activeRunId === undefined) ||
+                    (pending === undefined && !liveAgentBusy && draft.trim().length === 0);
+                  return (
+                    <JoyComposer
+                      value={draft}
+                      onChange={setDraft}
+                      onSubmit={() => submitPrompt(draft)}
+                      onStop={() => {
+                        if (activeRunId !== undefined) stopActiveRun(activeRunId);
+                      }}
+                      onSecondaryAction={pending !== undefined ? reject : undefined}
+                      isRunning={liveAgentBusy}
+                      data-agent-action={
+                        liveAgentBusy && activeRunId !== undefined ? 'stop' : 'submit'
                       }
-                      const nextValue = event.currentTarget.value;
-                      const nextCursor = event.currentTarget.selectionStart ?? nextValue.length;
-                      setDraft(nextValue);
-                      setComposerCursor(nextCursor);
-                      setActiveMentionIndex(0);
-                      setMentionDismissedQuery(undefined);
-                    }}
-                    onClick={(event) => {
-                      setComposerCursor(
-                        event.currentTarget.selectionStart ?? event.currentTarget.value.length,
-                      );
-                    }}
-                    onSelect={(event) => {
-                      setComposerCursor(
-                        event.currentTarget.selectionStart ?? event.currentTarget.value.length,
-                      );
-                    }}
-                    onFocus={() => {
-                      recentDockRecordsRef.current = [];
-                      dockReparentObserverRef.current?.takeRecords();
-                    }}
-                    onBlur={(event) => {
-                      if (event.relatedTarget !== null) return;
-                      const observer = dockReparentObserverRef.current;
-                      if (observer === null) return;
-                      const target = event.currentTarget;
-                      const selectionStart = target.selectionStart;
-                      const selectionEnd = target.selectionEnd;
-                      const selectionDirection = target.selectionDirection;
-                      queueMicrotask(() => {
-                        const records = [
-                          ...recentDockRecordsRef.current,
-                          ...observer.takeRecords(),
-                        ];
-                        recentDockRecordsRef.current = [];
-                        const wasRemoved = records.some((record) =>
-                          Array.from(record.removedNodes).some((node) => node.contains(target)),
-                        );
-                        const wasAdded = records.some((record) =>
-                          Array.from(record.addedNodes).some((node) => node.contains(target)),
-                        );
-                        if (
-                          wasRemoved &&
-                          wasAdded &&
-                          target.isConnected &&
-                          !target.disabled &&
-                          document.activeElement === document.body
-                        ) {
-                          target.focus({ preventScroll: true });
-                          if (selectionStart !== null && selectionEnd !== null) {
-                            try {
-                              target.setSelectionRange(
-                                selectionStart,
-                                selectionEnd,
-                                selectionDirection ?? undefined,
-                              );
-                            } catch {
-                              /* Value may have cleared between submit and reparent. */
-                            }
-                          }
-                        }
-                      });
-                    }}
-                    onContextMenu={(event) => {
-                      event.preventDefault();
-                      setTextMenu({
-                        x: event.clientX,
-                        y: event.clientY,
-                        items: buildTextFieldMenuItems(event.currentTarget),
-                      });
-                    }}
-                    onKeyDown={(event) => {
-                      if (sessionTransitionRef.current) {
-                        event.preventDefault();
-                        return;
-                      }
-                      if (mentionMenuOpen) {
-                        if (event.key === 'ArrowDown') {
-                          event.preventDefault();
-                          setActiveMentionIndex(
-                            (current) => (current + 1) % filteredMentionCandidates.length,
-                          );
-                          return;
-                        }
-                        if (event.key === 'ArrowUp') {
-                          event.preventDefault();
-                          setActiveMentionIndex(
-                            (current) =>
-                              (current - 1 + filteredMentionCandidates.length) %
-                              filteredMentionCandidates.length,
-                          );
-                          return;
-                        }
-                        if ((event.key === 'Enter' && !event.shiftKey) || event.key === 'Tab') {
-                          if (activeMentionCandidate !== undefined) {
-                            event.preventDefault();
-                            selectMentionCandidate(activeMentionCandidate);
-                            return;
-                          }
-                        }
-                        if (event.key === 'Escape') {
-                          event.preventDefault();
-                          setMentionDismissedQuery(activeMentionQuery?.rawQuery);
-                          return;
-                        }
-                      }
-                      if (event.key === 'Escape' && attachImportProgress !== undefined) {
-                        event.preventDefault();
-                        cancelAttachmentIntake(true);
-                        return;
-                      }
-                      if (event.key === 'Enter' && !event.shiftKey) {
-                        event.preventDefault();
-                        submitPrompt(draft);
-                      }
-                    }}
-                  />
-                  <button
-                    type="button"
-                    className="joy-code-send"
-                    data-agent-action={
-                      liveAgentBusy && activeRunId !== undefined ? 'stop' : 'submit'
-                    }
-                    aria-label={
-                      liveAgentBusy && activeRunId !== undefined
-                        ? `Stop Joy Code ${liveAgentPhase ?? 'run'}`
-                        : isThinking
+                      showSecondaryStopIcon={pending !== undefined}
+                      readOnly={sessionTransition}
+                      sendDisabled={sendActionDisabled}
+                      placeholder="Describe the timeline edit you want…"
+                      textareaAriaLabel="Message Joy Code"
+                      sendAriaLabel={
+                        isThinking
                           ? 'Joy Code is processing'
                           : pending === undefined
                             ? 'Send message'
                             : 'Stop current plan'
-                    }
-                    title={
-                      liveAgentBusy && activeRunId !== undefined
-                        ? 'Stop'
-                        : isThinking
+                      }
+                      sendTitle={
+                        isThinking
                           ? 'Processing…'
                           : pending === undefined
                             ? 'Send'
                             : 'Stop'
-                    }
-                    disabled={
-                      sessionTransition ||
-                      (isThinking && !(liveAgentBusy && activeRunId !== undefined)) ||
-                      (!isThinking && liveAgentBusy && activeRunId === undefined) ||
-                      (pending === undefined && !liveAgentBusy && draft.trim().length === 0)
-                    }
-                    onClick={() => {
-                      if (liveAgentBusy && activeRunId !== undefined) stopActiveRun(activeRunId);
-                      else if (pending !== undefined) reject();
-                      else submitPrompt(draft);
-                    }}
-                  >
-                    {liveAgentBusy && activeRunId !== undefined ? (
-                      <CloseIcon />
-                    ) : pending === undefined ? (
-                      <PlayIcon />
-                    ) : (
-                      <CloseIcon />
-                    )}
-                    {liveAgentBusy && activeRunId !== undefined && <span>Stop</span>}
-                    {liveAgentBusy && activeRunId === undefined && <span>Processing…</span>}
-                  </button>
-                </div>
+                      }
+                      stopAriaLabel={`Stop Joy Code ${liveAgentPhase ?? 'run'}`}
+                      stopTitle="Stop"
+                      attachAriaLabel={attachLabel}
+                      attachTitle={attachLabel}
+                      attachDisabled={sessionTransition || attaching || onAttachAsset === undefined}
+                      inputRowClassName="joy-code-input"
+                      submitButtonClassName="joy-code-send"
+                      textDirection="auto"
+                      providerId={activeStatus?.providerId ?? activeStatus?.provider ?? null}
+                      modelLabel={activeStatus?.modelId ?? null}
+                      reasoningEffort={activeStatus?.reasoningEffort}
+                      onOpenModelPicker={onOpenSettings}
+                      onOpenAttach={() => {
+                        if (sessionTransitionRef.current || pickerScopeRef.current !== undefined)
+                          return;
+                        pickerScopeRef.current = {
+                          scope: currentGenerationScope(),
+                          draftEpoch: draftEditEpochRef.current,
+                          owner: {
+                            projectId: attachmentProjectRef.current,
+                            sessionId: sessionContractRef.current.activeSessionId,
+                          },
+                        };
+                        attachInputRef.current?.click();
+                      }}
+                      textareaRef={composerTextareaRef}
+                      textareaRole="combobox"
+                      textareaAriaAutocomplete="list"
+                      textareaAriaHaspopup="listbox"
+                      textareaAriaExpanded={mentionMenuOpen}
+                      textareaAriaControls={mentionMenuOpen ? mentionListboxId : undefined}
+                      textareaAriaActivedescendant={
+                        activeMentionCandidate === undefined
+                          ? undefined
+                          : `${mentionListboxId}-${activeMentionCandidate.id}`
+                      }
+                      onTextareaChangeMeta={(_nextVal, nextCursor) => {
+                        draftEditEpochRef.current += 1;
+                        if (
+                          intakeScopeRef.current !== undefined &&
+                          intakeScopeRef.current.draftEpoch !== draftEditEpochRef.current
+                        ) {
+                          cancelAttachmentIntake(false);
+                        }
+                        setComposerCursor(nextCursor);
+                        setActiveMentionIndex(0);
+                        setMentionDismissedQuery(undefined);
+                      }}
+                      onTextareaClick={(event) => {
+                        setComposerCursor(
+                          event.currentTarget.selectionStart ?? event.currentTarget.value.length,
+                        );
+                      }}
+                      onTextareaSelect={(event) => {
+                        setComposerCursor(
+                          event.currentTarget.selectionStart ?? event.currentTarget.value.length,
+                        );
+                      }}
+                      onTextareaFocus={() => {
+                        recentDockRecordsRef.current = [];
+                        dockReparentObserverRef.current?.takeRecords();
+                      }}
+                      onTextareaBlur={(event) => {
+                        if (event.relatedTarget !== null) return;
+                        const observer = dockReparentObserverRef.current;
+                        if (observer === null) return;
+                        const target = event.currentTarget;
+                        const selectionStart = target.selectionStart;
+                        const selectionEnd = target.selectionEnd;
+                        const selectionDirection = target.selectionDirection;
+                        queueMicrotask(() => {
+                          const records = [
+                            ...recentDockRecordsRef.current,
+                            ...observer.takeRecords(),
+                          ];
+                          recentDockRecordsRef.current = [];
+                          const wasRemoved = records.some((record) =>
+                            Array.from(record.removedNodes).some((node) => node.contains(target)),
+                          );
+                          const wasAdded = records.some((record) =>
+                            Array.from(record.addedNodes).some((node) => node.contains(target)),
+                          );
+                          if (
+                            wasRemoved &&
+                            wasAdded &&
+                            target.isConnected &&
+                            !target.disabled &&
+                            document.activeElement === document.body
+                          ) {
+                            target.focus({ preventScroll: true });
+                            if (selectionStart !== null && selectionEnd !== null) {
+                              try {
+                                target.setSelectionRange(
+                                  selectionStart,
+                                  selectionEnd,
+                                  selectionDirection ?? undefined,
+                                );
+                              } catch {
+                                /* Value may have cleared between submit and reparent. */
+                              }
+                            }
+                          }
+                        });
+                      }}
+                      onTextareaContextMenu={(event) => {
+                        event.preventDefault();
+                        setTextMenu({
+                          x: event.clientX,
+                          y: event.clientY,
+                          items: buildTextFieldMenuItems(event.currentTarget),
+                        });
+                      }}
+                      onBeforeKeyDown={(event) => {
+                        if (sessionTransitionRef.current) {
+                          event.preventDefault();
+                          return true;
+                        }
+                        if (mentionMenuOpen) {
+                          if (event.key === 'ArrowDown') {
+                            event.preventDefault();
+                            setActiveMentionIndex(
+                              (current) => (current + 1) % filteredMentionCandidates.length,
+                            );
+                            return true;
+                          }
+                          if (event.key === 'ArrowUp') {
+                            event.preventDefault();
+                            setActiveMentionIndex(
+                              (current) =>
+                                (current - 1 + filteredMentionCandidates.length) %
+                                filteredMentionCandidates.length,
+                            );
+                            return true;
+                          }
+                          if ((event.key === 'Enter' && !event.shiftKey) || event.key === 'Tab') {
+                            if (activeMentionCandidate !== undefined) {
+                              event.preventDefault();
+                              selectMentionCandidate(activeMentionCandidate);
+                              return true;
+                            }
+                          }
+                          if (event.key === 'Escape') {
+                            event.preventDefault();
+                            setMentionDismissedQuery(activeMentionQuery?.rawQuery);
+                            return true;
+                          }
+                        }
+                        if (event.key === 'Escape' && attachImportProgress !== undefined) {
+                          event.preventDefault();
+                          cancelAttachmentIntake(true);
+                          return true;
+                        }
+                        return false;
+                      }}
+                    />
+                  );
+                })()}
               </div>
             )}
           </div>

@@ -110,6 +110,18 @@ import {
   type InspectorAccordionSectionId,
   type InspectorShellMode,
 } from './inspector-contextual-shell.js';
+import { resolveContextualLockStrip } from './inspector-lock-strip.js';
+import {
+  InspectorColorReceiver,
+  type InspectorColorGradeState,
+  type InspectorColorReceiverProps,
+} from './inspector-color-receiver.js';
+import {
+  buildClipAudioReceiverSummary,
+  createMixerRouteIntent,
+  type ClipAudioDspDescriptor,
+  type MixerRouteIntent,
+} from './inspector-audio-receiver.js';
 
 const TABS: readonly PanelTabSpec[] = [
   { id: 'visual', label: 'Visual', ariaLabel: 'Visual (Transform)' },
@@ -284,6 +296,26 @@ interface InspectorPanelProps {
   readonly outputColorControls?: ReactNode;
   /** Optional Clip Color grading surface rendered in Color mode for a selected visual clip. */
   readonly clipColorControls?: ReactNode;
+  /** Owning track id when the selected clip's track is locked (4B-11). */
+  readonly lockedTrackId?: string;
+  /** Unlocks the owning track once and updates all dependent controls (4B-11). */
+  readonly onUnlockTrack?: (trackId: string) => void;
+  /** Shared Monitor crop mode state and toggle (4B-04). */
+  readonly monitorCropActive?: boolean;
+  readonly onToggleMonitorCrop?: () => void;
+  /** Qualified Timeline/Enhance route for creating an Adjustment layer (4B-04). */
+  readonly onNavigateCreateAdjustment?: () => void;
+  /** Truthful clip audio DSP descriptors (4B-09). */
+  readonly clipAudioDsp?: readonly ClipAudioDspDescriptor[];
+  /** Routes track/master mixer requests without mutating clip state (4B-09). */
+  readonly onOpenMixerRoute?: (intent: MixerRouteIntent) => void;
+  /** Controlled color grade & utility callbacks for 4B-07. */
+  readonly colorGrade?: InspectorColorGradeState;
+  readonly onColorGradeChange?: InspectorColorReceiverProps['onChange'];
+  readonly colorCompareActive?: boolean;
+  readonly colorScopesActive?: boolean;
+  readonly onToggleColorCompare?: () => void;
+  readonly onToggleColorScopes?: () => void;
 }
 
 const NUMERIC_PROPERTIES = VISUAL_INSPECTOR.filter((property) => property.kind === 'number');
@@ -710,6 +742,19 @@ export function InspectorPanel({
   onContextualModeChange,
   outputColorControls,
   clipColorControls,
+  lockedTrackId,
+  onUnlockTrack,
+  monitorCropActive = false,
+  onToggleMonitorCrop,
+  onNavigateCreateAdjustment,
+  clipAudioDsp,
+  onOpenMixerRoute,
+  colorGrade,
+  onColorGradeChange,
+  colorCompareActive = false,
+  colorScopesActive = false,
+  onToggleColorCompare,
+  onToggleColorScopes,
 }: InspectorPanelProps) {
   const editorContext = useContext(EditorPanelContext);
   const [, refreshOwnerLocks] = useState(0);
@@ -754,6 +799,16 @@ export function InspectorPanel({
   const ownerLockReason = idle
     ? undefined
     : visualObjectEditBlockReason(editorContext, project, target.id);
+  const lockStrip = useMemo(
+    () =>
+      resolveContextualLockStrip({
+        ...(ownerLockReason === undefined ? {} : { ownerLockReason }),
+        ...(selectedTrackName === undefined ? {} : { selectedTrackName }),
+        ...(lockedTrackId === undefined ? {} : { lockedTrackId }),
+        ...(project === undefined ? {} : { project }),
+      }),
+    [lockedTrackId, ownerLockReason, project, selectedTrackName],
+  );
   const canEdit = (objectId = target.id): boolean => {
     try {
       currentVisualObjectEditProject(editorContext, project, objectId);
@@ -1148,7 +1203,6 @@ export function InspectorPanel({
         hasExpression={hasExpression}
         monitorLive={monitorDragValues !== undefined && key in monitorDragValues}
         diagnostic={
-          ownerLockReason ??
           transformReadOnly.get(key) ??
           editDiagnostic ??
           channelDiagnostic?.message
@@ -1408,14 +1462,21 @@ export function InspectorPanel({
               onOpenChange={(open) => setContextualSectionOpen('output-color', open)}
             >
               {outputColorControls ?? (
-                <div
-                  className="inspector-color-target-summary"
-                  data-color-target="output"
-                  aria-label="Output color target"
-                >
-                  <span dir="auto">{sequenceSummary.compositionName}</span>
-                  <strong dir="ltr">Output Grade</strong>
-                </div>
+                <InspectorColorReceiver
+                  targetKind="output"
+                  targetId={project?.rootCompositionId ?? 'output'}
+                  targetLabel={sequenceSummary.compositionName}
+                  {...(colorGrade === undefined ? {} : { value: colorGrade })}
+                  compareActive={colorCompareActive}
+                  scopesActive={colorScopesActive}
+                  {...(onToggleColorCompare === undefined
+                    ? {}
+                    : { onToggleCompare: onToggleColorCompare })}
+                  {...(onToggleColorScopes === undefined
+                    ? {}
+                    : { onToggleScopes: onToggleColorScopes })}
+                  {...(onColorGradeChange === undefined ? {} : { onChange: onColorGradeChange })}
+                />
               )}
             </SectionAccordion>
           )}
@@ -1460,18 +1521,49 @@ export function InspectorPanel({
           onOpenChange={(open) => setContextualSectionOpen('clip-color', open)}
         >
           {clipColorControls ?? outputColorControls ?? (
-            <div
-              className="inspector-color-target-summary"
-              data-color-target={contextualSelection.targetId}
-              aria-label="Selected color target"
-            >
-              <span dir="auto">{title}</span>
-              <strong dir="ltr">
-                {contextualSelection.targetKind === 'audio' ? 'Output Grade' : 'Clip Grade'}
-              </strong>
-            </div>
+            <InspectorColorReceiver
+              targetKind={contextualSelection.targetKind === 'audio' ? 'output' : 'clip'}
+              targetId={
+                contextualSelection.targetKind === 'audio'
+                  ? (project?.rootCompositionId ?? 'output')
+                  : contextualSelection.targetId
+              }
+              targetLabel={title}
+              {...(colorGrade === undefined ? {} : { value: colorGrade })}
+              compareActive={colorCompareActive}
+              scopesActive={colorScopesActive}
+              {...(onToggleColorCompare === undefined
+                ? {}
+                : { onToggleCompare: onToggleColorCompare })}
+              {...(onToggleColorScopes === undefined
+                ? {}
+                : { onToggleScopes: onToggleColorScopes })}
+              {...(onColorGradeChange === undefined ? {} : { onChange: onColorGradeChange })}
+            />
           )}
         </SectionAccordion>
+      )}
+      {!inspectorInactive && lockStrip.locked && (
+        <div
+          className="inspector-lock-strip"
+          role="status"
+          aria-live="polite"
+          data-testid="inspector-lock-strip"
+        >
+          <span className="inspector-lock-strip-message" dir="auto">
+            {lockStrip.message}
+          </span>
+          {onUnlockTrack !== undefined && lockStrip.trackId !== undefined && (
+            <button
+              type="button"
+              className="inspector-lock-unlock-btn"
+              aria-label={lockStrip.unlockLabel}
+              onClick={() => onUnlockTrack(lockStrip.trackId!)}
+            >
+              Unlock
+            </button>
+          )}
+        </div>
       )}
       {onMakeSampleTitleEditable !== undefined && (
         <div className="inspector-missing-source" role="status">
@@ -1629,63 +1721,96 @@ export function InspectorPanel({
         </section>
       )}
 
-      {!inspectorInactive && tab === 'visual' && target.kind === 'image' && (
-        <section className="inspector-section" aria-label="Crop">
-          <h3>Crop</h3>
-          {(['left', 'top', 'right', 'bottom'] as const).map((edge) => (
-            <div key={edge} className="inspector-grid-row-plain">
-              <label htmlFor={`crop-${edge}`}>{edge}</label>
-              <CropPropertyControl
-                objectId={target.id}
-                edge={edge}
-                value={target.transform.crop[edge]}
-                crop={target.transform.crop}
-                onDispatch={onDispatch}
-              />
-            </div>
-          ))}
-        </section>
-      )}
-
-      {!inspectorInactive && tab === 'visual' && onCreateAdjustmentLayer !== undefined && (
-        <section className="inspector-section" aria-label="Adjustment layer">
-          <h3>Adjustment layer</h3>
-          <button
-            type="button"
-            className="icon-button icon-button-labeled inspector-create-adjustment"
-            aria-label="Create Adjust layer for selected media"
-            title="Create a separate Adjust layer targeting this media"
-            onClick={onCreateAdjustmentLayer}
+      {!inspectorInactive &&
+        (useContextualShell ? shellMode === 'edit' : tab === 'visual') &&
+        (target.kind === 'image' || (useContextualShell && onToggleMonitorCrop !== undefined)) && (
+          <SectionAccordion
+            title="Crop & fill"
+            anchorId="inspector-crop-fill"
+            open={useContextualShell ? contextualOpen['crop-fill'] : true}
+            onOpenChange={(open) => setContextualSectionOpen('crop-fill', open)}
           >
-            <SlidersIcon />
-            Add Adjust
-          </button>
-        </section>
-      )}
+            {onToggleMonitorCrop !== undefined && (
+              <div className="inspector-media-fit-actions">
+                <button
+                  type="button"
+                  className="inspector-animation-action"
+                  aria-pressed={monitorCropActive}
+                  aria-label="Toggle Monitor crop mode"
+                  onClick={onToggleMonitorCrop}
+                >
+                  {monitorCropActive ? 'Done Cropping' : 'Crop in Monitor'}
+                </button>
+              </div>
+            )}
+            {(['left', 'top', 'right', 'bottom'] as const).map((edge) => (
+              <div key={edge} className="inspector-grid-row-plain">
+                <label htmlFor={`crop-${edge}`}>{edge}</label>
+                <CropPropertyControl
+                  objectId={target.id}
+                  edge={edge}
+                  value={target.transform.crop[edge]}
+                  crop={target.transform.crop}
+                  onDispatch={onDispatch}
+                />
+              </div>
+            ))}
+          </SectionAccordion>
+        )}
 
-      {!inspectorInactive && tab === 'adjust' && adjustmentLayer !== undefined && (
-        <AdjustmentLayerSection
-          object={target}
-          adjustment={adjustmentLayer}
-          playheadUs={timeUs}
-          {...(project === undefined ? {} : { project })}
-          {...(onAdjustmentTargetChange === undefined
-            ? {}
-            : { onTargetChange: onAdjustmentTargetChange })}
-          onDispatch={onDispatch}
-        />
-      )}
+      {!inspectorInactive &&
+        (useContextualShell ? shellMode === 'edit' : tab === 'visual') &&
+        (onNavigateCreateAdjustment !== undefined ||
+          (!useContextualShell && onCreateAdjustmentLayer !== undefined)) && (
+          <section className="inspector-section" aria-label="Adjustment layer">
+            <h3>Adjustment layer</h3>
+            <button
+              type="button"
+              className="icon-button icon-button-labeled inspector-create-adjustment"
+              aria-label={
+                onNavigateCreateAdjustment !== undefined
+                  ? 'Open Adjustment layer destination'
+                  : 'Create Adjust layer for selected media'
+              }
+              title={
+                onNavigateCreateAdjustment !== undefined
+                  ? 'Navigate to Timeline/Enhance to create an Adjustment layer'
+                  : 'Create a separate Adjust layer targeting this media'
+              }
+              onClick={onNavigateCreateAdjustment ?? onCreateAdjustmentLayer}
+            >
+              <SlidersIcon />
+              {onNavigateCreateAdjustment !== undefined ? 'Add Adjust in Enhance' : 'Add Adjust'}
+            </button>
+          </section>
+        )}
 
-      {!inspectorInactive && tab === 'effects' && (
-        <EffectsSection
-          object={target}
-          {...(project === undefined ? {} : { project })}
-          open={effectsOpen}
-          onToggle={() => setEffectsOpen((v) => !v)}
-          playheadUs={timeUs}
-          onDispatch={onDispatch}
-        />
-      )}
+      {!inspectorInactive &&
+        (useContextualShell ? shellMode === 'edit' : tab === 'adjust') &&
+        adjustmentLayer !== undefined && (
+          <AdjustmentLayerSection
+            object={target}
+            adjustment={adjustmentLayer}
+            playheadUs={timeUs}
+            {...(project === undefined ? {} : { project })}
+            {...(onAdjustmentTargetChange === undefined
+              ? {}
+              : { onTargetChange: onAdjustmentTargetChange })}
+            onDispatch={onDispatch}
+          />
+        )}
+
+      {!inspectorInactive &&
+        (useContextualShell ? shellMode === 'edit' && !idle : tab === 'effects') && (
+          <EffectsSection
+            object={target}
+            {...(project === undefined ? {} : { project })}
+            open={effectsOpen}
+            onToggle={() => setEffectsOpen((v) => !v)}
+            playheadUs={timeUs}
+            onDispatch={onDispatch}
+          />
+        )}
 
       {!inspectorInactive &&
         tab === 'mask' &&
@@ -1731,7 +1856,7 @@ export function InspectorPanel({
         )}
 
       {!inspectorInactive &&
-        tab === 'audio' &&
+        (useContextualShell ? shellMode === 'edit' && clipAudio !== undefined : tab === 'audio') &&
         (clipAudio !== undefined && selectedClipId !== undefined ? (
           <AudioSection
             savedAudioWaveform={savedAudioWaveform}
@@ -1741,24 +1866,28 @@ export function InspectorPanel({
             clip={clipAudio}
             dispatch={dispatchAudio}
             playheadUs={timeUs}
+            {...(selectedTrackName === undefined ? {} : { trackId: selectedTrackName })}
+            {...(clipAudioDsp === undefined ? {} : { dspItems: clipAudioDsp })}
+            {...(onOpenMixerRoute === undefined ? {} : { onOpenMixerRoute })}
             {...(project === undefined ? {} : { project, onProjectDispatch: onDispatch })}
           />
         ) : (
           <p className="empty-hint">Select a clip</p>
         ))}
 
-      {!inspectorInactive && tab === 'speed' && (
-        <SpeedSection
-          key={selectedClipId}
-          open={speedOpen}
-          onToggle={() => setSpeedOpen((value) => !value)}
-          clipId={selectedClipId ?? 'none'}
-          speed={clipSpeed ?? { rate: 1, supportsReverse: false }}
-          {...(clipSpeed === undefined || selectedClipId === undefined
-            ? {}
-            : { onChange: onSpeedChange })}
-        />
-      )}
+      {!inspectorInactive &&
+        (useContextualShell ? shellMode === 'edit' && clipSpeed !== undefined : tab === 'speed') && (
+          <SpeedSection
+            key={selectedClipId}
+            open={speedOpen}
+            onToggle={() => setSpeedOpen((value) => !value)}
+            clipId={selectedClipId ?? 'none'}
+            speed={clipSpeed ?? { rate: 1, supportsReverse: false }}
+            {...(clipSpeed === undefined || selectedClipId === undefined
+              ? {}
+              : { onChange: onSpeedChange })}
+          />
+        )}
     </PanelShell>
   );
 }
@@ -2940,6 +3069,9 @@ function AudioSection({
   playheadUs,
   project,
   onProjectDispatch,
+  trackId,
+  dspItems,
+  onOpenMixerRoute,
 }: {
   readonly savedAudioWaveform?: React.ReactNode;
   readonly open: boolean;
@@ -2957,7 +3089,17 @@ function AudioSection({
   readonly playheadUs: number;
   readonly project?: Pick<JoyProjectV1, 'propertyAnimations'>;
   readonly onProjectDispatch?: (transaction: VisualObjectTransaction) => void;
+  readonly trackId?: string;
+  readonly dspItems?: readonly ClipAudioDspDescriptor[];
+  readonly onOpenMixerRoute?: (intent: MixerRouteIntent) => void;
 }) {
+  const audioSummary = buildClipAudioReceiverSummary({
+    clipId,
+    ...(trackId === undefined ? {} : { trackId }),
+    ...(clip.fadeInUs === undefined ? {} : { fadeInUs: clip.fadeInUs }),
+    ...(clip.fadeOutUs === undefined ? {} : { fadeOutUs: clip.fadeOutUs }),
+    ...(dspItems === undefined ? {} : { dspItems }),
+  });
   const keyframe = (propertyId: 'gain' | 'pan' | 'mute', value: number | boolean) => {
     if (project === undefined || onProjectDispatch === undefined) return {};
     const binding = audioClipPropertyBinding(clipId, propertyId);
@@ -3025,6 +3167,74 @@ function AudioSection({
               {clip.mute ? 'Muted' : 'On'}
             </button>
           </PropertyRow>
+          <PropertyRow layout="grid" label="Solo">
+            <button
+              type="button"
+              className="icon-button icon-button-labeled"
+              aria-pressed={clip.solo}
+              onClick={() =>
+                dispatch(
+                  { type: 'audioClip.setSolo', payload: { clipId, solo: !clip.solo } },
+                  `Solo ${clipId}`,
+                )
+              }
+            >
+              {clip.solo ? 'Soloed' : 'Off'}
+            </button>
+          </PropertyRow>
+          <div className="inspector-triplet-row" role="group" aria-label="Clip fades and DSP">
+            <div className="inspector-black-stat">
+              <span>Fade In</span>
+              <strong dir="ltr">
+                <bdi>{audioSummary.fadeInSec.toFixed(2)}s</bdi>
+              </strong>
+            </div>
+            <div className="inspector-black-stat">
+              <span>Fade Out</span>
+              <strong dir="ltr">
+                <bdi>{audioSummary.fadeOutSec.toFixed(2)}s</bdi>
+              </strong>
+            </div>
+            <div className="inspector-black-stat">
+              <span>Clip DSP</span>
+              <strong dir="ltr" data-active-dsp={audioSummary.activeDspCount > 0 ? 'true' : 'false'}>
+                {audioSummary.activeDspCount > 0 ? `${audioSummary.activeDspCount} Active` : 'Off'}
+              </strong>
+            </div>
+          </div>
+          {audioSummary.dspItems.length > 0 && (
+            <ul className="inspector-audio-dsp-list" aria-label="Clip audio DSP">
+              {audioSummary.dspItems.map((item) => (
+                <li
+                  key={item.id}
+                  data-dsp-id={item.id}
+                  data-dsp-available={item.available ? 'true' : 'false'}
+                  data-dsp-active={item.isActiveProcessing ? 'true' : 'false'}
+                >
+                  <span>{item.label}</span>
+                  <span>{item.statusText}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+          {onOpenMixerRoute !== undefined && (
+            <div className="inspector-mixer-routes" role="group" aria-label="Mixer routes">
+              <button
+                type="button"
+                className="inspector-animation-action"
+                onClick={() => onOpenMixerRoute(createMixerRouteIntent('track-mixer', trackId))}
+              >
+                Track Mixer
+              </button>
+              <button
+                type="button"
+                className="inspector-animation-action"
+                onClick={() => onOpenMixerRoute(createMixerRouteIntent('master-mixer'))}
+              >
+                Master Mixer
+              </button>
+            </div>
+          )}
         </>
       )}
     </section>

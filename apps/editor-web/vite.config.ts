@@ -89,12 +89,19 @@ function editorChunk(id: string): string | undefined {
   if (/\/apps\/editor-web\/src\/export-(history|final-verification)\.ts$/.test(moduleId)) {
     return 'joy-export-history';
   }
+  if (
+    moduleId.endsWith('/apps/editor-web/src/ExportDialog.tsx') ||
+    /\/apps\/editor-web\/src\/export-(draft|delivery-capabilities|range-authority|entry-router)\.ts$/.test(moduleId)
+  ) {
+    return 'joy-export-dialog';
+  }
 
   // Keep the large Dockview panel implementations out of the application
   // bootstrap. They are still eagerly available to the shell, but their code
   // is fetched as one independently cacheable panel bundle instead of pushing
   // the entry chunk over the release budget whenever a panel grows.
   // Joy Code grew past the shared budget on its own (T-B06, T-B07, T-C05), so it has its own chunk.
+  if (moduleId.includes('/apps/editor-web/src/joy-agent/ui/')) return 'joy-agent-ui';
   if (moduleId.includes('/apps/editor-web/src/AgentPanel')) return 'joy-panels-agent';
   if (moduleId.includes('/apps/editor-web/src/WorkflowsPanel')) return 'joy-panels-workflows';
   if (

@@ -943,6 +943,7 @@ import {
   transitionsWithoutMissingClips,
   type MissingExportClip,
 } from './export-missing-media.js';
+import { ExportDialog } from './ExportDialog.js';
 import { MissingExportDialog } from './MissingExportDialog.js';
 import { createDesktopGenerationHost } from './joy-agent/desktop-generation-host.js';
 import { createDesktopStockHost, type VerifiedStockAsset } from './joy-agent/desktop-stock-host.js';
@@ -3288,6 +3289,7 @@ function EditorWorkspace({
     return () => transcriptionControllerRef.current?.abort();
   }, [projectId]);
   const [exporting, setExporting] = useState(false);
+  const [exportDialogOpen, setExportDialogOpen] = useState(false);
   const [normalizeExportLoudness, setNormalizeExportLoudness] = useState(false);
   const [exportVideoFormat, setExportVideoFormat] = useState<'h264' | 'hevc' | 'vp9'>('h264');
   const [exportFrameRateChoice, setExportFrameRateChoice] = useState<'preset' | 'project' | 'ntsc'>(
@@ -12147,7 +12149,7 @@ function EditorWorkspace({
           void exportEditableProject();
           break;
         case 'file.export':
-          startRequestedExport();
+          if (!exporting) setExportDialogOpen(true);
           break;
         case 'edit.undo':
           undo();
@@ -15740,7 +15742,7 @@ function EditorWorkspace({
                 type="button"
                 className="header-export-btn"
                 onClick={() => {
-                  if (!exporting) startRequestedExport();
+                  if (!exporting) setExportDialogOpen(true);
                 }}
                 aria-disabled={exporting}
                 aria-label={
@@ -16208,6 +16210,56 @@ function EditorWorkspace({
                 }
               }}
               onNotice={showToast}
+            />
+          )}
+          {exportDialogOpen && (
+            <ExportDialog
+              open={exportDialogOpen}
+              busy={exporting}
+              stage={(() => {
+                const rootComp =
+                  session.timelineProject.compositions[session.timelineProject.rootCompositionId];
+                const clipEnds = (rootComp?.tracks ?? []).flatMap((track) =>
+                  track.clips.map((clip) => clip.startUs + clip.durationUs),
+                );
+                return {
+                  projectId: session.visualProject.id,
+                  projectTitle: session.visualProject.title,
+                  rootCompositionId: session.timelineProject.rootCompositionId,
+                  projectRevision: session.projectRevisionId,
+                  historyCursorSequence: session.historyCursorSequence,
+                  canvas: exportCanvas,
+                  sequenceFrameRate: rootComp?.frameRate ?? { num: 30, den: 1 },
+                  sequenceDurationUs: Math.max(1_000_000, ...clipEnds),
+                  defaultPresetId: exportPreset,
+                  playheadTimeUs: Math.max(0, Math.round(state.playheadUs)),
+                };
+              })()}
+              capabilities={{ codecVerifierAvailable }}
+              defaults={{
+                targetKind: 'mp4',
+                presetId: exportPreset,
+                videoCodec: exportVideoFormat,
+                frameRateChoice: exportFrameRateChoice,
+                rangeMode: exportSelectedRanges
+                  ? 'selected'
+                  : exportMarkedRange
+                    ? 'in-out'
+                    : 'full',
+                audioNormalization: normalizeExportLoudness ? 'ebu-r128' : 'off',
+              }}
+              onCancel={() => setExportDialogOpen(false)}
+              onApprove={async (approval) => {
+                setExportMarkedRange(approval.rangeMode === 'in-out');
+                setExportSelectedRanges(approval.rangeMode === 'selected');
+                setExportDialogOpen(false);
+                if (approval.targetKind === 'still-png') {
+                  void handleStillExport();
+                } else {
+                  void startRequestedExport();
+                }
+                return { ok: true };
+              }}
             />
           )}
           {missingExportPrompt !== undefined && (

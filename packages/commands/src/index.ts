@@ -123,6 +123,14 @@ export {
   type TrimMediaAssets,
 } from './media-trim.js';
 export {
+  evaluateSpeedCurveDowngrade,
+  roundTripSpeedCurveBundle,
+  verifySpeedCurveHistoricalRestore,
+  type HistoricalRestoreVerification,
+  type SpeedCurveDowngradeDecision,
+  type SpeedCurveRoundTripResult,
+} from './speed-curve-persistence.js';
+export {
   assessAuthoredCurveCoherence,
   planCurveAssetReplacement,
   planCurveDirectionChange,

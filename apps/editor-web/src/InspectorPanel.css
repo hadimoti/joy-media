@@ -601,6 +601,140 @@
   font-size: var(--joy-type-xs);
 }
 
+/* ---- 4B-11 One Verified Contextual Lock Strip ---- */
+
+.inspector-lock-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: 0.4rem 0.55rem;
+  border: 1px solid var(--joy-border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--joy-bg-input, #000000);
+  color: var(--joy-text);
+  font-size: var(--joy-type-xs);
+}
+
+.inspector-lock-strip-message {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.inspector-lock-unlock-btn {
+  flex: none;
+  height: var(--insp-btn);
+  padding: 0 0.5rem;
+  border: 1px solid var(--joy-border-strong);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--joy-text);
+  font-size: var(--joy-type-xs);
+  cursor: pointer;
+}
+
+.inspector-lock-unlock-btn:focus-visible:not([data-joy-pointer-focus]) {
+  outline: 1.5px solid var(--joy-accent);
+  outline-offset: 1px;
+}
+
+/* ---- 4B-07 Complete Color Receiver & Non-Wrapping Utility Row ---- */
+
+.inspector-color-utility-row {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.25rem;
+  border: 1px solid var(--joy-border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--joy-bg-input, #000000);
+  white-space: nowrap;
+  overflow-x: auto;
+}
+
+.inspector-color-target-pill {
+  flex: none;
+  padding: 0.15rem 0.4rem;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.12);
+  color: var(--joy-text);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.inspector-color-util-btn {
+  flex: none;
+  height: 1.5rem;
+  padding: 0 0.4rem;
+  border: 1px solid transparent;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--joy-text-secondary);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.inspector-color-util-btn[aria-pressed='true'],
+.inspector-color-util-btn[aria-selected='true'] {
+  border-color: var(--joy-border-strong);
+  color: var(--joy-text);
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.inspector-color-util-btn:focus-visible:not([data-joy-pointer-focus]) {
+  outline: 1.5px solid var(--joy-accent);
+  outline-offset: 1px;
+}
+
+.inspector-color-primary-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.inspector-color-slider-row {
+  display: grid;
+  grid-template-columns: 5.5rem minmax(0, 1fr) 3.75rem;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: var(--joy-type-xs);
+  color: var(--joy-text-secondary);
+}
+
+.inspector-color-channel-pills {
+  display: flex;
+  gap: 0.25rem;
+  margin-bottom: 0.35rem;
+}
+
+/* ---- 4B-09 Clip Audio DSP & Mixer Routes ---- */
+
+.inspector-audio-dsp-list {
+  list-style: none;
+  margin: 0;
+  padding: 0.25rem 0.4rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  border: 1px solid var(--joy-border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--joy-bg-input, #000000);
+  font-size: var(--joy-type-xs);
+}
+
+.inspector-audio-dsp-list > li {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.inspector-mixer-routes {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-1);
+}
+
 /* ---- Rows that are not numeric properties (Crop, effect switches, selects, colours) ---- */
 
 .inspector-grid-row-plain {

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import './JoyCodeHeader.css';
 
 export const JOY_CODE_HEADER_HEIGHT_PX = 34 as const;
@@ -45,9 +45,12 @@ export interface JoyCodeHeaderProps {
   readonly onNewConversation: (preserved: JoyCodeHeaderContextPreservation) => void;
   readonly onToggleHistory: () => void;
   readonly onToggleStudioTools: () => void;
-  readonly onOpenSettings: () => void;
+  readonly onOpenSettings?: (() => void) | undefined;
   readonly historyOpen?: boolean | undefined;
   readonly studioToolsOpen?: boolean | undefined;
+  readonly newConversationAriaLabel?: string | undefined;
+  readonly newConversationDisabled?: boolean | undefined;
+  readonly settingsSlot?: ReactNode | undefined;
 }
 
 export function JoyCodeHeader({
@@ -62,6 +65,9 @@ export function JoyCodeHeader({
   onOpenSettings,
   historyOpen = false,
   studioToolsOpen = false,
+  newConversationAriaLabel = 'New conversation',
+  newConversationDisabled = false,
+  settingsSlot,
 }: JoyCodeHeaderProps) {
   const [editing, setEditing] = useState(false);
   const [draftTitle, setDraftTitle] = useState(title);
@@ -150,8 +156,9 @@ export function JoyCodeHeader({
           type="button"
           className="joy-code-header-icon-btn"
           data-header-action="new-conversation"
-          aria-label="New conversation"
-          title="New conversation"
+          aria-label={newConversationAriaLabel}
+          title={newConversationAriaLabel}
+          disabled={newConversationDisabled}
           onClick={() =>
             onNewConversation(
               Object.freeze({
@@ -201,24 +208,28 @@ export function JoyCodeHeader({
           </svg>
         </button>
 
-        <button
-          type="button"
-          className="joy-code-header-icon-btn"
-          data-header-action="settings"
-          aria-label="Joy Code settings"
-          title="Joy Code settings"
-          onClick={onOpenSettings}
-        >
-          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-            <circle cx="8" cy="8" r="2.4" stroke="currentColor" strokeWidth="1.4" />
-            <path
-              d="M8 2.2V3.8M8 12.2V13.8M2.2 8H3.8M12.2 8H13.8M3.9 3.9L5 5M11 11L12.1 12.1M12.1 3.9L11 5M5 11L3.9 12.1"
-              stroke="currentColor"
-              strokeWidth="1.3"
-              strokeLinecap="round"
-            />
-          </svg>
-        </button>
+        {settingsSlot !== undefined ? (
+          settingsSlot
+        ) : onOpenSettings !== undefined ? (
+          <button
+            type="button"
+            className="joy-code-header-icon-btn"
+            data-header-action="settings"
+            aria-label="Joy Code settings"
+            title="Joy Code settings"
+            onClick={onOpenSettings}
+          >
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <circle cx="8" cy="8" r="2.4" stroke="currentColor" strokeWidth="1.4" />
+              <path
+                d="M8 2.2V3.8M8 12.2V13.8M2.2 8H3.8M12.2 8H13.8M3.9 3.9L5 5M11 11L12.1 12.1M12.1 3.9L11 5M5 11L3.9 12.1"
+                stroke="currentColor"
+                strokeWidth="1.3"
+                strokeLinecap="round"
+              />
+            </svg>
+          </button>
+        ) : null}
       </div>
     </header>
   );

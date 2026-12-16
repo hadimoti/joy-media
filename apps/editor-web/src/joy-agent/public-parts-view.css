@@ -1,0 +1,155 @@
+/* 6D-04: Clean inline public parts conversation rhythm (no sticky footer or speaker headers). */
+.joy-public-conversation {
+  display: flex;
+  flex-direction: column;
+  gap: 0.625rem;
+  overflow-y: auto;
+  min-height: 0;
+  padding: 0.5rem 0.625rem;
+  font-size: 0.75rem;
+  line-height: 1.45;
+}
+
+.joy-public-turn {
+  display: flex;
+  flex-direction: column;
+  gap: 0.375rem;
+  max-width: 100%;
+}
+
+.joy-public-turn--user {
+  align-items: flex-end;
+}
+
+.joy-public-turn--assistant {
+  align-items: flex-start;
+}
+
+.joy-public-user-bubble {
+  max-width: 86%;
+  padding: 0.4375rem 0.625rem;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 8px;
+  background: var(--joy-bg-input, #000000);
+  color: var(--joy-text, #f4f4f5);
+  word-break: break-word;
+}
+
+.joy-public-assistant-prose {
+  max-width: 100%;
+  color: var(--joy-text, #f4f4f5);
+  word-break: break-word;
+}
+
+.joy-public-accordion {
+  width: 100%;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 6px;
+  background: var(--joy-bg-input, #000000);
+}
+
+.joy-public-accordion-row {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+}
+
+.joy-public-accordion-trigger {
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.3125rem 0.5rem;
+  border: 0;
+  background: transparent;
+  color: var(--joy-text-secondary, #a1a1aa);
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.joy-public-accordion-trigger:hover {
+  color: var(--joy-text, #f4f4f5);
+}
+
+.joy-public-accordion-trigger:focus-visible:not([data-joy-pointer-focus]),
+.joy-public-inline-undo:focus-visible:not([data-joy-pointer-focus]) {
+  outline: 1px solid var(--joy-accent, #e7be5d);
+  outline-offset: -1px;
+}
+
+.joy-public-inline-undo {
+  flex: 0 0 auto;
+  padding: 0.1875rem 0.4375rem;
+  margin-inline-end: 0.375rem;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 4px;
+  background: var(--joy-bg-input, #000000);
+  color: var(--joy-text-secondary, #d4d4d8);
+  font: inherit;
+  cursor: pointer;
+}
+
+.joy-public-accordion-body {
+  padding: 0.375rem 0.5rem 0.5rem;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  color: var(--joy-text-secondary, #a1a1aa);
+}
+
+.joy-public-tool-list {
+  list-style: none;
+  margin: 0;
+  padding: 0.375rem 0.5rem;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.joy-public-tool-item {
+  display: flex;
+  flex-direction: column;
+  gap: 0.125rem;
+}
+
+.joy-public-tool-label {
+  color: var(--joy-text, #f4f4f5);
+  font-weight: 500;
+}
+
+.joy-public-tool-detail {
+  color: var(--joy-text-secondary, #a1a1aa);
+}
+
+.joy-public-tool-error,
+.joy-public-turn-error {
+  padding: 0.375rem 0.5rem;
+  border: 1px solid rgba(239, 68, 68, 0.4);
+  border-radius: 6px;
+  background: var(--joy-bg-input, #000000);
+  color: #fca5a5;
+}
+
+.joy-public-live-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  padding: 0.25rem 0.5rem;
+  border: 1px solid rgba(231, 190, 93, 0.32);
+  border-radius: 6px;
+  background: var(--joy-bg-input, #000000);
+  color: var(--joy-text, #f4f4f5);
+}
+
+.joy-public-live-dot {
+  width: 0.375rem;
+  height: 0.375rem;
+  border-radius: 999px;
+  background: var(--joy-accent, #e7be5d);
+}
+
+.joy-public-elapsed {
+  color: var(--joy-text-secondary, #a1a1aa);
+  font-variant-numeric: tabular-nums;
+}

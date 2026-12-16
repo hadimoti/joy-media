@@ -1,0 +1,118 @@
+/* Solid-black Searchable History Popover (6D-02 — Rules 1-6).
+ * Every :focus-visible selector includes :not([data-joy-pointer-focus]) for 7A-09 compliance.
+ */
+
+.joy-history-popover {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  box-sizing: border-box;
+  width: 100%;
+  max-height: 360px;
+  padding: 10px;
+  border: 1px solid var(--joy-border-strong, rgba(255, 255, 255, 0.16));
+  border-radius: var(--radius-md, 8px);
+  background: var(--joy-bg-dropdown, #000000);
+  color: var(--joy-text, #f4f4f5);
+  overflow-y: auto;
+}
+
+.joy-history-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.joy-history-search {
+  flex: 1 1 auto;
+  box-sizing: border-box;
+  min-width: 0;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--joy-border-strong, rgba(255, 255, 255, 0.16));
+  border-radius: var(--radius-sm, 6px);
+  background: var(--joy-bg-input, #000000);
+  color: var(--joy-text, #f4f4f5);
+  font-size: var(--joy-type-xs, 11px);
+  outline: none;
+}
+
+.joy-history-search:focus-visible:not([data-joy-pointer-focus]) {
+  outline: 2px solid var(--joy-accent, #e7be5d);
+  outline-offset: -1px;
+}
+
+.joy-history-toggle-btn,
+.joy-history-row-btn {
+  min-height: 26px;
+  padding: 0 8px;
+  border: 1px solid var(--joy-border, rgba(255, 255, 255, 0.12));
+  border-radius: var(--radius-sm, 6px);
+  background: var(--joy-bg-input, #000000);
+  color: var(--joy-text-secondary, rgba(255, 255, 255, 0.8));
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.joy-history-toggle-btn[aria-pressed='true'] {
+  border-color: var(--joy-accent, #e7be5d);
+  color: var(--joy-accent, #e7be5d);
+}
+
+.joy-history-toggle-btn:focus-visible:not([data-joy-pointer-focus]),
+.joy-history-row-btn:focus-visible:not([data-joy-pointer-focus]),
+.joy-history-select-btn:focus-visible:not([data-joy-pointer-focus]) {
+  outline: 2px solid var(--joy-accent, #e7be5d);
+  outline-offset: -1px;
+}
+
+.joy-history-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.joy-history-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 4px 6px;
+  border: 1px solid var(--joy-border, rgba(255, 255, 255, 0.08));
+  border-radius: var(--radius-sm, 6px);
+  background: var(--joy-bg-input, #000000);
+}
+
+.joy-history-row[data-active='true'] {
+  border-color: var(--joy-accent, #e7be5d);
+}
+
+.joy-history-select-btn {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 2px 4px;
+  border: 0;
+  background: transparent;
+  color: var(--joy-text, #f4f4f5);
+  font-size: 11px;
+  text-align: start;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+.joy-history-row-actions {
+  display: flex;
+  flex: none;
+  gap: 4px;
+}
+
+.joy-history-diagnostics-box {
+  padding: 8px;
+  border: 1px solid var(--joy-border, rgba(255, 255, 255, 0.12));
+  border-radius: var(--radius-sm, 6px);
+  background: var(--joy-bg-input, #000000);
+  color: var(--joy-text-secondary, rgba(255, 255, 255, 0.78));
+  font-size: 11px;
+}

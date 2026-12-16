@@ -1,5 +1,15 @@
 import { decodeFilmstripFrames } from './timeline-filmstrip-decoder.js';
 import type { FilmstripResponse } from './timeline-filmstrip.worker.js';
+export {
+  VisibleFilmstripBatchScheduler,
+  filmstripCacheKey,
+  type FilmstripBatchRequest,
+  type FilmstripBitmapResource,
+  type FilmstripCacheIdentity,
+  type FilmstripDecodeFn,
+  type FilmstripTileCrop,
+  type FilmstripTilePriority,
+} from './timeline-filmstrip-scheduler.js';
 
 type Finish = (frames: ReadonlyMap<number, string> | undefined) => void;
 

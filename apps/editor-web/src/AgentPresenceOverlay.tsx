@@ -18,6 +18,7 @@ import {
   AGENT_PRESENCE_TIMING,
   ZERO_WIGGLE_TRANSFORM,
   computeArrivalWiggle,
+  createPresenceGeometryObserver,
   formatPresenceStatusLabel,
   interpolatePoint,
   prefersReducedMotion,
@@ -595,25 +596,33 @@ export function AgentPresenceOverlay({
       }
     };
 
-    // Sample after Dockview finishes reparenting, never midway through a React commit.
-    let frame: number | undefined;
-    const unsubscribe =
-      state.status === 'active' && state.targetSurface === 'timeline'
-        ? subscribeTimeline?.(() => {
-            if (frame === undefined)
-              frame = window.requestAnimationFrame(() => {
-                frame = undefined;
-                resample();
-              });
-          })
-        : undefined;
-    window.addEventListener('resize', resample, { passive: true });
-    window.addEventListener('scroll', resample, { capture: true, passive: true });
+    // 6E-03: Coalesce splitter/dock resize, DOM mutations, scroll, DPI, and
+    // timeline updates into a single rAF resample and dispose cleanly on exit.
+    const root = resolveRoot();
+    const observer = createPresenceGeometryObserver({
+      root,
+      immediateWindowEvents: true,
+      onFrame: () => {
+        resample();
+        const latest = store.getState();
+        const active = latest.status === 'active';
+        const surface =
+          reducedMotionRef.current || !active ? 'composer' : (latest.targetSurface ?? 'composer');
+        const resolved = sampleSurface(resolveRoot(), surface);
+        observer.trackElement(resolved.verified ? resolved.element : null);
+      },
+      ...(state.status === 'active' && state.targetSurface === 'timeline' && subscribeTimeline
+        ? { subscribeExternal: subscribeTimeline }
+        : {}),
+    });
+    const initialSurface =
+      reducedMotionRef.current || state.status !== 'active'
+        ? 'composer'
+        : (state.targetSurface ?? 'composer');
+    const initialAnchor = sampleSurface(root, initialSurface);
+    observer.trackElement(initialAnchor.verified ? initialAnchor.element : null);
     return () => {
-      window.removeEventListener('resize', resample);
-      unsubscribe?.();
-      if (frame !== undefined) window.cancelAnimationFrame(frame);
-      window.removeEventListener('scroll', resample, true);
+      observer.dispose();
     };
   }, [
     discardAnchor,

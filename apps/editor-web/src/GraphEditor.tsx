@@ -16,10 +16,15 @@ import type {
 import {
   findNextKeyframeUs,
   findPreviousKeyframeUs,
-  pasteKeyframesAtCanonicalPlayhead,
   projectCompositionFrameRate,
   snapUsToCanonicalFrame,
 } from './rational-keyframe-time.js';
+import {
+  boundedTimeToViewportX,
+  boundedViewportXToTime,
+  type BoundedTimelineViewport,
+} from '@joy-media/timeline-engine';
+import { frameIndexAtUs, frameStartUs } from '@joy-media/project-schema';
 import {
   compileVisualTransformAnimationEdit,
   isVisualTransformAnimationProperty,
@@ -36,7 +41,6 @@ import {
 } from './visual-object-edit-scope.js';
 import { JOY_COLORS } from './theme.js';
 import {
-  copyKeyframes,
   sampleCurve,
   sampleWrappedCurve,
   setKeyframe,
@@ -56,6 +60,74 @@ import {
 const LANE_WIDTH = 280;
 const GRAPH_HEIGHT = 120;
 
+export type KeyframePasteCollisionPolicy = 'overwrite' | 'keep-existing' | 'shift-one-frame';
+
+/**
+ * Copy ONLY the explicitly selected keyframe indices without grabbing unselected
+ * intermediate keyframes (5E.1-04). Preserves relative times, values, interpolation, and bezier handles.
+ */
+export function copySelectedKeyframes(
+  curve: AnimationCurveV1,
+  selectedIndices: readonly number[],
+): KeyframeClipboard | undefined {
+  const uniqueSorted = [...new Set(selectedIndices)]
+    .map((index) => curve.keyframes[index])
+    .filter((kf): kf is KeyframeV1 => kf !== undefined)
+    .sort((a, b) => a.timeUs - b.timeUs);
+  const first = uniqueSorted[0];
+  if (first === undefined) return undefined;
+  return {
+    relative: uniqueSorted.map((kf) => ({
+      timeUs: kf.timeUs - first.timeUs,
+      value: kf.value,
+      interpolation: kf.interpolation,
+      ...(kf.bezier === undefined ? {} : { bezier: { ...kf.bezier } }),
+    })),
+  };
+}
+
+/**
+ * Paste copied keyframes at the canonical playhead frame with an explicit collision policy (5E.1-04).
+ */
+export function pasteSelectedKeyframes(
+  curve: AnimationCurveV1,
+  clipboard: KeyframeClipboard,
+  playheadUs: number,
+  frameRate: Rational,
+  durationUs: number,
+  collisionPolicy: KeyframePasteCollisionPolicy = 'overwrite',
+): AnimationCurveV1 {
+  const baseTimeUs = snapUsToCanonicalFrame(playheadUs, frameRate, durationUs);
+  let next: AnimationCurveV1 = { keyframes: [...curve.keyframes] };
+  const occupied = new Set(next.keyframes.map((k) => k.timeUs));
+  for (const entry of clipboard.relative) {
+    let targetTimeUs = snapUsToCanonicalFrame(baseTimeUs + entry.timeUs, frameRate, durationUs);
+    if (occupied.has(targetTimeUs)) {
+      if (collisionPolicy === 'keep-existing') {
+        continue;
+      }
+      if (collisionPolicy === 'shift-one-frame') {
+        let frameIndex = frameIndexAtUs(targetTimeUs, frameRate);
+        while (occupied.has(targetTimeUs)) {
+          frameIndex += 1;
+          const shifted = frameStartUs(frameIndex, frameRate);
+          if (shifted > durationUs) break;
+          targetTimeUs = shifted;
+        }
+        if (occupied.has(targetTimeUs)) continue;
+      }
+    }
+    occupied.add(targetTimeUs);
+    next = setKeyframe(next, {
+      timeUs: targetTimeUs,
+      value: entry.value,
+      interpolation: entry.interpolation,
+      ...(entry.bezier === undefined ? {} : { bezier: { ...entry.bezier } }),
+    });
+  }
+  return next;
+}
+
 let graphClipboard: KeyframeClipboard | undefined;
 
 interface GraphEditorProps {
@@ -65,6 +137,9 @@ interface GraphEditorProps {
   readonly channel: AnimatablePropertyV1;
   readonly duration: number;
   readonly playheadUs: number;
+  /** Optional shared bounded timeline viewport so Graph & Timeline share exact scroll/zoom transform (5E.1-03). */
+  readonly sharedViewport?: BoundedTimelineViewport | undefined;
+  readonly pasteCollisionPolicy?: KeyframePasteCollisionPolicy | undefined;
   readonly onSeek: (timeUs: number) => void;
   readonly onDispatch: (transaction: VisualObjectTransaction) => void;
 }
@@ -175,6 +250,8 @@ export function GraphEditor({
   channel,
   duration,
   playheadUs,
+  sharedViewport,
+  pasteCollisionPolicy = 'overwrite',
   onSeek,
   onDispatch,
 }: GraphEditorProps) {
@@ -338,9 +415,16 @@ export function GraphEditor({
   const activeHandle = dragRef.current?.kind === 'handle' ? dragRef.current : undefined;
   const graphMin = activeHandle?.graphMin ?? metrics.min;
   const graphSpan = activeHandle?.graphSpan ?? metrics.span;
-  const x = (t: number) => (Math.max(0, Math.min(duration, t)) / duration) * LANE_WIDTH;
+  const laneWidth = sharedViewport !== undefined ? sharedViewport.viewportWidthPx : LANE_WIDTH;
+  const x = (t: number) =>
+    sharedViewport !== undefined
+      ? boundedTimeToViewportX(t, sharedViewport)
+      : (Math.max(0, Math.min(duration, t)) / duration) * LANE_WIDTH;
   const y = (v: number) => GRAPH_HEIGHT - 8 - ((v - graphMin) / graphSpan) * (GRAPH_HEIGHT - 16);
-  const fromX = (px: number) => (px / LANE_WIDTH) * duration;
+  const fromX = (px: number) =>
+    sharedViewport !== undefined
+      ? boundedViewportXToTime(px, sharedViewport)
+      : (px / LANE_WIDTH) * duration;
   const fromY = (py: number) =>
     graphMin + ((GRAPH_HEIGHT - 8 - py) / (GRAPH_HEIGHT - 16)) * graphSpan;
   // Wrapped angles jump numerically at 360/0. Separate those samples rather
@@ -372,26 +456,22 @@ export function GraphEditor({
 
   const copySelected = () => {
     if (selected.length === 0) return;
-    const times = selected
-      .map((index) => curve.keyframes[index]?.timeUs)
-      .filter((time): time is number => time !== undefined)
-      .sort((a, b) => a - b);
-    const startUs = times[0];
-    const endUs = times[times.length - 1];
-    if (startUs === undefined || endUs === undefined) return;
-    graphClipboard = copyKeyframes(curve, startUs, endUs);
+    const copied = copySelectedKeyframes(curve, selected);
+    if (copied === undefined) return;
+    graphClipboard = copied;
     setClipboardRevision((revision) => revision + 1);
   };
 
   const pasteAtPlayhead = () => {
     if (graphClipboard === undefined) return;
     replaceCurve(
-      pasteKeyframesAtCanonicalPlayhead(
+      pasteSelectedKeyframes(
         curve,
         graphClipboard,
         playheadUs,
         effectiveFrameRate,
         duration,
+        pasteCollisionPolicy,
       ),
       `Paste ${channel} keys`,
     );
@@ -402,7 +482,7 @@ export function GraphEditor({
     if (drag === null || !interaction.active) return;
     const rect = svgRef.current?.getBoundingClientRect();
     if (rect === undefined) return;
-    const localX = ((event.clientX - rect.left) / rect.width) * LANE_WIDTH;
+    const localX = ((event.clientX - rect.left) / rect.width) * laneWidth;
     const localY = ((event.clientY - rect.top) / rect.height) * GRAPH_HEIGHT;
     if (drag.kind === 'key') {
       const timeUs = snapUsToCanonicalFrame(fromX(localX), effectiveFrameRate, duration);
@@ -603,9 +683,10 @@ export function GraphEditor({
       </div>
       <svg
         ref={svgRef}
-        viewBox={`0 0 ${LANE_WIDTH} ${GRAPH_HEIGHT}`}
-        width={LANE_WIDTH}
+        viewBox={`0 0 ${laneWidth} ${GRAPH_HEIGHT}`}
+        width={laneWidth}
         height={GRAPH_HEIGHT}
+        data-shared-viewport={sharedViewport !== undefined ? 'true' : undefined}
         role="img"
         aria-label={`${channel} editable value graph`}
         tabIndex={0}

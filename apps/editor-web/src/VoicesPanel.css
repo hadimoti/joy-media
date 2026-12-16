@@ -1,0 +1,213 @@
+/* Compact Record & Generate Voices surface (1C.2-05). Scoped outside app.css. */
+
+.voices-panel {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  background: #151517;
+  color: #f4f4f5;
+}
+
+.voices-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-height: 34px;
+  padding: 4px 8px;
+}
+
+.voices-mode-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 6px;
+  background: #000000;
+}
+
+.voices-mode-btn {
+  height: 22px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: rgba(244, 244, 245, 0.68);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.voices-mode-btn.is-active {
+  background: rgba(255, 255, 255, 0.14);
+  color: #ffffff;
+}
+
+.voices-runtime-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.voices-status-badge {
+  font-size: 11px;
+  color: rgba(244, 244, 245, 0.78);
+  white-space: nowrap;
+}
+
+.voices-status-badge--ready {
+  color: #86efac;
+}
+
+.voices-status-badge--setup-required {
+  color: #fcd34d;
+}
+
+.voices-settings-link {
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 4px;
+  background: #000000;
+  color: #f4f4f5;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.voices-panel-viewport {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.voices-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.voices-field-row {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.voices-panel .joy-accessible-select,
+.voices-panel .joy-accessible-select-trigger {
+  width: 100%;
+  min-width: 0;
+  background: #000000;
+}
+
+.voices-script-input {
+  width: 100%;
+  min-width: 0;
+  min-height: 76px;
+  padding: 8px 10px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 6px;
+  background: #000000;
+  color: #f4f4f5;
+  font-size: 12px;
+  line-height: 1.45;
+  resize: vertical;
+  box-sizing: border-box;
+}
+
+.voices-consent-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11px;
+  color: rgba(244, 244, 245, 0.78);
+  cursor: pointer;
+}
+
+.voices-consent-checkbox {
+  appearance: none;
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  border-radius: 4px;
+  background: #000000;
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+}
+
+.voices-consent-checkbox:checked {
+  border-color: var(--joy-accent, #e9b949);
+  background: #000000;
+}
+
+.voices-consent-checkbox:checked::after {
+  content: '✓';
+  color: #ffffff;
+  font-size: 10px;
+  line-height: 1;
+}
+
+.voices-error-banner {
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid rgba(239, 68, 68, 0.45);
+  border-radius: 6px;
+  background: rgba(127, 29, 29, 0.28);
+  color: #fecaca;
+  font-size: 11px;
+}
+
+.voices-primary-btn {
+  width: 100%;
+  height: 30px;
+  border: 1px solid var(--joy-accent, #e9b949);
+  border-radius: 5px;
+  background: #000000;
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.voices-primary-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.voices-card-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.voices-group-label {
+  font-size: 11px;
+  font-weight: 500;
+  color: rgba(244, 244, 245, 0.64);
+}
+
+.voices-mode-btn:focus-visible:not([data-joy-pointer-focus]),
+.voices-settings-link:focus-visible:not([data-joy-pointer-focus]),
+.voices-script-input:focus-visible:not([data-joy-pointer-focus]),
+.voices-consent-checkbox:focus-visible:not([data-joy-pointer-focus]),
+.voices-primary-btn:focus-visible:not([data-joy-pointer-focus]) {
+  outline: 2px solid var(--joy-accent, #e9b949);
+  outline-offset: 1px;
+}
+
+@media (forced-colors: active) {
+  .voices-script-input,
+  .voices-consent-checkbox,
+  .voices-primary-btn,
+  .voices-settings-link {
+    border-color: CanvasText;
+  }
+}

@@ -328,6 +328,10 @@ export interface ProviderBroker {
     readonly fileId: string;
     readonly baseUrl?: string | undefined;
   }): Promise<BrokerResult<{ readonly downloadUrl: string }>>;
+  /** Explicitly invalidates private in-memory continuation for a replaced/revoked account (`6A-07`). */
+  invalidateAccountContinuation?(profileId: string): number;
+  /** Resets in-memory continuation state on restart (`6A-07`). */
+  resetContinuationOnRestart?(): void;
 }
 
 export interface BrokerCompletionStream {
@@ -1352,6 +1356,14 @@ export function createProviderBroker(deps: ProviderBrokerDeps): ProviderBroker {
       } catch (error) {
         return failureOf(error);
       }
+    },
+
+    invalidateAccountContinuation(profileId: string): number {
+      return continuation.invalidateAccount(profileId);
+    },
+
+    resetContinuationOnRestart(): void {
+      continuation.resetOnRestart();
     },
   };
 }

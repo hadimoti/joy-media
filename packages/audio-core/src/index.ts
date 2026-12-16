@@ -82,6 +82,13 @@ export {
   evaluateRetimeSourceBinding,
 } from './retime-source-binding.js';
 export type {
+  CompositionAudioMapEntry,
+  CompositionAudioSampleLookup,
+  TransportDecodeRequest,
+  TransportPlaybackStep,
+} from './retime-preview-transport.js';
+export { RetimePreviewTransportController } from './retime-preview-transport.js';
+export type {
   EncoderStageTransformDeclaration,
   PreparedRetimeContract,
   RetimeEncoderAdapterKind,

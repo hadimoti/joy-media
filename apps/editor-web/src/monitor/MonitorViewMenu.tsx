@@ -20,6 +20,7 @@ import {
 import {
   MONITOR_BACKGROUNDS,
   MONITOR_PREVIEW_ASPECTS,
+  DEFAULT_MONITOR_VIEW_OPTIONS,
   withMonitorBackground,
   withMonitorSwitch,
   withPreviewAspect,
@@ -29,6 +30,7 @@ import {
   type MonitorViewOptions,
   type MonitorViewSwitch,
 } from './monitor-view-options.js';
+import { previewQualityLabel, type PreviewQuality } from '../preview-quality.js';
 
 /** The id of the View popover, for `aria-controls`. */
 export const MONITOR_VIEW_POPOVER_ID = 'monitor-view-menu';
@@ -116,14 +118,60 @@ export function useMonitorViewOptions(
   return [options, setOptions];
 }
 
-/** The "View" menu of the Monitor bar: switches, background and the Preview overlay. */
+const QUALITY_OPTIONS: readonly PreviewQuality[] = ['auto', 'full', 'half', 'quarter'];
+
+export function describeMonitorViewNonDefaultState(
+  options: MonitorViewOptions,
+  previewQuality?: PreviewQuality,
+  proxyPlayback?: boolean,
+): readonly string[] {
+  const active: string[] = [];
+  if (options.titleSafe !== DEFAULT_MONITOR_VIEW_OPTIONS.titleSafe) active.push('Title safe');
+  if (options.actionSafe !== DEFAULT_MONITOR_VIEW_OPTIONS.actionSafe) active.push('Action safe');
+  if (options.grid !== DEFAULT_MONITOR_VIEW_OPTIONS.grid) active.push('Grid');
+  if (options.centreMarks !== DEFAULT_MONITOR_VIEW_OPTIONS.centreMarks) active.push('Centre marks');
+  if (options.rulers !== DEFAULT_MONITOR_VIEW_OPTIONS.rulers) active.push('Rulers');
+  if (options.canvasBorder !== DEFAULT_MONITOR_VIEW_OPTIONS.canvasBorder) active.push('Canvas border');
+  if (options.pixelGrid !== DEFAULT_MONITOR_VIEW_OPTIONS.pixelGrid) active.push('Pixel grid');
+  if (options.showPerformanceStats !== DEFAULT_MONITOR_VIEW_OPTIONS.showPerformanceStats) {
+    active.push('FPS');
+  }
+  if (options.background !== DEFAULT_MONITOR_VIEW_OPTIONS.background) {
+    active.push(`${BACKGROUND_LABELS[options.background]} bg`);
+  }
+  if (options.previewAspect !== DEFAULT_MONITOR_VIEW_OPTIONS.previewAspect) {
+    active.push(`${options.previewAspect} overlay`);
+  }
+  if (previewQuality !== undefined && previewQuality !== 'auto') {
+    active.push(`${previewQualityLabel(previewQuality)} quality`);
+  }
+  if (proxyPlayback === true) active.push('Proxy');
+  return active;
+}
+
+/** The "View" menu of the Monitor bar: switches, playback quality, background and preview overlay. */
 export function MonitorViewMenu({
   options,
   onChange,
+  previewQuality,
+  onPreviewQualityChange,
+  proxyPlayback,
 }: {
   readonly options: MonitorViewOptions;
   readonly onChange: (next: MonitorViewOptions) => void;
+  readonly previewQuality?: PreviewQuality;
+  readonly onPreviewQualityChange?: (next: PreviewQuality) => void;
+  readonly proxyPlayback?: boolean;
 }) {
+  const nonDefaultItems = describeMonitorViewNonDefaultState(
+    options,
+    previewQuality,
+    proxyPlayback,
+  );
+  const isModified = nonDefaultItems.length > 0;
+  const triggerTitle = isModified
+    ? `View (${nonDefaultItems.join(', ')}): safe areas, grid, rulers, playback and preview overlay`
+    : 'View: safe areas, grid, rulers, background and the preview overlay';
   // The View popup: outside click, Escape and one popup open at a time (OB-18).
   const menu = usePopup(POPUP_IDS.monitorView);
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -204,16 +252,19 @@ export function MonitorViewMenu({
         className="monitor-transport-btn monitor-view-trigger"
         ref={triggerRef}
         aria-label="View options for Program Monitor"
+        aria-description={isModified ? `Active view options: ${nonDefaultItems.join(', ')}` : undefined}
         aria-haspopup="dialog"
         aria-expanded={menu.open}
         aria-controls={MONITOR_VIEW_POPOVER_ID}
         aria-pressed={menu.open}
-        title="View: safe areas, grid, rulers, background and the preview overlay"
+        title={triggerTitle}
+        data-view-modified={isModified ? 'true' : 'false'}
         data-guide={menu.open ? undefined : 'View'}
         data-popup-trigger={POPUP_IDS.monitorView}
         onClick={(event) => menu.toggle(event.currentTarget)}
       >
         <MonitorViewIcon />
+        {isModified && <span className="monitor-view-indicator-dot" aria-hidden="true" />}
       </button>
       {menu.open &&
         createPortal(
@@ -262,6 +313,34 @@ export function MonitorViewMenu({
             <div className="monitor-view-group" role="group" aria-label="Performance">
               <span className="monitor-view-group-label">Performance</span>
               {(['showPerformanceStats'] as const).map(renderSwitch)}
+              {previewQuality !== undefined && onPreviewQualityChange !== undefined && (
+                <div
+                  className="monitor-view-quality-group"
+                  role="radiogroup"
+                  aria-label="Playback quality"
+                >
+                  {QUALITY_OPTIONS.map((quality) => (
+                    <button
+                      key={quality}
+                      type="button"
+                      role="radio"
+                      aria-checked={previewQuality === quality}
+                      className="monitor-view-choice"
+                      title={`Playback quality: ${previewQualityLabel(quality)}`}
+                      data-monitor-quality-option={quality}
+                      onClick={() => onPreviewQualityChange(quality)}
+                    >
+                      {previewQualityLabel(quality)}
+                    </button>
+                  ))}
+                </div>
+              )}
+              {proxyPlayback !== undefined && (
+                <div className="monitor-view-proxy-status" data-proxy-active={proxyPlayback ? 'true' : 'false'}>
+                  <span>Proxy playback</span>
+                  <strong>{proxyPlayback ? 'On (Canvas)' : 'Off'}</strong>
+                </div>
+              )}
             </div>
             <div
               className="monitor-view-group monitor-view-backgrounds"

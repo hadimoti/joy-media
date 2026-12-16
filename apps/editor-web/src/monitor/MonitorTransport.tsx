@@ -128,7 +128,12 @@ export function MonitorTransport({
       >
         <CropIcon />
       </button>
-      <MonitorViewMenu options={viewOptions} onChange={onViewOptionsChange} />
+      <MonitorViewMenu
+        options={viewOptions}
+        onChange={onViewOptionsChange}
+        previewQuality={previewQuality}
+        onPreviewQualityChange={setPreviewQuality}
+      />
       {viewOptions.showPerformanceStats && (
         <span
           className="monitor-performance-readout"

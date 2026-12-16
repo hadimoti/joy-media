@@ -3,6 +3,16 @@ import { frameIndexAtUs, frameStartUs, rational } from '@joy-media/project-schem
 import type { CommandTransaction, SpikeCommand, TransactionResult } from '@joy-media/commands';
 import { applyTransaction } from '@joy-media/commands';
 
+export {
+  MAX_BOUNDED_LANE_WIDTH_PX,
+  boundedTimeToViewportX,
+  boundedViewportXToTime,
+  createBoundedTimelineViewport,
+  rateAwareMaxPixelsPerSecond,
+  rebaseViewportPreservingAnchor,
+  switchTimelineTimeView,
+} from './bounded-viewport.js';
+export type { BoundedTimelineViewport, TimelineViewSyncState } from './bounded-viewport.js';
 export { exportOtioCuts, importOtioCuts } from './otio-cuts.js';
 export type { OtioCutIssue, OtioCutResult } from './otio-cuts.js';
 export {

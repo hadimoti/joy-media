@@ -74,7 +74,45 @@
 .monitor-transport-btn:focus-visible:not([data-joy-pointer-focus]),
 .monitor-time-btn:focus-visible:not([data-joy-pointer-focus]),
 .monitor-preview-control select:focus-visible:not([data-joy-pointer-focus]),
-.monitor-zoom-input:focus-visible:not([data-joy-pointer-focus]) {
+.monitor-zoom-input:focus-visible:not([data-joy-pointer-focus]),
+.monitor-view-menu button:focus-visible:not([data-joy-pointer-focus]) {
   outline: 1.5px solid var(--joy-accent, #ffffff);
   outline-offset: 1px;
+}
+
+/* 3B-06 Consolidated opaque solid-black View & Playback popover */
+.monitor-view-trigger {
+  position: relative;
+}
+
+.monitor-view-indicator-dot {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 5px;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--joy-accent, #ffffff);
+  pointer-events: none;
+}
+
+.monitor-view-menu {
+  background: var(--joy-bg-input, #000000);
+  border: 1px solid var(--joy-border-strong, rgba(255, 255, 255, 0.16));
+}
+
+.monitor-view-quality-group {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 2px;
+  width: 100%;
+}
+
+.monitor-view-proxy-status {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: var(--joy-type-xs, 12px);
+  color: var(--joy-text-secondary, #a1a1aa);
+  padding: 0.15rem 0.25rem;
 }
