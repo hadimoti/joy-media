@@ -10,7 +10,6 @@ import {
   type VideoClip,
 } from '@joy-media/project-schema';
 import { timelineEffectiveDurationUs } from './timeline-layout.js';
-import { playbackStartAtOrAfter, playbackTargetAfterClip } from './timeline-playback.js';
 import { timelinePlaybackTracks } from './timeline-track-family.js';
 import {
   isControlTimelineElement,
@@ -280,20 +279,81 @@ export function withFlattenedRootTimeline(
   };
 }
 
-function playbackTargetForProject(
+/**
+ * Total playable program end across all enabled, non-hidden tracks (visual
+ * video, HTML scenes, images, titles/overlays, and audio lanes), including
+ * Creative-only tracks. Runs the guarded leaf projection so an unsupported
+ * clipped time remap still throws `UnsupportedClippedTimeRemapError`.
+ */
+export function programPlaybackEndUs(
+  project: SpikeProject,
+  authority?: JoyProjectV1,
+): number {
+  const leaves = flattenRootTimelineVideoClips(project, undefined, authority);
+  let endUs = 0;
+  for (const leaf of leaves) {
+    if (leaf.isTrackHidden === true) continue;
+    endUs = Math.max(endUs, leaf.startUs + leaf.durationUs);
+  }
+  const root = project.compositions[project.rootCompositionId];
+  if (root !== undefined && authority !== undefined) {
+    const tracks = timelinePlaybackTracks(root.id, root.tracks, authority);
+    const visualSolo = tracks.some((track) => track.family === 'visual' && track.solo);
+    for (const track of tracks) {
+      if (!track.enabled || (visualSolo && track.family === 'visual' && !track.solo)) continue;
+      for (const clip of track.creative?.clips ?? []) {
+        endUs = Math.max(endUs, clip.startUs + clip.durationUs);
+      }
+    }
+  }
+  return endUs;
+}
+
+export interface ContinuousNonVideoSegment {
+  readonly startUs: number;
+  readonly endUs: number;
+  readonly handoff: 'next-video' | 'program-end';
+}
+
+/**
+ * Computes the continuous wall-clock playback span when `playheadUs` is not
+ * covered by a playable preview video clip (for example, inside an empty gap,
+ * a standalone audio clip, a still image, an HTML scene, or a title).
+ *
+ * - Returns `undefined` when a playable preview video clip owns `playheadUs`.
+ * - Returns `undefined` when `playheadUs` is at or past the total program end.
+ * - Otherwise ends at the earliest later playable preview video clip
+ *   (`handoff: 'next-video'`), or at the true program end (`handoff: 'program-end'`).
+ */
+export function continuousNonVideoSegment(
   project: SpikeProject,
   authority: JoyProjectV1 | undefined,
-  timeUs: number,
-  onUnsupported: () => void,
-  target: typeof playbackStartAtOrAfter,
-): number | undefined {
-  try {
-    return target(withFlattenedRootTimeline(project, authority), timeUs);
-  } catch (error) {
-    if (!(error instanceof UnsupportedClippedTimeRemapError)) throw error;
-    onUnsupported();
-    return undefined;
+  playheadUs: number,
+): ContinuousNonVideoSegment | undefined {
+  const endUs = programPlaybackEndUs(project, authority);
+  if (endUs <= 0 || playheadUs >= endUs) return undefined;
+  const startUs = Math.max(0, playheadUs);
+  const elementKinds =
+    authority?.pluginData === undefined ? {} : readTimelineElementKindMap(authority);
+  const videoLeaves = flattenRootTimelineVideoClips(project, 'visual', authority).filter((clip) =>
+    isPlayablePreviewVideo(clip, elementKinds, authority?.assets),
+  );
+  let nextVideoStartUs: number | undefined;
+  for (const clip of videoLeaves) {
+    if (startUs >= clip.startUs && startUs < clip.startUs + clip.durationUs) {
+      return undefined;
+    }
+    if (
+      clip.startUs > startUs &&
+      (nextVideoStartUs === undefined || clip.startUs < nextVideoStartUs)
+    ) {
+      nextVideoStartUs = clip.startUs;
+    }
   }
+  if (nextVideoStartUs !== undefined && nextVideoStartUs < endUs) {
+    return { startUs, endUs: nextVideoStartUs, handoff: 'next-video' };
+  }
+  return { startUs, endUs, handoff: 'program-end' };
 }
 
 export function playbackStartForProject(
@@ -302,13 +362,16 @@ export function playbackStartForProject(
   timeUs: number,
   onUnsupported: () => void,
 ): number | undefined {
-  return playbackTargetForProject(
-    project,
-    authority,
-    timeUs,
-    onUnsupported,
-    playbackStartAtOrAfter,
-  );
+  try {
+    const endUs = programPlaybackEndUs(project, authority);
+    if (endUs <= 0) return undefined;
+    if (timeUs >= endUs) return 0;
+    return Math.max(0, timeUs);
+  } catch (error) {
+    if (!(error instanceof UnsupportedClippedTimeRemapError)) throw error;
+    onUnsupported();
+    return undefined;
+  }
 }
 
 export function playbackNextForProject(
@@ -316,14 +379,18 @@ export function playbackNextForProject(
   authority: JoyProjectV1 | undefined,
   timeUs: number,
   onUnsupported: () => void,
+  options?: { readonly loop?: boolean },
 ): number | undefined {
-  return playbackTargetForProject(
-    project,
-    authority,
-    timeUs,
-    onUnsupported,
-    playbackTargetAfterClip,
-  );
+  try {
+    const endUs = programPlaybackEndUs(project, authority);
+    if (endUs <= 0) return undefined;
+    if (timeUs < endUs) return Math.max(0, timeUs);
+    return options?.loop === true ? 0 : undefined;
+  } catch (error) {
+    if (!(error instanceof UnsupportedClippedTimeRemapError)) throw error;
+    onUnsupported();
+    return undefined;
+  }
 }
 
 /** Resolve bound clips by placement, including Creative-only clips without Classic leaves. */

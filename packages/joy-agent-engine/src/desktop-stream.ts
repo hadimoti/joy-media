@@ -13,9 +13,11 @@ export async function readDesktopChatStream(
   allowedTools: ReadonlySet<string>,
   signal: AbortSignal,
   publish: (event: Extract<JoyCodeStreamEvent, { type: 'accepted' | 'part' }>) => void,
+  onUsage?: (event: Extract<JoyCodeStreamEvent, { type: 'usage' }>) => void,
 ): Promise<string> {
   const reader = body.getReader();
   const parts: string[] = [];
+  let capturedUsage: Extract<JoyCodeStreamEvent, { type: 'usage' }> | undefined;
   let textBytes = 0;
   const encoder = new TextEncoder();
   const cancel = (): void => {
@@ -28,6 +30,10 @@ export async function readDesktopChatStream(
       if (parts.length >= MAX_PUBLISHED_EVENTS || textBytes > MAX_PUBLIC_TEXT_BYTES)
         throw new Error('Public stream limit exceeded');
       parts.push(event.text);
+    }
+    if (event.type === 'usage') {
+      capturedUsage = event;
+      onUsage?.(event);
     }
     if (event.type === 'part' || event.type === 'accepted') publish(event);
   });
@@ -55,6 +61,17 @@ export async function readDesktopChatStream(
       type: 'function',
       function: { name: toolId, arguments: JSON.stringify(args) },
     }));
+    const usage =
+      capturedUsage?.accuracy === 'measured' &&
+      capturedUsage.inputTokens !== undefined &&
+      capturedUsage.outputTokens !== undefined &&
+      capturedUsage.totalTokens !== undefined
+        ? {
+            prompt_tokens: capturedUsage.inputTokens,
+            completion_tokens: capturedUsage.outputTokens,
+            total_tokens: capturedUsage.totalTokens,
+          }
+        : undefined;
     return JSON.stringify({
       choices: [
         {
@@ -66,6 +83,7 @@ export async function readDesktopChatStream(
           },
         },
       ],
+      ...(usage === undefined ? {} : { usage }),
     });
   } finally {
     signal.removeEventListener('abort', cancel);

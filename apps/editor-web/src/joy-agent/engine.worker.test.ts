@@ -1,6 +1,10 @@
 import { createJoyAgentHostRpcMethods } from './tool-bridge.js';
 import { createJoyAgentPagedContext } from './context-snapshot.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  DEFAULT_JOY_AGENT_POLICY,
+  SUGGEST_ONLY_PERMISSION_POLICY,
+} from '@joy-media/joy-agent-engine';
 import { DEFAULT_JOY_AGENT_RUN_BUDGET } from './run-budget.js';
 import {
   createHostRpcHost,
@@ -1436,6 +1440,7 @@ describe('JOY Agent Engine Worker V2', () => {
         prompt:
           'Keep the title and place two night street videos then one portrait, three seconds each.',
         mode: 'tool-loop',
+        budgetPolicy: { activeTimeMs: 180_000 },
         allowedToolNames: [
           'read_project_context',
           'stock_search',
@@ -1540,7 +1545,7 @@ describe('JOY Agent Engine Worker V2', () => {
         providerResponse({
           role: 'assistant',
           content: null,
-          tool_calls: Array.from({ length: 9 }, (_, i) => ({
+          tool_calls: Array.from({ length: DEFAULT_JOY_AGENT_POLICY.maxToolCalls + 1 }, (_, i) => ({
             id: 'call-' + i,
             type: 'function',
             function: { name: 'read_project_context', arguments: '{}' },
@@ -1640,7 +1645,9 @@ describe('JOY Agent Engine Worker V2', () => {
 
   it.each([
     { baseUrl: 'https://api.minimax.io/v1', budget: 16384 },
-    { baseUrl: 'https://provider.example/v1', budget: 2048 },
+    { baseUrl: 'https://provider.example/v1', budget: 16384 },
+    { baseUrl: 'https://api.anthropic.com/v1', budget: 8192 },
+    { baseUrl: 'http://127.0.0.1:11434/v1', budget: 4096 },
   ])(
     'sends max_tokens $budget on the main answer call for $baseUrl',
     async ({ baseUrl, budget }) => {
@@ -1670,6 +1677,130 @@ describe('JOY Agent Engine Worker V2', () => {
       expect(mainBodies[0]?.max_tokens).toBe(budget);
     },
   );
+
+  it('emits JOY_AGENT_PERMISSION_DENIED in Suggest mode without invoking edit host tools (6B.1-03)', async () => {
+    const validate = vi.fn(() => {
+      throw new Error('validate_proposal must not be invoked in Suggest mode');
+    });
+    const worker = await mountedWorker(
+      structuredProvider((_body, exchangeIndex) => {
+        if (exchangeIndex === 0) {
+          return providerToolResponse('read-1', 'read_project_context', { domain: 'overview' });
+        }
+        return providerToolResponse('edit-1', 'validate_proposal', {
+          summary: 'Attempt disallowed edit',
+          operations: [],
+        });
+      }),
+      defaultHostMethods({ validate_proposal: validate }),
+    );
+    await verifyStructuredConnection(worker);
+
+    run(worker, {
+      runId: 'suggest-denied',
+      runEpoch: 1,
+      prompt: 'Edit timeline',
+      mode: 'tool-loop',
+      permissionPolicy: SUGGEST_ONLY_PERMISSION_POLICY,
+    });
+    await waitForRunFinished(worker, 'suggest-denied', 1);
+
+    expect(validate).not.toHaveBeenCalled();
+    expect(worker.output).toContainEqual(
+      expect.objectContaining({
+        type: 'event',
+        event: expect.objectContaining({
+          runId: 'suggest-denied',
+          phase: 'failed',
+          errorCode: 'JOY_AGENT_PERMISSION_DENIED',
+        }),
+      }),
+    );
+  });
+
+  it('propagates honest measured usage when provider reports counters (6B.1-03)', async () => {
+    const measuredWorker = await mountedWorker(
+      structuredProvider(() =>
+        new Response(
+          JSON.stringify({
+            choices: [
+              { message: { role: 'assistant', content: JSON.stringify({ summary: 'Done.' }) } },
+            ],
+            usage: { prompt_tokens: 120, completion_tokens: 45, total_tokens: 165 },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        ),
+      ),
+    );
+    await verifyStructuredConnection(measuredWorker);
+    run(measuredWorker, { runId: 'usage-measured', runEpoch: 1, prompt: 'Hi', mode: 'plan-only' });
+    await waitForRunFinished(measuredWorker, 'usage-measured', 1);
+    expect(measuredWorker.output).toContainEqual(
+      expect.objectContaining({
+        type: 'event',
+        event: expect.objectContaining({
+          runId: 'usage-measured',
+          phase: 'completed',
+          usage: { accuracy: 'measured', inputTokens: 120, outputTokens: 45, totalTokens: 165 },
+        }),
+      }),
+    );
+  });
+
+  it('propagates unknown usage without fabricating zero counters when provider omits usage (6B.1-03)', async () => {
+    const unknownWorker = await mountedWorker(
+      structuredProvider(() => providerTextResponse(JSON.stringify({ summary: 'No usage.' }))),
+    );
+    await verifyStructuredConnection(unknownWorker);
+    run(unknownWorker, { runId: 'usage-unknown', runEpoch: 1, prompt: 'Hi', mode: 'plan-only' });
+    await waitForRunFinished(unknownWorker, 'usage-unknown', 1);
+    expect(unknownWorker.output).toContainEqual(
+      expect.objectContaining({
+        type: 'event',
+        event: expect.objectContaining({
+          runId: 'usage-unknown',
+          phase: 'completed',
+          usage: { accuracy: 'unknown' },
+        }),
+      }),
+    );
+  });
+
+  it('emits JOY_AGENT_IDLE_TIMEOUT when a run stalls past idleTimeoutMs (6B.1-03)', async () => {
+    const worker = await mountedWorker(
+      structuredProvider(
+        () =>
+          new Promise<Response>(() => {
+            // Deliberately stalls until idle timeout fires
+          }),
+      ),
+    );
+    await verifyStructuredConnection(worker);
+    vi.useFakeTimers();
+    try {
+      run(worker, {
+        runId: 'idle-stall',
+        runEpoch: 1,
+        prompt: 'Wait forever',
+        mode: 'plan-only',
+        budgetPolicy: { idleTimeoutMs: 5_000, activeTimeMs: 300_000 },
+      });
+      await vi.advanceTimersByTimeAsync(5_050);
+      await waitForRunFinished(worker, 'idle-stall', 1);
+      expect(worker.output).toContainEqual(
+        expect.objectContaining({
+          type: 'event',
+          event: expect.objectContaining({
+            runId: 'idle-stall',
+            phase: 'failed',
+            errorCode: 'JOY_AGENT_IDLE_TIMEOUT',
+          }),
+        }),
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it.each([
     ['URL', 'https://provider.example.invalid/private-result'],
@@ -1895,9 +2026,20 @@ describe('private observation run revocation', () => {
         ),
       );
     };
-    const begin = async (runId: string, epoch = 1, leaseDurationMs = 60_000) => {
+    const begin = async (
+      runId: string,
+      epoch = 1,
+      leaseDurationMs = 60_000,
+      budgetPolicy?: { readonly activeTimeMs?: number },
+    ) => {
       const prompt = `${runId}-${epoch}`;
-      run(worker, { runId, runEpoch: epoch, prompt, mode: 'plan-only' });
+      run(worker, {
+        runId,
+        runEpoch: epoch,
+        prompt,
+        mode: 'plan-only',
+        ...(budgetPolicy === undefined ? {} : { budgetPolicy }),
+      });
       await vi.waitFor(() => expect(pendingRuns.has(prompt)).toBe(true));
       const heldAtMs = Date.now();
       const authority = {
@@ -2199,10 +2341,12 @@ describe('private observation run revocation', () => {
       const f = await fixture(true);
       const clock = vi.spyOn(Date, 'now');
       try {
+        const runLimitMs = 60_000;
         const scope = await f.begin(
           'late-reply-run',
           1,
-          deadline === 'run' ? DEFAULT_JOY_AGENT_RUN_BUDGET.maxWallTimeMs * 2 : 10_000,
+          deadline === 'run' ? runLimitMs * 2 : 10_000,
+          deadline === 'run' ? { activeTimeMs: runLimitMs } : undefined,
         );
         f.start(scope, 'expired-provider-transfer');
         await f.needEvidence('expired-provider-transfer');
@@ -2211,9 +2355,7 @@ describe('private observation run revocation', () => {
         await f.barrier();
         if (deadline === 'completed-consent') await f.finish(scope, 'complete');
         clock.mockReturnValue(
-          deadline === 'run'
-            ? scope.heldAtMs + DEFAULT_JOY_AGENT_RUN_BUDGET.maxWallTimeMs + 1
-            : scope.expiresAtMs + 1,
+          deadline === 'run' ? scope.heldAtMs + runLimitMs + 1 : scope.expiresAtMs + 1,
         );
         f.completeImage();
         await f.result('expired-provider-transfer', { ok: false, code: 'cancelled' });
@@ -2230,11 +2372,10 @@ describe('private observation run revocation', () => {
     let clock: ReturnType<typeof vi.spyOn> | undefined;
     let encoder: { mockRestore(): void } | undefined;
     try {
-      const scope = await f.begin(
-        'preparation-deadline-run',
-        1,
-        DEFAULT_JOY_AGENT_RUN_BUDGET.maxWallTimeMs * 2,
-      );
+      const runLimitMs = 60_000;
+      const scope = await f.begin('preparation-deadline-run', 1, runLimitMs * 2, {
+        activeTimeMs: runLimitMs,
+      });
       f.start(scope, 'preparation-deadline-transfer');
       await f.needEvidence('preparation-deadline-transfer');
       const before = f.worker.fetcher.mock.calls.length;
@@ -2246,7 +2387,7 @@ describe('private observation run revocation', () => {
         input?: string,
       ) {
         // Encoding is synchronous: the deadline can pass before its timer runs.
-        clock!.mockReturnValue(scope.heldAtMs + DEFAULT_JOY_AGENT_RUN_BUDGET.maxWallTimeMs + 1);
+        clock!.mockReturnValue(scope.heldAtMs + runLimitMs + 1);
         return encode.call(this, input);
       });
       f.evidence('preparation-deadline-transfer');
@@ -2265,19 +2406,16 @@ describe('private observation run revocation', () => {
     let wall: ReturnType<typeof vi.spyOn> | undefined;
     let monotonic: ReturnType<typeof vi.spyOn> | undefined;
     try {
-      const scope = await f.begin(
-        'monotonic-deadline-run',
-        1,
-        DEFAULT_JOY_AGENT_RUN_BUDGET.maxWallTimeMs * 2,
-      );
+      const runLimitMs = 60_000;
+      const scope = await f.begin('monotonic-deadline-run', 1, runLimitMs * 2, {
+        activeTimeMs: runLimitMs,
+      });
       f.start(scope, 'monotonic-deadline-transfer');
       await f.needEvidence('monotonic-deadline-transfer');
       const before = f.worker.fetcher.mock.calls.length;
       const elapsed = performance.now();
       wall = vi.spyOn(Date, 'now').mockReturnValue(scope.heldAtMs - 1_000);
-      monotonic = vi
-        .spyOn(performance, 'now')
-        .mockReturnValue(elapsed + DEFAULT_JOY_AGENT_RUN_BUDGET.maxWallTimeMs + 1);
+      monotonic = vi.spyOn(performance, 'now').mockReturnValue(elapsed + runLimitMs + 1);
       f.evidence('monotonic-deadline-transfer');
       await f.barrier();
       expect(f.worker.fetcher).toHaveBeenCalledTimes(before);

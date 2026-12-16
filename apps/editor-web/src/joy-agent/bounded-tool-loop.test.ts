@@ -1,6 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
 import * as agentTools from '@joy-media/agent-tools';
 import {
+  DEFAULT_JOY_AGENT_POLICY,
+  SUGGEST_ONLY_PERMISSION_POLICY,
+  createJoyAgentBudgetLedger,
+  createJoyAgentPermissionPolicy,
+} from '@joy-media/joy-agent-engine';
+import {
   BROWSER_AGENT_TOOLS,
   JOY_AGENT_HOST_TOOL_NAMES,
   createBrowserAgentToolCatalog,
@@ -791,8 +797,9 @@ describe('mounted Worker bounded semantic tool exchange', () => {
         [],
         async () =>
           response({
-            tool_calls: Array.from({ length: 9 }, (_, index) =>
-              call(`read-${index}`, 'read_project_context', { domain: 'overview' }),
+            tool_calls: Array.from(
+              { length: DEFAULT_JOY_AGENT_POLICY.maxToolCalls + 1 },
+              (_, index) => call(`read-${index}`, 'read_project_context', { domain: 'overview' }),
             ),
           }),
         host,
@@ -825,11 +832,11 @@ describe('mounted Worker bounded semantic tool exchange', () => {
         },
         host,
       ),
-    ).rejects.toThrow('tool limit');
-    expect(modelSteps).toBe(5);
+    ).rejects.toThrow('JOY_AGENT_BUDGET_EXHAUSTED');
+    expect(modelSteps).toBe(DEFAULT_JOY_AGENT_POLICY.maxExchanges);
   });
 
-  it('allows one bounded observation-backed preparation and rejects a fifth tool exchange', async () => {
+  it('allows one bounded observation-backed preparation and enforces explicit maxExchanges / maxToolCalls', async () => {
     const assetsPage = {
       projectId: 'project',
       revision: 'revision',
@@ -921,10 +928,11 @@ describe('mounted Worker bounded semantic tool exchange', () => {
           });
         },
         fifthHost,
+        { maxExchanges: 5 },
       ),
-    ).rejects.toThrow('tool limit');
+    ).rejects.toThrow('JOY_AGENT_BUDGET_EXHAUSTED');
     expect(fifthRequests).toBe(5);
-    expect(fifthHost).toHaveBeenCalledTimes(4);
+    expect(fifthHost).toHaveBeenCalledTimes(5);
 
     let boundedRequests = 0;
     const boundedHost = vi.fn<BrowserAgentHostCall>(async () => frozenPage);
@@ -1110,7 +1118,7 @@ describe('mounted Worker bounded semantic tool exchange', () => {
     expect(turn).toBe(11);
   });
 
-  it('rejects a stock batch crossing sixteen total calls before dispatching any of it', async () => {
+  it('rejects a stock batch crossing the configured tool-call cap before dispatching any of it', async () => {
     const host = vi.fn<BrowserAgentHostCall>(async () => ({ ok: true }));
     let turn = 0;
     await expect(
@@ -1139,6 +1147,7 @@ describe('mounted Worker bounded semantic tool exchange', () => {
         },
         host,
         {
+          maxToolCalls: 16,
           allowedToolNames: [
             'read_project_context',
             'stock_search',
@@ -1152,7 +1161,7 @@ describe('mounted Worker bounded semantic tool exchange', () => {
     expect(host.mock.calls.some(([name]) => name === 'stock_import')).toBe(false);
   });
 
-  it('retains the eleven-turn ceiling when the provider keeps searching serially', async () => {
+  it('enforces the unified 32-exchange ceiling when the provider keeps searching serially', async () => {
     const host = vi.fn<BrowserAgentHostCall>(async () => ({ ok: true }));
     let turn = 0;
     await expect(
@@ -1178,9 +1187,253 @@ describe('mounted Worker bounded semantic tool exchange', () => {
           ],
         },
       ),
-    ).rejects.toThrow('tool limit');
-    expect(turn).toBe(11);
-    expect(host).toHaveBeenCalledTimes(10);
+    ).rejects.toThrow('JOY_AGENT_BUDGET_EXHAUSTED');
+    expect(turn).toBe(DEFAULT_JOY_AGENT_POLICY.maxExchanges);
+    expect(host).toHaveBeenCalledTimes(DEFAULT_JOY_AGENT_POLICY.maxExchanges);
+  });
+
+  it('cleanly executes 11+ tool calls across multi-exchange runs without hitting stale 5-exchange or 8-step caps (6B.1-03)', async () => {
+    const host = vi.fn<BrowserAgentHostCall>(async (name) =>
+      name === 'validate_proposal' ? opaquePrepared : frozenPage,
+    );
+    let turn = 0;
+    const outcome = await runBoundedToolExchange(
+      [],
+      async () => {
+        turn += 1;
+        if (turn <= 12) {
+          return response({
+            tool_calls: [
+              call(`read-${turn}`, 'read_project_context', {
+                domain: turn === 1 ? 'overview' : 'clips',
+                cursor: turn - 1,
+              }),
+            ],
+          });
+        }
+        return response({
+          tool_calls: [call('prepare-final', 'validate_proposal', proposal)],
+        });
+      },
+      host,
+    );
+    expect(outcome).toEqual({ kind: 'prepared', proposal: opaquePrepared });
+    expect(turn).toBe(13);
+    expect(host).toHaveBeenCalledTimes(13);
+  });
+
+  it('runs independent local-read calls concurrently with ReadConcurrencyGate(2) in deterministic order while serializing edits (6B.1-03)', async () => {
+    let inFlightReads = 0;
+    let maxInFlightReads = 0;
+    const resolvers = new Map<string, () => void>();
+    const started: string[] = [];
+
+    const host = vi.fn<BrowserAgentHostCall>(async (method, args) => {
+      if (method === 'read_project_context') {
+        const domain = (args as { domain: string }).domain;
+        started.push(domain);
+        inFlightReads += 1;
+        maxInFlightReads = Math.max(maxInFlightReads, inFlightReads);
+        await new Promise<void>((resolve) => {
+          resolvers.set(domain, resolve);
+          if (resolvers.has('overview') && resolvers.has('tracks')) {
+            resolvers.get('tracks')!();
+            resolvers.delete('tracks');
+            resolvers.get('overview')!();
+            resolvers.delete('overview');
+          } else if (resolvers.has('clips') && resolvers.has('assets')) {
+            resolvers.get('assets')!();
+            resolvers.delete('assets');
+            resolvers.get('clips')!();
+            resolvers.delete('clips');
+          }
+        });
+        inFlightReads -= 1;
+        return { domain, ok: true };
+      }
+      expect(inFlightReads).toBe(0);
+      return opaquePrepared;
+    });
+
+    let turn = 0;
+    let secondTurnMessages: readonly unknown[] = [];
+    const outcome = await runBoundedToolExchange(
+      [],
+      async (messages) => {
+        turn += 1;
+        if (turn === 1) {
+          return response({
+            tool_calls: [
+              call('r-0', 'read_project_context', { domain: 'overview' }),
+              call('r-1', 'read_project_context', { domain: 'tracks' }),
+              call('r-2', 'read_project_context', { domain: 'clips' }),
+              call('r-3', 'read_project_context', { domain: 'assets' }),
+            ],
+          });
+        }
+        secondTurnMessages = [...messages];
+        return response({
+          tool_calls: [call('edit-1', 'validate_proposal', proposal)],
+        });
+      },
+      host,
+    );
+
+    expect(outcome).toEqual({ kind: 'prepared', proposal: opaquePrepared });
+    expect(maxInFlightReads).toBe(2);
+    expect(started).toEqual(['overview', 'tracks', 'clips', 'assets']);
+    const toolMsgs = secondTurnMessages.filter(
+      (m): m is { role: 'tool'; tool_call_id: string; content: string } =>
+        typeof m === 'object' && m !== null && (m as { role?: unknown }).role === 'tool',
+    );
+    expect(toolMsgs.map((m) => m.tool_call_id)).toEqual(['r-0', 'r-1', 'r-2', 'r-3']);
+    expect(toolMsgs.map((m) => JSON.parse(m.content).context.domain)).toEqual([
+      'overview',
+      'tracks',
+      'clips',
+      'assets',
+    ]);
+  });
+
+  it('enforces 5-class permissions: Suggest mode allows local-read and denies edit, network, upload, and generation with JOY_AGENT_PERMISSION_DENIED (6B.1-03)', async () => {
+    const deniedTools: Array<{
+      readonly name: 'validate_proposal' | 'stock_search' | 'media_frames_view' | 'generate_media';
+      readonly args: Record<string, unknown>;
+      readonly allowed: readonly (
+        | 'read_project_context'
+        | 'validate_proposal'
+        | 'stock_search'
+        | 'media_frames_view'
+        | 'generate_media'
+      )[];
+    }> = [
+      {
+        name: 'validate_proposal',
+        args: proposal,
+        allowed: ['read_project_context', 'validate_proposal'],
+      },
+      {
+        name: 'stock_search',
+        args: { query: 'sunset' },
+        allowed: ['read_project_context', 'stock_search'],
+      },
+      {
+        name: 'media_frames_view',
+        args: { reportId: 'latest', frameIds: ['f-1'], reason: 'inspect' },
+        allowed: ['read_project_context', 'media_frames_view'],
+      },
+      {
+        name: 'generate_media',
+        args: { kind: 'image', prompt: 'neon city', aspect: '16:9' },
+        allowed: ['read_project_context', 'generate_media'],
+      },
+    ];
+
+    for (const entry of deniedTools) {
+      const host = vi.fn<BrowserAgentHostCall>(async (method) => {
+        if (method === 'read_project_context') return frozenPage;
+        throw new Error(`Unexpected host call for denied tool ${method}`);
+      });
+      let turn = 0;
+      await expect(
+        runBoundedToolExchange(
+          [],
+          async () => {
+            turn += 1;
+            if (turn === 1) {
+              return response({
+                tool_calls: [call('read-1', 'read_project_context', { domain: 'overview' })],
+              });
+            }
+            return response({
+              tool_calls: [call('denied-1', entry.name, entry.args)],
+            });
+          },
+          host,
+          {
+            allowedToolNames: entry.allowed,
+            permissionPolicy: SUGGEST_ONLY_PERMISSION_POLICY,
+          },
+        ),
+      ).rejects.toMatchObject({ code: 'JOY_AGENT_PERMISSION_DENIED' });
+      expect(host).toHaveBeenCalledTimes(1);
+      expect(host).toHaveBeenCalledWith('read_project_context', { domain: 'overview' });
+    }
+
+    const localOnlyPolicy = createJoyAgentPermissionPolicy({
+      executionMode: 'preview-and-approve',
+      privacyMode: 'local-only',
+    });
+    const host = vi.fn<BrowserAgentHostCall>(async () => frozenPage);
+    let turn = 0;
+    await expect(
+      runBoundedToolExchange(
+        [],
+        async () => {
+          turn += 1;
+          if (turn === 1)
+            return response({
+              tool_calls: [call('read-local', 'read_project_context', { domain: 'overview' })],
+            });
+          return response({
+            tool_calls: [call('net-1', 'stock_search', { query: 'sky' })],
+          });
+        },
+        host,
+        {
+          allowedToolNames: ['read_project_context', 'stock_search'],
+          permissionPolicy: localOnlyPolicy,
+        },
+      ),
+    ).rejects.toMatchObject({ code: 'JOY_AGENT_PERMISSION_DENIED' });
+    expect(host).toHaveBeenCalledTimes(1);
+  });
+
+  it('tracks cumulative exchanges, retries, compactions, subtasks, and idle timeout through JoyAgentBudgetLedger (6B.1-03)', async () => {
+    let clock = 1_000;
+    const ledger = createJoyAgentBudgetLedger({
+      policy: { maxExchanges: 4, idleTimeoutMs: 5_000 },
+      startedAtMs: clock,
+      now: () => clock,
+    });
+    ledger.recordCompaction({ bytes: 100 }, (clock += 500));
+    ledger.recordSubtask({ bytes: 100 }, (clock += 500));
+
+    const host = vi.fn<BrowserAgentHostCall>(async () => frozenPage);
+    let turn = 0;
+    await expect(
+      runBoundedToolExchange(
+        [],
+        async () => {
+          turn += 1;
+          clock += 500;
+          return response({
+            tool_calls: [call(`t-${turn}`, 'read_project_context', { domain: 'overview' })],
+          });
+        },
+        host,
+        { ledger },
+      ),
+    ).rejects.toMatchObject({ code: 'JOY_AGENT_BUDGET_EXHAUSTED' });
+    expect(turn).toBe(3);
+
+    let idleClock = 1_000;
+    const idleLedger = createJoyAgentBudgetLedger({
+      policy: { idleTimeoutMs: 5_000, activeTimeMs: 300_000 },
+      startedAtMs: idleClock,
+      now: () => idleClock,
+    });
+    await expect(
+      runBoundedToolExchange(
+        [],
+        async () => {
+          idleClock += 6_000;
+          return response({ content: 'Too late' });
+        },
+        host,
+        { ledger: idleLedger },
+      ),
+    ).rejects.toMatchObject({ code: 'JOY_AGENT_IDLE_TIMEOUT' });
   });
 
   it('advertises Look intent tools only when explicitly allowed', () => {

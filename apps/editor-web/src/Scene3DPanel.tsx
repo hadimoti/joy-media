@@ -25,9 +25,18 @@ class Scene3DViewerBoundary extends Component<
   override render(): ReactNode {
     if (this.state.failed) {
       return (
-        <p className="empty-hint" role="status">
-          3D preview unavailable.
-        </p>
+        <div className="scene3d-viewer-fallback">
+          <p className="empty-hint" role="status">
+            3D preview unavailable.
+          </p>
+          <button
+            type="button"
+            className="joy-code-3d-btn"
+            onClick={() => this.setState({ failed: false })}
+          >
+            Retry
+          </button>
+        </div>
       );
     }
     return this.props.children;
@@ -60,10 +69,17 @@ export function Scene3DPanel({
   readonly ownerVisible?: boolean;
 }) {
   const workspace = useScene3DWorkspace();
+  const inspectorTokenRef = useRef<symbol | null>(null);
+  if (inspectorTokenRef.current === null) inspectorTokenRef.current = Symbol('inspector');
   const registerInspector = workspace?.registerInspector;
   useLayoutEffect(() => {
-    registerInspector?.(ownerVisible);
-    return () => registerInspector?.(false);
+    const token = inspectorTokenRef.current!;
+    if (!ownerVisible) {
+      registerInspector?.(false, token);
+      return undefined;
+    }
+    registerInspector?.(true, token);
+    return () => registerInspector?.(false, token);
   }, [ownerVisible, registerInspector]);
 
   const [portalRoot] = useState(() => {
@@ -140,7 +156,12 @@ export function Scene3DPanel({
   const [unplacedSceneId, setUnplacedSceneId] = useState('');
   const unplacedIds = workspace === undefined || active ? [] : unplacedSceneDocuments(project);
   const draftChoice = unplacedIds.includes(unplacedSceneId) ? unplacedSceneId : '';
-  const resumeTarget = draft?.kind === 'new' && editableScene === undefined ? draft : undefined;
+  const resumeTarget =
+    draft === undefined || draft.kind === 'clip'
+      ? undefined
+      : editableScene === undefined || unplacedIds.includes(draft.sceneId)
+        ? draft
+        : undefined;
 
   return (
     <article className="joy-panel-root scene3d-panel" dir="ltr" aria-label="3D Scene">

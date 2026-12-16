@@ -5,6 +5,7 @@
  * never contains a credential, a base URL or a header.
  */
 import { lookup } from 'node:dns/promises';
+import type { JoyAgentAdapterKind } from '@joy-media/joy-agent-engine';
 import {
   readDesktopChatStream,
   type JoyCodeStreamEvent,
@@ -310,10 +311,11 @@ export interface ProviderBroker {
   }): Promise<BrokerResult<{ readonly downloadUrl: string }>>;
 }
 
-interface BrokerCompletionStream {
+export interface BrokerCompletionStream {
   readonly identity: JoyCodeStreamIdentity;
   readonly accept: (capability: 'buffered' | 'streaming') => void;
   readonly part: (event: Extract<JoyCodeStreamEvent, { type: 'part' }>) => void;
+  readonly usage?: (event: Extract<JoyCodeStreamEvent, { type: 'usage' }>) => void;
 }
 
 /** A generation reply as the transport returns it: its status and its text, whatever the status. */
@@ -326,6 +328,7 @@ interface Endpoint {
   /** The saved profile this call is for; empty for an unsaved draft. Keys the provider state of a tool call. */
   readonly profileId: string;
   readonly api: 'chat-completions' | 'anthropic-messages' | 'chatgpt-responses';
+  readonly adapterKind: JoyAgentAdapterKind;
   readonly provider: string;
   readonly baseUrl: string;
   readonly modelId: string;
@@ -660,6 +663,7 @@ export function createProviderBroker(deps: ProviderBrokerDeps): ProviderBroker {
           profile.baseUrl,
           profile.modelId,
           record.accessToken,
+          verdict.kind,
         ),
         chatGpt: { accountId: record.accountId, handleId: profile.secretHandleId },
         screened: [record.refreshToken],
@@ -676,6 +680,7 @@ export function createProviderBroker(deps: ProviderBrokerDeps): ProviderBroker {
             profile.baseUrl,
             profile.modelId,
             record.accessToken,
+            verdict.kind,
           ),
           screened: [
             savedRecord.accessToken,
@@ -697,6 +702,7 @@ export function createProviderBroker(deps: ProviderBrokerDeps): ProviderBroker {
             profile.baseUrl,
             profile.modelId,
             record.accessToken,
+            verdict.kind,
           ),
           screened: [
             savedRecord.accessToken,
@@ -711,7 +717,14 @@ export function createProviderBroker(deps: ProviderBrokerDeps): ProviderBroker {
     if (apiKey === undefined && verdict.kind === 'registry') {
       throw new BrokerError('CREDENTIAL_UNAVAILABLE', 'The provider key is no longer available');
     }
-    return makeEndpoint(profile.id, profile.provider, profile.baseUrl, profile.modelId, apiKey);
+    return makeEndpoint(
+      profile.id,
+      profile.provider,
+      profile.baseUrl,
+      profile.modelId,
+      apiKey,
+      verdict.kind,
+    );
   }
 
   async function resolveDraft(draft: ProviderDraft): Promise<Endpoint> {
@@ -731,6 +744,7 @@ export function createProviderBroker(deps: ProviderBrokerDeps): ProviderBroker {
       draft.baseUrl,
       '',
       usableKey(draft.apiKey, draft.provider),
+      verdict.kind,
     );
   }
 
@@ -765,6 +779,7 @@ export function createProviderBroker(deps: ProviderBrokerDeps): ProviderBroker {
     );
     // The state a call carries back is part of the body, so the limit holds for the body that is sent.
     if (Buffer.byteLength(call.body ?? '') > maxBytes) throw requestTooLarge(maxBytes);
+    let streamedUsage: Extract<JoyCodeStreamEvent, { type: 'usage' }> | undefined;
     const reply = assertNoCredential(
       await send(
         deps.fetch,
@@ -796,6 +811,9 @@ export function createProviderBroker(deps: ProviderBrokerDeps): ProviderBroker {
                     if (event.type === 'accepted') streamRoute.accept(event.capability);
                     else streamRoute.part(event);
                   },
+                  (event) => {
+                    streamedUsage = event;
+                  },
                 );
               } catch (error) {
                 if (responseSignal.aborted) throw error;
@@ -807,6 +825,33 @@ export function createProviderBroker(deps: ProviderBrokerDeps): ProviderBroker {
     );
     signal?.throwIfAborted();
     const text = checkedReply(completionText(reply, endpoint, requestedToolNames(body)), endpoint);
+    if (stream !== undefined) {
+      if (streamedUsage !== undefined) {
+        stream.usage?.(streamedUsage);
+      } else {
+        const measured = completionUsage(parseObject(text)?.usage);
+        stream.usage?.(
+          measured !== undefined
+            ? {
+                ...stream.identity,
+                version: 1,
+                seq: 0,
+                type: 'usage',
+                accuracy: 'measured',
+                inputTokens: measured.prompt_tokens,
+                outputTokens: measured.completion_tokens,
+                totalTokens: measured.total_tokens,
+              }
+            : {
+                ...stream.identity,
+                version: 1,
+                seq: 0,
+                type: 'usage',
+                accuracy: 'unknown',
+              },
+        );
+      }
+    }
     // Kept only once the reply is accepted, so a refused reply leaves nothing behind for a later request.
     rememberContinuation(continuation, endpoint, history.at(-1) ?? '', reply);
     return text;
@@ -1190,9 +1235,26 @@ function makeEndpoint(
   baseUrl: string,
   modelId: string,
   apiKey: string | undefined,
+  verdictKind: 'registry' | 'loopback' | 'public',
 ): Endpoint {
   const api = findRegistryProvider(provider)?.api ?? 'chat-completions';
-  return { profileId, api, provider, baseUrl: normalizeBaseUrl(baseUrl), modelId, apiKey };
+  const adapterKind: JoyAgentAdapterKind =
+    api === 'anthropic-messages'
+      ? 'anthropic-messages'
+      : api === 'chatgpt-responses'
+        ? 'chatgpt-responses'
+        : verdictKind === 'loopback'
+          ? 'local-loopback'
+          : 'chat-completions';
+  return {
+    profileId,
+    api,
+    adapterKind,
+    provider,
+    baseUrl: normalizeBaseUrl(baseUrl),
+    modelId,
+    apiKey,
+  };
 }
 
 /**
@@ -1289,13 +1351,49 @@ function completionText(reply: string, endpoint: Endpoint, requested: ReadonlySe
   return completionEnvelope(converted, requested);
 }
 
+interface NormalizedUsage {
+  readonly prompt_tokens: number;
+  readonly completion_tokens: number;
+  readonly total_tokens: number;
+}
+
+function safeTokenCount(value: unknown): number | undefined {
+  return typeof value === 'number' &&
+    Number.isSafeInteger(value) &&
+    value >= 0 &&
+    value <= 1_000_000_000
+    ? value
+    : undefined;
+}
+
+/**
+ * Extracts genuinely measured token usage without forwarding arbitrary provider metadata or
+ * fabricating zero counts when either side is absent (6B.1-03 C02).
+ */
+function completionUsage(raw: unknown): NormalizedUsage | undefined {
+  if (!isRecord(raw)) return undefined;
+  const promptTokens = safeTokenCount(raw.prompt_tokens) ?? safeTokenCount(raw.input_tokens);
+  const completionTokens =
+    safeTokenCount(raw.completion_tokens) ?? safeTokenCount(raw.output_tokens);
+  if (promptTokens === undefined || completionTokens === undefined) return undefined;
+  const totalTokens = safeTokenCount(raw.total_tokens) ?? promptTokens + completionTokens;
+  if (totalTokens > 1_000_000_000) return undefined;
+  return {
+    prompt_tokens: promptTokens,
+    completion_tokens: completionTokens,
+    total_tokens: totalTokens,
+  };
+}
+
 /**
  * The completion the engine reads, rebuilt from the fields it needs and nothing else. The engine reads
- * `choices[0].message` and the tool calls in it, so the provider's envelope (`id`, `object`, `created`, `model`
- * and `usage`) is dropped, and none of its metadata reaches the Worker. A tool call may name only a tool the request
- * offered. Each field the engine or the checks read is type-checked: a wrong type is refused, not dropped.
- * Model-authored strings are kept exactly as written (PLAN-v4 §6b). Both paths pass through here; the Anthropic
- * reply is converted to this shape first.
+ * `choices[0].message`, the tool calls in it, and genuinely measured `usage` token counts (`prompt_tokens`,
+ * `completion_tokens`, `total_tokens`), so provider envelope metadata (`id`, `object`, `created`, `model`,
+ * and any extra fields nested inside `usage`) is dropped and never reaches the Worker. When a provider omits
+ * usage, `usage` is omitted rather than fabricating zeros (6B.1-03 C02). A tool call may name only a tool
+ * the request offered. Each field the engine or the checks read is type-checked: a wrong type is refused,
+ * not dropped. Model-authored strings are kept exactly as written (PLAN-v4 §6b). Both paths pass through
+ * here; the Anthropic and ChatGPT Responses replies are converted to this shape first.
  */
 function completionEnvelope(reply: string, requested: ReadonlySet<string>): string {
   let parsed: unknown;
@@ -1305,8 +1403,10 @@ function completionEnvelope(reply: string, requested: ReadonlySet<string>): stri
     throw new BrokerError('PROVIDER_INCOMPATIBLE', 'The provider reply was not valid JSON.');
   }
   if (!isRecord(parsed) || !Array.isArray(parsed.choices)) notUnderstood();
+  const usage = completionUsage(parsed.usage);
   return JSON.stringify({
     choices: parsed.choices.map((choice) => completionChoice(choice, requested)),
+    ...(usage === undefined ? {} : { usage }),
   });
 }
 
@@ -1633,6 +1733,7 @@ function prepareCompletion(
       modelId: endpoint.modelId,
       body,
       stream,
+      adapter: endpoint.adapterKind === 'local-loopback' ? 'local-loopback' : 'chat-completions',
       // OpenAI's newer models take the completion limit under this name.
       tokenLimitKey: endpoint.provider === 'openai' ? 'max_completion_tokens' : 'max_tokens',
       extraContentFor: stateFor,

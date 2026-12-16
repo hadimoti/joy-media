@@ -3,6 +3,7 @@
  * and a custom endpoint all speak this format. It builds the request and reads the model list.
  * It performs no I/O; the broker sends the request.
  */
+import { clampOutputTokensForAdapter } from '@joy-media/joy-agent-engine';
 import { endpointUrl, getProviderThinkingMode } from '@joy-media/provider-sdk';
 import type { CompletionBody } from '../request-body.js';
 import { isRecord } from '../request-body.js';
@@ -16,6 +17,8 @@ export function prepareChatCompletion(input: {
   readonly modelId: string;
   readonly body: CompletionBody;
   readonly stream?: boolean;
+  /** Selects the per-adapter output token ceiling (6B.1-03 C01). */
+  readonly adapter?: 'chat-completions' | 'local-loopback';
   /** The name the completion limit is sent under. Only OpenAI's newer models differ. */
   readonly tokenLimitKey?: 'max_tokens' | 'max_completion_tokens';
   /** The provider state a tool call carries back unchanged, by the call and its message index (see ContinuationState). */
@@ -23,6 +26,10 @@ export function prepareChatCompletion(input: {
 }): PreparedCall {
   const { max_tokens: maxTokens, messages, ...rest } = input.body;
   const limitKey = input.tokenLimitKey ?? 'max_tokens';
+  const clampedMaxTokens = clampOutputTokensForAdapter(
+    maxTokens,
+    input.adapter ?? 'chat-completions',
+  );
   const carry = input.extraContentFor;
   const thinkingMode = getProviderThinkingMode(input.provider);
   const payload = {
@@ -32,7 +39,7 @@ export function prepareChatCompletion(input: {
       carry === undefined
         ? messages
         : messages.map((message, index) => withExtraContent(message, (call) => carry(call, index))),
-    ...(maxTokens === undefined ? {} : { [limitKey]: maxTokens }),
+    [limitKey]: clampedMaxTokens,
     model: input.modelId,
     stream: input.stream ?? false,
   };

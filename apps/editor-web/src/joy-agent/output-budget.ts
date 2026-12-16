@@ -1,29 +1,50 @@
+import {
+  DEFAULT_JOY_AGENT_POLICY,
+  clampOutputTokensForAdapter,
+  type JoyAgentAdapterKind,
+} from '@joy-media/joy-agent-engine';
+import { isLoopbackOrLocalHost } from './transfer-controls.js';
+
 /**
- * Output-token budget for the main Joy Code agent call.
+ * Unified output-token budget for Joy Code agent calls (6B.1-03).
  *
- * MiniMax's chat models are thinking models: they spend the output budget on reasoning before they
- * answer, and the 2,048 default ran out with no answer at all. Thinking cannot be turned off on
- * those models, so the budget is raised for their host alone. Every other provider keeps the default.
+ * Uses the unified engine ceiling (`DEFAULT_JOY_AGENT_POLICY.maxOutputTokensPerResponse` = 16,384)
+ * and clamps per adapter via `clampOutputTokensForAdapter` instead of applying stale 2,048 caps.
  */
-export const DEFAULT_AGENT_OUTPUT_TOKENS = 2048;
-export const MINIMAX_AGENT_OUTPUT_TOKENS = 16384;
+export const DEFAULT_AGENT_OUTPUT_TOKENS = DEFAULT_JOY_AGENT_POLICY.maxOutputTokensPerResponse;
+export const MINIMAX_AGENT_OUTPUT_TOKENS = DEFAULT_JOY_AGENT_POLICY.maxOutputTokensPerResponse;
 
-const MINIMAX_SUFFIXES = ['.minimax.io', '.minimaxi.com'] as const;
-
-export function outputTokenBudget(connection: { readonly baseUrl: string }): number {
-  return isMiniMaxBaseUrl(connection.baseUrl)
-    ? MINIMAX_AGENT_OUTPUT_TOKENS
-    : DEFAULT_AGENT_OUTPUT_TOKENS;
+/** Infers the engine adapter kind from a provider connection when not explicitly declared. */
+export function inferJoyAgentAdapterKind(connection: {
+  readonly baseUrl: string;
+  readonly adapter?: JoyAgentAdapterKind | undefined;
+}): JoyAgentAdapterKind {
+  if (connection.adapter !== undefined) return connection.adapter;
+  let parsed: URL;
+  try {
+    parsed = new URL(connection.baseUrl);
+  } catch {
+    return 'chat-completions';
+  }
+  const host = parsed.hostname.toLowerCase();
+  const pathname = parsed.pathname.toLowerCase();
+  if (isLoopbackOrLocalHost(parsed.host)) return 'local-loopback';
+  if (host === 'api.anthropic.com' || host.endsWith('.anthropic.com') || pathname.includes('/anthropic')) {
+    return 'anthropic-messages';
+  }
+  if (pathname.endsWith('/responses') || pathname.includes('/responses/')) {
+    return 'chatgpt-responses';
+  }
+  return 'chat-completions';
 }
 
-/** Matches the host exactly (api.minimax.io) or as a subdomain. A look-alike such as minimax.io.evil.example does not match. */
-function isMiniMaxBaseUrl(baseUrl: string): boolean {
-  let host: string;
-  try {
-    host = new URL(baseUrl).hostname.toLowerCase();
-  } catch {
-    return false;
-  }
-  if (host === 'api.minimax.io') return true;
-  return MINIMAX_SUFFIXES.some((suffix) => host.endsWith(suffix));
+export function outputTokenBudget(connection: {
+  readonly baseUrl: string;
+  readonly adapter?: JoyAgentAdapterKind | undefined;
+  readonly requestedMaxOutputTokens?: number | undefined;
+}): number {
+  return clampOutputTokensForAdapter(
+    connection.requestedMaxOutputTokens,
+    inferJoyAgentAdapterKind(connection),
+  );
 }

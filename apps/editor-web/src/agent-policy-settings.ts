@@ -15,6 +15,16 @@ import {
   createPreviewAndApprovePolicy,
   createSuggestOnlyApprovalPolicy,
 } from '@joy-media/agent-tools';
+import {
+  DEFAULT_JOY_AGENT_POLICY,
+  JoyAgentPolicyError,
+  assertJoyAgentPermission,
+  createJoyAgentPermissionPolicy,
+  evaluateJoyAgentPermission,
+  type JoyAgentPermissionClass,
+  type JoyAgentPermissionDecision,
+  type JoyAgentPermissionPolicy,
+} from '@joy-media/joy-agent-engine';
 
 export const AGENT_POLICY_STORAGE_KEY = 'joy-media.agent-policy.v2';
 export const LEGACY_AGENT_SETTINGS_STORAGE_KEY = 'joy-media.agent-settings.v1';
@@ -217,20 +227,99 @@ const UNREADABLE_AGENT_POLICY: AgentPolicyPreferences = {
   qualityCheck: { ...DEFAULT_QUALITY_CHECK, neverSendFramesToRemoteModel: true },
 };
 
-/** Local compound edits have no additional provider/job cost. Model token spend is
- * unknown for arbitrary BYOK providers and is never represented as a dollar cap. */
+/**
+ * Local compound edits have no additional provider/job cost. Model token spend is
+ * unknown for arbitrary BYOK providers and is never represented as a dollar cap.
+ * Step and token bounds derive directly from the unified `DEFAULT_JOY_AGENT_POLICY`.
+ */
 export const MODEL_APPLY_COST_GUARD = Object.freeze({
   additionalApplyCostUsd: 0,
   providerSpend: 'unknown' as const,
-  maxProviderSteps: 4,
-  maxOutputTokensPerStep: 2048,
+  maxProviderSteps: DEFAULT_JOY_AGENT_POLICY.maxExchanges,
+  maxToolCalls: DEFAULT_JOY_AGENT_POLICY.maxToolCalls,
+  maxOutputTokensPerStep: DEFAULT_JOY_AGENT_POLICY.maxOutputTokensPerResponse,
+  activeTimeMs: DEFAULT_JOY_AGENT_POLICY.activeTimeMs,
+  idleTimeoutMs: DEFAULT_JOY_AGENT_POLICY.idleTimeoutMs,
+  approvalTimeoutMs: DEFAULT_JOY_AGENT_POLICY.approvalTimeoutMs,
 });
 
+/**
+ * Projects editor policy preferences onto the explicit 5-class engine permission model
+ * (`local-read`, `upload`, `network`, `generation`, `edit`).
+ */
+export function toJoyAgentPermissionPolicy(
+  preferences: AgentPolicyPreferences,
+): JoyAgentPermissionPolicy {
+  const caps = new Set(preferences.allowedCapabilities);
+  const canRead =
+    caps.has('timeline.read') || caps.has('assets.read') || caps.has('render.preview');
+  if (preferences.executionMode === 'suggest-only') {
+    return createJoyAgentPermissionPolicy({
+      executionMode: 'suggest-only',
+      allowedClasses: canRead ? ['local-read'] : [],
+      approvalRequiredClasses: ['upload', 'network', 'generation', 'edit'],
+      privacyMode: preferences.privacyMode,
+    });
+  }
+  const allowedClasses: JoyAgentPermissionClass[] = [];
+  if (canRead) allowedClasses.push('local-read');
+  if (caps.has('timeline.write')) allowedClasses.push('edit');
+  if (caps.has('provider.generate')) allowedClasses.push('generation');
+  if (
+    preferences.privacyMode !== 'local-only' &&
+    (caps.has('assets.read') || caps.has('assets.import'))
+  ) {
+    allowedClasses.push('network');
+  }
+  if (
+    preferences.privacyMode !== 'local-only' &&
+    !preferences.qualityCheck.neverSendFramesToRemoteModel &&
+    canRead
+  ) {
+    allowedClasses.push('upload');
+  }
+  const approvalRequiredClasses: JoyAgentPermissionClass[] =
+    preferences.executionMode === 'preview-and-approve'
+      ? ['upload', 'network', 'generation', 'edit']
+      : ['upload', 'network', 'generation'];
+  return createJoyAgentPermissionPolicy({
+    executionMode: preferences.executionMode,
+    allowedClasses,
+    approvalRequiredClasses,
+    privacyMode: preferences.privacyMode,
+  });
+}
+
+export function evaluateAgentPolicyPermission(
+  preferences: AgentPolicyPreferences,
+  permissionClass: JoyAgentPermissionClass,
+): JoyAgentPermissionDecision {
+  return evaluateJoyAgentPermission(toJoyAgentPermissionPolicy(preferences), permissionClass);
+}
+
+export function assertAgentPolicyPermission(
+  preferences: AgentPolicyPreferences,
+  permissionClass: JoyAgentPermissionClass,
+  options?: { readonly approved?: boolean | undefined },
+): JoyAgentPermissionDecision {
+  return assertJoyAgentPermission(toJoyAgentPermissionPolicy(preferences), permissionClass, options);
+}
+
 export function assertModelApplyPolicy(preferences: AgentPolicyPreferences): void {
-  if (preferences.executionMode === 'suggest-only')
-    throw new Error('Suggest-only mode does not permit applying model edits.');
-  if (!preferences.allowedCapabilities.includes('timeline.write'))
-    throw new Error('The current policy denies timeline and document edits.');
+  if (preferences.executionMode === 'suggest-only') {
+    const error = new JoyAgentPolicyError(
+      'JOY_AGENT_PERMISSION_DENIED',
+      'suggest-only-blocks-edit',
+    );
+    error.message = 'Suggest-only mode does not permit applying model edits.';
+    throw error;
+  }
+  const decision = evaluateAgentPolicyPermission(preferences, 'edit');
+  if (decision.decision === 'deny') {
+    const error = new JoyAgentPolicyError('JOY_AGENT_PERMISSION_DENIED', decision.reason);
+    error.message = 'The current policy denies timeline and document edits.';
+    throw error;
+  }
   if (!Number.isFinite(preferences.maxCostPerRunUsd) || preferences.maxCostPerRunUsd < 0)
     throw new Error('The current cost limit is invalid.');
 }

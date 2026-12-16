@@ -3,6 +3,7 @@
  * Chat Completions shape to the rest of the app, so this module converts the request out and the
  * reply back. It performs no I/O.
  */
+import { clampOutputTokensForAdapter } from '@joy-media/joy-agent-engine';
 import { endpointUrl } from '@joy-media/provider-sdk';
 import { isRecord, type CompletionBody } from '../request-body.js';
 import {
@@ -14,7 +15,6 @@ import {
 } from './types.js';
 
 export const ANTHROPIC_VERSION = '2023-06-01';
-const DEFAULT_MAX_TOKENS = 4096;
 const INLINE_IMAGE = /^data:(image\/(?:jpeg|png|gif|webp));base64,([A-Za-z0-9+/]+={0,2})$/;
 
 type Block = Record<string, unknown> & { readonly type: string };
@@ -35,7 +35,7 @@ export function prepareAnthropicMessages(input: {
   const tools = (input.body.tools ?? []).map(toAnthropicTool);
   const payload: Record<string, unknown> = {
     model: input.modelId,
-    max_tokens: input.body.max_tokens ?? DEFAULT_MAX_TOKENS,
+    max_tokens: clampOutputTokensForAdapter(input.body.max_tokens, 'anthropic-messages'),
     messages,
     ...(system === undefined ? {} : { system }),
     ...(input.body.temperature === undefined
@@ -313,8 +313,20 @@ function finishReason(stop: unknown): string {
   return 'stop';
 }
 
-function usageOf(usage: Record<string, unknown>): Record<string, number> {
-  const input = typeof usage.input_tokens === 'number' ? usage.input_tokens : 0;
-  const output = typeof usage.output_tokens === 'number' ? usage.output_tokens : 0;
-  return { prompt_tokens: input, completion_tokens: output, total_tokens: input + output };
+function safeTokenCount(value: unknown): number | undefined {
+  return typeof value === 'number' &&
+    Number.isSafeInteger(value) &&
+    value >= 0 &&
+    value <= 1_000_000_000
+    ? value
+    : undefined;
+}
+
+function usageOf(usage: Record<string, unknown>): Record<string, number> | undefined {
+  const input = safeTokenCount(usage.input_tokens);
+  const output = safeTokenCount(usage.output_tokens);
+  if (input === undefined || output === undefined) return undefined;
+  const total = input + output;
+  if (total > 1_000_000_000) return undefined;
+  return { prompt_tokens: input, completion_tokens: output, total_tokens: total };
 }

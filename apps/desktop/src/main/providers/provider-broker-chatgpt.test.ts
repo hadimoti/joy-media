@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { JOY_AGENT_ADAPTER_OUTPUT_TOKEN_CEILINGS } from '@joy-media/joy-agent-engine';
 import type { SecretStore } from '@joy-media/provider-sdk';
 import {
   CHATGPT_TOKEN_URL,
@@ -610,5 +611,56 @@ describe('provider broker: ChatGPT sign-in', () => {
         draft: { provider: 'chatgpt', baseUrl: CHATGPT_RESPONSES_BASE_URL, apiKey: 'x' },
       }),
     ).toMatchObject({ ok: false, code: 'REQUEST_INVALID' });
+  });
+
+  it('clamps outbound max_output_tokens to the chatgpt-responses ceiling and forwards honest usage', async () => {
+    let call = 0;
+    const h = harness(recordFor(60 * 60_000), (url) => {
+      if (url !== RESPONSES_URL) return json({});
+      call += 1;
+      return call === 1
+        ? sse(
+            { type: 'response.output_text.delta', delta: 'Measured' },
+            {
+              type: 'response.completed',
+              response: {
+                output: [
+                  {
+                    type: 'message',
+                    role: 'assistant',
+                    content: [{ type: 'output_text', text: 'Measured' }],
+                  },
+                ],
+                usage: { input_tokens: 12, output_tokens: 4, total_tokens: 16 },
+              },
+            },
+          )
+        : completedWith('No usage');
+    });
+
+    const measured = await h.broker.complete({
+      profileId: PROFILE_ID,
+      body: { ...CHAT, max_tokens: 32_000 },
+    });
+    expect(measured.ok).toBe(true);
+    if (!measured.ok) return;
+    expect(JSON.parse(measured.data.text)).toEqual({
+      choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: 'Measured' } }],
+      usage: { prompt_tokens: 12, completion_tokens: 4, total_tokens: 16 },
+    });
+    const firstSent = JSON.parse(String(h.sent[1]?.init.body)) as Record<string, unknown>;
+    expect(firstSent.max_output_tokens).toBe(
+      JOY_AGENT_ADAPTER_OUTPUT_TOKEN_CEILINGS['chatgpt-responses'],
+    );
+
+    const omitted = await h.broker.complete({
+      profileId: PROFILE_ID,
+      body: { ...CHAT, max_tokens: 128 },
+    });
+    expect(omitted.ok).toBe(true);
+    if (!omitted.ok) return;
+    expect(JSON.parse(omitted.data.text)).not.toHaveProperty('usage');
+    const secondSent = JSON.parse(String(h.sent[2]?.init.body)) as Record<string, unknown>;
+    expect(secondSent.max_output_tokens).toBe(128);
   });
 });

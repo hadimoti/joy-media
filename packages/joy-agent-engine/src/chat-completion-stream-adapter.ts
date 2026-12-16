@@ -3,6 +3,33 @@ import { PrivateToolAssembly, type AdmittedTool } from './private-tool-assembly.
 import { parseJoyCodeStreamEvent } from './joy-code-stream-contract.js';
 import type { JoyCodeStreamEvent, JoyCodeStreamIdentity } from './joy-code-stream-contract.js';
 
+interface MeasuredStreamUsage {
+  readonly inputTokens: number;
+  readonly outputTokens: number;
+  readonly totalTokens: number;
+}
+
+function safeTokenCount(value: unknown): number | undefined {
+  return typeof value === 'number' &&
+    Number.isSafeInteger(value) &&
+    value >= 0 &&
+    value <= 1_000_000_000
+    ? value
+    : undefined;
+}
+
+function parseMeasuredStreamUsage(raw: unknown): MeasuredStreamUsage | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const record = raw as Record<string, unknown>;
+  const inputTokens = safeTokenCount(record.prompt_tokens) ?? safeTokenCount(record.input_tokens);
+  const outputTokens =
+    safeTokenCount(record.completion_tokens) ?? safeTokenCount(record.output_tokens);
+  if (inputTokens === undefined || outputTokens === undefined) return undefined;
+  const totalTokens = safeTokenCount(record.total_tokens) ?? inputTokens + outputTokens;
+  if (totalTokens > 1_000_000_000) return undefined;
+  return { inputTokens, outputTokens, totalTokens };
+}
+
 /** A bounded OpenAI chat-completions stream decoder. Provider bytes and arguments stay private. */
 export class ChatCompletionStreamAdapter {
   readonly #sse = new ProviderSseDecoder();
@@ -12,6 +39,7 @@ export class ChatCompletionStreamAdapter {
   #terminal = false;
   #finish = false;
   #done = false;
+  #usage: MeasuredStreamUsage | undefined;
   #calls = new Map<number, { id: string; name: string }>();
   constructor(
     readonly identity: JoyCodeStreamIdentity,
@@ -66,12 +94,24 @@ export class ChatCompletionStreamAdapter {
       this.#done = true;
       return;
     }
-    if (this.#done || this.#finish) throw Error();
+    if (this.#done) throw Error();
     const value: unknown = JSON.parse(data);
     if (!value || typeof value !== 'object' || Array.isArray(value)) throw Error();
     const obj = value as Record<string, unknown>;
-    if (obj.error !== undefined || !Array.isArray(obj.choices) || obj.choices.length !== 1)
+    if (obj.error !== undefined) throw Error();
+    if (this.#finish) {
+      if (Array.isArray(obj.choices) && obj.choices.length === 0 && obj.usage !== undefined) {
+        const measured = parseMeasuredStreamUsage(obj.usage);
+        if (measured !== undefined) this.#usage = measured;
+        return;
+      }
       throw Error();
+    }
+    if (!Array.isArray(obj.choices) || obj.choices.length !== 1) throw Error();
+    if (obj.usage !== undefined && obj.usage !== null) {
+      const measured = parseMeasuredStreamUsage(obj.usage);
+      if (measured !== undefined) this.#usage = measured;
+    }
     const choice = obj.choices[0];
     if (!choice || typeof choice !== 'object' || Array.isArray(choice)) throw Error();
     const c = choice as Record<string, unknown>;
@@ -149,6 +189,18 @@ export class ChatCompletionStreamAdapter {
       this.#finish = true;
     }
   }
+  getUsage():
+    | {
+        readonly accuracy: 'measured';
+        readonly inputTokens: number;
+        readonly outputTokens: number;
+        readonly totalTokens: number;
+      }
+    | { readonly accuracy: 'unknown' } {
+    return this.#usage !== undefined
+      ? Object.freeze({ accuracy: 'measured', ...this.#usage })
+      : Object.freeze({ accuracy: 'unknown' });
+  }
   end<T>(policy: {
     validate: (toolId: string, args: unknown) => T;
     permitted: (toolId: string, args: T) => boolean;
@@ -161,6 +213,26 @@ export class ChatCompletionStreamAdapter {
       this.#assembly.close();
       const tools = this.#assembly.admit(policy);
       this.#terminal = true;
+      if (this.#usage !== undefined) {
+        this.#emit({
+          ...this.identity,
+          version: 1,
+          seq: this.#seq++,
+          type: 'usage',
+          accuracy: 'measured',
+          inputTokens: this.#usage.inputTokens,
+          outputTokens: this.#usage.outputTokens,
+          totalTokens: this.#usage.totalTokens,
+        });
+      } else {
+        this.#emit({
+          ...this.identity,
+          version: 1,
+          seq: this.#seq++,
+          type: 'usage',
+          accuracy: 'unknown',
+        });
+      }
       this.#emit({
         ...this.identity,
         version: 1,

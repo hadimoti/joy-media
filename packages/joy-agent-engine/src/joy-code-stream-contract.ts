@@ -1,4 +1,9 @@
-import { JOY_AGENT_ERROR_CODES, type JoyAgentErrorCode } from './contracts.js';
+import {
+  JOY_AGENT_ERROR_CODES,
+  JOY_AGENT_USAGE_ACCURACIES,
+  type JoyAgentErrorCode,
+  type JoyAgentUsageAccuracy,
+} from './contracts.js';
 
 export const JOY_CODE_STREAM_VERSION = 1 as const;
 export type JoyCodeStreamCapability = 'streaming' | 'buffered';
@@ -34,9 +39,10 @@ export type JoyCodeStreamEvent = Envelope &
     | { readonly type: 'tool-ready'; readonly callId: string; readonly toolId: string }
     | {
         readonly type: 'usage';
-        readonly inputTokens: number;
-        readonly outputTokens: number;
-        readonly totalTokens: number;
+        readonly accuracy: JoyAgentUsageAccuracy;
+        readonly inputTokens?: number;
+        readonly outputTokens?: number;
+        readonly totalTokens?: number;
       }
     | { readonly type: 'approval'; readonly callId: string; readonly approvalId: string }
     | { readonly type: 'terminal'; readonly status: 'completed' | 'cancelled' }
@@ -128,11 +134,26 @@ export function parseJoyCodeStreamEvent(value: unknown): JoyCodeStreamEvent {
       keys(v, ['callId', 'toolId']);
       if (!id(v.callId) || !id(v.toolId)) return invalid();
       break;
-    case 'usage':
-      keys(v, ['inputTokens', 'outputTokens', 'totalTokens']);
-      if (!count(v.inputTokens) || !count(v.outputTokens) || !count(v.totalTokens))
+    case 'usage': {
+      keys(v, ['accuracy', 'inputTokens', 'outputTokens', 'totalTokens']);
+      if (!JOY_AGENT_USAGE_ACCURACIES.includes(v.accuracy as JoyAgentUsageAccuracy))
         return invalid();
+      const hasInput = v.inputTokens !== undefined;
+      const hasOutput = v.outputTokens !== undefined;
+      const hasTotal = v.totalTokens !== undefined;
+      if (v.accuracy === 'unknown') {
+        if (hasInput || hasOutput || hasTotal) return invalid();
+      } else {
+        if (
+          (!hasInput && !hasOutput && !hasTotal) ||
+          (hasInput && !count(v.inputTokens)) ||
+          (hasOutput && !count(v.outputTokens)) ||
+          (hasTotal && !count(v.totalTokens))
+        )
+          return invalid();
+      }
       break;
+    }
     case 'approval':
       keys(v, ['callId', 'approvalId']);
       if (!id(v.callId) || !id(v.approvalId)) return invalid();

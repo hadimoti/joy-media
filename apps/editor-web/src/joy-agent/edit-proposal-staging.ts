@@ -15,6 +15,8 @@
 
 import type { VerifiedStockAsset } from './desktop-stock-host.js';
 import type { LookInstancesDocument } from '@joy-media/project-schema';
+import { DEFAULT_JOY_AGENT_POLICY, evaluateJoyAgentPermission } from '@joy-media/joy-agent-engine';
+import { toJoyAgentPermissionPolicy } from '../agent-policy-settings.js';
 import type { AgentPreviewStore } from '../agent-preview-store.js';
 import type { EditorSession } from '../editor-session.js';
 import type { JoyAgentTarget } from '../agent-presence.js';
@@ -71,6 +73,10 @@ export interface JoyAgentProposalStagingDeps {
    * digests are byte-identical to before.
    */
   readonly lookInstancesWrite?: LookInstancesDocument;
+  /** Independent approval wall-clock duration (defaults to `DEFAULT_JOY_AGENT_POLICY.approvalTimeoutMs`). */
+  readonly approvalTimeoutMs?: number;
+  /** Injectable wall clock for deterministic expiry calculation. */
+  readonly now?: () => number;
 }
 
 export type JoyAgentPrepareProposalHandler = (
@@ -195,15 +201,29 @@ export function createJoyAgentProposalStagingHandler(
         latestSessionRef.current.projectRevisionId !== baseRevision
       )
         throw reject('run', 'JOY_AGENT_HOST_REVOKED', false);
+      const authority = currentPreparedAuthority(hostPlanId);
+      const editPermission = evaluateJoyAgentPermission(
+        toJoyAgentPermissionPolicy(authority.policy),
+        'edit',
+      );
+      if (editPermission.decision === 'deny') {
+        throw reject('policy', 'JOY_AGENT_PERMISSION_DENIED', false);
+      }
+      const nowMs = (deps.now ?? Date.now)();
+      const approvalTimeoutMs = deps.approvalTimeoutMs ?? DEFAULT_JOY_AGENT_POLICY.approvalTimeoutMs;
+      const approvalExpiresAt = nowMs + approvalTimeoutMs;
       const expiry = Math.min(...[...assets.values()].map((item) => item.expiresAt ?? Infinity));
+      const effectiveExpiresAt = Number.isFinite(expiry)
+        ? Math.min(expiry - 5000, approvalExpiresAt)
+        : approvalExpiresAt;
       const prepared = preparedChanges.prepare(
         compiled,
-        currentPreparedAuthority(hostPlanId),
+        authority,
         assets.size ? settle : undefined,
         [...assets.values()].flatMap((asset) =>
           asset.publishOnApproval ? [asset.publishOnApproval] : [],
         ),
-        Number.isFinite(expiry) ? expiry - 5000 : undefined,
+        effectiveExpiresAt,
       );
       preparedChangeSetId = prepared.changeSetId;
       const preview = preparedChanges.getPreviewDraft(prepared.changeSetId);

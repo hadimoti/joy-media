@@ -3395,6 +3395,110 @@ describe('legacy provider profiles (v1.1.0)', () => {
     d.localDatabase.close();
   });
 
+  it('publishes measured stream usage events and accuracy: unknown without fabricated zeros on desktop.agent.stream-v1.start', async () => {
+    const d = deps();
+    const handlers = createIpcHandlers(d);
+    const baseUrl = 'http://127.0.0.1:1234/v1';
+    const saved = await dispatchIpcRequest(handlers, {
+      origin: renderer,
+      channel: 'desktop.provider-profile.save',
+      payload: { provider: 'openai-compatible', baseUrl, modelId: 'local' },
+    });
+    const profileId = (saved.data as { id: string }).id;
+    const sseReply = (chunks: readonly unknown[]) =>
+      new Response(
+        `${chunks.map((c) => `data: ${JSON.stringify(c)}\n\n`).join('')}data: [DONE]\n\n`,
+        { headers: { 'content-type': 'text/event-stream; charset=utf-8' } },
+      );
+
+    d.providerFetch
+      .mockImplementationOnce(async () =>
+        sseReply([
+          { choices: [{ index: 0, delta: { content: 'hi' }, finish_reason: null }] },
+          { choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] },
+          { choices: [], usage: { prompt_tokens: 13, completion_tokens: 7, total_tokens: 20 } },
+        ]),
+      )
+      .mockImplementationOnce(async () =>
+        sseReply([
+          { choices: [{ index: 0, delta: { content: 'bye' }, finish_reason: null }] },
+          { choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] },
+        ]),
+      );
+
+    const baseIdentity = {
+      pageId: 'page',
+      windowGeneration: 'gen-1',
+      projectId: 'project',
+      sessionId: 'session',
+      runId: 'run',
+    };
+
+    const measuredEvents: unknown[] = [];
+    const id1 = { ...baseIdentity, attemptId: 'att-1', requestId: 'joy-stream-usage-1' };
+    const res1 = await dispatchIpcRequest(
+      handlers,
+      {
+        origin: renderer,
+        channel: 'desktop.agent.stream-v1.start',
+        payload: {
+          command: { ...id1, version: 1, type: 'start', seq: 0 },
+          request: {
+            requestId: id1.requestId,
+            baseUrl,
+            profileId,
+            body: { messages: [{ role: 'user', content: 'hi' }] },
+          },
+        },
+      },
+      { agentStream: { page: {}, publish: (event) => measuredEvents.push(event) } },
+    );
+    expect(res1.ok).toBe(true);
+    expect(measuredEvents).toEqual([
+      { ...id1, version: 1, seq: 0, type: 'accepted', capability: 'streaming' },
+      { ...id1, version: 1, seq: 1, type: 'part', partId: 'text', kind: 'text', text: 'hi' },
+      {
+        ...id1,
+        version: 1,
+        seq: 2,
+        type: 'usage',
+        accuracy: 'measured',
+        inputTokens: 13,
+        outputTokens: 7,
+        totalTokens: 20,
+      },
+      { ...id1, version: 1, seq: 3, type: 'terminal', status: 'completed' },
+    ]);
+
+    const unknownEvents: unknown[] = [];
+    const id2 = { ...baseIdentity, attemptId: 'att-2', requestId: 'joy-stream-usage-2' };
+    const res2 = await dispatchIpcRequest(
+      handlers,
+      {
+        origin: renderer,
+        channel: 'desktop.agent.stream-v1.start',
+        payload: {
+          command: { ...id2, version: 1, type: 'start', seq: 0 },
+          request: {
+            requestId: id2.requestId,
+            baseUrl,
+            profileId,
+            body: { messages: [{ role: 'user', content: 'bye' }] },
+          },
+        },
+      },
+      { agentStream: { page: {}, publish: (event) => unknownEvents.push(event) } },
+    );
+    expect(res2.ok).toBe(true);
+    expect(unknownEvents).toEqual([
+      { ...id2, version: 1, seq: 0, type: 'accepted', capability: 'streaming' },
+      { ...id2, version: 1, seq: 1, type: 'part', partId: 'text', kind: 'text', text: 'bye' },
+      { ...id2, version: 1, seq: 2, type: 'usage', accuracy: 'unknown' },
+      { ...id2, version: 1, seq: 3, type: 'terminal', status: 'completed' },
+    ]);
+    d.localDatabase.close();
+  });
+
   it('refuses a cancel request whose id is not a plain call id', async () => {
     const handlers = createIpcHandlers(deps());
 

@@ -1,9 +1,13 @@
+import { DEFAULT_JOY_AGENT_POLICY, type JoyAgentBudgetPolicy } from './policy.js';
+
 export interface JoyAgentLimits {
   readonly maxSteps: number;
   readonly maxToolCalls: number;
   readonly maxConcurrentReads: number;
   readonly maxOperations: number;
   readonly wallTimeMs: number;
+  readonly idleTimeoutMs: number;
+  readonly approvalTimeoutMs: number;
   readonly probeTimeMs: number;
   readonly contextBytes: number;
   readonly toolPayloadBytes: number;
@@ -11,18 +15,27 @@ export interface JoyAgentLimits {
   readonly maxOutputTokens: number;
 }
 
-export const DEFAULT_JOY_AGENT_LIMITS: JoyAgentLimits = Object.freeze({
-  maxSteps: 12,
-  maxToolCalls: 24,
-  maxConcurrentReads: 2,
-  maxOperations: 32,
-  wallTimeMs: 180_000,
-  probeTimeMs: 15_000,
-  contextBytes: 524_288,
-  toolPayloadBytes: 65_536,
-  providerResponseBytes: 2_097_152,
-  maxOutputTokens: 8_192,
-});
+/** Projects a resolved v2 policy into the engine's runtime limit view. */
+export function joyAgentLimitsFromPolicy(policy: JoyAgentBudgetPolicy): JoyAgentLimits {
+  return Object.freeze({
+    maxSteps: policy.maxExchanges,
+    maxToolCalls: policy.maxToolCalls,
+    maxConcurrentReads: policy.maxConcurrentReads,
+    maxOperations: policy.maxOperations,
+    wallTimeMs: policy.activeTimeMs,
+    idleTimeoutMs: policy.idleTimeoutMs,
+    approvalTimeoutMs: policy.approvalTimeoutMs,
+    probeTimeMs: policy.probeTimeMs,
+    contextBytes: policy.contextBytes,
+    toolPayloadBytes: policy.toolPayloadBytes,
+    providerResponseBytes: policy.providerResponseBytes,
+    maxOutputTokens: policy.maxOutputTokensPerResponse,
+  });
+}
+
+export const DEFAULT_JOY_AGENT_LIMITS: JoyAgentLimits = joyAgentLimitsFromPolicy(
+  DEFAULT_JOY_AGENT_POLICY,
+);
 
 /**
  * Apply user-selected limits without allowing a session to weaken a JOY

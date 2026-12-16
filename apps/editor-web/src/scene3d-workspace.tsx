@@ -4,6 +4,7 @@ import {
   useContext,
   useLayoutEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from 'react';
@@ -81,6 +82,8 @@ function targetKey(target: SceneEditTarget | undefined): string | undefined {
   );
 }
 
+export type Scene3DRegistrationToken = object | symbol | string;
+
 interface Scene3DWorkspaceValue {
   readonly draft: SceneEditTarget | undefined;
   readonly draftKey: string | undefined;
@@ -88,12 +91,35 @@ interface Scene3DWorkspaceValue {
   readonly active: boolean;
   readonly canEdit: boolean;
   readonly viewportHost: HTMLDivElement | null;
-  readonly registerMonitor: (available: boolean) => void;
-  readonly registerInspector: (available: boolean) => void;
-  readonly setViewportHost: (host: HTMLDivElement | null) => void;
+  readonly registerMonitor: (available: boolean, token?: Scene3DRegistrationToken) => void;
+  readonly registerInspector: (available: boolean, token?: Scene3DRegistrationToken) => void;
+  readonly setViewportHost: (
+    host: HTMLDivElement | null,
+    previous?: HTMLDivElement | null,
+  ) => void;
   readonly edit: (target: SceneEditTarget) => void;
   readonly newScene: () => void;
   readonly returnToProgram: () => void;
+}
+
+function useAvailabilityRegistry() {
+  const tokensRef = useRef<Set<Scene3DRegistrationToken>>(new Set());
+  const anonymousCountRef = useRef(0);
+  const [available, setAvailable] = useState(false);
+
+  const register = useCallback((mounted: boolean, token?: Scene3DRegistrationToken) => {
+    if (token !== undefined) {
+      if (mounted) tokensRef.current.add(token);
+      else tokensRef.current.delete(token);
+    } else if (mounted) {
+      anonymousCountRef.current += 1;
+    } else {
+      anonymousCountRef.current = Math.max(0, anonymousCountRef.current - 1);
+    }
+    setAvailable(tokensRef.current.size + anonymousCountRef.current > 0);
+  }, []);
+
+  return [available, register] as const;
 }
 
 const Scene3DWorkspaceContext = createContext<Scene3DWorkspaceValue | undefined>(undefined);
@@ -105,9 +131,18 @@ export function useScene3DWorkspace(): Scene3DWorkspaceValue | undefined {
 export function Scene3DWorkspaceProvider({ children }: { readonly children: ReactNode }) {
   const editor = useContext(EditorPanelContext);
   const preview = useAgentPreviewSnapshot();
-  const [monitorAvailable, registerMonitor] = useState(false);
-  const [inspectorAvailable, registerInspector] = useState(false);
-  const [viewportHost, setViewportHost] = useState<HTMLDivElement | null>(null);
+  const [monitorAvailable, registerMonitor] = useAvailabilityRegistry();
+  const [inspectorAvailable, registerInspector] = useAvailabilityRegistry();
+  const [viewportHost, setViewportHostState] = useState<HTMLDivElement | null>(null);
+  const setViewportHost = useCallback(
+    (host: HTMLDivElement | null, previous?: HTMLDivElement | null) => {
+      setViewportHostState((current) => {
+        if (host === null && previous !== undefined && current !== previous) return current;
+        return host;
+      });
+    },
+    [],
+  );
   const [editRequested, setEditRequested] = useState(false);
   const [lastTarget, setLastTarget] = useState<SceneEditTarget>();
   const returnToProgram = useCallback(() => setEditRequested(false), []);

@@ -3,6 +3,14 @@ import type { ToolCapability } from '@joy-media/agent-tools';
 import { z } from 'zod';
 import { DEFAULT_JOY_AGENT_LIMITS, type JoyAgentLimits } from './limits.js';
 import type { JoyAgentSurface } from './contracts.js';
+import {
+  CEILING_JOY_AGENT_POLICY,
+  assertJoyAgentPermission,
+  classifyPermissionClassByName,
+  type JoyAgentBudgetLedger,
+  type JoyAgentPermissionClass,
+  type JoyAgentPermissionPolicy,
+} from './policy.js';
 
 const id = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/);
 const boundedText = z.string().max(4096);
@@ -137,6 +145,7 @@ export interface JoyAgentToolBridge {
 
 export interface JoyAgentToolMetadata {
   readonly access: 'read' | 'preview' | 'submit';
+  readonly permissionClass: JoyAgentPermissionClass;
   readonly capability: ToolCapability;
   readonly activityCode: string;
   readonly surface: JoyAgentSurface;
@@ -147,6 +156,7 @@ export const JOY_AGENT_TOOL_METADATA: Readonly<Record<string, JoyAgentToolMetada
   Object.freeze({
     read_project_summary: {
       access: 'read',
+      permissionClass: 'local-read',
       capability: 'timeline.read',
       activityCode: 'read.project-summary',
       surface: 'joy-code',
@@ -154,6 +164,7 @@ export const JOY_AGENT_TOOL_METADATA: Readonly<Record<string, JoyAgentToolMetada
     },
     read_selection: {
       access: 'read',
+      permissionClass: 'local-read',
       capability: 'timeline.read',
       activityCode: 'read.selection',
       surface: 'joy-code',
@@ -161,6 +172,7 @@ export const JOY_AGENT_TOOL_METADATA: Readonly<Record<string, JoyAgentToolMetada
     },
     read_timeline_window: {
       access: 'read',
+      permissionClass: 'local-read',
       capability: 'timeline.read',
       activityCode: 'read.timeline-window',
       surface: 'timeline',
@@ -168,6 +180,7 @@ export const JOY_AGENT_TOOL_METADATA: Readonly<Record<string, JoyAgentToolMetada
     },
     read_asset_metadata: {
       access: 'read',
+      permissionClass: 'local-read',
       capability: 'assets.read',
       activityCode: 'read.asset-metadata',
       surface: 'asset-library',
@@ -175,6 +188,7 @@ export const JOY_AGENT_TOOL_METADATA: Readonly<Record<string, JoyAgentToolMetada
     },
     read_style_catalog: {
       access: 'read',
+      permissionClass: 'local-read',
       capability: 'assets.read',
       activityCode: 'read.style-catalog',
       surface: 'creative-brief',
@@ -182,6 +196,7 @@ export const JOY_AGENT_TOOL_METADATA: Readonly<Record<string, JoyAgentToolMetada
     },
     propose_timeline_operations: {
       access: 'preview',
+      permissionClass: 'edit',
       capability: 'timeline.write',
       activityCode: 'preview.timeline',
       surface: 'timeline',
@@ -189,6 +204,7 @@ export const JOY_AGENT_TOOL_METADATA: Readonly<Record<string, JoyAgentToolMetada
     },
     propose_document_operations: {
       access: 'preview',
+      permissionClass: 'edit',
       capability: 'timeline.write',
       activityCode: 'preview.document',
       surface: 'inspector',
@@ -196,6 +212,7 @@ export const JOY_AGENT_TOOL_METADATA: Readonly<Record<string, JoyAgentToolMetada
     },
     submit_plan: {
       access: 'submit',
+      permissionClass: 'edit',
       capability: 'timeline.write',
       activityCode: 'approval.requested',
       surface: 'joy-code',
@@ -203,6 +220,7 @@ export const JOY_AGENT_TOOL_METADATA: Readonly<Record<string, JoyAgentToolMetada
     },
     read_brief: {
       access: 'read',
+      permissionClass: 'local-read',
       capability: 'timeline.read',
       activityCode: 'read.brief',
       surface: 'creative-brief',
@@ -210,6 +228,7 @@ export const JOY_AGENT_TOOL_METADATA: Readonly<Record<string, JoyAgentToolMetada
     },
     read_scene_3d: {
       access: 'read',
+      permissionClass: 'local-read',
       capability: 'render.preview',
       activityCode: 'read.scene-3d',
       surface: 'scene-3d',
@@ -217,6 +236,7 @@ export const JOY_AGENT_TOOL_METADATA: Readonly<Record<string, JoyAgentToolMetada
     },
     propose_asset: {
       access: 'preview',
+      permissionClass: 'edit',
       capability: 'assets.import',
       activityCode: 'preview.asset',
       surface: 'asset-library',
@@ -224,6 +244,7 @@ export const JOY_AGENT_TOOL_METADATA: Readonly<Record<string, JoyAgentToolMetada
     },
     propose_brief: {
       access: 'preview',
+      permissionClass: 'edit',
       capability: 'timeline.write',
       activityCode: 'preview.brief',
       surface: 'creative-brief',
@@ -231,6 +252,7 @@ export const JOY_AGENT_TOOL_METADATA: Readonly<Record<string, JoyAgentToolMetada
     },
     propose_scene_3d: {
       access: 'preview',
+      permissionClass: 'edit',
       capability: 'render.preview',
       activityCode: 'preview.scene-3d',
       surface: 'scene-3d',
@@ -238,6 +260,7 @@ export const JOY_AGENT_TOOL_METADATA: Readonly<Record<string, JoyAgentToolMetada
     },
     stock_search: {
       access: 'read',
+      permissionClass: 'network',
       capability: 'assets.read',
       activityCode: 'read.stock-search',
       surface: 'asset-library',
@@ -245,6 +268,7 @@ export const JOY_AGENT_TOOL_METADATA: Readonly<Record<string, JoyAgentToolMetada
     },
     stock_import: {
       access: 'preview',
+      permissionClass: 'network',
       capability: 'assets.import',
       activityCode: 'import.stock-asset',
       surface: 'asset-library',
@@ -295,15 +319,26 @@ export function validateOperationDependencies(
   for (const operation of operations) visit(operation.id);
 }
 
-class ReadConcurrencyGate {
+export class ReadConcurrencyGate {
   private active = 0;
   private readonly pending: Array<() => void> = [];
+  private readonly maxConcurrent: number;
 
-  constructor(private readonly maxConcurrent: number) {}
+  constructor(maxConcurrent: number) {
+    this.maxConcurrent =
+      typeof maxConcurrent === 'number' && Number.isFinite(maxConcurrent) && maxConcurrent >= 1
+        ? Math.floor(maxConcurrent)
+        : DEFAULT_JOY_AGENT_LIMITS.maxConcurrentReads;
+  }
+
+  get limit(): number {
+    return this.maxConcurrent;
+  }
 
   async run<T>(operation: () => Promise<T>): Promise<T> {
-    if (this.active >= DEFAULT_JOY_AGENT_LIMITS.maxConcurrentReads)
+    while (this.active >= this.maxConcurrent) {
       await new Promise<void>((resolve) => this.pending.push(resolve));
+    }
     this.active += 1;
     try {
       return await operation();
@@ -314,20 +349,26 @@ class ReadConcurrencyGate {
   }
 }
 
-function boundedResult(value: unknown, maxBytes: number): unknown {
+function boundedResult(value: unknown, maxBytes: number): { readonly value: unknown; readonly bytes: number } {
   let encoded: string;
   try {
     encoded = JSON.stringify(value) ?? 'null';
   } catch {
     throw new Error('JOY_AGENT_INVALID_TOOL');
   }
-  if (new TextEncoder().encode(encoded).byteLength > maxBytes)
-    throw new Error('JOY_AGENT_INVALID_TOOL');
-  return value;
+  const bytes = new TextEncoder().encode(encoded).byteLength;
+  if (bytes > maxBytes) throw new Error('JOY_AGENT_INVALID_TOOL');
+  return { value, bytes };
 }
 
 export interface CreateJoyAgentToolsOptions {
   readonly guard?: JoyAgentRunBudgetGuard;
+  readonly ledger?: JoyAgentBudgetLedger;
+  readonly permissionPolicy?: JoyAgentPermissionPolicy;
+  readonly isApproved?: (info: {
+    readonly toolId: JoyAgentToolName;
+    readonly permissionClass: JoyAgentPermissionClass;
+  }) => boolean;
   readonly abortSignal?: AbortSignal;
   readonly stageLimitMs?: number;
   readonly isFenced?: () => boolean;
@@ -385,11 +426,11 @@ export function createJoyAgentRunBudgetGuard(options: {
 }): JoyAgentRunBudgetGuard {
   const maxToolCalls = Math.min(
     options.limits?.maxToolCalls ?? DEFAULT_JOY_AGENT_LIMITS.maxToolCalls,
-    DEFAULT_JOY_AGENT_LIMITS.maxToolCalls,
+    CEILING_JOY_AGENT_POLICY.maxToolCalls,
   );
   const wallTimeMs = Math.min(
     options.limits?.wallTimeMs ?? DEFAULT_JOY_AGENT_LIMITS.wallTimeMs,
-    DEFAULT_JOY_AGENT_LIMITS.wallTimeMs,
+    CEILING_JOY_AGENT_POLICY.activeTimeMs,
   );
   const now = options.now ?? (() => Date.now());
   const startedAtMs = options.startedAtMs ?? now();
@@ -512,11 +553,11 @@ export function createJoyAgentTools(
   execution: CreateJoyAgentToolsOptions = {},
 ): ToolSet {
   const reads = new ReadConcurrencyGate(
-    Math.min(limits.maxConcurrentReads, DEFAULT_JOY_AGENT_LIMITS.maxConcurrentReads),
+    Math.max(1, Math.min(limits.maxConcurrentReads, CEILING_JOY_AGENT_POLICY.maxConcurrentReads)),
   );
   const maxPayloadBytes = Math.min(
     limits.toolPayloadBytes,
-    DEFAULT_JOY_AGENT_LIMITS.toolPayloadBytes,
+    CEILING_JOY_AGENT_POLICY.toolPayloadBytes,
   );
   const guard = execution.guard ?? createJoyAgentRunBudgetGuard({ limits });
   const runTool = async <T>(
@@ -528,6 +569,15 @@ export function createJoyAgentTools(
     }
     if (execution.isFenced?.() === true) {
       throw new JoyAgentBudgetError('BUDGET_EXHAUSTED', 'run-fenced', 0);
+    }
+    if (execution.permissionPolicy !== undefined) {
+      const permissionClass =
+        JOY_AGENT_TOOL_METADATA[toolId]?.permissionClass ??
+        classifyPermissionClassByName(toolId) ??
+        'edit';
+      assertJoyAgentPermission(execution.permissionPolicy, permissionClass, {
+        approved: execution.isApproved?.({ toolId, permissionClass }) === true,
+      });
     }
     const reserved = guard.reserveToolSlot(execution.stageLimitMs);
     const stageController = new AbortController();
@@ -547,7 +597,9 @@ export function createJoyAgentTools(
         stageController.signal,
         execution.isFenced,
       );
-      return boundedResult(result, maxPayloadBytes) as T;
+      const bounded = boundedResult(result, maxPayloadBytes);
+      execution.ledger?.recordToolCall({ bytes: bounded.bytes });
+      return bounded.value as T;
     } finally {
       execution.abortSignal?.removeEventListener('abort', forward);
     }

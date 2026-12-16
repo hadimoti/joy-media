@@ -14,8 +14,22 @@ import {
   type JoyAgentCapability,
   type JoyAgentSafeEvent,
   type JoyAgentRunRequest,
+  type JoyAgentUsageEvent,
 } from './contracts.js';
-import { DEFAULT_JOY_AGENT_LIMITS, clampJoyAgentLimits, type JoyAgentLimits } from './limits.js';
+import {
+  DEFAULT_JOY_AGENT_LIMITS,
+  clampJoyAgentLimits,
+  joyAgentLimitsFromPolicy,
+  type JoyAgentLimits,
+} from './limits.js';
+import {
+  resolveJoyAgentPolicy,
+  type JoyAgentAdapterKind,
+  type JoyAgentBudgetLedger,
+  type JoyAgentBudgetPolicy,
+  type JoyAgentBudgetPolicyInput,
+  type JoyAgentPermissionPolicy,
+} from './policy.js';
 import { joyAgentErrorMessage, toSafeJoyAgentError } from './redaction.js';
 import {
   createJoyAgentRunBudgetGuard,
@@ -54,6 +68,11 @@ export interface JoyAgentEngineOptions {
   readonly model: LanguageModel;
   readonly bridge: JoyAgentToolBridge;
   readonly limits?: Partial<JoyAgentLimits>;
+  readonly policy?: JoyAgentBudgetPolicyInput;
+  readonly adapter?: JoyAgentAdapterKind;
+  readonly permissionPolicy?: JoyAgentPermissionPolicy;
+  readonly isApproved?: CreateJoyAgentToolsOptions['isApproved'];
+  readonly ledger?: JoyAgentBudgetLedger;
   readonly capability?: JoyAgentCapability;
   readonly onEvent?: (event: JoyAgentSafeEvent) => void;
   readonly now?: () => Date;
@@ -127,16 +146,44 @@ export async function probeJoyAgentModel(
 }
 
 export class JoyAgentEngine {
+  private readonly policy: JoyAgentBudgetPolicy;
   private readonly limits: JoyAgentLimits;
   private readonly now: () => Date;
   private readonly onEvent: ((event: JoyAgentSafeEvent) => void) | undefined;
   private capability: JoyAgentCapability;
 
   constructor(private readonly options: JoyAgentEngineOptions) {
-    this.limits = clampJoyAgentLimits(options.limits);
+    if (options.policy !== undefined || options.adapter !== undefined) {
+      this.policy = resolveJoyAgentPolicy(options.policy, { adapter: options.adapter });
+      const policyLimits = joyAgentLimitsFromPolicy(this.policy);
+      this.limits =
+        options.limits === undefined
+          ? policyLimits
+          : tightenLimits(policyLimits, options.limits);
+    } else {
+      this.limits = clampJoyAgentLimits(options.limits);
+      this.policy = resolveJoyAgentPolicy({
+        maxExchanges: this.limits.maxSteps,
+        maxToolCalls: this.limits.maxToolCalls,
+        maxConcurrentReads: this.limits.maxConcurrentReads,
+        maxOutputTokensPerResponse: this.limits.maxOutputTokens,
+        activeTimeMs: this.limits.wallTimeMs,
+        idleTimeoutMs: this.limits.idleTimeoutMs,
+        approvalTimeoutMs: this.limits.approvalTimeoutMs,
+        maxOperations: this.limits.maxOperations,
+        probeTimeMs: this.limits.probeTimeMs,
+        contextBytes: this.limits.contextBytes,
+        toolPayloadBytes: this.limits.toolPayloadBytes,
+        providerResponseBytes: this.limits.providerResponseBytes,
+      });
+    }
     this.now = options.now ?? (() => new Date());
     this.onEvent = options.onEvent;
     this.capability = options.capability ?? 'tool-loop';
+  }
+
+  getPolicy(): JoyAgentBudgetPolicy {
+    return this.policy;
   }
 
   getLimits(): JoyAgentLimits {
@@ -249,6 +296,11 @@ export class JoyAgentEngine {
       guard,
       abortSignal,
       isFenced,
+      ...(this.options.ledger === undefined ? {} : { ledger: this.options.ledger }),
+      ...(this.options.permissionPolicy === undefined
+        ? {}
+        : { permissionPolicy: this.options.permissionPolicy }),
+      ...(this.options.isApproved === undefined ? {} : { isApproved: this.options.isApproved }),
       ...(this.options.stageLimitMs === undefined
         ? {}
         : { stageLimitMs: this.options.stageLimitMs }),
@@ -285,15 +337,72 @@ export class JoyAgentEngine {
       surface: 'joy-code',
       activityCode: 'agent.planning',
     });
-    const totalTokens = result.usage?.totalTokens ?? 0;
-    emit({
-      type: 'usage',
-      inputTokens: result.usage?.inputTokens ?? 0,
-      outputTokens: result.usage?.outputTokens ?? 0,
-      totalTokens,
+    const usageEvent = toHonestUsageEvent(result.usage);
+    this.options.ledger?.recordExchange({
+      exchanges: Math.max(1, result.steps.length),
+      usage:
+        usageEvent.accuracy === 'unknown'
+          ? { accuracy: 'unknown' }
+          : {
+              accuracy: usageEvent.accuracy,
+              inputTokens: usageEvent.inputTokens,
+              outputTokens: usageEvent.outputTokens,
+              totalTokens: usageEvent.totalTokens,
+            },
     });
+    emit(usageEvent);
     return { capability: 'tool-loop', text: result.text, steps: result.steps.length };
   }
+}
+
+function isValidTokenCount(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
+
+function toHonestUsageEvent(
+  usage:
+    | {
+        readonly inputTokens?: number | undefined;
+        readonly outputTokens?: number | undefined;
+        readonly totalTokens?: number | undefined;
+      }
+    | undefined,
+): Omit<JoyAgentUsageEvent, 'protocolVersion' | 'runId' | 'seq' | 'at'> {
+  const inputTokens = isValidTokenCount(usage?.inputTokens) ? usage.inputTokens : undefined;
+  const outputTokens = isValidTokenCount(usage?.outputTokens) ? usage.outputTokens : undefined;
+  const totalTokens = isValidTokenCount(usage?.totalTokens)
+    ? usage.totalTokens
+    : inputTokens !== undefined && outputTokens !== undefined
+      ? inputTokens + outputTokens
+      : undefined;
+  if (inputTokens === undefined && outputTokens === undefined && totalTokens === undefined) {
+    return { type: 'usage', accuracy: 'unknown' };
+  }
+  return {
+    type: 'usage',
+    accuracy: 'measured',
+    ...(inputTokens === undefined ? {} : { inputTokens }),
+    ...(outputTokens === undefined ? {} : { outputTokens }),
+    ...(totalTokens === undefined ? {} : { totalTokens }),
+  };
+}
+
+function tightenLimits(
+  base: JoyAgentLimits,
+  requested: Partial<JoyAgentLimits>,
+): JoyAgentLimits {
+  const entries = Object.entries(base).map(([key, ceiling]) => {
+    const candidate = requested[key as keyof JoyAgentLimits];
+    const value =
+      typeof candidate === 'number' &&
+      Number.isFinite(candidate) &&
+      Number.isInteger(candidate) &&
+      candidate > 0
+        ? Math.min(candidate, ceiling)
+        : ceiling;
+    return [key, value] as const;
+  });
+  return Object.freeze(Object.fromEntries(entries) as JoyAgentLimits);
 }
 
 async function withTimeout<T>(

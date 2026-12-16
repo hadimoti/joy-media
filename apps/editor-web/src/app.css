@@ -4637,10 +4637,11 @@ label {
 .timeline-track-label {
   display: flex;
   flex-flow: row nowrap;
-  align-items: baseline;
-  gap: 0.3rem;
+  align-items: center;
+  gap: 0.2rem;
   flex: 1 1 auto;
   min-width: 0;
+  overflow: hidden;
   line-height: 1.15;
 }
 .timeline-track-kind-icon {
@@ -4653,6 +4654,7 @@ label {
 }
 .timeline-track-label .track-code {
   flex: none;
+  white-space: nowrap;
   font-size: var(--joy-type-xs);
   font-weight: 700;
   color: var(--joy-accent);
@@ -4697,7 +4699,8 @@ label {
 .timeline-track-header .timeline-track-label {
   flex: 1 1 auto;
   min-width: 0;
-  padding-inline: 0.35rem;
+  overflow: hidden;
+  padding-inline: 0.25rem;
   box-sizing: border-box;
 }
 /* Timeline panel: the titles stay on the left while the lanes scroll under

@@ -1,8 +1,88 @@
-import type { JoyCodeStreamEvent } from '@joy-media/joy-agent-engine';
-import type { JoyCodePublicEvent, JoyCodePublicSession } from '@joy-media/joy-agent-engine/parts';
+import type { JoyAgentPublicUsage, JoyCodeStreamEvent } from '@joy-media/joy-agent-engine';
+import type {
+  JoyCodePublicEvent,
+  JoyCodePublicPart,
+  JoyCodePublicSession,
+} from '@joy-media/joy-agent-engine/parts';
 
 type Attempt = NonNullable<JoyCodePublicSession['messages'][number]['attempt']>;
 type Terminal = Extract<JoyCodePublicEvent, { type: 'terminal' }>;
+
+/**
+ * Formats an honest public usage summary without fabricating zero counters when
+ * token accounting is unavailable (`unknown`).
+ */
+export function formatJoyCodePublicUsage(usage: JoyAgentPublicUsage): string {
+  if (usage.accuracy === 'unknown') return 'Usage unknown';
+  const label = usage.accuracy === 'measured' ? 'Measured' : 'Estimated';
+  const prefix = usage.accuracy === 'estimated' ? '~' : '';
+  return `${label} · ${prefix}${usage.totalTokens.toLocaleString('en-US')} tokens (${usage.inputTokens.toLocaleString('en-US')} in / ${usage.outputTokens.toLocaleString('en-US')} out)`;
+}
+
+/** Reads the latest honest usage observation persisted on a public session, if any. */
+export function readLatestJoyCodePublicUsage(
+  session: JoyCodePublicSession | undefined,
+): JoyAgentPublicUsage | undefined {
+  if (session === undefined) return undefined;
+  for (let i = session.messages.length - 1; i >= 0; i -= 1) {
+    const parts = session.messages[i]?.parts ?? [];
+    for (let j = parts.length - 1; j >= 0; j -= 1) {
+      const part = parts[j];
+      if (part?.kind !== 'usage') continue;
+      if (part.accuracy === 'unknown') return Object.freeze({ accuracy: 'unknown' });
+      const inputTokens = part.inputTokens ?? 0;
+      const outputTokens = part.outputTokens ?? 0;
+      const totalTokens = part.totalTokens ?? inputTokens + outputTokens;
+      return Object.freeze({
+        accuracy: part.accuracy === 'reported' ? 'measured' : 'estimated',
+        inputTokens,
+        outputTokens,
+        totalTokens,
+      });
+    }
+  }
+  return undefined;
+}
+
+function toPublicUsagePart(usage: JoyAgentPublicUsage): Extract<JoyCodePublicPart, { kind: 'usage' }> {
+  if (usage.accuracy === 'unknown') {
+    return Object.freeze({ version: 1 as const, kind: 'usage' as const, accuracy: 'unknown' as const });
+  }
+  return Object.freeze({
+    version: 1 as const,
+    kind: 'usage' as const,
+    accuracy: usage.accuracy === 'measured' ? ('reported' as const) : ('estimated' as const),
+    inputTokens: usage.inputTokens,
+    outputTokens: usage.outputTokens,
+    totalTokens: usage.totalTokens,
+  });
+}
+
+function mergePublicUsage(
+  current: JoyAgentPublicUsage | undefined,
+  incoming: JoyAgentPublicUsage,
+): JoyAgentPublicUsage {
+  if (incoming.accuracy === 'unknown' || current?.accuracy === 'unknown') {
+    return Object.freeze({ accuracy: 'unknown' });
+  }
+  if (current === undefined) {
+    return Object.freeze({
+      accuracy: incoming.accuracy,
+      inputTokens: incoming.inputTokens,
+      outputTokens: incoming.outputTokens,
+      totalTokens: incoming.totalTokens,
+    });
+  }
+  return Object.freeze({
+    accuracy:
+      current.accuracy === 'estimated' || incoming.accuracy === 'estimated'
+        ? 'estimated'
+        : 'measured',
+    inputTokens: current.inputTokens + incoming.inputTokens,
+    outputTokens: current.outputTokens + incoming.outputTokens,
+    totalTokens: current.totalTokens + incoming.totalTokens,
+  });
+}
 
 /** Project admitted transport attempts and the terminal Worker result into public events. */
 export function createJoyCodePublicRun(options: {
@@ -16,6 +96,8 @@ export function createJoyCodePublicRun(options: {
   const { projectId, sessionId, runId, makeMessageId, read, append } = options;
   let live: { id: string; transportStatus?: 'completed' | 'failed' | 'cancelled' } | undefined;
   let finished = false;
+  let usageState: JoyAgentPublicUsage | undefined;
+  let hasStreamUsage = false;
   const lastAttempt = () => read()?.messages.at(-1)?.attempt;
   const terminal = (attempt: Attempt, status: Terminal['status']): Terminal => ({
     version: 1,
@@ -28,11 +110,37 @@ export function createJoyCodePublicRun(options: {
     status,
   });
   return {
+    getUsage(): JoyAgentPublicUsage | undefined {
+      return usageState;
+    },
+    recordUsage(usage: JoyAgentPublicUsage): JoyAgentPublicUsage {
+      if (!hasStreamUsage) {
+        usageState = mergePublicUsage(usageState, usage);
+      }
+      return usageState ?? usage;
+    },
     receive(events: readonly JoyCodeStreamEvent[]) {
       if (finished) return;
       for (const event of events) {
         if (event.projectId !== projectId || event.sessionId !== sessionId || event.runId !== runId)
           continue;
+        if (event.type === 'usage') {
+          hasStreamUsage = true;
+          if (event.accuracy === 'unknown') {
+            usageState = mergePublicUsage(usageState, { accuracy: 'unknown' });
+          } else {
+            const inputTokens = event.inputTokens ?? 0;
+            const outputTokens = event.outputTokens ?? 0;
+            const totalTokens = event.totalTokens ?? inputTokens + outputTokens;
+            usageState = mergePublicUsage(usageState, {
+              accuracy: event.accuracy,
+              inputTokens,
+              outputTokens,
+              totalTokens,
+            });
+          }
+          continue;
+        }
         if (event.type === 'terminal' && live?.id === event.attemptId) {
           live.transportStatus = event.status;
         }
@@ -77,9 +185,13 @@ export function createJoyCodePublicRun(options: {
       status: 'completed' | 'failed' | 'cancelled' | 'interrupted',
       at: string,
       text?: string,
+      bufferedUsage?: JoyAgentPublicUsage,
     ): boolean {
       if (finished) return false;
       finished = true;
+      if (bufferedUsage !== undefined && !hasStreamUsage) {
+        usageState = mergePublicUsage(usageState, bufferedUsage);
+      }
       const attempt = lastAttempt();
       if (
         attempt?.status !== 'running' ||
@@ -89,27 +201,59 @@ export function createJoyCodePublicRun(options: {
         return false;
       const done = terminal(attempt, status);
       if (status !== 'completed' || live.transportStatus !== 'completed' || !text) {
+        if (usageState !== undefined) {
+          const withUsage = append(
+            [
+              {
+                version: 1,
+                projectId,
+                sessionId,
+                runId,
+                attemptId: attempt.attemptId,
+                type: 'part',
+                sequence: done.sequence,
+                part: toPublicUsagePart(usageState),
+              },
+              { ...done, sequence: done.sequence + 1 },
+            ],
+            at,
+          );
+          if (!withUsage) append([done], at);
+          return false;
+        }
         append([done], at);
         return false;
       }
       // Only a Worker-admitted answer is durable. Provider chunks can contain
       // incomplete JSON and the transport can finish before tool validation.
-      const saved = append(
-        [
-          {
-            version: 1,
-            projectId,
-            sessionId,
-            runId,
-            attemptId: attempt.attemptId,
-            type: 'part',
-            sequence: done.sequence,
-            part: { version: 1, kind: 'text', text: text.slice(0, 8_000) },
-          },
-          { ...done, sequence: done.sequence + 1 },
-        ],
-        at,
-      );
+      const eventsToSave: JoyCodePublicEvent[] = [
+        {
+          version: 1,
+          projectId,
+          sessionId,
+          runId,
+          attemptId: attempt.attemptId,
+          type: 'part',
+          sequence: done.sequence,
+          part: { version: 1, kind: 'text', text: text.slice(0, 8_000) },
+        },
+      ];
+      let nextSeq = done.sequence + 1;
+      if (usageState !== undefined) {
+        eventsToSave.push({
+          version: 1,
+          projectId,
+          sessionId,
+          runId,
+          attemptId: attempt.attemptId,
+          type: 'part',
+          sequence: nextSeq,
+          part: toPublicUsagePart(usageState),
+        });
+        nextSeq += 1;
+      }
+      eventsToSave.push({ ...done, sequence: nextSeq });
+      const saved = append(eventsToSave, at);
       if (!saved) append([done], at);
       return saved;
     },

@@ -222,11 +222,32 @@ export function MonitorPanel({
     if (sceneActive && !wasEditing.current) returnButtonRef.current?.focus({ preventScroll: true });
     wasEditing.current = sceneActive;
   }, [sceneActive]);
+  const monitorTokenRef = useRef<symbol | null>(null);
+  if (monitorTokenRef.current === null) monitorTokenRef.current = Symbol('monitor');
   const registerMonitor = sceneWorkspace?.registerMonitor;
   useLayoutEffect(() => {
-    registerMonitor?.(agentPreviewSurfaceVisible);
-    return () => registerMonitor?.(false);
+    const token = monitorTokenRef.current!;
+    if (!agentPreviewSurfaceVisible) {
+      registerMonitor?.(false, token);
+      return undefined;
+    }
+    registerMonitor?.(true, token);
+    return () => registerMonitor?.(false, token);
   }, [agentPreviewSurfaceVisible, registerMonitor]);
+  const setViewportHost = sceneWorkspace?.setViewportHost;
+  const ownedViewportSlotRef = useRef<HTMLDivElement | null>(null);
+  const bindViewportSlot = useCallback(
+    (node: HTMLDivElement | null) => {
+      const previous = ownedViewportSlotRef.current;
+      ownedViewportSlotRef.current = node;
+      if (node !== null) {
+        setViewportHost?.(node);
+      } else if (previous !== null) {
+        setViewportHost?.(null, previous);
+      }
+    },
+    [setViewportHost],
+  );
   if (context === undefined)
     return (
       <article className="joy-panel-root" aria-label="Monitor">
@@ -261,7 +282,7 @@ export function MonitorPanel({
           </div>
           <div
             className="monitor-scene-edit-slot"
-            ref={sceneWorkspace.setViewportHost}
+            ref={bindViewportSlot}
             aria-label="Interactive 3D viewport"
             role="region"
           />

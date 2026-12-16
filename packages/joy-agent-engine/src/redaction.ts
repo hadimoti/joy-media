@@ -63,10 +63,16 @@ function project(value: unknown, seen: WeakSet<object>, depth: number): unknown 
   return result;
 }
 
+const ERROR_CODES_LONGEST_FIRST: readonly JoyAgentErrorCode[] = [...JOY_AGENT_ERROR_CODES].sort(
+  (left, right) => right.length - left.length,
+);
+
 export function classifyJoyAgentError(error: unknown): JoyAgentErrorCode {
   const message = error instanceof Error ? error.message : String(error);
   const normalized = `${message}\n${providerResponseBody(error)}`.toLowerCase();
-  const safeCode = JOY_AGENT_ERROR_CODES.find((code) => normalized.includes(code.toLowerCase()));
+  const safeCode = ERROR_CODES_LONGEST_FIRST.find((code) =>
+    normalized.includes(code.toLowerCase()),
+  );
   if (safeCode !== undefined) return safeCode;
   const status = providerStatus(error);
   if (normalized.includes('abort') || normalized.includes('cancel')) return 'JOY_AGENT_ABORTED';
@@ -111,6 +117,9 @@ export function toSafeJoyAgentError(error: unknown): JoyAgentSafeError {
     retryable: !(
       [
         'JOY_AGENT_ABORTED',
+        'JOY_AGENT_PERMISSION_DENIED',
+        'JOY_AGENT_APPROVAL_EXPIRED',
+        'JOY_AGENT_BUDGET_EXHAUSTED',
         'BUDGET_EXHAUSTED',
         'TOOL_CALL_LIMIT_EXCEEDED',
         'JOY_AGENT_AUTH_FAILED',

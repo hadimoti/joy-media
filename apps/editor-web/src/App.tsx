@@ -834,10 +834,12 @@ import { prepareInspectorCurve, restoreInspectorConstant } from './inspector-spe
 import { savedWaveformSourceTime } from './saved-waveform-progress.js';
 import { replaceSavedCurveSource } from './replace-saved-curve-source.js';
 import {
+  continuousNonVideoSegment,
   flattenRootTimelineVideoClips,
   isPlayablePreviewVideo,
   playbackNextForProject,
   playbackStartForProject,
+  programPlaybackEndUs,
   rootTimelineVideoClipById,
   UNSUPPORTED_PLAYBACK_MESSAGE,
   UnsupportedClippedTimeRemapError,
@@ -1005,7 +1007,7 @@ function activeVideoClipAt(
   instancePath: readonly string[] = [],
 ) {
   const elementKinds = creative === undefined ? {} : readTimelineElementKindMap(creative);
-  const active = flattenRootTimelineVideoClips(project, undefined, creative)
+  const active = flattenRootTimelineVideoClips(project, 'visual', creative)
     .filter(
       (clip) =>
         isPlayablePreviewVideo(clip, elementKinds, creative?.assets) &&
@@ -3191,8 +3193,16 @@ function EditorWorkspace({
           readonly playheadUs: number;
           readonly endUs: number;
         }
+      | {
+          readonly mode: 'gap';
+          readonly startMs: number;
+          readonly playheadUs: number;
+          readonly endUs: number;
+          readonly handoff: 'next-video' | 'program-end';
+        }
     >(),
   );
+  const monitorLoopRef = useRef(false);
   const scheduledCurveAudio = useRef<{ epoch: number; clipId: string } | undefined>(undefined);
   const canPlayAuthoredRemap = useCallback((clip: RootTimelineVideoClip) => {
     const scheduled = scheduledCurveAudio.current;
@@ -5287,7 +5297,7 @@ function EditorWorkspace({
           return true;
         }
         const segment = audioOnlySegment(placements, playheadUs);
-        if (play && segment !== undefined) {
+        if (play && segment !== undefined && playheadUs < segment.endUs) {
           stateRef.current = { ...stateRef.current, playing: false, playheadUs: segment.startUs };
           setState((current) => ({ ...current, playing: false, playheadUs: segment.startUs }));
           const controller = new AbortController();
@@ -5346,6 +5356,49 @@ function EditorWorkspace({
             return false;
           } finally {
             if (audioOnlyPrepareRef.current === controller) audioOnlyPrepareRef.current = null;
+          }
+        }
+        if (play) {
+          let gapSegment: ReturnType<typeof continuousNonVideoSegment>;
+          try {
+            gapSegment = continuousNonVideoSegment(
+              session.timelineProject,
+              session.visualProject,
+              playheadUs,
+            );
+          } catch (error) {
+            if (error instanceof UnsupportedClippedTimeRemapError) {
+              if (operation.isCurrent(epoch)) showToast(UNSUPPORTED_PLAYBACK_MESSAGE, 'error');
+              return false;
+            }
+            throw error;
+          }
+          if (gapSegment !== undefined) {
+            ensurePreviewAudioGraph();
+            if (audioContextRef.current?.state === 'suspended') {
+              void audioContextRef.current.resume();
+            }
+            if (
+              !operation.prepareMedia(epoch, {
+                mode: 'gap',
+                startMs: performance.now(),
+                playheadUs: gapSegment.startUs,
+                endUs: gapSegment.endUs,
+                handoff: gapSegment.handoff,
+              }) ||
+              !operation.markMediaReady(epoch)
+            )
+              return false;
+            stateRef.current = {
+              ...stateRef.current,
+              playing: true,
+              playheadUs: gapSegment.startUs,
+            };
+            setState((current) => ({ ...current, playing: true, playheadUs: gapSegment.startUs }));
+            window.requestAnimationFrame(() => {
+              if (operation.liveMediaEpoch === epoch) playbackTickRef.current?.();
+            });
+            return true;
           }
         }
         if (transition !== undefined && clip !== undefined && !play) {
@@ -6069,13 +6122,11 @@ function EditorWorkspace({
       const live = currentLiveMedia(ownerEpoch);
       if (cancelled || live === undefined) return;
       const clipEndUs = live.owner.clip.startUs + live.owner.clip.durationUs;
-      const rootComposition =
-        session.timelineProject.compositions[session.timelineProject.rootCompositionId];
-      const durationUs =
-        rootComposition === undefined ? clipEndUs : timelineEffectiveDurationUs(rootComposition);
-      // Advance across gaps and wrap the final playable clip back to the
-      // first. Move the authoritative playhead before loading the next media
-      // so the next frame cannot resolve the clip that just finished.
+      // Continue smoothly across empty gaps and non-video/audio clips up to
+      // the true program end, and only stop (or wrap when Loop is on) at the
+      // end of the entire timeline. Move the authoritative playhead before
+      // loading the next media so the next frame cannot resolve the clip that
+      // just finished.
       let unsupported = false;
       const nextPlayheadUs = playbackNextForProject(
         session.timelineProject,
@@ -6086,6 +6137,7 @@ function EditorWorkspace({
           stopPlaybackForEpoch(ownerEpoch);
           showToast(UNSUPPORTED_PLAYBACK_MESSAGE, 'error');
         },
+        { loop: monitorLoopRef.current },
       );
       if (unsupported) return;
       if (nextPlayheadUs === undefined) {
@@ -6096,12 +6148,15 @@ function EditorWorkspace({
         reverseWallStartRef.current = undefined;
         stateRef.current = {
           ...stateRef.current,
-          playheadUs: durationUs,
+          playheadUs: clipEndUs,
           playing: false,
         };
-        setState((active) => ({ ...active, playheadUs: durationUs, playing: false }));
+        setState((active) => ({ ...active, playheadUs: clipEndUs, playing: false }));
         setRevision((revision) => revision + 1);
         return;
+      }
+      if (nextPlayheadUs < clipEndUs) {
+        audioMonitorSeekRevisionRef.current += 1;
       }
       const epoch = operation.begin(true);
       stateRef.current = {
@@ -6316,7 +6371,7 @@ function EditorWorkspace({
             return;
           }
           const elapsedUs =
-            owner.mode === 'silent'
+            owner.mode === 'silent' || owner.mode === 'gap'
               ? (performance.now() - owner.startMs) * 1_000
               : (owner.context.currentTime - owner.contextStart) * 1_000_000;
           const nextUs = Math.min(
@@ -6326,16 +6381,63 @@ function EditorWorkspace({
           stateRef.current = { ...stateRef.current, playheadUs: nextUs };
           setState((active) => ({ ...active, playheadUs: nextUs }));
           if (nextUs >= owner.endUs) {
+            const handoffTo = (targetUs: number, wrapped: boolean) => {
+              if (wrapped) audioMonitorSeekRevisionRef.current += 1;
+              const nextEpoch = playbackOperationRef.current.begin(true);
+              stateRef.current = { ...stateRef.current, playheadUs: targetUs, playing: true };
+              setState((active) => ({ ...active, playheadUs: targetUs, playing: true }));
+              void syncMediaToPlayhead(targetUs, true, nextEpoch)
+                .then((ready) => {
+                  if (!ready && playbackOperationRef.current.isCurrent(nextEpoch))
+                    stopPlaybackForEpoch(nextEpoch);
+                })
+                .catch(() => stopPlaybackForEpoch(nextEpoch));
+            };
             if (owner.mode === 'silent') {
+              if (monitorLoopRef.current) {
+                handoffTo(0, true);
+                return;
+              }
               stopPlaybackForEpoch(epoch);
               return;
             }
-            const nextEpoch = playbackOperationRef.current.begin(true);
-            void syncMediaToPlayhead(nextUs, true, nextEpoch)
-              .then((ready) => {
-                if (!ready) stopPlaybackForEpoch(nextEpoch);
-              })
-              .catch(() => stopPlaybackForEpoch(nextEpoch));
+            if (owner.mode === 'gap') {
+              if (owner.handoff === 'next-video') {
+                handoffTo(nextUs, false);
+                return;
+              }
+              if (monitorLoopRef.current) {
+                handoffTo(0, true);
+                return;
+              }
+              stopPlaybackForEpoch(epoch);
+              return;
+            }
+            let programEndUs = nextUs;
+            try {
+              programEndUs = programPlaybackEndUs(session.timelineProject, session.visualProject);
+            } catch (error) {
+              if (error instanceof UnsupportedClippedTimeRemapError) {
+                stopPlaybackForEpoch(epoch);
+                showToast(UNSUPPORTED_PLAYBACK_MESSAGE, 'error');
+                return;
+              }
+              throw error;
+            }
+            if (nextUs < programEndUs) {
+              handoffTo(nextUs, false);
+              return;
+            }
+            if (!monitorLoopRef.current) {
+              stopPlaybackForEpoch(epoch);
+              return;
+            }
+            const wrapTarget =
+              audioOnlySegment(
+                audioOnlyPlacements(session.timelineProject, session.visualProject),
+                nextUs,
+              )?.startUs ?? 0;
+            handoffTo(wrapTarget, true);
           } else requestFrame();
         });
         pendingFrame = { epoch, id, kind: 'animation' };
@@ -6522,13 +6624,34 @@ function EditorWorkspace({
     try {
       const placements = audioOnlyPlacements(session.timelineProject, session.visualProject);
       const silentEndUs = silentTrackPlaybackEnd(session.timelineProject, placements);
-      audioStart =
-        silentEndUs === undefined
-          ? audioOnlySegment(placements, current.playheadUs)?.startUs
-          : current.playheadUs >= silentEndUs
-            ? 0
-            : current.playheadUs;
+      if (silentEndUs !== undefined) {
+        audioStart = current.playheadUs >= silentEndUs ? 0 : current.playheadUs;
+      } else {
+        const segment = audioOnlySegment(placements, current.playheadUs);
+        if (segment !== undefined) {
+          if (current.playheadUs < segment.endUs) {
+            audioStart = segment.startUs;
+          } else {
+            const programEndUs = programPlaybackEndUs(
+              session.timelineProject,
+              session.visualProject,
+            );
+            audioStart = current.playheadUs < programEndUs ? current.playheadUs : segment.startUs;
+          }
+        }
+      }
     } catch (error) {
+      if (error instanceof UnsupportedClippedTimeRemapError) {
+        operation.begin(false);
+        videoRef.current?.pause();
+        replacementAudioRef.current?.pause();
+        freezeWallStartRef.current = undefined;
+        reverseWallStartRef.current = undefined;
+        stateRef.current = { ...stateRef.current, playing: false };
+        setState((active) => ({ ...active, playing: false }));
+        showToast(UNSUPPORTED_PLAYBACK_MESSAGE, 'error');
+        return;
+      }
       showToast(
         `Audio playback failed: ${error instanceof Error ? error.message : String(error)}`,
         'error',
@@ -6606,6 +6729,7 @@ function EditorWorkspace({
   // Key and palette handlers read the latest controls without re-subscribing.
   const monitorTransportRef = useRef(monitorTransport);
   monitorTransportRef.current = monitorTransport;
+  monitorLoopRef.current = monitorTransport.loop;
   const currentExportOwner = useCallback((): MarkedExportOwner => {
     const current = trimOwnerRef.current;
     return {

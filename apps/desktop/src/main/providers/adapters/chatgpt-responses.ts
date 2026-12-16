@@ -4,6 +4,7 @@
  * sends the request. Requests go only to the Responses base URL of the shared provider package, never to the backend
  * API (PLAN-v4 §6d).
  */
+import { clampOutputTokensForAdapter } from '@joy-media/joy-agent-engine';
 import { CHATGPT_RESPONSES_BASE_URL, endpointUrl } from '@joy-media/provider-sdk';
 import type { CompletionBody } from '../request-body.js';
 import { isRecord } from '../request-body.js';
@@ -69,6 +70,7 @@ export function prepareChatGptResponses(input: {
   const payload = {
     model: input.modelId,
     input: items,
+    max_output_tokens: clampOutputTokensForAdapter(input.body.max_tokens, 'chatgpt-responses'),
     ...(instructions === undefined ? {} : { instructions }),
     ...(tools.length === 0 ? {} : { tools }),
     ...(toolChoice === undefined ? {} : { tool_choice: toolChoice }),
@@ -107,13 +109,12 @@ export function readChatGptStream(text: string): ChatGptOutcome {
         const response = isRecord(event.response) ? event.response : {};
         const output = Array.isArray(response.output) ? response.output : [];
         const items = output.length > 0 ? output : streamedItems;
-        // The count is read here so this adapter and the engine bridge agree on what a read produces. The broker
-        // drops it at the Worker boundary on purpose (PLAN-v4 §6b): the provider envelope, and the usage inside it,
-        // never reach the Worker. That drop is deliberate — do not "fix" it here.
+        // Honest usage forwarding (6B.1-03 C02): preserve measured counts on the normalized completion
+        // and omit `usage` completely when absent so zeros are never fabricated.
         const usage = usageOf(response);
         return {
           kind: 'completed',
-          completion: completionOf(items, partialText),
+          completion: completionOf(items, partialText, usage),
           ...(usage === undefined ? {} : { usage }),
         };
       }
@@ -379,7 +380,11 @@ function callIdOf(value: unknown): string {
 }
 
 /** The Chat Completions JSON the engine reads, built from the Responses output items (PLAN-v4 §6b). */
-function completionOf(items: readonly unknown[], partialText: string): string {
+function completionOf(
+  items: readonly unknown[],
+  partialText: string,
+  usage?: ChatGptUsage,
+): string {
   let text = '';
   let refusal: string | undefined;
   const toolCalls: Record<string, unknown>[] = [];
@@ -413,6 +418,15 @@ function completionOf(items: readonly unknown[], partialText: string): string {
   if (toolCalls.length > 0) message.tool_calls = toolCalls;
   return JSON.stringify({
     choices: [{ message, finish_reason: toolCalls.length > 0 ? 'tool_calls' : 'stop' }],
+    ...(usage === undefined
+      ? {}
+      : {
+          usage: {
+            prompt_tokens: usage.promptTokens,
+            completion_tokens: usage.completionTokens,
+            total_tokens: usage.totalTokens,
+          },
+        }),
   });
 }
 
@@ -430,13 +444,14 @@ function usageOf(response: Record<string, unknown>): ChatGptUsage | undefined {
   const completionTokens = countOf(usage.output_tokens) ?? countOf(usage.completion_tokens);
   if (promptTokens === undefined || completionTokens === undefined) return undefined;
   const totalTokens = countOf(usage.total_tokens) ?? promptTokens + completionTokens;
+  if (totalTokens > 1_000_000_000) return undefined;
   return { promptTokens, completionTokens, totalTokens };
 }
 
 /** A count the server reported: a whole number of tokens, never a negative one. */
 function countOf(value: unknown): number | undefined {
-  if (typeof value !== 'number' || !Number.isFinite(value)) return undefined;
-  if (!Number.isInteger(value) || value < 0) return undefined;
+  if (typeof value !== 'number' || !Number.isSafeInteger(value)) return undefined;
+  if (value < 0 || value > 1_000_000_000) return undefined;
   return value;
 }
 

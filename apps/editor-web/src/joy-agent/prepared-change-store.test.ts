@@ -253,4 +253,49 @@ describe('PreparedChangeStore', () => {
 
     expect(() => store.resolveApproved(approval, changedContext)).toThrow();
   });
+
+  it('expires ordinary prepared edits on the independent approval wall clock with JOY_AGENT_APPROVAL_EXPIRED', () => {
+    let clock = 10_000;
+    const store = new PreparedChangeStore({
+      approvalTimeoutMs: 300_000,
+      now: () => clock,
+    });
+    const currentAuthority = authority();
+    const prepared = store.prepare(compileDraft('Expiring local edit'), currentAuthority);
+
+    expect(prepared.expiresAt).toBe(310_000);
+    expect(store.requiresPublication(prepared.changeSetId)).toBe(false);
+    expect(store.isExpired(prepared.changeSetId)).toBe(false);
+
+    // Still valid 1 ms before expiry
+    clock = 309_999;
+    expect(store.isExpired(prepared.changeSetId)).toBe(false);
+    const approval = store.approve(prepared.changeSetId, currentAuthority);
+    expect(store.getApprovedView(approval, currentAuthority).changeSetId).toBe(prepared.changeSetId);
+
+    // At expiry, both getApprovedView and resolveApproved fail closed with JOY_AGENT_APPROVAL_EXPIRED and revoke
+    clock = 310_000;
+    expect(store.isExpired(prepared.changeSetId)).toBe(true);
+    expect(() => store.resolveApproved(approval, currentAuthority)).toThrow(
+      'JOY_AGENT_APPROVAL_EXPIRED',
+    );
+    expect(store.getView(prepared.changeSetId)).toBeUndefined();
+    expect(store.getPreviewDraft(prepared.changeSetId)).toBeUndefined();
+  });
+
+  it('rejects late approval of an ordinary prepared edit after approvalTimeoutMs elapses', () => {
+    let clock = 50_000;
+    const store = new PreparedChangeStore({
+      approvalTimeoutMs: 5_000,
+      now: () => clock,
+    });
+    const currentAuthority = authority();
+    const prepared = store.prepare(compileDraft('Timed out before approve'), currentAuthority);
+
+    clock = 55_000;
+    expect(() => store.approve(prepared.changeSetId, currentAuthority)).toThrow(
+      'JOY_AGENT_APPROVAL_EXPIRED',
+    );
+    expect(store.getView(prepared.changeSetId)).toBeUndefined();
+  });
 });

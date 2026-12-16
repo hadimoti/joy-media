@@ -1,4 +1,4 @@
-import { DEFAULT_JOY_AGENT_RUN_BUDGET, hasStockTools, STOCK_RUN_WALL_MS } from './run-budget.js';
+import { DEFAULT_JOY_AGENT_POLICY } from '@joy-media/joy-agent-engine';
 import { isLoopbackOrLocalHost } from './transfer-controls.js';
 import {
   desktopWorkhorseCapability,
@@ -375,7 +375,7 @@ export function createSingleWorkerEngineClient(
 ): SingleWorkerEngineClient {
   const watchdogGraceMs = 500;
   const maxRunWallTimeMs =
-    clientOptions.maxRunWallTimeMs ?? DEFAULT_JOY_AGENT_RUN_BUDGET.maxWallTimeMs + watchdogGraceMs;
+    clientOptions.maxRunWallTimeMs ?? DEFAULT_JOY_AGENT_POLICY.activeTimeMs + watchdogGraceMs;
   const abortGraceMs = clientOptions.abortGraceMs ?? 500;
   let worker: Worker | undefined;
   let generation = 0;
@@ -1173,6 +1173,10 @@ export function createSingleWorkerEngineClient(
         ...(structured && runHost?.allowedToolNames !== undefined
           ? { allowedToolNames: [...runHost.allowedToolNames] }
           : {}),
+        ...(request.permissionPolicy === undefined
+          ? {}
+          : { permissionPolicy: request.permissionPolicy }),
+        ...(request.budgetPolicy === undefined ? {} : { budgetPolicy: request.budgetPolicy }),
         ...(!structured && request.context !== undefined ? { context: request.context } : {}),
       };
       const queue: RunQueue = {
@@ -1239,18 +1243,10 @@ export function createSingleWorkerEngineClient(
         graceTimer.unref?.();
         pendingWorkerGraceTimers.add(graceTimer);
       };
-      // Arm both from run start. Only stock activity releases the shorter
-      // watchdog. Explicit caller deadlines always take precedence.
+      // Unified active-time watchdog (300 s default from `DEFAULT_JOY_AGENT_POLICY`, or caller override).
       const wallTimer = setTimeout(expireRun, runDeadlineMs);
       wallTimer.unref?.();
-      if (
-        clientOptions.maxRunWallTimeMs === undefined &&
-        hasStockTools(workerRequest.allowedToolNames)
-      ) {
-        const stockTimer = setTimeout(expireRun, STOCK_RUN_WALL_MS + watchdogGraceMs);
-        stockTimer.unref?.();
-        runWatchdogs.set(queueKey, { wallTimer, stockTimer });
-      } else runWatchdogs.set(queueKey, { wallTimer });
+      runWatchdogs.set(queueKey, { wallTimer });
       ensureWorker().postMessage({
         protocolVersion: JOY_AGENT_PROTOCOL_VERSION,
         type: 'run',

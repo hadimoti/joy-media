@@ -265,7 +265,7 @@ describe('JOY Agent Engine client V2 lifecycle', () => {
               deadlineMs: 100,
             },
           });
-        await vi.advanceTimersByTimeAsync(active ? 150_499 : 30_499);
+        await vi.advanceTimersByTimeAsync(270_499);
         expect(cancelled).not.toHaveBeenCalled();
         await vi.advanceTimersByTimeAsync(1);
         expect(cancelled).toHaveBeenCalledTimes(1);

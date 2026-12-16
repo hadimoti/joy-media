@@ -65,7 +65,15 @@ import {
   getJoyCodePublicHistoryEvictedCount,
   updateJoyCodeSessionDraft,
 } from './joy-code-session-project.js';
-import { createJoyCodePublicRun } from './joy-code-public-run.js';
+import {
+  createJoyCodePublicRun,
+  formatJoyCodePublicUsage,
+  readLatestJoyCodePublicUsage,
+} from './joy-code-public-run.js';
+import {
+  DEFAULT_JOY_AGENT_POLICY,
+  type JoyAgentPublicUsage,
+} from '@joy-media/joy-agent-engine';
 import { readJoyCodePublicHistory } from '@joy-media/joy-agent-engine/parts';
 import type { JoyCodeProjectSessionContract } from './joy-code-session-contract.js';
 import { projectJoyCodeSessionSupportReport } from './joy-code-diagnostics.js';
@@ -157,6 +165,7 @@ import {
   AgentRunRevocationGuard,
   approvalPolicyForAgentPolicy,
   revokeActiveAgentRunPolicy,
+  toJoyAgentPermissionPolicy,
 } from './agent-policy-settings.js';
 import type {
   RunUsageSummary,
@@ -2637,6 +2646,9 @@ export function AgentPanel({
     undefined,
   );
   const [runUsageSummary, setRunUsageSummary] = useState<RunUsageSummary | undefined>(undefined);
+  const [lastRunPublicUsage, setLastRunPublicUsage] = useState<JoyAgentPublicUsage | undefined>(
+    undefined,
+  );
   const modelRunUsage = useRef<{ runId: string; routeKind: UsageRouteKind } | undefined>(undefined);
   const autoAppliedChangeSetRef = useRef<string | undefined>(undefined);
   useEffect(() => {
@@ -4686,6 +4698,7 @@ export function AgentPanel({
         let runDispatched = false;
         let runOutcome: 'succeeded' | 'failed' | 'cancelled' = 'succeeded';
         let publicRun: ReturnType<typeof createJoyCodePublicRun> | undefined;
+        setLastRunPublicUsage(undefined);
         const routeInfo = resolveActiveUsageRouteInfo({
           status: connectionStatus,
           storage,
@@ -5249,6 +5262,7 @@ export function AgentPanel({
               prompt: body,
               baseRevision,
               mode,
+              permissionPolicy: toJoyAgentPermissionPolicy(settings),
               ...(contextSnapshot === undefined ? {} : { context: contextSnapshot }),
             },
             host,
@@ -5267,6 +5281,8 @@ export function AgentPanel({
                         )
                           return;
                         publicRun?.receive(events);
+                        const streamUsage = publicRun?.getUsage();
+                        if (streamUsage !== undefined) setLastRunPublicUsage(streamUsage);
                         const reset = events.some((event) => event.type === 'accepted');
                         const text = events
                           .flatMap((event) => (event.type === 'part' ? [event.text] : []))
@@ -5310,6 +5326,10 @@ export function AgentPanel({
                 runOutcome = 'cancelled';
               }
               continue;
+            }
+            if (event.usage !== undefined) {
+              const recordedUsage = publicRun?.recordUsage(event.usage) ?? event.usage;
+              setLastRunPublicUsage(recordedUsage);
             }
             const terminal =
               event.phase === 'completed' ||
@@ -5524,6 +5544,7 @@ export function AgentPanel({
                 'completed',
                 event.at,
                 pendingGeneration === undefined ? resultText : undefined,
+                event.usage,
               );
               if (pendingGeneration === undefined && !storedPublicReply) {
                 appendMessage(
@@ -7198,7 +7219,7 @@ export function AgentPanel({
 
   function isTerminalPreparedChangeError(error: unknown): boolean {
     if (!(error instanceof Error)) return false;
-    return /(?:JOY_CODE_(?:APPROVAL|PREPARED_CHANGE|POLICY_CHANGED|STALE_REVISION|EXECUTION_CONFLICT|VERIFICATION_FAILED)|PERSISTENCE_(?:RECOVERY_REQUIRED|ATOMIC_ROLLBACK_PENDING))/.test(
+    return /(?:JOY_AGENT_(?:APPROVAL_EXPIRED|PERMISSION_DENIED)|JOY_CODE_(?:APPROVAL|PREPARED_CHANGE|POLICY_CHANGED|STALE_REVISION|EXECUTION_CONFLICT|VERIFICATION_FAILED)|PERSISTENCE_(?:RECOVERY_REQUIRED|ATOMIC_ROLLBACK_PENDING))/.test(
       error.message,
     );
   }
@@ -7725,6 +7746,8 @@ export function AgentPanel({
     modelView !== undefined && modelUsage?.runId === sourceRunIdForPreparedPlan(modelView.planId)
       ? modelUsage.routeKind
       : activeUsageRoute;
+  const displayedPublicUsage =
+    lastRunPublicUsage ?? readLatestJoyCodePublicUsage(restoredPublicSession);
   return (
     <PanelShell title="Joy Code" className="joy-code-panel">
       <div
@@ -7834,6 +7857,19 @@ export function AgentPanel({
               >
                 {joyAgentEngineClient.getStatus()?.provider} ·{' '}
                 {joyAgentEngineClient.getStatus()?.modelId}
+              </span>
+            )}
+            {displayedPublicUsage !== undefined && (
+              <span
+                className="joy-code-usage-pill"
+                data-testid="joy-code-usage-summary"
+                data-usage-accuracy={displayedPublicUsage.accuracy}
+                {...(displayedPublicUsage.accuracy === 'unknown'
+                  ? {}
+                  : { 'data-usage-total-tokens': String(displayedPublicUsage.totalTokens) })}
+                role="status"
+              >
+                {formatJoyCodePublicUsage(displayedPublicUsage)}
               </span>
             )}
             <select
@@ -8669,7 +8705,10 @@ export function AgentPanel({
                         'BYOK model spend is unknown; the dollar limit cannot cap provider billing. '}
                       {preparedUsageRoute === 'unknown' &&
                         'Billing route is unavailable; provider charges may apply and limits cannot cap provider billing. '}
-                      Requests are limited to four steps of 2,048 output tokens.
+                      Up to {DEFAULT_JOY_AGENT_POLICY.maxExchanges} exchanges and{' '}
+                      {DEFAULT_JOY_AGENT_POLICY.maxToolCalls} tool calls (
+                      {DEFAULT_JOY_AGENT_POLICY.maxOutputTokensPerResponse.toLocaleString('en-US')}{' '}
+                      output-token ceiling per response).
                     </p>
                     {modelView.warnings.length > 0 && (
                       <p className="agent-error">{modelView.warnings.join(', ')}</p>

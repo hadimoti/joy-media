@@ -43,14 +43,17 @@ interface Mounted {
 }
 
 async function mount(
-  options: { autoFit?: boolean; names?: readonly string[] } = {},
+  options: { autoFit?: boolean; names?: readonly string[]; trackCount?: number } = {},
 ): Promise<Mounted> {
   const container = document.createElement('div');
   document.body.appendChild(container);
   const root = createRoot(container);
   const onViewportChange = vi.fn();
   const noop = vi.fn();
-  const project = emptySpikeProject({ trackCount: 2, durationUs: DURATION_US });
+  const project = emptySpikeProject({
+    trackCount: options.trackCount ?? 2,
+    durationUs: DURATION_US,
+  });
   const rootComposition = project.compositions[project.rootCompositionId]!;
   const named = {
     ...project,
@@ -232,6 +235,9 @@ describe('Timeline track titles resize', () => {
     window.localStorage.setItem(TIMELINE_TRACK_GUTTER_STORAGE_KEY, '120');
     const legacy = await mount();
     expect(gutterOf(legacy.container)).toBe(`${TIMELINE_TRACK_GUTTER_MIN_PX}px`);
+    expect(window.localStorage.getItem(TIMELINE_TRACK_GUTTER_STORAGE_KEY)).toBe(
+      String(TIMELINE_TRACK_GUTTER_MIN_PX),
+    );
     await unmount(legacy);
 
     window.localStorage.setItem(TIMELINE_TRACK_GUTTER_STORAGE_KEY, 'wide');
@@ -355,6 +361,40 @@ describe('Timeline track rows and the bottom of the panel', () => {
     expect(named.querySelector('.track-name')?.textContent).toBe(custom);
     expect(named.querySelector('.track-name')?.getAttribute('title')).toBe(custom);
     expect(named.querySelector('.track-name')?.getAttribute('dir')).toBe('auto');
+    await unmount(mounted);
+  });
+
+  it('keeps V100 unshrunk and ellipsizes long Persian track names inside a center-aligned clipped label', async () => {
+    const persianName = 'لایه گرافیکی خیلی طولانی برای عنوان فارسی تدوین در تایم‌لاین';
+    const mounted = await mount({ trackCount: 100, names: [persianName] });
+    const v100Row = mounted.container.querySelector<HTMLElement>(
+      `[aria-label="V100 ${persianName} track"]`,
+    );
+    expect(v100Row).not.toBeNull();
+    const code = v100Row!.querySelector<HTMLElement>('.track-code');
+    const name = v100Row!.querySelector<HTMLElement>('.track-name');
+    expect(code?.textContent).toBe('V100');
+    expect(code?.getAttribute('dir')).toBe('ltr');
+    expect(name?.textContent).toBe(persianName);
+    expect(name?.getAttribute('dir')).toBe('auto');
+    expect(name?.getAttribute('title')).toBe(persianName);
+    expect(v100Row!.querySelectorAll('.timeline-track-controls button')).toHaveLength(5);
+
+    const labelRule = ruleBody('.timeline-track-label');
+    expect(labelRule).toMatch(/align-items:\s*center;/);
+    expect(labelRule).toMatch(/min-width:\s*0;/);
+    expect(labelRule).toMatch(/overflow:\s*hidden;/);
+
+    const codeRule = ruleBody('.timeline-track-label .track-code');
+    expect(codeRule).toMatch(/flex:\s*none;/);
+    expect(codeRule).toMatch(/white-space:\s*nowrap;/);
+
+    const nameRule = ruleBody('.timeline-track-label .track-name');
+    expect(nameRule).toMatch(/min-width:\s*0;/);
+    expect(nameRule).toMatch(/overflow:\s*hidden;/);
+    expect(nameRule).toMatch(/text-overflow:\s*ellipsis;/);
+    expect(nameRule).toMatch(/white-space:\s*nowrap;/);
+
     await unmount(mounted);
   });
 

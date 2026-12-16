@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { MockLanguageModelV3 } from 'ai/test';
+import { DEFAULT_JOY_AGENT_LIMITS } from './limits.js';
 import { composeAgentInstructions, JoyAgentEngine, probeJoyAgentModel } from './engine.js';
 import type { JoyAgentRunRequest } from './contracts.js';
 import {
@@ -113,7 +114,7 @@ describe('JOY Agent bounded model loop', () => {
       bridge,
       limits: { maxSteps: 999, maxToolCalls: 4, maxOutputTokens: 128 },
     });
-    expect(engine.getLimits().maxSteps).toBe(DEFAULT_LIMITS.maxSteps);
+    expect(engine.getLimits().maxSteps).toBe(DEFAULT_JOY_AGENT_LIMITS.maxSteps);
     expect(engine.getLimits().maxToolCalls).toBe(4);
     expect(engine.getLimits().maxOutputTokens).toBe(128);
   });
@@ -148,10 +149,15 @@ describe('JOY Agent bounded model loop', () => {
     await engine.run(request);
 
     const usage = events.find((event) => (event as { type: string }).type === 'usage');
-    expect(usage).toMatchObject({ inputTokens: 9, outputTokens: 2, totalTokens: 11 });
+    expect(usage).toMatchObject({
+      accuracy: 'measured',
+      inputTokens: 9,
+      outputTokens: 2,
+      totalTokens: 11,
+    });
   });
 
-  it('reports no count for a ChatGPT reply that carries none', async () => {
+  it('reports unknown usage without fake zero counts for a ChatGPT reply that carries none', async () => {
     const events: unknown[] = [];
     const fetchImpl = vi.fn<JoyFetch>(
       async () =>
@@ -180,7 +186,10 @@ describe('JOY Agent bounded model loop', () => {
     await engine.run(request);
 
     const usage = events.find((event) => (event as { type: string }).type === 'usage');
-    expect(usage).toMatchObject({ inputTokens: 0, outputTokens: 0, totalTokens: 0 });
+    expect(usage).toMatchObject({ type: 'usage', accuracy: 'unknown' });
+    expect(usage).not.toHaveProperty('inputTokens');
+    expect(usage).not.toHaveProperty('outputTokens');
+    expect(usage).not.toHaveProperty('totalTokens');
   });
 
   it('reserves tool slots atomically pre-dispatch across concurrent Promise.all calls', async () => {
@@ -280,5 +289,3 @@ describe('JOY Agent bounded model loop', () => {
     expect(alive(pids.childPid)).toBe(false);
   });
 });
-
-const DEFAULT_LIMITS = { maxSteps: 12 };

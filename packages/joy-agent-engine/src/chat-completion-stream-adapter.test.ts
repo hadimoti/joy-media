@@ -56,8 +56,13 @@ it('admits only after a complete mapped chat-completion and keeps arguments out 
     }),
   ).toEqual([{ callId: 'call', toolId: 'edit', arguments: { x: 1 } }]);
   expect(events[1]).toMatchObject({ type: 'part', text: 'سلام', seq: 1 });
+  expect(events[2]).toMatchObject({ type: 'usage', accuracy: 'unknown', seq: 2 });
+  expect(events[2]).not.toHaveProperty('inputTokens');
+  expect(events[2]).not.toHaveProperty('outputTokens');
+  expect(events[2]).not.toHaveProperty('totalTokens');
+  expect(events[3]).toMatchObject({ type: 'terminal', status: 'completed', seq: 3 });
   expect(JSON.stringify(events)).not.toContain('arguments');
-  expect(events).toHaveLength(3);
+  expect(events).toHaveLength(4);
 });
 
 it.each(['error', 'quota', 'refusal'])(

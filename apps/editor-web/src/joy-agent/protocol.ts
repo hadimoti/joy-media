@@ -1,4 +1,14 @@
 import type { AgentSlotId } from '@joy-media/provider-sdk';
+import {
+  JOY_AGENT_EXECUTION_MODES,
+  JOY_AGENT_PERMISSION_CLASSES,
+  JOY_AGENT_POLICY_VERSION,
+  type JoyAgentBudgetPolicyInput,
+  type JoyAgentExecutionMode,
+  type JoyAgentPermissionClass,
+  type JoyAgentPermissionPolicy,
+  type JoyAgentPublicUsage,
+} from '@joy-media/joy-agent-engine';
 import type { HostRpcWireMessage } from './host-rpc.js';
 import {
   isJoyAgentHostToolName,
@@ -54,6 +64,10 @@ export type JoyAgentPhase =
 export type JoyAgentErrorCode =
   | 'JOY_AGENT_ABORTED'
   | 'JOY_AGENT_TIMEOUT'
+  | 'JOY_AGENT_IDLE_TIMEOUT'
+  | 'JOY_AGENT_APPROVAL_EXPIRED'
+  | 'JOY_AGENT_PERMISSION_DENIED'
+  | 'JOY_AGENT_BUDGET_EXHAUSTED'
   | 'JOY_AGENT_CORS_OR_NETWORK'
   | 'JOY_AGENT_AUTH_FAILED'
   | 'JOY_AGENT_BILLING_REQUIRED'
@@ -165,6 +179,10 @@ export interface JoyAgentRunRequest {
    * host method that the mounted RPC host did not expose.
    */
   readonly allowedToolNames?: readonly JoyAgentHostToolName[];
+  /** Explicit 5-class permission policy enforced by the Worker tool loop. */
+  readonly permissionPolicy?: JoyAgentPermissionPolicy;
+  /** Optional bounded budget overrides clamped to `CEILING_JOY_AGENT_POLICY` in the Worker. */
+  readonly budgetPolicy?: JoyAgentBudgetPolicyInput;
 }
 
 export interface JoyAgentPreparedProposal {
@@ -192,6 +210,8 @@ export interface JoyAgentSafeEvent {
   /** Read-only structured output for non-mutating tasks (for example Brief). */
   readonly result?: unknown;
   readonly proposal?: JoyAgentPreparedProposal;
+  /** Honest token usage summary reported without fabricating zero counters when unknown. */
+  readonly usage?: JoyAgentPublicUsage;
 }
 
 export type MainToWorkerMessage =
@@ -317,6 +337,10 @@ const MEDIA_CAPABILITY_STATES: ReadonlySet<string> = new Set(['supported', 'unav
 const ERROR_CODES: ReadonlySet<string> = new Set([
   'JOY_AGENT_ABORTED',
   'JOY_AGENT_TIMEOUT',
+  'JOY_AGENT_IDLE_TIMEOUT',
+  'JOY_AGENT_APPROVAL_EXPIRED',
+  'JOY_AGENT_PERMISSION_DENIED',
+  'JOY_AGENT_BUDGET_EXHAUSTED',
   'JOY_AGENT_CORS_OR_NETWORK',
   'JOY_AGENT_AUTH_FAILED',
   'JOY_AGENT_BILLING_REQUIRED',
@@ -552,6 +576,94 @@ function isSafeAllowedToolNames(value: unknown): value is readonly JoyAgentHostT
   return seen.has('read_project_context');
 }
 
+function isSafePermissionPolicy(value: unknown): value is JoyAgentPermissionPolicy {
+  if (
+    !isRecord(value) ||
+    !exactKeys(value, [
+      'version',
+      'executionMode',
+      'allowedClasses',
+      'approvalRequiredClasses',
+      'privacyMode',
+    ]) ||
+    value.version !== JOY_AGENT_POLICY_VERSION ||
+    !JOY_AGENT_EXECUTION_MODES.includes(value.executionMode as JoyAgentExecutionMode) ||
+    (value.privacyMode !== 'ask-before-remote' && value.privacyMode !== 'local-only') ||
+    !Array.isArray(value.allowedClasses) ||
+    !Array.isArray(value.approvalRequiredClasses) ||
+    value.allowedClasses.length > JOY_AGENT_PERMISSION_CLASSES.length ||
+    value.approvalRequiredClasses.length > JOY_AGENT_PERMISSION_CLASSES.length
+  ) {
+    return false;
+  }
+  return (
+    value.allowedClasses.every((item) =>
+      JOY_AGENT_PERMISSION_CLASSES.includes(item as JoyAgentPermissionClass),
+    ) &&
+    value.approvalRequiredClasses.every((item) =>
+      JOY_AGENT_PERMISSION_CLASSES.includes(item as JoyAgentPermissionClass),
+    )
+  );
+}
+
+const BUDGET_POLICY_KEYS: ReadonlySet<string> = new Set([
+  'maxExchanges',
+  'maxToolCalls',
+  'maxConcurrentReads',
+  'maxOutputTokensPerResponse',
+  'activeTimeMs',
+  'idleTimeoutMs',
+  'approvalTimeoutMs',
+  'maxOperations',
+  'probeTimeMs',
+  'contextBytes',
+  'toolPayloadBytes',
+  'providerResponseBytes',
+  'maxRetries',
+  'maxCompactions',
+  'maxSubtasks',
+  'maxTotalTokens',
+  'maxCumulativeBytes',
+  'maxCostMicrodollars',
+]);
+
+function isSafeBudgetPolicyInput(value: unknown): value is JoyAgentBudgetPolicyInput {
+  if (!isRecord(value)) return false;
+  for (const [key, entry] of Object.entries(value)) {
+    if (!BUDGET_POLICY_KEYS.has(key)) return false;
+    if (
+      entry !== undefined &&
+      (typeof entry !== 'number' || !Number.isSafeInteger(entry) || entry < 0)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function isSafePublicUsage(value: unknown): value is JoyAgentPublicUsage {
+  if (!isRecord(value)) return false;
+  if (value.accuracy === 'unknown') {
+    return exactKeys(value, ['accuracy']);
+  }
+  if (value.accuracy !== 'measured' && value.accuracy !== 'estimated') return false;
+  return (
+    exactKeys(value, ['accuracy', 'inputTokens', 'outputTokens', 'totalTokens']) &&
+    typeof value.inputTokens === 'number' &&
+    Number.isSafeInteger(value.inputTokens) &&
+    value.inputTokens >= 0 &&
+    value.inputTokens <= 4_000_000 &&
+    typeof value.outputTokens === 'number' &&
+    Number.isSafeInteger(value.outputTokens) &&
+    value.outputTokens >= 0 &&
+    value.outputTokens <= 4_000_000 &&
+    typeof value.totalTokens === 'number' &&
+    Number.isSafeInteger(value.totalTokens) &&
+    value.totalTokens >= 0 &&
+    value.totalTokens <= 8_000_000
+  );
+}
+
 function isSafeTarget(value: unknown): boolean {
   return (
     isRecord(value) &&
@@ -652,6 +764,9 @@ export function isMainToWorkerMessage(value: unknown): value is MainToWorkerMess
         (request.mode === 'tool-loop' &&
           request.taskKind !== 'creative-brief' &&
           isSafeAllowedToolNames(request.allowedToolNames))) &&
+      (request.permissionPolicy === undefined ||
+        isSafePermissionPolicy(request.permissionPolicy)) &&
+      (request.budgetPolicy === undefined || isSafeBudgetPolicyInput(request.budgetPolicy)) &&
       Object.keys(request).every((key) =>
         [
           'runId',
@@ -663,6 +778,8 @@ export function isMainToWorkerMessage(value: unknown): value is MainToWorkerMess
           'mode',
           'allowedToolNames',
           'streamVersion',
+          'permissionPolicy',
+          'budgetPolicy',
         ].includes(key),
       )
     );
@@ -759,6 +876,7 @@ export function isWorkerToMainMessage(value: unknown): value is WorkerToMainMess
       ) ||
       !(event.target === undefined || isSafeTarget(event.target)) ||
       !(event.progress === undefined || isSafeProgress(event.progress)) ||
+      !(event.usage === undefined || isSafePublicUsage(event.usage)) ||
       !Object.keys(event).every((key) =>
         [
           'protocolVersion',
@@ -774,6 +892,7 @@ export function isWorkerToMainMessage(value: unknown): value is WorkerToMainMess
           'result',
           'proposal',
           'errorCode',
+          'usage',
         ].includes(key),
       )
     )

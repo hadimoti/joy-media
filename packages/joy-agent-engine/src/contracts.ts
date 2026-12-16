@@ -49,9 +49,16 @@ export const JOY_AGENT_CAPABILITIES = [
 ] as const;
 export type JoyAgentCapability = (typeof JOY_AGENT_CAPABILITIES)[number];
 
+export const JOY_AGENT_USAGE_ACCURACIES = ['measured', 'estimated', 'unknown'] as const;
+export type JoyAgentUsageAccuracy = (typeof JOY_AGENT_USAGE_ACCURACIES)[number];
+
 export const JOY_AGENT_ERROR_CODES = [
   'JOY_AGENT_ABORTED',
   'JOY_AGENT_TIMEOUT',
+  'JOY_AGENT_IDLE_TIMEOUT',
+  'JOY_AGENT_APPROVAL_EXPIRED',
+  'JOY_AGENT_PERMISSION_DENIED',
+  'JOY_AGENT_BUDGET_EXHAUSTED',
   'BUDGET_EXHAUSTED',
   'TOOL_CALL_LIMIT_EXCEEDED',
   'JOY_AGENT_CORS_OR_NETWORK',
@@ -106,9 +113,10 @@ export interface JoyAgentProposalEvent extends JoyAgentEventBase {
 
 export interface JoyAgentUsageEvent extends JoyAgentEventBase {
   readonly type: 'usage';
-  readonly inputTokens: number;
-  readonly outputTokens: number;
-  readonly totalTokens: number;
+  readonly accuracy: JoyAgentUsageAccuracy;
+  readonly inputTokens?: number;
+  readonly outputTokens?: number;
+  readonly totalTokens?: number;
 }
 
 export interface JoyAgentCompletedEvent extends JoyAgentEventBase {
@@ -299,7 +307,7 @@ export function parseJoyAgentSafeEvent(value: unknown, previousSeq = -1): JoyAge
         operationCount: value.operationCount as number,
         baseRevision: value.baseRevision as string,
       };
-    case 'usage':
+    case 'usage': {
       if (
         !exactKeys(value, [
           'protocolVersion',
@@ -307,22 +315,42 @@ export function parseJoyAgentSafeEvent(value: unknown, previousSeq = -1): JoyAge
           'seq',
           'at',
           'type',
+          'accuracy',
           'inputTokens',
           'outputTokens',
           'totalTokens',
         ]) ||
-        !hasCount(value, 'inputTokens', 2_000_000) ||
-        !hasCount(value, 'outputTokens', 2_000_000) ||
-        !hasCount(value, 'totalTokens', 4_000_000)
+        !JOY_AGENT_USAGE_ACCURACIES.includes(value.accuracy as JoyAgentUsageAccuracy)
+      )
+        throw new Error('JOY_AGENT_INVALID_EVENT');
+      const accuracy = value.accuracy as JoyAgentUsageAccuracy;
+      const hasInput = value.inputTokens !== undefined;
+      const hasOutput = value.outputTokens !== undefined;
+      const hasTotal = value.totalTokens !== undefined;
+      if (accuracy === 'unknown') {
+        if (hasInput || hasOutput || hasTotal) throw new Error('JOY_AGENT_INVALID_EVENT');
+        return {
+          ...base,
+          type: 'usage',
+          accuracy,
+        };
+      }
+      if (
+        (!hasInput && !hasOutput && !hasTotal) ||
+        (hasInput && !hasCount(value, 'inputTokens', 2_000_000)) ||
+        (hasOutput && !hasCount(value, 'outputTokens', 2_000_000)) ||
+        (hasTotal && !hasCount(value, 'totalTokens', 4_000_000))
       )
         throw new Error('JOY_AGENT_INVALID_EVENT');
       return {
         ...base,
         type: 'usage',
-        inputTokens: value.inputTokens as number,
-        outputTokens: value.outputTokens as number,
-        totalTokens: value.totalTokens as number,
+        accuracy,
+        ...(hasInput ? { inputTokens: value.inputTokens as number } : {}),
+        ...(hasOutput ? { outputTokens: value.outputTokens as number } : {}),
+        ...(hasTotal ? { totalTokens: value.totalTokens as number } : {}),
       };
+    }
     case 'completed':
       if (!exactKeys(value, ['protocolVersion', 'runId', 'seq', 'at', 'type']))
         throw new Error('JOY_AGENT_INVALID_EVENT');

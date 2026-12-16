@@ -13,13 +13,13 @@ import {
 } from './run-budget.js';
 
 describe('JOY Agent run budget', () => {
-  it('publishes the bounded production V1 defaults', () => {
+  it('publishes the unified engine policy defaults', () => {
     expect(DEFAULT_JOY_AGENT_RUN_BUDGET).toEqual({
       version: 1,
-      maxToolSteps: 8,
-      maxOutputBytes: 2 * 1024 * 1024,
-      maxWallTimeMs: 60_000,
-      maxRepairAttempts: 2,
+      maxToolSteps: 64,
+      maxOutputBytes: 8 * 1024 * 1024,
+      maxWallTimeMs: 300_000,
+      maxRepairAttempts: 3,
     });
     expect(parseJoyAgentRunBudget(DEFAULT_JOY_AGENT_RUN_BUDGET)).toEqual(
       DEFAULT_JOY_AGENT_RUN_BUDGET,
@@ -56,12 +56,10 @@ describe('JOY Agent run budget', () => {
   });
 
   it.each([
-    { maxToolSteps: 17 },
-    { maxOutputBytes: 2 * 1024 * 1024 + 1 },
-    { maxWallTimeMs: 60_001 },
-    { maxToolSteps: 16, maxWallTimeMs: 180_001 },
-    { maxToolSteps: 8, maxWallTimeMs: 180_000 },
-    { maxRepairAttempts: 3 },
+    { maxToolSteps: 129 },
+    { maxOutputBytes: 8 * 1024 * 1024 + 1 },
+    { maxWallTimeMs: 600_001 },
+    { maxRepairAttempts: 4 },
     { maxToolSteps: 1.5 },
     { maxOutputBytes: 0 },
     { maxWallTimeMs: Number.NaN },

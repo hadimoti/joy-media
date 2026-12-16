@@ -1,4 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
+import {
+  DEFAULT_JOY_AGENT_POLICY,
+  JOY_AGENT_ADAPTER_OUTPUT_TOKEN_CEILINGS,
+} from '@joy-media/joy-agent-engine';
 import { createMemorySecretStore, PROVIDER_REGISTRY } from '@joy-media/provider-sdk';
 import { encodeKimiTokenRecord, KIMI_CODE_CLIENT_ID, type KimiTokenRecord } from '../oauth/kimi.js';
 import {
@@ -237,7 +241,16 @@ describe('provider broker: profile checks', () => {
     });
 
     const body = JSON.parse(String(sent[0]?.init.body)) as Record<string, unknown>;
-    expect(Object.keys(body).sort()).toEqual(['messages', 'model', 'stream', 'temperature']);
+    expect(Object.keys(body).sort()).toEqual([
+      'max_completion_tokens',
+      'messages',
+      'model',
+      'stream',
+      'temperature',
+    ]);
+    expect(body.max_completion_tokens).toBe(
+      JOY_AGENT_ADAPTER_OUTPUT_TOKEN_CEILINGS['chat-completions'],
+    );
     expect(body.model).toBe('gpt-4o-mini');
     expect(body.stream).toBe(false);
   });
@@ -2277,7 +2290,7 @@ describe('provider broker: the reply that leaves the broker', () => {
     });
   });
 
-  it('drops the envelope the engine never reads, including a model string that holds a URL', async () => {
+  it('drops the envelope metadata the engine never reads while preserving measured usage', async () => {
     const p = bound('p1', 'grok', 'https://api.x.ai/v1');
     const { broker } = harness({
       profiles: [p],
@@ -2300,6 +2313,7 @@ describe('provider broker: the reply that leaves the broker', () => {
     expect(result.data.text).not.toContain('127.0.0.1');
     expect(JSON.parse(result.data.text)).toEqual({
       choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: 'answer' } }],
+      usage: { prompt_tokens: 2, completion_tokens: 3, total_tokens: 5 },
     });
   });
 
@@ -2364,7 +2378,7 @@ describe('provider broker: the reply that leaves the broker', () => {
     },
   );
 
-  it('drops the id and usage of a Claude reply, which the engine never reads', async () => {
+  it('drops the id of a Claude reply while forwarding measured usage', async () => {
     const p = bound('p1', 'claude', 'https://api.anthropic.com/v1', 'claude-sonnet-5-5');
     const { broker } = harness({
       profiles: [p],
@@ -2385,6 +2399,7 @@ describe('provider broker: the reply that leaves the broker', () => {
     expect(result.data.text).not.toContain('127.0.0.1');
     expect(JSON.parse(result.data.text)).toEqual({
       choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: 'hi' } }],
+      usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
     });
   });
 
@@ -2785,5 +2800,267 @@ describe('provider broker: configured OpenAI-compatible speech', () => {
       }),
     ).toMatchObject({ ok: false, code: 'REQUEST_INVALID' });
     expect(wrongVoice.sent).toHaveLength(0);
+  });
+});
+
+describe('provider broker: 6B.1-03 adapter ceilings (C01) and honest usage forwarding (C02)', () => {
+  const streamIdentity = {
+    pageId: 'page-usage',
+    windowGeneration: 'window-usage',
+    projectId: 'project-usage',
+    sessionId: 'session-usage',
+    runId: 'run-usage',
+    attemptId: 'attempt-usage',
+    requestId: 'joy-stream-usage',
+  };
+
+  it('clamps outbound output token limits by adapter ceiling across chat-completions, anthropic-messages, and local-loopback', async () => {
+    const grok = bound('c01-grok', 'grok', 'https://api.x.ai/v1', 'grok-3');
+    const openai = bound('c01-openai', 'openai', 'https://api.openai.com/v1', 'gpt-4o-mini');
+    const claude = bound('c01-claude', 'claude', 'https://api.anthropic.com/v1', 'claude-sonnet-5-5');
+    const localIp = bound('c01-local-ip', 'openai-compatible', 'http://127.0.0.1:1234/v1', 'local-qwen');
+    const localHost = bound('c01-local-host', 'openai-compatible', 'http://localhost:11434/v1', 'llama3');
+    const { broker, sent } = harness({
+      profiles: [grok, openai, claude, localIp, localHost],
+      keys: {
+        [grok.secretHandleId]: KEY,
+        [openai.secretHandleId]: KEY,
+        [claude.secretHandleId]: KEY,
+      },
+      reply: (url) =>
+        url.endsWith('/messages')
+          ? jsonReply({ id: 'm1', stop_reason: 'end_turn', content: [{ type: 'text', text: 'ok' }] })
+          : jsonReply({ choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: 'ok' } }] }),
+    });
+
+    // Omitted max_tokens falls back to adapter ceiling (never unbounded or stale 2048).
+    await broker.complete({ profileId: grok.id, body: CHAT_BODY });
+    await broker.complete({ profileId: openai.id, body: CHAT_BODY });
+    await broker.complete({ profileId: claude.id, body: CHAT_BODY });
+    await broker.complete({ profileId: localIp.id, body: CHAT_BODY });
+    await broker.complete({ profileId: localHost.id, body: CHAT_BODY });
+
+    // Oversized max_tokens clamps cleanly to each adapter ceiling.
+    const oversized = { ...CHAT_BODY, max_tokens: 32_000 };
+    await broker.complete({ profileId: grok.id, body: oversized });
+    await broker.complete({ profileId: openai.id, body: oversized });
+    await broker.complete({ profileId: claude.id, body: oversized });
+    await broker.complete({ profileId: localIp.id, body: oversized });
+
+    // Smaller requested values are preserved verbatim.
+    await broker.complete({ profileId: localIp.id, body: { ...CHAT_BODY, max_tokens: 512 } });
+
+    const bodies = sent.map((entry) => JSON.parse(String(entry.init.body)) as Record<string, unknown>);
+    expect(bodies[0]?.max_tokens).toBe(
+      Math.min(
+        DEFAULT_JOY_AGENT_POLICY.maxOutputTokensPerResponse,
+        JOY_AGENT_ADAPTER_OUTPUT_TOKEN_CEILINGS['chat-completions'],
+      ),
+    );
+    expect(bodies[1]?.max_completion_tokens).toBe(
+      JOY_AGENT_ADAPTER_OUTPUT_TOKEN_CEILINGS['chat-completions'],
+    );
+    expect(bodies[2]?.max_tokens).toBe(
+      JOY_AGENT_ADAPTER_OUTPUT_TOKEN_CEILINGS['anthropic-messages'],
+    );
+    expect(bodies[3]?.max_tokens).toBe(JOY_AGENT_ADAPTER_OUTPUT_TOKEN_CEILINGS['local-loopback']);
+    expect(bodies[4]?.max_tokens).toBe(JOY_AGENT_ADAPTER_OUTPUT_TOKEN_CEILINGS['local-loopback']);
+
+    expect(bodies[5]?.max_tokens).toBe(
+      JOY_AGENT_ADAPTER_OUTPUT_TOKEN_CEILINGS['chat-completions'],
+    );
+    expect(bodies[6]?.max_completion_tokens).toBe(
+      JOY_AGENT_ADAPTER_OUTPUT_TOKEN_CEILINGS['chat-completions'],
+    );
+    expect(bodies[7]?.max_tokens).toBe(
+      JOY_AGENT_ADAPTER_OUTPUT_TOKEN_CEILINGS['anthropic-messages'],
+    );
+    expect(bodies[8]?.max_tokens).toBe(JOY_AGENT_ADAPTER_OUTPUT_TOKEN_CEILINGS['local-loopback']);
+    expect(bodies[9]?.max_tokens).toBe(512);
+  });
+
+  it('forwards measured usage on buffered replies while stripping extra metadata and never fabricating zeros', async () => {
+    const grok = bound('c02-grok', 'grok', 'https://api.x.ai/v1', 'grok-3');
+    const claude = bound('c02-claude', 'claude', 'https://api.anthropic.com/v1', 'claude-sonnet-5-5');
+    const replies = [
+      // Measured OpenAI-shape usage with extra metadata that must be stripped.
+      jsonReply({
+        choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: 'a' } }],
+        usage: {
+          prompt_tokens: 42,
+          completion_tokens: 18,
+          total_tokens: 60,
+          base_url: 'http://127.0.0.1:9999',
+        },
+      }),
+      // Measured input_tokens/output_tokens without total_tokens.
+      jsonReply({
+        choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: 'b' } }],
+        usage: { input_tokens: 15, output_tokens: 5 },
+      }),
+      // Absent usage: must omit usage completely (no zeros fabricated).
+      jsonReply({
+        choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: 'c' } }],
+      }),
+      // Partial Anthropic usage (missing output_tokens): must omit usage completely (no zeros).
+      jsonReply({
+        id: 'msg-partial',
+        stop_reason: 'end_turn',
+        content: [{ type: 'text', text: 'd' }],
+        usage: { input_tokens: 11 },
+      }),
+    ];
+    let index = 0;
+    const { broker } = harness({
+      profiles: [grok, claude],
+      keys: { [grok.secretHandleId]: KEY, [claude.secretHandleId]: KEY },
+      reply: () => replies[index++]!,
+    });
+
+    const r1 = await broker.complete({ profileId: grok.id, body: CHAT_BODY });
+    expect(r1.ok).toBe(true);
+    if (!r1.ok) return;
+    expect(r1.data.text).not.toContain('127.0.0.1');
+    expect(JSON.parse(r1.data.text)).toEqual({
+      choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: 'a' } }],
+      usage: { prompt_tokens: 42, completion_tokens: 18, total_tokens: 60 },
+    });
+
+    const r2 = await broker.complete({ profileId: grok.id, body: CHAT_BODY });
+    expect(r2.ok).toBe(true);
+    if (!r2.ok) return;
+    expect(JSON.parse(r2.data.text)).toEqual({
+      choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: 'b' } }],
+      usage: { prompt_tokens: 15, completion_tokens: 5, total_tokens: 20 },
+    });
+
+    const r3 = await broker.complete({ profileId: grok.id, body: CHAT_BODY });
+    expect(r3.ok).toBe(true);
+    if (!r3.ok) return;
+    expect(JSON.parse(r3.data.text)).not.toHaveProperty('usage');
+
+    const r4 = await broker.complete({ profileId: claude.id, body: CHAT_BODY });
+    expect(r4.ok).toBe(true);
+    if (!r4.ok) return;
+    expect(JSON.parse(r4.data.text)).not.toHaveProperty('usage');
+  });
+
+  it('emits measured usage on local streaming and buffered stream-fallback responses, and accuracy: unknown without zeros when omitted', async () => {
+    const local = bound('c02-local', 'openai-compatible', 'http://127.0.0.1:1234/v1', 'local-qwen');
+    const sse = (chunks: readonly unknown[]) =>
+      new Response(
+        `${chunks.map((c) => `data: ${JSON.stringify(c)}\n\n`).join('')}data: [DONE]\n\n`,
+        { headers: { 'content-type': 'text/event-stream; charset=utf-8' } },
+      );
+
+    const replies = [
+      // 1. Streaming SSE with trailing measured usage chunk
+      sse([
+        { choices: [{ index: 0, delta: { content: 'hello' }, finish_reason: null }] },
+        { choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] },
+        { choices: [], usage: { prompt_tokens: 21, completion_tokens: 9, total_tokens: 30 } },
+      ]),
+      // 2. Streaming SSE with no usage
+      sse([
+        { choices: [{ index: 0, delta: { content: 'world' }, finish_reason: null }] },
+        { choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] },
+      ]),
+      // 3. Buffered JSON fallback with measured usage
+      jsonReply({
+        choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: 'buf-m' } }],
+        usage: { prompt_tokens: 7, completion_tokens: 3, total_tokens: 10 },
+      }),
+      // 4. Buffered JSON fallback without usage
+      jsonReply({
+        choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: 'buf-u' } }],
+      }),
+    ];
+    let index = 0;
+    const { broker } = harness({
+      profiles: [local],
+      reply: () => replies[index++]!,
+    });
+
+    // 1. Streaming with measured usage
+    const measuredStreamUsage = vi.fn();
+    const res1 = await broker.complete({
+      profileId: local.id,
+      body: CHAT_BODY,
+      stream: { identity: streamIdentity, accept: vi.fn(), part: vi.fn(), usage: measuredStreamUsage },
+    });
+    expect(res1.ok).toBe(true);
+    if (!res1.ok) return;
+    expect(JSON.parse(res1.data.text).usage).toEqual({
+      prompt_tokens: 21,
+      completion_tokens: 9,
+      total_tokens: 30,
+    });
+    expect(measuredStreamUsage).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        type: 'usage',
+        accuracy: 'measured',
+        inputTokens: 21,
+        outputTokens: 9,
+        totalTokens: 30,
+      }),
+    );
+
+    // 2. Streaming without usage -> accuracy: 'unknown', no zeros
+    const unknownStreamUsage = vi.fn();
+    const res2 = await broker.complete({
+      profileId: local.id,
+      body: CHAT_BODY,
+      stream: { identity: streamIdentity, accept: vi.fn(), part: vi.fn(), usage: unknownStreamUsage },
+    });
+    expect(res2.ok).toBe(true);
+    if (!res2.ok) return;
+    expect(JSON.parse(res2.data.text)).not.toHaveProperty('usage');
+    expect(unknownStreamUsage).toHaveBeenCalledTimes(1);
+    const unknownEvt = unknownStreamUsage.mock.calls[0]?.[0] as Record<string, unknown>;
+    expect(unknownEvt).toMatchObject({ type: 'usage', accuracy: 'unknown' });
+    expect(unknownEvt).not.toHaveProperty('inputTokens');
+    expect(unknownEvt).not.toHaveProperty('outputTokens');
+    expect(unknownEvt).not.toHaveProperty('totalTokens');
+
+    // 3. Buffered fallback with measured usage
+    const measuredBufUsage = vi.fn();
+    const res3 = await broker.complete({
+      profileId: local.id,
+      body: CHAT_BODY,
+      stream: { identity: streamIdentity, accept: vi.fn(), part: vi.fn(), usage: measuredBufUsage },
+    });
+    expect(res3.ok).toBe(true);
+    if (!res3.ok) return;
+    expect(JSON.parse(res3.data.text).usage).toEqual({
+      prompt_tokens: 7,
+      completion_tokens: 3,
+      total_tokens: 10,
+    });
+    expect(measuredBufUsage).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        type: 'usage',
+        accuracy: 'measured',
+        inputTokens: 7,
+        outputTokens: 3,
+        totalTokens: 10,
+      }),
+    );
+
+    // 4. Buffered fallback without usage -> accuracy: 'unknown', no zeros
+    const unknownBufUsage = vi.fn();
+    const res4 = await broker.complete({
+      profileId: local.id,
+      body: CHAT_BODY,
+      stream: { identity: streamIdentity, accept: vi.fn(), part: vi.fn(), usage: unknownBufUsage },
+    });
+    expect(res4.ok).toBe(true);
+    if (!res4.ok) return;
+    expect(JSON.parse(res4.data.text)).not.toHaveProperty('usage');
+    expect(unknownBufUsage).toHaveBeenCalledTimes(1);
+    const unknownBufEvt = unknownBufUsage.mock.calls[0]?.[0] as Record<string, unknown>;
+    expect(unknownBufEvt).toMatchObject({ type: 'usage', accuracy: 'unknown' });
+    expect(unknownBufEvt).not.toHaveProperty('inputTokens');
+    expect(unknownBufEvt).not.toHaveProperty('outputTokens');
+    expect(unknownBufEvt).not.toHaveProperty('totalTokens');
   });
 });

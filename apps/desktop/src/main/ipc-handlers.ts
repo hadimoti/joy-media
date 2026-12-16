@@ -1036,6 +1036,20 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
               if (accepted && !controller.signal.aborted)
                 emit({ type: 'part', partId: event.partId, kind: event.kind, text: event.text });
             },
+            usage(event) {
+              if (!accepted || controller.signal.aborted) return;
+              if (event.accuracy === 'unknown') {
+                emit({ type: 'usage', accuracy: 'unknown' });
+              } else {
+                emit({
+                  type: 'usage',
+                  accuracy: event.accuracy,
+                  ...(event.inputTokens === undefined ? {} : { inputTokens: event.inputTokens }),
+                  ...(event.outputTokens === undefined ? {} : { outputTokens: event.outputTokens }),
+                  ...(event.totalTokens === undefined ? {} : { totalTokens: event.totalTokens }),
+                });
+              }
+            },
           },
         });
         if (controller.signal.aborted) {

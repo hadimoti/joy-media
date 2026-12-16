@@ -6,6 +6,7 @@ export type {
   JoyAgentCapabilityEvent,
   JoyAgentCancelledEvent,
   JoyAgentCompletedEvent,
+  JoyAgentErrorCode,
   JoyAgentEventBase,
   JoyAgentFailedEvent,
   JoyAgentPhase,
@@ -17,6 +18,7 @@ export type {
   JoyAgentTaskKind,
   JoyAgentTextDeltaEvent,
   JoyAgentToolRequestEvent,
+  JoyAgentUsageAccuracy,
   JoyAgentUsageEvent,
 } from './contracts.js';
 export {
@@ -26,11 +28,55 @@ export {
   JOY_AGENT_PROTOCOL_VERSION,
   JOY_AGENT_SURFACES,
   JOY_AGENT_TASK_KINDS,
+  JOY_AGENT_USAGE_ACCURACIES,
   isJoyAgentSafeEvent,
   parseJoyAgentSafeEvent,
 } from './contracts.js';
 export type { JoyAgentLimits } from './limits.js';
-export { DEFAULT_JOY_AGENT_LIMITS, clampJoyAgentLimits } from './limits.js';
+export {
+  DEFAULT_JOY_AGENT_LIMITS,
+  clampJoyAgentLimits,
+  joyAgentLimitsFromPolicy,
+} from './limits.js';
+export type {
+  JoyAgentAdapterKind,
+  JoyAgentApprovalClockState,
+  JoyAgentApprovalResolution,
+  JoyAgentBudgetDelta,
+  JoyAgentBudgetLedgerOptions,
+  JoyAgentBudgetLedgerSnapshot,
+  JoyAgentBudgetPolicy,
+  JoyAgentBudgetPolicyInput,
+  JoyAgentBudgetUsageInput,
+  JoyAgentExecutionMode,
+  JoyAgentPermissionClass,
+  JoyAgentPermissionDecision,
+  JoyAgentPermissionPolicy,
+  JoyAgentPolicyErrorCode,
+  JoyAgentPublicUsage,
+  ResolveJoyAgentPolicyOptions,
+} from './policy.js';
+export {
+  CEILING_JOY_AGENT_POLICY,
+  DEFAULT_JOY_AGENT_POLICY,
+  DEFAULT_PREVIEW_PERMISSION_POLICY,
+  JOY_AGENT_ADAPTER_KINDS,
+  JOY_AGENT_ADAPTER_OUTPUT_TOKEN_CEILINGS,
+  JOY_AGENT_EXECUTION_MODES,
+  JOY_AGENT_PERMISSION_CLASSES,
+  JOY_AGENT_POLICY_VERSION,
+  SUGGEST_ONLY_PERMISSION_POLICY,
+  JoyAgentApprovalClock,
+  JoyAgentBudgetLedger,
+  JoyAgentPolicyError,
+  assertJoyAgentPermission,
+  clampOutputTokensForAdapter,
+  classifyPermissionClassByName,
+  createJoyAgentBudgetLedger,
+  createJoyAgentPermissionPolicy,
+  evaluateJoyAgentPermission,
+  resolveJoyAgentPolicy,
+} from './policy.js';
 export {
   createChatGptResponsesFetch,
   prepareChatGptModels,
@@ -79,6 +125,7 @@ export type {
 export {
   JOY_AGENT_TOOL_METADATA,
   JoyAgentBudgetError,
+  ReadConcurrencyGate,
   createJoyAgentRunBudgetGuard,
   createJoyAgentTools,
   parseJoyDocumentOperations,
