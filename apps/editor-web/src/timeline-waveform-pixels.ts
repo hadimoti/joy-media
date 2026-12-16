@@ -1,4 +1,8 @@
-import type { AudioClipConfig, WaveformBucket } from '@joy-media/audio-core';
+import {
+  QUALIFIED_RETIME_AUDIO_POLICY,
+  type AudioClipConfig,
+  type WaveformBucket,
+} from '@joy-media/audio-core';
 import {
   absoluteAudioFrames,
   isValidPlaybackRate,
@@ -11,6 +15,7 @@ import {
   exportAudioSourceWindow,
   prepareExportAudioChannels,
   remappedAudioOutputFrames,
+  renderQualifiedRetimedAudio,
   renderRemappedAudio,
   type RemappedAudioSelection,
 } from './export-audio.js';
@@ -224,6 +229,82 @@ function* ordinaryBlocks(
   }
 }
 
+export type WaveformRetimePolicyMode = 'strict-legacy' | 'qualified-audio-engine';
+
+export type WaveformRetimeSupportDecision =
+  | {
+      readonly supported: true;
+      readonly mode: 'silence' | 'follow-rate' | 'preserve-pitch';
+      readonly policyBounds: { readonly minRate: number; readonly maxRate: number };
+    }
+  | {
+      readonly supported: false;
+      readonly reason: 'pitch-preserving' | 'replacement-audio' | 'invalid-request';
+      readonly policyBounds: { readonly minRate: number; readonly maxRate: number };
+    };
+
+/**
+ * Evaluates a clip against the qualified audio engine support contract (5B-04 / 4C.3-04)
+ * so waveform pixel prediction never stretches a contiguous peak slice for pitch-preserving,
+ * reverse, freeze, or replacement-audio material.
+ */
+export function evaluateWaveformRetimeSupport(
+  clip: VideoClip,
+  config?: Partial<AudioClipConfig>,
+  retimePolicy: WaveformRetimePolicyMode = 'qualified-audio-engine',
+): WaveformRetimeSupportDecision {
+  const policyBounds = {
+    minRate: QUALIFIED_RETIME_AUDIO_POLICY.minRate,
+    maxRate: QUALIFIED_RETIME_AUDIO_POLICY.maxRate,
+  };
+  if (config?.mute || config?.gain === 0 || (!clip.timeRemap && clip.playbackRate === 0)) {
+    return { supported: true, mode: 'silence', policyBounds };
+  }
+  if (config?.sourceAssetId !== undefined) {
+    return { supported: false, reason: 'replacement-audio', policyBounds };
+  }
+  const preservePitch = clip.speedCurve?.pitchMode === 'preserve';
+  if (!preservePitch) {
+    return { supported: true, mode: 'follow-rate', policyBounds };
+  }
+  if (retimePolicy !== 'qualified-audio-engine') {
+    return { supported: false, reason: 'pitch-preserving', policyBounds };
+  }
+  const remap = clip.timeRemap;
+  if (remap !== undefined) {
+    if (validateTimeRemap(remap, clip.durationUs).length > 0) {
+      return { supported: false, reason: 'invalid-request', policyBounds };
+    }
+    let hasActiveSegment = false;
+    for (let i = 1; i < remap.keyframes.length; i += 1) {
+      const left = remap.keyframes[i - 1]!;
+      const right = remap.keyframes[i]!;
+      if (left.interpolation === 'hold') continue;
+      const dt = right.timeUs - left.timeUs;
+      const ds = Math.abs(right.sourceTimeUs - left.sourceTimeUs);
+      if (dt <= 0 || ds === 0) continue;
+      hasActiveSegment = true;
+      const rate = ds / dt;
+      if (rate < policyBounds.minRate - 1e-6 || rate > policyBounds.maxRate + 1e-6) {
+        return { supported: false, reason: 'pitch-preserving', policyBounds };
+      }
+    }
+    if (!hasActiveSegment) {
+      return { supported: true, mode: 'silence', policyBounds };
+    }
+    return { supported: true, mode: 'preserve-pitch', policyBounds };
+  }
+  const rate = clip.speedCurve?.effectiveSpeedScale ?? clip.playbackRate ?? 1;
+  if (
+    !Number.isFinite(rate) ||
+    rate < policyBounds.minRate - 1e-6 ||
+    rate > policyBounds.maxRate + 1e-6
+  ) {
+    return { supported: false, reason: 'pitch-preserving', policyBounds };
+  }
+  return { supported: true, mode: 'preserve-pitch', policyBounds };
+}
+
 /** Predict a clip's pre-mix waveform from the same absolute PCM clock used by audio export. */
 export async function predictClipWaveformPixels({
   window,
@@ -232,6 +313,7 @@ export async function predictClipWaveformPixels({
   config,
   signal,
   pixelSlice,
+  retimePolicy = 'strict-legacy',
 }: {
   readonly window: WaveformPixelWindow;
   readonly clip: VideoClip;
@@ -239,6 +321,7 @@ export async function predictClipWaveformPixels({
   readonly config?: Partial<AudioClipConfig>;
   readonly signal: AbortSignal;
   readonly pixelSlice?: { readonly first: number; readonly end: number };
+  readonly retimePolicy?: WaveformRetimePolicyMode;
 }): Promise<WaveformPixels<'predicted-clip'>> {
   signal.throwIfAborted();
   const grid = pixelGrid(window, pixelSlice);
@@ -265,18 +348,18 @@ export async function predictClipWaveformPixels({
   if (!shape) return { kind: 'unsupported', reason: 'invalid-request' };
   const ready = () => ({ kind: 'ready', basis: 'predicted-clip', pixels: grid.pixels }) as const;
   if (owned.firstFrame === owned.endFrame) return ready();
-  if (config?.mute || config?.gain === 0 || (!clip.timeRemap && clip.playbackRate === 0)) {
+  const support = evaluateWaveformRetimeSupport(clip, config, retimePolicy);
+  if (!support.supported) {
+    return { kind: 'unsupported', reason: support.reason };
+  }
+  if (support.mode === 'silence') {
     addSilence(grid, owned.firstFrame, owned.endFrame);
     return ready();
   }
-  if (config?.sourceAssetId !== undefined)
-    return { kind: 'unsupported', reason: 'replacement-audio' };
   if (source?.status === 'no-audio' && (!clip.timeRemap || clip.speedCurve?.kind === 'video')) {
     addSilence(grid, owned.firstFrame, owned.endFrame);
     return ready();
   }
-  if (clip.speedCurve?.pitchMode === 'preserve')
-    return { kind: 'unsupported', reason: 'pitch-preserving' };
   const remap = clip.timeRemap;
   if (
     remap
@@ -341,24 +424,35 @@ export async function predictClipWaveformPixels({
         return { kind: 'unavailable', reason: 'coverage' };
       channelCount = pcm.channels.length;
       const selectionForBlock = { ...selection, frames: { firstFrame, endFrame } };
-      const rendered = remap
-        ? await renderRemappedAudio(
-            pcm.channels,
-            pcm.sampleRate,
-            rate,
-            clip,
-            startSample,
-            signal,
-            selectionForBlock,
-          )
-        : prepareExportAudioChannels(
-            pcm.channels,
-            pcm.sampleRate,
-            rate,
-            clip,
-            startSample,
-            selectionForBlock,
-          );
+      const rendered =
+        support.mode === 'preserve-pitch'
+          ? renderQualifiedRetimedAudio(
+              pcm.channels,
+              pcm.sampleRate,
+              rate,
+              clip,
+              startSample,
+              signal,
+              { mode: 'preserve-pitch', selection: selectionForBlock },
+            )
+          : remap
+            ? await renderRemappedAudio(
+                pcm.channels,
+                pcm.sampleRate,
+                rate,
+                clip,
+                startSample,
+                signal,
+                selectionForBlock,
+              )
+            : prepareExportAudioChannels(
+                pcm.channels,
+                pcm.sampleRate,
+                rate,
+                clip,
+                startSample,
+                selectionForBlock,
+              );
       signal.throwIfAborted();
       if (
         !pcmShape(rendered, endFrame - firstFrame) ||

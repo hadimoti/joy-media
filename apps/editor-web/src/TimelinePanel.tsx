@@ -235,7 +235,19 @@ import {
   type TimelinePoint,
   type TimelineRect,
 } from './timeline-marquee-selection.js';
-import { timelineGapsForClips, type TimelineGap } from './timeline-gaps.js';
+import {
+  buildRippleDeleteGapPlan,
+  gapSelectionKey,
+  timelineGapsForClips,
+  type TimelineGap,
+} from './timeline-gaps.js';
+import { TimelineGapSlot } from './TimelineGapSlot.js';
+import {
+  cleanTimelineClipDisplayName,
+  computeClipHeaderVisibility,
+  timelineClipGeometryForKind,
+} from './timeline-clip-chrome.js';
+import './timeline-clip-chrome.css';
 import { isClipMissing } from './missing-media.js';
 import { nextTimelineMarkerLabel } from './timeline-marker-id.js';
 import { AgentTimelineOverlay, hasRenderableAgentTimelineOverlay } from './AgentTimelineOverlay.js';
@@ -390,34 +402,38 @@ function TimelineTrackKindIcon({ kind }: { readonly kind: TimelineTrackKind }) {
 }
 
 function TimelineGapIndicator({
+  trackId,
   gap,
   trackLabel,
   viewport,
+  selected,
+  locked,
+  onSelect,
+  onRippleDeleteGap,
 }: {
+  readonly trackId: string;
   readonly gap: TimelineGap;
   readonly trackLabel: string;
   readonly viewport: TimelineViewport;
+  readonly selected: boolean;
+  readonly locked?: boolean;
+  readonly onSelect: (gapKey: string | undefined) => void;
+  readonly onRippleDeleteGap?: (trackId: string, gap: TimelineGap) => void;
 }) {
   const leftPx = timeToPixel(gap.startUs, viewport);
   const widthPx = Math.max(4, timeToPixel(gap.endUs, viewport) - leftPx - 2);
-  const durationLabel = `${(gap.durationUs / 1_000_000).toFixed(1)}s`;
-  const startLabel = `${(gap.startUs / 1_000_000).toFixed(1)}s`;
-  const endLabel = `${(gap.endUs / 1_000_000).toFixed(1)}s`;
   return (
-    <span
-      className="timeline-gap-indicator"
-      data-timeline-gap="true"
-      data-gap-start-us={gap.startUs}
-      data-gap-end-us={gap.endUs}
-      role="note"
-      tabIndex={0}
-      aria-roledescription="timeline gap"
-      aria-label={`Gap in ${trackLabel}, ${durationLabel}, ${startLabel}–${endLabel}; no media in this span`}
-      title={`Gap · ${startLabel}–${endLabel} · ${durationLabel}`}
-      style={{ left: `${leftPx}px`, width: `${widthPx}px` }}
-    >
-      <span aria-hidden="true">Gap</span>
-    </span>
+    <TimelineGapSlot
+      trackId={trackId}
+      trackLabel={trackLabel}
+      gap={gap}
+      leftPx={leftPx}
+      widthPx={widthPx}
+      selected={selected}
+      {...(locked === undefined ? {} : { locked })}
+      onSelect={onSelect}
+      {...(onRippleDeleteGap === undefined ? {} : { onRippleDeleteGap })}
+    />
   );
 }
 
@@ -772,7 +788,16 @@ function TimelineClip({
   const gapPx = 1;
   const layoutWidthPx = Math.max(6, widthPx - gapPx);
   // The clip's name is its file name without the extension; ids are never shown.
-  const label = clipNameWithoutExtension(displayName ?? '') || 'Clip';
+  const label = cleanTimelineClipDisplayName(clipNameWithoutExtension(displayName ?? ''), 'Clip');
+  const clipGeometry = timelineClipGeometryForKind(
+    clip.kind === 'composition' ? 'composition' : elementKind,
+  );
+  const flagCount =
+    (effectFlags?.effects === true ? 1 : 0) + (effectFlags?.transition === true ? 1 : 0);
+  const headerVisibility = computeClipHeaderVisibility(layoutWidthPx, {
+    flagCount,
+    hasBadge: rateBadge !== undefined,
+  });
   const durationLabel = `${(displayDurationUs / 1_000_000).toFixed(1)}s`;
   const startLabel =
     ordinaryTrimPreview || stretchPreview !== undefined
@@ -838,6 +863,9 @@ function TimelineClip({
       data-start-us={clip.startUs}
       data-editor-pointer-dnd-target="timeline-clip"
       data-element-kind={elementKind}
+      data-clip-chrome-v116="true"
+      data-clip-height-px={clipGeometry.heightPx}
+      data-preview-mode={clipGeometry.previewMode}
       title={
         missingName !== undefined
           ? `Media is missing: ${missingName}.`
@@ -846,6 +874,8 @@ function TimelineClip({
       style={{
         left: `${timeToPixel(displayStartUs, viewport)}px`,
         width: `${layoutWidthPx}px`,
+        ['--joy-clip-height' as string]: `${clipGeometry.heightPx}px`,
+        ['--joy-clip-header-height' as string]: `${clipGeometry.headerHeightPx}px`,
       }}
       onClick={(event) => {
         // A cancelled drag can emit a trailing physical click. Semantic activation
@@ -1249,9 +1279,21 @@ function TimelineClip({
           <span className="timeline-clip-icon" aria-hidden="true">
             <TimelineElementGlyph kind={elementKind} />
           </span>
-          <span className="timeline-clip-label">{label}</span>
-          {showDuration && <span className="timeline-clip-duration">{durationLabel}</span>}
-          {chromeLayout.flags && effectFlags?.effects === true && (
+          <span
+            className={
+              headerVisibility.showName
+                ? 'timeline-clip-label timeline-clip-name-sticky'
+                : 'timeline-clip-label'
+            }
+            data-clip-sticky-name={headerVisibility.showName ? 'true' : 'false'}
+            hidden={!headerVisibility.showName}
+          >
+            {label}
+          </span>
+          {showDuration && headerVisibility.showDuration && (
+            <span className="timeline-clip-duration">{durationLabel}</span>
+          )}
+          {chromeLayout.flags && headerVisibility.showFlags && effectFlags?.effects === true && (
             <span
               className="timeline-clip-flag timeline-clip-flag--effects"
               title="Has effects or filters"
@@ -1260,7 +1302,7 @@ function TimelineClip({
               <EffectsUiIcon />
             </span>
           )}
-          {chromeLayout.flags && effectFlags?.transition === true && (
+          {chromeLayout.flags && headerVisibility.showFlags && effectFlags?.transition === true && (
             <span
               className="timeline-clip-flag timeline-clip-flag--transition"
               title="Has a transition"
@@ -1269,7 +1311,7 @@ function TimelineClip({
               <TransitionUiIcon />
             </span>
           )}
-          {chromeLayout.badge && rateBadge !== undefined && (
+          {chromeLayout.badge && headerVisibility.showBadge && rateBadge !== undefined && (
             <span className="timeline-clip-badge">{rateBadge}</span>
           )}
         </span>
@@ -1778,6 +1820,10 @@ export function TimelinePanel({
     clipSelected: selectedIds.length > 0,
     ...(onRemoveMarker === undefined ? {} : { onRemoveMarker }),
   });
+  const [selectedGapKey, setSelectedGapKey] = useState<string | undefined>(undefined);
+  useEffect(() => {
+    if (selectedIds.length > 0) setSelectedGapKey(undefined);
+  }, [selectedIds.length]);
   const [menu, setMenu] = useState<
     | { x: number; y: number; items: readonly ContextMenuItem[]; trackId?: string; clipId?: string }
     | undefined
@@ -2562,6 +2608,30 @@ export function TimelinePanel({
       });
     },
     [assetDisplayNames, composition.id, composition.tracks, onDispatch],
+  );
+
+  const dispatchRippleDeleteGap = useCallback(
+    (trackId: string, gap: TimelineGap) => {
+      const track = composition.tracks.find((item) => item.id === trackId);
+      if (track === undefined) return;
+      const plan = buildRippleDeleteGapPlan(trackId, track.clips, gap, {
+        locked: track.locked === true,
+      });
+      if (plan === undefined) return;
+      onDispatch({
+        label: 'Ripple Delete Gap',
+        commands: plan.moves.map((move) => ({
+          type: 'timeline.moveClip' as const,
+          payload: {
+            compositionId: composition.id,
+            trackId,
+            clipId: move.clipId,
+            newStartUs: move.toStartUs,
+          },
+        })),
+      });
+    },
+    [composition.id, composition.tracks, onDispatch],
   );
 
   /**
@@ -6037,14 +6107,25 @@ export function TimelinePanel({
                       }
                     }}
                   >
-                    {timelineGapsForClips(source.clips, frameUs).map((gap) => (
-                      <TimelineGapIndicator
-                        key={`${gap.startUs}-${gap.endUs}`}
-                        gap={gap}
-                        trackLabel={`${trackCode} ${trackName}`}
-                        viewport={{ ...viewport, originUs: 0 }}
-                      />
-                    ))}
+                    {timelineGapsForClips(source.clips, frameUs).map((gap) => {
+                      const gapKey = gapSelectionKey(track.id, gap);
+                      return (
+                        <TimelineGapIndicator
+                          key={gapKey}
+                          trackId={track.id}
+                          gap={gap}
+                          trackLabel={`${trackCode} ${trackName}`}
+                          viewport={{ ...viewport, originUs: 0 }}
+                          selected={selectedGapKey === gapKey}
+                          locked={track.locked === true}
+                          onSelect={(nextKey) => {
+                            if (nextKey !== undefined) onClearSelection();
+                            setSelectedGapKey(nextKey);
+                          }}
+                          onRippleDeleteGap={dispatchRippleDeleteGap}
+                        />
+                      );
+                    })}
                     {fileDropIndicator?.trackId === track.id && (
                       <span
                         className="timeline-file-drop-indicator"

@@ -1,3 +1,9 @@
+import {
+  evaluateAudioAudibilityMatrix,
+  type AudioAudibilityCandidate,
+  type AudioAudibilityMatrixResult,
+  type AudioSourceFamily,
+} from '@joy-media/audio-core';
 import type { AssetRecordV1, VideoClip } from '@joy-media/project-schema';
 import { selectExportAudioClips } from './export-audio.js';
 
@@ -162,4 +168,64 @@ export function clipAudioAudibleBySolo(
   config: { readonly solo?: boolean } | undefined,
 ): boolean {
   return !hasSolo || config?.solo === true;
+}
+
+export interface UnifiedAudioOccurrenceInput extends AudioSoloClip {
+  readonly trackId: string;
+  readonly isTrackSolo?: boolean | undefined;
+  readonly isDetached?: boolean | undefined;
+  readonly isSeparateLane?: boolean | undefined;
+  readonly gain?: number | undefined;
+}
+
+/**
+ * Single unified audibility & decode-eligibility resolver across embedded, replacement,
+ * detached, separate-lane, and remapped audio (4C.3-07). Shared by preview, meter, and export.
+ */
+export function evaluateUnifiedAudioEligibility(
+  occurrences: readonly UnifiedAudioOccurrenceInput[],
+  assets: Readonly<Record<string, AudioSoloAsset>>,
+  configs: Readonly<Record<string, AudioSoloCandidateConfig | undefined>>,
+  canPlayAuthoredRemap?: (clip: UnifiedAudioOccurrenceInput) => boolean,
+): AudioAudibilityMatrixResult {
+  const candidates: AudioAudibilityCandidate[] = occurrences.map((clip) => {
+    const config = configs[clip.id];
+    const isRemap = clip.timeRemap !== undefined;
+    const isReplacement = config?.sourceAssetId !== undefined;
+    const family: AudioSourceFamily = isRemap
+      ? 'remapped'
+      : isReplacement
+        ? 'replacement'
+        : clip.isDetached === true
+          ? 'detached'
+          : clip.isSeparateLane === true
+            ? 'separate-lane'
+            : 'embedded';
+    const effectiveAssetId = config?.sourceAssetId ?? clip.assetId;
+    const asset = assets[effectiveAssetId];
+    const assetValid =
+      asset !== undefined && (asset.kind === 'video' || asset.kind === 'audio');
+    const { isTrackMuted: _m, isTrackHidden: _h, ...unmutedClip } = clip;
+    const routePlayable = isRemap
+      ? isAuthoredVideoCurveAudioCandidate(unmutedClip, assets[clip.assetId], {
+          ...config,
+          mute: false,
+        }) && (canPlayAuthoredRemap === undefined || canPlayAuthoredRemap(clip))
+      : (clip.playbackRate ?? 1) !== 0;
+
+    return {
+      id: clip.id,
+      trackId: clip.trackId,
+      family,
+      assetValid,
+      routePlayable,
+      trackMuted: clip.isTrackMuted === true,
+      trackHidden: clip.isTrackHidden === true,
+      trackSolo: clip.isTrackSolo === true,
+      clipMuted: config?.mute === true,
+      clipSolo: config?.solo === true,
+      gain: clip.gain,
+    };
+  });
+  return evaluateAudioAudibilityMatrix(candidates);
 }

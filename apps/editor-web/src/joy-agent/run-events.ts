@@ -79,6 +79,62 @@ export type JoyAgentRunTargetSurface = (typeof JOY_AGENT_SEMANTIC_TARGET_SURFACE
 export type JoyAgentTargetDiagnosticCode = 'unavailable' | 'unverified-target';
 export type JoyAgentTargetVerificationStatus = 'verified' | JoyAgentTargetDiagnosticCode;
 
+export type JoyAgentTargetOrigin =
+  | 'validated-tool-start'
+  | 'validated-operation-commit'
+  | 'speculative-plan'
+  | 'transcript-replay'
+  | 'unseen-target';
+
+export type JoyAgentScopedEntityKind =
+  | 'clip'
+  | 'track-lane'
+  | 'track-header'
+  | 'section'
+  | 'asset'
+  | 'control'
+  | 'node';
+
+/**
+ * 6E-01: Scoped semantic target reference keyed by project, project generation,
+ * active dock, surface, composition, occurrence path, and optional entity.
+ */
+export interface JoyAgentScopedTargetRef {
+  readonly projectId: string;
+  readonly projectGeneration: string;
+  readonly activeDockId: string;
+  readonly surface: JoyAgentRunTargetSurface;
+  readonly compositionId: string;
+  readonly occurrencePath: readonly string[];
+  readonly entity?: {
+    readonly kind: JoyAgentScopedEntityKind;
+    readonly id: string;
+  };
+}
+
+/** Deterministic key for deduplicating and comparing scoped target anchors. */
+export function scopedTargetRefKey(ref: JoyAgentScopedTargetRef): string {
+  return JSON.stringify([
+    ref.projectId,
+    ref.projectGeneration,
+    ref.activeDockId,
+    ref.surface,
+    ref.compositionId,
+    [...ref.occurrencePath],
+    ref.entity?.kind ?? '',
+    ref.entity?.id ?? '',
+  ]);
+}
+
+/**
+ * Only validated tool execution starts and committed operation dispatches may
+ * drive live presence movement; speculative arguments, transcript replays, and
+ * unseen targets can never imply a workspace visit.
+ */
+export function isAuthorizedPresenceOrigin(origin: JoyAgentTargetOrigin | undefined): boolean {
+  return origin === undefined || origin === 'validated-tool-start' || origin === 'validated-operation-commit';
+}
+
 export interface JoyAgentLiveActivitySummary {
   readonly stepLabel: string;
   readonly operationKind: string;
@@ -87,6 +143,8 @@ export interface JoyAgentLiveActivitySummary {
   readonly targetStatus?: JoyAgentTargetVerificationStatus;
   readonly diagnosticCode?: JoyAgentTargetDiagnosticCode;
   readonly diagnosticReason?: string;
+  readonly scopedTarget?: JoyAgentScopedTargetRef;
+  readonly origin?: JoyAgentTargetOrigin;
 }
 
 export interface JoyAgentLiveActivityEvent extends JoyAgentLiveActivitySummary {

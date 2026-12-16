@@ -1,0 +1,80 @@
+/* Monitor SVG Transport Alignment, Vertical Single-Row Footer & Compact 3D Bar (3B-04 / 3C-06) */
+
+.monitor-transport {
+  flex-wrap: nowrap;
+  justify-content: safe center;
+  align-items: center;
+  white-space: nowrap;
+}
+
+.monitor-transport .monitor-time-group {
+  flex-wrap: nowrap;
+  flex-shrink: 0;
+}
+
+.monitor-transport .monitor-time-marks {
+  font-variant-numeric: tabular-nums;
+  font-size: var(--joy-type-xs, 12px);
+  white-space: nowrap;
+}
+
+.monitor-transport-end {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  height: 100%;
+  min-height: 0;
+}
+
+.monitor-preview-control select,
+.monitor-zoom-input {
+  background: var(--joy-bg-input, #000000);
+  color: var(--joy-text, #f4f4f6);
+  border: 1px solid var(--joy-border-strong, rgba(255, 255, 255, 0.16));
+  font-size: var(--joy-type-xs, 12px);
+}
+
+.monitor-scene-edit-toolbar {
+  height: 30px;
+  min-height: 30px;
+  padding: 0 0.5rem;
+  font-size: var(--joy-type-xs, 12px);
+  background: var(--joy-bg-panel, #131315);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  box-sizing: border-box;
+}
+
+.monitor-scene-edit-toolbar > span {
+  font-size: var(--joy-type-xs, 12px);
+  color: var(--joy-text-secondary, #a1a1aa);
+}
+
+.monitor-scene-return-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  min-width: 26px;
+  min-height: 26px;
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--joy-text, #f4f4f6);
+  font-size: var(--joy-type-xs, 12px);
+  cursor: pointer;
+}
+
+.monitor-scene-return-btn:hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.monitor-scene-return-btn:focus-visible:not([data-joy-pointer-focus]),
+.monitor-transport-btn:focus-visible:not([data-joy-pointer-focus]),
+.monitor-time-btn:focus-visible:not([data-joy-pointer-focus]),
+.monitor-preview-control select:focus-visible:not([data-joy-pointer-focus]),
+.monitor-zoom-input:focus-visible:not([data-joy-pointer-focus]) {
+  outline: 1.5px solid var(--joy-accent, #ffffff);
+  outline-offset: 1px;
+}

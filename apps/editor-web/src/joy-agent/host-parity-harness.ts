@@ -1,6 +1,7 @@
 import {
   CANONICAL_PARITY_TRACES,
   JoyAgentPolicyError,
+  JoyHostEnginePort,
   SnapshotReadWriteCoordinator,
   computeOperationDigest,
   createJoyAgentBudgetLedger,
@@ -9,6 +10,7 @@ import {
   resolveJoyAgentPolicy,
   runParitySuite,
   validateHostSwitchEligibility,
+  type HostPortExecutionContext,
   type JoyAgentPublicUsage,
   type JoyParityCancellationOutcome,
   type JoyParityEnginePath,
@@ -402,4 +404,40 @@ export class JoyDesktopEngineSwitchAdapter {
     this.rollbackHistory.push(Object.freeze({ reason, at: now().toISOString() }));
     return this.getState();
   }
+}
+
+/**
+ * Builds the reversible Desktop `JoyHostEnginePort` (`6B.2-01`) sharing the exact
+ * single-loop admission, budget/permission policy, and deferred-capability contract
+ * with the CLI port.
+ */
+export function createDesktopHostEnginePort<
+  TInput = JoyParityTraceInput,
+  TOutput = JoyParityNormalizedOutcome,
+>(runners?: {
+  readonly runCurrentHost?: (
+    input: TInput,
+    context: HostPortExecutionContext,
+  ) => Promise<TOutput>;
+  readonly runCommonEngine?: (
+    input: TInput,
+    context: HostPortExecutionContext,
+  ) => Promise<TOutput>;
+}): JoyHostEnginePort<TInput, TOutput> {
+  return new JoyHostEnginePort<TInput, TOutput>({
+    host: 'desktop',
+    runCurrentHost:
+      runners?.runCurrentHost ??
+      ((async (input: TInput) =>
+        executeDesktopCurrentPathParityTrace(
+          input as unknown as JoyParityTraceInput,
+        )) as unknown as (input: TInput, context: HostPortExecutionContext) => Promise<TOutput>),
+    runCommonEngine:
+      runners?.runCommonEngine ??
+      ((async (input: TInput) =>
+        executeCommonEngineParityTrace(
+          input as unknown as JoyParityTraceInput,
+          'desktop',
+        )) as unknown as (input: TInput, context: HostPortExecutionContext) => Promise<TOutput>),
+  });
 }

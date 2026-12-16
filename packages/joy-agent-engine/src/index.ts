@@ -211,3 +211,20 @@ export {
   parseJoyParityManifest,
   validateHostSwitchEligibility,
 } from './parity-manifest.js';
+export type {
+  DeferredAgentCapability,
+  HostPortExecutionContext,
+  HostPortRunRequest,
+  HostPortRunResult,
+  HostPortSwitchVerdict,
+  JoyHostEnginePortOptions,
+  RetainedHostCapability,
+} from './host-port.js';
+export {
+  DEFERRED_AGENT_CAPABILITIES,
+  DeferredCapabilityError,
+  JoyHostEnginePort,
+  RETAINED_HOST_CAPABILITIES,
+  assertNonDeferredCapability,
+  isDeferredAgentCapability,
+} from './host-port.js';

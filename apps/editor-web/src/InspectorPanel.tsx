@@ -103,6 +103,13 @@ import {
   type ScaleAxis,
   type ScalePair,
 } from './inspector-visual-rows.js';
+import {
+  DEFAULT_INSPECTOR_ACCORDION_OPEN,
+  extractInspectorSequenceSummary,
+  resolveInspectorContextualSelection,
+  type InspectorAccordionSectionId,
+  type InspectorShellMode,
+} from './inspector-contextual-shell.js';
 
 const TABS: readonly PanelTabSpec[] = [
   { id: 'visual', label: 'Visual', ariaLabel: 'Visual (Transform)' },
@@ -268,6 +275,15 @@ interface InspectorPanelProps {
   readonly tabRequest?: InspectorTabRequest | null | undefined;
   /** Called once with the serial of a request the Inspector has applied; the owner clears it. */
   readonly onTabRequestApplied?: ((serial: number) => void) | undefined;
+  /** Enables the receiving contextual Edit/Color shell (4B-01) instead of legacy 7 subtabs. */
+  readonly useContextualShell?: boolean;
+  /** Controlled Edit/Color mode for the contextual shell. */
+  readonly contextualMode?: InspectorShellMode;
+  readonly onContextualModeChange?: (mode: InspectorShellMode) => void;
+  /** Optional Output Color grading surface rendered in Color mode when idle or audio-only. */
+  readonly outputColorControls?: ReactNode;
+  /** Optional Clip Color grading surface rendered in Color mode for a selected visual clip. */
+  readonly clipColorControls?: ReactNode;
 }
 
 const NUMERIC_PROPERTIES = VISUAL_INSPECTOR.filter((property) => property.kind === 'number');
@@ -689,6 +705,11 @@ export function InspectorPanel({
   onOpenAnimationGraph,
   tabRequest,
   onTabRequestApplied,
+  useContextualShell = false,
+  contextualMode,
+  onContextualModeChange,
+  outputColorControls,
+  clipColorControls,
 }: InspectorPanelProps) {
   const editorContext = useContext(EditorPanelContext);
   const [, refreshOwnerLocks] = useState(0);
@@ -713,6 +734,18 @@ export function InspectorPanel({
   const [audioOpen, setAudioOpen] = useState(true);
   const [speedOpen, setSpeedOpen] = useState(true);
   const [tab, setTab] = useState(adjustmentLayer === undefined ? 'visual' : 'adjust');
+  const [internalShellMode, setInternalShellMode] = useState<InspectorShellMode>('edit');
+  const [contextualOpen, setContextualOpen] = useState<
+    Readonly<Record<InspectorAccordionSectionId, boolean>>
+  >(() => ({ ...DEFAULT_INSPECTOR_ACCORDION_OPEN }));
+  const shellMode = contextualMode ?? internalShellMode;
+  const setShellMode = (next: InspectorShellMode) => {
+    setInternalShellMode(next);
+    onContextualModeChange?.(next);
+  };
+  const setContextualSectionOpen = (section: InspectorAccordionSectionId, open: boolean) => {
+    setContextualOpen((prev) => (prev[section] === open ? prev : { ...prev, [section]: open }));
+  };
 
   // §3c — no early returns. `target` is the real selection or a neutral
   // stand-in; `idle` drives the disabled state, not the presence of markup.
@@ -1203,24 +1236,195 @@ export function InspectorPanel({
     </div>
   );
 
+  const contextualSequenceIdle =
+    inspectorInactive &&
+    (useContextualShell || project !== undefined || compositionTiming !== undefined);
+  const showContextualModeBar = useContextualShell || contextualSequenceIdle;
+  const sequenceSummary = useMemo(
+    () => extractInspectorSequenceSummary(project),
+    [project],
+  );
+  const contextualSelection = useMemo(
+    () =>
+      resolveInspectorContextualSelection({
+        ...(project === undefined ? {} : { project }),
+        ...(object === undefined ? {} : { object }),
+        ...(selectedClipId === undefined ? {} : { selectedClipId }),
+        ...(selectedKind === undefined ? {} : { selectedKind }),
+        ...(selectedName === undefined ? {} : { selectedName }),
+        hasAdjustmentLayer: isAdjustmentLayer,
+        hasAudioClip: selectedClipId !== undefined && audioState?.clips[selectedClipId] !== undefined,
+        hasSpeed: clipSpeed !== undefined,
+        hasMask: maskTarget !== undefined,
+        hasEnhance: upscaleTarget !== undefined,
+      }),
+    [
+      audioState,
+      clipSpeed,
+      isAdjustmentLayer,
+      maskTarget,
+      object,
+      project,
+      selectedClipId,
+      selectedKind,
+      selectedName,
+      upscaleTarget,
+    ],
+  );
+
+  const contextualModeSwitch = showContextualModeBar ? (
+    <div
+      className="inspector-contextual-mode-bar"
+      role="tablist"
+      aria-label="Inspector mode"
+      data-inspector-target={contextualSelection.targetId}
+    >
+      <button
+        type="button"
+        role="tab"
+        className="inspector-mode-pill"
+        aria-selected={shellMode === 'edit'}
+        onClick={() => setShellMode('edit')}
+      >
+        Edit
+      </button>
+      <button
+        type="button"
+        role="tab"
+        className="inspector-mode-pill"
+        aria-selected={shellMode === 'color'}
+        onClick={() => setShellMode('color')}
+      >
+        Color
+      </button>
+    </div>
+  ) : undefined;
+
   return (
     <PanelShell
       title="Inspector"
       iconUrl={panelTabIconUrl('inspector')}
-      className="inspector-panel"
-      aboveBody={compositionTiming}
-      tabs={visibleTabs}
-      activeTab={tab}
-      onTabChange={setTab}
-      inactive={inspectorInactive}
-      note={inspectorInactive ? 'Select a clip' : undefined}
-      noteMode={inspectorInactive ? 'hint' : undefined}
+      className={`inspector-panel${showContextualModeBar ? ' is-contextual-shell' : ''}`}
+      aboveBody={contextualSequenceIdle ? contextualModeSwitch : (
+        <>
+          {contextualModeSwitch}
+          {compositionTiming}
+        </>
+      )}
+      tabs={showContextualModeBar ? undefined : visibleTabs}
+      activeTab={showContextualModeBar ? undefined : tab}
+      onTabChange={showContextualModeBar ? undefined : setTab}
+      inactive={contextualSequenceIdle ? false : inspectorInactive}
+      note={inspectorInactive && !contextualSequenceIdle ? 'Select a clip' : undefined}
+      noteMode={inspectorInactive && !contextualSequenceIdle ? 'hint' : undefined}
     >
       <AgentPreviewBadge surface="Inspector" />
+      {contextualSequenceIdle && (
+        <div
+          className="inspector-idle-sequence inspector-scroll-stack"
+          data-testid="inspector-sequence-idle"
+          data-inspector-mode={shellMode}
+        >
+          <div className="inspector-clip-header inspector-clip-header-compact">
+            <div className="inspector-selection-row">
+              <h2 className="inspector-selected-name" dir="auto">
+                {sequenceSummary.compositionName}
+              </h2>
+              <p className="inspector-playhead-meta" dir="ltr">
+                <bdi>
+                  {sequenceSummary.width}×{sequenceSummary.height} · {sequenceSummary.frameRateLabel}
+                </bdi>
+              </p>
+            </div>
+          </div>
+          {shellMode === 'edit' ? (
+            <>
+              <SectionAccordion
+                title="Stage & Frame Rate"
+                summary={`${sequenceSummary.width}×${sequenceSummary.height}`}
+                anchorId="inspector-sequence-stage"
+                open={contextualOpen.stage}
+                onOpenChange={(open) => setContextualSectionOpen('stage', open)}
+              >
+                <div className="inspector-triplet-row" role="group" aria-label="Sequence stage">
+                  <div className="inspector-black-stat">
+                    <span>Width</span>
+                    <strong dir="ltr">
+                      <bdi>{sequenceSummary.width}px</bdi>
+                    </strong>
+                  </div>
+                  <div className="inspector-black-stat">
+                    <span>Height</span>
+                    <strong dir="ltr">
+                      <bdi>{sequenceSummary.height}px</bdi>
+                    </strong>
+                  </div>
+                  <div className="inspector-black-stat">
+                    <span>FPS</span>
+                    <strong dir="ltr">
+                      <bdi>{sequenceSummary.frameRateLabel}</bdi>
+                    </strong>
+                  </div>
+                </div>
+                {compositionTiming !== undefined && (
+                  <div className="inspector-sequence-timing">{compositionTiming}</div>
+                )}
+              </SectionAccordion>
+              <SectionAccordion
+                title="Contents"
+                summary={`${sequenceSummary.clipCount} clips`}
+                anchorId="inspector-sequence-contents"
+                open={contextualOpen.contents}
+                onOpenChange={(open) => setContextualSectionOpen('contents', open)}
+              >
+                <div className="inspector-triplet-row" role="group" aria-label="Sequence contents">
+                  <div className="inspector-black-stat">
+                    <span>Tracks</span>
+                    <strong dir="ltr">
+                      <bdi>{sequenceSummary.trackCount}</bdi>
+                    </strong>
+                  </div>
+                  <div className="inspector-black-stat">
+                    <span>Clips</span>
+                    <strong dir="ltr">
+                      <bdi>{sequenceSummary.clipCount}</bdi>
+                    </strong>
+                  </div>
+                  <div className="inspector-black-stat">
+                    <span>Duration</span>
+                    <strong dir="ltr">
+                      <bdi>{formatDuration(sequenceSummary.durationUs)}</bdi>
+                    </strong>
+                  </div>
+                </div>
+              </SectionAccordion>
+            </>
+          ) : (
+            <SectionAccordion
+              title="Output Color"
+              summary={sequenceSummary.compositionName}
+              anchorId="inspector-output-color"
+              open={contextualOpen['output-color']}
+              onOpenChange={(open) => setContextualSectionOpen('output-color', open)}
+            >
+              {outputColorControls ?? (
+                <div
+                  className="inspector-color-target-summary"
+                  data-color-target="output"
+                  aria-label="Output color target"
+                >
+                  <span dir="auto">{sequenceSummary.compositionName}</span>
+                  <strong dir="ltr">Output Grade</strong>
+                </div>
+              )}
+            </SectionAccordion>
+          )}
+        </div>
+      )}
       {!inspectorInactive && (
         <div className="inspector-clip-header">
           <div className="inspector-selection-row">
-            <h2 className="inspector-selected-name" dir="ltr">
+            <h2 className="inspector-selected-name" dir="auto">
               {title}
             </h2>
             <p className="inspector-playhead-meta" dir="ltr" title="Playhead">
@@ -1246,6 +1450,28 @@ export function InspectorPanel({
             </div>
           </div>
         </div>
+      )}
+      {!inspectorInactive && useContextualShell && shellMode === 'color' && (
+        <SectionAccordion
+          title={contextualSelection.targetKind === 'audio' ? 'Output Color' : 'Clip Color'}
+          summary={title}
+          anchorId="inspector-clip-color"
+          open={contextualOpen['clip-color']}
+          onOpenChange={(open) => setContextualSectionOpen('clip-color', open)}
+        >
+          {clipColorControls ?? outputColorControls ?? (
+            <div
+              className="inspector-color-target-summary"
+              data-color-target={contextualSelection.targetId}
+              aria-label="Selected color target"
+            >
+              <span dir="auto">{title}</span>
+              <strong dir="ltr">
+                {contextualSelection.targetKind === 'audio' ? 'Output Grade' : 'Clip Grade'}
+              </strong>
+            </div>
+          )}
+        </SectionAccordion>
       )}
       {onMakeSampleTitleEditable !== undefined && (
         <div className="inspector-missing-source" role="status">
@@ -1274,7 +1500,7 @@ export function InspectorPanel({
         </div>
       )}
 
-      {!inspectorInactive && tab === 'visual' && (
+      {!inspectorInactive && (useContextualShell ? shellMode === 'edit' : tab === 'visual') && (
         <section className="inspector-section">
           <div className="inspector-section-head">
             <button

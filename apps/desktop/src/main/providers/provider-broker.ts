@@ -284,6 +284,16 @@ export interface ProviderBroker {
     readonly stream?: BrokerCompletionStream;
     /** Separates capability probes from real agent turns (6A-04). Defaults to `'turn'`. */
     readonly purpose?: 'turn' | 'probe';
+    /** Main-owned attempt generation fence re-checked before publication, usage, and continuation admission (6A-06). */
+    readonly isCurrentAttempt?: () => boolean;
+    /** Independent billing reconciliation observer that stays separate from UI publication and edit receipts (6A-06). */
+    readonly onBillingReconciled?: (record: {
+      readonly accuracy: 'measured' | 'unknown';
+      readonly inputTokens?: number | undefined;
+      readonly outputTokens?: number | undefined;
+      readonly totalTokens?: number | undefined;
+      readonly retiredBeforePublish: boolean;
+    }) => void;
   }): Promise<BrokerResult<{ readonly text: string }>>;
   /** One OpenAI-compatible TTS request. The saved profile supplies the model, endpoint and credential. */
   synthesizeSpeech(request: {
@@ -773,7 +783,21 @@ export function createProviderBroker(deps: ProviderBrokerDeps): ProviderBroker {
     signal?: AbortSignal,
     stream?: BrokerCompletionStream,
     purpose: 'turn' | 'probe' = 'turn',
+    isCurrentAttempt?: () => boolean,
+    onBillingReconciled?: (record: {
+      readonly accuracy: 'measured' | 'unknown';
+      readonly inputTokens?: number | undefined;
+      readonly outputTokens?: number | undefined;
+      readonly totalTokens?: number | undefined;
+      readonly retiredBeforePublish: boolean;
+    }) => void,
   ): Promise<string> {
+    const attemptStillCurrent = (): boolean =>
+      signal?.aborted !== true && (isCurrentAttempt === undefined || isCurrentAttempt());
+    const assertAttemptCurrent = (): void => {
+      if (!attemptStillCurrent()) throw cancelledRequest();
+    };
+    assertAttemptCurrent();
     const history = historyDigests(body.messages);
     const requestStream = stream !== undefined;
     const call = prepareCompletion(
@@ -817,6 +841,7 @@ export function createProviderBroker(deps: ProviderBrokerDeps): ProviderBroker {
               const publishEvent = (
                 event: Extract<JoyCodeStreamEvent, { type: 'accepted' | 'part' }>,
               ): void => {
+                if (responseSignal.aborted || !attemptStillCurrent()) return;
                 if (event.type === 'accepted') stream.accept(event.capability);
                 else stream.part(event);
               };
@@ -911,27 +936,57 @@ export function createProviderBroker(deps: ProviderBrokerDeps): ProviderBroker {
       ),
       endpoint,
     );
-    signal?.throwIfAborted();
     const normalized = streamedNormalized
       ? completionEnvelope(reply, requested)
       : completionText(reply, endpoint, requested);
     const text = checkedReply(normalized, endpoint);
+    const reconciledUsage =
+      streamedUsage !== undefined
+        ? streamedUsage.accuracy === 'unknown'
+          ? { accuracy: 'unknown' as const }
+          : {
+              accuracy: 'measured' as const,
+              inputTokens: streamedUsage.inputTokens,
+              outputTokens: streamedUsage.outputTokens,
+              totalTokens: streamedUsage.totalTokens,
+            }
+        : (() => {
+            const measured = completionUsage(parseObject(text)?.usage);
+            return measured !== undefined
+              ? {
+                  accuracy: 'measured' as const,
+                  inputTokens: measured.prompt_tokens,
+                  outputTokens: measured.completion_tokens,
+                  totalTokens: measured.total_tokens,
+                }
+              : { accuracy: 'unknown' as const };
+          })();
+    const retiredBeforePublish = !attemptStillCurrent();
+    // Final billing reconciliation stays independent even when a late provider response lands after cancellation (6A-06).
+    onBillingReconciled?.({ ...reconciledUsage, retiredBeforePublish });
+    // Fence UI usage attribution, reply publication, and continuation admission strictly to the current attempt generation.
+    assertAttemptCurrent();
     if (stream !== undefined) {
       if (streamedUsage !== undefined) {
         stream.usage?.(streamedUsage);
       } else {
-        const measured = completionUsage(parseObject(text)?.usage);
         stream.usage?.(
-          measured !== undefined
+          reconciledUsage.accuracy === 'measured'
             ? {
                 ...stream.identity,
                 version: 1,
                 seq: 0,
                 type: 'usage',
                 accuracy: 'measured',
-                inputTokens: measured.prompt_tokens,
-                outputTokens: measured.completion_tokens,
-                totalTokens: measured.total_tokens,
+                ...(reconciledUsage.inputTokens === undefined
+                  ? {}
+                  : { inputTokens: reconciledUsage.inputTokens }),
+                ...(reconciledUsage.outputTokens === undefined
+                  ? {}
+                  : { outputTokens: reconciledUsage.outputTokens }),
+                ...(reconciledUsage.totalTokens === undefined
+                  ? {}
+                  : { totalTokens: reconciledUsage.totalTokens }),
               }
             : {
                 ...stream.identity,
@@ -943,8 +998,8 @@ export function createProviderBroker(deps: ProviderBrokerDeps): ProviderBroker {
         );
       }
     }
-    // Kept only once the reply is accepted and not aborted, so a refused/cancelled reply leaves nothing behind.
-    signal?.throwIfAborted();
+    // Re-check immediately before rememberContinuation so retired/stale attempts leave zero continuation state behind (6A-06).
+    assertAttemptCurrent();
     if (streamedAnthropicBlocks !== undefined) {
       rememberAnthropicBlocks(continuation, endpoint, history.at(-1) ?? '', streamedAnthropicBlocks);
     } else if (streamedChatContinuation !== undefined) {
@@ -995,10 +1050,17 @@ export function createProviderBroker(deps: ProviderBrokerDeps): ProviderBroker {
           request.signal,
           request.stream,
           request.purpose ?? 'turn',
+          request.isCurrentAttempt,
+          request.onBillingReconciled,
         );
+        if (request.signal?.aborted || request.isCurrentAttempt?.() === false) {
+          return failureOf(cancelledRequest());
+        }
         return { ok: true, data: { text } };
       } catch (error) {
-        if (request.signal?.aborted) return failureOf(cancelledRequest());
+        if (request.signal?.aborted || request.isCurrentAttempt?.() === false) {
+          return failureOf(cancelledRequest());
+        }
         return failureOf(error);
       }
     },

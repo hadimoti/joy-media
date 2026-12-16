@@ -25,6 +25,47 @@ export interface ClipTile {
   readonly ptsUs: number;
   readonly cacheKey: string;
 }
+
+export interface FilmstripTileGeometry {
+  readonly effectiveAspect: number;
+  readonly tileWidthPx: number;
+  readonly totalTileCount: number;
+}
+
+/**
+ * Derives aspect-aware tile width and total tile count from clip extent and verified
+ * source crop/rotation geometry (zero fixed 26px stamp or 24-tile cap).
+ */
+export function describeFilmstripTileGeometry(
+  clipWidthPx: number,
+  tileHeightPx: number,
+  identity: Pick<FilmstripSourceIdentity, 'rotation' | 'crop'>,
+): FilmstripTileGeometry {
+  if (
+    !Number.isFinite(clipWidthPx) ||
+    clipWidthPx <= 0 ||
+    !Number.isFinite(tileHeightPx) ||
+    tileHeightPx <= 0 ||
+    !([0, 90, 180, 270] as number[]).includes(identity.rotation) ||
+    identity.crop.width < 1 ||
+    identity.crop.height < 1
+  ) {
+    throw new RangeError('Invalid filmstrip geometry');
+  }
+  const rotated = identity.rotation === 90 || identity.rotation === 270;
+  const effectiveAspect = rotated
+    ? identity.crop.height / identity.crop.width
+    : identity.crop.width / identity.crop.height;
+  const tileWidthPx = tileHeightPx * effectiveAspect;
+  if (!Number.isFinite(tileWidthPx) || tileWidthPx <= 0) {
+    throw new RangeError('Invalid filmstrip aspect');
+  }
+  const totalTileCount = Math.ceil(clipWidthPx / tileWidthPx);
+  if (!Number.isSafeInteger(totalTileCount)) {
+    throw new RangeError('Invalid filmstrip count');
+  }
+  return { effectiveAspect, tileWidthPx, totalTileCount };
+}
 /** Verified PTS list is supplied by the decoder, never inferred from nominal frame rate. */
 export function planClipFilmstripTiles(
   clip: VideoClip,

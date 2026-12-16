@@ -40,7 +40,8 @@ import {
   timelineSourcePeakCount,
 } from './timeline-media-cache.js';
 import {
-  scheduleVisibleFilmstripTiles,
+  scheduleAspectAwareFilmstripTiles,
+  type ScheduledFilmstripTile,
   type TimelineElementMediaSource,
 } from './timeline-media.js';
 import {
@@ -101,24 +102,29 @@ function Filmstrip({
   frames,
   hostRef,
 }: {
-  readonly tiles: readonly { readonly index: number; readonly sourceTimeUs: number }[];
+  readonly tiles: readonly ScheduledFilmstripTile[];
   readonly frames: ReadonlyMap<number, string> | undefined;
   readonly hostRef: RefObject<HTMLSpanElement | null>;
 }) {
   return (
     <span className="timeline-clip-filmstrip" aria-hidden="true" ref={hostRef}>
-      {tiles.map(({ index, sourceTimeUs }) => {
+      {tiles.map((tile) => {
+        const { index, sourceTimeUs, leftPx, widthPx, ptsUs, cacheKey } = tile;
         const frame = frames?.get(sourceTimeUs);
         return (
           <span
-            key={index}
+            key={cacheKey ?? index}
             className={`timeline-clip-cell${frame === undefined ? ' is-placeholder' : ' has-frame'}`}
+            data-tile-index={index}
             data-source-time-us={sourceTimeUs}
+            {...(ptsUs === undefined ? {} : { 'data-pts-us': ptsUs })}
+            {...(cacheKey === undefined ? {} : { 'data-cache-key': cacheKey })}
             style={{
               position: 'absolute',
               top: 0,
               bottom: 0,
-              left: index * 28,
+              left: leftPx ?? index * 28,
+              ...(widthPx === undefined ? {} : { width: widthPx }),
               ...(frame === undefined
                 ? {}
                 : { backgroundImage: `url("${frame}")`, backgroundPosition: 'center' }),
@@ -583,7 +589,7 @@ export const TimelineElementMedia = memo(function TimelineElementMedia({
     () =>
       media === undefined || !showsFilmstrip
         ? []
-        : scheduleVisibleFilmstripTiles(
+        : scheduleAspectAwareFilmstripTiles(
             { ...media, pixelsPerSecond },
             widthPx,
             filmstripViewport.start,

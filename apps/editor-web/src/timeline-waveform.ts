@@ -375,3 +375,69 @@ export function mapRemappedWaveformPeaks(
     addMotion(motionStart, Math.min(keys[keys.length - 1]!.timeUs + 1 - offsetUs, durationUs));
   return bars;
 }
+
+export interface WaveformSourceInterval {
+  readonly outputStartUs: number;
+  readonly outputEndUs: number;
+  readonly sourceStartUs: number;
+  readonly sourceEndUs: number;
+  readonly kind: 'active' | 'freeze-silence';
+}
+
+/**
+ * Splits a clip output window `[startUs, endUs)` at every hold/jump/knot boundary of `remap`
+ * into disjoint source intervals so skipped source audio between holds or jumps is never spanned.
+ */
+export function splitWaveformSourceIntervals(
+  remap: TimeRemapV2,
+  durationUs: number,
+  startUs: number,
+  endUs: number,
+): readonly WaveformSourceInterval[] {
+  if (
+    !Number.isSafeInteger(durationUs) ||
+    durationUs < 1 ||
+    !Number.isSafeInteger(startUs) ||
+    !Number.isSafeInteger(endUs) ||
+    startUs < 0 ||
+    endUs > durationUs ||
+    endUs <= startUs ||
+    validateTimeRemap(remap, durationUs).length > 0
+  ) {
+    return [];
+  }
+  const keys = remap.keyframes;
+  const intervals: WaveformSourceInterval[] = [];
+  for (let i = 1; i < keys.length; i += 1) {
+    const left = keys[i - 1]!;
+    const right = keys[i]!;
+    const segStart = i === 1 ? 0 : left.timeUs + 1;
+    const segEnd = Math.min(durationUs, right.timeUs + 1);
+    const clipStart = Math.max(startUs, segStart);
+    const clipEnd = Math.min(endUs, segEnd);
+    if (clipEnd <= clipStart) continue;
+    const isHoldOrFreeze =
+      left.interpolation === 'hold' || right.sourceTimeUs === left.sourceTimeUs;
+    if (isHoldOrFreeze) {
+      intervals.push({
+        outputStartUs: clipStart,
+        outputEndUs: clipEnd,
+        sourceStartUs: left.sourceTimeUs,
+        sourceEndUs: left.sourceTimeUs,
+        kind: 'freeze-silence',
+      });
+      continue;
+    }
+    const a = sampleTimeRemap(remap, clipStart);
+    const b = sampleTimeRemap(remap, clipEnd - 1);
+    if (!Number.isSafeInteger(a) || !Number.isSafeInteger(b)) continue;
+    intervals.push({
+      outputStartUs: clipStart,
+      outputEndUs: clipEnd,
+      sourceStartUs: Math.min(a, b),
+      sourceEndUs: Math.max(a, b) + 1,
+      kind: 'active',
+    });
+  }
+  return intervals;
+}

@@ -119,6 +119,39 @@ describe('AgentRequestRegistry', () => {
 
     expect(call.signal.aborted).toBe(true);
   });
+
+  it('fences attempts with monotonic generations and retires active attempts on cancel, reload, or account switch (6A-06)', () => {
+    const calls = new AgentRequestRegistry();
+    const page = {};
+    const first = calls.beginAttempt('req-gen-1', { page, profileId: 'prof-a' })!;
+    expect(first.generation).toBe(1);
+    expect(first.isCurrent()).toBe(true);
+
+    // Account switch immediately retires attempts bound to prof-a without touching prof-b.
+    const other = calls.beginAttempt('req-gen-other', { page, profileId: 'prof-b' })!;
+    expect(other.generation).toBe(2);
+    expect(calls.retireAccount('prof-a')).toBe(1);
+    expect(first.isCurrent()).toBe(false);
+    expect(first.controller.signal.aborted).toBe(true);
+    expect(other.isCurrent()).toBe(true);
+
+    // A fresh attempt reusing req-gen-1 after finish receives a strictly higher generation;
+    // the retired first attempt's callbacks/finish cannot affect the new attempt.
+    calls.finish('req-gen-1', first.controller);
+    const second = calls.beginAttempt('req-gen-1', { page, profileId: 'prof-a' })!;
+    expect(second.generation).toBe(3);
+    expect(first.isCurrent()).toBe(false);
+    expect(second.isCurrent()).toBe(true);
+
+    first.retire('superseded');
+    calls.finish('req-gen-1', first.controller);
+    expect(second.isCurrent()).toBe(true);
+
+    // Reload retires all active attempts.
+    calls.cancelAll();
+    expect(second.isCurrent()).toBe(false);
+    expect(other.isCurrent()).toBe(false);
+  });
 });
 
 describe('the desktop entry point', () => {

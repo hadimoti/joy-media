@@ -1,3 +1,8 @@
+import {
+  evaluateRetimeSourceBinding,
+  type RetimeAudioBindingClass,
+  type RetimeSourceBindingDecision,
+} from '@joy-media/audio-core';
 import type { VideoClip } from '@joy-media/project-schema';
 import {
   renderRemappedAudio,
@@ -22,20 +27,50 @@ interface SavedRemappedSource {
   readonly assertCurrent: (signal: AbortSignal) => Promise<void>;
 }
 
+export function evaluateSavedRetimeBinding(
+  options: Pick<SavedRemappedSource, 'clip' | 'source' | 'revision' | 'replacementAssetId'> & {
+    readonly coverage?: 'complete' | 'partial' | 'missing' | 'no-audio-track';
+    readonly hashAndBytesVerified?: boolean;
+    readonly allowQualifiedReplacement?: boolean;
+    readonly detachedProvenanceVerified?: boolean;
+    readonly isDetached?: boolean;
+    readonly isProxy?: boolean;
+  },
+): RetimeSourceBindingDecision {
+  const bindingClass: RetimeAudioBindingClass =
+    options.isProxy === true
+      ? 'proxy'
+      : options.source.source !== 'desktop'
+        ? 'unverified-browser'
+        : options.source.provenance === 'project-folder-original'
+          ? options.replacementAssetId !== undefined
+            ? 'replacement-audio'
+            : options.isDetached === true
+              ? 'detached-audio'
+              : 'project-folder-original'
+          : 'offline';
+  return evaluateRetimeSourceBinding({
+    bindingClass,
+    sourceHost: options.source.source === 'desktop' ? 'desktop' : 'browser',
+    savedRevision: options.source.savedRevision,
+    expectedRevision: options.revision,
+    coverage: options.coverage ?? 'complete',
+    assetKind: options.clip.speedCurve?.kind ?? 'video',
+    hashAndBytesVerified: options.hashAndBytesVerified ?? true,
+    allowQualifiedReplacement: options.allowQualifiedReplacement,
+    detachedProvenanceVerified: options.detachedProvenanceVerified,
+  });
+}
+
 async function verifySavedSource(options: SavedRemappedSource) {
-  const { clip, source, revision, replacementAssetId, signal, assertCurrent } = options;
+  const { clip, signal, assertCurrent } = options;
   signal.throwIfAborted();
-  if (
-    clip.timeRemap === undefined ||
-    replacementAssetId !== undefined ||
-    revision === undefined ||
-    source.provenance !== 'project-folder-original' ||
-    source.savedRevision !== revision ||
-    source.source !== 'desktop'
-  )
+  const binding = evaluateSavedRetimeBinding(options);
+  if (clip.timeRemap === undefined || !binding.ok) {
     throw new Error(
       'Time-remapped audio requires a saved folder original without replacement audio',
     );
+  }
   await assertCurrent(signal);
   signal.throwIfAborted();
 }

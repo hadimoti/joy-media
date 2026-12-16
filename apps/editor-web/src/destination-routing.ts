@@ -223,10 +223,27 @@ export function captureDestinationRequest(
   });
 }
 
+export interface QualifiedReceiverMapping {
+  readonly dockPanelId: PanelId;
+  readonly hub?: FeatureHubId;
+  readonly toolId?: FeatureToolId;
+  readonly sectionId?: string;
+  readonly drawerId?: string;
+}
+
+export interface ResolveDestinationOptions {
+  /**
+   * Optional registry of receiving homes that have qualified in the current host.
+   * When absent, pending receivers stay fail-closed (`receiver-not-qualified`).
+   */
+  readonly qualifiedReceivers?: Readonly<Record<string, QualifiedReceiverMapping>>;
+}
+
 /** A pure navigation decision. It cannot change selection, history, drafts or the document. */
 export function resolveDestination(
   request: DestinationRequest,
   current: DestinationContext,
+  options: ResolveDestinationOptions = {},
 ): DestinationResolution {
   const guarded = (
     reason: DestinationGuard,
@@ -270,6 +287,33 @@ export function resolveDestination(
       (current.selectedIds.length !== 1 || current.selectedIds[0] !== request.target!.id)
     )
       return guarded('target-not-selected', receiver);
+    const qualified =
+      options.qualifiedReceivers !== undefined &&
+      Object.hasOwn(options.qualifiedReceivers, receiver.receiverId)
+        ? options.qualifiedReceivers[receiver.receiverId]
+        : undefined;
+    if (qualified !== undefined) {
+      const resolvedSectionId = request.sectionId ?? qualified.sectionId;
+      const resolvedDrawerId = request.drawerId ?? qualified.drawerId;
+      return {
+        status: 'ready',
+        destination: Object.freeze({
+          dockPanelId: qualified.dockPanelId,
+          ...(qualified.hub === undefined ? {} : { hub: qualified.hub }),
+          ...(qualified.toolId === undefined ? {} : { toolId: qualified.toolId }),
+          ...(resolvedSectionId === undefined ? {} : { sectionId: resolvedSectionId }),
+          ...(resolvedDrawerId === undefined ? {} : { drawerId: resolvedDrawerId }),
+          focus: request.focus,
+          selection: Object.freeze({
+            policy: 'preserve' as const,
+            ids: captured.selectedIds,
+            ...(request.target === undefined ? {} : { target: request.target }),
+          }),
+          history: 'preserve',
+          request,
+        }),
+      };
+    }
     return guarded('receiver-not-qualified', receiver);
   }
 
@@ -286,11 +330,69 @@ export function resolveDestination(
   )
     return guarded('unknown-entry');
   const sectionKey = entry + '.' + (request.sectionId ?? '');
-  if (Object.hasOwn(pendingSections, sectionKey))
-    return guarded('receiver-not-qualified', pendingSections[sectionKey]);
+  if (Object.hasOwn(pendingSections, sectionKey)) {
+    const pending = pendingSections[sectionKey]!;
+    const qualified =
+      options.qualifiedReceivers !== undefined &&
+      Object.hasOwn(options.qualifiedReceivers, pending.receiverId)
+        ? options.qualifiedReceivers[pending.receiverId]
+        : undefined;
+    if (qualified !== undefined) {
+      const resolvedSectionId = request.sectionId ?? qualified.sectionId;
+      const resolvedDrawerId = request.drawerId ?? qualified.drawerId;
+      return {
+        status: 'ready',
+        destination: Object.freeze({
+          dockPanelId: qualified.dockPanelId,
+          ...(qualified.hub === undefined ? {} : { hub: qualified.hub }),
+          ...(qualified.toolId === undefined ? {} : { toolId: qualified.toolId }),
+          ...(resolvedSectionId === undefined ? {} : { sectionId: resolvedSectionId }),
+          ...(resolvedDrawerId === undefined ? {} : { drawerId: resolvedDrawerId }),
+          focus: request.focus,
+          selection: Object.freeze({
+            policy: 'preserve' as const,
+            ids: captured.selectedIds,
+            ...(request.target === undefined ? {} : { target: request.target }),
+          }),
+          history: 'preserve',
+          request,
+        }),
+      };
+    }
+    return guarded('receiver-not-qualified', pending);
+  }
   const drawerKey = request.drawerId === undefined ? '' : entry + '.' + request.drawerId;
-  if (drawerKey !== '' && Object.hasOwn(pendingSections, drawerKey))
-    return guarded('receiver-not-qualified', pendingSections[drawerKey]);
+  if (drawerKey !== '' && Object.hasOwn(pendingSections, drawerKey)) {
+    const pending = pendingSections[drawerKey]!;
+    const qualified =
+      options.qualifiedReceivers !== undefined &&
+      Object.hasOwn(options.qualifiedReceivers, pending.receiverId)
+        ? options.qualifiedReceivers[pending.receiverId]
+        : undefined;
+    if (qualified !== undefined) {
+      const resolvedSectionId = request.sectionId ?? qualified.sectionId;
+      const resolvedDrawerId = request.drawerId ?? qualified.drawerId;
+      return {
+        status: 'ready',
+        destination: Object.freeze({
+          dockPanelId: qualified.dockPanelId,
+          ...(qualified.hub === undefined ? {} : { hub: qualified.hub }),
+          ...(qualified.toolId === undefined ? {} : { toolId: qualified.toolId }),
+          ...(resolvedSectionId === undefined ? {} : { sectionId: resolvedSectionId }),
+          ...(resolvedDrawerId === undefined ? {} : { drawerId: resolvedDrawerId }),
+          focus: request.focus,
+          selection: Object.freeze({
+            policy: 'preserve' as const,
+            ids: captured.selectedIds,
+            ...(request.target === undefined ? {} : { target: request.target }),
+          }),
+          history: 'preserve',
+          request,
+        }),
+      };
+    }
+    return guarded('receiver-not-qualified', pending);
+  }
   const feature = featureActivationRoute(entry);
   if (feature === undefined && !panelIds.has(entry)) return guarded('unknown-entry');
   // A clip-owned edit launcher cannot become an Output edit after deselection.

@@ -1,5 +1,8 @@
 import { it, expect } from 'vitest';
-import { planClipFilmstripTiles } from './timeline-filmstrip-tiles.js';
+import {
+  describeFilmstripTileGeometry,
+  planClipFilmstripTiles,
+} from './timeline-filmstrip-tiles.js';
 const clip = {
   id: 'clip',
   kind: 'video' as const,
@@ -112,4 +115,20 @@ it('selects the preceding irregular PTS at both ends of a reverse clip and disti
   expect(() =>
     planClipFilmstripTiles({ ...reverse, startUs: Number.MAX_SAFE_INTEGER }, source, pts, view),
   ).toThrow(/geometry/);
+});
+
+it('derives aspect-aware tile width and count without a 24-tile cap (5B-02)', () => {
+  const landscape = describeFilmstripTileGeometry(10_000, 40, identity);
+  expect(landscape.effectiveAspect).toBeCloseTo(16 / 9);
+  expect(landscape.tileWidthPx).toBeCloseTo((40 * 16) / 9);
+  expect(landscape.totalTileCount).toBe(Math.ceil(10_000 / ((40 * 16) / 9)));
+  expect(landscape.totalTileCount).toBeGreaterThan(24);
+
+  const portraitRotated = describeFilmstripTileGeometry(10_000, 40, {
+    ...identity,
+    rotation: 90,
+  });
+  expect(portraitRotated.effectiveAspect).toBeCloseTo(9 / 16);
+  expect(portraitRotated.tileWidthPx).toBeCloseTo((40 * 9) / 16);
+  expect(portraitRotated.totalTileCount).toBeGreaterThan(landscape.totalTileCount);
 });

@@ -1,9 +1,59 @@
 import type { TimelineElementKind } from './timeline-element-kind.js';
 
 export type CreateToolId = 'media' | 'text' | 'captions' | 'audio' | 'templates';
+export type CanonicalCreateToolId = 'media' | 'templates' | 'text' | 'voices';
 export type EnhanceToolId = 'motion' | 'transitions' | 'effects' | 'filters' | 'color' | 'adjust';
-export type FeatureToolId = CreateToolId | EnhanceToolId;
+export type FeatureToolId = CreateToolId | CanonicalCreateToolId | EnhanceToolId;
 export type FeatureHubId = 'create' | 'enhance';
+
+export const DEFAULT_CREATE_TOOL_ID: CanonicalCreateToolId = 'media';
+
+export interface CanonicalCreateToolDefinition {
+  readonly id: CanonicalCreateToolId;
+  readonly label: string;
+  readonly shortLabel: string;
+  readonly timelineKinds: readonly (TimelineElementKind | 'transition')[];
+  readonly timelineBehavior: 'layer' | 'junction' | 'property-or-layer' | 'media';
+}
+
+/**
+ * Canonical 1A-01 four-tool Create hub map (`Media` default, `Templates`, `Text`, `Voices`).
+ * Kept alongside `FEATURE_HUBS` while legacy `captions`/`audio` receivers qualify.
+ */
+export const CANONICAL_CREATE_TOOLS: readonly CanonicalCreateToolDefinition[] = Object.freeze([
+  {
+    id: 'media',
+    label: 'Media',
+    shortLabel: 'Media',
+    timelineKinds: ['video', 'overlay', 'audio'],
+    timelineBehavior: 'media',
+  },
+  {
+    id: 'templates',
+    label: 'Templates',
+    shortLabel: 'Templates',
+    timelineKinds: ['text', 'motion', 'scene3d'],
+    timelineBehavior: 'layer',
+  },
+  {
+    id: 'text',
+    label: 'Text',
+    shortLabel: 'Text',
+    timelineKinds: ['text'],
+    timelineBehavior: 'layer',
+  },
+  {
+    id: 'voices',
+    label: 'Voices',
+    shortLabel: 'Voices',
+    timelineKinds: ['audio', 'caption'],
+    timelineBehavior: 'media',
+  },
+]);
+
+export function isCanonicalCreateToolId(value: string): value is CanonicalCreateToolId {
+  return value === 'media' || value === 'templates' || value === 'text' || value === 'voices';
+}
 
 export interface FeatureToolDefinition {
   readonly id: FeatureToolId;

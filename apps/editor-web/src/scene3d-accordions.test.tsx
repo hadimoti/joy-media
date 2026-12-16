@@ -159,6 +159,7 @@ describe('3D Scene accordions & full-width parameter groups (3C-05)', () => {
     expect(css).toContain('var(--joy-bg-input, #000000)');
     expect(css).toContain('-webkit-inner-spin-button');
     expect(css).toContain('grid-template-columns: minmax(0, 1fr) auto');
+    expect(css).toMatch(/\.joy-code-3d-sidebar \.section-accordion-content\[hidden\]\s*\{\s*display:\s*none;\s*\}/);
     expect(css).toContain(':focus-visible:not([data-joy-pointer-focus])');
   });
 });

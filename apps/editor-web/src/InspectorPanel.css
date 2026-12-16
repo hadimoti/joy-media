@@ -261,7 +261,10 @@
 
 .inspector-grid-row input[type='number'],
 .inspector-grid-row .property-control-input,
-.inspector-grid-row-plain input[type='number'] {
+.inspector-grid-row-plain input[type='number'],
+.inspector-panel input[type='text'],
+.inspector-panel input[type='number'],
+.inspector-panel textarea {
   box-sizing: border-box;
   width: 100%;
   height: var(--control-sm);
@@ -269,11 +272,70 @@
   padding: 0 var(--space-2);
   border: 1px solid var(--joy-border-strong);
   border-radius: var(--radius-sm);
-  background: var(--joy-bg-input);
+  background: var(--joy-bg-input, #000000);
   color: var(--joy-text);
   font-size: var(--joy-type-xs);
   font-variant-numeric: tabular-nums;
   text-align: start;
+}
+
+.inspector-panel input[type='number'] {
+  appearance: textfield;
+  -moz-appearance: textfield;
+}
+
+.inspector-panel input[type='number']::-webkit-outer-spin-button,
+.inspector-panel input[type='number']::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+.inspector-panel select {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  height: var(--control-sm);
+  border: 1px solid var(--joy-border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--joy-bg-input, #000000);
+  color: var(--joy-text);
+  font-size: var(--joy-type-xs);
+}
+
+.inspector-panel input[type='checkbox'] {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 14px;
+  height: 14px;
+  min-width: 14px;
+  border: 1px solid var(--joy-border-strong);
+  border-radius: 3px;
+  background: var(--joy-bg-input, #000000);
+  display: inline-grid;
+  place-content: center;
+  cursor: pointer;
+}
+
+.inspector-panel input[type='checkbox']:checked::after {
+  content: '';
+  width: 8px;
+  height: 5px;
+  border-left: 1.5px solid var(--joy-text, #ffffff);
+  border-bottom: 1.5px solid var(--joy-text, #ffffff);
+  transform: translateY(-1px) rotate(-45deg);
+}
+
+.inspector-panel input[type='checkbox']:indeterminate::after {
+  content: '';
+  width: 8px;
+  height: 1.5px;
+  background: var(--joy-text, #ffffff);
+}
+
+.inspector-panel input[type='checkbox']:disabled {
+  background: var(--joy-bg-input, #000000);
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .inspector-grid-value.has-unit input {
@@ -428,23 +490,115 @@
   font-size: var(--joy-type-xs);
 }
 
-/* ---- Groups: Position and Scale are two rows; the link sits between the Scale rows ---- */
+/* ---- Groups: Position and Scale rows; inline flow link button without absolute overlap ---- */
 
 .inspector-grid-group {
-  position: relative;
   display: grid;
   gap: var(--space-1);
   min-width: 0;
 }
 
 .inspector-grid-group .inspector-link-toggle {
-  position: absolute;
-  top: 50%;
-  inset-inline-start: calc(var(--insp-label-w) + var(--insp-value-w) + var(--insp-gap) * 2);
+  justify-self: start;
   width: var(--insp-btn);
   height: var(--insp-btn);
-  margin-inline-start: var(--space-2);
-  transform: translateY(-50%);
+  margin-inline-start: var(--insp-label-w);
+  background: var(--joy-bg-input, #000000);
+  border: 1px solid var(--joy-border-strong);
+  border-radius: var(--radius-sm);
+}
+
+/* ---- 4B-01 / 4B-02 Contextual Edit/Color Shell & Full-Width Black Row Primitives ---- */
+
+.inspector-contextual-mode-bar {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 2px;
+  padding: 2px;
+  margin: var(--space-1) var(--space-2);
+  border: 1px solid var(--joy-border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--joy-bg-input, #000000);
+}
+
+.inspector-mode-pill {
+  height: 1.65rem;
+  border: 0;
+  border-radius: calc(var(--radius-sm) - 1px);
+  background: transparent;
+  color: var(--joy-text-secondary);
+  font-size: var(--joy-type-xs);
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.inspector-mode-pill[aria-selected='true'] {
+  background: rgba(255, 255, 255, 0.12);
+  color: var(--joy-text);
+}
+
+.inspector-mode-pill:focus-visible:not([data-joy-pointer-focus]),
+.inspector-panel input[type='checkbox']:focus-visible:not([data-joy-pointer-focus]),
+.inspector-panel select:focus-visible:not([data-joy-pointer-focus]) {
+  outline: 1.5px solid var(--joy-accent);
+  outline-offset: 1px;
+}
+
+.inspector-scroll-stack {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  overflow-y: auto;
+  gap: var(--space-1);
+}
+
+.inspector-triplet-row {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-1);
+  width: 100%;
+  min-width: 0;
+}
+
+.inspector-black-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 0.3rem 0.45rem;
+  border: 1px solid var(--joy-border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--joy-bg-input, #000000);
+  min-width: 0;
+}
+
+.inspector-black-stat > span {
+  font-size: 10px;
+  color: var(--joy-text-faint);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.inspector-black-stat > strong {
+  font-size: var(--joy-type-xs);
+  color: var(--joy-text);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.inspector-color-target-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: 0.45rem 0.6rem;
+  border: 1px solid var(--joy-border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--joy-bg-input, #000000);
+  font-size: var(--joy-type-xs);
 }
 
 /* ---- Rows that are not numeric properties (Crop, effect switches, selects, colours) ---- */

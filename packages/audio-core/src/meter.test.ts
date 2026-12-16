@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { computeMeter, measureStereoBlock, StereoMeterAccumulator } from './meter.js';
+import {
+  AudioPathStereoMeter,
+  computeMeter,
+  measureStereoBlock,
+  NEAR_FULL_SCALE_LINEAR,
+  StereoMeterAccumulator,
+} from './meter.js';
 
 describe('audio meter', () => {
   it('computes peak and RMS for simple signal', () => {
@@ -106,5 +112,109 @@ describe('audio meter', () => {
     acc.resetOverload();
     acc.pushBlock(new Float32Array(128), new Float32Array(128));
     expect(acc.readAndFlushWindow().latchedOverloadLeft).toBe(false);
+  });
+
+  it('retains inter-paint impulses with reusable scratch buffers and enforces sample-peak & lifecycle rules (5D-02)', () => {
+    const meter = new AudioPathStereoMeter(128);
+    // Scratch buffers reuse the exact same backing ArrayBuffer across calls (zero per-quantum allocation).
+    const firstScratch = meter.getScratchBuffers(64);
+    const secondScratch = meter.getScratchBuffers(64);
+    expect(firstScratch.left.buffer).toBe(secondScratch.left.buffer);
+    expect(firstScratch.right.buffer).toBe(secondScratch.right.buffer);
+
+    // Block 1: one-sample impulse on right only (>= 1.0 -> overload); left is near-full-scale (-0.5 dBFS).
+    const leftBlock = new Float32Array(128);
+    const rightBlock = new Float32Array(128);
+    leftBlock[17] = NEAR_FULL_SCALE_LINEAR + 0.02;
+    rightBlock[99] = -1.05;
+    meter.ingestBlock(leftBlock, rightBlock, { limiterBypassed: true });
+    // Block 2: completely silent before UI paint — impulse from Block 1 MUST survive!
+    meter.ingestBlock(new Float32Array(128), new Float32Array(128), { limiterBypassed: true });
+
+    const snap = meter.drainWindow();
+    expect(snap.measurementMethod).toBe('sample-peak');
+    expect(snap.claimsLufs).toBe(false);
+    expect(snap.claimsTruePeak).toBe(false);
+    expect(snap.limiterBypassed).toBe(true);
+    expect(snap.accumulatedBlocks).toBe(2);
+    expect(snap.accumulatedFrames).toBe(256);
+    expect(snap.left.nearFullScale).toBe(true);
+    expect(snap.left.overload).toBe(false);
+    expect(snap.latchedOverloadLeft).toBe(false);
+    expect(snap.right.peak).toBeCloseTo(1.05, 5);
+    expect(snap.right.overload).toBe(true);
+    expect(snap.latchedOverloadRight).toBe(true);
+
+    // Suspended window preserves latched overload while reporting silent transient readout.
+    meter.onSuspendedWindow();
+    meter.ingestBlock(new Float32Array(128), new Float32Array(128));
+    const suspendedSnap = meter.drainWindow();
+    expect(suspendedSnap.suspended).toBe(true);
+    expect(suspendedSnap.status).toBe('silent');
+    expect(suspendedSnap.left.peakDb).toBe(-Infinity);
+    expect(suspendedSnap.latchedOverloadRight).toBe(true);
+
+    // Resume + limiter bypass change preserves real latched overload.
+    meter.onResumedWindow();
+    meter.onLimiterBypassChanged(false);
+    meter.ingestBlock(new Float32Array(128), new Float32Array(128), { limiterBypassed: false });
+    const resumedSnap = meter.drainWindow();
+    expect(resumedSnap.suspended).toBe(false);
+    expect(resumedSnap.limiterBypassed).toBe(false);
+    expect(resumedSnap.latchedOverloadRight).toBe(true);
+
+    // Explicit resetOverload clears latches.
+    meter.resetOverload();
+    meter.ingestBlock(new Float32Array(128), new Float32Array(128));
+    expect(meter.drainWindow().latchedOverloadRight).toBe(false);
+
+    // Project close clears all state and ignores late blocks.
+    meter.ingestBlock(rightBlock, rightBlock);
+    meter.onProjectClose();
+    meter.ingestBlock(rightBlock, rightBlock);
+    const closedSnap = meter.drainWindow();
+    expect(closedSnap.status).toBe('unavailable');
+    expect(closedSnap.latchedOverloadLeft).toBe(false);
+    expect(closedSnap.latchedOverloadRight).toBe(false);
+  });
+
+  it('preserves mono symmetry and exact untruncated multi-overload counts via ingestBlockSummary (5D-02)', () => {
+    const monoMeter = new AudioPathStereoMeter(128);
+    monoMeter.ingestBlockSummary({
+      peakLeft: 1.25,
+      peakRight: 1.25,
+      overloadCountLeft: 6,
+      overloadCountRight: 6,
+      frameCount: 256,
+      channelCount: 1,
+      limiterBypassed: true,
+    });
+    const monoSnap = monoMeter.drainWindow();
+    expect(monoSnap.status).toBe('mono');
+    expect(monoSnap.left.peak).toBeCloseTo(1.25, 6);
+    expect(monoSnap.right.peak).toBeCloseTo(1.25, 6);
+    expect(monoSnap.left.overloadCount).toBe(6);
+    expect(monoSnap.right.overloadCount).toBe(6);
+    expect(monoSnap.latchedOverloadLeft).toBe(true);
+    expect(monoSnap.latchedOverloadRight).toBe(true);
+
+    const stereoMeter = new AudioPathStereoMeter(128);
+    stereoMeter.ingestBlockSummary({
+      peakLeft: 1.4,
+      peakRight: 0.35,
+      overloadCountLeft: 7,
+      overloadCountRight: 0,
+      frameCount: 512,
+      channelCount: 2,
+      limiterBypassed: false,
+    });
+    const stereoSnap = stereoMeter.drainWindow();
+    expect(stereoSnap.status).toBe('stereo');
+    expect(stereoSnap.left.peak).toBeCloseTo(1.4, 6);
+    expect(stereoSnap.right.peak).toBeCloseTo(0.35, 6);
+    expect(stereoSnap.left.overloadCount).toBe(7);
+    expect(stereoSnap.right.overloadCount).toBe(0);
+    expect(stereoSnap.latchedOverloadLeft).toBe(true);
+    expect(stereoSnap.latchedOverloadRight).toBe(false);
   });
 });

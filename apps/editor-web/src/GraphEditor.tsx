@@ -10,8 +10,16 @@ import type {
   KeyframeInterpolationV1,
   KeyframeV1,
   JoyProjectV1,
+  Rational,
   VisualObjectV1,
 } from '@joy-media/project-schema';
+import {
+  findNextKeyframeUs,
+  findPreviousKeyframeUs,
+  pasteKeyframesAtCanonicalPlayhead,
+  projectCompositionFrameRate,
+  snapUsToCanonicalFrame,
+} from './rational-keyframe-time.js';
 import {
   compileVisualTransformAnimationEdit,
   isVisualTransformAnimationProperty,
@@ -29,7 +37,6 @@ import {
 import { JOY_COLORS } from './theme.js';
 import {
   copyKeyframes,
-  pasteKeyframes,
   sampleCurve,
   sampleWrappedCurve,
   setKeyframe,
@@ -48,13 +55,13 @@ import {
 
 const LANE_WIDTH = 280;
 const GRAPH_HEIGHT = 120;
-const SNAP_US = 10_000;
 
 let graphClipboard: KeyframeClipboard | undefined;
 
 interface GraphEditorProps {
   readonly object: VisualObjectV1;
   readonly project?: JoyProjectV1;
+  readonly frameRate?: Rational;
   readonly channel: AnimatablePropertyV1;
   readonly duration: number;
   readonly playheadUs: number;
@@ -164,6 +171,7 @@ export {
 export function GraphEditor({
   object,
   project,
+  frameRate,
   channel,
   duration,
   playheadUs,
@@ -171,6 +179,10 @@ export function GraphEditor({
   onDispatch,
 }: GraphEditorProps) {
   const editorContext = useContext(EditorPanelContext);
+  const effectiveFrameRate = useMemo(
+    () => projectCompositionFrameRate(project, frameRate),
+    [project, frameRate],
+  );
   const ownerLockReason = visualObjectEditBlockReason(editorContext, project, object.id);
   const resolution = useMemo(() => {
     if (project === undefined || !isVisualTransformAnimationProperty(channel))
@@ -374,7 +386,13 @@ export function GraphEditor({
   const pasteAtPlayhead = () => {
     if (graphClipboard === undefined) return;
     replaceCurve(
-      pasteKeyframes(curve, graphClipboard, Math.max(0, Math.round(playheadUs))),
+      pasteKeyframesAtCanonicalPlayhead(
+        curve,
+        graphClipboard,
+        playheadUs,
+        effectiveFrameRate,
+        duration,
+      ),
       `Paste ${channel} keys`,
     );
   };
@@ -387,11 +405,11 @@ export function GraphEditor({
     const localX = ((event.clientX - rect.left) / rect.width) * LANE_WIDTH;
     const localY = ((event.clientY - rect.top) / rect.height) * GRAPH_HEIGHT;
     if (drag.kind === 'key') {
-      const timeUs = Math.round(fromX(localX) / SNAP_US) * SNAP_US;
+      const timeUs = snapUsToCanonicalFrame(fromX(localX), effectiveFrameRate, duration);
       const value = fromY(localY);
       const next = graphKeyDragCurve(drag.startCurve, drag.index, {
         ...drag.start,
-        timeUs: Math.max(0, Math.min(duration, timeUs)),
+        timeUs,
         value,
       });
       interaction.update(next);
@@ -553,8 +571,10 @@ export function GraphEditor({
             data-guide="Previous key"
             aria-label="Jump to previous key"
             onClick={() => {
-              const times = curve.keyframes.map((k) => k.timeUs).sort((a, b) => a - b);
-              const prev = [...times].reverse().find((t) => t < playheadUs);
+              const prev = findPreviousKeyframeUs(
+                curve.keyframes.map((k) => k.timeUs),
+                playheadUs,
+              );
               if (prev !== undefined) onSeek(prev);
             }}
           >
@@ -566,8 +586,10 @@ export function GraphEditor({
             data-guide="Next key"
             aria-label="Jump to next key"
             onClick={() => {
-              const times = curve.keyframes.map((k) => k.timeUs).sort((a, b) => a - b);
-              const next = times.find((t) => t > playheadUs);
+              const next = findNextKeyframeUs(
+                curve.keyframes.map((k) => k.timeUs),
+                playheadUs,
+              );
               if (next !== undefined) onSeek(next);
             }}
           >

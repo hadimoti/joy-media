@@ -9,6 +9,7 @@ import {
   audioConfigForOccurrence,
   clipAudioAudibleBySolo,
   createExportOccurrenceAudioConfigs,
+  evaluateUnifiedAudioEligibility,
   hasEligibleAudioClipSolo,
   hasEligibleClipSolo,
   isAuthoredVideoCurveAudioCandidate,
@@ -288,5 +289,61 @@ describe('audio clip Solo eligibility', () => {
   it('preserves offline Solo on a source that interactive preview does not support', () => {
     const config = { gain: 1, pan: 0, mute: false, solo: true };
     expect(audioConfigForOccurrence({ id: 'frozen', playbackRate: 0 }, config)).toBe(config);
+  });
+
+  it('unifies mute, track-solo, clip-solo and decode avoidance across all 5 source families (4C.3-07)', () => {
+    const { clip: curveClip, asset: curveAsset } = authoredVideoCurve();
+    const result = evaluateUnifiedAudioEligibility(
+      [
+        { ...curveClip, trackId: 'v-curve', isTrackMuted: true },
+        { id: 'embedded', trackId: 'v1', assetId: 'cam', isTrackSolo: true },
+        { id: 'replacement', trackId: 'v1', assetId: 'still' },
+        { id: 'detached', trackId: 'a1', assetId: 'wav', isDetached: true },
+        { id: 'lane', trackId: 'a2', assetId: 'music', isSeparateLane: true },
+      ],
+      {
+        [curveClip.assetId]: curveAsset,
+        cam: { kind: 'video' },
+        still: { kind: 'image' },
+        repWav: { kind: 'audio' },
+        wav: { kind: 'audio' },
+        music: { kind: 'audio' },
+      },
+      {
+        [curveClip.id]: { mute: false, solo: true },
+        embedded: { mute: false, solo: false },
+        replacement: { mute: false, solo: false, sourceAssetId: 'repWav' },
+        detached: { mute: false, solo: false },
+        lane: { mute: false, solo: false },
+      },
+      () => true,
+    );
+    const byId = Object.fromEntries(result.decisions.map((d) => [d.id, d]));
+    // Muted curve keeps assetValid=true, stays silent, skips decode, and does NOT suppress track v1!
+    expect(byId[curveClip.id]).toMatchObject({
+      family: 'remapped',
+      assetValid: true,
+      audible: false,
+      shouldDecode: false,
+      reason: 'track-muted',
+    });
+    expect(byId.embedded).toMatchObject({ family: 'embedded', audible: true, shouldDecode: true });
+    expect(byId.replacement).toMatchObject({
+      family: 'replacement',
+      audible: true,
+      shouldDecode: true,
+    });
+    expect(byId.detached).toMatchObject({
+      family: 'detached',
+      audible: false,
+      shouldDecode: false,
+      reason: 'suppressed-by-track-solo',
+    });
+    expect(byId.lane).toMatchObject({
+      family: 'separate-lane',
+      audible: false,
+      shouldDecode: false,
+      reason: 'suppressed-by-track-solo',
+    });
   });
 });

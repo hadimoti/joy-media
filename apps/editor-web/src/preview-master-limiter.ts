@@ -4,6 +4,16 @@ type LimiterSetting = {
   readonly releaseUs: number;
 };
 export type PreviewLimiterStatus = 'disabled' | 'loading' | 'active' | 'error';
+
+export interface WorkletMeterReport {
+  readonly peakLeft: number;
+  readonly peakRight: number;
+  readonly overloadCountLeft: number;
+  readonly overloadCountRight: number;
+  readonly frameCount: number;
+  readonly channelCount: 1 | 2;
+  readonly limiterBypassed: boolean;
+}
 type SeekGate = {
   ready: Promise<void>;
   resolve: () => void;
@@ -24,6 +34,8 @@ export class PreviewMasterLimiter {
   private disposed = false;
   private nextResetId = 0;
   private seekGate: SeekGate | undefined;
+  private meterReportListener: ((report: WorkletMeterReport) => void) | undefined;
+  private meterIntervalBlocks = 0;
   private readonly onContextStateChange = () => {
     if (this.context.state === 'closed' && this.setting?.enabled === true) this.fail(this.revision);
   };
@@ -121,7 +133,12 @@ export class PreviewMasterLimiter {
           channelCount: 2,
           channelCountMode: 'explicit',
           channelInterpretation: 'speakers',
-          processorOptions: { setting: { ...setting } },
+          processorOptions: {
+            setting: { ...setting },
+            ...(this.meterIntervalBlocks > 0
+              ? { meterReportIntervalBlocks: this.meterIntervalBlocks }
+              : {}),
+          },
         });
         this.node = node;
         node.onprocessorerror = () => this.fail(revision);
@@ -133,9 +150,29 @@ export class PreviewMasterLimiter {
             event.data === null
           )
             return;
-          const message = event.data as { type?: unknown; id?: unknown };
+          const message = event.data as Record<string, unknown>;
           if (message.type === 'error') {
             this.fail(revision);
+            return;
+          }
+          if (message.type === 'meter-report') {
+            if (
+              this.meterReportListener !== undefined &&
+              typeof message.peakLeft === 'number' &&
+              typeof message.peakRight === 'number'
+            ) {
+              this.meterReportListener({
+                peakLeft: message.peakLeft,
+                peakRight: message.peakRight,
+                overloadCountLeft:
+                  typeof message.overloadCountLeft === 'number' ? message.overloadCountLeft : 0,
+                overloadCountRight:
+                  typeof message.overloadCountRight === 'number' ? message.overloadCountRight : 0,
+                frameCount: typeof message.frameCount === 'number' ? message.frameCount : 0,
+                channelCount: message.channelCount === 1 ? 1 : 2,
+                limiterBypassed: message.limiterBypassed === true,
+              });
+            }
             return;
           }
           const gate = this.seekGate;
@@ -268,8 +305,49 @@ export class PreviewMasterLimiter {
     this.seekGate = undefined;
   }
 
+  /** Subscribe to post-limiter stereo peak/overload reports from the audio processing path (5D-02). */
+  setMeterReportListener(
+    listener: ((report: WorkletMeterReport) => void) | undefined,
+    intervalBlocks = 0,
+  ): void {
+    this.meterReportListener = listener;
+    this.meterIntervalBlocks =
+      Number.isSafeInteger(intervalBlocks) && intervalBlocks > 0 ? intervalBlocks : 0;
+    if (this.node !== undefined) {
+      try {
+        this.node.port.postMessage({
+          type: 'meter-config',
+          intervalBlocks: this.meterIntervalBlocks,
+        });
+      } catch {
+        /* port closed */
+      }
+    }
+  }
+
+  /** Request an immediate post-limiter block-peak flush from the active AudioWorkletNode. */
+  flushMeter(): void {
+    if (this.disposed || this.node === undefined) return;
+    try {
+      this.node.port.postMessage({ type: 'meter-flush' });
+    } catch {
+      /* port closed */
+    }
+  }
+
+  /** Clear accumulated worklet window maxima without changing limiter release state. */
+  resetMeter(): void {
+    if (this.disposed || this.node === undefined) return;
+    try {
+      this.node.port.postMessage({ type: 'meter-reset' });
+    } catch {
+      /* port closed */
+    }
+  }
+
   dispose(): void {
     if (this.disposed) return;
+    this.meterReportListener = undefined;
     this.cancel();
     this.disposed = true;
     this.context.removeEventListener('statechange', this.onContextStateChange);

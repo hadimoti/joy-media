@@ -9,6 +9,7 @@ import { MonitorTimeControls } from './MonitorTimeControls.js';
 import { MONITOR_FULLSCREEN_EVENT } from './monitor-transport-model.js';
 import type { MonitorViewOptions } from './monitor-view-options.js';
 import { MONITOR_ZOOM_PRESETS, formatZoomPercent, parseZoomPercent } from './monitor-view-state.js';
+import './monitor-chrome.css';
 
 /** Props are the monitor's own state and setters, passed through unchanged. */
 export interface MonitorTransportProps {
@@ -95,6 +96,7 @@ export function MonitorTransport({
         <MonitorIcon />
         <select
           aria-label="Preview quality"
+          title="Preview quality"
           value={previewQuality}
           onChange={(event) => setPreviewQuality(event.target.value as PreviewQuality)}
         >

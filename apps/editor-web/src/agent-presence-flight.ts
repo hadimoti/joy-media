@@ -1,8 +1,14 @@
 import type { AgentPresenceState } from './agent-presence.js';
-import { semanticSurfaceSpec, verifyResolvedTargetGeometry } from './agent-surface-specs.js';
-import type {
-  JoyAgentRunTargetSurface,
-  JoyAgentTargetDiagnosticCode,
+import {
+  resolveScopedEntitySelectors,
+  semanticSurfaceSpec,
+  verifyResolvedTargetGeometry,
+} from './agent-surface-specs.js';
+import {
+  scopedTargetRefKey,
+  type JoyAgentRunTargetSurface,
+  type JoyAgentScopedTargetRef,
+  type JoyAgentTargetDiagnosticCode,
 } from './joy-agent/run-events.js';
 
 export interface Point2D {
@@ -243,6 +249,143 @@ export function resolveSemanticSurfaceAnchor(
     surface,
     diagnosticCode: 'unavailable',
     reason: `${label} target element could not be mounted in the active view.`,
+  };
+}
+
+export interface ActivePresenceScope {
+  readonly projectId: string;
+  readonly projectGeneration: string;
+  readonly activeDockId: string;
+  readonly compositionId: string;
+  readonly occurrencePath: readonly string[];
+}
+
+export type ScopedPresenceAnchorResolution = SurfaceAnchorResolution & {
+  readonly refKey: string;
+  readonly match: 'entity' | 'surface' | 'stationary';
+};
+
+function sameOccurrencePath(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((item, index) => item === b[index]);
+}
+
+/**
+ * 6E-01: Resolve a scoped presence target keyed by project generation, active
+ * dock, composition, occurrence path, and entity. Enforces exact `data-clip-id`
+ * and disjoint track-lane vs track-header selectors; fails closed on stale
+ * scopes, wrong docks, hidden elements, or ambiguous duplicates.
+ */
+export function resolveScopedPresenceAnchor(
+  root: ParentNode | null | undefined,
+  ref: JoyAgentScopedTargetRef,
+  activeScope: ActivePresenceScope,
+): ScopedPresenceAnchorResolution {
+  const refKey = scopedTargetRefKey(ref);
+  if (
+    ref.projectId !== activeScope.projectId ||
+    ref.projectGeneration !== activeScope.projectGeneration ||
+    ref.activeDockId !== activeScope.activeDockId ||
+    ref.compositionId !== activeScope.compositionId ||
+    !sameOccurrencePath(ref.occurrencePath, activeScope.occurrencePath)
+  ) {
+    return {
+      verified: false,
+      surface: ref.surface,
+      refKey,
+      match: 'stationary',
+      diagnosticCode: 'unverified-target',
+      reason: 'Scoped target does not match the active project generation, dock, or composition occurrence.',
+    };
+  }
+
+  const dockContainer =
+    root && typeof root.querySelector === 'function'
+      ? root.querySelector<HTMLElement>(
+          `[data-dock-id="${activeScope.activeDockId.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"]`,
+        )
+      : null;
+  const searchRoot: ParentNode | null | undefined = dockContainer ?? root;
+  const surfaceAnchor = resolveSemanticSurfaceAnchor(searchRoot, ref.surface);
+  if (!surfaceAnchor.verified) {
+    return { ...surfaceAnchor, refKey, match: 'stationary' };
+  }
+
+  if (ref.entity === undefined) {
+    return { ...surfaceAnchor, refKey, match: 'surface' };
+  }
+
+  const selectors = resolveScopedEntitySelectors(ref.entity);
+  const candidates = new Set<HTMLElement>();
+  for (const selector of selectors) {
+    for (const candidate of surfaceAnchor.element.querySelectorAll<HTMLElement>(selector)) {
+      if (
+        ref.entity.kind === 'track-lane' &&
+        candidate.classList.contains('timeline-track-header')
+      ) {
+        continue;
+      }
+      if (
+        ref.entity.kind === 'track-header' &&
+        candidate.classList.contains('timeline-track-lane')
+      ) {
+        continue;
+      }
+      if (!isElementVisibleInLayout(candidate)) continue;
+      const raw = candidate.getBoundingClientRect();
+      const check = verifyResolvedTargetGeometry(
+        {
+          left: raw.left,
+          top: raw.top,
+          width: raw.width,
+          height: raw.height,
+          visible: true,
+        },
+        ref.surface,
+        true,
+      );
+      if (check.verified) candidates.add(candidate);
+    }
+  }
+
+  if (candidates.size === 1) {
+    const element = [...candidates][0]!;
+    const raw = element.getBoundingClientRect();
+    const check = verifyResolvedTargetGeometry(
+      { left: raw.left, top: raw.top, width: raw.width, height: raw.height, visible: true },
+      ref.surface,
+      true,
+    );
+    if (check.verified) {
+      return {
+        verified: true,
+        surface: ref.surface,
+        element,
+        rect: check.rect,
+        anchor: anchorPointForSurface(check.rect, ref.surface),
+        refKey,
+        match: 'entity',
+      };
+    }
+  }
+
+  if (candidates.size > 1) {
+    return {
+      verified: false,
+      surface: ref.surface,
+      refKey,
+      match: 'stationary',
+      diagnosticCode: 'unverified-target',
+      reason: `Ambiguous visible ${ref.entity.kind} anchors matched "${ref.entity.id}".`,
+    };
+  }
+
+  return {
+    verified: false,
+    surface: ref.surface,
+    refKey,
+    match: 'stationary',
+    diagnosticCode: 'unverified-target',
+    reason: `Visible ${ref.entity.kind} "${ref.entity.id}" is not mounted in the active ${semanticSurfaceSpec(ref.surface).label} scope.`,
   };
 }
 

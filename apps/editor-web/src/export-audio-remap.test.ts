@@ -409,4 +409,20 @@ it('renders qualified follow-rate (880Hz) and preserve-pitch (440Hz) DSP over th
   expect(preserve[0]).toHaveLength(sampleRate);
   expect(Math.abs(freq(follow[0]!) - 880) / 880).toBeLessThan(0.01);
   expect(Math.abs(freq(preserve[0]!) - 440) / 440).toBeLessThan(0.01);
+
+  // Encoder single-pass contract (4C.3-10): declares alreadyRetimed=true & single decoder pass.
+  const encoded = audio.renderRetimedAudioForEncoder(
+    [tone, tone],
+    sampleRate,
+    sampleRate,
+    twoXClip,
+    0,
+    signal,
+    { adapter: 'desktop', mode: 'preserve-pitch' },
+  );
+  expect(encoded.alreadyRetimed).toBe(true);
+  expect(encoded.encoderMustNotRetime).toBe(true);
+  expect(encoded.decoderRestartCount).toBe(1);
+  expect(encoded.contract.sampleCount).toBe(sampleRate);
+  expect(encoded.contract.outputDurationUs).toBe(1_000_000);
 });

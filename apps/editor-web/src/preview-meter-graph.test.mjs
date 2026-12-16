@@ -166,3 +166,42 @@ test('load failure stays silent and late completion cannot restore a cancelled r
   assert.equal(g.read().audible, 0);
   g.limiter.dispose();
 });
+
+test('forwards post-limiter worklet meter reports only for the active revision and supports flush/reset (5D-02)', async () => {
+  const f = fixture();
+  const reports = [];
+  f.limiter.setMeterReportListener((r) => reports.push(r), 4);
+  f.limiter.set(setting);
+  f.resolve();
+  await tick();
+  assert.equal(f.nodes.length, 1);
+  f.limiter.flushMeter();
+  assert.equal(f.nodes[0].messages.at(-1).type, 'meter-flush');
+  f.limiter.resetMeter();
+  assert.equal(f.nodes[0].messages.at(-1).type, 'meter-reset');
+
+  f.nodes[0].port.onmessage({
+    data: {
+      type: 'meter-report',
+      peakLeft: 1.05,
+      peakRight: 0.4,
+      overloadCountLeft: 1,
+      overloadCountRight: 0,
+      frameCount: 512,
+      channelCount: 2,
+      limiterBypassed: false,
+    },
+  });
+  assert.equal(reports.length, 1);
+  assert.equal(reports[0].peakLeft, 1.05);
+  assert.equal(reports[0].overloadCountLeft, 1);
+
+  // After cancel, stale node messages must be ignored.
+  const staleNode = f.nodes[0];
+  f.limiter.cancel();
+  staleNode.port.onmessage?.({
+    data: { type: 'meter-report', peakLeft: 0.9, peakRight: 0.9, frameCount: 128 },
+  });
+  assert.equal(reports.length, 1);
+  f.limiter.dispose();
+});

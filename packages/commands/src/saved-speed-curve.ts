@@ -14,6 +14,57 @@ import {
 } from '@joy-media/project-schema';
 import { applyTransaction } from './history.js';
 
+export type SavedSpeedCurveMode = 'timeline.setSpeedCurve' | 'timeline.rateStretchClip';
+
+export type SavedSpeedCurveRefusalCode =
+  | 'INVALID_REQUEST'
+  | 'STALE_REVISION'
+  | 'LOCKED_OR_LINKED'
+  | 'UNSUPPORTED'
+  | 'OUT_OF_RANGE'
+  | 'UNCHANGED';
+
+export interface SavedSpeedCurvePreview {
+  readonly mode: SavedSpeedCurveMode;
+  readonly baseRevision: string;
+  readonly compositionId: string;
+  readonly trackId: string;
+  readonly clipId: string;
+  readonly preservePitch: boolean;
+  readonly legalRangeUs: { readonly minUs: number; readonly maxUs: number };
+  readonly resolvedStartUs: number;
+  readonly resolvedDurationUs: number;
+  readonly effectiveSpeedScale: number;
+  /** Deterministic approved proposal identity derived from baseRevision + resolved timing. */
+  readonly proposalId: string;
+}
+
+export type SavedSpeedCurvePreviewResult =
+  | {
+      readonly ok: true;
+      readonly preview: SavedSpeedCurvePreview;
+      readonly prepared: ReturnType<typeof prepareSavedSpeedCurve>;
+    }
+  | {
+      readonly ok: false;
+      readonly code: SavedSpeedCurveRefusalCode;
+      readonly reason: string;
+    };
+
+/** Browser-safe deterministic 64-bit FNV-1a hex digest for stable proposal identity. */
+function deterministicProposalId(input: string): string {
+  let hi = 0xcbf29ce4n;
+  let lo = 0x84222325n;
+  let h = (hi << 32n) | lo;
+  const prime = 0x100000001b3n;
+  const mask = 0xffffffffffffffffn;
+  for (let i = 0; i < input.length; i++) {
+    h ^= BigInt(input.charCodeAt(i));
+    h = (h * prime) & mask;
+  }
+  return `scprop_${h.toString(16).padStart(16, '0')}`;
+}
+
 /** Prepare against the actual saved head. The host still owns approval and revision CAS. */
 export function prepareSavedSpeedCurve(
   head: {
@@ -21,7 +72,7 @@ export function prepareSavedSpeedCurve(
     readonly bundle: { readonly timeline: SpikeProject; readonly visual: JoyProjectV1 };
   },
   input: unknown,
-  mode: 'timeline.setSpeedCurve' | 'timeline.rateStretchClip',
+  mode: SavedSpeedCurveMode,
 ) {
   const validated = validateSpeedCurveRequest(input);
   if (mode !== 'timeline.setSpeedCurve' && mode !== 'timeline.rateStretchClip')
@@ -145,5 +196,84 @@ export function prepareSavedSpeedCurve(
     after: projected,
   });
   if (result.project === timeline) throw new RangeError('The requested timing is unchanged.');
-  return { baseRevision, transaction, grid, timeline: result.project, visual: projected };
+  const proposalId = deterministicProposalId(
+    JSON.stringify({
+      mode,
+      baseRevision,
+      compositionId,
+      trackId,
+      clipId,
+      startUs: grid.startUs,
+      durationUs: grid.durationUs,
+      effectiveSpeedScale: edit.effectiveSpeedScale,
+      preservePitch,
+      points: curve.points,
+    }),
+  );
+  const preview: SavedSpeedCurvePreview = {
+    mode,
+    baseRevision,
+    compositionId,
+    trackId,
+    clipId,
+    preservePitch,
+    legalRangeUs: { minUs: grid.minUs, maxUs: grid.maxUs },
+    resolvedStartUs: grid.startUs,
+    resolvedDurationUs: grid.durationUs,
+    effectiveSpeedScale: edit.effectiveSpeedScale,
+    proposalId,
+  };
+  return { baseRevision, transaction, grid, preview, timeline: result.project, visual: projected };
+}
+
+/**
+ * Unified non-throwing preview/refusal entrypoint for editor, agent-tools, and CLI adapters (4C.2-07).
+ * Guarantees consistent refusal codes across every adapter.
+ */
+export function previewSavedSpeedCurve(
+  head: {
+    readonly revision: string;
+    readonly bundle: { readonly timeline: SpikeProject; readonly visual: JoyProjectV1 };
+  },
+  input: unknown,
+  mode: SavedSpeedCurveMode,
+): SavedSpeedCurvePreviewResult {
+  const validated = validateSpeedCurveRequest(input);
+  if (!validated.ok) {
+    return { ok: false, code: 'INVALID_REQUEST', reason: validated.reason };
+  }
+  if (validated.request.baseRevision !== head.revision) {
+    return {
+      ok: false,
+      code: 'STALE_REVISION',
+      reason: 'The saved project revision changed.',
+    };
+  }
+  const { timeline } = head.bundle;
+  const { compositionId, trackId, clipId } = validated.request;
+  const track = timeline.compositions[compositionId]?.tracks.find((row) => row.id === trackId);
+  if (
+    track?.locked === true ||
+    timeline.linkGroups?.some((g) => g.clipIds.includes(clipId)) === true
+  ) {
+    return {
+      ok: false,
+      code: 'LOCKED_OR_LINKED',
+      reason: 'Select one unlocked, unlinked root video with a saved speed curve.',
+    };
+  }
+  try {
+    const prepared = prepareSavedSpeedCurve(head, input, mode);
+    return { ok: true, preview: prepared.preview, prepared };
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : 'Speed curve request refused.';
+    const code: SavedSpeedCurveRefusalCode = reason.includes('exceeds the available range')
+      ? 'OUT_OF_RANGE'
+      : reason.includes('unchanged')
+        ? 'UNCHANGED'
+        : reason.includes('revision')
+          ? 'STALE_REVISION'
+          : 'UNSUPPORTED';
+    return { ok: false, code, reason };
+  }
 }

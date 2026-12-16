@@ -499,4 +499,103 @@ describe('provider broker streaming, continuation, effort mapping, and credentia
     expect(sent.reasoning).toEqual({ effort: 'high' });
     expect(sent.stream).toBe(true);
   });
+
+  it('fences late provider responses after attempt retirement before UI publication, usage attribution, and continuation admission while reconciling billing independently (6A-06)', async () => {
+    const profile: BrokerProfile = {
+      id: 'deepseek-fence',
+      provider: 'deepseek',
+      baseUrl: 'https://api.deepseek.com',
+      modelId: 'deepseek-reasoner',
+      secretHandleId: 'sec-ds-fence',
+    };
+    const { broker, fetchMock } = makeBrokerHarness([profile], {
+      'sec-ds-fence': 'sk-ds-fence-key',
+    });
+
+    let attemptCurrent = true;
+    const billingRecords: Array<{
+      readonly accuracy: 'measured' | 'unknown';
+      readonly totalTokens?: number | undefined;
+      readonly retiredBeforePublish: boolean;
+    }> = [];
+    const uiUsageEvents: unknown[] = [];
+    const uiParts: string[] = [];
+
+    // 1. Delayed response settles AFTER attemptCurrent flips false (simulating late success after stop/reload/account switch).
+    fetchMock.mockImplementationOnce(async () => {
+      attemptCurrent = false;
+      return new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                role: 'assistant',
+                content: 'Late reply that must not publish',
+                reasoning_content: 'stale private thought that must not enter continuation',
+                tool_calls: [
+                  { id: 'call_late_1', type: 'function', function: { name: 'inspect', arguments: '{}' } },
+                ],
+              },
+            },
+          ],
+          usage: { prompt_tokens: 90, completion_tokens: 30, total_tokens: 120 },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    });
+
+    const retiredResult = await broker.complete({
+      profileId: 'deepseek-fence',
+      body: {
+        messages: [{ role: 'user', content: 'first turn' }],
+        tools: [{ type: 'function', function: { name: 'inspect', parameters: { type: 'object' } } }],
+      },
+      isCurrentAttempt: () => attemptCurrent,
+      onBillingReconciled: (record) => billingRecords.push(record),
+      stream: {
+        identity: streamIdentity,
+        accept: () => undefined,
+        part: (p) => uiParts.push(p.text),
+        usage: (u) => uiUsageEvents.push(u),
+      },
+    });
+
+    expect(retiredResult).toMatchObject({ ok: false, code: 'CANCELLED' });
+    expect(uiParts).toEqual([]);
+    expect(uiUsageEvents).toEqual([]);
+    // Billing reconciliation stayed distinct and recorded the retired late settlement.
+    expect(billingRecords).toEqual([
+      expect.objectContaining({ accuracy: 'measured', totalTokens: 120, retiredBeforePublish: true }),
+    ]);
+
+    // 2. Follow-up fresh turn must NOT inherit retired continuation state (`reasoning_content`).
+    fetchMock.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          choices: [{ message: { role: 'assistant', content: 'Fresh turn succeeded.' } }],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      ),
+    );
+    const freshResult = await broker.complete({
+      profileId: 'deepseek-fence',
+      body: {
+        messages: [
+          { role: 'user', content: 'first turn' },
+          {
+            role: 'assistant',
+            content: 'Late reply that must not publish',
+            tool_calls: [
+              { id: 'call_late_1', type: 'function', function: { name: 'inspect', arguments: '{}' } },
+            ],
+          },
+          { role: 'tool', tool_call_id: 'call_late_1', content: '{"ok":true}' },
+        ],
+      },
+      isCurrentAttempt: () => true,
+    });
+    expect(freshResult.ok).toBe(true);
+    const secondReq = JSON.parse(String(fetchMock.mock.calls[1]?.[1]?.body));
+    expect(secondReq.messages[1].reasoning_content).toBeUndefined();
+  });
 });

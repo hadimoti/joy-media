@@ -696,12 +696,12 @@ main {
   display: flex;
   gap: 0.25rem;
   align-items: stretch;
-  height: 2.75rem;
-  min-height: 2.75rem;
-  max-height: 2.75rem;
+  height: 36px;
+  min-height: 36px;
+  max-height: 36px;
   padding: 0 var(--space-3);
-  background: var(--joy-bg-app);
-  border-bottom: 0;
+  background: var(--joy-bg-header, #000000);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
   box-sizing: border-box;
   -webkit-app-region: drag;
   user-select: none;
@@ -1261,7 +1261,7 @@ main {
   padding: 0 0.45rem;
   border: 1px solid var(--joy-border);
   border-radius: var(--radius-sm);
-  background: transparent;
+  background: var(--joy-bg-header, #000000);
   color: var(--joy-text-secondary);
   font: inherit;
   font-size: var(--joy-type-xs);

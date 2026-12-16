@@ -1,0 +1,77 @@
+/* Quiet functional timeline gap selection (5E.2-02). Zero idle hatching or "Gap" labels. */
+
+.timeline-gap-slot {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  box-sizing: border-box;
+  cursor: default;
+  z-index: 1;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.timeline-gap-slot:hover {
+  background: rgba(255, 255, 255, 0.04);
+  border-color: rgba(255, 255, 255, 0.14);
+}
+
+.timeline-gap-slot.is-selected {
+  background: rgba(233, 185, 73, 0.12);
+  border-color: rgba(233, 185, 73, 0.65);
+}
+
+.timeline-gap-slot:focus-visible:not([data-joy-pointer-focus]) {
+  outline: 2px solid var(--joy-accent, #e9b949);
+  outline-offset: -1px;
+  background: rgba(233, 185, 73, 0.08);
+}
+
+.timeline-gap-context-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  z-index: 20;
+  min-width: 140px;
+  padding: 4px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 6px;
+  background: #000000;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.65);
+}
+
+.timeline-gap-context-action {
+  width: 100%;
+  height: 26px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: #f4f4f5;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.timeline-gap-context-action:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.timeline-gap-context-action:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.timeline-gap-context-action:focus-visible:not([data-joy-pointer-focus]) {
+  outline: 2px solid var(--joy-accent, #e9b949);
+  outline-offset: -1px;
+}
+
+@media (forced-colors: active) {
+  .timeline-gap-slot.is-selected {
+    border-color: Highlight;
+    background: Canvas;
+  }
+}

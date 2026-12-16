@@ -10,8 +10,12 @@
  */
 
 import {
+  assertSingleRetimeStage,
+  produceRetimedPcmForEncoder,
   renderQualifiedRetimePcm,
   type QualifiedRetimeAudioMode,
+  type RetimeEncoderAdapterKind,
+  type RetimedEncoderPcmPayload,
   type RetimeSamplePoint,
 } from '@joy-media/audio-core';
 import { validateTimeRemap, type VideoClip } from '@joy-media/project-schema';
@@ -299,6 +303,60 @@ export async function renderRemappedAudio(
   }
   signal.throwIfAborted();
   return output;
+}
+
+/**
+ * Common single-pass encoder PCM producer over the shared rational TimeRemapV2 clock (4C.3-10).
+ * Stamps `alreadyRetimed: true` & `encoderMustNotRetime: true` so browser/Desktop/CLI adapters
+ * never add a second playback-rate or pitch transform.
+ */
+export function renderRetimedAudioForEncoder(
+  channels: readonly Float32Array[],
+  sourceSampleRate: number,
+  outputSampleRate: number,
+  clip: VideoClip,
+  sourceFirstSample: number,
+  signal: AbortSignal,
+  options: {
+    readonly adapter: RetimeEncoderAdapterKind;
+    readonly mode?: QualifiedRetimeAudioMode;
+    readonly selection?: RemappedAudioSelection;
+  },
+): RetimedEncoderPcmPayload {
+  signal.throwIfAborted();
+  const mode: QualifiedRetimeAudioMode =
+    options.mode ?? (clip.speedCurve?.pitchMode === 'preserve' ? 'preserve-pitch' : 'follow-rate');
+  const clock = prepareRemappedAudio(clip, sourceSampleRate, outputSampleRate, options.selection);
+  const outputFrames = clock.endFrame - clock.firstFrame;
+  const firstPhase = outputFrames > 0 ? clock.sourcePhaseAtFrame(clock.firstFrame) : undefined;
+  const lastPhase =
+    outputFrames > 0 ? clock.sourcePhaseAtFrame(clock.endFrame - 1) : undefined;
+  const sourceSpanSamples =
+    firstPhase && lastPhase ? Math.abs(lastPhase.sample - firstPhase.sample) + 1 : 0;
+  const sourceSpanUs = Math.round((sourceSpanSamples * 1_000_000) / sourceSampleRate);
+  const outputDurationUs = Math.round((outputFrames * 1_000_000) / outputSampleRate);
+  const payload = produceRetimedPcmForEncoder({
+    adapter: options.adapter,
+    sourceChannels: channels,
+    sourceSampleRate,
+    outputSampleRate,
+    outputFrames,
+    outputDurationUs,
+    sourceSpanUs,
+    mode,
+    sourceFirstSample,
+    sampleAtOutputFrame: (frameIndex: number): RetimeSamplePoint => {
+      const phase = clock.sourcePhaseAtFrame(clock.firstFrame + frameIndex);
+      return {
+        sourceSample: phase.sample + phase.fraction,
+        localRate: phase.localRate,
+        direction: phase.direction,
+      };
+    },
+  });
+  assertSingleRetimeStage(payload, { adapter: options.adapter, playbackRate: 1 });
+  signal.throwIfAborted();
+  return payload;
 }
 
 /**

@@ -12,9 +12,12 @@ import {
   type JoyAgentOperationDispatchInput,
 } from '../agent-ui-targets.js';
 import {
+  isAuthorizedPresenceOrigin,
   type JoyAgentActiveRunState,
   type JoyAgentLiveActivityTracker,
   type JoyAgentRunTargetSurface,
+  type JoyAgentScopedTargetRef,
+  type JoyAgentTargetOrigin,
 } from './run-events.js';
 import type { HostRpcHandlerContext, HostRpcMethod, HostRpcMethods } from './host-rpc.js';
 
@@ -228,9 +231,13 @@ export interface JoyAgentPresenceBridge {
     readonly progress?: JoyAgentPresenceEvent['progress'];
     readonly preview?: JoyAgentPresenceEvent['preview'];
     readonly errorCode?: JoyAgentPresenceEvent['errorCode'];
+    readonly origin?: JoyAgentTargetOrigin;
+    readonly scopedTarget?: JoyAgentScopedTargetRef;
   }): AgentPresenceState | undefined;
   emitValidatedOperations(input: {
     readonly source: JoyAgentOperationDispatchInput['source'];
+    readonly origin?: JoyAgentTargetOrigin;
+    readonly scopedTarget?: JoyAgentScopedTargetRef;
     readonly operations?: JoyAgentOperationDispatchInput['operations'];
     readonly toolName?: string;
     readonly snapshot?: AgentTargetSnapshot;
@@ -303,6 +310,9 @@ export function createJoyAgentPresenceBridge(
 
   const emitActivity: JoyAgentPresenceBridge['emitActivity'] = (input) => {
     if (!isOwnedRun() || terminalDispatched) return undefined;
+    if (input.origin !== undefined && !isAuthorizedPresenceOrigin(input.origin)) {
+      return undefined;
+    }
     if (!begun) {
       begin(input.revision, input.at, input.stepLabel);
     }
@@ -364,6 +374,8 @@ export function createJoyAgentPresenceBridge(
       targetSurface: input.targetSurface,
       canStop,
       targetStatus: 'verified',
+      ...(input.scopedTarget === undefined ? {} : { scopedTarget: input.scopedTarget }),
+      ...(input.origin === undefined ? {} : { origin: input.origin }),
     });
     return store?.getState();
   };
@@ -373,6 +385,8 @@ export function createJoyAgentPresenceBridge(
     const at = input.at ?? new Date().toISOString();
     const resolution = resolveValidatedOperationDispatch({
       source: input.source,
+      ...(input.origin === undefined ? {} : { origin: input.origin }),
+      ...(input.scopedTarget === undefined ? {} : { scopedTarget: input.scopedTarget }),
       ...(input.operations === undefined ? {} : { operations: input.operations }),
       ...(input.toolName === undefined ? {} : { toolName: input.toolName }),
       ...(input.snapshot === undefined ? {} : { snapshot: input.snapshot }),
@@ -434,6 +448,8 @@ export function createJoyAgentPresenceBridge(
         targets: [step.target],
         autoOpenTarget: step.surface !== 'composer',
         canStop: input.canStop ?? true,
+        ...(input.origin === undefined ? {} : { origin: input.origin }),
+        ...(input.scopedTarget === undefined ? {} : { scopedTarget: input.scopedTarget }),
       });
       emittedAny = true;
     }
@@ -532,6 +548,7 @@ export function instrumentJoyAgentHostRpcMethods(
               targets: [descriptor.target],
               autoOpenTarget: descriptor.autoOpenTarget,
               canStop: true,
+              origin: 'validated-tool-start',
             });
           }
         }

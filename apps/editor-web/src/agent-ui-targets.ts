@@ -2,9 +2,12 @@ import type { FeatureToolId } from './feature-architecture.js';
 import type { PanelId } from './workspace.js';
 import type { JoyAgentCapability, JoyAgentEntityKind, JoyAgentTarget } from './agent-presence.js';
 import type { JoyAgentTaskKind } from './joy-agent/protocol.js';
-import type {
-  JoyAgentRunTargetSurface,
-  JoyAgentTargetDiagnosticCode,
+import {
+  isAuthorizedPresenceOrigin,
+  type JoyAgentRunTargetSurface,
+  type JoyAgentScopedTargetRef,
+  type JoyAgentTargetDiagnosticCode,
+  type JoyAgentTargetOrigin,
 } from './joy-agent/run-events.js';
 import {
   isVerifiedTargetRect,
@@ -443,7 +446,11 @@ export interface ValidatedOperationStep {
 }
 
 export type OperationDispatchRejectionReason =
-  'uncommitted-activity' | 'unknown-operation-kind' | 'unknown-tool' | 'empty-dispatch';
+  | 'uncommitted-activity'
+  | 'unvalidated-origin'
+  | 'unknown-operation-kind'
+  | 'unknown-tool'
+  | 'empty-dispatch';
 
 export interface ValidatedOperationDispatchResult {
   readonly accepted: boolean;
@@ -461,7 +468,10 @@ export interface JoyAgentOperationDispatchInput {
     | 'host-tool'
     | 'preview-render'
     | 'model-text'
-    | 'uncommitted-proposal';
+    | 'uncommitted-proposal'
+    | 'transcript-replay';
+  readonly origin?: JoyAgentTargetOrigin;
+  readonly scopedTarget?: JoyAgentScopedTargetRef;
   readonly toolName?: string;
   readonly operations?: readonly { readonly kind: string; readonly [key: string]: unknown }[];
   readonly snapshot?: AgentTargetSnapshot;
@@ -470,6 +480,43 @@ export interface JoyAgentOperationDispatchInput {
   readonly panelId?: unknown;
   readonly sectionId?: unknown;
   readonly selector?: unknown;
+}
+
+/**
+ * 6E-01 presence admission guard: only validated tool starts or committed
+ * operations targeting entities present in the active snapshot may drive presence.
+ */
+export function guardPresenceTargetAdmission(input: {
+  readonly origin?: JoyAgentTargetOrigin;
+  readonly scopedTarget?: JoyAgentScopedTargetRef;
+  readonly snapshot?: AgentTargetSnapshot;
+}): { readonly admitted: true } | { readonly admitted: false; readonly reason: string } {
+  if (input.origin !== undefined && !isAuthorizedPresenceOrigin(input.origin)) {
+    return {
+      admitted: false,
+      reason: `Presence visit rejected for non-authoritative origin "${input.origin}".`,
+    };
+  }
+  const entity = input.scopedTarget?.entity;
+  if (entity !== undefined && input.snapshot !== undefined) {
+    if (entity.kind === 'clip') {
+      const clips = toSet(input.snapshot.clipIds);
+      if (clips !== undefined && !clips.has(entity.id)) {
+        return { admitted: false, reason: `Clip "${entity.id}" is unseen in the active snapshot.` };
+      }
+    } else if (entity.kind === 'track-lane' || entity.kind === 'track-header') {
+      const tracks = toSet(input.snapshot.trackIds);
+      if (tracks !== undefined && !tracks.has(entity.id)) {
+        return { admitted: false, reason: `Track "${entity.id}" is unseen in the active snapshot.` };
+      }
+    } else if (entity.kind === 'asset') {
+      const assets = toSet(input.snapshot.assetIds);
+      if (assets !== undefined && !assets.has(entity.id)) {
+        return { admitted: false, reason: `Asset "${entity.id}" is unseen in the active snapshot.` };
+      }
+    }
+  }
+  return { admitted: true };
 }
 
 function toSet(
@@ -488,10 +535,41 @@ function toSet(
 export function resolveValidatedOperationDispatch(
   input: JoyAgentOperationDispatchInput,
 ): ValidatedOperationDispatchResult {
-  if (input.source === 'model-text' || input.source === 'uncommitted-proposal') {
+  if (input.origin !== undefined && !isAuthorizedPresenceOrigin(input.origin)) {
+    return {
+      accepted: false,
+      reason: 'unvalidated-origin',
+      steps: [],
+      targets: targetsForUncommittedJoyCodeActivity(),
+      surfaces: ['composer'],
+      rejectedKinds: [],
+    };
+  }
+
+  if (
+    input.source === 'model-text' ||
+    input.source === 'uncommitted-proposal' ||
+    input.source === 'transcript-replay'
+  ) {
     return {
       accepted: false,
       reason: 'uncommitted-activity',
+      steps: [],
+      targets: targetsForUncommittedJoyCodeActivity(),
+      surfaces: ['composer'],
+      rejectedKinds: [],
+    };
+  }
+
+  const admission = guardPresenceTargetAdmission({
+    ...(input.origin === undefined ? {} : { origin: input.origin }),
+    ...(input.scopedTarget === undefined ? {} : { scopedTarget: input.scopedTarget }),
+    ...(input.snapshot === undefined ? {} : { snapshot: input.snapshot }),
+  });
+  if (!admission.admitted) {
+    return {
+      accepted: false,
+      reason: 'unvalidated-origin',
       steps: [],
       targets: targetsForUncommittedJoyCodeActivity(),
       surfaces: ['composer'],

@@ -1,4 +1,9 @@
 import { sourceTimeAtVideoClipTime, type VideoClip } from '@joy-media/project-schema';
+import {
+  planClipFilmstripTiles,
+  type ClipTile,
+  type FilmstripSourceIdentity,
+} from './timeline-filmstrip-tiles.js';
 import { sourceTimeAtRootTimelineRemap } from './timeline-nested-playback.js';
 
 const MAX_FILMSTRIP_FRAMES = 24;
@@ -31,11 +36,78 @@ export interface FilmstripScheduleOptions {
   readonly mappingClip?: VideoClip;
 }
 
+export interface FilmstripVerifiedSource {
+  readonly identity: FilmstripSourceIdentity;
+  readonly verifiedPts: readonly number[];
+  readonly tileHeightPx?: number;
+  readonly overscan?: number;
+}
+
 export interface TimelineElementMediaSource extends Omit<
   FilmstripScheduleOptions,
   'pixelsPerSecond'
 > {
   readonly assetId: string;
+  /** Optional verified VFR/aspect source identity for 5B-02 aspect-aware clip-space tiles. */
+  readonly filmstripSource?: FilmstripVerifiedSource;
+}
+
+export interface ScheduledFilmstripTile {
+  readonly index: number;
+  readonly sourceTimeUs: number;
+  readonly leftPx?: number;
+  readonly widthPx?: number;
+  readonly ptsUs?: number;
+  readonly cacheKey?: string;
+}
+
+/**
+ * Schedules aspect-aware clip-space tiles via `planClipFilmstripTiles` when a verified
+ * filmstrip source identity & PTS table are present; otherwise falls back to the
+ * viewport-bounded strip scheduler so legacy/unverified clips remain functional.
+ */
+export function scheduleAspectAwareFilmstripTiles(
+  media: TimelineElementMediaSource & { readonly pixelsPerSecond: number },
+  widthPx: number,
+  viewportStartPx: number,
+  viewportEndPx: number,
+  borderPx = CLIP_BORDER_PX,
+): readonly ScheduledFilmstripTile[] {
+  const verified = media.filmstripSource;
+  if (verified !== undefined) {
+    const clip: VideoClip = media.mappingClip ?? {
+      id: media.assetId,
+      kind: 'video',
+      assetId: media.assetId,
+      startUs: 0,
+      durationUs: media.durationUs,
+      sourceInUs: media.sourceInUs,
+      ...(media.playbackRate === undefined ? {} : { playbackRate: media.playbackRate }),
+      ...(media.reversed === undefined ? {} : { reversed: media.reversed }),
+      ...(media.timeRemap === undefined ? {} : { timeRemap: media.timeRemap }),
+    };
+    const tiles: readonly ClipTile[] = planClipFilmstripTiles(
+      clip,
+      verified.identity,
+      verified.verifiedPts,
+      {
+        clipWidthPx: widthPx,
+        tileHeightPx: verified.tileHeightPx ?? 36,
+        viewportStartPx,
+        viewportEndPx,
+        overscan: verified.overscan ?? 2,
+      },
+    );
+    return tiles.map((tile) => ({
+      index: tile.index,
+      sourceTimeUs: tile.ptsUs,
+      leftPx: tile.leftPx,
+      widthPx: tile.widthPx,
+      ptsUs: tile.ptsUs,
+      cacheKey: tile.cacheKey,
+    }));
+  }
+  return scheduleVisibleFilmstripTiles(media, widthPx, viewportStartPx, viewportEndPx, borderPx);
 }
 
 /** Resolve a local output sample using the playback sampler, including nested occurrences. */

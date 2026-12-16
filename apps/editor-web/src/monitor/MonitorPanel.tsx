@@ -275,9 +275,33 @@ export function MonitorPanel({
       {editingScene && (
         <>
           <div className="monitor-scene-edit-toolbar">
-            <span title={sceneWorkspace.draft?.label}>{sceneWorkspace.draft?.label}</span>
-            <button type="button" ref={returnButtonRef} onClick={sceneWorkspace.returnToProgram}>
-              Return to Program
+            <span dir="auto" title={sceneWorkspace.draft?.label}>
+              {sceneWorkspace.draft?.label}
+            </span>
+            <button
+              type="button"
+              className="icon-button monitor-scene-return-btn"
+              ref={returnButtonRef}
+              aria-label="Return to Program"
+              title="Return to Program"
+              onClick={sceneWorkspace.returnToProgram}
+            >
+              <svg
+                aria-hidden="true"
+                focusable="false"
+                viewBox="0 0 16 16"
+                width="14"
+                height="14"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.5"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
+                <path d="M6.5 3.5 2 8l4.5 4.5" />
+                <path d="M2.5 8H14" />
+              </svg>
+              <span className="sr-only">Return to Program</span>
             </button>
           </div>
           <div

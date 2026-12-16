@@ -183,6 +183,48 @@ export class StereoMeterAccumulator {
     if (rightReading.overload) this.latchedOverloadR = true;
   }
 
+  /** Directly accumulate a pre-reduced audio-path block summary without truncating counts or clobbering mono state. */
+  pushSummary(summary: {
+    readonly peakLeft: number;
+    readonly peakRight: number;
+    readonly overloadCountLeft: number;
+    readonly overloadCountRight: number;
+    readonly channelCount: 1 | 2;
+  }): void {
+    this.available = true;
+    this.mono = summary.channelCount === 1;
+    const peakL = Number.isFinite(summary.peakLeft) ? Math.abs(summary.peakLeft) : 0;
+    const peakR = this.mono
+      ? peakL
+      : Number.isFinite(summary.peakRight)
+        ? Math.abs(summary.peakRight)
+        : 0;
+    const overL =
+      Number.isSafeInteger(summary.overloadCountLeft) && summary.overloadCountLeft > 0
+        ? summary.overloadCountLeft
+        : peakL >= 1
+          ? 1
+          : 0;
+    const overR = this.mono
+      ? overL
+      : Number.isSafeInteger(summary.overloadCountRight) && summary.overloadCountRight > 0
+        ? summary.overloadCountRight
+        : peakR >= 1
+          ? 1
+          : 0;
+    this.hasBlocks = true;
+    if (peakL > this.blockPeakL) this.blockPeakL = peakL;
+    if (peakR > this.blockPeakR) this.blockPeakR = peakR;
+    if (peakL > this.blockRmsL) this.blockRmsL = peakL;
+    if (peakR > this.blockRmsR) this.blockRmsR = peakR;
+    this.blockOverloadCountL += overL;
+    this.blockOverloadCountR += overR;
+    if (peakL > this.peakHoldL) this.peakHoldL = peakL;
+    if (peakR > this.peakHoldR) this.peakHoldR = peakR;
+    if (overL > 0) this.latchedOverloadL = true;
+    if (overR > 0) this.latchedOverloadR = true;
+  }
+
   markUnavailable(): void {
     this.available = false;
     this.blockPeakL = 0;
@@ -268,5 +310,203 @@ export class StereoMeterAccumulator {
     this.blockOverloadCountR = 0;
     this.hasBlocks = false;
     this.available = true;
+  }
+}
+
+/** Part05 sample-peak definition: no LUFS or inter-sample true-peak claim. */
+export type SamplePeakMeasurementMethod = 'sample-peak';
+
+/** Fixed-size pre-allocated audio-block summary sent from the audio processing path to the UI. */
+export interface AudioPathPeakBlockSummary {
+  readonly peakLeft: number;
+  readonly peakRight: number;
+  readonly overloadCountLeft: number;
+  readonly overloadCountRight: number;
+  readonly frameCount: number;
+  readonly channelCount: 1 | 2;
+  readonly limiterBypassed: boolean;
+}
+
+export interface AudioPathStereoMeterSnapshot extends StereoMeterSnapshot {
+  readonly measurementMethod: SamplePeakMeasurementMethod;
+  readonly claimsLufs: false;
+  readonly claimsTruePeak: false;
+  readonly suspended: boolean;
+  readonly limiterBypassed: boolean;
+  readonly accumulatedBlocks: number;
+  readonly accumulatedFrames: number;
+}
+
+/**
+ * Bounded audio-path stereo peak & overload latch accumulator (5D-02).
+ * Uses pre-allocated scratch buffers so scanning blocks never allocates per quantum,
+ * retains single-sample L/R impulses independently of UI paint frequency, and models
+ * explicit reset, suspended-window, limiter-bypass, and project-close latch lifecycles.
+ */
+export class AudioPathStereoMeter {
+  private readonly accumulator = new StereoMeterAccumulator();
+  private readonly scratchLeft: Float32Array;
+  private readonly scratchRight: Float32Array;
+  private readonly maxBlockFrames: number;
+  private suspended = false;
+  private limiterBypassed = false;
+  private closed = false;
+  private accumulatedBlocks = 0;
+  private accumulatedFrames = 0;
+
+  constructor(maxBlockFrames = 2048) {
+    if (!Number.isSafeInteger(maxBlockFrames) || maxBlockFrames <= 0) {
+      throw new RangeError('maxBlockFrames must be a positive integer');
+    }
+    this.maxBlockFrames = maxBlockFrames;
+    this.scratchLeft = new Float32Array(maxBlockFrames);
+    this.scratchRight = new Float32Array(maxBlockFrames);
+  }
+
+  /** Reusable scratch views for callers extracting time-domain samples without allocating. */
+  getScratchBuffers(length: number): {
+    readonly left: Float32Array;
+    readonly right: Float32Array;
+  } {
+    const clamped = Math.max(0, Math.min(length, this.maxBlockFrames));
+    return {
+      left: this.scratchLeft.subarray(0, clamped),
+      right: this.scratchRight.subarray(0, clamped),
+    };
+  }
+
+  /** Scan an audio-path block directly into the accumulator (chunks automatically if > maxBlockFrames). */
+  ingestBlock(
+    left: Float32Array | undefined,
+    right?: Float32Array | undefined,
+    options?: { readonly channelCount?: 1 | 2; readonly limiterBypassed?: boolean },
+  ): void {
+    if (this.closed) return;
+    if (options?.limiterBypassed !== undefined) {
+      this.limiterBypassed = options.limiterBypassed;
+    }
+    if (left === undefined && right === undefined) {
+      this.accumulator.markUnavailable();
+      return;
+    }
+    const len = left?.length ?? right?.length ?? 0;
+    const mono = options?.channelCount === 1 || right === undefined;
+    if (len <= this.maxBlockFrames) {
+      this.accumulator.pushBlock(left, right, { channelCount: mono ? 1 : 2 });
+    } else {
+      for (let offset = 0; offset < len; offset += this.maxBlockFrames) {
+        const end = Math.min(len, offset + this.maxBlockFrames);
+        const lSlice = left?.subarray(offset, end);
+        const rSlice = right?.subarray(offset, end);
+        this.accumulator.pushBlock(lSlice, rSlice, { channelCount: mono ? 1 : 2 });
+      }
+    }
+    this.accumulatedBlocks += 1;
+    this.accumulatedFrames += len;
+  }
+
+  /** Ingest a pre-reduced block summary emitted by AudioWorkletProcessor without extra PCM copies. */
+  ingestBlockSummary(summary: AudioPathPeakBlockSummary): void {
+    if (this.closed) return;
+    this.limiterBypassed = summary.limiterBypassed;
+    this.accumulator.pushSummary(summary);
+    this.accumulatedBlocks += 1;
+    this.accumulatedFrames += Math.max(0, summary.frameCount);
+  }
+
+  /** Drain inter-paint window maxima while keeping latched L/R overloads intact until explicit reset. */
+  drainWindow(): AudioPathStereoMeterSnapshot {
+    const base = this.accumulator.readAndFlushWindow();
+    const blocks = this.accumulatedBlocks;
+    const frames = this.accumulatedFrames;
+    this.accumulatedBlocks = 0;
+    this.accumulatedFrames = 0;
+    if (this.closed) {
+      return {
+        status: 'unavailable',
+        left: SILENT_CHANNEL,
+        right: SILENT_CHANNEL,
+        peakHoldLeft: 0,
+        peakHoldRight: 0,
+        latchedOverloadLeft: false,
+        latchedOverloadRight: false,
+        isAudible: false,
+        measurementMethod: 'sample-peak',
+        claimsLufs: false,
+        claimsTruePeak: false,
+        suspended: false,
+        limiterBypassed: this.limiterBypassed,
+        accumulatedBlocks: 0,
+        accumulatedFrames: 0,
+      };
+    }
+    if (this.suspended) {
+      // Suspended window: transient bars report silent while latched overloads & peak holds remain preserved.
+      return {
+        status: 'silent',
+        left: SILENT_CHANNEL,
+        right: SILENT_CHANNEL,
+        peakHoldLeft: base.peakHoldLeft,
+        peakHoldRight: base.peakHoldRight,
+        latchedOverloadLeft: base.latchedOverloadLeft,
+        latchedOverloadRight: base.latchedOverloadRight,
+        isAudible: false,
+        measurementMethod: 'sample-peak',
+        claimsLufs: false,
+        claimsTruePeak: false,
+        suspended: true,
+        limiterBypassed: this.limiterBypassed,
+        accumulatedBlocks: blocks,
+        accumulatedFrames: frames,
+      };
+    }
+    return {
+      ...base,
+      measurementMethod: 'sample-peak',
+      claimsLufs: false,
+      claimsTruePeak: false,
+      suspended: false,
+      limiterBypassed: this.limiterBypassed,
+      accumulatedBlocks: blocks,
+      accumulatedFrames: frames,
+    };
+  }
+
+  /** Explicit user latch reset (clears latched L/R overload & peak hold). */
+  resetOverload(): void {
+    this.accumulator.resetOverload();
+  }
+
+  /** Explicit transport/seek reset (clears transient block window & latches). */
+  reset(): void {
+    this.closed = false;
+    this.suspended = false;
+    this.accumulatedBlocks = 0;
+    this.accumulatedFrames = 0;
+    this.accumulator.reset();
+  }
+
+  /** Window or AudioContext suspended: freeze transient readout without discarding latched overloads. */
+  onSuspendedWindow(): void {
+    this.suspended = true;
+  }
+
+  /** Window or AudioContext resumed: resume reporting live accumulated blocks. */
+  onResumedWindow(): void {
+    this.suspended = false;
+  }
+
+  /** Limiter bypass toggle preserves real latched overloads and updates post-master state. */
+  onLimiterBypassChanged(bypassed: boolean): void {
+    this.limiterBypassed = bypassed;
+  }
+
+  /** Project close: clear all peaks, latches, and prevent any late block from resurrecting state. */
+  onProjectClose(): void {
+    this.accumulator.reset();
+    this.accumulatedBlocks = 0;
+    this.accumulatedFrames = 0;
+    this.suspended = false;
+    this.closed = true;
   }
 }

@@ -5,6 +5,7 @@
  */
 
 import { frameIndexAtUs, frameStartUs, type Rational } from '@joy-media/project-schema';
+import { normalizeRationalFrameRate } from '../rational-keyframe-time.js';
 
 /** Frame rate used when a composition declares none (the editor default). */
 export const MONITOR_DEFAULT_FPS = 30;
@@ -36,13 +37,10 @@ function nominalFrames(fps: number): number {
 
 /** `hh:mm:ss:ff` for the frame that contains `us`. */
 export function formatMonitorTimecode(us: number, rate: Rational | number): string {
-  const nominal = nominalFrames(typeof rate === 'number' ? rate : rate.num / rate.den);
-  const timeUs = Math.max(0, us);
-  // The missing-media export prompt still supplies a numeric FPS for its clip labels.
-  const frames =
-    typeof rate === 'number'
-      ? Math.round((timeUs * rate) / 1_000_000)
-      : frameIndexAtUs(timeUs, rate);
+  const rational = normalizeRationalFrameRate(rate);
+  const nominal = nominalFrames(rational.num / rational.den);
+  const timeUs = Math.max(0, Math.floor(us));
+  const frames = frameIndexAtUs(timeUs, rational);
   const frame = frames % nominal;
   const totalSeconds = Math.floor(frames / nominal);
   const hours = Math.floor(totalSeconds / 3600);

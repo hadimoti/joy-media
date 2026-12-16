@@ -1,6 +1,7 @@
 import type { FeatureToolId } from './feature-architecture.js';
 import type {
   JoyAgentRunTargetSurface,
+  JoyAgentScopedEntityKind,
   JoyAgentTargetDiagnosticCode,
 } from './joy-agent/run-events.js';
 import type { PanelId } from './workspace.js';
@@ -168,4 +169,45 @@ export function verifyResolvedTargetGeometry(
       height: candidate.height,
     },
   };
+}
+
+function escapeAttributeValue(value: string): string {
+  return value.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+}
+
+/**
+ * 6E-01: Scoped entity selector contract.
+ *
+ * - Clips bind strictly through the actual `data-clip-id` contract.
+ * - Track lanes and track headers are queried through disjoint selectors so
+ *   repeated `data-track-id` values in headers and lanes can never collide.
+ */
+export function resolveScopedEntitySelectors(entity: {
+  readonly kind: JoyAgentScopedEntityKind;
+  readonly id: string;
+}): readonly string[] {
+  const escaped = escapeAttributeValue(entity.id);
+  switch (entity.kind) {
+    case 'clip':
+      return [`[data-clip-id="${escaped}"]`];
+    case 'track-lane':
+      return [
+        `.timeline-track-lane[data-track-id="${escaped}"]`,
+        `[data-track-lane-id="${escaped}"]`,
+        `[data-timeline-lane="true"][data-track-id="${escaped}"]`,
+      ];
+    case 'track-header':
+      return [
+        `.timeline-track-header[data-track-id="${escaped}"]`,
+        `[data-track-header-id="${escaped}"]`,
+      ];
+    case 'section':
+      return [`[data-section-id="${escaped}"]`, `[data-agent-section="${escaped}"]`];
+    case 'asset':
+      return [`[data-asset-id="${escaped}"]`];
+    case 'control':
+      return [`[data-control-id="${escaped}"]`];
+    case 'node':
+      return [`[data-node-id="${escaped}"]`];
+  }
 }

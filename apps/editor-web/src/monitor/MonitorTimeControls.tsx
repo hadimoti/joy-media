@@ -38,6 +38,7 @@ function LevelMeter({ read }: { readonly read: () => AnalyserNode | null }) {
   const [clipping, setClipping] = useState(false);
   useEffect(() => {
     let holdUntil = 0;
+    let scratch: Float32Array<ArrayBuffer> | undefined;
     const timer = window.setInterval(() => {
       const analyser = read();
       const now = performance.now();
@@ -46,9 +47,11 @@ function LevelMeter({ read }: { readonly read: () => AnalyserNode | null }) {
         setClipping(false);
         return;
       }
-      const samples = new Float32Array(analyser.fftSize);
-      analyser.getFloatTimeDomainData(samples);
-      const reading = computeMeter(samples);
+      if (scratch === undefined || scratch.length !== analyser.fftSize) {
+        scratch = new Float32Array(new ArrayBuffer(analyser.fftSize * 4));
+      }
+      analyser.getFloatTimeDomainData(scratch);
+      const reading = computeMeter(scratch);
       holdUntil = clipHoldUntil(holdUntil, reading.clipping, now);
       setFill(meterFill(reading.peakDb));
       setClipping(isClipHeld(holdUntil, now));
@@ -157,7 +160,7 @@ export function MonitorTimeControls() {
             <path d="m6 4 8 6-8 6M16 4v12" />
           </MonitorIcon>
         </button>
-        <span className="monitor-time-speed" aria-live="polite">
+        <span className="monitor-time-speed" aria-live="polite" hidden={speed === ''}>
           {speed}
         </span>
       </div>
@@ -184,8 +187,10 @@ export function MonitorTimeControls() {
             <path d="M14 3v14M14 3H7M14 17H7" />
           </MonitorIcon>
         </button>
-        <span className="monitor-time-marks" title="In and out points">
-          {inText} {outText}
+        <span className="monitor-time-marks" title="In and out points" dir="ltr">
+          <bdi>
+            {inText} {outText}
+          </bdi>
         </span>
         <button
           type="button"

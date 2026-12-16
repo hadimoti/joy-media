@@ -734,6 +734,9 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
       // A key saved again makes the profile usable again, without waiting for a restart.
       clearElectronSecretRevocation(deps.localDatabase, secretHandleId);
       deps.localDatabase.clearProfileCredentialUnavailable(id);
+      if (existing !== undefined && (rebinds || existing.baseUrl !== profile.baseUrl || existing.modelId !== profile.modelId)) {
+        agentRequests.retireAccount(id);
+      }
       const versionOf = (handleId: string): string => deps.localDatabase.secretVersion(handleId);
       return { ok: true, data: listedProfile(profile, isBound(profile, versionOf)) };
     },
@@ -804,6 +807,7 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
       deps.localDatabase.deleteProviderProfile(id);
       // A slot that named the profile is left without one, so it cannot run until the owner picks another.
       clearAgentSlotsForProfile(deps.localDatabase, id);
+      agentRequests.retireAccount(id);
       return { ok: true };
     },
     'desktop.provider-profile.sign-in-cancel': async (payload): Promise<IpcResult> => {
@@ -871,6 +875,7 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
         deps.localDatabase.deleteProviderProfile(id);
         // A slot that named the profile is left without one, so it cannot run until the owner picks another.
         clearAgentSlotsForProfile(deps.localDatabase, id);
+        agentRequests.retireAccount(id);
         return { ok: true };
       }
 
@@ -976,17 +981,28 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
       const target = agentTarget(request);
       if (!target.ok) return { ok: false, error: target.error };
       const { requestId } = request;
-      // Every call is scoped to its originating page and has an id the renderer can cancel.
-      const controller = agentRequests.begin(requestId, { page: context.agentPage });
-      if (controller === undefined) {
+      // Register the main-owned attempt generation before any asynchronous work (6A-06).
+      const attempt = agentRequests.beginAttempt(requestId, {
+        page: context.agentPage,
+        profileId: target.value.profileId,
+      });
+      if (attempt === undefined) {
         return { ok: false, error: 'That agent request id is already in use' };
       }
+      const { controller } = attempt;
       try {
         // A refusal is data, not a handler error, so the renderer keeps the broker's code.
         const result = await deps.providerBroker.complete({
           ...target.value,
           signal: controller.signal,
+          isCurrentAttempt: attempt.isCurrent,
         });
+        if (!attempt.isCurrent()) {
+          return {
+            ok: true,
+            data: { ok: false, code: 'CANCELLED', message: 'The request was cancelled.' },
+          };
+        }
         return {
           ok: true,
           data: result.ok
@@ -1010,12 +1026,14 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
       if (activeAgentStreams.size >= 8)
         return { ok: false, error: 'Too many active agent streams' };
       const { version, type: _type, seq: _seq, ...identity } = command;
-      const controller = agentRequests.begin(command.requestId, {
+      const attempt = agentRequests.beginAttempt(command.requestId, {
         page: delivery.page,
         attempt: agentStreamAttemptKey(identity),
+        profileId: target.value.profileId,
       });
-      if (controller === undefined)
+      if (attempt === undefined)
         return { ok: false, error: 'That agent request id is already in use' };
+      const { controller } = attempt;
       activeAgentStreams.add(controller);
       let seq = 0;
       let accepted = false;
@@ -1026,19 +1044,20 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
         const result = await deps.providerBroker.complete({
           ...target.value,
           signal: controller.signal,
+          isCurrentAttempt: attempt.isCurrent,
           stream: {
             identity,
             accept(capability) {
-              if (accepted || controller.signal.aborted) return;
+              if (accepted || !attempt.isCurrent()) return;
               accepted = true;
               emit({ type: 'accepted', capability });
             },
             part(event) {
-              if (accepted && !controller.signal.aborted)
+              if (accepted && attempt.isCurrent())
                 emit({ type: 'part', partId: event.partId, kind: event.kind, text: event.text });
             },
             usage(event) {
-              if (!accepted || controller.signal.aborted) return;
+              if (!accepted || !attempt.isCurrent()) return;
               if (event.accuracy === 'unknown') {
                 emit({ type: 'usage', accuracy: 'unknown' });
               } else {
@@ -1053,7 +1072,7 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
             },
           },
         });
-        if (controller.signal.aborted) {
+        if (!attempt.isCurrent()) {
           emit({ type: 'terminal', status: 'cancelled' });
           return {
             ok: true,

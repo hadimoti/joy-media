@@ -7,7 +7,34 @@
  * head store provides durable replay. Desktop and CLI integration remain separate.
  */
 export const PACKAGE_NAME = '@joy-media/commands' as const;
-export { prepareSavedSpeedCurve } from './saved-speed-curve.js';
+export {
+  prepareSavedSpeedCurve,
+  previewSavedSpeedCurve,
+  type SavedSpeedCurveMode,
+  type SavedSpeedCurvePreview,
+  type SavedSpeedCurvePreviewResult,
+  type SavedSpeedCurveRefusalCode,
+} from './saved-speed-curve.js';
+export {
+  applyRetimeCompanionReconciliation,
+  planRetimeCompanionReconciliation,
+  undoRetimeCompanionReconciliation,
+  type CompanionKeyframeTimeDomain,
+  type RetimeCompanionApplyResult,
+  type RetimeCompanionAudioFades,
+  type RetimeCompanionBundle,
+  type RetimeCompanionInverse,
+  type RetimeCompanionKeyframe,
+  type RetimeCompanionNestedOccurrence,
+  type RetimeCompanionObjectRange,
+  type RetimeCompanionPlanRefusal,
+  type RetimeCompanionPlanResult,
+  type RetimeCompanionPlanSuccess,
+  type RetimeCompanionRefusalCode,
+  type RetimeCompanionState,
+  type RetimeCompanionTranscriptLink,
+  type UnsupportedRetimeCompanion,
+} from './retime-companion-reconciliation.js';
 export { projectSlipClip } from './slip-clip-projection.js';
 export {
   createLinkedRetimeExecutor,

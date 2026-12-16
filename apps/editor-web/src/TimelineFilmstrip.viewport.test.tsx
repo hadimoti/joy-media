@@ -218,3 +218,90 @@ it('invalidates filmstrip placement on curve-only edits while reusing cached sou
     vi.unstubAllGlobals();
   }
 });
+
+it('5B-02: renders aspect-aware clip-space tiles with VFR PTS and rotation/crop/stream cache identity', async () => {
+  clearTimelineMediaCaches();
+  decoder.calls.length = 0;
+  let notify!: IntersectionObserverCallback;
+  vi.stubGlobal(
+    'IntersectionObserver',
+    class {
+      constructor(callback: IntersectionObserverCallback) {
+        notify = callback;
+      }
+      observe() {}
+      disconnect() {}
+    },
+  );
+  const rect = (width: number) => ({
+    x: 0,
+    y: 0,
+    left: 0,
+    right: width,
+    top: 0,
+    bottom: 36,
+    width,
+    height: 36,
+    toJSON: () => ({}),
+  });
+  vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(() => rect(150));
+  const host = document.createElement('div');
+  host.className = 'viewport';
+  host.style.overflowX = 'auto';
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  const scope = new TimelineMediaCacheScope();
+
+  try {
+    await act(async () =>
+      root.render(
+        <TimelineElementMedia
+          kind="video"
+          widthPx={150}
+          pixelsPerSecond={30}
+          media={{
+            assetId: 'vfr-asset',
+            sourceInUs: 0,
+            durationUs: 5_000_000,
+            filmstripSource: {
+              identity: {
+                sha256: 'cc'.repeat(32),
+                bytes: 512_000,
+                streamIndex: 2,
+                width: 1920,
+                height: 1080,
+                rotation: 0,
+                crop: { x: 0, y: 0, width: 1920, height: 1080 },
+                durationUs: 10_000_000,
+              },
+              verifiedPts: [0, 33_334, 800_000, 1_900_000, 3_100_000, 4_200_000, 4_950_000],
+              tileHeightPx: 36,
+              overscan: 0,
+            },
+          }}
+          cacheScope={scope}
+          loadAssetBlob={async () => new Blob(['vfr-video'])}
+        />,
+      ),
+    );
+    await act(async () => {
+      notify([{ isIntersecting: true } as IntersectionObserverEntry], {} as IntersectionObserver);
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    const cells = [...host.querySelectorAll<HTMLElement>('.timeline-clip-cell')];
+    // 36 * 16/9 = 64px per tile -> 150px fits 3 tiles (64, 64, 22 clipped last tile).
+    expect(cells).toHaveLength(3);
+    expect(parseFloat(cells[0]!.style.left)).toBeCloseTo(0);
+    expect(parseFloat(cells[0]!.style.width)).toBeCloseTo(64);
+    expect(parseFloat(cells[2]!.style.left)).toBeCloseTo(128);
+    expect(parseFloat(cells[2]!.style.width)).toBeCloseTo(22);
+    expect(cells.every((cell) => cell.dataset.ptsUs !== undefined)).toBe(true);
+    expect(cells.every((cell) => cell.dataset.cacheKey?.includes('2'))).toBe(true);
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+    clearTimelineMediaCaches();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  }
+});

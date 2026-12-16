@@ -34,6 +34,13 @@ export {
   listJoyOperationSurfaces,
   listJoyPreparedCliOperations,
 } from './editor-operation-descriptor.js';
+export {
+  SPEED_CURVE_TOOL_CONTRACTS,
+  previewSpeedCurveOperation,
+  type SpeedCurveAdapterKind,
+  type SpeedCurveAdapterPreviewResult,
+  type SpeedCurveOperationContract,
+} from './speed-curve-tools.js';
 export type {
   JoyDesktopPreparedRoute,
   JoyEditorOperationDescriptor,

@@ -48,16 +48,50 @@ export { measurePeak, detectClipping, measureLoudness, detectSilence } from './a
 
 export type {
   AudioMeter,
+  AudioPathPeakBlockSummary,
+  AudioPathStereoMeterSnapshot,
   ChannelMeterReading,
+  SamplePeakMeasurementMethod,
   StereoMeterSnapshot,
   StereoMeterStatus,
 } from './meter.js';
 export {
+  AudioPathStereoMeter,
   NEAR_FULL_SCALE_LINEAR,
   StereoMeterAccumulator,
   computeMeter,
   measureStereoBlock,
 } from './meter.js';
+export type {
+  AudioAudibilityCandidate,
+  AudioAudibilityDecision,
+  AudioAudibilityMatrixResult,
+  AudioInaudibilityReason,
+  AudioSourceFamily,
+} from './audibility-eligibility.js';
+export { evaluateAudioAudibilityMatrix } from './audibility-eligibility.js';
+export type {
+  RetimeAudioBindingClass,
+  RetimeAudioCoverageState,
+  RetimeSourceBindingDecision,
+  RetimeSourceBindingPolicyEntry,
+  RetimeSourceBindingRequest,
+} from './retime-source-binding.js';
+export {
+  RETIME_AUDIO_SOURCE_BINDING_MATRIX,
+  evaluateRetimeSourceBinding,
+} from './retime-source-binding.js';
+export type {
+  EncoderStageTransformDeclaration,
+  PreparedRetimeContract,
+  RetimeEncoderAdapterKind,
+  RetimePcmPipelineRequest,
+  RetimedEncoderPcmPayload,
+} from './retime-pcm-pipeline.js';
+export {
+  assertSingleRetimeStage,
+  produceRetimedPcmForEncoder,
+} from './retime-pcm-pipeline.js';
 export type {
   QualifiedRetimeAudioMode,
   QualifiedRetimePcmRequest,
