@@ -104,3 +104,4 @@ export {
   type PrivateProviderPart,
   type AdmittedTool,
 } from './private-tool-assembly.js';
+export * from './pause-protocol.js';

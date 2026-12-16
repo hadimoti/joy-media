@@ -23,6 +23,10 @@
       "types": "./dist/parts.d.ts",
       "default": "./dist/parts.js"
     },
+    "./pause-protocol": {
+      "types": "./dist/pause-protocol.d.ts",
+      "default": "./dist/pause-protocol.js"
+    },
     "./node": {
       "types": "./dist/process-tree.d.ts",
       "default": "./dist/process-tree.js"
