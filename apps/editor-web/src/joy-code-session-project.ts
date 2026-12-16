@@ -170,6 +170,14 @@ export function appendJoyCodeSessionPublicEvents(
   if (isJoyCodeProjectSessionContract(next, record.projectId)) return next;
 }
 
+/** Count of oldest public history messages trimmed to stay within the bounded page budget. */
+export function getJoyCodePublicHistoryEvictedCount(
+  history: JoyCodeProjectSession['publicHistory'],
+): number {
+  const evicted = history?.evictedMessageCount;
+  return typeof evicted === 'number' && Number.isSafeInteger(evicted) && evicted > 0 ? evicted : 0;
+}
+
 /** Display text in the original conversation without exposing approval or tool identities. */
 export function displayJoyCodeSessionMessages(
   restored: JoyCodePublicSession | undefined,

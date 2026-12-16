@@ -6,10 +6,12 @@ import {
 } from './joy-code-conversation.js';
 import {
   activateJoyCodeProjectSession,
+  appendJoyCodeSessionPublicEvents,
   archiveJoyCodeProjectSession,
   createJoyCodeProjectSession,
   createJoyCodeSessionProject,
   deleteJoyCodeProjectSession,
+  getJoyCodePublicHistoryEvictedCount,
   joyCodeLocalSessionIndexKey,
   loadJoyCodeLocalSessionProject,
   renameJoyCodeProjectSession,
@@ -18,6 +20,7 @@ import {
   updateJoyCodeSessionConversation,
   updateJoyCodeSessionDraft,
 } from './joy-code-session-project.js';
+import { parseJoyCodePublicEvent } from '@joy-media/joy-agent-engine/parts';
 
 function memoryStorage(initial: Record<string, string> = {}) {
   const entries = new Map(Object.entries(initial));
@@ -204,5 +207,57 @@ describe('Browser project session fallback', () => {
     expect(contract.sessions.map((session) => session.id)).toEqual(['session-a']);
     expect(contract.events.every((event) => event.sessionId === 'session-a')).toBe(true);
     expect(contract.activeSessionId).toBe('session-a');
+  });
+
+  it('surfaces evictedMessageCount after public history folds past the 24-message cap', () => {
+    const projectId = 'project-evict';
+    const sessionId = 'session-evict';
+    const at = '2026-12-15T00:00:00.000Z';
+    let contract = createJoyCodeSessionProject(projectId, sessionId, at);
+    expect(getJoyCodePublicHistoryEvictedCount(contract.sessions[0]?.publicHistory)).toBe(0);
+
+    for (let turn = 0; turn < 27; turn++) {
+      const scope = {
+        version: 1,
+        projectId,
+        sessionId,
+        runId: `run-${turn}`,
+        attemptId: `attempt-${turn}`,
+      };
+      const next = appendJoyCodeSessionPublicEvents(
+        contract,
+        [
+          parseJoyCodePublicEvent(
+            JSON.stringify({
+              ...scope,
+              type: 'start',
+              sequence: 0,
+              messageId: `reply-${turn}`,
+              at,
+            }),
+          ),
+          parseJoyCodePublicEvent(
+            JSON.stringify({
+              ...scope,
+              type: 'part',
+              sequence: 1,
+              part: { version: 1, kind: 'text', text: `Reply ${turn}` },
+            }),
+          ),
+          parseJoyCodePublicEvent(
+            JSON.stringify({
+              ...scope,
+              type: 'terminal',
+              sequence: 2,
+              status: 'completed',
+            }),
+          ),
+        ],
+        at,
+      );
+      expect(next).toBeDefined();
+      contract = next!;
+    }
+    expect(getJoyCodePublicHistoryEvictedCount(contract.sessions[0]?.publicHistory)).toBe(3);
   });
 });

@@ -1450,4 +1450,89 @@ describe('AgentPanel project sessions', () => {
       container!.querySelector('.joy-code-composer')?.getAttribute('data-project-revision'),
     ).toBe(session.projectRevisionId);
   });
+
+  it('surfaces public history eviction retention notice and explicit 256-receipt cap notice', async () => {
+    const storage = memoryStorage();
+    const projectId = buildReferenceSpikeProject().id;
+    const sessionId = 'session-cap-ui';
+    const at = '2026-12-15T00:00:00.000Z';
+    const base = createJoyCodeSessionProject(projectId, sessionId, at);
+    const withEvicted = {
+      ...base,
+      sessions: base.sessions.map((entry) => ({
+        ...entry,
+        publicHistory: {
+          version: 1 as const,
+          checkpoint: {
+            version: 1 as const,
+            projectId,
+            sessionId,
+            messages: [
+              {
+                version: 1 as const,
+                id: 'reply-kept',
+                role: 'assistant' as const,
+                createdAt: at,
+                parts: [{ version: 1 as const, kind: 'text' as const, text: 'Kept reply' }],
+                attempt: {
+                  runId: 'run-kept',
+                  attemptId: 'attempt-kept',
+                  lastSequence: 2,
+                  status: 'completed' as const,
+                },
+              },
+            ],
+          },
+          events: [],
+          evictedMessageCount: 3,
+        },
+      })),
+    };
+    const commitProject = vi.fn(async () => ({
+      schemaVersion: 1,
+      status: 'unavailable',
+      code: 'RECEIPT_LIMIT_REACHED',
+    }));
+    const host: JoyCodeProjectSessionNativeHost = {
+      browserProjectId: projectId,
+      catalogProjectId: projectId,
+      async readProject() {
+        return {
+          schemaVersion: 1,
+          status: 'ready',
+          projectId,
+          projectRevision: 'head-1',
+          indexRevision: 'index-256',
+          record: withEvicted,
+        };
+      },
+      async inspectCorruption() {
+        throw new Error('not used');
+      },
+      async recoverProject() {
+        throw new Error('not used');
+      },
+      commitProject,
+    };
+    mount(storage, async () => host);
+    await act(async () => Promise.resolve());
+    await act(async () => Promise.resolve());
+
+    expect(container?.querySelector('.joy-code-session-retention-notice')?.textContent).toContain(
+      '3 older messages were trimmed from saved history to stay within the storage limit.',
+    );
+
+    const create = [...container!.querySelectorAll('button')].find(
+      (item) => item.getAttribute('aria-label') === 'New session',
+    )!;
+    await act(async () => {
+      create.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(commitProject).toHaveBeenCalledTimes(1);
+    expect(container?.querySelector('.joy-code-session-notice')?.textContent).toContain(
+      '256-receipt project limit',
+    );
+  });
 });

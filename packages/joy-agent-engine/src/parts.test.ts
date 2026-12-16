@@ -336,4 +336,128 @@ describe('public Joy Code reducer', () => {
     expect(reduceJoyCodePublicSession(capped, reply(257, short)).status).toBe('limit');
     expect(reduceJoyCodePublicSession(capped, terminal(257, 'completed')).status).toBe('applied');
   });
+
+  it('tracks cumulative evictedMessageCount on >8 event, >24 message, and >32KB folds while omitting it at zero', () => {
+    // >8 events with <=24 messages and <=32KB folds without evicting: evictedMessageCount omitted.
+    let zeroEviction: JoyCodePublicHistory | undefined;
+    for (let turn = 0; turn < 3; turn++) {
+      const attemptScope = { runId: `zero-run-${turn}`, attemptId: `zero-attempt-${turn}` };
+      zeroEviction = appendJoyCodePublicHistory(zeroEviction, [
+        readEvent({
+          ...attemptScope,
+          type: 'start',
+          sequence: 0,
+          messageId: `zero-reply-${turn}`,
+          at,
+        }),
+        readEvent({
+          ...attemptScope,
+          type: 'part',
+          sequence: 1,
+          part: { version: 1, kind: 'text', text: `short-${turn}` },
+        }),
+        readEvent({ ...attemptScope, type: 'terminal', sequence: 2, status: 'completed' }),
+      ]);
+    }
+    expect(zeroEviction).toBeDefined();
+    expect(zeroEviction?.events).toHaveLength(0);
+    expect(zeroEviction?.checkpoint.messages).toHaveLength(3);
+    expect(zeroEviction?.evictedMessageCount).toBeUndefined();
+    expect(Object.keys(zeroEviction!)).toEqual(['version', 'checkpoint', 'events']);
+    expect(
+      readJoyCodePublicHistory(zeroEviction, scope.projectId, scope.sessionId)?.messages,
+    ).toHaveLength(3);
+
+    // >24 messages: 30 messages total -> 6 oldest evicted cumulatively.
+    let byCount: JoyCodePublicHistory | undefined;
+    for (let turn = 0; turn < 30; turn++) {
+      const attemptScope = { runId: `count-run-${turn}`, attemptId: `count-attempt-${turn}` };
+      byCount = appendJoyCodePublicHistory(byCount, [
+        readEvent({
+          ...attemptScope,
+          type: 'start',
+          sequence: 0,
+          messageId: `count-reply-${turn}`,
+          at,
+        }),
+        readEvent({
+          ...attemptScope,
+          type: 'part',
+          sequence: 1,
+          part: { version: 1, kind: 'text', text: `msg-${turn}` },
+        }),
+        readEvent({ ...attemptScope, type: 'terminal', sequence: 2, status: 'completed' }),
+      ]);
+    }
+    expect(byCount?.evictedMessageCount).toBe(6);
+    expect(byCount?.checkpoint.messages).toHaveLength(24);
+    expect(
+      readJoyCodePublicHistory(byCount, scope.projectId, scope.sessionId)?.messages.map(
+        (m) => m.id,
+      ),
+    ).toEqual(Array.from({ length: 24 }, (_, idx) => `count-reply-${idx + 6}`));
+
+    // Subsequent fold increments evictedMessageCount cumulatively.
+    const nextScope = { runId: 'count-run-30', attemptId: 'count-attempt-30' };
+    const afterOneMore = appendJoyCodePublicHistory(byCount, [
+      readEvent({ ...nextScope, type: 'start', sequence: 0, messageId: 'count-reply-30', at }),
+      readEvent({
+        ...nextScope,
+        type: 'part',
+        sequence: 1,
+        part: { version: 1, kind: 'text', text: 'msg-30' },
+      }),
+      readEvent({ ...nextScope, type: 'terminal', sequence: 2, status: 'completed' }),
+    ]);
+    expect(afterOneMore?.evictedMessageCount).toBe(7);
+    expect(
+      readJoyCodePublicHistory(afterOneMore, scope.projectId, scope.sessionId)?.messages.at(-1)?.id,
+    ).toBe('count-reply-30');
+
+    // >32KB byte budget trim: each message ~8KB, 6 messages (~48KB) must trim oldest to fit <=32KB.
+    let byBytes: JoyCodePublicHistory | undefined;
+    for (let turn = 0; turn < 6; turn++) {
+      const attemptScope = { runId: `byte-run-${turn}`, attemptId: `byte-attempt-${turn}` };
+      byBytes = appendJoyCodePublicHistory(byBytes, [
+        readEvent({
+          ...attemptScope,
+          type: 'start',
+          sequence: 0,
+          messageId: `byte-reply-${turn}`,
+          at,
+        }),
+        readEvent({
+          ...attemptScope,
+          type: 'part',
+          sequence: 1,
+          part: { version: 1, kind: 'text', text: `b${turn}-` + 'x'.repeat(8000) },
+        }),
+        readEvent({ ...attemptScope, type: 'terminal', sequence: 2, status: 'completed' }),
+      ]);
+    }
+    expect(byBytes).toBeDefined();
+    expect(new TextEncoder().encode(JSON.stringify(byBytes)).byteLength).toBeLessThanOrEqual(
+      32 * 1024,
+    );
+    const remainingBytesMessages = byBytes!.checkpoint.messages.length;
+    expect(remainingBytesMessages).toBeLessThan(6);
+    expect(byBytes!.evictedMessageCount).toBe(6 - remainingBytesMessages);
+    expect(readJoyCodePublicHistory(byBytes, scope.projectId, scope.sessionId)).toBeDefined();
+
+    // readJoyCodePublicHistory rejects invalid evictedMessageCount values.
+    expect(
+      readJoyCodePublicHistory(
+        { ...byBytes, evictedMessageCount: -1 },
+        scope.projectId,
+        scope.sessionId,
+      ),
+    ).toBeUndefined();
+    expect(
+      readJoyCodePublicHistory(
+        { ...byBytes, evictedMessageCount: 1.5 },
+        scope.projectId,
+        scope.sessionId,
+      ),
+    ).toBeUndefined();
+  });
 });

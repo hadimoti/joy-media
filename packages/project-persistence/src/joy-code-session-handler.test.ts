@@ -1143,4 +1143,59 @@ describe('Joy Code native session handlers', () => {
       store.close();
     }
   });
+
+  it('surfaces explicit RECEIPT_LIMIT_REACHED at the 256-receipt cap without dropping prior receipts', () => {
+    const store = new SqliteJoyCodeSessionStore(':memory:');
+    const handlers = createJoyCodeSessionNativeHandlers(store);
+    try {
+      let expectedRevision: string | null = null;
+      for (let index = 0; index < 256; index++) {
+        const revision = `opaque:revision-${index + 1}`;
+        const committed = handlers.commit({
+          schemaVersion: 1,
+          projectId: 'project-cap',
+          sessionId: 'session-cap',
+          operationId: `operation-${index + 1}`,
+          expectedRevision,
+          revision,
+          record: record('project-cap', 'session-cap'),
+        });
+        expect(committed).toEqual({ schemaVersion: 1, status: 'committed', revision });
+        expectedRevision = revision;
+      }
+
+      const capped = handlers.commit({
+        schemaVersion: 1,
+        projectId: 'project-cap',
+        sessionId: 'session-cap',
+        operationId: 'operation-257',
+        expectedRevision,
+        revision: 'opaque:revision-257',
+        record: record('project-cap', 'session-cap'),
+      });
+      expect(capped).toEqual({
+        schemaVersion: 1,
+        status: 'unavailable',
+        code: 'RECEIPT_LIMIT_REACHED',
+      });
+
+      // Prior receipt replay and latest stored record remain intact.
+      expect(
+        handlers.commit({
+          schemaVersion: 1,
+          projectId: 'project-cap',
+          sessionId: 'session-cap',
+          operationId: 'operation-1',
+          expectedRevision: null,
+          revision: 'opaque:revision-1',
+          record: record('project-cap', 'session-cap'),
+        }),
+      ).toEqual({ schemaVersion: 1, status: 'replayed', revision: 'opaque:revision-1' });
+      expect(
+        handlers.read({ schemaVersion: 1, projectId: 'project-cap', sessionId: 'session-cap' }),
+      ).toMatchObject({ status: 'ready', revision: 'opaque:revision-256' });
+    } finally {
+      store.close();
+    }
+  });
 });

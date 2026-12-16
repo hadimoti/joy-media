@@ -2,7 +2,10 @@ import {
   isJoyCodeProjectSessionContract,
   validateJoyCodeProjectSessionRecord,
 } from '@joy-media/project-persistence';
-import type { SqliteJoyCodeSessionStore } from '@joy-media/project-persistence/desktop';
+import {
+  isJoyCodeSessionReceiptLimit,
+  type SqliteJoyCodeSessionStore,
+} from '@joy-media/project-persistence/desktop';
 import type { IpcResult } from '../main/ipc-handlers.js';
 
 export const joyCodeProjectSessionHandlers = {
@@ -191,7 +194,12 @@ function joyCodeProjectSessionCommit(
         indexRevision: result.revision,
       },
     };
-  } catch {
+  } catch (error) {
+    if (isJoyCodeSessionReceiptLimit(error))
+      return {
+        ok: true,
+        data: { schemaVersion: 1, status: 'unavailable', code: 'RECEIPT_LIMIT_REACHED' },
+      };
     return {
       ok: true,
       data: { schemaVersion: 1, status: 'unavailable', code: 'STORAGE_UNAVAILABLE' },
@@ -298,7 +306,12 @@ function joyCodeProjectSessionRecover(
         },
       };
     return { ok: true, data: { schemaVersion: 1, ...result } };
-  } catch {
+  } catch (error) {
+    if (isJoyCodeSessionReceiptLimit(error))
+      return {
+        ok: true,
+        data: { schemaVersion: 1, status: 'unavailable', code: 'RECEIPT_LIMIT_REACHED' },
+      };
     return {
       ok: true,
       data: { schemaVersion: 1, status: 'unavailable', code: 'STORAGE_UNAVAILABLE' },

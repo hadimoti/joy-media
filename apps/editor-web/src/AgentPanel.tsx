@@ -62,6 +62,7 @@ import {
   restoreJoyCodeProjectSession,
   saveJoyCodeLocalSessionProject,
   updateJoyCodeSessionConversation,
+  getJoyCodePublicHistoryEvictedCount,
   updateJoyCodeSessionDraft,
 } from './joy-code-session-project.js';
 import { createJoyCodePublicRun } from './joy-code-public-run.js';
@@ -1355,6 +1356,12 @@ export function AgentPanel({
             record,
           });
           if (
+            isRecord(response) &&
+            response.status === 'unavailable' &&
+            response.code === 'RECEIPT_LIMIT_REACHED'
+          )
+            throw new Error('JOY_CODE_SESSION_RECEIPT_LIMIT_REACHED');
+          if (
             !isRecord(response) ||
             (response.status !== 'committed' && response.status !== 'replayed') ||
             response.indexRevision !== nextIndexRevision
@@ -1373,7 +1380,9 @@ export function AgentPanel({
         if (nativeSessionHostRef.current === host) {
           nativeWritesBlockedRef.current = true;
           setSessionPersistenceNotice(
-            'Native session save conflicted or failed. Your local session copy is preserved; reload before retrying.',
+            error instanceof Error && error.message === 'JOY_CODE_SESSION_RECEIPT_LIMIT_REACHED'
+              ? 'Native session save reached the 256-receipt project limit. Prior receipts and your local session copy are preserved; further native writes are blocked.'
+              : 'Native session save conflicted or failed. Your local session copy is preserved; reload before retrying.',
           );
         }
         throw error;
@@ -2655,6 +2664,10 @@ export function AgentPanel({
           ),
     [activePublicHistory, activePublicSessionId, sessionContract.projectId],
   );
+  const evictedPublicMessageCount =
+    restoredPublicSession === undefined
+      ? 0
+      : getJoyCodePublicHistoryEvictedCount(activePublicHistory);
   const activeThread = useMemo(
     () => ({
       ...conversation,
@@ -8216,6 +8229,13 @@ export function AgentPanel({
               </div>
             )}
 
+            {evictedPublicMessageCount > 0 && (
+              <p role="status" className="joy-code-session-retention-notice">
+                {evictedPublicMessageCount === 1
+                  ? '1 older message was trimmed from saved history to stay within the storage limit.'
+                  : `${evictedPublicMessageCount} older messages were trimmed from saved history to stay within the storage limit.`}
+              </p>
+            )}
             {showInterruptedPublicRun && (
               <p role="status">JOY run interrupted. Send a new message to continue.</p>
             )}

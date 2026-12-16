@@ -389,6 +389,7 @@ const history = z
     version,
     checkpoint: session,
     events: z.array(event).max(HISTORY_MAX_TAIL).readonly(),
+    evictedMessageCount: count.optional(),
   })
   .readonly();
 
@@ -414,8 +415,9 @@ export function readJoyCodePublicHistory(
 }
 
 /**
- * Fold a bounded tail into the checkpoint as needed. Retention drops the oldest
- * settled public row, keeping the newest attempt and leaving legacy rows alone.
+ * Fold a bounded tail into the checkpoint as needed. Retention trims the oldest
+ * settled public row and records the cumulative count in `evictedMessageCount`
+ * (omitted when zero to keep zero-eviction serializations unchanged).
  */
 export function appendJoyCodePublicHistory(
   prior: JoyCodePublicHistory | undefined,
@@ -433,6 +435,7 @@ export function appendJoyCodePublicHistory(
     ? readJoyCodePublicHistory(prior, first.projectId, first.sessionId)
     : checkpoint;
   if (current === undefined) return;
+  const priorEvicted = prior?.evictedMessageCount ?? 0;
   const events = [...(prior?.events ?? [])];
   const priorLength = events.length;
   for (const input of inputs) {
@@ -444,17 +447,40 @@ export function appendJoyCodePublicHistory(
   }
   if (events.length === priorLength) return prior;
 
-  const page = { version: first.version, checkpoint, events };
+  const buildPage = (
+    nextCheckpoint: JoyCodePublicSession,
+    nextEvents: readonly JoyCodePublicEvent[],
+    evicted: number,
+  ): JoyCodePublicHistory | undefined => {
+    if (!Number.isSafeInteger(evicted) || evicted < 0 || evicted > 1_000_000_000) return;
+    return evicted > 0
+      ? {
+          version: first.version,
+          checkpoint: nextCheckpoint,
+          events: nextEvents,
+          evictedMessageCount: evicted,
+        }
+      : { version: first.version, checkpoint: nextCheckpoint, events: nextEvents };
+  };
+
+  const page = buildPage(checkpoint, events, priorEvicted);
+  if (page === undefined) return;
   if (
     events.length <= HISTORY_MAX_TAIL &&
     current.messages.length <= HISTORY_MAX_MESSAGES &&
     byteLength(JSON.stringify(page)) <= HISTORY_MAX_BYTES
   )
     return page;
+  let dropped = Math.max(0, current.messages.length - HISTORY_MAX_MESSAGES);
   checkpoint = { ...current, messages: current.messages.slice(-HISTORY_MAX_MESSAGES) };
-  while (byteLength(JSON.stringify({ ...page, checkpoint, events: [] })) > HISTORY_MAX_BYTES) {
+  let folded = buildPage(checkpoint, [], priorEvicted + dropped);
+  if (folded === undefined) return;
+  while (byteLength(JSON.stringify(folded)) > HISTORY_MAX_BYTES) {
     if (checkpoint.messages.length <= 1) return;
     checkpoint = { ...checkpoint, messages: checkpoint.messages.slice(1) };
+    dropped += 1;
+    folded = buildPage(checkpoint, [], priorEvicted + dropped);
+    if (folded === undefined) return;
   }
-  return { ...page, checkpoint, events: [] };
+  return folded;
 }

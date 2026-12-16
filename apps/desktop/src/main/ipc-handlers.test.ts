@@ -819,6 +819,124 @@ describe('IPC dispatch', () => {
     }
   });
 
+  it('returns explicit RECEIPT_LIMIT_REACHED at the 256-receipt project cap without dropping prior receipts', async () => {
+    const directory = fs.mkdtempSync(path.join(tmpdir(), 'joy-desktop-receipt-cap-'));
+    const d = deps(path.join(directory, 'desktop.sqlite'));
+    try {
+      const handlers = createIpcHandlers(d);
+      const projectId = 'catalog-receipt-cap';
+      const sessionId = 'session-cap';
+      const bundle: ProjectDocumentBundle = {
+        timeline: { ...emptySpikeProject(), id: 'timeline-cap' },
+        visual: { ...createLegacyAnimationFixture(), id: 'visual-cap' },
+        lookInstances: { id: 'looks-cap', schemaVersion: 1, instances: {} },
+      };
+      d.localDatabase.projectHeads.commit({
+        projectId,
+        requestKey: 'head-create-cap',
+        expectedRevision: null,
+        bundle,
+        policyDigest: 'policy-v1',
+        operationDigest: 'operation-v1',
+      });
+      const head = d.localDatabase.projectHeads.readHead(projectId)!;
+      const baseRecord = {
+        schemaVersion: 3,
+        projectId,
+        revision: 0,
+        activeSessionId: sessionId,
+        sessions: [
+          {
+            id: sessionId,
+            createdAt: '2026-11-24T10:00:00.000Z',
+            updatedAt: '2026-11-24T10:00:00.000Z',
+            draft: '',
+            conversation: {
+              version: 1,
+              id: sessionId,
+              status: 'draft',
+              messages: [],
+              updatedAt: '2026-11-24T10:00:00.000Z',
+            },
+          },
+        ],
+        events: [],
+      };
+      let expectedIndexRevision: string | null = null;
+      for (let index = 0; index < 256; index++) {
+        const indexRevision = `index-revision-${index + 1}`;
+        const committed = await dispatchIpcRequest(handlers, {
+          origin: 'joy-media-app://renderer',
+          channel: 'desktop.joy-code.project.commit',
+          payload: {
+            schemaVersion: 1,
+            projectId,
+            expectedProjectRevision: head.revision,
+            expectedIndexRevision,
+            indexRevision,
+            operationId: `operation-${index + 1}`,
+            record: { ...baseRecord, revision: index },
+          },
+        });
+        expect(committed).toEqual({
+          ok: true,
+          data: {
+            schemaVersion: 1,
+            status: 'committed',
+            projectRevision: head.revision,
+            indexRevision,
+          },
+        });
+        expectedIndexRevision = indexRevision;
+      }
+
+      const capped = await dispatchIpcRequest(handlers, {
+        origin: 'joy-media-app://renderer',
+        channel: 'desktop.joy-code.project.commit',
+        payload: {
+          schemaVersion: 1,
+          projectId,
+          expectedProjectRevision: head.revision,
+          expectedIndexRevision,
+          indexRevision: 'index-revision-257',
+          operationId: 'operation-257',
+          record: { ...baseRecord, revision: 256 },
+        },
+      });
+      expect(capped).toEqual({
+        ok: true,
+        data: {
+          schemaVersion: 1,
+          status: 'unavailable',
+          code: 'RECEIPT_LIMIT_REACHED',
+        },
+      });
+
+      // All 256 prior receipts and the last committed revision remain intact.
+      expect(
+        await dispatchIpcRequest(handlers, {
+          origin: 'joy-media-app://renderer',
+          channel: 'desktop.joy-code.project.read',
+          payload: {
+            schemaVersion: 1,
+            projectId,
+            expectedProjectRevision: head.revision,
+          },
+        }),
+      ).toMatchObject({
+        ok: true,
+        data: {
+          schemaVersion: 1,
+          status: 'ready',
+          indexRevision: 'index-revision-256',
+        },
+      });
+    } finally {
+      d.localDatabase.close();
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   it('routes project-head calls only from the trusted editor origin', async () => {
     const invoked = vi.fn((payload: unknown) => ({ ok: true, data: payload }));
     const mediaChannel = Object.fromEntries(
