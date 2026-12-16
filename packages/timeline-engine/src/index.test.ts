@@ -807,5 +807,61 @@ describe('EDIT-01-T1 rational-tick ripple, roll, slip and slide', () => {
         expect(subject).toEqual(before);
       }
     });
+
+    it(`enforces verified media bounds atomically across ripple, roll, slip and slide at ${num}/${den}`, () => {
+      const project = fixture();
+      const [clipA, clipB, clipC] = project.compositions.root!.tracks[0]!.clips;
+      if (clipA?.kind !== 'video' || clipB?.kind !== 'video' || clipC?.kind !== 'video') {
+        throw new Error('Expected video clips');
+      }
+      const assets = {
+        [clipA.assetId]: {
+          id: clipA.assetId,
+          kind: 'video' as const,
+          displayName: 'A',
+          descriptor: { mimeType: 'video/mp4', durationUs: clipA.sourceInUs + clipA.durationUs },
+        },
+        [clipB.assetId]: {
+          id: clipB.assetId,
+          kind: 'video' as const,
+          displayName: 'B',
+          descriptor: {
+            mimeType: 'video/mp4',
+            durationUs: clipB.sourceInUs + clipB.durationUs + frame(2),
+          },
+        },
+        [clipC.assetId]: {
+          id: clipC.assetId,
+          kind: 'video' as const,
+          displayName: 'C',
+          descriptor: {
+            mimeType: 'video/mp4',
+            durationUs: clipC.sourceInUs + clipC.durationUs + frame(2),
+          },
+        },
+      };
+      const before = JSON.stringify(project);
+      // Ripple end beyond A's media duration refuses atomically.
+      expect(() => applyRippleTrim(project, target, 'a', 'end', 35, assets)).toThrow(
+        /available source/,
+      );
+      // Roll right beyond A's media duration refuses atomically.
+      expect(() => applyRollEdit(project, target, 'a', 'b', 35, assets)).toThrow(
+        /available source/,
+      );
+      // Small slip beyond C's tail handle refuses atomically (still < clip.durationUs).
+      expect(() => applySlipEdit(project, target, 'c', 5, assets)).toThrow(/available source/);
+      // Slide right beyond A's media duration refuses atomically.
+      expect(() => applySlideEdit(project, target, 'b', 5, assets)).toThrow(/available source/);
+      expect(JSON.stringify(project)).toBe(before);
+
+      // In-bounds edits with assets succeed and round-trip cleanly.
+      const legalSlip = applySlipEdit(project, target, 'c', 1, assets);
+      expect(clips(legalSlip.project).c).toMatchObject({
+        startUs: clipC.startUs,
+        durationUs: clipC.durationUs,
+      });
+      roundTrip(project, legalSlip);
+    });
   }
 });

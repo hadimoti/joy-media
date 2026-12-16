@@ -26,6 +26,16 @@ export interface PopupCloseOptions {
   readonly restoreFocus?: boolean;
 }
 
+/**
+ * A nested popup or portaled listbox layered on top of an owning popup or surface.
+ * Outside clicks and Escape affect ONLY the top-most layer in the stack.
+ */
+export interface NestedPopupLayer {
+  readonly id: string;
+  readonly contains: (target: Node) => boolean;
+  readonly close: (options?: PopupCloseOptions) => void;
+}
+
 export interface PopupManager {
   /** Id of the one open popup, or null when none is open. */
   readonly openId: string | null;
@@ -36,6 +46,8 @@ export interface PopupManager {
   readonly closeAll: (options?: PopupCloseOptions) => void;
   /** Returns a stable ref callback. Outside clicks are measured against this element. */
   readonly registerRoot: (id: string) => (element: HTMLElement | null) => void;
+  /** Pushes a nested popup layer (submenu, portaled listbox) onto the dismissal stack. */
+  readonly registerLayer: (layer: NestedPopupLayer) => () => void;
 }
 
 export interface PopupControl {
@@ -57,6 +69,13 @@ const FOCUSABLE_TARGET =
  */
 export const POPUP_TRIGGER_ATTRIBUTE = 'data-popup-trigger';
 
+/**
+ * A portaled popup surface belonging to popup `id` carries `data-popup-portal="<id>"`.
+ * Pointer events inside the portal count as inside that popup without treating the portal
+ * as a toggle trigger.
+ */
+export const POPUP_PORTAL_ATTRIBUTE = 'data-popup-portal';
+
 function isFocusableTarget(target: EventTarget | null): boolean {
   return target instanceof Element && target.closest(FOCUSABLE_TARGET) !== null;
 }
@@ -67,8 +86,15 @@ function isTriggerOf(target: EventTarget | null, id: string): boolean {
   return trigger?.getAttribute(POPUP_TRIGGER_ATTRIBUTE) === id;
 }
 
+function isPortalOf(target: EventTarget | null, id: string): boolean {
+  if (!(target instanceof Element)) return false;
+  const portal = target.closest(`[${POPUP_PORTAL_ATTRIBUTE}]`);
+  return portal?.getAttribute(POPUP_PORTAL_ATTRIBUTE) === id;
+}
+
 function usePopupStore(): PopupManager {
   const [openId, setOpenId] = useState<string | null>(null);
+  const [layerCount, setLayerCount] = useState(0);
   const openIdRef = useRef<string | null>(null);
   // Bumped on every open and close. A deferred close captures it at detach time and acts only
   // if it is unchanged, so a popup closed and reopened in between is not closed by a stale check.
@@ -76,34 +102,63 @@ function usePopupStore(): PopupManager {
   const openerRef = useRef<HTMLElement | null>(null);
   const rootsRef = useRef(new Map<string, HTMLElement>());
   const rootRefsRef = useRef(new Map<string, (element: HTMLElement | null) => void>());
+  const layersRef = useRef<NestedPopupLayer[]>([]);
+  const focusTimerRef = useRef<number | null>(null);
 
-  const open = useCallback((id: string, trigger?: HTMLElement | null) => {
-    if (openIdRef.current === id) return;
-    if (trigger !== undefined && trigger !== null) {
-      // An explicit trigger is the opener, even when this switches from another popup.
-      openerRef.current = trigger;
-    } else if (openIdRef.current === null) {
-      // Without a trigger, the focused element opened it. When switching from another
-      // popup with no trigger, keep the first opener.
-      const active = document.activeElement;
-      openerRef.current = active instanceof HTMLElement && active !== document.body ? active : null;
-    }
-    openIdRef.current = id;
-    generationRef.current += 1;
-    setOpenId(id);
-  }, []);
-
-  const close = useCallback((id: string, options?: PopupCloseOptions) => {
-    if (openIdRef.current !== id) return;
-    const opener = openerRef.current;
-    openerRef.current = null;
-    openIdRef.current = null;
-    generationRef.current += 1;
-    setOpenId(null);
-    if (options?.restoreFocus !== false && opener !== null && opener.isConnected) {
-      opener.focus();
+  const clearPendingFocusTimer = useCallback(() => {
+    if (focusTimerRef.current !== null) {
+      window.clearTimeout(focusTimerRef.current);
+      focusTimerRef.current = null;
     }
   }, []);
+
+  const closeAllLayers = useCallback((options?: PopupCloseOptions) => {
+    const stack = layersRef.current.splice(0);
+    if (stack.length === 0) return;
+    setLayerCount(0);
+    for (let index = stack.length - 1; index >= 0; index -= 1) {
+      stack[index]?.close(options);
+    }
+  }, []);
+
+  const open = useCallback(
+    (id: string, trigger?: HTMLElement | null) => {
+      if (openIdRef.current === id) return;
+      clearPendingFocusTimer();
+      closeAllLayers({ restoreFocus: false });
+      if (trigger !== undefined && trigger !== null) {
+        // An explicit trigger is the opener, even when this switches from another popup.
+        openerRef.current = trigger;
+      } else if (openIdRef.current === null) {
+        // Without a trigger, the focused element opened it. When switching from another
+        // popup with no trigger, keep the first opener.
+        const active = document.activeElement;
+        openerRef.current =
+          active instanceof HTMLElement && active !== document.body ? active : null;
+      }
+      openIdRef.current = id;
+      generationRef.current += 1;
+      setOpenId(id);
+    },
+    [clearPendingFocusTimer, closeAllLayers],
+  );
+
+  const close = useCallback(
+    (id: string, options?: PopupCloseOptions) => {
+      if (openIdRef.current !== id) return;
+      clearPendingFocusTimer();
+      closeAllLayers({ restoreFocus: false });
+      const opener = openerRef.current;
+      openerRef.current = null;
+      openIdRef.current = null;
+      generationRef.current += 1;
+      setOpenId(null);
+      if (options?.restoreFocus !== false && opener !== null && opener.isConnected) {
+        opener.focus();
+      }
+    },
+    [clearPendingFocusTimer, closeAllLayers],
+  );
 
   const toggle = useCallback(
     (id: string, trigger?: HTMLElement | null) => {
@@ -115,11 +170,29 @@ function usePopupStore(): PopupManager {
 
   const closeAll = useCallback(
     (options?: PopupCloseOptions) => {
+      clearPendingFocusTimer();
       const current = openIdRef.current;
-      if (current !== null) close(current, options);
+      if (current !== null) {
+        close(current, options);
+      } else {
+        closeAllLayers(options);
+      }
     },
-    [close],
+    [clearPendingFocusTimer, close, closeAllLayers],
   );
+
+  const registerLayer = useCallback((layer: NestedPopupLayer) => {
+    const existing = layersRef.current.findIndex((entry) => entry.id === layer.id);
+    if (existing >= 0) layersRef.current.splice(existing, 1);
+    layersRef.current.push(layer);
+    setLayerCount(layersRef.current.length);
+    return () => {
+      const index = layersRef.current.indexOf(layer);
+      if (index < 0) return;
+      layersRef.current.splice(index, 1);
+      setLayerCount(layersRef.current.length);
+    };
+  }, []);
 
   const registerRoot = useCallback((id: string) => {
     let ref = rootRefsRef.current.get(id);
@@ -130,15 +203,18 @@ function usePopupStore(): PopupManager {
           return;
         }
         rootsRef.current.delete(id);
-        if (openIdRef.current !== id) return;
-        // The open popup's root has gone, so the popup is gone too. Check after the commit:
-        // an inline ref callback detaches and re-attaches the same root on every render.
         const generation = generationRef.current;
+        const wasOpen = openIdRef.current === id;
+        // Check after the commit: an inline ref callback detaches and re-attaches the same root
+        // on every render. Truly unmounted roots also prune their cached callback entry.
         queueMicrotask(() => {
-          // Act only if this is still the same open popup: no reattach, and no close or reopen
-          // since the detach (which would bump the generation).
-          if (rootsRef.current.has(id) || generationRef.current !== generation) return;
-          if (openIdRef.current !== id) return;
+          if (rootsRef.current.has(id)) return;
+          if (rootRefsRef.current.get(id) === callback) {
+            rootRefsRef.current.delete(id);
+          }
+          // Act on open state only if this is still the same open popup: no reattach, and no
+          // close or reopen since the detach (which would bump the generation).
+          if (!wasOpen || generationRef.current !== generation || openIdRef.current !== id) return;
           openIdRef.current = null;
           openerRef.current = null;
           generationRef.current += 1;
@@ -151,18 +227,28 @@ function usePopupStore(): PopupManager {
     return ref;
   }, []);
 
+  useEffect(() => clearPendingFocusTimer, [clearPendingFocusTimer]);
+
   useEffect(() => {
-    if (openId === null) return;
+    if (openId === null && layerCount === 0) return;
     const onPointerDown = (event: PointerEvent) => {
-      const root = rootsRef.current.get(openId);
       const target = event.target;
+      // Top-most nested layer owns outside dismissal before any enclosing popup.
+      if (layersRef.current.length > 0) {
+        const top = layersRef.current[layersRef.current.length - 1]!;
+        if (target instanceof Node && top.contains(target)) return;
+        top.close({ restoreFocus: !isFocusableTarget(target) });
+        return;
+      }
+      if (openId === null) return;
+      const root = rootsRef.current.get(openId);
       if (root === undefined || (target instanceof Node && root.contains(target))) return;
       const opener = openerRef.current;
       // The opener is part of the popup: its own click toggles the popup, so it must not
       // close here first and reopen on click (a toolbar button for the palette, for example).
       if (opener !== null && target instanceof Node && opener.contains(target)) return;
-      // The popup's own trigger, whichever path opened it, is part of the popup too.
-      if (isTriggerOf(target, openId)) return;
+      // The popup's own trigger or portaled surface counts as inside the popup.
+      if (isTriggerOf(target, openId) || isPortalOf(target, openId)) return;
       close(openId, { restoreFocus: false });
       // Let the pointer's own focus change (mousedown) happen first. A click on
       // another focusable control keeps its focus; a click on plain background
@@ -170,7 +256,9 @@ function usePopupStore(): PopupManager {
       if (!isFocusableTarget(target) && opener !== null) {
         const generation = generationRef.current;
         const focusedAtClose = document.activeElement;
-        window.setTimeout(() => {
+        clearPendingFocusTimer();
+        focusTimerRef.current = window.setTimeout(() => {
+          focusTimerRef.current = null;
           const active = document.activeElement;
           if (
             generationRef.current === generation &&
@@ -183,7 +271,15 @@ function usePopupStore(): PopupManager {
       }
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return;
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return;
+      if (layersRef.current.length > 0) {
+        const top = layersRef.current[layersRef.current.length - 1]!;
+        event.preventDefault();
+        event.stopPropagation();
+        top.close({ restoreFocus: true });
+        return;
+      }
+      if (openId === null) return;
       event.preventDefault();
       close(openId);
     };
@@ -193,11 +289,11 @@ function usePopupStore(): PopupManager {
       document.removeEventListener('pointerdown', onPointerDown);
       document.removeEventListener('keydown', onKeyDown);
     };
-  }, [openId, close]);
+  }, [openId, layerCount, close, clearPendingFocusTimer]);
 
   return useMemo(
-    () => ({ openId, open, toggle, close, closeAll, registerRoot }),
-    [openId, open, toggle, close, closeAll, registerRoot],
+    () => ({ openId, open, toggle, close, closeAll, registerRoot, registerLayer }),
+    [openId, open, toggle, close, closeAll, registerRoot, registerLayer],
   );
 }
 
@@ -238,4 +334,50 @@ export function usePopupsClosedWhile(dialogOpen: boolean): void {
   useEffect(() => {
     if (dialogOpen) closeAll({ restoreFocus: false });
   }, [closeAll, dialogOpen]);
+}
+
+/**
+ * Registers a nested popup layer (submenu or portaled select listbox) on the shared
+ * popup manager while `open` is true. Falls back to standalone document listeners
+ * when rendered outside a `PopupProvider`, and cleans up all listeners on close/unmount.
+ */
+export function useNestedPopupLayer(options: {
+  readonly id: string;
+  readonly open: boolean;
+  readonly contains: (target: Node) => boolean;
+  readonly onClose: (closeOptions?: PopupCloseOptions) => void;
+}): void {
+  const shared = useContext(PopupContext);
+  const containsRef = useRef(options.contains);
+  const onCloseRef = useRef(options.onClose);
+  containsRef.current = options.contains;
+  onCloseRef.current = options.onClose;
+
+  useEffect(() => {
+    if (!options.open) return;
+    if (shared !== null) {
+      return shared.registerLayer({
+        id: options.id,
+        contains: (target) => containsRef.current(target),
+        close: (closeOptions) => onCloseRef.current(closeOptions),
+      });
+    }
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target;
+      if (target instanceof Node && containsRef.current(target)) return;
+      onCloseRef.current({ restoreFocus: !isFocusableTarget(target) });
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return;
+      event.preventDefault();
+      event.stopPropagation();
+      onCloseRef.current({ restoreFocus: true });
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [shared, options.id, options.open]);
 }

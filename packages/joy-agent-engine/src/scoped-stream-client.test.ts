@@ -136,3 +136,29 @@ it('bounds synchronous paint bursts and preserves the original binding through c
     ).toBeLessThanOrEqual(65536);
   }
 });
+
+it('propagates versioned cancel acknowledgements and dispatches cancel even before immediate dispose (6A-05)', async () => {
+  const cancel = vi.fn(async () => ({
+    version: 1 as const,
+    match: 'active' as const,
+    abortDispatched: true,
+  }));
+  const session = await beginScopedStream(
+    {
+      subscribe: () => () => {},
+      start: async () => {},
+      cancel,
+    },
+    id,
+    () => {},
+    () => {},
+  );
+  const ackPromise = session.cancel();
+  session.dispose();
+  await expect(ackPromise).resolves.toEqual({
+    version: 1,
+    match: 'active',
+    abortDispatched: true,
+  });
+  expect(cancel).toHaveBeenCalledOnce();
+});

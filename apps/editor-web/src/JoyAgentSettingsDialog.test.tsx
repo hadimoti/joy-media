@@ -1243,6 +1243,7 @@ describe('JOY Agent Settings saved profile connect', () => {
 
     expect(engineClient.configure).toHaveBeenCalledWith({
       provider: 'openrouter',
+      providerId: 'openrouter',
       baseUrl: 'https://openrouter.ai/api/v1',
       modelId: 'openrouter/free',
       profileId: 'prof-or-saved',

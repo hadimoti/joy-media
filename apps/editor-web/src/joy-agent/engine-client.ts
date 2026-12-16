@@ -1,5 +1,4 @@
-import { DEFAULT_JOY_AGENT_POLICY } from '@joy-media/joy-agent-engine';
-import { isLoopbackOrLocalHost } from './transfer-controls.js';
+import { resolveJoyAgentPolicy } from '@joy-media/joy-agent-engine';
 import {
   desktopWorkhorseCapability,
   isDesktopHost,
@@ -7,9 +6,17 @@ import {
   requestAgentCompletionStream,
   testDesktopWorkhorseCapability,
 } from '../desktop-client.js';
-import { normalizeBaseUrl, parseAgentSlotId } from '@joy-media/provider-sdk';
+import {
+  normalizeBaseUrl,
+  parseAgentReasoningEffort,
+  parseAgentSlotId,
+} from '@joy-media/provider-sdk';
 import type { JoyCodeStreamEvent, JoyCodeStreamIdentity } from '@joy-media/joy-agent-engine';
-import { ProviderCallError, type ProviderCall } from './provider-call.js';
+import {
+  ProviderCallError,
+  type AgentCancelAcknowledgement,
+  type ProviderCall,
+} from './provider-call.js';
 import {
   createHostRpcHost,
   type HostRpcHost,
@@ -17,6 +24,7 @@ import {
   type HostRpcRun,
 } from './host-rpc.js';
 import {
+  isJoyAgentProviderId,
   isSupportedProvider,
   isWorkerToMainMessage,
   JOY_AGENT_PROTOCOL_VERSION,
@@ -66,6 +74,19 @@ export interface JoyAgentRunHost {
 }
 
 /**
+ * Truthful cancellation receipt separating local request receipt, registry match,
+ * local abort dispatch, and acknowledgement timing (6A-05).
+ */
+export interface JoyAgentCancelAcknowledgement {
+  readonly version: 1;
+  readonly runId: string;
+  readonly match: 'active' | 'settled' | 'unknown';
+  readonly abortDispatched: boolean;
+  readonly requestedAtMs: number;
+  readonly acknowledgedAtMs: number;
+}
+
+/**
  * Main-thread lifecycle observer. It is deliberately separate from Host RPC so
  * plan-only tasks have the same terminal cleanup guarantees as tool-loop runs.
  */
@@ -76,6 +97,8 @@ export interface JoyAgentRunLifecycleHooks {
    * only; it never grants editor authority.
    */
   readonly onConnectionCleared?: () => void;
+  /** Receives the versioned cancellation acknowledgement for this run (6A-05). */
+  readonly onCancelAck?: (ack: JoyAgentCancelAcknowledgement) => void;
   readonly stream?: {
     readonly projectId: string;
     readonly sessionId: string;
@@ -142,6 +165,8 @@ export interface JoyAgentEngineClient {
     lifecycleHooks?: JoyAgentRunLifecycleHooks,
   ): JoyAgentRunIterator;
   cancel(runId: string): Promise<void>;
+  /** Cancels a run and returns the truthful versioned registry acknowledgement (6A-05). */
+  cancelWithAck?(runId: string): Promise<JoyAgentCancelAcknowledgement>;
   clear(): void;
   dispose(): void;
   getStatus(): ByokSessionStatus | undefined;
@@ -203,13 +228,20 @@ type RunWaiter = {
 
 interface RunQueue {
   readonly run: HostRpcRun;
+  /** Frozen provider/model/slot/effort binding captured when the run started (6A-08). */
+  readonly boundSession?: ByokSessionConfig | undefined;
   readonly events: JoyAgentSafeEvent[];
   readonly waiters: RunWaiter[];
   host?: HostRpcHost;
   onCancelled?: () => void;
   onConnectionCleared?: () => void;
+  onCancelAck?: (ack: JoyAgentCancelAcknowledgement) => void;
   stream?: NonNullable<JoyAgentRunLifecycleHooks['stream']>;
   streamCall?: AbortController;
+  activeCall?: AbortController;
+  cancelRequestedAtMs?: number;
+  resolveCancelAck?: ((ack: JoyAgentCancelAcknowledgement) => void) | undefined;
+  cancelAckPromise?: Promise<JoyAgentCancelAcknowledgement>;
   done: boolean;
   lastSeq: number;
   keepHostUntilCancel: boolean;
@@ -277,6 +309,17 @@ export function normalizeSessionConfig(
   const baseUrl = typeof input.baseUrl === 'string' ? input.baseUrl.trim() : '';
   const modelId = typeof input.modelId === 'string' ? input.modelId.trim() : '';
   const profileId = typeof input.profileId === 'string' ? input.profileId.trim() : '';
+  const providerId =
+    input.providerId !== undefined && isJoyAgentProviderId(input.providerId)
+      ? input.providerId
+      : undefined;
+  const profileName =
+    typeof input.profileName === 'string' &&
+    input.profileName.trim().length > 0 &&
+    input.profileName.trim().length <= 128
+      ? input.profileName.trim()
+      : undefined;
+  const reasoningEffort = parseAgentReasoningEffort(input.reasoningEffort);
   if (
     !isSupportedProvider(provider) ||
     baseUrl.length === 0 ||
@@ -286,21 +329,34 @@ export function normalizeSessionConfig(
     profileId.length === 0
   )
     throw new Error('Invalid model connection');
-  return Object.freeze({ provider, baseUrl, modelId, profileId });
+  return Object.freeze({
+    provider,
+    baseUrl,
+    modelId,
+    profileId,
+    ...(providerId === undefined ? {} : { providerId }),
+    ...(profileName === undefined ? {} : { profileName }),
+    ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
+  });
 }
 
-// The session is available before the settings panel finishes refreshing its route.
-// The broker still checks the bound endpoint and credential state on every call.
-function supportsLocalStream(session: ByokSessionConfig | undefined): boolean {
+// Desktop broker decides streaming vs buffered per adapter and response MIME type (6A-04).
+// All endpoint and credential-binding checks run in the broker on every call.
+function supportsDesktopStream(session: ByokSessionConfig | undefined): boolean {
   if (!session) return false;
   try {
     const url = new URL(session.baseUrl);
-    return (
-      (url.protocol === 'http:' || url.protocol === 'https:') && isLoopbackOrLocalHost(url.host)
-    );
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return false;
   } catch {
     return false;
   }
+  const bridge = typeof window === 'undefined' ? undefined : window.joyDesktop;
+  return (
+    typeof bridge?.onAgentStreamV1 === 'function' &&
+    Array.isArray(bridge.channels) &&
+    bridge.channels.includes('desktop.agent.stream-v1.start') &&
+    bridge.channels.includes('desktop.agent.stream-v1.cancel')
+  );
 }
 
 /** Runs one provider call and answers the Worker with its reply text or the broker's code. */
@@ -310,6 +366,7 @@ async function answerProviderRequest(
   providerCall: ProviderCall,
   expected: ByokSessionConfig | undefined,
   signal: AbortSignal,
+  onCancelAck?: (ack: AgentCancelAcknowledgement) => void,
 ): Promise<void> {
   let result: ProviderCallResult;
   if (!matchesSession(request, expected)) {
@@ -327,6 +384,7 @@ async function answerProviderRequest(
         modelId: request.modelId,
         body: request.body,
         signal,
+        ...(onCancelAck === undefined ? {} : { onCancelAck }),
         ...(expected?.slot === undefined ? {} : { slot: expected.slot }),
       });
       result = { ok: true, text };
@@ -374,8 +432,6 @@ export function createSingleWorkerEngineClient(
   clientOptions: { readonly maxRunWallTimeMs?: number; readonly abortGraceMs?: number } = {},
 ): SingleWorkerEngineClient {
   const watchdogGraceMs = 500;
-  const maxRunWallTimeMs =
-    clientOptions.maxRunWallTimeMs ?? DEFAULT_JOY_AGENT_POLICY.activeTimeMs + watchdogGraceMs;
   const abortGraceMs = clientOptions.abortGraceMs ?? 500;
   let worker: Worker | undefined;
   let generation = 0;
@@ -744,6 +800,7 @@ export function createSingleWorkerEngineClient(
           return;
         const call = new AbortController();
         activeProviderCalls.set(message.requestId, call);
+        if (queue !== undefined) queue.activeCall = call;
         const subscriber = queue?.stream;
         let runProviderCall = providerCall;
         if (
@@ -772,14 +829,45 @@ export function createSingleWorkerEngineClient(
                 subscriber.onBatch(events);
             });
         }
+        const expectedSession =
+          queue !== undefined
+            ? queue.boundSession === activeSession
+              ? queue.boundSession
+              : undefined
+            : configured
+              ? activeSession
+              : undefined;
+        const handleCancelAck =
+          queue === undefined
+            ? undefined
+            : (rawAck: AgentCancelAcknowledgement): void => {
+                const now = performance.now();
+                const ack: JoyAgentCancelAcknowledgement = Object.freeze({
+                  version: 1,
+                  runId: queue.run.runId,
+                  match: rawAck.match,
+                  abortDispatched: rawAck.abortDispatched,
+                  requestedAtMs: queue.cancelRequestedAtMs ?? now,
+                  acknowledgedAtMs: now,
+                });
+                queue.resolveCancelAck?.(ack);
+                queue.resolveCancelAck = undefined;
+                try {
+                  queue.onCancelAck?.(ack);
+                } catch {
+                  // Lifecycle observers cannot break cancellation settlement.
+                }
+              };
         void answerProviderRequest(
           owner,
           message,
           runProviderCall,
-          configured ? activeSession : undefined,
+          expectedSession,
           call.signal,
+          handleCancelAck,
         ).finally(() => {
           if (queue?.streamCall === call) delete queue.streamCall;
+          if (queue?.activeCall === call) delete queue.activeCall;
           if (activeProviderCalls.get(message.requestId) === call) {
             activeProviderCalls.delete(message.requestId);
           }
@@ -985,9 +1073,57 @@ export function createSingleWorkerEngineClient(
     activeQueueKeysByRunId.clear();
   };
 
-  const cancelQueue = (queue: RunQueue): void => {
+  const cancelQueue = (queue: RunQueue): Promise<JoyAgentCancelAcknowledgement> => {
+    if (queue.cancelAckPromise !== undefined) return queue.cancelAckPromise;
+    const requestedAtMs = performance.now();
+    queue.cancelRequestedAtMs = requestedAtMs;
+    const inFlightCall = queue.streamCall ?? queue.activeCall;
+    let ackPromise: Promise<JoyAgentCancelAcknowledgement>;
     if (!queue.done || queue.keepHostUntilCancel) {
-      queue.streamCall?.abort();
+      if (inFlightCall !== undefined && !inFlightCall.signal.aborted) {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        ackPromise = new Promise<JoyAgentCancelAcknowledgement>((resolve) => {
+          queue.resolveCancelAck = (ack) => {
+            if (timer !== undefined) clearTimeout(timer);
+            resolve(ack);
+          };
+          timer = setTimeout(() => {
+            if (queue.resolveCancelAck === undefined) return;
+            queue.resolveCancelAck = undefined;
+            const fallback: JoyAgentCancelAcknowledgement = Object.freeze({
+              version: 1,
+              runId: queue.run.runId,
+              match: 'active',
+              abortDispatched: true,
+              requestedAtMs,
+              acknowledgedAtMs: performance.now(),
+            });
+            try {
+              queue.onCancelAck?.(fallback);
+            } catch {
+              // Ignore observer errors during cancel settlement.
+            }
+            resolve(fallback);
+          }, 450);
+          timer.unref?.();
+        });
+        inFlightCall.abort();
+      } else {
+        const localAck: JoyAgentCancelAcknowledgement = Object.freeze({
+          version: 1,
+          runId: queue.run.runId,
+          match: 'active',
+          abortDispatched: true,
+          requestedAtMs,
+          acknowledgedAtMs: performance.now(),
+        });
+        try {
+          queue.onCancelAck?.(localAck);
+        } catch {
+          // Ignore observer errors during cancel settlement.
+        }
+        ackPromise = Promise.resolve(localAck);
+      }
       worker?.postMessage({
         protocolVersion: JOY_AGENT_PROTOCOL_VERSION,
         type: 'cancel',
@@ -999,7 +1135,20 @@ export function createSingleWorkerEngineClient(
       queue.events.length = 0;
       while (queue.waiters.length) queue.waiters.shift()!.resolve({ value: undefined, done: true });
       removeQueue(queue);
+    } else {
+      ackPromise = Promise.resolve(
+        Object.freeze({
+          version: 1,
+          runId: queue.run.runId,
+          match: 'settled',
+          abortDispatched: false,
+          requestedAtMs,
+          acknowledgedAtMs: performance.now(),
+        }),
+      );
     }
+    queue.cancelAckPromise = ackPromise;
+    return ackPromise;
   };
 
   const registerObservationReviewLease = (
@@ -1125,7 +1274,14 @@ export function createSingleWorkerEngineClient(
         throw new Error('Provider is not supported by the editor');
       const safe = normalizeSessionConfig(next);
       clear();
-      latestStatus = { provider: safe.provider, modelId: safe.modelId, capability: 'untested' };
+      latestStatus = {
+        provider: safe.provider,
+        ...(safe.providerId === undefined ? {} : { providerId: safe.providerId }),
+        ...(safe.profileName === undefined ? {} : { profileName: safe.profileName }),
+        modelId: safe.modelId,
+        ...(safe.reasoningEffort === undefined ? {} : { reasoningEffort: safe.reasoningEffort }),
+        capability: 'untested',
+      };
       const result = await requestStatus('configure', {
         config: safe,
         ...(restoredCapability === undefined ? {} : { restoredCapability }),
@@ -1159,7 +1315,7 @@ export function createSingleWorkerEngineClient(
       const stream =
         request.mode === 'tool-loop' &&
         providerCall === requestAgentCompletion &&
-        supportsLocalStream(activeSession)
+        supportsDesktopStream(activeSession)
           ? lifecycleHooks?.stream
           : undefined;
       const workerRequest: JoyAgentRunRequest = {
@@ -1181,6 +1337,7 @@ export function createSingleWorkerEngineClient(
       };
       const queue: RunQueue = {
         run,
+        boundSession: activeSession,
         events: [],
         waiters: [],
         done: false,
@@ -1190,6 +1347,8 @@ export function createSingleWorkerEngineClient(
       };
       if (lifecycleHooks?.onConnectionCleared !== undefined)
         queue.onConnectionCleared = lifecycleHooks.onConnectionCleared;
+      if (lifecycleHooks?.onCancelAck !== undefined)
+        queue.onCancelAck = lifecycleHooks.onCancelAck;
       if (stream !== undefined) queue.stream = stream;
       if (runHost !== undefined) {
         if (runHost.onCancelled !== undefined) queue.onCancelled = runHost.onCancelled;
@@ -1211,7 +1370,11 @@ export function createSingleWorkerEngineClient(
       const queueKey = runQueueKey(run);
       runQueues.set(queueKey, queue);
       activeQueueKeysByRunId.set(run.runId, queueKey);
-      const runDeadlineMs = Math.max(1, maxRunWallTimeMs);
+      const resolvedRunPolicy = resolveJoyAgentPolicy(request.budgetPolicy);
+      const runDeadlineMs = Math.max(
+        1,
+        clientOptions.maxRunWallTimeMs ?? resolvedRunPolicy.activeTimeMs + watchdogGraceMs,
+      );
       const expireRun = () => {
         const current = queueFor(run.runId, run.epoch);
         if (current !== queue || current.done) return;
@@ -1275,7 +1438,21 @@ export function createSingleWorkerEngineClient(
     async cancel(runId) {
       const activeQueueKey = activeQueueKeysByRunId.get(runId);
       const queue = activeQueueKey === undefined ? undefined : runQueues.get(activeQueueKey);
-      if (queue !== undefined) cancelQueue(queue);
+      if (queue !== undefined) void cancelQueue(queue);
+    },
+    async cancelWithAck(runId) {
+      const requestedAtMs = performance.now();
+      const activeQueueKey = activeQueueKeysByRunId.get(runId);
+      const queue = activeQueueKey === undefined ? undefined : runQueues.get(activeQueueKey);
+      if (queue !== undefined) return cancelQueue(queue);
+      return Object.freeze({
+        version: 1,
+        runId,
+        match: 'unknown',
+        abortDispatched: false,
+        requestedAtMs,
+        acknowledgedAtMs: performance.now(),
+      });
     },
     clear,
     dispose: clear,
@@ -1344,15 +1521,27 @@ export function createJoyAgentEngineClient(
           ? await desktopWorkhorseCapability(request).catch(() => undefined)
           : undefined;
       if (client !== singleClient) throw new Error('JOY Agent connection request was superseded');
-      const result = await client.configure(config, receipt?.capability);
+      const resolvedConfig: ByokSessionConfig = {
+        ...config,
+        ...(config.providerId === undefined && receipt?.providerId !== undefined
+          ? { providerId: receipt.providerId }
+          : {}),
+        ...(config.profileName === undefined && receipt?.profileName !== undefined
+          ? { profileName: receipt.profileName }
+          : {}),
+        ...(config.reasoningEffort === undefined && receipt?.reasoningEffort !== undefined
+          ? { reasoningEffort: receipt.reasoningEffort }
+          : {}),
+      };
+      const result = await client.configure(resolvedConfig, receipt?.capability);
       if (client !== singleClient) throw new Error('JOY Agent connection request was superseded');
       currentStatus = withDesktopAuthentication(
         result,
         receipt?.authentication === 'chatgpt-oauth' ? profileId : undefined,
       );
-      configuredProfileId = config.profileId;
+      configuredProfileId = resolvedConfig.profileId;
       configuredCapability =
-        receipt === undefined ? undefined : { config, binding: receipt.binding };
+        receipt === undefined ? undefined : { config: resolvedConfig, binding: receipt.binding };
       return currentStatus;
     },
 
@@ -1399,6 +1588,22 @@ export function createJoyAgentEngineClient(
 
     async cancel(runId: string): Promise<void> {
       await singleClient?.cancel(runId);
+    },
+
+    async cancelWithAck(runId: string): Promise<JoyAgentCancelAcknowledgement> {
+      const requestedAtMs = performance.now();
+      if (singleClient?.cancelWithAck !== undefined) {
+        return singleClient.cancelWithAck(runId);
+      }
+      await singleClient?.cancel(runId);
+      return Object.freeze({
+        version: 1,
+        runId,
+        match: 'unknown',
+        abortDispatched: false,
+        requestedAtMs,
+        acknowledgedAtMs: performance.now(),
+      });
     },
 
     clear(): void {

@@ -25,6 +25,8 @@ export interface FilmstripScheduleOptions {
   readonly playbackRate?: number;
   readonly reversed?: boolean;
   readonly timeRemap?: VideoClip['timeRemap'];
+  /** Verified source media duration in microseconds; excludes out-of-bounds samples when set. */
+  readonly sourceDurationUs?: number;
   /** Preserves nested occurrence metadata when available. */
   readonly mappingClip?: VideoClip;
 }
@@ -92,6 +94,12 @@ export function scheduleVisibleFilmstripTiles(
     Math.floor((viewportStartPx - FILMSTRIP_TILE_PX) / FILMSTRIP_PITCH_PX) + 1 - 2,
   );
   const end = Math.min(total, Math.ceil(viewportEndPx / FILMSTRIP_PITCH_PX) + 2, first + 192);
+  const sourceBoundUs =
+    media.sourceDurationUs !== undefined &&
+    Number.isSafeInteger(media.sourceDurationUs) &&
+    media.sourceDurationUs > 0
+      ? media.sourceDurationUs
+      : undefined;
   const result: { index: number; sourceTimeUs: number }[] = [];
   for (let index = first; index < end; index++) {
     const centerPx =
@@ -100,7 +108,14 @@ export function scheduleVisibleFilmstripTiles(
       media.durationUs - 1,
       Math.max(0, Math.round((centerPx / media.pixelsPerSecond) * 1_000_000)),
     );
-    result.push({ index, sourceTimeUs: Math.max(0, sampleTimelineMediaSource(media, localUs)) });
+    const sampled = sampleTimelineMediaSource(media, localUs);
+    if (!Number.isSafeInteger(sampled)) continue;
+    if (sourceBoundUs !== undefined) {
+      if (sampled < 0 || sampled >= sourceBoundUs) continue;
+      result.push({ index, sourceTimeUs: sampled });
+    } else {
+      result.push({ index, sourceTimeUs: Math.max(0, sampled) });
+    }
   }
   return result;
 }

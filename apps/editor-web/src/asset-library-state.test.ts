@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
+  ASSET_LIBRARY_FILTER_DISPOSITIONS,
+  RETIRED_VPS_COLLECTION_BUCKETS,
   assetCollectionId,
   assetCollectionsForCategory,
   assetLibraryItemKey,
@@ -11,6 +13,7 @@ import {
   type AssetLibraryItem,
   type AssetLibrarySource,
 } from './asset-library-state.js';
+import { ASSET_LIBRARY_ICON_DISPOSITIONS } from './asset-library-icons.js';
 
 describe('includeOwnedAsset', () => {
   const imported = {
@@ -294,5 +297,30 @@ describe('asset library state', () => {
 
   it('prefers verified cloud playback over a newer local cache record', () => {
     expect(preferredDerivative(items[0]!.derivatives)?.id).toBe('cloud-1');
+  });
+
+  it('publishes explicit retained/retired dispositions for 1A-04 while preserving legacy tag search', () => {
+    expect(RETIRED_VPS_COLLECTION_BUCKETS).toHaveLength(15);
+    expect(ASSET_LIBRARY_FILTER_DISPOSITIONS.retired.vpsBucketNavigation).toEqual(
+      RETIRED_VPS_COLLECTION_BUCKETS,
+    );
+    expect(ASSET_LIBRARY_FILTER_DISPOSITIONS.retired.availabilityFilterUi).toEqual([
+      'available-local',
+      'pending',
+      'evicted',
+      'invalid',
+      'none',
+    ]);
+    expect(ASSET_LIBRARY_FILTER_DISPOSITIONS.retained.legacyTagSearch).toBe(true);
+    expect(
+      ASSET_LIBRARY_ICON_DISPOSITIONS.filter((d) => d.disposition === 'retained').map((d) => d.id),
+    ).toEqual(['all', 'image', 'video', 'audio']);
+    expect(
+      ASSET_LIBRARY_ICON_DISPOSITIONS.filter((d) => d.disposition === 'retired'),
+    ).toHaveLength(15);
+    // Searching legacy `category-*` tags continues to find assets in default browse mode.
+    expect(filterAssetLibrary(items, 'image', 'browse', 'category-logo', 'all', 'name')).toEqual([
+      items[1],
+    ]);
   });
 });

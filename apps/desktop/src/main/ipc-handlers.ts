@@ -967,16 +967,17 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
     },
     'desktop.agent.request': async (payload, context): Promise<IpcResult> => {
       const request = asAgentRequest(payload);
-      if (request === undefined || request.requestId.startsWith('joy-stream-'))
+      if (
+        request === undefined ||
+        request.requestId.startsWith('joy-stream-') ||
+        context?.agentPage === undefined
+      )
         return { ok: false, error: 'Invalid agent request' };
       const target = agentTarget(request);
       if (!target.ok) return { ok: false, error: target.error };
       const { requestId } = request;
-      // Every call has an id the renderer can cancel. An id already in use is refused, not shared.
-      const controller = agentRequests.begin(
-        requestId,
-        context?.agentPage === undefined ? undefined : { page: context.agentPage },
-      );
+      // Every call is scoped to its originating page and has an id the renderer can cancel.
+      const controller = agentRequests.begin(requestId, { page: context.agentPage });
       if (controller === undefined) {
         return { ok: false, error: 'That agent request id is already in use' };
       }
@@ -1118,8 +1119,8 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
       }
       return { ok: true, data: describeSlot(deps.localDatabase, result.slot) };
     },
-    'desktop.agent-capability': (payload) =>
-      workhorseCapability(deps, agentRequests, workhorseProbe, payload),
+    'desktop.agent-capability': (payload, context) =>
+      workhorseCapability(deps, agentRequests, workhorseProbe, payload, context),
     'desktop.joy-code.session.read': (payload): IpcResult =>
       joyCodeSessionRead(deps.localDatabase, payload),
     'desktop.joy-code.session.commit': (payload): IpcResult =>
@@ -2176,6 +2177,14 @@ function slotBoundTarget(
   if (resolved.profileId !== request.profileId || resolved.modelId !== request.modelId) {
     return { ok: false, error: 'The request does not match its agent slot' };
   }
+  if (
+    resolved.reasoningEffort !== undefined &&
+    isRecord(request.body) &&
+    request.body.reasoning_effort !== undefined &&
+    request.body.reasoning_effort !== resolved.reasoningEffort
+  ) {
+    return { ok: false, error: 'The request does not match its agent slot' };
+  }
   return {
     ok: true,
     value: {
@@ -2216,6 +2225,7 @@ async function workhorseCapability(
   agentRequests: AgentRequestRegistry,
   activeProbe: { current?: AbortController | undefined },
   payload: unknown,
+  context?: IpcHandlerContext,
 ): Promise<IpcResult> {
   const store = deps.localDatabase;
   if (typeof payload !== 'object' || payload === null || Array.isArray(payload))
@@ -2265,14 +2275,33 @@ async function workhorseCapability(
   if (currentBinding === undefined) return { ok: true, data: null };
   const readAuthentication = async () => {
     const profile = store.getProviderProfile(profileId);
-    return profile !== undefined && (await hasBoundChatGptOAuth(deps, profile))
-      ? { authentication: 'chatgpt-oauth' as const }
-      : {};
+    const slot = readAgentSlot(store, 'workhorse');
+    const providerIdentity =
+      profile === undefined
+        ? {}
+        : {
+            providerId: profile.provider,
+            ...(profile.name !== undefined && profile.name.trim().length > 0
+              ? { profileName: profile.name.trim() }
+              : {}),
+            ...(slot.settings.reasoningEffort === undefined
+              ? {}
+              : { reasoningEffort: slot.settings.reasoningEffort }),
+          };
+    return {
+      ...providerIdentity,
+      ...(profile !== undefined && (await hasBoundChatGptOAuth(deps, profile))
+        ? { authentication: 'chatgpt-oauth' as const }
+        : {}),
+    };
   };
   if (binding !== undefined) {
+    if (context?.agentPage === undefined) {
+      return { ok: false, error: 'Invalid capability request' };
+    }
     if (binding !== currentBinding || requestId === undefined)
       return { ok: false, error: 'The Workhorse configuration changed.' };
-    const controller = agentRequests.begin(requestId);
+    const controller = agentRequests.begin(requestId, { page: context.agentPage });
     if (controller === undefined) return { ok: false, error: 'That request is already in use.' };
     activeProbe.current?.abort();
     activeProbe.current = controller;
@@ -2287,6 +2316,7 @@ async function workhorseCapability(
           modelId,
           baseUrl,
           body,
+          purpose: 'probe',
           signal: AbortSignal.any([
             controller.signal,
             AbortSignal.timeout(JOY_CONNECTION_PROBE_CALL_TIMEOUT_MS),

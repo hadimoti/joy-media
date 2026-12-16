@@ -49,13 +49,21 @@ export type JoyCodeStreamEvent = Envelope &
     | { readonly type: 'terminal'; readonly status: 'failed'; readonly code: JoyAgentErrorCode }
   );
 
+export interface JoyCodeStreamCancelAck {
+  readonly version: typeof JOY_CODE_STREAM_VERSION;
+  readonly match: 'active' | 'settled' | 'unknown';
+  readonly abortDispatched: boolean;
+}
+
 /** Subscribe before start. Dispose removes the listener and is safe to call repeatedly.
  * Cancellation requests termination of this attempt. Disposal alone does not cancel it.
  */
 export interface JoyCodeStreamPort {
   subscribe(listener: (event: JoyCodeStreamEvent) => void): () => void;
   start(command: Extract<JoyCodeStreamCommand, { type: 'start' }>): Promise<void>;
-  cancel(command: Extract<JoyCodeStreamCommand, { type: 'cancel' }>): Promise<void>;
+  cancel(
+    command: Extract<JoyCodeStreamCommand, { type: 'cancel' }>,
+  ): Promise<JoyCodeStreamCancelAck | void>;
 }
 
 const identityKeys = [
@@ -68,7 +76,9 @@ const identityKeys = [
   'requestId',
 ] as const;
 const safeId = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+const safeCallId = /^[A-Za-z0-9_.:-]{1,128}$/;
 const id = (v: unknown): v is string => typeof v === 'string' && safeId.test(v);
+const callId = (v: unknown): v is string => typeof v === 'string' && safeCallId.test(v);
 const count = (v: unknown): v is number =>
   typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 && v <= 1_000_000_000;
 const invalid = (): never => {
@@ -132,7 +142,7 @@ export function parseJoyCodeStreamEvent(value: unknown): JoyCodeStreamEvent {
       break;
     case 'tool-ready':
       keys(v, ['callId', 'toolId']);
-      if (!id(v.callId) || !id(v.toolId)) return invalid();
+      if (!callId(v.callId) || !id(v.toolId)) return invalid();
       break;
     case 'usage': {
       keys(v, ['accuracy', 'inputTokens', 'outputTokens', 'totalTokens']);
@@ -156,7 +166,7 @@ export function parseJoyCodeStreamEvent(value: unknown): JoyCodeStreamEvent {
     }
     case 'approval':
       keys(v, ['callId', 'approvalId']);
-      if (!id(v.callId) || !id(v.approvalId)) return invalid();
+      if (!callId(v.callId) || !id(v.approvalId)) return invalid();
       break;
     case 'terminal':
       if (v.status === 'failed') {
@@ -178,6 +188,23 @@ export function parseJoyCodeStreamCommand(value: unknown): JoyCodeStreamCommand 
   keys(v, []);
   if (v.type !== 'start' && v.type !== 'cancel') return invalid();
   return Object.freeze({ ...v }) as unknown as JoyCodeStreamCommand;
+}
+
+export function parseJoyCodeStreamCancelAck(value: unknown): JoyCodeStreamCancelAck | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const v = value as Record<string, unknown>;
+  if (
+    v.version !== JOY_CODE_STREAM_VERSION ||
+    (v.match !== 'active' && v.match !== 'settled' && v.match !== 'unknown') ||
+    typeof v.abortDispatched !== 'boolean'
+  ) {
+    return undefined;
+  }
+  return Object.freeze({
+    version: JOY_CODE_STREAM_VERSION,
+    match: v.match,
+    abortDispatched: v.abortDispatched,
+  });
 }
 
 /** Admit exactly the next event for the authenticated sender's already-bound attempt. */

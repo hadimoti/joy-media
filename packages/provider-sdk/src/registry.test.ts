@@ -92,6 +92,8 @@ describe('provider registry', () => {
       sourceDate: '2026-10-31',
     });
     expect(getProviderThinkingMode('deepseek')).toBe('disabled');
+    expect(getProviderThinkingMode('deepseek', 'probe')).toBe('disabled');
+    expect(getProviderThinkingMode('deepseek', 'turn')).toBeUndefined();
     expect(
       PROVIDER_REGISTRY.filter((provider) => provider.id !== 'deepseek').every(
         (provider) => getProviderThinkingMode(provider.id) === undefined,

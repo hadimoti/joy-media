@@ -83,6 +83,7 @@ import { isJoyCodeProjectSessionContract } from '@joy-media/project-persistence'
 import type { JoyCodeProjectSessionNativeHost } from './joy-code-session-native-adapter.js';
 import { mapContractProjectId } from './joy-code-session-native-adapter.js';
 import { useModalKeys } from './AppDialogs.js';
+import { providerLabel } from './provider-labels.js';
 
 function NativeSessionRecoveryDialog({
   onConfirm,
@@ -209,7 +210,11 @@ import {
   AgentObservationConsent,
   type AgentObservationConsentScope,
 } from './AgentObservationConsent.js';
-import type { JoyAgentEngineClient, JoyAgentRunIterator } from './joy-agent/engine-client.js';
+import type {
+  JoyAgentCancelAcknowledgement,
+  JoyAgentEngineClient,
+  JoyAgentRunIterator,
+} from './joy-agent/engine-client.js';
 import {
   createJoyAgentContextSnapshot,
   type JoyAgentContextSnapshotInput,
@@ -2649,6 +2654,9 @@ export function AgentPanel({
   const [lastRunPublicUsage, setLastRunPublicUsage] = useState<JoyAgentPublicUsage | undefined>(
     undefined,
   );
+  const [lastCancelAck, setLastCancelAck] = useState<JoyAgentCancelAcknowledgement | undefined>(
+    undefined,
+  );
   const modelRunUsage = useRef<{ runId: string; routeKind: UsageRouteKind } | undefined>(undefined);
   const autoAppliedChangeSetRef = useRef<string | undefined>(undefined);
   useEffect(() => {
@@ -4699,6 +4707,7 @@ export function AgentPanel({
         let runOutcome: 'succeeded' | 'failed' | 'cancelled' = 'succeeded';
         let publicRun: ReturnType<typeof createJoyCodePublicRun> | undefined;
         setLastRunPublicUsage(undefined);
+        setLastCancelAck(undefined);
         const routeInfo = resolveActiveUsageRouteInfo({
           status: connectionStatus,
           storage,
@@ -5268,6 +5277,7 @@ export function AgentPanel({
             host,
             {
               onConnectionCleared: terminalizeConnectionReset,
+              onCancelAck: (ack) => setLastCancelAck(ack),
               ...(mode === 'tool-loop'
                 ? {
                     stream: {
@@ -5544,7 +5554,6 @@ export function AgentPanel({
                 'completed',
                 event.at,
                 pendingGeneration === undefined ? resultText : undefined,
-                event.usage,
               );
               if (pendingGeneration === undefined && !storedPublicReply) {
                 appendMessage(
@@ -5795,7 +5804,14 @@ export function AgentPanel({
     if (!cancelRecipeInvocation(expectedRunId)) {
       if (joyAgentEngineClient === undefined) return;
       cancelRunLifecycle(expectedRunId);
-      void joyAgentEngineClient.cancel(expectedRunId);
+      if (joyAgentEngineClient.cancelWithAck !== undefined) {
+        void joyAgentEngineClient
+          .cancelWithAck(expectedRunId)
+          .then((ack) => setLastCancelAck(ack))
+          .catch(() => undefined);
+      } else {
+        void joyAgentEngineClient.cancel(expectedRunId);
+      }
     }
     // Revoking the active run prevents its async iterator from also acknowledging Stop.
     appendMessage(activeThread.id, 'assistant', 'JOY run cancelled.');
@@ -7827,9 +7843,22 @@ export function AgentPanel({
           data-agent-execution-mode={settings.executionMode}
           data-project-revision={session.projectRevisionId}
           data-active-agent-id={
-            activeConnectionRoute?.connectionId ?? joyAgentEngineClient?.getStatus()?.provider ?? ''
+            activeConnectionRoute?.connectionId ??
+            joyAgentEngineClient?.getStatus()?.providerId ??
+            joyAgentEngineClient?.getStatus()?.provider ??
+            ''
+          }
+          data-active-provider-id={
+            joyAgentEngineClient?.getStatus()?.providerId ??
+            joyAgentEngineClient?.getStatus()?.provider ??
+            ''
           }
           data-active-model-id={joyAgentEngineClient?.getStatus()?.modelId ?? ''}
+          data-active-reasoning-effort={joyAgentEngineClient?.getStatus()?.reasoningEffort ?? ''}
+          data-last-cancel-match={lastCancelAck?.match ?? ''}
+          data-last-cancel-abort-dispatched={
+            lastCancelAck === undefined ? '' : String(lastCancelAck.abortDispatched)
+          }
           data-usage-billable-jobs={runUsageSummary?.billableJobs ?? 0}
           data-usage-unknown-jobs={runUsageSummary?.unknownJobs ?? 0}
           data-transfer-remote-bytes={runTransferSummary?.totalRemoteBytesSent ?? 0}
@@ -7850,15 +7879,26 @@ export function AgentPanel({
             role="group"
             aria-label="Joy Code sessions"
           >
-            {joyAgentEngineClient?.getStatus()?.modelId && (
-              <span
-                className="joy-code-model-pill"
-                aria-label={`Active model: ${joyAgentEngineClient.getStatus()?.provider} · ${joyAgentEngineClient.getStatus()?.modelId}`}
-              >
-                {joyAgentEngineClient.getStatus()?.provider} ·{' '}
-                {joyAgentEngineClient.getStatus()?.modelId}
-              </span>
-            )}
+            {(() => {
+              const activeStatus = joyAgentEngineClient?.getStatus();
+              if (!activeStatus?.modelId) return null;
+              const activeProviderDisplay = providerLabel(
+                activeStatus.providerId ?? activeStatus.provider,
+              );
+              const effortSuffix =
+                activeStatus.reasoningEffort === undefined
+                  ? ''
+                  : ` · ${activeStatus.reasoningEffort}`;
+              return (
+                <span
+                  className="joy-code-model-pill"
+                  aria-label={`Active model: ${activeProviderDisplay} · ${activeStatus.modelId}${effortSuffix}`}
+                >
+                  {activeProviderDisplay} · {activeStatus.modelId}
+                  {effortSuffix}
+                </span>
+              );
+            })()}
             {displayedPublicUsage !== undefined && (
               <span
                 className="joy-code-usage-pill"
@@ -8794,10 +8834,11 @@ export function AgentPanel({
                       <AgentObservationConsent
                         scope={
                           {
-                            providerName:
-                              joyAgentEngineClient?.getStatus()?.provider === 'openrouter'
-                                ? 'OpenRouter'
-                                : 'OpenAI-compatible provider',
+                            providerName: providerLabel(
+                              joyAgentEngineClient?.getStatus()?.providerId ??
+                                joyAgentEngineClient?.getStatus()?.provider ??
+                                'openai-compatible',
+                            ),
                             modelName: observationReviewDisplay.modelId,
                             availability: 'ready',
                             selectedEvidenceCount: observationReviewDisplay.evidenceCount,
@@ -8847,10 +8888,11 @@ export function AgentPanel({
                 {qcFrameConsent !== undefined && (
                   <AgentObservationConsent
                     scope={{
-                      providerName:
-                        joyAgentEngineClient?.getStatus()?.provider === 'openrouter'
-                          ? 'OpenRouter'
-                          : 'OpenAI-compatible provider',
+                      providerName: providerLabel(
+                        joyAgentEngineClient?.getStatus()?.providerId ??
+                          joyAgentEngineClient?.getStatus()?.provider ??
+                          'openai-compatible',
+                      ),
                       modelName: 'Connected model',
                       availability: 'ready',
                       selectedEvidenceCount: qcFrameConsent.frameCount,

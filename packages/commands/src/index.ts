@@ -9,6 +9,25 @@
 export const PACKAGE_NAME = '@joy-media/commands' as const;
 export { prepareSavedSpeedCurve } from './saved-speed-curve.js';
 export { projectSlipClip } from './slip-clip-projection.js';
+export {
+  createLinkedRetimeExecutor,
+  createLinkedRetimePlanner,
+  type LinkedRetimeAuthority,
+  type LinkedRetimeCommitResult,
+  type LinkedRetimeCommitSuccess,
+  type LinkedRetimePlanResult,
+  type LinkedRetimePlanSuccess,
+  type LinkedRetimePlannedMember,
+  type LinkedRetimeRefusal,
+  type LinkedRetimeRefusalCode,
+  type LinkedRetimeReplayResult,
+  type LinkedRetimeReplaySuccess,
+  type LinkedRetimeRequest,
+  type LinkedRetimeScope,
+  type LinkedRetimeUndoReceipt,
+  type TrustedLinkedRetimeGroup,
+  type TrustedLinkedRetimeMember,
+} from './linked-retime-plan.js';
 
 export type {
   SpikeCommand,

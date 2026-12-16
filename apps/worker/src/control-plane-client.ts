@@ -345,13 +345,24 @@ export class WorkerControlPlaneClient {
     input: {
       readonly messages: readonly unknown[];
       readonly params?: Readonly<Record<string, unknown>>;
+      readonly signal?: AbortSignal | undefined;
     },
+    signal?: AbortSignal,
   ): Promise<string> {
-    const result = await this.authenticatedRequest(
-      `/v1/workers/${encodeURIComponent(this.options.identity.workerId)}/ai/complete`,
-      { jobId, leaseToken, messages: input.messages, params: input.params ?? {} },
-      AI_COMPLETE_TIMEOUT_MS,
-    );
+    const effectiveSignal = signal ?? input.signal;
+    if (effectiveSignal?.aborted) throw new WorkerAiCancelledError();
+    let result: unknown;
+    try {
+      result = await this.authenticatedRequest(
+        `/v1/workers/${encodeURIComponent(this.options.identity.workerId)}/ai/complete`,
+        { jobId, leaseToken, messages: input.messages, params: input.params ?? {} },
+        AI_COMPLETE_TIMEOUT_MS,
+        effectiveSignal,
+      );
+    } catch (error) {
+      if (effectiveSignal?.aborted) throw new WorkerAiCancelledError();
+      throw error;
+    }
     const text = isRecord(result) ? result['text'] : undefined;
     if (typeof text !== 'string') throw new Error('The desktop returned an unreadable AI reply');
     return text;
@@ -368,10 +379,11 @@ export class WorkerControlPlaneClient {
     pathname: string,
     body: Record<string, unknown>,
     timeoutMs?: number,
+    signal?: AbortSignal,
   ): Promise<unknown> {
     const sessionToken = this.options.sessionStore.loadWorkerSession();
     if (sessionToken === undefined) throw new Error('Worker is not paired');
-    const response = await this.fetchJson(pathname, body, sessionToken, timeoutMs);
+    const response = await this.fetchJson(pathname, body, sessionToken, timeoutMs, signal);
     if (response.status === 401) {
       this.options.sessionStore.clearWorkerSession();
       throw new WorkerSessionExpiredError();
@@ -398,6 +410,7 @@ export class WorkerControlPlaneClient {
     body: Record<string, unknown>,
     sessionToken?: string,
     timeoutMs?: number,
+    signal?: AbortSignal,
   ): Promise<{ readonly ok: boolean; readonly status: number; readonly body: unknown }> {
     const url = `${this.options.apiUrl.replace(/\/$/, '')}${pathname}`;
     const responseBody = await this.runTimedRequest(
@@ -413,6 +426,7 @@ export class WorkerControlPlaneClient {
           ...(sessionToken === undefined ? {} : { authorization: `Bearer ${sessionToken}` }),
         },
         body: JSON.stringify(body),
+        ...(signal === undefined ? {} : { signal }),
       },
       async (result) => {
         // Keep the response body read inside the same deadline as fetch(). A

@@ -101,25 +101,31 @@ function inlineBox(style: CSSStyleDeclaration): number {
 
 function measureField(field: HTMLElement, context: CanvasRenderingContext2D): number {
   const label = field.querySelector('.compact-field-label');
-  const control = field.querySelector<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>(
-    'input, select, textarea',
-  );
+  const control = field.querySelector<
+    HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement | HTMLElement
+  >('input, select, textarea, [role="combobox"]');
   let width = label ? textWidth(label.textContent ?? '', label, context) : 0;
   if (control) {
     const style = getComputedStyle(control);
-    const samples = [...(field.dataset.compactReadableValues?.split('\n') ?? []), control.value];
+    const isCombobox = control.getAttribute('role') === 'combobox';
+    const samples = [...(field.dataset.compactReadableValues?.split('\n') ?? [])];
     if (control instanceof HTMLSelectElement) {
-      samples.push(...Array.from(control.options, (option) => option.label));
-    } else {
-      samples.push(control.placeholder);
+      samples.push(control.value, ...Array.from(control.options, (option) => option.label));
+    } else if (isCombobox) {
+      samples.push(
+        control.textContent?.trim() ?? '',
+        ...(control.dataset.selectOptions?.split('\n') ?? []),
+      );
+    } else if (control instanceof HTMLInputElement || control instanceof HTMLTextAreaElement) {
+      samples.push(control.value, control.placeholder);
       if (control instanceof HTMLInputElement && control.type === 'number') {
         samples.push(control.min, control.max, '0000');
       }
     }
-    const valueWidth = Math.max(...samples.map((sample) => textWidth(sample, control, context)));
-    // Native select arrows are an affordance, not part of the measured option text.
+    const valueWidth = Math.max(0, ...samples.map((sample) => textWidth(sample, control, context)));
+    // Native select and custom combobox arrows are an affordance, not part of the measured option text.
     const arrow =
-      control instanceof HTMLSelectElement
+      control instanceof HTMLSelectElement || isCombobox
         ? px(style.getPropertyValue('--compact-select-arrow-space')) || 20
         : 0;
     let controlWidth = Math.max(px(style.minWidth), valueWidth + inlineBox(style) + arrow + 2);
@@ -262,7 +268,7 @@ export function CompactFieldGroup({ label, children, className = '' }: CompactFi
       (
         active ??
         dialog.querySelector<HTMLElement>(
-          'input:not([disabled]), select:not([disabled]), textarea:not([disabled])',
+          'input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [role="combobox"]:not([disabled]):not([aria-disabled="true"])',
         ) ??
         dialog.querySelector<HTMLElement>('button')
       )?.focus({ preventScroll: true });

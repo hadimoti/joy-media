@@ -5,6 +5,8 @@ const LABELS: Readonly<Record<string, string>> = {
   chatgpt: 'ChatGPT',
   kimi: 'Kimi',
   xai: 'xAI',
+  'openai-compatible': 'Custom / Local',
+  custom: 'Custom / Local',
 };
 
 /** The short name of a provider, such as "ChatGPT". */

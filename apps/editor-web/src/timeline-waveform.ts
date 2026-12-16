@@ -160,16 +160,21 @@ export function projectPackedTimelineWaveform(
   const whole = Math.floor(span / count);
   const remainder = span % count;
   const edge = (index: number) => startUs + whole * index + Math.ceil((remainder * index) / count);
+  const duration = peaks.identity.durationUs;
   return Array.from({ length: count }, (_, bar) => {
     const first = edge(bar);
     const after = edge(bar + 1);
     if (first === after) return undefined;
     const a = sourceTimeAtVideoClipTime(timing, timing.startUs + first);
     const b = sourceTimeAtVideoClipTime(timing, timing.startUs + after);
-    // Reverse owns the high endpoint. Shift the two integer bounds together.
-    return peaks.extrema(
-      timing.reversed ? { startUs: b + 1, endUs: a + 1 } : { startUs: a, endUs: b },
-    );
+    if (!Number.isSafeInteger(a) || !Number.isSafeInteger(b)) return undefined;
+    // Reverse owns the high endpoint. Shift the two integer bounds together and clamp to verified source bounds.
+    const rawStart = timing.reversed ? b + 1 : a;
+    const rawEnd = timing.reversed ? a + 1 : b;
+    const startUs = Math.max(0, Math.min(rawStart, rawEnd));
+    const endUs = Math.min(duration, Math.max(rawStart, rawEnd));
+    if (endUs <= startUs) return undefined;
+    return peaks.extrema({ startUs, endUs });
   });
 }
 
@@ -186,12 +191,16 @@ export function fineWaveformIntervals(
   remap: TimeRemapV2,
   startUs: number,
   endUs: number,
+  offsetUs = 0,
 ): FineWaveformInterval[] {
   if (
     !Number.isSafeInteger(startUs) ||
     !Number.isSafeInteger(endUs) ||
+    !Number.isSafeInteger(offsetUs) ||
     startUs < 0 ||
+    offsetUs < 0 ||
     endUs <= startUs ||
+    !Number.isSafeInteger(endUs + offsetUs) ||
     remap.keyframes.length > MAX_SPEED_CURVE_REMAP_KEYS ||
     (remap.direction !== 'forward' && remap.direction !== 'reverse') ||
     remap.keyframes.some((key) => key.interpolation !== 'linear' && key.interpolation !== 'hold') ||
@@ -205,8 +214,8 @@ export function fineWaveformIntervals(
   let motionEnd = 0;
   const flush = () => {
     if (motionStart === undefined) return;
-    const a = sampleTimeRemap(remap, motionStart);
-    const b = sampleTimeRemap(remap, motionEnd - 1);
+    const a = sampleTimeRemap(remap, motionStart + offsetUs);
+    const b = sampleTimeRemap(remap, motionEnd - 1 + offsetUs);
     windows.push({
       startUs: Math.min(a, b),
       endUs: Math.max(a, b) + 1,
@@ -224,8 +233,8 @@ export function fineWaveformIntervals(
       continue;
     }
     // The incoming segment owns its right knot, including after a legacy hold.
-    const first = Math.max(startUs, i === 1 ? 0 : left.timeUs + 1);
-    const last = Math.min(endUs - 1, right.timeUs);
+    const first = Math.max(startUs, (i === 1 ? 0 : left.timeUs + 1) - offsetUs);
+    const last = Math.min(endUs - 1, right.timeUs - offsetUs);
     if (first > last) continue;
     motionStart ??= first;
     motionEnd = last + 1;
@@ -299,9 +308,10 @@ export function mapRemappedWaveformPeaks(
     );
     if (!packed && firstSafeBucket >= afterSafeBucket) return;
     const sweep = {
-      startUs: Math.min(startSample, endSample),
-      endUs: Math.max(startSample, endSample) + 1,
+      startUs: Math.max(0, Math.min(startSample, endSample)),
+      endUs: Math.min(sourceDurationUs, Math.max(startSample, endSample) + 1),
     };
+    if (sweep.endUs <= sweep.startUs) return;
 
     const lastBar = barAt(endUs - 1);
     for (let bar = barAt(startUs); bar <= lastBar; bar++) {
@@ -311,13 +321,10 @@ export function mapRemappedWaveformPeaks(
       const firstSample = sample(firstUs);
       const lastSample = sample(lastUs);
       if (packed) {
-        const peak = packed.extrema(
-          {
-            startUs: Math.min(firstSample, lastSample),
-            endUs: Math.max(firstSample, lastSample) + 1,
-          },
-          sweep,
-        );
+        const barStartSample = Math.max(0, Math.min(firstSample, lastSample));
+        const barEndSample = Math.min(sourceDurationUs, Math.max(firstSample, lastSample) + 1);
+        if (barEndSample <= barStartSample) continue;
+        const peak = packed.extrema({ startUs: barStartSample, endUs: barEndSample }, sweep);
         if (peak) {
           const previous = bars[bar];
           bars[bar] = previous

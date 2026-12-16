@@ -189,7 +189,7 @@ export function createJoyCodePublicRun(options: {
     ): boolean {
       if (finished) return false;
       finished = true;
-      if (bufferedUsage !== undefined && !hasStreamUsage) {
+      if (bufferedUsage !== undefined && !hasStreamUsage && usageState === undefined) {
         usageState = mergePublicUsage(usageState, bufferedUsage);
       }
       const attempt = lastAttempt();

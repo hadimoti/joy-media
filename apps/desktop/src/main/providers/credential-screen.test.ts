@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { holdsCredential } from './credential-screen.js';
+import {
+  CredentialLeakError,
+  createStreamingCredentialScreener,
+  holdsCredential,
+} from './credential-screen.js';
 
 const KEY = 'not-a-real-key-for-tests';
 const PICTURE =
@@ -43,5 +47,19 @@ describe('credential screen: generation replies', () => {
 
   it('does not refuse a plain text reply without JSON', () => {
     expect(holdsCredential('the picture is ready', KEY)).toBe(false);
+  });
+
+  it('catches secrets split across streaming SSE chunks before releasing leaked characters (6A-04)', () => {
+    const screener = createStreamingCredentialScreener(['sk-secret-123456']);
+    const released: string[] = [];
+    released.push(screener.push('Safe prefix '));
+    released.push(screener.push('sk-secret-'));
+    expect(() => screener.push('123456 suffix')).toThrow(CredentialLeakError);
+    expect(released.join('')).toBe('Safe prefix ');
+    expect(released.join('')).not.toContain('sk-secret');
+
+    const clean = createStreamingCredentialScreener(['sk-secret-123456']);
+    const out = clean.push('Hello ') + clean.push('world') + clean.flush();
+    expect(out).toBe('Hello world');
   });
 });

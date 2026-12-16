@@ -74,6 +74,30 @@ describe('engine client provider calls', () => {
     }
   });
 
+  it('enables desktop streaming for remote authenticated sessions when the stream-v1 bridge is available (6A-04)', async () => {
+    const worker = new RecordingWorker();
+    const client = createSingleWorkerEngineClient(() => worker as unknown as Worker);
+    vi.stubGlobal('window', {
+      joyDesktop: {
+        invoke: vi.fn(),
+        channels: ['desktop.agent.stream-v1.start', 'desktop.agent.stream-v1.cancel'],
+        onAgentStreamV1: () => () => undefined,
+      },
+    });
+    try {
+      await client.configure(CONFIG);
+      client.startRun(
+        { runId: 'remote-stream', mode: 'tool-loop', prompt: 'hello' },
+        { methods: {} },
+        { stream: { projectId: 'project', sessionId: 'session', onBatch: vi.fn() } },
+      );
+      expect(worker.messages.at(-1)).toMatchObject({ type: 'run', request: { streamVersion: 1 } });
+    } finally {
+      client.dispose();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('subscribes before a scoped desktop turn, paints admitted parts and sends the private reply exactly once', async () => {
     const worker = new RecordingWorker();
     const client = createSingleWorkerEngineClient(() => worker as unknown as Worker);

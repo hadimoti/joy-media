@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { buildContractReport, buildV3ContractReceipt } from './control-contract-report.mjs';
 import { reconcileMatrix } from './control-matrix.mjs';
 import { inspectSource } from './inventory.mjs';
 import { isSourceAction, TIMELINE_TOOLBAR_VARIANT } from './control-source-evidence.mjs';
@@ -491,4 +492,109 @@ test('requires a dynamic feature instance to match both the runtime hub and the 
   assert.throws(() => reconcileMatrix(input), /Unverified source identity/u);
   witness.hub = 'create';
   assert.deepEqual(reconcileMatrix(input).verifiedSourceActions, [row.id]);
+});
+
+test('v3 contract receipt binds non-JSX registration proofs and refuses JSX control substitution', () => {
+  const source = 'a'.repeat(40);
+  const buildIdentity = 'b'.repeat(64);
+  const rows = inspectSource(
+    'ipc-and-button.tsx',
+    [
+      "ipcMain.handle('project.save', saveHandler);",
+      'const btn = <button aria-label="Save" onClick={saveHandler} />;',
+    ].join('\n'),
+  );
+  const [callRow, jsxRow] = rows;
+  const inventory = {
+    sha: source,
+    sourceFiles: [{ path: callRow.path, sha256: callRow.sourceSha256 }],
+    rows,
+  };
+  const invDigest = sourceInventoryDigest(inventory);
+  const catalog = {
+    editorSource: source,
+    sourceInventorySha256: invDigest,
+    rows: [{ id: 'ipc/project.save', category: 'ipc', target: 'project.save' }],
+  };
+  const report = buildContractReport({
+    source,
+    catalog,
+    suite: {
+      success: true,
+      numPassedTests: 1,
+      numFailedTests: 0,
+      testResults: [
+        {
+          name: 'ipc.test.ts',
+          assertionResults: [{ ancestorTitles: ['ipc'], title: 'saves', status: 'passed' }],
+        },
+      ],
+    },
+    witnessRecords: [
+      {
+        category: 'ipc',
+        target: 'project.save',
+        testPath: 'ipc.test.ts',
+        currentTestName: 'ipc > saves',
+        accepted: true,
+      },
+    ],
+    sourceFiles: [],
+    evidencePath: 'vitest.json',
+    hashFile: () => 'e'.repeat(64),
+  });
+  const baseRequirements = {
+    origin: 'independent-preflight',
+    candidate_sha: source,
+    build_identity: buildIdentity,
+    source_inventory_sha256: invDigest,
+    catalog_sha256: evidenceDigest(catalog),
+    review: { by: 'unit', at: '2026-12-16T00:00:00Z', reason: 'Unit contract' },
+    cases: [
+      {
+        id: 'ipc/project.save@isolated-contract/contract/accepted',
+        action: 'ipc/project.save',
+        state: 'isolated-contract',
+        input: 'contract',
+        variant: 'accepted',
+        expected: { outcome: 'accepted', assertionPassed: true },
+        contractProofBindings: [
+          {
+            source: callRow.id,
+            kind: 'registration',
+            target: callRow.target,
+            arguments: callRow.arguments,
+            receiver: 'electron-ipc-main',
+            invocationId: 'ipc-save-1',
+          },
+        ],
+      },
+    ],
+  };
+
+  const receipt = buildV3ContractReceipt({
+    inventory,
+    catalog,
+    requirements: baseRequirements,
+    report,
+  });
+  assert.equal(receipt.finished, true);
+  assert.equal(receipt.observations[0].status, 'passed');
+  assert.equal(receipt.observations[0].sourceProofs.length, 1);
+  assert.equal(receipt.observations[0].sourceProofs[0].source, callRow.id);
+  assert.equal(receipt.observations[0].sourceProofs[0].sourceSha256, callRow.sourceSha256);
+
+  // Attempting to bind a JSX interactive control via contract receipt must fail closed.
+  const illegalJsx = structuredClone(baseRequirements);
+  illegalJsx.cases[0].sourceRefs = [jsxRow.id];
+  assert.throws(
+    () =>
+      buildV3ContractReceipt({
+        inventory,
+        catalog,
+        requirements: illegalJsx,
+        report,
+      }),
+    /cannot substitute for interactive JSX control/u,
+  );
 });

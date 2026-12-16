@@ -1,11 +1,22 @@
 import {
   evaluateEndpoint,
+  parseAgentReasoningEffort,
+  type AgentReasoningEffort,
   type AgentSlotId,
   type RegistryProviderId,
 } from '@joy-media/provider-sdk';
-import { ProviderCallError, type ProviderCallRequest } from './joy-agent/provider-call.js';
+import {
+  isJoyAgentProviderId,
+  type JoyAgentProviderId,
+} from './joy-agent/protocol.js';
+import {
+  ProviderCallError,
+  type AgentCancelAcknowledgement,
+  type ProviderCallRequest,
+} from './joy-agent/provider-call.js';
 import {
   beginScopedStream,
+  parseJoyCodeStreamCancelAck,
   type JoyCodeStreamEvent,
   type JoyCodeStreamIdentity,
 } from '@joy-media/joy-agent-engine';
@@ -306,17 +317,27 @@ export async function desktopWorkhorseCapability(request: DesktopWorkhorseIdenti
       readonly binding: string;
       readonly capability?: DesktopVerifiedAgentCapability;
       readonly authentication?: 'chatgpt-oauth';
+      readonly providerId?: JoyAgentProviderId;
+      readonly profileName?: string;
+      readonly reasoningEffort?: AgentReasoningEffort;
     }
   | undefined
 > {
   const raw = await requireBridge().invoke('desktop.agent-capability', request);
   if (typeof raw !== 'object' || raw === null) return undefined;
-  const { binding, capability, authentication } = raw as Record<string, unknown>;
+  const { binding, capability, authentication, providerId, profileName, reasoningEffort } =
+    raw as Record<string, unknown>;
   if (typeof binding !== 'string' || !/^[a-f0-9]{64}$/.test(binding)) return undefined;
+  const parsedEffort = parseAgentReasoningEffort(reasoningEffort);
   return {
     binding,
     ...(capability === 'tool-loop' || capability === 'plan-only' ? { capability } : {}),
     ...(authentication === 'chatgpt-oauth' ? { authentication } : {}),
+    ...(isJoyAgentProviderId(providerId) ? { providerId } : {}),
+    ...(typeof profileName === 'string' && profileName.length > 0 && profileName.length <= 128
+      ? { profileName }
+      : {}),
+    ...(parsedEffort === undefined ? {} : { reasoningEffort: parsedEffort }),
   };
 }
 
@@ -332,7 +353,10 @@ export async function testDesktopWorkhorseCapability(
   const bridge = requireBridge();
   const requestId = `workhorse-probe-${crypto.randomUUID()}`;
   const cancel = () => {
-    void bridge.invoke('desktop.agent.cancel', { requestId }).catch(() => undefined);
+    const cancelInvoke = bridge.channels.includes('desktop.agent.cancel-v1')
+      ? bridge.invoke('desktop.agent.cancel-v1', { version: 1, requestId })
+      : bridge.invoke('desktop.agent.cancel', { requestId });
+    void cancelInvoke.catch(() => undefined);
   };
   signal.throwIfAborted();
   signal.addEventListener('abort', cancel, { once: true });
@@ -427,13 +451,23 @@ export async function fetchDesktopProviderModels(request: {
   return (data as readonly DiscoveredModel[]) ?? [];
 }
 
+const UNKNOWN_CANCEL_ACK: AgentCancelAcknowledgement = Object.freeze({
+  version: 1,
+  match: 'unknown',
+  abortDispatched: false,
+});
+
+export function parseAgentCancelAcknowledgement(value: unknown): AgentCancelAcknowledgement {
+  return parseJoyCodeStreamCancelAck(value) ?? UNKNOWN_CANCEL_ACK;
+}
+
 /**
  * One model call through the desktop broker. The key never reaches this side (PLAN-v4 §6a). A call that
  * is aborted here is cancelled in the desktop as well, so the provider request it began is not left running.
  */
 export async function requestAgentCompletion(request: ProviderCallRequest): Promise<string> {
   const bridge = requireBridge();
-  const { signal, ...payload } = request;
+  const { signal, onCancelAck, ...payload } = request;
   if (signal?.aborted) throw cancelledAgentRequest();
   // A random id per call: a counter restarts on every reload, and an old page's id could then match a new call.
   const requestId = `agent-${crypto.randomUUID()}`;
@@ -441,11 +475,20 @@ export async function requestAgentCompletion(request: ProviderCallRequest): Prom
   const interrupted = new Promise<never>((_resolve, reject) => {
     interrupt = reject;
   });
+  let ackReported = false;
+  const reportAck = (raw: unknown): void => {
+    if (ackReported) return;
+    ackReported = true;
+    onCancelAck?.(parseAgentCancelAcknowledgement(raw));
+  };
   const cancel = (): void => {
     const acknowledgement = bridge.channels.includes('desktop.agent.cancel-v1')
       ? bridge.invoke('desktop.agent.cancel-v1', { version: 1, requestId })
-      : bridge.invoke('desktop.agent.cancel', { requestId });
-    void acknowledgement.catch(() => undefined);
+      : bridge.invoke('desktop.agent.cancel', { requestId }).then(() => UNKNOWN_CANCEL_ACK);
+    void acknowledgement.then(
+      (raw) => reportAck(raw),
+      () => reportAck(UNKNOWN_CANCEL_ACK),
+    );
     interrupt?.(cancelledAgentRequest());
   };
   signal?.addEventListener('abort', cancel, { once: true });
@@ -489,7 +532,7 @@ export async function requestAgentCompletionStream(
     !bridge.channels.includes('desktop.agent.stream-v1.cancel')
   )
     return requestAgentCompletion(request);
-  const { signal, ...payload } = request;
+  const { signal, onCancelAck, ...payload } = request;
   if (signal?.aborted) throw cancelledAgentRequest();
   const identity = { ...scope, requestId: `joy-stream-${crypto.randomUUID()}` };
   let reply: Promise<unknown> | undefined;
@@ -506,20 +549,44 @@ export async function requestAgentCompletionStream(
   });
   void interrupted.catch(() => undefined);
   let cancelSent = false;
-  const stop = (): void => {
-    if (reply === undefined || terminal !== undefined || cancelSent) return;
+  let ackReported = false;
+  const reportAck = (raw: unknown): void => {
+    if (ackReported) return;
+    ackReported = true;
+    onCancelAck?.(parseAgentCancelAcknowledgement(raw));
+  };
+  const stop = (reportToCaller: boolean): void => {
+    if (reply === undefined || terminal !== undefined || cancelSent) {
+      if (reportToCaller && !ackReported) {
+        reportAck(
+          terminal !== undefined
+            ? { version: 1, match: 'settled', abortDispatched: false }
+            : UNKNOWN_CANCEL_ACK,
+        );
+      }
+      return;
+    }
     cancelSent = true;
-    void bridge
-      .invoke('desktop.agent.stream-v1.cancel', {
-        ...identity,
-        version: 1,
-        seq: 1,
-        type: 'cancel',
-      })
-      .catch(() => undefined);
+    const cancelOp =
+      session !== undefined
+        ? session.cancel()
+        : bridge.invoke('desktop.agent.stream-v1.cancel', {
+            ...identity,
+            version: 1,
+            seq: 1,
+            type: 'cancel',
+          });
+    void cancelOp.then(
+      (raw) => {
+        if (reportToCaller) reportAck(raw);
+      },
+      () => {
+        if (reportToCaller) reportAck(UNKNOWN_CANCEL_ACK);
+      },
+    );
   };
   const cancel = (): void => {
-    stop();
+    stop(true);
     interrupt?.(cancelledAgentRequest());
   };
   signal?.addEventListener('abort', cancel, { once: true });
@@ -536,7 +603,8 @@ export async function requestAgentCompletionStream(
           void reply.catch(() => undefined);
         },
         async cancel(command) {
-          await bridge.invoke('desktop.agent.stream-v1.cancel', command);
+          const raw = await bridge.invoke('desktop.agent.stream-v1.cancel', command);
+          return parseAgentCancelAcknowledgement(raw);
         },
       },
       identity,
@@ -554,7 +622,7 @@ export async function requestAgentCompletionStream(
         onBatch(events);
       },
       (error) => {
-        stop();
+        stop(false);
         interrupt?.(error);
       },
     );
@@ -572,7 +640,7 @@ export async function requestAgentCompletionStream(
     signal?.removeEventListener('abort', cancel);
     if (deliveryDeadline !== undefined) clearTimeout(deliveryDeadline);
     session?.dispose();
-    stop();
+    stop(false);
   }
 }
 
@@ -588,7 +656,11 @@ export interface DesktopAgentSlot {
   readonly profileProvider: string | null;
   readonly model: string | null;
   readonly instructions: string;
-  readonly settings: { readonly temperature?: number; readonly maxOutputTokens?: number };
+  readonly settings: {
+    readonly temperature?: number;
+    readonly maxOutputTokens?: number;
+    readonly reasoningEffort?: AgentReasoningEffort;
+  };
   /** True when the slot names a saved profile and a model, and that profile is not a retired one. */
   readonly ready: boolean;
 }
@@ -599,7 +671,11 @@ export interface DesktopAgentSlotDraft {
   readonly model?: string | undefined;
   readonly instructions?: string | undefined;
   readonly settings?:
-    | { readonly temperature?: number | undefined; readonly maxOutputTokens?: number | undefined }
+    | {
+        readonly temperature?: number | undefined;
+        readonly maxOutputTokens?: number | undefined;
+        readonly reasoningEffort?: AgentReasoningEffort | undefined;
+      }
     | undefined;
 }
 

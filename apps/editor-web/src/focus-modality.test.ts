@@ -1,4 +1,7 @@
 // @vitest-environment jsdom
+import { readdirSync, readFileSync } from 'node:fs';
+import { dirname, join, relative } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   createPointerFocusOwner,
@@ -227,5 +230,78 @@ describe('document installation and transport consumption', () => {
     ).toBe(false);
     disposeB();
     expect(remove.mock.calls.length).toBe(firstRegistrationCount);
+  });
+
+  it('retires pointer ownership when a target becomes disabled, aria-disabled, or document hides', () => {
+    const dispose = installPointerFocusModality(document);
+    disposers.push(dispose);
+    const { target, owner } = fixture('<button type="button">Mute</button>');
+    pointerClick(owner, target);
+    expect(owner.clickedTarget()).toBe(target);
+    target.setAttribute('aria-disabled', 'true');
+    expect(owner.clickedTarget()).toBeUndefined();
+    expect(target.hasAttribute(POINTER_FOCUS_ATTRIBUTE)).toBe(false);
+
+    // Marking an ancestor inert also retires pointer focus on descendants.
+    const container = document.createElement('div');
+    const nested = document.createElement('button');
+    container.append(nested);
+    document.body.append(container);
+    pointerClick(owner, nested);
+    expect(owner.clickedTarget()).toBe(nested);
+    container.setAttribute('inert', '');
+    expect(owner.clickedTarget()).toBeUndefined();
+    expect(nested.hasAttribute(POINTER_FOCUS_ATTRIBUTE)).toBe(false);
+
+    // Combobox and text controls retain their native Space ownership.
+    const combobox = document.createElement('button');
+    combobox.setAttribute('role', 'combobox');
+    document.body.append(combobox);
+    pointerClick(owner, combobox);
+    expect(
+      canUseEditorSpaceTarget(combobox, editorPointerSpaceButton(owner.clickedTarget() ?? null)),
+    ).toBe(false);
+
+    // Visibility change to hidden clears document-level pointer focus.
+    const btn = document.createElement('button');
+    document.body.append(btn);
+    btn.focus();
+    const visibilitySpy = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+    document.dispatchEvent(new Event('visibilitychange'));
+    expect(pointerClickedFocusTarget(document)).toBeUndefined();
+    visibilitySpy.mockRestore();
+  });
+
+  it('guards every non-Monitor :focus-visible selector across all editor CSS files without blanket resets', () => {
+    const srcDir = dirname(fileURLToPath(import.meta.url));
+    const cssFiles = (dir: string): string[] =>
+      readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+        const full = join(dir, entry.name);
+        if (entry.isDirectory()) return cssFiles(full);
+        return entry.name.endsWith('.css') ? [full] : [];
+      });
+
+    const unguarded: string[] = [];
+    for (const file of cssFiles(srcDir)) {
+      const lines = readFileSync(file, 'utf8').split(/\r?\n/);
+      lines.forEach((line, index) => {
+        if (!line.includes(':focus-visible')) return;
+        if (line.includes('.monitor-canvas-wrap:focus-visible')) return;
+        if (!line.includes('data-joy-pointer-focus')) {
+          unguarded.push(`${relative(srcDir, file)}:${index + 1}: ${line.trim()}`);
+        }
+      });
+      // Ensure no blanket *:focus { outline: none } reset exists.
+      expect(readFileSync(file, 'utf8'), relative(srcDir, file)).not.toMatch(
+        /(?:^|\n)\s*\*\s*:focus\s*\{[^}]*outline\s*:\s*(?:none|0)/,
+      );
+    }
+    expect(unguarded).toEqual([]);
+
+    // Protected Monitor selection overlay remains intact.
+    const appCss = readFileSync(join(srcDir, 'app.css'), 'utf8');
+    expect(appCss).toContain('.monitor-panel:has(.monitor-canvas-wrap:focus-visible) .monitor-transform-outline');
+    const overlay = readFileSync(join(srcDir, 'monitor', 'MonitorSelectionOverlay.tsx'), 'utf8');
+    expect(overlay).toContain('vectorEffect="non-scaling-stroke"');
   });
 });

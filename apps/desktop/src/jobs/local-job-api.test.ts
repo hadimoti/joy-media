@@ -1676,5 +1676,24 @@ describe('local job API', () => {
         releaseHeaders?.();
       }
     });
+
+    it('atomically aborts trackAiCompletion when cancelRequested is already set, eliminating the check-then-register race (6A-05)', async () => {
+      await leaseForAi('prof-saved');
+      const jobId = 'job-http';
+      expect(orchestrator.requestCancel(jobId).ok).toBe(true);
+      const controller = new AbortController();
+      const dispose = orchestrator.trackAiCompletion(jobId, controller);
+      try {
+        expect(controller.signal.aborted).toBe(true);
+      } finally {
+        dispose();
+      }
+      const completeSpy = vi.fn(async () => ({ ok: true as const, text: 'should-not-run' }));
+      aiCompletionFixture = completeSpy;
+      const response = await postJson(aiPath, { jobId, leaseToken, messages });
+      expect(response.status).toBe(409);
+      expect(await response.json()).toMatchObject({ error: { code: AI_JOB_CANCELLED } });
+      expect(completeSpy).not.toHaveBeenCalled();
+    });
   });
 });

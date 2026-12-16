@@ -124,3 +124,60 @@ it('focuses an actual control inside the chosen dock content, skipping unavailab
     container.remove();
   }
 });
+
+it('supports vertical tablists with ArrowUp/ArrowDown and focuses combobox entry controls (7A-04)', async () => {
+  const { navigatePanelTabs } = await import('./panel-tab-keyboard.js');
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  const clicks: string[] = [];
+  try {
+    await act(async () =>
+      root.render(
+        <>
+          <div role="tablist" aria-orientation="vertical">
+            <button type="button" role="tab" aria-selected="true" tabIndex={0} onKeyDown={navigatePanelTabs}>
+              One
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected="false"
+              tabIndex={-1}
+              onKeyDown={navigatePanelTabs}
+              onClick={() => clicks.push('two')}
+            >
+              Two
+            </button>
+          </div>
+          <div className="combo-host">
+            <div role="combobox" tabIndex={0}>
+              Select
+            </div>
+          </div>
+        </>,
+      ),
+    );
+    const [first, second] = container.querySelectorAll<HTMLButtonElement>('[role="tab"]');
+    const combo = container.querySelector<HTMLElement>('[role="combobox"]')!;
+    for (const el of [first!, second!, combo]) {
+      vi.spyOn(el, 'getClientRects').mockReturnValue([
+        new DOMRect(0, 0, 20, 20),
+      ] as unknown as DOMRectList);
+    }
+    first!.focus();
+    await act(async () => {
+      first!.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }),
+      );
+    });
+    expect(document.activeElement).toBe(second);
+    expect(clicks).toEqual(['two']);
+
+    focusPanelEntry(container.querySelector<HTMLElement>('.combo-host')!);
+    expect(document.activeElement).toBe(combo);
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});

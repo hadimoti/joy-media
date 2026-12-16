@@ -320,3 +320,93 @@ it('retires the old fine window on a same-asset placement change', async () => {
     vi.unstubAllGlobals();
   }
 });
+
+it('re-projects waveform bars synchronously on curve-only edits without re-decoding reusable raw source peaks', async () => {
+  waveformEvidence.duration = 12;
+  waveformEvidence.decoded = 0;
+  let observer!: IntersectionObserverCallback;
+  vi.stubGlobal(
+    'IntersectionObserver',
+    class {
+      constructor(callback: IntersectionObserverCallback) {
+        observer = callback;
+      }
+      observe() {}
+      disconnect() {}
+    },
+  );
+  const scope = new TimelineMediaCacheScope();
+  const host = document.createElement('div');
+  const root = createRoot(host);
+  const load = vi.fn(async () => new Blob(['synthetic raw audio']));
+  const render = (media: TimelineElementMediaSource) =>
+    root.render(
+      <TimelineElementMedia
+        cacheScope={scope}
+        kind="audio"
+        widthPx={30}
+        pixelsPerSecond={20}
+        media={media}
+        loadAssetBlob={load}
+      />,
+    );
+  const painted = () =>
+    Array.from(
+      host.querySelectorAll<HTMLElement>('.timeline-clip-wave-bar'),
+      (bar) => bar.style.height,
+    );
+  try {
+    await act(async () =>
+      render({
+        assetId: 'curve-reuse',
+        sourceInUs: 0,
+        durationUs: 8,
+        timeRemap: {
+          version: 2,
+          direction: 'forward',
+          keyframes: [
+            { timeUs: 0, sourceTimeUs: 0, interpolation: 'linear' },
+            { timeUs: 2, sourceTimeUs: 2, interpolation: 'hold' },
+            { timeUs: 4, sourceTimeUs: 6, interpolation: 'linear' },
+            { timeUs: 8, sourceTimeUs: 10, interpolation: 'linear' },
+          ],
+        },
+      }),
+    );
+    await act(async () => {
+      observer([{ isIntersecting: true } as IntersectionObserverEntry], {} as IntersectionObserver);
+    });
+    await vi.waitFor(() => {
+      expect(painted()).toEqual(['10%', '20%', '30%', '0px', '0px', '40%', '50%', '60%']);
+    });
+    expect(load).toHaveBeenCalledOnce();
+    expect(waveformEvidence.decoded).toBe(1);
+
+    // Curve-only edit to reverse remap on the same asset/generation: placement updates immediately with ZERO re-decode.
+    await act(async () =>
+      render({
+        assetId: 'curve-reuse',
+        sourceInUs: 0,
+        durationUs: 8,
+        timeRemap: {
+          version: 2,
+          direction: 'reverse',
+          keyframes: [
+            { timeUs: 0, sourceTimeUs: 9, interpolation: 'linear' },
+            { timeUs: 2, sourceTimeUs: 7, interpolation: 'hold' },
+            { timeUs: 4, sourceTimeUs: 2, interpolation: 'linear' },
+            { timeUs: 8, sourceTimeUs: 0, interpolation: 'linear' },
+          ],
+        },
+      }),
+    );
+    expect(painted()).not.toEqual(['10%', '20%', '30%', '0px', '0px', '40%', '50%', '60%']);
+    expect(load).toHaveBeenCalledOnce();
+    expect(waveformEvidence.decoded).toBe(1);
+  } finally {
+    await act(async () => root.unmount());
+    clearTimelineMediaCaches();
+    waveformEvidence.duration = 12;
+    vi.unstubAllGlobals();
+  }
+});

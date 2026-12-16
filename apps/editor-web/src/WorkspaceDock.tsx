@@ -18,6 +18,31 @@ import {
 const idleHosts = new Map<string, HTMLElement>();
 let expireHosts: ReturnType<typeof setTimeout> | undefined;
 
+function clearExpireHostsTimer(): void {
+  if (expireHosts === undefined) return;
+  clearTimeout(expireHosts);
+  expireHosts = undefined;
+}
+
+function scheduleExpireHosts(): void {
+  clearExpireHostsTimer();
+  expireHosts = setTimeout(() => {
+    idleHosts.clear();
+    expireHosts = undefined;
+  }, 2_000);
+}
+
+/** Diagnostic/test helper for verifying recycled portal hosts expire cleanly. */
+export function idlePortalHostCount(): number {
+  return idleHosts.size;
+}
+
+/** Flush any cached portal hosts and cancel their expiry timer (used by lifecycle cleanup/tests). */
+export function clearIdlePortalHosts(): void {
+  clearExpireHostsTimer();
+  idleHosts.clear();
+}
+
 function takeCachedHost<Tag extends 'div' | 'span'>(
   key: string,
   tag: Tag,
@@ -31,6 +56,7 @@ function takeCachedHost<Tag extends 'div' | 'span'>(
     !cached.hasChildNodes()
   ) {
     idleHosts.delete(key);
+    if (idleHosts.size === 0) clearExpireHostsTimer();
     return cached as HTMLElementTagNameMap[Tag];
   }
 }
@@ -50,11 +76,7 @@ function returnHost(key: string, host: HTMLElement): void {
   queueMicrotask(() => {
     if (host.isConnected || host.hasChildNodes() || host.ownerDocument !== document) return;
     if (idleHosts.size < 64 || idleHosts.has(key)) idleHosts.set(key, host);
-    if (expireHosts !== undefined) return;
-    expireHosts = setTimeout(() => {
-      idleHosts.clear();
-      expireHosts = undefined;
-    }, 2_000);
+    if (idleHosts.size > 0) scheduleExpireHosts();
   });
 }
 

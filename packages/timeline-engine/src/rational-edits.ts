@@ -3,7 +3,7 @@ import {
   fitsUnknownRateWindow,
   hasUnknownTimedMediaDuration,
 } from '@joy-media/commands';
-import type { SpikeCommand, TransactionResult } from '@joy-media/commands';
+import type { SpikeCommand, TransactionResult, TrimSourceAuthority } from '@joy-media/commands';
 import { frameIndexAtUs, frameStartUs, rational } from '@joy-media/project-schema';
 import type {
   AssetRecordV1,
@@ -198,9 +198,11 @@ function commit(
   project: SpikeProject,
   label: string,
   commands: readonly SpikeCommand[],
+  assets?: Readonly<Record<string, AssetRecordV1>>,
+  authority?: TrimSourceAuthority,
 ): TransactionResult {
   if (commands.length === 0) throw new RangeError(`${label} would not change the timeline`);
-  return applyTransaction(project, { label, commands });
+  return applyTransaction(project, { label, commands }, assets, authority);
 }
 
 /**
@@ -214,6 +216,8 @@ export function applyRippleTrim(
   clipId: string,
   edge: RationalTrimEdge,
   frameIndex: number,
+  assets?: Readonly<Record<string, AssetRecordV1>>,
+  authority?: TrimSourceAuthority,
 ): TransactionResult {
   const context = editContext(project, target);
   const clip = clipOnTrack(context, clipId);
@@ -231,6 +235,8 @@ export function applyRippleTrim(
       project,
       'Ripple trim',
       delta < 0 ? [...own, ...downstream] : [...downstream, ...own],
+      assets,
+      authority,
     );
   }
   assertSourceEditable(clip);
@@ -248,6 +254,8 @@ export function applyRippleTrim(
     project,
     'Ripple trim',
     delta < 0 ? [...own, ...downstream] : [...downstream, ...own],
+    assets,
+    authority,
   );
 }
 
@@ -258,6 +266,8 @@ export function applyRollEdit(
   leftClipId: string,
   rightClipId: string,
   frameIndex: number,
+  assets?: Readonly<Record<string, AssetRecordV1>>,
+  authority?: TrimSourceAuthority,
 ): TransactionResult {
   const context = editContext(project, target);
   const left = clipOnTrack(context, leftClipId);
@@ -280,6 +290,8 @@ export function applyRollEdit(
     cutUs > right.startUs
       ? [...rightCommands, ...leftCommands]
       : [...leftCommands, ...rightCommands],
+    assets,
+    authority,
   );
 }
 
@@ -290,6 +302,7 @@ export function applySlipEdit(
   clipId: string,
   deltaFrames: number,
   assets?: Readonly<Record<string, AssetRecordV1>>,
+  authority?: TrimSourceAuthority,
 ): TransactionResult {
   const context = editContext(project, target);
   const clip = clipOnTrack(context, clipId);
@@ -331,12 +344,15 @@ export function applySlipEdit(
         ],
       },
       assets,
+      authority,
     );
   }
   return commit(
     project,
     'Slip edit',
     headShiftUs === 0 ? [] : reframeCommands(target, clip, clip.startUs, endUs, headShiftUs),
+    assets,
+    authority,
   );
 }
 
@@ -346,6 +362,8 @@ export function applySlideEdit(
   target: RationalEditTarget,
   clipId: string,
   deltaFrames: number,
+  assets?: Readonly<Record<string, AssetRecordV1>>,
+  authority?: TrimSourceAuthority,
 ): TransactionResult {
   const context = editContext(project, target);
   const clip = clipOnTrack(context, clipId);
@@ -375,6 +393,8 @@ export function applySlideEdit(
     deltaFrames > 0
       ? [...rightCommands, ...ownCommands, ...leftCommands]
       : [...leftCommands, ...ownCommands, ...rightCommands],
+    assets,
+    authority,
   );
 }
 

@@ -267,6 +267,7 @@ class WorkerMonitor implements MonitorBackend {
     if (this.disposed) return;
     this.disposed = true;
     this.abortRequest(new Error('Monitor closed'));
+    this.detachWorkerHandlers();
     this.worker.terminate();
     this.canvas.remove();
     for (const task of this.queue.splice(0)) this.resolveCancelled(task);
@@ -323,6 +324,12 @@ class WorkerMonitor implements MonitorBackend {
     });
   }
 
+  private detachWorkerHandlers(): void {
+    this.worker.onmessage = null;
+    this.worker.onerror = null;
+    this.worker.onmessageerror = null;
+  }
+
   private resolveCancelled(task: MonitorTask): void {
     if (task.kind === 'frame') task.resolve(false);
     if (task.kind === 'read') task.resolve(undefined);
@@ -356,6 +363,7 @@ class WorkerMonitor implements MonitorBackend {
     if (this.disposed || this.fallback !== undefined) return;
     console.warn('Monitor worker failed, restoring window rendering', reason);
     this.abortRequest(reason);
+    this.detachWorkerHandlers();
     this.worker.terminate();
     this.previousBitmaps = new Map();
     this.previousFontFamilies.clear();

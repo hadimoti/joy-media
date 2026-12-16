@@ -76,10 +76,12 @@ it('reopens twice without overwriting saved collection or sort while the catalog
           await pending;
           await Promise.resolve();
         });
-        const tracks = container.querySelector('[role="tab"][aria-label="Tracks (1)"]');
-        expect(tracks?.getAttribute('aria-selected')).toBe('true');
+        // 1A-04: obsolete bucket rail and dead availability filter are retired; all audio assets remain visible
+        // while legacy saved collectionByCategory & sort stay intact in storage without overwriting.
+        expect(container.querySelector('.asset-library-sidebar')).toBeNull();
+        expect(container.querySelector('[aria-label="Filter by availability"]')).toBeNull();
         expect(container.textContent).toContain('Track One');
-        expect(container.textContent).not.toContain('Other Audio');
+        expect(container.textContent).toContain('Other Audio');
         expect(storage.setItem).not.toHaveBeenCalled();
         expect(JSON.parse(values.get(EDITOR_UI_PREFERENCES_KEY)!).assetLibrary).toMatchObject({
           sort: 'recent',
@@ -145,11 +147,7 @@ it('uses Browse when a saved collection no longer exists, without erasing it', a
       await Promise.resolve();
     });
     expect(container.textContent).toContain('Available audio');
-    expect(
-      container
-        .querySelector('[role="tab"][aria-label="Browse (1)"]')
-        ?.getAttribute('aria-selected'),
-    ).toBe('true');
+    expect(container.querySelector('.asset-library-sidebar')).toBeNull();
     expect(storage.setItem).not.toHaveBeenCalled();
     expect(
       JSON.parse(values.get(EDITOR_UI_PREFERENCES_KEY)!).assetLibrary.collectionByCategory.audio,

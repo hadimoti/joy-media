@@ -44,6 +44,7 @@ export interface DestinationOptions {
   readonly intent?: DestinationIntent;
   readonly focus?: DestinationFocus;
   readonly sectionId?: string;
+  readonly drawerId?: string;
   readonly target?: DestinationTarget;
 }
 
@@ -52,6 +53,7 @@ export interface DestinationRequest {
   readonly intent: DestinationIntent;
   readonly focus: DestinationFocus;
   readonly sectionId?: string;
+  readonly drawerId?: string;
   readonly target?: DestinationTarget;
   readonly context: DestinationContext;
 }
@@ -148,6 +150,54 @@ const pendingSections: Readonly<Record<string, { receiverId: string; legacyEntry
   'effects.audio': { receiverId: 'enhance.audio', legacyEntry: 'audio' },
 };
 
+const INVALID_DYNAMIC_KEYS = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+  'toString',
+  'valueOf',
+]);
+
+/** Canonical legacy entry points preserved while receivers migrate and qualify. */
+export const LEGACY_ROUTE_ENTRIES: readonly string[] = Object.freeze([
+  'color',
+  'audio',
+  'cc',
+  'captions',
+  'graph',
+  'motion',
+  'format',
+  'export',
+  'output',
+  'studio',
+  'motion-studio',
+  'effect-studio',
+]);
+
+/**
+ * Disambiguates a legacy entry point into a typed intent without ever silently
+ * promoting a clip-scoped edit target into an Output/Master route.
+ */
+export function resolveLegacyEntryIntent(
+  entry: string,
+  target?: DestinationTarget,
+): DestinationIntent | undefined {
+  if (Object.hasOwn(pendingEntries, entry)) return pendingEntries[entry];
+  const normalized = Object.hasOwn(legacyAliases, entry) ? legacyAliases[entry]! : entry;
+  switch (normalized) {
+    case 'color':
+      return target?.kind === 'clip' ? 'clip-color' : 'output-color';
+    case 'audio':
+      return target?.kind === 'clip' ? 'clip-audio' : 'master-audio';
+    case 'captions':
+      return target?.kind === 'clip' ? 'caption-style' : 'caption-edit';
+    case 'motion':
+      return 'animation-curves';
+    default:
+      return undefined;
+  }
+}
+
 function sameList(a: readonly string[], b: readonly string[]): boolean {
   return a.length === b.length && a.every((value, index) => value === b[index]);
 }
@@ -163,6 +213,7 @@ export function captureDestinationRequest(
     intent: options.intent ?? 'navigate',
     focus: options.focus ?? 'preserve',
     ...(options.sectionId === undefined ? {} : { sectionId: options.sectionId }),
+    ...(options.drawerId === undefined ? {} : { drawerId: options.drawerId }),
     ...(options.target === undefined ? {} : { target: Object.freeze({ ...options.target }) }),
     context: Object.freeze({
       ...context,
@@ -229,16 +280,24 @@ export function resolveDestination(
   const entry = Object.hasOwn(legacyAliases, requestedEntry)
     ? legacyAliases[requestedEntry]!
     : requestedEntry;
+  if (
+    request.drawerId !== undefined &&
+    (request.drawerId.trim() === '' || INVALID_DYNAMIC_KEYS.has(request.drawerId))
+  )
+    return guarded('unknown-entry');
   const sectionKey = entry + '.' + (request.sectionId ?? '');
   if (Object.hasOwn(pendingSections, sectionKey))
     return guarded('receiver-not-qualified', pendingSections[sectionKey]);
+  const drawerKey = request.drawerId === undefined ? '' : entry + '.' + request.drawerId;
+  if (drawerKey !== '' && Object.hasOwn(pendingSections, drawerKey))
+    return guarded('receiver-not-qualified', pendingSections[drawerKey]);
   const feature = featureActivationRoute(entry);
   if (feature === undefined && !panelIds.has(entry)) return guarded('unknown-entry');
   // A clip-owned edit launcher cannot become an Output edit after deselection.
   // This route does not select the clip or change the receiver's target mode.
   if (
     request.target?.kind === 'clip' &&
-    ['color', 'audio'].includes(entry) &&
+    ['color', 'audio', 'captions', 'motion'].includes(entry) &&
     (current.selectedIds.length !== 1 || current.selectedIds[0] !== request.target.id)
   )
     return guarded('target-not-selected');
@@ -249,6 +308,7 @@ export function resolveDestination(
       dockPanelId: feature?.dockPanelId ?? (entry as PanelId),
       ...(feature === undefined ? {} : { hub: feature.hub, toolId: feature.toolId }),
       ...(sectionId === undefined ? {} : { sectionId }),
+      ...(request.drawerId === undefined ? {} : { drawerId: request.drawerId }),
       focus: request.focus,
       selection: Object.freeze({
         policy: 'preserve' as const,
@@ -281,8 +341,36 @@ export function destinationEntryForTarget(target: {
 /** Automatic navigation cannot replace the field or draft the owner is editing. */
 export function destinationInputOwnsFocus(element: Element | null): boolean {
   if (element === null) return false;
-  if (element.closest('input, textarea, select, [role="textbox"], [role="combobox"]') !== null)
+  if (
+    element.closest(
+      'input, textarea, select, [role="textbox"], [role="searchbox"], [role="combobox"], [role="spinbutton"], [data-monitor-draft-active]',
+    ) !== null
+  )
     return true;
   const editable = element.closest('[contenteditable]');
   return editable !== null && editable.getAttribute('contenteditable')?.toLowerCase() !== 'false';
+}
+
+/**
+ * Effective focus policy for applying a resolved destination. Active drafts,
+ * focused inputs, and pinned user context always retain current focus instead
+ * of letting navigation steal it.
+ */
+export function resolveDestinationFocusPolicy(
+  destination: EditorDestination,
+  options: {
+    readonly activeElement: Element | null;
+    readonly hasActiveDraft?: boolean;
+    readonly pinnedUserContext?: boolean;
+  },
+): DestinationFocus {
+  if (destination.focus === 'preserve') return 'preserve';
+  if (
+    options.hasActiveDraft === true ||
+    options.pinnedUserContext === true ||
+    destinationInputOwnsFocus(options.activeElement)
+  ) {
+    return 'preserve';
+  }
+  return destination.focus;
 }

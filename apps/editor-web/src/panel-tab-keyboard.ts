@@ -9,16 +9,21 @@ export function navigatePanelTabs(event: KeyboardEvent<HTMLButtonElement>): void
     event.preventDefault();
     return;
   }
-  if (key !== 'ArrowLeft' && key !== 'ArrowRight' && key !== 'Home' && key !== 'End') return;
   const list = currentTarget.closest('[role="tablist"]');
   if (list === null) return;
+  const vertical = list.getAttribute('aria-orientation') === 'vertical';
+  const isStepKey = vertical
+    ? key === 'ArrowUp' || key === 'ArrowDown'
+    : key === 'ArrowLeft' || key === 'ArrowRight';
+  if (!isStepKey && key !== 'Home' && key !== 'End') return;
   const tabs = Array.from(list.querySelectorAll<HTMLButtonElement>('button[role="tab"]')).filter(
     (tab) => tab.closest('[role="tablist"]') === list && canFocusPanelControl(tab),
   );
   const current = tabs.indexOf(currentTarget);
   if (current < 0) return;
-  const rtl = getComputedStyle(list).direction === 'rtl';
-  const step = (key === 'ArrowRight' ? 1 : -1) * (rtl ? -1 : 1);
+  const rtl = !vertical && getComputedStyle(list).direction === 'rtl';
+  const forward = vertical ? key === 'ArrowDown' : key === 'ArrowRight';
+  const step = (forward ? 1 : -1) * (rtl ? -1 : 1);
   const next =
     key === 'Home'
       ? tabs[0]
@@ -47,7 +52,7 @@ function canFocusPanelControl(element: HTMLElement): boolean {
 export function focusPanelEntry(root: HTMLElement): void {
   const candidates = Array.from(
     root.querySelectorAll<HTMLElement>(
-      'button, a[href], input, select, textarea, summary, [tabindex]',
+      'button, a[href], input, select, textarea, summary, [role="combobox"], [tabindex]',
     ),
   ).filter((element) => element.tabIndex >= 0 && canFocusPanelControl(element));
   const section = candidates.find((candidate) =>

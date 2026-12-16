@@ -221,7 +221,7 @@ describe('AgentSlotsSection', () => {
         profileId: 'profile-1',
         model: 'llama3',
         instructions: 'Be brief.',
-        settings: { temperature: 0.7, maxOutputTokens: 4096 },
+        settings: { temperature: 0.7, maxOutputTokens: 4096, reasoningEffort: 'medium' },
       },
     });
     expect(panel.textContent).toContain('Workhorse saved.');

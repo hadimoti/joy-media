@@ -1,7 +1,9 @@
 import {
   admitJoyCodeStreamEvent,
+  parseJoyCodeStreamCancelAck,
   parseJoyCodeStreamCommand,
   parseJoyCodeStreamEvent,
+  type JoyCodeStreamCancelAck,
   type JoyCodeStreamIdentity,
   type JoyCodeStreamPort,
   type JoyCodeStreamEvent,
@@ -21,7 +23,7 @@ export async function beginScopedStream(
   let timer: ReturnType<typeof setTimeout> | undefined;
   let queue: JoyCodeStreamEvent[] = [];
   let queuedBytes = 0;
-  let cancelPromise: Promise<void> | undefined;
+  let cancelPromise: Promise<JoyCodeStreamCancelAck | undefined> | undefined;
   const keys: (keyof JoyCodeStreamIdentity)[] = [
     'pageId',
     'windowGeneration',
@@ -96,9 +98,13 @@ export async function beginScopedStream(
   }
   return {
     dispose,
-    cancel(): Promise<void> {
+    cancel(): Promise<JoyCodeStreamCancelAck | undefined> {
       if (cancelPromise) return cancelPromise;
-      if (disposed) return Promise.resolve();
+      if (disposed) {
+        return Promise.resolve(
+          Object.freeze({ version: 1 as const, match: 'settled' as const, abortDispatched: false }),
+        );
+      }
       const command = parseJoyCodeStreamCommand({
         ...binding,
         version: 1,
@@ -106,8 +112,11 @@ export async function beginScopedStream(
         type: 'cancel',
       });
       if (command.type !== 'cancel') throw new Error('Invalid cancel');
+      // Dispatch port.cancel synchronously so an immediate dispose() in a caller's finally block
+      // never prevents the cancel IPC from reaching the main-process registry (6A-05).
       cancelPromise = Promise.resolve()
-        .then(() => (disposed ? undefined : port.cancel(command)))
+        .then(() => port.cancel(command))
+        .then((raw) => parseJoyCodeStreamCancelAck(raw))
         .catch((error) => {
           fail(error);
           throw error;

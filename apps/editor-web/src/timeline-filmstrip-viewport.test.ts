@@ -65,3 +65,47 @@ it('samples reverse and a clipped nested remap from the original occurrence', ()
     expect(tile.sourceTimeUs).toBe(sourceTimeAtVideoClipTime(leaf, 2_000_000 + local));
   }
 });
+
+it('excludes out-of-bounds filmstrip tiles when sourceDurationUs bounds are known', () => {
+  const forward = scheduleVisibleFilmstripTiles(
+    {
+      sourceInUs: 0,
+      durationUs: 10_000_000,
+      pixelsPerSecond: 40,
+      sourceDurationUs: 3_000_000,
+    },
+    400,
+    0,
+    400,
+  );
+  expect(forward.length).toBeGreaterThan(0);
+  expect(forward.every((tile) => tile.sourceTimeUs >= 0 && tile.sourceTimeUs < 3_000_000)).toBe(
+    true,
+  );
+
+  // Reversed clip whose tail runs past source time 0 omits negative out-of-bounds tiles instead of clamping to 0.
+  const reversed = scheduleVisibleFilmstripTiles(
+    {
+      sourceInUs: 2_500_000,
+      durationUs: 10_000_000,
+      pixelsPerSecond: 40,
+      reversed: true,
+      sourceDurationUs: 5_000_000,
+    },
+    400,
+    0,
+    400,
+  );
+  expect(reversed.length).toBeGreaterThan(0);
+  expect(reversed.every((tile) => tile.sourceTimeUs >= 0 && tile.sourceTimeUs < 5_000_000)).toBe(
+    true,
+  );
+  expect(reversed.length).toBeLessThan(
+    scheduleVisibleFilmstripTiles(
+      { sourceInUs: 2_500_000, durationUs: 10_000_000, pixelsPerSecond: 40, reversed: true },
+      400,
+      0,
+      400,
+    ).length,
+  );
+});

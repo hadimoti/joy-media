@@ -7,11 +7,13 @@ import {
   withClips,
 } from '@joy-media/test-fixtures';
 import { flattenRootTimelineVideoClipsForFrameSampling } from './timeline-nested-playback.js';
+import type { PackedWaveformPeaks } from '@joy-media/audio-core';
 import {
   aggregateTimelineWaveform,
   fineWaveformIntervals,
   mapRemappedWaveformPeaks,
   MAX_TIMELINE_WAVEFORM_BARS,
+  projectPackedTimelineWaveform,
 } from './timeline-waveform.js';
 
 const peak = (value: number) => ({ min: -value, max: value });
@@ -340,4 +342,61 @@ it('maps a visible window through ordinary and remapped playback without stretch
       endUs: 8,
     }),
   ).toEqual([peaks[7], peaks[6], peaks[5], peaks[4]]);
+});
+
+it('preserves nested occurrence offsetUs in fineWaveformIntervals across holds, jumps and reverse', () => {
+  const nestedRemap: TimeRemapV2 = {
+    version: 2,
+    direction: 'forward',
+    keyframes: [
+      { timeUs: 0, sourceTimeUs: 0, interpolation: 'linear' },
+      { timeUs: 10, sourceTimeUs: 10, interpolation: 'hold' },
+      { timeUs: 15, sourceTimeUs: 30, interpolation: 'linear' },
+      { timeUs: 25, sourceTimeUs: 40, interpolation: 'linear' },
+    ],
+  };
+  expect(fineWaveformIntervals(nestedRemap, 0, 15, 5)).toEqual([
+    { startUs: 5, endUs: 11, outputStartUs: 0, outputEndUs: 6, reverse: false },
+    { startUs: 31, endUs: 35, outputStartUs: 11, outputEndUs: 15, reverse: false },
+  ]);
+});
+
+it('clamps out-of-bounds packed waveform intervals for reversed and shorter replacement sources', () => {
+  const seen: { startUs: number; endUs: number }[] = [];
+  const fakePacked: PackedWaveformPeaks = {
+    identity: {
+      sha256: 'a'.repeat(64),
+      sourceBytes: 128,
+      streamIndex: 0,
+      decoderVersion: 1,
+      channels: 1,
+      sampleRate: 48_000,
+      sampleCount: 48_000,
+      durationUs: 1_000_000,
+    },
+    byteLength: 256,
+    finestBucketUs: 3906,
+    cardPreview: () => [],
+    extrema(interval) {
+      seen.push(interval);
+      return { min: -0.5, max: 0.5 };
+    },
+  };
+  const bars = projectPackedTimelineWaveform(
+    fakePacked,
+    { assetId: 'replaced', sourceInUs: 499_999, durationUs: 1_000_000, reversed: true },
+    4,
+    { startUs: 0, endUs: 1_000_000 },
+  );
+  expect(bars).toEqual([
+    { min: -0.5, max: 0.5 },
+    { min: -0.5, max: 0.5 },
+    undefined,
+    undefined,
+  ]);
+  expect(seen).toEqual([
+    { startUs: 250_000, endUs: 500_000 },
+    { startUs: 0, endUs: 250_000 },
+  ]);
+  expect(seen.every((interval) => interval.startUs >= 0 && interval.endUs <= 1_000_000)).toBe(true);
 });

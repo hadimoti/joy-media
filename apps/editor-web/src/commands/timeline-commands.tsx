@@ -21,8 +21,10 @@ import {
   findSavedMediaOverrun,
   type CommandTransaction,
   type SpikeCommand,
+  type TrimSourceAuthority,
 } from '@joy-media/commands';
 import { occurrenceTrimAsset, resolveOrdinaryTrim } from '../timeline-feasible-trim.js';
+import { trimSourceAuthority } from '../timeline-trim-authority.js';
 import {
   applyMulticamAngleSwitch,
   applyRationalClipRate,
@@ -877,6 +879,104 @@ export type TimelineEditGesture =
       readonly newClipId: string;
     };
 
+function resolveCompoundSourceAuthority(
+  project: SpikeProject,
+  visual: Pick<JoyProjectV1, 'pluginData' | 'transitions'> | JoyProjectV1 | undefined,
+  offlineAssets?: ReadonlySet<string>,
+): TrimSourceAuthority | undefined {
+  if (visual !== undefined && 'schemaVersion' in visual) {
+    return trimSourceAuthority(visual, offlineAssets, project);
+  }
+  if (!offlineAssets || offlineAssets.size === 0) return undefined;
+  const masks = visual && readVideoMaskSourceMap(visual);
+  return (target, clip) => {
+    const mask = masks?.[target.clipId];
+    if (offlineAssets.has(clip.assetId) || (typeof mask === 'string' && offlineAssets.has(mask)))
+      return 'unverified';
+    return undefined;
+  };
+}
+
+/** Shared preview clamp for interactive ripple & roll drag ghosts, matching commit bounds. */
+export function resolveCompoundPreviewEdge(options: {
+  readonly mode: 'ripple' | 'roll';
+  readonly project: SpikeProject;
+  readonly compositionId: string;
+  readonly trackId: string;
+  readonly clip: Clip;
+  readonly edge: RationalTrimEdge;
+  readonly requestedUs: number;
+  readonly snapping: boolean;
+  readonly assets?: Readonly<Record<string, AssetRecordV1>> | undefined;
+  readonly visual?: Pick<JoyProjectV1, 'pluginData' | 'transitions'> | JoyProjectV1 | undefined;
+  readonly offlineAssets?: ReadonlySet<string> | undefined;
+}): number {
+  const {
+    mode,
+    project,
+    compositionId,
+    trackId,
+    clip,
+    edge,
+    requestedUs,
+    snapping,
+    assets,
+    visual,
+    offlineAssets,
+  } = options;
+  const current = edge === 'start' ? clip.startUs : clip.startUs + clip.durationUs;
+  const composition = project.compositions[compositionId];
+  const track = composition?.tracks.find((row) => row.id === trackId);
+  if (!composition || !track || track.locked || !Number.isSafeInteger(requestedUs)) return current;
+  const masks = visual && readVideoMaskSourceMap(visual);
+  const authority = resolveCompoundSourceAuthority(project, visual, offlineAssets);
+  const rate = composition.frameRate;
+  const resolveEdge = (subject: Clip, subjectEdge: RationalTrimEdge, targetUs: number) =>
+    resolveOrdinaryTrim({
+      source:
+        subject.kind === 'video'
+          ? (authority?.({ compositionId, trackId, clipId: subject.id }, subject) ??
+            (assets ? 'paired' : undefined))
+          : undefined,
+      clip: subject,
+      edge: subjectEdge,
+      requestedUs: targetUs,
+      frameRate: rate,
+      snapping,
+      asset: occurrenceTrimAsset(subject, assets, masks),
+      childDurationUs:
+        subject.kind === 'composition'
+          ? project.compositions[subject.compositionId]?.durationUs
+          : undefined,
+    });
+  if (mode === 'ripple') {
+    return resolveEdge(clip, edge, requestedUs);
+  }
+  const neighbour = track.clips.find(
+    (item) =>
+      item.id !== clip.id &&
+      (edge === 'start'
+        ? item.startUs + item.durationUs === clip.startUs
+        : item.startUs === clip.startUs + clip.durationUs),
+  );
+  if (!neighbour) return current;
+  const left = edge === 'start' ? neighbour : clip;
+  const right = edge === 'start' ? clip : neighbour;
+  const cutUs = right.startUs;
+  let candidate = requestedUs;
+  for (let attempt = 0; attempt < 8; attempt += 1) {
+    const leftBound = resolveEdge(left, 'end', candidate);
+    if (leftBound === cutUs) return cutUs;
+    const rightBound = resolveEdge(right, 'start', leftBound);
+    if (rightBound === cutUs) return cutUs;
+    if (rightBound === leftBound && resolveEdge(left, 'end', rightBound) === rightBound) {
+      return rightBound;
+    }
+    candidate = rightBound;
+  }
+  return cutUs;
+}
+
 /** Bound an interactive edit before constructing the replayable transaction.
  * Moving neighbours do not cap a ripple. Roll and slide share one frame delta. */
 function boundCompoundGesture(
@@ -884,7 +984,8 @@ function boundCompoundGesture(
   compositionId: string,
   gesture: TimelineEditGesture,
   assets: Readonly<Record<string, AssetRecordV1>> | undefined,
-  visual?: Pick<JoyProjectV1, 'pluginData' | 'transitions'>,
+  visual?: Pick<JoyProjectV1, 'pluginData' | 'transitions'> | JoyProjectV1,
+  authority?: TrimSourceAuthority,
 ): TimelineEditGesture {
   if (
     !assets ||
@@ -910,8 +1011,13 @@ function boundCompoundGesture(
   const resolve = (clip: Clip, edge: RationalTrimEdge, index: number) => {
     const current = edge === 'end' ? clip.startUs + clip.durationUs : clip.startUs;
     const requestedUs = at(index);
+    const source =
+      clip.kind === 'video'
+        ? (authority?.({ compositionId, trackId: gesture.trackId, clipId: clip.id }, clip) ??
+          'paired')
+        : 'paired';
     const resolved = resolveOrdinaryTrim({
-      source: 'paired',
+      source,
       clip,
       edge,
       requestedUs,
@@ -937,10 +1043,19 @@ function boundCompoundGesture(
       gesture.frameIndex < 0
     )
       return gesture;
-    const cut = resolve(left, 'end', gesture.frameIndex);
-    const frameIndex = resolve(right, 'start', cut);
-    if (resolve(left, 'end', frameIndex) !== frameIndex) return fail();
-    return { ...gesture, frameIndex };
+    const cutFrame = frame(right.startUs);
+    if (gesture.frameIndex === cutFrame) return gesture;
+    let candidate = gesture.frameIndex;
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+      const leftCut = resolve(left, 'end', candidate);
+      const rightCut = resolve(right, 'start', leftCut);
+      if (rightCut === cutFrame) return fail();
+      if (rightCut === leftCut && resolve(left, 'end', rightCut) === rightCut) {
+        return { ...gesture, frameIndex: rightCut };
+      }
+      candidate = rightCut;
+    }
+    return fail();
   }
   const clip = track.clips.find((c) => c.id === gesture.clipId);
   if (!clip) return gesture;
@@ -957,17 +1072,31 @@ function boundCompoundGesture(
     if (!left || !right) return gesture;
     const startFrame = frame(clip.startUs),
       endFrame = frame(end);
-    const leftDelta = resolve(left, 'end', Math.max(0, startFrame + delta)) - startFrame;
-    const deltaFrames = resolve(right, 'start', Math.max(0, endFrame + leftDelta)) - endFrame;
-    if (resolve(left, 'end', startFrame + deltaFrames) !== startFrame + deltaFrames) return fail();
-    return { ...gesture, deltaFrames };
+    let candidateDelta = delta;
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+      if (candidateDelta === 0) return fail();
+      const leftDelta = resolve(left, 'end', Math.max(0, startFrame + candidateDelta)) - startFrame;
+      if (leftDelta === 0) return fail();
+      const rightDelta = resolve(right, 'start', Math.max(0, endFrame + leftDelta)) - endFrame;
+      if (rightDelta === 0) return fail();
+      if (
+        rightDelta === leftDelta &&
+        resolve(left, 'end', startFrame + rightDelta) === startFrame + rightDelta
+      ) {
+        return { ...gesture, deltaFrames: rightDelta };
+      }
+      candidateDelta = rightDelta;
+    }
+    return fail();
   }
   const asset = occurrenceTrimAsset(clip, assets, masks);
   if (clip.kind === 'video' && (clip.timeRemap || clip.reversed || (clip.playbackRate ?? 1) !== 1))
     return gesture;
   if (
     clip.kind === 'video' &&
-    (!asset ||
+    (authority?.({ compositionId, trackId: gesture.trackId, clipId: clip.id }, clip) ===
+      'unverified' ||
+      !asset ||
       asset.id !== clip.assetId ||
       asset.originalIdentity !== undefined ||
       isUnresolvedImportAssetId(clip.assetId) ||
@@ -1121,13 +1250,23 @@ export function compileTimelineEditGesture(
   compositionId: string,
   requested: TimelineEditGesture,
   assets?: Readonly<Record<string, AssetRecordV1>>,
-  visual?: Pick<JoyProjectV1, 'pluginData' | 'transitions'>,
+  visual?: Pick<JoyProjectV1, 'pluginData' | 'transitions'> | JoyProjectV1,
+  offlineAssets?: ReadonlySet<string>,
 ): CommandTransaction {
   const target = { compositionId, trackId: requested.trackId };
+  const authority = resolveCompoundSourceAuthority(project, visual, offlineAssets);
   const compile = (gesture: TimelineEditGesture) => {
     switch (gesture.kind) {
       case 'rippleTrim':
-        return applyRippleTrim(project, target, gesture.clipId, gesture.edge, gesture.frameIndex);
+        return applyRippleTrim(
+          project,
+          target,
+          gesture.clipId,
+          gesture.edge,
+          gesture.frameIndex,
+          assets,
+          authority,
+        );
       case 'roll':
         return applyRollEdit(
           project,
@@ -1135,11 +1274,27 @@ export function compileTimelineEditGesture(
           gesture.leftClipId,
           gesture.rightClipId,
           gesture.frameIndex,
+          assets,
+          authority,
         );
       case 'slip':
-        return applySlipEdit(project, target, gesture.clipId, gesture.deltaFrames, assets);
+        return applySlipEdit(
+          project,
+          target,
+          gesture.clipId,
+          gesture.deltaFrames,
+          assets,
+          authority,
+        );
       case 'slide':
-        return applySlideEdit(project, target, gesture.clipId, gesture.deltaFrames);
+        return applySlideEdit(
+          project,
+          target,
+          gesture.clipId,
+          gesture.deltaFrames,
+          assets,
+          authority,
+        );
       case 'speed':
         return applyRationalClipRate(project, target, gesture.clipId, gesture.playbackRate, assets);
       case 'freeze':
@@ -1166,14 +1321,40 @@ export function compileTimelineEditGesture(
         );
     }
   };
-  let candidate = boundCompoundGesture(project, compositionId, requested, assets, visual);
+  let candidate = boundCompoundGesture(
+    project,
+    compositionId,
+    requested,
+    assets,
+    visual,
+    authority,
+  );
   const phaseBounds = new Map<string, FramePhaseBound>();
   const masks = visual && readVideoMaskSourceMap(visual);
   let conservativeAttempts = 0;
   for (;;) {
     const { record, project: after } = compile(candidate);
-    if (!assets || (candidate.kind !== 'rippleTrim' && candidate.kind !== 'slide'))
+    if (
+      !assets ||
+      (candidate.kind !== 'rippleTrim' &&
+        candidate.kind !== 'slide' &&
+        candidate.kind !== 'roll' &&
+        candidate.kind !== 'slip')
+    )
       return { label: record.label, commands: record.commands };
+    if (candidate.kind === 'roll' || candidate.kind === 'slip') {
+      const overrun = findSavedMediaOverrun(
+        { timeline: project, assets, visual },
+        { timeline: after, assets, visual },
+      );
+      if (overrun) {
+        throw new CommandError(
+          'COMMAND_VALIDATION_SOURCE_BOUNDARY',
+          'No usable source frames remain in that direction.',
+        );
+      }
+      return { label: record.label, commands: record.commands };
+    }
     const row = after.compositions[compositionId]!.tracks.find((t) => t.id === target.trackId)!;
     const composition = project.compositions[compositionId]!;
     const originalRow = composition.tracks.find((t) => t.id === target.trackId)!;
@@ -1264,8 +1445,9 @@ export function compileTimelineEditGesture(
 export interface TimelineEditSink {
   readonly timelineProject: SpikeProject;
   readonly visualProject?: Pick<JoyProjectV1, 'assets' | 'transitions'> &
-    Partial<Pick<JoyProjectV1, 'pluginData'>>;
+    Partial<Pick<JoyProjectV1, 'pluginData' | 'schemaVersion'>>;
   readonly projectRevisionId: string;
+  readonly offlineAssets?: ReadonlySet<string> | undefined;
   dispatchTimeline(transaction: CommandTransaction): SpikeProject;
 }
 
@@ -1296,6 +1478,7 @@ export function dispatchTimelineEditGesture(
       sink.visualProject
         ? { ...sink.visualProject, pluginData: sink.visualProject.pluginData ?? {} }
         : undefined,
+      sink.offlineAssets,
     ),
   );
 }

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
-import { matrixQualification } from './control-dispositions.mjs';
+import { dedupeEvidenceRecords, matrixQualification } from './control-dispositions.mjs';
 import { reconcileMatrix } from './control-matrix.mjs';
 
 /**
@@ -40,9 +40,12 @@ export function assembleCatalogDispositions(input) {
     .filter(({ kind }) => kind === 'catalog')
     .map((row) => {
       const declaration = declarations.get(row.id);
+      const alreadyClassified = classified.has(row.id);
       const issues = [];
-      if (!declaration) issues.push('No independently collected shipped declaration');
-      else if (classified.has(row.id)) issues.push('Source already has an explicit disposition');
+      if (alreadyClassified) {
+        // Honor explicit pre-classified dispositions (including audited noninteractive
+        // constants without a shipped declaration) and still verify them via reconcileMatrix.
+      } else if (!declaration) issues.push('No independently collected shipped declaration');
       else if (!input.finished) issues.push('Source observation run did not finish');
       else if (!requiredCaseManifest)
         issues.push('Independent reviewed catalog preflight is missing');
@@ -90,6 +93,7 @@ export function assembleCatalogDispositions(input) {
       return {
         source: row.id,
         target: row.target,
+        ...(alreadyClassified ? { alreadyClassified: true } : {}),
         collectedVariants: declaration?.variants.length ?? 0,
         variantsWithNamedActionPass:
           declaration?.variants.filter(({ action }) => namedActionPasses.has(action)).length ?? 0,
@@ -142,14 +146,18 @@ if (process.argv[1] && resolve(process.argv[1]) === import.meta.filename) {
   const runs = runPaths.map(read);
   for (const run of runs)
     assert.equal(run.source, inventory.sha, 'Run source differs from inventory');
-  const evidenceRecords = [];
+  const evidenceRecords = dedupeEvidenceRecords(
+    runs.flatMap((run, index) =>
+      (run.evidenceRecords ?? []).map((artifact) => ({
+        ...artifact,
+        path: resolve(dirname(runPaths[index]), artifact.path),
+      })),
+    ),
+  );
   const evidencePayloads = Object.create(null);
-  for (const [index, run] of runs.entries()) {
-    for (const artifact of run.evidenceRecords ?? []) {
-      const path = resolve(dirname(runPaths[index]), artifact.path);
-      evidenceRecords.push({ ...artifact, path });
-      if (!requiredCaseManifest) continue;
-      const bytes = readFileSync(path);
+  if (requiredCaseManifest) {
+    for (const artifact of evidenceRecords) {
+      const bytes = readFileSync(artifact.path);
       assert.equal(
         createHash('sha256').update(bytes).digest('hex'),
         artifact.sha256,

@@ -5,7 +5,7 @@ import { createPortal } from 'react-dom';
 import { MonitorHeaderContext, MonitorHeaderRefContext } from './editor-panel-context.js';
 import type { DockviewApi, DockviewReadyEvent, IDockviewPanelProps } from 'dockview';
 import { expect, it, vi } from 'vitest';
-import { WorkspaceDock } from './WorkspaceDock.js';
+import { WorkspaceDock, clearIdlePortalHosts, idlePortalHostCount } from './WorkspaceDock.js';
 
 const project = createContext('');
 const headerDocument = createContext<HTMLElement | null>(null);
@@ -161,3 +161,72 @@ it.each([false, true])(
   'isolates recycled portal hosts and deferred panels (StrictMode %s)',
   verifyWorkspaceLifecycle,
 );
+
+it('slides portal host expiry across rapid closes and clears idle hosts after 2s idle', async () => {
+  clearIdlePortalHosts();
+  vi.useFakeTimers();
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      constructor(
+        private readonly callback: (
+          entries: { contentRect: { width: number; height: number } }[],
+        ) => void,
+      ) {}
+      observe(element: HTMLElement) {
+        if (element.parentElement?.tagName === 'MAIN') {
+          this.callback([{ contentRect: { width: 1200, height: 900 } }]);
+        }
+      }
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  const element = document.createElement('main');
+  document.body.append(element);
+  const root = createRoot(element);
+  const onReady = ({ api }: DockviewReadyEvent) => {
+    api.addPanel({ id: 'editor', component: 'editor-panel' });
+  };
+  const mount = (title: string) =>
+    act(async () => {
+      root.render(
+        <project.Provider value={title}>
+          <headerDocument.Provider value={null}>
+            <WorkspaceDock panel={Panel} tab={Tab} actions={Actions} onReady={onReady} />
+          </headerDocument.Provider>
+        </project.Provider>,
+      );
+    });
+  try {
+    await mount('One');
+    const firstHosts = [...element.querySelectorAll('.dv-react-part')];
+    await act(async () => root.render(null));
+    expect(idlePortalHostCount()).toBeGreaterThan(0);
+
+    // Advance 1500ms (still inside 2s window), reopen and close again — timer must slide!
+    vi.advanceTimersByTime(1_500);
+    await mount('Two');
+    expect(idlePortalHostCount()).toBe(0);
+    const secondHosts = [...element.querySelectorAll('.dv-react-part')];
+    expect(secondHosts.some((host) => firstHosts.includes(host))).toBe(true);
+    await act(async () => root.render(null));
+    expect(idlePortalHostCount()).toBeGreaterThan(0);
+
+    // 1000ms after the second close (2500ms after the first), hosts must still be cached.
+    vi.advanceTimersByTime(1_000);
+    expect(idlePortalHostCount()).toBeGreaterThan(0);
+
+    // After a full 2s idle without reopen, all cached portal hosts expire cleanly.
+    vi.advanceTimersByTime(1_100);
+    expect(idlePortalHostCount()).toBe(0);
+  } finally {
+    await act(async () => root.unmount());
+    vi.advanceTimersByTime(2_500);
+    expect(idlePortalHostCount()).toBe(0);
+    element.remove();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  }
+});

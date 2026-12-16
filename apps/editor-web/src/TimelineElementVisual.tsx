@@ -7,7 +7,11 @@ import {
   useSyncExternalStore,
   type RefObject,
 } from 'react';
-import type { WaveformBucket, WaveformPeakIdentity } from '@joy-media/audio-core';
+import type {
+  PackedWaveformPeaks,
+  WaveformBucket,
+  WaveformPeakIdentity,
+} from '@joy-media/audio-core';
 import type { VideoClip } from '@joy-media/project-schema';
 import { useDevicePixelRatio } from './monitor/MonitorViewport.js';
 import { WaveformPendingScheduler } from './waveform-pending-scheduler.js';
@@ -248,34 +252,54 @@ function Waveform({
   const hash = projectWaveform?.expectedHash;
   const bytes = projectWaveform?.expectedBytes;
   const assetId = media?.assetId;
-  const packedRequest = useMemo(() => {
-    if (!media || !interval || !assetId || !projectId || !revision || !hash || bytes === undefined)
-      return undefined;
-    return {
-      media,
-      interval,
-      count,
-      hash,
-      bytes,
-      assetKey,
-      source: { kind: 'project', projectId, projectAssetId: assetId, revision } as const,
-    };
-  }, [media, interval, count, assetId, projectId, revision, hash, bytes, assetKey]);
-  const [projectBars, setProjectBars] = useState<{
-    request: NonNullable<typeof packedRequest>;
-    origin: 'packed' | 'decoded';
-    bars: readonly (WaveformBucket | undefined)[];
-    bucketUs: number;
-    identity?: WaveformPeakIdentity;
-  }>();
+  // Separate immutable raw source acquisition (keyed by project, asset, hash, bytes, generation)
+  // from view-placement projection (curve, scroll interval, zoom count) so curve-only edits
+  // invalidate view placement synchronously without discarding or re-decoding raw source data.
+  const sourceKey = useMemo(() => {
+    if (!assetId || !projectId || !revision || !hash || bytes === undefined) return undefined;
+    return JSON.stringify([projectId, assetId, hash, bytes, assetKey]);
+  }, [assetId, projectId, revision, hash, bytes, assetKey]);
+  const revisionRef = useRef(revision);
+  revisionRef.current = revision;
+  const [projectSource, setProjectSource] = useState<
+    | {
+        readonly sourceKey: string;
+        readonly origin: 'packed';
+        readonly peaks: PackedWaveformPeaks;
+        readonly bucketUs: number;
+        readonly identity: WaveformPeakIdentity;
+      }
+    | {
+        readonly sourceKey: string;
+        readonly origin: 'decoded';
+        readonly decoded: readonly WaveformBucket[];
+        readonly durationUs: number;
+        readonly bucketUs: number;
+      }
+  >();
   useEffect(() => {
-    if (!packedRequest || !isInView || frozen) return;
+    if (
+      !sourceKey ||
+      !assetId ||
+      !projectId ||
+      !hash ||
+      bytes === undefined ||
+      !isInView ||
+      frozen
+    )
+      return;
+    const currentRevision = revisionRef.current;
+    if (!currentRevision) return;
     const controller = new AbortController();
-    const id = packedRequest.source.projectAssetId;
-    const lifetime = cacheScope.assetSignal(id);
+    const lifetime = cacheScope.assetSignal(assetId);
     const signal = AbortSignal.any([controller.signal, lifetime]);
-    const { hash, bytes, assetKey, source } = packedRequest;
-    const live = () => !signal.aborted && cacheScope.assetKey(id) === assetKey;
+    const source = {
+      kind: 'project',
+      projectId,
+      projectAssetId: assetId,
+      revision: currentRevision,
+    } as const;
+    const live = () => !signal.aborted && cacheScope.assetKey(assetId) === assetKey;
     void (async () => {
       const result = await requestWitnessedWaveform(
         source,
@@ -287,62 +311,82 @@ function Waveform({
       );
       if (!live()) return;
       if (result.kind === 'ready') {
-        const bars = projectPackedTimelineWaveform(
-          result.peaks,
-          packedRequest.media,
-          packedRequest.count,
-          packedRequest.interval,
-        );
         const identity = result.peaks.identity;
         const legacyBins = Math.min(
           identity.sampleCount,
           timelineSourcePeakCount(identity.sampleCount / identity.sampleRate),
         );
-        if (bars)
-          setProjectBars({
-            request: packedRequest,
-            origin: 'packed',
-            bars,
-            // Preserve fine reads at scales where the previous source preview needed them.
-            bucketUs: Math.max(result.peaks.finestBucketUs, identity.durationUs / legacyBins),
-            identity,
-          });
+        setProjectSource({
+          sourceKey,
+          origin: 'packed',
+          peaks: result.peaks,
+          // Preserve fine reads at scales where the previous source preview needed them.
+          bucketUs: Math.max(result.peaks.finestBucketUs, identity.durationUs / legacyBins),
+          identity,
+        });
         return;
       }
       if (result.kind !== 'unsupported' || !loadAssetBlob) return;
       const decoded = await getCachedWaveformPeaks(
         cacheScope,
-        id,
+        assetId,
         async (decodeSignal) => {
-          const blob = await loadTimelineAssetBlob(cacheScope, id, loadAssetBlob, decodeSignal);
+          const blob = await loadTimelineAssetBlob(
+            cacheScope,
+            assetId,
+            loadAssetBlob,
+            decodeSignal,
+          );
           if (!blob || !(await waveformBlobMatches(blob, hash, decodeSignal, bytes)))
             return undefined;
           return decodeTimelineWaveform(blob, decodeSignal);
         },
         signal,
-        JSON.stringify([source.projectId, source.revision, hash, bytes]),
+        JSON.stringify([projectId, hash, bytes]),
       );
       if (!live() || !decoded) return;
-      const duration = getWaveformSourceDurationUs(decoded);
-      const bars = aggregateTimelineWaveform(
-        decoded,
-        duration,
-        packedRequest.media,
-        packedRequest.count,
-        packedRequest.interval,
-      );
-      if (duration && bars)
-        setProjectBars({
-          request: packedRequest,
+      const durationUs = getWaveformSourceDurationUs(decoded);
+      if (durationUs)
+        setProjectSource({
+          sourceKey,
           origin: 'decoded',
-          bars,
-          bucketUs: duration / decoded.length,
+          decoded,
+          durationUs,
+          bucketUs: durationUs / decoded.length,
         });
     })().catch(() => undefined);
     return () => controller.abort();
-  }, [packedRequest, isInView, frozen, cacheScope, loadAssetBlob]);
+  }, [sourceKey, assetId, projectId, hash, bytes, assetKey, isInView, frozen, cacheScope, loadAssetBlob]);
 
-  const projected = projectBars?.request === packedRequest ? projectBars : undefined;
+  const projected = useMemo(() => {
+    if (!media || !interval || !sourceKey || projectSource?.sourceKey !== sourceKey) return undefined;
+    if (projectSource.origin === 'packed') {
+      const bars = projectPackedTimelineWaveform(projectSource.peaks, media, count, interval);
+      return bars
+        ? {
+            origin: 'packed' as const,
+            bars,
+            bucketUs: projectSource.bucketUs,
+            identity: projectSource.identity,
+          }
+        : undefined;
+    }
+    const bars = aggregateTimelineWaveform(
+      projectSource.decoded,
+      projectSource.durationUs,
+      media,
+      count,
+      interval,
+    );
+    return bars
+      ? {
+          origin: 'decoded' as const,
+          bars,
+          bucketUs: projectSource.bucketUs,
+          identity: undefined,
+        }
+      : undefined;
+  }, [media, interval, count, sourceKey, projectSource]);
   const fineKey = useMemo(() => {
     if (
       !clip ||

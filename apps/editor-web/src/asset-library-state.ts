@@ -184,13 +184,54 @@ export function assetCollectionsForCategory(
   ];
 }
 
+export const RETIRED_VPS_COLLECTION_BUCKETS = Object.freeze([
+  'elements',
+  'review',
+  'logo',
+  'arrow',
+  'effects',
+  'icon',
+  'illustration',
+  'pattern',
+  'photo',
+  'shape',
+  'text',
+  'transition',
+  'ui',
+  'clips',
+  'tracks',
+] as const);
+
+/**
+ * Explicit 1A-04 catalog & filter disposition record:
+ * obsolete VPS bucket navigation and cache-only availability filter UI are retired,
+ * while original media, legacy searchable `category-*` tags, and derivative resolution remain retained.
+ */
+export const ASSET_LIBRARY_FILTER_DISPOSITIONS = Object.freeze({
+  retired: Object.freeze({
+    vpsBucketNavigation: RETIRED_VPS_COLLECTION_BUCKETS,
+    availabilityFilterUi: Object.freeze([
+      'available-local',
+      'pending',
+      'evicted',
+      'invalid',
+      'none',
+    ] as const),
+  }),
+  retained: Object.freeze({
+    legacyTagSearch: true,
+    mediaKindCategories: Object.freeze(['all', 'image', 'video', 'audio'] as const),
+    sortModes: Object.freeze(['recent', 'name', 'size', 'tags'] as const),
+  }),
+});
+
 export function filterAssetLibrary(
   items: readonly AssetLibraryItem[],
   category: AssetCategory,
-  collection: AssetCollectionId,
-  query: string,
-  availability: AssetAvailability,
-  sort: AssetSort,
+  collection: AssetCollectionId = 'browse',
+  query = '',
+  availability: AssetAvailability = 'all',
+  sort: AssetSort = 'name',
 ): readonly AssetLibraryItem[] {
   const searchTerms = query
     .normalize('NFC')

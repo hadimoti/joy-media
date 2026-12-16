@@ -24,6 +24,10 @@ export interface CallScope {
   readonly history: string;
   /** The call as the provider wrote it (see callFingerprint). */
   readonly call: string;
+  /** Credential/account generation binding: switching accounts or replacing credentials invalidates cached continuation. */
+  readonly credentialGeneration?: string | undefined;
+  /** Optional state namespace so per-call extra_content and turn reasoning_content never collide. */
+  readonly kind?: 'extra_content' | 'reasoning_content' | 'anthropic_turn' | undefined;
 }
 
 interface Entry {
@@ -119,5 +123,12 @@ export function callFingerprint(name: string, argumentsText: string): string {
 }
 
 function keyOf(scope: CallScope): string {
-  return [scope.profileId, scope.callId, scope.history, scope.call].join('\u0000');
+  return [
+    scope.profileId,
+    scope.callId,
+    scope.history,
+    scope.call,
+    scope.credentialGeneration ?? '',
+    scope.kind ?? '',
+  ].join('\u0000');
 }

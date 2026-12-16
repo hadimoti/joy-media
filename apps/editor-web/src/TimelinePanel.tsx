@@ -96,6 +96,7 @@ import {
   buildRulerContextMenu,
   MagnetIcon,
   compileTimelineEditGesture,
+  resolveCompoundPreviewEdge,
   type CommandContext,
   type ContextMenuItem,
   type TimelineEditGesture,
@@ -434,6 +435,7 @@ function TimelineClip({
   trimAsset,
   elementKind,
   resolveTrim,
+  resolveCompoundTrim,
   rateStretch,
   readTrimKey,
   effectFlags,
@@ -473,6 +475,9 @@ function TimelineClip({
   readonly trimAsset?: JoyProjectV1['assets'][string] | undefined;
   readonly elementKind: TimelineElementPresentationKind;
   readonly resolveTrim: (clip: Clip, edge: 'start' | 'end', timeUs: number) => number;
+  readonly resolveCompoundTrim?:
+    | ((mode: 'ripple' | 'roll', clip: Clip, edge: 'start' | 'end', timeUs: number) => number)
+    | undefined;
   readonly rateStretch?:
     | {
         readonly readKey: () => string | undefined;
@@ -525,21 +530,27 @@ function TimelineClip({
   ) => void;
   readonly onRestoreSelection: () => void;
 }) {
-  const mediaSource = useMemo<TimelineElementMediaSource | undefined>(
-    () =>
-      clip.kind !== 'video'
-        ? undefined
-        : {
-            assetId: clip.assetId,
-            mappingClip: clip,
-            sourceInUs: clip.sourceInUs,
-            durationUs: clip.durationUs,
-            ...(clip.playbackRate === undefined ? {} : { playbackRate: clip.playbackRate }),
-            ...(clip.reversed === undefined ? {} : { reversed: clip.reversed }),
-            ...(clip.timeRemap === undefined ? {} : { timeRemap: clip.timeRemap }),
-          },
-    [clip],
-  );
+  const mediaSource = useMemo<TimelineElementMediaSource | undefined>(() => {
+    if (clip.kind !== 'video') return undefined;
+    const sourceDurationUs =
+      (trimAsset?.kind === 'video' || trimAsset?.kind === 'audio') &&
+      trimAsset.id === clip.assetId &&
+      trimAsset.descriptor?.durationUs !== undefined &&
+      Number.isSafeInteger(trimAsset.descriptor.durationUs) &&
+      trimAsset.descriptor.durationUs > 0
+        ? trimAsset.descriptor.durationUs
+        : undefined;
+    return {
+      assetId: clip.assetId,
+      mappingClip: clip,
+      sourceInUs: clip.sourceInUs,
+      durationUs: clip.durationUs,
+      ...(sourceDurationUs === undefined ? {} : { sourceDurationUs }),
+      ...(clip.playbackRate === undefined ? {} : { playbackRate: clip.playbackRate }),
+      ...(clip.reversed === undefined ? {} : { reversed: clip.reversed }),
+      ...(clip.timeRemap === undefined ? {} : { timeRemap: clip.timeRemap }),
+    };
+  }, [clip, trimAsset]);
   const [dragPx, setDragPx] = useState<number | undefined>(undefined);
   const [trimPreview, setTrimPreview] = useState<
     { edge: 'start' | 'end'; timeUs: number; ordinary: boolean; stretchRate?: number } | undefined
@@ -684,7 +695,7 @@ function TimelineClip({
     edge: 'start' | 'end',
     clientX: number,
     originX: number,
-    applySourceLimit: boolean,
+    mode: 'trim' | 'ripple' | 'roll' | 'rate-stretch',
   ): number => {
     const deltaUs = (clientX - originX) / pxPerUs;
     const toleranceUs = DEFAULT_SNAP_THRESHOLD_PX / pxPerUs;
@@ -700,9 +711,11 @@ function TimelineClip({
         ...(frameRate === undefined ? {} : { frameRate }),
       });
       const maxStart = clip.startUs + clip.durationUs - frameStep;
-      return applySourceLimit
-        ? resolveTrim(clip, edge, snapped)
-        : Math.min(maxStart, Math.max(0, snapped));
+      if (mode === 'trim') return resolveTrim(clip, edge, snapped);
+      if ((mode === 'ripple' || mode === 'roll') && resolveCompoundTrim !== undefined) {
+        return resolveCompoundTrim(mode, clip, edge, snapped);
+      }
+      return Math.min(maxStart, Math.max(0, snapped));
     }
     const raw = clip.startUs + clip.durationUs + deltaUs;
     const snapped = snapTimelineTimeUs({
@@ -714,7 +727,11 @@ function TimelineClip({
       ...(frameRate === undefined ? {} : { frameRate }),
     });
     const minEnd = clip.startUs + frameStep;
-    return applySourceLimit ? resolveTrim(clip, edge, snapped) : Math.max(minEnd, snapped);
+    if (mode === 'trim') return resolveTrim(clip, edge, snapped);
+    if ((mode === 'ripple' || mode === 'roll') && resolveCompoundTrim !== undefined) {
+      return resolveCompoundTrim(mode, clip, edge, snapped);
+    }
+    return Math.max(minEnd, snapped);
   };
 
   const openComposition = () => {
@@ -947,7 +964,7 @@ function TimelineClip({
               trim.cancel();
               return;
             }
-            const requestedUs = trimTimeUs(trim.edge, event.clientX, trim.originX, false);
+            const requestedUs = trimTimeUs(trim.edge, event.clientX, trim.originX, 'rate-stretch');
             const next = rateStretch.resolve(trim.edge, requestedUs);
             if (!next || event.clientX === trim.originX) {
               setTrimPreview(undefined);
@@ -971,7 +988,7 @@ function TimelineClip({
             return;
           }
           const ordinary = trim.mode === 'trim';
-          const timeUs = trimTimeUs(trim.edge, event.clientX, trim.originX, ordinary);
+          const timeUs = trimTimeUs(trim.edge, event.clientX, trim.originX, trim.mode);
           setTrimPreview((previous) =>
             previous?.edge === trim.edge &&
             previous.timeUs === timeUs &&
@@ -1029,13 +1046,13 @@ function TimelineClip({
               event.clientX === trim.originX
             )
               return;
-            const requestedUs = trimTimeUs(trim.edge, event.clientX, trim.originX, false);
+            const requestedUs = trimTimeUs(trim.edge, event.clientX, trim.originX, 'rate-stretch');
             const result = rateStretch.resolve(trim.edge, requestedUs);
             if (result) rateStretch.apply(result);
             return;
           }
           if (editTool === 'rate-stretch' || trim.key !== readTrimKey(clip.id)) return;
-          const timeUs = trimTimeUs(trim.edge, event.clientX, trim.originX, trim.mode === 'trim');
+          const timeUs = trimTimeUs(trim.edge, event.clientX, trim.originX, trim.mode);
           if (trim.mode !== 'trim' && onEditGesture !== undefined) {
             onEditGesture(clip.id, { kind: trim.mode, edge: trim.edge, timeUs });
           } else {
@@ -6114,6 +6131,21 @@ export function TimelinePanel({
                         readTrimKey={readTrimKey}
                         trimAsset={trimAssetFor(track.id, clip)}
                         resolveTrim={resolveTrackTrim(track.id)}
+                        resolveCompoundTrim={(mode, targetClip, edge, requestedUs) =>
+                          resolveCompoundPreviewEdge({
+                            mode,
+                            project,
+                            compositionId: composition.id,
+                            trackId: track.id,
+                            clip: targetClip,
+                            edge,
+                            requestedUs,
+                            snapping,
+                            assets: visualProject?.assets,
+                            visual: visualProject,
+                            offlineAssets: missingAssetIds,
+                          })
+                        }
                         rateStretch={rateStretchFor(track.id, clip.id)}
                         {...(clipEffectFlags[clip.id] === undefined
                           ? {}

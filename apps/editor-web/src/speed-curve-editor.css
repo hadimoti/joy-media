@@ -130,7 +130,7 @@
   pointer-events: none;
 }
 
-.speed-curve-point:focus-visible {
+.speed-curve-point:focus-visible:not([data-joy-pointer-focus]) {
   outline: 2px solid #fff;
   outline-offset: -3px;
 }

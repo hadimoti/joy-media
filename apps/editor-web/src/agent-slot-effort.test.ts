@@ -15,11 +15,19 @@ describe('agent slot effort level', () => {
     expect(settingsForEffort('custom', odd)).toEqual(odd);
   });
 
-  it('stores the pair of a level, and nothing for auto', () => {
+  it('stores the sampling defaults and real reasoningEffort of a level, and nothing for auto (6A-08)', () => {
     expect(settingsForEffort('high', { temperature: 0.4 })).toEqual({
       temperature: 1,
       maxOutputTokens: 8192,
+      reasoningEffort: 'high',
+    });
+    expect(settingsForEffort('low', {})).toEqual({
+      temperature: 0.3,
+      maxOutputTokens: 1024,
+      reasoningEffort: 'low',
     });
     expect(settingsForEffort('auto', { temperature: 0.4 })).toEqual({});
+    expect(effortFromSettings({ reasoningEffort: 'medium' })).toBe('medium');
+    expect(effortFromSettings({ temperature: 1, maxOutputTokens: 8192, reasoningEffort: 'high' })).toBe('high');
   });
 });

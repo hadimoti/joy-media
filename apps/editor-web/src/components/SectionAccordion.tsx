@@ -22,7 +22,13 @@ export function SectionAccordion({
 }: SectionAccordionProps) {
   const contentId = useId();
   return (
-    <section aria-label={title} className="section-accordion" id={anchorId} ref={anchorRef}>
+    <section
+      aria-label={title}
+      className="section-accordion"
+      id={anchorId}
+      data-section-anchor={anchorId}
+      ref={anchorRef}
+    >
       <h3 className="section-accordion-heading">
         <button
           type="button"

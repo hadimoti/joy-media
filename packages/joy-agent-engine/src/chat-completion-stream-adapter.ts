@@ -30,17 +30,27 @@ function parseMeasuredStreamUsage(raw: unknown): MeasuredStreamUsage | undefined
   return { inputTokens, outputTokens, totalTokens };
 }
 
-/** A bounded OpenAI chat-completions stream decoder. Provider bytes and arguments stay private. */
+const MAX_PRIVATE_REASONING_BYTES = 262_144;
+
+export interface ChatCompletionPrivateContinuation {
+  readonly extraContentByCallId: Readonly<Record<string, unknown>>;
+  readonly reasoningContent?: string;
+}
+
+/** A bounded OpenAI chat-completions stream decoder. Provider bytes, reasoning_content, extra_content and arguments stay private. */
 export class ChatCompletionStreamAdapter {
   readonly #sse = new ProviderSseDecoder();
   readonly #assembly = new PrivateToolAssembly();
+  readonly #encoder = new TextEncoder();
   #seq = 0;
   #started = false;
   #terminal = false;
   #finish = false;
   #done = false;
   #usage: MeasuredStreamUsage | undefined;
-  #calls = new Map<number, { id: string; name: string }>();
+  #reasoningContent = '';
+  #reasoningBytes = 0;
+  #calls = new Map<number, { id: string; name: string; extraContent?: unknown }>();
   constructor(
     readonly identity: JoyCodeStreamIdentity,
     readonly emit: (event: JoyCodeStreamEvent) => void,
@@ -119,6 +129,14 @@ export class ChatCompletionStreamAdapter {
       throw Error();
     const delta = c.delta as Record<string, unknown>;
     if (delta.refusal != null) throw Error();
+    if (delta.reasoning_content !== undefined && delta.reasoning_content !== null) {
+      if (typeof delta.reasoning_content !== 'string') throw Error();
+      if (delta.reasoning_content.length > 0) {
+        this.#reasoningBytes += this.#encoder.encode(delta.reasoning_content).length;
+        if (this.#reasoningBytes > MAX_PRIVATE_REASONING_BYTES) throw Error();
+        this.#reasoningContent += delta.reasoning_content;
+      }
+    }
     if (delta.content != null && delta.content !== '') {
       if (
         typeof delta.content !== 'string' ||
@@ -157,7 +175,11 @@ export class ChatCompletionStreamAdapter {
             (call.type !== undefined && call.type !== 'function')
           )
             throw Error();
-          known = { id: call.id, name: f.name };
+          known = {
+            id: call.id,
+            name: f.name,
+            ...(call.extra_content === undefined ? {} : { extraContent: call.extra_content }),
+          };
           this.#calls.set(n, known);
           this.#assembly.accept({
             type: 'tool-start',
@@ -170,6 +192,9 @@ export class ChatCompletionStreamAdapter {
           (f.name !== undefined && f.name !== known.name)
         )
           throw Error();
+        else if (call.extra_content !== undefined) {
+          known.extraContent = call.extra_content;
+        }
         if (f.arguments !== undefined) {
           if (typeof f.arguments !== 'string') throw Error();
           this.#assembly.accept({
@@ -200,6 +225,19 @@ export class ChatCompletionStreamAdapter {
     return this.#usage !== undefined
       ? Object.freeze({ accuracy: 'measured', ...this.#usage })
       : Object.freeze({ accuracy: 'unknown' });
+  }
+  /** Private continuation metadata (Gemini extra_content, DeepSeek reasoning_content) for broker ContinuationState only. */
+  getPrivateContinuation(): ChatCompletionPrivateContinuation {
+    const extraContentByCallId: Record<string, unknown> = {};
+    for (const call of this.#calls.values()) {
+      if (call.extraContent !== undefined) {
+        extraContentByCallId[call.id] = call.extraContent;
+      }
+    }
+    return Object.freeze({
+      extraContentByCallId: Object.freeze(extraContentByCallId),
+      ...(this.#reasoningContent.length > 0 ? { reasoningContent: this.#reasoningContent } : {}),
+    });
   }
   end<T>(policy: {
     validate: (toolId: string, args: unknown) => T;

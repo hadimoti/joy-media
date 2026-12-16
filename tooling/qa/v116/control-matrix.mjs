@@ -12,7 +12,7 @@ import {
   isSourceAction,
   reconcileSourceControls,
 } from './control-source-evidence.mjs';
-import { reconcileSourceDispositions } from './control-dispositions.mjs';
+import { dedupeEvidenceRecords, reconcileSourceDispositions } from './control-dispositions.mjs';
 import { assertClipJournal, assertDirectClipJournal } from './control-clip-journal.mjs';
 import { TRACK_JOURNAL_VARIANT, assertTrackJournal } from './control-track-journal.mjs';
 
@@ -270,14 +270,16 @@ if (process.argv[1] && resolve(process.argv[1]) === import.meta.filename) {
   const qualification = dispositionRun.qualification ?? main.qualification;
   if (qualification) assert(requirementsPath, 'Qualified reconciliation requires --requirements');
   const requiredCaseManifest = requirementsPath ? read(requirementsPath) : undefined;
-  const evidenceRecords = [
-    ...runs.map((run, index) => ({ run, path: [runPath, ...supplementalPaths][index] })),
-    ...(dispositionPath ? [{ run: dispositionRun, path: dispositionPath }] : []),
-  ].flatMap(({ run, path }) =>
-    (run.evidenceRecords ?? []).map((artifact) => ({
-      ...artifact,
-      path: resolve(dirname(path), artifact.path),
-    })),
+  const evidenceRecords = dedupeEvidenceRecords(
+    [
+      ...runs.map((run, index) => ({ run, path: [runPath, ...supplementalPaths][index] })),
+      ...(dispositionPath ? [{ run: dispositionRun, path: dispositionPath }] : []),
+    ].flatMap(({ run, path }) =>
+      (run.evidenceRecords ?? []).map((artifact) => ({
+        ...artifact,
+        path: resolve(dirname(path), artifact.path),
+      })),
+    ),
   );
   const evidencePayloads = {};
   if (qualification) {
@@ -313,6 +315,7 @@ if (process.argv[1] && resolve(process.argv[1]) === import.meta.filename) {
     namedActionsWithoutCase: report.registrationsWithoutCase.length,
     namedActionsWithoutPass: report.registrationsWithoutPass.length,
     staticReferencesWithoutCase: report.sourceWithoutCase.length,
+    unresolvedByKind: report.sourceReconciliation.unresolvedByKind,
     unresolvedRenderedInstances: report.sourceReconciliation.runtimeUnresolved.length,
     sourceClasses: report.sourceReconciliation.classCounts,
     complete: report.complete,

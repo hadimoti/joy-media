@@ -14,7 +14,10 @@ import {
   makeVideoClip,
   withClips,
 } from '@joy-media/test-fixtures';
-import { createLinkedRetimePlanner } from './linked-retime-plan.js';
+import {
+  createLinkedRetimeExecutor,
+  createLinkedRetimePlanner,
+} from './linked-retime-plan.js';
 
 const second = 1_000_000;
 const clocks = {
@@ -282,5 +285,257 @@ describe('isolated linked retime planning', () => {
     })(request);
     expect(result).toMatchObject({ ok: false, code: 'unsupported' });
     expect(result).not.toHaveProperty('members');
+  });
+
+  it('refuses when a partner track is locked in timelineTrackDeck', () => {
+    const { request, proof } = fixture();
+    const visual = {
+      ...request.visual,
+      timelineTrackDeck: {
+        schemaVersion: 1 as const,
+        rows: [
+          {
+            compositionId: 'root',
+            trackId: 'track-1',
+            family: 'audio' as const,
+            order: 1,
+            name: 'A1',
+            enabled: true,
+            locked: true,
+            muted: false,
+            solo: false,
+          },
+        ],
+      },
+    };
+    const result = createLinkedRetimePlanner({
+      resolve: () => ({ ...proof, visual }),
+    })({ ...request, visual });
+    expect(result).toMatchObject({ ok: false, code: 'locked' });
+  });
+
+  it('preserves relative offsets under the same map for J/L-cut linked members and refuses offset collisions', () => {
+    const { request, proof, video, audio } = fixture();
+    // Shift linked audio by +500_000us (J/L-cut offset) with its own 1s duration and same curve shape.
+    const offsetAudio: VideoClip = {
+      ...audio,
+      startUs: video.startUs + 500_000,
+      durationUs: second,
+    };
+    const root = request.timeline.compositions.root!;
+    const offsetTrack1: Track = { ...root.tracks[1]!, clips: [offsetAudio] };
+    const timeline = {
+      ...request.timeline,
+      compositions: {
+        ...request.timeline.compositions,
+        root: {
+          ...root,
+          tracks: [root.tracks[0]!, offsetTrack1, root.tracks[2]!],
+        },
+      },
+    };
+    const offsetProof = {
+      ...proof,
+      timeline,
+      members: [
+        proof.members[0]!,
+        { ...proof.members[1]!, track: offsetTrack1, clip: offsetAudio },
+      ],
+    };
+
+    // Scale 1.0s -> 2.0s around start (2.0s): relative offset +0.5s scales to +1.0s -> audio at [3.0s, 5.0s].
+    const forwardStart = createLinkedRetimePlanner({ resolve: () => offsetProof })({
+      ...request,
+      timeline,
+      fixedEdge: 'start',
+      targetDurationUs: 2 * second,
+    });
+    if (!forwardStart.ok) throw new Error(forwardStart.reason);
+    const [nextVideo, nextAudio] = forwardStart.members.map((m) => m.after);
+    expect(nextVideo!.startUs).toBe(2 * second);
+    expect(nextVideo!.durationUs).toBe(2 * second);
+    expect(nextAudio!.startUs).toBe(3 * second);
+    expect(nextAudio!.durationUs).toBe(2 * second);
+
+    // Scale 1.0s -> 2.0s around end (3.0s): anchor moves to [1.0s, 3.0s], offset audio (old [2.5s, 3.5s])
+    // has relStart = -0.5s -> -1.0s (2.0s) and relEnd = +0.5s -> +1.0s (4.0s).
+    const fixedEnd = createLinkedRetimePlanner({ resolve: () => offsetProof })({
+      ...request,
+      timeline,
+      fixedEdge: 'end',
+      targetDurationUs: 2 * second,
+    });
+    if (!fixedEnd.ok) throw new Error(fixedEnd.reason);
+    expect(fixedEnd.members[0]!.after).toMatchObject({ startUs: second, durationUs: 2 * second });
+    expect(fixedEnd.members[1]!.after).toMatchObject({
+      startUs: 2 * second,
+      durationUs: 2 * second,
+    });
+
+    // Place an obstacle at 4.5s on track-1: video has room to 4.0s, but offset audio needs 5.0s -> whole op refuses.
+    const blockedTrack1: Track = {
+      ...offsetTrack1,
+      clips: [offsetAudio, makeVideoClip('blocker', 4_500_000, second)],
+    };
+    const blockedTimeline = {
+      ...timeline,
+      compositions: {
+        ...timeline.compositions,
+        root: {
+          ...root,
+          tracks: [root.tracks[0]!, blockedTrack1, root.tracks[2]!],
+        },
+      },
+    };
+    const blocked = createLinkedRetimePlanner({
+      resolve: () => ({
+        ...offsetProof,
+        timeline: blockedTimeline,
+        members: [
+          proof.members[0]!,
+          { ...proof.members[1]!, track: blockedTrack1, clip: offsetAudio },
+        ],
+      }),
+    })({
+      ...request,
+      timeline: blockedTimeline,
+      fixedEdge: 'start',
+      targetDurationUs: 2 * second,
+    });
+    expect(blocked).toMatchObject({ ok: false, code: 'collision' });
+    expect(blocked).not.toHaveProperty('members');
+  });
+
+  it('commits all linked members atomically, keeps detached audio independent, and enforces unforgeable undo/redo', () => {
+    const { request, proof, detached, video, audio } = fixture();
+    const visualWithUniversal = {
+      ...request.visual,
+      universalTimeline: {
+        schemaVersion: 1 as const,
+        items: [
+          {
+            id: video.id,
+            compositionId: 'root',
+            trackId: 'track-0',
+            elementKind: 'video' as const,
+            startUs: video.startUs,
+            durationUs: video.durationUs,
+            sourceInUs: video.sourceInUs,
+            source: { kind: 'asset' as const, id: video.assetId },
+            withinTrackOrder: 0,
+          },
+          {
+            id: audio.id,
+            compositionId: 'root',
+            trackId: 'track-1',
+            elementKind: 'audio' as const,
+            startUs: audio.startUs,
+            durationUs: audio.durationUs,
+            sourceInUs: audio.sourceInUs,
+            source: { kind: 'asset' as const, id: audio.assetId },
+            withinTrackOrder: 0,
+          },
+          {
+            id: detached.id,
+            compositionId: 'root',
+            trackId: 'track-2',
+            elementKind: 'audio' as const,
+            startUs: detached.startUs,
+            durationUs: detached.durationUs,
+            sourceInUs: detached.sourceInUs,
+            source: { kind: 'asset' as const, id: detached.assetId },
+            withinTrackOrder: 0,
+          },
+        ],
+      },
+    };
+    const beforeSnapshot = JSON.stringify({ timeline: request.timeline, visual: visualWithUniversal });
+    const authority = {
+      resolve: () => ({ ...proof, visual: visualWithUniversal }),
+    };
+    const executor = createLinkedRetimeExecutor(authority);
+    const committed = executor.execute({
+      ...request,
+      visual: visualWithUniversal,
+      nextRevision: 'confirmed-revision-2',
+    });
+    if (!committed.ok) throw new Error(committed.reason);
+
+    // Embedded/linked video & audio updated atomically; detached unlinked audio untouched.
+    const nextRoot = committed.timeline.compositions.root!;
+    expect(nextRoot.tracks[0]!.clips[0]).toMatchObject({ startUs: 2 * second, durationUs: 1_500_000 });
+    expect(nextRoot.tracks[1]!.clips[0]).toMatchObject({ startUs: 2 * second, durationUs: 1_500_000 });
+    expect(nextRoot.tracks[2]!.clips[0]).toBe(detached);
+    expect(committed.visual.universalTimeline?.items.find((i) => i.id === video.id)?.durationUs).toBe(
+      1_500_000,
+    );
+    expect(committed.visual.universalTimeline?.items.find((i) => i.id === audio.id)?.durationUs).toBe(
+      1_500_000,
+    );
+    expect(
+      committed.visual.universalTimeline?.items.find((i) => i.id === detached.id),
+    ).toMatchObject({ startUs: detached.startUs, durationUs: detached.durationUs });
+
+    // Forged/serialized receipt is refused.
+    const forgedReceipt = JSON.parse(JSON.stringify(committed.receipt));
+    expect(
+      executor.undo(forgedReceipt, {
+        timeline: committed.timeline,
+        visual: committed.visual,
+        revision: 'confirmed-revision-2',
+      }),
+    ).toMatchObject({ ok: false, code: 'authority' });
+
+    // Stale revision undo is refused.
+    expect(
+      executor.undo(committed.receipt, {
+        timeline: committed.timeline,
+        visual: committed.visual,
+        revision: 'confirmed-revision-3',
+      }),
+    ).toMatchObject({ ok: false, code: 'authority' });
+
+    // Exact host-owned undo & redo restore original and committed states cleanly.
+    const undone = executor.undo(committed.receipt, {
+      timeline: committed.timeline,
+      visual: committed.visual,
+      revision: 'confirmed-revision-2',
+    });
+    if (!undone.ok) throw new Error(undone.reason);
+    expect(undone.revision).toBe('confirmed-revision-1');
+    expect(undone.timeline).toBe(request.timeline);
+    expect(undone.visual).toBe(visualWithUniversal);
+    expect(JSON.stringify({ timeline: undone.timeline, visual: undone.visual })).toBe(beforeSnapshot);
+
+    const redone = executor.redo(committed.receipt, {
+      timeline: undone.timeline,
+      visual: undone.visual,
+      revision: undone.revision,
+    });
+    if (!redone.ok) throw new Error(redone.reason);
+    expect(redone.revision).toBe('confirmed-revision-2');
+    expect(redone.timeline).toBe(committed.timeline);
+    expect(redone.visual).toBe(committed.visual);
+
+    // If universal timeline disagrees for one partner, atomic commit refuses all members.
+    const brokenUniversal = {
+      ...visualWithUniversal,
+      universalTimeline: {
+        ...visualWithUniversal.universalTimeline,
+        items: visualWithUniversal.universalTimeline.items.map((item) =>
+          item.id === audio.id ? { ...item, startUs: 999_999 } : item,
+        ),
+      },
+    };
+    const brokenExecutor = createLinkedRetimeExecutor({
+      resolve: () => ({ ...proof, visual: brokenUniversal }),
+    });
+    expect(
+      brokenExecutor.execute({
+        ...request,
+        visual: brokenUniversal,
+        nextRevision: 'confirmed-revision-2',
+      }),
+    ).toMatchObject({ ok: false, code: 'identity' });
   });
 });

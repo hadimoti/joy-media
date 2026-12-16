@@ -30,7 +30,7 @@ const root = resolve(import.meta.dirname, '../../..');
 const [stagePath, outputPath, ...flags] = process.argv.slice(2);
 if (!stagePath || !outputPath)
   throw Error(
-    'Usage: measure-native-performance.mjs <disposable stage> <new output directory> [--visible-focused] [--mcp-after] [--park-reopens] [--mixed-playback] [--profile] [--short] [--require-worker] [--diagnostic-listeners [--diagnostic-listener-brackets]] [--diagnostic-detached-roots] [--diagnostic-property-handlers]',
+    'Usage: measure-native-performance.mjs <disposable stage> <new output directory> [--visible-focused] [--mcp-after] [--park-reopens] [--mixed-playback] [--profile] [--short] [--require-worker] [--diagnostic-listeners [--diagnostic-listener-brackets]] [--diagnostic-detached-roots] [--diagnostic-property-handlers] [--diagnostic-click-owners]',
   );
 const stage = resolve(stagePath);
 const output = resolve(outputPath);
@@ -44,7 +44,9 @@ const diagnosticPixiWorker = flags.includes('--diagnostic-pixi-worker');
 const diagnosticListeners = flags.includes('--diagnostic-listeners');
 const diagnosticListenerBrackets = flags.includes('--diagnostic-listener-brackets');
 const diagnosticDetachedRoots = flags.includes('--diagnostic-detached-roots');
-const diagnosticPropertyHandlers = flags.includes('--diagnostic-property-handlers');
+const diagnosticClickOwners = flags.includes('--diagnostic-click-owners');
+const diagnosticPropertyHandlers =
+  diagnosticClickOwners || flags.includes('--diagnostic-property-handlers');
 const requireWorker = flags.includes('--require-worker');
 const parkReopens = flags.includes('--park-reopens');
 const mixedPlayback = flags.includes('--mixed-playback');
@@ -283,10 +285,52 @@ try {
   const cdp = await page.context().newCDPSession(page);
   await cdp.send('Performance.enable');
   if (diagnosticPropertyHandlers) {
-    const setup = await page.evaluate(() => {
+    const setup = await page.evaluate((trackClickOwners) => {
       // Property setters install listeners without calling the JS addEventListener hook.
       // Retain counts only. No target, callback, event payload or stack leaves the page.
       const counts = Object.create(null);
+      const maximumTargets = 16384;
+      const clickTargets = [];
+      const clickRecords = new WeakMap();
+      let omittedTargets = 0;
+      const ownerSelectors = [
+        ['timeline', '.timeline-panel'],
+        ['monitor', '.monitor-panel'],
+        ['asset library', '.asset-library'],
+        ['projects library', '.project-library'],
+        ['inspector', '.inspector-panel'],
+        ['Dockview tab', '.dv-tab'],
+        ['Dockview panel', '.dv-react-part'],
+        ['editor shell', 'main'],
+      ];
+      if (trackClickOwners) {
+        window.__joySampleClickOwners = () => {
+          const totals = Object.create(null);
+          for (const record of clickTargets) {
+            const node = record.reference.deref();
+            if (node?.isConnected) {
+              record.owner =
+                ownerSelectors.find(([, selector]) => node.closest(selector))?.[0] ?? 'document';
+            }
+            const group = record.tag + '/' + (record.owner ?? 'never seen connected');
+            const row = (totals[group] ??= {
+              attached: 0,
+              detached: 0,
+              cleared: 0,
+              collected: 0,
+              assignments: 0,
+              sameCallbackWrites: 0,
+            });
+            row.assignments += record.assignments;
+            row.sameCallbackWrites += record.sameCallbackWrites;
+            if (!node) row.collected++;
+            else if (typeof node.onclick !== 'function') row.cleared++;
+            else if (node.isConnected) row.attached++;
+            else row.detached++;
+          }
+          return { maximumTargets, trackedTargets: clickTargets.length, omittedTargets, totals };
+        };
+      }
       const observed = [];
       for (const name of [
         'HTMLElement',
@@ -321,7 +365,34 @@ try {
           Object.defineProperty(prototype, key, {
             ...descriptor,
             set(value) {
+              const trackClick =
+                trackClickOwners &&
+                key === 'onclick' &&
+                this instanceof Element &&
+                typeof value === 'function';
+              const sameCallback = trackClick && descriptor.get?.call(this) === value;
               setter.call(this, value);
+              if (trackClick) {
+                let record = clickRecords.get(this);
+                if (!record && !seen.has(this)) {
+                  if (clickTargets.length < maximumTargets) {
+                    record = {
+                      reference: new WeakRef(this),
+                      tag: this.tagName,
+                      assignments: 0,
+                      sameCallbackWrites: 0,
+                    };
+                    clickTargets.push(record);
+                    clickRecords.set(this, record);
+                  } else {
+                    omittedTargets++;
+                  }
+                }
+                if (record) {
+                  record.assignments++;
+                  if (sameCallback) record.sameCallbackWrites++;
+                }
+              }
               const target = this instanceof Element ? this.tagName : name;
               const label = target + '.' + key;
               const entry = (counts[label] ??= { assigned: 0, cleared: 0, distinct: 0 });
@@ -341,7 +412,7 @@ try {
       }
       window.__joyHandlerCounts = counts;
       return observed;
-    });
+    }, diagnosticClickOwners);
     write('property-handler-setup', setup);
   }
   if (diagnosticListeners) {
@@ -576,8 +647,17 @@ try {
       await cdp.send('Runtime.releaseObjectGroup', { objectGroup });
     }
   };
+  const clickOwnerPhases = [];
+  const sampleClickOwnerPhase = async (label, phase, baseline) => {
+    const before = baseline ?? (await cdp.send('Memory.getDOMCounters'));
+    const census = await page.evaluate(() => window.__joySampleClickOwners());
+    const after = await cdp.send('Memory.getDOMCounters');
+    clickOwnerPhases.push({ label, phase, before, census, after });
+    write('click-owner-phases', clickOwnerPhases);
+  };
   const snapshot = async (label) => {
     const dom = await cdp.send('Memory.getDOMCounters');
+    if (diagnosticClickOwners) await sampleClickOwnerPhase(label, 'snapshot', dom);
     if (diagnosticDetachedRoots && /^(warm-baseline|idle-1000)$/u.test(label)) {
       await sampleDetachedRootPhase(label, 'snapshot', dom);
     }
@@ -744,6 +824,10 @@ try {
         await showcase.waitFor({ state: 'visible' });
         await sampleListenerPhase(label, 'library-visible');
         if (diagnosticDetachedRoots) await sampleDetachedRootPhase(label, 'library-visible');
+      }
+      if (diagnosticClickOwners && label.startsWith('reopen-')) {
+        await showcase.waitFor({ state: 'visible' });
+        await sampleClickOwnerPhase(label, 'library-visible');
       }
     }
     await page.evaluate((name) => performance.mark(name), label);

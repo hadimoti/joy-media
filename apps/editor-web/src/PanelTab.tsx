@@ -82,6 +82,7 @@ export function PanelTab({ api }: IDockviewPanelHeaderProps) {
       observer?.disconnect();
       tab.tabIndex = -1;
       list.setAttribute('role', 'tablist');
+      list.setAttribute('aria-orientation', 'horizontal');
       const readSelected = (): void => setSelected(group.activePanel?.id === api.id);
       const active = group.api.onDidActivePanelChange(readSelected);
       disposeActive = () => active.dispose();
@@ -136,6 +137,12 @@ export function PanelTab({ api }: IDockviewPanelHeaderProps) {
       data-panel-id={api.id}
       data-agent-active={presence.active ? 'true' : undefined}
       data-agent-phase={presence.active ? presence.phase : undefined}
+      onAuxClick={(event) => {
+        if (event.button === 1) {
+          event.preventDefault();
+          event.stopPropagation();
+        }
+      }}
     >
       <button
         type="button"
@@ -146,7 +153,20 @@ export function PanelTab({ api }: IDockviewPanelHeaderProps) {
         tabIndex={selected ? 0 : -1}
         onKeyDown={navigatePanelTabs}
         onClick={() => {
-          if (api.group.activePanel?.id !== api.id || !api.isGroupActive) api.setActive();
+          const activeId = api.group?.activePanel?.id;
+          const groupElement = api.group?.element;
+          if (
+            activeId !== undefined &&
+            activeId !== api.id &&
+            groupElement !== undefined &&
+            groupElement.querySelector('[data-monitor-draft-active]') !== null
+          ) {
+            groupElement
+              .querySelector<HTMLButtonElement>('[data-monitor-draft-save]')
+              ?.focus();
+            return;
+          }
+          if (activeId !== api.id || !api.isGroupActive) api.setActive();
         }}
       >
         {api.id === 'agent' && (

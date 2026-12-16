@@ -252,3 +252,98 @@ test('CLI validates actual inspected receipt bytes before saving a catalog propo
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('honors valid pre-classified noninteractive catalog constants while still rejecting invalid or unclassified ones', () => {
+  const input = fixture();
+  const storageKeyRow = {
+    id: 'editor/custom-shortcuts.ts:42:14',
+    path: 'editor/custom-shortcuts.ts',
+    kind: 'catalog',
+    target: 'SHORTCUT_STORAGE_KEY',
+    values: ['joy.shortcuts.v1'],
+    sourceSha256: '1'.repeat(64),
+    referenceSha256: '2'.repeat(64),
+  };
+  input.inventory.sourceFiles.push({ path: storageKeyRow.path, sha256: storageKeyRow.sourceSha256 });
+  input.inventory.rows.push(storageKeyRow);
+  const depCase = makeCase('shortcut-storage-dep', {
+    action: 'example/one',
+    input: 'contract',
+    expected: { retained: true },
+  });
+  input.expected.push(depCase);
+  input.observations.push({
+    id: depCase.id,
+    status: 'passed',
+    observed: { retained: true },
+    evidenceIds: ['contract'],
+    sourceProofs: [
+      {
+        source: storageKeyRow.id,
+        kind: 'dependency',
+        trusted: true,
+        sourceSha256: storageKeyRow.sourceSha256,
+        referenceSha256: storageKeyRow.referenceSha256,
+        action: 'example/one',
+        observed: { retained: true },
+        ownerAction: 'example/one',
+        retained: true,
+      },
+    ],
+  });
+  const refreshDigest = () => {
+    const invSha = sourceInventoryDigest(input.inventory);
+    input.catalog.sourceInventorySha256 = invSha;
+    input.requiredCaseManifest.source_inventory_sha256 = invSha;
+    input.requiredCaseManifest.catalog_sha256 = evidenceDigest(input.catalog);
+    input.requiredCaseManifest.cases = structuredClone(input.expected);
+    for (const record of input.evidenceRecords) {
+      record.source_inventory_sha256 = invSha;
+      input.evidencePayloads[record.id].source_inventory_sha256 = invSha;
+      input.evidencePayloads[record.id].expected = input.expected.filter(
+        ({ input: kind }) => kind === record.id,
+      );
+      input.evidencePayloads[record.id].observations = input.observations.filter(({ evidenceIds }) =>
+        evidenceIds.includes(record.id),
+      );
+    }
+  };
+  refreshDigest();
+
+  // Without an explicit noninteractive disposition, the constant remains blocking.
+  const unclassified = assembleCatalogDispositions(input);
+  const constantDiag = unclassified.catalogDiagnostics.find((d) => d.source === storageKeyRow.id);
+  assert.match(constantDiag.issues.join(' '), /No independently collected shipped declaration/u);
+
+  // With a valid audited noninteractive disposition, catalog assembly passes with zero issues.
+  input.sourceDispositions = [
+    {
+      source: storageKeyRow.id,
+      class: 'noninteractive',
+      sourceSha256: storageKeyRow.sourceSha256,
+      referenceSha256: storageKeyRow.referenceSha256,
+      caseIds: [depCase.id],
+      evidenceIds: ['contract'],
+      ownerAction: 'example/one',
+      review: {
+        by: 'unit-reviewer',
+        at: '2026-12-16T00:00:00Z',
+        reason: 'Storage key constant consumed by shortcut persistence',
+      },
+    },
+  ];
+  const classified = assembleCatalogDispositions(input);
+  const constantClassified = classified.catalogDiagnostics.find(
+    (d) => d.source === storageKeyRow.id,
+  );
+  assert.equal(constantClassified.alreadyClassified, true);
+  assert.deepEqual(constantClassified.issues, []);
+  assert.equal(classified.sourceDispositions.length, 1);
+
+  // Tampering with the pre-classified disposition's dependency proof still fails closed.
+  input.observations.at(-1).sourceProofs[0].retained = false;
+  refreshDigest();
+  const invalid = assembleCatalogDispositions(input);
+  const constantInvalid = invalid.catalogDiagnostics.find((d) => d.source === storageKeyRow.id);
+  assert.match(constantInvalid.issues.join(' '), /No retained dependency witness/u);
+});

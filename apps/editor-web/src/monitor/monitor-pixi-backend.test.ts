@@ -14,7 +14,9 @@ class MockWorker {
   static latest: MockWorker;
   readonly terminate = vi.fn();
   readonly messages: { request: PreviewRequest; transfer: Transferable[] }[] = [];
-  onmessage: ((event: { data: PreviewResponse }) => void) | undefined;
+  onmessage: ((event: { data: PreviewResponse }) => void) | null | undefined;
+  onerror: ((event: { message?: string; preventDefault(): void }) => void) | null | undefined;
+  onmessageerror: (() => void) | null | undefined;
 
   constructor() {
     MockWorker.latest = this;
@@ -222,5 +224,27 @@ describe('desktop Monitor worker lifecycle', () => {
     await vi.waitFor(() => expect(windowRenderer.destroy).toHaveBeenCalledTimes(1));
     expect(windowRenderer.render).not.toHaveBeenCalled();
     expect(parent.querySelector('canvas')).toBeNull();
+  });
+
+  it('clears worker message and error handlers on destroy and worker fallback', async () => {
+    const { monitor, worker } = await setup();
+    expect(worker.onmessage).toBeTypeOf('function');
+    expect(worker.onerror).toBeTypeOf('function');
+    expect(worker.onmessageerror).toBeTypeOf('function');
+
+    monitor.destroy();
+    expect(worker.terminate).toHaveBeenCalledTimes(1);
+    expect(worker.onmessage).toBeNull();
+    expect(worker.onerror).toBeNull();
+    expect(worker.onmessageerror).toBeNull();
+
+    const fallbackSetup = await setup();
+    const windowRenderer = mockWindowRenderer();
+    createWindowRenderer.mockResolvedValueOnce(windowRenderer);
+    fallbackSetup.worker.fail();
+    expect(fallbackSetup.worker.terminate).toHaveBeenCalledTimes(1);
+    expect(fallbackSetup.worker.onmessage).toBeNull();
+    expect(fallbackSetup.worker.onerror).toBeNull();
+    expect(fallbackSetup.worker.onmessageerror).toBeNull();
   });
 });

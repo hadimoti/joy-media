@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { upsertSceneCameraKeyframe } from '@joy-media/camera-core';
 import {
@@ -17,6 +17,7 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { AgentPreviewBadge } from './AgentPreviewBadge.js';
+import { CompactField, CompactFieldGroup } from './components/CompactField.js';
 import { ScenePrimitiveFields } from './ScenePrimitiveFields.js';
 import { SceneTransformFields } from './SceneTransformFields.js';
 import { CubeIcon, UploadIcon } from './icons.js';
@@ -186,6 +187,7 @@ export function JoyCode3DViewer({
   readonly viewportPortal?: HTMLElement;
   readonly viewportVisible?: boolean;
 }) {
+  const cameraFieldId = useId();
   const containerRef = useRef<HTMLDivElement | null>(null);
   const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
   const sceneRef = useRef<THREE.Scene | null>(null);
@@ -1423,10 +1425,14 @@ export function JoyCode3DViewer({
 
               <fieldset className="joy-code-3d-section">
                 <legend>Camera & Path ({cameraKeyframeCount} keys)</legend>
-                <div className="joy-code-3d-row">
-                  <label>
-                    Projection
+                <CompactFieldGroup label="Camera optics">
+                  <CompactField
+                    label="Projection"
+                    controlId={`${cameraFieldId}-projection`}
+                    readableValues={['Perspective', 'Orthographic']}
+                  >
                     <select
+                      id={`${cameraFieldId}-projection`}
                       aria-label="Camera projection"
                       value={cameraProjection}
                       onChange={(e) =>
@@ -1438,10 +1444,14 @@ export function JoyCode3DViewer({
                       <option value="perspective">Perspective</option>
                       <option value="orthographic">Orthographic</option>
                     </select>
-                  </label>
-                  <label>
-                    FOV°
+                  </CompactField>
+                  <CompactField
+                    label="FOV°"
+                    controlId={`${cameraFieldId}-fov`}
+                    readableValues={['160.0']}
+                  >
                     <input
+                      id={`${cameraFieldId}-fov`}
                       aria-label="Camera vertical FOV"
                       type="number"
                       min="5"
@@ -1455,10 +1465,14 @@ export function JoyCode3DViewer({
                         }
                       }}
                     />
-                  </label>
-                  <label>
-                    Lens mm
+                  </CompactField>
+                  <CompactField
+                    label="Lens mm"
+                    controlId={`${cameraFieldId}-lens`}
+                    readableValues={['300.0']}
+                  >
                     <input
+                      id={`${cameraFieldId}-lens`}
                       aria-label="Camera focal length mm"
                       type="number"
                       min="8"
@@ -1472,32 +1486,39 @@ export function JoyCode3DViewer({
                         }
                       }}
                     />
-                  </label>
-                </div>
-                <div className="joy-code-3d-row">
-                  <span>Target</span>
-                  {(['X', 'Y', 'Z'] as const).map((axis, idx) => (
-                    <label key={axis}>
-                      {axis}
-                      <input
-                        aria-label={`Camera target ${axis}`}
-                        type="number"
-                        step="0.25"
-                        value={cameraTarget[idx]!}
-                        onChange={(e) => {
-                          const parsed = Number(e.currentTarget.value);
-                          if (!Number.isFinite(parsed)) return;
-                          const nextTarget: [number, number, number] = [
-                            cameraTarget[0],
-                            cameraTarget[1],
-                            cameraTarget[2],
-                          ];
-                          nextTarget[idx] = parsed;
-                          updateCameraSettings({ target: nextTarget });
-                        }}
-                      />
-                    </label>
-                  ))}
+                  </CompactField>
+                </CompactFieldGroup>
+                <div className="joy-code-3d-transform-row">
+                  <span className="joy-code-3d-transform-label">Target</span>
+                  <CompactFieldGroup label="Camera target">
+                    {(['X', 'Y', 'Z'] as const).map((axis, idx) => (
+                      <CompactField
+                        key={axis}
+                        label={axis}
+                        controlId={`${cameraFieldId}-target-${axis.toLowerCase()}`}
+                        inlineLabel
+                      >
+                        <input
+                          id={`${cameraFieldId}-target-${axis.toLowerCase()}`}
+                          aria-label={`Camera target ${axis}`}
+                          type="number"
+                          step="0.25"
+                          value={cameraTarget[idx]!}
+                          onChange={(e) => {
+                            const parsed = Number(e.currentTarget.value);
+                            if (!Number.isFinite(parsed)) return;
+                            const nextTarget: [number, number, number] = [
+                              cameraTarget[0],
+                              cameraTarget[1],
+                              cameraTarget[2],
+                            ];
+                            nextTarget[idx] = parsed;
+                            updateCameraSettings({ target: nextTarget });
+                          }}
+                        />
+                      </CompactField>
+                    ))}
+                  </CompactFieldGroup>
                 </div>
                 <div className="joy-code-3d-row">
                   <label>

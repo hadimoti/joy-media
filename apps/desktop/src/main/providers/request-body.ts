@@ -1,4 +1,8 @@
 import { isRecord } from '@joy-media/provider-oauth';
+import {
+  parseAgentReasoningEffort,
+  type AgentReasoningEffort,
+} from '@joy-media/provider-sdk';
 
 export { isRecord } from '@joy-media/provider-oauth';
 
@@ -17,6 +21,7 @@ export interface CompletionBody {
   readonly tool_choice?: string | Record<string, unknown>;
   readonly temperature?: number;
   readonly max_tokens?: number;
+  readonly reasoning_effort?: AgentReasoningEffort;
 }
 
 export type CompletionBodyResult =
@@ -25,7 +30,14 @@ export type CompletionBodyResult =
 
 export function parseCompletionBody(value: unknown): CompletionBodyResult {
   if (!isRecord(value)) return invalid('The request body must be an object.');
-  const { messages, tools, tool_choice: toolChoice, temperature, max_tokens: maxTokens } = value;
+  const {
+    messages,
+    tools,
+    tool_choice: toolChoice,
+    temperature,
+    max_tokens: maxTokens,
+    reasoning_effort: rawReasoningEffort,
+  } = value;
 
   if (!Array.isArray(messages) || messages.length === 0 || messages.length > MAX_MESSAGES) {
     return invalid(`messages must be a list of 1 to ${MAX_MESSAGES} entries.`);
@@ -59,6 +71,13 @@ export function parseCompletionBody(value: unknown): CompletionBodyResult {
   ) {
     return invalid(`max_tokens must be an integer from 1 to ${MAX_MAX_TOKENS}.`);
   }
+  let reasoningEffort: AgentReasoningEffort | undefined;
+  if (rawReasoningEffort !== undefined) {
+    reasoningEffort = parseAgentReasoningEffort(rawReasoningEffort);
+    if (reasoningEffort === undefined) {
+      return invalid('reasoning_effort must be one of off, low, medium or high.');
+    }
+  }
 
   return {
     ok: true,
@@ -70,6 +89,7 @@ export function parseCompletionBody(value: unknown): CompletionBodyResult {
         : { tool_choice: toolChoice as string | Record<string, unknown> }),
       ...(temperature === undefined ? {} : { temperature }),
       ...(maxTokens === undefined ? {} : { max_tokens: maxTokens as number }),
+      ...(reasoningEffort === undefined ? {} : { reasoning_effort: reasoningEffort }),
     },
   };
 }

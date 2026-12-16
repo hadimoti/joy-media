@@ -302,3 +302,117 @@ it('loads the verified original for fine-zoom PCM waveform bars', async () => {
 it('paints saved source progress against the verified waveform duration', async () => {
   await exerciseMountedWaveform(false, true);
 });
+
+it('re-projects mounted packed timeline peaks synchronously on curve-only revision edits without re-fetching raw source data', async () => {
+  const loud = wav(true);
+  const loudPacked = await packed(loud);
+  desktop.request.mockResolvedValue({ kind: 'ready', ...loudPacked });
+  vi.stubGlobal('Blob', NodeBlob);
+  vi.stubGlobal('AudioBuffer', NodeAudioBuffer);
+  vi.stubGlobal(
+    'IntersectionObserver',
+    class {
+      constructor(readonly cb: IntersectionObserverCallback) {}
+      observe(target: Element) {
+        queueMicrotask(() =>
+          this.cb(
+            [{ isIntersecting: true, target } as IntersectionObserverEntry],
+            this as unknown as IntersectionObserver,
+          ),
+        );
+      }
+      disconnect() {}
+      unobserve() {}
+    },
+  );
+  vi.spyOn(Element.prototype, 'getBoundingClientRect').mockReturnValue({
+    x: 0,
+    y: 0,
+    left: 0,
+    right: 160,
+    top: 0,
+    bottom: 40,
+    width: 160,
+    height: 40,
+    toJSON: () => ({}),
+  });
+  const host = document.createElement('div');
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  const scope = new TimelineMediaCacheScope();
+  const load = vi.fn(async () => loud.blob);
+  const heights = () =>
+    [...host.querySelectorAll<HTMLElement>('.timeline-clip-wave-bar')].map((e) =>
+      parseFloat(e.style.height),
+    );
+  const render = (
+    revision: string,
+    timeRemap?: {
+      readonly version: 2;
+      readonly direction: 'forward' | 'reverse';
+      readonly keyframes: readonly {
+        readonly timeUs: number;
+        readonly sourceTimeUs: number;
+        readonly interpolation: 'linear' | 'hold';
+      }[];
+    },
+  ) =>
+    root.render(
+      <TimelineElementMedia
+        kind="audio"
+        widthPx={160}
+        pixelsPerSecond={80}
+        media={{
+          assetId: 'project-audio',
+          sourceInUs: 0,
+          durationUs: 2_000_125,
+          ...(timeRemap === undefined ? {} : { timeRemap }),
+        }}
+        cacheScope={scope}
+        projectWaveform={{
+          source: {
+            kind: 'project',
+            projectId: 'project',
+            projectAssetId: 'project-audio',
+            revision,
+          },
+          expectedHash: loud.sha256,
+          expectedBytes: loud.blob.size,
+        }}
+        loadAssetBlob={load}
+      />,
+    );
+  try {
+    await act(async () => render('rev-1'));
+    await vi.waitFor(() => {
+      expect(heights()).toHaveLength(46);
+      expect(desktop.request).toHaveBeenCalledOnce();
+    });
+    const forwardHeights = heights();
+    expect(forwardHeights.some((h, i) => i >= 10 && i <= 12 && Math.abs(h - 75) < 0.004)).toBe(true);
+
+    // Curve-only edit (reverse remap) even with a new project revision keeps raw packed peaks cached (ZERO re-fetch/re-decode).
+    await act(async () =>
+      render('rev-2', {
+        version: 2,
+        direction: 'reverse',
+        keyframes: [
+          { timeUs: 0, sourceTimeUs: 2_000_124, interpolation: 'linear' },
+          { timeUs: 2_000_124, sourceTimeUs: 0, interpolation: 'linear' },
+        ],
+      }),
+    );
+    const reversedHeights = heights();
+    expect(reversedHeights).toHaveLength(46);
+    expect(reversedHeights).not.toEqual(forwardHeights);
+    // The 0.5s impulse (75%) now appears near 1.5s (~bar 33-35) in reverse.
+    expect(reversedHeights.some((h, i) => i >= 32 && i <= 36 && Math.abs(h - 75) < 0.004)).toBe(
+      true,
+    );
+    expect(desktop.request).toHaveBeenCalledOnce();
+    expect(load).not.toHaveBeenCalled();
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+  }
+});

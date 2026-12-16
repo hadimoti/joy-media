@@ -92,7 +92,13 @@ export function createPointerFocusOwner(doc: Document) {
     }
   }
   function focusedTarget(): Element | undefined {
-    if (retained !== undefined && (!retained.isConnected || doc.activeElement !== retained))
+    if (
+      retained !== undefined &&
+      (!retained.isConnected ||
+        doc.activeElement !== retained ||
+        retained.matches(':disabled, [inert], [aria-disabled="true"]') ||
+        retained.closest('[inert]') !== null)
+    )
       clearRetained();
     return retained;
   }
@@ -150,6 +156,9 @@ export function installPointerFocusModality(doc: Document): () => void {
   let installation = installations.get(doc);
   if (installation === undefined) {
     const owner = createPointerFocusOwner(doc);
+    const onVisibilityChange = () => {
+      if (doc.visibilityState === 'hidden') owner.clear();
+    };
     doc.addEventListener('pointerdown', owner.pointerDown, true);
     doc.addEventListener('pointerup', owner.pointerEnd, true);
     doc.addEventListener('pointercancel', owner.pointerEnd, true);
@@ -157,6 +166,7 @@ export function installPointerFocusModality(doc: Document): () => void {
     doc.addEventListener('focusin', owner.focusIn, true);
     doc.addEventListener('focusout', owner.focusOut, true);
     doc.addEventListener('keydown', owner.keyDown, true);
+    doc.addEventListener('visibilitychange', onVisibilityChange);
     doc.defaultView?.addEventListener('blur', owner.clear);
     installation = {
       owner,
@@ -169,6 +179,7 @@ export function installPointerFocusModality(doc: Document): () => void {
         doc.removeEventListener('focusin', owner.focusIn, true);
         doc.removeEventListener('focusout', owner.focusOut, true);
         doc.removeEventListener('keydown', owner.keyDown, true);
+        doc.removeEventListener('visibilitychange', onVisibilityChange);
         doc.defaultView?.removeEventListener('blur', owner.clear);
         owner.dispose();
       },

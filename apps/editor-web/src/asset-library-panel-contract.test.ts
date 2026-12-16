@@ -47,9 +47,7 @@ describe('AssetLibraryPanel successful import contract', () => {
     expect(successPath).toContain('const reveal = importedAssetRevealState(imported);');
     expect(successPath).not.toContain('setAssetSource');
     expect(successPath).toContain('setCategory(reveal.category);');
-    expect(successPath).toContain('setCollection(reveal.collection);');
     expect(successPath).toContain('setQuery(reveal.query);');
-    expect(successPath).toContain('setAvailability(reveal.availability);');
     expect(successPath).toContain('setSort(reveal.sort);');
     expect(successPath).toContain('setImportRevealVersion((version) => version + 1);');
     expect(successPath).toContain('await refresh();');
@@ -90,7 +88,9 @@ describe('AssetLibraryPanel successful import contract', () => {
     expect(refreshPath).not.toContain('getStoredMediaToken');
     expect(refreshPath).toMatch(/indexAssetLibraryCatalogs\(\[\s*\{\s*source,\s*assets\s*\},/);
     expect(refreshPath).toContain('items: indexedItems,');
-    expect(refreshPath).toContain('client.derivatives(asset.projectId || projectId, asset.id)');
+    expect(refreshPath).toMatch(
+      /client\.derivatives\((?:item\.)?asset\.projectId \|\| projectId,\s*(?:item\.)?asset\.id\)/,
+    );
     expect(refreshPath).toContain('void Promise.all(');
   });
 
@@ -146,7 +146,8 @@ describe('AssetLibraryPanel successful import contract', () => {
   });
 
   it('associates a cross-project catalog asset before adding it to the timeline', () => {
-    expect(panelSource).toContain('const catalogAsset = items.find');
+    expect(panelSource).toContain('catalogItem !== undefined');
+    expect(panelSource).toContain('items.find(');
     expect(panelSource).toContain('client.associateAsset(projectId, catalogAsset.id),');
     expect(panelSource).toContain('const associated = await withAssetTimelineTimeout(');
     expect(panelSource).toContain(
@@ -158,11 +159,11 @@ describe('AssetLibraryPanel successful import contract', () => {
   it('bounds and deduplicates catalog-to-timeline transactions', () => {
     expect(panelSource).toContain('const ASSET_TIMELINE_OPERATION_TIMEOUT_MS = 15_000;');
     expect(panelSource).toContain('withAssetTimelineTimeout(');
-    expect(panelSource).toContain('timelineAddRef.current.has(asset.assetId)');
+    expect(panelSource).toContain('timelineAddRef.current.has(addTrackingKey)');
     expect(panelSource).toContain(
       'Timeline insertion is unavailable; refresh the editor and retry.',
     );
-    expect(panelSource).toContain('timelineAddRef.current.delete(asset.assetId);');
+    expect(panelSource).toContain('timelineAddRef.current.delete(addTrackingKey);');
   });
 
   it('defines all four media categories with icons and wires tab selection', () => {
@@ -185,9 +186,23 @@ describe('AssetLibraryPanel successful import contract', () => {
     );
     expect(panelSource).toContain('activeTab={category}');
     expect(panelSource).toContain('setCategory(nextCategory)');
-    expect(panelSource).toMatch(
-      /setCollection\(\s*initialAssetLibraryView\([\s\S]*?category: nextCategory/,
-    );
-    expect(panelSource).toContain('aria-selected={effectiveCollection === entry.id}');
+  });
+
+  it('retires the 15-bucket VPS collection sidebar and dead availability filter UI (1A-04)', () => {
+    for (const retired of [
+      'asset-library-sidebar',
+      'assetCollectionIconUrl',
+      'assetCollectionsForCategory',
+      'Filter by availability',
+      'Cached locally',
+      'Cache evicted',
+      'Needs repair',
+      'No derivative',
+      'asset-list-header-collection',
+    ]) {
+      expect(panelSource, retired).not.toContain(retired);
+    }
+    expect(iconSource).toContain('ASSET_LIBRARY_ICON_DISPOSITIONS');
+    expect(iconSource).not.toContain('assetCollectionIconUrl');
   });
 });

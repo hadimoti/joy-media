@@ -72,4 +72,102 @@ describe('timeline link group contract', () => {
     ];
     expect(validateSpikeProject({ ...project, linkGroups: groups })).toEqual([]);
   });
+
+  it('validates identityVersion and memberIdentities bindings when present', () => {
+    const valid: SpikeProject = {
+      ...project,
+      linkGroups: [
+        {
+          id: 'g1',
+          compositionId: 'root',
+          clipIds: ['a', 'b'],
+          identityVersion: 1,
+          memberIdentities: [
+            { clipId: 'a', identity: 'id-a' },
+            { clipId: 'b', identity: 'id-b' },
+          ],
+        },
+      ],
+    };
+    expect(validateSpikeProject(valid)).toEqual([]);
+
+    const malformed: unknown[] = [
+      { id: 'g', compositionId: 'root', clipIds: ['a', 'b'], identityVersion: 1 },
+      {
+        id: 'g',
+        compositionId: 'root',
+        clipIds: ['a', 'b'],
+        memberIdentities: [
+          { clipId: 'a', identity: 'id-a' },
+          { clipId: 'b', identity: 'id-b' },
+        ],
+      },
+      {
+        id: 'g',
+        compositionId: 'root',
+        clipIds: ['a', 'b'],
+        identityVersion: 2,
+        memberIdentities: [
+          { clipId: 'a', identity: 'id-a' },
+          { clipId: 'b', identity: 'id-b' },
+        ],
+      },
+      {
+        id: 'g',
+        compositionId: 'root',
+        clipIds: ['a', 'b'],
+        identityVersion: 1,
+        memberIdentities: [
+          { clipId: 'a', identity: 'same' },
+          { clipId: 'b', identity: 'same' },
+        ],
+      },
+      {
+        id: 'g',
+        compositionId: 'root',
+        clipIds: ['a', 'b'],
+        identityVersion: 1,
+        memberIdentities: [
+          { clipId: 'a', identity: 'id-a' },
+          { clipId: 'c', identity: 'id-c' },
+        ],
+      },
+    ];
+    for (const group of malformed) {
+      expect(validateSpikeProject({ ...project, linkGroups: [group] } as SpikeProject)).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ code: 'PROJECT_SCHEMA_BAD_LINK_GROUP' }),
+        ]),
+      );
+    }
+
+    const crossGroupConflict: SpikeProject = {
+      ...project,
+      linkGroups: [
+        {
+          id: 'g1',
+          compositionId: 'root',
+          clipIds: ['a', 'b'],
+          identityVersion: 1,
+          memberIdentities: [
+            { clipId: 'a', identity: 'shared-token' },
+            { clipId: 'b', identity: 'id-b' },
+          ],
+        },
+        {
+          id: 'g2',
+          compositionId: 'root',
+          clipIds: ['c', 'd'],
+          identityVersion: 1,
+          memberIdentities: [
+            { clipId: 'c', identity: 'shared-token' },
+            { clipId: 'd', identity: 'id-d' },
+          ],
+        },
+      ],
+    };
+    expect(validateSpikeProject(crossGroupConflict).map((d) => d.code)).toContain(
+      'PROJECT_SCHEMA_LINK_MEMBER_CONFLICT',
+    );
+  });
 });

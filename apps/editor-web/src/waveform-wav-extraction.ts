@@ -33,6 +33,9 @@ export async function extractBrowserWavWaveformPeaks(
     return peaks;
   } finally {
     removeAbort?.();
+    worker.onmessage = null;
+    worker.onerror = null;
+    worker.onmessageerror = null;
     worker.terminate();
   }
 }

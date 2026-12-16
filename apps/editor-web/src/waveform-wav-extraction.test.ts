@@ -64,7 +64,9 @@ it('cancellation terminates the browser worker and refuses a late reply', async 
   const postMessage = vi.fn();
   const created: WorkerStub[] = [];
   class WorkerStub {
-    onmessage?: (event: MessageEvent<WaveformWavWorkerReply>) => void;
+    onmessage: ((event: MessageEvent<WaveformWavWorkerReply>) => void) | null = null;
+    onerror: ((event: Event) => void) | null = null;
+    onmessageerror: ((event: MessageEvent) => void) | null = null;
     constructor() {
       created.push(this);
     }
@@ -78,6 +80,9 @@ it('cancellation terminates the browser worker and refuses a late reply', async 
   abort.abort();
   await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
   expect(terminate).toHaveBeenCalledTimes(1);
+  expect(created[0]?.onmessage).toBeNull();
+  expect(created[0]?.onerror).toBeNull();
+  expect(created[0]?.onmessageerror).toBeNull();
   created[0]?.onmessage?.(
     new MessageEvent('message', { data: { ok: false, code: 'WAV_INVALID' } }),
   );

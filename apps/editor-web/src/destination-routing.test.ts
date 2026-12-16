@@ -3,10 +3,13 @@ import { describe, expect, it } from 'vitest';
 import { featureActivationRoute } from './feature-architecture.js';
 import { PANEL_IDS } from './workspace.js';
 import {
+  LEGACY_ROUTE_ENTRIES,
   captureDestinationRequest,
   destinationEntryForTarget,
   destinationInputOwnsFocus,
   resolveDestination,
+  resolveDestinationFocusPolicy,
+  resolveLegacyEntryIntent,
   type DestinationContext,
   type DestinationIntent,
   type DestinationRequest,
@@ -283,6 +286,117 @@ describe('typed destination routing', () => {
       destination: { focus: 'first-control', history: 'preserve' },
     });
     expect(first).not.toHaveProperty('commands');
+  });
+
+  it('carries qualified drawer destinations and guards pending or invalid drawer IDs', () => {
+    const current = context();
+    const viewDrawer = captureDestinationRequest('monitor', current, {
+      drawerId: 'view',
+      focus: 'first-control',
+    });
+    expect(resolveDestination(viewDrawer, current)).toMatchObject({
+      status: 'ready',
+      destination: {
+        dockPanelId: 'monitor',
+        drawerId: 'view',
+        focus: 'first-control',
+        history: 'preserve',
+      },
+    });
+    for (const [entry, drawerId, receiverId] of [
+      ['timeline', 'cc', 'timeline.cc'],
+      ['timeline', 'mixer', 'timeline.mixer'],
+      ['monitor', 'format', 'monitor.format'],
+    ] as const) {
+      const pending = captureDestinationRequest(entry, current, { drawerId });
+      expect(resolveDestination(pending, current)).toMatchObject({
+        status: 'guarded',
+        reason: 'receiver-not-qualified',
+        receiverId,
+      });
+    }
+    for (const badDrawer of ['', '   ', '__proto__', 'constructor']) {
+      const invalid = captureDestinationRequest('monitor', current, { drawerId: badDrawer });
+      expect(resolveDestination(invalid, current)).toMatchObject({
+        status: 'guarded',
+        reason: 'unknown-entry',
+      });
+    }
+  });
+
+  it('disambiguates legacy Color, Audio, CC, Graph, Format and Studio routes without promoting clip edits to Output', () => {
+    const clip = { kind: 'clip' as const, id: 'clip-a' };
+    expect(LEGACY_ROUTE_ENTRIES).toEqual(
+      expect.arrayContaining(['color', 'audio', 'cc', 'graph', 'format', 'motion-studio', 'effect-studio']),
+    );
+    expect(resolveLegacyEntryIntent('color', clip)).toBe('clip-color');
+    expect(resolveLegacyEntryIntent('color')).toBe('output-color');
+    expect(resolveLegacyEntryIntent('audio', clip)).toBe('clip-audio');
+    expect(resolveLegacyEntryIntent('audio')).toBe('master-audio');
+    expect(resolveLegacyEntryIntent('cc', clip)).toBe('caption-style');
+    expect(resolveLegacyEntryIntent('cc')).toBe('caption-edit');
+    expect(resolveLegacyEntryIntent('graph', clip)).toBe('animation-curves');
+    expect(resolveLegacyEntryIntent('format')).toBe('canvas-format');
+    expect(resolveLegacyEntryIntent('export')).toBe('delivery-settings');
+    expect(resolveLegacyEntryIntent('motion-studio')).toBe('motion-studio');
+    expect(resolveLegacyEntryIntent('effect-studio')).toBe('effect-studio');
+    expect(resolveLegacyEntryIntent('unknown')).toBeUndefined();
+
+    // Clip-targeted legacy cc and graph routes also guard deselection.
+    const empty = context({ selectedIds: [] });
+    for (const entry of ['cc', 'graph']) {
+      const req = captureDestinationRequest(entry, empty, { target: clip });
+      expect(resolveDestination(req, empty)).toMatchObject({
+        status: 'guarded',
+        reason: 'target-not-selected',
+        request: { target: clip },
+      });
+    }
+  });
+
+  it('preserves focus when active drafts, focused inputs or pinned user context own it', () => {
+    const current = context();
+    const resolved = resolveDestination(
+      captureDestinationRequest('inspector', current, { focus: 'first-control' }),
+      current,
+    );
+    expect(resolved.status).toBe('ready');
+    if (resolved.status !== 'ready') throw new Error('expected ready');
+    document.body.innerHTML = [
+      '<div role="searchbox" id="search" tabindex="0"></div>',
+      '<div role="spinbutton" id="spin" tabindex="0"></div>',
+      '<div data-monitor-draft-active><button id="draft-btn">Save</button></div>',
+      '<button id="plain">Plain</button>',
+    ].join('');
+    try {
+      expect(
+        resolveDestinationFocusPolicy(resolved.destination, {
+          activeElement: document.getElementById('plain'),
+        }),
+      ).toBe('first-control');
+      expect(
+        resolveDestinationFocusPolicy(resolved.destination, {
+          activeElement: document.getElementById('plain'),
+          hasActiveDraft: true,
+        }),
+      ).toBe('preserve');
+      expect(
+        resolveDestinationFocusPolicy(resolved.destination, {
+          activeElement: document.getElementById('plain'),
+          pinnedUserContext: true,
+        }),
+      ).toBe('preserve');
+      for (const id of ['search', 'spin', 'draft-btn']) {
+        const el = document.getElementById(id)!;
+        expect(destinationInputOwnsFocus(el), id).toBe(true);
+        expect(
+          resolveDestinationFocusPolicy(resolved.destination, { activeElement: el }),
+          id,
+        ).toBe('preserve');
+      }
+    } finally {
+      document.body.replaceChildren();
+    }
   });
 });
 

@@ -1,8 +1,12 @@
 // @vitest-environment jsdom
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { act, useEffect, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ScenePrimitiveFields } from '../ScenePrimitiveFields.js';
+import { AccessibleSelect } from './AccessibleSelect.js';
 import { CompactField, CompactFieldGroup } from './CompactField.js';
 import { InspectorSliderRow } from './InspectorSliderRow.js';
 import { compactFieldRows, compactGroupMinimum } from './compact-field-layout.js';
@@ -385,5 +389,120 @@ describe('compact field whole-group sheet state', () => {
     ).toBe('2+2');
     expect(Array.from(container.querySelectorAll('select'))).toEqual(controls);
     expect(disconnect).not.toHaveBeenCalled();
+  });
+
+  it('measures AccessibleSelect combobox option widths and focuses the combobox in the expanded sheet', () => {
+    availableWidth = 140;
+    const onChange = vi.fn();
+    act(() =>
+      root.render(
+        <CompactFieldGroup label="Codec settings">
+          <CompactField label="Codec" controlId="codec-select">
+            <AccessibleSelect
+              id="codec-select"
+              ariaLabel="Codec"
+              value="h264"
+              onChange={onChange}
+              options={[
+                { value: 'h264', label: 'H.264 MP4' },
+                { value: 'prores', label: 'ProRes 422 High Quality' },
+              ]}
+            />
+          </CompactField>
+          <CompactField label="FPS" controlId="fps-input">
+            <input id="fps-input" type="number" defaultValue={30} />
+          </CompactField>
+          <CompactField label="Quality" controlId="quality-input">
+            <input id="quality-input" type="number" defaultValue={85} />
+          </CompactField>
+        </CompactFieldGroup>,
+      ),
+    );
+    const group = container.querySelector<HTMLElement>('.compact-field-group')!;
+    expect(group.dataset.compactLayout).toBe('3');
+    expect(group.dataset.compactFallback).toBe('true');
+    // Option label "ProRes 422 High Quality" (23 chars * 7 = 161px + arrow + padding) drives minimum width.
+    expect(Number(group.dataset.compactMinWidth)).toBeGreaterThan(260);
+    act(() =>
+      container.querySelector<HTMLButtonElement>('[aria-label="Expand Codec settings"]')!.click(),
+    );
+    const combobox = container.querySelector<HTMLButtonElement>('[role="combobox"]')!;
+    expect(document.activeElement).toBe(combobox);
+  });
+
+  it('hides native number spinners and removes legacy narrow field width caps in app.css', () => {
+    const cssPath = join(dirname(fileURLToPath(import.meta.url)), '..', 'app.css');
+    const css = readFileSync(cssPath, 'utf8');
+    expect(css).toMatch(/input\[type='number'\]\s*\{[^}]*appearance:\s*textfield/s);
+    expect(css).toMatch(/input\[type='number'\]::-webkit-inner-spin-button/);
+    expect(css).toMatch(/input\[type='number'\]::-webkit-outer-spin-button/);
+    expect(css).not.toMatch(/width:\s*min\(100%,\s*[68]rem\)/);
+    expect(css).not.toMatch(/\.joy-code-3d-row\s+input\[type='number'\]\s*\{\s*width:\s*3\.4rem;/);
+  });
+
+  it('preserves typing, scrub cancel via Escape, and single commit on InspectorSliderRow', () => {
+    availableWidth = 420;
+    let current = 50;
+    const commits: number[] = [];
+    const previews: number[] = [];
+    const cancels = vi.fn(() => {
+      current = 50;
+    });
+    const adapter = {
+      begin: vi.fn(),
+      preview: vi.fn((next: number) => {
+        current = next;
+        previews.push(next);
+      }),
+      commit: vi.fn(() => {
+        commits.push(current);
+      }),
+      cancel: cancels,
+    };
+
+    act(() =>
+      root.render(
+        <InspectorSliderRow
+          label="Exposure"
+          value={50}
+          min={0}
+          max={100}
+          step={1}
+          unit="%"
+          adapter={adapter}
+        />,
+      ),
+    );
+    const input = container.querySelector<HTMLInputElement>('input[type="number"]')!;
+    input.setPointerCapture = vi.fn();
+    input.hasPointerCapture = vi.fn(() => true);
+    input.releasePointerCapture = vi.fn();
+
+    // Drag scrub then cancel with Escape: previews fire, cancel fires, zero commits.
+    act(() => {
+      input.dispatchEvent(
+        new MouseEvent('pointerdown', { bubbles: true, button: 0, clientX: 100 }),
+      );
+      input.dispatchEvent(new MouseEvent('pointermove', { bubbles: true, clientX: 120 }));
+    });
+    expect(previews.length).toBeGreaterThan(0);
+    act(() => {
+      input.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+      );
+    });
+    expect(cancels).toHaveBeenCalledOnce();
+    expect(commits).toEqual([]);
+
+    // Drag scrub then release pointerup: exactly one commit.
+    act(() => {
+      input.dispatchEvent(
+        new MouseEvent('pointerdown', { bubbles: true, button: 0, clientX: 100 }),
+      );
+      input.dispatchEvent(new MouseEvent('pointermove', { bubbles: true, clientX: 112 }));
+      input.dispatchEvent(new MouseEvent('pointerup', { bubbles: true, clientX: 112 }));
+    });
+    expect(commits).toHaveLength(1);
+    expect(commits[0]).toBe(53);
   });
 });

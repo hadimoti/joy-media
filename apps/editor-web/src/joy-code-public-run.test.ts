@@ -149,4 +149,42 @@ describe('joy-code-public-run honest usage propagation (6B.1-03)', () => {
     publicRun.recordUsage({ accuracy: 'unknown' });
     expect(publicRun.getUsage()).toEqual({ accuracy: 'unknown' });
   });
+
+  it('does not double-count buffered usage when recordUsage and finish both receive the completed usage (6B.1-03 audit)', () => {
+    let history: JoyCodePublicHistory | undefined;
+    let nextMessage = 0;
+    const publicRun = createJoyCodePublicRun({
+      projectId: 'project-1',
+      sessionId: 'session-1',
+      runId: 'run-4',
+      makeMessageId: () => `msg-${++nextMessage}`,
+      read: () => readJoyCodePublicHistory(history, 'project-1', 'session-1'),
+      append: (events: readonly JoyCodePublicEvent[]) => {
+        const next = appendJoyCodePublicHistory(history, events);
+        if (next === undefined) return false;
+        history = next;
+        return true;
+      },
+    });
+
+    publicRun.receive([
+      { ...baseIdentity({ runId: 'run-4' }), seq: 0, type: 'accepted', capability: 'buffered' },
+      { ...baseIdentity({ runId: 'run-4' }), seq: 1, type: 'terminal', status: 'completed' },
+    ]);
+
+    const bufferedUsage = {
+      accuracy: 'measured' as const,
+      inputTokens: 320,
+      outputTokens: 80,
+      totalTokens: 400,
+    };
+    publicRun.recordUsage(bufferedUsage);
+    expect(
+      publicRun.finish('completed', '2026-12-16T17:02:00.000Z', 'Buffered done.', bufferedUsage),
+    ).toBe(true);
+
+    expect(publicRun.getUsage()).toEqual(bufferedUsage);
+    const restored = readJoyCodePublicHistory(history, 'project-1', 'session-1');
+    expect(readLatestJoyCodePublicUsage(restored)).toEqual(bufferedUsage);
+  });
 });

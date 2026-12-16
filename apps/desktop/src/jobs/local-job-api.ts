@@ -489,15 +489,9 @@ export async function startLocalJobApi(options: LocalJobApiOptions): Promise<Loc
     // The lease token, the running status and the expiry are checked exactly as the other job
     // routes check them. A stale or cancelled lease is refused here too (PLAN-v4 §6b item 2).
     orchestrator.assertLeaseHolder(workerId, jobId, leaseToken);
-    if (job.cancelRequested) {
-      sendError(response, 409, 'the job was cancelled', AI_JOB_CANCELLED);
-      return;
-    }
     if (job.profileId === undefined) throw new JobProtocolError(409, 'the job has no AI profile');
-    // Only messages and the sampling parameters come from the Worker. Any other field, including a
-    // profile name or a model, is left out here and dropped again by the broker's allow-list.
-    // A Worker that has given up on the reply has stopped waiting, so the provider call is stopped
-    // with it: a retry must not pay for a second request while the first still runs.
+    // Register the controller BEFORE checking cancelRequested so no cancel can slip between
+    // check and registration (6A-05). trackAiCompletion aborts immediately if already cancelled.
     const active = new AbortController();
     const onClose = (): void => {
       if (!response.writableFinished) active.abort();
@@ -505,6 +499,12 @@ export async function startLocalJobApi(options: LocalJobApiOptions): Promise<Loc
     if (response.destroyed) return;
     response.once('close', onClose);
     const dispose = orchestrator.trackAiCompletion(jobId, active);
+    if (active.signal.aborted) {
+      dispose();
+      response.removeListener('close', onClose);
+      sendError(response, 409, 'the job was cancelled', AI_JOB_CANCELLED);
+      return;
+    }
     let result: LocalAiResult;
     try {
       result = await complete({
@@ -528,6 +528,10 @@ export async function startLocalJobApi(options: LocalJobApiOptions): Promise<Loc
       return;
     }
     if (!result.ok) {
+      if (result.status === 409) {
+        sendError(response, 409, result.message, AI_JOB_CANCELLED);
+        return;
+      }
       sendError(response, result.status, result.message);
       return;
     }

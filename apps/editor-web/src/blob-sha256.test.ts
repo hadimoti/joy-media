@@ -82,6 +82,7 @@ describe('sha256OfBlob', () => {
 class FakeHashWorker {
   onmessage: ((event: MessageEvent<unknown>) => void) | null = null;
   onerror: ((event: ErrorEvent) => void) | null = null;
+  onmessageerror: ((event: MessageEvent<unknown>) => void) | null = null;
   readonly requests: Array<{ blob: Blob; sliceBytes?: number }> = [];
   terminated = false;
   private readonly mode: 'answer' | 'silent' | 'fail' | 'malformed' | 'throw-on-post';
@@ -137,6 +138,9 @@ describe('sha256OfBlob hashes in a worker, off the calling thread', () => {
     expect(worker.requests[0]?.blob.size).toBe(bytes.length);
     expect(worker.requests[0]?.sliceBytes).toBe(7);
     expect(worker.terminated).toBe(true);
+    expect(worker.onmessage).toBeNull();
+    expect(worker.onerror).toBeNull();
+    expect(worker.onmessageerror).toBeNull();
   });
 
   it('terminates the worker and rejects when the caller aborts mid-hash', async () => {
@@ -149,6 +153,9 @@ describe('sha256OfBlob hashes in a worker, off the calling thread', () => {
     controller.abort();
     await expect(pending).rejects.toThrow();
     expect(worker.terminated).toBe(true);
+    expect(worker.onmessage).toBeNull();
+    expect(worker.onerror).toBeNull();
+    expect(worker.onmessageerror).toBeNull();
   });
 
   it('rejects with the worker error and never returns a digest', async () => {
@@ -157,6 +164,9 @@ describe('sha256OfBlob hashes in a worker, off the calling thread', () => {
       sha256OfBlob(new Blob([sampleBytes(10)]), { createWorker: fakeWorkerFactory(worker) }),
     ).rejects.toThrow('worker crashed');
     expect(worker.terminated).toBe(true);
+    expect(worker.onmessage).toBeNull();
+    expect(worker.onerror).toBeNull();
+    expect(worker.onmessageerror).toBeNull();
   });
 
   it('refuses a bad slice size before it starts a worker', async () => {

@@ -14,10 +14,12 @@ import {
   qualityCheckPrivacyNoticeInput,
 } from './QualityCheckPrivacyNotice.js';
 import { isUsageLimitRejection, type JoyAgentEngineClient } from './joy-agent/engine-client.js';
-import type {
-  ByokSessionStatus,
-  JoyAgentMediaCapabilityReport,
-  JoyAgentMediaCapabilityState,
+import {
+  isJoyAgentProviderId,
+  type ByokSessionStatus,
+  type JoyAgentMediaCapabilityReport,
+  type JoyAgentMediaCapabilityState,
+  type JoyAgentProviderId,
 } from './joy-agent/protocol.js';
 import {
   BoltIcon,
@@ -136,14 +138,21 @@ function statusProviderFor(provider: DialogProvider): 'openrouter' | 'openai-com
 }
 
 /**
- * The provider a connected session keeps in the form. A session runs on OpenRouter or the openai-compatible
- * transport, and a custom endpoint is the openai-compatible choice. Any other status names no provider here,
- * so OpenRouter is never shown for it.
+ * The provider a connected session keeps in the form. Prefers the preserved real `providerId` (6A-08)
+ * before falling back to the legacy transport field.
  */
 function formProviderForStatus(status: ByokSessionStatus | undefined): DialogProvider | '' {
+  if (status?.providerId !== undefined) {
+    return dialogProviderFor(status.providerId) ?? '';
+  }
   if (status?.provider === 'openrouter') return 'openrouter';
   if (status !== undefined && isCustomEndpointProvider(status.provider)) return 'openai-compatible';
   return '';
+}
+
+function realProviderIdFor(provider: string): JoyAgentProviderId {
+  if (isJoyAgentProviderId(provider)) return provider;
+  return 'openai-compatible';
 }
 
 /** A local endpoint with no key: the one case in which a profile is saved without a key (PLAN-v4 D8). */
@@ -311,9 +320,14 @@ export function JoyAgentSettingsDialog({
     try {
       await engineClient.configure({
         provider: sessionProvider,
+        providerId: realProviderIdFor(profile.provider),
+        ...(profile.name?.trim() ? { profileName: profile.name.trim() } : {}),
         baseUrl: profile.baseUrl,
         modelId: slot.model,
         profileId: profile.id,
+        ...(slot.settings.reasoningEffort === undefined
+          ? {}
+          : { reasoningEffort: slot.settings.reasoningEffort }),
         slot: slot.id,
       });
       const next = await engineClient.testConnection();
@@ -712,6 +726,8 @@ export function JoyAgentSettingsDialog({
       assertCustomEndpointConsentHolds(profile.provider, profile.baseUrl, profile.id);
       await engineClient.configure({
         provider: sessionProvider,
+        providerId: realProviderIdFor(profile.provider),
+        ...(profile.name?.trim() ? { profileName: profile.name.trim() } : {}),
         baseUrl: profile.baseUrl,
         modelId: profile.modelId,
         profileId: profile.id,
@@ -889,8 +905,15 @@ export function JoyAgentSettingsDialog({
       if (sessionProvider === undefined || profileId === undefined) {
         throw new Error(SETTINGS_MESSAGES.connectionNotSaved);
       }
+      const resolvedProviderId = realProviderIdFor(
+        provider === 'openai-compatible' ? 'custom' : provider,
+      );
+      const resolvedProfileName =
+        connectionName.trim() || matchingSavedProfile?.name?.trim() || undefined;
       await engineClient.configure({
         provider: sessionProvider,
+        providerId: resolvedProviderId,
+        ...(resolvedProfileName === undefined ? {} : { profileName: resolvedProfileName }),
         baseUrl: normalizedBaseUrl,
         modelId: normalizedModelId,
         profileId,
@@ -929,6 +952,7 @@ export function JoyAgentSettingsDialog({
       const message = rateLimited ? USAGE_LIMIT_MESSAGE : connectionFailedMessage(safeMessage);
       const failedStatus: ByokSessionStatus = {
         provider: statusProviderFor(provider),
+        providerId: realProviderIdFor(provider),
         modelId: normalizedModelId,
         capability: 'incompatible',
         message: safeMessage,

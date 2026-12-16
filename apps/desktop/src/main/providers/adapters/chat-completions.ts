@@ -17,28 +17,49 @@ export function prepareChatCompletion(input: {
   readonly modelId: string;
   readonly body: CompletionBody;
   readonly stream?: boolean;
+  /** Distinguishes capability probes (probe-only thinking suppression) from real agent turns (6A-04). */
+  readonly purpose?: 'turn' | 'probe';
   /** Selects the per-adapter output token ceiling (6B.1-03 C01). */
   readonly adapter?: 'chat-completions' | 'local-loopback';
   /** The name the completion limit is sent under. Only OpenAI's newer models differ. */
   readonly tokenLimitKey?: 'max_tokens' | 'max_completion_tokens';
   /** The provider state a tool call carries back unchanged, by the call and its message index (see ContinuationState). */
   readonly extraContentFor?: (call: Record<string, unknown>, messageIndex: number) => unknown;
+  /** Private reasoning_content preserved across tool-call turns (e.g. DeepSeek thinking mode, 6A-04). */
+  readonly reasoningContentFor?: (
+    call: Record<string, unknown>,
+    messageIndex: number,
+  ) => string | undefined;
 }): PreparedCall {
-  const { max_tokens: maxTokens, messages, ...rest } = input.body;
+  const { max_tokens: maxTokens, messages, reasoning_effort: reasoningEffort, ...rest } = input.body;
   const limitKey = input.tokenLimitKey ?? 'max_tokens';
   const clampedMaxTokens = clampOutputTokensForAdapter(
     maxTokens,
     input.adapter ?? 'chat-completions',
   );
   const carry = input.extraContentFor;
-  const thinkingMode = getProviderThinkingMode(input.provider);
+  const carryReasoning = input.reasoningContentFor;
+  const purpose = input.purpose ?? 'turn';
+  const thinkingMode = getProviderThinkingMode(input.provider, purpose);
+  const reasoningWireFields = chatCompletionsReasoningFields(
+    input.provider,
+    purpose,
+    thinkingMode,
+    reasoningEffort,
+  );
   const payload = {
     ...rest,
-    ...(thinkingMode === 'disabled' ? { thinking: { type: 'disabled' } } : {}),
+    ...reasoningWireFields,
     messages:
-      carry === undefined
+      carry === undefined && carryReasoning === undefined
         ? messages
-        : messages.map((message, index) => withExtraContent(message, (call) => carry(call, index))),
+        : messages.map((message, index) =>
+            withContinuationFields(
+              message,
+              carry === undefined ? undefined : (call) => carry(call, index),
+              carryReasoning === undefined ? undefined : (call) => carryReasoning(call, index),
+            ),
+          ),
     [limitKey]: clampedMaxTokens,
     model: input.modelId,
     stream: input.stream ?? false,
@@ -46,24 +67,53 @@ export function prepareChatCompletion(input: {
   return {
     method: 'POST',
     url: endpointUrl(input.baseUrl, 'chat/completions'),
-    headers: headersFor(input.apiKey),
+    headers: headersFor(input.apiKey, input.stream === true),
     body: JSON.stringify(payload),
   };
 }
 
-/** Adds the provider state kept for each tool call of an assistant message. Nothing else in the message changes. */
-function withExtraContent(
+function chatCompletionsReasoningFields(
+  provider: string,
+  purpose: 'turn' | 'probe',
+  thinkingMode: 'disabled' | undefined,
+  reasoningEffort: CompletionBody['reasoning_effort'],
+): Record<string, unknown> {
+  if (purpose === 'probe') {
+    return thinkingMode === 'disabled' ? { thinking: { type: 'disabled' } } : {};
+  }
+  if (provider === 'deepseek') {
+    if (reasoningEffort === 'off') return { thinking: { type: 'disabled' } };
+    if (reasoningEffort !== undefined) return { thinking: { type: 'enabled' } };
+    return thinkingMode === 'disabled' ? { thinking: { type: 'disabled' } } : {};
+  }
+  if (reasoningEffort === 'low' || reasoningEffort === 'medium' || reasoningEffort === 'high') {
+    return { reasoning_effort: reasoningEffort };
+  }
+  return thinkingMode === 'disabled' ? { thinking: { type: 'disabled' } } : {};
+}
+
+/** Adds the provider state kept for each tool call (and DeepSeek reasoning_content) of an assistant message. */
+function withContinuationFields(
   message: Record<string, unknown>,
-  extraContentFor: (call: Record<string, unknown>) => unknown,
+  extraContentFor: ((call: Record<string, unknown>) => unknown) | undefined,
+  reasoningContentFor: ((call: Record<string, unknown>) => string | undefined) | undefined,
 ): Record<string, unknown> {
   if (message.role !== 'assistant' || !Array.isArray(message.tool_calls)) return message;
+  let reasoningContent: string | undefined;
+  const toolCalls = message.tool_calls.map((call: unknown) => {
+    if (!isRecord(call)) return call;
+    if (reasoningContent === undefined && reasoningContentFor !== undefined) {
+      reasoningContent = reasoningContentFor(call);
+    }
+    const extra = extraContentFor?.(call);
+    return extra === undefined ? call : { ...call, extra_content: extra };
+  });
   return {
     ...message,
-    tool_calls: message.tool_calls.map((call: unknown) => {
-      if (!isRecord(call)) return call;
-      const extra = extraContentFor(call);
-      return extra === undefined ? call : { ...call, extra_content: extra };
-    }),
+    ...(reasoningContent === undefined || typeof message.reasoning_content === 'string'
+      ? {}
+      : { reasoning_content: reasoningContent }),
+    tool_calls: toolCalls,
   };
 }
 
@@ -92,9 +142,13 @@ export function parseChatModels(text: string): readonly ModelEntry[] {
   });
 }
 
-function headersFor(apiKey: string | undefined): Readonly<Record<string, string>> {
+function headersFor(
+  apiKey: string | undefined,
+  stream = false,
+): Readonly<Record<string, string>> {
   return {
     'content-type': 'application/json',
+    ...(stream ? { accept: 'text/event-stream' } : {}),
     [JOY_TITLE_HEADER]: JOY_TITLE,
     ...(apiKey === undefined ? {} : { authorization: `Bearer ${apiKey}` }),
   };

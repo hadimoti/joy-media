@@ -949,14 +949,15 @@ if (invalidManagedProfile) {
       if (!isCurrent()) return { ok: false, error: 'Blocked IPC request' };
       return dispatchIpcRequest(ipcHandlers, request, { waveformPage: { page, isCurrent } });
     }
-    if (agentCancelV1 || request?.channel === 'desktop.agent.request') {
+    if (agentCancelV1 || request?.channel === 'desktop.agent.request' || agentCapability) {
       const owner =
+        !shuttingDown &&
         senderOrigin !== undefined &&
         senderOrigin === request.origin &&
         isAllowedEditorOrigin(senderOrigin, !isDev) &&
         isProfileSettingsMainFrame(event, mainWindow);
       if (owner) return dispatchIpcRequest(ipcHandlers, request, { agentPage: agentStreamPage });
-      if (agentCancelV1) return { ok: false, error: 'Blocked IPC request' };
+      return { ok: false, error: 'Blocked IPC request' };
     }
     if (agentStream) {
       const frame = event.senderFrame;

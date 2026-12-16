@@ -62,16 +62,21 @@ export function prepareChatGptResponses(input: {
   readonly accessToken: string;
   readonly modelId: string;
   readonly body: CompletionBody;
+  readonly purpose?: 'turn' | 'probe';
 }): PreparedCall {
   const { instructions, items } = responseInput(input.body.messages);
   const tools = (input.body.tools ?? []).map(responseTool);
   const toolChoice =
     input.body.tool_choice === undefined ? undefined : responseToolChoice(input.body.tool_choice);
+  const effort = input.purpose === 'probe' ? undefined : input.body.reasoning_effort;
+  const reasoning =
+    effort === 'low' || effort === 'medium' || effort === 'high' ? { effort } : undefined;
   const payload = {
     model: input.modelId,
     input: items,
     max_output_tokens: clampOutputTokensForAdapter(input.body.max_tokens, 'chatgpt-responses'),
     ...(instructions === undefined ? {} : { instructions }),
+    ...(reasoning === undefined ? {} : { reasoning }),
     ...(tools.length === 0 ? {} : { tools }),
     ...(toolChoice === undefined ? {} : { tool_choice: toolChoice }),
     store: false,

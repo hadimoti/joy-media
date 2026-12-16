@@ -138,4 +138,69 @@ describe('observation worker client', () => {
     expect(worker.messages).toEqual([{ type: 'set-playback-priority', active: true }]);
     await client.close();
   });
+
+  it('detaches abort listeners on stream completion, failure, and early return across repeated jobs', async () => {
+    const worker = new FakeObservationWorker();
+    const client = new ObservationWorkerClient({ createWorker: () => worker });
+    const controller = new AbortController();
+    const activeAbortListeners = new Set<EventListenerOrEventListenerObject>();
+    const originalAdd = controller.signal.addEventListener.bind(controller.signal);
+    const originalRemove = controller.signal.removeEventListener.bind(controller.signal);
+    controller.signal.addEventListener = ((
+      type: string,
+      listener: EventListenerOrEventListenerObject,
+      options?: boolean | AddEventListenerOptions,
+    ) => {
+      if (type === 'abort') activeAbortListeners.add(listener);
+      originalAdd(type, listener, options);
+    }) as AbortSignal['addEventListener'];
+    controller.signal.removeEventListener = ((
+      type: string,
+      listener: EventListenerOrEventListenerObject,
+      options?: boolean | EventListenerOptions,
+    ) => {
+      if (type === 'abort') activeAbortListeners.delete(listener);
+      originalRemove(type, listener, options);
+    }) as AbortSignal['removeEventListener'];
+
+    const startJob = () => {
+      const iterable = client.frames(
+        {
+          assetDigest,
+          streamId: 'video-0',
+          source: new Blob(['fixture'], { type: 'video/mp4' }),
+          epoch: 1,
+          range: { startUs: 0, endUs: 100_000 },
+        },
+        controller.signal,
+      );
+      const decode = worker.messages.at(-1);
+      if (decode?.type !== 'decode-range') throw new Error('missing decode request');
+      return { iterator: iterable[Symbol.asyncIterator](), jobId: decode.jobId };
+    };
+
+    // 1. Normal completion detaches its abort listener.
+    const completed = startJob();
+    expect(activeAbortListeners.size).toBe(1);
+    const donePromise = completed.iterator.next();
+    worker.emit({ type: 'complete', jobId: completed.jobId, decodedFrameCount: 0 });
+    await expect(donePromise).resolves.toEqual({ value: undefined, done: true });
+    expect(activeAbortListeners.size).toBe(0);
+
+    // 2. Worker failure detaches its abort listener.
+    const failed = startJob();
+    expect(activeAbortListeners.size).toBe(1);
+    const failPromise = failed.iterator.next();
+    worker.emit({ type: 'failed', jobId: failed.jobId, code: 'decode-failed' });
+    await expect(failPromise).rejects.toMatchObject({ code: 'decode-failed' });
+    expect(activeAbortListeners.size).toBe(0);
+
+    // 3. Early consumer return() detaches its abort listener.
+    const returned = startJob();
+    expect(activeAbortListeners.size).toBe(1);
+    await returned.iterator.return?.();
+    expect(activeAbortListeners.size).toBe(0);
+
+    await client.close();
+  });
 });

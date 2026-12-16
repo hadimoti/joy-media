@@ -733,7 +733,12 @@ function currentStatus(
 ): ByokSessionStatus {
   return {
     provider: session?.provider ?? 'openai-compatible',
+    ...(session?.providerId === undefined ? {} : { providerId: session.providerId }),
+    ...(session?.profileName === undefined ? {} : { profileName: session.profileName }),
     modelId: session?.modelId ?? '',
+    ...(session?.reasoningEffort === undefined
+      ? {}
+      : { reasoningEffort: session.reasoningEffort }),
     capability,
     ...(message === undefined ? {} : { message }),
     ...(reason === undefined ? {} : { reason }),
@@ -1663,7 +1668,8 @@ async function run(request: JoyAgentRunRequest): Promise<void> {
   emit(active, 'thinking');
   let completedSuccessfully = false;
   try {
-    const connection = session;
+    // Freeze the active run's provider/model/effort binding so mid-flight changes cannot alter it (6A-08).
+    const connection: ByokSessionConfig = Object.freeze({ ...session });
     const structured = request.mode !== 'plan-only' && taskKind !== 'creative-brief';
     const effectiveMode = resolveProviderExecutionMode(
       providerCapability === 'tool-loop'
@@ -1718,6 +1724,9 @@ async function run(request: JoyAgentRunRequest): Promise<void> {
           model: connection.modelId,
           messages: providerMessages,
           ...(toolCatalog === undefined ? {} : { tools: toolCatalog.tools }),
+          ...(connection.reasoningEffort === undefined
+            ? {}
+            : { reasoning_effort: connection.reasoningEffort }),
           max_tokens: outputTokenBudget({
             baseUrl: connection.baseUrl,
             requestedMaxOutputTokens: active.ledger.policy.maxOutputTokensPerResponse,

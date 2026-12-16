@@ -113,8 +113,58 @@ it('keeps native close pointerdown independent from Dockview tab activation', as
   expect(dockPointerDown).toHaveBeenCalledOnce();
   expect(setActive).toHaveBeenCalledOnce();
   expect(close).toHaveBeenCalledOnce();
+
+  // Middle-click on tab never closes or triggers Dockview auxclick.
+  const dockAuxClick = vi.fn();
+  wrapper.addEventListener('auxclick', dockAuxClick);
+  await act(async () => {
+    activate.dispatchEvent(new MouseEvent('auxclick', { bubbles: true, cancelable: true, button: 1 }));
+  });
+  expect(dockAuxClick).not.toHaveBeenCalled();
+  expect(close).toHaveBeenCalledOnce();
+
   await act(async () => root.unmount());
   wrapper.remove();
+});
+
+it('preserves an active same-group monitor draft on outer tab activation (7A-04)', async () => {
+  const groupEl = document.createElement('div');
+  const draft = document.createElement('div');
+  draft.setAttribute('data-monitor-draft-active', '');
+  const saveBtn = document.createElement('button');
+  saveBtn.setAttribute('data-monitor-draft-save', '');
+  draft.append(saveBtn);
+  const host = document.createElement('div');
+  groupEl.append(draft, host);
+  document.body.append(groupEl);
+  const setActive = vi.fn();
+  const props = {
+    api: {
+      id: 'effects',
+      isGroupActive: true,
+      group: {
+        activePanel: { id: 'monitor' },
+        element: groupEl,
+        api: { onDidActivePanelChange: () => ({ dispose: () => undefined }) },
+      },
+      onDidGroupChange: () => ({ dispose: () => undefined }),
+      setActive,
+      close: vi.fn(),
+    },
+  } as unknown as IDockviewPanelHeaderProps;
+  const root = createRoot(host);
+  await act(async () => root.render(<PanelTab {...props} />));
+  const activate = host.querySelector<HTMLButtonElement>('.panel-tab-activate')!;
+  await act(async () => activate.click());
+  expect(setActive).not.toHaveBeenCalled();
+  expect(document.activeElement).toBe(saveBtn);
+
+  draft.remove();
+  await act(async () => activate.click());
+  expect(setActive).toHaveBeenCalledOnce();
+
+  await act(async () => root.unmount());
+  groupEl.remove();
 });
 
 describe('the Joy Code tab close guard (T-A03)', () => {

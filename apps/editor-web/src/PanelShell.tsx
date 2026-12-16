@@ -29,6 +29,7 @@ import {
 } from './agent-presence.js';
 import type { PanelId } from './workspace.js';
 import { navigatePanelTabs } from './panel-tab-keyboard.js';
+import { PanelToolbar } from './components/PanelToolbar.js';
 
 export interface PanelTabSpec {
   readonly id: string;
@@ -161,10 +162,6 @@ function PanelSectionTab({
   );
 }
 
-function PanelToolbar({ children }: { readonly children: ReactNode }) {
-  return <div className="panel-toolbar">{children}</div>;
-}
-
 export function PanelShell({
   title,
   className,
@@ -211,7 +208,9 @@ export function PanelShell({
             selected={activeTab === tab.id}
             tabbable={tab === tabbableTab}
             panelId={effectivePanelId}
-            onSelect={() => onTabChange?.(tab.id)}
+            onSelect={() => {
+              if (tab.id !== activeTab) onTabChange?.(tab.id);
+            }}
           />
         ))
       : null;
@@ -268,6 +267,7 @@ export function PanelShell({
                 className="joy-panel-tabs joy-panel-tabs-in-header"
                 role="tablist"
                 aria-label={`${title} sections`}
+                aria-orientation="horizontal"
               >
                 {tabButtons}
               </div>
@@ -297,7 +297,12 @@ export function PanelShell({
       {!inlineSearch && searchOpen && searchField}
 
       {!tabsInHeader && tabButtons !== null && (
-        <div className="joy-panel-tabs" role="tablist" aria-label={`${title} sections`}>
+        <div
+          className="joy-panel-tabs"
+          role="tablist"
+          aria-label={`${title} sections`}
+          aria-orientation="horizontal"
+        >
           {tabButtons}
         </div>
       )}

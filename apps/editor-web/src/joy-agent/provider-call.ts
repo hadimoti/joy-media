@@ -1,5 +1,12 @@
 import { findRegistryProvider, type AgentSlotId } from '@joy-media/provider-sdk';
 
+export interface AgentCancelAcknowledgement {
+  readonly version: 1;
+  readonly match: 'active' | 'settled' | 'unknown';
+  /** Dispatch of the local cancellation signal. Transport or durable work may still be settling. */
+  readonly abortDispatched: boolean;
+}
+
 /**
  * The one way the agent reaches a model (PLAN-v4 §6a). A call names a saved profile, its base URL
  * (checked by the broker against that profile) and the model. The key stays in the main process.
@@ -13,6 +20,8 @@ export interface ProviderCallRequest {
   readonly body: Readonly<Record<string, unknown>>;
   /** Ends the call early. The desktop cancels the provider request it started, so none is left running. */
   readonly signal?: AbortSignal | undefined;
+  /** Receives the truthful versioned registry acknowledgement when cancellation is requested (6A-05). */
+  readonly onCancelAck?: ((ack: AgentCancelAcknowledgement) => void) | undefined;
 }
 
 /** Resolves to the provider's reply text. Rejects with a ProviderCallError carrying the broker's code. */

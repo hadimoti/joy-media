@@ -6,13 +6,16 @@ import { act, useEffect } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  POPUP_PORTAL_ATTRIBUTE,
   PopupProvider,
+  useNestedPopupLayer,
   usePopup,
   usePopupManager,
   usePopupsClosedWhile,
   type PopupManager,
 } from './popup-manager.js';
 import { AppMenuBar } from './AppMenuBar.js';
+import { WorkspaceSwitcher } from './WorkspaceSwitcher.js';
 import { AgentPresenceProvider, createAgentPresenceStore } from './agent-presence.js';
 import {
   POPUP_IDS,
@@ -972,5 +975,166 @@ describe('a deferred close after a root detaches', () => {
     await act(async () => {});
 
     expect(manager().openId).toBeNull();
+  });
+});
+
+describe('7A-05 unified popup dismissal, draft guards, portals and nested layers', () => {
+  it('ignores Escape when a child control or IME composition already handled it', async () => {
+    const childCancel = vi.fn();
+    function DraftPopup() {
+      const popup = usePopup(POPUP_IDS.canvasFormat);
+      return (
+        <div ref={popup.rootRef}>
+          <button
+            type="button"
+            data-trigger={POPUP_IDS.canvasFormat}
+            onClick={(event) => popup.toggle(event.currentTarget)}
+          >
+            Format
+          </button>
+          {popup.open && (
+            <div role="dialog" data-menu={POPUP_IDS.canvasFormat}>
+              <input
+                data-testid="draft-field"
+                onKeyDown={(event) => {
+                  if (event.key === 'Escape') {
+                    event.preventDefault();
+                    childCancel();
+                  }
+                }}
+              />
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    await render(
+      <PopupProvider>
+        <DraftPopup />
+      </PopupProvider>,
+    );
+    await click(trigger(POPUP_IDS.canvasFormat));
+    const input = query<HTMLInputElement>('[data-testid="draft-field"]');
+    await act(async () => input.focus());
+
+    // Child draft cancel calls preventDefault: outer popup must stay open.
+    await act(async () => {
+      input.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+      );
+    });
+    expect(childCancel).toHaveBeenCalledOnce();
+    expect(menu(POPUP_IDS.canvasFormat)).not.toBeNull();
+
+    // IME composing Escape must also leave popup open.
+    await act(async () => {
+      document.body.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, isComposing: true }),
+      );
+    });
+    expect(menu(POPUP_IDS.canvasFormat)).not.toBeNull();
+  });
+
+  it('preserves WorkspaceSwitcher draft guards, portaled menu ownership, and single-toggle invocation', async () => {
+    const onChange = vi.fn();
+    const onReset = vi.fn();
+    await render(
+      <PopupProvider>
+        <WorkspaceSwitcher value="edit" onChange={onChange} onReset={onReset} />
+        <div data-monitor-draft-active="">
+          <button type="button" data-monitor-draft-save="">
+            Save draft
+          </button>
+        </div>
+      </PopupProvider>,
+    );
+    const switcherTrigger = container!.querySelector<HTMLButtonElement>(
+      '.workspace-switcher-trigger',
+    )!;
+    const saveDraft = container!.querySelector<HTMLButtonElement>('[data-monitor-draft-save]')!;
+
+    // While an active monitor draft exists, clicking WorkspaceSwitcher redirects focus to Save without opening.
+    await click(switcherTrigger);
+    expect(document.querySelector('.workspace-switcher-menu')).toBeNull();
+    expect(document.activeElement).toBe(saveDraft);
+
+    // Clear the draft guard via rerender; semantic click toggles open ONCE, portaled menu carries portal attribute.
+    await rerender(
+      <PopupProvider>
+        <WorkspaceSwitcher value="edit" onChange={onChange} onReset={onReset} />
+      </PopupProvider>,
+    );
+    await act(async () => {
+      switcherTrigger.click();
+    });
+    const portalMenu = document.querySelector<HTMLElement>('.workspace-switcher-menu');
+    expect(portalMenu).not.toBeNull();
+    expect(portalMenu?.getAttribute(POPUP_PORTAL_ATTRIBUTE)).toBe(POPUP_IDS.workspaceSwitcher);
+
+    // Pointer down inside the portaled menu keeps it open.
+    await pointerDown(portalMenu!);
+    expect(document.querySelector('.workspace-switcher-menu')).not.toBeNull();
+
+    // Second click on trigger closes once and restores focus.
+    await click(switcherTrigger);
+    expect(document.querySelector('.workspace-switcher-menu')).toBeNull();
+    expect(document.activeElement).toBe(switcherTrigger);
+  });
+
+  it('dismisses only the top nested layer on Escape and leaves zero stale listeners across repeated mount/close cycles', async () => {
+    const docAdd = vi.spyOn(document, 'addEventListener');
+    const docRemove = vi.spyOn(document, 'removeEventListener');
+    const layerClosed = vi.fn();
+
+    function NestedPopupHost({ showLayer }: { readonly showLayer: boolean }) {
+      const popup = usePopup(POPUP_IDS.canvasFormat);
+      useNestedPopupLayer({
+        id: 'nested-submenu',
+        open: popup.open && showLayer,
+        contains: () => false,
+        onClose: layerClosed,
+      });
+      return (
+        <div ref={popup.rootRef}>
+          <button
+            type="button"
+            data-trigger={POPUP_IDS.canvasFormat}
+            onClick={(event) => popup.toggle(event.currentTarget)}
+          >
+            Outer
+          </button>
+          {popup.open && <div data-menu={POPUP_IDS.canvasFormat}>Outer content</div>}
+        </div>
+      );
+    }
+
+    await render(
+      <PopupProvider>
+        <NestedPopupHost showLayer />
+      </PopupProvider>,
+    );
+    await click(trigger(POPUP_IDS.canvasFormat));
+    expect(menu(POPUP_IDS.canvasFormat)).not.toBeNull();
+
+    // First Escape closes only the top nested layer, keeping outer popup open.
+    await pressKey(document.body, 'Escape');
+    expect(layerClosed).toHaveBeenCalledOnce();
+    expect(menu(POPUP_IDS.canvasFormat)).not.toBeNull();
+
+    // Unmount nested layer, then repeat open/close cycles and unmount whole provider.
+    await rerender(
+      <PopupProvider>
+        <NestedPopupHost showLayer={false} />
+      </PopupProvider>,
+    );
+    for (let i = 0; i < 4; i += 1) {
+      await click(trigger(POPUP_IDS.canvasFormat));
+      await pressKey(document.body, 'Escape');
+    }
+    await act(async () => root?.unmount());
+    root = undefined;
+
+    expect(docAdd.mock.calls.length).toBe(docRemove.mock.calls.length);
   });
 });

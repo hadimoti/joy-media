@@ -50,6 +50,10 @@ export function resolveSavedCurveReplacementId(
 export interface EditorPointerLibrarySource {
   readonly witness: string;
   readonly asset: BrowserAsset;
+  readonly root?: string;
+  readonly itemKey?: string;
+  readonly catalogGeneration?: number;
+  readonly isCurrent?: () => boolean;
 }
 
 export type EditorPointerDragPayload =
@@ -179,6 +183,10 @@ export function beginEditorPointerDrag(
 function onPointerMove(event: PointerEvent): void {
   const drag = activeDrag;
   if (drag === undefined || drag.pointerId !== event.pointerId) return;
+  if (drag.payload.kind === 'media' && drag.payload.librarySource?.isCurrent?.() === false) {
+    cancelActiveDrag();
+    return;
+  }
   if (!drag.started) {
     if (!hasExceededDragThreshold(event.clientX - drag.originX, event.clientY - drag.originY))
       return;
@@ -210,6 +218,10 @@ function onPointerUp(event: PointerEvent): void {
   if (drag === undefined || drag.pointerId !== event.pointerId) return;
   if (drag.started) {
     event.preventDefault();
+    if (drag.payload.kind === 'media' && drag.payload.librarySource?.isCurrent?.() === false) {
+      cancelActiveDrag();
+      return;
+    }
     const location = rootAtPoint(event.clientX, event.clientY);
     try {
       suppressClickAtPoint(event.clientX, event.clientY);

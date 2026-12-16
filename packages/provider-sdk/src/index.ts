@@ -222,6 +222,7 @@ export { SIGN_IN_WAIT_MS } from './sign-in-wait.js';
 
 // Re-export the two general-purpose agent slots (D17, PLAN-v4 §6d-1)
 export type {
+  AgentReasoningEffort,
   AgentSlot,
   AgentSlotDraft,
   AgentSlotId,
@@ -230,12 +231,14 @@ export type {
   AgentSlotSettings,
 } from './agent-slots.js';
 export {
+  AGENT_REASONING_EFFORTS,
   AGENT_SLOT_IDS,
   AGENT_SLOT_LABELS,
   AGENT_SLOT_LIMITS,
   agentSlotDraft,
   emptyAgentSlot,
   isAgentSlotConfigured,
+  parseAgentReasoningEffort,
   parseAgentSlotId,
   validateAgentSlot,
 } from './agent-slots.js';

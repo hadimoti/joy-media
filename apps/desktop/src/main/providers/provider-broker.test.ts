@@ -101,16 +101,27 @@ describe('provider broker: profile checks', () => {
         reply: () => jsonReply({ choices: [{ message: { role: 'assistant', content: 'ok' } }] }),
       });
 
-      expect(await broker.complete({ profileId: profile.id, body: CHAT_BODY })).toMatchObject({
+      // Capability probes apply probe-only thinking suppression (DeepSeek); real turns do not suppress thinking (6A-04).
+      expect(
+        await broker.complete({ profileId: profile.id, body: CHAT_BODY, purpose: 'probe' }),
+      ).toMatchObject({
         ok: true,
       });
 
-      const request = JSON.parse(String(sent[0]?.init.body)) as Record<string, unknown>;
+      const probeRequest = JSON.parse(String(sent[0]?.init.body)) as Record<string, unknown>;
       if (provider.id === 'deepseek') {
-        expect(request).toHaveProperty('thinking', { type: 'disabled' });
+        expect(probeRequest).toHaveProperty('thinking', { type: 'disabled' });
       } else {
-        expect(request).not.toHaveProperty('thinking');
+        expect(probeRequest).not.toHaveProperty('thinking');
       }
+
+      expect(
+        await broker.complete({ profileId: profile.id, body: CHAT_BODY, purpose: 'turn' }),
+      ).toMatchObject({
+        ok: true,
+      });
+      const turnRequest = JSON.parse(String(sent[1]?.init.body)) as Record<string, unknown>;
+      expect(turnRequest).not.toHaveProperty('thinking');
     },
   );
 
@@ -493,7 +504,8 @@ describe('provider broker: local models (D8)', () => {
       expect(accept).toHaveBeenCalledExactlyOnceWith('buffered');
       expect(part).not.toHaveBeenCalled();
       expect(sent).toHaveLength(1);
-      expect(JSON.parse(String(sent[0]?.init.body))).toHaveProperty('stream', !keyed);
+      // Both keyless and authenticated Chat Completions request streaming and gracefully accept buffered JSON fallback (6A-04).
+      expect(JSON.parse(String(sent[0]?.init.body))).toHaveProperty('stream', true);
     },
   );
 

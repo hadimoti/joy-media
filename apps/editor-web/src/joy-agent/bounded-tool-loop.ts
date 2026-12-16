@@ -142,16 +142,17 @@ export function extractProviderUsage(envelope: unknown): JoyAgentBudgetUsageInpu
   const inputTokens = readCount(['prompt_tokens', 'input_tokens', 'inputTokens']);
   const outputTokens = readCount(['completion_tokens', 'output_tokens', 'outputTokens']);
   const totalTokens = readCount(['total_tokens', 'totalTokens']);
-  if (inputTokens === undefined && outputTokens === undefined && totalTokens === undefined) {
+  if (inputTokens === undefined || outputTokens === undefined) {
     return { accuracy: 'unknown' };
   }
-  const resolvedInput = inputTokens ?? 0;
-  const resolvedOutput = outputTokens ?? 0;
-  const resolvedTotal = totalTokens ?? resolvedInput + resolvedOutput;
+  const resolvedTotal = totalTokens ?? inputTokens + outputTokens;
+  if (resolvedTotal > 1_000_000_000) {
+    return { accuracy: 'unknown' };
+  }
   return {
     accuracy: 'measured',
-    inputTokens: resolvedInput,
-    outputTokens: resolvedOutput,
+    inputTokens,
+    outputTokens,
     totalTokens: resolvedTotal,
   };
 }

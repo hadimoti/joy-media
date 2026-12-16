@@ -338,6 +338,7 @@ function validateTimelineLinkGroups(value: unknown, diagnostics: ProjectDiagnost
   }
   const idsByComposition = new Map<string, Set<string>>();
   const membersByComposition = new Map<string, Set<string>>();
+  const identitiesByComposition = new Map<string, Set<string>>();
   const nonEmpty = (item: unknown): item is string =>
     typeof item === 'string' && item.trim().length > 0;
   value.forEach((group: unknown, index: number) => {
@@ -350,7 +351,10 @@ function validateTimelineLinkGroups(value: unknown, diagnostics: ProjectDiagnost
       });
       return;
     }
-    const { id, compositionId, clipIds } = group as Record<string, unknown>;
+    const { id, compositionId, clipIds, identityVersion, memberIdentities } = group as Record<
+      string,
+      unknown
+    >;
     if (
       !nonEmpty(id) ||
       !nonEmpty(compositionId) ||
@@ -366,6 +370,53 @@ function validateTimelineLinkGroups(value: unknown, diagnostics: ProjectDiagnost
         path,
       });
       return;
+    }
+    if (identityVersion !== undefined || memberIdentities !== undefined) {
+      const clipIdSet = new Set(clipIds as string[]);
+      const seenEntryClips = new Set<string>();
+      const seenEntryIdentities = new Set<string>();
+      const validBindings =
+        identityVersion === 1 &&
+        Array.isArray(memberIdentities) &&
+        memberIdentities.length === clipIds.length &&
+        memberIdentities.every((entry: unknown) => {
+          if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) return false;
+          const { clipId, identity } = entry as Record<string, unknown>;
+          if (
+            !nonEmpty(clipId) ||
+            !nonEmpty(identity) ||
+            !clipIdSet.has(clipId) ||
+            seenEntryClips.has(clipId) ||
+            seenEntryIdentities.has(identity)
+          ) {
+            return false;
+          }
+          seenEntryClips.add(clipId);
+          seenEntryIdentities.add(identity);
+          return true;
+        });
+      if (!validBindings) {
+        diagnostics.push({
+          code: 'PROJECT_SCHEMA_BAD_LINK_GROUP',
+          message:
+            'link group identity bindings require identityVersion 1 and distinct non-empty identities for every clipId',
+          path: `${path}.memberIdentities`,
+        });
+      } else {
+        const compositionIdentities =
+          identitiesByComposition.get(compositionId) ?? new Set<string>();
+        for (const identity of seenEntryIdentities) {
+          if (compositionIdentities.has(identity)) {
+            diagnostics.push({
+              code: 'PROJECT_SCHEMA_LINK_MEMBER_CONFLICT',
+              message: 'link identity belongs to multiple link groups in composition',
+              path: `${path}.memberIdentities`,
+            });
+          }
+          compositionIdentities.add(identity);
+        }
+        identitiesByComposition.set(compositionId, compositionIdentities);
+      }
     }
     const ids = idsByComposition.get(compositionId) ?? new Set<string>();
     if (ids.has(id)) {

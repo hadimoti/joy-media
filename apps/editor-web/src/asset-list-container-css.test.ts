@@ -17,13 +17,14 @@ function containerBlock(width: string): string {
 // CSS-text checks: they prove the rules exist and follow the panel width, not how the list looks (the live
 // look is confirmed in the browser pane and with the desktop driver).
 describe('Media list view in a narrow panel', () => {
-  it('drops the Collection column when the media panel is narrower than 42rem', () => {
+  it('uses a 5-column list layout with retired Collection column omitted by default (1A-04)', () => {
+    expect(appCss).toContain(
+      '.asset-list-header,\n.asset-grid--list .asset-card {\n  grid-template-columns: 1.25rem 2.65rem minmax(0, 1fr) 4.5rem 5.35rem;',
+    );
     const block = containerBlock('42rem');
     expect(block).toContain(
       'grid-template-columns: 1.25rem 2.65rem minmax(0, 1fr) 4.5rem 5.35rem;',
     );
-    expect(block).toContain('.asset-list-header-collection');
-    expect(block).toContain('.asset-grid--list .asset-card-collection');
     expect(block).toContain('display: none;');
   });
 

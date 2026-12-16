@@ -26,6 +26,7 @@ import {
   currentMissingMediaReviewRequested,
   type AnimationGraphFocusRequest,
   type DecodedPreviewFrame,
+  type EditorPanelContextValue,
   type EditorRuntimeState,
   type GuardedBrowserStorage,
   type ToastAction,
@@ -46,6 +47,7 @@ import {
   type HtmlMediaDecoder,
   type ImageDataLike,
   type MediaClock,
+  type PlaybackDiagnosticsSnapshot,
   type VideoFramePresentationMetadata,
 } from '@joy-media/playback-engine';
 import type { VideoFrameNode } from '@joy-media/render-ir';
@@ -3020,6 +3022,40 @@ export function retainAttachmentOwner(
     : next;
 }
 
+export function retainCodecVerifierAvailability(
+  previous: { readonly hevc: boolean; readonly vp9: boolean },
+  next: { readonly hevc: boolean; readonly vp9: boolean },
+): { readonly hevc: boolean; readonly vp9: boolean } {
+  return previous.hevc === next.hevc && previous.vp9 === next.vp9 ? previous : next;
+}
+
+export function retainPlaybackSnapshot(
+  previous: PlaybackDiagnosticsSnapshot | undefined,
+  next: PlaybackDiagnosticsSnapshot,
+): PlaybackDiagnosticsSnapshot {
+  if (
+    previous !== undefined &&
+    previous.sessionId === next.sessionId &&
+    previous.clipId === next.clipId &&
+    previous.sourceQuality === next.sourceQuality &&
+    previous.decodedFrames === next.decodedFrames &&
+    previous.droppedFrames === next.droppedFrames &&
+    previous.presentationFrames === next.presentationFrames &&
+    previous.presentationDrops === next.presentationDrops &&
+    previous.decodeMisses === next.decodeMisses &&
+    previous.callbackLatenessUs === next.callbackLatenessUs &&
+    previous.p50DriftUs === next.p50DriftUs &&
+    previous.p95DriftUs === next.p95DriftUs &&
+    previous.maxDriftUs === next.maxDriftUs &&
+    previous.stalls === next.stalls &&
+    previous.maxStallUs === next.maxStallUs &&
+    previous.quality === next.quality
+  ) {
+    return previous;
+  }
+  return next;
+}
+
 export function retainEmptyMissingMedia(
   previous: readonly MissingMediaEntry[],
   next: readonly MissingMediaEntry[],
@@ -3498,7 +3534,9 @@ function EditorWorkspace({
   const workspacePresetRef = useRef(workspacePreset);
   workspacePresetRef.current = workspacePreset;
   const [createTool, setCreateTool] = useState<FeatureToolId>('media');
-  const [enhanceTool, setEnhanceTool] = useState<FeatureToolId>('effects');
+  const [enhanceTool, setEnhanceTool] = useState<FeatureToolId>(
+    initialUiPreferences.workspacePreset === 'enhance' ? 'motion' : 'effects',
+  );
   const [motionStudioSceneId, setMotionStudioSceneId] = useState<string | undefined>(undefined);
   const [effectStudioSession, setEffectStudioSession] = useState<
     { readonly recipeId: string; readonly objectId?: string } | undefined
@@ -3647,6 +3685,8 @@ function EditorWorkspace({
     };
   }, [storage, showToast]);
   const dockviewApiRef = useRef<DockviewApi | null>(null);
+  const dockviewDisposablesRef = useRef<Array<{ dispose(): void }>>([]);
+  const playbackSnapshotRef = useRef<PlaybackDiagnosticsSnapshot | undefined>(undefined);
   const [compactWorkspaceActive, setCompactWorkspaceActive] = useState(false);
   const [joyCodeVisible, setJoyCodeVisible] = useState(false);
   const joyCodeLauncherRef = useRef<HTMLElement | null>(null);
@@ -4226,7 +4266,9 @@ function EditorWorkspace({
     useExportPresetSelection(session, showToast);
   useEffect(() => {
     let current = true;
-    setCodecVerifierAvailable({ hevc: false, vp9: false });
+    setCodecVerifierAvailable((previous) =>
+      retainCodecVerifierAvailability(previous, { hevc: false, vp9: false }),
+    );
     const size = resolveExportSettings(exportPreset, {
       width: exportCanvas.width,
       height: exportCanvas.height,
@@ -4235,7 +4277,10 @@ function EditorWorkspace({
       canVerifyDeliveryCodec('hevc', size.width, size.height),
       canVerifyDeliveryCodec('vp9', size.width, size.height),
     ]).then(([hevc, vp9]) => {
-      if (current) setCodecVerifierAvailable({ hevc, vp9 });
+      if (current)
+        setCodecVerifierAvailable((previous) =>
+          retainCodecVerifierAvailability(previous, { hevc, vp9 }),
+        );
     });
     return () => {
       current = false;
@@ -4421,7 +4466,7 @@ function EditorWorkspace({
       setRevision((revision) => revision + 1);
     }
     audioStateRef.current = canonical;
-    setAudioStateRaw(canonical);
+    setAudioStateRaw((previous) => (previous === canonical ? previous : canonical));
     setAudioHydrated(true);
   }, [allowLegacyAudio, readProjectAudio, session]);
   const controlPlaneOwnerKey = 'local';
@@ -6885,47 +6930,55 @@ function EditorWorkspace({
     () => createLibraryPlacementFolderAuthority(projectId),
     [projectId],
   );
-  const [, setWaveformFolderBound] = useState<typeof libraryPlacementFolder>();
+  const [waveformFolderBound, setWaveformFolderBound] = useState<typeof libraryPlacementFolder>();
   useEffect(() => {
     if (!isDesktopHost()) return;
     let active = true;
     void libraryPlacementFolder.inspectFolderImport(projectId).then(() => {
       if (active && libraryPlacementFolder.isFolderBound())
-        setWaveformFolderBound(libraryPlacementFolder);
+        setWaveformFolderBound((previous) =>
+          previous === libraryPlacementFolder ? previous : libraryPlacementFolder,
+        );
     });
     return () => {
       active = false;
     };
   }, [libraryPlacementFolder, projectId]);
-  const getProjectWaveformWitness = (assetId: string): ProjectWaveformWitness | undefined => {
-    if (!nativeSave || !libraryPlacementFolder.isFolderBound()) return undefined;
-    const saved = nativeSave.confirmedAssets?.[assetId];
-    const current = session.visualProject.assets[assetId];
-    if (
-      saved?.id !== assetId ||
-      current?.id !== assetId ||
-      current.originalIdentity !== undefined ||
-      saved.originalIdentity !== undefined ||
-      current.kind !== saved.kind ||
-      (current.kind !== 'audio' && current.kind !== 'video') ||
-      !current.sha256 ||
-      !/^[a-f0-9]{64}$/.test(current.sha256) ||
-      current.sha256 !== saved.sha256 ||
-      current.bytes === undefined ||
-      current.bytes !== saved.bytes
-    )
-      return undefined;
-    return {
-      source: {
-        kind: 'project',
-        projectId,
-        projectAssetId: assetId,
-        revision: nativeSave.confirmedRevision,
-      },
-      expectedHash: current.sha256,
-      expectedBytes: current.bytes,
-    };
-  };
+  const folderBoundForTimeline =
+    (waveformFolderBound === libraryPlacementFolder || libraryPlacementFolder.isFolderBound()) &&
+    libraryPlacementFolder.isFolderBound();
+  const getProjectWaveformWitness = useCallback(
+    (assetId: string): ProjectWaveformWitness | undefined => {
+      if (!nativeSave || !folderBoundForTimeline) return undefined;
+      const saved = nativeSave.confirmedAssets?.[assetId];
+      const current = session.visualProject.assets[assetId];
+      if (
+        saved?.id !== assetId ||
+        current?.id !== assetId ||
+        current.originalIdentity !== undefined ||
+        saved.originalIdentity !== undefined ||
+        current.kind !== saved.kind ||
+        (current.kind !== 'audio' && current.kind !== 'video') ||
+        !current.sha256 ||
+        !/^[a-f0-9]{64}$/.test(current.sha256) ||
+        current.sha256 !== saved.sha256 ||
+        current.bytes === undefined ||
+        current.bytes !== saved.bytes
+      )
+        return undefined;
+      return {
+        source: {
+          kind: 'project',
+          projectId,
+          projectAssetId: assetId,
+          revision: nativeSave.confirmedRevision,
+        },
+        expectedHash: current.sha256,
+        expectedBytes: current.bytes,
+      };
+    },
+    [folderBoundForTimeline, nativeSave, projectId, session.visualProject.assets],
+  );
   const libraryPlacementController = useMemo(
     () =>
       createLibraryFolderPlacementController(
@@ -12137,27 +12190,37 @@ function EditorWorkspace({
           event.api.toJSON(),
         );
       };
-      event.api.onDidLayoutChange(persistDockLayout);
-      event.api.onDidAddPanel((panel) => {
-        if (panel.id === 'agent') setJoyCodeVisible(true);
-      });
-      event.api.onDidRemovePanel((panel) => {
-        if (panel.id !== 'agent' || applyingDockLayoutRef.current) return;
-        setJoyCodeVisible(false);
-        const launcher = joyCodeLauncherRef.current?.isConnected
-          ? joyCodeLauncherRef.current
-          : joyCodeToggleRef.current;
-        requestAnimationFrame(() => {
-          if (
-            launcher?.isConnected &&
-            (document.activeElement === document.body || document.activeElement === null)
-          ) {
-            launcher.focus();
-          }
-        });
-      });
+      for (const disposable of dockviewDisposablesRef.current.splice(0)) disposable.dispose();
+      dockviewDisposablesRef.current.push(
+        event.api.onDidLayoutChange(persistDockLayout),
+        event.api.onDidAddPanel((panel) => {
+          if (panel.id === 'agent') setJoyCodeVisible(true);
+        }),
+        event.api.onDidRemovePanel((panel) => {
+          if (panel.id !== 'agent' || applyingDockLayoutRef.current) return;
+          setJoyCodeVisible(false);
+          const launcher = joyCodeLauncherRef.current?.isConnected
+            ? joyCodeLauncherRef.current
+            : joyCodeToggleRef.current;
+          requestAnimationFrame(() => {
+            if (
+              launcher?.isConnected &&
+              (document.activeElement === document.body || document.activeElement === null)
+            ) {
+              launcher.focus();
+            }
+          });
+        }),
+      );
     },
     [applyDockLayout, storage],
+  );
+  useEffect(
+    () => () => {
+      for (const disposable of dockviewDisposablesRef.current.splice(0)) disposable.dispose();
+      dockviewApiRef.current = null;
+    },
+    [],
   );
 
   function Panel({ api }: IDockviewPanelProps) {
@@ -14934,6 +14997,282 @@ function EditorWorkspace({
     dockviewComponentsRef.current = { 'editor-panel': Panel };
   }
   const dockviewComponents = dockviewComponentsRef.current;
+  const handleMissingReviewRequestHandled = useCallback(() => setMissingReviewRequested(false), []);
+  const handleToggleSelection = useCallback(
+    (id: string) =>
+      setState((current) => ({
+        ...current,
+        selectedIds: toggleSelection({ clipIds: current.selectedIds }, id).clipIds,
+      })),
+    [],
+  );
+  const handleClearSelection = useCallback(
+    () => setState((current) => ({ ...current, selectedIds: [] })),
+    [],
+  );
+  const handleOpenMotionStudio = useCallback(
+    (sceneId: string) => setMotionStudioSceneId(sceneId),
+    [],
+  );
+  const handleCloseMotionStudio = useCallback(() => setMotionStudioSceneId(undefined), []);
+  const handleOpenEffectStudio = useCallback(
+    (recipeId: string, objectId?: string) =>
+      setEffectStudioSession({
+        recipeId,
+        ...(objectId !== undefined ? { objectId } : {}),
+      }),
+    [],
+  );
+  const handleCloseEffectStudio = useCallback(() => setEffectStudioSession(undefined), []);
+  const playbackSnapshot = retainPlaybackSnapshot(
+    playbackSnapshotRef.current,
+    playbackDiagnostics.current.snapshot(),
+  );
+  playbackSnapshotRef.current = playbackSnapshot;
+  const speedCurvesEditable =
+    nativeSave?.confirmedRevision !== undefined && folderBoundForTimeline;
+  const importProjectFontAction = nativeSave === undefined ? undefined : importTextProjectFont;
+  const motionStudioOpen = motionStudioSceneId !== undefined;
+  const effectStudioOpen = effectStudioSession !== undefined;
+  const workflowGraphForPanel = session.graphEnabled ? session.workflowGraph : undefined;
+  const artifactsForPanel = session.graphEnabled ? session.artifacts : undefined;
+  const editorPanelContextValue = useMemo<EditorPanelContextValue>(
+    () => ({
+      storage,
+      state,
+      monitorTextDraft,
+      // Read by the panels through the context, not from a closure: the dock panels keep the
+      // closure of their first render, so a workspace state value would never update there (defect 208).
+      droppedImportProgress,
+      missingAssetIds,
+      confirmedMissingAssetIds,
+      missingReviewRequested,
+      missingReviewTargetAssetId,
+      onMissingReviewRequestHandled: handleMissingReviewRequestHandled,
+      previewVideoFrame,
+      clipFrameCache: clipFrameCacheRef.current,
+      clipFrameTick,
+      timelineProject: session.timelineProject,
+      visualProject: session.visualProject,
+      controlPlaneProject,
+      controlPlaneReady: controlPlaneProjectReady,
+      loadProjectAssetBlob,
+      getProjectWaveformWitness,
+      applyOriginalImageFit,
+      editTool,
+      setEditTool,
+      ...(speedCurvesEditable ? { editSpeedCurve, replaceAuthoredCurveSource } : {}),
+      playback: playbackSnapshot,
+      canUndo: session.canUndo,
+      canRedo: session.canRedo,
+      historyEntries: session.historyEntries,
+      dualLensProjection,
+      lensReveal,
+      revealInFlow,
+      revealOnTimeline,
+      workflowGraph: workflowGraphForPanel,
+      dispatchGraph,
+      dataLanes,
+      artifacts: artifactsForPanel,
+      dispatchArtifacts,
+      togglePlayback,
+      proxyPlayback,
+      onProxyPlaybackChange: handleProxyPlaybackChange,
+      seek,
+      toggleSelection: handleToggleSelection,
+      selectClips,
+      clearSelection: handleClearSelection,
+      resetWorkspace,
+      dispatchTimeline,
+      dispatchMediaPlacement,
+      dispatchTimelineAndProjectAudio,
+      updateVisualProperty,
+      dispatchProject,
+      replaceVisualProject,
+      importProjectFont: importProjectFontAction,
+      replaceVisualProjectAndAudio,
+      addStickerFromAsset,
+      addAdjustmentLayer,
+      addTreatmentLayer,
+      addCaptionLayer,
+      addHtmlSceneToSelectedClip,
+      makeSeedTitleEditable,
+      addJoyCode3DRender,
+      stickerTick,
+      audioState,
+      setAudioState,
+      transcribe,
+      trimTranscriptWord,
+      canTrimTranscriptWords,
+      wordTrimError,
+      transcriptionError,
+      generateSpeech,
+      undo,
+      redo,
+      jumpToHistory,
+      session,
+      createTool,
+      enhanceTool,
+      onCreateToolChange: setCreateTool,
+      onEnhanceToolChange: setEnhanceTool,
+      activatePanel,
+      animationGraphFocus,
+      openAnimationGraph,
+      agentContext,
+      joyAgentRunController,
+      joyAgentRunProjectId: projectId,
+      agentPolicy,
+      agentPanelCommand,
+      inspectorTabRequest,
+      onInspectorTabRequestApplied,
+      creativeBriefOptedIn,
+      creativeBriefRunner,
+      onCreativeBriefOptIn,
+      joyCodeAttachmentChips,
+      joyCodeAttachmentOwner,
+      initialJoyCodeAttachmentOwner,
+      setJoyCodeAttachmentOwner,
+      pluginHost,
+      bumpProjectRevision,
+      bumpPluginRevision,
+      showToast,
+      motionStudioOpen,
+      openMotionStudio: handleOpenMotionStudio,
+      closeMotionStudio: handleCloseMotionStudio,
+      effectStudioOpen,
+      openEffectStudio: handleOpenEffectStudio,
+      closeEffectStudio: handleCloseEffectStudio,
+      timelineViewport,
+      onTimelineViewportChange: setTimelineViewport,
+      timelineTrackFlags,
+      onTimelineTrackFlagsChange: setTimelineTrackFlags,
+      timelineAutoFit,
+      onTimelineAutoFitChange: setTimelineAutoFit,
+      timelineSnapping: snapping,
+      onTimelineSnappingChange: setSnappingPersisted,
+      activeTimelineCompositionId,
+      activeTimelineInstancePath,
+      onActiveTimelineCompositionChange: setActiveTimelineCompositionId,
+      monitorTransport,
+      readPreviewMeterAnalyser,
+      readAudioLaneAnalyser,
+      readAudioTrackAnalyser,
+    }),
+    [
+      storage,
+      state,
+      monitorTextDraft,
+      droppedImportProgress,
+      missingAssetIds,
+      confirmedMissingAssetIds,
+      missingReviewRequested,
+      missingReviewTargetAssetId,
+      handleMissingReviewRequestHandled,
+      previewVideoFrame,
+      clipFrameTick,
+      session,
+      session.timelineProject,
+      session.visualProject,
+      session.canUndo,
+      session.canRedo,
+      session.historyEntries,
+      controlPlaneProject,
+      controlPlaneProjectReady,
+      loadProjectAssetBlob,
+      getProjectWaveformWitness,
+      applyOriginalImageFit,
+      editTool,
+      speedCurvesEditable,
+      editSpeedCurve,
+      replaceAuthoredCurveSource,
+      playbackSnapshot,
+      dualLensProjection,
+      lensReveal,
+      revealInFlow,
+      revealOnTimeline,
+      workflowGraphForPanel,
+      dispatchGraph,
+      dataLanes,
+      artifactsForPanel,
+      dispatchArtifacts,
+      togglePlayback,
+      proxyPlayback,
+      handleProxyPlaybackChange,
+      seek,
+      handleToggleSelection,
+      selectClips,
+      handleClearSelection,
+      resetWorkspace,
+      dispatchTimeline,
+      dispatchMediaPlacement,
+      dispatchTimelineAndProjectAudio,
+      updateVisualProperty,
+      dispatchProject,
+      replaceVisualProject,
+      importProjectFontAction,
+      replaceVisualProjectAndAudio,
+      addStickerFromAsset,
+      addAdjustmentLayer,
+      addTreatmentLayer,
+      addCaptionLayer,
+      addHtmlSceneToSelectedClip,
+      makeSeedTitleEditable,
+      addJoyCode3DRender,
+      stickerTick,
+      audioState,
+      setAudioState,
+      transcribe,
+      trimTranscriptWord,
+      canTrimTranscriptWords,
+      wordTrimError,
+      transcriptionError,
+      generateSpeech,
+      undo,
+      redo,
+      jumpToHistory,
+      createTool,
+      enhanceTool,
+      activatePanel,
+      animationGraphFocus,
+      openAnimationGraph,
+      agentContext,
+      joyAgentRunController,
+      projectId,
+      agentPolicy,
+      agentPanelCommand,
+      inspectorTabRequest,
+      onInspectorTabRequestApplied,
+      creativeBriefOptedIn,
+      creativeBriefRunner,
+      onCreativeBriefOptIn,
+      joyCodeAttachmentChips,
+      joyCodeAttachmentOwner,
+      initialJoyCodeAttachmentOwner,
+      setJoyCodeAttachmentOwner,
+      pluginHost,
+      bumpProjectRevision,
+      bumpPluginRevision,
+      showToast,
+      motionStudioOpen,
+      handleOpenMotionStudio,
+      handleCloseMotionStudio,
+      effectStudioOpen,
+      handleOpenEffectStudio,
+      handleCloseEffectStudio,
+      timelineViewport,
+      timelineTrackFlags,
+      timelineAutoFit,
+      snapping,
+      setSnappingPersisted,
+      activeTimelineCompositionId,
+      activeTimelineInstancePath,
+      setActiveTimelineCompositionId,
+      monitorTransport,
+      readPreviewMeterAnalyser,
+      readAudioLaneAnalyser,
+      readAudioTrackAnalyser,
+    ],
+  );
   const processCounts = {
     active: exportHistory.filter((entry) => entry.status === 'running').length,
     attention: exportHistory.filter(
@@ -15586,140 +15925,7 @@ function EditorWorkspace({
             aria-hidden="true"
             preload="auto"
           />
-          <EditorPanelContext.Provider
-            value={{
-              storage,
-              state,
-              monitorTextDraft,
-              // Read by the panels through the context, not from a closure: the dock panels keep the
-              // closure of their first render, so a workspace state value would never update there (defect 208).
-              droppedImportProgress,
-              missingAssetIds,
-              confirmedMissingAssetIds,
-              missingReviewRequested,
-              missingReviewTargetAssetId,
-              onMissingReviewRequestHandled: () => setMissingReviewRequested(false),
-              previewVideoFrame,
-              clipFrameCache: clipFrameCacheRef.current,
-              clipFrameTick,
-              timelineProject: session.timelineProject,
-              visualProject: session.visualProject,
-              controlPlaneProject,
-              controlPlaneReady: controlPlaneProjectReady,
-              loadProjectAssetBlob,
-              getProjectWaveformWitness,
-              applyOriginalImageFit,
-              editTool,
-              setEditTool,
-              ...(nativeSave?.confirmedRevision !== undefined &&
-              libraryPlacementFolder.isFolderBound()
-                ? { editSpeedCurve, replaceAuthoredCurveSource }
-                : {}),
-              playback: playbackDiagnostics.current.snapshot(),
-              canUndo: session.canUndo,
-              canRedo: session.canRedo,
-              historyEntries: session.historyEntries,
-              dualLensProjection,
-              lensReveal,
-              revealInFlow,
-              revealOnTimeline,
-              workflowGraph: session.graphEnabled ? session.workflowGraph : undefined,
-              dispatchGraph,
-              dataLanes,
-              artifacts: session.graphEnabled ? session.artifacts : undefined,
-              dispatchArtifacts,
-              togglePlayback,
-              proxyPlayback,
-              onProxyPlaybackChange: handleProxyPlaybackChange,
-              seek,
-              toggleSelection: (id) =>
-                setState((current) => ({
-                  ...current,
-                  selectedIds: toggleSelection({ clipIds: current.selectedIds }, id).clipIds,
-                })),
-              selectClips,
-              clearSelection: () => setState((current) => ({ ...current, selectedIds: [] })),
-              resetWorkspace,
-              dispatchTimeline,
-              dispatchMediaPlacement,
-              dispatchTimelineAndProjectAudio,
-              updateVisualProperty,
-              dispatchProject,
-              replaceVisualProject,
-              importProjectFont: nativeSave === undefined ? undefined : importTextProjectFont,
-              replaceVisualProjectAndAudio,
-              addStickerFromAsset,
-              addAdjustmentLayer,
-              addTreatmentLayer,
-              addCaptionLayer,
-              addHtmlSceneToSelectedClip,
-              makeSeedTitleEditable,
-              addJoyCode3DRender,
-              stickerTick,
-              audioState,
-              setAudioState,
-              transcribe,
-              trimTranscriptWord,
-              canTrimTranscriptWords,
-              wordTrimError,
-              transcriptionError,
-              generateSpeech,
-              undo,
-              redo,
-              jumpToHistory,
-              session,
-              createTool,
-              enhanceTool,
-              onCreateToolChange: setCreateTool,
-              onEnhanceToolChange: setEnhanceTool,
-              activatePanel,
-              animationGraphFocus,
-              openAnimationGraph,
-              agentContext,
-              joyAgentRunController,
-              joyAgentRunProjectId: projectId,
-              agentPolicy,
-              agentPanelCommand,
-              inspectorTabRequest,
-              onInspectorTabRequestApplied,
-              creativeBriefOptedIn,
-              creativeBriefRunner,
-              onCreativeBriefOptIn,
-              joyCodeAttachmentChips,
-              joyCodeAttachmentOwner,
-              initialJoyCodeAttachmentOwner,
-              setJoyCodeAttachmentOwner,
-              pluginHost,
-              bumpProjectRevision,
-              bumpPluginRevision,
-              showToast,
-              motionStudioOpen: motionStudioSceneId !== undefined,
-              openMotionStudio: (sceneId: string) => setMotionStudioSceneId(sceneId),
-              closeMotionStudio: () => setMotionStudioSceneId(undefined),
-              effectStudioOpen: effectStudioSession !== undefined,
-              openEffectStudio: (recipeId: string, objectId?: string) =>
-                setEffectStudioSession({
-                  recipeId,
-                  ...(objectId !== undefined ? { objectId } : {}),
-                }),
-              closeEffectStudio: () => setEffectStudioSession(undefined),
-              timelineViewport,
-              onTimelineViewportChange: setTimelineViewport,
-              timelineTrackFlags,
-              onTimelineTrackFlagsChange: setTimelineTrackFlags,
-              timelineAutoFit,
-              onTimelineAutoFitChange: setTimelineAutoFit,
-              timelineSnapping: snapping,
-              onTimelineSnappingChange: setSnappingPersisted,
-              activeTimelineCompositionId,
-              activeTimelineInstancePath,
-              onActiveTimelineCompositionChange: setActiveTimelineCompositionId,
-              monitorTransport,
-              readPreviewMeterAnalyser,
-              readAudioLaneAnalyser,
-              readAudioTrackAnalyser,
-            }}
-          >
+          <EditorPanelContext.Provider value={editorPanelContextValue}>
             <Scene3DWorkspaceProvider>
               <WorkspaceDock
                 panel={dockviewComponents['editor-panel']}

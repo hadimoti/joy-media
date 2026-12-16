@@ -34,7 +34,13 @@ import type {
   ContentTemplateV1,
   FirstPartySceneId,
 } from './content-template-types.js';
-import { getFirstPartySceneThumbUrl } from './html-scene-thumbs.js';
+import {
+  TEMPLATE_THUMB_CACHE_VERSION,
+  TEMPLATE_THUMB_HEIGHT,
+  TEMPLATE_THUMB_WIDTH,
+  focusCardTransform,
+  getFirstPartySceneThumbUrl,
+} from './html-scene-thumbs.js';
 import {
   createScenePreviewHost,
   defaultVariablesForScene,
@@ -292,12 +298,11 @@ export function TemplatesPanel({ onApplyTemplate, showToast, storage }: Template
 }
 
 /**
- * The thumbnail is requested 240 px high so it stays sharp on dense screens;
- * it was 120 px before (T-D15).
+ * Canonical 16:9 template card thumbnail height (`320×180`, versioned 16:9 capture).
  */
-export const TEMPLATE_THUMB_PX = 240;
+export const TEMPLATE_THUMB_PX = TEMPLATE_THUMB_HEIGHT;
 
-function TemplatePreviewThumb({
+export function TemplatePreviewThumb({
   template,
 }: {
   readonly template: ContentTemplateV1 | TemplateCatalogEntry;
@@ -312,17 +317,26 @@ function TemplatePreviewThumb({
   const scene: FirstPartyScenePackage | undefined = firstSceneId
     ? findFirstPartyScene(firstSceneId)
     : undefined;
-  const [url, setUrl] = useState<string | undefined>(undefined);
+  const [thumb, setThumb] = useState<
+    { readonly sceneId: FirstPartySceneId; readonly url: string } | undefined
+  >(undefined);
+  const requestSeqRef = useRef(0);
   const [hovering, setHovering] = useState(false);
   const mountRef = useRef<HTMLDivElement | null>(null);
   const hostRef = useRef<ScenePreviewHost | undefined>(undefined);
   const rafRef = useRef<number | undefined>(undefined);
 
   useEffect(() => {
-    if (!firstSceneId) return;
+    const requestSeq = ++requestSeqRef.current;
+    if (!firstSceneId) {
+      setThumb(undefined);
+      return;
+    }
+    setThumb((current) => (current?.sceneId === firstSceneId ? current : undefined));
     let cancelled = false;
     void getFirstPartySceneThumbUrl(firstSceneId, TEMPLATE_THUMB_PX).then((next) => {
-      if (!cancelled) setUrl(next);
+      if (cancelled || requestSeqRef.current !== requestSeq) return;
+      setThumb(next === undefined ? undefined : { sceneId: firstSceneId, url: next });
     });
     return () => {
       cancelled = true;
@@ -335,6 +349,7 @@ function TemplatePreviewThumb({
     let cancelled = false;
     const variables = defaultVariablesForScene(scene.id);
     const durationUs = scene.manifest.durationUs;
+    const viewport = scene.manifest.viewport;
 
     const host = createScenePreviewHost({
       instanceId: `template-live-${scene.id}-${Date.now()}`,
@@ -342,12 +357,32 @@ function TemplatePreviewThumb({
       parent: mount,
       placement: 'inline',
     });
-    host.iframe.style.width = '100%';
-    host.iframe.style.height = '100%';
+    host.iframe.style.width = `${viewport.width}px`;
+    host.iframe.style.height = `${viewport.height}px`;
+    host.iframe.style.transformOrigin = '0 0';
     host.iframe.style.border = 'none';
     host.iframe.style.pointerEvents = 'none';
     host.iframe.setAttribute('tabindex', '-1');
     host.iframe.setAttribute('aria-hidden', 'true');
+
+    const applyHoverFraming = () => {
+      const rect = mount.getBoundingClientRect();
+      const tileW = rect.width > 1 ? rect.width : TEMPLATE_THUMB_WIDTH;
+      const tileH = rect.height > 1 ? rect.height : TEMPLATE_THUMB_HEIGHT;
+      const { scale, tx, ty } = focusCardTransform(
+        viewport.width,
+        viewport.height,
+        tileW,
+        tileH,
+        scene.previewFocus,
+      );
+      host.iframe.style.transform = `translate(${tx}px, ${ty}px) scale(${scale})`;
+    };
+    applyHoverFraming();
+
+    const resizeObserver =
+      typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(applyHoverFraming);
+    resizeObserver?.observe(mount);
 
     let start = performance.now();
     const loop = () => {
@@ -378,6 +413,7 @@ function TemplatePreviewThumb({
 
     return () => {
       cancelled = true;
+      resizeObserver?.disconnect();
       if (rafRef.current !== undefined) cancelAnimationFrame(rafRef.current);
       host.destroy();
       hostRef.current = undefined;
@@ -385,17 +421,38 @@ function TemplatePreviewThumb({
   }, [hovering, scene]);
 
   const showLive = hovering && scene !== undefined;
+  const activeUrl =
+    firstSceneId !== undefined && thumb?.sceneId === firstSceneId ? thumb.url : undefined;
 
   return (
     <div
       className="template-card-preview"
+      data-thumb-version={TEMPLATE_THUMB_CACHE_VERSION}
+      data-thumb-scene-id={firstSceneId}
       onMouseEnter={() => setHovering(true)}
       onMouseLeave={() => setHovering(false)}
     >
       {showLive ? (
-        <div ref={mountRef} style={{ width: '100%', height: '100%' }} />
-      ) : url !== undefined ? (
-        <img src={url} alt="" draggable={false} className="template-card-preview-img" />
+        <div
+          ref={mountRef}
+          className="template-card-preview-live"
+          style={{
+            position: 'relative',
+            width: '100%',
+            height: '100%',
+            overflow: 'hidden',
+            background: '#141416',
+          }}
+        />
+      ) : activeUrl !== undefined ? (
+        <img
+          src={activeUrl}
+          alt=""
+          draggable={false}
+          width={TEMPLATE_THUMB_WIDTH}
+          height={TEMPLATE_THUMB_HEIGHT}
+          className="template-card-preview-img"
+        />
       ) : null}
     </div>
   );

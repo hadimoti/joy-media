@@ -788,6 +788,12 @@ export function createJobOrchestrator(options: JobOrchestratorOptions): JobOrche
       const active = activeAiCompletions.get(jobId) ?? new Set<AbortController>();
       activeAiCompletions.set(jobId, active);
       active.add(controller);
+      // Eliminate the check-then-register cancel race (6A-05): if cancel was requested
+      // before registration completed, abort immediately so no provider call starts.
+      const current = store.get(jobId);
+      if (current === undefined || current.status !== 'running' || current.cancelRequested) {
+        controller.abort();
+      }
       return () => {
         active.delete(controller);
         if (active.size === 0 && activeAiCompletions.get(jobId) === active)

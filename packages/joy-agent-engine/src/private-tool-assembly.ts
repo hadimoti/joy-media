@@ -23,7 +23,9 @@ export interface AdmittedTool<T> {
   readonly arguments: T;
 }
 type Pending = { callId: string; toolId: string; json: string; ended: boolean };
-const id = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+const toolIdPattern = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+/** Allows Kimi-style tool call IDs containing ':' (e.g. `functions.name:0`) while forbidding slashes/control chars. */
+const callIdPattern = /^[A-Za-z0-9_.:-]{1,128}$/;
 /** One attempt; no argument bytes escape before clean EOF and successful authorization. */
 export class PrivateToolAssembly {
   #calls = new Map<number, Pending>();
@@ -80,8 +82,8 @@ export class PrivateToolAssembly {
         existing !== undefined ||
         typeof part.callId !== 'string' ||
         typeof part.toolId !== 'string' ||
-        !id.test(part.callId) ||
-        !id.test(part.toolId) ||
+        !callIdPattern.test(part.callId) ||
+        !toolIdPattern.test(part.toolId) ||
         this.#ids.has(part.callId)
       )
         throw new Error('Invalid tool start');

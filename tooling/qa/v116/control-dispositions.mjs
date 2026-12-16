@@ -92,6 +92,28 @@ function unique(items, key, label) {
   return map;
 }
 
+/**
+ * Deduplicate shared evidence artifacts referenced by multiple runs/dispositions
+ * only when every metadata field agrees; conflicting records for one ID fail closed.
+ */
+export function dedupeEvidenceRecords(records) {
+  const byId = new Map();
+  for (const record of records) {
+    assert(text(record?.id), `Missing or duplicate evidence artifact: ${record?.id}`);
+    const existing = byId.get(record.id);
+    if (existing === undefined) {
+      byId.set(record.id, record);
+      continue;
+    }
+    assert.deepEqual(
+      existing,
+      record,
+      `Conflicting duplicate evidence artifact: ${record.id}`,
+    );
+  }
+  return [...byId.values()];
+}
+
 function reviewed(review) {
   return (
     text(review?.by) &&
@@ -612,6 +634,18 @@ export function reconcileSourceDispositions({
   };
   for (const source of rows.keys()) resolveSource(source);
 
+  const resolveDelegatedOwnerRoot = (source) => {
+    const seen = new Set();
+    let current = source;
+    while (current && !seen.has(current)) {
+      seen.add(current);
+      const next = dispositions.get(current);
+      if (next?.class !== 'delegated') return current;
+      current = next.ownerSource;
+    }
+    return undefined;
+  };
+
   // A rendered marker is an identity hint, not an exercised instance. Each
   // visible occurrence needs its own case binding, even when labels repeat.
   const runtimeUnresolved = [];
@@ -630,6 +664,40 @@ export function reconcileSourceDispositions({
       !potentiallyInteractive({ tag: control.tag, props: { role: control.role } })
     ) {
       // Reviewed passive landmarks/data are not fabricated click obligations.
+    } else if (disposition.class === 'delegated') {
+      const ownerRoot = resolveDelegatedOwnerRoot(disposition.ownerSource);
+      if (
+        !ownerRoot ||
+        !instance ||
+        !Array.isArray(instance.caseIds) ||
+        instance.caseIds.length === 0 ||
+        !instance.caseIds.every((id) => {
+          if (!disposition.caseIds.includes(id)) return false;
+          const result = results.get(id);
+          return (
+            result?.status === 'passed' &&
+            result.sourceProofs?.some(
+              (entry) =>
+                entry.source === control.marker &&
+                entry.kind === 'delegated' &&
+                entry.trusted === true &&
+                entry.ownerSource === disposition.ownerSource &&
+                entry.rendered === true &&
+                (entry.state === undefined || entry.state === control.state) &&
+                (entry.index === undefined || entry.index === control.index),
+            ) &&
+            result.witnesses?.some(
+              (entry) =>
+                entry.match === 'semantic-action' &&
+                entry.trusted === true &&
+                entry.source === ownerRoot &&
+                entry.state === control.state &&
+                entry.unique === true,
+            )
+          );
+        })
+      )
+        unresolved('No unique trusted delegated dispatch for this rendered wrapper instance');
     } else if (
       !instance ||
       !Array.isArray(instance.caseIds) ||
@@ -664,11 +732,19 @@ export function reconcileSourceDispositions({
       unresolved('No unique trusted action/outcome for this rendered instance');
   }
   const resolved = [...records.values()];
+  const unresolvedRecords = resolved.filter(({ resolved: isResolved }) => !isResolved);
+  const unresolvedByKind = Object.fromEntries(
+    ['jsx', 'catalog', 'call'].map((kind) => [
+      kind,
+      unresolvedRecords.filter(({ source }) => rows.get(source)?.kind === kind).length,
+    ]),
+  );
   return {
     qualified: identityIssues.length === 0,
     identityIssues,
     records: resolved,
-    unresolved: resolved.filter(({ resolved }) => !resolved).map(({ source }) => source),
+    unresolved: unresolvedRecords.map(({ source }) => source),
+    unresolvedByKind,
     runtimeUnresolved,
     outcomeUnresolved,
     classCounts: Object.fromEntries(

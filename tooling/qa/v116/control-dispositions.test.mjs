@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
 import {
+  dedupeEvidenceRecords,
   evidenceDigest,
   matrixQualification,
   observedCaseContent,
@@ -806,4 +807,74 @@ test('native action requests bind exact target, command and both snapshot identi
     assert.equal(report.complete, false);
     assert(report.sourceReconciliation.outcomeUnresolved.includes('click'));
   }
+});
+
+test('rendered delegated wrapper instances resolve via owner semantic-action witness and fail closed when unbacked', () => {
+  const input = fixture();
+  const delegatedRow = input.inventory.rows.find((row) => row.tag === 'ActionButton');
+  const delegatedDisposition = find(input, 'delegated');
+  // Add a visible rendered DOM instance of the delegated wrapper itself.
+  input.states[0].dom.push({
+    tag: 'ActionButton',
+    role: 'button',
+    name: 'Open',
+    visible: true,
+    source: delegatedRow.id,
+  });
+  const delegatedIndex = input.states[0].dom.length - 1;
+  // Without an instance binding on the delegated disposition, the rendered wrapper stays unresolved.
+  bindReceipts(input);
+  let report = reconcileMatrix(input);
+  assert.equal(report.complete, false);
+  assert(report.sourceReconciliation.runtimeUnresolved.some(({ marker }) => marker === delegatedRow.id));
+
+  // Binding the exact rendered instance and delegated proof with owner's trusted semantic-action resolves it.
+  delegatedDisposition.instances = [{ state: 'unit-tray', index: delegatedIndex, caseIds: ['click'] }];
+  const clickProof = result(input, 'click').sourceProofs.find((p) => p.source === delegatedRow.id);
+  clickProof.state = 'unit-tray';
+  clickProof.index = delegatedIndex;
+  bindReceipts(input);
+  report = reconcileMatrix(input);
+  assert.equal(report.complete, true);
+  assert.equal(report.sourceReconciliation.runtimeUnresolved.length, 0);
+  assert.deepEqual(report.sourceReconciliation.unresolvedByKind, { jsx: 0, catalog: 0, call: 0 });
+
+  // Mismatched delegated proof index fails closed.
+  clickProof.index = delegatedIndex + 1;
+  bindReceipts(input);
+  report = reconcileMatrix(input);
+  assert.equal(report.complete, false);
+  assert(report.sourceReconciliation.runtimeUnresolved.some(({ marker }) => marker === delegatedRow.id));
+});
+
+test('unresolvedByKind reports unresolved jsx, catalog, and call references separately without omission', () => {
+  const input = fixture();
+  const dropped = new Set([
+    find(input, 'interactive').source,
+    find(input, 'catalog').source,
+    find(input, 'wiring').source,
+  ]);
+  input.sourceDispositions = input.sourceDispositions.filter(({ source }) => !dropped.has(source));
+  const report = reconcileMatrix(input);
+  assert.equal(report.complete, false);
+  // Dropping interactive also cascades to its delegated wrapper (both jsx), plus catalog + call.
+  assert.equal(report.sourceWithoutCase.length, 4);
+  assert.deepEqual(report.sourceReconciliation.unresolvedByKind, { jsx: 2, catalog: 1, call: 1 });
+});
+
+test('dedupeEvidenceRecords collapses identical shared artifacts and fails closed on conflicting metadata', () => {
+  const shared = {
+    id: 'shared-contract',
+    kind: 'contract',
+    path: '/tmp/receipt.json',
+    sha256: 'a'.repeat(64),
+    candidate_sha: 'b'.repeat(40),
+    build_identity: 'c'.repeat(64),
+    inspected: true,
+  };
+  assert.deepEqual(dedupeEvidenceRecords([shared, { ...shared }]), [shared]);
+  assert.throws(
+    () => dedupeEvidenceRecords([shared, { ...shared, sha256: 'f'.repeat(64) }]),
+    /Conflicting duplicate evidence artifact: shared-contract/u,
+  );
 });

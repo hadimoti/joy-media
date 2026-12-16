@@ -1,4 +1,10 @@
-import type { AgentSlotId } from '@joy-media/provider-sdk';
+import {
+  REGISTRY_PROVIDER_IDS,
+  parseAgentReasoningEffort,
+  type AgentReasoningEffort,
+  type AgentSlotId,
+  type RegistryProviderId,
+} from '@joy-media/provider-sdk';
 import {
   JOY_AGENT_EXECUTION_MODES,
   JOY_AGENT_PERMISSION_CLASSES,
@@ -84,6 +90,20 @@ export type JoyAgentErrorCode =
 export type JoyAgentProvider =
   'joy-hosted' | 'openrouter' | 'openai-compatible' | 'kilo' | 'custom';
 
+/** Real provider identity preserved independently of transport (6A-08). */
+export type JoyAgentProviderId = RegistryProviderId | 'openai-compatible' | 'custom';
+export type JoyAgentReasoningEffort = AgentReasoningEffort;
+
+const ALL_PROVIDER_IDS: ReadonlySet<string> = new Set<string>([
+  ...REGISTRY_PROVIDER_IDS,
+  'openai-compatible',
+  'custom',
+]);
+
+export function isJoyAgentProviderId(value: unknown): value is JoyAgentProviderId {
+  return typeof value === 'string' && ALL_PROVIDER_IDS.has(value);
+}
+
 /** The providers this build runs. The other IDs stay in JoyAgentProvider for the legacy-profile reader. */
 export type JoyProviderMode = 'openrouter' | 'openai-compatible' | 'custom';
 
@@ -103,9 +123,15 @@ export function isSupportedProvider(provider: unknown): provider is JoyProviderM
  */
 export interface ByokSessionConfig {
   readonly provider: JoyProviderMode;
+  /** Real registry or custom/local provider ID preserved independently of transport (6A-08). */
+  readonly providerId?: JoyAgentProviderId | undefined;
+  /** Human-readable saved profile name, never a secret or path. */
+  readonly profileName?: string | undefined;
   readonly baseUrl: string;
   readonly modelId: string;
   readonly profileId: string;
+  /** Real reasoning effort forwarded to provider adapters on real agent turns (6A-08). */
+  readonly reasoningEffort?: JoyAgentReasoningEffort | undefined;
   /** The agent slot the session runs in, when it runs in one. It stays on the main thread; the Worker never sees it. */
   readonly slot?: AgentSlotId | undefined;
 }
@@ -117,7 +143,11 @@ export type ProviderCallResult =
 
 export interface ByokSessionStatus {
   readonly provider: JoyAgentProvider;
+  /** Real registry or custom/local provider ID preserved independently of transport (6A-08). */
+  readonly providerId?: JoyAgentProviderId | undefined;
+  readonly profileName?: string | undefined;
   readonly modelId: string;
+  readonly reasoningEffort?: JoyAgentReasoningEffort | undefined;
   readonly capability: 'untested' | 'tool-loop' | 'plan-only' | 'incompatible';
   readonly message?: string;
   /** Why the connection stopped, when the provider named it: its usage limit was reached. */
@@ -389,12 +419,25 @@ function exactKeys(value: Record<string, unknown>, keys: readonly string[]): boo
   );
 }
 
+function isSafeProfileName(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value.length > 0 &&
+    value.length <= 128 &&
+    !UNSAFE_CONTEXT_VALUE.test(value)
+  );
+}
+
 function isSafeStatus(value: unknown): value is ByokSessionStatus {
   if (!isRecord(value)) return false;
   return (
     (value.provider === 'openrouter' || value.provider === 'openai-compatible') &&
+    (value.providerId === undefined || isJoyAgentProviderId(value.providerId)) &&
+    (value.profileName === undefined || isSafeProfileName(value.profileName)) &&
     typeof value.modelId === 'string' &&
     value.modelId.length <= 256 &&
+    (value.reasoningEffort === undefined ||
+      parseAgentReasoningEffort(value.reasoningEffort) !== undefined) &&
     typeof value.capability === 'string' &&
     CAPABILITIES.has(value.capability) &&
     (value.message === undefined ||
@@ -404,6 +447,9 @@ function isSafeStatus(value: unknown): value is ByokSessionStatus {
       'provider',
       'modelId',
       'capability',
+      ...(value.providerId === undefined ? [] : ['providerId']),
+      ...(value.profileName === undefined ? [] : ['profileName']),
+      ...(value.reasoningEffort === undefined ? [] : ['reasoningEffort']),
       ...(value.message === undefined ? [] : ['message']),
       ...(value.reason === undefined ? [] : ['reason']),
     ])
@@ -445,13 +491,25 @@ function isSafeConfig(value: unknown): value is ByokSessionConfig {
   return (
     isRecord(value) &&
     (value.provider === 'openrouter' || value.provider === 'openai-compatible') &&
+    (value.providerId === undefined || isJoyAgentProviderId(value.providerId)) &&
+    (value.profileName === undefined || isSafeProfileName(value.profileName)) &&
+    (value.reasoningEffort === undefined ||
+      parseAgentReasoningEffort(value.reasoningEffort) !== undefined) &&
     typeof value.baseUrl === 'string' &&
     value.baseUrl.length > 0 &&
     value.baseUrl.length <= 2_048 &&
     isSafePublicModelId(value.modelId) &&
     typeof value.profileId === 'string' &&
     OPAQUE_ID.test(value.profileId) &&
-    exactKeys(value, ['provider', 'baseUrl', 'modelId', 'profileId'])
+    exactKeys(value, [
+      'provider',
+      'baseUrl',
+      'modelId',
+      'profileId',
+      ...(value.providerId === undefined ? [] : ['providerId']),
+      ...(value.profileName === undefined ? [] : ['profileName']),
+      ...(value.reasoningEffort === undefined ? [] : ['reasoningEffort']),
+    ])
   );
 }
 
