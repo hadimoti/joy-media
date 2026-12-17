@@ -30,6 +30,7 @@ export function buildBaselineGateManifest({
   lifecycleCycles,
   sustainedPlayback,
   mcpQualification,
+  recoveryFaults,
   generatedAt = new Date().toISOString(),
 }) {
   const blockers = [];
@@ -233,6 +234,24 @@ export function buildBaselineGateManifest({
     };
   }
 
+  let recoverySummary = null;
+  if (recoveryFaults !== undefined) {
+    const reasons = [];
+    if (recoveryFaults?.candidateSha !== candidateSha) reasons.push('candidate-sha-mismatch');
+    if (recoveryFaults?.buildIdentity !== buildIdentity) reasons.push('build-identity-mismatch');
+    if (recoveryFaults?.probeOnly === true) reasons.push('probe-only-prohibited');
+    if (recoveryFaults?.status !== 'pass') {
+      reasons.push(`recovery-not-passed:${recoveryFaults?.status ?? 'unknown'}`);
+    }
+    for (const reason of reasons) blockers.push(`0A-05-recovery:${reason}`);
+    recoverySummary = {
+      status: recoveryFaults?.status ?? 'unknown',
+      verified: reasons.length === 0,
+      reasons,
+      qualificationSha256: recoveryFaults?.qualificationSha256 ?? null,
+    };
+  }
+
   const body = {
     schema: 'joy-media.v116.baseline-gate-manifest.v1',
     generatedAt,
@@ -247,6 +266,7 @@ export function buildBaselineGateManifest({
     ...(lifecycleSummary === null ? {} : { lifecycleCycles: lifecycleSummary }),
     ...(playbackSummary === null ? {} : { sustainedPlayback: playbackSummary }),
     ...(mcpSummary === null ? {} : { mcpQualification: mcpSummary }),
+    ...(recoverySummary === null ? {} : { recoveryFaults: recoverySummary }),
     blockers,
   };
   const manifestSha256 = createHash('sha256')

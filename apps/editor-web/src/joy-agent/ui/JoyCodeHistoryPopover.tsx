@@ -68,6 +68,7 @@ export function JoyCodeHistoryPopover({
         <button
           type="button"
           className="joy-history-toggle-btn"
+          data-history-action="toggle-archived"
           aria-pressed={showArchived}
           onClick={() => setShowArchived((prev) => !prev)}
         >
@@ -131,6 +132,7 @@ export function JoyCodeHistoryPopover({
                 <button
                   type="button"
                   className="joy-history-row-btn"
+                  data-history-action="rename"
                   aria-label={`Rename ${session.title}`}
                   onClick={() => {
                     setEditingId(session.id);
@@ -143,6 +145,7 @@ export function JoyCodeHistoryPopover({
                   <button
                     type="button"
                     className="joy-history-row-btn"
+                    data-history-action="restore"
                     aria-label={`Restore ${session.title}`}
                     onClick={() => onRestoreSession(session.id)}
                   >
@@ -152,6 +155,7 @@ export function JoyCodeHistoryPopover({
                   <button
                     type="button"
                     className="joy-history-row-btn"
+                    data-history-action="archive"
                     aria-label={`Archive ${session.title}`}
                     onClick={() => onArchiveSession(session.id)}
                   >
@@ -162,6 +166,7 @@ export function JoyCodeHistoryPopover({
                   <button
                     type="button"
                     className="joy-history-row-btn"
+                    data-history-action="diagnostics"
                     aria-label={`Diagnostics for ${session.title}`}
                     onClick={() => setDiagnostics(onInspectDiagnostics(session.id))}
                   >
@@ -171,6 +176,7 @@ export function JoyCodeHistoryPopover({
                 <button
                   type="button"
                   className="joy-history-row-btn"
+                  data-history-action="delete"
                   aria-label={`Delete ${session.title}`}
                   onClick={() => onDeleteSession(session.id)}
                 >

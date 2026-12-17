@@ -32,6 +32,7 @@ export function buildReconciliationRecord({
   lifecycleCycles,
   sustainedPlayback,
   mcpQualification,
+  recoveryFaults,
   handoffReadback,
   generatedAt = new Date().toISOString(),
 }) {
@@ -46,6 +47,7 @@ export function buildReconciliationRecord({
     lifecycleCycles,
     sustainedPlayback,
     mcpQualification,
+    recoveryFaults,
     generatedAt,
   });
 
@@ -140,6 +142,9 @@ export function buildReconciliationRecord({
       : {}),
     ...(baselineManifest.mcpQualification
       ? { mcpQualification: baselineManifest.mcpQualification }
+      : {}),
+    ...(baselineManifest.recoveryFaults
+      ? { recoveryFaults: baselineManifest.recoveryFaults }
       : {}),
     handoffReadback: {
       verified: readbackReasons.length === 0,

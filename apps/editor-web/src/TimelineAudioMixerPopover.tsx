@@ -7,6 +7,7 @@ import {
   type StereoMeterSnapshot,
 } from '@joy-media/audio-core';
 import { CloseIcon } from './icons.js';
+import { canRetireDuplicateAudioLaunchers } from './mixer-relocation-parity.js';
 import './TimelineAudioMixerPopover.css';
 
 export type MixerNormalizeTarget = 'off' | -14 | -16 | -24;
@@ -237,6 +238,8 @@ export function TimelineAudioMixerPopover({
     };
   }, [open, onClose]);
 
+  const relocationParity = useMemo(() => canRetireDuplicateAudioLaunchers(), []);
+
   if (!open) return null;
 
   return (
@@ -247,6 +250,7 @@ export function TimelineAudioMixerPopover({
       aria-labelledby={titleId}
       data-testid="timeline-audio-mixer-popover"
       data-project-id={projectId}
+      data-relocation-parity-ready={relocationParity.ready ? 'true' : 'false'}
     >
       <header className="timeline-mixer-header">
         <h3 id={titleId} className="timeline-mixer-title">
@@ -277,7 +281,14 @@ export function TimelineAudioMixerPopover({
       </header>
 
       <div className="timeline-mixer-body">
-        <div className="timeline-mixer-section" data-testid="timeline-mixer-master-strip">
+        <div
+          className="timeline-mixer-section"
+          data-testid="timeline-mixer-master-strip"
+          data-master-mute={masterBus.mute ? 'true' : 'false'}
+          data-master-gain-db={masterGainDb.toFixed(1)}
+          data-master-pan={masterPan.toFixed(2)}
+          data-limiter-enabled={limiterEnabled ? 'true' : 'false'}
+        >
           <div className="timeline-mixer-section-head">
             <span className="timeline-mixer-section-label">Master Bus</span>
             <button
@@ -477,6 +488,13 @@ export function TimelineAudioMixerPopover({
                     className="timeline-mixer-track-strip"
                     data-testid={`timeline-mixer-track-${track.trackId}`}
                     data-track-id={track.trackId}
+                    data-track-kind={track.kind}
+                    data-muted={track.muted ? 'true' : 'false'}
+                    data-solo={track.solo ? 'true' : 'false'}
+                    data-gain-db={trackDb.toFixed(1)}
+                    data-pan={track.pan.toFixed(2)}
+                    data-meter-left-pct={leftPct}
+                    data-meter-right-pct={rightPct}
                     data-audible={audible ? 'true' : 'false'}
                   >
                     <div className="timeline-mixer-track-head">

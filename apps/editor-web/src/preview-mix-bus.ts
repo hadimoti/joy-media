@@ -4,6 +4,18 @@ import {
   type AudioPathStereoMeterSnapshot,
 } from '@joy-media/audio-core';
 
+interface LinkedMeterTapBinding {
+  readonly tap: PreviewStereoMeterTap;
+  readonly recordKind: (kind: PreviewMeterSourceKind) => void;
+  readonly bindMixBus: (bus: GainNode) => void;
+}
+
+const outputNodeToTap = new WeakMap<AudioNode, LinkedMeterTapBinding>();
+const mixBusToTap = new WeakMap<
+  AudioNode,
+  { readonly binding: LinkedMeterTapBinding; autoIndex: number }
+>();
+
 /** The unity post-mix input; the caller owns any injected downstream node and its output. */
 export function createPreviewMixBus(
   context: AudioContext,
@@ -11,12 +23,38 @@ export function createPreviewMixBus(
 ): GainNode {
   const input = context.createGain();
   input.connect(output);
+  const linked = outputNodeToTap.get(output);
+  if (linked !== undefined) {
+    linked.bindMixBus(input);
+    mixBusToTap.set(input, { binding: linked, autoIndex: 0 });
+  }
   return input;
 }
 
-/** Route every source through the shared mix. */
-export function connectPreviewMixSource(source: AudioNode, input: AudioNode): void {
+/** Route every source through the shared mix and record its source family on the post-master meter tap (5D-01). */
+export function connectPreviewMixSource(
+  source: AudioNode,
+  input: AudioNode,
+  kind?: PreviewMeterSourceKind,
+): void {
   source.connect(input);
+  const busEntry = mixBusToTap.get(input);
+  if (busEntry !== undefined) {
+    const inferred: PreviewMeterSourceKind =
+      kind ??
+      (busEntry.autoIndex === 0
+        ? 'embedded'
+        : busEntry.autoIndex === 1
+          ? 'replacement'
+          : 'separate-lane');
+    busEntry.autoIndex += 1;
+    busEntry.binding.recordKind(inferred);
+    return;
+  }
+  const directTap = outputNodeToTap.get(input);
+  if (directTap !== undefined && kind !== undefined) {
+    directTap.recordKind(kind);
+  }
 }
 
 /** The meter reads the final output without adding a second route to the speakers. */
@@ -98,7 +136,12 @@ export function createPreviewStereoMeteredOutput(
   const meter = new AudioPathStereoMeter(fftSize);
   const { left: leftBuffer, right: rightBuffer } = meter.getScratchBuffers(fftSize);
   const sourceKinds = new Set<PreviewMeterSourceKind>();
+  let activeMixBus: GainNode | null = null;
   let disposed = false;
+
+  const recordKind = (kind: PreviewMeterSourceKind): void => {
+    if (!disposed) sourceKinds.add(kind);
+  };
 
   const tap: PreviewStereoMeterTap = {
     output,
@@ -107,7 +150,7 @@ export function createPreviewStereoMeteredOutput(
     rightAnalyser,
     connectSource(bus, source, kind) {
       if (disposed) return;
-      connectPreviewMixSource(source, bus);
+      connectPreviewMixSource(source, bus, kind);
       sourceKinds.add(kind);
     },
     connectedSourceKinds() {
@@ -202,13 +245,81 @@ export function createPreviewStereoMeteredOutput(
     },
   };
 
-  // Zero-cost pull-only diagnostic accessor for live 5D-01/5D-02 qualification (removed on dispose).
+  // Link tap.output so createPreviewMixBus + connectPreviewMixSource automatically record all source families (5D-01).
+  outputNodeToTap.set(output, {
+    tap,
+    recordKind,
+    bindMixBus(bus) {
+      activeMixBus = bus;
+    },
+  });
+
+  // Zero-cost pull-only diagnostic accessor for live 5D-01/5D-02/5D-08 qualification (removed on dispose).
   const probe = {
     speakerRouteCount: () => (disposed ? 0 : 1),
     contextState: () => context.state,
+    hasMixBus: () => activeMixBus !== null,
     connectedSourceKinds: () => [...sourceKinds],
+    recordSourceKind: (kind: PreviewMeterSourceKind) => recordKind(kind),
     sample: (sampleOptions?: { readonly available?: boolean; readonly channelCount?: 1 | 2 }) =>
       tap.sample(sampleOptions),
+    /**
+     * Routes a real WebAudio AudioBufferSourceNode through the live post-master graph
+     * (`mixBus -> masterLimiter -> tap.output -> splitter -> leftAnalyser/rightAnalyser`)
+     * for live 5D-01/5D-08 qualification without adding a second speaker route.
+     */
+    playLivePostMasterTone: async (options: {
+      readonly left: readonly number[] | Float32Array;
+      readonly right?: readonly number[] | Float32Array;
+      readonly kind?: PreviewMeterSourceKind;
+      readonly channelCount?: 1 | 2;
+      readonly durationMs?: number;
+    }): Promise<AudioPathStereoMeterSnapshot> => {
+      if (disposed) return tap.sample({ available: false });
+      if (typeof context.resume === 'function' && context.state !== 'running') {
+        await context.resume().catch(() => undefined);
+      }
+      if (
+        typeof context.createBuffer !== 'function' ||
+        typeof context.createBufferSource !== 'function'
+      ) {
+        return tap.sample({ available: false });
+      }
+      const sr = context.sampleRate || 48_000;
+      const frames = Math.max(2048, Math.round((sr * (options.durationMs ?? 120)) / 1000));
+      const chCount = options.channelCount ?? (options.right === undefined ? 1 : 2);
+      const buf = context.createBuffer(chCount, frames, sr);
+      const leftIn = options.left;
+      const leftDest = buf.getChannelData(0);
+      for (let i = 0; i < frames; i++) {
+        leftDest[i] = leftIn[i % Math.max(1, leftIn.length)] ?? 0;
+      }
+      if (chCount === 2) {
+        const rightIn = options.right ?? leftIn;
+        const rightDest = buf.getChannelData(1);
+        for (let i = 0; i < frames; i++) {
+          rightDest[i] = rightIn[i % Math.max(1, rightIn.length)] ?? 0;
+        }
+      }
+      const src = context.createBufferSource();
+      src.buffer = buf;
+      const targetBus = activeMixBus ?? output;
+      connectPreviewMixSource(src, targetBus, options.kind ?? 'separate-lane');
+      src.start();
+      await new Promise((resolve) => setTimeout(resolve, Math.min(80, Math.max(30, (options.durationMs ?? 120) / 2))));
+      const snapshot = tap.sample({ channelCount: chCount });
+      try {
+        src.stop();
+      } catch {
+        /* already stopped */
+      }
+      try {
+        src.disconnect();
+      } catch {
+        /* already disconnected */
+      }
+      return snapshot;
+    },
     pushBlock: (
       left: Float32Array | undefined,
       right?: Float32Array | undefined,

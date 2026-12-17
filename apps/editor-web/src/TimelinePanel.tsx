@@ -501,6 +501,7 @@ function TimelineClip({
   clipGainDb = 0,
   clipFadeInUs = 0,
   clipFadeOutUs = 0,
+  clipMuted = false,
   onClipAudioOverlayCommit,
 }: {
   readonly clip: Clip;
@@ -565,6 +566,7 @@ function TimelineClip({
   readonly clipGainDb?: number | undefined;
   readonly clipFadeInUs?: number | undefined;
   readonly clipFadeOutUs?: number | undefined;
+  readonly clipMuted?: boolean | undefined;
   readonly onClipAudioOverlayCommit?: ((edit: ClipAudioOverlayCommit) => void) | undefined;
 }) {
   const mediaSource = useMemo<TimelineElementMediaSource | undefined>(() => {
@@ -1292,7 +1294,7 @@ function TimelineClip({
         {...(mediaSource === undefined ? {} : { media: mediaSource })}
         {...(loadAssetBlob === undefined ? {} : { loadAssetBlob })}
         projectWaveform={projectWaveform}
-        {...(elementKind === 'audio' ? { waveformRenderer: 'canvas' as const } : {})}
+        {...(elementKind === 'audio' ? { waveformRenderer: 'canvas' as const, muted: clipMuted } : {})}
       />
       {elementKind === 'audio' && onClipAudioOverlayCommit !== undefined && (
         <TimelineClipAudioOverlay
@@ -6287,6 +6289,8 @@ export function TimelinePanel({
                         cacheScope={mediaCacheScope}
                         inputs={linkedAudioInputs}
                         viewport={viewport}
+                        muted={track.muted === true}
+                        isClipMuted={(clipId) => Boolean(panelContext?.audioState?.clips[clipId]?.mute)}
                         loadAssetBlob={panelContext?.loadProjectAssetBlob}
                         getProjectWaveformWitness={
                           mediaCacheScope === panelContext?.session?.timelineMediaCacheScope
@@ -6412,6 +6416,7 @@ export function TimelinePanel({
                             clipGainDb,
                             clipFadeInUs: clipAudio?.fadeInUs ?? 0,
                             clipFadeOutUs: clipAudio?.fadeOutUs ?? 0,
+                            clipMuted: track.muted === true || clipAudio?.mute === true,
                             onClipAudioOverlayCommit:
                               panelContext?.setAudioState === undefined
                                 ? undefined

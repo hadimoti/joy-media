@@ -21,6 +21,7 @@ import {
   type JoyCodePauseWorkPhase,
   type JoyCodePauseWorkerBarrier,
   type JoyCodeResumeAuthoritySnapshot,
+  type JoyCodeTargetOccurrence,
 } from '@joy-media/joy-agent-engine';
 import type { AgentReasoningEffort } from '@joy-media/provider-sdk';
 import type { AgentPresenceStore } from '../agent-presence.js';
@@ -30,6 +31,7 @@ import {
   clearPausedInterventionEvidence,
   executeIdempotentSendAndResume,
   savePausedInterventionEvidence,
+  type CapturePauseClickSnapshotInput,
   type PauseContextStorageLike,
 } from './pause-context-store.js';
 import type { JoyComposerDraftStore } from './ui/composer-draft-store.js';
@@ -54,6 +56,16 @@ export interface LivePauseRunRegistration {
   readonly getLatestRevisionId: () => string;
   readonly getLatestPlayheadUs: () => number;
   readonly getLatestSelectedClipIds: () => readonly string[];
+  readonly getLatestCompositionId?: (() => string | undefined) | undefined;
+  readonly getLatestFps?: (() => { readonly num: number; readonly den: number } | undefined) | undefined;
+  readonly getLatestSourceTimeSample?: (() => CapturePauseClickSnapshotInput['sourceTimeSample']) | undefined;
+  readonly getLatestUserSelectionTargets?: (() => readonly JoyCodeTargetOccurrence[]) | undefined;
+  readonly getLatestAgentTargetIds?: (() => readonly string[]) | undefined;
+  readonly getLatestAgentTargetOccurrencePath?: (() => readonly string[] | undefined) | undefined;
+  readonly getLatestKnownReceiptIds?: (() => readonly string[]) | undefined;
+  readonly getLatestTargetStatuses?:
+    | (() => readonly { readonly targetId: string; readonly exists: boolean; readonly locked: boolean }[])
+    | undefined;
   readonly onCooperativeAbort: (runId: string) => void;
   readonly onResumeContinuation: (steeringInstruction: string) => void;
   readonly onOpenModelPicker?: (() => void) | undefined;
@@ -111,44 +123,68 @@ export function createLivePauseSessionBridge(options?: {
     const playheadUs = reg.getLatestPlayheadUs();
     const rev = sanitizeSafeId(reg.getLatestRevisionId(), 'rev-0');
     const selectedIds = reg.getLatestSelectedClipIds();
+    const compId = sanitizeSafeId(reg.getLatestCompositionId?.() ?? 'comp-main', 'comp-main');
+    const fps = reg.getLatestFps?.();
+    const fpsNumerator = fps && fps.num > 0 ? Math.trunc(fps.num) : 30;
+    const fpsDenominator = fps && fps.den > 0 ? Math.trunc(fps.den) : 1;
+    const customTargets = reg.getLatestUserSelectionTargets?.();
+    const selectedTargets: readonly JoyCodeTargetOccurrence[] =
+      customTargets !== undefined && customTargets.length > 0
+        ? customTargets.slice(0, 16).map((t) => ({
+            ...t,
+            objectId: sanitizeSafeId(t.objectId, 'clip'),
+            occurrencePath: t.occurrencePath.map((seg) => sanitizeSafeId(seg, 'seg')),
+          }))
+        : selectedIds.slice(0, 16).map((id) => ({
+            objectId: sanitizeSafeId(id, 'clip'),
+            kind: 'clip' as const,
+            occurrencePath: [compId, sanitizeSafeId(id, 'clip')],
+          }));
+    const rawAgentTargetIds = reg.getLatestAgentTargetIds?.();
+    const agentTargetIds = (
+      rawAgentTargetIds !== undefined && rawAgentTargetIds.length > 0
+        ? rawAgentTargetIds
+        : selectedIds
+    )
+      .slice(0, 16)
+      .map((id) => sanitizeSafeId(id, 'target'));
+    const rawAgentPath = reg.getLatestAgentTargetOccurrencePath?.();
+    const agentTargetOccurrencePath =
+      rawAgentPath !== undefined && rawAgentPath.length > 0
+        ? rawAgentPath.slice(0, 16).map((seg) => sanitizeSafeId(seg, 'seg'))
+        : undefined;
+    const knownReceiptIds = (reg.getLatestKnownReceiptIds?.() ?? [])
+      .slice(0, 32)
+      .map((id) => sanitizeSafeId(id, 'receipt'));
+    const sourceTimeSample = reg.getLatestSourceTimeSample?.();
     return captureImmutablePauseClickSnapshot({
       snapshotId: `snap-${++requestCounter}`,
       capturedAtMs: now(),
       savedProjectRevision: rev,
       draftRevision: rev,
-      compositionId: 'comp-main',
+      compositionId: compId,
       playheadSample: {
         available: true,
         playheadUs: Math.max(0, Math.trunc(playheadUs)),
-        fpsNumerator: 30,
-        fpsDenominator: 1,
+        fpsNumerator,
+        fpsDenominator,
         timecodeConvention: 'smpte-ndf',
         transportState: 'paused',
       },
+      ...(sourceTimeSample === undefined ? {} : { sourceTimeSample }),
       userSelection: {
-        selectedTargets: selectedIds.slice(0, 16).map((id) => ({
-          objectId: sanitizeSafeId(id, 'clip'),
-          kind: 'clip' as const,
-          occurrencePath: ['comp-main', sanitizeSafeId(id, 'clip')],
-        })),
-        ...(selectedIds[0] !== undefined
-          ? {
-              primaryTarget: {
-                objectId: sanitizeSafeId(selectedIds[0], 'clip'),
-                kind: 'clip' as const,
-                occurrencePath: ['comp-main', sanitizeSafeId(selectedIds[0], 'clip')],
-              },
-            }
-          : {}),
+        selectedTargets,
+        ...(selectedTargets[0] !== undefined ? { primaryTarget: selectedTargets[0] } : {}),
         activeSurface: sanitizeSafeId(reg.activeSurface, 'composer'),
       },
       interruptedWork: {
         publicTaskSummary: reg.taskSummary || 'Running Joy Code',
-        agentTargetIds: selectedIds.slice(0, 16).map((id) => sanitizeSafeId(id, 'clip')),
+        agentTargetIds,
+        ...(agentTargetOccurrencePath === undefined ? {} : { agentTargetOccurrencePath }),
         workPhase: reg.workPhase,
         activeCallIds: [],
         lastCompletedEventSeq: host?.getRunStateSync(scope!)?.identity.eventSequence ?? 0,
-        knownReceiptIds: [],
+        knownReceiptIds,
       },
     });
   };
@@ -156,6 +192,7 @@ export function createLivePauseSessionBridge(options?: {
   const readAuthority = (reg: LivePauseRunRegistration): JoyCodeResumeAuthoritySnapshot => {
     const rev = sanitizeSafeId(reg.getLatestRevisionId(), 'rev-0');
     const selectedIds = reg.getLatestSelectedClipIds();
+    const customStatuses = reg.getLatestTargetStatuses?.();
     return {
       schemaVersion: PAUSE_PROTOCOL_SCHEMA_VERSION,
       projectId: scope!.projectId,
@@ -165,11 +202,18 @@ export function createLivePauseSessionBridge(options?: {
       currentSavedProjectRevision: rev,
       currentDraftRevision: rev,
       nowMs: now(),
-      targetStatuses: selectedIds.slice(0, 16).map((id) => ({
-        targetId: sanitizeSafeId(id, 'clip'),
-        exists: true,
-        locked: false,
-      })),
+      targetStatuses:
+        customStatuses !== undefined
+          ? customStatuses.slice(0, 32).map((item) => ({
+              targetId: sanitizeSafeId(item.targetId, 'clip'),
+              exists: item.exists,
+              locked: item.locked,
+            }))
+          : selectedIds.slice(0, 16).map((id) => ({
+              targetId: sanitizeSafeId(id, 'clip'),
+              exists: true,
+              locked: false,
+            })),
       hasWritePermission: true,
       hasValidCredentials: true,
       providerContinuationValid: true,

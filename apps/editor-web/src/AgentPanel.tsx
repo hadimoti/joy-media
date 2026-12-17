@@ -12,7 +12,7 @@ import {
 } from 'react';
 import { TimelineContextMenu, type TimelineContextMenuState } from './TimelineContextMenu.js';
 import { buildReadOnlyTextMenuItems, buildTextFieldMenuItems } from './text-field-menu.js';
-import type { SpikeProject } from '@joy-media/project-schema';
+import { sourceTimeAtVideoClipTime, type SpikeProject } from '@joy-media/project-schema';
 import type { JoyCodeAttachmentOwner } from './joy-code-attachment-chips.js';
 import type {
   AgentEditPlan,
@@ -5530,6 +5530,25 @@ export function AgentPanel({
                     bridge: presenceBridge,
                     getRevision: () => latestSessionRef.current.historyCursorSequence,
                     isRunCurrent: () => activeModelRunIdRef.current === runId,
+                    onToolSettled: (entry) => {
+                      setLiveToolParts((prev) => [
+                        ...prev.slice(-31),
+                        {
+                          id: `rpc-${entry.methodName}-${prev.length + 1}`,
+                          label: entry.label,
+                          status: entry.status,
+                          ...(entry.argsSummary === undefined
+                            ? {}
+                            : { argsSummary: entry.argsSummary }),
+                          ...(entry.resultSummary === undefined
+                            ? {}
+                            : { resultSummary: entry.resultSummary }),
+                          ...(entry.errorDetail === undefined
+                            ? {}
+                            : { errorDetail: entry.errorDetail }),
+                        },
+                      ]);
+                    },
                   }),
                   ...(structured
                     ? {
@@ -6012,7 +6031,6 @@ export function AgentPanel({
             new Date().toISOString(),
           );
           setReplyPreview((current) => (current?.runId === runId ? undefined : current));
-          setLiveToolParts([]);
           if (runDispatched) {
             const finalOutcome =
               activeRevocationGuardRef.current?.isRevoked() === true ? 'cancelled' : runOutcome;
@@ -7979,6 +7997,95 @@ export function AgentPanel({
         getLatestRevisionId: () => latestSessionRef.current.projectRevisionId,
         getLatestPlayheadUs: () => playheadUsRef.current,
         getLatestSelectedClipIds: () => selectedClipIdsRef.current,
+        getLatestCompositionId: () => latestSessionRef.current.timelineProject.rootCompositionId,
+        getLatestFps: () => {
+          const tl = latestSessionRef.current.timelineProject;
+          return tl.compositions[tl.rootCompositionId]?.frameRate;
+        },
+        getLatestUserSelectionTargets: () => {
+          const tl = latestSessionRef.current.timelineProject;
+          const comp = tl.compositions[tl.rootCompositionId];
+          const compId = comp?.id ?? tl.rootCompositionId;
+          return selectedClipIdsRef.current.slice(0, 16).map((clipId) => {
+            const ownerTrack = comp?.tracks.find((tr) => tr.clips.some((c) => c.id === clipId));
+            return {
+              objectId: clipId,
+              kind: 'clip' as const,
+              occurrencePath: ownerTrack ? [compId, ownerTrack.id, clipId] : [compId, clipId],
+            };
+          });
+        },
+        getLatestSourceTimeSample: () => {
+          const tl = latestSessionRef.current.timelineProject;
+          const comp = tl.compositions[tl.rootCompositionId];
+          const primaryId = selectedClipIdsRef.current[0];
+          if (!comp || !primaryId) {
+            return { available: false as const, reason: 'no-selected-clip' as const };
+          }
+          const clip = comp.tracks.flatMap((tr) => tr.clips).find((c) => c.id === primaryId);
+          if (!clip || clip.kind !== 'video') {
+            return { available: false as const, reason: 'unmapped-generator' as const };
+          }
+          const mappedUs = sourceTimeAtVideoClipTime(clip, playheadUsRef.current);
+          if (!Number.isFinite(mappedUs) || mappedUs < 0) {
+            return { available: false as const, reason: 'unverified-mapping' as const };
+          }
+          const retimed =
+            clip.timeRemap !== undefined ||
+            clip.reversed === true ||
+            (clip.playbackRate !== undefined && clip.playbackRate !== 1);
+          return {
+            available: true as const,
+            sourceTimeUs: Math.max(0, Math.trunc(mappedUs)),
+            mappingConfidence: retimed ? ('verified-retimed' as const) : ('verified-exact' as const),
+            mediaAssetId: clip.assetId,
+          };
+        },
+        getLatestAgentTargetIds: () => {
+          const targets = presenceState.targets ?? [];
+          const ids = targets
+            .map((t) => t.entity?.id ?? t.sectionId ?? t.panelId)
+            .filter((v): v is string => typeof v === 'string' && v.length > 0);
+          return ids.length > 0 ? ids : selectedClipIdsRef.current;
+        },
+        getLatestAgentTargetOccurrencePath: () => {
+          const first = presenceState.targets?.[0];
+          if (!first) return undefined;
+          const tl = latestSessionRef.current.timelineProject;
+          const segs = [
+            tl.rootCompositionId,
+            first.panelId,
+            first.sectionId,
+            first.entity?.id,
+          ].filter((v): v is string => typeof v === 'string' && v.length > 0);
+          return segs.length > 0 ? segs : undefined;
+        },
+        getLatestKnownReceiptIds: () => Array.from(committedReceiptBindingsRef.current.keys()),
+        getLatestTargetStatuses: () => {
+          const tl = latestSessionRef.current.timelineProject;
+          const comp = tl.compositions[tl.rootCompositionId];
+          const clipTrackMap = new Map<string, boolean>();
+          for (const track of comp?.tracks ?? []) {
+            for (const clip of track.clips) {
+              clipTrackMap.set(clip.id, track.locked === true);
+            }
+          }
+          const initialTl = session.timelineProject;
+          const initialClipIds = new Set(
+            (initialTl.compositions[initialTl.rootCompositionId]?.tracks ?? []).flatMap((tr) =>
+              tr.clips.map((c) => c.id),
+            ),
+          );
+          return selectedClipIdsRef.current.slice(0, 16).map((clipId) => {
+            const existsNow = clipTrackMap.has(clipId);
+            const existedBefore = initialClipIds.has(clipId);
+            return {
+              targetId: clipId,
+              exists: existsNow || !existedBefore,
+              locked: clipTrackMap.get(clipId) === true,
+            };
+          });
+        },
         onCooperativeAbort: (runId) => {
           if (activeModelRunIdRef.current === runId) activeModelRunIdRef.current = undefined;
           setThinkingThreadId(undefined);

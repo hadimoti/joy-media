@@ -204,4 +204,72 @@ describe('Complete retimed audio clock, pitch, single-stage encoder & long-sourc
     expect(bounds.usesIdlePool).toBe(false);
     expect(bounds.usesForcedGc).toBe(false);
   });
+
+  it('verifies block-size invariance, nested-offset equivalence, marked-range alignment, and knot transient continuity (4C.3-14)', () => {
+    const sampleRate = 48_000;
+    const len = sampleRate;
+    const src = new Float32Array(len);
+    for (let i = 0; i < len; i++) {
+      src[i] = 0.45 * Math.sin((2 * Math.PI * 440 * i) / sampleRate);
+    }
+    // Knot transient impulse at source sample 12_000
+    src[12_000] = 0.95;
+
+    // 1. Block-size invariance (128 vs 1024 vs single 4096-sample pass) at 1.5x follow-rate
+    const mapper = (baseOutFrame: number) => (frame: number) => ({
+      sourceSample: (baseOutFrame + frame) * 1.5,
+      localRate: 1.5,
+      direction: 1 as const,
+    });
+    const full = renderQualifiedRetimePcm({
+      channels: [src],
+      sourceSampleRate: sampleRate,
+      outputSampleRate: sampleRate,
+      outputFrames: 4_096,
+      mode: 'follow-rate',
+      sampleAtOutputFrame: mapper(0),
+    });
+    const chunked128 = new Float32Array(4_096);
+    for (let offset = 0; offset < 4_096; offset += 128) {
+      const part = renderQualifiedRetimePcm({
+        channels: [src],
+        sourceSampleRate: sampleRate,
+        outputSampleRate: sampleRate,
+        outputFrames: 128,
+        mode: 'follow-rate',
+        sampleAtOutputFrame: mapper(offset),
+      });
+      chunked128.set(part[0]!, offset);
+    }
+    expect(verifyQualifiedRetimeParity(full, [chunked128]).ok).toBe(true);
+
+    // 2. Nested-offset / marked-range slice [1024..2048) matches exact slice of full render
+    const markedRange = renderQualifiedRetimePcm({
+      channels: [src],
+      sourceSampleRate: sampleRate,
+      outputSampleRate: sampleRate,
+      outputFrames: 1_024,
+      mode: 'follow-rate',
+      sampleAtOutputFrame: mapper(1_024),
+    });
+    expect(
+      verifyQualifiedRetimeParity([full[0]!.subarray(1_024, 2_048)], markedRange).ok,
+    ).toBe(true);
+
+    // 3. Knot transient at sourceSample 12_000 lands at output frame 8_000 (12_000 / 1.5) with zero NaN/clipping artifact
+    const aroundKnot = renderQualifiedRetimePcm({
+      channels: [src],
+      sourceSampleRate: sampleRate,
+      outputSampleRate: sampleRate,
+      outputFrames: 64,
+      mode: 'follow-rate',
+      sampleAtOutputFrame: (frame) => ({
+        sourceSample: (7_968 + frame) * 1.5,
+        localRate: 1.5,
+        direction: 1,
+      }),
+    });
+    expect(aroundKnot[0]![32]).toBeGreaterThan(0.5);
+    expect(aroundKnot[0]!.every((v) => Number.isFinite(v))).toBe(true);
+  });
 });

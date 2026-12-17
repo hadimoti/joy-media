@@ -521,6 +521,27 @@ export function createJoyAgentPresenceBridge(
   };
 }
 
+export interface InstrumentedToolSettledEntry {
+  readonly methodName: string;
+  readonly label: string;
+  readonly status: 'completed' | 'failed';
+  readonly argsSummary?: string | undefined;
+  readonly resultSummary?: string | undefined;
+  readonly errorDetail?: string | undefined;
+}
+
+function summarizeToolPayload(value: unknown): string | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value === 'string') return value.slice(0, 180);
+  if (typeof value === 'number' || typeof value === 'boolean') return String(value);
+  try {
+    const serialized = JSON.stringify(value);
+    return serialized.length > 180 ? `${serialized.slice(0, 177)}…` : serialized;
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * Wrap validated Host RPC methods so active tool executions stream truthful,
  * run-scoped target activity without granting routing control to provider inputs.
@@ -531,6 +552,7 @@ export function instrumentJoyAgentHostRpcMethods(
     readonly bridge: JoyAgentPresenceBridge;
     readonly getRevision: () => number;
     readonly isRunCurrent: () => boolean;
+    readonly onToolSettled?: ((entry: InstrumentedToolSettledEntry) => void) | undefined;
   },
 ): HostRpcMethods {
   const wrapped: Record<string, HostRpcMethod<unknown, unknown>> = {};
@@ -542,8 +564,8 @@ export function instrumentJoyAgentHostRpcMethods(
     wrapped[name] = {
       ...method,
       execute: (args: unknown, context: HostRpcHandlerContext) => {
+        const descriptor = describeHostRpcPresence(name, args);
         if (deps.isRunCurrent()) {
-          const descriptor = describeHostRpcPresence(name, args);
           if (descriptor !== undefined) {
             deps.bridge.emitActivity({
               revision: deps.getRevision(),
@@ -558,7 +580,48 @@ export function instrumentJoyAgentHostRpcMethods(
             });
           }
         }
-        return method.execute(args, context);
+        const label = descriptor?.stepLabel ?? name;
+        const argsSummary = summarizeToolPayload(args);
+        const notifyOk = (res: unknown) => {
+          if (!deps.isRunCurrent() || deps.onToolSettled === undefined) return;
+          deps.onToolSettled({
+            methodName: name,
+            label,
+            status: 'completed',
+            argsSummary,
+            resultSummary: summarizeToolPayload(res) ?? 'Completed',
+          });
+        };
+        const notifyErr = (err: unknown) => {
+          if (!deps.isRunCurrent() || deps.onToolSettled === undefined) return;
+          deps.onToolSettled({
+            methodName: name,
+            label,
+            status: 'failed',
+            argsSummary,
+            errorDetail: err instanceof Error ? err.message : String(err),
+          });
+        };
+        try {
+          const out = method.execute(args, context);
+          if (out !== null && typeof out === 'object' && 'then' in out && typeof out.then === 'function') {
+            return Promise.resolve(out).then(
+              (resolved) => {
+                notifyOk(resolved);
+                return resolved;
+              },
+              (rejected) => {
+                notifyErr(rejected);
+                throw rejected;
+              },
+            );
+          }
+          notifyOk(out);
+          return out;
+        } catch (err) {
+          notifyErr(err);
+          throw err;
+        }
       },
     };
   }

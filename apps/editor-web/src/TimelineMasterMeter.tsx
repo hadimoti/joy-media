@@ -477,16 +477,26 @@ export function TimelineMasterMeter({
         ensureRunning();
       }
     };
+    const qualificationBridge = {
+      runFullMatrix: () =>
+        import('./retime/audio-live-qualification.js').then((mod) =>
+          mod.runFullRetimeAudioQualification(),
+        ),
+    };
     if (typeof window !== 'undefined') {
       const win = window as unknown as Record<string, unknown>;
       win.__joyMasterMeterReadout = readoutFn;
       win.__joyMasterMeterWake = wakeFn;
+      win.__joyRetimeAudioQualification = qualificationBridge;
     }
     return () => {
       if (typeof window !== 'undefined') {
         const win = window as unknown as Record<string, unknown>;
         if (win.__joyMasterMeterReadout === readoutFn) delete win.__joyMasterMeterReadout;
         if (win.__joyMasterMeterWake === wakeFn) delete win.__joyMasterMeterWake;
+        if (win.__joyRetimeAudioQualification === qualificationBridge) {
+          delete win.__joyRetimeAudioQualification;
+        }
       }
       stopLoop();
       canvasCtxRef.current = null;

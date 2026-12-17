@@ -283,4 +283,55 @@ describe('preview mix bus', () => {
     expect(tap.sample().status).toBe('unavailable');
     tap.dispose();
   });
+
+  it('automatically records embedded, replacement, and separate-lane source kinds when wired through createPreviewMixBus (5D-01)', () => {
+    const destination = { label: 'destination' } as unknown as AudioNode;
+    const output = { connect: vi.fn(), disconnect: vi.fn() };
+    const mixBus = { gain: { value: 1 }, connect: vi.fn(), disconnect: vi.fn() };
+    const gainNodes = [output, mixBus];
+    const splitter = { connect: vi.fn(), disconnect: vi.fn() };
+    const makeAnalyser = () => ({
+      fftSize: 64,
+      smoothingTimeConstant: 0,
+      connect: vi.fn(),
+      disconnect: vi.fn(),
+      getFloatTimeDomainData: vi.fn((buf: Float32Array) => buf.fill(0)),
+    });
+    const context = {
+      state: 'running' as AudioContextState,
+      destination,
+      createGain: vi.fn(() => gainNodes.shift()!),
+      createChannelSplitter: vi.fn(() => splitter),
+      createAnalyser: vi.fn(() => makeAnalyser()),
+    } as unknown as AudioContext;
+
+    const tap = createPreviewStereoMeteredOutput(context, { fftSize: 64 });
+    const bus = createPreviewMixBus(context, tap.output);
+    const embedded = { connect: vi.fn() } as unknown as AudioNode;
+    const replacement = { connect: vi.fn() } as unknown as AudioNode;
+    const lane = { connect: vi.fn() } as unknown as AudioNode;
+
+    connectPreviewMixSource(embedded, bus);
+    connectPreviewMixSource(replacement, bus);
+    connectPreviewMixSource(lane, bus);
+
+    expect([...tap.connectedSourceKinds()].sort()).toEqual([
+      'embedded',
+      'replacement',
+      'separate-lane',
+    ]);
+    const probe = (globalThis as {
+      __joyPreviewAudioMeterProbe?: {
+        hasMixBus: () => boolean;
+        connectedSourceKinds: () => readonly string[];
+      };
+    }).__joyPreviewAudioMeterProbe;
+    expect(probe?.hasMixBus()).toBe(true);
+    expect([...(probe?.connectedSourceKinds() ?? [])].sort()).toEqual([
+      'embedded',
+      'replacement',
+      'separate-lane',
+    ]);
+    tap.dispose();
+  });
 });

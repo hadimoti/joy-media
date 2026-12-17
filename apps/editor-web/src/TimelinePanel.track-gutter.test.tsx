@@ -119,9 +119,9 @@ describe('Timeline track titles resize', () => {
 
   beforeEach(() => {
     class ResizeObserverStub {
-      constructor(private readonly callback: () => void) {}
+      constructor(private readonly callback: (entries: unknown[], observer: unknown) => void) {}
       observe() {
-        this.callback();
+        this.callback([], this);
       }
       disconnect() {}
     }
