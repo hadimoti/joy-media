@@ -82,6 +82,9 @@ describe('5B-07: Per-kind clip heights, headers and sticky visible names', () =>
     // 5B-10: Single owner-approved 1.5px clip perimeter without stacked outline/box-shadow frames.
     expect(clipChromeCss).toContain('border: 1.5px solid var(--joy-accent, #ffd568);');
     expect(clipChromeCss).toContain('box-shadow: none;');
+    // Owner UI Law: clip title strip must remain transparent (never black fill/scrim).
+    expect(clipChromeCss).toContain('background: transparent;');
+    expect(clipChromeCss).not.toContain('rgba(0, 0, 0, 0.72)');
   });
 
   it('drops secondary duration/flags/badges on narrow clips before names/icons overlap and removes raw metadata clutter', () => {

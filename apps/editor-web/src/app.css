@@ -4690,7 +4690,7 @@ label {
 .timeline-clip--filter .timeline-clip-chrome,
 .timeline-clip--adjust .timeline-clip-chrome,
 .timeline-clip--scene3d .timeline-clip-chrome {
-  background: linear-gradient(90deg, rgb(0 0 0 / 20%), transparent 70%);
+  background: transparent;
 }
 .timeline-clip-duration {
   flex: none;
