@@ -579,6 +579,9 @@ export function getLivePauseBridgeForStore(store: AgentPresenceStore): LivePause
       __joyPaAndCiQualification?: {
         runFullMatrix: () => Promise<unknown>;
       };
+      __joyCodeFinalQualification?: {
+        runFullMatrix: () => Promise<unknown>;
+      };
     };
     if (win.__joyCodeLiveQualification === undefined) {
       win.__joyCodeLiveQualification = {
@@ -593,6 +596,14 @@ export function getLivePauseBridgeForStore(store: AgentPresenceStore): LivePause
         runFullMatrix: () =>
           import('./c125-pa-ci-qualification.js').then((mod) =>
             mod.runPaAndCiPackagedMatrix(),
+          ),
+      };
+    }
+    if (win.__joyCodeFinalQualification === undefined) {
+      win.__joyCodeFinalQualification = {
+        runFullMatrix: () =>
+          import('./c127-joycode-final-qualification.js').then((mod) =>
+            mod.runC127JoyCodeFinalPackagedMatrix(),
           ),
       };
     }

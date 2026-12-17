@@ -138,6 +138,21 @@ import {
   type UiPreferenceStorage,
 } from './ui-preferences.js';
 
+if (typeof window !== 'undefined') {
+  (
+    window as unknown as {
+      __joyCreateQualification?: {
+        runFullMatrix: () => Promise<unknown>;
+      };
+    }
+  ).__joyCreateQualification = {
+    runFullMatrix: () =>
+      import('./audio/c127-create-qualification.js').then((m) =>
+        m.runC127CreateQualificationMatrix(),
+      ),
+  };
+}
+
 type AssetLibraryStorage = UiPreferenceStorage & { removeItem(key: string): void };
 
 const categories: readonly {

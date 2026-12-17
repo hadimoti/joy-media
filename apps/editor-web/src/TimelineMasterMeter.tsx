@@ -483,11 +483,18 @@ export function TimelineMasterMeter({
           mod.runFullRetimeAudioQualification(),
         ),
     };
+    const enhance3dBridge = {
+      runFullMatrix: () =>
+        import('./enhance/c127-enhance-3d-qualification.js').then((mod) =>
+          mod.runC127Enhance3dQualificationMatrix(),
+        ),
+    };
     if (typeof window !== 'undefined') {
       const win = window as unknown as Record<string, unknown>;
       win.__joyMasterMeterReadout = readoutFn;
       win.__joyMasterMeterWake = wakeFn;
       win.__joyRetimeAudioQualification = qualificationBridge;
+      win.__joyEnhance3dQualification = enhance3dBridge;
     }
     return () => {
       if (typeof window !== 'undefined') {
@@ -496,6 +503,9 @@ export function TimelineMasterMeter({
         if (win.__joyMasterMeterWake === wakeFn) delete win.__joyMasterMeterWake;
         if (win.__joyRetimeAudioQualification === qualificationBridge) {
           delete win.__joyRetimeAudioQualification;
+        }
+        if (win.__joyEnhance3dQualification === enhance3dBridge) {
+          delete win.__joyEnhance3dQualification;
         }
       }
       stopLoop();

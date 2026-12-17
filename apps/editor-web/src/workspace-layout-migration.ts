@@ -804,3 +804,12 @@ export function readPreservedPostMigrationWorkspace(
 ): string | null {
   return storage.getItem(workspaceMigrationPostSaveKey(targetKey));
 }
+
+if (typeof window !== 'undefined') {
+  (window as unknown as Record<string, unknown>).__joyShellExportQualification = {
+    async runFullMatrix() {
+      const mod = await import('./workbench/c127-shell-export-qualification.js');
+      return mod.runShellExportQualificationMatrix();
+    },
+  };
+}

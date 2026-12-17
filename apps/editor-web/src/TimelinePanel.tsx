@@ -1979,6 +1979,23 @@ export function TimelinePanel({
     setActiveComposition,
   ]);
 
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const bridge = {
+      runFullMatrix: async () => {
+        const mod = await import('./timeline/c127-monitor-inspector-timeline-qualification.js');
+        return mod.runC127MonitorInspectorTimelineMatrix();
+      },
+    };
+    (window as Window & { __joyTimelineInspectorQualification?: typeof bridge }).__joyTimelineInspectorQualification = bridge;
+    return () => {
+      const host = window as Window & { __joyTimelineInspectorQualification?: typeof bridge };
+      if (host.__joyTimelineInspectorQualification === bridge) {
+        delete host.__joyTimelineInspectorQualification;
+      }
+    };
+  }, []);
+
   const openCompoundComposition = useCallback(
     (compositionId: string, clipId: string) => {
       if (project.compositions[compositionId] === undefined) return;

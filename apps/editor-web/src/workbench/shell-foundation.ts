@@ -283,3 +283,9 @@ export function auditShellCleanupInventory(
     allowlistedRefs: Object.freeze(allowlistedRefs),
   });
 }
+
+/** Lazily loads and executes the C127 packaged Shell/Export/Settings qualification matrix. */
+export async function runLazyShellExportQualificationMatrix() {
+  const mod = await import('./c127-shell-export-qualification.js');
+  return mod.runShellExportQualificationMatrix();
+}

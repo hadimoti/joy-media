@@ -161,6 +161,18 @@ export async function runPaAndCiPackagedMatrix() {
       safeBoundaryReached: false,
     },
   });
+  host.admitLocalOperation({
+    scope,
+    atMs: now(),
+    operation: {
+      operationId: 'op-local-1',
+      callId: 'call-local-1',
+      toolId: 'timeline.trim',
+      mutating: true,
+      settlement: 'in_flight',
+      safeBoundaryReached: false,
+    },
+  });
   host.recordExternalJob({
     scope,
     atMs: now(),
@@ -250,6 +262,7 @@ export async function runPaAndCiPackagedMatrix() {
 
   // While op-local-1 is still in_flight, acknowledgePause MUST be rejected (CI-1-03)
   const preState = host.getRunStateSync(scope)!;
+  const blockedAt = now();
   const blockedAck = await host.acknowledgePause({
     schemaVersion: PAUSE_PROTOCOL_SCHEMA_VERSION,
     projectId: scope.projectId,
@@ -263,11 +276,18 @@ export async function runPaAndCiPackagedMatrix() {
     pauseRequestId: 'pause-req-1',
     checkpointId: 'ckpt-blocked',
     checkpointRevision: 1,
-    settledAtMs: now(),
+    settledAtMs: blockedAt,
     settledSavedProjectRevision: 'rev-10',
     settledDraftRevision: 'rev-10',
     reusableReads: [],
-    remainingBudgets: preState.remainingBudgets,
+    remainingBudgets: {
+      ...preState.remainingBudgets,
+      remainingActiveWallTimeMs: Math.max(
+        0,
+        preState.remainingBudgets.remainingActiveWallTimeMs -
+          Math.max(0, blockedAt - preState.lastActiveClockTickMs),
+      ),
+    },
     wallClockExpirations: preState.wallClockExpirations,
     continuationCapability: 'public-state-recovery',
   });
@@ -433,7 +453,8 @@ export async function runPaAndCiPackagedMatrix() {
     duplicatePauseIdempotent: pauseReqDup.status === 'idempotent_duplicate',
     postBarrierDispatchBlocked: !postBarrierDispatch.admitted,
     unresolvedMutationBlockedPauseAck:
-      blockedAck.status === 'rejected' && blockedAck.reason === 'unsettled_local_operations',
+      blockedAck.status === 'blocked_unsettled_mutations' &&
+      blockedAck.reason === 'unsettled_local_operations',
     budgetResetRejected:
       resetAttempt.status === 'rejected' && resetAttempt.reason === 'budget_reset_forbidden',
     settledPauseAckApplied: validAck.status === 'applied',
@@ -450,7 +471,7 @@ export async function runPaAndCiPackagedMatrix() {
       pauseReq1.status === 'accepted' &&
       pauseReqDup.status === 'idempotent_duplicate' &&
       !postBarrierDispatch.admitted &&
-      blockedAck.status === 'rejected' &&
+      blockedAck.status === 'blocked_unsettled_mutations' &&
       resetAttempt.status === 'rejected' &&
       validAck.status === 'applied' &&
       reloadedDraftText === 'سلام — keep title' &&
