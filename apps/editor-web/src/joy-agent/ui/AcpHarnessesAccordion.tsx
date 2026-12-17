@@ -34,10 +34,11 @@ export interface AcpHarnessesAccordionProps {
 }
 
 const FEATURED_ORDER: readonly AcpAgentId[] = [
+  'grok',
+  'qwen',
   'claude',
   'codex',
   'kimi',
-  'qwen',
   'cursor',
   'opencode',
 ];

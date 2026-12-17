@@ -443,6 +443,7 @@ import {
 import { JoyAttachmentChips } from './joy-agent/ui/JoyAttachmentChips.js';
 import { PointedContextPills } from './joy-agent/ui/PointedContextPills.js';
 import { pointedContextStore, usePointedContext } from './joy-agent/pointed-context-store.js';
+import { acpSelectionStore, useAcpSelection } from './joy-agent/acp-selection-store.js';
 import { JoyCodeHeader } from './joy-agent/ui/JoyCodeHeader.js';
 import { JoyCodeHistoryPopover } from './joy-agent/ui/JoyCodeHistoryPopover.js';
 import { JoyComposer } from './joy-agent/ui/JoyComposer.js';
@@ -2910,6 +2911,7 @@ export function AgentPanel({
   const [slashDismissedQuery, setSlashDismissedQuery] = useState<string | undefined>(undefined);
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
   const pointedContext = usePointedContext();
+  const activeAcpSelection = useAcpSelection();
   const [pendingNextRunModel, setPendingNextRunModel] = useState<
     QuickPickerSelectionCommit | undefined
   >(undefined);
@@ -4883,6 +4885,80 @@ export function AgentPanel({
         'assistant',
         'Local-only mode is enabled. Turn it off in Joy Code Settings under Safety and limits to use model-assisted edits. Your draft has been kept.',
       );
+      return;
+    }
+    // Route directly to active local ACP coding harness when selected in Connections Hub (WP-1.2).
+    const activeAcp = acpSelectionStore.getSnapshot();
+    const acpDesktop =
+      typeof window === 'undefined'
+        ? undefined
+        : (
+            window as unknown as {
+              readonly joyDesktop?: {
+                readonly channels?: readonly string[];
+                readonly invoke?: (channel: string, payload?: unknown) => Promise<unknown>;
+                readonly onAgentStreamV1?: (
+                  listener: (event: Record<string, unknown>) => void,
+                ) => () => void;
+              };
+            }
+          ).joyDesktop;
+    if (
+      intent === undefined &&
+      activeAcp !== null &&
+      acpDesktop !== undefined &&
+      typeof acpDesktop.invoke === 'function' &&
+      Array.isArray(acpDesktop.channels) &&
+      acpDesktop.channels.includes('desktop.acp.prompt')
+    ) {
+      setDraft('');
+      if (options?.skipUserMessage !== true) {
+        appendMessage(threadId, 'user', body);
+      }
+      const reqId = `acp-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      setThinkingThreadId(threadId);
+      let collected = '';
+      const unsub =
+        typeof acpDesktop.onAgentStreamV1 === 'function'
+          ? acpDesktop.onAgentStreamV1((ev) => {
+              if (ev['requestId'] !== reqId) return;
+              if (ev['type'] === 'part' && ev['kind'] === 'text' && typeof ev['text'] === 'string') {
+                collected += ev['text'];
+              }
+            })
+          : undefined;
+      void acpDesktop
+        .invoke('desktop.acp.prompt', {
+          requestId: reqId,
+          conversationId: threadId,
+          agentId: activeAcp.agentId,
+          promptText: body,
+          ...(activePointedRefs.length > 0 ? { pointedRefs: activePointedRefs } : {}),
+          ...(activeAcp.modelOptionId !== undefined
+            ? { configOverrides: { model: activeAcp.modelOptionId } }
+            : {}),
+        })
+        .then((res) => {
+          const out = res as { readonly accepted?: boolean; readonly error?: string } | undefined;
+          const reply =
+            collected.trim().length > 0
+              ? collected.trim()
+              : out?.error
+                ? `${activeAcp.agentId} error: ${out.error}`
+                : `${activeAcp.agentId} completed.`;
+          appendMessage(threadId, 'assistant', reply);
+        })
+        .catch((err: unknown) => {
+          appendMessage(
+            threadId,
+            'assistant',
+            `${activeAcp.agentId} failed: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        })
+        .finally(() => {
+          unsub?.();
+          setThinkingThreadId(undefined);
+        });
       return;
     }
     // An untested model refuses the request. Refuse before the draft is cleared
@@ -10026,8 +10102,14 @@ export function AgentPanel({
                     (!isThinking && liveAgentBusy && activeRunId === undefined) ||
                     (pending === undefined && !liveAgentBusy && draft.trim().length === 0);
                   const activeProviderId =
-                    activeStatus?.providerId ?? activeStatus?.provider ?? null;
-                  const activeModelId = activeStatus?.modelId ?? null;
+                    activeAcpSelection?.agentId ??
+                    activeStatus?.providerId ??
+                    activeStatus?.provider ??
+                    null;
+                  const activeModelId =
+                    activeAcpSelection !== null
+                      ? (activeAcpSelection.modelOptionId ?? `${activeAcpSelection.agentId} (ACP)`)
+                      : (activeStatus?.modelId ?? null);
                   const activeProfileId = activeConnectionRoute?.connectionId ?? activeProviderId ?? 'active';
                   const quickPickerOptions: QuickPickerModelOption[] =
                     activeModelId !== null && activeProviderId !== null

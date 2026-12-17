@@ -20,11 +20,14 @@ import {
   isAgentId,
   listAgents as discoverVendorAgents,
   openAgentSignIn,
+  readClaudeProxyConfig,
   stopTree,
+  tryResolveAdapterScript,
   type AcpConfigOption,
   type AcpSpawnOverride,
   type ExternalAcpAgentId,
 } from './vendor/openfilm/agents.js';
+import { CliStreamSession, isCliStreamAgentId } from './cli-stream-adapter.js';
 
 export interface JoyAcpPlanStep {
   readonly id: string;
@@ -247,7 +250,7 @@ interface PendingPermissionEntry {
 interface ConversationSessionEntry {
   readonly conversationId: string;
   readonly agentId: ExternalAcpAgentId;
-  readonly session: AgentSession;
+  readonly session: AgentSession | CliStreamSession;
   readonly toolCalls: Map<string, AcpToolCallRecord>;
   activeSink: AcpPromptStreamSink | null;
   activeIdentity: JoyCodeStreamIdentity | null;
@@ -455,8 +458,25 @@ export function createJoyAcpBridge(options: JoyAcpBridgeOptions): JoyAcpBridge {
     const mcpServers = liveMcp ? [liveMcp.getMcpServerDescriptor()] : [];
     const spawnOverride = options.resolveSpawnOverride?.(agentId);
 
+    const useBuiltInCliStream =
+      spawnOverride === undefined &&
+      isCliStreamAgentId(agentId) &&
+      (agentId === 'qwen' ||
+        (agentId === 'claude' && tryResolveAdapterScript('@agentclientprotocol/claude-agent-acp') === null) ||
+        (agentId === 'codex' && tryResolveAdapterScript('@agentclientprotocol/codex-acp') === null));
+
     let entryRef: ConversationSessionEntry | null = null;
-    const session = new AgentSession({
+    const session: AgentSession | CliStreamSession = useBuiltInCliStream
+      ? new CliStreamSession({
+          agent: agentId,
+          cwd: options.cwd(),
+          mcpServers,
+          systemGuidance: options.systemGuidance ?? DEFAULT_SYSTEM_GUIDANCE,
+          onUpdate: (update) => {
+            if (entryRef) handleSessionUpdate(entryRef, update);
+          },
+        })
+      : new AgentSession({
       agent: agentId,
       cwd: options.cwd(),
       mcpServers,
@@ -564,21 +584,51 @@ export function createJoyAcpBridge(options: JoyAcpBridgeOptions): JoyAcpBridge {
           ? { pathDirs: options.listAgentsOptions.pathDirs }
           : {}),
         ...(options.listAgentsOptions?.home ? { home: options.listAgentsOptions.home } : {}),
-        checkAuth: options.listAgentsOptions?.checkAuth ?? false,
+        checkAuth: options.listAgentsOptions?.checkAuth ?? true,
       });
-      return discovered.map((agent) => ({
-        id: agent.id as AcpAgentId,
-        name: agent.label,
-        summary: agent.summary,
-        installed: agent.cli !== null,
-        authReady: agent.signedIn === true,
-        ...(agent.account?.email
-          ? { authLabel: agent.account.email }
-          : agent.account?.method
-            ? { authLabel: agent.account.method }
-            : {}),
-        ...(agent.install !== null ? { installUrl: agent.install } : {}),
-      }));
+      const claudeProxy = readClaudeProxyConfig(options.listAgentsOptions?.home);
+      return discovered.map((agent) => {
+        const extraConfigOptions: Array<
+          NonNullable<AcpInstalledAgentInfo['configOptions']>[number]
+        > = [];
+        if (agent.id === 'claude' && claudeProxy.models.length > 0) {
+          extraConfigOptions.push({
+            id: 'model',
+            name: 'Model',
+            category: 'model',
+            currentValue: claudeProxy.model ?? claudeProxy.models[0]!.value,
+            options: claudeProxy.models.map((m) => ({ value: m.value, name: m.name })),
+          });
+        } else if (agent.id === 'qwen' && agent.cli !== null) {
+          extraConfigOptions.push({
+            id: 'model',
+            name: 'Model',
+            category: 'model',
+            currentValue: 'qwen4-max',
+            options: [
+              { value: 'qwen4-max', name: 'Qwen4-Max' },
+              { value: 'qwen3.8-max', name: 'Qwen3.8-Max' },
+              { value: 'qwen3.8-flash', name: 'Qwen3.8-Flash' },
+            ],
+          });
+        }
+        return {
+          id: agent.id as AcpAgentId,
+          name: agent.label,
+          summary: agent.summary,
+          installed: agent.cli !== null,
+          authReady: agent.signedIn === true,
+          ...(agent.account?.plan
+            ? { authLabel: agent.account.org ? `${agent.account.plan} (${agent.account.org})` : agent.account.plan }
+            : agent.account?.email
+              ? { authLabel: agent.account.email }
+              : agent.account?.method
+                ? { authLabel: agent.account.method }
+                : {}),
+          ...(extraConfigOptions.length > 0 ? { configOptions: extraConfigOptions } : {}),
+          ...(agent.install !== null ? { installUrl: agent.install } : {}),
+        };
+      });
     },
 
     async signIn(agentId: AcpAgentId): Promise<{ readonly ok: boolean; readonly error?: string }> {

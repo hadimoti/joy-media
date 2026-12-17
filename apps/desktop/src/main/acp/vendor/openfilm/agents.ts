@@ -762,10 +762,12 @@ function runCommandSafe(
 
 /**
  * Strips JOY Media internal credentials / BYOK keys / OAuth secrets before spawning external CLI agents.
- * External CLIs use their own local login (`claude auth login`, `codex login`, etc.).
+ * External CLIs use their own local login (`claude auth login`, CCSwitch `~/.claude/settings.json`,
+ * `codex login`, etc.). Never strip user `ANTHROPIC_*` / `CLAUDE_CODE_*` proxy settings so CCSwitch
+ * and custom Anthropic-compatible gateways continue to work seamlessly.
  */
 const STRIPPED_ENV_PREFIXES = ['JOY_BYOK_', 'JOY_OAUTH_', 'JOY_SECRET_', 'ELECTRON_'];
-const STRIPPED_CLAUDE_ENV_PREFIXES = ['ANTHROPIC_', 'CLAUDECODE', 'CLAUDE_CODE_'];
+const STRIPPED_CLAUDE_ENV_PREFIXES = ['CLAUDECODE'];
 
 export function sanitizeChildEnv(
   agentId: ExternalAcpAgentId,
@@ -867,12 +869,121 @@ export function ownSignIn(spec: AgentCliSpec, status: AgentStatusResult): AgentS
   return spec.login === null && status.signedIn === false ? { ...status, signedIn: null } : status;
 }
 
+/**
+ * Reads user-configured Claude Code / CCSwitch proxy settings from `~/.claude/settings.json` or
+ * environment without ever exposing secret token values.
+ */
+export function readClaudeProxyConfig(home = homedir()): {
+  readonly baseUrl?: string;
+  readonly model?: string;
+  readonly models: ReadonlyArray<{ readonly value: string; readonly name: string }>;
+  readonly hasAuth: boolean;
+} {
+  const modelMap = new Map<string, string>();
+  let baseUrl = process.env['ANTHROPIC_BASE_URL']?.trim() || undefined;
+  let model = process.env['ANTHROPIC_MODEL']?.trim() || undefined;
+  let hasAuth = Boolean(
+    process.env['ANTHROPIC_AUTH_TOKEN']?.trim() || process.env['ANTHROPIC_API_KEY']?.trim(),
+  );
+
+  const settingsPath = join(home, '.claude', 'settings.json');
+  if (existsSync(settingsPath)) {
+    try {
+      const parsed = JSON.parse(readFileSync(settingsPath, 'utf8')) as {
+        env?: Record<string, unknown>;
+        model?: unknown;
+        modelPicker?: {
+          options?: ReadonlyArray<{ model?: unknown; label?: unknown }>;
+        };
+      };
+      if (typeof parsed.model === 'string' && parsed.model.trim()) {
+        model = parsed.model.trim();
+        modelMap.set(model, model);
+      }
+      if (Array.isArray(parsed.modelPicker?.options)) {
+        for (const opt of parsed.modelPicker.options) {
+          if (typeof opt?.model === 'string' && opt.model.trim()) {
+            const val = opt.model.trim();
+            const label = typeof opt.label === 'string' && opt.label.trim() ? opt.label.trim() : val;
+            modelMap.set(val, label);
+          }
+        }
+      }
+      const envObj = parsed.env;
+      if (envObj && typeof envObj === 'object') {
+        if (typeof envObj['ANTHROPIC_BASE_URL'] === 'string' && envObj['ANTHROPIC_BASE_URL'].trim()) {
+          baseUrl = envObj['ANTHROPIC_BASE_URL'].trim();
+        }
+        if (
+          (typeof envObj['ANTHROPIC_AUTH_TOKEN'] === 'string' && envObj['ANTHROPIC_AUTH_TOKEN'].trim()) ||
+          (typeof envObj['ANTHROPIC_API_KEY'] === 'string' && envObj['ANTHROPIC_API_KEY'].trim())
+        ) {
+          hasAuth = true;
+        }
+        for (const key of [
+          'ANTHROPIC_MODEL',
+          'ANTHROPIC_DEFAULT_OPUS_MODEL',
+          'ANTHROPIC_DEFAULT_SONNET_MODEL',
+          'ANTHROPIC_DEFAULT_HAIKU_MODEL',
+        ]) {
+          const v = envObj[key];
+          if (typeof v === 'string' && v.trim()) {
+            if (!modelMap.has(v.trim())) modelMap.set(v.trim(), v.trim());
+            if (!model && key === 'ANTHROPIC_MODEL') model = v.trim();
+          }
+        }
+      }
+    } catch {
+      // Ignore unreadable user settings.json.
+    }
+  }
+  return {
+    ...(baseUrl ? { baseUrl } : {}),
+    ...(model ? { model } : {}),
+    models: [...modelMap.entries()].map(([value, name]) => ({ value, name })),
+    hasAuth: hasAuth || Boolean(baseUrl),
+  };
+}
+
 export async function agentStatus(
   id: ExternalAcpAgentId,
   cliPath: string | null | undefined,
 ): Promise<AgentStatusResult> {
   const spec = AGENTS[id];
-  if (!spec || !cliPath || !spec.auth) return { signedIn: null, account: null };
+  if (!spec || !cliPath) return { signedIn: null, account: null };
+  if (id === 'claude') {
+    const proxy = readClaudeProxyConfig();
+    if (spec.auth) {
+      const how = starting(cliPath, spec.auth);
+      const env = sanitizeChildEnv(id, process.env, how.env);
+      const r = await runCommandSafe(how.cmd, how.args, 10_000, { env, options: how.options });
+      const nativeStatus = ownSignIn(spec, readAgentStatus(id, r.stdout, r.out));
+      if (nativeStatus.signedIn === true) return nativeStatus;
+    }
+    if (proxy.hasAuth) {
+      let host: string | undefined;
+      if (proxy.baseUrl) {
+        try {
+          host = new URL(proxy.baseUrl).host;
+        } catch {
+          host = proxy.baseUrl;
+        }
+      }
+      return {
+        signedIn: true,
+        account: {
+          method: 'api-key',
+          ...(host ? { org: host } : {}),
+          plan: 'CCSwitch Proxy',
+        },
+      };
+    }
+    return { signedIn: false, account: null };
+  }
+  if (id === 'grok') {
+    return { signedIn: true, account: { method: 'other', plan: 'xAI CLI' } };
+  }
+  if (!spec.auth) return { signedIn: null, account: null };
   const how = starting(cliPath, spec.auth);
   const env = sanitizeChildEnv(id, process.env, how.env);
   const r = await runCommandSafe(how.cmd, how.args, 10_000, { env, options: how.options });

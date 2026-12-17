@@ -42,6 +42,7 @@ import {
 import { confirmDialog } from './app-dialogs.js';
 import { AgentSlotsSection } from './AgentSlotsSection.js';
 import { AcpHarnessesAccordion } from './joy-agent/ui/AcpHarnessesAccordion.js';
+import { acpSelectionStore, useAcpSelection } from './joy-agent/acp-selection-store.js';
 import type { DesktopAgentSlot } from './desktop-client.js';
 import { profileLabel } from './provider-labels.js';
 import { sessionProviderFor } from './joy-agent/provider-call.js';
@@ -288,6 +289,7 @@ export function JoyAgentSettingsDialog({
   const profileReadRef = useRef(0);
 
   const [activeTab, setActiveTab] = useState<JoyAgentSettingsTab>(initialTab);
+  const activeAcpSelection = useAcpSelection();
   const [qualityCheckBudgetDrafts, setQualityCheckBudgetDrafts] = useState<
     Partial<Record<QualityCheckBudgetKey, string>>
   >({});
@@ -1892,7 +1894,14 @@ export function JoyAgentSettingsDialog({
                   <ConnectionsHubView {...connectionsHub} />
 
                   {/* Local Coding Harnesses (ACP): closed-by-default obsidian accordion */}
-                  <AcpHarnessesAccordion />
+                  <AcpHarnessesAccordion
+                    activeAcpAgentId={activeAcpSelection?.agentId}
+                    onSelectAcpAgent={(sel) =>
+                      acpSelectionStore.select(
+                        activeAcpSelection?.agentId === sel.agentId ? null : sel,
+                      )
+                    }
+                  />
                 </AgentSlotsSection>
 
                 {/* (d) The media support check, last. */}
