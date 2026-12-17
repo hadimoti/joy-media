@@ -7872,6 +7872,10 @@ export function AgentPanel({
         getLatestPlayheadUs: () => playheadUsRef.current,
         getLatestSelectedClipIds: () => selectedClipIdsRef.current,
         onCooperativeAbort: (runId) => {
+          if (activeModelRunIdRef.current === runId) activeModelRunIdRef.current = undefined;
+          setThinkingThreadId(undefined);
+          setAgentPhase(undefined);
+          cancelRunLifecycle(runId, 'Paused by user');
           void joyAgentEngineClient?.cancel(runId).catch(() => undefined);
         },
         onResumeContinuation: (steering) => {
