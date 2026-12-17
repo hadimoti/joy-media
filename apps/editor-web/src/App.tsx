@@ -13407,7 +13407,7 @@ function EditorWorkspace({
         />
       );
     }
-    if (effectivePanelId === 'audio') {
+    if (!enhanceHub && effectivePanelId === 'audio') {
       const audioComposition =
         context.timelineProject.compositions[context.timelineProject.rootCompositionId];
       const audioTracks = audioComposition?.tracks ?? [];

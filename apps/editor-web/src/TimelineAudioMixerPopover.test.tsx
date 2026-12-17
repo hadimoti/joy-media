@@ -216,4 +216,38 @@ describe('TimelineAudioMixerPopover (5D-05 / 5D-06 / 5D-07 / 5D-09)', () => {
       expect(selector).toContain(':not([data-joy-pointer-focus])');
     }
   });
+
+  it('restores focus to the Mixer anchor button even when conditionally unmounted on Escape (5D-07)', () => {
+    anchor.setAttribute('data-testid', 'timeline-meter-mixer');
+
+    const renderConditional = (open: boolean) => {
+      act(() => {
+        root.render(
+          open ? (
+            <TimelineAudioMixerPopover
+              open={true}
+              projectId="proj-1"
+              audioState={structuredClone(EMPTY_AUDIO_STATE)}
+              tracks={[]}
+              anchorEl={anchor}
+              onAudioStateChange={vi.fn()}
+              onTrackPatch={vi.fn()}
+              onClose={() => renderConditional(false)}
+            />
+          ) : null,
+        );
+      });
+    };
+
+    renderConditional(true);
+    const closeBtn = host.querySelector<HTMLButtonElement>('[data-testid="timeline-mixer-close"]')!;
+    closeBtn.focus();
+    expect(document.activeElement).toBe(closeBtn);
+
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    });
+    expect(host.querySelector('[data-testid="timeline-audio-mixer-popover"]')).toBeNull();
+    expect(document.activeElement).toBe(anchor);
+  });
 });

@@ -576,12 +576,23 @@ export function getLivePauseBridgeForStore(store: AgentPresenceStore): LivePause
       __joyCodeLiveQualification?: {
         runPackagedMatrix: () => Promise<unknown>;
       };
+      __joyPaAndCiQualification?: {
+        runFullMatrix: () => Promise<unknown>;
+      };
     };
     if (win.__joyCodeLiveQualification === undefined) {
       win.__joyCodeLiveQualification = {
         runPackagedMatrix: () =>
           import('./c124-live-joycode-qualification.js').then((mod) =>
             mod.runPackagedJoyCodeQualificationMatrix(),
+          ),
+      };
+    }
+    if (win.__joyPaAndCiQualification === undefined) {
+      win.__joyPaAndCiQualification = {
+        runFullMatrix: () =>
+          import('./c125-pa-ci-qualification.js').then((mod) =>
+            mod.runPaAndCiPackagedMatrix(),
           ),
       };
     }

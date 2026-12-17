@@ -132,7 +132,27 @@ export function TimelineAudioMixerPopover({
   const titleId = useId();
   const popoverRef = useRef<HTMLElement | null>(null);
   const prevOpenRef = useRef(false);
+  const openRef = useRef(open);
+  openRef.current = open;
+  const anchorElRef = useRef(anchorEl);
+  anchorElRef.current = anchorEl;
   const prevProjectIdRef = useRef(projectId);
+
+  const restoreAnchorFocus = useCallback(() => {
+    const target =
+      anchorElRef.current ??
+      (typeof document !== 'undefined'
+        ? document.querySelector<HTMLElement>('[data-testid="timeline-meter-mixer"]')
+        : null);
+    if (target && document.contains(target)) {
+      target.focus();
+    }
+  }, []);
+
+  const dismissPopover = useCallback(() => {
+    onClose();
+    restoreAnchorFocus();
+  }, [onClose, restoreAnchorFocus]);
 
   const normalizeStorageKey = `joy-media.mixer-normalize.v1.${projectId}`;
   const [localNormalizeTarget, setLocalNormalizeTarget] = useState<MixerNormalizeTarget>(() => {
@@ -214,13 +234,21 @@ export function TimelineAudioMixerPopover({
     }
   }, [open, onClose, projectId]);
 
-  // Restore focus cleanly to the Mixer anchor button upon dismissal with zero edits (5D-07).
+  // Restore focus cleanly to the Mixer anchor button upon dismissal or conditional unmount with zero edits (5D-07).
   useEffect(() => {
-    if (prevOpenRef.current && !open && anchorEl && document.contains(anchorEl)) {
-      anchorEl.focus();
+    if (prevOpenRef.current && !open) {
+      restoreAnchorFocus();
     }
     prevOpenRef.current = open;
-  }, [anchorEl, open]);
+  }, [open, restoreAnchorFocus]);
+
+  useEffect(() => {
+    return () => {
+      if (openRef.current) {
+        restoreAnchorFocus();
+      }
+    };
+  }, [restoreAnchorFocus]);
 
   // Escape dismissal listener attached only while open (zero leaked listeners after close).
   useEffect(() => {
@@ -229,14 +257,14 @@ export function TimelineAudioMixerPopover({
       if (event.key === 'Escape') {
         event.preventDefault();
         event.stopPropagation();
-        onClose();
+        dismissPopover();
       }
     };
     window.addEventListener('keydown', handleKeyDown, true);
     return () => {
       window.removeEventListener('keydown', handleKeyDown, true);
     };
-  }, [open, onClose]);
+  }, [open, dismissPopover]);
 
   const relocationParity = useMemo(() => canRetireDuplicateAudioLaunchers(), []);
 
@@ -273,7 +301,7 @@ export function TimelineAudioMixerPopover({
             data-testid="timeline-mixer-close"
             aria-label="Close audio mixer"
             title="Close audio mixer"
-            onClick={onClose}
+            onClick={dismissPopover}
           >
             <CloseIcon />
           </button>

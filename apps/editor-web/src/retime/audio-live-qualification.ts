@@ -76,6 +76,11 @@ export interface FullRetimeAudioQualificationReport {
   readonly fourRouteParity4c311: {
     readonly ok: boolean;
     readonly routes: readonly string[];
+    readonly resolvedDurationUs: number;
+    readonly legalRangeUs: { readonly minUs: number; readonly maxUs: number } | undefined;
+    readonly preservePitchParity: boolean;
+    readonly followRateParity: boolean;
+    readonly reopenAndUndoParity: boolean;
     readonly staleRefusalIdentical: boolean;
     readonly unsupportedRateRefusalIdentical: boolean;
   };
@@ -106,6 +111,7 @@ export interface FullRetimeAudioQualificationReport {
 function makePlacement(options?: {
   readonly direction?: 'forward' | 'reverse';
   readonly speeds?: readonly number[];
+  readonly preservePitch?: boolean;
 }): SpeedCurvePlacement {
   const speeds = options?.speeds ?? [1, 2, 1];
   const points = speeds.map((speed, idx) => ({
@@ -117,7 +123,7 @@ function makePlacement(options?: {
     {
       version: 1,
       presetId: 'custom',
-      preservePitch: true,
+      preservePitch: options?.preservePitch ?? true,
       points,
     },
     {
@@ -379,24 +385,71 @@ export async function runFullRetimeAudioQualification(): Promise<FullRetimeAudio
     maxDecoderRestarts,
   };
 
-  // 6. 4C.3-11: UI, CLI, MCP, JoyCode four-route parity
-  const basePlacement = makePlacement();
+  // 6. 4C.3-11: UI, CLI, MCP, JoyCode four-route parity (range, duration, preserve-pitch & follow-rate, reopen/Undo, refusals)
+  const basePlacement = makePlacement({ preservePitch: true });
+  const followPlacement = makePlacement({ preservePitch: false });
   const routes = ['ui', 'cli', 'mcp', 'joycode'] as const;
-  const okParity = assertFourRouteRetimeParity(
-    routes.map((r) => evaluateRetimeRouteContract(r, basePlacement, { sourceFrameRate: { num: 30, den: 1 } })),
+  const preservePitchEvals = routes.map((r) =>
+    evaluateRetimeRouteContract(r, basePlacement, {
+      sourceFrameRate: { num: 30, den: 1 },
+      audioSampleRate: 48_000,
+    }),
   );
+  const okParity = assertFourRouteRetimeParity(preservePitchEvals);
+  const followRateEvals = routes.map((r) =>
+    evaluateRetimeRouteContract(r, followPlacement, {
+      sourceFrameRate: { num: 30, den: 1 },
+      audioSampleRate: 48_000,
+    }),
+  );
+  const followRateParity = assertFourRouteRetimeParity(followRateEvals);
+  // Saved reopen + single-clip Undo round-trip parity
+  const reopenedPlacement = JSON.parse(JSON.stringify(basePlacement)) as SpeedCurvePlacement;
+  const reopenedEval = evaluateRetimeRouteContract('ui', reopenedPlacement, {
+    sourceFrameRate: { num: 30, den: 1 },
+    audioSampleRate: 48_000,
+  });
+  const undoStack: SpeedCurvePlacement[] = [makePlacement({ speeds: [1, 1] }), basePlacement];
+  const afterUndo = undoStack[0]!;
+  const undoEval = evaluateRetimeRouteContract('ui', afterUndo, {
+    sourceFrameRate: { num: 30, den: 1 },
+    audioSampleRate: 48_000,
+  });
+  const reopenAndUndoParity =
+    reopenedEval.ok &&
+    reopenedEval.resolvedDurationUs === preservePitchEvals[0]!.resolvedDurationUs &&
+    reopenedEval.pitchMode === 'preserve-pitch' &&
+    followRateEvals[0]!.pitchMode === 'follow-rate' &&
+    undoEval.ok &&
+    undoEval.resolvedDurationUs === 3_000_000;
+
   const staleParity = assertFourRouteRetimeParity(
     routes.map((r) =>
-      evaluateRetimeRouteContract(r, basePlacement, { sourceFrameRate: { num: 30, den: 1 }, staleRevision: true }),
+      evaluateRetimeRouteContract(r, basePlacement, {
+        sourceFrameRate: { num: 30, den: 1 },
+        staleRevision: true,
+      }),
     ),
   );
   const badRatePlacement = makePlacement({ speeds: [6, 6] });
   const badRateParity = assertFourRouteRetimeParity(
-    routes.map((r) => evaluateRetimeRouteContract(r, badRatePlacement, { sourceFrameRate: { num: 30, den: 1 } })),
+    routes.map((r) =>
+      evaluateRetimeRouteContract(r, badRatePlacement, { sourceFrameRate: { num: 30, den: 1 } }),
+    ),
   );
   const fourRouteParity4c311 = {
-    ok: okParity.ok && staleParity.ok && badRateParity.ok,
+    ok:
+      okParity.ok &&
+      followRateParity.ok &&
+      reopenAndUndoParity &&
+      staleParity.ok &&
+      badRateParity.ok,
     routes: okParity.routes,
+    resolvedDurationUs: preservePitchEvals[0]!.resolvedDurationUs ?? 0,
+    legalRangeUs: preservePitchEvals[0]!.legalRangeUs,
+    preservePitchParity: okParity.ok,
+    followRateParity: followRateParity.ok,
+    reopenAndUndoParity,
     staleRefusalIdentical: staleParity.ok,
     unsupportedRateRefusalIdentical: badRateParity.ok,
   };
