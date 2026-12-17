@@ -75,6 +75,8 @@ export interface LivePauseRunRegistration {
 export interface LivePauseSessionBridge {
   /** Register or update an active run owned by the authoritative host adapter. */
   syncActiveRun(registration: LivePauseRunRegistration): void;
+  /** Report whether the floating presence orb overlay is currently hosting the floating composer. */
+  setBadgeOverlayMounted(mounted: boolean): void;
   /** End an active running attempt cleanly if it is NOT paused/pauseRequested/resuming. */
   clearIfNotPaused(runId?: string): void;
   /** Terminate any paused/active state on explicit Stop or project/session switch. */
@@ -108,6 +110,7 @@ export function createLivePauseSessionBridge(options?: {
   let lastClickSnapshot: JoyCodeClickContextSnapshot | undefined;
   let recoveryNotice: string | undefined;
   let composerDismissed = false;
+  let badgeOverlayMounted = false;
   let resumeInFlight = false;
   let cachedBinding: AgentPresenceContextualPauseBinding | undefined;
   const appendedSteeringIds = new Set<string>();
@@ -420,6 +423,7 @@ export function createLivePauseSessionBridge(options?: {
       ...(recoveryNotice === undefined ? {} : { recoveryNotice }),
       hasPendingApproval: activeReg.hasPendingApproval,
       dismissed: composerDismissed,
+      badgeOverlayMounted,
       onDismissChange: handleDismissChange,
       draftStore: activeReg.draftStore,
       draftScopeKey: activeReg.draftScopeKey,
@@ -503,6 +507,12 @@ export function createLivePauseSessionBridge(options?: {
         readAuthoritySnapshot: () => readAuthority(activeReg ?? registration),
         now,
       });
+      emit();
+    },
+
+    setBadgeOverlayMounted(mounted: boolean): void {
+      if (badgeOverlayMounted === mounted) return;
+      badgeOverlayMounted = mounted;
       emit();
     },
 

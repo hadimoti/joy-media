@@ -49,6 +49,8 @@ export interface AgentPresenceContextualPauseBinding {
   readonly recoveryNotice?: string | undefined;
   readonly hasPendingApproval?: boolean | undefined;
   readonly dismissed?: boolean | undefined;
+  /** True when the floating presence badge overlay is currently visible and hosting the floating composer. */
+  readonly badgeOverlayMounted?: boolean | undefined;
   readonly onDismissChange?: ((dismissed: boolean) => void) | undefined;
   readonly draftStore: JoyComposerDraftStore;
   readonly draftScopeKey: string;
@@ -683,6 +685,20 @@ export function AgentPresenceOverlay({
   ]);
 
   useEffect(() => () => cancelAsyncWork(), [cancelAsyncWork]);
+
+  const badgeOverlayActive =
+    renderState.visible &&
+    state.status !== 'idle' &&
+    state.runId !== undefined &&
+    contextualPause !== undefined &&
+    renderState.position !== undefined;
+
+  useEffect(() => {
+    livePauseBridge.setBadgeOverlayMounted(badgeOverlayActive);
+    return () => {
+      livePauseBridge.setBadgeOverlayMounted(false);
+    };
+  }, [badgeOverlayActive, livePauseBridge]);
 
   if (!renderState.visible || state.status === 'idle' || state.runId === undefined) {
     return null;

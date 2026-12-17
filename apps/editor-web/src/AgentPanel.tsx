@@ -4757,7 +4757,7 @@ export function AgentPanel({
     updateThreadStatus(threadId, 'planning');
   }
 
-  function submitPrompt(prompt: string) {
+  function submitPrompt(prompt: string, options?: { readonly skipUserMessage?: boolean }) {
     let body = prompt.trim().slice(0, MAX_COMPOSER_PROMPT_CHARS);
     if (
       body.length === 0 ||
@@ -4765,6 +4765,7 @@ export function AgentPanel({
       !canStartJoyAgentSurfaceRun(activeModelRunIdRef.current)
     )
       return;
+    lastSubmittedPromptRef.current = body;
     const threadId = activeThread.id;
     // Direct slash-command execution (6C-06 / 6D-03) routes Studio Tools & local actions cleanly.
     const slashMatch = /^\/(brief|recipe|look|qc|compact)(?:\s+(.*))?$/iu.exec(body);
@@ -4875,7 +4876,9 @@ export function AgentPanel({
       return;
     }
     setDraft('');
-    appendMessage(threadId, 'user', body);
+    if (options?.skipUserMessage !== true) {
+      appendMessage(threadId, 'user', body);
+    }
     if (pending !== undefined) {
       appendMessage(
         threadId,
@@ -7964,6 +7967,9 @@ export function AgentPanel({
   playheadUsRef.current = playheadUs;
   const selectedClipIdsRef = useRef(selectedClipIds);
   selectedClipIdsRef.current = selectedClipIds;
+  const lastSubmittedPromptRef = useRef<string | undefined>(undefined);
+  const hasApprovalCardsRef = useRef(hasApprovalCards);
+  hasApprovalCardsRef.current = hasApprovalCards;
   const submitPromptRef = useRef(submitPrompt);
   submitPromptRef.current = submitPrompt;
 
@@ -8096,7 +8102,16 @@ export function AgentPanel({
         onResumeContinuation: (steering) => {
           if (steering.trim().length > 0) {
             queueMicrotask(() => submitPromptRef.current(steering));
+            return;
           }
+          const pausedPrompt = lastSubmittedPromptRef.current;
+          if (!hasApprovalCardsRef.current && pausedPrompt !== undefined && pausedPrompt.length > 0) {
+            queueMicrotask(() =>
+              submitPromptRef.current(pausedPrompt, { skipUserMessage: true }),
+            );
+            return;
+          }
+          agentPresenceStore?.clear();
         },
         onOpenModelPicker: () => setModelPickerOpen((open) => !open),
       });
@@ -9407,6 +9422,7 @@ export function AgentPanel({
                     dismissed={effectiveContextualPause.dismissed}
                     onDismissChange={effectiveContextualPause.onDismissChange}
                     presentation="stationary-turn"
+                    renderFloatingComposer={effectiveContextualPause.badgeOverlayMounted !== true}
                     draftStore={effectiveContextualPause.draftStore}
                     draftScopeKey={effectiveContextualPause.draftScopeKey}
                     providerId={effectiveContextualPause.providerId}

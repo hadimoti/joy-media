@@ -204,7 +204,7 @@ export function JoyComposer({
 
   const submitCurrent = (): void => {
     const trimmed = value.trim();
-    if (!canSend || trimmed.length === 0) return;
+    if (!canSend || (variant !== 'floating' && trimmed.length === 0)) return;
     onSubmit(trimmed);
     const el = inputRef.current;
     if (el !== null) {

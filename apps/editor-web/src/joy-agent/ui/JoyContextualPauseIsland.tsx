@@ -40,6 +40,8 @@ export interface JoyContextualPauseIslandProps {
   readonly onDismissChange?: ((dismissed: boolean) => void) | undefined;
   /** Visual presentation: badge-adjacent floating island vs stationary live-turn control. */
   readonly presentation?: 'badge-island' | 'stationary-turn' | undefined;
+  /** Whether this host renders the floating steering composer on pause. Defaults to true for badge-island and false for stationary-turn so no duplicate composer appears inside the chat log. */
+  readonly renderFloatingComposer?: boolean | undefined;
   /** Badge anchor geometry in its own document coordinate space. */
   readonly badgeBox?: AnchorBox | null | undefined;
   readonly parentFallbackBox?: AnchorBox | null | undefined;
@@ -153,6 +155,7 @@ export function JoyContextualPauseIsland({
   dismissed: controlledDismissed,
   onDismissChange,
   presentation = 'badge-island',
+  renderFloatingComposer,
   badgeBox,
   parentFallbackBox,
   liveTurnFallbackBox,
@@ -198,20 +201,23 @@ export function JoyContextualPauseIsland({
     }
   }, [dismissed, draft, draftScopeKey, draftStore]);
 
+  const allowFloatingComposer = renderFloatingComposer ?? true;
+
   // Open composer & move focus ONLY when authoritative host transitions into `paused`.
   useEffect(() => {
     const prev = prevStatusRef.current;
     prevStatusRef.current = pauseStatus;
-    if (pauseStatus === 'paused' && prev !== 'paused') {
+    if (allowFloatingComposer && pauseStatus === 'paused' && prev !== 'paused') {
       setUncontrolledDismissed(false);
       onDismissChange?.(false);
       queueMicrotask(() => {
         floatingTextareaRef.current?.focus({ preventScroll: true });
       });
     }
-  }, [onDismissChange, pauseStatus]);
+  }, [allowFloatingComposer, onDismissChange, pauseStatus]);
 
   const showFloatingShell =
+    allowFloatingComposer &&
     (pauseStatus === 'paused' || pauseStatus === 'resuming' || pauseStatus === 'resuming_unknown') &&
     !dismissed;
 
