@@ -478,7 +478,7 @@ function ProviderRouteAccordion({
             {signInExpired && <p role="status">{SETTINGS_PROVIDER_SIGN_IN.signInExpiredLine}</p>}
             <button
               type="button"
-              className="button-secondary"
+              className="button-secondary button-sm joy-provider-sign-in-btn"
               disabled={signInDisabled || saving}
               onClick={onSignIn}
             >

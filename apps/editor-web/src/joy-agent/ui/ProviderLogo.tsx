@@ -1,8 +1,8 @@
 /**
  * Brand AI provider logo system for JOY Code & JOY Agent Settings (`6C-03`).
  * - Renders formatted 64x64 transparent PNG brand marks (`/assets/ai-icons/*.png`) for
- *   OpenAI/ChatGPT, Claude, Gemini, Kimi, Kling, MiniMax, OpenRouter, and Runway.
- * - Falls back to crisp monochrome `currentColor` SVGs for DeepSeek, xAI/Grok, and
+ *   OpenAI/ChatGPT, Claude, Gemini, Kimi, Kling, MiniMax, OpenRouter, Runway, and xAI/Grok.
+ * - Falls back to crisp monochrome `currentColor` SVGs for DeepSeek and
  *   custom/local (`joy-custom`) endpoints.
  */
 
@@ -28,6 +28,7 @@ const PROVIDER_LOGO_ASSETS: Partial<Record<ProviderLogoKind, string>> = {
   minimax: '/assets/ai-icons/minimax.png',
   openrouter: '/assets/ai-icons/openrouter.png',
   runway: '/assets/ai-icons/runway.png',
+  xai: '/assets/ai-icons/xai.png',
 };
 
 export function resolveProviderLogoKind(

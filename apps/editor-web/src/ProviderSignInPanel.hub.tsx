@@ -566,7 +566,7 @@ export function ConnectionsHubView({
       </button>
 
       {hubOpen && (
-        <div className="joy-accordion-content joy-connections-hub">
+        <div className="joy-accordion-content joy-connections-hub" dir="ltr">
           <div className="joy-connections-hub-header">
             <p className="joy-settings-hint-muted">
               Manage API keys (BYOK), OAuth/CLI sessions, local endpoints, transfer controls, and

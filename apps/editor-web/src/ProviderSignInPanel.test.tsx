@@ -114,7 +114,7 @@ describe('ProviderSignInPanel', () => {
     global.window = undefined;
     const markup = renderToStaticMarkup(<ProviderSignInPanel onSignedIn={() => undefined} />);
     expect(markup).toContain('Connections Hub');
-    expect(markup).toContain('Local loopback model runtime');
+    expect(markup).toContain('1 endpoint');
     expect(markup).not.toContain('Toggle ChatGPT connection routes');
     expect(markup).not.toContain('Toggle Kimi connection routes');
 
@@ -127,6 +127,12 @@ describe('ProviderSignInPanel', () => {
     await act(async () => {
       root?.render(<ProviderSignInPanel onSignedIn={() => undefined} />);
     });
+    const hubTrigger = container.querySelector<HTMLButtonElement>(
+      '.joy-connections-hub-accordion > .joy-accordion-trigger',
+    );
+    expect(hubTrigger).not.toBeNull();
+    await act(async () => hubTrigger?.click());
+    expect(container.textContent).toContain('Local loopback model runtime');
     const localFilterBtn = [
       ...container.querySelectorAll<HTMLButtonElement>('.joy-connections-category-filters button'),
     ].find((b) => b.textContent?.trim() === 'Local endpoints');
@@ -157,7 +163,11 @@ describe('ProviderSignInPanel', () => {
     global.window = { joyDesktop: {} };
     await mount();
 
-    const triggers = [...container.querySelectorAll<HTMLButtonElement>('.joy-accordion-trigger')];
+    const triggers = [
+      ...container.querySelectorAll<HTMLButtonElement>(
+        '.joy-accordion-trigger[aria-controls^="joy-provider-routes-"]',
+      ),
+    ];
     expect(triggers).toHaveLength(3);
 
     for (const trigger of triggers) await act(async () => trigger.click());
@@ -689,6 +699,12 @@ describe('ProviderSignInPanel', () => {
       );
     });
 
+    const hubTrigger = container.querySelector<HTMLButtonElement>(
+      '.joy-connections-hub-accordion > .joy-accordion-trigger',
+    );
+    expect(hubTrigger).not.toBeNull();
+    await act(async () => hubTrigger?.click());
+
     const hub = container.querySelector<HTMLElement>('.joy-connections-hub');
     expect(hub).not.toBeNull();
     expect(hub?.getAttribute('dir')).toBe('ltr');
@@ -825,6 +841,12 @@ describe('ProviderSignInPanel', () => {
       await Promise.resolve();
     });
 
+    const desktopHubTrigger = container.querySelector<HTMLButtonElement>(
+      '.joy-connections-hub-accordion > .joy-accordion-trigger',
+    );
+    expect(desktopHubTrigger).not.toBeNull();
+    await act(async () => desktopHubTrigger?.click());
+
     const desktopHub = container.querySelector<HTMLElement>('.joy-connections-hub');
     expect(desktopHub).not.toBeNull();
     expect(desktopHub?.getAttribute('dir')).toBe('ltr');
@@ -874,6 +896,12 @@ describe('ProviderSignInPanel', () => {
       );
       await Promise.resolve();
     });
+
+    const webHubTrigger = container.querySelector<HTMLButtonElement>(
+      '.joy-connections-hub-accordion > .joy-accordion-trigger',
+    );
+    expect(webHubTrigger).not.toBeNull();
+    await act(async () => webHubTrigger?.click());
 
     const webHub = container.querySelector<HTMLElement>('.joy-connections-hub');
     expect(webHub).not.toBeNull();

@@ -753,9 +753,20 @@
   grid-row: 1;
 }
 
-.joy-provider-route > button.button-primary {
+.joy-provider-route > button.button-primary,
+.joy-provider-route > button.button-secondary,
+.joy-provider-route > button.joy-provider-sign-in-btn {
   grid-column: 2;
   grid-row: 1;
+  justify-self: end;
+  width: auto;
+  white-space: nowrap;
+}
+
+.joy-provider-key-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
 }
 
 .joy-provider-route + .joy-provider-route {
