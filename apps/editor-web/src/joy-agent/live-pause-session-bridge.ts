@@ -571,6 +571,21 @@ const STORE_BRIDGES = new WeakMap<AgentPresenceStore, LivePauseSessionBridge>();
  * `AgentPresenceStore` instance (zero cross-test pollution, zero `App.tsx` imports).
  */
 export function getLivePauseBridgeForStore(store: AgentPresenceStore): LivePauseSessionBridge {
+  if (typeof window !== 'undefined') {
+    const win = window as unknown as {
+      __joyCodeLiveQualification?: {
+        runPackagedMatrix: () => Promise<unknown>;
+      };
+    };
+    if (win.__joyCodeLiveQualification === undefined) {
+      win.__joyCodeLiveQualification = {
+        runPackagedMatrix: () =>
+          import('./c124-live-joycode-qualification.js').then((mod) =>
+            mod.runPackagedJoyCodeQualificationMatrix(),
+          ),
+      };
+    }
+  }
   let existing = STORE_BRIDGES.get(store);
   if (existing === undefined) {
     existing = createLivePauseSessionBridge();

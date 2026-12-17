@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { SpeedSection } from '../InspectorPanel.js';
 import { SpeedTimeAccordion, type SpeedTimeAccordionValue } from './SpeedTimeAccordion.js';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -89,5 +90,37 @@ describe('4C.4-01..08 SpeedTimeAccordion UI, single-row point triplet, legal ran
     expect(css).toContain('grid-template-columns: repeat(3, minmax(0, 1fr))');
     expect(css).toContain('background: var(--joy-bg-input, #000000)');
     expect(css).toContain(':focus-visible:not([data-joy-pointer-focus])');
+  });
+
+  it('mounts live inside InspectorPanel SpeedSection without raw microseconds and switches to curve mode cleanly', async () => {
+    container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+
+    const onChange = vi.fn();
+    await act(async () => {
+      root!.render(
+        <SpeedSection
+          open={true}
+          onToggle={() => undefined}
+          clipId="clip-live-4c4"
+          speed={{ rate: 1, durationUs: 4_000_000, supportsReverse: true }}
+          onChange={onChange}
+        />,
+      );
+    });
+
+    const accordion = container.querySelector('[data-testid="inspector-speed-time-accordion"]');
+    expect(accordion).not.toBeNull();
+    expect(accordion!.textContent).not.toMatch(/\b\d{6,}\s*(?:us|µs)?\b/i);
+
+    const curveTab = [...accordion!.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(
+      (btn) => btn.textContent === 'Curve',
+    );
+    expect(curveTab).toBeDefined();
+    await act(async () => curveTab!.click());
+
+    expect(container.querySelector('[data-testid="speed-curve-editor-surface"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="speed-point-triplet"]')).not.toBeNull();
   });
 });

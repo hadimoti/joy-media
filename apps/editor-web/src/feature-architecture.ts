@@ -2,7 +2,15 @@ import type { TimelineElementKind } from './timeline-element-kind.js';
 
 export type CreateToolId = 'media' | 'text' | 'captions' | 'audio' | 'templates';
 export type CanonicalCreateToolId = 'media' | 'templates' | 'text' | 'voices';
-export type EnhanceToolId = 'motion' | 'transitions' | 'effects' | 'filters' | 'color' | 'adjust';
+export type EnhanceToolId =
+  | 'motion'
+  | 'transitions'
+  | 'effects'
+  | 'filters'
+  | 'color'
+  | 'adjust'
+  | 'looks';
+export type CanonicalEnhanceToolId = 'effects' | 'transitions' | 'motion' | 'looks' | 'audio';
 export type FeatureToolId = CreateToolId | CanonicalCreateToolId | EnhanceToolId;
 export type FeatureHubId = 'create' | 'enhance';
 
@@ -53,6 +61,69 @@ export const CANONICAL_CREATE_TOOLS: readonly CanonicalCreateToolDefinition[] = 
 
 export function isCanonicalCreateToolId(value: string): value is CanonicalCreateToolId {
   return value === 'media' || value === 'templates' || value === 'text' || value === 'voices';
+}
+
+/**
+ * Canonical 2B/2C five-tool Enhance hub map (`Effects`, `Transitions`, `Animate`, `Looks`, `Audio`).
+ * Retires legacy split `Filters`/`Adjust` tabs into unified `Effects` while keeping `FEATURE_HUBS`
+ * readable for legacy route/command resolution.
+ */
+export const CANONICAL_ENHANCE_TOOLS: readonly FeatureToolDefinition[] = Object.freeze([
+  {
+    id: 'effects',
+    label: 'Effects',
+    shortLabel: 'Effects',
+    timelineKinds: ['effect', 'filter', 'adjust'],
+    timelineBehavior: 'property-or-layer',
+  },
+  {
+    id: 'transitions',
+    label: 'Transitions',
+    shortLabel: 'Transition',
+    timelineKinds: ['transition'],
+    timelineBehavior: 'junction',
+  },
+  {
+    id: 'motion',
+    label: 'Animate / Motion',
+    shortLabel: 'Animate',
+    timelineKinds: ['motion'],
+    timelineBehavior: 'property-or-layer',
+  },
+  {
+    id: 'looks',
+    label: 'Looks',
+    shortLabel: 'Looks',
+    timelineKinds: ['filter'],
+    timelineBehavior: 'property-or-layer',
+  },
+  {
+    id: 'audio',
+    label: 'Audio',
+    shortLabel: 'Audio',
+    timelineKinds: ['audio'],
+    timelineBehavior: 'property-or-layer',
+  },
+]);
+
+export function normalizeEnhanceToolId(value: string): CanonicalEnhanceToolId {
+  switch (value) {
+    case 'effects':
+    case 'filters':
+    case 'adjust':
+      return 'effects';
+    case 'transitions':
+      return 'transitions';
+    case 'motion':
+      return 'motion';
+    case 'looks':
+    case 'color':
+      return 'looks';
+    case 'audio':
+      return 'audio';
+    default:
+      return 'effects';
+  }
 }
 
 export interface FeatureToolDefinition {

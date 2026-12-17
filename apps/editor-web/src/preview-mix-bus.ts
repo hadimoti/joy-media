@@ -16,12 +16,28 @@ const mixBusToTap = new WeakMap<
   { readonly binding: LinkedMeterTapBinding; autoIndex: number }
 >();
 
+function enforceExplicitStereoDiscrete(node: AudioNode): void {
+  const mutable = node as unknown as {
+    channelCount?: number;
+    channelCountMode?: ChannelCountMode;
+    channelInterpretation?: ChannelInterpretation;
+  };
+  try {
+    if ('channelCount' in mutable) mutable.channelCount = 2;
+    if ('channelCountMode' in mutable) mutable.channelCountMode = 'explicit';
+    if ('channelInterpretation' in mutable) mutable.channelInterpretation = 'discrete';
+  } catch {
+    /* ignore readonly/mock audio nodes */
+  }
+}
+
 /** The unity post-mix input; the caller owns any injected downstream node and its output. */
 export function createPreviewMixBus(
   context: AudioContext,
   output: AudioNode = context.destination,
 ): GainNode {
   const input = context.createGain();
+  enforceExplicitStereoDiscrete(input);
   input.connect(output);
   const linked = outputNodeToTap.get(output);
   if (linked !== undefined) {
@@ -119,7 +135,9 @@ export function createPreviewStereoMeteredOutput(
 ): PreviewStereoMeterTap {
   const fftSize = options?.fftSize ?? 2048;
   const output = context.createGain();
+  enforceExplicitStereoDiscrete(output);
   const splitter = context.createChannelSplitter(2);
+  enforceExplicitStereoDiscrete(splitter);
   const leftAnalyser = context.createAnalyser();
   const rightAnalyser = context.createAnalyser();
   leftAnalyser.fftSize = fftSize;
@@ -286,27 +304,28 @@ export function createPreviewStereoMeteredOutput(
         return tap.sample({ available: false });
       }
       const sr = context.sampleRate || 48_000;
-      const frames = Math.max(2048, Math.round((sr * (options.durationMs ?? 120)) / 1000));
+      const durationMs = options.durationMs ?? 120;
+      const frames = Math.max(4096, Math.round((sr * durationMs) / 1000));
       const chCount = options.channelCount ?? (options.right === undefined ? 1 : 2);
-      const buf = context.createBuffer(chCount, frames, sr);
+      const buf = context.createBuffer(2, frames, sr);
       const leftIn = options.left;
       const leftDest = buf.getChannelData(0);
+      const rightIn = chCount === 1 ? leftIn : (options.right ?? leftIn);
+      const rightDest = buf.getChannelData(1);
       for (let i = 0; i < frames; i++) {
         leftDest[i] = leftIn[i % Math.max(1, leftIn.length)] ?? 0;
+        rightDest[i] = rightIn[i % Math.max(1, rightIn.length)] ?? 0;
       }
-      if (chCount === 2) {
-        const rightIn = options.right ?? leftIn;
-        const rightDest = buf.getChannelData(1);
-        for (let i = 0; i < frames; i++) {
-          rightDest[i] = rightIn[i % Math.max(1, rightIn.length)] ?? 0;
-        }
-      }
+      // Drain stale analyser window before playing next signal so prior L/R peaks never bleed.
+      meter.reset();
       const src = context.createBufferSource();
       src.buffer = buf;
+      enforceExplicitStereoDiscrete(src);
       const targetBus = activeMixBus ?? output;
       connectPreviewMixSource(src, targetBus, options.kind ?? 'separate-lane');
       src.start();
-      await new Promise((resolve) => setTimeout(resolve, Math.min(80, Math.max(30, (options.durationMs ?? 120) / 2))));
+      const sampleWaitMs = Math.min(90, Math.max(55, Math.round(durationMs * 0.6)));
+      await new Promise((resolve) => setTimeout(resolve, sampleWaitMs));
       const snapshot = tap.sample({ channelCount: chCount });
       try {
         src.stop();
@@ -318,6 +337,9 @@ export function createPreviewStereoMeteredOutput(
       } catch {
         /* already disconnected */
       }
+      // Wait longer than one 2048-sample analyser window (~43ms @ 48kHz) so stopped tone flushes out.
+      await new Promise((resolve) => setTimeout(resolve, 65));
+      tap.sample({ channelCount: 2 });
       return snapshot;
     },
     pushBlock: (

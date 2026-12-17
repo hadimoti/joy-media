@@ -308,6 +308,7 @@ export function EffectsPanel({
                   isFavorite={favorites.has(desc.id)}
                   canApply={canApplyEffects}
                   linked={linkedId === desc.id}
+                  hideCornerActions={unified}
                   onAdd={() => {
                     if (handleAdd(desc.id)) {
                       onOpenInspectorEffect?.(desc.id);
@@ -344,6 +345,7 @@ function EffectCard({
   isFavorite,
   canApply,
   linked,
+  hideCornerActions = false,
   onAdd,
   onToggleFavorite,
 }: {
@@ -351,6 +353,7 @@ function EffectCard({
   readonly isFavorite: boolean;
   readonly canApply: boolean;
   readonly linked: boolean;
+  readonly hideCornerActions?: boolean;
   readonly onAdd: () => void;
   readonly onToggleFavorite: () => void;
 }) {
@@ -371,6 +374,7 @@ function EffectCard({
       onToggleFavorite={onToggleFavorite}
       onAdd={onAdd}
       addAriaLabel={`Add ${descriptor.label}`}
+      hideActions={hideCornerActions}
       disabled={!canApply}
       {...(unavailableReason === undefined ? {} : { disabledTitle: unavailableReason })}
       active={false}
@@ -379,6 +383,7 @@ function EffectCard({
       title={`${descriptor.label}${descriptor.description ? ` — ${descriptor.description}` : ''} (Cost: ${descriptor.cost}). Drag onto a timeline clip or the Monitor.${unavailableReason === undefined ? '' : ` ${unavailableReason}`}`}
       {...(unavailableReason === undefined ? {} : { ariaDescribedBy: unavailableReasonId })}
       ariaKeyShortcuts="Enter Space"
+      {...(hideCornerActions && canApply ? { onClick: onAdd } : {})}
       onPointerDown={(event) => {
         beginEditorPointerDrag(event.nativeEvent, event.currentTarget, {
           kind: 'effect',

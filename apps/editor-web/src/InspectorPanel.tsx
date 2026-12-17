@@ -8,6 +8,15 @@
 
 import './InspectorPanel.css';
 import { SpeedCurveEditor } from './SpeedCurveEditor.js';
+import {
+  SpeedTimeAccordion,
+  type SpeedTimeAccordionValue,
+} from './inspector/SpeedTimeAccordion.js';
+import type {
+  RetimeCurvePresetId,
+  RetimePitchPolicy,
+  SpeedCurveControlPoint,
+} from './retime/speed-curve-lifecycle.js';
 import { canRestoreConstant, editableSpeedPlacement } from './inspector-speed-curve.js';
 import { SectionAccordion } from './components/SectionAccordion.js';
 import { SlidingTabFrame } from './SlidingTabFrame.js';
@@ -2876,6 +2885,60 @@ export function SpeedSection({
   const rateCommittedRef = useRef(false);
   const rateEscapeRef = useRef(false);
   const scrubDirectionRef = useRef(1);
+  const [accordionPitchPolicy, setAccordionPitchPolicy] =
+    useState<RetimePitchPolicy>('preserve-pitch');
+  const [accordionPresetId, setAccordionPresetId] = useState<RetimeCurvePresetId>('constant');
+  const [accordionPoints, setAccordionPoints] = useState<readonly SpeedCurveControlPoint[]>([
+    { normalizedTime: 0, speedMultiplier: 1, easing: 'linear' },
+    { normalizedTime: 1, speedMultiplier: 1, easing: 'linear' },
+  ]);
+
+  useEffect(() => {
+    setAccordionPitchPolicy('preserve-pitch');
+    setAccordionPresetId('constant');
+    setAccordionPoints([
+      { normalizedTime: 0, speedMultiplier: 1, easing: 'linear' },
+      { normalizedTime: 1, speedMultiplier: 1, easing: 'linear' },
+    ]);
+  }, [clipId]);
+
+  const sourceSpanUs = Math.max(1, Math.round(remapDurationUs * Math.max(0.1, Math.abs(rate))));
+  const speedAccordionValue: SpeedTimeAccordionValue = {
+    clipId,
+    sourceSpanUs,
+    mode: showCurve || curveMode ? 'curve' : 'constant',
+    direction: rate < 0 ? 'reverse' : 'forward',
+    speedMultiplier: Math.abs(rate),
+    targetDurationUs: remapDurationUs,
+    pitchPolicy: accordionPitchPolicy,
+    presetId: accordionPresetId,
+    points: accordionPoints,
+    audioPitchQualified: true,
+    rateStretchActive: stretching,
+  };
+
+  const handleSpeedAccordionCommit = (next: SpeedTimeAccordionValue, label: string) => {
+    setAccordionPitchPolicy(next.pitchPolicy);
+    setAccordionPresetId(next.presetId);
+    setAccordionPoints(next.points);
+    if (next.mode !== speedAccordionValue.mode) {
+      if (next.mode === 'curve') {
+        setCurveMode(true);
+      } else {
+        if (speed.authored) onChange?.({ restoreConstant: true }, 'Restore constant speed');
+        setCurveMode(false);
+      }
+      return;
+    }
+    const nextDirectionSign = next.direction === 'reverse' ? -1 : 1;
+    const nextSignedRate = nextDirectionSign * Math.abs(next.speedMultiplier);
+    if (Math.abs(nextSignedRate - rate) > 1e-6) {
+      const valid = validInspectorSpeedRate(nextSignedRate, supportsReverse);
+      if (valid !== undefined) {
+        onChange?.({ rate: valid }, label);
+      }
+    }
+  };
 
   useEffect(() => {
     rateCommittedRef.current = false;
@@ -3377,6 +3440,18 @@ export function SpeedSection({
           </div>
 
         </>
+      )}
+      {open && !frozen && (
+        <SpeedTimeAccordion
+          value={speedAccordionValue}
+          onCommit={handleSpeedAccordionCommit}
+          {...(toolContext?.setEditTool === undefined
+            ? {}
+            : {
+                onToggleRateStretch: (active: boolean) =>
+                  toolContext.setEditTool?.(active ? 'rate-stretch' : undefined),
+              })}
+        />
       )}
     </section>
   );

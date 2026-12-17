@@ -506,9 +506,18 @@ import {
 } from './owned-library-import.js';
 import { AudioPanel, type AudioEnhanceScopeOption } from './AudioPanel.js';
 import { EffectsPanel } from './EffectsPanel.js';
-import { FiltersPanel } from './FiltersPanel.js';
 import { ColorPanel } from './ColorPanel.js';
+import type { LookGradeAssignment, LookTargetScope } from './look-lut-controller.js';
 import { TransitionsPanel } from './TransitionsPanel.js';
+
+const LazyLooksPanel = lazy(() =>
+  import('./LooksPanel.js').then((module) => ({ default: module.LooksPanel })),
+);
+const LazyAudioEnhancementPanel = lazy(() =>
+  import('./AudioEnhancementPanel.js').then((module) => ({
+    default: module.AudioEnhancementPanel,
+  })),
+);
 import {
   clearImageMatte,
   readClipMediaKindMap,
@@ -778,6 +787,7 @@ import {
   ImageIcon,
   PngMaskIcon,
   RedoIcon,
+  SettingsGearIcon,
   UndoIcon,
   VerticalViewIcon,
   WideViewIcon,
@@ -896,7 +906,7 @@ const LazyAgentPresenceOverlay = lazy(() =>
   })),
 );
 import { AgentPreviewProvider, useAgentPreviewSnapshot } from './agent-preview-store.js';
-import type { FeatureToolId } from './feature-architecture.js';
+import { normalizeEnhanceToolId, type FeatureToolId } from './feature-architecture.js';
 import {
   captureDestinationRequest,
   destinationEntryForTarget,
@@ -906,7 +916,6 @@ import {
   type DestinationRequest,
 } from './destination-routing.js';
 import { TimelineSurfaceAnchors } from './timeline-surface-anchors.js';
-import { AdjustmentLayersPanel } from './AdjustmentLayersPanel.js';
 import {
   isAdjustmentTargetKind,
   isControlTimelineElement,
@@ -12297,6 +12306,15 @@ function EditorWorkspace({
             void document.exitFullscreen();
           }
           break;
+        case 'view.keyboardShortcuts':
+          toggleKeyboardShortcuts();
+          break;
+        case 'window.focusNextPanel':
+          cyclePanelFocus(false);
+          break;
+        case 'window.resetWorkspace':
+          resetWorkspace();
+          break;
         case 'window.minimize':
           void minimizeDesktopWindow();
           break;
@@ -12330,7 +12348,10 @@ function EditorWorkspace({
       runSelectedClipAction,
       session,
       toggleFollowAgentTarget,
+      toggleKeyboardShortcuts,
       toggleSnapping,
+      cyclePanelFocus,
+      resetWorkspace,
       undo,
       showAgentTarget,
     ],
@@ -12460,7 +12481,8 @@ function EditorWorkspace({
         return (
           <FeatureHub
             hub="enhance"
-            activeTool={context.enhanceTool}
+            canonicalEnhance
+            activeTool={normalizeEnhanceToolId(context.enhanceTool)}
             onToolChange={context.onEnhanceToolChange}
           >
             {content}
@@ -13557,7 +13579,74 @@ function EditorWorkspace({
         />,
       );
     }
-    if (effectivePanelId === 'effects') {
+    if (enhanceHub && effectivePanelId === 'audio') {
+      const rootAudioComp =
+        context.timelineProject.compositions[context.timelineProject.rootCompositionId];
+      const selectedSet = new Set(state.selectedIds);
+      const audioCandidates = (rootAudioComp?.tracks ?? []).flatMap((track) =>
+        track.clips.map((clip) => ({
+          clipId: clip.id,
+          label:
+            clip.kind === 'video'
+              ? (visualProject.assets[clip.assetId]?.displayName ?? clip.id)
+              : clip.id,
+          selected: selectedSet.has(clip.id),
+          isDialogue: track.family === 'audio' || clip.kind === 'video',
+          hasAudio: track.family === 'audio' || clip.kind === 'video',
+          trackLocked: (track as { readonly locked?: boolean }).locked === true,
+        })),
+      );
+      return withFeatureHub(
+        <Suspense fallback={null}>
+          <LazyAudioEnhancementPanel
+            clips={audioCandidates}
+            localWorkerReady={false}
+            onApplyBrowserDsp={(presetId, eligibleClipIds) => {
+              if (eligibleClipIds.length === 0) return;
+              const effectKinds = [
+                {
+                  kind: 'eq' as const,
+                  bands: [
+                    { frequency: 120, gain: -2, q: 0.7, type: 'highpass' as const },
+                    { frequency: 3_000, gain: 2, q: 0.8, type: 'peaking' as const },
+                  ],
+                },
+                { kind: 'limiter' as const, ceiling: -1, releaseUs: 80_000 },
+              ];
+              const nextEffects = [
+                ...context.audioState.effects,
+                ...eligibleClipIds.flatMap((clipId) =>
+                  effectKinds.map((effect, index) => ({
+                    id: `enhance-dsp-${presetId}-${clipId}-${index}`,
+                    targetId: clipId,
+                    effect,
+                  })),
+                ),
+              ];
+              context.setAudioState(
+                { ...context.audioState, effects: nextEffects },
+                `Apply ${presetId} (Browser DSP)`,
+              );
+              context.showToast(
+                `Applied ${presetId} to ${eligibleClipIds.length} clip${eligibleClipIds.length === 1 ? '' : 's'}.`,
+                'success',
+              );
+            }}
+            onStartLocalAiJob={(presetId) => {
+              context.showToast(
+                `${presetId} requires local AI runtime setup in Settings.`,
+                'info',
+              );
+            }}
+            onOpenRuntimeSettings={() => openUnifiedSettings('header-settings')}
+          />
+        </Suspense>,
+      );
+    }
+    if (
+      effectivePanelId === 'effects' ||
+      (enhanceHub && (effectivePanelId === 'filters' || effectivePanelId === 'adjust'))
+    ) {
       const objectId = resolveObjectIdForSelection(visualProject, state.selectedIds);
       const canApplyEffects =
         objectId !== undefined &&
@@ -13625,46 +13714,28 @@ function EditorWorkspace({
         />,
       );
     }
-    if (effectivePanelId === 'filters')
+    if (effectivePanelId === 'looks' || (enhanceHub && effectivePanelId === 'color')) {
+      const targetClipId = selectedTimelineVideo?.clip.id;
+      const targetClipLabel =
+        selectedTimelineVideo === undefined
+          ? undefined
+          : (visualProject.assets[selectedTimelineVideo.clip.assetId]?.displayName ??
+            selectedTimelineVideo.clip.id);
       return withFeatureHub(
-        <FiltersPanel
-          canCreate={treatmentTarget?.clip !== undefined}
-          {...(treatmentTarget?.clip === undefined
-            ? {}
-            : {
-                targetLabel:
-                  treatmentTarget.clip.kind === 'video'
-                    ? (visualProject.assets[treatmentTarget.clip.assetId]?.displayName ??
-                      treatmentTarget.clip.id)
-                    : treatmentTarget.clip.id,
-                onCreateFilterLayer: () =>
-                  context.addTreatmentLayer('filter', treatmentTarget.clip!.id),
-              })}
-          onAddFilter={(effectId, params) => {
-            if (treatmentTarget?.clip === undefined) return;
-            context.addTreatmentLayer('filter', treatmentTarget.clip.id, { effectId, params });
+        <EnhanceLooksHost
+          revisionId={context.session.projectRevisionId}
+          {...(targetClipId === undefined ? {} : { selectedClipId: targetClipId })}
+          {...(targetClipLabel === undefined ? {} : { selectedClipLabel: targetClipLabel })}
+          onApplied={(assignment) => {
+            context.showToast(
+              `Applied look ${assignment.lookId} to ${assignment.targetScope === 'clip' ? 'clip' : 'Output'}.`,
+              'success',
+            );
           }}
+          onOpenColorInspector={() => context.activatePanel('inspector')}
         />,
       );
-    if (effectivePanelId === 'adjust')
-      return withFeatureHub(
-        <AdjustmentLayersPanel
-          canCreate={treatmentTarget?.clip !== undefined}
-          {...(treatmentTarget?.clip === undefined
-            ? {}
-            : {
-                targetLabel:
-                  treatmentTarget.clip.kind === 'video'
-                    ? (visualProject.assets[treatmentTarget.clip.assetId]?.displayName ??
-                      treatmentTarget.clip.id)
-                    : treatmentTarget.clip.id,
-              })}
-          onCreate={() => {
-            if (treatmentTarget?.clip !== undefined)
-              context.addTreatmentLayer('adjust', treatmentTarget.clip.id);
-          }}
-        />,
-      );
+    }
     if (effectivePanelId === 'color')
       return withFeatureHub(
         <ColorPanel
@@ -15665,15 +15736,6 @@ function EditorWorkspace({
               <button
                 type="button"
                 className="icon-button"
-                aria-label="Focus next panel"
-                title="Focus next panel (F6; Shift+F6 for previous)"
-                onClick={() => cyclePanelFocus(false)}
-              >
-                <span aria-hidden="true">⇥</span>
-              </button>
-              <button
-                type="button"
-                className="icon-button"
                 aria-pressed={compactWorkspaceActive}
                 aria-label={compactWorkspaceActive ? 'Restore full layout' : 'Compact layout'}
                 onClick={toggleCompactWorkspace}
@@ -15851,6 +15913,15 @@ function EditorWorkspace({
                   <CloseIcon />
                 </button>
               )}
+              <button
+                type="button"
+                className="icon-button"
+                aria-label="Settings"
+                title="Settings (Ctrl+,)"
+                onClick={() => openUnifiedSettings('header-settings')}
+              >
+                <SettingsGearIcon size={14} />
+              </button>
               <div className="header-menu" ref={processesMenu.rootRef}>
                 <button
                   className="icon-button header-processes-trigger"
@@ -16100,7 +16171,7 @@ function EditorWorkspace({
           {paletteOpen && (
             <section
               ref={paletteMenu.rootRef}
-              className="palette"
+              className="palette command-palette"
               role="dialog"
               aria-label="Command palette"
             >
@@ -16139,6 +16210,8 @@ function EditorWorkspace({
                   <button
                     key={action.id}
                     type="button"
+                    role="option"
+                    aria-selected={false}
                     disabled={disabled}
                     onClick={() => runPaletteAction(action.id)}
                   >
@@ -16583,4 +16656,50 @@ function fallbackSha256Hex(bytes: Uint8Array): string {
 
 function rotr(x: number, n: number): number {
   return (x >>> n) | (x << (32 - n));
+}
+
+function EnhanceLooksHost({
+  revisionId,
+  selectedClipId,
+  selectedClipLabel,
+  onApplied,
+  onOpenColorInspector,
+}: {
+  readonly revisionId: string;
+  readonly selectedClipId?: string;
+  readonly selectedClipLabel?: string;
+  readonly onApplied: (assignment: LookGradeAssignment) => void;
+  readonly onOpenColorInspector: () => void;
+}) {
+  const [targetScope, setTargetScope] = useState<LookTargetScope>(
+    selectedClipId !== undefined ? 'clip' : 'output',
+  );
+  const [activeLookId, setActiveLookId] = useState('none');
+  const [intensity, setIntensity] = useState(1);
+  const [bypassed, setBypassed] = useState(false);
+  const [comparing, setComparing] = useState(false);
+
+  return (
+    <Suspense fallback={null}>
+      <LazyLooksPanel
+        targetScope={targetScope}
+        {...(selectedClipId === undefined ? {} : { selectedClipId })}
+        {...(selectedClipLabel === undefined ? {} : { selectedClipLabel })}
+        revisionId={revisionId}
+        activeLookId={activeLookId}
+        intensity={intensity}
+        bypassed={bypassed}
+        comparing={comparing}
+        onChangeTargetScope={setTargetScope}
+        onApplyLook={(assignment) => {
+          setActiveLookId(assignment.lookId);
+          setIntensity(assignment.intensity);
+          onApplied(assignment);
+        }}
+        onToggleBypass={() => setBypassed((prev) => !prev)}
+        onToggleCompare={() => setComparing((prev) => !prev)}
+        onOpenColorInspector={onOpenColorInspector}
+      />
+    </Suspense>
+  );
 }

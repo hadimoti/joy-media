@@ -157,7 +157,7 @@ describe('MotionPanel quiet cards and direct preset application (2B-02, 2B-03)',
     expect(onDispatch).toHaveBeenCalledTimes(3);
 
     const css = readFileSync(join(here, 'MotionPanel.css'), 'utf8');
-    expect(css).toContain('animation: none;');
+    expect(css).toContain('animation: none !important;');
     expect(css).toContain('background: var(--joy-bg-input, #000000);');
     expect(css).toContain(':focus-visible:not([data-joy-pointer-focus])');
   });

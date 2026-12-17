@@ -33,6 +33,9 @@ export type AppMenuActionId =
   | 'agent.follow'
   | 'agent.settings'
   | 'view.fullscreen'
+  | 'view.keyboardShortcuts'
+  | 'window.focusNextPanel'
+  | 'window.resetWorkspace'
   | 'window.minimize'
   | 'window.maximize'
   | 'window.close'
@@ -144,6 +147,12 @@ export const APP_MENU_GROUPS: readonly AppMenuGroup[] = [
         id: 'view.fullscreen',
         label: 'Toggle Full Screen',
         shortcut: 'F11',
+      },
+      {
+        id: 'view.keyboardShortcuts',
+        label: 'Keyboard Shortcuts',
+        shortcut: '?',
+        keywords: ['shortcuts', 'hotkeys', 'keys'],
         separatorAfter: true,
       },
       ...panelViewItems(),
@@ -153,6 +162,18 @@ export const APP_MENU_GROUPS: readonly AppMenuGroup[] = [
     id: 'window',
     label: 'Window',
     items: [
+      {
+        id: 'window.focusNextPanel',
+        label: 'Focus next panel',
+        shortcut: 'F6',
+        keywords: ['cycle panel', 'focus panel', 'f6'],
+      },
+      {
+        id: 'window.resetWorkspace',
+        label: 'Reset Workspace',
+        keywords: ['reset layout', 'restore workspace', 'default layout'],
+        separatorAfter: true,
+      },
       { id: 'window.minimize', label: 'Minimize', shortcut: 'Ctrl+M' },
       { id: 'window.maximize', label: 'Zoom / Maximize' },
       { id: 'window.close', label: 'Close Window', shortcut: 'Alt+F4', separatorAfter: true },

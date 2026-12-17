@@ -17,6 +17,7 @@ import {
 } from './icons.js';
 import {
   CANONICAL_CREATE_TOOLS,
+  CANONICAL_ENHANCE_TOOLS,
   FEATURE_HUBS,
   type FeatureHubId,
   type FeatureToolId,
@@ -46,6 +47,7 @@ function FeatureGlyph({ id }: { readonly id: FeatureToolId }) {
     case 'filters':
       return <FilterIcon />;
     case 'color':
+    case 'looks':
       return <ColorWheelIcon />;
     case 'adjust':
       return <SlidersIcon />;
@@ -81,19 +83,23 @@ export function FeatureHub({
   activeTool,
   onToolChange,
   canonicalCreate = false,
+  canonicalEnhance = false,
   children,
 }: {
   readonly hub: FeatureHubId;
   readonly activeTool: FeatureToolId;
   readonly onToolChange: (id: FeatureToolId) => void;
   readonly canonicalCreate?: boolean;
+  readonly canonicalEnhance?: boolean;
   readonly children: ReactNode;
 }) {
   const baseDefinition = FEATURE_HUBS[hub];
   const definition =
     hub === 'create' && canonicalCreate
       ? { ...baseDefinition, tools: CANONICAL_CREATE_TOOLS }
-      : baseDefinition;
+      : hub === 'enhance' && canonicalEnhance
+        ? { ...baseDefinition, tools: CANONICAL_ENHANCE_TOOLS }
+        : baseDefinition;
   const contentId = `feature-hub-${hub}-content`;
   const hasActiveTool = definition.tools.some((tool) => tool.id === activeTool);
   const panelPresence = useAgentPanelPresence(hub === 'create' ? 'media' : 'effects');
