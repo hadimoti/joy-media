@@ -24,6 +24,7 @@ import {
   type VisibleTransferRecord,
 } from './joy-agent/transfer-controls.js';
 import type { AgentPolicyPreferences } from './agent-policy-settings.js';
+import { ChevronDownIcon, PlugIcon } from './icons.js';
 import { ProviderLogo } from './joy-agent/ui/ProviderLogo.js';
 
 export type ConnectionsHubCategoryFilter = 'all' | ConnectionCategory;
@@ -528,6 +529,7 @@ export function ConnectionsHubView({
   usageSummary,
 }: ConnectionsHubPanelProps) {
   const [categoryFilter, setCategoryFilter] = useState<ConnectionsHubCategoryFilter>('all');
+  const [hubOpen, setHubOpen] = useState(false);
   // JOY-owned Community / account logins (EXT-02) remain permanently excluded.
   const permittedConnections = connections.filter(
     (connection) => !isRemovedJoyAccountProvider(connection.providerId),
@@ -535,41 +537,68 @@ export function ConnectionsHubView({
   const categories = categorizeConnections(permittedConnections);
 
   return (
-    <div className="joy-connections-hub" dir="ltr" aria-label="Connections Hub">
-      <div className="joy-connections-hub-header">
-        <h4>Connections Hub</h4>
-        <p className="joy-settings-hint-muted">
-          Configure API-key (BYOK), third-party OAuth or CLI subscription sessions, and local
-          endpoints separately. Local runtimes keep project data on this PC; JOY-owned Community
-          accounts remain disabled.
-        </p>
-        {snapshotDiagnostic !== undefined && (
-          <p role="alert" className="joy-settings-notice is-error">
-            {snapshotDiagnostic}
-          </p>
-        )}
-        <div
-          className="joy-connections-category-filters"
-          role="group"
-          aria-label="Filter connection categories"
-        >
-          {CATEGORY_FILTER_OPTIONS.map((option) => (
-            <button
-              key={option.id}
-              type="button"
-              className={
-                categoryFilter === option.id
-                  ? 'button-primary button-sm'
-                  : 'button-secondary button-sm'
-              }
-              aria-pressed={categoryFilter === option.id}
-              onClick={() => setCategoryFilter(option.id)}
-            >
-              {option.label}
-            </button>
-          ))}
+    <div
+      className={`joy-accordion-item joy-connections-hub-accordion ${hubOpen ? 'is-open' : ''}`}
+      dir="ltr"
+      aria-label="Connections Hub"
+    >
+      <button
+        type="button"
+        className="button-secondary joy-accordion-trigger"
+        onClick={() => setHubOpen((open) => !open)}
+        aria-expanded={hubOpen}
+      >
+        <div className="joy-accordion-trigger-title">
+          <span className="joy-accordion-icon">
+            <PlugIcon />
+          </span>
+          <span>Connections Hub</span>
         </div>
-      </div>
+        <div className="joy-accordion-trigger-meta">
+          <span className="joy-accordion-tag">
+            {permittedConnections.length}{' '}
+            {permittedConnections.length === 1 ? 'endpoint' : 'endpoints'}
+          </span>
+          <span className="joy-accordion-chevron">
+            <ChevronDownIcon />
+          </span>
+        </div>
+      </button>
+
+      {hubOpen && (
+        <div className="joy-accordion-content joy-connections-hub">
+          <div className="joy-connections-hub-header">
+            <p className="joy-settings-hint-muted">
+              Manage API keys (BYOK), OAuth/CLI sessions, local endpoints, transfer controls, and
+              per-run usage.
+            </p>
+            {snapshotDiagnostic !== undefined && (
+              <p role="alert" className="joy-settings-notice is-error">
+                {snapshotDiagnostic}
+              </p>
+            )}
+            <div
+              className="joy-connections-category-filters"
+              role="group"
+              aria-label="Filter connection categories"
+            >
+              {CATEGORY_FILTER_OPTIONS.map((option) => (
+                <button
+                  key={option.id}
+                  type="button"
+                  className={
+                    categoryFilter === option.id
+                      ? 'button-primary button-sm'
+                      : 'button-secondary button-sm'
+                  }
+                  aria-pressed={categoryFilter === option.id}
+                  onClick={() => setCategoryFilter(option.id)}
+                >
+                  {option.label}
+                </button>
+              ))}
+            </div>
+          </div>
 
       {(categoryFilter === 'all' || categoryFilter === 'api-key') && (
         <ConnectionCategorySection
@@ -674,23 +703,25 @@ export function ConnectionsHubView({
         </section>
       )}
 
-      {usageSummary !== undefined && (
-        <section
-          className="joy-provider-route joy-usage-ledger-panel"
-          aria-label="Per-run usage and cost ledger"
-        >
-          <h4 className="joy-provider-route-title">Run usage and cost summary</h4>
-          <p className="joy-settings-hint-muted">
-            Run {usageSummary.runId}: {usageSummary.billableJobs} billable job
-            {usageSummary.billableJobs === 1 ? '' : 's'} · {usageSummary.disabledOrLocalJobs} local
-            or disabled · {usageSummary.retryAttempts} retr
-            {usageSummary.retryAttempts === 1 ? 'y' : 'ies'} · {usageSummary.unknownJobs} unknown
-            billing · Estimated cost:{' '}
-            {usageSummary.estimatedCostUsd === null
-              ? 'unknown'
-              : `$${usageSummary.estimatedCostUsd.toFixed(2)}`}
-          </p>
-        </section>
+          {usageSummary !== undefined && (
+            <section
+              className="joy-provider-route joy-usage-ledger-panel"
+              aria-label="Per-run usage and cost ledger"
+            >
+              <h4 className="joy-provider-route-title">Run usage and cost summary</h4>
+              <p className="joy-settings-hint-muted">
+                Run {usageSummary.runId}: {usageSummary.billableJobs} billable job
+                {usageSummary.billableJobs === 1 ? '' : 's'} · {usageSummary.disabledOrLocalJobs} local
+                or disabled · {usageSummary.retryAttempts} retr
+                {usageSummary.retryAttempts === 1 ? 'y' : 'ies'} · {usageSummary.unknownJobs} unknown
+                billing · Estimated cost:{' '}
+                {usageSummary.estimatedCostUsd === null
+                  ? 'unknown'
+                  : `$${usageSummary.estimatedCostUsd.toFixed(2)}`}
+              </p>
+            </section>
+          )}
+        </div>
       )}
     </div>
   );

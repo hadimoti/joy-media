@@ -1635,32 +1635,67 @@
   direction: ltr;
   display: flex;
   flex-direction: column;
-  gap: var(--joy-gap-field);
-  padding: var(--joy-pad-card);
-  border: 1px solid var(--joy-border-subtle);
-  border-radius: var(--radius-md);
-  background: var(--joy-bg-app);
+  gap: 12px;
+  padding: 14px 16px 16px;
+  border: 0;
+  border-radius: 0;
+  background: var(--joy-bg-panel);
   color: var(--joy-text);
-  text-align: left;
+  text-align: start;
 }
 
 .joy-connections-hub-header {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  align-items: flex-start;
+  gap: 10px;
 }
 
 .joy-connections-hub-header h4 {
   margin: 0;
   color: var(--joy-text);
-  font-size: var(--joy-type-md);
+  font-size: var(--joy-type-sm);
   font-weight: 600;
+  text-align: start;
+}
+
+.joy-connections-hub-header p {
+  margin: 0;
+  text-align: start;
 }
 
 .joy-connections-category-filters {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 6px;
+}
+
+.joy-connections-hub .joy-provider-route {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--joy-border);
+  border-radius: var(--radius-sm);
+  background: var(--joy-bg-raised);
+  text-align: start;
+}
+
+.joy-connections-hub .joy-provider-route-title {
+  margin: 0;
+  color: var(--joy-text);
+  font-size: var(--joy-type-sm);
+  font-weight: 600;
+  text-align: start;
+}
+
+.joy-connections-hub .joy-provider-route > p,
+.joy-connections-hub .joy-settings-hint-muted,
+.joy-connections-hub .joy-provider-capability-note {
+  margin: 0;
+  text-align: start;
 }
 
 .joy-connections-category {

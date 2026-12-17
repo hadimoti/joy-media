@@ -75,7 +75,7 @@ import {
   requiresCustomEndpointConsent,
   requireCustomEndpointAcknowledgement,
 } from './custom-endpoint-acknowledgement.js';
-import { ProviderSignInPanel } from './ProviderSignInPanel.js';
+import { ConnectionsHubView, ProviderSignInPanel } from './ProviderSignInPanel.js';
 import { ProviderLogo } from './joy-agent/ui/ProviderLogo.js';
 import { useDialogConnectionsHub } from './ProviderSignInPanel.hub.js';
 import {
@@ -1426,12 +1426,14 @@ export function JoyAgentSettingsDialog({
                     </div>
                   )}
 
-                  {/* Direct OAuth & sign-in provider accordions (ChatGPT, Kimi, xAI / Grok) at top level */}
+                  {/* Direct OAuth & sign-in provider accordions (Kimi, xAI / Grok; ChatGPT is above) */}
                   <ProviderSignInPanel
                     onSignedIn={() => void loadProfiles()}
                     onSaved={() => void loadProfiles()}
                     xaiSignIn={xaiSignIn}
                     connectionsHub={connectionsHub}
+                    excludeProviderIds={['chatgpt']}
+                    renderHub={false}
                     signedInProviderIds={profiles
                       .filter(
                         (p) =>
@@ -1865,6 +1867,9 @@ export function JoyAgentSettingsDialog({
                       </div>
                     )}
                   </div>
+
+                  {/* Connections Hub: closed-by-default obsidian accordion for BYOK/OAuth/Local endpoints, transfer controls & run usage */}
+                  <ConnectionsHubView {...connectionsHub} />
                 </AgentSlotsSection>
 
                 {/* (d) The media support check, last. */}

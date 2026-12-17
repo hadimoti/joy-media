@@ -64,6 +64,8 @@ export function ProviderSignInPanel({
   signedInProviderIds,
   xaiSignIn,
   connectionsHub,
+  excludeProviderIds,
+  renderHub = true,
 }: {
   readonly onSignedIn: (profile: DesktopProviderProfile) => void;
   readonly onSaved?: (profile: DesktopProviderProfile) => void;
@@ -71,6 +73,8 @@ export function ProviderSignInPanel({
   readonly signedInProviderIds?: readonly string[] | undefined;
   readonly xaiSignIn?: { readonly profileId: string; readonly expiresAt: number } | undefined;
   readonly connectionsHub?: ConnectionsHubPanelProps | undefined;
+  readonly excludeProviderIds?: readonly string[] | undefined;
+  readonly renderHub?: boolean | undefined;
 }) {
   const [busy, setBusy] = useState<RegistryProviderId | undefined>(undefined);
   const [signInStatus, setSignInStatus] = useState<
@@ -158,11 +162,14 @@ export function ProviderSignInPanel({
     void reopenDesktopSignIn(target).catch(() => undefined);
   };
 
+  const visibleProviders = excludeProviderIds
+    ? providers.filter((p) => !excludeProviderIds.includes(p.id))
+    : providers;
+
   return (
     <div className="joy-provider-route-accordions">
-      <ConnectionsHubView {...(connectionsHub ?? DEFAULT_CONNECTIONS_HUB_PANEL_PROPS)} />
       {isDesktopHost() &&
-        providers.map((provider) => (
+        visibleProviders.map((provider) => (
           <ProviderRouteAccordion
             key={provider.id}
             provider={provider}
@@ -187,6 +194,9 @@ export function ProviderSignInPanel({
             onSaved={onSaved}
           />
         ))}
+      {renderHub && (
+        <ConnectionsHubView {...(connectionsHub ?? DEFAULT_CONNECTIONS_HUB_PANEL_PROPS)} />
+      )}
     </div>
   );
 }
