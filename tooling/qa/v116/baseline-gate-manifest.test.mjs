@@ -95,3 +95,53 @@ test('0A-06: keeps gate open for remaining failures and enforces explicit owner 
   assert.ok(manifest.blockers.includes('open-failure-meta:unowned-regression:missing-failure-task-link'));
   assert.ok(manifest.blockers.includes('open-unknown:codec-fallback-matrix'));
 });
+
+test('0A-06: binds lifecycleCycles (0A-03) and sustainedPlayback (0A-04) verdicts and fails closed on forced GC or stale provenance', () => {
+  const ready = buildBaselineGateManifest({
+    candidateSha: CANDIDATE_SHA,
+    buildIdentity: BUILD_IDENTITY,
+    sourceInventorySha256: INVENTORY_SHA,
+    gates: passingGates(),
+    lifecycleCycles: {
+      candidateSha: CANDIDATE_SHA,
+      buildIdentity: BUILD_IDENTITY,
+      status: 'pass',
+      forcedGcUsed: false,
+      diagnosticOnly: false,
+      counters: { rawPeakListenerGrowth: 4, peakRssGrowthMiB: 28, retainedDetachedRootsAfterSettle: 0 },
+    },
+    sustainedPlayback: {
+      candidateSha: CANDIDATE_SHA,
+      buildIdentity: BUILD_IDENTITY,
+      status: 'pass',
+      worstDropRate: 0.9,
+    },
+  });
+  assert.equal(ready.gateStatus, 'ready');
+  assert.equal(ready.lifecycleCycles?.verified, true);
+  assert.equal(ready.sustainedPlayback?.verified, true);
+
+  const failed = buildBaselineGateManifest({
+    candidateSha: CANDIDATE_SHA,
+    buildIdentity: BUILD_IDENTITY,
+    sourceInventorySha256: INVENTORY_SHA,
+    gates: passingGates(),
+    lifecycleCycles: {
+      candidateSha: CANDIDATE_SHA,
+      buildIdentity: BUILD_IDENTITY,
+      status: 'fail',
+      forcedGcUsed: true,
+      diagnosticOnly: false,
+    },
+    sustainedPlayback: {
+      candidateSha: 'c85f154c00000000000000000000000000000000',
+      buildIdentity: BUILD_IDENTITY,
+      status: 'fail',
+    },
+  });
+  assert.equal(failed.gateStatus, 'open');
+  assert.ok(failed.blockers.includes('0A-03-cycles:forced-gc-prohibited'));
+  assert.ok(failed.blockers.includes('0A-03-cycles:lifecycle-not-passed:fail'));
+  assert.ok(failed.blockers.includes('0A-04-playback:candidate-sha-mismatch'));
+  assert.ok(failed.blockers.includes('0A-04-playback:playback-not-passed:fail'));
+});

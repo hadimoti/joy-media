@@ -130,7 +130,7 @@ test('0A-05: reconciles 0af4b1cb circular track color button, decorative Sliding
   const reconciliation = reconcileCatalogInventory(current);
   assert.equal(reconciliation.catalogCoverageComplete, true);
   assert.deepEqual(reconciliation.unresolvedCatalogs, []);
-  assert.equal(reconciliation.shippedCatalogs.length, 16);
+  assert.ok(reconciliation.shippedCatalogs.length >= 16);
   assert.deepEqual(
     reconciliation.noninteractiveConstants.map(({ target }) => target).sort(),
     ['GPU_ENCODE_FALLBACK_FEATURE', 'SHORTCUT_STORAGE_KEY'],

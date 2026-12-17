@@ -18,6 +18,8 @@ export type UnifiedSettingsSectionId = (typeof UNIFIED_SETTINGS_SECTIONS)[number
 /** All historical and new entry points that open unified Settings while preserving intent. */
 export type SettingsEntryPoint =
   | 'header-settings'
+  | 'file-settings'
+  | 'keyboard-shortcut'
   | 'agent-settings'
   | 'agent-models'
   | 'composer-model-settings'
@@ -100,6 +102,8 @@ export function resolveSettingsEntryRoute(
 
   switch (entry) {
     case 'header-settings':
+    case 'file-settings':
+    case 'keyboard-shortcut':
     case 'agent-settings':
     case 'agent-models':
     case 'composer-model-settings':

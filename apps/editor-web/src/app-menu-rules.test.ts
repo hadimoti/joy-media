@@ -110,4 +110,13 @@ describe('menu and palette use one disabled rule', () => {
     }
     expect(mismatches).toEqual([]);
   });
+
+  it('resolves Export and Export MP4 queries in Command Palette to file.export first (7B.1-06)', () => {
+    const byExport = searchActions('Export');
+    expect(byExport[0]?.id).toBe('file.export');
+    const byExportMp4 = searchActions('Export MP4');
+    expect(byExportMp4[0]?.id).toBe('file.export');
+    const byExportPng = searchActions('Export PNG');
+    expect(byExportPng[0]?.id).toBe('file.export');
+  });
 });

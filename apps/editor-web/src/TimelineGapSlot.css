@@ -19,14 +19,14 @@
 }
 
 .timeline-gap-slot.is-selected {
-  background: rgba(233, 185, 73, 0.12);
-  border-color: rgba(233, 185, 73, 0.65);
+  background: rgba(255, 213, 104, 0.12);
+  border-color: rgba(255, 213, 104, 0.65);
 }
 
 .timeline-gap-slot:focus-visible:not([data-joy-pointer-focus]) {
-  outline: 2px solid var(--joy-accent, #e9b949);
+  outline: 2px solid var(--joy-accent, #ffd568);
   outline-offset: -1px;
-  background: rgba(233, 185, 73, 0.08);
+  background: rgba(255, 213, 104, 0.08);
 }
 
 .timeline-gap-context-menu {
@@ -38,7 +38,7 @@
   padding: 4px;
   border: 1px solid rgba(255, 255, 255, 0.14);
   border-radius: 6px;
-  background: #000000;
+  background: var(--joy-bg-elevated, #141416);
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.65);
 }
 
@@ -65,7 +65,7 @@
 }
 
 .timeline-gap-context-action:focus-visible:not([data-joy-pointer-focus]) {
-  outline: 2px solid var(--joy-accent, #e9b949);
+  outline: 2px solid var(--joy-accent, #ffd568);
   outline-offset: -1px;
 }
 

@@ -209,7 +209,7 @@ describe('AssetCardMedia library preview', () => {
       'button[aria-label="Preview Audio fixture"]',
     );
     expect(card?.querySelector('canvas')).toBeNull();
-    expect(card?.textContent).toContain('♪');
+    expect(card?.querySelector('svg')).not.toBeNull();
     await act(async () => card?.click());
     expect(open).toHaveBeenCalledOnce();
   });

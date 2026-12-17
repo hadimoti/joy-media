@@ -194,4 +194,41 @@ describe('the Format control replaces the old export preset menu', () => {
     expect(appSource).toContain('aria-label={`Format: ${formatReadout}${codecWarning');
     expect(appSource).toContain('title={`Format: ${formatReadout}. Canvas and export options.');
   });
+
+  it('supports compact 268px canvas-only drawer mode separating stage format & Proxy from delivery/codec prose (3C-01, 3C-02)', () => {
+    const markup = renderToStaticMarkup(
+      <CanvasFormatPopover
+        popup={openPopup}
+        width={1920}
+        height={1080}
+        presetId="youtube-1080"
+        canvasOnly
+        sequenceFpsLabel="30 fps"
+        previewOptions={{ proxyPlayback: true, onProxyPlaybackChange: () => undefined }}
+        onApplyCanvas={() => undefined}
+        onApplyPreset={() => undefined}
+      />,
+    );
+    expect(markup).toContain('canvas-format-popover--compact');
+    expect(markup).toContain('data-canvas-format-mode="canvas-only"');
+    expect(markup.match(/class="canvas-format-shape"/g)).toHaveLength(9);
+    expect(markup.match(/class="canvas-format-tier-chip"/g)).toHaveLength(4);
+    expect(markup).toContain('>720p<');
+    expect(markup).toContain('>1080p<');
+    expect(markup).toContain('>1440p<');
+    expect(markup).toContain('>4K<');
+    expect(markup).toContain('Proxy playback');
+    expect(markup).toContain('Sequence rate');
+    expect(markup).toContain('30 fps');
+    // Delivery/codec/loudness/export-preset prose is absent from canvas-only drawer.
+    expect(markup).not.toContain('Export preset');
+    expect(markup).not.toContain('Video codec');
+    expect(markup).not.toContain('Normalize audio');
+    expect(markup).not.toContain('Export Monitor In/Out range');
+
+    const compactCss = readFileSync(join(SOURCE_DIR, 'CanvasFormatMenu.css'), 'utf8');
+    expect(compactCss).toContain('min(268px, calc(100vw - 16px))');
+    expect(compactCss).toContain('background: var(--joy-bg-input, #000000)');
+    expect(compactCss).toContain(':focus-visible:not([data-joy-pointer-focus])');
+  });
 });

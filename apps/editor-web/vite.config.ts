@@ -90,9 +90,14 @@ function editorChunk(id: string): string | undefined {
     return 'joy-export-history';
   }
   if (
-    moduleId.endsWith('/apps/editor-web/src/ExportDialog.tsx') ||
-    /\/apps\/editor-web\/src\/export-(draft|delivery-capabilities|range-authority|entry-router)\.ts$/.test(moduleId)
+    moduleId.endsWith('/apps/editor-web/src/icons.tsx') ||
+    moduleId.endsWith('/apps/editor-web/src/AppDialogs.tsx') ||
+    moduleId.endsWith('/apps/editor-web/src/components/AccessibleSelect.tsx') ||
+    moduleId.endsWith('/apps/editor-web/src/SlidingTabFrame.tsx')
   ) {
+    return 'joy-ui-primitives';
+  }
+  if (moduleId.endsWith('/apps/editor-web/src/ExportDialog.tsx')) {
     return 'joy-export-dialog';
   }
 

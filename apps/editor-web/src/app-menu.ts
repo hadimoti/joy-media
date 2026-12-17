@@ -43,6 +43,7 @@ export interface AppMenuItem {
   readonly id: AppMenuActionId;
   readonly label: string;
   readonly shortcut?: string;
+  readonly keywords?: readonly string[];
   readonly separatorAfter?: boolean;
   readonly disabled?: boolean;
   readonly section?: PanelIntent;
@@ -89,7 +90,12 @@ export const APP_MENU_GROUPS: readonly AppMenuGroup[] = [
       { id: 'file.projectExport', label: 'Export Editable Project…', separatorAfter: true },
       { id: 'file.applyCliEditPlan', label: 'Apply CLI edit plan…' },
       { id: 'file.savedProjectTitle', label: 'Saved project title…' },
-      { id: 'file.export', label: 'Export', separatorAfter: true },
+      {
+        id: 'file.export',
+        label: 'Export',
+        keywords: ['export mp4', 'export png', 'mp4', 'png', 'render', 'deliver'],
+        separatorAfter: true,
+      },
     ],
   },
   {

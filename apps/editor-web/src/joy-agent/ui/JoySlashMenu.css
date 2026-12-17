@@ -1,0 +1,94 @@
+/* Shared Slash Command Menu & Studio Tool Back-to-Chat bar (6C-06 / 6D-03 — neutral obsidian, >= 12px type floor). */
+
+.joy-slash-menu {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 4px;
+  list-style: none;
+  border: 1px solid var(--joy-border-strong, rgba(255, 255, 255, 0.14));
+  border-radius: var(--radius-md, 8px);
+  background: var(--joy-bg-panel, #141415);
+  color: var(--joy-text, #f4f4f5);
+  font-size: var(--joy-type-sm, 12px);
+}
+
+.joy-slash-menu-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 8px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm, 6px);
+  background: transparent;
+  color: var(--joy-text, #f4f4f5);
+  font-size: var(--joy-type-sm, 12px);
+  cursor: pointer;
+}
+
+.joy-slash-menu-item.is-active,
+.joy-slash-menu-item:hover {
+  border-color: var(--joy-accent, #f2c65a);
+  background: var(--joy-bg-elevated, #1c1c1e);
+}
+
+.joy-slash-menu-item:focus-visible:not([data-joy-pointer-focus]) {
+  outline: 2px solid var(--joy-accent, #f2c65a);
+  outline-offset: -1px;
+}
+
+.joy-slash-menu-cmd {
+  font-weight: 600;
+  color: var(--joy-accent, #f2c65a);
+  white-space: nowrap;
+}
+
+.joy-slash-menu-desc {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--joy-text-secondary, rgba(255, 255, 255, 0.78));
+  font-size: var(--joy-type-sm, 12px);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.joy-studio-tool-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--joy-border, rgba(255, 255, 255, 0.08));
+  background: var(--joy-bg-surface, #161617);
+  color: var(--joy-text, #f4f4f5);
+  font-size: var(--joy-type-sm, 12px);
+}
+
+.joy-studio-tool-bar-label {
+  font-weight: 600;
+  color: var(--joy-text, #f4f4f5);
+}
+
+.joy-studio-tool-back-btn {
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid var(--joy-border-strong, rgba(255, 255, 255, 0.14));
+  border-radius: var(--radius-sm, 6px);
+  background: var(--joy-bg-elevated, #1c1c1e);
+  color: var(--joy-text, #f4f4f5);
+  font-size: var(--joy-type-sm, 12px);
+  cursor: pointer;
+}
+
+.joy-studio-tool-back-btn:hover {
+  border-color: var(--joy-accent, #f2c65a);
+  color: var(--joy-accent, #f2c65a);
+}
+
+.joy-studio-tool-back-btn:focus-visible:not([data-joy-pointer-focus]) {
+  outline: 2px solid var(--joy-accent, #f2c65a);
+  outline-offset: 1px;
+}

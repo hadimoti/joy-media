@@ -1,0 +1,71 @@
+/* Compact Canvas Format Drawer (3C-01 / 3C-02 — 0af4b1cb Black-Box Law & >=12px type floor). */
+
+.canvas-format-popover--compact {
+  width: min(268px, calc(100vw - 16px));
+  max-width: calc(100vw - 16px);
+  padding: 10px;
+  border: 1px solid var(--joy-border-strong);
+  border-radius: var(--radius-md);
+  background: var(--joy-bg-panel, #101012);
+  color: var(--joy-text);
+  box-sizing: border-box;
+}
+
+.canvas-format-tiers {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+  width: 100%;
+}
+
+.canvas-format-tier-chip {
+  min-height: 28px;
+  padding: 4px 6px;
+  border: 1px solid var(--joy-border);
+  border-radius: var(--radius-sm);
+  background: var(--joy-bg-elevated, #141416);
+  color: var(--joy-text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.canvas-format-tier-chip:hover {
+  background: var(--joy-bg-hover, #1c1c1e);
+  color: var(--joy-text);
+}
+
+.canvas-format-tier-chip[aria-pressed='true'] {
+  border-color: var(--joy-accent, #ffd568);
+  color: var(--joy-accent, #ffd568);
+  background: var(--joy-bg-control, #18181a);
+}
+
+.canvas-format-popover--compact .canvas-format-size input[type='number'] {
+  background: var(--joy-bg-input, #000000);
+  color: var(--joy-text);
+  border: 1px solid var(--joy-border-strong);
+  font-size: 12px;
+}
+
+.canvas-format-popover--compact .canvas-format-size input[type='number']::-webkit-inner-spin-button,
+.canvas-format-popover--compact .canvas-format-size input[type='number']::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+.canvas-format-sequence-rate {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--joy-text-secondary);
+}
+
+.canvas-format-tier-chip:focus-visible:not([data-joy-pointer-focus]),
+.canvas-format-popover--compact button:focus-visible:not([data-joy-pointer-focus]),
+.canvas-format-popover--compact input:focus-visible:not([data-joy-pointer-focus]) {
+  outline: 2px solid var(--joy-accent, #ffd568);
+  outline-offset: 1px;
+}

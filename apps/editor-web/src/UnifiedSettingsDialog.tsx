@@ -53,6 +53,8 @@ export interface UnifiedSettingsDialogProps {
   readonly onRuntimeJobCancelled?: (outcome: LocalRuntimeCancelOutcome) => void;
   readonly diagnostics?: readonly DiagnosticCheckSummary[] | undefined;
   readonly onRunDiagnostic?: (diagnosticId: string) => void;
+  readonly onOpenProviderVault?: () => void;
+  readonly onOpenLibraryStorage?: (focusSection?: 'folders' | 'stock') => void;
   readonly onClose: () => void;
 }
 
@@ -105,6 +107,8 @@ export function UnifiedSettingsDialog({
   onRuntimeJobCancelled,
   diagnostics = DEFAULT_DIAGNOSTICS,
   onRunDiagnostic,
+  onOpenProviderVault,
+  onOpenLibraryStorage,
   onClose,
 }: UnifiedSettingsDialogProps) {
   const resolvedRoute = useMemo(
@@ -272,6 +276,29 @@ export function UnifiedSettingsDialog({
             role="tablist"
             aria-label="Settings sections"
             aria-orientation="vertical"
+            onKeyDown={(event) => {
+              const currentIndex = UNIFIED_SETTINGS_SECTIONS.indexOf(activeSection);
+              let nextIndex = -1;
+              if (event.key === 'ArrowDown') {
+                nextIndex = (currentIndex + 1) % UNIFIED_SETTINGS_SECTIONS.length;
+              } else if (event.key === 'ArrowUp') {
+                nextIndex =
+                  (currentIndex - 1 + UNIFIED_SETTINGS_SECTIONS.length) %
+                  UNIFIED_SETTINGS_SECTIONS.length;
+              } else if (event.key === 'Home') {
+                nextIndex = 0;
+              } else if (event.key === 'End') {
+                nextIndex = UNIFIED_SETTINGS_SECTIONS.length - 1;
+              }
+              if (nextIndex < 0) return;
+              event.preventDefault();
+              const nextSection = UNIFIED_SETTINGS_SECTIONS[nextIndex]!;
+              setActiveSection(nextSection);
+              const nextTab = event.currentTarget.querySelector<HTMLButtonElement>(
+                `[data-settings-tab="${nextSection}"]`,
+              );
+              nextTab?.focus();
+            }}
           >
             {UNIFIED_SETTINGS_SECTIONS.map((sectionId) => {
               const isActive = activeSection === sectionId;
@@ -279,9 +306,12 @@ export function UnifiedSettingsDialog({
               return (
                 <button
                   key={sectionId}
+                  id={`unified-settings-tab-${sectionId}`}
                   type="button"
                   role="tab"
                   aria-selected={isActive}
+                  aria-controls={`unified-settings-panel-${sectionId}`}
+                  tabIndex={isActive ? 0 : -1}
                   className={`unified-settings-nav-item${isActive ? ' is-active' : ''}`}
                   data-settings-tab={sectionId}
                   onClick={() => setActiveSection(sectionId)}
@@ -299,15 +329,28 @@ export function UnifiedSettingsDialog({
           </nav>
 
           <div
+            id={`unified-settings-panel-${activeSection}`}
             className="unified-settings-content"
             role="tabpanel"
+            aria-labelledby={`unified-settings-tab-${activeSection}`}
             aria-label={unifiedSettingsSectionLabel(activeSection)}
           >
             {activeSection === 'ai-models' && (
               <div className="unified-settings-section" data-settings-section="ai-models">
                 <div className="unified-settings-section-head">
                   <h3>AI Models &amp; Providers</h3>
-                  <span className="unified-settings-scope-badge">Keys stay in desktop vault</span>
+                  <div className="unified-settings-head-actions">
+                    <span className="unified-settings-scope-badge">Keys stay in desktop vault</span>
+                    {onOpenProviderVault !== undefined && (
+                      <button
+                        type="button"
+                        className="button-secondary button-sm"
+                        onClick={onOpenProviderVault}
+                      >
+                        Manage connections
+                      </button>
+                    )}
+                  </div>
                 </div>
 
                 <div className="unified-settings-card">
@@ -531,9 +574,24 @@ export function UnifiedSettingsDialog({
               >
                 <div className="unified-settings-section-head">
                   <h3>Media &amp; Stock APIs</h3>
-                  <span className="unified-settings-scope-badge">
-                    {resolvedRoute.subSection === 'stock' ? 'Stock keys' : 'Library storage'}
-                  </span>
+                  <div className="unified-settings-head-actions">
+                    <span className="unified-settings-scope-badge">
+                      {resolvedRoute.subSection === 'stock' ? 'Stock keys' : 'Library storage'}
+                    </span>
+                    {onOpenLibraryStorage !== undefined && (
+                      <button
+                        type="button"
+                        className="button-secondary button-sm"
+                        onClick={() =>
+                          onOpenLibraryStorage(
+                            resolvedRoute.subSection === 'stock' ? 'stock' : 'folders',
+                          )
+                        }
+                      >
+                        Manage storage &amp; keys
+                      </button>
+                    )}
+                  </div>
                 </div>
 
                 <div className="unified-settings-card">
@@ -543,6 +601,7 @@ export function UnifiedSettingsDialog({
                     <input
                       id="unified-library-dir"
                       type="text"
+                      dir="auto"
                       readOnly
                       value={libraryDirectory ?? 'Default local library folder'}
                     />

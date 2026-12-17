@@ -24,6 +24,10 @@ import {
 } from './control-plane-client.js';
 import { describeMedia, importMediaFile } from './media-import.js';
 import {
+  canExtractVideoPosterInEnvironment,
+  sharedVideoPosterExtractor,
+} from './video-poster-extractor.js';
+import {
   assetLibraryItemKey,
   filterAssetLibrary,
   includeOwnedAsset,
@@ -3689,18 +3693,54 @@ export function AssetCardMedia({
   const previewLabel = audioPlaying
     ? `Stop preview of ${asset.displayName}`
     : `Preview ${asset.displayName}`;
-  const handleMediaError = () => {
+  const handleMediaError = useCallback(() => {
     if (source !== 'library') return;
     setUrl(undefined);
     setSource('none');
     missingLibraryMediaCache.recordFailure(sourceKey, libraryAttemptId.current);
     setFailureVersion((version) => version + 1);
-  };
-  const handleMediaLoaded = () => {
+  }, [source, sourceKey]);
+  const handleMediaLoaded = useCallback(() => {
     if (source !== 'library') return;
     missingLibraryMediaCache.clear(sourceKey);
     setFailureVersion((version) => version + 1);
-  };
+  }, [source, sourceKey]);
+
+  const useSerializedVideoPoster = useMemo(() => canExtractVideoPosterInEnvironment(), []);
+  const [videoPosterUrl, setVideoPosterUrl] = useState<string | undefined>(() =>
+    useSerializedVideoPoster && url !== undefined && mimeType?.startsWith('video/')
+      ? sharedVideoPosterExtractor.getCachedPoster(url)
+      : undefined,
+  );
+
+  useEffect(() => {
+    if (!useSerializedVideoPoster || url === undefined || !mimeType?.startsWith('video/')) {
+      setVideoPosterUrl(undefined);
+      return undefined;
+    }
+    const cached = sharedVideoPosterExtractor.getCachedPoster(url);
+    if (cached !== undefined) {
+      setVideoPosterUrl(cached);
+      handleMediaLoaded();
+      return undefined;
+    }
+    const controller = new AbortController();
+    let active = true;
+    void sharedVideoPosterExtractor.requestPoster(url, controller.signal).then((result) => {
+      if (!active || controller.signal.aborted) return;
+      if (result.status === 'ready') {
+        setVideoPosterUrl(result.posterUrl);
+        handleMediaLoaded();
+      } else if (result.status === 'error') {
+        setVideoPosterUrl(undefined);
+        handleMediaError();
+      }
+    });
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [useSerializedVideoPoster, url, mimeType, handleMediaLoaded, handleMediaError]);
 
   return (
     <>
@@ -3738,14 +3778,30 @@ export function AssetCardMedia({
             </span>
           )
         ) : url !== undefined && mimeType?.startsWith('video/') ? (
-          <video
-            src={url}
-            muted
-            playsInline
-            preload="metadata"
-            onError={handleMediaError}
-            onLoadedData={handleMediaLoaded}
-          />
+          useSerializedVideoPoster ? (
+            videoPosterUrl !== undefined ? (
+              <img
+                src={videoPosterUrl}
+                alt=""
+                decoding="async"
+                data-video-poster="true"
+                onError={handleMediaError}
+              />
+            ) : (
+              <span className="asset-card-placeholder" aria-hidden="true">
+                <PlayIcon />
+              </span>
+            )
+          ) : (
+            <video
+              src={url}
+              muted
+              playsInline
+              preload="metadata"
+              onError={handleMediaError}
+              onLoadedData={handleMediaLoaded}
+            />
+          )
         ) : url !== undefined && mimeType?.startsWith('image/') ? (
           <img
             src={url}

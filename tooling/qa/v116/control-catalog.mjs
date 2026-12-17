@@ -133,6 +133,7 @@ export const SHIPPED_CATALOG_DECLARATIONS = Object.freeze([
   ['packages/commands/src/commands.ts', 'COMMAND_REGISTRY'],
   ['packages/commands/src/graph-commands.ts', 'GRAPH_COMMAND_REGISTRY'],
   ['packages/commands/src/artifact-commands.ts', 'ARTIFACT_COMMAND_REGISTRY'],
+  ['apps/editor-web/src/joy-agent/ui/JoySlashMenu.tsx', 'JOY_SLASH_COMMANDS'],
 ]);
 
 /**
@@ -317,6 +318,7 @@ export async function collectCatalog({ origin, stage, sourceRoot }) {
           '/src/settings-wording.ts',
           '/src/text-template-catalog.ts',
           '/src/commands/timeline-commands.tsx',
+          '/src/joy-agent/ui/JoySlashMenu.tsx',
           '/src/workspace.ts',
           '/src/workspace-presets.ts',
         ];
@@ -329,6 +331,7 @@ export async function collectCatalog({ origin, stage, sourceRoot }) {
           settings,
           templates,
           timeline,
+          slashMenu,
           workspace,
           presets,
         ] = await Promise.all(modules.map((path) => import(path)));
@@ -353,6 +356,7 @@ export async function collectCatalog({ origin, stage, sourceRoot }) {
             label: label ?? title ?? name,
           })),
           timelineCommands: timeline.TIMELINE_COMMANDS.map(({ id, label }) => ({ id, label })),
+          slashCommands: slashMenu.JOY_SLASH_COMMANDS.map(({ id, label }) => ({ id, label })),
           panelIds: workspace.PANEL_IDS,
           workspacePresets: presets.WORKSPACE_PRESETS,
           activationRoutes: activationKeys.map((id) => ({
@@ -406,6 +410,7 @@ export async function collectCatalog({ origin, stage, sourceRoot }) {
     ...editor.templates.map(({ id, label }) => item('text-template', id, label)),
     ...editor.workspacePresets.map(({ id, label }) => item('workspace-preset', id, label)),
     ...editor.timelineCommands.map(({ id, label }) => item('timeline-command', id, label)),
+    ...editor.slashCommands.map(({ id, label }) => item('slash-command', id, label)),
     ...ipc.IPC_CHANNELS.map((channel) => item('ipc', channel, channel)),
     ...Object.entries(commands.COMMAND_REGISTRY).map(([id, definition]) =>
       item('document-command', id, definition.description, {
@@ -519,6 +524,11 @@ export async function collectCatalog({ origin, stage, sourceRoot }) {
       'packages/commands/src/artifact-commands.ts',
       'ARTIFACT_COMMAND_REGISTRY',
       variants('artifact-command'),
+    ),
+    declare(
+      'apps/editor-web/src/joy-agent/ui/JoySlashMenu.tsx',
+      'JOY_SLASH_COMMANDS',
+      variants('slash-command'),
     ),
   ];
   assert.equal(

@@ -38,11 +38,28 @@ export function paletteActionsFromMenu(): readonly EditorAction[] {
 
 export const EDITOR_ACTIONS: readonly EditorAction[] = paletteActionsFromMenu();
 
+function actionMatchRank(action: EditorAction, needle: string): number {
+  const title = action.title.toLowerCase();
+  if (title === needle) return 0;
+  if (title.startsWith(needle)) return 1;
+  const keywords = (action.item.keywords ?? []).map((kw) => kw.toLowerCase());
+  if (keywords.some((kw) => kw === needle)) return 2;
+  if (title.includes(needle)) return 3;
+  if (keywords.some((kw) => kw.includes(needle))) return 4;
+  return -1;
+}
+
 export function searchActions(query: string): readonly EditorAction[] {
   const needle = query.trim().toLowerCase();
-  return needle.length === 0
-    ? EDITOR_ACTIONS
-    : EDITOR_ACTIONS.filter((action) => action.title.toLowerCase().includes(needle));
+  if (needle.length === 0) return EDITOR_ACTIONS;
+  return EDITOR_ACTIONS.map((action, index) => ({
+    action,
+    index,
+    rank: actionMatchRank(action, needle),
+  }))
+    .filter((entry) => entry.rank >= 0)
+    .sort((left, right) => left.rank - right.rank || left.index - right.index)
+    .map((entry) => entry.action);
 }
 
 interface SpeedTimelineClip {

@@ -251,3 +251,20 @@ export {
   JoyReceiptUndoCoordinator,
   evaluateReceiptUndoEligibility,
 } from './receipt-undo.js';
+export type {
+  HostRollbackPreservedState,
+  HostSwitchAcceptanceEvidence,
+  HostSwitchAcceptanceEvidenceInput,
+  HostSwitchPausePort,
+  LegacyExecutorRetirementGateInput,
+  LegacyExecutorRetirementGateVerdict,
+  ReversibleHostRollbackResult,
+  ReversibleHostSwitchQualification,
+} from './host-switch-qualification.js';
+export {
+  buildHostSwitchAcceptanceEvidence,
+  createDormantPauseProtocolPort,
+  evaluateLegacyExecutorRetirementGate,
+  evaluateReversibleHostSwitchQualification,
+  executeReversibleHostRollback,
+} from './host-switch-qualification.js';

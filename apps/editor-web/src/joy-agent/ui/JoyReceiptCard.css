@@ -1,0 +1,99 @@
+/* Verified neutral-obsidian receipt accordion card (6D-05 — 0af4b1cb compliant, >= 12px type floor). */
+
+.joy-receipt-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border: 1px solid var(--joy-border, rgba(255, 255, 255, 0.1));
+  border-radius: var(--radius-md, 8px);
+  background: var(--joy-bg-surface, #161617);
+  color: var(--joy-text, #f4f4f5);
+  font-size: var(--joy-type-sm, 12px);
+}
+
+.joy-receipt-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.joy-receipt-card-title {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 2px;
+}
+
+.joy-receipt-card-status {
+  font-size: var(--joy-type-sm, 12px);
+  font-weight: 600;
+  color: var(--joy-text, #f4f4f5);
+}
+
+.joy-receipt-card-status[data-receipt-state='reverted'] {
+  color: var(--joy-accent, #f2c65a);
+}
+
+.joy-receipt-card-summary {
+  font-size: var(--joy-type-sm, 12px);
+  color: var(--joy-text-secondary, rgba(255, 255, 255, 0.78));
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.joy-receipt-card-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.joy-receipt-card-btn {
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid var(--joy-border-strong, rgba(255, 255, 255, 0.14));
+  border-radius: var(--radius-sm, 6px);
+  background: var(--joy-bg-elevated, #1c1c1e);
+  color: var(--joy-text, #f4f4f5);
+  font-size: var(--joy-type-sm, 12px);
+  cursor: pointer;
+}
+
+.joy-receipt-card-btn:hover:not(:disabled) {
+  border-color: var(--joy-accent, #f2c65a);
+  color: var(--joy-accent, #f2c65a);
+}
+
+.joy-receipt-card-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.joy-receipt-card-btn:focus-visible:not([data-joy-pointer-focus]),
+.joy-receipt-card-disclosure-toggle:focus-visible:not([data-joy-pointer-focus]) {
+  outline: 2px solid var(--joy-accent, #f2c65a);
+  outline-offset: 1px;
+}
+
+.joy-receipt-card-disclosure {
+  border-top: 1px solid var(--joy-border, rgba(255, 255, 255, 0.08));
+  padding-top: 4px;
+}
+
+.joy-receipt-card-disclosure-toggle {
+  cursor: pointer;
+  color: var(--joy-text-secondary, rgba(255, 255, 255, 0.78));
+  font-size: var(--joy-type-sm, 12px);
+  user-select: none;
+}
+
+.joy-receipt-card-disclosure-toggle:hover {
+  color: var(--joy-text, #f4f4f5);
+}
+
+.joy-receipt-card-details {
+  padding-top: 6px;
+}

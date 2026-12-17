@@ -1,5 +1,6 @@
 import type { JoyProjectV1, SceneDocumentV1 } from '@joy-media/project-schema';
-import { Component, lazy, Suspense, useCallback, useLayoutEffect, useRef, useState } from 'react';
+import { Component, lazy, Suspense, useCallback, useContext, useLayoutEffect, useRef, useState } from 'react';
+import { EditorPanelContext } from './editor-panel-context.js';
 import { unplacedSceneDocuments, useScene3DWorkspace } from './scene3d-workspace.js';
 import type { ErrorInfo, ReactNode } from 'react';
 import type { JoyCode3DExportArtifact, JoyCode3DRenderAsset } from './JoyCode3DViewer.js';
@@ -94,7 +95,8 @@ export function Scene3DPanel({
     return () => portalRoot.remove();
   }, [host, portalRoot]);
 
-  const project = session.visualProject;
+  const panelContext = useContext(EditorPanelContext);
+  const project = panelContext?.visualProject ?? session.visualProject;
   const rootComposition =
     project.compositions !== undefined && project.rootCompositionId !== undefined
       ? project.compositions[project.rootCompositionId]
@@ -144,6 +146,18 @@ export function Scene3DPanel({
     },
     [onSceneCommit, session],
   );
+
+  const undoSceneDocument = useCallback(() => {
+    if (typeof session.undo !== 'function' || !session.canUndo) return;
+    session.undo();
+    onSceneCommit?.();
+  }, [onSceneCommit, session]);
+
+  const redoSceneDocument = useCallback(() => {
+    if (typeof session.redo !== 'function' || !session.canRedo) return;
+    session.redo();
+    onSceneCommit?.();
+  }, [onSceneCommit, session]);
 
   const viewerKey = workspace?.draftKey ?? JSON.stringify([project.id, editingIds]);
   const active = workspace?.active ?? true;
@@ -257,7 +271,11 @@ export function Scene3DPanel({
                   ? {}
                   : { viewportPortal: portalRoot, viewportVisible: active && host != null })}
                 {...(sourceClipId === undefined
-                  ? { onCommitSceneDocument: commitSceneDocument }
+                  ? {
+                      onCommitSceneDocument: commitSceneDocument,
+                      onUndoScene: undoSceneDocument,
+                      onRedoScene: redoSceneDocument,
+                    }
                   : { sourceClipId })}
                 prepareCaptureGuard={prepareCaptureGuard}
                 {...(outputSize === undefined ? {} : { outputSize })}

@@ -132,6 +132,8 @@ export function InlinePublicAssistantTurn({
   return (
     <div
       className="joy-public-turn joy-public-turn--assistant"
+      data-testid="joy-public-turn"
+      data-turn-role="assistant"
       data-joy-live-turn={turn.isLive && isLast ? 'true' : undefined}
       {...statusAttributes}
     >
@@ -304,7 +306,12 @@ export function PublicPartsConversationView({
       {turns.map((turn, index) => {
         if (turn.role === 'user') {
           return (
-            <div key={turn.id} className="joy-public-turn joy-public-turn--user">
+            <div
+              key={turn.id}
+              className="joy-public-turn joy-public-turn--user"
+              data-testid="joy-public-turn"
+              data-turn-role="user"
+            >
               <div className="joy-public-user-bubble" dir="auto">
                 {turn.text}
               </div>

@@ -201,6 +201,8 @@ export function JoyCode3DViewer({
   editableScene,
   initialDocumentId,
   onCommitSceneDocument,
+  onUndoScene,
+  onRedoScene,
   onExportScene,
   sourceStore,
   viewportPortal,
@@ -214,6 +216,8 @@ export function JoyCode3DViewer({
   readonly editableScene?: SceneDocumentV1;
   readonly initialDocumentId?: string;
   readonly onCommitSceneDocument?: (scene: SceneDocumentV1, label: string) => void;
+  readonly onUndoScene?: () => void;
+  readonly onRedoScene?: () => void;
   readonly onExportScene?: (artifact: JoyCode3DExportArtifact) => void;
   readonly sourceStore?: ThreeDSourceStore;
   readonly viewportPortal?: HTMLElement;
@@ -1302,6 +1306,8 @@ export function JoyCode3DViewer({
                       selectedNodeId: selectedNodeIdRef.current,
                     })}
                     onCommitScene={commitAuthoringScene}
+                    {...(onUndoScene === undefined ? {} : { onUndo: onUndoScene })}
+                    {...(onRedoScene === undefined ? {} : { onRedo: onRedoScene })}
                   />
                 </SectionAccordion>
               )}

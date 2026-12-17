@@ -418,9 +418,11 @@ function WitnessedWaveform({
           const gap = 3;
           const totalW = barHeights.length * barW + (barHeights.length - 1) * gap;
           const startX = (width - totalW) / 2;
-          barHeights.forEach((h, i) => {
-            ctx.fillRect(startX + i * (barW + gap), midY - h / 2, barW, h);
-          });
+          if (typeof ctx.fillRect === 'function') {
+            barHeights.forEach((h, i) => {
+              ctx.fillRect(startX + i * (barW + gap), midY - h / 2, barW, h);
+            });
+          }
         } else {
           ctx.textAlign = 'center';
           ctx.fillText('…', width / 2, height / 2);

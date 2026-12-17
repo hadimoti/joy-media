@@ -283,6 +283,11 @@ const JoyAgentSettingsDialog = lazy(() =>
     default: module.JoyAgentSettingsDialog,
   })),
 );
+const UnifiedSettingsDialog = lazy(() =>
+  import('./UnifiedSettingsDialog.js').then((module) => ({
+    default: module.UnifiedSettingsDialog,
+  })),
+);
 
 interface LoadedFinalEncodedExportVerifier {
   readonly verifier: FinalEncodedExportVerifier;
@@ -553,9 +558,11 @@ import {
 } from './audio-only-playback.js';
 import {
   connectPreviewMixSource,
-  createPreviewMeteredOutput,
   createPreviewMixBus,
+  createPreviewStereoMeteredOutput,
+  type PreviewStereoMeterTap,
 } from './preview-mix-bus.js';
+import { normalizeCreateToolId } from './create-routing.js';
 import { PreviewMasterLimiter, type PreviewLimiterStatus } from './preview-master-limiter.js';
 import masterLimiterWorkletUrl from '../../../packages/audio-core/src/master-limiter-worklet.ts?worker&url';
 import {
@@ -3407,6 +3414,42 @@ function EditorWorkspace({
   }, [agentPolicy, storage]);
   const [agentSettingsOpen, setAgentSettingsOpen] = useState(false);
   const [agentSettingsTab, setAgentSettingsTab] = useState<JoyAgentSettingsTab>('models');
+  const [unifiedSettingsEntry, setUnifiedSettingsEntry] = useState<
+    | 'header-settings'
+    | 'file-settings'
+    | 'keyboard-shortcut'
+    | 'agent-settings'
+    | 'agent-execution'
+    | 'library-gear'
+    | null
+  >(null);
+  const unifiedSettingsReturnFocusRef = useRef<HTMLElement | null>(null);
+  const openUnifiedSettings = useCallback(
+    (
+      entry:
+        | 'header-settings'
+        | 'file-settings'
+        | 'keyboard-shortcut'
+        | 'agent-settings'
+        | 'agent-execution'
+        | 'library-gear',
+    ) => {
+      unifiedSettingsReturnFocusRef.current =
+        document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      setUnifiedSettingsEntry(entry);
+    },
+    [],
+  );
+  useEffect(() => {
+    const onSettingsShortcut = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key === ',') {
+        event.preventDefault();
+        openUnifiedSettings('keyboard-shortcut');
+      }
+    };
+    window.addEventListener('keydown', onSettingsShortcut);
+    return () => window.removeEventListener('keydown', onSettingsShortcut);
+  }, [openUnifiedSettings]);
   // Clip > Speed asks the Inspector to show its Speed tab (a serial makes each request new).
   const [inspectorTabRequest, setInspectorTabRequest] = useState<InspectorTabRequest | null>(null);
   const onInspectorTabRequestApplied = useCallback(
@@ -3530,7 +3573,12 @@ function EditorWorkspace({
   snappingRef.current = snapping;
   // A dialog that opens closes every header popup and the palette (OB-18).
   const dockFocusDialogOpen =
-    keyboardShortcutsOpen || agentSettingsOpen || modelDrawerOpen || assetLibrarySettingsOpen;
+    keyboardShortcutsOpen ||
+    agentSettingsOpen ||
+    modelDrawerOpen ||
+    assetLibrarySettingsOpen ||
+    exportDialogOpen ||
+    unifiedSettingsEntry !== null;
   const dockFocusDialogRef = useRef(dockFocusDialogOpen);
   dockFocusDialogRef.current = dockFocusDialogOpen;
   useLayoutEffect(() => {
@@ -3743,9 +3791,17 @@ function EditorWorkspace({
   const replacementAudioSourceRef = useRef<MediaElementAudioSourceNode | null>(null);
   const previewGainNodeRef = useRef<GainNode | null>(null);
   const previewPanNodeRef = useRef<StereoPannerNode | null>(null);
-  // Tap for the Monitor's level meter (T-M10); it only reads, never changes the output.
+  // Tap for the Monitor's level meter (T-M10) and post-master stereo meter (5D-01/5D-02).
   const previewMeterAnalyserRef = useRef<AnalyserNode | null>(null);
+  const previewStereoMeterTapRef = useRef<PreviewStereoMeterTap | null>(null);
   const readPreviewMeterAnalyser = useCallback(() => previewMeterAnalyserRef.current, []);
+  const readMasterMeterSnapshot = useCallback(
+    () => previewStereoMeterTapRef.current?.sample() ?? null,
+    [],
+  );
+  const resetMasterMeterOverload = useCallback(() => {
+    previewStereoMeterTapRef.current?.resetOverload();
+  }, []);
   const readAudioTrackAnalyser = useCallback(
     (compositionId: string, trackId: string) =>
       audioLaneMonitorRef.current?.readTrackAnalyser(compositionId, trackId),
@@ -3774,10 +3830,10 @@ function EditorWorkspace({
       recordPreviewResourceCreated('audio-context', `${previewResourcePrefixRef.current}:audio`);
     }
     if (previewOutputRef.current === null) {
-      const meter = audioContext.createAnalyser();
-      meter.fftSize = 2048;
-      previewMeterAnalyserRef.current = meter;
-      previewOutputRef.current = createPreviewMeteredOutput(audioContext, meter);
+      const tap = createPreviewStereoMeteredOutput(audioContext);
+      previewStereoMeterTapRef.current = tap;
+      previewMeterAnalyserRef.current = tap.leftAnalyser;
+      previewOutputRef.current = tap.output;
     }
     if (previewMixBusRef.current === null)
       previewMixBusRef.current = createPreviewMixBus(audioContext, previewOutputRef.current);
@@ -3827,6 +3883,8 @@ function EditorWorkspace({
     previewMixBusRef.current = null;
     previewOutputRef.current?.disconnect();
     previewOutputRef.current = null;
+    previewStereoMeterTapRef.current?.dispose();
+    previewStereoMeterTapRef.current = null;
     previewMeterAnalyserRef.current?.disconnect();
     previewMeterAnalyserRef.current = null;
     const audioContext = audioContextRef.current;
@@ -12190,11 +12248,10 @@ function EditorWorkspace({
           activatePanel('agent');
           break;
         case 'edit.assetLibrarySettings':
-          setAssetLibrarySettingsOpen(true);
+          openUnifiedSettings('library-gear');
           break;
         case 'agent.executionMode':
-          setAgentSettingsTab('execution');
-          setAgentSettingsOpen(true);
+          openUnifiedSettings('agent-execution');
           break;
         case 'agent.settings':
           setAgentSettingsTab('models');
@@ -12387,7 +12444,8 @@ function EditorWorkspace({
         return (
           <FeatureHub
             hub="create"
-            activeTool={context.createTool}
+            canonicalCreate
+            activeTool={normalizeCreateToolId(context.createTool)}
             onToolChange={context.onCreateToolChange}
           >
             {content}
@@ -13615,7 +13673,7 @@ function EditorWorkspace({
           playheadUs={state.playheadUs}
         />,
       );
-    if (effectivePanelId === 'captions')
+    if (effectivePanelId === 'captions' || effectivePanelId === 'voices')
       return withFeatureHub(
         <SpeechCaptionsPanel
           project={visualProject}
@@ -15309,6 +15367,8 @@ function EditorWorkspace({
       onActiveTimelineCompositionChange: setActiveTimelineCompositionId,
       monitorTransport,
       readPreviewMeterAnalyser,
+      readMasterMeterSnapshot,
+      resetMasterMeterOverload,
       readAudioLaneAnalyser,
       readAudioTrackAnalyser,
     }),
@@ -15423,6 +15483,8 @@ function EditorWorkspace({
       setActiveTimelineCompositionId,
       monitorTransport,
       readPreviewMeterAnalyser,
+      readMasterMeterSnapshot,
+      resetMasterMeterOverload,
       readAudioLaneAnalyser,
       readAudioTrackAnalyser,
     ],
@@ -15692,6 +15754,17 @@ function EditorWorkspace({
                     width={exportCanvas.width}
                     height={exportCanvas.height}
                     presetId={exportPreset}
+                    canvasOnly
+                    sequenceFpsLabel={`${Number(
+                      (
+                        (session.timelineProject.compositions[
+                          session.timelineProject.rootCompositionId
+                        ]?.frameRate.num ?? 30) /
+                        (session.timelineProject.compositions[
+                          session.timelineProject.rootCompositionId
+                        ]?.frameRate.den ?? 1)
+                      ).toFixed(2),
+                    )} fps`}
                     onApplyCanvas={requestFormatCanvas}
                     onApplyPreset={requestFormatPreset}
                     previewOptions={{
@@ -16044,6 +16117,23 @@ function EditorWorkspace({
                 autoFocus
                 value={query}
                 onChange={(event) => setQuery(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key !== 'Enter') return;
+                  const firstEnabled = searchActions(query).find(
+                    (action) =>
+                      !itemDisabled(action.item, {
+                        canUndo: session.canUndo,
+                        canRedo: session.canRedo,
+                        hasSelection: state.selectedIds.length > 0,
+                        supportsSpeed,
+                        exporting,
+                      }),
+                  );
+                  if (firstEnabled !== undefined) {
+                    event.preventDefault();
+                    runPaletteAction(firstEnabled.id);
+                  }
+                }}
                 placeholder="Search commands"
               />
               {searchActions(query).map((action) => {
@@ -16236,6 +16326,41 @@ function EditorWorkspace({
                 setMissingExportPrompt(undefined);
               }}
             />
+          )}
+          {unifiedSettingsEntry !== null && (
+            <SettingsLoadBoundary
+              label="Settings"
+              onClose={() => setUnifiedSettingsEntry(null)}
+            >
+              <Suspense
+                fallback={
+                  <div className="settings-loading-state">
+                    <span role="status">Loading settings…</span>
+                    <button type="button" onClick={() => setUnifiedSettingsEntry(null)}>
+                      Cancel
+                    </button>
+                  </div>
+                }
+              >
+                <UnifiedSettingsDialog
+                  open={unifiedSettingsEntry !== null}
+                  entry={unifiedSettingsEntry}
+                  returnFocusTo={unifiedSettingsReturnFocusRef.current}
+                  policy={agentPolicy}
+                  onPolicyCommit={setAgentPolicy}
+                  onOpenProviderVault={() => {
+                    setUnifiedSettingsEntry(null);
+                    setAgentSettingsOpen(true);
+                  }}
+                  onOpenLibraryStorage={(focus) => {
+                    setUnifiedSettingsEntry(null);
+                    if (focus) setAssetLibrarySettingsFocus(focus);
+                    setAssetLibrarySettingsOpen(true);
+                  }}
+                  onClose={() => setUnifiedSettingsEntry(null)}
+                />
+              </Suspense>
+            </SettingsLoadBoundary>
           )}
           {assetLibrarySettingsOpen && (
             <SettingsLoadBoundary

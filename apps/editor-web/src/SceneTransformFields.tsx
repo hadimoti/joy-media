@@ -6,6 +6,13 @@ import {
 } from '@joy-media/project-schema';
 import { CompactField, CompactFieldGroup } from './components/CompactField.js';
 
+/** Format axis values cleanly so long IEEE-754 floats (e.g. Euler rotations) never overflow the 3-column row. */
+export function formatTransformAxisValue(value: number): string {
+  if (!Number.isFinite(value)) return '0';
+  const rounded = Math.round(value * 1000) / 1000;
+  return String(Object.is(rounded, -0) ? 0 : rounded);
+}
+
 function TransformAxisInput({
   id,
   label,
@@ -13,6 +20,8 @@ function TransformAxisInput({
   value,
   step,
   onCommit,
+  onUndo,
+  onRedo,
 }: {
   readonly id: string;
   readonly label: string;
@@ -20,22 +29,27 @@ function TransformAxisInput({
   readonly value: number;
   readonly step: number;
   readonly onCommit: (previous: number, next: number) => number;
+  readonly onUndo?: () => void;
+  readonly onRedo?: () => void;
 }) {
   const inputRef = useRef<HTMLInputElement>(null);
   const draftBase = useRef<number | undefined>(undefined);
+  const formatted = formatTransformAxisValue(value);
 
   useLayoutEffect(() => {
     if (draftBase.current === undefined && inputRef.current !== null) {
-      inputRef.current.value = String(value);
+      inputRef.current.value = formatted;
     }
-  }, [value]);
+  }, [formatted]);
 
   const finish = (input: HTMLInputElement, commit: boolean) => {
     const previous = draftBase.current;
     if (previous === undefined) return;
     draftBase.current = undefined;
     const next = input.valueAsNumber;
-    input.value = String(commit && Number.isFinite(next) ? onCommit(previous, next) : value);
+    input.value = formatTransformAxisValue(
+      commit && Number.isFinite(next) ? onCommit(previous, next) : value,
+    );
   };
 
   return (
@@ -46,7 +60,7 @@ function TransformAxisInput({
       type="number"
       inputMode="decimal"
       step={step}
-      defaultValue={value}
+      defaultValue={formatted}
       // The browser's live buffer also holds incomplete numbers like "-" and "0.".
       onInput={() => {
         draftBase.current ??= value;
@@ -61,7 +75,25 @@ function TransformAxisInput({
         finish(event.currentTarget, !nextNode || nextNode === nodeId);
       }}
       onKeyDown={(event) => {
-        if (event.nativeEvent.isComposing || draftBase.current === undefined) return;
+        if (event.nativeEvent.isComposing) return;
+        const mod = event.ctrlKey || event.metaKey;
+        // 3C-05: Once committed (no active draft), Ctrl/Cmd+Z and Ctrl/Cmd+Y undo/redo the scene transaction.
+        if (mod && !event.altKey && draftBase.current === undefined) {
+          const lower = event.key.toLowerCase();
+          if (lower === 'z' && !event.shiftKey && onUndo !== undefined) {
+            event.preventDefault();
+            event.stopPropagation();
+            onUndo();
+            return;
+          }
+          if (((lower === 'z' && event.shiftKey) || lower === 'y') && onRedo !== undefined) {
+            event.preventDefault();
+            event.stopPropagation();
+            onRedo();
+            return;
+          }
+        }
+        if (draftBase.current === undefined) return;
         if (event.key !== 'Enter' && event.key !== 'Escape') return;
         event.preventDefault();
         event.stopPropagation();
@@ -76,6 +108,8 @@ export function SceneTransformFields({
   node,
   readCurrent,
   onCommitScene,
+  onUndo,
+  onRedo,
   bare = false,
 }: {
   readonly sceneId: string;
@@ -85,6 +119,8 @@ export function SceneTransformFields({
     selectedNodeId: string | undefined;
   };
   readonly onCommitScene: (scene: SceneDocumentV1, label: string) => void;
+  readonly onUndo?: () => void;
+  readonly onRedo?: () => void;
   readonly bare?: boolean;
 }) {
   const prefix = useId();
@@ -109,13 +145,21 @@ export function SceneTransformFields({
               const id = `${prefix}-${property}-${axis}`;
               const value = node[property][index]!;
               return (
-                <CompactField key={axis} controlId={id} label={axis} inlineLabel>
+                <CompactField
+                  key={axis}
+                  controlId={id}
+                  label={axis}
+                  inlineLabel
+                  readableValues={['-0.00']}
+                >
                   <TransformAxisInput
                     id={id}
                     label={`${label} ${axis}`}
                     nodeId={node.id}
                     step={step}
                     value={value}
+                    {...(onUndo === undefined ? {} : { onUndo })}
+                    {...(onRedo === undefined ? {} : { onRedo })}
                     onCommit={(previous, next) => {
                       const { scene, selectedNodeId } = readCurrent();
                       const current = scene.nodes[node.id];
@@ -126,7 +170,8 @@ export function SceneTransformFields({
                       )
                         return value;
                       const vector = current[property];
-                      if (vector[index] !== previous || next === previous) return vector[index]!;
+                      if (vector[index] !== previous || Math.abs(next - previous) < 1e-6)
+                        return vector[index]!;
                       const coordinates: [number, number, number] = [...vector];
                       coordinates[index] = next;
                       onCommitScene(

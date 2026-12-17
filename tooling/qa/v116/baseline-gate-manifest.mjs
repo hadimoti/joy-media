@@ -27,6 +27,8 @@ export function buildBaselineGateManifest({
   openFailures = [],
   unknowns = [],
   liveRuns = [],
+  lifecycleCycles,
+  sustainedPlayback,
   generatedAt = new Date().toISOString(),
 }) {
   const blockers = [];
@@ -149,6 +151,42 @@ export function buildBaselineGateManifest({
     });
   }
 
+  let lifecycleSummary = null;
+  if (lifecycleCycles !== undefined) {
+    const reasons = [];
+    if (lifecycleCycles?.candidateSha !== candidateSha) reasons.push('candidate-sha-mismatch');
+    if (lifecycleCycles?.buildIdentity !== buildIdentity) reasons.push('build-identity-mismatch');
+    if (lifecycleCycles?.forcedGcUsed === true) reasons.push('forced-gc-prohibited');
+    if (lifecycleCycles?.diagnosticOnly === true) reasons.push('diagnostic-only-prohibited');
+    if (lifecycleCycles?.status !== 'pass') {
+      reasons.push(`lifecycle-not-passed:${lifecycleCycles?.status ?? 'unknown'}`);
+    }
+    for (const reason of reasons) blockers.push(`0A-03-cycles:${reason}`);
+    lifecycleSummary = {
+      status: lifecycleCycles?.status ?? 'unknown',
+      verified: reasons.length === 0,
+      reasons,
+      counters: lifecycleCycles?.counters ?? null,
+    };
+  }
+
+  let playbackSummary = null;
+  if (sustainedPlayback !== undefined) {
+    const reasons = [];
+    if (sustainedPlayback?.candidateSha !== candidateSha) reasons.push('candidate-sha-mismatch');
+    if (sustainedPlayback?.buildIdentity !== buildIdentity) reasons.push('build-identity-mismatch');
+    if (sustainedPlayback?.status !== 'pass') {
+      reasons.push(`playback-not-passed:${sustainedPlayback?.status ?? 'unknown'}`);
+    }
+    for (const reason of reasons) blockers.push(`0A-04-playback:${reason}`);
+    playbackSummary = {
+      status: sustainedPlayback?.status ?? 'unknown',
+      verified: reasons.length === 0,
+      reasons,
+      worstDropRate: sustainedPlayback?.worstDropRate ?? null,
+    };
+  }
+
   const body = {
     schema: 'joy-media.v116.baseline-gate-manifest.v1',
     generatedAt,
@@ -160,6 +198,8 @@ export function buildBaselineGateManifest({
     openFailures: reconciledFailures,
     unknowns: reconciledUnknowns,
     liveRuns: reconciledLiveRuns,
+    ...(lifecycleSummary === null ? {} : { lifecycleCycles: lifecycleSummary }),
+    ...(playbackSummary === null ? {} : { sustainedPlayback: playbackSummary }),
     blockers,
   };
   const manifestSha256 = createHash('sha256')

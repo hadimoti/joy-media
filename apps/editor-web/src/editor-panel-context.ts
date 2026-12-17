@@ -10,6 +10,7 @@ import type {
   GraphTransaction,
 } from '@joy-media/commands';
 import type { AudioState } from '@joy-media/commands';
+import type { AudioPathStereoMeterSnapshot } from '@joy-media/audio-core';
 import type { PlaybackDiagnosticsSnapshot, ImageDataLike } from '@joy-media/playback-engine';
 import type {
   AnimatablePropertyV1,
@@ -257,6 +258,10 @@ export interface EditorPanelContextValue {
   readonly monitorTransport?: MonitorTransportControls;
   /** Reads the preview audio tap for the Monitor level meter; null until audio starts. */
   readonly readPreviewMeterAnalyser?: () => AnalyserNode | null;
+  /** Reads the post-master stereo L/R meter tap (5D-01/5D-02). */
+  readonly readMasterMeterSnapshot?: () => AudioPathStereoMeterSnapshot | null;
+  /** Resets the post-master stereo meter overload latch only (5D-04). */
+  readonly resetMasterMeterOverload?: () => void;
   /** Null is silent; undefined means a currently active lane cannot be measured. */
   readonly readAudioTrackAnalyser?: (
     compositionId: string,

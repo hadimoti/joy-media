@@ -195,6 +195,18 @@ import type {
   WitnessedLibrarySource,
 } from './owned-library-import.js';
 import { TimelinePropertyLanes } from './TimelinePropertyLanes.js';
+import {
+  TimelineCurvesDrawer,
+  type TimelineCurvesChannel,
+  type TimelineCurvesDrawerMode,
+} from './TimelineCurvesDrawer.js';
+import { TimelineCaptionsDrawer } from './TimelineCaptionsDrawer.js';
+import { TimelineMasterMeter, type TimelineMasterMeterHandle } from './TimelineMasterMeter.js';
+import {
+  TimelineAudioMixerPopover,
+  type MixerTrackDescriptor,
+} from './TimelineAudioMixerPopover.js';
+import { measureStereoBlock } from '@joy-media/audio-core';
 import { TimelineElementGlyph, TimelineElementMedia } from './TimelineElementVisual.js';
 import { TimelineLinkedAudioStrips } from './TimelineLinkedAudio.js';
 import { collectLinkedAudioInputs } from './timeline-linked-audio-source.js';
@@ -1751,6 +1763,15 @@ export function TimelinePanel({
   const setTrackFlags = onTrackFlagsChange ?? setLocalTrackFlags;
   const [selectToolRequested, setSelectToolActive] = useState(true);
   const [splitToolRequested, setSplitToolActive] = useState(false);
+  const [curvesDrawerOpen, setCurvesDrawerOpen] = useState(false);
+  const [curvesDrawerMode, setCurvesDrawerMode] = useState<TimelineCurvesDrawerMode>('dopesheet');
+  const [curvesChannel, setCurvesChannel] = useState<TimelineCurvesChannel>('x');
+  const [ccDrawerOpen, setCcDrawerOpen] = useState(false);
+  const [ccLanguage, setCcLanguage] = useState('en');
+  const [ccModel, setCcModel] = useState('whisper-small');
+  const [mixerOpen, setMixerOpen] = useState(false);
+  const mixerAnchorRef = useRef<HTMLButtonElement | null>(null);
+  const meterHandleRef = useRef<TimelineMasterMeterHandle | null>(null);
   const [localEditTool, setLocalEditTool] = useState<TimelineEditTool | undefined>(undefined);
   const editTool = onEditToolChange ? editToolProp : localEditTool;
   const setEditTool = onEditToolChange ?? setLocalEditTool;
@@ -5549,6 +5570,29 @@ export function TimelinePanel({
           )}
         </div>
 
+        <span className="timeline-toolbar-sep" aria-hidden="true" />
+        <div className="timeline-toolbar-group timeline-toolbar-secondary">
+          <button
+            type="button"
+            className="timeline-data-lanes-toggle"
+            data-testid="timeline-toggle-curves"
+            aria-expanded={curvesDrawerOpen}
+            title="Toggle Properties and Curves drawer"
+            onClick={() => setCurvesDrawerOpen((open) => !open)}
+          >
+            Curves
+          </button>
+          <button
+            type="button"
+            className="timeline-data-lanes-toggle"
+            data-testid="timeline-toggle-cc"
+            aria-expanded={ccDrawerOpen}
+            title="Toggle Captions drawer"
+            onClick={() => setCcDrawerOpen((open) => !open)}
+          >
+            CC
+          </button>
+        </div>
         {dataLanes !== undefined && (
           <>
             <span className="timeline-toolbar-sep" aria-hidden="true" />
@@ -5577,6 +5621,7 @@ export function TimelinePanel({
 
       <AgentPreviewBadge surface="Timeline" />
 
+      <div className="timeline-body-row">
       <div className="timeline-tracks-frame">
         <div
           className="timeline-tracks"
@@ -6518,6 +6563,217 @@ export function TimelinePanel({
           onResize={resizeTrackGutter}
         />
       </div>
+      <TimelineMasterMeter
+        readSnapshot={() =>
+          panelContext?.readMasterMeterSnapshot?.() ??
+          measureStereoBlock(new Float32Array(0), new Float32Array(0))
+        }
+        active={panelContext?.state?.playing ?? false}
+        mixerOpen={mixerOpen}
+        meterHandleRef={meterHandleRef}
+        onResetOverload={() => {
+          panelContext?.resetMasterMeterOverload?.();
+          meterHandleRef.current?.clearLatchVisuals();
+        }}
+        onToggleMixer={(anchor) => {
+          mixerAnchorRef.current = anchor;
+          setMixerOpen((open) => !open);
+        }}
+      />
+      </div>
+
+      <TimelineAudioMixerPopover
+        open={mixerOpen}
+        projectId={project.id}
+        audioState={panelContext?.audioState ?? audioStateFromProject(visualProject ?? {})}
+        tracks={(() => {
+          let videoRank = 0;
+          let audioRank = 0;
+          const activeAudio =
+            panelContext?.audioState ?? audioStateFromProject(visualProject ?? {});
+          return composition.tracks.map<MixerTrackDescriptor>((track) => {
+            const flags = trackFlags.find((item) => item.id === track.id);
+            const family = timelineTrackFamily(track, elementKinds);
+            const badge = family === 'audio' ? `A${++audioRank}` : `V${++videoRank}`;
+            const audioBus = activeAudio.buses.find((bus) => bus.track?.trackId === track.id);
+            return {
+              trackId: track.id,
+              badge,
+              name: track.name ?? badge,
+              kind: family === 'audio' ? 'audio' : 'embedded-video',
+              muted: flags?.muted ?? track.muted === true,
+              solo: flags?.solo ?? track.solo === true,
+              gain: audioBus?.gain ?? 1,
+              pan: audioBus?.pan ?? 0,
+            };
+          });
+        })()}
+        anchorEl={mixerAnchorRef.current}
+        onAudioStateChange={(next) => {
+          panelContext?.setAudioState(next);
+        }}
+        onTrackPatch={(trackId, patch) => {
+          if (patch.muted !== undefined || patch.solo !== undefined) {
+            const exists = trackFlags.some((item) => item.id === trackId);
+            const nextTrackFlags = exists
+              ? trackFlags.map((item) =>
+                  item.id === trackId
+                    ? {
+                        ...item,
+                        ...(patch.muted === undefined ? {} : { muted: patch.muted }),
+                        ...(patch.solo === undefined ? {} : { solo: patch.solo }),
+                      }
+                    : item,
+                )
+              : [
+                  ...trackFlags,
+                  {
+                    id: trackId,
+                    muted: patch.muted === true,
+                    solo: patch.solo === true,
+                    locked: false,
+                    visible: true,
+                    heightPx: 56,
+                  },
+                ];
+            setTrackFlags(nextTrackFlags);
+          }
+          if (patch.gain !== undefined || patch.pan !== undefined) {
+            const currentAudio =
+              panelContext?.audioState ?? audioStateFromProject(visualProject ?? {});
+            const hasBus = currentAudio.buses.some((bus) => bus.track?.trackId === trackId);
+            const nextBuses = hasBus
+              ? currentAudio.buses.map((bus) =>
+                  bus.track?.trackId === trackId
+                    ? {
+                        ...bus,
+                        ...(patch.gain === undefined ? {} : { gain: patch.gain }),
+                        ...(patch.pan === undefined ? {} : { pan: patch.pan }),
+                      }
+                    : bus,
+                )
+              : [
+                  ...currentAudio.buses,
+                  {
+                    id: `track-${trackId}`,
+                    name: trackId,
+                    gain: patch.gain ?? 1,
+                    pan: patch.pan ?? 0,
+                    mute: false,
+                    solo: false,
+                    inputs: [],
+                    track: { compositionId: composition.id, trackId },
+                  },
+                ];
+            panelContext?.setAudioState({ ...currentAudio, buses: nextBuses });
+          }
+        }}
+        onClose={() => setMixerOpen(false)}
+      />
+
+      <TimelineCurvesDrawer
+        open={curvesDrawerOpen}
+        mode={curvesDrawerMode}
+        onModeChange={setCurvesDrawerMode}
+        onClose={() => setCurvesDrawerOpen(false)}
+        object={selectedObject}
+        project={visualProject}
+        selectedChannel={curvesChannel}
+        onSelectedChannelChange={setCurvesChannel}
+        durationUs={timelineDurationUs}
+        playheadUs={playheadUs}
+        frameUs={frameUs}
+        frameRate={composition.frameRate}
+        pixelsPerSecond={viewport.pixelsPerSecond}
+        laneWidthPx={laneWidthPx}
+        scrollLeft={tracksScrollLeft}
+        viewportWidthPx={Math.max(1, tracksViewportWidthPx)}
+        showAnimatedOnly={showAnimatedProperties}
+        onShowAnimatedOnlyChange={setShowAnimatedProperties}
+        onSeek={onSeek}
+        onDispatch={onPropertyDispatch ?? (() => undefined)}
+      />
+
+      <TimelineCaptionsDrawer
+        open={ccDrawerOpen}
+        onClose={() => setCcDrawerOpen(false)}
+        document={Object.values(visualProject?.captionDocuments ?? {})[0]}
+        playheadUs={playheadUs}
+        language={ccLanguage}
+        onLanguageChange={setCcLanguage}
+        asrModel={ccModel}
+        onAsrModelChange={setCcModel}
+        onSelectSegment={(_, seekTimeUs) => onSeek(seekTimeUs)}
+        onAddCue={(atUs) => {
+          if (visualProject === undefined || panelContext === undefined) return;
+          const existingDocs = visualProject.captionDocuments ?? {};
+          const existingDoc = Object.values(existingDocs)[0];
+          const docId = existingDoc?.id ?? 'captions-default';
+          const nextSegId = `cue-${Date.now().toString(36)}`;
+          const baseDoc = existingDoc ?? {
+            id: docId,
+            language: ccLanguage,
+            direction: ccLanguage === 'fa' ? ('rtl' as const) : ('ltr' as const),
+            speakers: [],
+            segments: [],
+            words: {},
+          };
+          const nextDoc = {
+            ...baseDoc,
+            segments: [
+              ...baseDoc.segments,
+              {
+                id: nextSegId,
+                startUs: Math.max(0, Math.round(atUs)),
+                endUs: Math.max(0, Math.round(atUs)) + 2_000_000,
+                wordIds: [],
+                text: 'New caption',
+              },
+            ],
+          };
+          panelContext.replaceVisualProject({
+            ...visualProject,
+            captionDocuments: { ...existingDocs, [docId]: nextDoc },
+          });
+        }}
+        onUpdateCue={(segmentId, patch) => {
+          if (visualProject === undefined || panelContext === undefined) return;
+          const existingDocs = visualProject.captionDocuments ?? {};
+          const existingDoc = Object.values(existingDocs)[0];
+          if (existingDoc === undefined) return;
+          const nextDoc = {
+            ...existingDoc,
+            segments: existingDoc.segments.map((seg) =>
+              seg.id === segmentId
+                ? {
+                    ...seg,
+                    ...(patch.startUs === undefined ? {} : { startUs: patch.startUs }),
+                    ...(patch.endUs === undefined ? {} : { endUs: patch.endUs }),
+                    ...(patch.text === undefined ? {} : { text: patch.text }),
+                  }
+                : seg,
+            ),
+          };
+          panelContext.replaceVisualProject({
+            ...visualProject,
+            captionDocuments: { ...existingDocs, [existingDoc.id]: nextDoc },
+          });
+        }}
+        onDeleteCue={(segmentId) => {
+          if (visualProject === undefined || panelContext === undefined) return;
+          const existingDocs = visualProject.captionDocuments ?? {};
+          const existingDoc = Object.values(existingDocs)[0];
+          if (existingDoc === undefined) return;
+          const nextDoc = {
+            ...existingDoc,
+            segments: existingDoc.segments.filter((seg) => seg.id !== segmentId),
+          };
+          panelContext.replaceVisualProject({
+            ...visualProject,
+            captionDocuments: { ...existingDocs, [existingDoc.id]: nextDoc },
+          });
+        }}
+      />
 
       {menu !== undefined && <TimelineContextMenu menu={menu} onClose={() => setMenu(undefined)} />}
     </article>

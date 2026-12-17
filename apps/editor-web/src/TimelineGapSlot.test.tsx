@@ -35,6 +35,8 @@ describe('5E.2-02: Quiet functional timeline gap selection', () => {
     expect(gapSlotCss).toContain('background: transparent;');
     expect(gapSlotCss).not.toMatch(/repeating-linear-gradient/i);
     expect(gapSlotCss).toContain(':focus-visible:not([data-joy-pointer-focus])');
+    // 0af4b1cb Black-Box Law: menu chrome uses neutral obsidian, never #000000.
+    expect(gapSlotCss).not.toMatch(/background:\s*#000000/i);
 
     host = document.createElement('div');
     document.body.appendChild(host);

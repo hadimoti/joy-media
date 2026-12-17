@@ -2,14 +2,18 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import type { ExportPresetId } from '@joy-media/project-schema';
 import { validateH264ExportDimensions } from '@joy-media/job-protocol';
 import {
+  CANVAS_RESOLUTION_TIERS,
   CANVAS_SHAPES,
   canvasFormatReadout,
+  canvasOnlyReadout,
   canvasShapeForSize,
+  scaleCanvasDimensionsForTier,
   type CanvasShape,
 } from './canvas-format.js';
 import { EXPORT_PRESETS, EXPORT_PRESET_MENU_IDS } from './export-presets.js';
 import { CloseIcon, HighBitrateIcon, ReelsIcon, YoutubeIcon } from './icons.js';
 import type { PopupControl } from './popup-manager.js';
+import './CanvasFormatMenu.css';
 
 export const CANVAS_FORMAT_POPOVER_ID = 'canvas-format-popover';
 const CANVAS_HEADING_ID = 'canvas-format-heading-canvas';
@@ -31,6 +35,10 @@ export interface CanvasFormatPopoverProps {
     readonly proxyPlayback: boolean;
     readonly onProxyPlaybackChange: (enabled: boolean) => void;
   };
+  /** 3C-01/3C-02: Separate canvas format authoring from ExportDialog delivery controls. */
+  readonly canvasOnly?: boolean;
+  /** Canonical sequence frame-rate label (never a delivery-FPS override). */
+  readonly sequenceFpsLabel?: string;
   readonly exportOptions?: {
     readonly exporting: boolean;
     readonly normalizeAudio: boolean;
@@ -60,10 +68,15 @@ export function CanvasFormatPopover({
   onApplyCanvas,
   onApplyPreset,
   previewOptions,
+  canvasOnly = false,
+  sequenceFpsLabel,
   exportOptions,
 }: CanvasFormatPopoverProps) {
-  const readout = canvasFormatReadout({ width, height }, presetId);
+  const readout = canvasOnly
+    ? canvasOnlyReadout({ width, height }, sequenceFpsLabel)
+    : canvasFormatReadout({ width, height }, presetId);
   const currentShape = canvasShapeForSize(width, height);
+  const activeShortSide = Math.min(width, height);
   const [widthText, setWidthText] = useState(String(width));
   const [heightText, setHeightText] = useState(String(height));
   const [sizeError, setSizeError] = useState<string | undefined>(undefined);
@@ -111,10 +124,11 @@ export function CanvasFormatPopover({
 
   return (
     <section
-      className="header-dropdown canvas-format-popover"
+      className={`header-dropdown canvas-format-popover${canvasOnly ? ' canvas-format-popover--compact' : ''}`}
       id={CANVAS_FORMAT_POPOVER_ID}
       role="dialog"
       aria-label="Format"
+      data-canvas-format-mode={canvasOnly ? 'canvas-only' : 'legacy'}
     >
       <div className="canvas-format-head">
         <div>
@@ -133,7 +147,7 @@ export function CanvasFormatPopover({
         </button>
       </div>
 
-      {exportOptions !== undefined && (
+      {!canvasOnly && exportOptions !== undefined && (
         <section
           className="canvas-format-section canvas-export-options"
           aria-labelledby={EXPORT_OPTIONS_HEADING_ID}
@@ -275,6 +289,38 @@ export function CanvasFormatPopover({
             );
           })}
         </div>
+        {canvasOnly && (
+          <div className="canvas-format-tiers" role="group" aria-label="Canvas resolution scale">
+            {CANVAS_RESOLUTION_TIERS.map((tier) => {
+              const target = scaleCanvasDimensionsForTier(width, height, tier);
+              return (
+                <button
+                  key={tier.id}
+                  type="button"
+                  className="canvas-format-tier-chip"
+                  aria-pressed={activeShortSide === tier.shortSidePx}
+                  title={`${tier.label} · ${target.width}×${target.height}`}
+                  onClick={() => {
+                    onApplyCanvas(
+                      target.width,
+                      target.height,
+                      `Scale canvas to ${tier.label} (${target.width}×${target.height})`,
+                    );
+                    popup.close();
+                  }}
+                >
+                  {tier.label}
+                </button>
+              );
+            })}
+          </div>
+        )}
+        {canvasOnly && sequenceFpsLabel !== undefined && (
+          <div className="canvas-format-sequence-rate" data-testid="canvas-sequence-rate">
+            <span>Sequence rate</span>
+            <bdi>{sequenceFpsLabel}</bdi>
+          </div>
+        )}
         <form className="canvas-format-size" onSubmit={commitSize} aria-label="Canvas size">
           <label>
             <span>Width</span>
@@ -309,32 +355,34 @@ export function CanvasFormatPopover({
         </form>
       </section>
 
-      <section className="canvas-format-section" aria-labelledby={PRESET_HEADING_ID}>
-        <h3 id={PRESET_HEADING_ID}>Export preset</h3>
-        <ul className="export-preset-list" role="menu" aria-label="Export preset">
-          {EXPORT_PRESET_MENU_IDS.map((id) => (
-            <li key={id} role="none">
-              <button
-                type="button"
-                role="menuitemradio"
-                aria-checked={presetId === id}
-                onClick={() => choosePreset(id)}
-              >
-                <span className="preset-icon-group" aria-hidden="true">
-                  {id === 'youtube-1080' || id === 'landscape-4k' ? (
-                    <YoutubeIcon />
-                  ) : id === 'high-bitrate' ? (
-                    <HighBitrateIcon />
-                  ) : (
-                    <ReelsIcon />
-                  )}
-                </span>
-                <span className="export-preset-option-label">{EXPORT_PRESETS[id].label}</span>
-              </button>
-            </li>
-          ))}
-        </ul>
-      </section>
+      {!canvasOnly && (
+        <section className="canvas-format-section" aria-labelledby={PRESET_HEADING_ID}>
+          <h3 id={PRESET_HEADING_ID}>Export preset</h3>
+          <ul className="export-preset-list" role="menu" aria-label="Export preset">
+            {EXPORT_PRESET_MENU_IDS.map((id) => (
+              <li key={id} role="none">
+                <button
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={presetId === id}
+                  onClick={() => choosePreset(id)}
+                >
+                  <span className="preset-icon-group" aria-hidden="true">
+                    {id === 'youtube-1080' || id === 'landscape-4k' ? (
+                      <YoutubeIcon />
+                    ) : id === 'high-bitrate' ? (
+                      <HighBitrateIcon />
+                    ) : (
+                      <ReelsIcon />
+                    )}
+                  </span>
+                  <span className="export-preset-option-label">{EXPORT_PRESETS[id].label}</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
     </section>
   );
 }

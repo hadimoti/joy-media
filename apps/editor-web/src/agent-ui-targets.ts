@@ -514,6 +514,22 @@ export function guardPresenceTargetAdmission(input: {
       if (assets !== undefined && !assets.has(entity.id)) {
         return { admitted: false, reason: `Asset "${entity.id}" is unseen in the active snapshot.` };
       }
+    } else if (entity.kind === 'control') {
+      const props = toSet(input.snapshot.propertyKeys);
+      if (props !== undefined && !props.has(entity.id)) {
+        return {
+          admitted: false,
+          reason: `Control "${entity.id}" is unseen in the active snapshot.`,
+        };
+      }
+    } else if (entity.kind === 'node') {
+      const scenes = toSet(input.snapshot.sceneIds);
+      if (scenes !== undefined && !scenes.has(entity.id)) {
+        return {
+          admitted: false,
+          reason: `Scene node "${entity.id}" is unseen in the active snapshot.`,
+        };
+      }
     }
   }
   return { admitted: true };

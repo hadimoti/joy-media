@@ -437,3 +437,56 @@ export function evaluatePresenceContextSwitch(input: {
     reason: 'Unpinned workspace may reveal the validated working surface.',
   };
 }
+
+export interface SurfaceQualificationEntry {
+  readonly surface: JoyAgentRunTargetSurface;
+  readonly label: string;
+  readonly status: 'qualified' | 'unqualified';
+  readonly reason: string;
+}
+
+export interface PresenceQualificationMatrixReport {
+  readonly allQualified: boolean;
+  readonly qualifiedCount: number;
+  readonly unqualifiedCount: number;
+  readonly entries: readonly SurfaceQualificationEntry[];
+}
+
+/**
+ * 6E-05: Evaluate presence qualification across migrated surfaces.
+ * Missing or zero-sized surfaces are explicitly reported as `'unqualified'`
+ * rather than silently skipped or passed.
+ */
+export function evaluatePresenceQualificationMatrix(
+  surfaces: readonly JoyAgentRunTargetSurface[],
+  probeSurface: (surface: JoyAgentRunTargetSurface) => {
+    readonly verified: boolean;
+    readonly reason?: string;
+  },
+): PresenceQualificationMatrixReport {
+  const entries: SurfaceQualificationEntry[] = surfaces.map((surface) => {
+    const spec = SEMANTIC_SURFACE_SPECS[surface];
+    const result = probeSurface(surface);
+    if (result.verified) {
+      return {
+        surface,
+        label: spec.label,
+        status: 'qualified',
+        reason: `${spec.label} anchor verified with non-zero visible bounds.`,
+      };
+    }
+    return {
+      surface,
+      label: spec.label,
+      status: 'unqualified',
+      reason: result.reason ?? `${spec.label} surface is not mounted or has unverified bounds.`,
+    };
+  });
+  const unqualifiedCount = entries.filter((entry) => entry.status === 'unqualified').length;
+  return {
+    allQualified: unqualifiedCount === 0,
+    qualifiedCount: entries.length - unqualifiedCount,
+    unqualifiedCount,
+    entries,
+  };
+}

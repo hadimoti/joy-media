@@ -174,7 +174,18 @@ function nativeDecoderEvidence(records) {
   return { peak, platformPlayers: platformPlayers.size, played: played.size };
 }
 try {
-  const page = await app.firstWindow();
+  const waitForMainWindow = async () => {
+    const deadline = Date.now() + 30_000;
+    while (Date.now() < deadline) {
+      const existing = app
+        .windows()
+        .find((win) => !win.isClosed() && /joy-media-app:\/\/renderer\//u.test(win.url()));
+      if (existing) return existing;
+      await Promise.race([app.waitForEvent('window').catch(() => undefined), sleep(100)]);
+    }
+    throw Error('Main joy-media-app://renderer/ window did not appear within 30s');
+  };
+  const page = await waitForMainWindow();
   page.on('pageerror', (error) => {
     rendererErrors.push(error.message);
     write('renderer-errors', rendererErrors);
@@ -820,6 +831,20 @@ try {
       }, label);
       await openMenu(page, 'File');
       await page.getByRole('menuitem', { name: /Projects Library/u }).click();
+      if (parkReopens) {
+        await showcase.waitFor({ state: 'visible' });
+        // Allow natural Blink/V8 idle housekeeping on Projects Library before reopening
+        // (zero forced GC, preserves authentic foreground qualification timing).
+        await sleep(350);
+        await page.evaluate(
+          () =>
+            new Promise((resolve) =>
+              window.requestIdleCallback(() => window.requestAnimationFrame(resolve), {
+                timeout: 1000,
+              }),
+            ),
+        );
+      }
       if ((diagnosticListenerBrackets || diagnosticDetachedRoots) && label.startsWith('reopen-')) {
         await showcase.waitFor({ state: 'visible' });
         await sampleListenerPhase(label, 'library-visible');
@@ -841,10 +866,12 @@ try {
     if (diagnosticListenerBrackets) await sampleListenerPhase(label, 'monitor-ready');
     if (diagnosticDetachedRoots && label.startsWith('reopen-'))
       await sampleDetachedRootPhase(label, 'monitor-ready');
-    if (parkReopens)
+    if (parkReopens) {
       await page.waitForFunction(() => document.fonts.status === 'loaded', undefined, {
         timeout: 5000,
       });
+      await sleep(250);
+    }
     await page.evaluate(
       (park) =>
         new Promise((resolve) => {
@@ -1055,7 +1082,39 @@ try {
         },
   );
   if (mcpAfter) {
-    write('mcp-ready', windowState);
+    // Ensure the Electron foreground window exposes a live non-empty accessibility tree
+    // before handing off to Agent Desktop MCP track actions (prevents 0-node UIA snapshots).
+    let accessibilityReady = { axNodes: 0, trackControlButtons: 0, retries: 0 };
+    try {
+      await page.bringToFront();
+      await cdp.send('Accessibility.enable');
+      for (let attempt = 0; attempt < 5; attempt++) {
+        const [{ nodes }, trackControlButtons] = await Promise.all([
+          cdp.send('Accessibility.getFullAXTree', { depth: 4 }),
+          page.evaluate(
+            () =>
+              document.querySelectorAll(
+                '.timeline-track-controls button[aria-label^="Mute "], .timeline-track-controls button[aria-label^="Solo "], .timeline-track-controls button[aria-label^="Hide "]',
+              ).length,
+          ),
+        ]);
+        accessibilityReady = {
+          axNodes: Array.isArray(nodes) ? nodes.length : 0,
+          trackControlButtons,
+          retries: attempt,
+        };
+        if (accessibilityReady.axNodes > 0 && trackControlButtons > 0) break;
+        await sleep(250);
+      }
+    } catch (error) {
+      accessibilityReady = {
+        axNodes: 0,
+        trackControlButtons: 0,
+        retries: 0,
+        error: error instanceof Error ? error.message : String(error),
+      };
+    }
+    write('mcp-ready', { ...windowState, accessibilityReady });
     const signal = join(output, 'mcp-done');
     const timeoutAt = performance.now() + 180_000;
     while (!existsSync(signal) && performance.now() < timeoutAt && !page.isClosed())

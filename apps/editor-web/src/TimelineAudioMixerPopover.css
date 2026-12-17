@@ -1,0 +1,301 @@
+/* Anchored Master & Track Audio Mixer Popover (5D-05 / 5D-06 / 5D-07).
+ * Compliant with Owner UI Review 0af4b1cb:
+ * - Neutral obsidian popover/card chrome (#101012 / #141416 / #18181a)
+ * - Solid #000000 strictly on numeric inputs, dropdowns, and checkboxes
+ * - Warm yellow accent (#ffd568 / #f2c65a), readable >= 12px type floor, pointer-focus guarded rings */
+
+.timeline-mixer-popover {
+  width: 340px;
+  max-width: min(360px, calc(100vw - 24px));
+  max-height: min(460px, calc(100vh - 64px));
+  display: flex;
+  flex-direction: column;
+  background: #101012;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 10px;
+  color: #e4e4e7;
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.52);
+  overflow: hidden;
+  font-size: 12px;
+  box-sizing: border-box;
+}
+
+.timeline-mixer-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px;
+  background: #141416;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.timeline-mixer-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: #f4f4f6;
+}
+
+.timeline-mixer-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.timeline-mixer-link-btn {
+  padding: 4px 8px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: #18181a;
+  color: #d4d4d8;
+  font-size: 12px;
+  line-height: 1.2;
+  cursor: pointer;
+}
+
+.timeline-mixer-link-btn:hover {
+  background: #202024;
+  color: #f4f4f6;
+}
+
+.timeline-mixer-close-btn {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #a1a1aa;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.timeline-mixer-close-btn:hover {
+  background: #1c1c1e;
+  color: #f4f4f6;
+}
+
+.timeline-mixer-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px 12px 12px;
+  overflow-y: auto;
+}
+
+.timeline-mixer-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border-radius: 8px;
+  background: #141416;
+  border: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.timeline-mixer-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.timeline-mixer-section-label {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: #a1a1aa;
+}
+
+.timeline-mixer-control-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+}
+
+.timeline-mixer-slider {
+  flex: 1 1 auto;
+  min-width: 0;
+  accent-color: var(--joy-accent, #ffd568);
+  cursor: pointer;
+}
+
+.timeline-mixer-number,
+.timeline-mixer-select {
+  background: #000000;
+  color: #f4f4f6;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 6px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  padding: 4px 6px;
+  box-sizing: border-box;
+}
+
+.timeline-mixer-number {
+  width: 68px;
+  text-align: right;
+}
+
+.timeline-mixer-select {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.timeline-mixer-checkbox-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: #e4e4e7;
+  cursor: pointer;
+}
+
+.timeline-mixer-checkbox {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  border-radius: 4px;
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  background: #000000;
+  display: inline-grid;
+  place-content: center;
+  cursor: pointer;
+}
+
+.timeline-mixer-checkbox:checked {
+  border-color: var(--joy-accent, #ffd568);
+  background: #000000;
+}
+
+.timeline-mixer-checkbox:checked::after {
+  content: '';
+  width: 7px;
+  height: 7px;
+  border-radius: 2px;
+  background: var(--joy-accent, #ffd568);
+}
+
+.timeline-mixer-toggle-btn {
+  min-width: 26px;
+  height: 24px;
+  padding: 0 6px;
+  border-radius: 5px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: #18181a;
+  color: #d4d4d8;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.timeline-mixer-toggle-btn:hover {
+  background: #202024;
+}
+
+.timeline-mixer-toggle-btn[aria-pressed='true'][data-kind='mute'] {
+  background: rgba(239, 68, 68, 0.24);
+  border-color: rgba(239, 68, 68, 0.55);
+  color: #fca5a5;
+}
+
+.timeline-mixer-toggle-btn[aria-pressed='true'][data-kind='solo'] {
+  background: rgba(242, 198, 90, 0.2);
+  border-color: var(--joy-accent, #f2c65a);
+  color: var(--joy-accent, #ffd568);
+}
+
+.timeline-mixer-tracks {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.timeline-mixer-track-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border-radius: 7px;
+  background: #18181a;
+  border: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.timeline-mixer-track-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.timeline-mixer-track-badge {
+  flex: 0 0 auto;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: #101012;
+  color: var(--joy-accent, #f2c65a);
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.timeline-mixer-track-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: #e4e4e7;
+}
+
+.timeline-mixer-mini-meter {
+  position: relative;
+  height: 6px;
+  width: 100%;
+  border-radius: 3px;
+  background: #101012;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.timeline-mixer-mini-bar {
+  height: 2.5px;
+  background: #22c55e;
+  border-radius: 2px;
+  transition: width 60ms linear;
+}
+
+.timeline-mixer-mini-bar[data-zone='warn'] {
+  background: var(--joy-accent, #f2c65a);
+}
+
+.timeline-mixer-mini-bar[data-zone='clip'] {
+  background: #ef4444;
+}
+
+.timeline-mixer-empty {
+  margin: 0;
+  font-size: 12px;
+  color: #a1a1aa;
+}
+
+.timeline-mixer-link-btn:focus-visible:not([data-joy-pointer-focus]),
+.timeline-mixer-close-btn:focus-visible:not([data-joy-pointer-focus]),
+.timeline-mixer-number:focus-visible:not([data-joy-pointer-focus]),
+.timeline-mixer-select:focus-visible:not([data-joy-pointer-focus]),
+.timeline-mixer-checkbox:focus-visible:not([data-joy-pointer-focus]),
+.timeline-mixer-toggle-btn:focus-visible:not([data-joy-pointer-focus]),
+.timeline-mixer-slider:focus-visible:not([data-joy-pointer-focus]) {
+  outline: 1.5px solid var(--joy-accent, #ffd568);
+  outline-offset: 1px;
+}

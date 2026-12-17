@@ -843,3 +843,143 @@ export function submitExportDraftSession(
     result: { ok: true, approval: approved.approval },
   };
 }
+
+/** Deterministic output naming for single MP4, Still PNG, and multi-range batch exports (7B.1-04). */
+export function formatDeterministicExportFilename(
+  approval: Pick<FrozenExportApproval, 'filenameStem' | 'targetKind'>,
+  options?: { readonly batchIndex?: number | undefined; readonly batchTotal?: number | undefined },
+): string {
+  const ext = approval.targetKind === 'still-png' ? 'png' : 'mp4';
+  const stem = exportProjectFilenameStem(approval.filenameStem) ?? 'joy-export';
+  const total = options?.batchTotal ?? 1;
+  const index = options?.batchIndex ?? 0;
+  if (total > 1 && Number.isSafeInteger(index) && index >= 0) {
+    const padWidth = Math.max(2, String(total).length);
+    const part = String(index + 1).padStart(padWidth, '0');
+    return `${stem}-part-${part}.${ext}`;
+  }
+  return `${stem}.${ext}`;
+}
+
+export type ExportDeliveryOutcomeStatus =
+  | 'completed'
+  | 'picker-cancelled'
+  | 'aborted'
+  | 'worker-failed';
+
+export interface ExportDeliveryOutcome {
+  readonly status: ExportDeliveryOutcomeStatus;
+  readonly targetKind: ExportTargetKind;
+  readonly fingerprint: string;
+  readonly filename: string;
+  readonly wroteOutput: boolean;
+  readonly duplicateArtifact: false;
+  readonly originalsUntouched: true;
+  readonly retryable: boolean;
+  readonly preservesDraft: boolean;
+  readonly reason?: string | undefined;
+}
+
+/**
+ * Classifies picker cancellation, abort, worker failure, and completed export
+ * into truthful, deduplicated terminal states without unintended writes (7B.1-04).
+ */
+export function resolveExportDeliveryOutcome(
+  approval: FrozenExportApproval,
+  event:
+    | { readonly kind: 'completed'; readonly filename?: string | undefined }
+    | { readonly kind: 'picker-cancelled' }
+    | { readonly kind: 'aborted'; readonly reason?: string | undefined }
+    | { readonly kind: 'worker-failed'; readonly reason: string },
+): ExportDeliveryOutcome {
+  const filename =
+    event.kind === 'completed' && event.filename !== undefined ? event.filename : approval.filename;
+  if (event.kind === 'completed') {
+    return Object.freeze({
+      status: 'completed',
+      targetKind: approval.targetKind,
+      fingerprint: approval.fingerprint,
+      filename,
+      wroteOutput: true,
+      duplicateArtifact: false,
+      originalsUntouched: true,
+      retryable: false,
+      preservesDraft: false,
+    });
+  }
+  if (event.kind === 'picker-cancelled') {
+    return Object.freeze({
+      status: 'picker-cancelled',
+      targetKind: approval.targetKind,
+      fingerprint: approval.fingerprint,
+      filename,
+      wroteOutput: false,
+      duplicateArtifact: false,
+      originalsUntouched: true,
+      retryable: false,
+      preservesDraft: true,
+      reason: 'Save dialog cancelled; no file was written.',
+    });
+  }
+  if (event.kind === 'aborted') {
+    return Object.freeze({
+      status: 'aborted',
+      targetKind: approval.targetKind,
+      fingerprint: approval.fingerprint,
+      filename,
+      wroteOutput: false,
+      duplicateArtifact: false,
+      originalsUntouched: true,
+      retryable: true,
+      preservesDraft: true,
+      reason: event.reason ?? 'Export cancelled before publishing output.',
+    });
+  }
+  return Object.freeze({
+    status: 'worker-failed',
+    targetKind: approval.targetKind,
+    fingerprint: approval.fingerprint,
+    filename,
+    wroteOutput: false,
+    duplicateArtifact: false,
+    originalsUntouched: true,
+    retryable: true,
+    preservesDraft: true,
+    reason: event.reason,
+  });
+}
+
+const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a] as const;
+
+/** Verify decoded PNG signature and authored IHDR dimensions (7B.1-04). */
+export async function verifyDecodedStillPngArtifact(
+  blob: Blob,
+  expected?: { readonly width: number; readonly height: number },
+): Promise<
+  | { readonly ok: true; readonly width: number; readonly height: number; readonly bytes: number }
+  | { readonly ok: false; readonly reason: string }
+> {
+  if (blob.type !== 'image/png' || blob.size < 24) {
+    return { ok: false, reason: 'PNG artifact is empty or has an invalid MIME type.' };
+  }
+  const header = new Uint8Array(await blob.slice(0, 24).arrayBuffer());
+  for (let i = 0; i < PNG_SIGNATURE.length; i++) {
+    if (header[i] !== PNG_SIGNATURE[i]) {
+      return { ok: false, reason: 'PNG artifact failed magic signature verification.' };
+    }
+  }
+  const view = new DataView(header.buffer, header.byteOffset, header.byteLength);
+  // Bytes 12..15 = 'IHDR', bytes 16..19 = width (BE), bytes 20..23 = height (BE).
+  const width = view.getUint32(16, false);
+  const height = view.getUint32(20, false);
+  if (width <= 0 || height <= 0) {
+    return { ok: false, reason: 'PNG IHDR reported non-positive dimensions.' };
+  }
+  if (expected && (width !== expected.width || height !== expected.height)) {
+    return {
+      ok: false,
+      reason: `PNG dimensions ${width}×${height} do not match authored frame ${expected.width}×${expected.height}.`,
+    };
+  }
+  return { ok: true, width, height, bytes: blob.size };
+}

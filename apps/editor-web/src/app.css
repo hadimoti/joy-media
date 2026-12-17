@@ -4149,6 +4149,14 @@ label {
    lane surface itself, fixed to the box, so both run to the bottom edge however
    few tracks there are and wherever the tracks are scrolled. The resize handle
    of the titles column sits in it, outside the scroll container. */
+.timeline-body-row {
+  display: flex;
+  flex-direction: row;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+}
+
 .timeline-tracks-frame {
   position: relative;
   display: flex;

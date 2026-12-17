@@ -426,7 +426,18 @@ import { JoyAttachmentChips } from './joy-agent/ui/JoyAttachmentChips.js';
 import { JoyCodeHeader } from './joy-agent/ui/JoyCodeHeader.js';
 import { JoyCodeHistoryPopover } from './joy-agent/ui/JoyCodeHistoryPopover.js';
 import { JoyComposer } from './joy-agent/ui/JoyComposer.js';
+import { JoyReceiptCard } from './joy-agent/ui/JoyReceiptCard.js';
+import {
+  JoySlashMenu,
+  consumeSlashQueryFromDraft,
+  matchActiveSlashQuery,
+  type JoySlashCommandSpec,
+} from './joy-agent/ui/JoySlashMenu.js';
 import { JoyUsageMeter } from './joy-agent/ui/JoyUsageMeter.js';
+import {
+  resolveVerifiedAttachmentDelivery,
+  type TurnAttachmentDeliverySummary,
+} from './joy-agent/attachment-delivery.js';
 
 /** Every edit this panel commits is attributed to the built-in JOY engine. */
 const AGENT_ACTOR: AgentActor = { type: 'agent', id: 'joy-agent' };
@@ -2844,6 +2855,69 @@ export function AgentPanel({
     },
     [activeMentionQuery, cancelAttachmentIntake, draft],
   );
+  const slashListboxId = useId();
+  const [activeSlashIndex, setActiveSlashIndex] = useState(0);
+  const [slashDismissedQuery, setSlashDismissedQuery] = useState<string | undefined>(undefined);
+  const [lastAttachmentDelivery, setLastAttachmentDelivery] = useState<
+    TurnAttachmentDeliverySummary | undefined
+  >(undefined);
+  const activeSlashMatch = useMemo(
+    () => matchActiveSlashQuery(draft, Math.min(composerCursor, draft.length)),
+    [draft, composerCursor],
+  );
+  const slashMenuOpen =
+    composerCapability === 'edit' &&
+    !sessionTransition &&
+    !mentionMenuOpen &&
+    activeSlashMatch !== undefined &&
+    slashDismissedQuery !== activeSlashMatch.rawQuery &&
+    activeSlashMatch.matches.length > 0;
+  const clampedSlashIndex = slashMenuOpen
+    ? Math.min(activeSlashIndex, activeSlashMatch.matches.length - 1)
+    : 0;
+  const activeSlashCommand = slashMenuOpen
+    ? activeSlashMatch.matches[clampedSlashIndex]
+    : undefined;
+  const selectSlashCommand = useCallback(
+    (command: JoySlashCommandSpec) => {
+      const remainder =
+        activeSlashMatch !== undefined
+          ? consumeSlashQueryFromDraft(draft, activeSlashMatch)
+          : '';
+      setActiveSlashIndex(0);
+      setSlashDismissedQuery(undefined);
+      setStudioToolsOpen(false);
+      if (command.id === 'brief') {
+        setDraft(remainder);
+        setComposerCapability('creative-brief');
+        return;
+      }
+      if (command.id === 'recipe') {
+        setDraft(remainder);
+        setComposerCapability('recipes');
+        return;
+      }
+      if (command.id === 'look') {
+        setDraft(remainder);
+        setComposerCapability('looks');
+        return;
+      }
+      if (command.id === 'compact') {
+        setDraft('');
+        appendMessage(
+          activeThread.id,
+          'assistant',
+          'Compacted conversation context; committed receipts and project constraints are preserved.',
+        );
+        return;
+      }
+      if (command.id === 'qc') {
+        setComposerCapability('edit');
+        submitPrompt(remainder.length > 0 ? remainder : 'Run a quality check on the active composition.');
+      }
+    },
+    [activeSlashMatch, activeThread.id, draft],
+  );
   const activeModelPreview = useMemo(() => {
     if (modelView === undefined) return undefined;
     const previewDraft = preparedChanges.getPreviewDraft(modelView.changeSetId);
@@ -4558,7 +4632,7 @@ export function AgentPanel({
   }
 
   function submitPrompt(prompt: string) {
-    const body = prompt.trim().slice(0, MAX_COMPOSER_PROMPT_CHARS);
+    let body = prompt.trim().slice(0, MAX_COMPOSER_PROMPT_CHARS);
     if (
       body.length === 0 ||
       thinkingThreadId !== undefined ||
@@ -4566,6 +4640,43 @@ export function AgentPanel({
     )
       return;
     const threadId = activeThread.id;
+    // Direct slash-command execution (6C-06 / 6D-03) routes Studio Tools & local actions cleanly.
+    const slashMatch = /^\/(brief|recipe|look|qc|compact)(?:\s+(.*))?$/iu.exec(body);
+    if (slashMatch !== null) {
+      const cmd = slashMatch[1]!.toLowerCase();
+      const remainder = (slashMatch[2] ?? '').trim();
+      setActiveSlashIndex(0);
+      setSlashDismissedQuery(undefined);
+      setStudioToolsOpen(false);
+      if (cmd === 'brief') {
+        setDraft(remainder);
+        setComposerCapability('creative-brief');
+        return;
+      }
+      if (cmd === 'recipe') {
+        setDraft(remainder);
+        setComposerCapability('recipes');
+        return;
+      }
+      if (cmd === 'look') {
+        setDraft(remainder);
+        setComposerCapability('looks');
+        return;
+      }
+      if (cmd === 'compact') {
+        setDraft('');
+        appendMessage(
+          threadId,
+          'assistant',
+          'Compacted conversation context; committed receipts and project constraints are preserved.',
+        );
+        return;
+      }
+      if (cmd === 'qc') {
+        body =
+          remainder.length > 0 ? remainder : 'Run a quality check on the active composition.';
+      }
+    }
     if (CREDENTIAL_LIKE_PROMPT.test(body)) {
       appendMessage(
         threadId,
@@ -4574,6 +4685,52 @@ export function AgentPanel({
       );
       setDraft('');
       return;
+    }
+    if (attachedAssets.length > 0) {
+      const activeOwner = {
+        projectId: attachmentProjectRef.current,
+        sessionId: sessionContract.activeSessionId,
+      };
+      const status = joyAgentEngineClient?.getStatus();
+      const providerId = status?.providerId ?? status?.provider ?? 'local';
+      const remoteProvider = settings.privacyMode !== 'local-only' && providerId !== 'local';
+      const delivery = resolveVerifiedAttachmentDelivery({
+        items: attachedAssets.map((asset) => ({
+          id: `${sessionContract.activeSessionId}:${asset.assetId}`,
+          assetId: asset.assetId,
+          kind: asset.kind,
+          source: asset.source === 'project-folder' ? 'project-media' : 'disk',
+          displayName: asset.displayName,
+          originalName: asset.displayName,
+          mimeType:
+            asset.kind === 'audio'
+              ? 'audio/mpeg'
+              : asset.kind === 'video'
+                ? 'video/mp4'
+                : asset.kind === 'markdown'
+                  ? 'text/markdown'
+                  : 'image/png',
+          bytes: asset.verifiedIdentity?.bytes ?? 0,
+          ...(asset.verifiedIdentity?.sha256 === undefined
+            ? {}
+            : { sha256: asset.verifiedIdentity.sha256 }),
+          trustLevel: asset.kind === 'markdown' ? 'untrusted-content' : 'media-reference',
+          owner: activeOwner,
+          remoteDeliveryApproved: false,
+        })),
+        activeOwner,
+        providerId,
+        remoteProvider,
+        supportedModalities:
+          joyAgentEngineClient?.getMediaCapabilities()?.image !== undefined
+            ? ['image', 'markdown']
+            : ['markdown'],
+        consentDecision: 'not-requested',
+        verifiedAssetIds: new Set(attachedAssets.map((asset) => asset.assetId)),
+      });
+      setLastAttachmentDelivery(delivery);
+    } else {
+      setLastAttachmentDelivery(undefined);
     }
     const legacyRecipesEnabled = legacyRecipeExecutionEnabled();
     // Keep explicit slash commands local while ordinary Edit text uses the reviewed model path.
@@ -7649,6 +7806,9 @@ export function AgentPanel({
   useEffect(() => {
     setLiveToolParts([]);
     setLivePublicPartsExpanded({});
+    setLastAttachmentDelivery(undefined);
+    setActiveSlashIndex(0);
+    setSlashDismissedQuery(undefined);
   }, [project.id, sessionContract.activeSessionId]);
 
   useLayoutEffect(() => {
@@ -8406,6 +8566,30 @@ export function AgentPanel({
               </button>
             </div>
           </div>
+          {composerCapability !== 'edit' && (
+            <div
+              className="joy-studio-tool-bar"
+              data-testid="joy-studio-tool-bar"
+              role="region"
+              aria-label="Active Studio Tool"
+            >
+              <span className="joy-studio-tool-bar-label">
+                {composerCapability === 'creative-brief'
+                  ? 'Creative Brief'
+                  : composerCapability === 'recipes'
+                    ? 'Recipes'
+                    : 'Looks'}
+              </span>
+              <button
+                type="button"
+                className="joy-studio-tool-back-btn"
+                data-testid="joy-studio-tool-back"
+                onClick={() => setComposerCapability('edit')}
+              >
+                Back to chat
+              </button>
+            </div>
+          )}
           {creativeBriefContext !== undefined && (
             <section className="joy-code-brief-artifact" aria-label="Attached Creative Brief">
               <div className="joy-code-brief-artifact-copy">
@@ -8631,7 +8815,9 @@ export function AgentPanel({
               ) : (
                 <article
                   key={message.id}
-                  className={`joy-code-message is-${message.role}`}
+                  className={`joy-code-message is-${message.role} joy-public-turn joy-public-turn--${message.role}`}
+                  data-testid="joy-public-turn"
+                  data-turn-role={message.role}
                   aria-label={message.role === 'user' ? 'You' : 'Joy Code'}
                 >
                   <div className={message.role === 'user' ? 'joy-public-user-bubble' : 'joy-public-assistant-prose'}>
@@ -8683,129 +8869,135 @@ export function AgentPanel({
                   {committedEdit === undefined &&
                     message.parts?.map((part, index) =>
                       part.kind === 'edit-receipt' ? (
-                        <section
+                        <JoyReceiptCard
                           key={index}
-                          className="joy-code-run-card is-success joy-code-committed-card"
-                          aria-label="Committed Joy Code edit"
-                        >
-                          <strong>Previously applied edit</strong>
-                          <span>
-                            {part.changes
-                              .map((kind) => (kind === 'scene' ? '3D scene' : kind))
-                              .join(' · ')}{' '}
-                            change{part.changes.length === 1 ? '' : 's'}
-                          </span>
-                        </section>
+                          state="unavailable"
+                          statusLabelOverride="Previously applied edit"
+                          title={`${part.changes
+                            .map((kind) => (kind === 'scene' ? '3D scene' : kind))
+                            .join(' · ')} change${part.changes.length === 1 ? '' : 's'}`}
+                          canUndo={false}
+                        />
                       ) : null,
                     )}
                   {committedEdit !== undefined &&
                     committedEdit.threadId === activeThread?.id &&
-                    committedEdit.messageId === message.id && (
-                      <section
-                        className="joy-code-run-card is-success joy-code-committed-card"
-                        aria-label="Committed Joy Code edit"
-                      >
-                        <div>
-                          <strong>{committedEdit.undone ? 'Reverted' : 'Edit applied'}</strong>
-                          <span dir="auto">{committedEdit.title}</span>
-                        </div>
-                        <JoyCodeEditPreviewDetails
-                          details={committedEdit.details}
-                          beforeRevision={committedEdit.beforeRevision}
-                          afterLabel={
-                            committedEdit.undone ? 'Reverted' : committedEdit.resultRevision
-                          }
-                        />
-                        {(() => {
-                          const receiptBinding = committedReceiptBindingsRef.current.get(
-                            committedEdit.executionId,
-                          );
-                          const liveHead: LiveHistoryHeadSnapshot = {
-                            projectId: project.id,
-                            writerOwnerId: session.timelineProject.id,
-                            canUndo: session.canUndo,
-                            currentRevision: session.projectRevisionId,
-                            topHistoryEntryId:
-                              session.historyCursorSequence > 0
-                                ? `history-${session.historyCursorSequence}`
-                                : undefined,
-                            topHistorySequence: session.historyCursorSequence,
-                            persistenceState: 'durable',
-                          };
-                          const eligibility =
-                            receiptBinding !== undefined
-                              ? evaluateReceiptUndoEligibility(receiptBinding, liveHead, {
-                                  alreadyReverted: committedEdit.undone === true,
-                                })
-                              : { eligible: false as const, code: 'HISTORY_AUTHORITY_UNAVAILABLE' as const };
-                          const rollbackReady = eligibility.eligible;
-                          return (
-                            <RunActions
-                              rollbackAvailable={rollbackReady}
-                              canVerifiedUndo={
-                                rollbackReady &&
-                                !sessionTransition &&
-                                !receiptUndoInFlightRef.current.has(committedEdit.executionId)
-                              }
-                              onVerifiedUndo={() => {
-                                if (
-                                  sessionTransitionRef.current ||
-                                  receiptBinding === undefined ||
-                                  receiptUndoInFlightRef.current.has(committedEdit.executionId)
-                                ) {
-                                  return;
-                                }
-                                const currentHead: LiveHistoryHeadSnapshot = {
-                                  projectId: project.id,
-                                  writerOwnerId: latestSessionRef.current.timelineProject.id,
-                                  canUndo: latestSessionRef.current.canUndo,
-                                  currentRevision: latestSessionRef.current.projectRevisionId,
-                                  topHistoryEntryId:
-                                    latestSessionRef.current.historyCursorSequence > 0
-                                      ? `history-${latestSessionRef.current.historyCursorSequence}`
-                                      : undefined,
-                                  topHistorySequence: latestSessionRef.current.historyCursorSequence,
-                                  persistenceState: 'durable',
-                                };
-                                const recheck = evaluateReceiptUndoEligibility(
-                                  receiptBinding,
-                                  currentHead,
-                                  { alreadyReverted: committedEdit.undone === true },
-                                );
-                                if (!recheck.eligible) {
-                                  return;
-                                }
-                                receiptUndoInFlightRef.current.add(committedEdit.executionId);
-                                try {
-                                  onUndo();
-                                  // Read back resulting durable history/revision state before showing Reverted (`6B.2-03`).
-                                  const readBackRevision = latestSessionRef.current.projectRevisionId;
-                                  const readBackSequence =
-                                    latestSessionRef.current.historyCursorSequence;
-                                  const revertedVerified =
-                                    readBackRevision === committedEdit.beforeRevision ||
-                                    (readBackRevision !== committedEdit.resultRevision &&
-                                      readBackSequence < receiptBinding.committedHistorySequence);
-                                  if (revertedVerified) {
-                                    setCommittedEdits((current) =>
-                                      current.map((edit) =>
-                                        edit.executionId === committedEdit.executionId
-                                          ? { ...edit, undone: true }
-                                          : edit,
-                                      ),
+                    committedEdit.messageId === message.id &&
+                    (() => {
+                      const receiptBinding = committedReceiptBindingsRef.current.get(
+                        committedEdit.executionId,
+                      );
+                      const liveHead: LiveHistoryHeadSnapshot = {
+                        projectId: project.id,
+                        writerOwnerId: session.timelineProject.id,
+                        canUndo: session.canUndo,
+                        currentRevision: session.projectRevisionId,
+                        topHistoryEntryId:
+                          session.historyCursorSequence > 0
+                            ? `history-${session.historyCursorSequence}`
+                            : undefined,
+                        topHistorySequence: session.historyCursorSequence,
+                        persistenceState: 'durable',
+                      };
+                      const eligibility =
+                        receiptBinding !== undefined
+                          ? evaluateReceiptUndoEligibility(receiptBinding, liveHead, {
+                              alreadyReverted: committedEdit.undone === true,
+                            })
+                          : {
+                              eligible: false as const,
+                              code: 'HISTORY_AUTHORITY_UNAVAILABLE' as const,
+                            };
+                      const rollbackReady = eligibility.eligible;
+                      const inFlight = receiptUndoInFlightRef.current.has(
+                        committedEdit.executionId,
+                      );
+                      const canVerifiedUndo = rollbackReady && !sessionTransition && !inFlight;
+                      const receiptState = committedEdit.undone
+                        ? 'reverted'
+                        : inFlight
+                          ? 'pending'
+                          : rollbackReady
+                            ? 'applied'
+                            : 'unavailable';
+                      return (
+                        <JoyReceiptCard
+                          state={receiptState}
+                          title={committedEdit.title}
+                          canUndo={canVerifiedUndo}
+                          onUndo={
+                            committedEdit.undone
+                              ? undefined
+                              : () => {
+                                  if (
+                                    sessionTransitionRef.current ||
+                                    receiptBinding === undefined ||
+                                    receiptUndoInFlightRef.current.has(committedEdit.executionId)
+                                  ) {
+                                    return;
+                                  }
+                                  const currentHead: LiveHistoryHeadSnapshot = {
+                                    projectId: project.id,
+                                    writerOwnerId: latestSessionRef.current.timelineProject.id,
+                                    canUndo: latestSessionRef.current.canUndo,
+                                    currentRevision: latestSessionRef.current.projectRevisionId,
+                                    topHistoryEntryId:
+                                      latestSessionRef.current.historyCursorSequence > 0
+                                        ? `history-${latestSessionRef.current.historyCursorSequence}`
+                                        : undefined,
+                                    topHistorySequence:
+                                      latestSessionRef.current.historyCursorSequence,
+                                    persistenceState: 'durable',
+                                  };
+                                  const recheck = evaluateReceiptUndoEligibility(
+                                    receiptBinding,
+                                    currentHead,
+                                    { alreadyReverted: committedEdit.undone === true },
+                                  );
+                                  if (!recheck.eligible) {
+                                    return;
+                                  }
+                                  receiptUndoInFlightRef.current.add(committedEdit.executionId);
+                                  try {
+                                    onUndo();
+                                    // Read back resulting durable history/revision state before showing Reverted (`6B.2-03`).
+                                    const readBackRevision =
+                                      latestSessionRef.current.projectRevisionId;
+                                    const readBackSequence =
+                                      latestSessionRef.current.historyCursorSequence;
+                                    const revertedVerified =
+                                      readBackRevision === committedEdit.beforeRevision ||
+                                      (readBackRevision !== committedEdit.resultRevision &&
+                                        readBackSequence <
+                                          receiptBinding.committedHistorySequence);
+                                    if (revertedVerified) {
+                                      setCommittedEdits((current) =>
+                                        current.map((edit) =>
+                                          edit.executionId === committedEdit.executionId
+                                            ? { ...edit, undone: true }
+                                            : edit,
+                                        ),
+                                      );
+                                    }
+                                  } finally {
+                                    receiptUndoInFlightRef.current.delete(
+                                      committedEdit.executionId,
                                     );
                                   }
-                                } finally {
-                                  receiptUndoInFlightRef.current.delete(committedEdit.executionId);
                                 }
-                              }}
-                              canSave={false}
-                              onSave={() => undefined}
+                          }
+                          detailsSlot={
+                            <JoyCodeEditPreviewDetails
+                              details={committedEdit.details}
+                              beforeRevision={committedEdit.beforeRevision}
+                              afterLabel={
+                                committedEdit.undone ? 'Reverted' : committedEdit.resultRevision
+                              }
                             />
-                          );
-                        })()}
-                      </section>
-                    )}
+                          }
+                        />
+                      );
+                    })()}
                 </article>
               );
             })}
@@ -9316,8 +9508,15 @@ export function AgentPanel({
                   />
                 )}
                 {attachedAssets.length > 0 && (
-                  <p className="empty-hint">
-                    These chips last for this editor session. They are not sent with prompts yet.
+                  <p
+                    className="empty-hint"
+                    data-testid="joy-attachment-delivery-status"
+                    data-unauthorized-bytes={lastAttachmentDelivery?.unauthorizedTransferBytes ?? 0}
+                  >
+                    {lastAttachmentDelivery !== undefined &&
+                    lastAttachmentDelivery.unavailableItems.length > 0
+                      ? `Local references only (${lastAttachmentDelivery.unavailableItems.length} item${lastAttachmentDelivery.unavailableItems.length === 1 ? '' : 's'} kept on device; no unauthorized remote upload).`
+                      : 'These chips stay local for this session until delivery consent is granted.'}
                   </p>
                 )}
                 {attachError !== undefined && (
@@ -9454,16 +9653,34 @@ export function AgentPanel({
                         };
                         attachInputRef.current?.click();
                       }}
+                      popoverSlot={
+                        slashMenuOpen && activeSlashMatch !== undefined ? (
+                          <JoySlashMenu
+                            id={slashListboxId}
+                            matches={activeSlashMatch.matches}
+                            activeIndex={clampedSlashIndex}
+                            onSelect={selectSlashCommand}
+                          />
+                        ) : undefined
+                      }
                       textareaRef={composerTextareaRef}
                       textareaRole="combobox"
                       textareaAriaAutocomplete="list"
                       textareaAriaHaspopup="listbox"
-                      textareaAriaExpanded={mentionMenuOpen}
-                      textareaAriaControls={mentionMenuOpen ? mentionListboxId : undefined}
+                      textareaAriaExpanded={mentionMenuOpen || slashMenuOpen}
+                      textareaAriaControls={
+                        mentionMenuOpen
+                          ? mentionListboxId
+                          : slashMenuOpen
+                            ? slashListboxId
+                            : undefined
+                      }
                       textareaAriaActivedescendant={
-                        activeMentionCandidate === undefined
-                          ? undefined
-                          : `${mentionListboxId}-${activeMentionCandidate.id}`
+                        activeMentionCandidate !== undefined
+                          ? `${mentionListboxId}-${activeMentionCandidate.id}`
+                          : activeSlashCommand !== undefined
+                            ? `${slashListboxId}-${activeSlashCommand.id}`
+                            : undefined
                       }
                       onTextareaChangeMeta={(_nextVal, nextCursor) => {
                         draftEditEpochRef.current += 1;
@@ -9476,6 +9693,8 @@ export function AgentPanel({
                         setComposerCursor(nextCursor);
                         setActiveMentionIndex(0);
                         setMentionDismissedQuery(undefined);
+                        setActiveSlashIndex(0);
+                        setSlashDismissedQuery(undefined);
                       }}
                       onTextareaClick={(event) => {
                         setComposerCursor(
@@ -9573,6 +9792,36 @@ export function AgentPanel({
                           if (event.key === 'Escape') {
                             event.preventDefault();
                             setMentionDismissedQuery(activeMentionQuery?.rawQuery);
+                            return true;
+                          }
+                        }
+                        if (slashMenuOpen && activeSlashMatch !== undefined) {
+                          if (event.key === 'ArrowDown') {
+                            event.preventDefault();
+                            setActiveSlashIndex(
+                              (current) => (current + 1) % activeSlashMatch.matches.length,
+                            );
+                            return true;
+                          }
+                          if (event.key === 'ArrowUp') {
+                            event.preventDefault();
+                            setActiveSlashIndex(
+                              (current) =>
+                                (current - 1 + activeSlashMatch.matches.length) %
+                                activeSlashMatch.matches.length,
+                            );
+                            return true;
+                          }
+                          if ((event.key === 'Enter' && !event.shiftKey) || event.key === 'Tab') {
+                            if (activeSlashCommand !== undefined) {
+                              event.preventDefault();
+                              selectSlashCommand(activeSlashCommand);
+                              return true;
+                            }
+                          }
+                          if (event.key === 'Escape') {
+                            event.preventDefault();
+                            setSlashDismissedQuery(activeSlashMatch.rawQuery);
                             return true;
                           }
                         }

@@ -791,9 +791,11 @@ function isBoundedText(value: unknown): value is string {
 export function applyCommandEnvelope(
   project: SpikeProject,
   envelope: CommandEnvelope,
+  trimMediaAssets?: TrimMediaAssets,
+  readTrimSourceAuthority?: TrimSourceAuthority,
 ): ApplyResult {
   validateCommandEnvelope(envelope);
-  return applyCommand(project, envelope.command);
+  return applyCommand(project, envelope.command, trimMediaAssets, readTrimSourceAuthority);
 }
 
 /** Applies one command, returning the next project and its inverse. Throws CommandError; never mutates. */

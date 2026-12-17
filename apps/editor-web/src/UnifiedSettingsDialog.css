@@ -130,6 +130,12 @@
   gap: 10px;
 }
 
+.unified-settings-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
 .unified-settings-section-head h3 {
   margin: 0;
   font-size: var(--joy-type-md);
@@ -190,10 +196,12 @@
   color: var(--joy-text-secondary);
 }
 
-/* Rule 1 / 7C-03: Solid black interiors for every text, password, number, select, option, textarea, and checkbox. */
+/* Rule 1 / 7C-03: Solid black interiors for every text, password, number, select, option, listbox, textarea, and checkbox. */
 .unified-settings-dialog input:not([type='checkbox']):not([type='radio']),
 .unified-settings-dialog select,
-.unified-settings-dialog textarea {
+.unified-settings-dialog textarea,
+.unified-settings-dialog .joy-accessible-select-trigger,
+.unified-settings-dialog .joy-accessible-select-listbox {
   box-sizing: border-box;
   width: 100%;
   min-height: 32px;
@@ -207,6 +215,7 @@
 }
 
 .unified-settings-dialog select option,
+.unified-settings-dialog .joy-accessible-select-option,
 .unified-settings-dialog input:disabled,
 .unified-settings-dialog select:disabled,
 .unified-settings-dialog textarea:disabled {
