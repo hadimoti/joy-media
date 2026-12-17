@@ -12,6 +12,7 @@ import {
 } from '@joy-media/provider-sdk';
 import {
   cancelDesktopSignIn,
+  fetchDesktopProviderModels,
   isDesktopHost,
   reopenDesktopSignIn,
   saveDesktopProviderProfile,
@@ -19,7 +20,7 @@ import {
   type DesktopProviderProfile,
 } from './desktop-client.js';
 import { providerLabel } from './provider-labels.js';
-import { ChevronDownIcon } from './icons.js';
+import { ChevronDownIcon, RefreshIcon } from './icons.js';
 import { ProviderLogo } from './joy-agent/ui/ProviderLogo.js';
 import { SETTINGS_PROVIDER_SIGN_IN } from './settings-wording.js';
 import {
@@ -249,6 +250,8 @@ function ProviderRouteAccordion({
     regions[0]?.id,
   );
   const [modelId, setModelId] = useState('');
+  const [availableModels, setAvailableModels] = useState<readonly string[]>([]);
+  const [loadingModels, setLoadingModels] = useState(false);
   const [saving, setSaving] = useState(false);
   const [apiKeyMessage, setApiKeyMessage] = useState<string | undefined>(undefined);
   const apiKeyRef = useRef<HTMLInputElement>(null);
@@ -259,6 +262,36 @@ function ProviderRouteAccordion({
   // The ChatGPT card has no key form of its own: its key links point to the OpenAI provider (T-F09).
   const openAiKeyRegion =
     provider.id === 'chatgpt' ? findRegistryProvider('openai')?.regions[0] : undefined;
+
+  const loadApiKeyModels = async (): Promise<void> => {
+    if (selectedRegion === undefined) return;
+    const apiKey = apiKeyRef.current?.value ?? '';
+    if (apiKey.length === 0) {
+      setApiKeyMessage(SETTINGS_PROVIDER_SIGN_IN.apiKeyRequired);
+      return;
+    }
+    setLoadingModels(true);
+    setApiKeyMessage(undefined);
+    try {
+      const listed = await fetchDesktopProviderModels({
+        provider: provider.id,
+        baseUrl: selectedRegion.baseUrl,
+        apiKey,
+      });
+      const ids = listed.map((item) => item.id).filter(Boolean);
+      setAvailableModels(ids);
+      if (ids.length > 0 && !ids.includes(modelId)) {
+        setModelId(ids[0] ?? '');
+      }
+      if (ids.length === 0) {
+        setApiKeyMessage('No models were listed for this API key.');
+      }
+    } catch {
+      setApiKeyMessage('Could not load models from this endpoint.');
+    } finally {
+      setLoadingModels(false);
+    }
+  };
 
   const toggle = (): void => {
     if (open && apiKeyRef.current !== null) apiKeyRef.current.value = '';
@@ -285,6 +318,7 @@ function ProviderRouteAccordion({
         provider: provider.id,
         baseUrl: selectedRegion.baseUrl,
         modelId: normalizedModelId,
+        ...(availableModels.length > 0 ? { cachedModels: availableModels } : {}),
         apiKey,
       });
       if (apiKeyRef.current !== null) apiKeyRef.current.value = '';
@@ -376,6 +410,8 @@ function ProviderRouteAccordion({
                           if (next === undefined) return;
                           if (apiKeyRef.current !== null) apiKeyRef.current.value = '';
                           setApiKeyRegionId(next.id);
+                          setAvailableModels([]);
+                          setModelId('');
                           setApiKeyMessage(undefined);
                         }}
                       >
@@ -418,6 +454,15 @@ function ProviderRouteAccordion({
                       autoComplete="off"
                       spellCheck={false}
                       onChange={() => setApiKeyMessage(undefined)}
+                      onBlur={() => {
+                        if (
+                          (apiKeyRef.current?.value.trim().length ?? 0) > 0 &&
+                          availableModels.length === 0 &&
+                          !loadingModels
+                        ) {
+                          void loadApiKeyModels();
+                        }
+                      }}
                     />
                   </label>
                 </div>
@@ -425,19 +470,47 @@ function ProviderRouteAccordion({
                 <div className="joy-settings-field">
                   <label>
                     <span>{SETTINGS_PROVIDER_SIGN_IN.modelIdLabel}</span>
-                    <input
-                      aria-label={SETTINGS_PROVIDER_SIGN_IN.modelIdAriaLabel.replace(
-                        '{provider}',
-                        () => label,
-                      )}
-                      type="text"
-                      value={modelId}
-                      required
-                      onChange={(event) => {
-                        setModelId(event.currentTarget.value);
-                        setApiKeyMessage(undefined);
-                      }}
-                    />
+                    <div className="joy-provider-model-select-row">
+                      <select
+                        aria-label={SETTINGS_PROVIDER_SIGN_IN.modelIdAriaLabel.replace(
+                          '{provider}',
+                          () => label,
+                        )}
+                        value={modelId}
+                        required
+                        disabled={loadingModels && availableModels.length === 0 && modelId === ''}
+                        onChange={(event) => {
+                          setModelId(event.currentTarget.value);
+                          setApiKeyMessage(undefined);
+                        }}
+                      >
+                        <option value="">
+                          {loadingModels
+                            ? 'Loading models…'
+                            : availableModels.length > 0
+                              ? 'Choose a model'
+                              : 'Fetch models with API key'}
+                        </option>
+                        {modelId !== '' && !availableModels.includes(modelId) && (
+                          <option value={modelId}>{modelId}</option>
+                        )}
+                        {availableModels.map((id) => (
+                          <option key={id} value={id}>
+                            {id}
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        className="button-secondary agent-slot-refresh-btn"
+                        disabled={loadingModels || saving}
+                        onClick={() => void loadApiKeyModels()}
+                        aria-label={`Fetch ${label} models`}
+                        title="Fetch models"
+                      >
+                        <RefreshIcon />
+                      </button>
+                    </div>
                   </label>
                 </div>
 

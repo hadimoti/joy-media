@@ -677,6 +677,9 @@ export function JoyAgentSettingsDialog({
     }
     setBaseUrl(profile.baseUrl);
     setModelId(profile.modelId);
+    if (profile.cachedModels !== undefined && profile.cachedModels.length > 0) {
+      setDiscoveredModels([...profile.cachedModels]);
+    }
     setConnectionName(profile.name ?? '');
     clearTypedKey();
   };
@@ -871,6 +874,7 @@ export function JoyAgentSettingsDialog({
           name: connectionName.trim() || undefined,
           baseUrl: normalizedBaseUrl,
           modelId: normalizedModelId,
+          ...(discoveredModels.length > 0 ? { cachedModels: discoveredModels } : {}),
           ...(requiresCustomEndpointConsent(provider, normalizedBaseUrl)
             ? {
                 // The owner's acknowledgement of this public custom endpoint (S8).
@@ -1689,13 +1693,28 @@ export function JoyAgentSettingsDialog({
                                   </button>
                                 </div>
                                 <div className="joy-settings-input-with-action">
-                                  <input
-                                    type="text"
+                                  <select
                                     aria-label={SETTINGS_MODELS.modelIdName}
-                                    placeholder={SETTINGS_MODELS.modelIdPlaceholder}
                                     value={modelId}
+                                    disabled={isDiscovering && discoveredModels.length === 0 && modelId === ''}
                                     onChange={(e) => setModelId(e.target.value)}
-                                  />
+                                  >
+                                    <option value="">
+                                      {isDiscovering
+                                        ? SETTINGS_MODELS.findingModels
+                                        : discoveredModels.length > 0
+                                          ? 'Choose a model'
+                                          : 'Click Find models to load list'}
+                                    </option>
+                                    {modelId !== '' && !discoveredModels.includes(modelId) && (
+                                      <option value={modelId}>{modelId}</option>
+                                    )}
+                                    {discoveredModels.map((id) => (
+                                      <option key={id} value={id}>
+                                        {id}
+                                      </option>
+                                    ))}
+                                  </select>
                                   <button
                                     type="button"
                                     className="button-secondary"

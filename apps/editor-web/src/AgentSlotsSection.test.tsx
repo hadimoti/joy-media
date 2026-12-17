@@ -99,6 +99,18 @@ describe('AgentSlotsSection', () => {
       );
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
+    // Accordions default to closed; expand them in interactive slot/account tests.
+    const triggers = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('.joy-accordion-trigger'),
+    );
+    if (triggers.length > 0) {
+      await act(async () => {
+        for (const trigger of triggers) {
+          if (trigger.getAttribute('aria-expanded') === 'false') trigger.click();
+        }
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+    }
     return container;
   }
 
@@ -176,10 +188,13 @@ describe('AgentSlotsSection', () => {
     ).not.toBeNull();
   });
 
-  it('lists both slots, and saves what the owner typed for one of them', async () => {
+  it('lists both slots, and saves the model picked from the dropdown for one of them', async () => {
     const invoke = vi.fn(async (channel: string) => {
       if (channel === 'desktop.agent-slots.list') {
         return [slot({}), slot({ id: 'creative', label: 'Creative Brain' })];
+      }
+      if (channel === 'desktop.provider.models') {
+        return [{ id: 'llama3', name: 'llama3' }];
       }
       if (channel === 'desktop.agent-slots.save') {
         return slot({
@@ -195,7 +210,7 @@ describe('AgentSlotsSection', () => {
       return undefined;
     });
     window.joyDesktop = {
-      channels: ['desktop.agent-slots.list', 'desktop.agent-slots.save'],
+      channels: ['desktop.agent-slots.list', 'desktop.agent-slots.save', 'desktop.provider.models'],
       invoke,
     } as unknown as NonNullable<typeof window.joyDesktop>;
     const panel = await render({ profiles: [profile], onUseSlot: vi.fn() });
@@ -203,6 +218,9 @@ describe('AgentSlotsSection', () => {
 
     await act(async () => {
       typeInto(panel.querySelector('[aria-label="Workhorse profile"]'), 'profile-1');
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    await act(async () => {
       typeInto(panel.querySelector('[aria-label="Workhorse model"]'), 'llama3');
       typeInto(panel.querySelector('[aria-label="Workhorse instructions"]'), 'Be brief.');
       typeInto(panel.querySelector('[aria-label="Workhorse effort level"]'), 'medium');
@@ -231,6 +249,7 @@ describe('AgentSlotsSection', () => {
     const emptySlots = [slot({}), slot({ id: 'creative', label: 'Creative Brain' })];
     const invoke = vi.fn(async (channel: string, payload?: unknown) => {
       if (channel === 'desktop.agent-slots.list') return emptySlots;
+      if (channel === 'desktop.provider.models') return [{ id: 'llama3', name: 'llama3' }];
       if (channel === 'desktop.agent-slots.save') {
         const saved = payload as { id: string; draft: { profileId?: string; model?: string } };
         return slot({
@@ -246,7 +265,7 @@ describe('AgentSlotsSection', () => {
       return undefined;
     });
     window.joyDesktop = {
-      channels: ['desktop.agent-slots.list', 'desktop.agent-slots.save'],
+      channels: ['desktop.agent-slots.list', 'desktop.agent-slots.save', 'desktop.provider.models'],
       invoke,
     } as unknown as NonNullable<typeof window.joyDesktop>;
 
@@ -265,6 +284,9 @@ describe('AgentSlotsSection', () => {
 
     await act(async () => {
       typeInto(panel.querySelector('[aria-label="Workhorse profile"]'), 'profile-1');
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    await act(async () => {
       typeInto(panel.querySelector('[aria-label="Workhorse model"]'), 'llama3');
     });
     const save = Array.from(panel.querySelectorAll<HTMLButtonElement>('button')).find(
@@ -526,7 +548,7 @@ describe('AgentSlotsSection', () => {
     });
   });
 
-  it('reads the models a profile offers when the owner asks, and keeps typing available', async () => {
+  it('reads the models a profile offers automatically into the dropdown and supports SVG refresh', async () => {
     const invoke = vi.fn(async (channel: string) => {
       if (channel === 'desktop.agent-slots.list') {
         return [slot({ profileId: 'chatgpt-profile-1', ready: false })];
@@ -542,16 +564,19 @@ describe('AgentSlotsSection', () => {
     const onProfilesChanged = vi.fn();
     const panel = await render({ profiles: [withoutList], onUseSlot: vi.fn(), onProfilesChanged });
 
-    expect(panel.querySelector('[aria-label="Workhorse model"]')?.tagName).toBe('INPUT');
+    const picker = panel.querySelector<HTMLSelectElement>('[aria-label="Workhorse model"]');
+    expect(picker?.tagName).toBe('SELECT');
+    expect(invoke).toHaveBeenCalledWith('desktop.provider.models', { id: 'chatgpt-profile-1' });
+    expect(onProfilesChanged).toHaveBeenCalled();
+    expect(Array.from(picker?.options ?? []).map((o) => o.value)).toContain('gpt-6-luna');
+    const refreshBtn = panel.querySelector<HTMLButtonElement>('button[aria-label="Refresh models"]');
+    expect(refreshBtn).not.toBeNull();
     await act(async () => {
-      buttonNamed(panel, 'Refresh models')?.click();
+      refreshBtn?.click();
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
-
-    expect(invoke).toHaveBeenCalledWith('desktop.provider.models', { id: 'chatgpt-profile-1' });
-    // The desktop keeps the list on the profile, so the profiles are read again.
-    expect(onProfilesChanged).toHaveBeenCalled();
-    expect(panel.querySelector('[aria-label="Workhorse model"]')?.tagName).toBe('SELECT');
-    expect(buttonNamed(panel, 'Type a model ID')).toBeDefined();
+    expect(
+      invoke.mock.calls.filter(([ch]) => ch === 'desktop.provider.models').length,
+    ).toBeGreaterThanOrEqual(2);
   });
 });

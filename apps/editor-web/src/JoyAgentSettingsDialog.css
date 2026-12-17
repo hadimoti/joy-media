@@ -769,6 +769,17 @@
   gap: 12px;
 }
 
+.joy-provider-model-select-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.joy-provider-model-select-row select {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
 .joy-provider-route + .joy-provider-route {
   padding-top: var(--joy-gap-field);
   border-top: 1px solid var(--joy-border-subtle);
@@ -994,7 +1005,8 @@
   gap: 8px;
 }
 
-.joy-settings-input-with-action input {
+.joy-settings-input-with-action input,
+.joy-settings-input-with-action select {
   flex: 1;
   min-width: 0;
 }

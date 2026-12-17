@@ -50,6 +50,16 @@ describe('ProviderSignInPanel', () => {
             modelId: 'grok-model',
           };
         }
+        if (channel === 'desktop.provider.models') {
+          const draft = (request as { draft?: { provider?: string } } | undefined)?.draft;
+          if (draft?.provider === 'kimi') {
+            return [{ id: 'moonshot-v1-8k', name: 'moonshot-v1-8k' }];
+          }
+          if (draft?.provider === 'xai') {
+            return [{ id: 'grok-model', name: 'grok-model' }];
+          }
+          return [];
+        }
         if (channel === 'desktop.provider-profile.save') {
           return {
             id: 'profile-saved',
@@ -61,7 +71,11 @@ describe('ProviderSignInPanel', () => {
         return undefined;
       });
     const joyDesktop = {
-      channels: ['desktop.provider-profile.sign-in', 'desktop.provider-profile.save'],
+      channels: [
+        'desktop.provider-profile.sign-in',
+        'desktop.provider-profile.save',
+        'desktop.provider.models',
+      ],
       invoke,
     };
     global.window = host === undefined ? { joyDesktop } : Object.assign(host, { joyDesktop });
@@ -465,7 +479,8 @@ describe('ProviderSignInPanel', () => {
 
     const xaiKeyRoute = route('xAI', 'API-key');
     expect(xaiKeyRoute.textContent).not.toContain('https://cli-chat-proxy.grok.com/v1');
-    expect(xaiKeyRoute.querySelector('select')).toBeNull();
+    expect(xaiKeyRoute.querySelector('select[aria-label="xAI API key region"]')).toBeNull();
+    expect(xaiKeyRoute.querySelector('select[aria-label="xAI Model ID"]')).not.toBeNull();
     expect(xaiKeyRoute.querySelectorAll('input[readonly]')).toHaveLength(1);
   });
 
@@ -510,27 +525,35 @@ describe('ProviderSignInPanel', () => {
       const key = route(item.provider, 'API-key').querySelector<HTMLInputElement>(
         'input[aria-label="' + item.provider + ' API key"]',
       );
-      const model = route(item.provider, 'API-key').querySelector<HTMLInputElement>(
-        'input[aria-label="' + item.provider + ' Model ID"]',
+      const model = route(item.provider, 'API-key').querySelector<HTMLSelectElement>(
+        'select[aria-label="' + item.provider + ' Model ID"]',
+      );
+      const fetchBtn = route(item.provider, 'API-key').querySelector<HTMLButtonElement>(
+        'button[aria-label="Fetch ' + item.provider + ' models"]',
       );
       const save = [...route(item.provider, 'API-key').querySelectorAll('button')].find(
         (button) => button.textContent?.trim() === 'Save API key',
       );
-      if (key === null || model === null || save === undefined)
+      if (key === null || model === null || fetchBtn === null || save === undefined)
         throw new Error('Expected ' + item.provider + ' API key form');
       await act(async () => {
         setInputValue(key, 'secret-test-key');
-        setInputValue(model, item.modelId);
       });
+      await act(async () => {
+        fetchBtn.click();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+      expect(model.value).toBe(item.modelId);
       await act(async () => {
         save.click();
         await new Promise((resolve) => setTimeout(resolve, 0));
       });
 
-      expect(invoke).toHaveBeenNthCalledWith(index + 1, 'desktop.provider-profile.save', {
+      expect(invoke).toHaveBeenCalledWith('desktop.provider-profile.save', {
         provider: item.id,
         baseUrl: item.baseUrl,
         modelId: item.modelId,
+        cachedModels: [item.modelId],
         apiKey: 'secret-test-key',
       });
       expect(key.value).toBe('');

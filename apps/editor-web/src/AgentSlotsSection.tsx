@@ -308,8 +308,8 @@ function AgentSlotCard({
   }>();
   const [listingNote, setListingNote] = useState<string>();
   const [listingBusy, setListingBusy] = useState(false);
-  const [typingModel, setTypingModel] = useState(false);
   const [isOpen, setIsOpen] = useState(false);
+  const autoFetchedProfileRef = useRef<string>('');
 
   // A saved slot shows what the desktop stored, so the fields follow it after each save. The slots are read
   // again whenever the profiles are (reading a profile's models does that), and that must not wipe a choice
@@ -336,7 +336,6 @@ function AgentSlotCard({
     listing !== undefined && listing.profileId === profileId
       ? listing.ids
       : (chosenProfile?.cachedModels ?? []);
-  const showPicker = offered.length > 0 && !typingModel;
   const hint = listingNote;
 
   const refreshModels = async (forProfileId: string = profileId): Promise<void> => {
@@ -359,6 +358,15 @@ function AgentSlotCard({
       setListingBusy(false);
     }
   };
+
+  // When a slot already names a profile (for example right after first OAuth sign-in) whose cached model list
+  // is empty, fetch its live models automatically so the Model dropdown is populated immediately.
+  useEffect(() => {
+    if (profileId === '' || offered.length > 0 || listingBusy) return;
+    if (autoFetchedProfileRef.current === profileId) return;
+    autoFetchedProfileRef.current = profileId;
+    void refreshModels(profileId);
+  }, [profileId, offered.length, listingBusy]);
 
   const save = async (): Promise<void> => {
     setBusy(true);
@@ -450,8 +458,8 @@ function AgentSlotCard({
                   setProfileId(chosen);
                   setModel('');
                   setListingNote(undefined);
-                  setTypingModel(false);
-                  // Choosing a provider reads its models at once; they are offered in the model list.
+                  autoFetchedProfileRef.current = chosen;
+                  // Choosing a provider reads its models at once; they are offered in the model dropdown.
                   if (chosen !== '') void refreshModels(chosen);
                 }}
               >
@@ -466,44 +474,30 @@ function AgentSlotCard({
             <div className="agent-slot-field">
               <span>{SETTINGS_AGENT_SLOTS.modelLabel}</span>
               <div className="agent-slot-model-row">
-                {showPicker ? (
-                  <select
-                    aria-label={SETTINGS_AGENT_SLOTS.modelAriaLabel.replace('{label}', () => label)}
-                    value={model}
-                    onChange={(event) => setModel(event.target.value)}
-                  >
-                    <option value="">{SETTINGS_AGENT_SLOTS.chooseModel}</option>
-                    {model !== '' && !offered.includes(model) && (
-                      <option value={model}>
-                        {SETTINGS_AGENT_SLOTS.savedModel.replace('{model}', () => model)}
-                      </option>
-                    )}
-                    {offered.map((id) => (
-                      <option key={id} value={id}>
-                        {id}
-                      </option>
-                    ))}
-                  </select>
-                ) : (
-                  <input
-                    aria-label={SETTINGS_AGENT_SLOTS.modelAriaLabel.replace('{label}', () => label)}
-                    value={model}
-                    disabled={profileId === ''}
-                    maxLength={256}
-                    onChange={(event) => setModel(event.target.value)}
-                  />
-                )}
-                {offered.length > 0 && (
-                  <button
-                    type="button"
-                    className="button-secondary"
-                    onClick={() => setTypingModel((current) => !current)}
-                  >
-                    {typingModel
-                      ? SETTINGS_AGENT_SLOTS.chooseFromList
-                      : SETTINGS_AGENT_SLOTS.typeModelId}
-                  </button>
-                )}
+                <select
+                  aria-label={SETTINGS_AGENT_SLOTS.modelAriaLabel.replace('{label}', () => label)}
+                  value={model}
+                  disabled={profileId === '' || (listingBusy && offered.length === 0 && model === '')}
+                  onChange={(event) => setModel(event.target.value)}
+                >
+                  <option value="">
+                    {profileId === ''
+                      ? SETTINGS_AGENT_SLOTS.notSet
+                      : listingBusy && offered.length === 0
+                        ? SETTINGS_AGENT_SLOTS.readingModels
+                        : SETTINGS_AGENT_SLOTS.chooseModel}
+                  </option>
+                  {model !== '' && !offered.includes(model) && (
+                    <option value={model}>
+                      {SETTINGS_AGENT_SLOTS.savedModel.replace('{model}', () => model)}
+                    </option>
+                  )}
+                  {offered.map((id) => (
+                    <option key={id} value={id}>
+                      {id}
+                    </option>
+                  ))}
+                </select>
               </div>
               {hint !== undefined && <p className="agent-slot-note">{hint}</p>}
             </div>
