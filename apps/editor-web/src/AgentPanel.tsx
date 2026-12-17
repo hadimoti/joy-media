@@ -9394,9 +9394,34 @@ export function AgentPanel({
                 activityStatus !== 'Working'
                   ? activityStatus
                   : undefined;
+              const stationaryPauseElement =
+                effectiveContextualPause !== undefined ? (
+                  <JoyContextualPauseIsland
+                    pauseStatus={effectiveContextualPause.pauseStatus}
+                    contextSummary={effectiveContextualPause.contextSummary}
+                    pauseContextJson={effectiveContextualPause.pauseContextJson}
+                    recoveryNotice={effectiveContextualPause.recoveryNotice}
+                    hasPendingApproval={
+                      effectiveContextualPause.hasPendingApproval ?? hasApprovalCards
+                    }
+                    dismissed={effectiveContextualPause.dismissed}
+                    onDismissChange={effectiveContextualPause.onDismissChange}
+                    presentation="stationary-turn"
+                    draftStore={effectiveContextualPause.draftStore}
+                    draftScopeKey={effectiveContextualPause.draftScopeKey}
+                    providerId={effectiveContextualPause.providerId}
+                    modelLabel={effectiveContextualPause.modelLabel}
+                    reasoningEffort={effectiveContextualPause.reasoningEffort}
+                    onRequestPause={effectiveContextualPause.onRequestPause}
+                    onResume={effectiveContextualPause.onResume}
+                    onReconcileUnknown={effectiveContextualPause.onReconcileUnknown}
+                    onOpenModelPicker={effectiveContextualPause.onOpenModelPicker}
+                    onOpenAttach={effectiveContextualPause.onOpenAttach}
+                  />
+                ) : undefined;
               return (
                 <>
-                  {showLiveTurn && (
+                  {showLiveTurn ? (
                     <InlinePublicAssistantTurn
                       turn={{
                         id: `live-${activeRunId ?? 'turn'}`,
@@ -9428,31 +9453,10 @@ export function AgentPanel({
                         'data-operation-kind': presenceState.operationKind ?? '',
                         'data-can-stop': String(liveAgentBusy && activeRunId !== undefined),
                       }}
+                      liveAction={stationaryPauseElement}
                     />
-                  )}
-                  {effectiveContextualPause !== undefined && (
-                    <JoyContextualPauseIsland
-                      pauseStatus={effectiveContextualPause.pauseStatus}
-                      contextSummary={effectiveContextualPause.contextSummary}
-                      pauseContextJson={effectiveContextualPause.pauseContextJson}
-                      recoveryNotice={effectiveContextualPause.recoveryNotice}
-                      hasPendingApproval={
-                        effectiveContextualPause.hasPendingApproval ?? hasApprovalCards
-                      }
-                      dismissed={effectiveContextualPause.dismissed}
-                      onDismissChange={effectiveContextualPause.onDismissChange}
-                      presentation="stationary-turn"
-                      draftStore={effectiveContextualPause.draftStore}
-                      draftScopeKey={effectiveContextualPause.draftScopeKey}
-                      providerId={effectiveContextualPause.providerId}
-                      modelLabel={effectiveContextualPause.modelLabel}
-                      reasoningEffort={effectiveContextualPause.reasoningEffort}
-                      onRequestPause={effectiveContextualPause.onRequestPause}
-                      onResume={effectiveContextualPause.onResume}
-                      onReconcileUnknown={effectiveContextualPause.onReconcileUnknown}
-                      onOpenModelPicker={effectiveContextualPause.onOpenModelPicker}
-                      onOpenAttach={effectiveContextualPause.onOpenAttach}
-                    />
+                  ) : (
+                    stationaryPauseElement
                   )}
                 </>
               );

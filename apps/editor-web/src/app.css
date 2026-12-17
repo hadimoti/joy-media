@@ -10362,7 +10362,14 @@ label {
   padding: 0.45rem 0.58rem;
   border: 1px solid var(--joy-border);
   border-radius: var(--radius-md) var(--radius-md) 0.15rem var(--radius-md);
-  background: var(--joy-bg-control);
+  background: var(--joy-bg-inset);
+}
+/* When the user turn renders .joy-public-user-bubble inside, keep a single bubble (no double nested frame). */
+.joy-code-message.is-user.joy-public-turn {
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
 }
 .joy-code-message.is-assistant {
   align-self: stretch;

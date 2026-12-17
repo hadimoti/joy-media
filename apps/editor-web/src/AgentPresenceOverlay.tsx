@@ -776,8 +776,8 @@ export function AgentPresenceOverlay({
         <div
           style={{
             position: 'fixed',
-            left: `${Math.round(x + 18)}px`,
-            top: `${Math.round(y - 14)}px`,
+            left: `${Math.round(x + 17)}px`,
+            top: `${Math.round(y - 9)}px`,
             pointerEvents: 'none',
           }}
         >

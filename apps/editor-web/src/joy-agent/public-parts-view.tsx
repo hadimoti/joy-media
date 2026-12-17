@@ -10,8 +10,34 @@
  *   state across updates, displays actionable errors, and auto-scrolls only while near bottom.
  */
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import joyCodeStateGifUrl from '../brand-assets/joycode-state.gif';
+import joyCodeStateStaticUrl from '../brand-assets/joycode-state-static.png';
 import './public-parts-view.css';
+
+function prefersReducedMotionNow(): boolean {
+  try {
+    return (
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    );
+  } catch {
+    return false;
+  }
+}
+
+function JoyThinkingSpinner() {
+  return (
+    <img
+      className="joy-public-live-gif"
+      src={prefersReducedMotionNow() ? joyCodeStateStaticUrl : joyCodeStateGifUrl}
+      alt=""
+      aria-hidden="true"
+      draggable={false}
+    />
+  );
+}
 
 export interface PublicToolPartItem {
   readonly id: string;
@@ -103,6 +129,8 @@ export interface InlinePublicAssistantTurnProps {
   readonly expandedKeys: Readonly<Record<string, boolean>>;
   readonly onToggleKey: (key: string) => void;
   readonly statusAttributes?: Readonly<Record<string, string | undefined>> | undefined;
+  /** Optional inline action (such as contextual Pause) placed beside the live thinking text in 1 row. */
+  readonly liveAction?: ReactNode | undefined;
 }
 
 /**
@@ -117,6 +145,7 @@ export function InlinePublicAssistantTurn({
   expandedKeys,
   onToggleKey,
   statusAttributes,
+  liveAction,
 }: InlinePublicAssistantTurnProps) {
   const showReasoning = hasSanctionedReasoning(turn.reasoning);
   const reasoningKey = `${turn.id}:reasoning`;
@@ -229,30 +258,38 @@ export function InlinePublicAssistantTurn({
       )}
 
       {turn.activeTool && (
-        <div
-          className="joy-public-live-pill"
-          data-part-kind="active-tool"
-          role="status"
-          aria-live="polite"
-        >
-          <span className="joy-public-live-dot" aria-hidden="true" />
-          <span dir="auto">{turn.activeTool.label}</span>
-          {elapsedLabel && <span className="joy-public-elapsed">{elapsedLabel}</span>}
+        <div className="joy-public-live-row">
+          <div
+            className="joy-public-live-pill"
+            data-part-kind="active-tool"
+            role="status"
+            aria-live="polite"
+          >
+            <JoyThinkingSpinner />
+            <span dir="auto">{turn.activeTool.label}</span>
+            {elapsedLabel && <span className="joy-public-elapsed">{elapsedLabel}</span>}
+          </div>
+          {liveAction}
         </div>
       )}
 
       {showInlineWorking && (
-        <div
-          className="joy-public-live-pill"
-          data-part-kind="working"
-          role="status"
-          aria-live="polite"
-        >
-          <span className="joy-public-live-dot" aria-hidden="true" />
-          <span>Working</span>
-          {elapsedLabel && <span className="joy-public-elapsed">{elapsedLabel}</span>}
+        <div className="joy-public-live-row">
+          <div
+            className="joy-public-live-pill"
+            data-part-kind="working"
+            role="status"
+            aria-live="polite"
+          >
+            <JoyThinkingSpinner />
+            <span>Working</span>
+            {elapsedLabel && <span className="joy-public-elapsed">{elapsedLabel}</span>}
+          </div>
+          {liveAction}
         </div>
       )}
+
+      {!turn.activeTool && !showInlineWorking && liveAction}
 
       {turn.text !== undefined && turn.text.trim().length > 0 && (
         <div className="joy-public-assistant-prose" dir="auto">
