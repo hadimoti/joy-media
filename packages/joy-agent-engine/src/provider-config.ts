@@ -54,6 +54,12 @@ export const ACP_AGENT_IDS = Object.freeze([
   'muse',
   'hermes',
   'doubao',
+  'zcode',
+  'pi',
+  'crush',
+  'trae',
+  'gitlab-duo',
+  'vtcode',
 ] as const);
 
 export type AcpAgentId = (typeof ACP_AGENT_IDS)[number];

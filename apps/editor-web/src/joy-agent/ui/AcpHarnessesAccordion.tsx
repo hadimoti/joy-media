@@ -38,9 +38,15 @@ const FEATURED_ORDER: readonly AcpAgentId[] = [
   'qwen',
   'claude',
   'codex',
+  'antigravity',
+  'minimax',
   'kimi',
-  'cursor',
   'opencode',
+  'zcode',
+  'deepseek',
+  'kilo',
+  'cursor',
+  'gemini',
 ];
 
 function getDesktopAcpInvoke():

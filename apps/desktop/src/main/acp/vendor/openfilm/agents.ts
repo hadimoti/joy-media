@@ -146,11 +146,11 @@ export const AGENTS: Readonly<Record<ExternalAcpAgentId, AgentCliSpec>> = Object
   },
   kimi: {
     label: AGENT_DEFINITIONS.kimi.name,
-    binNames: ['kimi'],
+    binNames: ['kimi-code', 'kimi'],
     args: ['acp'],
     login: ['login'],
     approve: true,
-    extraDirs: (home) => [join(home, '.kimi-code', 'bin')],
+    extraDirs: (home) => [join(home, '.kimi-code', 'bin'), join(home, '.local', 'bin')],
   },
   minimax: {
     label: AGENT_DEFINITIONS.minimax.name,
@@ -348,6 +348,53 @@ export const AGENTS: Readonly<Record<ExternalAcpAgentId, AgentCliSpec>> = Object
     binNames: ['autodev'],
     args: ['acp'],
     login: ['login'],
+    approve: true,
+  },
+  zcode: {
+    label: AGENT_DEFINITIONS.zcode.name,
+    binNames: ['zcode', 'glm-acp-agent'],
+    args: ['acp'],
+    login: ['login'],
+    approve: true,
+    extraDirs: (home, win) => [
+      join(home, '.zcode', 'bin'),
+      ...(win ? [join(localAppData(home), 'zcode', 'bin')] : []),
+    ],
+  },
+  pi: {
+    label: AGENT_DEFINITIONS.pi.name,
+    binNames: ['pi-acp', 'pi'],
+    args: ['acp'],
+    login: [],
+    approve: true,
+    extraDirs: (home) => [join(home, '.pi', 'bin')],
+  },
+  crush: {
+    label: AGENT_DEFINITIONS.crush.name,
+    binNames: ['crush'],
+    args: ['acp'],
+    login: [],
+    approve: true,
+  },
+  trae: {
+    label: AGENT_DEFINITIONS.trae.name,
+    binNames: ['trae-cli', 'trae'],
+    args: ['acp'],
+    login: ['login'],
+    approve: true,
+  },
+  'gitlab-duo': {
+    label: AGENT_DEFINITIONS['gitlab-duo'].name,
+    binNames: ['duo', 'gitlab-duo'],
+    args: ['acp'],
+    login: ['auth', 'login'],
+    approve: true,
+  },
+  vtcode: {
+    label: AGENT_DEFINITIONS.vtcode.name,
+    binNames: ['vtcode'],
+    args: ['acp'],
+    login: [],
     approve: true,
   },
 });
@@ -1605,7 +1652,15 @@ export class AgentSession {
     }
 
     const patchFile = this.spec.patch ? agentPatch(this.opts.agent, this.spec.patch) : null;
-    const args = [...(this.spec.args ?? []), ...(patchFile ? ['--patch', patchFile] : [])];
+    // Standalone *-acp binaries (e.g. glm-acp-agent, pi-acp) already speak ACP directly on stdio without an `acp` subcommand.
+    const cliBase = cli.path.replace(/^.*[\\/]/, '').replace(/\.(?:exe|cmd|bat|com|mjs|cjs|js)$/i, '').toLowerCase();
+    const baseArgs =
+      (cliBase === 'glm-acp-agent' || cliBase === 'pi-acp') &&
+      this.spec.args?.length === 1 &&
+      this.spec.args[0] === 'acp'
+        ? []
+        : [...(this.spec.args ?? [])];
+    const args = [...baseArgs, ...(patchFile ? ['--patch', patchFile] : [])];
     const how = starting(cli.path, args);
     return {
       cmd: how.cmd,

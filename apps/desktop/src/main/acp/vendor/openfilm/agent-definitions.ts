@@ -188,6 +188,36 @@ const definitions = {
     summary: 'AutoDev CLI coding agent',
     install: 'github.com/unit-mesh/auto-dev',
   },
+  zcode: {
+    name: 'ZCode (GLM)',
+    summary: 'Z.ai ZCode / GLM Agent CLI coding harness',
+    install: 'z.ai/',
+  },
+  pi: {
+    name: 'Pi Coding Agent',
+    summary: 'Pi ACP coding agent CLI',
+    install: 'github.com/badlogic/pi-mono',
+  },
+  crush: {
+    name: 'Charm Crush',
+    summary: 'Charmbracelet Crush CLI coding agent',
+    install: 'github.com/charmbracelet/crush',
+  },
+  trae: {
+    name: 'Trae CLI',
+    summary: 'Trae agentic coding CLI',
+    install: 'www.trae.ai/',
+  },
+  'gitlab-duo': {
+    name: 'GitLab Duo',
+    summary: 'GitLab Duo CLI coding agent',
+    install: 'docs.gitlab.com/user/gitlab_duo_cli/',
+  },
+  vtcode: {
+    name: 'VT Code',
+    summary: 'VT Code ACP coding agent',
+    install: 'github.com/vinhnx/vtcode',
+  },
   byok: {
     name: 'Own key',
     summary: 'User-supplied API key profile',

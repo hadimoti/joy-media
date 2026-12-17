@@ -48,7 +48,7 @@ export function resolveProviderLogoKind(
   }
   if (id === 'chatgpt' || id === 'openai' || id === 'codex') return 'openai';
   if (id === 'claude' || id === 'anthropic') return 'claude';
-  if (id === 'gemini' || id === 'google') return 'gemini';
+  if (id === 'gemini' || id === 'google' || id === 'antigravity') return 'gemini';
   if (id === 'deepseek') return 'deepseek';
   if (id === 'xai' || id === 'grok') return 'xai';
   if (id === 'kimi' || id === 'moonshot') return 'kimi';
