@@ -25040,3 +25040,111 @@ input[type='number']::-webkit-outer-spin-button {
     forced-color-adjust: none;
   }
 }
+
+/* ==========================================================================
+   JOY Media Public Rule — Dark Ambient Glow / Drop Shadow for Gallery Cards
+   Applies uniformly across Create, Enhance, and Projects card grids so cards
+   separate cleanly from obsidian panel backgrounds without clipping.
+   ========================================================================== */
+:root {
+  --joy-card-shadow:
+    0 2px 10px rgb(0 0 0 / 62%),
+    0 6px 18px rgb(0 0 0 / 48%),
+    0 0 0 1px rgb(0 0 0 / 38%),
+    0 1px 0 rgb(255 255 255 / 3%) inset;
+  --joy-card-shadow-hover:
+    0 4px 14px rgb(0 0 0 / 74%),
+    0 10px 24px rgb(0 0 0 / 58%),
+    0 0 0 1px rgb(0 0 0 / 45%),
+    0 1px 0 rgb(255 255 255 / 4%) inset;
+}
+
+:is(
+  .asset-card,
+  .templates-browser-card,
+  .template-card,
+  .motion-card,
+  .html-scene-card,
+  .text-template-card,
+  .caption-template-card,
+  .library-card,
+  .transition-card,
+  .effect-card,
+  .effect-recipe-card,
+  .filter-library-card,
+  .adjustment-library-card,
+  .look-card,
+  .joy-look-card,
+  .audio-workflow-card,
+  .voices-card-group,
+  .project-library-card
+) {
+  box-shadow: var(--joy-card-shadow);
+  transition:
+    border-color 160ms ease,
+    box-shadow 160ms ease,
+    transform 160ms ease;
+}
+
+:is(
+  .asset-card,
+  .templates-browser-card,
+  .template-card,
+  .motion-card,
+  .html-scene-card,
+  .text-template-card,
+  .caption-template-card,
+  .library-card,
+  .transition-card,
+  .effect-card,
+  .effect-recipe-card,
+  .filter-library-card,
+  .adjustment-library-card,
+  .look-card,
+  .joy-look-card,
+  .audio-workflow-card,
+  .project-library-card
+):is(:hover, :focus-within) {
+  box-shadow: var(--joy-card-shadow-hover);
+}
+
+:is(
+  .templates-browser-grid,
+  .library-card-grid,
+  .joy-looks-grid
+) {
+  gap: 0.65rem;
+}
+
+:is(
+  .templates-browser-viewport,
+  .library-card-grid,
+  .joy-looks-grid
+) {
+  padding: 0.65rem 0.72rem 0.85rem;
+}
+
+@media (forced-colors: active) {
+  :is(
+    .asset-card,
+    .templates-browser-card,
+    .template-card,
+    .motion-card,
+    .html-scene-card,
+    .text-template-card,
+    .caption-template-card,
+    .library-card,
+    .transition-card,
+    .effect-card,
+    .effect-recipe-card,
+    .filter-library-card,
+    .adjustment-library-card,
+    .look-card,
+    .joy-look-card,
+    .audio-workflow-card,
+    .voices-card-group,
+    .project-library-card
+  ) {
+    box-shadow: none;
+  }
+}
