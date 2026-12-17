@@ -39,7 +39,7 @@ describe('6C-01 shared compact black JoyComposer', () => {
     expect(css).toContain('min-height: 36px');
     expect(css).toContain('max-height: 156px');
     expect(css).toContain('background: var(--joy-bg-input, #000000)');
-    expect(css).toContain('background: var(--joy-bg-dropdown, #000000)');
+    expect(css).toContain('background: var(--joy-bg-control)');
     // Zero unguarded :focus-visible rules.
     const focusMatches = css.match(/:focus-visible[^\n{]*/g) ?? [];
     expect(focusMatches.length).toBeGreaterThanOrEqual(4);

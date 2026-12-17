@@ -7,6 +7,7 @@ import {
   type PromptDialogOptions,
 } from './app-dialogs.js';
 import { usePopupsClosedWhile } from './popup-manager.js';
+import { EditIcon, InfoIcon, WarningIcon } from './icons.js';
 import './AppDialogs.css';
 
 const FOCUSABLE_SELECTOR =
@@ -129,9 +130,19 @@ export function ConfirmDialog({
         aria-describedby={messageId}
       >
         {title !== undefined && (
-          <h2 id={titleId} className="app-dialog-title">
-            {title}
-          </h2>
+          <div className="app-dialog-head">
+            <span
+              className={
+                tone === 'danger' ? 'app-dialog-icon is-danger' : 'app-dialog-icon is-accent'
+              }
+              aria-hidden="true"
+            >
+              {tone === 'danger' ? <WarningIcon /> : <InfoIcon />}
+            </span>
+            <h2 id={titleId} className="app-dialog-title">
+              {title}
+            </h2>
+          </div>
         )}
         <p id={messageId} className="app-dialog-message">
           {message}
@@ -212,9 +223,14 @@ export function PromptDialog({
         aria-label={title === undefined ? 'Enter a value' : undefined}
       >
         {title !== undefined && (
-          <h2 id={titleId} className="app-dialog-title">
-            {title}
-          </h2>
+          <div className="app-dialog-head">
+            <span className="app-dialog-icon is-accent" aria-hidden="true">
+              <EditIcon />
+            </span>
+            <h2 id={titleId} className="app-dialog-title">
+              {title}
+            </h2>
+          </div>
         )}
         <label id={messageId} htmlFor={inputId} className="app-dialog-message">
           {message}

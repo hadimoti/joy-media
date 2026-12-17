@@ -197,6 +197,7 @@ export function CaptionsPanel({
       title="Captions"
       iconUrl={panelTabIconUrl('captions')}
       className="captions-panel"
+      tabsInHeader
       search={{
         value: query,
         onChange: setQuery,
@@ -237,9 +238,13 @@ export function CaptionsPanel({
     >
       {activeTab !== 'generate' && (
         <div className="caption-track-create">
-          <label>
-            New track language
+          <div className="caption-track-create-row">
+            <label className="caption-track-create-label" htmlFor="new-caption-track-language">
+              New track language
+            </label>
             <select
+              id="new-caption-track-language"
+              className="caption-track-create-select"
               aria-label="New caption track language"
               value={newTrackLanguage}
               onChange={(event) => setNewTrackLanguage(event.target.value as 'en-US' | 'fa-IR')}
@@ -247,17 +252,20 @@ export function CaptionsPanel({
               <option value="en-US">English</option>
               <option value="fa-IR">Persian</option>
             </select>
-          </label>
-          <button
-            type="button"
-            className="icon-button icon-button-labeled"
-            aria-label="Add caption track"
-            title="Add caption track"
-            disabled={onCreateCaptionTrack === undefined}
-            onClick={() => onCreateCaptionTrack?.(newTrackLanguage)}
-          >
-            <PlusIcon /> Add caption track
-          </button>
+          </div>
+          <div className="caption-track-create-actions">
+            <button
+              type="button"
+              className="caption-track-add-btn"
+              aria-label="Add caption track"
+              title="Add caption track"
+              disabled={onCreateCaptionTrack === undefined}
+              onClick={() => onCreateCaptionTrack?.(newTrackLanguage)}
+            >
+              <PlusIcon />
+              <span>Add caption track</span>
+            </button>
+          </div>
         </div>
       )}
       {idle && activeTab !== 'generate' ? (

@@ -10,6 +10,7 @@ import {
   type EditorPluginInspection,
 } from './plugin-host.js';
 import { PanelShell } from './PanelShell.js';
+import { SlidingTabFrame } from './SlidingTabFrame.js';
 import { panelTabIconUrl } from './panel-tab-icons.js';
 import './PluginsPanel.css';
 
@@ -161,6 +162,7 @@ export function PluginsPanel({ pluginHost, onChange, initialTab = 'plugins' }: P
           role="tablist"
           aria-label="Plugins and personal library"
         >
+          <SlidingTabFrame activeKey={activeTab} />
           <button
             type="button"
             role="tab"

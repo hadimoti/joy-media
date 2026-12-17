@@ -273,12 +273,6 @@ const LOOK_DEFINITIONS_BY_ID = new Map(BUILT_IN_LOOK_PACKS.map((pack) => [pack.i
 const ShortcutEditor = lazy(() =>
   import('./ShortcutEditor.js').then((module) => ({ default: module.ShortcutEditor })),
 );
-const MotionStudioShell = lazy(() =>
-  import('./motion-studio/index.js').then((module) => ({ default: module.MotionStudioShell })),
-);
-const EffectStudioShell = lazy(() =>
-  import('./effect-studio/index.js').then((module) => ({ default: module.EffectStudioShell })),
-);
 const AssetLibrarySettingsDialog = lazy(() =>
   import('./AssetLibrarySettingsDialog.js').then((module) => ({
     default: module.AssetLibrarySettingsDialog,
@@ -356,7 +350,10 @@ import type { ReplacementVerdict } from './media-relink.js';
 import { restoreDesktopOriginal } from './desktop-exact-relink.js';
 import type { ProjectWriterHandle } from './project-writer.js';
 import { runReleaseObserverTimelineProbe } from './release-observer-timeline.js';
-import { prepareTimelinePresentation } from './timeline-presentation.js';
+import {
+  prepareTimelinePresentation,
+  pruneOrphanedTextPresentations,
+} from './timeline-presentation.js';
 import type { TimelineClipCopy, TimelineMediaPlacement } from './timeline-media-placement.js';
 import { TimelinePanel, type TimelinePickerBatch, type TimelineEditTool } from './TimelinePanel.js';
 import { dispatchTimelineEditGesture } from './commands/timeline-commands.js';
@@ -768,6 +765,7 @@ import {
   CloseIcon,
   CommandIcon,
   DownloadIcon,
+  HistoryIcon,
   ExportIcon,
   ImageIcon,
   PngMaskIcon,
@@ -1253,7 +1251,12 @@ function NativePackageApprovalDialog({
       }}
       className="native-package-dialog"
     >
-      <h2>{recovery ? 'Recover project package import' : 'Import project package'}</h2>
+      <div className="native-package-dialog-head">
+        <span className="native-package-dialog-icon" aria-hidden="true">
+          {recovery ? <HistoryIcon /> : <DownloadIcon />}
+        </span>
+        <h2>{recovery ? 'Recover project package import' : 'Import project package'}</h2>
+      </div>
       <p dir="auto">{summary.title}</p>
       <p>
         {summary.media.embedded} embedded media, {summary.media.missing} missing media;{' '}
@@ -3545,10 +3548,6 @@ function EditorWorkspace({
   const [enhanceTool, setEnhanceTool] = useState<FeatureToolId>(
     initialUiPreferences.workspacePreset === 'enhance' ? 'motion' : 'effects',
   );
-  const [motionStudioSceneId, setMotionStudioSceneId] = useState<string | undefined>(undefined);
-  const [effectStudioSession, setEffectStudioSession] = useState<
-    { readonly recipeId: string; readonly objectId?: string } | undefined
-  >(undefined);
   useEffect(() => {
     return () => {
       stickerImageCache.clear();
@@ -4587,13 +4586,17 @@ function EditorWorkspace({
     activeTimelineInstancePath,
     showToast,
   ]);
-  const audioMigrationRef = useRef(false);
+  const audioMigrationRef = useRef<EditorSession | undefined>(undefined);
   useEffect(() => {
-    if (audioMigrationRef.current) return;
-    audioMigrationRef.current = true;
+    if (audioMigrationRef.current === session) return;
+    audioMigrationRef.current = session;
+    let nextVisual = pruneOrphanedTextPresentations(session.timelineProject, session.visualProject);
     const canonical = readProjectAudio();
-    if (allowLegacyAudio && session.visualProject.audio === undefined) {
-      session.synchronizeVisualProject(withProjectAudio(session.visualProject, canonical));
+    if (allowLegacyAudio && nextVisual.audio === undefined) {
+      nextVisual = withProjectAudio(nextVisual, canonical);
+    }
+    if (nextVisual !== session.visualProject) {
+      session.synchronizeVisualProject(nextVisual);
       setRevision((revision) => revision + 1);
     }
     audioStateRef.current = canonical;
@@ -9144,11 +9147,6 @@ function EditorWorkspace({
       }
       const action = resolveCustomShortcut(event, shortcutOverrides);
       if (action === undefined) return;
-      if (
-        motionStudioSceneId !== undefined &&
-        (action === 'history.undo' || action === 'history.redo')
-      )
-        return;
       if (action === 'playback.toggle' && event.isComposing) return;
       // Escape must close the palette even while its search input has focus.
       if (
@@ -9331,7 +9329,6 @@ function EditorWorkspace({
   }, [
     keyboardShortcutsOpen,
     shortcutOverrides,
-    motionStudioSceneId,
     closePopup,
     copySelectedClips,
     duplicateSelectedClips,
@@ -14781,6 +14778,8 @@ function EditorWorkspace({
             reviewTargetAssetId: context.missingReviewTargetAssetId,
             onReviewRequestHandled: context.onMissingReviewRequestHandled,
           }}
+          projectAssets={visualProject.assets}
+          loadProjectAssetBlob={context.loadProjectAssetBlob}
         />,
       );
     if (api.id === 'agent') {
@@ -15170,20 +15169,13 @@ function EditorWorkspace({
     () => setState((current) => ({ ...current, selectedIds: [] })),
     [],
   );
-  const handleOpenMotionStudio = useCallback(
-    (sceneId: string) => setMotionStudioSceneId(sceneId),
-    [],
-  );
-  const handleCloseMotionStudio = useCallback(() => setMotionStudioSceneId(undefined), []);
+  const handleOpenMotionStudio = useCallback((_sceneId: string) => undefined, []);
+  const handleCloseMotionStudio = useCallback(() => undefined, []);
   const handleOpenEffectStudio = useCallback(
-    (recipeId: string, objectId?: string) =>
-      setEffectStudioSession({
-        recipeId,
-        ...(objectId !== undefined ? { objectId } : {}),
-      }),
+    (_recipeId: string, _objectId?: string) => undefined,
     [],
   );
-  const handleCloseEffectStudio = useCallback(() => setEffectStudioSession(undefined), []);
+  const handleCloseEffectStudio = useCallback(() => undefined, []);
   const playbackSnapshot = retainPlaybackSnapshot(
     playbackSnapshotRef.current,
     playbackDiagnostics.current.snapshot(),
@@ -15192,8 +15184,8 @@ function EditorWorkspace({
   const speedCurvesEditable =
     nativeSave?.confirmedRevision !== undefined && folderBoundForTimeline;
   const importProjectFontAction = nativeSave === undefined ? undefined : importTextProjectFont;
-  const motionStudioOpen = motionStudioSceneId !== undefined;
-  const effectStudioOpen = effectStudioSession !== undefined;
+  const motionStudioOpen = false;
+  const effectStudioOpen = false;
   const workflowGraphForPanel = session.graphEnabled ? session.workflowGraph : undefined;
   const artifactsForPanel = session.graphEnabled ? session.artifacts : undefined;
   const editorPanelContextValue = useMemo<EditorPanelContextValue>(
@@ -16103,57 +16095,6 @@ function EditorWorkspace({
               />
             </Scene3DWorkspaceProvider>
           </EditorPanelContext.Provider>
-          {motionStudioSceneId !== undefined && (
-            <Suspense fallback={null}>
-              <MotionStudioShell
-                key={motionStudioSceneId}
-                sceneId={motionStudioSceneId}
-                storage={storage}
-                shortcutOverrides={shortcutOverrides}
-                onClose={() => setMotionStudioSceneId(undefined)}
-              />
-            </Suspense>
-          )}
-          {effectStudioSession !== undefined && (
-            <Suspense fallback={null}>
-              <EffectStudioShell
-                key={effectStudioSession.recipeId}
-                recipeId={effectStudioSession.recipeId}
-                storage={storage}
-                canApply={
-                  effectStudioSession.objectId !== undefined ||
-                  resolveObjectIdForSelection(session.visualProject, state.selectedIds) !==
-                    undefined
-                }
-                onApply={(effects) => {
-                  const objectId =
-                    effectStudioSession.objectId ??
-                    resolveObjectIdForSelection(session.visualProject, state.selectedIds);
-                  if (objectId === undefined) {
-                    showToast('Select a clip to apply the recipe.', 'info');
-                    return;
-                  }
-                  const activeEffects = effects.filter((effect) => effect.enabled);
-                  if (activeEffects.length === 0) {
-                    showToast('This recipe has no active effects to apply.', 'info');
-                    return;
-                  }
-                  dispatchProject({
-                    label: 'Apply Effect Recipe',
-                    commands: [
-                      {
-                        type: 'effect.replaceAll',
-                        payload: { objectId, effects: activeEffects },
-                      },
-                    ],
-                  } as unknown as VisualObjectTransaction);
-                  showToast('Effect recipe applied to the clip.', 'success');
-                  setEffectStudioSession(undefined);
-                }}
-                onClose={() => setEffectStudioSession(undefined)}
-              />
-            </Suspense>
-          )}
           {agentSettingsOpen && (
             <SettingsLoadBoundary onClose={() => setAgentSettingsOpen(false)}>
               <Suspense

@@ -4,7 +4,7 @@ import {
   type AudioState,
   type CommandTransaction,
 } from '@joy-media/commands';
-import type { JoyProjectV1, SpikeProject } from '@joy-media/project-schema';
+import type { JoyProjectV1, JsonValue, SpikeProject } from '@joy-media/project-schema';
 import { CLASSIC_CAPTION_KIND_MAP_KEY } from '@joy-media/project-schema';
 import {
   removeClipPropertyAnimations,
@@ -14,6 +14,7 @@ import { ensureClipAudio, withProjectAudio } from './audio-session.js';
 import { buildDerivedClipPresentation } from './speed-ramp.js';
 import { captureTimelineClipState, shiftTimelineClipState } from './timeline-clip-clipboard.js';
 import { readClipObjectMap, writeClipObjectMap } from './sticker-bindings.js';
+import { textTemplateById } from './text-template-catalog.js';
 import {
   readTimelineElementKindMap,
   TIMELINE_ELEMENT_KIND_PLUGIN_KEY,
@@ -127,6 +128,166 @@ function updateDuplicatedTextPlacement(
         updatedAt: new Date().toISOString(),
       }
     : project;
+}
+
+function removeTimelineClipPresentation(
+  project: JoyProjectV1,
+  compositionId: string,
+  clipId: string,
+): JoyProjectV1 {
+  let next = removeClipPropertyAnimations(project, clipId);
+
+  const composition = next.compositions[compositionId];
+  if (
+    composition !== undefined &&
+    composition.tracks.some((track) => track.clips.some((clip) => clip.id === clipId))
+  ) {
+    next = {
+      ...next,
+      compositions: {
+        ...next.compositions,
+        [compositionId]: {
+          ...composition,
+          tracks: composition.tracks.map((track) =>
+            track.clips.some((clip) => clip.id === clipId)
+              ? { ...track, clips: track.clips.filter((clip) => clip.id !== clipId) }
+              : track,
+          ),
+        },
+      },
+    };
+  }
+
+  const clipObjects = readClipObjectMap(next);
+  const boundObjectId = clipObjects[clipId];
+  if (boundObjectId !== undefined) {
+    const remainingBindings = { ...clipObjects };
+    delete remainingBindings[clipId];
+    next = writeClipObjectMap(next, remainingBindings);
+
+    const stillReferencedByClip = Object.values(remainingBindings).includes(boundObjectId);
+    const stillReferencedByUniversal = (next.universalTimeline?.items ?? []).some(
+      (item) =>
+        item.id !== clipId &&
+        !item.id.startsWith(`${clipId}:object:`) &&
+        item.source.kind === 'object' &&
+        item.source.id === boundObjectId,
+    );
+    if (
+      !stillReferencedByClip &&
+      !stillReferencedByUniversal &&
+      Object.hasOwn(next.visualObjects, boundObjectId)
+    ) {
+      const remainingObjects = { ...next.visualObjects };
+      delete remainingObjects[boundObjectId];
+      let remainingAnimations = next.propertyAnimations;
+      if (remainingAnimations !== undefined) {
+        const filteredEntries = Object.entries(remainingAnimations).filter(
+          ([, animation]) =>
+            !(
+              animation.binding.ownerKind === 'visual-object' &&
+              animation.binding.ownerId === boundObjectId
+            ),
+        );
+        if (filteredEntries.length !== Object.keys(remainingAnimations).length) {
+          remainingAnimations = Object.fromEntries(filteredEntries);
+        }
+      }
+      next = {
+        ...next,
+        visualObjects: remainingObjects,
+        ...(remainingAnimations === next.propertyAnimations
+          ? {}
+          : { propertyAnimations: remainingAnimations }),
+      };
+    }
+  }
+
+  const rawKinds = next.pluginData[TIMELINE_ELEMENT_KIND_PLUGIN_KEY];
+  if (
+    rawKinds !== null &&
+    typeof rawKinds === 'object' &&
+    !Array.isArray(rawKinds) &&
+    Object.hasOwn(rawKinds, clipId)
+  ) {
+    const remainingKinds: Record<string, JsonValue> = {
+      ...(rawKinds as Record<string, JsonValue>),
+    };
+    delete remainingKinds[clipId];
+    next = {
+      ...next,
+      pluginData: {
+        ...next.pluginData,
+        [TIMELINE_ELEMENT_KIND_PLUGIN_KEY]: remainingKinds,
+      },
+    };
+  }
+
+  return next;
+}
+
+/**
+ * Reconciles orphaned built-in text presentations left behind in projects saved
+ * before `timeline.removeClip` cleaned up visual mirror clips and text objects.
+ * Requires the full 4-part built-in text signature so non-text clips and
+ * undeclared external assets are never altered.
+ */
+export function pruneOrphanedTextPresentations(
+  timeline: SpikeProject,
+  visual: JoyProjectV1,
+): JoyProjectV1 {
+  const liveTimelineClipIds = new Set<string>();
+  for (const composition of Object.values(timeline.compositions)) {
+    for (const track of composition.tracks) {
+      for (const clip of track.clips) liveTimelineClipIds.add(clip.id);
+    }
+  }
+  const clipObjects = readClipObjectMap(visual);
+  const rawKinds = visual.pluginData[TIMELINE_ELEMENT_KIND_PLUGIN_KEY];
+  const kinds =
+    rawKinds !== null && typeof rawKinds === 'object' && !Array.isArray(rawKinds)
+      ? (rawKinds as Readonly<Record<string, unknown>>)
+      : undefined;
+  if (kinds === undefined) return visual;
+
+  const orphaned: { readonly compositionId: string; readonly clipId: string }[] = [];
+  for (const [compositionId, composition] of Object.entries(visual.compositions)) {
+    for (const track of composition.tracks) {
+      for (const clip of track.clips) {
+        if (clip.kind !== 'video' || !clip.assetId.startsWith('joy.text:')) continue;
+        if (liveTimelineClipIds.has(clip.id)) continue;
+        const templateId = clip.assetId.slice('joy.text:'.length);
+        if (textTemplateById(templateId) === undefined) continue;
+        if (Object.hasOwn(visual.assets, clip.assetId)) continue;
+        const objectId = clipObjects[clip.id];
+        if (
+          objectId === undefined ||
+          visual.visualObjects[objectId]?.kind !== 'text' ||
+          kinds[clip.id] !== 'text'
+        )
+          continue;
+        orphaned.push({ compositionId, clipId: clip.id });
+      }
+    }
+  }
+  if (orphaned.length === 0) return visual;
+
+  let next = visual;
+  for (const entry of orphaned) {
+    next = removeTimelineClipPresentation(next, entry.compositionId, entry.clipId);
+    if (next.universalTimeline !== undefined) {
+      const filteredItems = next.universalTimeline.items.filter(
+        (item) => item.id !== entry.clipId && !item.id.startsWith(`${entry.clipId}:object:`),
+      );
+      if (filteredItems.length !== next.universalTimeline.items.length) {
+        next = {
+          ...next,
+          universalTimeline: { ...next.universalTimeline, items: filteredItems },
+        };
+      }
+    }
+  }
+  return next;
 }
 
 /** Keep the saved cue clip aligned with each step of a Classic caption edit. */
@@ -325,7 +486,11 @@ export function prepareTimelinePresentation(
         break;
       }
       case 'timeline.removeClip':
-        preparedProject = removeClipPropertyAnimations(preparedProject, command.payload.clipId);
+        preparedProject = removeTimelineClipPresentation(
+          preparedProject,
+          command.payload.compositionId,
+          command.payload.clipId,
+        );
         break;
       case 'timeline.trimClipStart':
         if (

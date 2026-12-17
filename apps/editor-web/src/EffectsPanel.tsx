@@ -8,7 +8,7 @@
  * five that draw over the picture moved to Effects. See `library-homes.ts`.
  */
 
-import { useState, useMemo, useCallback, useContext, useEffect, useId, useRef } from 'react';
+import { useState, useMemo, useCallback, useContext, useEffect, useId } from 'react';
 import type { JoyProjectV1 } from '@joy-media/project-schema';
 import { effectRegistry, registerBuiltins, type EffectDescriptor } from '@joy-media/visual-effects';
 import { beginEditorPointerDrag } from './editor-pointer-dnd.js';
@@ -16,15 +16,10 @@ import { LibraryCard } from './LibraryCard.js';
 import { LibraryRail, libraryTabPanelProps } from './LibraryRail.js';
 import { PanelShell } from './PanelShell.js';
 import { panelTabIconUrl } from './panel-tab-icons.js';
-import { BoltIcon, LayersIcon, PlusIcon, StarIcon, WarningIcon } from './icons.js';
+import { BoltIcon, LayersIcon, StarIcon, WarningIcon } from './icons.js';
 import { effectCategoryIconUrl } from './effect-category-icons.js';
 import { EditorPanelContext } from './editor-panel-context.js';
 import { EffectPreviewMedia } from './EffectPreviewMedia.js';
-import {
-  createEffectRecipe,
-  listEffectRecipes,
-  type EffectRecipeCatalogEntry,
-} from './effect-recipe-catalog.js';
 import { readEffectFavorites, toggleEffectFavorite } from './effect-favorites.js';
 import {
   allLibraryEffectIds,
@@ -46,7 +41,6 @@ import './library-panels.css';
 const DEFAULT_EFFECT_CATEGORY = 'colour-light';
 
 const CATEGORIES: readonly { readonly id: string; readonly label: string }[] = [
-  { id: 'recipes', label: 'Recipes' },
   { id: 'favorites', label: 'Favorites' },
   ...EFFECT_CATEGORIES.map((category) => ({ id: category.id, label: category.label })),
 ];
@@ -62,7 +56,6 @@ function effectsInCategory(
   categoryId: string,
   favorites: ReadonlySet<string>,
 ): readonly EffectDescriptor[] {
-  if (categoryId === 'recipes') return [];
   if (categoryId === 'favorites')
     return descriptorsFor(effectEffectIds().filter((id) => favorites.has(id)));
   return descriptorsFor(EFFECT_LIBRARY[categoryId] ?? []);
@@ -87,7 +80,7 @@ interface EffectsPanelProps {
 }
 
 export function EffectsPanel({
-  project,
+  project: _project,
   objectId,
   canApplyEffects,
   onDispatch,
@@ -101,29 +94,11 @@ export function EffectsPanel({
   const [category, setCategory] = useState(DEFAULT_EFFECT_CATEGORY);
   const [favorites, setFavorites] = useState<Set<string>>(new Set());
   const [builtinsReady, setBuiltinsReady] = useState(false);
-  const [recipes, setRecipes] = useState<readonly EffectRecipeCatalogEntry[]>(() =>
-    storage === undefined ? [] : listEffectRecipes(storage),
-  );
-  const effectStudioOpen = editorContext?.effectStudioOpen ?? false;
-  const wasStudioOpen = useRef(effectStudioOpen);
 
   useEffect(() => {
     registerBuiltins();
     setBuiltinsReady(true);
   }, []);
-
-  useEffect(() => {
-    if (storage !== undefined && wasStudioOpen.current && !effectStudioOpen)
-      setRecipes(listEffectRecipes(storage));
-    wasStudioOpen.current = effectStudioOpen;
-  }, [effectStudioOpen, storage]);
-
-  // Dockview may render a cached panel before its provider attaches. Hydrate
-  // only from the root writer-gated adapter once it is available; never fall
-  // back to a raw browser store during that transient frame.
-  useEffect(() => {
-    if (storage !== undefined) setRecipes(listEffectRecipes(storage));
-  }, [storage]);
 
   // Favourites belong to the item, so they are read from the shared list the
   // Filters panel writes. A favourite for an item that moved panels is still
@@ -163,14 +138,13 @@ export function EffectsPanel({
   }, [query, searching]);
 
   const categoryCounts = useMemo(() => {
-    const counts: Record<string, number> = { recipes: recipes.length };
+    const counts: Record<string, number> = {};
     if (!builtinsReady) return counts;
     for (const entry of CATEGORIES) {
-      if (entry.id === 'recipes') continue;
       counts[entry.id] = effectsInCategory(entry.id, favorites).length;
     }
     return counts;
-  }, [builtinsReady, favorites, recipes.length]);
+  }, [builtinsReady, favorites]);
 
   const toggleFavorite = useCallback(
     (effectId: string) => {
@@ -207,23 +181,6 @@ export function EffectsPanel({
     [canApplyEffects, objectId, onDispatch, showToast],
   );
 
-  const handleCreateRecipe = useCallback(() => {
-    if (storage === undefined) {
-      showToast('Effect recipes require an active editor session.', 'error');
-      return;
-    }
-    const selectedEffects =
-      objectId === undefined ? [] : (project.visualObjects[objectId]?.effects ?? []);
-    const recipe = createEffectRecipe(
-      storage,
-      selectedEffects.length > 0 ? 'Recipe from Selection' : 'Untitled Effect Recipe',
-      selectedEffects,
-      objectId,
-    );
-    setRecipes(listEffectRecipes(storage));
-    editorContext?.openEffectStudio(recipe.id, objectId);
-  }, [editorContext, objectId, project.visualObjects, showToast, storage]);
-
   const emptyHint =
     category === 'favorites' && favorites.size === 0
       ? 'No effects in favorites yet.'
@@ -235,27 +192,16 @@ export function EffectsPanel({
       iconUrl={panelTabIconUrl('effects')}
       className="effects-panel library-panel"
       actions={
-        <>
-          <button
-            type="button"
-            className="icon-button"
-            aria-label="Add Effects layer"
-            title="Add a parented Effects layer"
-            disabled={onCreateEffectLayer === undefined}
-            onClick={onCreateEffectLayer}
-          >
-            <LayersIcon />
-          </button>
-          <button
-            type="button"
-            className="icon-button effects-studio-launch"
-            aria-label="Create effect recipe"
-            title="New Effect Studio recipe"
-            onClick={handleCreateRecipe}
-          >
-            <PlusIcon />
-          </button>
-        </>
+        <button
+          type="button"
+          className="icon-button"
+          aria-label="Add Effects layer"
+          title="Add a parented Effects layer"
+          disabled={onCreateEffectLayer === undefined}
+          onClick={onCreateEffectLayer}
+        >
+          <LayersIcon />
+        </button>
       }
       search={{
         inline: true,
@@ -288,73 +234,39 @@ export function EffectsPanel({
           className="effects-panel-main library-browser-main"
           {...libraryTabPanelProps(railPanelId, category)}
         >
-          {category === 'recipes' ? (
-            <div className={`effect-recipes-list${recipes.length === 0 ? ' is-empty' : ''}`}>
-              {recipes.length === 0 ? (
-                <div className="effect-recipes-empty">
-                  <strong>No recipes yet</strong>
-                  <span>Combine effects into a reusable visual pipeline.</span>
-                  <button type="button" onClick={handleCreateRecipe}>
-                    Open Effect Studio
-                  </button>
-                </div>
-              ) : (
-                recipes.map((recipe) => (
-                  <button
-                    key={recipe.id}
-                    type="button"
-                    className="effect-recipe-card"
-                    onClick={() => editorContext?.openEffectStudio(recipe.id, objectId)}
-                  >
-                    <span className="effect-recipe-monogram">FX</span>
-                    <span className="effect-recipe-copy">
-                      <strong>{recipe.title}</strong>
-                      <small>
-                        {recipe.effectCount} {recipe.effectCount === 1 ? 'effect' : 'effects'}
-                      </small>
-                    </span>
-                    {recipe.publishedAt !== undefined && <i>Published</i>}
-                  </button>
-                ))
-              )}
-            </div>
-          ) : (
-            <>
-              <div
-                className={`effects-grid library-card-grid${filtered.length === 0 ? ' is-empty' : ''}`}
-              >
-                {filtered.length === 0 ? (
-                  <p className="empty-hint">{emptyHint}</p>
-                ) : (
-                  filtered.map((desc) => (
-                    <EffectCard
-                      key={desc.id}
-                      descriptor={desc}
-                      isFavorite={favorites.has(desc.id)}
-                      canApply={canApplyEffects}
-                      linked={linkedId === desc.id}
-                      onAdd={() => handleAdd(desc.id)}
-                      onToggleFavorite={() => toggleFavorite(desc.id)}
-                    />
-                  ))
-                )}
-              </div>
-              {alsoInFilters.length > 0 && (
-                <p className="library-also">
-                  <span>Also in Filters:</span>
-                  {alsoInFilters.map((descriptor) => (
-                    <button
-                      key={descriptor.id}
-                      type="button"
-                      className="library-also-link"
-                      onClick={() => openInFilters(descriptor.id)}
-                    >
-                      {descriptor.label}
-                    </button>
-                  ))}
-                </p>
-              )}
-            </>
+          <div
+            className={`effects-grid library-card-grid${filtered.length === 0 ? ' is-empty' : ''}`}
+          >
+            {filtered.length === 0 ? (
+              <p className="empty-hint">{emptyHint}</p>
+            ) : (
+              filtered.map((desc) => (
+                <EffectCard
+                  key={desc.id}
+                  descriptor={desc}
+                  isFavorite={favorites.has(desc.id)}
+                  canApply={canApplyEffects}
+                  linked={linkedId === desc.id}
+                  onAdd={() => handleAdd(desc.id)}
+                  onToggleFavorite={() => toggleFavorite(desc.id)}
+                />
+              ))
+            )}
+          </div>
+          {alsoInFilters.length > 0 && (
+            <p className="library-also">
+              <span>Also in Filters:</span>
+              {alsoInFilters.map((descriptor) => (
+                <button
+                  key={descriptor.id}
+                  type="button"
+                  className="library-also-link"
+                  onClick={() => openInFilters(descriptor.id)}
+                >
+                  {descriptor.label}
+                </button>
+              ))}
+            </p>
           )}
         </div>
       </div>

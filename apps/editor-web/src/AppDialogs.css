@@ -10,7 +10,9 @@
   display: grid;
   place-items: center;
   padding: 24px;
-  background: color-mix(in srgb, var(--joy-bg-deep) 60%, transparent);
+  background: color-mix(in srgb, var(--joy-bg-app) 56%, transparent);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
 }
 
 .app-dialog {
@@ -18,20 +20,56 @@
   flex-direction: column;
   gap: var(--space-3);
   box-sizing: border-box;
-  width: min(420px, calc(100vw - 48px));
-  padding: var(--space-4) var(--space-5);
+  width: min(440px, calc(100vw - 48px));
+  padding: 1.25rem 1.35rem;
   border: 1px solid var(--joy-border-strong);
-  border-radius: var(--radius-lg);
-  background: var(--joy-bg-elevated);
-  box-shadow: 0 24px 60px color-mix(in srgb, var(--joy-bg-deep) 52%, transparent);
+  border-radius: var(--joy-radius-panel);
+  background: var(--joy-bg-panel);
+  box-shadow:
+    0 24px 64px color-mix(in srgb, var(--joy-bg-app) 72%, transparent),
+    0 0 0 1px color-mix(in srgb, var(--joy-text) 4%, transparent);
   color: var(--joy-text);
   font-family: var(--joy-font-ui);
+}
+
+.app-dialog-head {
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+  padding-bottom: 0.75rem;
+  border-bottom: 1px solid var(--joy-border-soft);
+}
+
+.app-dialog-icon {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 2rem;
+  height: 2rem;
+  border-radius: var(--radius-sm);
+}
+
+.app-dialog-icon svg {
+  width: 1rem;
+  height: 1rem;
+}
+
+.app-dialog-icon.is-accent {
+  border: 1px solid color-mix(in srgb, var(--joy-accent) 44%, var(--joy-border));
+  background: color-mix(in srgb, var(--joy-accent) 13%, var(--joy-bg-surface));
+  color: var(--joy-accent);
+}
+
+.app-dialog-icon.is-danger {
+  border: 1px solid color-mix(in srgb, var(--joy-danger) 38%, var(--joy-border));
+  background: color-mix(in srgb, var(--joy-danger) 12%, var(--joy-bg-surface));
+  color: var(--joy-danger);
 }
 
 .app-dialog-title {
   margin: 0;
   font-size: var(--joy-type-md);
-  font-weight: 600;
+  font-weight: 650;
   color: var(--joy-text);
 }
 
@@ -143,6 +181,8 @@ label.app-dialog-message {
   justify-content: flex-end;
   gap: var(--space-2);
   margin-top: var(--space-1);
+  padding-top: 0.8rem;
+  border-top: 1px solid var(--joy-border-soft);
 }
 
 .app-dialog-button {
@@ -153,9 +193,12 @@ label.app-dialog-message {
   background: var(--joy-bg-control);
   color: var(--joy-text);
   font: inherit;
-  font-size: var(--joy-type-sm);
-  font-weight: 500;
+  font-size: var(--joy-type-xs);
+  font-weight: 550;
   cursor: pointer;
+  transition:
+    border-color var(--joy-motion-hover) var(--joy-ease),
+    background var(--joy-motion-hover) var(--joy-ease);
 }
 
 .app-dialog-button:hover {
@@ -165,27 +208,27 @@ label.app-dialog-message {
 
 .app-dialog-button:focus-visible:not([data-joy-pointer-focus]) {
   outline: 2px solid var(--joy-accent);
-  outline-offset: 1px;
+  outline-offset: 2px;
 }
 
 .app-dialog-button-primary {
-  border-color: var(--joy-accent);
-  background: var(--joy-accent);
-  color: var(--joy-on-accent);
+  border-color: color-mix(in srgb, var(--joy-accent) 44%, var(--joy-border));
+  background: color-mix(in srgb, var(--joy-accent) 13%, var(--joy-bg-surface));
+  color: var(--joy-accent);
 }
 
 .app-dialog-button-primary:hover {
-  border-color: var(--joy-accent-hover);
-  background: var(--joy-accent-hover);
+  border-color: var(--joy-accent);
+  background: color-mix(in srgb, var(--joy-accent) 21%, var(--joy-bg-surface));
 }
 
 .app-dialog-button-danger {
-  border-color: var(--joy-danger);
-  background: var(--joy-danger);
-  color: var(--joy-on-accent);
+  border-color: color-mix(in srgb, var(--joy-danger) 46%, var(--joy-border));
+  background: color-mix(in srgb, var(--joy-danger) 14%, var(--joy-bg-surface));
+  color: color-mix(in srgb, var(--joy-danger) 88%, var(--joy-text));
 }
 
 .app-dialog-button-danger:hover {
-  border-color: color-mix(in srgb, var(--joy-danger) 78%, var(--joy-text));
-  background: color-mix(in srgb, var(--joy-danger) 78%, var(--joy-text));
+  border-color: var(--joy-danger);
+  background: color-mix(in srgb, var(--joy-danger) 22%, var(--joy-bg-surface));
 }

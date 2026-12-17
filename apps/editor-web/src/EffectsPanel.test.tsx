@@ -114,7 +114,6 @@ describe('EffectsPanel', () => {
     );
     expect(categories.join(' ')).not.toContain('Pixel / B&W');
     expect(categories).toEqual([
-      'Recipes',
       'Favorites',
       'Colour & Light',
       'Depth & Shadow',
@@ -162,20 +161,13 @@ describe('EffectsPanel', () => {
     expect(container!.querySelector(`#${reasonId}`)?.textContent).toContain('Select a video clip');
   });
 
-  it('does not fall back to raw browser storage when no writer-gated context exists', async () => {
+  it('retires Effect Studio recipe creation and does not touch raw browser storage', async () => {
     const showToast = vi.fn();
     await mountPanel({ showToast });
 
-    await act(async () => {
-      container!
-        .querySelector<HTMLButtonElement>('button[aria-label="Create effect recipe"]')
-        ?.click();
-    });
-
-    expect(showToast).toHaveBeenCalledWith(
-      'Effect recipes require an active editor session.',
-      'error',
-    );
+    expect(
+      container!.querySelector<HTMLButtonElement>('button[aria-label="Create effect recipe"]'),
+    ).toBeNull();
     expect(window.localStorage.length).toBe(0);
   });
 });

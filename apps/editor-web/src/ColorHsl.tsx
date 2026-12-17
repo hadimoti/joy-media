@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ColorGradeV2, HslBand } from '@joy-media/project-schema';
-import { HSL_BAND_IDS, IDENTITY_HSL_BANDS } from '@joy-media/project-schema';
+import { HSL_BAND_IDS } from '@joy-media/project-schema';
 import { PropertyRow, type PropertyAnimationState } from './components/PropertyRow.js';
 import { colorGradePreview } from './color-grade-preview.js';
 import {
@@ -386,16 +386,6 @@ export function ColorHsl({
           </details>
         );
       })}
-      <button
-        type="button"
-        className="section-reset"
-        onClick={() => {
-          write(IDENTITY_HSL_BANDS);
-          setHighlighted(undefined);
-        }}
-      >
-        Reset hue bands
-      </button>
     </section>
   );
 }

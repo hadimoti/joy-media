@@ -83,7 +83,7 @@ import {
 import { JOY_COLORS } from './theme.js';
 import { PanelShell } from './PanelShell.js';
 import { objectDisplayLabel, objectDisplayLabels } from './object-display-label.js';
-import { createMotionScene, type MotionSceneCatalogEntry } from './motion-scene-catalog.js';
+import type { MotionSceneCatalogEntry } from './motion-scene-catalog.js';
 import type { BrowserKeyValueStore } from '@joy-media/project-persistence';
 
 interface MotionPanelProps {
@@ -213,13 +213,11 @@ function MotionCard({
   motion,
   isFavorite,
   onToggleFavorite,
-  onOpen,
   onDuplicate,
 }: {
   readonly motion: MotionDescriptor;
   readonly isFavorite: boolean;
   readonly onToggleFavorite: (id: string) => void;
-  readonly onOpen: (id: string) => void;
   readonly onDuplicate: (id: string) => void;
 }) {
   const animStyle = animationForMotion(motion);
@@ -235,9 +233,6 @@ function MotionCard({
         <span className="motion-card-name" title={motion.name}>
           {motion.name}
         </span>
-        <span className="motion-card-source">
-          {motion.source === 'built-in' ? 'Built-in' : 'User'}
-        </span>
       </div>
       <div className="motion-card-actions">
         <button
@@ -250,15 +245,6 @@ function MotionCard({
           onClick={() => onToggleFavorite(motion.id)}
         >
           {isFavorite ? <StarFilledIcon /> : <StarIcon />}
-        </button>
-        <button
-          type="button"
-          className="icon-button"
-          aria-label={`Open ${motion.name}`}
-          title={`Open · ${motion.name}`}
-          onClick={() => onOpen(motion.id)}
-        >
-          <InfoIcon />
         </button>
         <button
           type="button"
@@ -279,31 +265,31 @@ function MotionCard({
 function MotionLibrarySection({
   motions,
   label,
+  hideHeading = false,
   emptyMessage,
   favorites,
   onToggleFavorite,
-  onOpenMotion,
   onDuplicate,
 }: {
   readonly motions: readonly MotionDescriptor[];
   readonly label: string;
+  readonly hideHeading?: boolean;
   readonly emptyMessage: string;
   readonly favorites: Set<string>;
   readonly onToggleFavorite: (id: string) => void;
-  readonly onOpenMotion: (id: string) => void;
   readonly onDuplicate: (id: string) => void;
 }) {
   if (motions.length === 0) {
     return (
       <section className="motion-library-section">
-        <h4 className="motion-library-section-title">{label}</h4>
+        {!hideHeading && <h4 className="motion-library-section-title">{label}</h4>}
         <p className="motion-library-empty">{emptyMessage}</p>
       </section>
     );
   }
   return (
     <section className="motion-library-section">
-      <h4 className="motion-library-section-title">{label}</h4>
+      {!hideHeading && <h4 className="motion-library-section-title">{label}</h4>}
       <div className="motion-library-grid" role="list" aria-label={label}>
         {motions.map((motion) => (
           <MotionCard
@@ -311,7 +297,6 @@ function MotionLibrarySection({
             motion={motion}
             isFavorite={favorites.has(motion.id)}
             onToggleFavorite={onToggleFavorite}
-            onOpen={onOpenMotion}
             onDuplicate={onDuplicate}
           />
         ))}
@@ -326,7 +311,6 @@ function LibraryTab({
   registry,
   favorites,
   onToggleFavorite,
-  onOpenMotion,
   onDuplicate,
   favoritesOnly,
   query,
@@ -334,14 +318,10 @@ function LibraryTab({
   readonly registry: MotionRegistry;
   readonly favorites: Set<string>;
   readonly onToggleFavorite: (id: string) => void;
-  readonly onOpenMotion: (id: string) => void;
   readonly onDuplicate: (id: string) => void;
   readonly favoritesOnly: boolean;
   readonly query: string;
 }) {
-  // Was `findBySource('built-in')` only, with `findBySource('user')` computed
-  // and then discarded — so motions saved out of Motion Studio never appeared
-  // in their own library. The listing is the whole registry now.
   const allMotions = useMemo(() => registry.getAll(), [registry]);
 
   const matching = useMemo(() => {
@@ -379,18 +359,17 @@ function LibraryTab({
                 emptyMessage=""
                 favorites={favorites}
                 onToggleFavorite={onToggleFavorite}
-                onOpenMotion={onOpenMotion}
                 onDuplicate={onDuplicate}
               />
             )}
             {builtinRest.length > 0 && (
               <MotionLibrarySection
                 motions={builtinRest}
-                label="Built-in"
+                label="Motions"
+                hideHeading={true}
                 emptyMessage=""
                 favorites={favorites}
                 onToggleFavorite={onToggleFavorite}
-                onOpenMotion={onOpenMotion}
                 onDuplicate={onDuplicate}
               />
             )}
@@ -401,7 +380,6 @@ function LibraryTab({
                 emptyMessage=""
                 favorites={favorites}
                 onToggleFavorite={onToggleFavorite}
-                onOpenMotion={onOpenMotion}
                 onDuplicate={onDuplicate}
               />
             )}
@@ -1097,7 +1075,6 @@ export function MotionPanel({
   // is the query it feeds.
   const [query, setQuery] = useState('');
 
-  const openMotionStudio = editorContext?.openMotionStudio;
   const animationGraphFocus = editorContext?.animationGraphFocus;
 
   // Like other docked panels, Motion can render once before the provider is
@@ -1112,12 +1089,6 @@ export function MotionPanel({
     setSubtab('presets');
     setGraphChannel(animationGraphFocus.channel);
   }, [animationGraphFocus, object?.id]);
-
-  const createMotion = useCallback(() => {
-    if (storage === undefined) return;
-    const scene = createMotionScene(storage, 'Untitled Motion');
-    openMotionStudio?.(scene.id);
-  }, [openMotionStudio, storage]);
 
   const duration = Math.max(1, compositionDurationUs);
   const timeToX = (timeUs: number) =>
@@ -1142,16 +1113,6 @@ export function MotionPanel({
       });
     },
     [storage],
-  );
-
-  // Preset library cards ("Fade In", etc.) aren't MotionSceneDocuments, so
-  // there's nothing real to load here — this opens a fresh Untitled Motion,
-  // same as before. Motion Studio only ever edits its own scene documents.
-  const openMotion = useCallback(
-    (id: string) => {
-      openMotionStudio?.(id);
-    },
-    [openMotionStudio],
   );
 
   const duplicateMotion = useCallback((id: string) => {
@@ -1301,27 +1262,16 @@ export function MotionPanel({
       className="motion-panel"
       search={{ value: query, onChange: setQuery, placeholder: 'Search motions…' }}
       actions={
-        <>
-          <button
-            type="button"
-            className="motion-create-btn"
-            aria-label="Create new motion"
-            title="Create new motion"
-            onClick={createMotion}
-          >
-            <PlusIcon />
-          </button>
-          <button
-            type="button"
-            className="icon-button"
-            aria-label={favoritesOnly ? 'Show all motions' : 'Show favorites only'}
-            title={favoritesOnly ? 'Show all motions' : 'Show favorites only'}
-            aria-pressed={favoritesOnly}
-            onClick={() => setFavoritesOnly((v) => !v)}
-          >
-            {favoritesOnly ? <StarFilledIcon /> : <StarIcon />}
-          </button>
-        </>
+        <button
+          type="button"
+          className="icon-button"
+          aria-label={favoritesOnly ? 'Show all motions' : 'Show favorites only'}
+          title={favoritesOnly ? 'Show all motions' : 'Show favorites only'}
+          aria-pressed={favoritesOnly}
+          onClick={() => setFavoritesOnly((v) => !v)}
+        >
+          {favoritesOnly ? <StarFilledIcon /> : <StarIcon />}
+        </button>
       }
     >
       <div className="templates-content">
@@ -1354,7 +1304,6 @@ export function MotionPanel({
               registry={motionRegistry}
               favorites={favorites}
               onToggleFavorite={toggleFavorite}
-              onOpenMotion={openMotion}
               onDuplicate={duplicateMotion}
               favoritesOnly={favoritesOnly}
               query={query}

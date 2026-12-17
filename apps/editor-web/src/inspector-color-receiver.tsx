@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { SectionAccordion } from './components/SectionAccordion.js';
+import type { InspectorColorSubSectionId } from './inspector-contextual-shell.js';
 
 export type InspectorColorTargetKind = 'clip' | 'output';
 
@@ -166,6 +167,7 @@ export interface InspectorColorReceiverProps {
     label: string,
   ) => void;
   readonly availableLuts?: readonly { readonly id: string; readonly label: string }[];
+  readonly agentOpenSections?: readonly InspectorColorSubSectionId[];
 }
 
 const DEFAULT_LUTS = [
@@ -186,16 +188,22 @@ export function InspectorColorReceiver({
   onToggleScopes,
   onChange,
   availableLuts = DEFAULT_LUTS,
+  agentOpenSections = [],
 }: InspectorColorReceiverProps) {
   const [localGrade, setLocalGrade] = useState<InspectorColorGradeState>(
     () => value ?? DEFAULT_INSPECTOR_COLOR_GRADE,
   );
   const grade = value ?? localGrade;
-  const [openPrimary, setOpenPrimary] = useState(true);
+  const [openPrimary, setOpenPrimary] = useState(false);
   const [openWheels, setOpenWheels] = useState(false);
   const [openCurves, setOpenCurves] = useState(false);
   const [openHsl, setOpenHsl] = useState(false);
   const [openLook, setOpenLook] = useState(false);
+  const effectiveOpenPrimary = openPrimary || agentOpenSections.includes('primary');
+  const effectiveOpenWheels = openWheels || agentOpenSections.includes('wheels');
+  const effectiveOpenCurves = openCurves || agentOpenSections.includes('curves');
+  const effectiveOpenHsl = openHsl || agentOpenSections.includes('hsl');
+  const effectiveOpenLook = openLook || agentOpenSections.includes('look');
   const [curveChannel, setCurveChannel] = useState<(typeof COLOR_CURVE_CHANNELS)[number]>('luma');
   const [hslBand, setHslBand] = useState<InspectorColorHslBand>('red');
 
@@ -271,7 +279,7 @@ export function InspectorColorReceiver({
         title="Primary"
         summary="12"
         anchorId="inspector-color-primary"
-        open={openPrimary}
+        open={effectiveOpenPrimary}
         onOpenChange={setOpenPrimary}
       >
         <div className="inspector-color-primary-list">
@@ -323,7 +331,7 @@ export function InspectorColorReceiver({
         title="Color Wheels"
         summary="Lift / Gamma / Gain"
         anchorId="inspector-color-wheels"
-        open={openWheels}
+        open={effectiveOpenWheels}
         onOpenChange={setOpenWheels}
       >
         <div className="inspector-triplet-row" role="group" aria-label="Color wheels">
@@ -359,9 +367,9 @@ export function InspectorColorReceiver({
 
       <SectionAccordion
         title="RGB & Luma Curves"
-        summary={curveChannel.toUpperCase()}
+        summary={curveChannel[0]!.toUpperCase() + curveChannel.slice(1)}
         anchorId="inspector-color-curves"
-        open={openCurves}
+        open={effectiveOpenCurves}
         onOpenChange={setOpenCurves}
       >
         <div className="inspector-color-channel-pills" role="tablist" aria-label="Curve channels">
@@ -374,11 +382,11 @@ export function InspectorColorReceiver({
               className="inspector-color-util-btn"
               onClick={() => setCurveChannel(ch)}
             >
-              {ch === 'luma' ? 'Luma' : ch.toUpperCase()}
+              {ch[0]!.toUpperCase() + ch.slice(1)}
             </button>
           ))}
         </div>
-        <label className="inspector-color-slider-row">
+        <label className="inspector-color-slider-row inspector-color-slider-row--two">
           <span>Midtone lift</span>
           <input
             type="range"
@@ -410,12 +418,13 @@ export function InspectorColorReceiver({
 
       <SectionAccordion
         title="HSL Qualifiers"
-        summary={hslBand}
+        summary={hslBand[0]!.toUpperCase() + hslBand.slice(1)}
         anchorId="inspector-color-hsl"
-        open={openHsl}
+        open={effectiveOpenHsl}
         onOpenChange={setOpenHsl}
       >
         <select
+          className="inspector-color-band-select"
           aria-label="HSL color band"
           value={hslBand}
           onChange={(event) => setHslBand(event.currentTarget.value as InspectorColorHslBand)}
@@ -467,10 +476,10 @@ export function InspectorColorReceiver({
         title="Look & LUT"
         summary={availableLuts.find((l) => l.id === grade.lutId)?.label ?? 'None'}
         anchorId="inspector-color-look"
-        open={openLook}
+        open={effectiveOpenLook}
         onOpenChange={setOpenLook}
       >
-        <label className="inspector-color-slider-row">
+        <label className="inspector-color-slider-row inspector-color-slider-row--two">
           <span>LUT</span>
           <select
             aria-label="Look LUT"
@@ -486,7 +495,7 @@ export function InspectorColorReceiver({
             ))}
           </select>
         </label>
-        <label className="inspector-color-slider-row">
+        <label className="inspector-color-slider-row inspector-color-slider-row--two">
           <span>Intensity</span>
           <input
             type="range"

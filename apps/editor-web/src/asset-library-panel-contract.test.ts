@@ -19,10 +19,12 @@ describe('AssetLibraryPanel successful import contract', () => {
     expect(panelSource).not.toContain('localStorage.setItem');
   });
 
-  it('keeps the import controls without the retired explainer annotation', () => {
-    expect(panelSource).toContain('role="dialog" aria-label="Import media"');
+  it('opens the native local file picker directly without an intermediate web upload drawer', () => {
     expect(panelSource).toContain('aria-label="Media file"');
-    expect(panelSource).toContain('aria-label="Confirm import"');
+    expect(panelSource).toContain('onClick={openMediaFilePicker}');
+    expect(panelSource).toContain('importPickedFiles(files)');
+    expect(panelSource).not.toContain('asset-import-drawer');
+    expect(panelSource).not.toContain('aria-label="Confirm import"');
     expect(panelSource).not.toContain('asset-import-hint');
     expect(panelSource).not.toContain('The file is verified, stored in this browser');
     expect(panelSource).not.toContain('JOY generates the opaque asset ID automatically.');

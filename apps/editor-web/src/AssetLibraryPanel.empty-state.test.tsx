@@ -161,8 +161,12 @@ describe('the Media panel empty state (T-D05)', () => {
     expect(rendered.textContent).not.toContain('No library assets match the current filters.');
     expect(rendered.textContent).not.toContain('Failed to load media catalog.');
 
+    const fileInput = rendered.querySelector<HTMLInputElement>('input[type="file"][aria-label="Media file"]');
+    expect(fileInput).not.toBeNull();
+    const clickSpy = vi.spyOn(fileInput!, 'click');
     await act(async () => buttons[0]?.click());
-    expect(rendered.querySelector('[role="dialog"][aria-label="Import media"]')).not.toBeNull();
+    expect(clickSpy).toHaveBeenCalledOnce();
+    expect(rendered.querySelector('[role="dialog"][aria-label="Import media"]')).toBeNull();
   });
 
   it('routes one dropped file through the desktop import bridge', async () => {

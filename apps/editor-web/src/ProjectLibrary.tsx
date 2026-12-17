@@ -1,6 +1,6 @@
 import { WindowControls } from './WindowControls.js';
 import './designer-ui-polish.css';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
 import type { BrowserKeyValueStore } from '@joy-media/project-persistence';
 import {
   listCatalogProjects,
@@ -25,11 +25,13 @@ import {
   DuplicateIcon,
   EditIcon,
   FolderIcon,
+  FolderPlusIcon,
   GridLargeIcon,
   ListIcon,
   MoreVerticalIcon,
   PlusIcon,
   TrashIcon,
+  WarningIcon,
 } from './icons.js';
 import { JOY_MEDIA_NAME } from './product-identity.js';
 import { projectCardView } from './project-card.js';
@@ -77,7 +79,14 @@ export function ProjectLibrary({
   onPurge,
 }: {
   readonly storage: BrowserKeyValueStore;
-  readonly onOpen: (entry: ProjectCatalogEntry) => void;
+  readonly onOpen: (
+    entry: ProjectCatalogEntry,
+  ) =>
+    | void
+    | 'opened'
+    | 'unavailable'
+    | 'draft-blocked'
+    | Promise<void | 'opened' | 'unavailable' | 'draft-blocked'>;
   readonly onOpenSaved?: (projectId: string, signal: AbortSignal) => Promise<void>;
   readonly onCreate: (
     title: string,
@@ -501,9 +510,17 @@ export function ProjectLibrary({
         </div>
       </header>
 
-      <main className="project-library-main">
+      <div className="project-library-shell">
+        <div className="project-library-surface">
+          <div className="project-library-scroll">
+            <main className="project-library-main">
         <div className="project-library-intro">
-          <h1>{showTrash ? 'Trash' : 'Projects'}</h1>
+          <h1 className="project-library-heading">
+            <span className="project-library-heading-icon" aria-hidden="true">
+              {showTrash ? <TrashIcon /> : <FolderIcon />}
+            </span>
+            <span>{showTrash ? 'Trash' : 'Projects'}</span>
+          </h1>
           <p>
             {showTrash
               ? 'Restore a project or permanently remove it.'
@@ -606,169 +623,6 @@ export function ProjectLibrary({
             )}
           </div>
         )}
-        {!showTrash && creating && pendingFolderCreate === undefined && (
-          <form
-            className="project-library-create"
-            // Our own messages explain the limits; the browser's bubble would not match the app.
-            noValidate
-            onSubmit={(event) => {
-              event.preventDefault();
-              submitCreate();
-            }}
-          >
-            <fieldset className="new-project-formats" disabled={creationBusy}>
-              <legend>Format</legend>
-              <div className="new-project-format-grid">
-                {NEW_PROJECT_FORMATS.map((choice) => {
-                  const selected = choice.id === formatId;
-                  const isCustom = choice.size === undefined;
-                  const shape = choice.size ?? CUSTOM_DEFAULT_CANVAS;
-                  return (
-                    <label
-                      key={choice.id}
-                      className={selected ? 'new-project-format is-selected' : 'new-project-format'}
-                    >
-                      <input
-                        type="radio"
-                        name="new-project-format"
-                        value={choice.id}
-                        checked={selected}
-                        autoFocus={choice.id === DEFAULT_NEW_PROJECT_FORMAT_ID}
-                        onChange={() => {
-                          setFormatId(choice.id);
-                          setCreateError(undefined);
-                        }}
-                      />
-                      <span className="new-project-format-frame" aria-hidden="true">
-                        <span
-                          className={
-                            isCustom
-                              ? 'new-project-format-picture is-custom'
-                              : 'new-project-format-picture'
-                          }
-                          style={{ aspectRatio: `${shape.width} / ${shape.height}` }}
-                        />
-                      </span>
-                      <span className="new-project-format-name">{choice.label}</span>
-                      <span className="new-project-format-detail">
-                        {isCustom
-                          ? 'Set your own size'
-                          : `${shape.width}×${shape.height} · ${newProjectPresetLabel(choice)}`}
-                      </span>
-                    </label>
-                  );
-                })}
-              </div>
-            </fieldset>
-            {formatId === 'custom' && (
-              <div className="new-project-custom-size">
-                <label>
-                  <span>Width (px)</span>
-                  <input
-                    type="number"
-                    inputMode="numeric"
-                    min={CUSTOM_CANVAS_MIN_SIDE}
-                    max={CUSTOM_CANVAS_MAX_SIDE}
-                    step={1}
-                    value={customWidth}
-                    disabled={creationBusy}
-                    aria-invalid={createError !== undefined}
-                    onChange={(event) => {
-                      setCustomWidth(event.currentTarget.value);
-                      if (createError !== undefined) setCreateError(undefined);
-                    }}
-                  />
-                </label>
-                <label>
-                  <span>Height (px)</span>
-                  <input
-                    type="number"
-                    inputMode="numeric"
-                    min={CUSTOM_CANVAS_MIN_SIDE}
-                    max={CUSTOM_CANVAS_MAX_SIDE}
-                    step={1}
-                    value={customHeight}
-                    disabled={creationBusy}
-                    aria-invalid={createError !== undefined}
-                    onChange={(event) => {
-                      setCustomHeight(event.currentTarget.value);
-                      if (createError !== undefined) setCreateError(undefined);
-                    }}
-                  />
-                </label>
-              </div>
-            )}
-            <div className="new-project-name-row">
-              <label className="new-project-name">
-                <span>Project name</span>
-                <input
-                  value={draftTitle}
-                  disabled={creationBusy}
-                  placeholder="Project name"
-                  aria-invalid={createError !== undefined}
-                  aria-describedby={createError !== undefined ? 'project-create-error' : undefined}
-                  onChange={(event) => {
-                    setDraftTitle(event.currentTarget.value);
-                    if (createError !== undefined) setCreateError(undefined);
-                  }}
-                />
-              </label>
-              <button
-                type="submit"
-                className="icon-button"
-                aria-label="Create project"
-                disabled={creationBusy}
-                title="Create project"
-                data-guide="Create"
-              >
-                <CheckIcon />
-              </button>
-              <button
-                type="button"
-                className="icon-button"
-                aria-label="Cancel"
-                title="Cancel"
-                data-guide="Cancel"
-                disabled={creationBusy}
-                onClick={resetCreateForm}
-              >
-                <CloseIcon />
-              </button>
-            </div>
-            {supportsDirectoryPicker && (
-              <div className="new-project-name-row">
-                <label className="new-project-name">
-                  <span>Location</span>
-                  <input value={location?.path ?? 'Default project folder'} readOnly />
-                </label>
-                <button
-                  type="button"
-                  className="ghost-button"
-                  disabled={creationBusy}
-                  onClick={() => void chooseProjectLocation()}
-                >
-                  Browse…
-                </button>
-                {location !== undefined && (
-                  <button
-                    type="button"
-                    className="ghost-button"
-                    disabled={creationBusy}
-                    onClick={() => setLocation(undefined)}
-                  >
-                    Use default
-                  </button>
-                )}
-              </div>
-            )}
-            {createError !== undefined && (
-              <p id="project-create-error" className="empty-hint" role="alert">
-                {createError}
-              </p>
-            )}
-          </form>
-        )}
-
         {projects.length === 0 && (
           <div className="project-library-empty" role="status">
             <strong>{showTrash ? 'Trash is empty' : 'No projects yet'}</strong>
@@ -780,9 +634,24 @@ export function ProjectLibrary({
           </div>
         )}
         {(projects.length > 0 || !showTrash) && (
-          <ul className={`project-library-grid${view === 'list' ? ' is-list' : ''}`}>
+          <ul
+            className={`project-library-grid${view === 'list' ? ' is-list' : ''}`}
+            style={
+              view === 'list'
+                ? ({
+                    '--project-library-action-cols': String(
+                      showTrash
+                        ? 1
+                        : 1 +
+                            (onOpenSaved !== undefined ? 1 : 0) +
+                            (onOpenSaved !== undefined && supportsDirectoryPicker ? 1 : 0),
+                    ),
+                  } as CSSProperties)
+                : undefined
+            }
+          >
             {!showTrash && (
-              <li>
+              <li className="project-library-action-item">
                 <button
                   type="button"
                   className="project-library-new-tile"
@@ -797,7 +666,7 @@ export function ProjectLibrary({
               </li>
             )}
             {!showTrash && onOpenSaved !== undefined && supportsDirectoryPicker && (
-              <li>
+              <li className="project-library-action-item">
                 <button
                   type="button"
                   className="project-library-new-tile"
@@ -810,7 +679,7 @@ export function ProjectLibrary({
               </li>
             )}
             {!showTrash && onOpenSaved !== undefined && (
-              <li>
+              <li className="project-library-action-item">
                 <button
                   type="button"
                   className="project-library-new-tile"
@@ -844,7 +713,17 @@ export function ProjectLibrary({
                     }
                     disabled={busy || creationBusy || pendingCreation}
                     onClick={() => {
-                      if (!showTrash && !creationBusy && !pendingCreation) onOpen(entry);
+                      if (!showTrash && !creationBusy && !pendingCreation) {
+                        setNotice(undefined);
+                        void Promise.resolve(onOpen(entry)).then((result) => {
+                          if (result === 'unavailable') {
+                            setNotice({
+                              kind: 'error',
+                              text: `Could not open “${entry.title}”. Close any other window using it or try again.`,
+                            });
+                          }
+                        });
+                      }
                     }}
                   >
                     <span className="project-library-card-thumb" aria-hidden="true">
@@ -988,7 +867,238 @@ export function ProjectLibrary({
             })}
           </ul>
         )}
-      </main>
+            </main>
+          </div>
+        </div>
+      </div>
+
+      {!showTrash && creating && pendingFolderCreate === undefined && (
+        <div
+          className="project-library-create-backdrop"
+          onMouseDown={() => {
+            if (!creationBusy) resetCreateForm();
+          }}
+        >
+          <form
+            className="project-library-create"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="new-project-dialog-title"
+            // Our own messages explain the limits; the browser's bubble would not match the app.
+            noValidate
+            onMouseDown={(event) => event.stopPropagation()}
+            onKeyDown={(event) => {
+              if (event.key === 'Escape' && !creationBusy) {
+                event.preventDefault();
+                resetCreateForm();
+              }
+            }}
+            onSubmit={(event) => {
+              event.preventDefault();
+              submitCreate();
+            }}
+          >
+            <div className="new-project-dialog-header">
+              <div className="new-project-dialog-heading">
+                <h2 id="new-project-dialog-title" className="new-project-dialog-title">
+                  <span className="new-project-dialog-icon" aria-hidden="true">
+                    <FolderPlusIcon />
+                  </span>
+                  <span>New project</span>
+                </h2>
+                <p>Name your project, choose where it lives, and pick a canvas format.</p>
+              </div>
+              <button
+                type="button"
+                className="new-project-dialog-close"
+                aria-label="Close new project dialog"
+                title="Close"
+                disabled={creationBusy}
+                onClick={resetCreateForm}
+              >
+                <CloseIcon />
+              </button>
+            </div>
+
+            <div
+              className={
+                supportsDirectoryPicker
+                  ? 'new-project-top-row has-location'
+                  : 'new-project-top-row'
+              }
+            >
+              <div className="new-project-field new-project-name">
+                <label htmlFor="new-project-name-input">Project name</label>
+                <div className="new-project-input-control">
+                  <input
+                    id="new-project-name-input"
+                    autoFocus
+                    value={draftTitle}
+                    disabled={creationBusy}
+                    placeholder="Project name"
+                    aria-invalid={createError !== undefined}
+                    aria-describedby={createError !== undefined ? 'project-create-error' : undefined}
+                    onChange={(event) => {
+                      setDraftTitle(event.currentTarget.value);
+                      if (createError !== undefined) setCreateError(undefined);
+                    }}
+                  />
+                </div>
+              </div>
+
+              {supportsDirectoryPicker && (
+                <div className="new-project-field new-project-location-field">
+                  <label htmlFor="new-project-location-input">Location</label>
+                  <div className="new-project-location-control">
+                    <input
+                      id="new-project-location-input"
+                      value={location?.path ?? 'Default project folder'}
+                      readOnly
+                    />
+                    <button
+                      type="button"
+                      className="new-project-browse-btn"
+                      aria-label="Browse…"
+                      title="Browse folder…"
+                      disabled={creationBusy}
+                      onClick={() => void chooseProjectLocation()}
+                    >
+                      <FolderIcon />
+                    </button>
+                    {location !== undefined && (
+                      <button
+                        type="button"
+                        className="new-project-reset-location-btn"
+                        disabled={creationBusy}
+                        onClick={() => setLocation(undefined)}
+                      >
+                        Use default
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <fieldset className="new-project-formats" disabled={creationBusy}>
+              <legend>Format</legend>
+              <div className="new-project-format-grid">
+                {NEW_PROJECT_FORMATS.map((choice) => {
+                  const selected = choice.id === formatId;
+                  const isCustom = choice.size === undefined;
+                  const shape = choice.size ?? CUSTOM_DEFAULT_CANVAS;
+                  return (
+                    <label
+                      key={choice.id}
+                      className={selected ? 'new-project-format is-selected' : 'new-project-format'}
+                    >
+                      <input
+                        type="radio"
+                        name="new-project-format"
+                        value={choice.id}
+                        checked={selected}
+                        onChange={() => {
+                          setFormatId(choice.id);
+                          setCreateError(undefined);
+                        }}
+                      />
+                      <span className="new-project-format-frame" aria-hidden="true">
+                        <span
+                          className={
+                            isCustom
+                              ? 'new-project-format-picture is-custom'
+                              : 'new-project-format-picture'
+                          }
+                          style={{ aspectRatio: `${shape.width} / ${shape.height}` }}
+                        />
+                      </span>
+                      <span className="new-project-format-name">{choice.label}</span>
+                      <span className="new-project-format-detail">
+                        {isCustom
+                          ? 'Set your own size'
+                          : `${shape.width}×${shape.height} · ${newProjectPresetLabel(choice)}`}
+                      </span>
+                    </label>
+                  );
+                })}
+              </div>
+            </fieldset>
+
+            {formatId === 'custom' && (
+              <div className="new-project-custom-size">
+                <label>
+                  <span>Width (px)</span>
+                  <input
+                    type="number"
+                    inputMode="numeric"
+                    min={CUSTOM_CANVAS_MIN_SIDE}
+                    max={CUSTOM_CANVAS_MAX_SIDE}
+                    step={1}
+                    value={customWidth}
+                    disabled={creationBusy}
+                    aria-invalid={createError !== undefined}
+                    onChange={(event) => {
+                      setCustomWidth(event.currentTarget.value);
+                      if (createError !== undefined) setCreateError(undefined);
+                    }}
+                  />
+                </label>
+                <label>
+                  <span>Height (px)</span>
+                  <input
+                    type="number"
+                    inputMode="numeric"
+                    min={CUSTOM_CANVAS_MIN_SIDE}
+                    max={CUSTOM_CANVAS_MAX_SIDE}
+                    step={1}
+                    value={customHeight}
+                    disabled={creationBusy}
+                    aria-invalid={createError !== undefined}
+                    onChange={(event) => {
+                      setCustomHeight(event.currentTarget.value);
+                      if (createError !== undefined) setCreateError(undefined);
+                    }}
+                  />
+                </label>
+              </div>
+            )}
+
+            <div className="new-project-dialog-footer">
+              <div className="new-project-dialog-feedback">
+                {createError !== undefined && (
+                  <p id="project-create-error" className="new-project-error" role="alert">
+                    {createError}
+                  </p>
+                )}
+              </div>
+              <div className="new-project-dialog-actions">
+                <button
+                  type="button"
+                  className="new-project-btn"
+                  aria-label="Cancel"
+                  title="Cancel"
+                  data-guide="Cancel"
+                  disabled={creationBusy}
+                  onClick={resetCreateForm}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="new-project-btn is-primary"
+                  aria-label="Create project"
+                  disabled={creationBusy}
+                  title="Create project"
+                  data-guide="Create"
+                >
+                  <CheckIcon />
+                  <span>Create project</span>
+                </button>
+              </div>
+            </div>
+          </form>
+        </div>
+      )}
 
       {dialog?.kind === 'rename' || dialog?.kind === 'duplicate' ? (
         <ProjectNameDialog
@@ -1057,7 +1167,12 @@ function ProjectNameDialog({
         aria-labelledby={titleId}
         onMouseDown={(event) => event.stopPropagation()}
       >
-        <h2 id={titleId}>{kind === 'rename' ? 'Rename project' : 'Duplicate project'}</h2>
+        <div className="project-library-modal-head">
+          <span className="project-library-modal-icon is-accent" aria-hidden="true">
+            {kind === 'rename' ? <EditIcon /> : <DuplicateIcon />}
+          </span>
+          <h2 id={titleId}>{kind === 'rename' ? 'Rename project' : 'Duplicate project'}</h2>
+        </div>
         <label>
           <span>Project name</span>
           <input
@@ -1131,7 +1246,19 @@ function ProjectConfirmDialog({
         aria-labelledby="project-confirm-title"
         onMouseDown={(event) => event.stopPropagation()}
       >
-        <h2 id="project-confirm-title">{title}</h2>
+        <div className="project-library-modal-head">
+          <span
+            className={
+              destructive
+                ? 'project-library-modal-icon is-destructive'
+                : 'project-library-modal-icon is-accent'
+            }
+            aria-hidden="true"
+          >
+            {destructive ? <TrashIcon /> : <WarningIcon />}
+          </span>
+          <h2 id="project-confirm-title">{title}</h2>
+        </div>
         <p>{body}</p>
         {requiredText !== undefined && (
           <label>

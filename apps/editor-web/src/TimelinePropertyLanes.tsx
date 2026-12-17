@@ -346,6 +346,8 @@ export function TimelinePropertyLanes({
     if (target !== undefined) onSeek(target.timeUs);
   };
 
+  if (visibleLanes.length === 0 && editError === undefined) return null;
+
   return (
     <section className="timeline-property-lanes" aria-label={`${objectLabel} animated properties`}>
       <header className="timeline-property-lanes-header">
@@ -367,10 +369,7 @@ export function TimelinePropertyLanes({
           {editError}
         </p>
       )}
-      {visibleLanes.length === 0 ? (
-        <p className="timeline-property-lanes-empty">No animated properties on this object.</p>
-      ) : (
-        visibleLanes.map((lane) => {
+      {visibleLanes.map((lane) => {
           const curve = lane.curve;
           const atUs = snapToFrame(playheadUs, frameUs, frameRate);
           const keyed = curve !== undefined && hasKeyframeAtCurve(curve, atUs);
@@ -432,8 +431,7 @@ export function TimelinePropertyLanes({
               </div>
             </div>
           );
-        })
-      )}
+        })}
     </section>
   );
 }

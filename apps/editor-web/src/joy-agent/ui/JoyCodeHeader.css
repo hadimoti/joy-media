@@ -14,8 +14,8 @@
   min-height: 34px;
   max-height: 34px;
   padding: 0 8px;
-  border-bottom: 1px solid var(--joy-border, rgba(255, 255, 255, 0.08));
-  background: var(--joy-bg-input, #000000);
+  border-bottom: 1px solid var(--joy-border-subtle, rgba(255, 255, 255, 0.08));
+  background: transparent;
   color: var(--joy-text, #f4f4f5);
   overflow: hidden;
 }
@@ -185,7 +185,7 @@
   padding: 0 8px;
   border: 1px solid var(--joy-border, rgba(255, 255, 255, 0.12));
   border-radius: var(--radius-sm, 6px);
-  background: var(--joy-bg-input, #000000);
+  background: var(--joy-bg-control);
   color: var(--joy-text-secondary, rgba(255, 255, 255, 0.78));
   font-size: var(--joy-type-xs, 11px);
   cursor: pointer;

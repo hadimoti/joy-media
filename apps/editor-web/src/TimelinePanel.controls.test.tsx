@@ -326,8 +326,11 @@ describe('TimelinePanel toolbar and track controls', () => {
     expect(split.getAttribute('aria-pressed')).toBe('false');
     expect(select.getAttribute('aria-pressed')).toBe('true');
 
+    expect(trackTrigger.querySelector('svg')).toBeNull();
+    const colorDot = trackTrigger.querySelector<HTMLElement>('.timeline-track-color-trigger-dot')!;
+    expect(colorDot).not.toBeNull();
     await act(async () => {
-      trackTrigger.querySelector('svg')!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      colorDot.dispatchEvent(new MouseEvent('click', { bubbles: true }));
     });
     const swatch = document.querySelector<HTMLButtonElement>(
       '[role="menuitemradio"][aria-label="Forest"]',

@@ -1,5 +1,5 @@
 import { useCallback, useRef, useState } from 'react';
-import { UploadIcon } from './icons.js';
+import { ImportMediaIcon } from './icons.js';
 import type { SpikeProject } from '@joy-media/project-schema';
 
 export interface TimelineEmptyStateFileDropPosition {
@@ -155,7 +155,7 @@ export function TimelineEmptyState({
       }}
     >
       <div className="timeline-empty-strip-icon" aria-hidden="true">
-        <UploadIcon />
+        <ImportMediaIcon />
       </div>
       <p className="timeline-empty-text">
         {dragActive ? 'Release to import media' : 'Drag media here and start creating'}
@@ -169,7 +169,7 @@ export function TimelineEmptyState({
             onImportClick();
           }}
         >
-          <UploadIcon />
+          <ImportMediaIcon />
           Import media
         </button>
         <button

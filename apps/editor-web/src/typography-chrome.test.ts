@@ -30,7 +30,7 @@ describe('measured typography and quiet SVG chrome (7A-10 / Rules 5-6)', () => {
   });
 
   it('exposes hover-only actions on focus-within and preserves reduced-motion and forced-colors rules', () => {
-    expect(appCss).toContain('.dv-tab:focus-within .panel-tab-close');
+    expect(appCss).toContain('.dv-tab:has(:focus-visible:not([data-joy-pointer-focus])) .panel-tab-close');
     expect(appCss).toContain('.asset-card:focus-within .asset-card-actions');
     expect(appCss).toContain('.asset-grid--list .asset-card:focus-within .asset-card-actions');
     expect(libraryPanelsCss).toContain('.library-card:focus-within .template-card-save');

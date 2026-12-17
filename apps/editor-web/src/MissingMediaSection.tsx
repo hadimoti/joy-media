@@ -1,6 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { CloseIcon } from './icons.js';
+import {
+  CheckIcon,
+  CloseIcon,
+  FilmIcon,
+  FolderIcon,
+  ImageIcon,
+  RefreshIcon,
+  SpeakerOnIcon,
+  WarningIcon,
+} from './icons.js';
 import {
   canExactRelink,
   canDifferentFile,
@@ -43,6 +52,13 @@ const hiddenForMissingSet = new WeakMap<MissingMediaHost, string>();
 
 function missingSetKey(projectId: string, entries: readonly MissingMediaEntry[]): string {
   return JSON.stringify([projectId, entries.map((entry) => entry.assetId).sort()]);
+}
+
+function missingKindIcon(kind: MissingMediaEntry['record']['kind']) {
+  if (kind === 'video') return <FilmIcon />;
+  if (kind === 'image') return <ImageIcon />;
+  if (kind === 'audio') return <SpeakerOnIcon />;
+  return <FolderIcon />;
 }
 
 function missingCountText(count: number): string {
@@ -475,11 +491,14 @@ export function MissingMediaSection({
       <section className="missing-media" aria-label="Missing media">
         {showBanner && (
           <div className="missing-media-banner">
+            <span className="missing-media-banner-icon" aria-hidden="true">
+              <WarningIcon />
+            </span>
             <span className="missing-media-banner-text">{missingCountText(entries.length)}</span>
             <button
               ref={reviewButtonRef}
               type="button"
-              className="missing-media-relink"
+              className="missing-media-relink is-subtle-accent"
               onClick={() => {
                 setTargetAssetId(undefined);
                 setReviewOpen(true);
@@ -527,11 +546,22 @@ export function MissingMediaSection({
             className="missing-media-dialog"
           >
             <div className="missing-media-dialog-head">
-              <span className="missing-media-title">Missing media ({entries.length})</span>
+              <div className="missing-media-dialog-title-wrap">
+                <span className="missing-media-dialog-badge" aria-hidden="true">
+                  <WarningIcon />
+                </span>
+                <div className="missing-media-dialog-title-copy">
+                  <span className="missing-media-title">Missing media ({entries.length})</span>
+                  <span className="missing-media-subtitle">
+                    Locate original files or choose a replacement.
+                  </span>
+                </div>
+              </div>
               <div className="missing-media-dialog-actions">
                 {entries.filter(canExactRelink).length > 1 && (
-                  <label className="asset-import-btn">
-                    Match files…
+                  <label className="asset-import-btn missing-media-match-btn">
+                    <FolderIcon />
+                    <span>Match files…</span>
                     <input
                       type="file"
                       multiple
@@ -547,7 +577,7 @@ export function MissingMediaSection({
                 )}
                 <button
                   type="button"
-                  className="icon-button"
+                  className="icon-button missing-media-close-btn"
                   aria-label="Close missing media"
                   title="Close"
                   onClick={() => setReviewOpen(false)}
@@ -564,14 +594,19 @@ export function MissingMediaSection({
             {streamingRestore !== undefined && streamingRestore !== 'finalizing' && (
               <button
                 type="button"
-                className="asset-import-btn"
+                className="missing-media-relink"
                 onClick={() => restoreController.current?.abort()}
               >
                 {streamingReplacement ? 'Cancel replacement' : 'Cancel restore'}
               </button>
             )}
             {entries.length === 0 ? (
-              <p className="asset-library-empty">Nothing is missing from this project.</p>
+              <div className="missing-media-empty">
+                <span className="missing-media-empty-icon" aria-hidden="true">
+                  <CheckIcon />
+                </span>
+                <p className="asset-library-empty">Nothing is missing from this project.</p>
+              </div>
             ) : (
               <ul className="missing-media-list" aria-label="Missing files">
                 {entries.map((entry) => (
@@ -581,6 +616,9 @@ export function MissingMediaSection({
                     data-missing-asset-id={entry.assetId}
                   >
                     <div className="missing-media-row-line">
+                      <span className="missing-media-kind-icon" aria-hidden="true">
+                        {missingKindIcon(entry.record.kind)}
+                      </span>
                       <span className="missing-media-name" title={entry.record.displayName}>
                         {entry.record.displayName}
                       </span>
@@ -621,8 +659,11 @@ export function MissingMediaSection({
                           Folder recovery is not available in this preview route.
                         </span>
                       ) : (
-                        <label className="missing-media-relink">
-                          {requiresFolderRecovery(entry) ? 'Restore exact original' : 'Relink'}
+                        <label className="missing-media-relink is-subtle-accent">
+                          <FolderIcon />
+                          <span>
+                            {requiresFolderRecovery(entry) ? 'Restore exact original' : 'Relink'}
+                          </span>
                           <input
                             type="file"
                             className="sr-only"
@@ -651,59 +692,67 @@ export function MissingMediaSection({
                         (entry.state === 'unverified' || entry.state === 'undeclared'))) && (
                       <div className="missing-media-warning" role="alert">
                         {warnings[entry.assetId] !== undefined && (
-                          <span>{warnings[entry.assetId]}</span>
+                          <span className="missing-media-warning-text">
+                            <WarningIcon />
+                            <span>{warnings[entry.assetId]}</span>
+                          </span>
                         )}
-                        {!requiresFolderRecovery(entry) && SHIPPED_SAMPLES.has(entry.assetId) && (
-                          <button
-                            type="button"
-                            className="missing-media-relink"
-                            onClick={() =>
-                              void override(entry, 'The shipped sample', () =>
-                                host.useShippedSample(entry),
-                              )
-                            }
-                          >
-                            Use shipped sample
-                          </button>
-                        )}
-                        {!requiresFolderRecovery(entry) &&
-                          entry.state === 'unverified' &&
-                          entry.reason !== 'folder-unavailable' &&
-                          !isUnresolvedImportedOriginal(entry.assetId, entry.record) && (
+                        <div className="missing-media-warning-actions">
+                          {!requiresFolderRecovery(entry) && SHIPPED_SAMPLES.has(entry.assetId) && (
                             <button
                               type="button"
                               className="missing-media-relink"
                               onClick={() =>
-                                void override(entry, 'The stored file', () =>
-                                  host.useCachedFile(entry),
+                                void override(entry, 'The shipped sample', () =>
+                                  host.useShippedSample(entry),
                                 )
                               }
                             >
-                              Use stored file
+                              <RefreshIcon />
+                              <span>Use shipped sample</span>
                             </button>
                           )}
-                        {canDifferentFile(entry) && (
-                          <label className="missing-media-relink">
-                            Use different file
-                            <input
-                              type="file"
-                              className="sr-only"
-                              aria-label={`Use a different file for ${entry.record.displayName}`}
-                              onClick={(event) => {
-                                // A row listed before the project changed opens no picker.
-                                if (host.isEntryCurrent(entry)) return;
-                                event.preventDefault();
-                                setMessage(refusalText(entry.record.displayName, 'stale-entry'));
-                                void reload();
-                              }}
-                              onChange={(event) => {
-                                const file = event.currentTarget.files?.[0];
-                                event.currentTarget.value = '';
-                                void overrideWithFile(entry, file);
-                              }}
-                            />
-                          </label>
-                        )}
+                          {!requiresFolderRecovery(entry) &&
+                            entry.state === 'unverified' &&
+                            entry.reason !== 'folder-unavailable' &&
+                            !isUnresolvedImportedOriginal(entry.assetId, entry.record) && (
+                              <button
+                                type="button"
+                                className="missing-media-relink"
+                                onClick={() =>
+                                  void override(entry, 'The stored file', () =>
+                                    host.useCachedFile(entry),
+                                  )
+                                }
+                              >
+                                <CheckIcon />
+                                <span>Use stored file</span>
+                              </button>
+                            )}
+                          {canDifferentFile(entry) && (
+                            <label className="missing-media-relink">
+                              <FolderIcon />
+                              <span>Use different file</span>
+                              <input
+                                type="file"
+                                className="sr-only"
+                                aria-label={`Use a different file for ${entry.record.displayName}`}
+                                onClick={(event) => {
+                                  // A row listed before the project changed opens no picker.
+                                  if (host.isEntryCurrent(entry)) return;
+                                  event.preventDefault();
+                                  setMessage(refusalText(entry.record.displayName, 'stale-entry'));
+                                  void reload();
+                                }}
+                                onChange={(event) => {
+                                  const file = event.currentTarget.files?.[0];
+                                  event.currentTarget.value = '';
+                                  void overrideWithFile(entry, file);
+                                }}
+                              />
+                            </label>
+                          )}
+                        </div>
                       </div>
                     )}
                   </li>

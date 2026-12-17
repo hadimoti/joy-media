@@ -10,6 +10,7 @@ import './InspectorPanel.css';
 import { SpeedCurveEditor } from './SpeedCurveEditor.js';
 import { canRestoreConstant, editableSpeedPlacement } from './inspector-speed-curve.js';
 import { SectionAccordion } from './components/SectionAccordion.js';
+import { SlidingTabFrame } from './SlidingTabFrame.js';
 import './designer-ui-polish.css';
 import { useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
@@ -66,7 +67,7 @@ import {
 import { PanelShell, type PanelTabSpec } from './PanelShell.js';
 import { panelTabIconUrl } from './panel-tab-icons.js';
 import { AgentPreviewBadge } from './AgentPreviewBadge.js';
-import { useAgentEntityPresence } from './agent-presence.js';
+import { useAgentEntityPresence, useAgentPresenceSnapshot } from './agent-presence.js';
 import { effectReorderTransaction } from './effect-reorder.js';
 import { PropertyRow } from './components/PropertyRow.js';
 import { EditorPanelContext } from './editor-panel-context.js';
@@ -106,6 +107,7 @@ import {
 import {
   DEFAULT_INSPECTOR_ACCORDION_OPEN,
   extractInspectorSequenceSummary,
+  resolveAgentInspectorAccordionTargets,
   resolveInspectorContextualSelection,
   type InspectorAccordionSectionId,
   type InspectorShellMode,
@@ -1294,6 +1296,36 @@ export function InspectorPanel({
     useContextualShell ?? (project !== undefined || compositionTiming !== undefined);
   const contextualSequenceIdle = inspectorInactive && effectiveContextualShell;
   const showContextualModeBar = effectiveContextualShell || contextualSequenceIdle;
+  const agentPresence = useAgentPresenceSnapshot();
+  const agentTargets = useMemo(
+    () => resolveAgentInspectorAccordionTargets(agentPresence, contextualSequenceIdle),
+    [agentPresence, contextualSequenceIdle],
+  );
+  const activeShellMode: InspectorShellMode = contextualMode ?? agentTargets.mode ?? shellMode;
+  const isContextualOpen = (section: InspectorAccordionSectionId): boolean =>
+    contextualOpen[section] || agentTargets.sections.includes(section);
+  const effectiveTransformOpen = effectiveContextualShell
+    ? isContextualOpen('transform')
+    : transformOpen;
+  const effectiveEffectsOpen = effectiveContextualShell ? isContextualOpen('effects') : effectsOpen;
+  const effectiveAudioOpen = effectiveContextualShell ? isContextualOpen('audio') : audioOpen;
+  const effectiveSpeedOpen = effectiveContextualShell ? isContextualOpen('speed') : speedOpen;
+  const toggleTransformOpen = () => {
+    if (effectiveContextualShell) setContextualSectionOpen('transform', !effectiveTransformOpen);
+    else setTransformOpen((v) => !v);
+  };
+  const toggleEffectsOpen = () => {
+    if (effectiveContextualShell) setContextualSectionOpen('effects', !effectiveEffectsOpen);
+    else setEffectsOpen((v) => !v);
+  };
+  const toggleAudioOpen = () => {
+    if (effectiveContextualShell) setContextualSectionOpen('audio', !effectiveAudioOpen);
+    else setAudioOpen((v) => !v);
+  };
+  const toggleSpeedOpen = () => {
+    if (effectiveContextualShell) setContextualSectionOpen('speed', !effectiveSpeedOpen);
+    else setSpeedOpen((v) => !v);
+  };
   const sequenceSummary = useMemo(
     () => extractInspectorSequenceSummary(project),
     [project],
@@ -1333,11 +1365,12 @@ export function InspectorPanel({
       aria-label="Inspector mode"
       data-inspector-target={contextualSelection.targetId}
     >
+      <SlidingTabFrame activeKey={activeShellMode} />
       <button
         type="button"
         role="tab"
         className="inspector-mode-pill"
-        aria-selected={shellMode === 'edit'}
+        aria-selected={activeShellMode === 'edit'}
         onClick={() => setShellMode('edit')}
       >
         Edit
@@ -1346,7 +1379,7 @@ export function InspectorPanel({
         type="button"
         role="tab"
         className="inspector-mode-pill"
-        aria-selected={shellMode === 'color'}
+        aria-selected={activeShellMode === 'color'}
         onClick={() => setShellMode('color')}
       >
         Color
@@ -1354,17 +1387,73 @@ export function InspectorPanel({
     </div>
   ) : undefined;
 
+  const accordionChevron = (
+    <svg
+      className="section-accordion-chevron"
+      viewBox="0 0 16 16"
+      width="12"
+      height="12"
+      aria-hidden="true"
+      focusable="false"
+    >
+      <path d="m5 3 5 5-5 5" fill="none" stroke="currentColor" strokeWidth="1.5" />
+    </svg>
+  );
+
+  const selectionKindIcon = (() => {
+    const kind = (selectedKind ?? target.kind ?? '').toLowerCase();
+    if (kind === 'audio') {
+      return (
+        <svg className="inspector-kind-icon" viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M2.5 9.5v-3M5.5 12V4M8.5 13.5v-11M11.5 11V5M14 9.5v-3" />
+        </svg>
+      );
+    }
+    if (kind === 'image') {
+      return (
+        <svg className="inspector-kind-icon" viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <rect x="2" y="3" width="12" height="10" rx="1.8" />
+          <circle cx="5.75" cy="6.25" r="1" />
+          <path d="m3.5 11.5 3.1-3.1a.9.9 0 0 1 1.3 0L10 10.5l1.3-1.3a.9.9 0 0 1 1.3 0l.9.9" />
+        </svg>
+      );
+    }
+    if (kind === 'text' || kind === 'caption') {
+      return (
+        <svg className="inspector-kind-icon" viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M3 4h10M8 4v9M5.5 13h5" />
+        </svg>
+      );
+    }
+    if (kind === 'shape') {
+      return (
+        <svg className="inspector-kind-icon" viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <rect x="2.5" y="2.5" width="7" height="7" rx="1.5" />
+          <circle cx="10.5" cy="10.5" r="3" />
+        </svg>
+      );
+    }
+    return (
+      <svg className="inspector-kind-icon" viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <rect x="2" y="3" width="12" height="10" rx="1.8" />
+        <path d="M5 3v10M11 3v10M2 6.5h3M11 6.5h3M2 9.5h3M11 9.5h3" />
+      </svg>
+    );
+  })();
+
+  const sequenceIcon = (
+    <svg className="inspector-kind-icon" viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <rect x="2" y="3.5" width="12" height="9" rx="1.8" />
+      <path d="M2 6.5h12M6 3.5l1.5 3M10 3.5l1.5 3" />
+    </svg>
+  );
+
   return (
     <PanelShell
       title="Inspector"
       iconUrl={panelTabIconUrl('inspector')}
       className={`inspector-panel${showContextualModeBar ? ' is-contextual-shell' : ''}`}
-      aboveBody={contextualSequenceIdle ? contextualModeSwitch : (
-        <>
-          {contextualModeSwitch}
-          {compositionTiming}
-        </>
-      )}
+      aboveBody={showContextualModeBar ? contextualModeSwitch : compositionTiming}
       tabs={showContextualModeBar ? undefined : visibleTabs}
       activeTab={showContextualModeBar ? undefined : tab}
       onTabChange={showContextualModeBar ? undefined : setTab}
@@ -1377,13 +1466,16 @@ export function InspectorPanel({
         <div
           className="inspector-idle-sequence inspector-scroll-stack"
           data-testid="inspector-sequence-idle"
-          data-inspector-mode={shellMode}
+          data-inspector-mode={activeShellMode}
         >
           <div className="inspector-clip-header inspector-clip-header-compact">
             <div className="inspector-selection-row">
-              <h2 className="inspector-selected-name" dir="auto">
-                {sequenceSummary.compositionName}
-              </h2>
+              <div className="inspector-selection-title-group">
+                {sequenceIcon}
+                <h2 className="inspector-selected-name" dir="auto">
+                  {sequenceSummary.compositionName}
+                </h2>
+              </div>
               <p className="inspector-playhead-meta" dir="ltr">
                 <bdi>
                   {sequenceSummary.width}×{sequenceSummary.height} · {sequenceSummary.frameRateLabel}
@@ -1391,13 +1483,13 @@ export function InspectorPanel({
               </p>
             </div>
           </div>
-          {shellMode === 'edit' ? (
+          {activeShellMode === 'edit' ? (
             <>
               <SectionAccordion
                 title="Stage & Frame Rate"
                 summary={`${sequenceSummary.width}×${sequenceSummary.height}`}
                 anchorId="inspector-sequence-stage"
-                open={contextualOpen.stage}
+                open={isContextualOpen('stage')}
                 onOpenChange={(open) => setContextualSectionOpen('stage', open)}
               >
                 <div className="inspector-triplet-row" role="group" aria-label="Sequence stage">
@@ -1428,7 +1520,7 @@ export function InspectorPanel({
                 title="Contents"
                 summary={`${sequenceSummary.clipCount} clips`}
                 anchorId="inspector-sequence-contents"
-                open={contextualOpen.contents}
+                open={isContextualOpen('contents')}
                 onOpenChange={(open) => setContextualSectionOpen('contents', open)}
               >
                 <div className="inspector-triplet-row" role="group" aria-label="Sequence contents">
@@ -1458,7 +1550,7 @@ export function InspectorPanel({
               title="Output Color"
               summary={sequenceSummary.compositionName}
               anchorId="inspector-output-color"
-              open={contextualOpen['output-color']}
+              open={isContextualOpen('output-color')}
               onOpenChange={(open) => setContextualSectionOpen('output-color', open)}
             >
               {outputColorControls ?? (
@@ -1466,6 +1558,7 @@ export function InspectorPanel({
                   targetKind="output"
                   targetId={project?.rootCompositionId ?? 'output'}
                   targetLabel={sequenceSummary.compositionName}
+                  agentOpenSections={agentTargets.colorSubSections}
                   {...(colorGrade === undefined ? {} : { value: colorGrade })}
                   compareActive={colorCompareActive}
                   scopesActive={colorScopesActive}
@@ -1485,9 +1578,12 @@ export function InspectorPanel({
       {!inspectorInactive && (
         <div className="inspector-clip-header">
           <div className="inspector-selection-row">
-            <h2 className="inspector-selected-name" dir="auto">
-              {title}
-            </h2>
+            <div className="inspector-selection-title-group">
+              {selectionKindIcon}
+              <h2 className="inspector-selected-name" dir="auto">
+                {title}
+              </h2>
+            </div>
             <p className="inspector-playhead-meta" dir="ltr" title="Playhead">
               {(timeUs / 1_000_000).toFixed(2)}s
             </p>
@@ -1512,12 +1608,12 @@ export function InspectorPanel({
           </div>
         </div>
       )}
-      {!inspectorInactive && effectiveContextualShell && shellMode === 'color' && (
+      {!inspectorInactive && effectiveContextualShell && activeShellMode === 'color' && (
         <SectionAccordion
           title={contextualSelection.targetKind === 'audio' ? 'Output Color' : 'Clip Color'}
           summary={title}
           anchorId="inspector-clip-color"
-          open={contextualOpen['clip-color']}
+          open={isContextualOpen('clip-color')}
           onOpenChange={(open) => setContextualSectionOpen('clip-color', open)}
         >
           {clipColorControls ?? outputColorControls ?? (
@@ -1529,6 +1625,7 @@ export function InspectorPanel({
                   : contextualSelection.targetId
               }
               targetLabel={title}
+              agentOpenSections={agentTargets.colorSubSections}
               {...(colorGrade === undefined ? {} : { value: colorGrade })}
               compareActive={colorCompareActive}
               scopesActive={colorScopesActive}
@@ -1592,20 +1689,21 @@ export function InspectorPanel({
         </div>
       )}
 
-      {!inspectorInactive && (effectiveContextualShell ? shellMode === 'edit' : tab === 'visual') && (
+      {!inspectorInactive && (effectiveContextualShell ? activeShellMode === 'edit' : tab === 'visual') && (
         <section className="inspector-section">
           <div className="inspector-section-head">
             <button
               type="button"
               className="inspector-section-toggle"
-              aria-expanded={transformOpen}
-              onClick={() => setTransformOpen((v) => !v)}
+              aria-expanded={effectiveTransformOpen}
+              onClick={toggleTransformOpen}
             >
+              {accordionChevron}
               <h3>Transform</h3>
             </button>
-            {transformOpen && interpolationGroup}
+            {effectiveTransformOpen && interpolationGroup}
           </div>
-          {transformOpen && (
+          {effectiveTransformOpen && (
             <>
               {mediaFit !== undefined && (
                 <div
@@ -1647,7 +1745,11 @@ export function InspectorPanel({
                 {renderTransformRow('x')}
                 {renderTransformRow('y')}
               </div>
-              <div className="inspector-grid-group" role="group" aria-label="Scale">
+              <div
+                className="inspector-grid-group inspector-scale-group"
+                role="group"
+                aria-label="Scale"
+              >
                 {renderTransformRow('scaleX')}
                 <button
                   type="button"
@@ -1675,10 +1777,12 @@ export function InspectorPanel({
         </section>
       )}
 
-      {!inspectorInactive && tab === 'visual' && !idle && (
-        <section className="inspector-section" aria-label="Animations">
-          <h3>Animations</h3>
-          {animatedProperties.length > 0 && (
+      {!inspectorInactive &&
+        (effectiveContextualShell ? activeShellMode === 'edit' : tab === 'visual') &&
+        !idle &&
+        animatedProperties.length > 0 && (
+          <section className="inspector-section" aria-label="Animations">
+            <h3>Animations</h3>
             <div className="inspector-animations-list">
               {animatedProperties.map(({ property, label, keyframeCount }) => (
                 <div
@@ -1717,17 +1821,16 @@ export function InspectorPanel({
                 </div>
               ))}
             </div>
-          )}
-        </section>
-      )}
+          </section>
+        )}
 
       {!inspectorInactive &&
-        (effectiveContextualShell ? shellMode === 'edit' : tab === 'visual') &&
+        (effectiveContextualShell ? activeShellMode === 'edit' : tab === 'visual') &&
         (target.kind === 'image' || (effectiveContextualShell && onToggleMonitorCrop !== undefined)) && (
           <SectionAccordion
             title="Crop & fill"
             anchorId="inspector-crop-fill"
-            open={effectiveContextualShell ? contextualOpen['crop-fill'] : true}
+            open={effectiveContextualShell ? isContextualOpen('crop-fill') : true}
             onOpenChange={(open) => setContextualSectionOpen('crop-fill', open)}
           >
             {onToggleMonitorCrop !== undefined && (
@@ -1759,7 +1862,7 @@ export function InspectorPanel({
         )}
 
       {!inspectorInactive &&
-        (effectiveContextualShell ? shellMode === 'edit' : tab === 'visual') &&
+        (effectiveContextualShell ? activeShellMode === 'edit' : tab === 'visual') &&
         (onNavigateCreateAdjustment !== undefined ||
           (!effectiveContextualShell && onCreateAdjustmentLayer !== undefined)) && (
           <section className="inspector-section" aria-label="Adjustment layer">
@@ -1786,7 +1889,7 @@ export function InspectorPanel({
         )}
 
       {!inspectorInactive &&
-        (effectiveContextualShell ? shellMode === 'edit' : tab === 'adjust') &&
+        (effectiveContextualShell ? activeShellMode === 'edit' : tab === 'adjust') &&
         adjustmentLayer !== undefined && (
           <AdjustmentLayerSection
             object={target}
@@ -1801,26 +1904,49 @@ export function InspectorPanel({
         )}
 
       {!inspectorInactive &&
-        (effectiveContextualShell ? shellMode === 'edit' && !idle : tab === 'effects') && (
+        (effectiveContextualShell ? activeShellMode === 'edit' && !idle : tab === 'effects') && (
           <EffectsSection
             object={target}
             {...(project === undefined ? {} : { project })}
-            open={effectsOpen}
-            onToggle={() => setEffectsOpen((v) => !v)}
+            open={effectiveEffectsOpen}
+            onToggle={toggleEffectsOpen}
             playheadUs={timeUs}
             onDispatch={onDispatch}
           />
         )}
 
       {!inspectorInactive &&
-        (effectiveContextualShell ? shellMode === 'edit' : tab === 'mask') &&
+        (effectiveContextualShell ? activeShellMode === 'edit' : tab === 'mask') &&
         maskTarget !== undefined &&
         project !== undefined &&
         maskProjectId !== undefined &&
         maskProjectTitle !== undefined &&
         onMaskSettingsChange !== undefined &&
         onApplyMaskResult !== undefined &&
-        onClearMask !== undefined && (
+        onClearMask !== undefined &&
+        (effectiveContextualShell ? (
+          <SectionAccordion
+            title="Mask & Tracking"
+            anchorId="inspector-mask"
+            open={isContextualOpen('mask')}
+            onOpenChange={(open) => setContextualSectionOpen('mask', open)}
+          >
+            <MaskInspector
+              projectId={maskProjectId}
+              projectTitle={maskProjectTitle}
+              target={maskTarget}
+              settings={readMaskSettings(project, maskTarget.targetId, maskTarget.kind)}
+              onChange={onMaskSettingsChange}
+              onApplyResult={onApplyMaskResult}
+              onClear={onClearMask}
+              frameRate={maskFrameRate}
+              {...(maskTrackFrames === undefined ? {} : { trackFrames: maskTrackFrames })}
+              {...(resolvedMaskTrackMotion === undefined
+                ? {}
+                : { onTrackMotion: resolvedMaskTrackMotion })}
+            />
+          </SectionAccordion>
+        ) : (
           <MaskInspector
             projectId={maskProjectId}
             projectTitle={maskProjectTitle}
@@ -1835,16 +1961,33 @@ export function InspectorPanel({
               ? {}
               : { onTrackMotion: resolvedMaskTrackMotion })}
           />
-        )}
+        ))}
 
       {!inspectorInactive &&
-        (effectiveContextualShell ? shellMode === 'edit' : tab === 'enhance') &&
+        (effectiveContextualShell ? activeShellMode === 'edit' : tab === 'enhance') &&
         upscaleTarget !== undefined &&
         project !== undefined &&
         upscaleProjectId !== undefined &&
         upscaleProjectTitle !== undefined &&
         onUpscaleSettingsChange !== undefined &&
-        onApplyUpscaleResult !== undefined && (
+        onApplyUpscaleResult !== undefined &&
+        (effectiveContextualShell ? (
+          <SectionAccordion
+            title="AI Upscale"
+            anchorId="inspector-enhance"
+            open={isContextualOpen('enhance')}
+            onOpenChange={(open) => setContextualSectionOpen('enhance', open)}
+          >
+            <EnhanceInspector
+              projectId={upscaleProjectId}
+              projectTitle={upscaleProjectTitle}
+              target={upscaleTarget}
+              settings={readUpscaleSettings(project, upscaleTarget.targetId)}
+              onChange={onUpscaleSettingsChange}
+              onApplyResult={onApplyUpscaleResult}
+            />
+          </SectionAccordion>
+        ) : (
           <EnhanceInspector
             projectId={upscaleProjectId}
             projectTitle={upscaleProjectTitle}
@@ -1853,15 +1996,15 @@ export function InspectorPanel({
             onChange={onUpscaleSettingsChange}
             onApplyResult={onApplyUpscaleResult}
           />
-        )}
+        ))}
 
       {!inspectorInactive &&
-        (effectiveContextualShell ? shellMode === 'edit' && clipAudio !== undefined : tab === 'audio') &&
+        (effectiveContextualShell ? activeShellMode === 'edit' && clipAudio !== undefined : tab === 'audio') &&
         (clipAudio !== undefined && selectedClipId !== undefined ? (
           <AudioSection
             savedAudioWaveform={savedAudioWaveform}
-            open={audioOpen}
-            onToggle={() => setAudioOpen((v) => !v)}
+            open={effectiveAudioOpen}
+            onToggle={toggleAudioOpen}
             clipId={selectedClipId}
             clip={clipAudio}
             dispatch={dispatchAudio}
@@ -1876,11 +2019,11 @@ export function InspectorPanel({
         ))}
 
       {!inspectorInactive &&
-        (effectiveContextualShell ? shellMode === 'edit' && clipSpeed !== undefined : tab === 'speed') && (
+        (effectiveContextualShell ? activeShellMode === 'edit' && clipSpeed !== undefined : tab === 'speed') && (
           <SpeedSection
             key={selectedClipId}
-            open={speedOpen}
-            onToggle={() => setSpeedOpen((value) => !value)}
+            open={effectiveSpeedOpen}
+            onToggle={toggleSpeedOpen}
             clipId={selectedClipId ?? 'none'}
             speed={clipSpeed ?? { rate: 1, supportsReverse: false }}
             {...(clipSpeed === undefined || selectedClipId === undefined
@@ -2644,6 +2787,16 @@ export function SpeedSection({
         aria-expanded={open}
         onClick={onToggle}
       >
+        <svg
+          className="section-accordion-chevron"
+          viewBox="0 0 16 16"
+          width="12"
+          height="12"
+          aria-hidden="true"
+          focusable="false"
+        >
+          <path d="m5 3 5 5-5 5" fill="none" stroke="currentColor" strokeWidth="1.5" />
+        </svg>
         <h3>Speed &amp; Time</h3>
         {speed.durationUs !== undefined && (
           <span className="inspector-speed-value">
@@ -3119,7 +3272,20 @@ function AudioSection({
         aria-expanded={open}
         onClick={onToggle}
       >
+        <svg
+          className="section-accordion-chevron"
+          viewBox="0 0 16 16"
+          width="12"
+          height="12"
+          aria-hidden="true"
+          focusable="false"
+        >
+          <path d="m5 3 5 5-5 5" fill="none" stroke="currentColor" strokeWidth="1.5" />
+        </svg>
         <h3>Audio</h3>
+        <span className="section-accordion-summary">
+          {clip.mute ? 'Muted' : `${Math.round(clip.gain * 100)}%`}
+        </span>
       </button>
       {open && (
         <>

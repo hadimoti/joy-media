@@ -723,20 +723,37 @@ export function createProjectFolderWorkerRuntime(
       await existing.handle.close();
       sessions.delete(projectId);
     }
-    const opened = await openProjectFolder(
+    let opened = await openProjectFolder(
       locator.root,
       projectId,
       write ? 'write' : 'read-only',
       undefined,
       locator.binding,
     );
+    let recoveredAsWrite = false;
+    // After an unclean exit or crash, an orphaned -wal/-shm sidecar makes read-only
+    // immutable open return 'busy'. Attempt a writable open: if another live process holds
+    // the exclusive anchor lease it still returns 'busy'; otherwise SQLite recovers the WAL.
+    if (!opened.ok && !write && opened.code === 'busy') {
+      const recovered = await openProjectFolder(
+        locator.root,
+        projectId,
+        'write',
+        undefined,
+        locator.binding,
+      );
+      if (recovered.ok) {
+        opened = recovered;
+        recoveredAsWrite = true;
+      }
+    }
     if (!opened.ok) throw new ProjectFolderServiceError(opened.code);
     try {
       const captured = captureProjectFolderBinding(opened.value);
       if (!captured.ok) throw new ProjectFolderServiceError(captured.code);
       if (!sameProjectFolderBinding(locator.binding, captured.value))
         throw new ProjectFolderServiceError('changed');
-      if (!write) {
+      if (!write && !recoveredAsWrite) {
         const session = { handle: opened.value };
         sessions.set(projectId, session);
         return session;

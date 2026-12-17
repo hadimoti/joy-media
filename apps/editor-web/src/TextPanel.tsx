@@ -16,6 +16,7 @@ import {
   textDocumentToString,
 } from '@joy-media/project-schema';
 import { PanelShell } from './PanelShell.js';
+import { SlidingTabFrame } from './SlidingTabFrame.js';
 import { ColorSwatchPicker } from './ColorPickerPopover.js';
 import { PropertyRow } from './components/PropertyRow.js';
 import { TextTabIcon } from './icons.js';
@@ -119,6 +120,7 @@ export function TextPanel({
       title="Text"
       icon={<TextTabIcon />}
       className="text-panel"
+      tabsInHeader
       search={{ value: query, onChange: setQuery, placeholder: 'Search text templates…' }}
       tabs={[
         { id: 'templates', label: 'Templates', ariaLabel: 'Text Templates' },
@@ -134,6 +136,7 @@ export function TextPanel({
       {activeTab === 'templates' ? (
         <section className="text-templates-view" aria-label="Text templates">
           <div className="text-category-row" role="tablist" aria-label="Text template categories">
+            <SlidingTabFrame activeKey={category} />
             {CATEGORIES.map((item) => (
               <button
                 key={item}

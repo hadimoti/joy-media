@@ -174,8 +174,8 @@
 }
 
 .joy-panel-tab[aria-selected='true'] {
-  box-shadow: inset 0 -2px 0 var(--joy-accent);
-  color: var(--joy-accent);
+  box-shadow: none;
+  color: var(--joy-text);
 }
 
 .joy-panel-tab:focus-visible:not([data-joy-pointer-focus]) {
@@ -215,23 +215,20 @@
 
 /* Inspector: reinforce a single selected-layer heading and state cues. */
 .inspector-panel .inspector-clip-header {
-  padding: 0.35rem 0.5rem 0.55rem;
-  border: 1px solid var(--joy-border);
+  padding: 9px 10px;
+  border: 1px solid var(--joy-border-strong);
   border-radius: var(--radius-sm);
-  background: color-mix(in srgb, var(--joy-bg-panel) 84%, transparent);
+  background: color-mix(in srgb, var(--joy-bg-inset) 82%, transparent);
 }
 
 .inspector-panel .inspector-selection-summary {
-  column-gap: var(--space-3);
-}
-
-.inspector-panel .inspector-selection-detail {
-  grid-template-columns: 4.25rem minmax(0, 1fr);
+  gap: 5px;
 }
 
 .inspector-panel .inspector-selected-name {
-  font-size: var(--joy-type-md);
-  line-height: 1.35;
+  font-size: 12.5px;
+  line-height: 1.3;
+  text-align: start;
 }
 
 .inspector-panel .inspector-grid-row .property-row-keyframe.is-keyed {
@@ -325,10 +322,6 @@
   .project-library-grid {
     grid-template-columns: repeat(auto-fill, minmax(min(100%, 13rem), 1fr));
   }
-
-  .inspector-panel .inspector-selection-summary {
-    grid-template-columns: minmax(0, 1fr);
-  }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -370,18 +363,17 @@
   white-space: nowrap;
 }
 
-/* Only content headings change alignment; property labels, field text and
-   the main panel header keep their own layout and text direction. */
-.inspector-panel .joy-panel-body .inspector-section h3,
+/* Only non-inspector standalone headings center; Inspector headings and accordion toggles stay flush left. */
 .caption-style-section > h4,
 .text-editor-section > h4,
 .joy-code-welcome-title {
   text-align: center;
 }
 
+.inspector-panel .joy-panel-body .inspector-section h3,
 .inspector-panel .joy-panel-body .inspector-section-toggle {
-  justify-content: center;
-  text-align: center;
+  justify-content: flex-start;
+  text-align: start;
 }
 
 .audio-section-heading {
@@ -393,62 +385,35 @@
   text-align: center;
 }
 
-/* Equal side tracks center the title independently of the trailing controls.
-   The four interpolation actions are 24px each; below 23rem the whole action
-   group moves to its own row so neither the title nor its actions overlap. */
 .inspector-panel .inspector-section-head {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, max-content) minmax(0, 1fr);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
 }
 
 .inspector-panel .inspector-section-head > .inspector-section-toggle {
-  grid-column: 2;
-  grid-row: 1;
-  inline-size: 100%;
+  flex: 1 1 auto;
+  min-width: 0;
 }
 
 .inspector-panel .inspector-section-head > .inspector-kf-row {
-  grid-column: 3;
-  grid-row: 1;
-  justify-self: end;
+  flex: none;
 }
 
 .inspector-panel .inspector-selection-row {
-  display: grid;
-  grid-template-columns: minmax(0, 6rem) minmax(0, 1fr) minmax(0, 6rem);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
 }
 
 .inspector-panel .inspector-selection-row > .inspector-selected-name {
-  grid-column: 2;
-  grid-row: 1;
-  text-align: center;
+  flex: 1 1 auto;
+  min-width: 0;
+  text-align: start;
 }
 
 .inspector-panel .inspector-selection-row > .inspector-playhead-meta {
-  grid-column: 3;
-  grid-row: 1;
-  justify-self: end;
-}
-
-@container (max-width: 23rem) {
-  .inspector-panel .inspector-section-head,
-  .inspector-panel .inspector-selection-row {
-    grid-template-columns: minmax(0, 1fr);
-    row-gap: var(--space-1);
-  }
-
-  .inspector-panel .inspector-section-head > .inspector-section-toggle,
-  .inspector-panel .inspector-selection-row > .inspector-selected-name {
-    grid-column: 1;
-  }
-
-  .inspector-panel .inspector-section-head > .inspector-kf-row,
-  .inspector-panel .inspector-selection-row > .inspector-playhead-meta {
-    grid-column: 1;
-    grid-row: 2;
-  }
-
-  .inspector-panel .inspector-section-head > .inspector-kf-row {
-    justify-self: center;
-  }
+  flex: none;
 }

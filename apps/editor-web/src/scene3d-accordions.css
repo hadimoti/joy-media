@@ -3,25 +3,66 @@
 .joy-code-3d-sidebar {
   display: flex;
   flex-direction: column;
-  gap: 0;
+  gap: 8px;
   min-width: 0;
   width: 100%;
+  padding: 8px 10px 24px;
+  background: var(--joy-bg-panel);
   box-sizing: border-box;
 }
 
 .joy-code-3d-sidebar .section-accordion {
-  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  border: 1px solid var(--joy-border-subtle);
+  border-radius: var(--radius-sm, 6px);
+  background: color-mix(in srgb, var(--joy-bg-inset) 48%, transparent);
   padding: 0;
   margin: 0;
   width: 100%;
   box-sizing: border-box;
+  transition:
+    border-color var(--joy-motion-hover) var(--joy-ease),
+    background var(--joy-motion-hover) var(--joy-ease);
+}
+
+.joy-code-3d-sidebar
+  .section-accordion:has(
+    > .section-accordion-heading > .section-accordion-trigger[aria-expanded='true']
+  ) {
+  border-color: color-mix(in srgb, var(--joy-accent) 34%, var(--joy-border-strong));
+  background: color-mix(in srgb, var(--joy-bg-inset) 72%, transparent);
+}
+
+.joy-code-3d-sidebar .section-accordion-trigger {
+  padding: 7px 10px;
+  border-radius: calc(var(--radius-sm, 6px) - 1px);
+  color: var(--joy-text-secondary);
+  transition:
+    background var(--joy-motion-hover) var(--joy-ease),
+    color var(--joy-motion-hover) var(--joy-ease);
+}
+
+.joy-code-3d-sidebar .section-accordion-trigger:hover {
+  background: color-mix(in srgb, var(--joy-text) 5%, transparent);
+  color: var(--joy-text);
+}
+
+.joy-code-3d-sidebar .section-accordion-trigger[aria-expanded='true'] {
+  background: color-mix(in srgb, var(--joy-text) 4%, transparent);
+  border-bottom: 1px solid var(--joy-border-subtle);
+  border-radius: calc(var(--radius-sm, 6px) - 1px) calc(var(--radius-sm, 6px) - 1px) 0 0;
+  color: var(--joy-text);
+  font-weight: 600;
+}
+
+.joy-code-3d-sidebar .section-accordion-trigger[aria-expanded='true'] .section-accordion-chevron {
+  color: var(--joy-accent);
 }
 
 .joy-code-3d-sidebar .section-accordion-content {
   display: flex;
   flex-direction: column;
-  gap: 0.45rem;
-  padding: 0.35rem 0.5rem 0.65rem;
+  gap: 8px;
+  padding: 10px;
   min-width: 0;
   width: 100%;
   box-sizing: border-box;
@@ -36,15 +77,23 @@
   min-width: 0;
 }
 
+.joy-code-3d-sidebar .compact-field-label {
+  color: var(--joy-text-secondary);
+  font-size: var(--joy-type-xs, 11px);
+}
+
 .joy-code-3d-sidebar input[type='text'],
 .joy-code-3d-sidebar input[type='number'],
 .joy-code-3d-sidebar select {
   width: 100%;
   min-width: 0;
+  height: 28px;
+  min-height: 28px;
+  padding: 0 8px;
   background: var(--joy-bg-input, #000000);
-  color: var(--joy-text-primary, #f4f4f6);
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  border-radius: 4px;
+  color: var(--joy-text, #f4f4f6);
+  border: 1px solid var(--joy-border-strong);
+  border-radius: var(--radius-sm, 6px);
   font-size: var(--joy-type-xs, 12px);
   box-sizing: border-box;
 }
@@ -52,6 +101,7 @@
 .joy-code-3d-sidebar input[type='number'] {
   appearance: textfield;
   -moz-appearance: textfield;
+  padding: 0 6px;
   font-variant-numeric: tabular-nums;
 }
 
@@ -63,12 +113,12 @@
 
 .joy-code-3d-sidebar input[type='color'] {
   width: 100%;
-  height: 1.75rem;
+  height: 28px;
   min-width: 0;
   padding: 2px;
   background: var(--joy-bg-input, #000000);
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  border-radius: 4px;
+  border: 1px solid var(--joy-border-strong);
+  border-radius: var(--radius-sm, 6px);
   cursor: pointer;
   box-sizing: border-box;
 }
@@ -76,34 +126,80 @@
 .joy-code-3d-sidebar input[type='range'] {
   width: 100%;
   min-width: 0;
-  accent-color: var(--joy-accent, #ffffff);
+  accent-color: var(--joy-accent);
 }
 
 .joy-code-3d-sidebar .joy-code-3d-outliner {
   width: 100%;
   min-width: 0;
   margin: 0;
-  padding: 0.25rem;
+  padding: 4px;
+  gap: 3px;
   list-style: none;
-  background: var(--joy-bg-input, #000000);
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  border-radius: 4px;
+  background: var(--joy-bg-inset);
+  border: 1px solid var(--joy-border-subtle);
+  border-radius: var(--radius-sm, 6px);
   box-sizing: border-box;
+}
+
+.joy-code-3d-sidebar .joy-code-3d-outliner-item {
+  padding: 5px 8px;
+  border-radius: calc(var(--radius-sm, 6px) - 1px);
+  color: var(--joy-text-secondary);
+  transition:
+    background var(--joy-motion-hover) var(--joy-ease),
+    border-color var(--joy-motion-hover) var(--joy-ease),
+    color var(--joy-motion-hover) var(--joy-ease);
+}
+
+.joy-code-3d-sidebar .joy-code-3d-outliner-item:hover {
+  background: color-mix(in srgb, var(--joy-text) 5%, transparent);
+  color: var(--joy-text);
+}
+
+.joy-code-3d-sidebar .joy-code-3d-outliner-item.is-selected {
+  border-color: color-mix(in srgb, var(--joy-accent) 55%, var(--joy-border));
+  background: color-mix(in srgb, var(--joy-accent) 13%, var(--joy-bg-control));
+  color: var(--joy-text);
+  font-weight: 500;
 }
 
 .joy-code-3d-action-row {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: end;
-  gap: 0.375rem;
+  gap: 6px;
   width: 100%;
   min-width: 0;
+}
+
+.joy-code-3d-action-row > .joy-code-3d-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 28px;
+  min-height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--joy-border-strong);
+  border-radius: var(--radius-sm, 6px);
+  background: var(--joy-bg-control);
+  color: var(--joy-text);
+  font-size: var(--joy-type-xs, 12px);
+  font-weight: 500;
+  white-space: nowrap;
+  box-sizing: border-box;
+}
+
+.joy-code-3d-action-row > .joy-code-3d-btn:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--joy-accent) 55%, var(--joy-border));
+  background: var(--joy-bg-hover);
+  color: var(--joy-accent);
 }
 
 .joy-code-3d-primitive-actions {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 0.375rem;
+  gap: 6px;
   width: 100%;
 }
 
@@ -111,7 +207,7 @@
   display: grid;
   grid-template-columns: 4.25rem minmax(0, 1fr);
   align-items: center;
-  gap: 0.375rem;
+  gap: 6px;
   width: 100%;
   min-width: 0;
 }
@@ -129,6 +225,6 @@
 .joy-code-3d-sidebar button:focus-visible:not([data-joy-pointer-focus]),
 .joy-code-3d-sidebar input:focus-visible:not([data-joy-pointer-focus]),
 .joy-code-3d-sidebar select:focus-visible:not([data-joy-pointer-focus]) {
-  outline: 1.5px solid var(--joy-focus-ring, #ffffff);
+  outline: 1.5px solid var(--joy-accent);
   outline-offset: 1px;
 }

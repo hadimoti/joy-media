@@ -85,7 +85,9 @@ import {
   DEV_RENDERER_URL,
   PACKAGED_RENDERER_SCHEME,
   buildMainWindowOptions,
+  PACKAGED_SPLASH_BAR_MS,
   createPackagedLoadingGate,
+  createPackagedSplashGate,
   devLoadingPageHtml,
   presentMainWindow,
   resolveRendererTarget,
@@ -180,12 +182,15 @@ function windowIconOption(): { icon?: string } {
 }
 
 /**
- * A packaged window stays hidden until its renderer has loaded. A small JOY Media loading window (a data: page, so no
- * network) appears after PACKAGED_LOADING_DELAY_MS only when the renderer is still loading.
+ * A packaged window stays hidden until its renderer has loaded. For normal user launches, the JOY Media splash
+ * loading window appears immediately and lets its golden progress bar complete before presenting the editor.
+ * Under `--joy-media-test-mode`, the short grace-period gate is used so automated tests stay fast.
  */
 function showPackagedWindowWhenLoaded(win: BrowserWindow): void {
+  const isTestLaunch = process.argv.includes(DESKTOP_TEST_MODE_FLAG);
   let splash: BrowserWindow | undefined;
   let loaded = false;
+  let onSplashShown: (() => void) | undefined;
   const closeSplash = (): void => {
     if (splash !== undefined && !splash.isDestroyed()) splash.destroy();
     splash = undefined;
@@ -193,12 +198,13 @@ function showPackagedWindowWhenLoaded(win: BrowserWindow): void {
   const openSplash = (): void => {
     if (loaded || win.isDestroyed() || splash !== undefined) return;
     const loadingWindow = new BrowserWindow({
-      width: 360,
-      height: 240,
+      width: 380,
+      height: 256,
       frame: false,
       resizable: false,
       show: false,
       center: true,
+      alwaysOnTop: true,
       backgroundColor: '#000000',
       ...windowIconOption(),
       // No preload: the loading page is static and must not get the IPC bridge.
@@ -212,9 +218,15 @@ function showPackagedWindowWhenLoaded(win: BrowserWindow): void {
     });
     splash = loadingWindow;
     loadingWindow.once('ready-to-show', () => {
-      if (!loadingWindow.isDestroyed() && !loaded) loadingWindow.show();
+      if (!loadingWindow.isDestroyed() && !loaded) {
+        loadingWindow.show();
+        onSplashShown?.();
+      }
     });
-    const page = devLoadingPageHtml(readLoadingLogoDataUrl());
+    const page = devLoadingPageHtml(
+      readLoadingLogoDataUrl(),
+      isTestLaunch ? DEV_LOADING_BAR_MS : PACKAGED_SPLASH_BAR_MS,
+    );
     void loadingWindow.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(page)}`);
   };
   const showEditor = (): void => {
@@ -222,7 +234,13 @@ function showPackagedWindowWhenLoaded(win: BrowserWindow): void {
     closeSplash();
     if (!win.isDestroyed()) presentMainWindow(win);
   };
-  const gate = createPackagedLoadingGate(openSplash, showEditor);
+  const gate = isTestLaunch
+    ? createPackagedLoadingGate(openSplash, showEditor)
+    : (() => {
+        const splashGate = createPackagedSplashGate(openSplash, showEditor, PACKAGED_SPLASH_BAR_MS);
+        onSplashShown = splashGate.splashShown;
+        return splashGate;
+      })();
   win.webContents.once('did-finish-load', gate.rendererReady);
   win.webContents.on(
     'did-fail-load',

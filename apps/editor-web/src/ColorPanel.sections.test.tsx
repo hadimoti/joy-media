@@ -60,7 +60,7 @@ describe('Color workspace sections', () => {
       expect(markup).toContain(`data-property-row="${property}"`);
       expect(markup).toContain(`Add ${property} keyframe at playhead`);
     }
-    expect(markup).toContain('Reset hue bands');
+    expect(markup).not.toContain('Reset hue bands');
   });
 
   it('uses the shared animation shell for LUT intensity and identifies custom LUTs', () => {

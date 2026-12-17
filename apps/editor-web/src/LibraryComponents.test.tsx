@@ -57,10 +57,11 @@ describe('shared visual library components', () => {
 
     expect(transitions).toContain('class="library-card transition-card"');
     expect(transitions).toContain('class="library-rail-label">Basic and fades</span>');
-    expect(transitions).toContain('aria-label="Search Transitions"');
+    expect(transitions).toContain('aria-label="Search transitions"');
     expect(templates).toContain('class="library-card template-card"');
-    expect(templates).toContain('class="library-rail-label">Favorites</span>');
-    expect(templates).toContain('aria-label="Search Templates"');
+    expect(templates).toContain('title="Titles"');
+    expect(templates).not.toContain('aria-label="Search Templates"');
+    expect(templates).not.toContain('library-card-actions');
   });
 
   it('shows an Effect rail with text labels', () => {

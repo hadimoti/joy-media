@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { audioStateFromProject, prepareTimelinePresentation } from './timeline-presentation.js';
+import { collectAssetUses } from './asset-uses.js';
+import {
+  audioStateFromProject,
+  prepareTimelinePresentation,
+  pruneOrphanedTextPresentations,
+} from './timeline-presentation.js';
 import { staticTrimCommands } from './timeline-static-trim.js';
 import { buildReferenceSpikeProject, emptySpikeProject } from '@joy-media/test-fixtures';
 import { INITIAL_EDITOR_PROJECT } from './editor-project.js';
@@ -177,5 +182,88 @@ describe('text template insertion', () => {
       expect(session.timelineProject).toEqual(snapshots[index]!.timeline);
       expect(session.visualProject).toEqual(snapshots[index]!.visual);
     }
+  });
+
+  it('removes the bound text object, mirror clip, and bindings on timeline delete without leaving missing media', () => {
+    const session = new EditorSession(
+      memoryStorage(),
+      emptySpikeProject({ trackCount: 1, durationUs: 30_000_000 }),
+      INITIAL_EDITOR_PROJECT,
+    );
+    const template = TEXT_TEMPLATES.find((entry) => entry.id === 'clean-title')!;
+    const inserted = insertTextTemplate(session, template, 0);
+    expect(inserted).toBeDefined();
+    const { clipId, objectId } = inserted!;
+    const rootId = session.timelineProject.rootCompositionId;
+    const trackId = session.timelineProject.compositions[rootId]!.tracks.find((track) =>
+      track.clips.some((clip) => clip.id === clipId),
+    )!.id;
+
+    expect(session.visualProject.visualObjects[objectId]).toBeDefined();
+
+    const removeTx = {
+      label: 'Delete 1 timeline element',
+      commands: [
+        {
+          type: 'timeline.removeClip' as const,
+          payload: { compositionId: rootId, trackId, clipId },
+        },
+      ],
+    };
+    const prepared = prepareTimelinePresentation(
+      session.visualProject,
+      audioStateFromProject(session.visualProject),
+      session.timelineProject,
+      removeTx,
+    );
+    session.dispatchCompound(removeTx.label, {
+      timeline: removeTx,
+      document: prepared.project,
+    });
+
+    expect(session.visualProject.visualObjects[objectId]).toBeUndefined();
+    expect(
+      session.visualProject.compositions[session.visualProject.rootCompositionId]!.tracks
+        .flatMap((track) => track.clips)
+        .some((clip) => clip.id === clipId),
+    ).toBe(false);
+    expect(
+      (session.visualProject.universalTimeline?.items ?? []).some((item) => item.id === clipId),
+    ).toBe(false);
+    expect(
+      collectAssetUses(session.timelineProject, {}, session.visualProject).has('joy.text:clean-title'),
+    ).toBe(false);
+
+    session.undo();
+    expect(session.visualProject.visualObjects[objectId]).toBeDefined();
+    expect(
+      session.timelineProject.compositions[rootId]!.tracks.flatMap((track) => track.clips),
+    ).toHaveLength(1);
+  });
+
+  it('prunes previously orphaned built-in text presentations on open without touching live clips', () => {
+    const emptyTimeline = emptySpikeProject({ trackCount: 1, durationUs: 30_000_000 });
+    const session = new EditorSession(memoryStorage(), emptyTimeline, INITIAL_EDITOR_PROJECT);
+    const template = TEXT_TEMPLATES.find((entry) => entry.id === 'clean-title')!;
+    const inserted = insertTextTemplate(session, template, 0);
+    expect(inserted).toBeDefined();
+    const { clipId, objectId } = inserted!;
+
+    // Simulate a project saved on an older build where the timeline clip was deleted
+    // without cleaning up its visual mirror clip, object, or bindings.
+    const pruned = pruneOrphanedTextPresentations(emptyTimeline, session.visualProject);
+    expect(pruned).not.toBe(session.visualProject);
+    expect(pruned.visualObjects[objectId]).toBeUndefined();
+    expect(
+      pruned.compositions[pruned.rootCompositionId]!.tracks
+        .flatMap((track) => track.clips)
+        .some((clip) => clip.id === clipId),
+    ).toBe(false);
+    expect(collectAssetUses(emptyTimeline, {}, pruned).has('joy.text:clean-title')).toBe(false);
+
+    // Live text clips stay untouched.
+    expect(pruneOrphanedTextPresentations(session.timelineProject, session.visualProject)).toBe(
+      session.visualProject,
+    );
   });
 });

@@ -1,7 +1,15 @@
 import type { JoyProjectV1, VisualObjectV1 } from '@joy-media/project-schema';
 import type { RationalFrameRate } from '@joy-media/visual-effects';
+import type { AgentPresenceState } from './agent-presence.js';
 
 export type InspectorShellMode = 'edit' | 'color';
+export type InspectorColorSubSectionId = 'primary' | 'wheels' | 'curves' | 'hsl' | 'look';
+
+export interface AgentInspectorAccordionTargets {
+  readonly mode?: InspectorShellMode;
+  readonly sections: readonly InspectorAccordionSectionId[];
+  readonly colorSubSections: readonly InspectorColorSubSectionId[];
+}
 
 export type InspectorTargetKind =
   | 'sequence'
@@ -57,19 +65,106 @@ export interface InspectorContextualShellState {
 export const DEFAULT_INSPECTOR_ACCORDION_OPEN: Readonly<
   Record<InspectorAccordionSectionId, boolean>
 > = Object.freeze({
-  stage: true,
-  contents: true,
-  'output-color': true,
-  transform: true,
+  stage: false,
+  contents: false,
+  'output-color': false,
+  transform: false,
   'crop-fill': false,
-  effects: true,
-  audio: true,
+  effects: false,
+  audio: false,
   speed: false,
   mask: false,
   enhance: false,
-  adjustment: true,
-  'clip-color': true,
+  adjustment: false,
+  'clip-color': false,
 });
+
+const EMPTY_AGENT_TARGETS: AgentInspectorAccordionTargets = Object.freeze({
+  sections: Object.freeze([]),
+  colorSubSections: Object.freeze([]),
+});
+
+/**
+ * Resolves which Inspector accordions (and Color sub-accordions) should temporarily
+ * open while Joy Code is actively working on them. Returns empty arrays once the
+ * agent moves away or completes/cancels/fails so agent-opened accordions auto-close.
+ */
+export function resolveAgentInspectorAccordionTargets(
+  presence: AgentPresenceState,
+  isSequenceIdle: boolean,
+): AgentInspectorAccordionTargets {
+  if (presence.status !== 'active') return EMPTY_AGENT_TARGETS;
+
+  const inspectorTargets = presence.targets.filter(
+    (target) => target.panelId === 'inspector' || target.panelId === 'color',
+  );
+  if (inspectorTargets.length === 0) return EMPTY_AGENT_TARGETS;
+
+  const sections = new Set<InspectorAccordionSectionId>();
+  const colorSubSections = new Set<InspectorColorSubSectionId>();
+  let mode: InspectorShellMode | undefined;
+  const op = (presence.operationKind ?? '').toLowerCase();
+
+  const addColorTarget = (hint: string) => {
+    mode = 'color';
+    sections.add(isSequenceIdle ? 'output-color' : 'clip-color');
+    if (hint.includes('wheel') || hint.includes('lift') || hint.includes('gamma') || hint.includes('gain')) {
+      colorSubSections.add('wheels');
+    } else if (hint.includes('curve')) {
+      colorSubSections.add('curves');
+    } else if (hint.includes('hsl') || hint.includes('qualifier')) {
+      colorSubSections.add('hsl');
+    } else if (hint.includes('lut') || hint.includes('look')) {
+      colorSubSections.add('look');
+    } else {
+      colorSubSections.add('primary');
+    }
+  };
+
+  for (const target of inspectorTargets) {
+    const sec = (target.sectionId ?? '').toLowerCase();
+    const combined = `${sec} ${op}`;
+    if (target.panelId === 'color' || sec === 'color' || op.startsWith('color.')) {
+      addColorTarget(combined);
+      continue;
+    }
+    mode ??= 'edit';
+    if (sec === 'effects' || op.includes('effect') || op.includes('filter')) {
+      sections.add('effects');
+    } else if (sec === 'audio' || op.startsWith('audio')) {
+      sections.add('audio');
+    } else if (
+      sec === 'speed' ||
+      op.includes('speed') ||
+      op.includes('remap') ||
+      op.includes('ratestretch')
+    ) {
+      sections.add('speed');
+    } else if (sec === 'mask' || op.includes('mask') || op.includes('track')) {
+      sections.add('mask');
+    } else if (sec === 'enhance' || op.includes('upscale') || op.includes('enhance')) {
+      sections.add('enhance');
+    } else if (sec === 'crop' || sec === 'crop-fill' || op.includes('crop')) {
+      sections.add('crop-fill');
+    } else if (sec === 'adjust' || sec === 'adjustment' || op.includes('adjustment')) {
+      sections.add('adjustment');
+    } else if (sec === 'stage' || op.includes('framerate') || op.includes('composition')) {
+      sections.add('stage');
+    } else if (sec === 'contents') {
+      sections.add('contents');
+    } else if (isSequenceIdle) {
+      sections.add('stage');
+    } else {
+      sections.add('transform');
+    }
+  }
+
+  return {
+    ...(mode === undefined ? {} : { mode }),
+    sections: [...sections],
+    colorSubSections: [...colorSubSections],
+  };
+}
 
 export function formatRationalFrameRate(rate: RationalFrameRate): string {
   if (!Number.isFinite(rate.num) || !Number.isFinite(rate.den) || rate.den <= 0) {

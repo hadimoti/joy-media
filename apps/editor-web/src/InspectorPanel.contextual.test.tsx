@@ -7,6 +7,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import type { JoyProjectV1, VisualObjectV1 } from '@joy-media/project-schema';
 import { afterEach, describe, expect, it } from 'vitest';
 import { InspectorPanel } from './InspectorPanel.js';
+import { AgentPresenceProvider, createAgentPresenceStore } from './agent-presence.js';
 import {
   buildPairedSequenceFrameRateEdit,
   createInspectorContextualShellState,
@@ -139,26 +140,114 @@ describe('Inspector contextual Edit/Color shell & black rows (4B-01 / 4B-02)', (
     const tabs = [...container.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
     expect(tabs.map((t) => t.textContent?.trim())).toEqual(['Edit', 'Color']);
 
-    // Collapse Transform accordion in Edit mode, toggle to Color, then back to Edit.
+    // All accordions start closed by default in contextual shell mode.
     const transformToggle = container.querySelector<HTMLButtonElement>('.inspector-section-toggle')!;
-    expect(transformToggle.getAttribute('aria-expanded')).toBe('true');
-    await act(async () => transformToggle.click());
     expect(transformToggle.getAttribute('aria-expanded')).toBe('false');
+    await act(async () => transformToggle.click());
+    expect(transformToggle.getAttribute('aria-expanded')).toBe('true');
 
+    // Toggle to Color, then back to Edit -> manually opened Transform stays open.
     await act(async () => tabs[1]!.click());
     expect(container.querySelector('[data-color-target="clip-1"]')).not.toBeNull();
 
     await act(async () => tabs[0]!.click());
     expect(
       container.querySelector<HTMLButtonElement>('.inspector-section-toggle')?.getAttribute('aria-expanded'),
-    ).toBe('false');
+    ).toBe('true');
+  });
+
+  it('auto-opens targeted Inspector accordions while Joy Code is active and auto-closes them when Joy Code moves away or finishes', async () => {
+    const store = createAgentPresenceStore();
+    container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+
+    await act(async () => {
+      root!.render(
+        <AgentPresenceProvider store={store}>
+          <InspectorPanel
+            object={CLIP_OBJ}
+            selectedClipId="clip-1"
+            selectedName="Hero Shot"
+            selectedKind="video"
+            selectedTrackName="V1"
+            project={makeProject()}
+            allObjects={{ [CLIP_OBJ.id]: CLIP_OBJ }}
+            playheadUs={0}
+            onSetStatic={() => undefined}
+            onDispatch={() => undefined}
+          />
+        </AgentPresenceProvider>,
+      );
+    });
+
+    const transformToggle = () =>
+      container!.querySelector<HTMLButtonElement>('.inspector-section-toggle')!;
+    const effectsTrigger = () =>
+      [...container!.querySelectorAll<HTMLButtonElement>('.section-accordion-trigger')].find(
+        (btn) => btn.textContent?.includes('Effects'),
+      )!;
+
+    // Closed by default.
+    expect(transformToggle().getAttribute('aria-expanded')).toBe('false');
+    expect(effectsTrigger().getAttribute('aria-expanded')).toBe('false');
+
+    // Joy Code actively targets Transform -> Transform auto-opens while Effects stays closed.
+    await act(async () => {
+      store.dispatch({
+        protocolVersion: 1,
+        runId: 'run-acc-1',
+        seq: 1,
+        at: '2026-12-17T08:00:00Z',
+        revision: 1,
+        kind: 'activity',
+        phase: 'applying',
+        operationKind: 'object.setTransformProperty',
+        targets: [{ panelId: 'inspector', sectionId: 'visual' }],
+      });
+    });
+    expect(transformToggle().getAttribute('aria-expanded')).toBe('true');
+    expect(effectsTrigger().getAttribute('aria-expanded')).toBe('false');
+
+    // Joy Code moves to Effects -> Transform auto-closes, Effects auto-opens.
+    await act(async () => {
+      store.dispatch({
+        protocolVersion: 1,
+        runId: 'run-acc-1',
+        seq: 2,
+        at: '2026-12-17T08:00:01Z',
+        revision: 1,
+        kind: 'activity',
+        phase: 'applying',
+        operationKind: 'effect.setParam',
+        targets: [{ panelId: 'inspector', sectionId: 'effects' }],
+      });
+    });
+    expect(transformToggle().getAttribute('aria-expanded')).toBe('false');
+    expect(effectsTrigger().getAttribute('aria-expanded')).toBe('true');
+
+    // Joy Code finishes -> Effects auto-closes cleanly back to all-closed state.
+    await act(async () => {
+      store.dispatch({
+        protocolVersion: 1,
+        runId: 'run-acc-1',
+        seq: 3,
+        at: '2026-12-17T08:00:02Z',
+        revision: 1,
+        kind: 'completed',
+        phase: 'completed',
+        targets: [{ panelId: 'agent', sectionId: 'composer' }],
+      });
+    });
+    expect(transformToggle().getAttribute('aria-expanded')).toBe('false');
+    expect(effectsTrigger().getAttribute('aria-expanded')).toBe('false');
   });
 
   it('commits paired sequence FPS as one undoable edit preserving elapsed times and explicit export preset', () => {
-    const state = toggleInspectorAccordion(createInspectorContextualShellState('clip-1'), 'effects', false);
+    const state = toggleInspectorAccordion(createInspectorContextualShellState('clip-1'), 'effects', true);
     const inColor = switchInspectorShellMode(state, 'color');
     expect(inColor.targetId).toBe('clip-1');
-    expect(inColor.openSections.effects).toBe(false);
+    expect(inColor.openSections.effects).toBe(true);
 
     const edit = buildPairedSequenceFrameRateEdit(
       {

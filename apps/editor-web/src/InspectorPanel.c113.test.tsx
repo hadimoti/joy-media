@@ -141,7 +141,9 @@ describe('InspectorPanel C113 contextual features (4B-03/04/05/07/09/11)', () =>
     const rowDescriptions = [...container.querySelectorAll('.property-row-description')];
     expect(rowDescriptions.filter((el) => /locked/i.test(el.textContent ?? ''))).toHaveLength(0);
 
-    // Transform inputs remain disabled (locked edits cannot write a revision).
+    // Open Transform accordion (closed by default) and verify inputs remain disabled.
+    const transformToggle = container.querySelector<HTMLButtonElement>('.inspector-section-toggle')!;
+    await act(async () => transformToggle.click());
     const xInput = container.querySelector<HTMLInputElement>('#insp-x')!;
     expect(xInput.disabled).toBe(true);
 
@@ -213,6 +215,18 @@ describe('InspectorPanel C113 contextual features (4B-03/04/05/07/09/11)', () =>
     )!;
     await act(async () => adjBtn.click());
     expect(onNavigateCreateAdjustment).toHaveBeenCalledOnce();
+
+    // Expand Effects and Audio accordions (all accordions start closed by default).
+    const effectsBtn = [...container.querySelectorAll<HTMLButtonElement>('.section-accordion-trigger')].find(
+      (b) => b.textContent?.includes('Effects'),
+    )!;
+    const audioBtn = [...container.querySelectorAll<HTMLButtonElement>('.inspector-section-toggle')].find(
+      (b) => b.textContent?.includes('Audio'),
+    )!;
+    await act(async () => {
+      effectsBtn.click();
+      audioBtn.click();
+    });
 
     // 4B-05: Two instances of brightness-contrast keep distinct IDs in contextual Edit receiver.
     const instances = [...container.querySelectorAll<HTMLElement>('[data-effect-instance-id]')];

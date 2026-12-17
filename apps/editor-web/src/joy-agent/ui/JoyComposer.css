@@ -1,22 +1,26 @@
-/* Shared Compact Black JoyComposer (6C-01 — Rules 1-6).
+/* Shared Compact 1-Row Black JoyComposer + Separated Obsidian Controls (6C-01 — Rules 1-6).
  * Every :focus-visible selector includes :not([data-joy-pointer-focus]) for 7A-09 compliance.
  */
 
 .joy-composer-shell {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
   box-sizing: border-box;
   width: 100%;
-  padding: 6px 8px;
-  border: 1px solid var(--joy-border-strong, rgba(255, 255, 255, 0.16));
-  border-radius: var(--radius-md, 8px);
-  background: var(--joy-bg-input, #000000);
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
   color: var(--joy-text, #f4f4f5);
   overflow: visible;
 }
 
 .joy-composer-shell[data-composer-variant='floating'] {
+  padding: 8px;
+  border: 1px solid var(--joy-border-strong);
+  border-radius: var(--radius-md, 8px);
+  background: var(--joy-bg-panel);
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.65);
 }
 
@@ -24,11 +28,18 @@
   display: flex;
   align-items: flex-end;
   gap: 6px;
+  box-sizing: border-box;
   width: 100%;
   min-width: 0;
-  padding: 0;
-  border: 0;
+  padding: 4px 6px 4px 10px;
+  border: 1px solid var(--joy-border-strong, rgba(255, 255, 255, 0.16));
+  border-radius: var(--radius-md, 8px);
   background: var(--joy-bg-input, #000000);
+  transition: border-color var(--joy-motion-hover) var(--joy-ease);
+}
+
+.joy-composer-shell .joy-composer-input-row:focus-within {
+  border-color: color-mix(in srgb, var(--joy-accent, #e7be5d) 62%, var(--joy-border-strong));
 }
 
 .joy-composer-shell .joy-composer-textarea {
@@ -39,14 +50,14 @@
   min-height: 36px;
   max-height: 156px;
   margin: 0;
-  padding: 8px 6px;
+  padding: 8px 2px;
   border: 0;
   border-radius: var(--radius-sm, 6px);
   background: var(--joy-bg-input, #000000);
   color: var(--joy-text, #f4f4f5);
   font-family: var(--joy-font-ui, inherit);
   font-size: var(--joy-type-sm, 12px);
-  line-height: 1.5;
+  line-height: 20px;
   resize: none;
   outline: none;
 }
@@ -56,8 +67,7 @@
 }
 
 .joy-composer-shell .joy-composer-textarea:focus-visible:not([data-joy-pointer-focus]) {
-  outline: 2px solid var(--joy-accent, #e7be5d);
-  outline-offset: -2px;
+  outline: none;
 }
 
 .joy-composer-shell .joy-composer-submit-btn {
@@ -70,27 +80,32 @@
   padding: 0;
   border: 1px solid var(--joy-border-strong, rgba(255, 255, 255, 0.16));
   border-radius: var(--radius-sm, 6px);
-  background: var(--joy-bg-input, #000000);
+  background: var(--joy-bg-control);
   color: var(--joy-text, #f4f4f5);
   cursor: pointer;
+  transition:
+    border-color var(--joy-motion-hover) var(--joy-ease),
+    background var(--joy-motion-hover) var(--joy-ease),
+    color var(--joy-motion-hover) var(--joy-ease);
 }
 
 .joy-composer-shell .joy-composer-submit-btn:hover:not(:disabled) {
-  border-color: var(--joy-accent, #e7be5d);
+  border-color: color-mix(in srgb, var(--joy-accent, #e7be5d) 65%, var(--joy-border));
+  background: color-mix(in srgb, var(--joy-accent, #e7be5d) 14%, var(--joy-bg-control));
   color: var(--joy-accent, #e7be5d);
 }
 
 .joy-composer-shell .joy-composer-submit-btn[data-composer-action='stop'],
 .joy-composer-shell .joy-composer-submit-btn[data-agent-action='stop'] {
   border-color: var(--joy-accent, #e7be5d);
-  background: var(--joy-bg-input, #000000);
+  background: color-mix(in srgb, var(--joy-accent, #e7be5d) 16%, var(--joy-bg-control));
   color: var(--joy-accent, #e7be5d);
 }
 
 .joy-composer-shell .joy-composer-submit-btn:disabled {
-  opacity: 0.4;
-  border-color: var(--joy-border, rgba(255, 255, 255, 0.12));
-  background: var(--joy-bg-input, #000000);
+  opacity: 0.42;
+  border-color: var(--joy-border-subtle, rgba(255, 255, 255, 0.1));
+  background: var(--joy-bg-control);
   color: var(--joy-text-secondary, rgba(255, 255, 255, 0.72));
   cursor: not-allowed;
 }
@@ -105,10 +120,10 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  min-height: 26px;
-  padding-top: 4px;
-  border-top: 1px solid var(--joy-border, rgba(255, 255, 255, 0.08));
-  background: var(--joy-bg-input, #000000);
+  min-height: 28px;
+  padding: 0;
+  border: 0;
+  background: transparent;
 }
 
 .joy-composer-model-trigger {
@@ -117,22 +132,28 @@
   gap: 6px;
   min-width: 0;
   max-width: 100%;
-  height: 26px;
-  padding: 0 8px;
-  border: 1px solid transparent;
+  height: 28px;
+  padding: 0 9px;
+  border: 1px solid var(--joy-border-subtle, rgba(255, 255, 255, 0.1));
   border-radius: var(--radius-sm, 6px);
-  background: var(--joy-bg-dropdown, #000000);
+  background: var(--joy-bg-control);
   color: var(--joy-text-secondary, rgba(255, 255, 255, 0.78));
   font-family: var(--joy-font-ui, inherit);
   font-size: var(--joy-type-xs, 11px);
+  font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  transition:
+    border-color var(--joy-motion-hover) var(--joy-ease),
+    background var(--joy-motion-hover) var(--joy-ease),
+    color var(--joy-motion-hover) var(--joy-ease);
 }
 
 .joy-composer-model-trigger:hover:not(:disabled) {
-  border-color: var(--joy-border-strong, rgba(255, 255, 255, 0.16));
+  border-color: var(--joy-border-hover, rgba(255, 255, 255, 0.2));
+  background: var(--joy-bg-hover);
   color: var(--joy-text, #f4f4f5);
 }
 
@@ -145,7 +166,7 @@
   padding: 1px 5px;
   border: 1px solid var(--joy-border, rgba(255, 255, 255, 0.12));
   border-radius: 4px;
-  background: var(--joy-bg-input, #000000);
+  background: var(--joy-bg-inset);
   color: var(--joy-text-secondary, rgba(255, 255, 255, 0.72));
   font-size: 10px;
 }
@@ -154,18 +175,23 @@
   display: inline-grid;
   flex: none;
   place-items: center;
-  width: 26px;
-  height: 26px;
+  width: 28px;
+  height: 28px;
   padding: 0;
-  border: 1px solid transparent;
+  border: 1px solid var(--joy-border-subtle, rgba(255, 255, 255, 0.1));
   border-radius: var(--radius-sm, 6px);
-  background: var(--joy-bg-input, #000000);
+  background: var(--joy-bg-control);
   color: var(--joy-text-secondary, rgba(255, 255, 255, 0.78));
   cursor: pointer;
+  transition:
+    border-color var(--joy-motion-hover) var(--joy-ease),
+    background var(--joy-motion-hover) var(--joy-ease),
+    color var(--joy-motion-hover) var(--joy-ease);
 }
 
 .joy-composer-attach-btn:hover:not(:disabled) {
-  border-color: var(--joy-border-strong, rgba(255, 255, 255, 0.16));
+  border-color: var(--joy-border-hover, rgba(255, 255, 255, 0.2));
+  background: var(--joy-bg-hover);
   color: var(--joy-text, #f4f4f5);
 }
 
@@ -176,6 +202,7 @@
 
 @media (forced-colors: active) {
   .joy-composer-shell,
+  .joy-composer-input-row,
   .joy-composer-submit-btn,
   .joy-composer-model-trigger,
   .joy-composer-attach-btn {

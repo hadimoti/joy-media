@@ -10,6 +10,7 @@
 
 import { useMemo, useState, type ReactElement } from 'react';
 import { BoltIcon, ChevronLeftIcon, PlayIcon } from './icons.js';
+import { SlidingTabFrame } from './SlidingTabFrame.js';
 import type { LookCatalogEntry } from './joy-agent/look-operations.js';
 import type { LivingLookIntent, LookControl } from '@joy-media/motion-core';
 
@@ -623,6 +624,7 @@ export function LivingLooksPanel(props: LivingLooksPanelProps): ReactElement {
           )}
         </div>
         <div className="living-looks-tabs" role="tablist" aria-label="Living Looks sections">
+          <SlidingTabFrame activeKey={activeTab} />
           {(['browse', 'configure', 'applied'] as const).map((tab, index, tabs) => (
             <button
               key={tab}

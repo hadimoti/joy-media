@@ -76,7 +76,6 @@ import {
   PlusIcon,
   TimelineMarkerIcon,
   CloseIcon,
-  TimelineScriptTrackIcon,
   SelectIcon,
   LayersIcon,
   ChevronLeftIcon,
@@ -91,7 +90,6 @@ import { computeClipEffectFlags, type ClipEffectFlags } from './timeline-clip-ef
 import { clipChromeLayout } from './timeline-clip-chrome-layout.js';
 import {
   buildClipContextMenu,
-  buildEmptyCanvasContextMenu,
   buildTrackHeaderContextMenu,
   buildRulerContextMenu,
   MagnetIcon,
@@ -118,10 +116,6 @@ import {
   buildTimelineRippleDeletePlan,
 } from './delete-timeline-elements.js';
 import { ActionOverflowMenu, type ActionOverflowMenuItem } from './ActionOverflowMenu.js';
-import {
-  TimelineEmptyState,
-  type TimelineEmptyStateFileDropPosition,
-} from './TimelineEmptyState.js';
 import { DroppedImportProgress, type DroppedImportProgressState } from './DroppedImportProgress.js';
 import { TimelineTrackVisibilityButton } from './TimelineTrackVisibilityButton.js';
 import { TimelineRuler, TimelineTracksGrid } from './TimelineRuler.js';
@@ -400,11 +394,6 @@ function snapSplitUs(
   if (maxUs < minUs) return undefined;
   if (snapped < minUs || snapped > maxUs) return undefined;
   return snapped;
-}
-
-function TimelineTrackKindIcon({ kind }: { readonly kind: TimelineTrackKind }) {
-  if (kind === 'script') return <TimelineScriptTrackIcon />;
-  return <TimelineElementGlyph kind={kind} />;
 }
 
 function TimelineGapIndicator({
@@ -4343,22 +4332,6 @@ export function TimelinePanel({
     showToast,
   ]);
 
-  const handleFilesDrop = useCallback(
-    (files: readonly File[], position: TimelineEmptyStateFileDropPosition) => {
-      if (files.length === 0) return;
-      if (onImportFiles !== undefined) {
-        onImportFiles(files, {
-          surface: 'timeline',
-          timeUs: timelineDropTimeAt(position.clientX, position.rect),
-          newTrack: true,
-        });
-        return;
-      }
-      showToast?.('File import is unavailable in this workspace.', 'error');
-    },
-    [onImportFiles, showToast, timelineDropTimeAt],
-  );
-
   const handleRunwayFilesDrop = useCallback(
     (files: readonly File[], clientX: number, rect: DOMRect) => {
       if (files.length === 0) return;
@@ -4487,18 +4460,6 @@ export function TimelinePanel({
   );
   const handleAssetDropRef = useRef(handleAssetDrop);
   handleAssetDropRef.current = handleAssetDrop;
-
-  const handleEmptyStateAssetDrop = useCallback(
-    (asset: {
-      readonly assetId: string;
-      readonly kind: string;
-      readonly displayName?: string;
-      readonly descriptor?: { readonly durationUs?: number; readonly mimeType?: string };
-    }) => {
-      deliverHtmlDraggedAssetDrop(asset, (resolved) => handleAssetDropRef.current(resolved));
-    },
-    [deliverHtmlDraggedAssetDrop],
-  );
 
   const handleEditorPointerDndMove = useCallback(
     (
@@ -5614,27 +5575,6 @@ export function TimelinePanel({
         <DroppedImportProgress progress={droppedImportProgress} onCancel={onCancelDroppedImport} />
       )}
 
-      <TimelineEmptyState
-        project={project}
-        _playheadUs={playheadUs}
-        compositionDurationUs={timelineDurationUs}
-        viewportPixelsPerSecond={viewport.pixelsPerSecond}
-        onSeek={onSeek}
-        onImportClick={handleImportClick}
-        onAddFromLibrary={handleAddFromLibrary}
-        onFilesDrop={handleFilesDrop}
-        onAssetDrop={handleEmptyStateAssetDrop}
-        onContextMenu={(x, y) => {
-          const items = buildEmptyCanvasContextMenu(
-            handleImportClick,
-            handleAddFromLibrary,
-            handlePaste,
-          );
-          setMenu({ x, y, items });
-        }}
-        onToast={(message) => showToast?.(message, 'info')}
-      />
-
       <AgentPreviewBadge surface="Timeline" />
 
       <div className="timeline-tracks-frame">
@@ -5747,7 +5687,6 @@ export function TimelinePanel({
               if (source === undefined) return null;
               // The deck row follows every colour change and Undo; a local override here kept the old colour after Undo.
               const trackLabelColor = trackLabelColors?.[track.id] ?? source.labelColor;
-              const kind: TimelineTrackKind = track.family === 'audio' ? 'audio' : 'video';
               const trackDisplay = stableTrackDisplayById.get(track.id);
               const trackCode =
                 trackDisplay?.code ?? professionalTrackCode(track.family, track.familyIndex);
@@ -5876,7 +5815,11 @@ export function TimelinePanel({
                         aria-expanded={colorMenuTrackId === track.id}
                         onClick={handleTrackColorClick}
                       >
-                        <TimelineTrackKindIcon kind={kind} />
+                        <span
+                          className="timeline-track-color-swatch timeline-track-color-trigger-dot"
+                          data-color={trackLabelColor ?? 'default'}
+                          aria-hidden="true"
+                        />
                       </button>
                       <button
                         type="button"

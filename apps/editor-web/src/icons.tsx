@@ -134,6 +134,38 @@ export function FolderIcon() {
   );
 }
 
+export function FolderPlusIcon() {
+  return (
+    <Svg>
+      <path d="M2 3.5a1 1 0 0 1 1-1h3.5l1.5 2H13a1 1 0 0 1 1 1v7a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1v-9Z" />
+      <path d="M8 7.25v3.5M6.25 9h3.5" />
+    </Svg>
+  );
+}
+
+/** Local media import: media frame with a + badge (distinct from web upload/export arrows). */
+export function ImportMediaIcon() {
+  return (
+    <Svg>
+      <path d="M8.5 13H3.5a1.5 1.5 0 0 1-1.5-1.5v-7A1.5 1.5 0 0 1 3.5 3h9A1.5 1.5 0 0 1 14 4.5V8" />
+      <path d="m2.3 10.7 2.8-2.8a1 1 0 0 1 1.4 0l1.7 1.7" />
+      <circle cx="5.75" cy="5.75" r="0.9" fill="currentColor" stroke="none" />
+      <path d="M12.25 9.75v4.5M10 12h4.5" />
+    </Svg>
+  );
+}
+
+/** Open a local folder in the operating system's file explorer. */
+export function ExternalOpenIcon() {
+  return (
+    <Svg>
+      <path d="M9.5 2.5h4v4" />
+      <path d="M13.5 2.5 8 8" />
+      <path d="M12.5 9v3a1.5 1.5 0 0 1-1.5 1.5H4A1.5 1.5 0 0 1 2.5 12V5A1.5 1.5 0 0 1 4 3.5h3" />
+    </Svg>
+  );
+}
+
 export function TrimIcon() {
   return (
     <Svg>
@@ -302,7 +334,13 @@ export function UploadIcon() {
 }
 
 export function MicIcon() {
-  return <PngMaskIcon src={UI_ICONS.mic} />;
+  return (
+    <Svg>
+      <rect x="5.75" y="2" width="4.5" height="7" rx="2.25" />
+      <path d="M3.5 7.5a4.5 4.5 0 0 0 9 0" />
+      <path d="M8 12v2.25M5.5 14.25h5" />
+    </Svg>
+  );
 }
 
 export function VoiceIcon() {

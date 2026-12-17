@@ -7,7 +7,7 @@ import {
   useId,
   type ComponentType,
 } from 'react';
-import { confirmDialog, confirmDialogRemember, promptDialog } from './app-dialogs.js';
+import { confirmDialogRemember } from './app-dialogs.js';
 import { loadEditorUiPreferences, updateEditorUiPreferences } from './ui-preferences.js';
 import { PanelShell } from './PanelShell.js';
 import { panelTabIconUrl } from './panel-tab-icons.js';
@@ -16,7 +16,6 @@ import {
   LibraryIcon,
   LowerThirdIcon,
   SocialIcon,
-  StarIcon,
   TextTabIcon,
   ToolsIcon,
   UserIcon,
@@ -24,11 +23,8 @@ import {
 import { CONTENT_TEMPLATES, contentTemplateById } from './content-template-catalog.js';
 import { listTemplates, type TemplateCatalogEntry } from './template-catalog.js';
 import type { BrowserKeyValueStore } from '@joy-media/project-persistence';
-import { authorTemplateCopy, deleteTemplateWithConfirmation } from './template-catalog-ui.js';
-import { TemplateCatalogCardActions } from './TemplateCatalogCardActions.js';
 import { LibraryCard } from './LibraryCard.js';
 import { LibraryRail, libraryTabPanelProps, type LibraryRailItem } from './LibraryRail.js';
-import { readTemplateFavorites, toggleTemplateFavorite } from './template-favorites.js';
 import type {
   SeededContentTemplate,
   ContentTemplateV1,
@@ -60,7 +56,13 @@ interface TemplatesPanelProps {
 }
 
 type TemplateView =
-  'library' | 'mine' | 'favorites' | 'Titles' | 'Lower Thirds' | 'Utility' | 'Effects' | 'Social';
+  | 'library'
+  | 'mine'
+  | 'Titles'
+  | 'Lower Thirds'
+  | 'Utility'
+  | 'Effects'
+  | 'Social';
 
 const SIDEBAR_VIEWS: readonly {
   readonly id: TemplateView;
@@ -69,7 +71,6 @@ const SIDEBAR_VIEWS: readonly {
 }[] = [
   { id: 'library', label: 'Library', icon: LibraryIcon },
   { id: 'mine', label: 'My Templates', icon: UserIcon },
-  { id: 'favorites', label: 'Favorites', icon: StarIcon },
   { id: 'Titles', label: 'Titles', icon: TextTabIcon },
   { id: 'Lower Thirds', label: 'Lower Thirds', icon: LowerThirdIcon },
   { id: 'Social', label: 'Social', icon: SocialIcon },
@@ -83,14 +84,7 @@ export const SKIP_TEMPLATE_APPLY_CONFIRM_KEY = 'templates.skipApplyConfirm';
 export function TemplatesPanel({ onApplyTemplate, showToast, storage }: TemplatesPanelProps) {
   const railPanelId = useId();
   const [view, setView] = useState<TemplateView>('library');
-  const [catalogRevision, setCatalogRevision] = useState(0);
-  const [query, setQuery] = useState('');
-  const [favorites, setFavorites] = useState<Set<string>>(() => readTemplateFavorites(storage));
   const catalogStorage = storage;
-
-  useEffect(() => {
-    setFavorites(readTemplateFavorites(catalogStorage));
-  }, [catalogStorage]);
 
   // Adding a template puts new elements on the timeline: ask first, unless the owner ticked "Don't ask next time".
   const confirmApply = useCallback(
@@ -145,72 +139,21 @@ export function TemplatesPanel({ onApplyTemplate, showToast, storage }: Template
     [confirmApply, onApplyTemplate, showToast],
   );
 
-  const handleDeleteTemplate = useCallback(
-    async (entry: TemplateCatalogEntry) => {
-      const confirmed = await deleteTemplateWithConfirmation(catalogStorage, entry, (message) =>
-        confirmDialog({ message, confirmLabel: 'Delete', tone: 'danger' }),
-      );
-      if (!confirmed) return;
-      setCatalogRevision((revision) => revision + 1);
-      showToast('Template deleted', 'info');
-    },
-    [catalogStorage, showToast],
-  );
-
-  const handleAuthorTemplate = useCallback(
-    async (template: ContentTemplateV1) => {
-      const requestedName = await promptDialog({
-        message: `Save “${template.label}” to My Templates`,
-        defaultValue: `${template.label} Copy`,
-        confirmLabel: 'Save',
-      });
-      if (requestedName === null) return;
-      try {
-        const entry = authorTemplateCopy(catalogStorage, template, requestedName);
-        setCatalogRevision((revision) => revision + 1);
-        setView('mine');
-        showToast(`Template "${entry.label}" saved`, 'success');
-      } catch (error) {
-        showToast(error instanceof Error ? error.message : 'Could not save template', 'error');
-      }
-    },
-    [catalogStorage, showToast],
-  );
-
-  void catalogRevision;
   const builtInTemplates = CONTENT_TEMPLATES.map((template) => ({ template, isMine: false }));
   const savedTemplates = listTemplates(catalogStorage).map((template) => ({
     template,
     isMine: true,
   }));
-  const allTemplates = [...builtInTemplates, ...savedTemplates];
-  const needle = query.trim().toLowerCase();
-  const inView =
-    view === 'favorites'
-      ? allTemplates.filter(({ template }) => favorites.has(template.id))
-      : needle.length > 0
-        ? allTemplates
-        : view === 'library'
-          ? builtInTemplates
-          : view === 'mine'
-            ? savedTemplates
-            : builtInTemplates.filter(({ template }) => template.category === view);
-  const filteredTemplates = inView.filter(({ template }) =>
-    needle.length === 0
-      ? true
-      : [template.id, template.label, template.description, template.category].some((value) =>
-          value.toLowerCase().includes(needle),
-        ),
-  );
+  const filteredTemplates =
+    view === 'library'
+      ? builtInTemplates
+      : view === 'mine'
+        ? savedTemplates
+        : builtInTemplates.filter(({ template }) => template.category === view);
 
-  const toggleFavorite = useCallback(
-    (templateId: string) => {
-      setFavorites((current) => toggleTemplateFavorite(catalogStorage, current, templateId));
-    },
-    [catalogStorage],
-  );
-
-  const railItems: readonly LibraryRailItem[] = SIDEBAR_VIEWS.map((item) => {
+  const railItems: readonly LibraryRailItem[] = SIDEBAR_VIEWS.filter(
+    (item) => item.id !== 'mine' || savedTemplates.length > 0,
+  ).map((item) => {
     const ViewIcon = item.icon;
     return { id: item.id, label: item.label, icon: <ViewIcon /> };
   });
@@ -225,58 +168,43 @@ export function TemplatesPanel({ onApplyTemplate, showToast, storage }: Template
     }
     return (
       <div className="templates-grid library-card-grid">
-        {filteredTemplates.map(({ template, isMine }) => (
-          <LibraryCard
-            key={template.id}
-            id={template.id}
-            name={template.label}
-            description={template.description ?? template.category}
-            preview={<TemplatePreviewThumb template={template} />}
-            isFavorite={favorites.has(template.id)}
-            onToggleFavorite={() => toggleFavorite(template.id)}
-            onAdd={() => {
-              if (isMine) void handleApplyCatalogTemplate(template as TemplateCatalogEntry);
-              else void handleApplyLibraryTemplate(template.id);
-            }}
-            addAriaLabel={`Add ${template.label}`}
-            className="template-card"
-            title={template.description}
-            badges={
-              <span className="library-card-badge library-card-category-badge">
-                {template.category}
-              </span>
-            }
-            extraActions={
-              <TemplateCatalogCardActions
-                label={template.label}
-                isMine={isMine}
-                hideApply={true}
-                onApply={() => undefined}
-                onSave={() => handleAuthorTemplate(template as ContentTemplateV1)}
-                onDelete={() => handleDeleteTemplate(template as TemplateCatalogEntry)}
-              />
-            }
-          />
-        ))}
+        {filteredTemplates.map(({ template, isMine }) => {
+          const apply = () => {
+            if (isMine) void handleApplyCatalogTemplate(template as TemplateCatalogEntry);
+            else void handleApplyLibraryTemplate(template.id);
+          };
+          return (
+            <LibraryCard
+              key={template.id}
+              id={template.id}
+              name={template.label}
+              description={template.description ?? template.category}
+              preview={<TemplatePreviewThumb template={template} />}
+              isFavorite={false}
+              onToggleFavorite={() => undefined}
+              onAdd={apply}
+              hideActions={true}
+              onClick={apply}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' || event.key === ' ') {
+                  event.preventDefault();
+                  apply();
+                }
+              }}
+              className="template-card"
+              title={`${template.label} — Click to add to timeline`}
+            />
+          );
+        })}
       </div>
     );
-  }, [
-    filteredTemplates,
-    view,
-    favorites,
-    toggleFavorite,
-    handleApplyLibraryTemplate,
-    handleApplyCatalogTemplate,
-    handleDeleteTemplate,
-    handleAuthorTemplate,
-  ]);
+  }, [filteredTemplates, view, handleApplyLibraryTemplate, handleApplyCatalogTemplate]);
 
   return (
     <PanelShell
       title="Templates"
       iconUrl={panelTabIconUrl('templates')}
       className="templates-panel library-panel"
-      search={{ value: query, onChange: setQuery, placeholder: 'Search templates…' }}
     >
       <div className="templates-content library-browser">
         <LibraryRail

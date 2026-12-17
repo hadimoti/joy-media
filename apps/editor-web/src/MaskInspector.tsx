@@ -19,6 +19,7 @@ import {
 } from './components/PropertyControlAdapters.js';
 import { useNumberScrub } from './components/useNumberScrub.js';
 import {
+  AiEffectIcon,
   CloseIcon,
   MaskIcon,
   PointAddIcon,
@@ -654,7 +655,7 @@ export function MaskInspector({
           <MaskChoice
             active={settings.selection.mode === 'prompt'}
             label="Prompt"
-            icon={<TrackMaskIcon />}
+            icon={<AiEffectIcon />}
             onClick={() => patchSelection({ mode: 'prompt' })}
           />
         </div>

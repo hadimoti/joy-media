@@ -2174,11 +2174,25 @@ describe('AssetLibraryPanel folder-bound .joyproj placement & drag-and-drop', ()
       await flushAsync();
     });
 
-    // 1) Unknown / unverified joylib-* on TimelineEmptyState fails closed with 0 offline clips:
-    const emptyDropZone = container.querySelector<HTMLElement>('.timeline-empty-state')!;
-    expect(emptyDropZone).not.toBeNull();
+    // Empty timeline renders no empty-state prompt strip; drops go directly onto lanes/runways.
+    expect(container.querySelector<HTMLElement>('.timeline-empty-state')).toBeNull();
+
+    // 1) Unknown / unverified joylib-* on track lane fails closed with 0 offline clips:
+    const trackLane = container.querySelector<HTMLElement>('.timeline-track .timeline-lane')!;
+    expect(trackLane).not.toBeNull();
+    vi.spyOn(trackLane, 'getBoundingClientRect').mockReturnValue({
+      left: 0,
+      right: 1000,
+      top: 0,
+      bottom: 60,
+      width: 1000,
+      height: 60,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    } as DOMRect);
     await act(async () => {
-      emptyDropZone.dispatchEvent(
+      trackLane.dispatchEvent(
         htmlAssetDropEvent({
           assetId: `joylib-${'f'.repeat(64)}`,
           kind: 'image',
@@ -2194,39 +2208,30 @@ describe('AssetLibraryPanel folder-bound .joyproj placement & drag-and-drop', ()
       setup.session.timelineProject.compositions[emptyBase.rootCompositionId]!.tracks[0]!.clips,
     ).toHaveLength(0);
 
-    // 2) Verified Primary joylib-* on TimelineEmptyState imports into .joyproj as folder-import-*:
+    // 2) Verified Primary joylib-* on track lane imports into .joyproj as folder-import-*:
     const folderId = `folder-import-${'0'.repeat(31)}1`;
     await act(async () => {
-      emptyDropZone.dispatchEvent(
-        htmlAssetDropEvent({
-          assetId: PRIMARY_BADGE.id,
-          kind: 'image',
-          displayName: PRIMARY_BADGE.displayName,
-        }),
+      trackLane.dispatchEvent(
+        htmlAssetDropEvent(
+          {
+            assetId: PRIMARY_BADGE.id,
+            kind: 'image',
+            displayName: PRIMARY_BADGE.displayName,
+          },
+          0,
+        ),
       );
       await flushAsync();
     });
 
-    const afterEmptyClips =
+    const afterFirstClips =
       setup.session.timelineProject.compositions[emptyBase.rootCompositionId]!.tracks[0]!.clips;
-    expect(afterEmptyClips).toHaveLength(1);
-    expect('assetId' in afterEmptyClips[0]! ? afterEmptyClips[0]!.assetId : undefined).toBe(
+    expect(afterFirstClips).toHaveLength(1);
+    expect('assetId' in afterFirstClips[0]! ? afterFirstClips[0]!.assetId : undefined).toBe(
       folderId,
     );
 
-    // 3) HTML5 drop on track lane reuses verified folder-import-*:
-    const trackLane = container.querySelector<HTMLElement>('.timeline-track .timeline-lane')!;
-    vi.spyOn(trackLane, 'getBoundingClientRect').mockReturnValue({
-      left: 0,
-      right: 1000,
-      top: 0,
-      bottom: 60,
-      width: 1000,
-      height: 60,
-      x: 0,
-      y: 0,
-      toJSON: () => ({}),
-    } as DOMRect);
+    // 3) Second HTML5 drop on track lane reuses verified folder-import-*:
     await act(async () => {
       trackLane.dispatchEvent(
         htmlAssetDropEvent(
@@ -2613,7 +2618,7 @@ describe('AssetLibraryPanel folder-bound .joyproj placement & drag-and-drop', ()
       'button[aria-label="Add 24 Badge to timeline"]',
     )!;
     const card = container.querySelector<HTMLElement>('.asset-card')!;
-    const emptyDropZone = container.querySelector<HTMLElement>('.timeline-empty-state')!;
+    const emptyDropZone = container.querySelector<HTMLElement>('.timeline-track .timeline-lane')!;
     const monitorTarget = container.querySelector<HTMLElement>(
       '[data-editor-pointer-dnd-target="monitor"]',
     )!;
@@ -3699,7 +3704,7 @@ describe('AssetLibraryPanel folder-bound .joyproj placement & drag-and-drop', ()
       await flushAsync();
     });
 
-    const emptyDropZone = container.querySelector<HTMLElement>('.timeline-empty-state')!;
+    const emptyDropZone = container.querySelector<HTMLElement>('.timeline-track .timeline-lane')!;
     expect(emptyDropZone).not.toBeNull();
 
     // Dispatch an HTML5 drop for existingId carrying stale/mutated displayName, mimeType, and 1s durationUs:
@@ -4359,7 +4364,7 @@ describe('AssetLibraryPanel folder-bound .joyproj placement & drag-and-drop', ()
       await flushAsync();
     });
 
-    const emptyDropZone = container.querySelector<HTMLElement>('.timeline-empty-state')!;
+    const emptyDropZone = container.querySelector<HTMLElement>('.timeline-track .timeline-lane')!;
     expect(emptyDropZone).not.toBeNull();
 
     // 1) Drop existing saved joylib-* asset with stale/forged drag displayName, mimeType, durationUs, sha256, and bytes:

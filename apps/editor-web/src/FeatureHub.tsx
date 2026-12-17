@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { SlidingTabFrame } from './SlidingTabFrame.js';
 import {
   AudioIcon,
   AutoCaptionIcon,
@@ -122,6 +123,7 @@ export function FeatureHub({
         role="tablist"
         aria-label={`${definition.label} tools`}
       >
+        <SlidingTabFrame activeKey={`${activeTool}:${compactTabs ? 'c' : 'f'}`} />
         {definition.tools.map((tool, index) => (
           <button
             key={tool.id}

@@ -100,39 +100,49 @@ function LimiterNumber({
     setInvalid(false);
   }, [value]);
   return (
-    <PropertyRow label={label} controlId={id} layout="inline">
-      <input
-        id={id}
-        type="number"
-        min={min}
-        max={max}
-        step={step}
-        aria-label={label}
-        aria-invalid={invalid}
-        aria-describedby={`${id}-help`}
-        value={draft}
-        onChange={(event) => {
-          setDraft(event.currentTarget.value);
-          setInvalid(false);
-        }}
-        onBlur={() => {
-          const parsed = draft.trim() === '' ? NaN : Number(draft);
-          if (!valid(parsed)) {
-            setInvalid(true);
-            return;
-          }
-          setInvalid(false);
-          setDraft(String(parsed));
-          if (parsed !== value) onCommit(parsed);
-        }}
-        onKeyDown={(event) => {
-          if (event.key === 'Enter') event.currentTarget.blur();
-        }}
-      />
-      <span id={`${id}-help`} role={invalid ? 'alert' : undefined}>
+    <div className="audio-limiter-field">
+      <div className="audio-limiter-row">
+        <label htmlFor={id} className="audio-limiter-label">
+          {label}
+        </label>
+        <input
+          id={id}
+          type="number"
+          className="audio-limiter-input"
+          min={min}
+          max={max}
+          step={step}
+          aria-label={label}
+          aria-invalid={invalid}
+          aria-describedby={`${id}-help`}
+          value={draft}
+          onChange={(event) => {
+            setDraft(event.currentTarget.value);
+            setInvalid(false);
+          }}
+          onBlur={() => {
+            const parsed = draft.trim() === '' ? NaN : Number(draft);
+            if (!valid(parsed)) {
+              setInvalid(true);
+              return;
+            }
+            setInvalid(false);
+            setDraft(String(parsed));
+            if (parsed !== value) onCommit(parsed);
+          }}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter') event.currentTarget.blur();
+          }}
+        />
+      </div>
+      <span
+        id={`${id}-help`}
+        className={`audio-limiter-help${invalid ? ' is-invalid' : ''}`}
+        role={invalid ? 'alert' : undefined}
+      >
         {invalid ? `Invalid value. ${help}` : help}
       </span>
-    </PropertyRow>
+    </div>
   );
 }
 
@@ -388,9 +398,11 @@ function TrackMeter({
     const timer = window.setInterval(sample, 100);
     return () => window.clearInterval(timer);
   }, [compositionId, trackId, read]);
-  if (level === undefined) return <span>Meter unavailable until track playback</span>;
+  if (level === undefined)
+    return <span className="audio-track-meter-idle">Meter unavailable until track playback</span>;
   return (
     <div
+      className="audio-track-meter"
       role="meter"
       aria-label="Track preview peak"
       aria-valuemin={0}
@@ -399,8 +411,12 @@ function TrackMeter({
       aria-valuetext={`Peak ${level.peak}%, stereo RMS ${level.rms.toFixed(3)}`}
       title={`Stereo RMS ${level.rms.toFixed(3)}`}
     >
-      <span style={{ width: `${level.peak}%` }} />
-      Peak {level.peak}% · RMS {level.rms.toFixed(3)}
+      <div className="audio-track-meter-bar">
+        <span style={{ width: `${level.peak}%` }} />
+      </div>
+      <span className="audio-track-meter-readout">
+        Peak {level.peak}% · RMS {level.rms.toFixed(3)}
+      </span>
     </div>
   );
 }
@@ -717,7 +733,6 @@ export function AudioPanel({
       tabs={TABS}
       activeTab={tab}
       onTabChange={setTab}
-      inactive={clipsInactive}
       {...(clipsInactive ? { note: 'Place clips on the timeline to mix audio.' } : {})}
     >
       {tab === 'enhance' && (
@@ -1009,10 +1024,42 @@ export function AudioPanel({
       {tab === 'runtime' && (
         <div className="audio-model-manager audio-runtime-tab">
           <section className="audio-runtime-summary" aria-label="Runtime summary">
-            <strong>Runtime readiness</strong>
-            <span>Browser DSP: {clipIds.length > 0 ? 'Ready' : 'Needs clips'}</span>
-            <span>Local device: {localWorkerLabel}</span>
-            <span>Remote Provider: {remoteProviderLabel}</span>
+            <div className="audio-runtime-summary-head">
+              <span className="icon-tool audio-card-badge" aria-hidden="true">
+                <DeviceProcessorIcon />
+              </span>
+              <strong>Runtime readiness</strong>
+            </div>
+            <div className="audio-runtime-summary-rows">
+              <div className="audio-runtime-summary-row">
+                <span className="audio-runtime-summary-key">Browser DSP:</span>
+                <span
+                  className="audio-runtime-status-pill"
+                  data-state={clipIds.length > 0 ? 'ready' : 'idle'}
+                >
+                  {clipIds.length > 0 ? 'Ready' : 'Needs clips'}
+                </span>
+              </div>
+              <div className="audio-runtime-summary-row">
+                <span className="audio-runtime-summary-key">Local device:</span>
+                <span
+                  className="audio-runtime-status-pill"
+                  data-state={localWorkerReady ? 'ready' : 'warn'}
+                  title={localWorkerLabel}
+                >
+                  {localWorkerLabel}
+                </span>
+              </div>
+              <div className="audio-runtime-summary-row">
+                <span className="audio-runtime-summary-key">Remote Provider:</span>
+                <span
+                  className="audio-runtime-status-pill"
+                  data-state={remoteProvider === undefined ? 'idle' : 'ready'}
+                >
+                  {remoteProviderLabel}
+                </span>
+              </div>
+            </div>
           </section>
           <section className="audio-runtime-section" aria-label="Audio runtime controls">
             <div className="audio-runtime-grid">
@@ -1024,7 +1071,7 @@ export function AudioPanel({
                   <AudioWorkerIcon />
                 </span>
                 <strong>Local device</strong>
-                <span>{localWorkerLabel}</span>
+                <span title={localWorkerLabel}>{localWorkerLabel}</span>
               </div>
               <div
                 className="audio-runtime-cell"
@@ -1107,7 +1154,8 @@ export function AudioPanel({
                     }
                   }}
                 >
-                  {runningTarget === 'local-worker' ? 'Running…' : 'Run Local'}
+                  <AudioWorkerIcon />
+                  <span>{runningTarget === 'local-worker' ? 'Running…' : 'Run Local'}</span>
                 </button>
                 <button
                   type="button"
@@ -1127,7 +1175,8 @@ export function AudioPanel({
                     if (remoteRunReady) setRemoteConfirmWorkflowId(selectedWorkflow.id);
                   }}
                 >
-                  {runningTarget === 'vps-orchestrated' ? 'Running…' : 'Run Cloud'}
+                  <CloudIcon />
+                  <span>{runningTarget === 'vps-orchestrated' ? 'Running…' : 'Run Cloud'}</span>
                 </button>
               </div>
               {runError !== null && (
@@ -1138,13 +1187,15 @@ export function AudioPanel({
             </div>
           </section>
           <section className="audio-model-summary" aria-label="Audio model manager">
-            <div>
-              <span className="icon-tool" aria-hidden="true">
-                <AudioIcon />
-              </span>
-              <strong>Audio Models</strong>
+            <div className="audio-model-summary-head">
+              <div className="audio-model-summary-title">
+                <span className="icon-tool audio-card-badge" aria-hidden="true">
+                  <AudioIcon />
+                </span>
+                <strong>Audio Models</strong>
+              </div>
+              <ResourcePill value={String(AUDIO_MODEL_CATALOG.length)} label="models" />
             </div>
-            <ResourcePill value={String(AUDIO_MODEL_CATALOG.length)} label="models" />
             <ResourcePill value={modelCachePath} label="cache" />
           </section>
           <ul className="audio-model-list">
@@ -1154,11 +1205,15 @@ export function AudioPanel({
           </ul>
           <details className="audio-capability-library">
             <summary>
-              <span className="icon-tool" aria-hidden="true">
-                <SlidersIcon />
-              </span>
-              <strong>Capability Library</strong>
-              <span>{AUDIO_ATOMIC_CAPABILITIES.length} capabilities</span>
+              <div className="audio-capability-summary-top">
+                <span className="icon-tool audio-card-badge" aria-hidden="true">
+                  <SlidersIcon />
+                </span>
+                <strong>Capability Library</strong>
+                <span className="audio-capability-count">
+                  {AUDIO_ATOMIC_CAPABILITIES.length} capabilities
+                </span>
+              </div>
               <small>Browse routes and future building blocks</small>
             </summary>
             <div className="audio-capability-section" aria-label="Audio capabilities">
@@ -1236,311 +1291,46 @@ export function AudioPanel({
       )}
 
       {tab === 'mix' && (
-        <div className="audio-mix-header">
-          <div className="audio-mix-header-meta">
-            <span className="audio-mix-header-title">Clip mixer</span>
-            <div
-              className="timeline-audio-dsp-pills"
-              title="Real-time Audio DSP: DeepFilterNet & Normalization"
-            >
-              <span
-                className={`audio-dsp-pill dsp-dfn ${!noClips ? 'is-active' : 'is-ready'}`}
-                title="Noise reduction (DeepFilterNet), real time"
+        <div className="audio-mix-workspace">
+          <div className="audio-mix-header">
+            <div className="audio-mix-header-meta">
+              <div className="audio-mix-header-title-wrap">
+                <span className="icon-tool audio-card-badge" aria-hidden="true">
+                  <MasterBusIcon />
+                </span>
+                <span className="audio-mix-header-title">Clip mixer</span>
+              </div>
+              <div
+                className="timeline-audio-dsp-pills"
+                title="Real-time Audio DSP: DeepFilterNet & Normalization"
               >
-                Noise reduction
-              </span>
-              <span
-                className={`audio-dsp-pill dsp-norm ${!noClips ? 'is-active' : 'is-ready'}`}
-                title="Loudness normalization (EBU R128)"
-              >
-                Loudness
-              </span>
+                <span
+                  className={`audio-dsp-pill dsp-dfn ${!noClips ? 'is-active' : 'is-ready'}`}
+                  title="Noise reduction (DeepFilterNet), real time"
+                >
+                  Noise reduction
+                </span>
+                <span
+                  className={`audio-dsp-pill dsp-norm ${!noClips ? 'is-active' : 'is-ready'}`}
+                  title="Loudness normalization (EBU R128)"
+                >
+                  Loudness
+                </span>
+              </div>
             </div>
           </div>
-        </div>
-      )}
 
-      {tab === 'mix' && master !== undefined && (
-        <div className="audio-strip">
-          <PropertyRow
-            label="Master gain"
-            value={master.gain.toFixed(2)}
-            layout="inline"
-            {...keyframe(audioBusPropertyBinding(master.id, 'gain'), master.gain, 'Master gain')}
-          >
-            <div className="audio-mix-control">
-              <input
-                type="range"
-                min={0}
-                max={2}
-                step={0.01}
-                value={master.gain}
-                aria-label="Master gain"
-                title="Master gain"
-                onChange={(event) =>
-                  dispatch(
-                    {
-                      type: 'audioBus.setGain',
-                      payload: { busId: master.id, gain: event.currentTarget.valueAsNumber },
-                    },
-                    `Master gain ${event.currentTarget.valueAsNumber.toFixed(2)}`,
-                  )
-                }
-              />
-            </div>
-          </PropertyRow>
-          <PropertyRow
-            label="Master pan"
-            value={master.pan.toFixed(2)}
-            layout="inline"
-            {...keyframe(audioBusPropertyBinding(master.id, 'pan'), master.pan, 'Master pan')}
-          >
-            <div className="audio-mix-control">
-              <input
-                type="range"
-                min={-1}
-                max={1}
-                step={0.01}
-                value={master.pan}
-                aria-label="Master pan"
-                title="Master pan"
-                onChange={(event) =>
-                  dispatch(
-                    {
-                      type: 'audioBus.setPan',
-                      payload: { busId: master.id, pan: event.currentTarget.valueAsNumber },
-                    },
-                    `Master pan ${event.currentTarget.valueAsNumber.toFixed(2)}`,
-                  )
-                }
-              />
-            </div>
-          </PropertyRow>
-          <PropertyRow
-            label="Master mute"
-            value={master.mute ? 'Muted' : 'Live'}
-            layout="inline"
-            {...keyframe(audioBusPropertyBinding(master.id, 'mute'), master.mute, 'Master mute')}
-          >
-            <button
-              type="button"
-              className="icon-button audio-mix-toggle"
-              aria-pressed={master.mute}
-              aria-label="Mute master bus"
-              title="Mute master bus"
-              data-guide="Mute master bus"
-              onClick={() =>
-                dispatch(
-                  { type: 'audioBus.setMute', payload: { busId: master.id, mute: !master.mute } },
-                  `Mute master bus`,
-                )
-              }
-            >
-              {master.mute ? <MuteIcon /> : <SpeakerOnIcon />}
-            </button>
-          </PropertyRow>
-          <PropertyRow
-            label="Master limiter"
-            value={limiter.enabled ? 'On' : 'Off'}
-            layout="inline"
-          >
-            <button
-              type="button"
-              aria-label="Enable master limiter"
-              aria-pressed={limiter.enabled}
-              onClick={() =>
-                dispatch(
-                  {
-                    type: 'audioBus.setMasterLimiter',
-                    payload: {
-                      busId: master.id,
-                      masterLimiter: { ...limiter, enabled: !limiter.enabled },
-                    },
-                  },
-                  limiter.enabled ? 'Disable master limiter' : 'Enable master limiter',
-                )
-              }
-            >
-              {limiter.enabled ? 'On' : 'Off'}
-            </button>
-          </PropertyRow>
-          <LimiterNumber
-            key={`ceiling-${master.id}`}
-            label="Limiter ceiling (dBFS)"
-            value={limiter.ceiling}
-            min={-120}
-            max={0}
-            step="any"
-            valid={(value) => Number.isFinite(value) && value >= -120 && value <= 0}
-            help="Sample-peak ceiling before encoding: -120 to 0 dBFS. Encoded audio may peak higher."
-            onCommit={(ceiling) =>
-              dispatch(
-                {
-                  type: 'audioBus.setMasterLimiter',
-                  payload: { busId: master.id, masterLimiter: { ...limiter, ceiling } },
-                },
-                'Set limiter ceiling',
-              )
-            }
-          />
-          <LimiterNumber
-            key={`release-${master.id}`}
-            label="Limiter release (microseconds)"
-            value={limiter.releaseUs}
-            min={0}
-            max={Number.MAX_SAFE_INTEGER}
-            step={1}
-            valid={(value) => Number.isSafeInteger(value) && value >= 0}
-            help="Release: a whole number of microseconds from 0 to 9007199254740991."
-            onCommit={(releaseUs) =>
-              dispatch(
-                {
-                  type: 'audioBus.setMasterLimiter',
-                  payload: { busId: master.id, masterLimiter: { ...limiter, releaseUs } },
-                },
-                'Set limiter release',
-              )
-            }
-          />
-        </div>
-      )}
-      {tab === 'mix' &&
-        trackRows?.map((row) => {
-          const bus = audioState.buses.find(
-            (item) =>
-              item.track?.compositionId === row.compositionId && item.track.trackId === row.trackId,
-          );
-          const edit = (property: 'gain' | 'pan' | 'mute', value: number | boolean) => {
-            if (!row.available) return;
-            if (bus === undefined) {
-              let id = `track-${crypto.randomUUID()}`;
-              while (audioState.buses.some((item) => item.id === id))
-                id = `track-${crypto.randomUUID()}`;
-              const payload = {
-                id,
-                name: row.label,
-                track: { compositionId: row.compositionId, trackId: row.trackId },
-                [property]: value,
-              };
-              dispatch({ type: 'audioBus.create', payload }, `Set ${row.label} ${property}`);
-            } else if (property === 'mute')
-              dispatch(
-                { type: 'audioBus.setMute', payload: { busId: bus.id, mute: value as boolean } },
-                `Set ${row.label} mute`,
-              );
-            else if (property === 'gain')
-              dispatch(
-                { type: 'audioBus.setGain', payload: { busId: bus.id, gain: value as number } },
-                `Set ${row.label} gain`,
-              );
-            else
-              dispatch(
-                { type: 'audioBus.setPan', payload: { busId: bus.id, pan: value as number } },
-                `Set ${row.label} pan`,
-              );
-          };
-          return (
-            <div className="audio-strip" key={`${row.compositionId}:${row.trackId}`}>
-              <strong>{row.label} track</strong>
-              {!row.available ? (
-                <span>Track mixing and meter unavailable for this track</span>
-              ) : (
-                <>
-                  <PropertyRow
-                    label="Track gain"
-                    value={(bus?.gain ?? 1).toFixed(2)}
-                    layout="inline"
-                    {...(bus === undefined
-                      ? {}
-                      : keyframe(audioBusPropertyBinding(bus.id, 'gain'), bus.gain, 'Track gain'))}
-                  >
-                    <input
-                      type="range"
-                      min={0}
-                      max={2}
-                      step={0.01}
-                      value={bus?.gain ?? 1}
-                      aria-label={`${row.label} track gain`}
-                      onChange={(event) => edit('gain', event.currentTarget.valueAsNumber)}
-                    />
-                  </PropertyRow>
-                  <PropertyRow
-                    label="Track pan"
-                    value={(bus?.pan ?? 0).toFixed(2)}
-                    layout="inline"
-                    {...(bus === undefined
-                      ? {}
-                      : keyframe(audioBusPropertyBinding(bus.id, 'pan'), bus.pan, 'Track pan'))}
-                  >
-                    <input
-                      type="range"
-                      min={-1}
-                      max={1}
-                      step={0.01}
-                      value={bus?.pan ?? 0}
-                      aria-label={`${row.label} track pan`}
-                      onChange={(event) => edit('pan', event.currentTarget.valueAsNumber)}
-                    />
-                  </PropertyRow>
-                  <button
-                    type="button"
-                    aria-label={`Mute ${row.label} track`}
-                    aria-pressed={bus?.mute ?? false}
-                    onClick={() => edit('mute', !(bus?.mute ?? false))}
-                  >
-                    Mute
-                  </button>
-                  <TrackMeter
-                    compositionId={row.compositionId}
-                    trackId={row.trackId}
-                    read={readTrackAnalyser}
-                  />
-                </>
-              )}
-            </div>
-          );
-        })}
-      {tab === 'mix' &&
-        (noClips ? ['-'] : clipIds).map((clipId, index) => {
-          // Names are shown and announced; the clip id only keys the commands.
-          const clipName = noClips ? '-' : (clipLabels?.[clipId] ?? `Audio ${index + 1}`);
-          const clip = audioState.clips[clipId] ?? {
-            gain: 1,
-            pan: 0,
-            mute: false,
-            solo: false,
-          };
-          return (
-            <div className="audio-strip" key={clipId}>
-              <div className="audio-strip-flags">
-                <strong className="sr-only">{clipName}</strong>
-                <span className="audio-clip-id" title={clipName}>
-                  {clipName.length > 14 ? `${clipName.slice(0, 12)}...` : clipName}
-                </span>
-                <button
-                  type="button"
-                  className="icon-button"
-                  aria-pressed={clip.solo}
-                  aria-label={`${clip.solo ? 'Unsolo' : 'Solo'} ${clipName}`}
-                  title={`${clip.solo ? 'Unsolo' : 'Solo'} ${clipName}`}
-                  data-guide="Solo"
-                  disabled={noClips}
-                  onClick={() =>
-                    dispatch(
-                      { type: 'audioClip.setSolo', payload: { clipId, solo: !clip.solo } },
-                      `Solo ${clipName}`,
-                    )
-                  }
-                >
-                  <SoloIcon active={clip.solo} />
-                </button>
+          {master !== undefined && (
+            <div className="audio-strip audio-strip-master">
+              <div className="audio-strip-head">
+                <strong>Master bus</strong>
+                <span className="audio-strip-status">{master.mute ? 'Muted' : 'Live'}</span>
               </div>
               <PropertyRow
-                label="Gain"
-                value={clip.gain.toFixed(2)}
+                label="Master gain"
+                value={master.gain.toFixed(2)}
                 layout="inline"
-                disabled={noClips}
-                {...keyframe(audioClipPropertyBinding(clipId, 'gain'), clip.gain, 'Clip gain')}
+                {...keyframe(audioBusPropertyBinding(master.id, 'gain'), master.gain, 'Master gain')}
               >
                 <div className="audio-mix-control">
                   <input
@@ -1548,28 +1338,26 @@ export function AudioPanel({
                     min={0}
                     max={2}
                     step={0.01}
-                    value={clip.gain}
-                    aria-label={`Gain ${clipName}`}
-                    title="Gain"
-                    disabled={noClips}
+                    value={master.gain}
+                    aria-label="Master gain"
+                    title="Master gain"
                     onChange={(event) =>
                       dispatch(
                         {
-                          type: 'audioClip.setGain',
-                          payload: { clipId, gain: event.currentTarget.valueAsNumber },
+                          type: 'audioBus.setGain',
+                          payload: { busId: master.id, gain: event.currentTarget.valueAsNumber },
                         },
-                        `Gain ${clipName}`,
+                        `Master gain ${event.currentTarget.valueAsNumber.toFixed(2)}`,
                       )
                     }
                   />
                 </div>
               </PropertyRow>
               <PropertyRow
-                label="Pan"
-                value={clip.pan.toFixed(2)}
+                label="Master pan"
+                value={master.pan.toFixed(2)}
                 layout="inline"
-                disabled={noClips}
-                {...keyframe(audioClipPropertyBinding(clipId, 'pan'), clip.pan, 'Clip pan')}
+                {...keyframe(audioBusPropertyBinding(master.id, 'pan'), master.pan, 'Master pan')}
               >
                 <div className="audio-mix-control">
                   <input
@@ -1577,126 +1365,416 @@ export function AudioPanel({
                     min={-1}
                     max={1}
                     step={0.01}
-                    value={clip.pan}
-                    aria-label={`Pan ${clipName}`}
-                    title="Pan"
-                    disabled={noClips}
+                    value={master.pan}
+                    aria-label="Master pan"
+                    title="Master pan"
                     onChange={(event) =>
                       dispatch(
                         {
-                          type: 'audioClip.setPan',
-                          payload: { clipId, pan: event.currentTarget.valueAsNumber },
+                          type: 'audioBus.setPan',
+                          payload: { busId: master.id, pan: event.currentTarget.valueAsNumber },
                         },
-                        `Pan ${clipName}`,
+                        `Master pan ${event.currentTarget.valueAsNumber.toFixed(2)}`,
                       )
                     }
                   />
                 </div>
               </PropertyRow>
               <PropertyRow
-                label="Mute"
-                value={clip.mute ? 'Muted' : 'Live'}
+                label="Master mute"
+                value={master.mute ? 'Muted' : 'Live'}
                 layout="inline"
-                disabled={noClips}
-                {...keyframe(audioClipPropertyBinding(clipId, 'mute'), clip.mute, 'Clip mute')}
+                {...keyframe(audioBusPropertyBinding(master.id, 'mute'), master.mute, 'Master mute')}
               >
                 <button
                   type="button"
                   className="icon-button audio-mix-toggle"
-                  aria-pressed={clip.mute}
-                  aria-label={`Mute ${clipName}`}
-                  title={`Mute ${clipName}`}
-                  data-guide="Mute"
-                  disabled={noClips}
+                  aria-pressed={master.mute}
+                  aria-label="Mute master bus"
+                  title="Mute master bus"
+                  data-guide="Mute master bus"
                   onClick={() =>
                     dispatch(
-                      { type: 'audioClip.setMute', payload: { clipId, mute: !clip.mute } },
-                      `Mute ${clipName}`,
+                      { type: 'audioBus.setMute', payload: { busId: master.id, mute: !master.mute } },
+                      `Mute master bus`,
                     )
                   }
                 >
-                  {clip.mute ? <MuteIcon /> : <SpeakerOnIcon />}
+                  {master.mute ? <MuteIcon /> : <SpeakerOnIcon />}
                 </button>
               </PropertyRow>
-              <PropertyRow label="Fade in" layout="inline" disabled={noClips}>
-                <div className="audio-mix-control">
-                  <input
-                    type="number"
-                    min={0}
-                    step={50}
-                    value={Math.round((clip.fadeInUs ?? 0) / 1000)}
-                    aria-label={`Fade in ${clipName} (ms)`}
-                    title="Fade in (ms)"
-                    disabled={noClips}
-                    onChange={(event) =>
-                      dispatch(
-                        {
-                          type: 'audioClip.setFade',
-                          payload: {
-                            clipId,
-                            fadeInUs: Math.max(0, event.currentTarget.valueAsNumber) * 1000,
-                            fadeInUsWasSet: true,
-                          },
+              <PropertyRow
+                label="Master limiter"
+                value={limiter.enabled ? 'On' : 'Off'}
+                layout="inline"
+              >
+                <button
+                  type="button"
+                  className={`audio-mix-pill-toggle${limiter.enabled ? ' is-on' : ''}`}
+                  aria-label="Enable master limiter"
+                  aria-pressed={limiter.enabled}
+                  onClick={() =>
+                    dispatch(
+                      {
+                        type: 'audioBus.setMasterLimiter',
+                        payload: {
+                          busId: master.id,
+                          masterLimiter: { ...limiter, enabled: !limiter.enabled },
                         },
-                        `Fade in ${clipName}`,
-                      )
-                    }
-                  />
-                  <span className="audio-mix-unit">ms</span>
-                </div>
-              </PropertyRow>
-              <PropertyRow label="Fade out" layout="inline" disabled={noClips}>
-                <div className="audio-mix-control">
-                  <input
-                    type="number"
-                    min={0}
-                    step={50}
-                    value={Math.round((clip.fadeOutUs ?? 0) / 1000)}
-                    aria-label={`Fade out ${clipName} (ms)`}
-                    title="Fade out (ms)"
-                    disabled={noClips}
-                    onChange={(event) =>
-                      dispatch(
-                        {
-                          type: 'audioClip.setFade',
-                          payload: {
-                            clipId,
-                            fadeOutUs: Math.max(0, event.currentTarget.valueAsNumber) * 1000,
-                            fadeOutUsWasSet: true,
-                          },
-                        },
-                        `Fade out ${clipName}`,
-                      )
-                    }
-                  />
-                  <span className="audio-mix-unit">ms</span>
-                </div>
-              </PropertyRow>
-              {meterClipIds?.includes(clipId) && clipMeters[clipId] !== undefined ? (
-                <div
-                  className="audio-meter"
-                  role="meter"
-                  aria-label={`Preview level ${clipName}`}
-                  aria-valuemin={0}
-                  aria-valuemax={100}
-                  aria-valuenow={clipMeters[clipId]!.peak}
-                  aria-valuetext={`${clipMeters[clipId]!.peak}% — ${clipMeters[clipId]!.position === 'pre-track' ? 'before track and master controls' : clipMeters[clipId]!.position === 'post-master' ? 'after master controls' : 'silent'}`}
-                  title={
-                    clipMeters[clipId]!.position === 'pre-track'
-                      ? 'Stereo preview peak before track and master controls'
-                      : clipMeters[clipId]!.position === 'post-master'
-                        ? 'Stereo preview peak after master controls'
-                        : 'Preview silent'
+                      },
+                      limiter.enabled ? 'Disable master limiter' : 'Enable master limiter',
+                    )
                   }
                 >
-                  <span style={{ width: `${clipMeters[clipId]!.peak}%` }} />
-                </div>
-              ) : (
-                <div className="audio-meter-unavailable">Preview meter unavailable</div>
-              )}
+                  {limiter.enabled ? 'On' : 'Off'}
+                </button>
+              </PropertyRow>
+              <div className="audio-limiter-group">
+                <LimiterNumber
+                  key={`ceiling-${master.id}`}
+                  label="Limiter ceiling (dBFS)"
+                  value={limiter.ceiling}
+                  min={-120}
+                  max={0}
+                  step="any"
+                  valid={(value) => Number.isFinite(value) && value >= -120 && value <= 0}
+                  help="Sample-peak ceiling before encoding: -120 to 0 dBFS. Encoded audio may peak higher."
+                  onCommit={(ceiling) =>
+                    dispatch(
+                      {
+                        type: 'audioBus.setMasterLimiter',
+                        payload: { busId: master.id, masterLimiter: { ...limiter, ceiling } },
+                      },
+                      'Set limiter ceiling',
+                    )
+                  }
+                />
+                <LimiterNumber
+                  key={`release-${master.id}`}
+                  label="Limiter release (microseconds)"
+                  value={limiter.releaseUs}
+                  min={0}
+                  max={Number.MAX_SAFE_INTEGER}
+                  step={1}
+                  valid={(value) => Number.isSafeInteger(value) && value >= 0}
+                  help="Release: a whole number of microseconds from 0 to 9007199254740991."
+                  onCommit={(releaseUs) =>
+                    dispatch(
+                      {
+                        type: 'audioBus.setMasterLimiter',
+                        payload: { busId: master.id, masterLimiter: { ...limiter, releaseUs } },
+                      },
+                      'Set limiter release',
+                    )
+                  }
+                />
+              </div>
             </div>
-          );
-        })}
+          )}
+          {trackRows?.map((row) => {
+            const bus = audioState.buses.find(
+              (item) =>
+                item.track?.compositionId === row.compositionId && item.track.trackId === row.trackId,
+            );
+            const edit = (property: 'gain' | 'pan' | 'mute', value: number | boolean) => {
+              if (!row.available) return;
+              if (bus === undefined) {
+                let id = `track-${crypto.randomUUID()}`;
+                while (audioState.buses.some((item) => item.id === id))
+                  id = `track-${crypto.randomUUID()}`;
+                const payload = {
+                  id,
+                  name: row.label,
+                  track: { compositionId: row.compositionId, trackId: row.trackId },
+                  [property]: value,
+                };
+                dispatch({ type: 'audioBus.create', payload }, `Set ${row.label} ${property}`);
+              } else if (property === 'mute')
+                dispatch(
+                  { type: 'audioBus.setMute', payload: { busId: bus.id, mute: value as boolean } },
+                  `Set ${row.label} mute`,
+                );
+              else if (property === 'gain')
+                dispatch(
+                  { type: 'audioBus.setGain', payload: { busId: bus.id, gain: value as number } },
+                  `Set ${row.label} gain`,
+                );
+              else
+                dispatch(
+                  { type: 'audioBus.setPan', payload: { busId: bus.id, pan: value as number } },
+                  `Set ${row.label} pan`,
+                );
+            };
+            const trackMuted = bus?.mute ?? false;
+            return (
+              <div className="audio-strip audio-strip-track" key={`${row.compositionId}:${row.trackId}`}>
+                <div className="audio-strip-head">
+                  <strong>{row.label} track</strong>
+                  {row.available && (
+                    <button
+                      type="button"
+                      className={`audio-mix-pill-toggle${trackMuted ? ' is-muted' : ''}`}
+                      aria-label={`Mute ${row.label} track`}
+                      aria-pressed={trackMuted}
+                      onClick={() => edit('mute', !trackMuted)}
+                    >
+                      {trackMuted ? <MuteIcon /> : <SpeakerOnIcon />}
+                      <span>Mute</span>
+                    </button>
+                  )}
+                </div>
+                {!row.available ? (
+                  <span className="audio-strip-unavailable">
+                    Track mixing and meter unavailable for this track
+                  </span>
+                ) : (
+                  <>
+                    <PropertyRow
+                      label="Track gain"
+                      value={(bus?.gain ?? 1).toFixed(2)}
+                      layout="inline"
+                      {...(bus === undefined
+                        ? {}
+                        : keyframe(audioBusPropertyBinding(bus.id, 'gain'), bus.gain, 'Track gain'))}
+                    >
+                      <input
+                        type="range"
+                        min={0}
+                        max={2}
+                        step={0.01}
+                        value={bus?.gain ?? 1}
+                        aria-label={`${row.label} track gain`}
+                        onChange={(event) => edit('gain', event.currentTarget.valueAsNumber)}
+                      />
+                    </PropertyRow>
+                    <PropertyRow
+                      label="Track pan"
+                      value={(bus?.pan ?? 0).toFixed(2)}
+                      layout="inline"
+                      {...(bus === undefined
+                        ? {}
+                        : keyframe(audioBusPropertyBinding(bus.id, 'pan'), bus.pan, 'Track pan'))}
+                    >
+                      <input
+                        type="range"
+                        min={-1}
+                        max={1}
+                        step={0.01}
+                        value={bus?.pan ?? 0}
+                        aria-label={`${row.label} track pan`}
+                        onChange={(event) => edit('pan', event.currentTarget.valueAsNumber)}
+                      />
+                    </PropertyRow>
+                    <TrackMeter
+                      compositionId={row.compositionId}
+                      trackId={row.trackId}
+                      read={readTrackAnalyser}
+                    />
+                  </>
+                )}
+              </div>
+            );
+          })}
+          {(noClips ? ['-'] : clipIds).map((clipId, index) => {
+            // Names are shown and announced; the clip id only keys the commands.
+            const clipName = noClips ? '-' : (clipLabels?.[clipId] ?? `Audio ${index + 1}`);
+            const clip = audioState.clips[clipId] ?? {
+              gain: 1,
+              pan: 0,
+              mute: false,
+              solo: false,
+            };
+            return (
+              <div className="audio-strip audio-strip-clip" key={clipId}>
+                <div className="audio-strip-flags">
+                  <strong className="sr-only">{clipName}</strong>
+                  <span className="audio-clip-id" title={clipName}>
+                    {clipName.length > 14 ? `${clipName.slice(0, 12)}...` : clipName}
+                  </span>
+                  <button
+                    type="button"
+                    className="icon-button"
+                    aria-pressed={clip.solo}
+                    aria-label={`${clip.solo ? 'Unsolo' : 'Solo'} ${clipName}`}
+                    title={`${clip.solo ? 'Unsolo' : 'Solo'} ${clipName}`}
+                    data-guide="Solo"
+                    disabled={noClips}
+                    onClick={() =>
+                      dispatch(
+                        { type: 'audioClip.setSolo', payload: { clipId, solo: !clip.solo } },
+                        `Solo ${clipName}`,
+                      )
+                    }
+                  >
+                    <SoloIcon active={clip.solo} />
+                  </button>
+                </div>
+                <PropertyRow
+                  label="Gain"
+                  value={clip.gain.toFixed(2)}
+                  layout="inline"
+                  disabled={noClips}
+                  {...keyframe(audioClipPropertyBinding(clipId, 'gain'), clip.gain, 'Clip gain')}
+                >
+                  <div className="audio-mix-control">
+                    <input
+                      type="range"
+                      min={0}
+                      max={2}
+                      step={0.01}
+                      value={clip.gain}
+                      aria-label={`Gain ${clipName}`}
+                      title="Gain"
+                      disabled={noClips}
+                      onChange={(event) =>
+                        dispatch(
+                          {
+                            type: 'audioClip.setGain',
+                            payload: { clipId, gain: event.currentTarget.valueAsNumber },
+                          },
+                          `Gain ${clipName}`,
+                        )
+                      }
+                    />
+                  </div>
+                </PropertyRow>
+                <PropertyRow
+                  label="Pan"
+                  value={clip.pan.toFixed(2)}
+                  layout="inline"
+                  disabled={noClips}
+                  {...keyframe(audioClipPropertyBinding(clipId, 'pan'), clip.pan, 'Clip pan')}
+                >
+                  <div className="audio-mix-control">
+                    <input
+                      type="range"
+                      min={-1}
+                      max={1}
+                      step={0.01}
+                      value={clip.pan}
+                      aria-label={`Pan ${clipName}`}
+                      title="Pan"
+                      disabled={noClips}
+                      onChange={(event) =>
+                        dispatch(
+                          {
+                            type: 'audioClip.setPan',
+                            payload: { clipId, pan: event.currentTarget.valueAsNumber },
+                          },
+                          `Pan ${clipName}`,
+                        )
+                      }
+                    />
+                  </div>
+                </PropertyRow>
+                <PropertyRow
+                  label="Mute"
+                  value={clip.mute ? 'Muted' : 'Live'}
+                  layout="inline"
+                  disabled={noClips}
+                  {...keyframe(audioClipPropertyBinding(clipId, 'mute'), clip.mute, 'Clip mute')}
+                >
+                  <button
+                    type="button"
+                    className="icon-button audio-mix-toggle"
+                    aria-pressed={clip.mute}
+                    aria-label={`Mute ${clipName}`}
+                    title={`Mute ${clipName}`}
+                    data-guide="Mute"
+                    disabled={noClips}
+                    onClick={() =>
+                      dispatch(
+                        { type: 'audioClip.setMute', payload: { clipId, mute: !clip.mute } },
+                        `Mute ${clipName}`,
+                      )
+                    }
+                  >
+                    {clip.mute ? <MuteIcon /> : <SpeakerOnIcon />}
+                  </button>
+                </PropertyRow>
+                <div className="audio-fade-grid">
+                  <PropertyRow label="Fade in" layout="inline" disabled={noClips}>
+                    <div className="audio-mix-control">
+                      <input
+                        type="number"
+                        min={0}
+                        step={50}
+                        value={Math.round((clip.fadeInUs ?? 0) / 1000)}
+                        aria-label={`Fade in ${clipName} (ms)`}
+                        title="Fade in (ms)"
+                        disabled={noClips}
+                        onChange={(event) =>
+                          dispatch(
+                            {
+                              type: 'audioClip.setFade',
+                              payload: {
+                                clipId,
+                                fadeInUs: Math.max(0, event.currentTarget.valueAsNumber) * 1000,
+                                fadeInUsWasSet: true,
+                              },
+                            },
+                            `Fade in ${clipName}`,
+                          )
+                        }
+                      />
+                      <span className="audio-mix-unit">ms</span>
+                    </div>
+                  </PropertyRow>
+                  <PropertyRow label="Fade out" layout="inline" disabled={noClips}>
+                    <div className="audio-mix-control">
+                      <input
+                        type="number"
+                        min={0}
+                        step={50}
+                        value={Math.round((clip.fadeOutUs ?? 0) / 1000)}
+                        aria-label={`Fade out ${clipName} (ms)`}
+                        title="Fade out (ms)"
+                        disabled={noClips}
+                        onChange={(event) =>
+                          dispatch(
+                            {
+                              type: 'audioClip.setFade',
+                              payload: {
+                                clipId,
+                                fadeOutUs: Math.max(0, event.currentTarget.valueAsNumber) * 1000,
+                                fadeOutUsWasSet: true,
+                              },
+                            },
+                            `Fade out ${clipName}`,
+                          )
+                        }
+                      />
+                      <span className="audio-mix-unit">ms</span>
+                    </div>
+                  </PropertyRow>
+                </div>
+                {meterClipIds?.includes(clipId) && clipMeters[clipId] !== undefined ? (
+                  <div
+                    className="audio-meter"
+                    role="meter"
+                    aria-label={`Preview level ${clipName}`}
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    aria-valuenow={clipMeters[clipId]!.peak}
+                    aria-valuetext={`${clipMeters[clipId]!.peak}% — ${clipMeters[clipId]!.position === 'pre-track' ? 'before track and master controls' : clipMeters[clipId]!.position === 'post-master' ? 'after master controls' : 'silent'}`}
+                    title={
+                      clipMeters[clipId]!.position === 'pre-track'
+                        ? 'Stereo preview peak before track and master controls'
+                        : clipMeters[clipId]!.position === 'post-master'
+                          ? 'Stereo preview peak after master controls'
+                          : 'Preview silent'
+                    }
+                  >
+                    <span style={{ width: `${clipMeters[clipId]!.peak}%` }} />
+                  </div>
+                ) : (
+                  <div className="audio-meter-unavailable">Preview meter unavailable</div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
     </PanelShell>
   );
 }

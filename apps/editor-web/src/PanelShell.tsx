@@ -29,6 +29,7 @@ import {
 } from './agent-presence.js';
 import type { PanelId } from './workspace.js';
 import { navigatePanelTabs } from './panel-tab-keyboard.js';
+import { SlidingTabFrame } from './SlidingTabFrame.js';
 import { PanelToolbar } from './components/PanelToolbar.js';
 
 export interface PanelTabSpec {
@@ -269,6 +270,7 @@ export function PanelShell({
                 aria-label={`${title} sections`}
                 aria-orientation="horizontal"
               >
+                <SlidingTabFrame activeKey={activeTab} />
                 {tabButtons}
               </div>
             ) : !tabsInHeader ? (
@@ -303,6 +305,7 @@ export function PanelShell({
           aria-label={`${title} sections`}
           aria-orientation="horizontal"
         >
+          <SlidingTabFrame activeKey={activeTab} />
           {tabButtons}
         </div>
       )}
