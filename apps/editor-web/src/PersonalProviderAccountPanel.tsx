@@ -59,7 +59,11 @@ export function PersonalProviderAccountPanel({
   onDisconnect,
 }: PersonalProviderAccountPanelProps) {
   return (
-    <div className="pa-account-panel" data-testid="pa-provider-account-panel">
+    <div
+      className="pa-account-panel"
+      data-testid="personal-provider-account-panel"
+      data-pa-panel="true"
+    >
       <p className="pa-account-disclosure" data-testid="pa-chatgpt-separation-note">
         Personal media-generation providers use separate account authorization and credit billing
         from ChatGPT sign-in.

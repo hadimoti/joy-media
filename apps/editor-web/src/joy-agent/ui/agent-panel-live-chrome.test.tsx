@@ -5,6 +5,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { buildEditorContext } from '@joy-media/agent-tools';
 import { buildReferenceSpikeProject } from '@joy-media/test-fixtures';
 import { AgentPanel } from '../../AgentPanel.js';
+import { AgentPresenceOverlay } from '../../AgentPresenceOverlay.js';
+import { createAgentPresenceStore } from '../../agent-presence.js';
 import { CLEAN_PROFILE_AGENT_POLICY, DEFAULT_AGENT_POLICY } from '../../agent-policy-settings.js';
 import { EditorSession } from '../../editor-session.js';
 import { INITIAL_EDITOR_PROJECT } from '../../editor-project.js';
@@ -583,25 +585,30 @@ describe('AgentPanel live JoyCodeHeader (6D-01) and JoyComposer (6C-01) wiring',
       }),
     } as unknown as JoyAgentEngineClient;
 
+    const presenceStore = createAgentPresenceStore();
     container = document.createElement('div');
     document.body.append(container);
     root = createRoot(container);
 
     await act(async () => {
       root?.render(
-        <AgentPanel
-          project={project}
-          selectedClipIds={['clip-1']}
-          playheadUs={2_000_000}
-          agentContext={buildEditorContext(project)}
-          onUndo={() => undefined}
-          session={session}
-          settings={DEFAULT_AGENT_POLICY}
-          storage={panelStorage as never}
-          joyAgentEngineClient={client}
-          composerDraftStore={sharedStore}
-          onOpenSettings={onOpenSettings}
-        />,
+        <>
+          <AgentPanel
+            project={project}
+            selectedClipIds={['clip-1']}
+            playheadUs={2_000_000}
+            agentContext={buildEditorContext(project)}
+            onUndo={() => undefined}
+            session={session}
+            settings={DEFAULT_AGENT_POLICY}
+            storage={panelStorage as never}
+            joyAgentEngineClient={client}
+            agentPresenceStore={presenceStore}
+            composerDraftStore={sharedStore}
+            onOpenSettings={onOpenSettings}
+          />
+          <AgentPresenceOverlay store={presenceStore} />
+        </>,
       );
     });
 
@@ -669,7 +676,26 @@ describe('AgentPanel live JoyCodeHeader (6D-01) and JoyComposer (6C-01) wiring',
       expect(container!.querySelector('[data-testid="joy-floating-composer-host"]')).not.toBeNull();
     });
 
-    // Type bilingual steering in floating composer, Escape dismisses without losing draft!
+    // Verify immutable captured pause context JSON matches live editor truth (CI-2-01)!
+    const floatingHost = container.querySelector('[data-testid="joy-floating-composer-host"]');
+    const pauseContextRaw = floatingHost?.getAttribute('data-pause-context-json');
+    expect(pauseContextRaw).toBeTruthy();
+    const parsedPauseCtx = JSON.parse(pauseContextRaw!) as {
+      playhead: { status: string; playheadUs: number; fpsNumerator: number; fpsDenominator: number };
+      savedProjectRevision: string;
+      userSelection: { primaryTarget?: { objectId: string } };
+    };
+    const expectedSafeRev = session.projectRevisionId
+      .replace(/[^A-Za-z0-9._:-]/g, '_')
+      .replace(/^[^A-Za-z0-9]+/, '')
+      .slice(0, 120);
+    expect(parsedPauseCtx.playhead.status).toBe('available');
+    expect(parsedPauseCtx.playhead.playheadUs).toBe(2_000_000);
+    expect(parsedPauseCtx.playhead.fpsNumerator).toBe(30);
+    expect(parsedPauseCtx.savedProjectRevision).toBe(expectedSafeRev);
+    expect(parsedPauseCtx.userSelection.primaryTarget?.objectId).toBe('clip-1');
+
+    // Type bilingual steering in floating composer; Escape dismisses ALL floating hosts across AgentPanel + AgentPresenceOverlay without losing draft!
     const floatingTa = container.querySelector<HTMLTextAreaElement>(
       '[data-testid="joy-floating-composer-host"] textarea',
     )!;
@@ -680,19 +706,28 @@ describe('AgentPanel live JoyCodeHeader (6D-01) and JoyComposer (6C-01) wiring',
         new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
       );
     });
-    expect(container.querySelector('[data-testid="joy-floating-composer-host"]')).toBeNull();
+    expect(container.querySelectorAll('[data-testid="joy-floating-composer-host"]')).toHaveLength(0);
 
-    // Reopen restores exact same draft, then Send-and-Resume runs the steering turn once!
+    // Reopen via exact joy-reopen-paused-composer restores exact same draft, then Send-and-Resume via joy-floating-send-resume runs steering turn once even on rapid double click!
+    const reopenBtn = container.querySelector<HTMLButtonElement>(
+      '[data-testid="joy-reopen-paused-composer"]',
+    );
+    expect(reopenBtn).not.toBeNull();
     await act(async () => {
-      container!.querySelector<HTMLButtonElement>('[data-testid="joy-pause-trigger"]')?.click();
+      reopenBtn?.click();
     });
     const reopenedTa = container.querySelector<HTMLTextAreaElement>(
       '[data-testid="joy-floating-composer-host"] textarea',
     )!;
     expect(reopenedTa.value).toBe('فقط برش اول keep intro');
 
+    const sendResumeBtn = container.querySelector<HTMLButtonElement>(
+      '[data-testid="joy-floating-send-resume"]',
+    );
+    expect(sendResumeBtn).not.toBeNull();
     await act(async () => {
-      container!.querySelector<HTMLButtonElement>('[data-testid="joy-pause-trigger"]')?.click();
+      sendResumeBtn?.click();
+      sendResumeBtn?.click();
     });
     await vi.waitFor(() => {
       expect(client.startRun).toHaveBeenCalledTimes(2);

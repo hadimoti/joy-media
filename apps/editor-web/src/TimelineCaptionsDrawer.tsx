@@ -64,6 +64,40 @@ function clampHeight(heightPx: number): number {
 }
 
 /**
+ * Normalizes cue segments that carry a raw `.text` field (without `.textOverride`)
+ * so captions-core search, display, and SRT/WebVTT export always see edited cue text.
+ */
+function normalizeCaptionDocument(
+  doc: CaptionDocumentV1 | undefined,
+): CaptionDocumentV1 | undefined {
+  if (doc === undefined) return undefined;
+  let changed = false;
+  const segments = doc.segments.map((segment) => {
+    const legacyText = (segment as CaptionSegmentV1 & { readonly text?: string }).text;
+    if (segment.textOverride === undefined && typeof legacyText === 'string') {
+      changed = true;
+      return { ...segment, textOverride: legacyText };
+    }
+    return segment;
+  });
+  return changed ? { ...doc, segments } : doc;
+}
+
+interface LastSubtitleExport {
+  readonly format: 'srt' | 'vtt';
+  readonly chars: number;
+  readonly valid: boolean;
+  readonly preview: string;
+}
+
+function isValidSubtitleOutput(format: 'srt' | 'vtt', output: string): boolean {
+  if (format === 'vtt') {
+    return /^WEBVTT\b/.test(output) && output.trim().length > 6;
+  }
+  return /\d{2}:\d{2}:\d{2},\d{3}\s*-->\s*\d{2}:\d{2}:\d{2},\d{3}/.test(output);
+}
+
+/**
  * Default-collapsed resizable CC drawer (5E.1-06 / 5E.2-05):
  * - Single-row toolbar: search + Add Cue + local ASR triplet (language | model | Transcribe) +
  *   SRT/VTT import/export + Inspector Styling route + Close.
@@ -93,15 +127,20 @@ export function TimelineCaptionsDrawer({
   const [heightPx, setHeightPx] = useState(CC_DRAWER_DEFAULT_HEIGHT_PX);
   const [searchQuery, setSearchQuery] = useState('');
   const [importError, setImportError] = useState<string | undefined>(undefined);
+  const [internalSelectedId, setInternalSelectedId] = useState<string | undefined>(undefined);
+  const [lastExport, setLastExport] = useState<LastSubtitleExport | undefined>(undefined);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
+  const normalizedDoc = useMemo(() => normalizeCaptionDocument(captionDoc), [captionDoc]);
+  const activeSegmentId = selectedSegmentId ?? internalSelectedId;
+
   const visibleSegments: readonly CaptionSegmentV1[] = useMemo(() => {
-    if (captionDoc === undefined) return [];
+    if (normalizedDoc === undefined) return [];
     const trimmed = searchQuery.trim();
-    if (trimmed === '') return captionDoc.segments;
-    const matchedIds = new Set(searchCaptionSegments(captionDoc, trimmed).map((m) => m.segment.id));
-    return captionDoc.segments.filter((segment) => matchedIds.has(segment.id));
-  }, [captionDoc, searchQuery]);
+    if (trimmed === '') return normalizedDoc.segments;
+    const matchedIds = new Set(searchCaptionSegments(normalizedDoc, trimmed).map((m) => m.segment.id));
+    return normalizedDoc.segments.filter((segment) => matchedIds.has(segment.id));
+  }, [normalizedDoc, searchQuery]);
 
   if (!open) return null;
 
@@ -110,7 +149,7 @@ export function TimelineCaptionsDrawer({
     try {
       const content = await file.text();
       const importOptions = {
-        documentId: captionDoc?.id ?? 'imported-captions',
+        documentId: normalizedDoc?.id ?? 'imported-captions',
         language: language || 'en',
       };
       const parsed = file.name.toLowerCase().endsWith('.vtt')
@@ -130,8 +169,14 @@ export function TimelineCaptionsDrawer({
   };
 
   const handleExport = (format: 'srt' | 'vtt') => {
-    if (captionDoc === undefined || onExportSubtitles === undefined) return;
-    const output = format === 'vtt' ? formatWebVtt(captionDoc) : formatSrt(captionDoc);
+    if (normalizedDoc === undefined || onExportSubtitles === undefined) return;
+    const output = format === 'vtt' ? formatWebVtt(normalizedDoc) : formatSrt(normalizedDoc);
+    setLastExport({
+      format,
+      chars: output.length,
+      valid: isValidSubtitleOutput(format, output),
+      preview: output.slice(0, 120).replace(/\r?\n/g, ' | '),
+    });
     onExportSubtitles(format, output);
   };
 
@@ -139,6 +184,12 @@ export function TimelineCaptionsDrawer({
     <section
       className="timeline-cc-drawer"
       data-testid="timeline-cc-drawer"
+      data-visible-cue-count={visibleSegments.length}
+      data-selected-segment-id={activeSegmentId ?? ''}
+      data-last-export-format={lastExport?.format ?? ''}
+      data-last-export-chars={lastExport?.chars ?? 0}
+      data-last-export-valid={lastExport === undefined ? '' : lastExport.valid ? 'true' : 'false'}
+      data-last-export-preview={lastExport?.preview ?? ''}
       aria-label="Captions drawer"
       style={{ height: `${heightPx}px` }}
     >
@@ -293,14 +344,17 @@ export function TimelineCaptionsDrawer({
           visibleSegments.map((segment) => {
             const startUs = segment.startUs;
             const endUs = segment.endUs;
-            const text = captionDoc ? segmentDisplayText(captionDoc, segment) : (segment.textOverride ?? '');
-            const isSelected = selectedSegmentId === segment.id;
+            const text = normalizedDoc ? segmentDisplayText(normalizedDoc, segment) : (segment.textOverride ?? '');
+            const isSelected = activeSegmentId === segment.id;
             return (
               <div
                 key={segment.id}
                 className={`timeline-cc-row${isSelected ? ' is-selected' : ''}`}
                 data-cue-id={segment.id}
-                onClick={() => onSelectSegment(segment.id, startUs)}
+                onClick={() => {
+                  setInternalSelectedId(segment.id);
+                  onSelectSegment(segment.id, startUs);
+                }}
               >
                 <input
                   type="text"

@@ -26,7 +26,7 @@ class Scene3DViewerBoundary extends Component<
   override render(): ReactNode {
     if (this.state.failed) {
       return (
-        <div className="scene3d-viewer-fallback">
+        <div className="scene3d-viewer-fallback" data-scene3d-error-fallback="true">
           <p className="empty-hint" role="status">
             3D preview unavailable.
           </p>

@@ -204,6 +204,11 @@ export function TimelineWaveformCanvas({
     paintContinuousWaveformCanvas(ctx, buckets, plan.cssWidthPx, plan.cssHeightPx, dpr, { muted });
   }, [buckets, dpr, muted, plan]);
 
+  const safeDpr = Number.isFinite(dpr) && dpr > 0 ? Math.min(4, dpr) : 1;
+  const silenceFlat = useMemo(
+    () => buckets.every((b) => b === undefined || (b.min === 0 && b.max === 0)),
+    [buckets],
+  );
   const leftPct = clipWidthPx > 0 ? (plan.leftPx / clipWidthPx) * 100 : 0;
   const widthPct = clipWidthPx > 0 ? (plan.cssWidthPx / clipWidthPx) * 100 : 100;
 
@@ -219,6 +224,8 @@ export function TimelineWaveformCanvas({
       data-waveform-source-identity={sourceIdentity}
       data-waveform-muted={muted ? 'true' : 'false'}
       data-waveform-compact-ribbon={compactRibbon ? 'true' : 'false'}
+      data-waveform-dpr={safeDpr}
+      data-waveform-silence-flat={silenceFlat ? 'true' : 'false'}
       data-waveform-tile-width-px={plan.cssWidthPx}
       data-waveform-physical-width-px={plan.physicalWidthPx}
       data-waveform-backing-bytes={plan.backingStoreBytes}

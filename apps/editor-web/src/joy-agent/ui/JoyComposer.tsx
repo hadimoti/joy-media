@@ -74,6 +74,7 @@ export interface JoyComposerProps {
   readonly attachDisabled?: boolean | undefined;
   readonly inputRowClassName?: string | undefined;
   readonly submitButtonClassName?: string | undefined;
+  readonly submitButtonTestId?: string | undefined;
   readonly variant?: 'docked' | 'floating' | undefined;
   /** Explicit authored direction or `'auto'` for mixed Persian/English bidi text (`6C-02`). */
   readonly textDirection?: ComposerTextDirection | undefined;
@@ -137,6 +138,7 @@ export function JoyComposer({
   attachDisabled,
   inputRowClassName,
   submitButtonClassName,
+  submitButtonTestId,
   variant = 'docked',
   textDirection = 'auto',
   draftStore,
@@ -338,6 +340,7 @@ export function JoyComposer({
             }
             data-composer-action="send"
             data-agent-action="submit"
+            data-testid={submitButtonTestId}
             aria-label={sendAriaLabel}
             title={sendTitle}
             disabled={!canSend}

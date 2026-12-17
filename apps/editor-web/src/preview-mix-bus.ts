@@ -100,7 +100,7 @@ export function createPreviewStereoMeteredOutput(
   const sourceKinds = new Set<PreviewMeterSourceKind>();
   let disposed = false;
 
-  return {
+  const tap: PreviewStereoMeterTap = {
     output,
     splitter,
     leftAnalyser,
@@ -173,6 +173,12 @@ export function createPreviewStereoMeteredOutput(
       disposed = true;
       sourceKinds.clear();
       meter.onProjectClose();
+      if (
+        typeof globalThis !== 'undefined' &&
+        (globalThis as Record<string, unknown>).__joyPreviewAudioMeterProbe === probe
+      ) {
+        delete (globalThis as Record<string, unknown>).__joyPreviewAudioMeterProbe;
+      }
       try {
         output.disconnect();
       } catch {
@@ -195,6 +201,34 @@ export function createPreviewStereoMeteredOutput(
       }
     },
   };
+
+  // Zero-cost pull-only diagnostic accessor for live 5D-01/5D-02 qualification (removed on dispose).
+  const probe = {
+    speakerRouteCount: () => (disposed ? 0 : 1),
+    contextState: () => context.state,
+    connectedSourceKinds: () => [...sourceKinds],
+    sample: (sampleOptions?: { readonly available?: boolean; readonly channelCount?: 1 | 2 }) =>
+      tap.sample(sampleOptions),
+    pushBlock: (
+      left: Float32Array | undefined,
+      right?: Float32Array | undefined,
+      blockOptions?: {
+        readonly available?: boolean;
+        readonly channelCount?: 1 | 2;
+        readonly limiterBypassed?: boolean;
+      },
+    ) => tap.pushBlock(left, right, blockOptions),
+    ingestWorkletReport: (summary: AudioPathPeakBlockSummary) => tap.ingestWorkletReport(summary),
+    onSuspendedWindow: () => tap.onSuspendedWindow(),
+    onResumedWindow: () => tap.onResumedWindow(),
+    onLimiterBypassChanged: (bypassed: boolean) => tap.onLimiterBypassChanged(bypassed),
+    resetOverload: () => tap.resetOverload(),
+  };
+  if (typeof globalThis !== 'undefined') {
+    (globalThis as Record<string, unknown>).__joyPreviewAudioMeterProbe = probe;
+  }
+
+  return tap;
 }
 
 export type MasterChainLifecyclePhase = 'enabled' | 'bypassed' | 'reset' | 'recovered';

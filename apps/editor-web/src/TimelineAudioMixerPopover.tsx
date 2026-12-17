@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useId, useMemo, useRef } from 'react';
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { AudioState } from '@joy-media/commands';
 import {
   NEAR_FULL_SCALE_LINEAR,
@@ -133,8 +133,39 @@ export function TimelineAudioMixerPopover({
   const prevOpenRef = useRef(false);
   const prevProjectIdRef = useRef(projectId);
 
+  const normalizeStorageKey = `joy-media.mixer-normalize.v1.${projectId}`;
+  const [localNormalizeTarget, setLocalNormalizeTarget] = useState<MixerNormalizeTarget>(() => {
+    if (normalizeTarget !== undefined) return normalizeTarget;
+    try {
+      const raw = globalThis.localStorage?.getItem(normalizeStorageKey);
+      if (raw === '-14' || raw === '-16' || raw === '-24') return Number(raw) as -14 | -16 | -24;
+    } catch {
+      /* ignore storage errors */
+    }
+    return 'off';
+  });
+  const effectiveNormalizeTarget =
+    onNormalizeTargetChange !== undefined
+      ? (normalizeTarget ?? 'off')
+      : localNormalizeTarget;
+
+  useEffect(() => {
+    if (onNormalizeTargetChange !== undefined) return;
+    try {
+      const raw = globalThis.localStorage?.getItem(normalizeStorageKey);
+      if (raw === '-14' || raw === '-16' || raw === '-24') {
+        setLocalNormalizeTarget(Number(raw) as -14 | -16 | -24);
+      } else {
+        setLocalNormalizeTarget('off');
+      }
+    } catch {
+      setLocalNormalizeTarget('off');
+    }
+  }, [normalizeStorageKey, onNormalizeTargetChange]);
+
   const masterBus = useMemo(() => getMasterBus(audioState), [audioState]);
   const masterGainDb = gainLinearToDb(masterBus.gain);
+  const masterPan = Number.isFinite(masterBus.pan) ? Math.max(-1, Math.min(1, masterBus.pan)) : 0;
   const limiterEnabled = masterBus.masterLimiter?.enabled === true;
   const limiterCeiling = masterBus.masterLimiter?.ceiling ?? -1;
   const limiterReleaseMs = Math.round((masterBus.masterLimiter?.releaseUs ?? 80_000) / 1000);
@@ -295,6 +326,26 @@ export function TimelineAudioMixerPopover({
           </div>
 
           <div className="timeline-mixer-control-row">
+            <span className="timeline-mixer-section-label">Pan</span>
+            <input
+              type="range"
+              className="timeline-mixer-slider"
+              data-testid="timeline-mixer-master-pan"
+              aria-label="Master pan"
+              min={-1}
+              max={1}
+              step={0.05}
+              value={Number(masterPan.toFixed(2))}
+              onChange={(event) => {
+                const pan = Number(event.target.value);
+                if (Number.isFinite(pan)) {
+                  updateMasterBus({ pan: Math.max(-1, Math.min(1, pan)) });
+                }
+              }}
+            />
+          </div>
+
+          <div className="timeline-mixer-control-row">
             <label className="timeline-mixer-checkbox-label">
               <input
                 type="checkbox"
@@ -372,13 +423,22 @@ export function TimelineAudioMixerPopover({
               className="timeline-mixer-select"
               data-testid="timeline-mixer-normalize"
               aria-label="Master loudness normalization target"
-              value={String(normalizeTarget)}
+              value={String(effectiveNormalizeTarget)}
               onChange={(event) => {
-                if (!onNormalizeTargetChange) return;
                 const raw = event.target.value;
-                if (raw === 'off') onNormalizeTargetChange('off');
-                else if (raw === '-14' || raw === '-16' || raw === '-24') {
-                  onNormalizeTargetChange(Number(raw) as -14 | -16 | -24);
+                const next: MixerNormalizeTarget =
+                  raw === '-14' || raw === '-16' || raw === '-24'
+                    ? (Number(raw) as -14 | -16 | -24)
+                    : 'off';
+                if (onNormalizeTargetChange) {
+                  onNormalizeTargetChange(next);
+                } else {
+                  setLocalNormalizeTarget(next);
+                  try {
+                    globalThis.localStorage?.setItem(normalizeStorageKey, String(next));
+                  } catch {
+                    /* ignore storage errors */
+                  }
                 }
               }}
             >

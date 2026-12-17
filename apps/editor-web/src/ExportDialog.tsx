@@ -215,6 +215,7 @@ export function ExportDialog({
               type="button"
               role="tab"
               className="export-dialog-segment"
+              data-testid="export-dialog-target-mp4"
               aria-selected={draft.targetKind === 'mp4'}
               disabled={isDisabled}
               onClick={() => setDraft((c) => updateExportDraft(c, { targetKind: 'mp4' }))}
@@ -225,6 +226,7 @@ export function ExportDialog({
               type="button"
               role="tab"
               className="export-dialog-segment"
+              data-testid="export-dialog-target-still"
               aria-selected={draft.targetKind === 'still-png'}
               disabled={isDisabled}
               onClick={() => setDraft((c) => updateExportDraft(c, { targetKind: 'still-png' }))}
@@ -306,6 +308,7 @@ export function ExportDialog({
                       type="button"
                       role="radio"
                       className="export-dialog-segment"
+                      data-testid={`export-dialog-range-${mode.id}`}
                       aria-checked={draft.rangeMode === mode.id}
                       disabled={isDisabled}
                       onClick={() => setDraft((c) => updateExportDraft(c, { rangeMode: mode.id }))}
@@ -320,6 +323,7 @@ export function ExportDialog({
                 <input
                   type="checkbox"
                   className="export-dialog-checkbox"
+                  data-testid="export-dialog-normalize"
                   checked={draft.audioNormalization === 'ebu-r128'}
                   disabled={isDisabled}
                   onChange={(event) =>

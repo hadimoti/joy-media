@@ -95,6 +95,8 @@ export function createLivePauseSessionBridge(options?: {
   let requestCounter = 0;
   let lastClickSnapshot: JoyCodeClickContextSnapshot | undefined;
   let recoveryNotice: string | undefined;
+  let composerDismissed = false;
+  let resumeInFlight = false;
   let cachedBinding: AgentPresenceContextualPauseBinding | undefined;
   const appendedSteeringIds = new Set<string>();
 
@@ -179,6 +181,7 @@ export function createLivePauseSessionBridge(options?: {
     const reg = activeReg;
     const pauseRequestId = `pause-${++requestCounter}`;
     recoveryNotice = undefined;
+    composerDismissed = false;
 
     const ack = await controller.requestPause(pauseRequestId);
     if (ack.status === 'rejected') {
@@ -249,57 +252,86 @@ export function createLivePauseSessionBridge(options?: {
     emit();
   };
 
+  const handleDismissChange = (nextDismissed: boolean): void => {
+    if (composerDismissed === nextDismissed) return;
+    composerDismissed = nextDismissed;
+    if (activeReg?.storage && scope && lastClickSnapshot && host) {
+      const state = host.getRunStateSync(scope);
+      savePausedInterventionEvidence(activeReg.storage, {
+        schemaVersion: PAUSE_PROTOCOL_SCHEMA_VERSION,
+        interventionId: state?.activePauseRequestId ?? `pause-${requestCounter}`,
+        projectId: scope.projectId,
+        projectGeneration: scope.projectGeneration,
+        sessionId: scope.sessionId,
+        sessionGeneration: scope.sessionGeneration,
+        runId: scope.runId,
+        draftText: activeReg.draftStore.getDraft(activeReg.draftScopeKey).text,
+        composerDismissed,
+        clickSnapshot: lastClickSnapshot,
+        ...(state?.checkpoint === undefined ? {} : { checkpoint: state.checkpoint }),
+        updatedAtMs: now(),
+      });
+    }
+    emit();
+  };
+
   const handleResume = async (steeringDraft: string): Promise<void> => {
-    if (!activeReg || !host || !controller || !scope) return;
+    if (!activeReg || !host || !controller || !scope || resumeInFlight) return;
+    resumeInFlight = true;
     const reg = activeReg;
     const resumeRequestId = `resume-${++requestCounter}`;
     recoveryNotice = undefined;
 
-    const outcome = await executeIdempotentSendAndResume({
-      host,
-      controller,
-      scope,
-      resumeRequestId,
-      draftText: steeringDraft,
-      steeringChangesIntent: steeringDraft.trim().length > 0,
-      authority: readAuthority(reg),
-      appendUserMessageOnce: (reqId) => {
-        if (appendedSteeringIds.has(reqId)) return false;
-        appendedSteeringIds.add(reqId);
-        return true;
-      },
-      nextAttemptId: `att-${++requestCounter}`,
-      now,
-    });
+    try {
+      const outcome = await executeIdempotentSendAndResume({
+        host,
+        controller,
+        scope,
+        resumeRequestId,
+        draftText: steeringDraft,
+        steeringChangesIntent: steeringDraft.trim().length > 0,
+        authority: readAuthority(reg),
+        appendUserMessageOnce: (reqId) => {
+          if (appendedSteeringIds.has(reqId)) return false;
+          appendedSteeringIds.add(reqId);
+          return true;
+        },
+        nextAttemptId: `att-${++requestCounter}`,
+        now,
+      });
 
-    if (outcome.status === 'rejected') {
-      recoveryNotice = 'Resume was rejected; your draft is preserved.';
-      emit();
-      return;
-    }
-
-    if (outcome.status === 'resuming_unknown') {
-      recoveryNotice = 'Resume acknowledgement is pending; reconciling the original request.';
-      emit();
-      return;
-    }
-
-    if (outcome.status === 'resumed') {
-      if (reg.storage) {
-        clearPausedInterventionEvidence(reg.storage, scope);
+      if (outcome.status === 'rejected') {
+        recoveryNotice = 'Resume was rejected; your draft is preserved.';
+        emit();
+        return;
       }
-      reg.draftStore.setText(reg.draftScopeKey, '');
-      const steering = outcome.appendedUserMessage ?? '';
-      // Clear current paused binding before invoking continuation so a new run can register cleanly.
-      cachedBinding = undefined;
-      activeReg = undefined;
-      activeRunRawId = undefined;
-      emit();
-      reg.onResumeContinuation(steering);
-      return;
-    }
 
-    emit();
+      if (outcome.status === 'resuming_unknown') {
+        recoveryNotice = 'Resume acknowledgement is pending; reconciling the original request.';
+        emit();
+        return;
+      }
+
+      if (outcome.status === 'resumed') {
+        if (reg.storage) {
+          clearPausedInterventionEvidence(reg.storage, scope);
+        }
+        reg.draftStore.setText(reg.draftScopeKey, '');
+        const steering = outcome.appendedUserMessage ?? '';
+        // Clear current paused binding before invoking continuation so a new run can register cleanly.
+        cachedBinding = undefined;
+        activeReg = undefined;
+        activeRunRawId = undefined;
+        composerDismissed = false;
+        emit();
+        reg.onResumeContinuation(steering);
+        return;
+      }
+
+      emit();
+    } finally {
+      resumeInFlight = false;
+    }
   };
 
   const handleReconcileUnknown = async (): Promise<void> => {
@@ -340,8 +372,11 @@ export function createLivePauseSessionBridge(options?: {
     cachedBinding = Object.freeze({
       pauseStatus: state.status,
       ...(summaryParts.length > 0 ? { contextSummary: summaryParts.join(' · ') } : {}),
+      ...(snap !== undefined ? { pauseContextJson: JSON.stringify(snap) } : {}),
       ...(recoveryNotice === undefined ? {} : { recoveryNotice }),
       hasPendingApproval: activeReg.hasPendingApproval,
+      dismissed: composerDismissed,
+      onDismissChange: handleDismissChange,
       draftStore: activeReg.draftStore,
       draftScopeKey: activeReg.draftScopeKey,
       providerId: activeReg.providerId,
@@ -468,6 +503,8 @@ export function createLivePauseSessionBridge(options?: {
       activeRunRawId = undefined;
       lastClickSnapshot = undefined;
       recoveryNotice = undefined;
+      composerDismissed = false;
+      resumeInFlight = false;
       cachedBinding = undefined;
       emit();
     },

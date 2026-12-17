@@ -101,6 +101,11 @@ describe('TimelineAudioMixerPopover (5D-05 / 5D-06 / 5D-07 / 5D-09)', () => {
       host.querySelector<HTMLSelectElement>('[data-testid="timeline-mixer-limiter-ceiling"]')?.disabled,
     ).toBe(false);
 
+    // Master pan slider is reachable and updates masterBus.pan
+    const panSlider = host.querySelector<HTMLInputElement>('[data-testid="timeline-mixer-master-pan"]')!;
+    expect(panSlider).not.toBeNull();
+    expect(Number(panSlider.value)).toBe(0);
+
     // Runtime setup routes cleanly to Settings
     const settingsBtn = host.querySelector<HTMLButtonElement>('[data-testid="timeline-mixer-settings-link"]')!;
     act(() => settingsBtn.click());

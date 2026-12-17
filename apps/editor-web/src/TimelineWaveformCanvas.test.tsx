@@ -124,7 +124,28 @@ describe('5B-05 / 5B-06: Continuous bounded-DPR waveform canvas & embedded linke
     const canvas = canvases[0] as HTMLCanvasElement;
     expect(canvas.dataset.waveformCompactRibbon).toBe('true');
     expect(canvas.dataset.waveformSourceIdentity).toBe('clip-v1:asset-a:gen-2');
+    expect(canvas.dataset.waveformDpr).toBe('1.75');
+    expect(canvas.dataset.waveformSilenceFlat).toBe('false');
     expect(canvas.dataset.waveformTileWidthPx).toBe('600');
+    expect(canvas.dataset.waveformPhysicalWidthPx).toBe(String(Math.round(600 * 1.75)));
     expect(canvas.style.height).toBe(`${EMBEDDED_LINKED_AUDIO_RIBBON_HEIGHT_PX}px`);
+
+    // Strictly silent buckets expose data-waveform-silence-flat="true"
+    act(() => {
+      root?.render(
+        <TimelineWaveformCanvas
+          buckets={[{ min: 0, max: 0 }, { min: 0, max: 0 }]}
+          clipWidthPx={400}
+          visibleStartPx={0}
+          visibleEndPx={400}
+          dpr={2}
+          sourceIdentity="clip-silent:asset-s:gen-1"
+          muted={false}
+        />,
+      );
+    });
+    const silentCanvas = host.querySelector('canvas[data-waveform-canvas="true"]') as HTMLCanvasElement;
+    expect(silentCanvas.dataset.waveformSilenceFlat).toBe('true');
+    expect(silentCanvas.dataset.waveformDpr).toBe('2');
   });
 });

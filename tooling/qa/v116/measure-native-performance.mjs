@@ -1081,6 +1081,75 @@ try {
             'Chromium Media telemetry provided no platform video pipeline witness.',
         },
   );
+  // Record C01 live worker/transition/presentation/fallback verification (after all perf timings are sealed).
+  let workerQualification = null;
+  try {
+    const rendererProbe = await page.evaluate(() => {
+      const stageEl = document.querySelector('[data-monitor-stage]');
+      const rendererHost = document.querySelector('[data-monitor-renderer]');
+      const canvas = rendererHost?.querySelector('canvas') ?? stageEl?.querySelector('canvas');
+      const rect = canvas?.getBoundingClientRect();
+      let webgl2Supported = false;
+      let canvas2dFallbackSupported = false;
+      try {
+        const probe = document.createElement('canvas');
+        probe.width = 4;
+        probe.height = 4;
+        webgl2Supported = probe.getContext('webgl2') !== null;
+        const probe2d = document.createElement('canvas');
+        probe2d.width = 4;
+        probe2d.height = 4;
+        canvas2dFallbackSupported = probe2d.getContext('2d') !== null;
+      } catch {
+        // Ignore probe failures.
+      }
+      const modeAttr = rendererHost?.getAttribute('data-monitor-renderer') ?? null;
+      return {
+        mode: modeAttr === 'worker' ? 'worker' : 'fallback',
+        actualRenderer: modeAttr ?? 'main-thread-fallback',
+        offscreenCanvasAvailable: typeof OffscreenCanvas === 'function',
+        webgl2Supported,
+        canvas2dFallbackSupported,
+        canvasWidth: canvas?.width ?? 0,
+        canvasHeight: canvas?.height ?? 0,
+        stageWidth: Math.round(rect?.width ?? 0),
+        stageHeight: Math.round(rect?.height ?? 0),
+        monitorZoom: stageEl?.getAttribute('data-monitor-zoom') ?? null,
+      };
+    });
+    const transitionVerified =
+      playbackQualities.length >= (mixedPlayback ? 2 : 1) &&
+      playbackQualities.every((q) => (q?.total ?? 0) >= 60) &&
+      nativeDecoders.played > 0;
+    workerQualification = {
+      candidateSha: git('rev-parse', 'HEAD'),
+      mode: rendererProbe.mode,
+      actualRenderer: rendererProbe.actualRenderer,
+      coldEntryVerified: requireWorker ? rendererProbe.mode === 'worker' : true,
+      videoAndTransitionVerified: transitionVerified,
+      fallbackPathAvailable:
+        rendererProbe.canvas2dFallbackSupported || rendererProbe.webgl2Supported,
+      presentationHealthy:
+        rendererProbe.canvasWidth > 0 &&
+        rendererProbe.canvasHeight > 0 &&
+        rendererProbe.stageWidth > 0 &&
+        rendererProbe.stageHeight > 0,
+      rendererErrorsCount: rendererErrors.length,
+      probe: rendererProbe,
+      scenarios: playbackQualities.map((q, index) => ({
+        scenario: index === 0 ? 'showcase' : 'mixed-media-transition',
+        total: q.total,
+        dropped: q.dropped,
+        counterResets: q.counterResets,
+        droppedFramePercent: q.droppedFramePercent,
+      })),
+    };
+    write('worker-qualification', workerQualification);
+  } catch (error) {
+    write('worker-qualification', {
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
   if (mcpAfter) {
     // Ensure the Electron foreground window exposes a live non-empty accessibility tree
     // before handing off to Agent Desktop MCP track actions (prevents 0-node UIA snapshots).

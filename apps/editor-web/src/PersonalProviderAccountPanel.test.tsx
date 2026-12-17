@@ -79,6 +79,8 @@ describe('PersonalProviderAccountPanel (PA-U-01 / PA-U-04)', () => {
       );
     });
 
+    expect(host.querySelector('[data-testid="personal-provider-account-panel"]')).not.toBeNull();
+    expect(host.querySelectorAll('[data-provider-status="hold-disabled"]')).toHaveLength(1);
     expect(host.querySelector('[data-testid="pa-chatgpt-separation-note"]')?.textContent).toMatch(
       /separate.*ChatGPT/i,
     );

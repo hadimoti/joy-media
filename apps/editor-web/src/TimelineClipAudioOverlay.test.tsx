@@ -59,9 +59,10 @@ describe('5B-09: Volume rubberband and fade handles with transient preview, canc
       );
     });
 
-    const gainBtn = host.querySelector<HTMLButtonElement>(
-      '[aria-label^="Clip aud-1 volume rubberband"]',
-    )!;
+    const overlay = host.querySelector<HTMLElement>('[data-testid="clip-audio-overlay-aud-1"]')!;
+    const gainBtn = host.querySelector<HTMLButtonElement>('[data-testid="clip-audio-gain-handle"]')!;
+    expect(gainBtn.getAttribute('aria-label')).toMatch(/^Clip aud-1 volume rubberband/);
+    expect(overlay.getAttribute('data-preview-active')).toBe('false');
     // ArrowUp twice -> transient preview +2 dB (0 commits yet)
     act(() => {
       gainBtn.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }));
@@ -70,12 +71,14 @@ describe('5B-09: Volume rubberband and fade handles with transient preview, canc
       gainBtn.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }));
     });
     expect(onCommit).not.toHaveBeenCalled();
+    expect(overlay.getAttribute('data-preview-active')).toBe('true');
     expect(host.querySelector('[role="status"]')?.textContent).toBe('+2.0 dB');
 
     // Escape cancels transient preview with 0 commits
     act(() => {
       gainBtn.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     });
+    expect(overlay.getAttribute('data-preview-active')).toBe('false');
     expect(host.querySelector('[role="status"]')).toBeNull();
     expect(onCommit).not.toHaveBeenCalled();
 
@@ -91,8 +94,9 @@ describe('5B-09: Volume rubberband and fade handles with transient preview, canc
 
     // Fade-in handle ArrowRight + Enter commits 1 fade edit
     const fadeInBtn = host.querySelector<HTMLButtonElement>(
-      '[aria-label^="Clip aud-1 fade in"]',
+      '[data-testid="clip-audio-fade-in-handle"]',
     )!;
+    expect(fadeInBtn.getAttribute('aria-label')).toMatch(/^Clip aud-1 fade in/);
     act(() => {
       fadeInBtn.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
     });
@@ -108,8 +112,9 @@ describe('5B-09: Volume rubberband and fade handles with transient preview, canc
 
     // Pointer drag on fade-out handle previews transiently and commits strictly once on pointerup
     const fadeOutBtn = host.querySelector<HTMLButtonElement>(
-      '[aria-label^="Clip aud-1 fade out"]',
+      '[data-testid="clip-audio-fade-out-handle"]',
     )!;
+    expect(fadeOutBtn.getAttribute('aria-label')).toMatch(/^Clip aud-1 fade out/);
     const makePointer = (type: string, clientX: number, clientY: number) =>
       Object.assign(new MouseEvent(type, { bubbles: true, button: 0, clientX, clientY }), {
         pointerId: 7,

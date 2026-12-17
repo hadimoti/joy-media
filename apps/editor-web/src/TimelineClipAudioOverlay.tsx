@@ -222,6 +222,7 @@ export function TimelineClipAudioOverlay({
       ref={overlayRef}
       className={`timeline-clip-audio-overlay${preview !== undefined ? ' is-active' : ''}`}
       data-testid={`clip-audio-overlay-${clipId}`}
+      data-preview-active={preview !== undefined ? 'true' : 'false'}
       data-gain-db={activeGainDb}
       data-fade-in-us={activeFadeInUs}
       data-fade-out-us={activeFadeOutUs}
@@ -244,6 +245,7 @@ export function TimelineClipAudioOverlay({
       <button
         type="button"
         className="timeline-clip-rubberband-hit"
+        data-testid="clip-audio-gain-handle"
         aria-label={`Clip ${clipId} volume rubberband ${activeGainDb.toFixed(1)} dB`}
         title={`Volume ${activeGainDb.toFixed(1)} dB (Drag or Arrow Up/Down, Enter commit, Esc cancel)`}
         disabled={locked}
@@ -263,6 +265,7 @@ export function TimelineClipAudioOverlay({
       <button
         type="button"
         className="timeline-clip-fade-handle"
+        data-testid="clip-audio-fade-in-handle"
         aria-label={`Clip ${clipId} fade in ${(activeFadeInUs / 1_000_000).toFixed(2)}s`}
         title={`Fade in ${(activeFadeInUs / 1_000_000).toFixed(2)}s (Drag or Arrow Left/Right, Enter commit, Esc cancel)`}
         disabled={locked}
@@ -280,6 +283,7 @@ export function TimelineClipAudioOverlay({
       <button
         type="button"
         className="timeline-clip-fade-handle"
+        data-testid="clip-audio-fade-out-handle"
         aria-label={`Clip ${clipId} fade out ${(activeFadeOutUs / 1_000_000).toFixed(2)}s`}
         title={`Fade out ${(activeFadeOutUs / 1_000_000).toFixed(2)}s (Drag or Arrow Left/Right, Enter commit, Esc cancel)`}
         disabled={locked}

@@ -116,7 +116,10 @@ describe('5E.1-05 / 5E.2-04: Default-collapsed Properties & Curves drawer', () =
         />,
       );
     });
-    expect(host.querySelector('[data-testid="timeline-curves-drawer"]')).not.toBeNull();
+    const emptyDrawer = host.querySelector('[data-testid="timeline-curves-drawer"]');
+    expect(emptyDrawer).not.toBeNull();
+    expect(emptyDrawer?.getAttribute('data-object-id')).toBe('');
+    expect(emptyDrawer?.getAttribute('data-selected-channel')).toBe('x');
     expect(host.querySelector('[data-testid="curves-empty-selection"]')).not.toBeNull();
     expect(
       host.querySelector<HTMLButtonElement>('[data-testid="curves-add-keyframe"]')?.disabled,
@@ -236,6 +239,9 @@ describe('5E.1-05 / 5E.2-04: Default-collapsed Properties & Curves drawer', () =
     });
     const svg = host.querySelector('svg[role="img"]');
     expect(svg?.getAttribute('data-shared-viewport')).toBe('true');
+    const activeDrawer = host.querySelector('[data-testid="timeline-curves-drawer"]');
+    expect(activeDrawer?.getAttribute('data-object-id')).toBe(OBJECT.id);
+    expect(activeDrawer?.getAttribute('data-selected-channel')).toBe('x');
 
     // 3. Expression-owned `rotationDeg`: renders read-only status, disables Add Keyframe, no graph.
     act(() => {

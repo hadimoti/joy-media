@@ -45,8 +45,11 @@ import './AgentPresenceOverlay.css';
 export interface AgentPresenceContextualPauseBinding {
   readonly pauseStatus: JoyCodePauseLifecycleState;
   readonly contextSummary?: string | undefined;
+  readonly pauseContextJson?: string | undefined;
   readonly recoveryNotice?: string | undefined;
   readonly hasPendingApproval?: boolean | undefined;
+  readonly dismissed?: boolean | undefined;
+  readonly onDismissChange?: ((dismissed: boolean) => void) | undefined;
   readonly draftStore: JoyComposerDraftStore;
   readonly draftScopeKey: string;
   readonly providerId?: string | null | undefined;
@@ -781,8 +784,11 @@ export function AgentPresenceOverlay({
           <JoyContextualPauseIsland
             pauseStatus={contextualPause.pauseStatus}
             contextSummary={contextualPause.contextSummary}
+            pauseContextJson={contextualPause.pauseContextJson}
             recoveryNotice={contextualPause.recoveryNotice}
             hasPendingApproval={contextualPause.hasPendingApproval}
+            dismissed={contextualPause.dismissed}
+            onDismissChange={contextualPause.onDismissChange}
             presentation="badge-island"
             badgeBox={{ left: x - 14, top: y - 14, width: 28, height: 28 }}
             draftStore={contextualPause.draftStore}

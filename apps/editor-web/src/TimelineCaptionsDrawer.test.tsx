@@ -147,6 +147,10 @@ describe('5E.1-06 / 5E.2-05: Default-collapsed resizable CC drawer', () => {
 
     // Resize handle adjusts drawer height via keyboard
     const drawer = host.querySelector<HTMLElement>('[data-testid="timeline-cc-drawer"]')!;
+    expect(drawer.getAttribute('data-last-export-format')).toBe('vtt');
+    expect(drawer.getAttribute('data-last-export-valid')).toBe('true');
+    expect(Number(drawer.getAttribute('data-last-export-chars'))).toBeGreaterThan(10);
+    expect(drawer.getAttribute('data-last-export-preview')).toContain('WEBVTT');
     const beforeHeight = drawer.style.height;
     act(() => {
       host
@@ -154,5 +158,87 @@ describe('5E.1-06 / 5E.2-05: Default-collapsed resizable CC drawer', () => {
         ?.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }));
     });
     expect(drawer.style.height).not.toBe(beforeHeight);
+  });
+
+  it('normalizes legacy .text segments for search, display, selection, and valid SRT/VTT export', () => {
+    const legacyDoc = {
+      id: 'captions-default',
+      language: 'fa',
+      direction: 'auto' as const,
+      speakers: [],
+      words: {},
+      segments: [
+        {
+          id: 'cue-legacy-1',
+          startUs: 500_000,
+          endUs: 2_500_000,
+          wordIds: [],
+          text: 'سلام دنیا — JOY',
+        },
+        {
+          id: 'cue-legacy-2',
+          startUs: 3_000_000,
+          endUs: 5_000_000,
+          wordIds: [],
+          text: 'English fallback cue',
+        },
+      ],
+    } as unknown as CaptionDocumentV1;
+
+    const exported: Array<{ readonly format: 'srt' | 'vtt'; readonly content: string }> = [];
+    const onSelect = vi.fn();
+
+    host = document.createElement('div');
+    document.body.appendChild(host);
+    root = createRoot(host);
+    act(() => {
+      root?.render(
+        <TimelineCaptionsDrawer
+          open
+          onClose={vi.fn()}
+          document={legacyDoc}
+          playheadUs={0}
+          language="fa"
+          onLanguageChange={vi.fn()}
+          asrModel="whisper-small"
+          onAsrModelChange={vi.fn()}
+          onSelectSegment={onSelect}
+          onAddCue={vi.fn()}
+          onUpdateCue={vi.fn()}
+          onDeleteCue={vi.fn()}
+          onExportSubtitles={(format, content) => exported.push({ format, content })}
+        />,
+      );
+    });
+
+    const drawer = host.querySelector<HTMLElement>('[data-testid="timeline-cc-drawer"]')!;
+    expect(drawer.getAttribute('data-visible-cue-count')).toBe('2');
+
+    // Uncontrolled cue selection highlights row & emits startUs
+    act(() => {
+      host?.querySelector<HTMLElement>('[data-cue-id="cue-legacy-1"]')?.click();
+    });
+    expect(onSelect).toHaveBeenCalledWith('cue-legacy-1', 500_000);
+    expect(drawer.getAttribute('data-selected-segment-id')).toBe('cue-legacy-1');
+    expect(host.querySelector('[data-cue-id="cue-legacy-1"]')?.classList.contains('is-selected')).toBe(true);
+
+    // Search filters legacy `.text` cues cleanly
+    const search = host.querySelector<HTMLInputElement>('[aria-label="Search caption cues"]')!;
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+    act(() => {
+      setter.call(search, 'سلام');
+      search.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(drawer.getAttribute('data-visible-cue-count')).toBe('1');
+
+    // SRT export contains real Persian text & valid timestamps
+    act(() => {
+      host?.querySelector<HTMLButtonElement>('[data-testid="cc-export-srt"]')?.click();
+    });
+    expect(exported[0]?.format).toBe('srt');
+    expect(exported[0]?.content).toContain('00:00:00,500 --> 00:00:02,500');
+    expect(exported[0]?.content).toContain('سلام دنیا — JOY');
+    expect(drawer.getAttribute('data-last-export-format')).toBe('srt');
+    expect(drawer.getAttribute('data-last-export-valid')).toBe('true');
   });
 });

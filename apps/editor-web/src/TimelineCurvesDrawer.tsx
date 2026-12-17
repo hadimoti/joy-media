@@ -211,6 +211,8 @@ export function TimelineCurvesDrawer({
       className="timeline-curves-drawer"
       data-testid="timeline-curves-drawer"
       data-drawer-mode={mode}
+      data-object-id={object?.id ?? ''}
+      data-selected-channel={selectedChannel}
       data-active-key-count={activeLane?.keys.length ?? 0}
       aria-label="Properties and Curves drawer"
     >

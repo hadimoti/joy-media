@@ -272,6 +272,8 @@ export function CanvasFormatPopover({
                 key={shape.label}
                 type="button"
                 className="canvas-format-shape"
+                data-testid="canvas-shape-tile"
+                data-shape-label={shape.label}
                 aria-pressed={currentShape?.label === shape.label}
                 title={`${shape.label} · ${shape.width}×${shape.height}`}
                 onClick={() => chooseShape(shape)}
@@ -298,6 +300,8 @@ export function CanvasFormatPopover({
                   key={tier.id}
                   type="button"
                   className="canvas-format-tier-chip"
+                  data-testid="canvas-tier-chip"
+                  data-tier-id={tier.id}
                   aria-pressed={activeShortSide === tier.shortSidePx}
                   title={`${tier.label} · ${target.width}×${target.height}`}
                   onClick={() => {
@@ -327,6 +331,7 @@ export function CanvasFormatPopover({
             <input
               type="number"
               inputMode="numeric"
+              data-testid="canvas-width-input"
               min={2}
               step={2}
               value={widthText}
@@ -338,13 +343,14 @@ export function CanvasFormatPopover({
             <input
               type="number"
               inputMode="numeric"
+              data-testid="canvas-height-input"
               min={2}
               step={2}
               value={heightText}
               onChange={(event) => setHeightText(event.target.value)}
             />
           </label>
-          <button type="submit" className="canvas-format-apply">
+          <button type="submit" className="canvas-format-apply" data-testid="canvas-apply-size">
             Apply size
           </button>
           {sizeError !== undefined && (

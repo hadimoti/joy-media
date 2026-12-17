@@ -172,24 +172,32 @@ describe('CI-3-01..05: Contextual Pause island, geometry placement & shared floa
     });
     expect(transportSpaceSpy).not.toHaveBeenCalled();
 
-    // 4. Escape dismisses composer WITHOUT resuming, cancelling, or losing draft text; reopen restores exact draft!
+    // 4. Escape dismisses composer WITHOUT resuming, cancelling, or losing draft text; reopen button exposes joy-reopen-paused-composer and restores exact draft!
     await act(async () => {
       ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
     });
     expect(container!.querySelector('[data-testid="joy-floating-composer-host"]')).toBeNull();
     expect(onResume).not.toHaveBeenCalled();
 
+    const reopenBtn = container!.querySelector<HTMLButtonElement>(
+      '[data-testid="joy-reopen-paused-composer"]',
+    );
+    expect(reopenBtn).not.toBeNull();
     await act(async () => {
-      container!.querySelector<HTMLButtonElement>('[data-testid="joy-pause-trigger"]')?.click();
+      reopenBtn?.click();
     });
     const reopenedTa = container!.querySelector<HTMLTextAreaElement>(
       '[data-testid="joy-floating-composer-host"] textarea',
     )!;
     expect(reopenedTa.value).toBe('کمی روشن‌تر کن warm grade');
 
-    // 5. Clicking Send-and-Resume triggers onResume with exact steering draft.
+    // 5. Clicking floating Send-and-Resume button triggers onResume with exact steering draft.
+    const sendResumeBtn = container!.querySelector<HTMLButtonElement>(
+      '[data-testid="joy-floating-send-resume"]',
+    );
+    expect(sendResumeBtn).not.toBeNull();
     await act(async () => {
-      container!.querySelector<HTMLButtonElement>('[data-testid="joy-pause-trigger"]')?.click();
+      sendResumeBtn?.click();
     });
     expect(onResume).toHaveBeenCalledWith('کمی روشن‌تر کن warm grade');
   });

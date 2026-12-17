@@ -255,6 +255,7 @@ export function UnifiedSettingsDialog({
         className="unified-settings-dialog"
         data-active-settings-section={activeSection}
         data-settings-entry={resolvedRoute.entry}
+        data-settings-dirty={draftSnap.isDirty ? 'true' : 'false'}
         dir="auto"
       >
         <header className="unified-settings-header">
@@ -560,7 +561,16 @@ export function UnifiedSettingsDialog({
                       tokens
                     </span>
                     <span>
-                      Permission classes: {safetyProjection.permissionClasses.join(', ')}
+                      Permission classes:{' '}
+                      {safetyProjection.permissionClasses
+                        .map((cls) =>
+                          cls
+                            .split(/[-_]+/)
+                            .filter(Boolean)
+                            .map((part) => `${part[0]!.toUpperCase()}${part.slice(1)}`)
+                            .join(' '),
+                        )
+                        .join(', ')}
                     </span>
                   </div>
                 </div>
@@ -687,10 +697,20 @@ export function UnifiedSettingsDialog({
               : 'All settings saved'}
           </span>
           <div className="unified-settings-footer-actions">
-            <button type="button" className="button-secondary" onClick={handleCancel}>
+            <button
+              type="button"
+              className="button-secondary"
+              data-testid="unified-settings-cancel"
+              onClick={handleCancel}
+            >
               Cancel
             </button>
-            <button type="button" className="button-primary" onClick={handleSave}>
+            <button
+              type="button"
+              className="button-primary"
+              data-testid="unified-settings-save"
+              onClick={handleSave}
+            >
               Save &amp; Done
             </button>
           </div>

@@ -29,10 +29,15 @@ export interface JoyContextualPauseIslandProps {
   readonly pauseStatus: JoyCodePauseLifecycleState;
   /** Optional click-context tooltip text (e.g. "Clip intro · 00:00:02:00"). */
   readonly contextSummary?: string | undefined;
+  /** Sanitized immutable click-context snapshot JSON for CI-2-01 audit readback. */
+  readonly pauseContextJson?: string | undefined;
   /** Actionable recovery message on rejected resume or `resuming_unknown`. */
   readonly recoveryNotice?: string | undefined;
   /** True when resuming from pending approval so Resume announces return to approval. */
   readonly hasPendingApproval?: boolean | undefined;
+  /** Controlled dismissed state shared across badge-island and stationary-turn hosts (`CI-3-03`). */
+  readonly dismissed?: boolean | undefined;
+  readonly onDismissChange?: ((dismissed: boolean) => void) | undefined;
   /** Visual presentation: badge-adjacent floating island vs stationary live-turn control. */
   readonly presentation?: 'badge-island' | 'stationary-turn' | undefined;
   /** Badge anchor geometry in its own document coordinate space. */
@@ -142,8 +147,11 @@ function ContextInfoGlyph() {
 export function JoyContextualPauseIsland({
   pauseStatus,
   contextSummary,
+  pauseContextJson,
   recoveryNotice,
   hasPendingApproval = false,
+  dismissed: controlledDismissed,
+  onDismissChange,
   presentation = 'badge-island',
   badgeBox,
   parentFallbackBox,
@@ -161,7 +169,12 @@ export function JoyContextualPauseIsland({
   onOpenAttach,
 }: JoyContextualPauseIslandProps) {
   const [draft, setDraft] = useState<string>(() => draftStore.getDraft(draftScopeKey).text);
-  const [dismissed, setDismissed] = useState(false);
+  const [uncontrolledDismissed, setUncontrolledDismissed] = useState(false);
+  const dismissed = controlledDismissed ?? uncontrolledDismissed;
+  const setDismissed = (next: boolean) => {
+    setUncontrolledDismissed(next);
+    onDismissChange?.(next);
+  };
   const [isTyping, setIsTyping] = useState(false);
   const [frozenRegion, setFrozenRegion] = useState<FloatingComposerRegion | undefined>(undefined);
 
@@ -172,24 +185,52 @@ export function JoyContextualPauseIsland({
   // Sync draft cleanly when project/session scope changes (never leak across projects).
   useEffect(() => {
     setDraft(draftStore.getDraft(draftScopeKey).text);
-    setDismissed(false);
+    setUncontrolledDismissed(false);
   }, [draftStore, draftScopeKey]);
+
+  // Keep draft synchronized with shared draftStore when reopening after Escape dismissal.
+  useEffect(() => {
+    if (!dismissed) {
+      const stored = draftStore.getDraft(draftScopeKey).text;
+      if (stored !== draft) {
+        setDraft(stored);
+      }
+    }
+  }, [dismissed, draft, draftScopeKey, draftStore]);
 
   // Open composer & move focus ONLY when authoritative host transitions into `paused`.
   useEffect(() => {
     const prev = prevStatusRef.current;
     prevStatusRef.current = pauseStatus;
     if (pauseStatus === 'paused' && prev !== 'paused') {
-      setDismissed(false);
+      setUncontrolledDismissed(false);
+      onDismissChange?.(false);
       queueMicrotask(() => {
         floatingTextareaRef.current?.focus({ preventScroll: true });
       });
     }
-  }, [pauseStatus]);
+  }, [onDismissChange, pauseStatus]);
 
   const showFloatingShell =
     (pauseStatus === 'paused' || pauseStatus === 'resuming' || pauseStatus === 'resuming_unknown') &&
     !dismissed;
+
+  // Escape always dismisses an open floating composer cleanly without resuming, cancelling, or losing draft text (`CI-3-03`).
+  useEffect(() => {
+    if (!showFloatingShell || typeof document === 'undefined') return undefined;
+    const onDocKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      setUncontrolledDismissed(true);
+      onDismissChange?.(true);
+      setIsTyping(false);
+      queueMicrotask(() => {
+        triggerBtnRef.current?.focus({ preventScroll: true });
+      });
+    };
+    document.addEventListener('keydown', onDocKeyDown);
+    return () => document.removeEventListener('keydown', onDocKeyDown);
+  }, [onDismissChange, showFloatingShell]);
 
   const effectiveViewport: ViewportBounds = viewport ?? {
     width: typeof window !== 'undefined' ? window.innerWidth : 1280,
@@ -291,6 +332,7 @@ export function JoyContextualPauseIsland({
       data-testid="joy-contextual-pause-island"
       data-pause-status={pauseStatus}
       data-composer-dismissed={dismissed ? 'true' : 'false'}
+      data-pause-context-json={pauseContextJson}
     >
       <div
         className="joy-pause-action-island"
@@ -301,7 +343,8 @@ export function JoyContextualPauseIsland({
           ref={triggerBtnRef}
           type="button"
           className="joy-pause-icon-btn"
-          data-testid="joy-pause-trigger"
+          data-testid={isPaused && dismissed ? 'joy-reopen-paused-composer' : 'joy-pause-trigger'}
+          data-joy-pause-control="true"
           data-pause-action={
             isRunning
               ? 'pause'
@@ -350,6 +393,7 @@ export function JoyContextualPauseIsland({
           data-placement-dir={placement.arrangementDir}
           data-placement-vertical={placement.vertical}
           data-anchor-source={placement.anchorSource}
+          data-pause-context-json={pauseContextJson}
           style={
             presentation === 'badge-island'
               ? {
@@ -395,6 +439,7 @@ export function JoyContextualPauseIsland({
               isRunning={isResuming}
               disabled={isResuming || isResumingUnknown}
               sendDisabled={isResuming || isResumingUnknown}
+              submitButtonTestId="joy-floating-send-resume"
               placeholder="Steer Joy Code or resume…"
               textareaAriaLabel="Steer paused Joy Code run"
               sendAriaLabel={

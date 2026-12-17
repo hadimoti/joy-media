@@ -8268,6 +8268,8 @@ export function AgentPanel({
           data-agent-phase={liveAgentPhase}
           data-agent-execution-mode={settings.executionMode}
           data-project-revision={session.projectRevisionId}
+          data-editor-playhead-us={String(playheadUs)}
+          data-editor-selected-clips={selectedClipIds.join(',')}
           data-active-agent-id={
             activeConnectionRoute?.connectionId ??
             joyAgentEngineClient?.getStatus()?.providerId ??
@@ -9196,10 +9198,13 @@ export function AgentPanel({
                     <JoyContextualPauseIsland
                       pauseStatus={effectiveContextualPause.pauseStatus}
                       contextSummary={effectiveContextualPause.contextSummary}
+                      pauseContextJson={effectiveContextualPause.pauseContextJson}
                       recoveryNotice={effectiveContextualPause.recoveryNotice}
                       hasPendingApproval={
                         effectiveContextualPause.hasPendingApproval ?? hasApprovalCards
                       }
+                      dismissed={effectiveContextualPause.dismissed}
+                      onDismissChange={effectiveContextualPause.onDismissChange}
                       presentation="stationary-turn"
                       draftStore={effectiveContextualPause.draftStore}
                       draftScopeKey={effectiveContextualPause.draftScopeKey}

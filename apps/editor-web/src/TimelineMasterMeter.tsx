@@ -446,12 +446,53 @@ export function TimelineMasterMeter({
   }, []);
 
   useEffect(() => {
+    // Zero-cost pull-only readout for live 5D-01/5D-02/5D-04 qualification (zero per-frame overhead).
+    const readoutFn = () => {
+      const state = ballisticsRef.current;
+      return {
+        barDbLeft: state.barDbLeft,
+        barDbRight: state.barDbRight,
+        holdDbLeft: state.holdDbLeft,
+        holdDbRight: state.holdDbRight,
+        latchedOverloadLeft: state.latchedOverloadLeft,
+        latchedOverloadRight: state.latchedOverloadRight,
+        nearFullScaleLeft: state.nearFullScaleLeft,
+        nearFullScaleRight: state.nearFullScaleRight,
+        status: state.status,
+        atRest: state.atRest,
+        rafActive: rafIdRef.current !== null,
+        paintCount: paintCountRef.current,
+        lastReadoutText: lastReadoutTextRef.current,
+        measurementMethod: 'sample-peak' as const,
+        claimsLufs: false as const,
+        claimsTruePeak: false as const,
+      };
+    };
+    const wakeFn = () => {
+      const snapshot = readSnapshotRef.current();
+      stepStereoMeterBallisticsInPlace(ballisticsRef.current, snapshot, 0);
+      const now = typeof performance !== 'undefined' ? performance.now() : 0;
+      syncDomFromBallistics(now, true);
+      if (activeRef.current || !ballisticsRef.current.atRest) {
+        ensureRunning();
+      }
+    };
+    if (typeof window !== 'undefined') {
+      const win = window as unknown as Record<string, unknown>;
+      win.__joyMasterMeterReadout = readoutFn;
+      win.__joyMasterMeterWake = wakeFn;
+    }
     return () => {
+      if (typeof window !== 'undefined') {
+        const win = window as unknown as Record<string, unknown>;
+        if (win.__joyMasterMeterReadout === readoutFn) delete win.__joyMasterMeterReadout;
+        if (win.__joyMasterMeterWake === wakeFn) delete win.__joyMasterMeterWake;
+      }
       stopLoop();
       canvasCtxRef.current = null;
       canvasCtxOwnerRef.current = null;
     };
-  }, [stopLoop]);
+  }, [ensureRunning, stopLoop, syncDomFromBallistics]);
 
   const handleResetClick = useCallback(() => {
     onResetOverload();

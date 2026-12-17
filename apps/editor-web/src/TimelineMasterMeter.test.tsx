@@ -276,5 +276,15 @@ describe('TimelineMasterMeter (5D-03 / 5D-04)', () => {
     );
     expect(snapSpy).toHaveBeenCalledTimes(1);
     expect(rafQueue).toHaveLength(0);
+    const readoutFn = (window as unknown as Record<string, unknown>).__joyMasterMeterReadout as
+      | (() => { measurementMethod: string; claimsLufs: boolean; claimsTruePeak: boolean; lastReadoutText: string })
+      | undefined;
+    expect(typeof readoutFn).toBe('function');
+    expect(readoutFn?.()).toMatchObject({
+      measurementMethod: 'sample-peak',
+      claimsLufs: false,
+      claimsTruePeak: false,
+      lastReadoutText: '−∞',
+    });
   });
 });
