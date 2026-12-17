@@ -13559,12 +13559,16 @@ function EditorWorkspace({
         isSingleVideoClipSelected(context.timelineProject, state.selectedIds);
       return withFeatureHub(
         <EffectsPanel
+          unified
           project={visualProject}
           objectId={objectId}
           canApplyEffects={canApplyEffects}
+          onOpenInspectorEffect={() => context.activatePanel('inspector')}
           {...(treatmentTarget === undefined
             ? {}
             : {
+                onCreateAdjustmentLayer: () =>
+                  context.addTreatmentLayer('adjust', treatmentTarget.clip!.id),
                 onCreateEffectLayer: () =>
                   context.addTreatmentLayer('effect', treatmentTarget.clip!.id),
               })}
@@ -13581,6 +13585,8 @@ function EditorWorkspace({
     if (effectivePanelId === 'transitions') {
       return withFeatureHub(
         <TransitionsPanel
+          delegateInspectorEditing
+          onOpenTransitionInspector={() => context.activatePanel('inspector')}
           project={visualProject}
           timelineProject={context.timelineProject}
           selectedClipIds={state.selectedIds}
@@ -13852,6 +13858,7 @@ function EditorWorkspace({
           onProjectChange={context.replaceVisualProject}
           onProjectRevision={context.bumpProjectRevision}
           onImportProjectFont={context.importProjectFont}
+          onRequestInspectorEdit={() => context.activatePanel('inspector')}
         />,
       );
     const cancelDroppedImport = () => {

@@ -426,6 +426,8 @@ import { JoyAttachmentChips } from './joy-agent/ui/JoyAttachmentChips.js';
 import { JoyCodeHeader } from './joy-agent/ui/JoyCodeHeader.js';
 import { JoyCodeHistoryPopover } from './joy-agent/ui/JoyCodeHistoryPopover.js';
 import { JoyComposer } from './joy-agent/ui/JoyComposer.js';
+import { JoyContextualPauseIsland } from './joy-agent/ui/JoyContextualPauseIsland.js';
+import type { AgentPresenceContextualPauseBinding } from './AgentPresenceOverlay.js';
 import { JoyReceiptCard } from './joy-agent/ui/JoyReceiptCard.js';
 import {
   JoySlashMenu,
@@ -1089,6 +1091,7 @@ export function AgentPanel({
   createStockAdapter,
   onSeek,
   composerDraftStore,
+  contextualPause,
 }: {
   readonly project: SpikeProject;
   readonly selectedClipIds: readonly string[];
@@ -1166,6 +1169,8 @@ export function AgentPanel({
   readonly onSeek?: (timeUs: number) => void;
   /** Optional shared composer draft/caret/bidi store across dock & floating hosts (`6C-02`). */
   readonly composerDraftStore?: JoyComposerDraftStore;
+  /** Optional authoritative host contextual-pause binding for stationary live-turn Pause (`CI-3-01`). */
+  readonly contextualPause?: AgentPresenceContextualPauseBinding;
 }) {
   const createQcCompositionPorts = () => {
     const captures = new Set<IsolatedCompositionCapture>();
@@ -9053,38 +9058,59 @@ export function AgentPanel({
                   ? activityStatus
                   : undefined;
               return (
-                <InlinePublicAssistantTurn
-                  turn={{
-                    id: `live-${activeRunId ?? 'turn'}`,
-                    role: 'assistant',
-                    isLive: true,
-                    workingElapsedSeconds: liveElapsedSeconds,
-                    ...(liveToolParts.length > 0 ? { completedTools: liveToolParts } : {}),
-                    ...(activeToolLabel !== undefined
-                      ? {
-                          activeTool: {
-                            id: `active-${activeRunId ?? 'step'}`,
-                            label: activeToolLabel,
-                            status: 'running' as const,
-                          },
-                        }
-                      : {}),
-                    ...(livePreviewText !== undefined ? { text: livePreviewText } : {}),
-                  }}
-                  isLast
-                  expandedKeys={livePublicPartsExpanded}
-                  onToggleKey={(key) =>
-                    setLivePublicPartsExpanded((prev) => ({ ...prev, [key]: !prev[key] }))
-                  }
-                  statusAttributes={{
-                    'data-project-id': project.id,
-                    'data-run-id': presenceState.runId ?? activeRunId ?? '',
-                    'data-seq': String(presenceState.seq),
-                    'data-target-surface': presenceState.targetSurface ?? 'composer',
-                    'data-operation-kind': presenceState.operationKind ?? '',
-                    'data-can-stop': String(liveAgentBusy && activeRunId !== undefined),
-                  }}
-                />
+                <>
+                  <InlinePublicAssistantTurn
+                    turn={{
+                      id: `live-${activeRunId ?? 'turn'}`,
+                      role: 'assistant',
+                      isLive: true,
+                      workingElapsedSeconds: liveElapsedSeconds,
+                      ...(liveToolParts.length > 0 ? { completedTools: liveToolParts } : {}),
+                      ...(activeToolLabel !== undefined
+                        ? {
+                            activeTool: {
+                              id: `active-${activeRunId ?? 'step'}`,
+                              label: activeToolLabel,
+                              status: 'running' as const,
+                            },
+                          }
+                        : {}),
+                      ...(livePreviewText !== undefined ? { text: livePreviewText } : {}),
+                    }}
+                    isLast
+                    expandedKeys={livePublicPartsExpanded}
+                    onToggleKey={(key) =>
+                      setLivePublicPartsExpanded((prev) => ({ ...prev, [key]: !prev[key] }))
+                    }
+                    statusAttributes={{
+                      'data-project-id': project.id,
+                      'data-run-id': presenceState.runId ?? activeRunId ?? '',
+                      'data-seq': String(presenceState.seq),
+                      'data-target-surface': presenceState.targetSurface ?? 'composer',
+                      'data-operation-kind': presenceState.operationKind ?? '',
+                      'data-can-stop': String(liveAgentBusy && activeRunId !== undefined),
+                    }}
+                  />
+                  {contextualPause !== undefined && (
+                    <JoyContextualPauseIsland
+                      pauseStatus={contextualPause.pauseStatus}
+                      contextSummary={contextualPause.contextSummary}
+                      recoveryNotice={contextualPause.recoveryNotice}
+                      hasPendingApproval={contextualPause.hasPendingApproval ?? hasApprovalCards}
+                      presentation="stationary-turn"
+                      draftStore={contextualPause.draftStore}
+                      draftScopeKey={contextualPause.draftScopeKey}
+                      providerId={contextualPause.providerId}
+                      modelLabel={contextualPause.modelLabel}
+                      reasoningEffort={contextualPause.reasoningEffort}
+                      onRequestPause={contextualPause.onRequestPause}
+                      onResume={contextualPause.onResume}
+                      onReconcileUnknown={contextualPause.onReconcileUnknown}
+                      onOpenModelPicker={contextualPause.onOpenModelPicker}
+                      onOpenAttach={contextualPause.onOpenAttach}
+                    />
+                  )}
+                </>
               );
             })()}
           </div>

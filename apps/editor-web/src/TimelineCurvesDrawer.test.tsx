@@ -86,6 +86,38 @@ describe('5E.1-05 / 5E.2-04: Default-collapsed Properties & Curves drawer', () =
       );
     });
     expect(host.innerHTML).toBe('');
+
+    // When opened without a selected VisualObject (e.g. clicking Curves toggle before selecting a layer),
+    // drawer MUST still mount with its header, Close button, and clean empty-selection guidance.
+    act(() => {
+      root?.render(
+        <TimelineCurvesDrawer
+          open
+          mode="dopesheet"
+          onModeChange={vi.fn()}
+          onClose={vi.fn()}
+          object={undefined}
+          selectedChannel="x"
+          onSelectedChannelChange={vi.fn()}
+          durationUs={10_000_000}
+          playheadUs={0}
+          frameUs={33_333}
+          pixelsPerSecond={100}
+          laneWidthPx={800}
+          scrollLeft={0}
+          viewportWidthPx={800}
+          showAnimatedOnly={false}
+          onShowAnimatedOnlyChange={vi.fn()}
+          onSeek={vi.fn()}
+          onDispatch={vi.fn()}
+        />,
+      );
+    });
+    expect(host.querySelector('[data-testid="timeline-curves-drawer"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="curves-empty-selection"]')).not.toBeNull();
+    expect(
+      host.querySelector<HTMLButtonElement>('[data-testid="curves-add-keyframe"]')?.disabled,
+    ).toBe(true);
   });
 
   it('offers real Add Keyframe in no-key state, mounts shared-viewport GraphEditor for V2 curves, and blocks expression-owned channels without misleading graph', () => {

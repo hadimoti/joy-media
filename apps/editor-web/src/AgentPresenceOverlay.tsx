@@ -33,8 +33,29 @@ import {
   type WiggleTransform,
 } from './agent-presence-flight.js';
 import { JoyMovingLogoMark } from './JoyCodeProcessingIcon.js';
+import type { JoyCodePauseLifecycleState } from '@joy-media/joy-agent-engine';
+import type { AgentReasoningEffort } from '@joy-media/provider-sdk';
 import type { JoyAgentRunTargetSurface } from './joy-agent/run-events.js';
+import type { JoyComposerDraftStore } from './joy-agent/ui/composer-draft-store.js';
+import { JoyContextualPauseIsland } from './joy-agent/ui/JoyContextualPauseIsland.js';
 import './AgentPresenceOverlay.css';
+
+export interface AgentPresenceContextualPauseBinding {
+  readonly pauseStatus: JoyCodePauseLifecycleState;
+  readonly contextSummary?: string | undefined;
+  readonly recoveryNotice?: string | undefined;
+  readonly hasPendingApproval?: boolean | undefined;
+  readonly draftStore: JoyComposerDraftStore;
+  readonly draftScopeKey: string;
+  readonly providerId?: string | null | undefined;
+  readonly modelLabel?: string | null | undefined;
+  readonly reasoningEffort?: AgentReasoningEffort | undefined;
+  readonly onRequestPause: () => void;
+  readonly onResume: (steeringDraft: string) => void;
+  readonly onReconcileUnknown?: (() => void) | undefined;
+  readonly onOpenModelPicker?: (() => void) | undefined;
+  readonly onOpenAttach?: (() => void) | undefined;
+}
 
 export interface AgentPresenceOverlayProps {
   readonly resolveTimeline?: (
@@ -46,6 +67,8 @@ export interface AgentPresenceOverlayProps {
   readonly onRevealSurface?: (surface: JoyAgentRunTargetSurface, target?: JoyAgentTarget) => void;
   /** 6E-04: Explicit CI contextual pause holds the working anchor without running terminal return. */
   readonly ciPaused?: boolean;
+  /** CI-3-01: Authoritative host contextual-pause binding (never a cosmetic renderer flag). */
+  readonly contextualPause?: AgentPresenceContextualPauseBinding | undefined;
 }
 
 interface OverlayRenderState {
@@ -97,8 +120,13 @@ export function AgentPresenceOverlay({
   onRevealSurface,
   resolveTimeline,
   subscribeTimeline,
-  ciPaused = false,
+  ciPaused: ciPausedProp = false,
+  contextualPause,
 }: AgentPresenceOverlayProps) {
+  const ciPaused =
+    ciPausedProp ||
+    contextualPause?.pauseStatus === 'paused' ||
+    contextualPause?.pauseStatus === 'pauseRequested';
   const contextStore = useAgentPresenceStore();
   const store = storeProp ?? contextStore;
   const presence = useAgentPresenceSnapshot();
@@ -732,6 +760,35 @@ export function AgentPresenceOverlay({
           <JoyMovingLogoMark />
         </div>
       ) : null}
+      {contextualPause !== undefined && x !== undefined && y !== undefined && (
+        <div
+          style={{
+            position: 'fixed',
+            left: `${Math.round(x + 18)}px`,
+            top: `${Math.round(y - 14)}px`,
+            pointerEvents: 'none',
+          }}
+        >
+          <JoyContextualPauseIsland
+            pauseStatus={contextualPause.pauseStatus}
+            contextSummary={contextualPause.contextSummary}
+            recoveryNotice={contextualPause.recoveryNotice}
+            hasPendingApproval={contextualPause.hasPendingApproval}
+            presentation="badge-island"
+            badgeBox={{ left: x - 14, top: y - 14, width: 28, height: 28 }}
+            draftStore={contextualPause.draftStore}
+            draftScopeKey={contextualPause.draftScopeKey}
+            providerId={contextualPause.providerId}
+            modelLabel={contextualPause.modelLabel}
+            reasoningEffort={contextualPause.reasoningEffort}
+            onRequestPause={contextualPause.onRequestPause}
+            onResume={contextualPause.onResume}
+            onReconcileUnknown={contextualPause.onReconcileUnknown}
+            onOpenModelPicker={contextualPause.onOpenModelPicker}
+            onOpenAttach={contextualPause.onOpenAttach}
+          />
+        </div>
+      )}
     </div>
   );
 }

@@ -118,14 +118,16 @@ export function TimelineCurvesDrawer({
     [object, project],
   );
 
-  if (!open || object === undefined) return null;
+  if (!open) return null;
 
-  const ownerLockReason = visualObjectEditBlockReason(editorContext, project, object.id);
+  const ownerLockReason =
+    object !== undefined ? visualObjectEditBlockReason(editorContext, project, object.id) : undefined;
   const activeLane = lanes.find((lane) => lane.property === selectedChannel);
   const blockedReason = ownerLockReason ?? activeLane?.blockedReason;
   const hasActiveCurve = activeLane !== undefined && activeLane.keys.length > 0;
 
   const handleAddKeyframeAtPlayhead = () => {
+    if (object === undefined) return;
     if (blockedReason !== undefined) {
       setActionError(blockedReason);
       return;
@@ -266,8 +268,12 @@ export function TimelineCurvesDrawer({
             type="button"
             className="timeline-curves-action-btn"
             data-testid="curves-add-keyframe"
-            disabled={blockedReason !== undefined}
-            title={blockedReason ?? `Add ${CHANNEL_LABELS[selectedChannel]} keyframe at playhead`}
+            disabled={object === undefined || blockedReason !== undefined}
+            title={
+              object === undefined
+                ? 'Select an animated layer or clip to add keyframes'
+                : (blockedReason ?? `Add ${CHANNEL_LABELS[selectedChannel]} keyframe at playhead`)
+            }
             onClick={handleAddKeyframeAtPlayhead}
           >
             <KeyframeNoneIcon />
@@ -292,7 +298,11 @@ export function TimelineCurvesDrawer({
       )}
 
       <div className="timeline-curves-body">
-        {mode === 'dopesheet' ? (
+        {object === undefined ? (
+          <p className="timeline-curves-status" role="status" data-testid="curves-empty-selection">
+            Select an animated layer or clip to edit curves and keyframes.
+          </p>
+        ) : mode === 'dopesheet' ? (
           <TimelinePropertyLanes
             object={object}
             project={project}

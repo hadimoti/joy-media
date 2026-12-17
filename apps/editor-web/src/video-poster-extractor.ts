@@ -4,6 +4,8 @@ export type VideoPosterResult =
       readonly posterUrl: string;
       readonly width: number;
       readonly height: number;
+      /** True when posterUrl was allocated via URL.createObjectURL and must be revoked on eviction. */
+      readonly ownedObjectUrl?: boolean;
     }
   | {
       readonly status: 'error';
@@ -16,13 +18,13 @@ export type VideoPosterResult =
 export interface VideoPosterExtractorOptions {
   /** Maximum concurrent video elements decoding posters (default 1 to stay within the 2-decoder budget alongside Monitor). */
   readonly maxConcurrent?: number;
-  /** Maximum cached poster data URLs retained in memory (default 128). */
+  /** Maximum cached poster URLs retained in memory (default 128). */
   readonly maxCacheEntries?: number;
-  /** Maximum poster width in CSS pixels (default 320). */
+  /** Maximum poster width in CSS pixels (default 240). */
   readonly maxWidth?: number;
-  /** Maximum poster height in CSS pixels (default 180). */
+  /** Maximum poster height in CSS pixels (default 135). */
   readonly maxHeight?: number;
-  /** Per-video decode timeout in ms (default 4000). */
+  /** Per-video decode timeout in ms (default 5000). */
   readonly timeoutMs?: number;
   /** Injectable decoder hook for deterministic unit tests. */
   readonly decodePoster?: (
@@ -30,6 +32,8 @@ export interface VideoPosterExtractorOptions {
     signal: AbortSignal,
     limits: { readonly maxWidth: number; readonly maxHeight: number; readonly timeoutMs: number },
   ) => Promise<VideoPosterResult>;
+  /** Injectable object URL revoker for deterministic leak/eviction tests. */
+  readonly revokeObjectUrl?: (url: string) => void;
 }
 
 export interface VideoPosterExtractorStats {
@@ -38,6 +42,7 @@ export interface VideoPosterExtractorStats {
   readonly queuedCount: number;
   readonly cacheSize: number;
   readonly completedCount: number;
+  readonly ownedObjectUrlCount: number;
 }
 
 export interface VideoPosterExtractor {
@@ -46,6 +51,19 @@ export interface VideoPosterExtractor {
   evict(url: string): void;
   clear(): void;
   stats(): VideoPosterExtractorStats;
+}
+
+interface IdleCallbackWindow {
+  requestIdleCallback?: (
+    cb: (deadline: { readonly didTimeout: boolean; timeRemaining(): number }) => void,
+    options?: { readonly timeout?: number },
+  ) => number;
+  cancelIdleCallback?: (id: number) => void;
+}
+
+interface VideoFrameCallbackHost {
+  requestVideoFrameCallback?: (cb: () => void) => number;
+  cancelVideoFrameCallback?: (id: number) => void;
 }
 
 /**
@@ -63,6 +81,80 @@ export function canExtractVideoPosterInEnvironment(): boolean {
   }
 }
 
+/**
+ * Selects a non-zero poster timestamp so H.264/fade-in clips do not capture a pure black `t=0` frame.
+ * - Attempt 0: `min(0.25s, duration * 0.1)` when `duration > 0.05s`, else `0`.
+ * - Attempt 1 (retry when attempt 0 was nearly black): `min(1.0s, duration * 0.25)` when `duration > 0.5s`, else `0`.
+ */
+export function choosePosterSeekTimeSec(durationSec: number, attempt: 0 | 1 = 0): number {
+  if (!Number.isFinite(durationSec) || durationSec <= 0.05) return 0;
+  if (attempt === 1) {
+    if (durationSec <= 0.5) return 0;
+    return Number(Math.min(1.0, durationSec * 0.25).toFixed(3));
+  }
+  return Number(Math.min(0.25, durationSec * 0.1).toFixed(3));
+}
+
+/**
+ * Fast bounded pixel-luminance check (<0.05ms, samples <=64 pixels) to detect pure-black
+ * or unpresented `t=0` frames without rejecting moody dark footage.
+ */
+export function isPosterFrameNearlyBlack(rgba: Uint8ClampedArray): boolean {
+  const pixelCount = Math.floor(rgba.length / 4);
+  if (pixelCount <= 0) return true;
+  const stride = Math.max(1, Math.floor(pixelCount / 64));
+  let sampled = 0;
+  let lumaSum = 0;
+  let maxLuma = 0;
+  for (let p = 0; p < pixelCount; p += stride) {
+    const offset = p * 4;
+    const r = rgba[offset] ?? 0;
+    const g = rgba[offset + 1] ?? 0;
+    const b = rgba[offset + 2] ?? 0;
+    const luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    lumaSum += luma;
+    if (luma > maxLuma) maxLuma = luma;
+    sampled += 1;
+  }
+  if (sampled === 0) return true;
+  const meanLuma = lumaSum / sampled;
+  return meanLuma < 8 && maxLuma < 18;
+}
+
+/**
+ * Schedules a non-urgent poster step off the critical render path via `requestIdleCallback`
+ * (with a bounded `setTimeout` fallback) and returns an idempotent cancel handle.
+ */
+export function scheduleIdlePosterStep(fn: () => void, timeoutMs = 140): () => void {
+  let cancelled = false;
+  const run = () => {
+    if (cancelled) return;
+    cancelled = true;
+    fn();
+  };
+  const win = typeof window !== 'undefined' ? (window as unknown as IdleCallbackWindow) : undefined;
+  if (win && typeof win.requestIdleCallback === 'function') {
+    const idleId = win.requestIdleCallback(() => run(), { timeout: timeoutMs });
+    return () => {
+      if (cancelled) return;
+      cancelled = true;
+      if (typeof win.cancelIdleCallback === 'function') {
+        try {
+          win.cancelIdleCallback(idleId);
+        } catch {
+          // Ignore invalid handle errors during teardown.
+        }
+      }
+    };
+  }
+  const timerId = setTimeout(run, Math.min(32, timeoutMs));
+  return () => {
+    if (cancelled) return;
+    cancelled = true;
+    clearTimeout(timerId);
+  };
+}
+
 function fitDimensions(
   naturalWidth: number,
   naturalHeight: number,
@@ -78,33 +170,161 @@ function fitDimensions(
   };
 }
 
-function defaultDecodeVideoPoster(
-  url: string,
-  signal: AbortSignal,
-  limits: { readonly maxWidth: number; readonly maxHeight: number; readonly timeoutMs: number },
-): Promise<VideoPosterResult> {
-  if (signal.aborted) return Promise.resolve({ status: 'aborted' });
-  if (typeof document === 'undefined') {
-    return Promise.resolve({ status: 'error', reason: 'Document unavailable for poster decode' });
-  }
+function yieldMacrotask(signal: AbortSignal): Promise<boolean> {
+  if (signal.aborted) return Promise.resolve(false);
+  return new Promise<boolean>((resolve) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve(false);
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve(!signal.aborted);
+    }, 0);
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+}
 
-  return new Promise<VideoPosterResult>((resolve) => {
-    const video = document.createElement('video');
-    video.muted = true;
-    video.playsInline = true;
-    video.preload = 'metadata';
-
-    let settled = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-
-    const releaseVideo = () => {
-      if (timer !== undefined) {
-        clearTimeout(timer);
-        timer = undefined;
+function waitForPresentedVideoFrame(video: HTMLVideoElement, signal: AbortSignal): Promise<boolean> {
+  if (signal.aborted) return Promise.resolve(false);
+  const rvfcVideo = video as unknown as VideoFrameCallbackHost;
+  const requestFrame = rvfcVideo.requestVideoFrameCallback;
+  const cancelFrame = rvfcVideo.cancelVideoFrameCallback;
+  if (typeof requestFrame === 'function') {
+    return new Promise<boolean>((resolve) => {
+      let done = false;
+      let frameId: number | undefined;
+      const finish = (ok: boolean) => {
+        if (done) return;
+        done = true;
+        clearTimeout(safetyTimer);
+        signal.removeEventListener('abort', onAbort);
+        if (frameId !== undefined && typeof cancelFrame === 'function') {
+          try {
+            cancelFrame.call(video, frameId);
+          } catch {
+            // Ignore already-fired callback handle.
+          }
+        }
+        resolve(ok);
+      };
+      const onAbort = () => finish(false);
+      // Bounded fallback: paused seeks sometimes do not fire rVFC in headless/backgrounded tabs.
+      const safetyTimer = setTimeout(() => finish(!signal.aborted), 180);
+      signal.addEventListener('abort', onAbort, { once: true });
+      try {
+        frameId = requestFrame.call(video, () => finish(!signal.aborted));
+      } catch {
+        finish(!signal.aborted);
       }
-      video.removeEventListener('loadeddata', onLoadedData);
+    });
+  }
+  return yieldMacrotask(signal);
+}
+
+function waitForVideoEvent(
+  video: HTMLVideoElement,
+  eventName: 'loadedmetadata' | 'loadeddata' | 'seeked',
+  signal: AbortSignal,
+  timeoutMs: number,
+): Promise<'ok' | 'error' | 'aborted' | 'timeout'> {
+  if (signal.aborted) return Promise.resolve('aborted');
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (outcome: 'ok' | 'error' | 'aborted' | 'timeout') => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      video.removeEventListener(eventName, onTarget);
       video.removeEventListener('error', onError);
       signal.removeEventListener('abort', onAbort);
+      resolve(outcome);
+    };
+    const onTarget = () => finish('ok');
+    const onError = () => finish('error');
+    const onAbort = () => finish('aborted');
+    const timer = setTimeout(() => finish('timeout'), timeoutMs);
+    video.addEventListener(eventName, onTarget, { once: true });
+    video.addEventListener('error', onError, { once: true });
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+async function rasterizeVideoFrame(
+  video: HTMLVideoElement,
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  signal: AbortSignal,
+): Promise<boolean> {
+  if (signal.aborted) return false;
+  if (typeof createImageBitmap === 'function') {
+    try {
+      const bitmap = await createImageBitmap(video, {
+        resizeWidth: width,
+        resizeHeight: height,
+        resizeQuality: 'medium',
+      });
+      try {
+        if (signal.aborted) return false;
+        ctx.clearRect(0, 0, width, height);
+        ctx.drawImage(bitmap, 0, 0, width, height);
+        return true;
+      } finally {
+        bitmap.close();
+      }
+    } catch {
+      // Fallback to direct 2D canvas draw when createImageBitmap rejects on a given surface.
+    }
+  }
+  if (signal.aborted) return false;
+  ctx.clearRect(0, 0, width, height);
+  ctx.drawImage(video, 0, 0, width, height);
+  return true;
+}
+
+function encodeCanvasPosterAsync(
+  canvas: HTMLCanvasElement,
+  signal: AbortSignal,
+): Promise<{ readonly posterUrl: string; readonly ownedObjectUrl: boolean } | null> {
+  if (signal.aborted) return Promise.resolve(null);
+  if (typeof canvas.toBlob === 'function' && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+    return new Promise((resolve) => {
+      try {
+        canvas.toBlob(
+          (blob) => {
+            if (!blob || signal.aborted) {
+              resolve(null);
+              return;
+            }
+            try {
+              const objectUrl = URL.createObjectURL(blob);
+              resolve({ posterUrl: objectUrl, ownedObjectUrl: true });
+            } catch {
+              resolve(null);
+            }
+          },
+          'image/jpeg',
+          0.78,
+        );
+      } catch {
+        resolve(null);
+      }
+    });
+  }
+  try {
+    return Promise.resolve({
+      posterUrl: canvas.toDataURL('image/jpeg', 0.78),
+      ownedObjectUrl: false,
+    });
+  } catch {
+    return Promise.resolve(null);
+  }
+}
+
+async function teardownVideoInSeparateTask(video: HTMLVideoElement): Promise<void> {
+  await new Promise<void>((resolve) => {
+    setTimeout(() => {
       try {
         video.pause();
         video.removeAttribute('src');
@@ -112,70 +332,153 @@ function defaultDecodeVideoPoster(
       } catch {
         // Ignore teardown errors on detached elements.
       }
-    };
+      resolve();
+    }, 0);
+  });
+}
 
-    const finish = (result: VideoPosterResult) => {
-      if (settled) return;
-      settled = true;
-      releaseVideo();
-      resolve(result);
-    };
+async function defaultDecodeVideoPoster(
+  url: string,
+  signal: AbortSignal,
+  limits: { readonly maxWidth: number; readonly maxHeight: number; readonly timeoutMs: number },
+): Promise<VideoPosterResult> {
+  if (signal.aborted) return { status: 'aborted' };
+  if (typeof document === 'undefined') {
+    return { status: 'error', reason: 'Document unavailable for poster decode' };
+  }
 
-    const onLoadedData = () => {
-      try {
-        const dims = fitDimensions(
-          video.videoWidth,
-          video.videoHeight,
-          limits.maxWidth,
-          limits.maxHeight,
-        );
-        const canvas = document.createElement('canvas');
-        canvas.width = dims.width;
-        canvas.height = dims.height;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) {
-          finish({ status: 'error', reason: 'Canvas 2D context unavailable' });
-          return;
-        }
-        ctx.drawImage(video, 0, 0, dims.width, dims.height);
-        const posterUrl = canvas.toDataURL('image/jpeg', 0.82);
-        finish({
-          status: 'ready',
-          posterUrl,
-          width: dims.width,
-          height: dims.height,
-        });
-      } catch (error) {
-        finish({
-          status: 'error',
-          reason: error instanceof Error ? error.message : 'Poster draw failed',
-        });
-      }
-    };
-
-    const onError = () => {
-      finish({ status: 'error', reason: 'Video metadata/frame load failed' });
-    };
-
+  // Defer decode off cold-open initial paint so renderer main thread stays < 150ms (0A-04).
+  const idleOk = await new Promise<boolean>((resolve) => {
+    const cancelIdle = scheduleIdlePosterStep(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve(!signal.aborted);
+    }, 140);
     const onAbort = () => {
-      finish({ status: 'aborted' });
+      cancelIdle();
+      resolve(false);
     };
-
-    video.addEventListener('loadeddata', onLoadedData, { once: true });
-    video.addEventListener('error', onError, { once: true });
     signal.addEventListener('abort', onAbort, { once: true });
+  });
+  if (!idleOk || signal.aborted) return { status: 'aborted' };
 
-    timer = setTimeout(() => {
-      finish({ status: 'error', reason: 'Poster decode timed out' });
-    }, limits.timeoutMs);
+  const video = document.createElement('video');
+  video.muted = true;
+  video.playsInline = true;
+  video.preload = 'metadata';
 
+  try {
+    const metadataPromise = waitForVideoEvent(video, 'loadedmetadata', signal, limits.timeoutMs);
     video.src = url;
     try {
       video.load();
     } catch {
       // Some environments begin loading on src assignment alone.
     }
-  });
+
+    const metaOutcome = await metadataPromise;
+    if (metaOutcome === 'aborted' || signal.aborted) return { status: 'aborted' };
+    if (metaOutcome !== 'ok') {
+      return {
+        status: 'error',
+        reason: metaOutcome === 'timeout' ? 'Poster metadata timed out' : 'Video metadata load failed',
+      };
+    }
+
+    const firstSeekSec = choosePosterSeekTimeSec(video.duration, 0);
+    if (firstSeekSec > 0) {
+      const seekPromise = waitForVideoEvent(video, 'seeked', signal, Math.min(2500, limits.timeoutMs));
+      try {
+        video.currentTime = firstSeekSec;
+      } catch {
+        // If seeking fails before data arrives, fall through to loadeddata wait.
+      }
+      const seekOutcome = await seekPromise;
+      if (seekOutcome === 'aborted' || signal.aborted) return { status: 'aborted' };
+      if (seekOutcome === 'error') return { status: 'error', reason: 'Video seek failed' };
+    } else if (video.readyState < 2) {
+      const dataOutcome = await waitForVideoEvent(video, 'loadeddata', signal, Math.min(2500, limits.timeoutMs));
+      if (dataOutcome === 'aborted' || signal.aborted) return { status: 'aborted' };
+      if (dataOutcome !== 'ok') {
+        return {
+          status: 'error',
+          reason: dataOutcome === 'timeout' ? 'Poster frame timed out' : 'Video frame load failed',
+        };
+      }
+    }
+
+    if (!(await waitForPresentedVideoFrame(video, signal))) return { status: 'aborted' };
+    if (!(await yieldMacrotask(signal))) return { status: 'aborted' };
+
+    const dims = fitDimensions(video.videoWidth, video.videoHeight, limits.maxWidth, limits.maxHeight);
+    const canvas = document.createElement('canvas');
+    canvas.width = dims.width;
+    canvas.height = dims.height;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) {
+      return { status: 'error', reason: 'Canvas 2D context unavailable' };
+    }
+
+    const drewFirst = await rasterizeVideoFrame(video, ctx, dims.width, dims.height, signal);
+    if (!drewFirst || signal.aborted) return { status: 'aborted' };
+
+    // If the initial poster frame is pure black (fade-from-black), sample once further in.
+    let needsRetry = false;
+    try {
+      const imageData = ctx.getImageData(0, 0, dims.width, dims.height);
+      needsRetry = isPosterFrameNearlyBlack(imageData.data);
+    } catch {
+      needsRetry = false;
+    }
+
+    const retrySeekSec = choosePosterSeekTimeSec(video.duration, 1);
+    if (needsRetry && retrySeekSec > firstSeekSec + 0.05) {
+      const retryPromise = waitForVideoEvent(video, 'seeked', signal, Math.min(2000, limits.timeoutMs));
+      try {
+        video.currentTime = retrySeekSec;
+      } catch {
+        // Keep first frame if retry seek is rejected.
+      }
+      const retryOutcome = await retryPromise;
+      if (retryOutcome === 'aborted' || signal.aborted) return { status: 'aborted' };
+      if (retryOutcome === 'ok') {
+        if (!(await waitForPresentedVideoFrame(video, signal))) return { status: 'aborted' };
+        await rasterizeVideoFrame(video, ctx, dims.width, dims.height, signal);
+      }
+    }
+
+    if (!(await yieldMacrotask(signal))) return { status: 'aborted' };
+    const encoded = await encodeCanvasPosterAsync(canvas, signal);
+    if (signal.aborted) {
+      if (encoded?.ownedObjectUrl && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+        try {
+          URL.revokeObjectURL(encoded.posterUrl);
+        } catch {
+          // Ignore revoke errors.
+        }
+      }
+      return { status: 'aborted' };
+    }
+    if (!encoded) {
+      return { status: 'error', reason: 'Poster encode failed' };
+    }
+
+    return {
+      status: 'ready',
+      posterUrl: encoded.posterUrl,
+      width: dims.width,
+      height: dims.height,
+      ownedObjectUrl: encoded.ownedObjectUrl,
+    };
+  } catch (error) {
+    return {
+      status: 'error',
+      reason: error instanceof Error ? error.message : 'Poster draw failed',
+    };
+  } finally {
+    // Release the hardware video pipeline in a separate macrotask BEFORE returning control
+    // so teardown never stacks onto the encode task AND completes before the next queued slot starts.
+    await teardownVideoInSeparateTask(video);
+  }
 }
 
 interface PendingJob {
@@ -184,18 +487,25 @@ interface PendingJob {
   readonly waiters: Set<{
     readonly signal?: AbortSignal;
     readonly resolve: (result: VideoPosterResult) => void;
-    readonly onAbort?: () => void;
+    onAbort?: () => void;
   }>;
   started: boolean;
+}
+
+interface CacheEntry {
+  readonly posterUrl: string;
+  readonly width: number;
+  readonly height: number;
+  readonly ownedObjectUrl: boolean;
 }
 
 /**
  * Serialized single-slot video poster extractor for Media Library cards (`0A-04`).
  *
- * Ensures Media Library cards never spawn N simultaneous hardware `<video>` decoders
- * alongside the Program Monitor (`peakConcurrentDecoders <= 2`), immediately tears down
- * each offscreen `<video>` element after capturing a bounded thumbnail poster, and
- * caches posters in an LRU map for instant re-renders.
+ * - Serializes offscreen `<video>` poster decodes (`maxConcurrent = 1`) so hardware decoders stay <= 2.
+ * - Defers decode via `requestIdleCallback`, seeks past black `t=0` frames, and uses async
+ *   `createImageBitmap` + `canvas.toBlob` -> `URL.createObjectURL` so renderer tasks stay < 150ms.
+ * - Strictly revokes owned object URLs on LRU eviction, `evict()`, and `clear()` (zero memory leak).
  */
 export function createSerializedVideoPosterExtractor(
   options: VideoPosterExtractorOptions = {},
@@ -203,13 +513,25 @@ export function createSerializedVideoPosterExtractor(
   const maxConcurrent = Math.max(1, Math.floor(options.maxConcurrent ?? 1));
   const maxCacheEntries = Math.max(1, Math.floor(options.maxCacheEntries ?? 128));
   const limits = {
-    maxWidth: options.maxWidth ?? 320,
-    maxHeight: options.maxHeight ?? 180,
-    timeoutMs: options.timeoutMs ?? 4000,
+    maxWidth: options.maxWidth ?? 240,
+    maxHeight: options.maxHeight ?? 135,
+    timeoutMs: options.timeoutMs ?? 5000,
   };
   const decodePoster = options.decodePoster ?? defaultDecodeVideoPoster;
+  const revokeObjectUrl =
+    options.revokeObjectUrl ??
+    ((objectUrl: string) => {
+      if (typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+        try {
+          URL.revokeObjectURL(objectUrl);
+        } catch {
+          // Ignore revoke errors during teardown.
+        }
+      }
+    });
 
-  const cache = new Map<string, { readonly posterUrl: string; readonly width: number; readonly height: number }>();
+  const cache = new Map<string, CacheEntry>();
+  const ownedObjectUrls = new Set<string>();
   const jobsByUrl = new Map<string, PendingJob>();
   const queue: PendingJob[] = [];
 
@@ -217,15 +539,29 @@ export function createSerializedVideoPosterExtractor(
   let peakActiveCount = 0;
   let completedCount = 0;
 
-  const touchCache = (
-    url: string,
-    entry: { readonly posterUrl: string; readonly width: number; readonly height: number },
-  ) => {
+  const revokeIfOwned = (entry: CacheEntry | undefined) => {
+    if (!entry || !entry.ownedObjectUrl) return;
+    if (ownedObjectUrls.delete(entry.posterUrl)) {
+      revokeObjectUrl(entry.posterUrl);
+    }
+  };
+
+  const touchCache = (url: string, entry: CacheEntry) => {
+    const existing = cache.get(url);
+    if (existing && existing.posterUrl !== entry.posterUrl) {
+      revokeIfOwned(existing);
+    }
     cache.delete(url);
     cache.set(url, entry);
+    if (entry.ownedObjectUrl) {
+      ownedObjectUrls.add(entry.posterUrl);
+    }
     while (cache.size > maxCacheEntries) {
       const oldestKey = cache.keys().next().value;
-      if (oldestKey !== undefined) cache.delete(oldestKey);
+      if (oldestKey === undefined) break;
+      const oldest = cache.get(oldestKey);
+      cache.delete(oldestKey);
+      revokeIfOwned(oldest);
     }
   };
 
@@ -271,10 +607,11 @@ export function createSerializedVideoPosterExtractor(
               posterUrl: result.posterUrl,
               width: result.width,
               height: result.height,
+              ownedObjectUrl: result.ownedObjectUrl === true,
             });
           }
           settleJob(next, result);
-          // Yield a microtask/macrotask boundary so Chromium's kWebMediaPlayerDestroyed
+          // Yield a macrotask boundary so Chromium's kWebMediaPlayerDestroyed
           // settles before starting the next queued video poster slot.
           if (queue.length > 0) {
             setTimeout(pump, 0);
@@ -302,6 +639,7 @@ export function createSerializedVideoPosterExtractor(
           posterUrl: cached.posterUrl,
           width: cached.width,
           height: cached.height,
+          ownedObjectUrl: cached.ownedObjectUrl,
         });
       }
 
@@ -350,10 +688,15 @@ export function createSerializedVideoPosterExtractor(
     },
 
     evict(url: string): void {
+      const existing = cache.get(url);
       cache.delete(url);
+      revokeIfOwned(existing);
     },
 
     clear(): void {
+      for (const entry of cache.values()) {
+        revokeIfOwned(entry);
+      }
       cache.clear();
       for (const job of queue.splice(0)) {
         job.controller.abort();
@@ -372,6 +715,7 @@ export function createSerializedVideoPosterExtractor(
         queuedCount: queue.length,
         cacheSize: cache.size,
         completedCount,
+        ownedObjectUrlCount: ownedObjectUrls.size,
       };
     },
   };

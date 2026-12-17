@@ -79,6 +79,9 @@ describe('5B-07: Per-kind clip heights, headers and sticky visible names', () =>
     expect(clipChromeCss).toContain('position: sticky;');
     expect(clipChromeCss).toContain('.timeline-clip-label[hidden]');
     expect(clipChromeCss).toContain(':focus-visible:not([data-joy-pointer-focus])');
+    // 5B-10: Single owner-approved 1.5px clip perimeter without stacked outline/box-shadow frames.
+    expect(clipChromeCss).toContain('border: 1.5px solid var(--joy-accent, #ffd568);');
+    expect(clipChromeCss).toContain('box-shadow: none;');
   });
 
   it('drops secondary duration/flags/badges on narrow clips before names/icons overlap and removes raw metadata clutter', () => {

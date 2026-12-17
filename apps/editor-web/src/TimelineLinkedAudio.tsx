@@ -188,6 +188,9 @@ export function TimelineLinkedAudioStrips({
               pixelsPerSecond={viewport.pixelsPerSecond}
               media={linkedStripMedia(clip, strip)}
               projectWaveform={getProjectWaveformWitness?.(clip.assetId)}
+              waveformRenderer="canvas"
+              compactRibbon
+              sourceIdentity={`${strip.clipId}:${clip.assetId}:${mediaCacheScope.assetKey(clip.assetId)}`}
               {...(loadAssetBlob === undefined ? {} : { loadAssetBlob })}
             />
           </span>

@@ -93,7 +93,9 @@ describe('6C-06 / 6C-07 / 6D-03 / 6D-04 / 6D-05 / 6D-07: JoySlashMenu, JoyReceip
 
     await act(async () => {
       options[2]?.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+      (options[2] as HTMLElement | undefined)?.click();
     });
+    expect(onSelect).toHaveBeenCalledTimes(1);
     expect(onSelect).toHaveBeenCalledWith(JOY_SLASH_COMMANDS[2]);
   });
 
@@ -200,10 +202,11 @@ describe('6C-06 / 6C-07 / 6D-03 / 6D-04 / 6D-05 / 6D-07: JoySlashMenu, JoyReceip
     expect(container!.querySelector('[data-testid="joy-slash-menu"]')).not.toBeNull();
     expect(container!.querySelectorAll('[data-testid="joy-slash-menu"] [role="option"]').length).toBe(5);
 
-    // 2. Typing '/brief' and pressing Enter routes cleanly to Creative Brief with Back-to-Chat pill (6D-03).
-    await setDraft('/brief');
+    // 2. Clicking '/brief' via .click() routes cleanly to Creative Brief with Back-to-Chat pill (6C-06 / 6D-03).
+    const briefOption = container!.querySelector<HTMLElement>('[data-slash-command="/brief"]');
+    expect(briefOption).not.toBeNull();
     await act(async () => {
-      getTextarea().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+      briefOption?.click();
     });
     const studioBar = container!.querySelector('[data-testid="joy-studio-tool-bar"]');
     expect(studioBar?.textContent).toContain('Creative Brief');

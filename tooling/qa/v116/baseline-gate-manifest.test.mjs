@@ -145,3 +145,64 @@ test('0A-06: binds lifecycleCycles (0A-03) and sustainedPlayback (0A-04) verdict
   assert.ok(failed.blockers.includes('0A-04-playback:candidate-sha-mismatch'));
   assert.ok(failed.blockers.includes('0A-04-playback:playback-not-passed:fail'));
 });
+
+test('0A-06: fails closed on --diagnostic-* flags in lifecycleCycles and on empty/skipped MCP qualification runs', () => {
+  const ready = buildBaselineGateManifest({
+    candidateSha: CANDIDATE_SHA,
+    buildIdentity: BUILD_IDENTITY,
+    sourceInventorySha256: INVENTORY_SHA,
+    gates: passingGates(),
+    lifecycleCycles: {
+      candidateSha: CANDIDATE_SHA,
+      buildIdentity: BUILD_IDENTITY,
+      status: 'pass',
+      forcedGcUsed: false,
+      diagnosticOnly: false,
+      flags: ['--visible-focused', '--mixed-playback', '--park-reopens', '--require-worker', '--mcp-after'],
+    },
+    mcpQualification: {
+      candidateSha: CANDIDATE_SHA,
+      buildIdentity: BUILD_IDENTITY,
+      statusOk: true,
+      beforeSnapshotId: 's-before-1',
+      afterSnapshotId: 's-after-1',
+      nodeCountBefore: 313,
+      nodeCountAfter: 313,
+      skippedActions: 0,
+    },
+  });
+  assert.equal(ready.gateStatus, 'ready');
+  assert.equal(ready.mcpQualification?.verified, true);
+
+  const blocked = buildBaselineGateManifest({
+    candidateSha: CANDIDATE_SHA,
+    buildIdentity: BUILD_IDENTITY,
+    sourceInventorySha256: INVENTORY_SHA,
+    gates: passingGates(),
+    lifecycleCycles: {
+      candidateSha: CANDIDATE_SHA,
+      buildIdentity: BUILD_IDENTITY,
+      status: 'pass',
+      forcedGcUsed: false,
+      diagnosticOnly: false,
+      flags: ['--visible-focused', '--diagnostic-listeners'],
+    },
+    mcpQualification: {
+      candidateSha: CANDIDATE_SHA,
+      buildIdentity: BUILD_IDENTITY,
+      statusOk: true,
+      beforeSnapshotId: null,
+      afterSnapshotId: null,
+      nodeCountBefore: 0,
+      nodeCountAfter: 0,
+      skippedActions: 6,
+    },
+  });
+  assert.equal(blocked.gateStatus, 'open');
+  assert.ok(blocked.blockers.includes('0A-03-cycles:diagnostic-flag-prohibited'));
+  assert.ok(blocked.blockers.includes('0A-04-mcp:missing-before-snapshot-id'));
+  assert.ok(blocked.blockers.includes('0A-04-mcp:missing-after-snapshot-id'));
+  assert.ok(blocked.blockers.includes('0A-04-mcp:empty-before-snapshot-tree'));
+  assert.ok(blocked.blockers.includes('0A-04-mcp:empty-after-snapshot-tree'));
+  assert.ok(blocked.blockers.includes('0A-04-mcp:skipped-actions-nonzero:6'));
+});

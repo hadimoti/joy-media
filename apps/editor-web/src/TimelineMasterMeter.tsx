@@ -60,14 +60,12 @@ function dbToNormalizedHeight(db: number, floorDb = STEREO_METER_FLOOR_DB): numb
 
 function paintStereoMeterCanvas(
   canvas: HTMLCanvasElement,
+  ctx: CanvasRenderingContext2D,
+  cssWidth: number,
+  cssHeight: number,
   state: StereoMeterBallisticsState,
 ): void {
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return;
-
   const dpr = typeof window !== 'undefined' && window.devicePixelRatio > 0 ? window.devicePixelRatio : 1;
-  const cssWidth = Math.max(18, canvas.clientWidth || 26);
-  const cssHeight = Math.max(48, canvas.clientHeight || 120);
   const pixelWidth = Math.round(cssWidth * dpr);
   const pixelHeight = Math.round(cssHeight * dpr);
   if (canvas.width !== pixelWidth || canvas.height !== pixelHeight) {
@@ -208,6 +206,14 @@ export function TimelineMasterMeter({
   const lastReadoutTimeRef = useRef<number>(-Infinity);
   const lastReadoutTextRef = useRef<string>('−∞');
   const paintCountRef = useRef<number>(0);
+  // Cached 2D context, ResizeObserver dimensions, and dirty-checked DOM attribute values
+  // eliminate 60 Hz write-then-read forced layout reflows during playback (0A-04).
+  const canvasCtxRef = useRef<CanvasRenderingContext2D | null>(null);
+  const canvasCtxOwnerRef = useRef<HTMLCanvasElement | null>(null);
+  const canvasSizeRef = useRef<{ width: number; height: number } | null>(null);
+  const lastMeterStateRef = useRef<TimelineMasterMeterState | null>(null);
+  const lastLatchedRef = useRef<boolean | null>(null);
+  const lastNearFullScaleRef = useRef<boolean | null>(null);
 
   const syncDomFromBallistics = useCallback((nowMs: number, forceReadout: boolean) => {
     const state = ballisticsRef.current;
@@ -222,14 +228,28 @@ export function TimelineMasterMeter({
       state.nearFullScaleRight ||
       Math.max(state.barDbLeft, state.barDbRight) >= NEAR_FULL_SCALE_DB;
 
-    if (railRef.current) {
-      railRef.current.dataset.meterState = meterState;
+    if (lastMeterStateRef.current !== meterState) {
+      lastMeterStateRef.current = meterState;
+      if (railRef.current) {
+        railRef.current.dataset.meterState = meterState;
+      }
+      if (resetButtonRef.current) {
+        resetButtonRef.current.dataset.meterState = meterState;
+      }
     }
-    if (resetButtonRef.current) {
-      resetButtonRef.current.dataset.latched = latched ? 'true' : 'false';
-      resetButtonRef.current.dataset.nearFullScale = nearFullScale ? 'true' : 'false';
-      resetButtonRef.current.dataset.meterState = meterState;
-      resetButtonRef.current.setAttribute('aria-pressed', latched ? 'true' : 'false');
+    if (lastLatchedRef.current !== latched) {
+      lastLatchedRef.current = latched;
+      if (resetButtonRef.current) {
+        const latchedStr = latched ? 'true' : 'false';
+        resetButtonRef.current.dataset.latched = latchedStr;
+        resetButtonRef.current.setAttribute('aria-pressed', latchedStr);
+      }
+    }
+    if (lastNearFullScaleRef.current !== nearFullScale) {
+      lastNearFullScaleRef.current = nearFullScale;
+      if (resetButtonRef.current) {
+        resetButtonRef.current.dataset.nearFullScale = nearFullScale ? 'true' : 'false';
+      }
     }
 
     const elapsedSinceReadout = nowMs - lastReadoutTimeRef.current;
@@ -252,9 +272,29 @@ export function TimelineMasterMeter({
       lastReadoutTextRef.current = nextText;
     }
 
-    if (canvasRef.current) {
-      paintStereoMeterCanvas(canvasRef.current, state);
-      paintCountRef.current += 1;
+    const canvas = canvasRef.current;
+    if (canvas) {
+      if (canvasCtxOwnerRef.current !== canvas) {
+        canvasCtxOwnerRef.current = canvas;
+        canvasCtxRef.current = canvas.getContext('2d');
+      }
+      const ctx = canvasCtxRef.current;
+      if (ctx) {
+        if (canvasSizeRef.current === null) {
+          canvasSizeRef.current = {
+            width: Math.max(18, canvas.clientWidth || 26),
+            height: Math.max(48, canvas.clientHeight || 120),
+          };
+        }
+        paintStereoMeterCanvas(
+          canvas,
+          ctx,
+          canvasSizeRef.current.width,
+          canvasSizeRef.current.height,
+          state,
+        );
+        paintCountRef.current += 1;
+      }
     }
   }, []);
 
@@ -338,8 +378,32 @@ export function TimelineMasterMeter({
   }, [active, limiterStatus, unavailable, ensureRunning, stopLoop, syncDomFromBallistics]);
 
   useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return undefined;
+    canvasSizeRef.current = {
+      width: Math.max(18, canvas.clientWidth || 26),
+      height: Math.max(48, canvas.clientHeight || 120),
+    };
+    if (typeof ResizeObserver !== 'function') return undefined;
+    const observer = new ResizeObserver((entries) => {
+      const rect = entries[0]?.contentRect;
+      if (!rect) return;
+      canvasSizeRef.current = {
+        width: Math.max(18, Math.round(rect.width || 26)),
+        height: Math.max(48, Math.round(rect.height || 120)),
+      };
+    });
+    observer.observe(canvas);
+    return () => {
+      observer.disconnect();
+    };
+  }, []);
+
+  useEffect(() => {
     return () => {
       stopLoop();
+      canvasCtxRef.current = null;
+      canvasCtxOwnerRef.current = null;
     };
   }, [stopLoop]);
 

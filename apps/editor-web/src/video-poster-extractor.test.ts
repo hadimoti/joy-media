@@ -1,10 +1,13 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  choosePosterSeekTimeSec,
   createSerializedVideoPosterExtractor,
+  isPosterFrameNearlyBlack,
+  scheduleIdlePosterStep,
   type VideoPosterResult,
 } from './video-poster-extractor.js';
 
-describe('video-poster-extractor (0A-04 decoder cap)', () => {
+describe('video-poster-extractor (0A-04 decoder cap, non-black seek, zero-leak LRU)', () => {
   it('serializes concurrent video poster decodes to strictly 1 active slot and caches results', async () => {
     let inFlight = 0;
     let peakInFlight = 0;
@@ -22,8 +25,8 @@ describe('video-poster-extractor (0A-04 decoder cap)', () => {
         return {
           status: 'ready',
           posterUrl: `data:image/jpeg;base64,${url}`,
-          width: 180,
-          height: 320,
+          width: 135,
+          height: 240,
         };
       },
     });
@@ -47,8 +50,9 @@ describe('video-poster-extractor (0A-04 decoder cap)', () => {
     expect(cached).toEqual({
       status: 'ready',
       posterUrl: 'data:image/jpeg;base64,blob:clip-2',
-      width: 180,
-      height: 320,
+      width: 135,
+      height: 240,
+      ownedObjectUrl: false,
     });
     expect(decodeCalls).toHaveLength(3);
   });
@@ -62,7 +66,12 @@ describe('video-poster-extractor (0A-04 decoder cap)', () => {
             signal.addEventListener('abort', () => resolve({ status: 'aborted' }), { once: true });
             releaseFirst = resolve;
           } else {
-            resolve({ status: 'ready', posterUrl: `data:image/jpeg;base64,${url}`, width: 320, height: 180 });
+            resolve({
+              status: 'ready',
+              posterUrl: `data:image/jpeg;base64,${url}`,
+              width: 240,
+              height: 135,
+            });
           }
         }),
     );
@@ -77,16 +86,13 @@ describe('video-poster-extractor (0A-04 decoder cap)', () => {
     const p1 = extractor.requestPoster('blob:first', c1.signal);
     const p2 = extractor.requestPoster('blob:second', c2.signal);
 
-    // Let first slot start decoding.
     await Promise.resolve();
     expect(decodeSpy).toHaveBeenCalledTimes(1);
     expect(extractor.stats().activeCount).toBe(1);
 
-    // Cancel queued card 2 before it starts -> never spawns a decoder.
     c2.abort();
     expect(await p2).toEqual({ status: 'aborted' });
 
-    // Cancel active card 1 -> aborts active decode cleanly.
     c1.abort();
     expect(await p1).toEqual({ status: 'aborted' });
     releaseFirst?.({ status: 'aborted' });
@@ -96,5 +102,74 @@ describe('video-poster-extractor (0A-04 decoder cap)', () => {
     expect(decodeSpy).toHaveBeenCalledTimes(1);
     expect(extractor.stats().activeCount).toBe(0);
     expect(extractor.stats().queuedCount).toBe(0);
+  });
+
+  it('chooses non-zero poster seek timestamps to avoid black t=0 frames and retries deeper on fade-in clips', () => {
+    expect(choosePosterSeekTimeSec(Number.NaN, 0)).toBe(0);
+    expect(choosePosterSeekTimeSec(0.03, 0)).toBe(0);
+    expect(choosePosterSeekTimeSec(1.2, 0)).toBe(0.12);
+    expect(choosePosterSeekTimeSec(10, 0)).toBe(0.25);
+    expect(choosePosterSeekTimeSec(10, 1)).toBe(1);
+    expect(choosePosterSeekTimeSec(2.0, 1)).toBe(0.5);
+    expect(choosePosterSeekTimeSec(0.4, 1)).toBe(0);
+  });
+
+  it('detects pure-black frames without falsely flagging dark moody frames', () => {
+    const pureBlack = new Uint8ClampedArray(64 * 4);
+    for (let i = 3; i < pureBlack.length; i += 4) pureBlack[i] = 255;
+    expect(isPosterFrameNearlyBlack(pureBlack)).toBe(true);
+
+    const darkMoody = new Uint8ClampedArray(64 * 4);
+    for (let i = 0; i < darkMoody.length; i += 4) {
+      darkMoody[i] = 26;
+      darkMoody[i + 1] = 24;
+      darkMoody[i + 2] = 20;
+      darkMoody[i + 3] = 255;
+    }
+    expect(isPosterFrameNearlyBlack(darkMoody)).toBe(false);
+  });
+
+  it('revokes owned blob object URLs on LRU eviction, evict(), and clear() with zero leak', async () => {
+    const revoked: string[] = [];
+    let seq = 0;
+    const extractor = createSerializedVideoPosterExtractor({
+      maxConcurrent: 1,
+      maxCacheEntries: 2,
+      revokeObjectUrl: (url) => revoked.push(url),
+      decodePoster: async () => ({
+        status: 'ready',
+        posterUrl: `blob:poster-${++seq}`,
+        width: 240,
+        height: 135,
+        ownedObjectUrl: true,
+      }),
+    });
+
+    await extractor.requestPoster('media:1');
+    await extractor.requestPoster('media:2');
+    expect(extractor.stats().ownedObjectUrlCount).toBe(2);
+
+    // 3rd entry evicts media:1 via LRU -> revokes blob:poster-1 immediately.
+    await extractor.requestPoster('media:3');
+    expect(revoked).toEqual(['blob:poster-1']);
+    expect(extractor.stats().ownedObjectUrlCount).toBe(2);
+
+    // Explicit evict revokes media:2.
+    extractor.evict('media:2');
+    expect(revoked).toEqual(['blob:poster-1', 'blob:poster-2']);
+    expect(extractor.stats().ownedObjectUrlCount).toBe(1);
+
+    // Clear revokes remaining media:3.
+    extractor.clear();
+    expect(revoked).toEqual(['blob:poster-1', 'blob:poster-2', 'blob:poster-3']);
+    expect(extractor.stats().ownedObjectUrlCount).toBe(0);
+  });
+
+  it('cancels idle poster scheduling cleanly when aborted before firing', async () => {
+    const fn = vi.fn();
+    const cancel = scheduleIdlePosterStep(fn, 120);
+    cancel();
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(fn).not.toHaveBeenCalled();
   });
 });

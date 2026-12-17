@@ -1280,6 +1280,7 @@ function TimelineClip({
         {...(mediaSource === undefined ? {} : { media: mediaSource })}
         {...(loadAssetBlob === undefined ? {} : { loadAssetBlob })}
         projectWaveform={projectWaveform}
+        {...(elementKind === 'audio' ? { waveformRenderer: 'canvas' as const } : {})}
       />
       {showChrome && (
         <span className="timeline-clip-chrome">

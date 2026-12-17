@@ -54,6 +54,7 @@ import {
   waveformBlobMatches,
   type ProjectWaveformWitness,
 } from './witnessed-waveform.js';
+import { TimelineWaveformCanvas } from './TimelineWaveformCanvas.js';
 
 const MAX_WITNESSED_FINE_BLOB_BYTES = 64 * 1024 * 1024;
 
@@ -230,6 +231,10 @@ function Waveform({
   assetKey,
   loadAssetBlob,
   projectWaveform,
+  waveformRenderer = 'bars',
+  compactRibbon = false,
+  muted = false,
+  sourceIdentity,
 }: {
   readonly widthPx: number;
   readonly peaks: readonly WaveformBucket[] | undefined;
@@ -242,6 +247,10 @@ function Waveform({
   readonly loadAssetBlob?:
     ((assetId: string, signal?: AbortSignal) => Promise<Blob | undefined>) | undefined;
   readonly projectWaveform?: ProjectWaveformWitness | undefined;
+  readonly waveformRenderer?: 'canvas' | 'bars' | undefined;
+  readonly compactRibbon?: boolean | undefined;
+  readonly muted?: boolean | undefined;
+  readonly sourceIdentity?: string | undefined;
 }) {
   const pixelRatio = useDevicePixelRatio();
   const [visible, setVisible] = useState({ startPx: 0, endPx: widthPx });
@@ -596,28 +605,41 @@ function Waveform({
             : (projected?.origin ?? 'decoded')
       }
     >
-      <span
-        className="timeline-clip-waveform-window"
-        style={{
-          gap: `${1 / pixelRatio}px`,
-          left: `${widthPx > 0 ? (startPx / widthPx) * 100 : 0}%`,
-          width: `${widthPx > 0 ? ((endPx - startPx) / widthPx) * 100 : 0}%`,
-        }}
-      >
-        {bars.map((peak, index) => {
-          if (peak === undefined) {
-            return <span key={index} className="timeline-clip-wave-bar" style={{ height: 0 }} />;
-          }
-          const level = Math.max(Math.abs(peak.min), Math.abs(peak.max));
-          return (
-            <span
-              key={index}
-              className="timeline-clip-wave-bar"
-              style={{ height: `${Math.min(100, level * 100)}%`, minHeight: level > 0 ? 1 : 0 }}
-            />
-          );
-        })}
-      </span>
+      {waveformRenderer === 'canvas' ? (
+        <TimelineWaveformCanvas
+          buckets={bars}
+          clipWidthPx={widthPx}
+          visibleStartPx={startPx}
+          visibleEndPx={endPx}
+          dpr={pixelRatio}
+          sourceIdentity={sourceIdentity ?? `${media?.assetId ?? 'unknown'}:${assetKey}`}
+          muted={muted}
+          compactRibbon={compactRibbon}
+        />
+      ) : (
+        <span
+          className="timeline-clip-waveform-window"
+          style={{
+            gap: `${1 / pixelRatio}px`,
+            left: `${widthPx > 0 ? (startPx / widthPx) * 100 : 0}%`,
+            width: `${widthPx > 0 ? ((endPx - startPx) / widthPx) * 100 : 0}%`,
+          }}
+        >
+          {bars.map((peak, index) => {
+            if (peak === undefined) {
+              return <span key={index} className="timeline-clip-wave-bar" style={{ height: 0 }} />;
+            }
+            const level = Math.max(Math.abs(peak.min), Math.abs(peak.max));
+            return (
+              <span
+                key={index}
+                className="timeline-clip-wave-bar"
+                style={{ height: `${Math.min(100, level * 100)}%`, minHeight: level > 0 ? 1 : 0 }}
+              />
+            );
+          })}
+        </span>
+      )}
     </span>
   );
 }
@@ -631,6 +653,10 @@ export const TimelineElementMedia = memo(function TimelineElementMedia({
   loadAssetBlob,
   cacheScope,
   projectWaveform,
+  waveformRenderer,
+  compactRibbon,
+  muted,
+  sourceIdentity,
 }: {
   readonly kind: TimelineElementPresentationKind;
   readonly widthPx: number;
@@ -639,6 +665,10 @@ export const TimelineElementMedia = memo(function TimelineElementMedia({
   readonly loadAssetBlob?: (assetId: string, signal?: AbortSignal) => Promise<Blob | undefined>;
   readonly projectWaveform?: ProjectWaveformWitness | undefined;
   readonly cacheScope?: TimelineMediaCacheScope;
+  readonly waveformRenderer?: 'canvas' | 'bars' | undefined;
+  readonly compactRibbon?: boolean | undefined;
+  readonly muted?: boolean | undefined;
+  readonly sourceIdentity?: string | undefined;
 }) {
   const mediaRef = useRef<HTMLSpanElement>(null);
   const showsFilmstrip = kind === 'image' || kind === 'video' || kind === 'overlay';
@@ -865,6 +895,10 @@ export const TimelineElementMedia = memo(function TimelineElementMedia({
         assetKey={assetKey}
         loadAssetBlob={loadAssetBlob}
         projectWaveform={projectWaveform}
+        waveformRenderer={waveformRenderer}
+        compactRibbon={compactRibbon}
+        muted={muted}
+        sourceIdentity={sourceIdentity}
       />
     );
   }

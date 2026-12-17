@@ -48,8 +48,23 @@
 }
 
 .timeline-clip[data-clip-chrome-v116='true']:focus-visible:not([data-joy-pointer-focus]) {
-  outline: 2px solid var(--joy-accent, #e9b949);
-  outline-offset: -1px;
+  outline: 1.5px solid var(--joy-accent, #ffd568);
+  outline-offset: -1.5px;
+}
+
+/* 5B-10: Owner-approved single 1.5 CSS-px clip perimeter across selected, multi-selected,
+ * hover, narrow, and drag-preview states — never stacks a thicker accent frame. */
+.timeline-clip[data-clip-chrome-v116='true']:hover {
+  border-color: rgba(255, 255, 255, 0.24);
+  box-shadow: none;
+}
+
+.timeline-clip[data-clip-chrome-v116='true'].is-selected,
+.timeline-clip[data-clip-chrome-v116='true'][aria-selected='true'],
+.timeline-clip[data-clip-chrome-v116='true'].is-drag-preview {
+  border: 1.5px solid var(--joy-accent, #ffd568);
+  outline: none;
+  box-shadow: none;
 }
 
 @media (forced-colors: active) {

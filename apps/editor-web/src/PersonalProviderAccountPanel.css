@@ -1,0 +1,117 @@
+/* Personal AI Provider connection & account controls (PA-U-01).
+ * Neutral obsidian chrome (#101012/#141416/#18181a), warm yellow (#ffd568/#f2c65a),
+ * pure-black strictly on form inputs/selects/checkboxes, >= 12px readable type floor. */
+
+.pa-account-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  color: #e4e4e7;
+  font-size: 12px;
+}
+
+.pa-account-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: #141416;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.pa-account-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.pa-account-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: #f4f4f6;
+}
+
+.pa-account-status {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #18181a;
+  color: #d4d4d8;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.pa-account-status[data-state='hold-disabled'] {
+  color: #fca5a5;
+  border: 1px solid rgba(239, 68, 68, 0.35);
+}
+
+.pa-account-status[data-state='connected'] {
+  color: var(--joy-accent, #ffd568);
+  border: 1px solid rgba(255, 213, 104, 0.35);
+}
+
+.pa-account-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: #b4b4be;
+}
+
+.pa-account-select {
+  width: 100%;
+  background: #000000;
+  color: #f4f4f6;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 6px;
+  padding: 6px 8px;
+  font-size: 12px;
+}
+
+.pa-account-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.pa-account-btn {
+  padding: 5px 10px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: #18181a;
+  color: #e4e4e7;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.pa-account-btn:hover:not(:disabled) {
+  background: #202024;
+  color: #f4f4f6;
+}
+
+.pa-account-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.pa-account-btn[data-primary='true']:not(:disabled) {
+  border-color: rgba(255, 213, 104, 0.45);
+  color: var(--joy-accent, #ffd568);
+}
+
+.pa-account-disclosure {
+  margin: 0;
+  font-size: 12px;
+  color: #a1a1aa;
+  line-height: 1.4;
+}
+
+.pa-account-select:focus-visible:not([data-joy-pointer-focus]),
+.pa-account-btn:focus-visible:not([data-joy-pointer-focus]) {
+  outline: 1.5px solid var(--joy-accent, #ffd568);
+  outline-offset: 1px;
+}

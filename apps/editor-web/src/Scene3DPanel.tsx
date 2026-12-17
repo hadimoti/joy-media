@@ -2,7 +2,7 @@ import type { JoyProjectV1, SceneDocumentV1 } from '@joy-media/project-schema';
 import { Component, lazy, Suspense, useCallback, useContext, useLayoutEffect, useRef, useState } from 'react';
 import { EditorPanelContext } from './editor-panel-context.js';
 import { unplacedSceneDocuments, useScene3DWorkspace } from './scene3d-workspace.js';
-import type { ErrorInfo, ReactNode } from 'react';
+import type { ErrorInfo, KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react';
 import type { JoyCode3DExportArtifact, JoyCode3DRenderAsset } from './JoyCode3DViewer.js';
 import type { EditorSession } from './editor-session.js';
 import { resolveThreeDSceneForSelection } from './three-d-render-layer.js';
@@ -117,10 +117,14 @@ export function Scene3DPanel({
     clipId !== undefined && project.sceneClips?.[clipId] === undefined
       ? resolveThreeDSceneForSelection(project, editingIds)
       : undefined;
+  const [lastCommittedSceneId, setLastCommittedSceneId] = useState<string | undefined>(undefined);
   const editableScene =
     draft === undefined
       ? (resolveEditableSceneForSelection(project, editingIds) ??
-        (legacyScene === undefined ? undefined : project.sceneDocuments?.[legacyScene.sceneId]))
+        (legacyScene === undefined ? undefined : project.sceneDocuments?.[legacyScene.sceneId]) ??
+        (lastCommittedSceneId === undefined
+          ? undefined
+          : project.sceneDocuments?.[lastCommittedSceneId]))
       : project.sceneDocuments?.[draft.sceneId];
   const savedScene = editableScene === undefined ? legacyScene : undefined;
   const sourceClipId =
@@ -142,22 +146,55 @@ export function Scene3DPanel({
         expectedVisualProject,
         document: nextProject,
       });
+      setLastCommittedSceneId(nextScene.id);
       onSceneCommit?.();
     },
     [onSceneCommit, session],
   );
 
   const undoSceneDocument = useCallback(() => {
+    if (panelContext?.undo !== undefined) {
+      panelContext.undo();
+      return;
+    }
     if (typeof session.undo !== 'function' || !session.canUndo) return;
     session.undo();
     onSceneCommit?.();
-  }, [onSceneCommit, session]);
+  }, [onSceneCommit, panelContext, session]);
 
   const redoSceneDocument = useCallback(() => {
+    if (panelContext?.redo !== undefined) {
+      panelContext.redo();
+      return;
+    }
     if (typeof session.redo !== 'function' || !session.canRedo) return;
     session.redo();
     onSceneCommit?.();
-  }, [onSceneCommit, session]);
+  }, [onSceneCommit, panelContext, session]);
+
+  const handlePanelKeyDown = useCallback(
+    (event: ReactKeyboardEvent<HTMLElement>) => {
+      if (event.defaultPrevented || event.nativeEvent.isComposing) return;
+      const mod = event.ctrlKey || event.metaKey;
+      if (!mod || event.altKey) return;
+      const target = event.target as HTMLElement | null;
+      const tag = target?.tagName?.toUpperCase();
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) {
+        return;
+      }
+      const lower = event.key.toLowerCase();
+      if (lower === 'z' && !event.shiftKey) {
+        event.preventDefault();
+        event.stopPropagation();
+        undoSceneDocument();
+      } else if ((lower === 'z' && event.shiftKey) || lower === 'y') {
+        event.preventDefault();
+        event.stopPropagation();
+        redoSceneDocument();
+      }
+    },
+    [redoSceneDocument, undoSceneDocument],
+  );
 
   const viewerKey = workspace?.draftKey ?? JSON.stringify([project.id, editingIds]);
   const active = workspace?.active ?? true;
@@ -190,7 +227,12 @@ export function Scene3DPanel({
         : undefined;
 
   return (
-    <article className="joy-panel-root scene3d-panel" dir="ltr" aria-label="3D Scene">
+    <article
+      className="joy-panel-root scene3d-panel"
+      dir="ltr"
+      aria-label="3D Scene"
+      onKeyDown={handlePanelKeyDown}
+    >
       {workspace !== undefined && !active && (
         <div className="joy-code-3d-toolbar">
           {workspace.selected !== undefined && (

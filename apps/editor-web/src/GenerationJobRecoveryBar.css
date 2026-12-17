@@ -1,0 +1,88 @@
+/* Unified Jobs & JOYCode generation job recovery bar (PA-U-03 / PA-U-04).
+ * Neutral obsidian chrome (#141416/#18181a), warm yellow (#ffd568/#f2c65a), >= 12px floor. */
+
+.pa-job-recovery {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: #141416;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  color: #e4e4e7;
+  font-size: 12px;
+}
+
+.pa-job-recovery-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.pa-job-recovery-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: #f4f4f6;
+}
+
+.pa-job-recovery-phase {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #18181a;
+  color: var(--joy-accent, #f2c65a);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.pa-job-recovery-note {
+  margin: 0;
+  font-size: 12px;
+  color: #b4b4be;
+  line-height: 1.4;
+}
+
+.pa-job-recovery-error {
+  margin: 0;
+  font-size: 12px;
+  color: #fca5a5;
+  line-height: 1.4;
+}
+
+.pa-job-recovery-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.pa-job-recovery-btn {
+  padding: 5px 10px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: #18181a;
+  color: #e4e4e7;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.pa-job-recovery-btn:hover:not(:disabled) {
+  background: #202024;
+  color: #f4f4f6;
+}
+
+.pa-job-recovery-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.pa-job-recovery-btn[data-primary='true']:not(:disabled) {
+  border-color: rgba(255, 213, 104, 0.45);
+  color: var(--joy-accent, #ffd568);
+}
+
+.pa-job-recovery-btn:focus-visible:not([data-joy-pointer-focus]) {
+  outline: 1.5px solid var(--joy-accent, #ffd568);
+  outline-offset: 1px;
+}

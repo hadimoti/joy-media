@@ -268,3 +268,17 @@ export {
   evaluateReversibleHostSwitchQualification,
   executeReversibleHostRollback,
 } from './host-switch-qualification.js';
+export type {
+  DesktopCliPauseParityReport,
+  HostPauseParityTraceSummary,
+  JoyCodePauseHostAdapter,
+  JoyCodePauseWorkerBarrier,
+  PauseDispatchAdmissionResult,
+  PauseHostKind,
+} from './pause-barrier.js';
+export {
+  createJoyCodePauseController,
+  createJoyCodePauseHostAdapter,
+  createJoyCodePauseWorkerBarrier,
+  runDesktopCliPauseParityQualification,
+} from './pause-barrier.js';

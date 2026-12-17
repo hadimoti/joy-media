@@ -321,7 +321,10 @@ export function JoyCode3DViewer({
   const commitAuthoringScene = useCallback((nextScene: SceneDocumentV1, label: string) => {
     setAuthoringScene(nextScene);
     authoringSceneRef.current = nextScene;
-    onCommitRef.current?.(nextScene, label);
+    if (onCommitRef.current !== undefined) {
+      hadEditableSceneRef.current = true;
+      onCommitRef.current(nextScene, label);
+    }
   }, []);
 
   const hadEditableSceneRef = useRef(editableScene !== undefined);

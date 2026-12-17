@@ -1,19 +1,72 @@
 import { validateMotionSceneDocument } from '@joy-media/motion-core';
 import type { MotionSceneDocument } from '@joy-media/motion-core';
 import type { PersistenceAdapter } from '@joy-media/project-persistence';
-import {
-  MOTION_SCENE_CATALOG_KEY,
-  MOTION_SCENE_LOG_KEY,
-  MOTION_SCENE_PUBLISHED_KEY,
-  motionSceneAdapter,
-} from './motion-scene-catalog.js';
-import {
-  EFFECT_RECIPE_CATALOG_KEY,
-  EFFECT_RECIPE_PUBLISHED_KEY,
-  isEffectRecipeDocument,
-} from './effect-recipe-catalog.js';
+import type { EffectInstanceV1 } from '@joy-media/visual-effects';
+import { applySceneCommand, type SceneCommand } from './motion-scene-commands.js';
 import { recoverLegacyLogRow } from './legacy-browser-fixture-recovery.js';
-import type { SceneCommand } from './motion-scene-commands.js';
+
+export const MOTION_SCENE_CATALOG_KEY = 'joy-media.motion-scene-catalog.v1';
+export const MOTION_SCENE_LOG_KEY = 'joy-media.motion-scene-project-log.v1';
+export const MOTION_SCENE_PUBLISHED_KEY = 'joy-media.motion-scene-published.v1';
+export const EFFECT_RECIPE_CATALOG_KEY = 'joy-media.effect-recipe-catalog.v1';
+export const EFFECT_RECIPE_PUBLISHED_KEY = 'joy-media.effect-recipe-published.v1';
+
+export interface EffectRecipeDocument {
+  readonly schemaVersion: 1;
+  readonly id: string;
+  readonly name: string;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+  readonly durationMs: number;
+  readonly effects: readonly EffectInstanceV1[];
+  readonly previewSource: {
+    readonly kind: 'studio-gradient' | 'selected-object';
+    readonly objectId?: string;
+  };
+}
+
+export const motionSceneAdapter: PersistenceAdapter<MotionSceneDocument, SceneCommand> = {
+  projectId: (document) => document.id,
+  schemaVersion: (document) => document.schemaVersion,
+  validate: (document) =>
+    validateMotionSceneDocument(document).map((error) => ({
+      code: error.path || 'document',
+      message: error.message,
+    })),
+  apply: (document, command) => applySceneCommand(document, command).document,
+};
+
+function isEffectInstance(value: unknown): value is EffectInstanceV1 {
+  return (
+    record(value) &&
+    typeof value.id === 'string' &&
+    typeof value.effectId === 'string' &&
+    typeof value.enabled === 'boolean' &&
+    record(value.params)
+  );
+}
+
+export function isEffectRecipeDocument(value: unknown): value is EffectRecipeDocument {
+  if (!record(value) || value.schemaVersion !== 1) return false;
+  if (
+    typeof value.id !== 'string' ||
+    typeof value.name !== 'string' ||
+    typeof value.createdAt !== 'string' ||
+    typeof value.updatedAt !== 'string' ||
+    typeof value.durationMs !== 'number' ||
+    !Array.isArray(value.effects) ||
+    !record(value.previewSource)
+  ) {
+    return false;
+  }
+  if (
+    value.previewSource.kind !== 'studio-gradient' &&
+    value.previewSource.kind !== 'selected-object'
+  ) {
+    return false;
+  }
+  return value.effects.every(isEffectInstance);
+}
 
 export const LEGACY_STUDIO_KEYS = [
   MOTION_SCENE_CATALOG_KEY,

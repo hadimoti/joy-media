@@ -19,7 +19,7 @@ import {
   VISUAL_OBJECT_PROJECT_LOG_KEY,
   WORKFLOW_GRAPH_LOG_KEY,
 } from './editor-session.js';
-import { MOTION_SCENE_LOG_KEY, motionSceneAdapter } from './motion-scene-catalog.js';
+import { MOTION_SCENE_LOG_KEY, motionSceneAdapter } from './legacy-studio-recovery.js';
 import type { SceneCommand } from './motion-scene-commands.js';
 
 // Only commands understood by the released capture format may be replayed.

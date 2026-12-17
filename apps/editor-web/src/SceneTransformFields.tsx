@@ -37,10 +37,11 @@ function TransformAxisInput({
   const formatted = formatTransformAxisValue(value);
 
   useLayoutEffect(() => {
-    if (draftBase.current === undefined && inputRef.current !== null) {
+    draftBase.current = undefined;
+    if (inputRef.current !== null) {
       inputRef.current.value = formatted;
     }
-  }, [formatted]);
+  }, [formatted, nodeId]);
 
   const finish = (input: HTMLInputElement, commit: boolean) => {
     const previous = draftBase.current;
@@ -63,6 +64,9 @@ function TransformAxisInput({
       defaultValue={formatted}
       // The browser's live buffer also holds incomplete numbers like "-" and "0.".
       onInput={() => {
+        draftBase.current ??= value;
+      }}
+      onChange={() => {
         draftBase.current ??= value;
       }}
       onBlur={(event) => {

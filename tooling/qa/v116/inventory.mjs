@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import ts from 'typescript';
 
@@ -214,7 +214,9 @@ export function inventory({ sourceRoot = root } = {}) {
         .split('\0')
         .filter(
           (name) =>
-            /\.(?:ts|tsx)$/u.test(name) && !/\.(?:test|integration|synthetic)\./u.test(name),
+            /\.(?:ts|tsx)$/u.test(name) &&
+            !/\.(?:test|integration|synthetic)\./u.test(name) &&
+            existsSync(resolve(sourceRoot, name)),
         ),
     ),
   ].sort();

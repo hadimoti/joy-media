@@ -63,6 +63,10 @@ interface TransitionsPanelProps {
   readonly showToast: (message: string, kind: 'info' | 'success' | 'error') => void;
   /** Root writer-gated adapter; omitted only for non-persistent isolated renders. */
   readonly storage?: BrowserKeyValueStore;
+  /** 2C-02: Suppress duplicate inline SelectedTransitionInspector when contextual Cut Inspector is active. */
+  readonly delegateInspectorEditing?: boolean;
+  /** 2C-02: Route active cut transition editing to the right-hand Inspector. */
+  readonly onOpenTransitionInspector?: (transitionId: string) => void;
 }
 
 function transitionBinding(transitionId: string, propertyId: string): PropertyBindingV2 {
@@ -381,6 +385,8 @@ export function TransitionsPanel({
   onDispatch,
   showToast,
   storage,
+  delegateInspectorEditing = false,
+  onOpenTransitionInspector,
 }: TransitionsPanelProps) {
   const rootComp = timelineProject.compositions[timelineProject.rootCompositionId];
   const viewportId = useId();
@@ -515,6 +521,9 @@ export function TransitionsPanel({
         showToast(`Replaced with ${entry?.label ?? type}`, 'success');
       }
       setPendingType(type);
+      if (selectedTransition !== undefined) {
+        onOpenTransitionInspector?.(selectedTransition.id);
+      }
     },
     [
       defaultDurationUs,
@@ -523,6 +532,7 @@ export function TransitionsPanel({
       selectedClipIds,
       onAddTransition,
       onUpdateTransition,
+      onOpenTransitionInspector,
       showToast,
     ],
   );
@@ -641,7 +651,7 @@ export function TransitionsPanel({
               </div>
             </section>
           ))}
-          {selectedTransition !== undefined && (
+          {selectedTransition !== undefined && !delegateInspectorEditing && (
             <SelectedTransitionInspector
               transition={selectedTransition}
               project={project}

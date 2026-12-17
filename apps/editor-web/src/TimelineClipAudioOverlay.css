@@ -1,0 +1,107 @@
+/* Compact hover/focus volume rubberband & fade handles over waveform (5B-09).
+ * Quiet at rest; warm yellow #ffd568 on hover/focus/active; guarded focus-visible. */
+
+.timeline-clip-audio-overlay {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 3;
+}
+
+.timeline-clip-fade-shade {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  pointer-events: none;
+  background: rgba(16, 16, 18, 0.56);
+}
+
+.timeline-clip-fade-shade.is-in {
+  left: 0;
+  clip-path: polygon(0 0, 100% 0, 0 100%);
+}
+
+.timeline-clip-fade-shade.is-out {
+  right: 0;
+  clip-path: polygon(0 0, 100% 0, 100% 100%);
+}
+
+.timeline-clip-rubberband-hit {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 10px;
+  transform: translateY(-50%);
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: ns-resize;
+  pointer-events: auto;
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+
+.timeline-clip-audio-overlay:hover .timeline-clip-rubberband-hit,
+.timeline-clip-audio-overlay.is-active .timeline-clip-rubberband-hit,
+.timeline-clip-rubberband-hit:focus-visible:not([data-joy-pointer-focus]) {
+  opacity: 1;
+}
+
+.timeline-clip-rubberband-line {
+  display: block;
+  width: 100%;
+  height: 1.5px;
+  background: var(--joy-accent, #ffd568);
+}
+
+.timeline-clip-rubberband-hit:focus-visible:not([data-joy-pointer-focus]) {
+  outline: 2px solid var(--joy-accent, #ffd568);
+  outline-offset: 0;
+}
+
+.timeline-clip-fade-handle {
+  position: absolute;
+  top: 2px;
+  width: 12px;
+  height: 12px;
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  border-radius: 3px;
+  background: var(--joy-bg-elevated, #141416);
+  cursor: ew-resize;
+  pointer-events: auto;
+  opacity: 0;
+  transition: opacity 120ms ease, border-color 120ms ease;
+}
+
+.timeline-clip-audio-overlay:hover .timeline-clip-fade-handle,
+.timeline-clip-audio-overlay.is-active .timeline-clip-fade-handle,
+.timeline-clip-fade-handle:focus-visible:not([data-joy-pointer-focus]) {
+  opacity: 1;
+}
+
+.timeline-clip-fade-handle:hover,
+.timeline-clip-audio-overlay.is-active .timeline-clip-fade-handle {
+  border-color: var(--joy-accent, #ffd568);
+}
+
+.timeline-clip-fade-handle:focus-visible:not([data-joy-pointer-focus]) {
+  outline: 2px solid var(--joy-accent, #ffd568);
+  outline-offset: 1px;
+}
+
+.timeline-clip-audio-readout {
+  position: absolute;
+  top: 2px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 1px 6px;
+  border-radius: 4px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: var(--joy-bg-elevated, #141416);
+  color: var(--joy-accent, #ffd568);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  pointer-events: none;
+}

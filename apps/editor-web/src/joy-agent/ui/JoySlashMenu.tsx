@@ -146,6 +146,8 @@ export function JoySlashMenu({
             data-slash-boundary={spec.boundary}
             onMouseDown={(event) => {
               event.preventDefault();
+            }}
+            onClick={() => {
               onSelect(spec);
             }}
           >

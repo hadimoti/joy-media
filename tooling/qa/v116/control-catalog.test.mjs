@@ -149,9 +149,33 @@ test('0A-05: reconciles 0af4b1cb circular track color button, decorative Sliding
     assert(entry, `Missing retired surface group: ${id}`);
     assert.equal(entry.requiredProofKind, 'retirement');
   }
+  // After 2A-03 physical retirement, zero source rows remain under effect-studio/ or motion-studio/.
   assert.equal(retiredById.get('retired-empty-animated-properties-row').matchedSourceCount, 0);
-  assert.ok(retiredById.get('retired-effect-studio').matchedSourceCount > 0);
-  assert.ok(retiredById.get('retired-motion-studio').matchedSourceCount > 0);
+  assert.equal(retiredById.get('retired-effect-studio').matchedSourceCount, 0);
+  assert.equal(retiredById.get('retired-motion-studio').matchedSourceCount, 0);
+
+  // Synthetic check: any reintroduced retired studio row is immediately captured under retiredSurfaces.
+  const withRetiredLeak = reconcileCatalogInventory({
+    ...current,
+    rows: [
+      ...current.rows,
+      {
+        id: 'apps/editor-web/src/effect-studio/Leak.tsx:1:1',
+        path: 'apps/editor-web/src/effect-studio/Leak.tsx',
+        kind: 'jsx',
+        tag: 'button',
+      },
+      {
+        id: 'apps/editor-web/src/motion-studio/Leak.tsx:1:1',
+        path: 'apps/editor-web/src/motion-studio/Leak.tsx',
+        kind: 'jsx',
+        tag: 'button',
+      },
+    ],
+  });
+  const syntheticRetired = new Map(withRetiredLeak.retiredSurfaces.map((entry) => [entry.id, entry]));
+  assert.equal(syntheticRetired.get('retired-effect-studio').matchedSourceCount, 1);
+  assert.equal(syntheticRetired.get('retired-motion-studio').matchedSourceCount, 1);
 
   // An unclassified new catalog row fails closed instead of being silently ignored.
   const withUnknownCatalog = {

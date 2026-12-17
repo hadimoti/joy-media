@@ -1,9 +1,7 @@
 /**
  * Template catalog — localStorage-backed user template storage.
  *
- * Mirrors the localStorage catalog pattern from `effect-recipe-catalog.ts` and
- * `motion-scene-catalog.ts`. Stores user-saved content templates under
- * `joy-media.template-catalog.v1`.
+ * Stores user-saved content templates under `joy-media.template-catalog.v1`.
  *
  * The catalog does NOT store the full template definition — only the user's
  * customizations (label, description, category). The actions are stored as

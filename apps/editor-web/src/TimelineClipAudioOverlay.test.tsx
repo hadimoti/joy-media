@@ -1,0 +1,109 @@
+// @vitest-environment jsdom
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  gainDbToPercentY,
+  TimelineClipAudioOverlay,
+} from './TimelineClipAudioOverlay.js';
+
+(
+  globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
+).IS_REACT_ACT_ENVIRONMENT = true;
+
+const overlayCss = readFileSync(
+  join(dirname(fileURLToPath(import.meta.url)), 'TimelineClipAudioOverlay.css'),
+  'utf8',
+);
+
+let host: HTMLDivElement | undefined;
+let root: Root | undefined;
+
+afterEach(() => {
+  if (root !== undefined) {
+    act(() => root?.unmount());
+    root = undefined;
+  }
+  host?.remove();
+  host = undefined;
+});
+
+describe('5B-09: Volume rubberband and fade handles with transient preview, cancel, and single commit', () => {
+  it('enforces quiet rest styling, guarded focus-visible, and monotonic dB mapping', () => {
+    expect(overlayCss).toContain(':focus-visible:not([data-joy-pointer-focus])');
+    expect(overlayCss).not.toMatch(/background:\s*#000000/i);
+    expect(gainDbToPercentY(12)).toBeCloseTo(10, 4);
+    expect(gainDbToPercentY(-60)).toBeCloseTo(90, 4);
+    expect(gainDbToPercentY(0)).toBeLessThan(gainDbToPercentY(-12));
+  });
+
+  it('previews gain and fade changes transiently, cancels cleanly on Escape, and commits once on Enter', () => {
+    const onCommit = vi.fn();
+    host = document.createElement('div');
+    document.body.appendChild(host);
+    root = createRoot(host);
+    act(() => {
+      root?.render(
+        <TimelineClipAudioOverlay
+          clipId="aud-1"
+          clipDurationUs={4_000_000}
+          clipWidthPx={240}
+          gainDb={0}
+          fadeInUs={0}
+          fadeOutUs={0}
+          onCommit={onCommit}
+        />,
+      );
+    });
+
+    const gainBtn = host.querySelector<HTMLButtonElement>(
+      '[aria-label^="Clip aud-1 volume rubberband"]',
+    )!;
+    // ArrowUp twice -> transient preview +2 dB (0 commits yet)
+    act(() => {
+      gainBtn.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }));
+    });
+    act(() => {
+      gainBtn.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }));
+    });
+    expect(onCommit).not.toHaveBeenCalled();
+    expect(host.querySelector('[role="status"]')?.textContent).toBe('+2.0 dB');
+
+    // Escape cancels transient preview with 0 commits
+    act(() => {
+      gainBtn.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    });
+    expect(host.querySelector('[role="status"]')).toBeNull();
+    expect(onCommit).not.toHaveBeenCalled();
+
+    // ArrowDown then Enter commits strictly 1 authoritative edit
+    act(() => {
+      gainBtn.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+    });
+    act(() => {
+      gainBtn.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    });
+    expect(onCommit).toHaveBeenCalledTimes(1);
+    expect(onCommit).toHaveBeenCalledWith({ clipId: 'aud-1', kind: 'gain', value: -1 });
+
+    // Fade-in handle ArrowRight + Enter commits 1 fade edit
+    const fadeInBtn = host.querySelector<HTMLButtonElement>(
+      '[aria-label^="Clip aud-1 fade in"]',
+    )!;
+    act(() => {
+      fadeInBtn.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+    });
+    act(() => {
+      fadeInBtn.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    });
+    expect(onCommit).toHaveBeenCalledTimes(2);
+    expect(onCommit).toHaveBeenLastCalledWith({
+      clipId: 'aud-1',
+      kind: 'fadeIn',
+      value: 100_000,
+    });
+  });
+});

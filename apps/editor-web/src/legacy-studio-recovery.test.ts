@@ -3,17 +3,35 @@ import { createHash, webcrypto } from 'node:crypto';
 import { createBlankScene, type MotionSceneDocument } from '@joy-media/motion-core';
 import { BrowserProjectStore, LocalProjectPersistence } from '@joy-media/project-persistence';
 import { applySceneCommand, type SceneCommand } from './motion-scene-commands.js';
-import { createEffectRecipeDocument, type EffectRecipeDocument } from './effect-recipe-catalog.js';
 import { effectRegistry, registerBuiltins } from '@joy-media/visual-effects';
 import { buildTimelineElementsShowcase } from './timeline-elements-showcase.js';
 import { effectsByObjectIdAt } from './adjustment-render.js';
-import { MOTION_SCENE_LOG_KEY, motionSceneAdapter } from './motion-scene-catalog.js';
 import {
   LEGACY_STUDIO_KEYS,
+  MOTION_SCENE_LOG_KEY,
+  motionSceneAdapter,
   readLegacyStudioArchive,
   serializeLegacyStudioArchive,
   parseLegacyStudioArchive,
+  type EffectRecipeDocument,
 } from './legacy-studio-recovery.js';
+
+function createLegacyRecipeFixture(
+  name: string,
+  effects: EffectRecipeDocument['effects'],
+): EffectRecipeDocument {
+  const now = new Date().toISOString();
+  return {
+    schemaVersion: 1,
+    id: crypto.randomUUID(),
+    name,
+    createdAt: now,
+    updatedAt: now,
+    durationMs: 5_000,
+    effects,
+    previewSource: { kind: 'studio-gradient' },
+  };
+}
 beforeEach(() => vi.stubGlobal('crypto', webcrypto));
 afterEach(() => vi.unstubAllGlobals());
 describe('read-only Studio archive', () => {
@@ -60,7 +78,7 @@ describe('read-only Studio archive', () => {
       JSON.stringify({ version: 1, scenes: { [motion.id]: motion, bad: { id: 'bad' } } }),
     );
     const recipe = {
-      ...createEffectRecipeDocument('test', [
+      ...createLegacyRecipeFixture('test', [
         { id: 'effect', effectId: 'bloom', enabled: true, params: { amount: 0.6 } },
       ]),
       id: 'recipe',

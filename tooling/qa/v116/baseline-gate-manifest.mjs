@@ -29,6 +29,7 @@ export function buildBaselineGateManifest({
   liveRuns = [],
   lifecycleCycles,
   sustainedPlayback,
+  mcpQualification,
   generatedAt = new Date().toISOString(),
 }) {
   const blockers = [];
@@ -158,6 +159,14 @@ export function buildBaselineGateManifest({
     if (lifecycleCycles?.buildIdentity !== buildIdentity) reasons.push('build-identity-mismatch');
     if (lifecycleCycles?.forcedGcUsed === true) reasons.push('forced-gc-prohibited');
     if (lifecycleCycles?.diagnosticOnly === true) reasons.push('diagnostic-only-prohibited');
+    if (
+      Array.isArray(lifecycleCycles?.flags) &&
+      lifecycleCycles.flags.some(
+        (flag) => typeof flag === 'string' && flag.startsWith('--diagnostic-'),
+      )
+    ) {
+      reasons.push('diagnostic-flag-prohibited');
+    }
     if (lifecycleCycles?.status !== 'pass') {
       reasons.push(`lifecycle-not-passed:${lifecycleCycles?.status ?? 'unknown'}`);
     }
@@ -187,6 +196,43 @@ export function buildBaselineGateManifest({
     };
   }
 
+  let mcpSummary = null;
+  if (mcpQualification !== undefined) {
+    const reasons = [];
+    if (mcpQualification?.candidateSha !== candidateSha) reasons.push('candidate-sha-mismatch');
+    if (mcpQualification?.buildIdentity !== buildIdentity) reasons.push('build-identity-mismatch');
+    if (mcpQualification?.statusOk !== true) reasons.push('mcp-status-not-ok');
+    if (!isNonEmptyString(mcpQualification?.beforeSnapshotId)) {
+      reasons.push('missing-before-snapshot-id');
+    }
+    if (!isNonEmptyString(mcpQualification?.afterSnapshotId)) {
+      reasons.push('missing-after-snapshot-id');
+    }
+    if (
+      typeof mcpQualification?.nodeCountBefore !== 'number' ||
+      mcpQualification.nodeCountBefore <= 0
+    ) {
+      reasons.push('empty-before-snapshot-tree');
+    }
+    if (
+      typeof mcpQualification?.nodeCountAfter !== 'number' ||
+      mcpQualification.nodeCountAfter <= 0
+    ) {
+      reasons.push('empty-after-snapshot-tree');
+    }
+    if (mcpQualification?.skippedActions !== 0) {
+      reasons.push(`skipped-actions-nonzero:${mcpQualification?.skippedActions ?? 'unknown'}`);
+    }
+    for (const reason of reasons) blockers.push(`0A-04-mcp:${reason}`);
+    mcpSummary = {
+      verified: reasons.length === 0,
+      reasons,
+      nodeCountBefore: mcpQualification?.nodeCountBefore ?? 0,
+      nodeCountAfter: mcpQualification?.nodeCountAfter ?? 0,
+      skippedActions: mcpQualification?.skippedActions ?? null,
+    };
+  }
+
   const body = {
     schema: 'joy-media.v116.baseline-gate-manifest.v1',
     generatedAt,
@@ -200,6 +246,7 @@ export function buildBaselineGateManifest({
     liveRuns: reconciledLiveRuns,
     ...(lifecycleSummary === null ? {} : { lifecycleCycles: lifecycleSummary }),
     ...(playbackSummary === null ? {} : { sustainedPlayback: playbackSummary }),
+    ...(mcpSummary === null ? {} : { mcpQualification: mcpSummary }),
     blockers,
   };
   const manifestSha256 = createHash('sha256')
