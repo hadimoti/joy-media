@@ -263,7 +263,11 @@ export {
   CHATGPT_JWKS_URL,
   CHATGPT_RESPONSES_BASE_URL,
   CHATGPT_TOKEN_URL,
+  KLING_DEFAULT_ISSUER,
+  KLING_MCP_URL,
   OPENROUTER_BASE_URL,
+  RUNWAY_DEFAULT_ISSUER,
+  RUNWAY_MCP_URL,
 } from './sign-in-endpoints.js';
 
 // Re-export EXT-03 direct user-credential / OAuth / MCP connector consent & allowlist contract.

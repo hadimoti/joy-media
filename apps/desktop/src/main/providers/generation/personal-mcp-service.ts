@@ -13,6 +13,12 @@
 
 import { createHash } from 'node:crypto';
 import {
+  KLING_DEFAULT_ISSUER,
+  KLING_MCP_URL,
+  RUNWAY_DEFAULT_ISSUER,
+  RUNWAY_MCP_URL,
+} from '@joy-media/provider-sdk';
+import {
   createPkcePair,
   randomToken,
   startLoopbackCallback,
@@ -39,8 +45,8 @@ export const PERSONAL_MCP_PROVIDERS: Readonly<
   runway: {
     providerId: 'runway',
     displayName: 'Runway',
-    mcpUrl: 'https://mcp.runwayml.com/mcp',
-    defaultIssuer: 'https://mcp.runwayml.com',
+    mcpUrl: RUNWAY_MCP_URL,
+    defaultIssuer: RUNWAY_DEFAULT_ISSUER,
     defaultScopes: ['openid', 'api:read_write'],
     oauthDisclosure: 'Chrome OAuth 2.1 + PKCE · tokens stay encrypted in OS storage.',
     creditDisclosure: 'Uses your personal Runway subscription credits only when you approve generation.',
@@ -48,8 +54,8 @@ export const PERSONAL_MCP_PROVIDERS: Readonly<
   kling: {
     providerId: 'kling',
     displayName: 'Kling',
-    mcpUrl: 'https://kling.ai/mcp',
-    defaultIssuer: 'https://kling.ai/auth',
+    mcpUrl: KLING_MCP_URL,
+    defaultIssuer: KLING_DEFAULT_ISSUER,
     defaultScopes: ['generation.create', 'generation.read', 'account.credit.read'],
     oauthDisclosure: 'Chrome OAuth 2.1 + PKCE · tokens stay encrypted in OS storage.',
     creditDisclosure: 'Uses personal Kling credits only when you approve generation.',
@@ -307,7 +313,7 @@ export async function discoverMcpOAuthMetadata(
     }
   }
 
-  // Step 2: RFC 8414 Authorization Server Metadata (supports path-inserted issuer like https://kling.ai/auth)
+  // Step 2: RFC 8414 Authorization Server Metadata (supports path-inserted issuer paths)
   const issuerUrl = new URL(issuer);
   const issuerPath = issuerUrl.pathname.replace(/\/+$/u, '');
   const asCandidates = issuerPath

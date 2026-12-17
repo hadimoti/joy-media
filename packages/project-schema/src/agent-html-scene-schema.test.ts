@@ -1,14 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import type { SpikeProject } from '../src/model.js';
-import { migrateV0ToV1, migrateV1ToV2, migrateV2ToV3 } from '../src/migration.js';
-import { rational } from '../src/time.js';
-import type { AgentHtmlSceneRecordV1, HtmlSceneDomOverrideV1, VisualObjectV1 } from '../src/v1.js';
+import type { SpikeProject } from './model.js';
+import { migrateV0ToV1, migrateV1ToV2, migrateV2ToV3 } from './migration.js';
+import { rational } from './time.js';
+import type { AgentHtmlSceneRecordV1, HtmlSceneDomOverrideV1, VisualObjectV1 } from './v1.js';
 import {
   LATEST_PROJECT_SCHEMA_VERSION,
   validateAgentHtmlScenes,
   validateJoyProjectV3,
   type JoyProjectV3,
-} from '../src/v3.js';
+} from './v3.js';
 
 const BASE_SPIKE: SpikeProject = {
   schemaVersion: 0,

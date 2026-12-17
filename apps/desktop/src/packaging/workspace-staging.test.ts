@@ -293,6 +293,7 @@ describe('the staged workspace packages of this repository', () => {
     // Needs `pnpm install`, as the packager does: every Worker runtime package must be found.
     const closure = thirdPartyRuntimeClosure(owners, locateInstalledPackage);
     expect(closure.map((entry) => entry.name)).toEqual([
+      '@agentclientprotocol/sdk',
       '@fontsource-variable/inter',
       '@fontsource-variable/vazirmatn',
       '@fontsource/noto-naskh-arabic',

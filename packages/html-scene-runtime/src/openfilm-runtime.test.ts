@@ -8,35 +8,35 @@ import {
   isAllowedOfflineSceneUrl,
   OPENFILM_CHROMIUM_OFFLINE_ARGS,
   OPENFILM_OFFLINE_LOOPBACK_CSP,
-} from '../src/csp.js';
-import { validateSceneManifest } from '../src/manifest.js';
+} from './csp.js';
+import { validateSceneManifest } from './manifest.js';
 import {
   createOpenFilmSceneServer,
   OpenFilmSceneAdapter,
   resolveJoyVirtualAsset,
-} from '../src/openfilm-scene-adapter.js';
+} from './openfilm-scene-adapter.js';
 import {
   BrowserMemoryError,
   computeTargetWorkerCount,
   createParallelChromiumSceneDriver,
   findParallelChromiumExecutable,
-} from '../src/parallel-chromium-driver.js';
+} from './parallel-chromium-driver.js';
 import {
   createOpenFilmIframeDescriptor,
   validateScenePreviewEvent,
   validateScenePreviewMessage,
-} from '../src/preview-protocol.js';
+} from './preview-protocol.js';
 import {
   guard as guardBrowserMemory,
   memoryError,
   memoryExceeded,
-} from '../src/vendor/openfilm/browser-memory.js';
+} from './vendor/openfilm/browser-memory.js';
 import {
   fromHtmlSceneDomOverrides,
   mergeStyle,
   nextOverrides,
   tidy,
-} from '../src/vendor/openfilm/film-overrides.js';
+} from './vendor/openfilm/film-overrides.js';
 import {
   collectOrphanedOverrideSelectors,
   createOverrideState,
@@ -47,15 +47,15 @@ import {
   type DomNodeLike,
   type DomStyleLike,
   type DomWindowLike,
-} from '../src/vendor/openfilm/overrides.js';
-import { prepareInOrder } from '../src/vendor/openfilm/render-ahead.js';
+} from './vendor/openfilm/overrides.js';
+import { prepareInOrder } from './vendor/openfilm/render-ahead.js';
 import {
   WINDOWS_COMMIT_SHORT_BYTES,
   windowsCommitAvailable,
-} from '../src/vendor/openfilm/windows-memory.js';
+} from './vendor/openfilm/windows-memory.js';
 
 const THIS_DIR = dirname(fileURLToPath(import.meta.url));
-const SRC_DIR = join(THIS_DIR, '..', 'src');
+const SRC_DIR = THIS_DIR;
 
 /** Minimal in-memory DOM fake for unit-testing vendored `overrides.ts` without jsdom. */
 function createFakeDom(): {
