@@ -13,6 +13,18 @@ export interface KeyframeClipboard {
   readonly relative: readonly KeyframeV1[];
 }
 
+/** Explicit collision behavior when pasting keys onto occupied timestamps (5E.1-04). */
+export type KeyframePasteCollisionPolicy = 'overwrite' | 'keep-existing' | 'shift-one-frame';
+
+export interface PasteKeyframesWithPolicyOptions {
+  readonly collisionPolicy?: KeyframePasteCollisionPolicy | undefined;
+  readonly durationUs?: TimeUs | undefined;
+  /** Optional canonical time snapper applied only to pasted timestamps (never existing off-grid keys). */
+  readonly snapTimeUs?: ((timeUs: TimeUs) => TimeUs) | undefined;
+  /** Optional stepper used by `'shift-one-frame'` when a timestamp is already occupied. */
+  readonly nextFrameTimeUs?: ((timeUs: TimeUs) => TimeUs) | undefined;
+}
+
 function sortKeyframes(keyframes: readonly KeyframeV1[]): KeyframeV1[] {
   return [...keyframes].sort((left, right) => left.timeUs - right.timeUs);
 }
@@ -97,6 +109,87 @@ export function copyKeyframes(
   return {
     relative: selected.map((keyframe) => ({ ...keyframe, timeUs: keyframe.timeUs - anchor })),
   };
+}
+
+/**
+ * Copies ONLY the explicitly selected keyframe indices to a time-relative clipboard,
+ * preserving relative times, values, interpolation, and bezier handles without grabbing
+ * unselected intermediate keyframes (5E.1-04).
+ */
+export function copySelectedKeyframes(
+  curve: AnimationCurveV1,
+  selectedIndices: readonly number[],
+): KeyframeClipboard | undefined {
+  const uniqueSorted = [...new Set(selectedIndices)]
+    .map((index) => curve.keyframes[index])
+    .filter((keyframe): keyframe is KeyframeV1 => keyframe !== undefined)
+    .sort((left, right) => left.timeUs - right.timeUs);
+  const first = uniqueSorted[0];
+  if (first === undefined) return undefined;
+  return {
+    relative: uniqueSorted.map((keyframe) => ({
+      timeUs: keyframe.timeUs - first.timeUs,
+      value: keyframe.value,
+      interpolation: keyframe.interpolation,
+      ...(keyframe.bezier === undefined ? {} : { bezier: { ...keyframe.bezier } }),
+    })),
+  };
+}
+
+/**
+ * Pastes a clipboard with an explicit collision policy (`overwrite`, `keep-existing`,
+ * or `shift-one-frame`) while leaving non-colliding off-grid keyframes untouched.
+ */
+export function pasteKeyframesWithPolicy(
+  curve: AnimationCurveV1 | undefined,
+  clipboard: KeyframeClipboard,
+  atTimeUs: TimeUs,
+  options: PasteKeyframesWithPolicyOptions = {},
+): AnimationCurveV1 {
+  if (clipboard.relative.length === 0) throw new RangeError('cannot paste an empty clipboard');
+  const collisionPolicy = options.collisionPolicy ?? 'overwrite';
+  const snap = options.snapTimeUs ?? ((t: TimeUs) => Math.round(t));
+  const maxUs =
+    options.durationUs !== undefined && Number.isFinite(options.durationUs)
+      ? Math.max(0, Math.round(options.durationUs))
+      : undefined;
+  const baseTimeUs = snap(atTimeUs);
+  if (baseTimeUs < 0) throw new RangeError('pasted keyframe time cannot be negative');
+
+  let next: AnimationCurveV1 = curve ? { keyframes: [...curve.keyframes] } : { keyframes: [] };
+  const occupied = new Set(next.keyframes.map((keyframe) => keyframe.timeUs));
+
+  for (const entry of clipboard.relative) {
+    const rawTarget = baseTimeUs + entry.timeUs;
+    if (rawTarget < 0) throw new RangeError('pasted keyframe time cannot be negative');
+    let targetTimeUs = snap(rawTarget);
+    if (maxUs !== undefined) targetTimeUs = Math.min(maxUs, targetTimeUs);
+    if (targetTimeUs < 0) throw new RangeError('pasted keyframe time cannot be negative');
+
+    if (occupied.has(targetTimeUs)) {
+      if (collisionPolicy === 'keep-existing') {
+        continue;
+      }
+      if (collisionPolicy === 'shift-one-frame') {
+        const step = options.nextFrameTimeUs ?? ((t: TimeUs) => t + 1);
+        while (occupied.has(targetTimeUs)) {
+          const shifted = step(targetTimeUs);
+          if (shifted <= targetTimeUs || (maxUs !== undefined && shifted > maxUs)) break;
+          targetTimeUs = shifted;
+        }
+        if (occupied.has(targetTimeUs)) continue;
+      }
+    }
+
+    occupied.add(targetTimeUs);
+    next = setKeyframe(next, {
+      timeUs: targetTimeUs,
+      value: entry.value,
+      interpolation: entry.interpolation,
+      ...(entry.bezier === undefined ? {} : { bezier: { ...entry.bezier } }),
+    });
+  }
+  return next;
 }
 
 /**

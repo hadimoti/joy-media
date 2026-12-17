@@ -25,8 +25,23 @@ export function computeMeter(samples: Float32Array): AudioMeter {
   return { peak, peakDb, rms, clipping };
 }
 
-/** Near-full-scale warning threshold (-1 dBFS linear amplitude). */
-export const NEAR_FULL_SCALE_LINEAR = Math.pow(10, -1 / 20);
+/** Part 05 §4.3 near-full-scale warning threshold (-0.2 dBFS). */
+export const NEAR_FULL_SCALE_DB = -0.2;
+
+/** Near-full-scale warning threshold (-0.2 dBFS linear amplitude, ~0.977237). */
+export const NEAR_FULL_SCALE_LINEAR = Math.pow(10, NEAR_FULL_SCALE_DB / 20);
+
+/** Display floor (dBFS) for the vertical stereo master meter rail. */
+export const STEREO_METER_FLOOR_DB = -48;
+
+/** Peak-hold duration in milliseconds (Part 05 §4.3: 1.5 s). */
+export const STEREO_METER_PEAK_HOLD_MS = 1500;
+
+/** Elapsed-time bar falloff speed (dB/s). */
+export const STEREO_METER_BAR_DECAY_DB_PER_SEC = 24;
+
+/** Elapsed-time peak-hold falloff speed after hold expiry (dB/s). */
+export const STEREO_METER_HOLD_DECAY_DB_PER_SEC = 18;
 
 export type StereoMeterStatus = 'unavailable' | 'silent' | 'mono' | 'stereo';
 
@@ -345,8 +360,8 @@ export interface AudioPathStereoMeterSnapshot extends StereoMeterSnapshot {
  */
 export class AudioPathStereoMeter {
   private readonly accumulator = new StereoMeterAccumulator();
-  private readonly scratchLeft: Float32Array;
-  private readonly scratchRight: Float32Array;
+  private readonly scratchLeft: Float32Array<ArrayBuffer>;
+  private readonly scratchRight: Float32Array<ArrayBuffer>;
   private readonly maxBlockFrames: number;
   private suspended = false;
   private limiterBypassed = false;
@@ -365,8 +380,8 @@ export class AudioPathStereoMeter {
 
   /** Reusable scratch views for callers extracting time-domain samples without allocating. */
   getScratchBuffers(length: number): {
-    readonly left: Float32Array;
-    readonly right: Float32Array;
+    readonly left: Float32Array<ArrayBuffer>;
+    readonly right: Float32Array<ArrayBuffer>;
   } {
     const clamped = Math.max(0, Math.min(length, this.maxBlockFrames));
     return {
@@ -509,4 +524,179 @@ export class AudioPathStereoMeter {
     this.suspended = false;
     this.closed = true;
   }
+}
+
+/** Mutable in-place ballistics state updated inside rAF with zero per-frame allocations (5D-03). */
+export interface StereoMeterBallisticsState {
+  barDbLeft: number;
+  barDbRight: number;
+  holdDbLeft: number;
+  holdDbRight: number;
+  holdRemainingLeftMs: number;
+  holdRemainingRightMs: number;
+  latchedOverloadLeft: boolean;
+  latchedOverloadRight: boolean;
+  nearFullScaleLeft: boolean;
+  nearFullScaleRight: boolean;
+  status: StereoMeterStatus;
+  atRest: boolean;
+}
+
+export function createStereoMeterBallisticsState(): StereoMeterBallisticsState {
+  return {
+    barDbLeft: -Infinity,
+    barDbRight: -Infinity,
+    holdDbLeft: -Infinity,
+    holdDbRight: -Infinity,
+    holdRemainingLeftMs: 0,
+    holdRemainingRightMs: 0,
+    latchedOverloadLeft: false,
+    latchedOverloadRight: false,
+    nearFullScaleLeft: false,
+    nearFullScaleRight: false,
+    status: 'silent',
+    atRest: true,
+  };
+}
+
+/** Reset peak-hold and overload latch visuals in-place without reallocating state. */
+export function resetStereoMeterBallisticsLatch(state: StereoMeterBallisticsState): void {
+  state.latchedOverloadLeft = false;
+  state.latchedOverloadRight = false;
+  state.holdDbLeft = state.barDbLeft;
+  state.holdDbRight = state.barDbRight;
+  state.holdRemainingLeftMs = 0;
+  state.holdRemainingRightMs = 0;
+  state.nearFullScaleLeft = state.barDbLeft >= NEAR_FULL_SCALE_DB;
+  state.nearFullScaleRight = state.barDbRight >= NEAR_FULL_SCALE_DB;
+}
+
+/**
+ * Advance stereo meter ballistics in-place using elapsed time `dtMs` (5D-03).
+ * Never allocates per frame. Marks `state.atRest = true` once silent/unavailable
+ * and both bars + peak holds have decayed to floor so rAF can stop cleanly.
+ */
+export function stepStereoMeterBallisticsInPlace(
+  state: StereoMeterBallisticsState,
+  snapshot: StereoMeterSnapshot,
+  dtMs: number,
+  options?: {
+    readonly floorDb?: number;
+    readonly holdMs?: number;
+    readonly barDecayDbPerSec?: number;
+    readonly holdDecayDbPerSec?: number;
+  },
+): StereoMeterBallisticsState {
+  const floorDb = options?.floorDb ?? STEREO_METER_FLOOR_DB;
+  const holdMs = options?.holdMs ?? STEREO_METER_PEAK_HOLD_MS;
+  const barDecayDbPerSec = options?.barDecayDbPerSec ?? STEREO_METER_BAR_DECAY_DB_PER_SEC;
+  const holdDecayDbPerSec = options?.holdDecayDbPerSec ?? STEREO_METER_HOLD_DECAY_DB_PER_SEC;
+  const clampedDtMs = Number.isFinite(dtMs) ? Math.max(0, Math.min(250, dtMs)) : 0;
+  const dtSec = clampedDtMs / 1000;
+
+  const liveActive = snapshot.status !== 'unavailable' && snapshot.status !== 'silent';
+  const liveDbL =
+    liveActive && snapshot.left.peak > 0 && Number.isFinite(snapshot.left.peakDb)
+      ? snapshot.left.peakDb
+      : -Infinity;
+  const liveDbR =
+    liveActive && snapshot.right.peak > 0 && Number.isFinite(snapshot.right.peakDb)
+      ? snapshot.right.peakDb
+      : -Infinity;
+
+  // Bar levels: instant attack, elapsed-time decay.
+  if (liveDbL >= state.barDbLeft && liveDbL > floorDb) {
+    state.barDbLeft = liveDbL;
+  } else if (state.barDbLeft > floorDb) {
+    const next = state.barDbLeft - barDecayDbPerSec * dtSec;
+    state.barDbLeft = next <= floorDb ? -Infinity : next;
+  } else {
+    state.barDbLeft = -Infinity;
+  }
+
+  if (liveDbR >= state.barDbRight && liveDbR > floorDb) {
+    state.barDbRight = liveDbR;
+  } else if (state.barDbRight > floorDb) {
+    const next = state.barDbRight - barDecayDbPerSec * dtSec;
+    state.barDbRight = next <= floorDb ? -Infinity : next;
+  } else {
+    state.barDbRight = -Infinity;
+  }
+
+  // Peak holds: 1.5 s hold, then elapsed-time decay.
+  if (liveDbL >= state.holdDbLeft && liveDbL > floorDb) {
+    state.holdDbLeft = liveDbL;
+    state.holdRemainingLeftMs = holdMs;
+  } else if (state.holdDbLeft > floorDb) {
+    if (state.holdRemainingLeftMs > 0) {
+      const remaining = state.holdRemainingLeftMs - clampedDtMs;
+      if (remaining >= 0) {
+        state.holdRemainingLeftMs = remaining;
+      } else {
+        state.holdRemainingLeftMs = 0;
+        const overflowSec = -remaining / 1000;
+        const next = state.holdDbLeft - holdDecayDbPerSec * overflowSec;
+        state.holdDbLeft = next <= floorDb ? -Infinity : next;
+      }
+    } else {
+      const next = state.holdDbLeft - holdDecayDbPerSec * dtSec;
+      state.holdDbLeft = next <= floorDb ? -Infinity : next;
+    }
+  } else {
+    state.holdDbLeft = -Infinity;
+    state.holdRemainingLeftMs = 0;
+  }
+
+  if (liveDbR >= state.holdDbRight && liveDbR > floorDb) {
+    state.holdDbRight = liveDbR;
+    state.holdRemainingRightMs = holdMs;
+  } else if (state.holdDbRight > floorDb) {
+    if (state.holdRemainingRightMs > 0) {
+      const remaining = state.holdRemainingRightMs - clampedDtMs;
+      if (remaining >= 0) {
+        state.holdRemainingRightMs = remaining;
+      } else {
+        state.holdRemainingRightMs = 0;
+        const overflowSec = -remaining / 1000;
+        const next = state.holdDbRight - holdDecayDbPerSec * overflowSec;
+        state.holdDbRight = next <= floorDb ? -Infinity : next;
+      }
+    } else {
+      const next = state.holdDbRight - holdDecayDbPerSec * dtSec;
+      state.holdDbRight = next <= floorDb ? -Infinity : next;
+    }
+  } else {
+    state.holdDbRight = -Infinity;
+    state.holdRemainingRightMs = 0;
+  }
+
+  state.latchedOverloadLeft = snapshot.latchedOverloadLeft;
+  state.latchedOverloadRight = snapshot.latchedOverloadRight;
+  state.nearFullScaleLeft = snapshot.left.nearFullScale || state.barDbLeft >= NEAR_FULL_SCALE_DB;
+  state.nearFullScaleRight = snapshot.right.nearFullScale || state.barDbRight >= NEAR_FULL_SCALE_DB;
+  state.status = snapshot.status;
+  state.atRest =
+    !snapshot.isAudible &&
+    state.barDbLeft === -Infinity &&
+    state.barDbRight === -Infinity &&
+    state.holdDbLeft === -Infinity &&
+    state.holdDbRight === -Infinity;
+  return state;
+}
+
+/** Format sample-peak dBFS readout with exact minus-infinity on silence (5D-04). */
+export function formatSamplePeakReadout(
+  peakDb: number,
+  options?: {
+    readonly status?: StereoMeterStatus;
+    readonly pending?: boolean;
+    readonly error?: boolean;
+  },
+): string {
+  if (options?.pending === true) return '…';
+  if (options?.error === true || options?.status === 'unavailable') return '—';
+  if (!Number.isFinite(peakDb) || peakDb <= -Infinity) return '−∞';
+  if (peakDb > 0.05) return `+${peakDb.toFixed(1)}`;
+  if (peakDb >= -0.05) return '0.0';
+  return peakDb.toFixed(1);
 }

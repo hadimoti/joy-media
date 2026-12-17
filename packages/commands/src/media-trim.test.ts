@@ -1367,4 +1367,191 @@ describe('evaluateTransitionHandleBounds (5A-09)', () => {
     expect(unkEval.ok).toBe(false);
     expect(unkEval.maxFeasibleDurationUs).toBe(0);
   });
+
+  it('enforces nested child media bounds inside composition transitions and enforces incoming lead when left is a nested composition (5A-09)', () => {
+    const shortVideo: AssetRecordV1 = {
+      id: 'gen-vid',
+      kind: 'video',
+      displayName: 'Generated video 1.5s',
+      descriptor: { mimeType: 'video/mp4', durationUs: 1_500_000 },
+    };
+    const genStill: AssetRecordV1 = {
+      id: 'gen-still',
+      kind: 'image',
+      displayName: 'Generated still',
+    };
+    const base = emptySpikeProject({ durationUs: 10_000_000 });
+    const rootComp = base.compositions.root!;
+
+    // 1. Nested incoming composition `child-in` has childOffsetUs = 1_000_000 (1s of composition headroom),
+    //    but contains a video clip at [0, 800_000) with sourceInUs = 1_000_000 over 1.5s media (overruns at childTime >= 500_000)!
+    //    So leadUs <= 200_000 stays strictly inside [800_000, 1_000_000) (clean), while leadUs = 500_000 enters the overrun region!
+    const nestedCompTimeline = {
+      ...base,
+      compositions: {
+        root: {
+          ...rootComp,
+          tracks: [
+            {
+              ...rootComp.tracks[0]!,
+              clips: [
+                {
+                  id: 'left-still',
+                  kind: 'video' as const,
+                  assetId: genStill.id,
+                  startUs: 0,
+                  durationUs: 2_000_000,
+                  sourceInUs: 0,
+                },
+                {
+                  id: 'right-comp',
+                  kind: 'composition' as const,
+                  compositionId: 'child-in',
+                  startUs: 2_000_000,
+                  durationUs: 2_000_000,
+                  childOffsetUs: 1_000_000,
+                },
+              ],
+            },
+          ],
+        },
+        'child-in': {
+          ...rootComp,
+          id: 'child-in',
+          durationUs: 4_000_000,
+          tracks: [
+            {
+              ...rootComp.tracks[0]!,
+              id: 'child-track',
+              clips: [
+                {
+                  id: 'child-overrun',
+                  kind: 'video' as const,
+                  assetId: shortVideo.id,
+                  startUs: 0,
+                  durationUs: 800_000,
+                  sourceInUs: 1_000_000, // plays [1.0s, 1.8s) -> overruns 1.5s media after t=500_000!
+                },
+                {
+                  id: 'child-safe',
+                  kind: 'video' as const,
+                  assetId: shortVideo.id,
+                  startUs: 1_000_000,
+                  durationUs: 1_000_000,
+                  sourceInUs: 0,
+                },
+              ],
+            },
+          ],
+        },
+      },
+    };
+    const assets = { [shortVideo.id]: shortVideo, [genStill.id]: genStill, [media10s.id]: media10s };
+    const safeLead = evaluateTransitionHandleBounds({
+      timeline: nestedCompTimeline,
+      compositionId: 'root',
+      trackId: 'track-0',
+      leftClipId: 'left-still',
+      rightClipId: 'right-comp',
+      requestedDurationUs: 200_000,
+      assets,
+    });
+    expect(safeLead.ok).toBe(true);
+    expect(safeLead.maxFeasibleDurationUs).toBe(200_000);
+
+    const overrunLead = evaluateTransitionHandleBounds({
+      timeline: nestedCompTimeline,
+      compositionId: 'root',
+      trackId: 'track-0',
+      leftClipId: 'left-still',
+      rightClipId: 'right-comp',
+      requestedDurationUs: 200_001,
+      assets,
+    });
+    expect(overrunLead.ok).toBe(false);
+    expect(overrunLead.maxFeasibleDurationUs).toBe(200_000);
+
+    // 2. When `left` is a nested composition clip and `right` is a reversed video clip near the end
+    //    of 10s media (sourceInUs = 9_800_000), `findSavedMediaOverrun` must still detect an incoming
+    //    transition of 500_000us pushing the reverse lead sample past 10_000_000!
+    const compToVideoTimeline = {
+      ...base,
+      compositions: {
+        root: {
+          ...rootComp,
+          tracks: [
+            {
+              ...rootComp.tracks[0]!,
+              clips: [
+                {
+                  id: 'left-comp',
+                  kind: 'composition' as const,
+                  compositionId: 'child-left',
+                  startUs: 0,
+                  durationUs: 2_000_000,
+                  childOffsetUs: 0,
+                },
+                {
+                  id: 'right-vid',
+                  kind: 'video' as const,
+                  assetId: media10s.id,
+                  startUs: 2_000_000,
+                  durationUs: 2_000_000,
+                  sourceInUs: 9_800_000,
+                  reversed: true,
+                },
+              ],
+            },
+          ],
+        },
+        'child-left': {
+          ...rootComp,
+          id: 'child-left',
+          durationUs: 2_000_000,
+          tracks: [
+            {
+              ...rootComp.tracks[0]!,
+              id: 'child-left-track',
+              clips: [
+                {
+                  id: 'child-still',
+                  kind: 'video' as const,
+                  assetId: genStill.id,
+                  startUs: 0,
+                  durationUs: 2_000_000,
+                  sourceInUs: 0,
+                },
+              ],
+            },
+          ],
+        },
+      },
+    };
+    const beforeView = {
+      timeline: compToVideoTimeline,
+      assets,
+      visual: { pluginData: {}, transitions: [] },
+    };
+    const afterView = {
+      timeline: compToVideoTimeline,
+      assets,
+      visual: {
+        pluginData: {},
+        transitions: [
+          {
+            id: 'tr-comp-vid',
+            trackId: 'track-0',
+            leftClipId: 'left-comp',
+            rightClipId: 'right-vid',
+            type: 'cross-dissolve' as const,
+            durationUs: 500_000,
+          },
+        ],
+      },
+    };
+    expect(findSavedMediaOverrun(beforeView, afterView)).toEqual({
+      compositionId: 'root',
+      clipId: 'right-vid',
+    });
+  });
 });

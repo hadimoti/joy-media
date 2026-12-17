@@ -150,8 +150,6 @@ import {
 } from './editor-pointer-dnd.js';
 import { PanelShell } from './PanelShell.js';
 import './AgentPanel.css';
-import joyCodeStateUrl from './brand-assets/joycode-state.gif';
-import joyCodeStateStillUrl from './brand-assets/joycode-state-static.png';
 import { lookEntityOptions } from './look-entities.js';
 import {
   CONNECTIONS_HUB_STORAGE_KEY,
@@ -411,8 +409,22 @@ import {
   type ReceiptUndoBinding,
 } from '@joy-media/joy-agent-engine';
 import { isAcceptedProjectMediaKind } from './joy-agent/attachment-intake.js';
+import {
+  InlinePublicAssistantTurn,
+  shouldAutoScrollConversation,
+  type PublicToolPartItem,
+} from './joy-agent/public-parts-view.js';
+import type {
+  PersistedJoySessionRecord,
+  SanitizedSessionDiagnostics,
+} from './joy-agent/session-history-store.js';
+import {
+  JoyComposerDraftStore,
+  composerDraftScopeKey,
+} from './joy-agent/ui/composer-draft-store.js';
 import { JoyAttachmentChips } from './joy-agent/ui/JoyAttachmentChips.js';
 import { JoyCodeHeader } from './joy-agent/ui/JoyCodeHeader.js';
+import { JoyCodeHistoryPopover } from './joy-agent/ui/JoyCodeHistoryPopover.js';
 import { JoyComposer } from './joy-agent/ui/JoyComposer.js';
 import { JoyUsageMeter } from './joy-agent/ui/JoyUsageMeter.js';
 
@@ -1065,6 +1077,7 @@ export function AgentPanel({
   generationAdapter,
   createStockAdapter,
   onSeek,
+  composerDraftStore,
 }: {
   readonly project: SpikeProject;
   readonly selectedClipIds: readonly string[];
@@ -1140,6 +1153,8 @@ export function AgentPanel({
   ) => JoyAgentStockToolAdapter;
   /** Moves the editor playhead (microseconds). A QC report card's timecodes call it. */
   readonly onSeek?: (timeUs: number) => void;
+  /** Optional shared composer draft/caret/bidi store across dock & floating hosts (`6C-02`). */
+  readonly composerDraftStore?: JoyComposerDraftStore;
 }) {
   const createQcCompositionPorts = () => {
     const captures = new Set<IsolatedCompositionCapture>();
@@ -1278,6 +1293,12 @@ export function AgentPanel({
   const [historyPopoverOpen, setHistoryPopoverOpen] = useState(false);
   const [studioToolsOpen, setStudioToolsOpen] = useState(false);
   const [looksActivityOpen, setLooksActivityOpen] = useState(false);
+  const [livePublicPartsExpanded, setLivePublicPartsExpanded] = useState<
+    Readonly<Record<string, boolean>>
+  >({});
+  const [liveToolParts, setLiveToolParts] = useState<readonly PublicToolPartItem[]>([]);
+  const [liveElapsedSeconds, setLiveElapsedSeconds] = useState(0);
+  const isNearBottomRef = useRef(true);
   const updateGenerationPartEvent = useEffectEvent(updateGenerationPart);
   useEffect(() => {
     if (composerCapability !== 'looks') setLooksActivityOpen(false);
@@ -1453,7 +1474,18 @@ export function AgentPanel({
     sessionContract.projectId,
     sessionTransition,
   ]);
-  const [draft, setDraft] = useState(() => activeSession?.draft ?? '');
+  const activeComposerDraftStore = useMemo(
+    () => composerDraftStore ?? new JoyComposerDraftStore(),
+    [composerDraftStore],
+  );
+  const activeDraftScopeKey = composerDraftScopeKey(
+    sessionContract.projectId,
+    sessionContract.activeSessionId,
+  );
+  const [draft, setDraft] = useState(() => {
+    const sharedText = activeComposerDraftStore.getDraft(activeDraftScopeKey).text;
+    return sharedText.length > 0 ? sharedText : (activeSession?.draft ?? '');
+  });
   const draftRef = useRef(draft);
   draftRef.current = draft;
   const draftEditEpochRef = useRef(0);
@@ -1768,6 +1800,17 @@ export function AgentPanel({
     [joyAgentRunController, project.id, sessionContract.activeSessionId],
   );
   const conversationProjectIdRef = useRef(project.id);
+  const draftScopeSynced =
+    sessionContract.projectId === project.id &&
+    conversationProjectIdRef.current === project.id &&
+    !sessionTransition;
+  useEffect(() => {
+    if (!draftScopeSynced) return;
+    const existing = activeComposerDraftStore.getDraft(activeDraftScopeKey);
+    if (existing.text !== draft) {
+      activeComposerDraftStore.setText(activeDraftScopeKey, draft);
+    }
+  }, [activeComposerDraftStore, activeDraftScopeKey, draft, draftScopeSynced]);
   const [creativeBriefContext, setCreativeBriefContext] = useState<CreativeBriefV1 | undefined>(
     undefined,
   );
@@ -3381,13 +3424,15 @@ export function AgentPanel({
     }
   };
 
-  const manageJoyCodeSession = async (action: 'rename' | 'archive' | 'restore' | 'delete') => {
+  const manageJoyCodeSession = async (
+    action: 'rename' | 'archive' | 'restore' | 'delete',
+    targetSessionId?: string,
+  ) => {
     if (sessionTransitionRef.current) return;
     if (action === 'rename') {
+      const targetId = targetSessionId ?? sessionContractRef.current.activeSessionId;
       setSessionRenameValue(
-        sessionContractRef.current.sessions.find(
-          (entry) => entry.id === sessionContractRef.current.activeSessionId,
-        )?.title ?? '',
+        sessionContractRef.current.sessions.find((entry) => entry.id === targetId)?.title ?? '',
       );
       setSessionRenameOpen(true);
       return;
@@ -3400,20 +3445,24 @@ export function AgentPanel({
     const now = new Date().toISOString();
     try {
       const current = contractWithCurrentDraft();
-      const activeId = current.activeSessionId;
-      const previousActiveId = activeId;
+      const targetId = targetSessionId ?? current.activeSessionId;
+      const previousActiveId = current.activeSessionId;
       let next: JoyCodeProjectSessionContract;
       if (action === 'archive') {
-        const replacement = current.sessions.find(
-          (entry) => entry.id !== activeId && entry.archivedAt === undefined,
-        );
-        if (replacement === undefined) throw new Error('JOY_CODE_SESSION_LAST_SESSION');
-        next = activateJoyCodeProjectSession(current, replacement.id, now, makeSessionEventId());
-        next = archiveJoyCodeProjectSession(next, activeId, now, makeSessionEventId());
+        if (targetId === current.activeSessionId) {
+          const replacement = current.sessions.find(
+            (entry) => entry.id !== targetId && entry.archivedAt === undefined,
+          );
+          if (replacement === undefined) throw new Error('JOY_CODE_SESSION_LAST_SESSION');
+          next = activateJoyCodeProjectSession(current, replacement.id, now, makeSessionEventId());
+          next = archiveJoyCodeProjectSession(next, targetId, now, makeSessionEventId());
+        } else {
+          next = archiveJoyCodeProjectSession(current, targetId, now, makeSessionEventId());
+        }
       } else if (action === 'restore') {
-        next = restoreJoyCodeProjectSession(current, activeId, now, makeSessionEventId());
+        next = restoreJoyCodeProjectSession(current, targetId, now, makeSessionEventId());
       } else {
-        next = deleteJoyCodeProjectSession(current, activeId, makeSessionEventId(), now);
+        next = deleteJoyCodeProjectSession(current, targetId, makeSessionEventId(), now);
       }
       if (next.activeSessionId !== previousActiveId)
         cancelActiveSessionRun('JOY run cancelled after changing the active session.');
@@ -3442,7 +3491,7 @@ export function AgentPanel({
     }
   };
 
-  const saveSessionRename = async (overrideTitle?: string) => {
+  const saveSessionRename = async (overrideTitle?: string, targetSessionId?: string) => {
     if (sessionTransitionRef.current) return;
     sessionTransitionRef.current = true;
     const transitionEpoch = ++sessionScopeEpochRef.current;
@@ -3453,7 +3502,7 @@ export function AgentPanel({
       const current = contractWithCurrentDraft();
       const next = renameJoyCodeProjectSession(
         current,
-        current.activeSessionId,
+        targetSessionId ?? current.activeSessionId,
         overrideTitle ?? sessionRenameValue,
         now,
         makeSessionEventId(),
@@ -5249,6 +5298,7 @@ export function AgentPanel({
             throw new Error('Configured connection route is disabled before run dispatch.');
           }
           const runScope = currentGenerationScope();
+          setLiveToolParts([]);
           if (mode === 'tool-loop') {
             publicRun = createJoyCodePublicRun({
               projectId: runScope.projectId,
@@ -5355,6 +5405,34 @@ export function AgentPanel({
             if (event.usage !== undefined) {
               const recordedUsage = publicRun?.recordUsage(event.usage) ?? event.usage;
               setLastRunPublicUsage(recordedUsage);
+            }
+            if (event.proposal !== undefined) {
+              const proposalSummary = event.proposal.summary;
+              const proposalOpCount = event.proposal.operationCount;
+              setLiveToolParts((prev) => {
+                const nextId = `proposal-${event.seq}`;
+                if (prev.some((item) => item.id === nextId)) return prev;
+                return [
+                  ...prev.slice(-31),
+                  {
+                    id: nextId,
+                    label: proposalSummary,
+                    status: 'completed' as const,
+                    resultSummary: `${proposalOpCount} bounded operation${proposalOpCount === 1 ? '' : 's'}`,
+                  },
+                ];
+              });
+            } else if (event.phase === 'failed' && event.errorCode !== undefined) {
+              const errCode = event.errorCode;
+              setLiveToolParts((prev) => [
+                ...prev.slice(-31),
+                {
+                  id: `tool-fail-${event.seq}`,
+                  label: 'Action failed',
+                  status: 'failed' as const,
+                  errorDetail: errCode,
+                },
+              ]);
             }
             const terminal =
               event.phase === 'completed' ||
@@ -5651,6 +5729,7 @@ export function AgentPanel({
             new Date().toISOString(),
           );
           setReplyPreview((current) => (current?.runId === runId ? undefined : current));
+          setLiveToolParts([]);
           if (runDispatched) {
             const finalOutcome =
               activeRevocationGuardRef.current?.isRevoked() === true ? 'cancelled' : runOutcome;
@@ -7549,13 +7628,47 @@ export function AgentPanel({
                 : undefined;
   const scrollMessagesToEnd = useCallback(() => {
     const messages = messagesScrollRef.current;
-    if (messages !== null) messages.scrollTop = messages.scrollHeight;
+    if (messages !== null && isNearBottomRef.current) {
+      messages.scrollTop = messages.scrollHeight;
+    }
   }, []);
 
+  useEffect(() => {
+    if (!isProcessing) {
+      setLiveElapsedSeconds(0);
+      return;
+    }
+    const startedAt = Date.now();
+    setLiveElapsedSeconds(0);
+    const timer = window.setInterval(() => {
+      setLiveElapsedSeconds(Math.max(0, Math.floor((Date.now() - startedAt) / 1000)));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [isProcessing, activeRunId]);
+
+  useEffect(() => {
+    setLiveToolParts([]);
+    setLivePublicPartsExpanded({});
+  }, [project.id, sessionContract.activeSessionId]);
+
   useLayoutEffect(() => {
-    if (activeThread.messages.length === 0 && lastRun === undefined && !hasDecisionCards) return;
+    if (
+      activeThread.messages.length === 0 &&
+      lastRun === undefined &&
+      !hasDecisionCards &&
+      activityStatus === undefined
+    )
+      return;
     scrollMessagesToEnd();
-  }, [scrollMessagesToEnd, activeThread.messages, composerCapability, lastRun, hasDecisionCards]);
+  }, [
+    scrollMessagesToEnd,
+    activeThread.messages,
+    composerCapability,
+    lastRun,
+    hasDecisionCards,
+    activityStatus,
+    replyPreview,
+  ]);
 
   const recoverNativeSessions = async () => {
     const host = nativeRecoveryHostRef.current;
@@ -7984,7 +8097,63 @@ export function AgentPanel({
                 )}
               </div>
             )}
-            <div className="joy-code-header-popover-row">
+            {(() => {
+              const historyRecords: readonly PersistedJoySessionRecord[] =
+                sessionContract.sessions.map((item) => ({
+                  id: item.id,
+                  projectId: project.id,
+                  title: item.title ?? 'New conversation',
+                  createdAt: item.createdAt,
+                  updatedAt: item.updatedAt,
+                  archived: item.archivedAt !== undefined,
+                  ...(item.archivedAt === undefined ? {} : { archivedAt: item.archivedAt }),
+                  status:
+                    item.id === sessionContract.activeSessionId && liveAgentBusy
+                      ? 'draft'
+                      : item.conversation.status,
+                  messages: item.conversation.messages,
+                }));
+              return (
+                <JoyCodeHistoryPopover
+                  open={historyPopoverOpen}
+                  sessions={historyRecords}
+                  activeSessionId={sessionContract.activeSessionId}
+                  hasActiveRun={liveAgentBusy}
+                  onSelectSession={(sessionId) => {
+                    if (liveAgentBusy || sessionTransition) return;
+                    void switchJoyCodeSession(sessionId);
+                    setHistoryPopoverOpen(false);
+                  }}
+                  onRenameSession={(sessionId, nextTitle) => {
+                    void saveSessionRename(nextTitle, sessionId);
+                  }}
+                  onArchiveSession={(sessionId) => {
+                    void manageJoyCodeSession('archive', sessionId);
+                  }}
+                  onRestoreSession={(sessionId) => {
+                    void manageJoyCodeSession('restore', sessionId);
+                  }}
+                  onDeleteSession={(sessionId) => {
+                    void manageJoyCodeSession('delete', sessionId);
+                  }}
+                  onInspectDiagnostics={(sessionId): SanitizedSessionDiagnostics | undefined => {
+                    const target = historyRecords.find((entry) => entry.id === sessionId);
+                    if (target === undefined) return undefined;
+                    return Object.freeze({
+                      projectId: project.id,
+                      sessionId: target.id,
+                      title: target.title,
+                      status: target.status,
+                      archived: target.archived,
+                      messageCount: target.messages.length,
+                      updatedAt: target.updatedAt,
+                      containsProviderPrivateState: false as const,
+                    });
+                  }}
+                />
+              );
+            })()}
+            <div className="joy-code-header-popover-row" hidden>
               {displayedPublicUsage !== undefined && (
                 <span
                   className="joy-code-usage-pill"
@@ -8385,6 +8554,14 @@ export function AgentPanel({
             className={`joy-code-messages${activeThread?.messages.length === 0 ? ' is-empty' : ''}`}
             aria-live="polite"
             hidden={composerCapability === 'creative-brief' || composerCapability === 'recipes'}
+            onScroll={(event) => {
+              const el = event.currentTarget;
+              isNearBottomRef.current = shouldAutoScrollConversation({
+                scrollTop: el.scrollTop,
+                scrollHeight: el.scrollHeight,
+                clientHeight: el.clientHeight,
+              });
+            }}
             onContextMenu={(event) => {
               event.preventDefault();
               setTextMenu({
@@ -8457,8 +8634,7 @@ export function AgentPanel({
                   className={`joy-code-message is-${message.role}`}
                   aria-label={message.role === 'user' ? 'You' : 'Joy Code'}
                 >
-                  <div>
-                    <strong>{message.role === 'user' ? 'You' : 'Joy Code'}</strong>
+                  <div className={message.role === 'user' ? 'joy-public-user-bubble' : 'joy-public-assistant-prose'}>
                     {message.parts !== undefined && message.parts.length > 0 ? (
                       <>
                         {/* A body that no text part repeats is still shown, so no words are lost. */}
@@ -8662,54 +8838,69 @@ export function AgentPanel({
                 )}
               </section>
             )}
+            {(() => {
+              const livePreviewText =
+                isProcessing &&
+                runLifecycle.state !== 'cancel-requested' &&
+                replyPreview !== undefined &&
+                replyPreview.runId === activeRunId &&
+                replyPreview.threadId === activeThread?.id &&
+                isCurrentGenerationScope(replyPreview.scope) &&
+                replyPreview.text !== ''
+                  ? replyPreview.text
+                  : undefined;
+              const showLiveTurn =
+                activityStatus !== undefined ||
+                livePreviewText !== undefined ||
+                liveToolParts.length > 0;
+              if (!showLiveTurn) return null;
+              const activeToolLabel =
+                activityStatus !== undefined &&
+                activityStatus !== 'Thinking…' &&
+                activityStatus !== 'Working'
+                  ? activityStatus
+                  : undefined;
+              return (
+                <InlinePublicAssistantTurn
+                  turn={{
+                    id: `live-${activeRunId ?? 'turn'}`,
+                    role: 'assistant',
+                    isLive: true,
+                    workingElapsedSeconds: liveElapsedSeconds,
+                    ...(liveToolParts.length > 0 ? { completedTools: liveToolParts } : {}),
+                    ...(activeToolLabel !== undefined
+                      ? {
+                          activeTool: {
+                            id: `active-${activeRunId ?? 'step'}`,
+                            label: activeToolLabel,
+                            status: 'running' as const,
+                          },
+                        }
+                      : {}),
+                    ...(livePreviewText !== undefined ? { text: livePreviewText } : {}),
+                  }}
+                  isLast
+                  expandedKeys={livePublicPartsExpanded}
+                  onToggleKey={(key) =>
+                    setLivePublicPartsExpanded((prev) => ({ ...prev, [key]: !prev[key] }))
+                  }
+                  statusAttributes={{
+                    'data-project-id': project.id,
+                    'data-run-id': presenceState.runId ?? activeRunId ?? '',
+                    'data-seq': String(presenceState.seq),
+                    'data-target-surface': presenceState.targetSurface ?? 'composer',
+                    'data-operation-kind': presenceState.operationKind ?? '',
+                    'data-can-stop': String(liveAgentBusy && activeRunId !== undefined),
+                  }}
+                />
+              );
+            })()}
           </div>
 
           <div
             className="joy-code-footer"
             hidden={composerCapability === 'creative-brief' || composerCapability === 'recipes'}
           >
-            {activityStatus !== undefined && (
-              <div
-                className="joy-code-activity-status"
-                role="status"
-                aria-label="Joy Code status"
-                aria-live="polite"
-                aria-atomic="true"
-                data-project-id={project.id}
-                data-run-id={presenceState.runId ?? activeRunId ?? ''}
-                data-seq={String(presenceState.seq)}
-                data-target-surface={presenceState.targetSurface ?? 'composer'}
-                data-operation-kind={presenceState.operationKind ?? ''}
-                data-can-stop={String(liveAgentBusy && activeRunId !== undefined)}
-              >
-                <picture>
-                  <source media="(prefers-reduced-motion: reduce)" srcSet={joyCodeStateStillUrl} />
-                  <img
-                    className="joy-code-activity-icon"
-                    src={joyCodeStateUrl}
-                    width={24}
-                    height={24}
-                    alt=""
-                    aria-hidden="true"
-                    draggable={false}
-                  />
-                </picture>
-                <span className="joy-code-activity-copy">
-                  <strong>Joy Code</strong> {activityStatus}
-                </span>
-              </div>
-            )}
-            {isProcessing &&
-              runLifecycle.state !== 'cancel-requested' &&
-              replyPreview !== undefined &&
-              replyPreview.runId === activeRunId &&
-              replyPreview.threadId === activeThread?.id &&
-              isCurrentGenerationScope(replyPreview.scope) &&
-              replyPreview.text !== '' && (
-                <p dir="auto" style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
-                  {replyPreview.text}
-                </p>
-              )}
             {hasDecisionCards && (
               <div className="joy-code-decision-cards">
                 {generationCostRequest !== undefined && (
@@ -9239,7 +9430,13 @@ export function AgentPanel({
                       attachDisabled={sessionTransition || attaching || onAttachAsset === undefined}
                       inputRowClassName="joy-code-input"
                       submitButtonClassName="joy-code-send"
-                      textDirection="auto"
+                      textDirection={
+                        draftScopeSynced
+                          ? activeComposerDraftStore.getDraft(activeDraftScopeKey).textDirection
+                          : 'auto'
+                      }
+                      draftStore={draftScopeSynced ? activeComposerDraftStore : undefined}
+                      draftScopeKey={draftScopeSynced ? activeDraftScopeKey : undefined}
                       providerId={activeStatus?.providerId ?? activeStatus?.provider ?? null}
                       modelLabel={activeStatus?.modelId ?? null}
                       reasoningEffort={activeStatus?.reasoningEffort}

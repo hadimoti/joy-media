@@ -33,16 +33,16 @@ export function EditorStatusPage({
   return (
     <main className="editor-status-page" data-tone={tone}>
       <section className="editor-status-card" aria-labelledby={titleId}>
-        <div className="editor-status-head">
-          <div className="editor-status-mark" aria-hidden="true">
-            {renderStatusIcon(tone, title)}
-          </div>
-          <div className="editor-status-heading">
-            <span className="editor-status-eyebrow">{eyebrow}</span>
-            <h1 id={titleId}>{title}</h1>
-          </div>
-        </div>
         <div role={tone === 'error' ? 'alert' : 'status'} aria-atomic="true">
+          <div className="editor-status-head">
+            <div className="editor-status-mark" aria-hidden="true">
+              {renderStatusIcon(tone, title)}
+            </div>
+            <div className="editor-status-heading">
+              <span className="editor-status-eyebrow">{eyebrow}</span>
+              <h1 id={titleId}>{title}</h1>
+            </div>
+          </div>
           <p className="editor-status-description">{description}</p>
         </div>
         {details}

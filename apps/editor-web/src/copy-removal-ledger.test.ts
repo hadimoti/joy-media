@@ -7,6 +7,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, '../../..');
 const ledgerPath = resolve(repoRoot, 'docs/copy-removal-ledger.md');
 const viewerPath = resolve(here, 'JoyCode3DViewer.tsx');
+const assetLibraryPath = resolve(here, 'AssetLibraryPanel.tsx');
 
 describe('copy-removal-ledger & retired global explainers (7A-11)', () => {
   it('documents every retired explainer in docs/copy-removal-ledger.md with Surface, Removed, Retained, and Reason', () => {
@@ -16,11 +17,12 @@ describe('copy-removal-ledger & retired global explainers (7A-11)', () => {
     expect(ledger).toContain('3D Scene → Stage Header');
     expect(ledger).toContain('3D Scene → Status Bar');
     expect(ledger).toContain('3D Scene → Presets & Framing');
+    expect(ledger).toContain('Create → Media Library');
 
     const rows = ledger
       .split(/\r?\n/)
       .filter((line) => line.startsWith('| ') && !line.startsWith('| Surface') && !line.startsWith('| ---'));
-    expect(rows.length).toBeGreaterThanOrEqual(4);
+    expect(rows.length).toBeGreaterThanOrEqual(5);
     for (const row of rows) {
       const cells = row
         .split('|')
@@ -33,7 +35,7 @@ describe('copy-removal-ledger & retired global explainers (7A-11)', () => {
     }
   });
 
-  it('removes retired 3D coaching/schema banners while preserving actionable errors and RTL/LTR isolation', () => {
+  it('removes retired 3D and Media Library coaching/schema banners while preserving actionable errors and RTL/LTR isolation', () => {
     const source = readFileSync(viewerPath, 'utf8');
     // Retired non-actionable explainers must stay absent.
     expect(source).not.toContain('scene3d-camera-cue-distinction');
@@ -50,5 +52,14 @@ describe('copy-removal-ledger & retired global explainers (7A-11)', () => {
     // Unstructured user text uses dir="auto" and numeric/spec tokens use <bdi>.
     expect(source).toContain('dir="auto"');
     expect(source).toContain('<bdi>');
+
+    // Media Library retires coaching hints while preserving actionable errors, one-line empty state, and RTL/LTR isolation.
+    const assetSource = readFileSync(assetLibraryPath, 'utf8');
+    expect(assetSource).not.toContain('The file is verified, stored in this browser');
+    expect(assetSource).not.toContain('JOY generates the opaque asset ID automatically.');
+    expect(assetSource).toContain('Drop video, audio or images here');
+    expect(assetSource).toContain('Media import failed:');
+    expect(assetSource).toContain('className="asset-card-name" dir="auto"');
+    expect(assetSource).toContain('<bdi>{formatBytes(asset.bytes)}</bdi>');
   });
 });

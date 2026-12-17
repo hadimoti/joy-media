@@ -90,7 +90,7 @@
   position: absolute;
   inset-inline-start: 0.5em;
   color: #c1c1cc;
-  font-size: 0.7rem;
+  font-size: 12px;
   pointer-events: none;
   translate: 0 -115%;
 }

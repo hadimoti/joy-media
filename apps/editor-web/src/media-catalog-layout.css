@@ -82,7 +82,7 @@
   height: 100%;
   display: grid;
   place-items: center;
-  font-size: 10px;
+  font-size: 12px;
   color: rgba(244, 244, 245, 0.56);
 }
 
@@ -97,7 +97,7 @@
   border-radius: 4px;
   background: rgba(0, 0, 0, 0.82);
   color: #ffffff;
-  font-size: 11px;
+  font-size: 12px;
   display: inline-grid;
   place-items: center;
   cursor: pointer;
@@ -111,7 +111,7 @@
   border-radius: 3px;
   background: rgba(0, 0, 0, 0.78);
   color: #f4f4f5;
-  font-size: 10px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
 
@@ -123,7 +123,7 @@
   border-radius: 3px;
   background: rgba(127, 29, 29, 0.9);
   color: #fecaca;
-  font-size: 10px;
+  font-size: 12px;
 }
 
 /* Non-layout-shifting overlay actions */
@@ -176,13 +176,13 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 11px;
+  font-size: 12px;
   color: #f4f4f5;
 }
 
 .media-matte-list-duration {
   flex: none;
-  font-size: 11px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
   color: rgba(244, 244, 245, 0.64);
 }

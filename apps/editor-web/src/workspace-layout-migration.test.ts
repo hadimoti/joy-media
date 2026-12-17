@@ -1,10 +1,14 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
+  DOCK_LAYOUT_KEY,
   dockLayoutKey,
   legacySeedDockLayout,
   seedDockLayout,
   type ViewModeStorage,
 } from './dock-layout.js';
+import { PANEL_IDS, WORKSPACE_STORAGE_KEY } from './workspace.js';
 import {
   compactWorkspaceKeys,
   WORKSPACE_RESET_SNAPSHOT_KEY,
@@ -14,8 +18,11 @@ import {
 import {
   migrateAllSavedWorkspaces,
   readPreservedPostMigrationWorkspace,
+  readWorkspaceRecoverySlot,
+  retireMalformedCompactLayout,
   rollbackWorkspaceMigration,
   workspaceMigrationBackupKey,
+  workspaceRecoverySlotKey,
 } from './workspace-layout-migration.js';
 
 function createMemoryStorage(initial: Record<string, string> = {}): ViewModeStorage & {
@@ -278,5 +285,128 @@ describe('workspace-layout-migration (7A-03)', () => {
     expect(storage.getItem(verticalTargetKey)).toBeNull();
     // ...AND newly saved post-migration data is preserved intact, never dropped!
     expect(readPreservedPostMigrationWorkspace(storage, wideEditKey)).toBe(postMigrationUserSave);
+  });
+
+  it('migrates real legacy dockview keys (per-mode v11 and single-key v8), workspace panel preference v1, and all ui01-host-workspaces captures', () => {
+    const legacyWideV11 = 'joy-media.dockview.widescreen.v11';
+    const wideTarget = dockLayoutKey('widescreen');
+    const verticalTarget = dockLayoutKey('vertical');
+    const legacyPanelOrder = PANEL_IDS.filter((id) => id !== 'scene3d' && id !== 'shot-board');
+    const v1WorkspacePref = JSON.stringify({
+      version: 1,
+      panels: [...legacyPanelOrder.slice(0, 3), 'motion', ...legacyPanelOrder.slice(3)],
+    });
+
+    const storage = createMemoryStorage({
+      [legacyWideV11]: JSON.stringify(makeCustomLegacyLayout('widescreen', { customSize: 1580 })),
+      [DOCK_LAYOUT_KEY]: JSON.stringify(makeCustomLegacyLayout('vertical', { customSize: 1470 })),
+      [WORKSPACE_STORAGE_KEY]: v1WorkspacePref,
+    });
+
+    const report = migrateAllSavedWorkspaces(storage);
+    expect(report.changed).toBe(true);
+    expect(report.failures).toEqual([]);
+    expect(report.retiredKeys).toContain(legacyWideV11);
+    expect(report.retiredKeys).toContain(DOCK_LAYOUT_KEY);
+    expect(storage.getItem(legacyWideV11)).toBeNull();
+    expect(storage.getItem(DOCK_LAYOUT_KEY)).toBeNull();
+    expect(storage.getItem(wideTarget)).toContain('1580');
+    expect(storage.getItem(verticalTarget)).toContain('1470');
+
+    // Workspace preference upgraded to v2 without motion, inserting scene3d and appending shot-board.
+    const migratedPref = JSON.parse(storage.getItem(WORKSPACE_STORAGE_KEY)!) as {
+      version: number;
+      panels: string[];
+    };
+    expect(migratedPref.version).toBe(2);
+    expect(migratedPref.panels).not.toContain('motion');
+    expect(migratedPref.panels).toContain('scene3d');
+    expect(migratedPref.panels).toContain('shot-board');
+    expect(migratedPref.panels).toHaveLength(PANEL_IDS.length);
+
+    // Repeat run is a strict no-op.
+    const repeat = migrateAllSavedWorkspaces(storage);
+    expect(repeat.changed).toBe(false);
+    expect(repeat.migratedKeys).toEqual([]);
+
+    // Verify every real host capture in __fixtures__/ui01-host-workspaces.json migrates cleanly with intact proportions & tabs.
+    const fixturePath = resolve(import.meta.dirname, '__fixtures__/ui01-host-workspaces.json');
+    const fixture = JSON.parse(readFileSync(fixturePath, 'utf8')) as {
+      captures: { preset: string; mode: string; layout_key: string; layout_raw: string }[];
+    };
+    expect(fixture.captures.length).toBeGreaterThan(0);
+
+    for (const capture of fixture.captures) {
+      const capStorage = createMemoryStorage({ [capture.layout_key]: capture.layout_raw });
+      const capReport = migrateAllSavedWorkspaces(capStorage);
+      expect(capReport.failures).toEqual([]);
+      const rawAfter = capStorage.getItem(capture.layout_key)!;
+      const beforeObj = JSON.parse(capture.layout_raw) as Record<string, unknown>;
+      const afterObj = JSON.parse(rawAfter) as Record<string, unknown>;
+      expect((afterObj.grid as Record<string, unknown>).width).toBe(
+        (beforeObj.grid as Record<string, unknown>).width,
+      );
+      expect((afterObj.grid as Record<string, unknown>).height).toBe(
+        (beforeObj.grid as Record<string, unknown>).height,
+      );
+      expect(afterObj.activeGroup).toBe(beforeObj.activeGroup);
+      expect(rawAfter).toContain('"jobs"');
+      expect(rawAfter).toContain('"flow"');
+      if (capture.preset === 'automate') {
+        expect(rawAfter).toContain('"workflows"');
+      }
+      // Second pass on every capture is a no-op.
+      expect(migrateAllSavedWorkspaces(capStorage).changed).toBe(false);
+    }
+  });
+
+  it('archives malformed compact layouts to a verified recovery slot, refuses conflicting overwrites, and handles mixed reset snapshots', () => {
+    const compact = compactWorkspaceKeys('widescreen', 'edit');
+    const wideEditKey = dockLayoutKey('widescreen');
+    const brokenCompactJson = '{broken-compact-saved';
+    const brokenCompactStruct = JSON.stringify({ grid: {}, panels: {} });
+
+    const storage = createMemoryStorage({
+      [compact.saved]: brokenCompactJson,
+      [compact.backup]: brokenCompactStruct,
+      [WORKSPACE_RESET_SNAPSHOT_KEY]: JSON.stringify({
+        [wideEditKey]: JSON.stringify(makeCustomLegacyLayout('widescreen', { customSize: 1515 })),
+        [compact.saved]: brokenCompactJson,
+        'joy-media.view-mode': 'widescreen',
+      }),
+    });
+
+    const report = migrateAllSavedWorkspaces(storage);
+    // Reset snapshot still migrated the valid wideEditKey without failing on the embedded malformed compact slot!
+    expect(report.migratedKeys).toContain(WORKSPACE_RESET_SNAPSHOT_KEY);
+    expect(storage.getItem(WORKSPACE_RESET_SNAPSHOT_KEY)).toContain('1515');
+    expect(storage.getItem(WORKSPACE_RESET_SNAPSHOT_KEY)).not.toContain('"motion"');
+
+    // Both malformed compact slots were archived to verified .unreadable recovery slots while keeping originals intact.
+    expect(report.recoveryKeys).toContain(workspaceRecoverySlotKey(compact.saved));
+    expect(report.recoveryKeys).toContain(workspaceRecoverySlotKey(compact.backup));
+    expect(readWorkspaceRecoverySlot(storage, compact.saved)).toBe(brokenCompactJson);
+    expect(readWorkspaceRecoverySlot(storage, compact.backup)).toBe(brokenCompactStruct);
+    expect(storage.getItem(compact.saved)).toBe(brokenCompactJson);
+    expect(storage.getItem(compact.backup)).toBe(brokenCompactStruct);
+
+    const savedFailure = report.failures.find((f) => f.key === compact.saved);
+    expect(savedFailure?.recoveryVerified).toBe(true);
+    expect(savedFailure?.recoveryKey).toBe(workspaceRecoverySlotKey(compact.saved));
+
+    // Explicit verified retirement clears active compact slot ONLY after verifying recovery slot matches.
+    const retired = retireMalformedCompactLayout(storage, compact.saved);
+    expect(retired.retired).toBe(true);
+    expect(storage.getItem(compact.saved)).toBeNull();
+    expect(readWorkspaceRecoverySlot(storage, compact.saved)).toBe(brokenCompactJson);
+
+    // Conflicting recovery slot bytes fail closed and refuse to overwrite existing preserved recovery data.
+    storage.setItem(compact.saved, '{different-broken-compact');
+    const conflictReport = migrateAllSavedWorkspaces(storage);
+    const conflictFailure = conflictReport.failures.find((f) => f.key === compact.saved);
+    expect(conflictFailure?.recoveryVerified).toBe(false);
+    expect(readWorkspaceRecoverySlot(storage, compact.saved)).toBe(brokenCompactJson);
+    expect(() => retireMalformedCompactLayout(storage, compact.saved)).toThrow(/already holds different saved bytes/u);
+    expect(storage.getItem(compact.saved)).toBe('{different-broken-compact');
   });
 });

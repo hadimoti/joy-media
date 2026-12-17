@@ -412,10 +412,15 @@ function WitnessedWaveform({
       ) {
         ctx.fillStyle = '#9ca7b7';
         if (state.key === key && state.kind !== 'pending') {
-          ctx.font = '18px system-ui';
-          ctx.textAlign = 'center';
-          ctx.textBaseline = 'middle';
-          ctx.fillText('♪', width / 2, height / 2);
+          const midY = height / 2;
+          const barW = 2;
+          const barHeights = [6, 12, 16, 10, 14, 8];
+          const gap = 3;
+          const totalW = barHeights.length * barW + (barHeights.length - 1) * gap;
+          const startX = (width - totalW) / 2;
+          barHeights.forEach((h, i) => {
+            ctx.fillRect(startX + i * (barW + gap), midY - h / 2, barW, h);
+          });
         } else {
           ctx.textAlign = 'center';
           ctx.fillText('…', width / 2, height / 2);

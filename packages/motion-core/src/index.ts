@@ -31,10 +31,16 @@ export {
   segmentEaseFraction,
 } from './interpolation.js';
 
-export type { KeyframeClipboard } from './curve.js';
+export type {
+  KeyframeClipboard,
+  KeyframePasteCollisionPolicy,
+  PasteKeyframesWithPolicyOptions,
+} from './curve.js';
 export {
   copyKeyframes,
+  copySelectedKeyframes,
   pasteKeyframes,
+  pasteKeyframesWithPolicy,
   removeKeyframe,
   sampleCurve,
   scaleCurveValues,

@@ -360,3 +360,42 @@ it.each(['forward', 'reverse'] as const)(
     }
   },
 );
+
+it('shares the verified source-binding matrix on projected remap audio without weaker paths (4C.3-08)', async () => {
+  const fetcher = vi.fn(async () => new Response(wav()));
+  vi.stubGlobal('fetch', fetcher);
+  const [leaf] = flattenRootTimelineVideoClipsForFrameSampling(fixture('forward'));
+  const input = options(leaf!);
+
+  await expect(prepareProjectedSavedRemapAudio({ ...input, isProxy: true })).rejects.toThrow(
+    /BINDING_CLASS_UNSUPPORTED/i,
+  );
+  await expect(
+    prepareProjectedSavedRemapAudio({ ...input, source: { ...source, source: 'opfs' } }),
+  ).rejects.toThrow(/BINDING_CLASS_UNSUPPORTED/i);
+  await expect(
+    prepareProjectedSavedRemapAudio({ ...input, hashAndBytesVerified: false }),
+  ).rejects.toThrow(/UNVERIFIED_IDENTITY/i);
+  await expect(
+    prepareProjectedSavedRemapAudio({
+      ...input,
+      isDetached: true,
+      detachedProvenanceVerified: false,
+    }),
+  ).rejects.toThrow(/DETACHED_PROVENANCE_UNVERIFIED/i);
+  expect(fetcher).not.toHaveBeenCalled();
+
+  const baseline = await prepareProjectedSavedRemapAudio(input);
+  const qualifiedReplacement = await prepareProjectedSavedRemapAudio({
+    ...input,
+    replacementAssetId: 'replacement-original',
+    allowQualifiedReplacement: true,
+  });
+  const verifiedDetached = await prepareProjectedSavedRemapAudio({
+    ...input,
+    isDetached: true,
+    detachedProvenanceVerified: true,
+  });
+  expect(qualifiedReplacement.channels[0]).toEqual(baseline.channels[0]);
+  expect(verifiedDetached.channels[0]).toEqual(baseline.channels[0]);
+});

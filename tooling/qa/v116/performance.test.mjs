@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  countZeroResourceCloses,
+  evaluateLifecycleCycles,
   evaluateSustainedPlaybackBaseline,
   measurePlayback,
   summarizePlayback,
@@ -216,4 +218,127 @@ test('0A-04: retains failing mute/solo/hide/playhead outcomes truthfully with ca
   assert.ok(result.failures.includes('track-outcome-failed:track.mute'));
   assert.equal(result.trackOutcomes[0].status, 'failed');
   assert.equal(result.trackOutcomes[0].candidateSha, SAMPLE_SHA);
+});
+
+function makeCloseEvents(closeCount) {
+  const events = [];
+  for (let i = 0; i < closeCount; i++) {
+    events.push({
+      at: i * 1000 + 100,
+      'primary-decoder': 1,
+      'partner-decoder': 0,
+      'audio-context': 1,
+      'pixi-renderer': 1,
+      'gpu-frame-url': 0,
+    });
+    events.push({
+      at: i * 1000 + 500,
+      'primary-decoder': 0,
+      'partner-decoder': 0,
+      'audio-context': 0,
+      'pixi-renderer': 0,
+      'gpu-frame-url': 0,
+    });
+  }
+  return events;
+}
+
+test('0A-03: passes clean 3-cycle foreground open/close within original listener & RSS budgets with 0 retained roots', () => {
+  const result = evaluateLifecycleCycles({
+    candidateSha: SAMPLE_SHA,
+    buildIdentity: SAMPLE_BUILD,
+    baseline: {
+      rawListeners: 3860,
+      activeAttachedListeners: 3796,
+      activeWindowListeners: 39,
+      rssMiB: 1340,
+    },
+    cycles: [
+      { label: 'reopen-1', rawListeners: 3872, activeAttachedListeners: 3796, activeWindowListeners: 39, rssMiB: 1360, retainedRoots: 0, workerRetired: true },
+      { label: 'reopen-2', rawListeners: 3868, activeAttachedListeners: 3796, activeWindowListeners: 39, rssMiB: 1390, retainedRoots: 0, workerRetired: true },
+      { label: 'reopen-3', rawListeners: 3861, activeAttachedListeners: 3796, activeWindowListeners: 39, rssMiB: 1395, retainedRoots: 0, workerRetired: true },
+    ],
+    settledSample: { rawListeners: 3861, retainedRoots: 0 },
+    resourceEvents: makeCloseEvents(3),
+    forcedGcUsed: false,
+    diagnosticOnly: false,
+  });
+
+  assert.equal(result.status, 'pass');
+  assert.deepEqual(result.failures, []);
+  assert.equal(result.budgets.listenerGrowth, 20);
+  assert.equal(result.budgets.rssGrowthMiB, 96);
+  assert.equal(result.counters.rawPeakListenerGrowth, 12);
+  assert.equal(result.counters.rawFinalListenerGrowth, 1);
+  assert.equal(result.counters.attachedListenerGrowth, 0);
+  assert.equal(result.counters.windowListenerGrowth, 0);
+  assert.equal(result.counters.retainedDetachedRootsAfterSettle, 0);
+  assert.equal(result.counters.zeroCloseCount, 3);
+  assert.equal(result.attribution.zeroRetainedActiveListeners, true);
+});
+
+test('0A-03: preserves original 20-listener budget and attributes C114 transient uncollected-DOM reopen-1 spike truthfully without masking', () => {
+  // Exact C114 candidate-114-live-perf numbers: warm-baseline=6447, reopen-1=8778 (+2331), reopen-3=3997 (-2450),
+  // activeAttached=3796 (+0 across all cycles), activeWindow=39 (+0), idle-40000=3861 with 0 retained roots.
+  const c114 = evaluateLifecycleCycles({
+    candidateSha: SAMPLE_SHA,
+    buildIdentity: SAMPLE_BUILD,
+    baseline: {
+      rawListeners: 6447,
+      activeAttachedListeners: 3796,
+      activeWindowListeners: 39,
+      rssMiB: 1344.7,
+    },
+    cycles: [
+      { label: 'reopen-1', rawListeners: 8778, activeAttachedListeners: 3796, activeWindowListeners: 39, rssMiB: 1351.8, retainedRoots: 0, workerRetired: true },
+      { label: 'reopen-2', rawListeners: 6223, activeAttachedListeners: 3796, activeWindowListeners: 39, rssMiB: 1401.6, retainedRoots: 0, workerRetired: true },
+      { label: 'reopen-3', rawListeners: 3997, activeAttachedListeners: 3796, activeWindowListeners: 39, rssMiB: 1401.8, retainedRoots: 0, workerRetired: true },
+    ],
+    settledSample: { rawListeners: 3861, retainedRoots: 0 },
+    resourceEvents: makeCloseEvents(5),
+    forcedGcUsed: false,
+    diagnosticOnly: false,
+  });
+
+  // Fail-closed: raw peak 2331 > 20 still fails the raw budget gate (no threshold relaxation)...
+  assert.equal(c114.status, 'fail');
+  assert.ok(c114.failures.includes('over-budget:rawPeakListenerGrowth:2331>20'));
+  // ...while transparently attributing the spike as transient uncollected DOM with 0 active listener growth and 0 retained roots.
+  assert.equal(c114.counters.attachedListenerGrowth, 0);
+  assert.equal(c114.counters.windowListenerGrowth, 0);
+  assert.equal(c114.counters.rawFinalListenerGrowth, -2450);
+  assert.equal(c114.counters.transientDetachedListenerPeak, 2331);
+  assert.equal(c114.attribution.transientOnlyUncollectedDomPeak, true);
+  assert.equal(c114.attribution.zeroRetainedActiveListeners, true);
+});
+
+test('0A-03: rejects forced GC, diagnosticOnly runs, retained detached roots, and unretired session resources', () => {
+  const bad = evaluateLifecycleCycles({
+    candidateSha: SAMPLE_SHA,
+    buildIdentity: SAMPLE_BUILD,
+    baseline: {
+      rawListeners: 3860,
+      activeAttachedListeners: 3796,
+      activeWindowListeners: 39,
+      rssMiB: 1340,
+    },
+    cycles: [
+      { label: 'reopen-1', rawListeners: 3865, activeAttachedListeners: 3825, activeWindowListeners: 41, rssMiB: 1450, retainedRoots: 2, workerRetired: false },
+      { label: 'reopen-2', rawListeners: 3868, activeAttachedListeners: 3830, activeWindowListeners: 42, rssMiB: 1460, retainedRoots: 2, workerRetired: true },
+    ],
+    settledSample: { rawListeners: 3868, retainedRoots: 2 },
+    resourceEvents: [{ at: 100, 'primary-decoder': 1, 'partner-decoder': 0, 'audio-context': 1, 'pixi-renderer': 1, 'gpu-frame-url': 0 }],
+    forcedGcUsed: true,
+    diagnosticOnly: true,
+  });
+
+  assert.equal(bad.status, 'fail');
+  assert.ok(bad.failures.includes('forced-gc-prohibited'));
+  assert.ok(bad.failures.includes('diagnostic-only-prohibited'));
+  assert.ok(bad.failures.includes('insufficient-reopen-cycles:2<3'));
+  assert.ok(bad.failures.includes('over-budget:attachedListenerGrowth:34>20'));
+  assert.ok(bad.failures.includes('over-budget:rssGrowthMiB:120.00>96'));
+  assert.ok(bad.failures.includes('retained-detached-roots:2'));
+  assert.ok(bad.failures.includes('session-resources-not-retired'));
+  assert.equal(countZeroResourceCloses(makeCloseEvents(4)), 4);
 });

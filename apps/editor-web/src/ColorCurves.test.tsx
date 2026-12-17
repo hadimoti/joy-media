@@ -252,11 +252,11 @@ describe('ColorCurves', () => {
       container!.querySelector('[data-curve-channel="red"]')!.getAttribute('data-curve-modified'),
     ).toBe('true');
 
-    const reset = [...container!.querySelectorAll('button')].find(
-      (button) => button.textContent === 'Reset Red curve',
-    )!;
-    act(() => reset.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+    // 0af4b1cb retired the redundant footer reset buttons; double-clicking the added interior point removes it.
+    expect(container!.querySelector('.ccv-actions')).toBeNull();
+    pointer('dblclick', 128, 64);
     expect((onCommit.mock.calls[1]![0] as ColorGradeV2).curves!.red).toHaveLength(2);
+    expect((onCommit.mock.calls[1]![0] as ColorGradeV2).curves!.rgb).toHaveLength(2);
   });
 
   it('has no Point sliders any more', () => {

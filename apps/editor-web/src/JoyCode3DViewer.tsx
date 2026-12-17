@@ -60,6 +60,8 @@ export interface JoyCode3DRenderAsset {
   readonly assetId: string;
   readonly displayName: string;
   readonly blob: Blob;
+  readonly width?: number;
+  readonly height?: number;
   readonly scene: ThreeDSceneStateV1;
   readonly sceneDocument?: SceneDocumentV1;
   readonly sourceClipId?: string;
@@ -345,6 +347,11 @@ export function JoyCode3DViewer({
         : firstEditableMeshNodeId(cloned),
     );
   }, [editableScene]);
+
+  // 3C-04: Any draft/scene switch invalidates in-flight captures so stale renders cannot publish.
+  useEffect(() => {
+    captureGenRef.current += 1;
+  }, [savedScene, editableScene, sourceClipId, authoringScene]);
 
   const disposeModel = useCallback(disposeThreeDModel, []);
 
@@ -888,7 +895,7 @@ export function JoyCode3DViewer({
               controlsRef.current,
               lightRef.current,
             );
-      const { blob } = await captureAuthored3DFrame({
+      const { blob, width, height } = await captureAuthored3DFrame({
         renderer,
         scene,
         camera,
@@ -906,11 +913,13 @@ export function JoyCode3DViewer({
         assetId: renderAssetId(),
         displayName: `${baseName} · 3D Render`,
         blob,
+        width,
+        height,
         scene: sceneSnapshot,
         ...(sceneDocument === undefined ? {} : { sceneDocument }),
         ...(sceneDocument === undefined || sourceClipId === undefined ? {} : { sourceClipId }),
       });
-      setStatus(`Added ${baseName} to the timeline`);
+      if (isStillCurrent()) setStatus(`Added ${baseName} to the timeline`);
     } catch (reason) {
       setStatus(reason instanceof Error ? reason.message : String(reason));
     } finally {

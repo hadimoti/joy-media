@@ -317,3 +317,32 @@ export function verifyPresetChangeLeavesApprovalUnchanged(
     approvalFingerprintUnchanged: approval.fingerprint === beforeFingerprint,
   };
 }
+
+/**
+ * Verifies that changing the visible preset resolves ONLY delivery fields (bitrate/FPS/audio)
+ * without reframing the canvas or mutating the previously frozen retry manifest (7B.1-03).
+ */
+export function assertPresetChangePreservesRetryManifest(
+  approval: FrozenExportApproval,
+  newVisiblePresetId: ExportPresetId,
+): {
+  readonly nextDelivery: PresetDeliveryFieldsOnly;
+  readonly canvasPreserved: boolean;
+  readonly retryManifestUnchanged: boolean;
+  readonly approvalUnchanged: boolean;
+} {
+  const beforeManifestJson = JSON.stringify(approval.manifest);
+  const beforeFingerprint = approval.fingerprint;
+  const beforePreset = approval.presetId;
+  const nextDelivery = resolvePresetDeliveryFieldsOnly(newVisiblePresetId, approval.canvas);
+  const afterManifestJson = JSON.stringify(approval.manifest);
+  return {
+    nextDelivery,
+    canvasPreserved:
+      nextDelivery.preservedCanvas.width === approval.canvas.width &&
+      nextDelivery.preservedCanvas.height === approval.canvas.height,
+    retryManifestUnchanged: beforeManifestJson === afterManifestJson,
+    approvalUnchanged:
+      approval.presetId === beforePreset && approval.fingerprint === beforeFingerprint,
+  };
+}

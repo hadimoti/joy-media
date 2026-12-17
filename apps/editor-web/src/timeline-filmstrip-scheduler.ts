@@ -13,6 +13,7 @@
 
 export interface FilmstripBitmapResource {
   readonly byteLength: number;
+  readonly dataUrl?: string;
   close(): void;
 }
 
@@ -186,6 +187,81 @@ export class VisibleFilmstripBatchScheduler {
         if (idx >= 0) this.queue.splice(idx, 1);
       }
     }
+  }
+
+  /**
+   * Schedule a visible-first batch of tile requests for a single consumer.
+   * Visible tiles are queued ahead of overscan tiles; aborting `signal` retires only this
+   * consumer without cancelling shared in-flight requests still awaited by other consumers.
+   */
+  async requestBatch(
+    consumerId: string,
+    items: readonly {
+      readonly identity: FilmstripCacheIdentity;
+      readonly priority: FilmstripTilePriority;
+    }[],
+    signal?: AbortSignal,
+  ): Promise<ReadonlyMap<number, FilmstripBitmapResource>> {
+    if (this.closed || signal?.aborted || items.length === 0) return new Map();
+    const onAbort = () => this.retireConsumer(consumerId);
+    signal?.addEventListener('abort', onAbort, { once: true });
+    try {
+      const ordered = [
+        ...items.filter((item) => item.priority === 'visible'),
+        ...items.filter((item) => item.priority !== 'visible'),
+      ];
+      const settled = await Promise.all(
+        ordered.map(async (item) => {
+          const resource = await this.request({
+            consumerId,
+            identity: item.identity,
+            priority: item.priority,
+          });
+          return [item.identity.ptsUs, resource] as const;
+        }),
+      );
+      if (this.closed || signal?.aborted) return new Map();
+      const map = new Map<number, FilmstripBitmapResource>();
+      for (const [ptsUs, resource] of settled) {
+        if (resource !== undefined) map.set(ptsUs, resource);
+      }
+      return map;
+    } finally {
+      signal?.removeEventListener('abort', onAbort);
+    }
+  }
+
+  /**
+   * Evict and close all cached bitmaps and abort in-flight work for a single replaced source
+   * while leaving unrelated sources intact.
+   */
+  invalidateSource(sourceId: string): number {
+    let evicted = 0;
+    for (const [key, entry] of [...this.cache.entries()]) {
+      const parts = key.split('|');
+      if (parts[1] === sourceId) {
+        this.cache.delete(key);
+        this.currentCacheBytes -= Math.max(0, entry.resource.byteLength);
+        entry.resource.close();
+        evicted += 1;
+      }
+    }
+    for (const task of [...this.pending.values()]) {
+      if (task.identity.sourceId === sourceId) {
+        task.controller.abort();
+        this.pending.delete(task.key);
+        const idx = this.queue.indexOf(task);
+        if (idx >= 0) this.queue.splice(idx, 1);
+        for (const waiter of task.waiters) {
+          if (!waiter.retired) {
+            waiter.retired = true;
+            waiter.resolve(undefined);
+          }
+        }
+        task.waiters.clear();
+      }
+    }
+    return evicted;
   }
 
   /** Invalidate generation on Undo or same-ID asset restore: discards late replies and closes stale bitmaps. */

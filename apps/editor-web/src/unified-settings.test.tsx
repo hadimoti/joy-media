@@ -51,6 +51,18 @@ const WORKHORSE_SLOT: DesktopAgentSlot = {
   ready: true,
 };
 
+const QUICK_SLOT: DesktopAgentSlot = {
+  id: 'creative',
+  label: 'Quick',
+  profileId: 'prof-gemini',
+  profileName: 'Quick Gemini',
+  profileProvider: 'gemini',
+  model: 'gemini-2.5-flash',
+  instructions: '',
+  settings: { reasoningEffort: 'low' },
+  ready: true,
+};
+
 describe('Slice 7C unified Settings host, local runtimes, preferences bridge, black CSS, and clean labels', () => {
   let root: Root | undefined;
   let container: HTMLDivElement | undefined;
@@ -290,9 +302,12 @@ describe('Slice 7C unified Settings host, local runtimes, preferences bridge, bl
     expect(container.querySelector('[data-pending-task-intent]')?.textContent).toContain(
       'Transcribe Persian interview',
     );
-    // Unavailable upscale stays disabled with actionable reason.
+    // Unavailable upscale stays disabled with actionable reason and NEVER renders a disabled download/setup invitation.
     const upscaleRow = container.querySelector('[data-runtime-id="video-upscale"]');
-    expect(upscaleRow?.querySelector<HTMLButtonElement>('button')?.disabled).toBe(true);
+    const upscaleBtn = upscaleRow?.querySelector<HTMLButtonElement>('button');
+    expect(upscaleBtn?.disabled).toBe(true);
+    expect(upscaleBtn?.textContent).toBe('Unavailable');
+    expect(upscaleRow?.textContent).not.toContain('Set up locally');
     expect(upscaleRow?.textContent).toContain('No supported local GPU detected');
 
     // Cancelling active whisper job delegates to real backend authority + tracker.
@@ -333,9 +348,13 @@ describe('Slice 7C unified Settings host, local runtimes, preferences bridge, bl
     expect(unifiedCss).toContain('min(680px, calc(100vh - 32px))');
     expect(unifiedCss).toContain('grid-template-columns: repeat(3, minmax(0, 1fr))');
     expect(unifiedCss).toContain('background: var(--joy-bg-input)');
+    // 0af4b1cb Black-Box Law: container/chrome surfaces use neutral obsidian grays, never `--joy-bg-deep` (#000000).
+    expect(unifiedCss).not.toContain('background: var(--joy-bg-deep)');
+    expect(unifiedCss).toContain(':focus-visible:not([data-joy-pointer-focus])');
     expect(unifiedCss).toContain('-webkit-inner-spin-button');
     expect(agentCss).toContain('input[type=\'checkbox\']:indeterminate');
     expect(agentCss).toContain('-webkit-inner-spin-button');
+    expect(agentCss).not.toMatch(/\.joy-settings-model-chips\s*\{[^}]*--joy-bg-input/);
     expect(appDialogsCss).toContain('input[type=\'checkbox\']:checked');
     expect(appDialogsCss).toContain('-webkit-inner-spin-button');
   });
@@ -396,8 +415,12 @@ describe('Slice 7C unified Settings host, local runtimes, preferences bridge, bl
     expect(patched.executionMode).toBe(DEFAULT_AGENT_POLICY.executionMode);
     expect(patched.maxCostPerRunUsd).toBe(DEFAULT_AGENT_POLICY.maxCostPerRunUsd);
 
-    // PA-FR / PA-FK slots remain explicitly disabled in HOLD with zero authority grants.
+    // PA-FR (Runway) / PA-FK (Kling) slots remain explicitly disabled in HOLD with zero authority grants.
     expect(RESERVED_PA_ACCOUNT_SLOTS).toHaveLength(2);
+    expect(RESERVED_PA_ACCOUNT_SLOTS.map((slot) => slot.label)).toEqual([
+      'Runway Personal Account (PA-FR HOLD)',
+      'Kling Personal Account (PA-FK HOLD)',
+    ]);
     for (const slot of RESERVED_PA_ACCOUNT_SLOTS) {
       expect(slot.status).toBe('hold-unavailable');
       expect(slot.disabled).toBe(true);
@@ -405,6 +428,18 @@ describe('Slice 7C unified Settings host, local runtimes, preferences bridge, bl
       expect(slot.grantsUploadAuthority).toBe(false);
       expect(slot.grantsSpendingAuthority).toBe(false);
     }
+
+    // Quick slot also matches composer identity accurately.
+    expect(
+      slotMatchesComposerIdentity(QUICK_SLOT, {
+        provider: 'openai-compatible',
+        providerId: 'gemini',
+        profileName: 'Quick Gemini',
+        modelId: 'gemini-2.5-flash',
+        reasoningEffort: 'low',
+        capability: 'tool-loop',
+      }),
+    ).toBe(true);
   });
 
   it('provides clean human-readable labels, explicit diagnostic scopes, and verified retirement dispositions for every relocated entry (7C-05)', () => {

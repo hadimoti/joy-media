@@ -12,6 +12,7 @@ import { DUAL_LENS_FLAG_KEY } from '@joy-media/project-schema';
 import type { JoyAgentEngineClient, JoyAgentRunHost } from '../engine-client.js';
 import type { HostRpcHandlerContext, HostRpcMethod } from '../host-rpc.js';
 import type { ByokSessionStatus } from '../protocol.js';
+import { JoyComposerDraftStore } from './composer-draft-store.js';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 Element.prototype.scrollIntoView = vi.fn();
@@ -346,5 +347,182 @@ describe('AgentPanel live JoyCodeHeader (6D-01) and JoyComposer (6C-01) wiring',
     expect(cards[1]?.textContent).toContain('Reverted');
     // Repeated click impossible once reverted.
     expect(cards[1]?.querySelector('button')).toBeNull();
+  });
+
+  it('wires 6C-02 shared draft store, 6D-02 searchable History popover, and 6D-04 inline live public turn without sticky footer or speaker headers', async () => {
+    const project = buildReferenceSpikeProject();
+    const session = new EditorSession(memoryStorage(), project, INITIAL_EDITOR_PROJECT);
+    const sharedStore = new JoyComposerDraftStore();
+    const panelStorage = memoryStorage();
+    const parentSpaceSpy = vi.fn();
+
+    let resolveStream!: () => void;
+    const holdStream = new Promise<void>((resolve) => {
+      resolveStream = resolve;
+    });
+    const client = {
+      getStatus: () => ({
+        provider: 'openai-compatible',
+        providerId: 'deepseek',
+        modelId: 'deepseek-reasoner',
+        capability: 'tool-loop',
+      }),
+      getMediaCapabilities: () => undefined,
+      startRun: vi.fn((request: { runId: string }) => {
+        const iterator = (async function* () {
+          yield {
+            protocolVersion: 1,
+            runId: request.runId,
+            runEpoch: 1,
+            seq: 1,
+            at: '2026-12-17T09:00:00.000Z',
+            phase: 'planning',
+          } as never;
+          await holdStream;
+          yield {
+            protocolVersion: 1,
+            runId: request.runId,
+            runEpoch: 1,
+            seq: 2,
+            at: '2026-12-17T09:00:02.000Z',
+            phase: 'completed',
+            result: { kind: 'answer', text: 'انجام شد — clip-intro.mp4 updated.' },
+          } as never;
+        })();
+        return Object.assign(iterator, { run: { runId: request.runId, epoch: 1 } });
+      }),
+      cancel: vi.fn(async () => undefined),
+    } as unknown as JoyAgentEngineClient;
+
+    const renderPanel = () => (
+      <div onKeyDown={(e) => e.key === ' ' && parentSpaceSpy()}>
+        <AgentPanel
+          project={project}
+          selectedClipIds={[]}
+          playheadUs={0}
+          agentContext={buildEditorContext(project)}
+          onUndo={() => undefined}
+          session={session}
+          settings={DEFAULT_AGENT_POLICY}
+          storage={panelStorage as never}
+          joyAgentEngineClient={client}
+          composerDraftStore={sharedStore}
+        />
+      </div>
+    );
+
+    container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+    await act(async () => root?.render(renderPanel()));
+
+    // 1. 6C-02: Mixed Persian/English draft + caret + Space isolation + remount preservation.
+    const ta = container.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message Joy Code"]')!;
+    const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!;
+    await act(async () => {
+      setter.call(ta, 'سلام clip-intro.mp4');
+      ta.setSelectionRange(4, 4);
+      ta.dispatchEvent(new Event('input', { bubbles: true }));
+      ta.dispatchEvent(new Event('select', { bubbles: true }));
+    });
+    await act(async () => {
+      ta.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true }));
+    });
+    expect(parentSpaceSpy).not.toHaveBeenCalled();
+
+    // Unmount and remount AgentPanel with sharedStore -> exact draft & caret preserved!
+    await act(async () => root?.unmount());
+    root = createRoot(container);
+    await act(async () => root?.render(renderPanel()));
+    const remountedTa = container.querySelector<HTMLTextAreaElement>(
+      'textarea[aria-label="Message Joy Code"]',
+    )!;
+    expect(remountedTa.value).toBe('سلام clip-intro.mp4');
+    expect(remountedTa.selectionStart).toBe(4);
+
+    // 2. 6D-02: History button opens searchable JoyCodeHistoryPopover with sanitized diagnostics.
+    const historyBtn = container.querySelector<HTMLButtonElement>('[data-header-action="history"]')!;
+    await act(async () => historyBtn.click());
+    const popover = container.querySelector<HTMLElement>('[data-testid="joy-history-popover"]');
+    expect(popover).not.toBeNull();
+    expect(popover?.querySelector('input[aria-label="Search conversations"]')).not.toBeNull();
+    const diagBtn = popover?.querySelector<HTMLButtonElement>(
+      'button[aria-label^="Diagnostics for"]',
+    );
+    expect(diagBtn).not.toBeNull();
+    await act(async () => diagBtn?.click());
+    const diagBox = popover?.querySelector<HTMLElement>('[data-testid="joy-history-diagnostics"]');
+    expect(diagBox?.getAttribute('data-private-state')).toBe('false');
+    expect(diagBox?.textContent).toContain('Public state only');
+    await act(async () => historyBtn.click());
+
+    // 3. 6D-04: Start a live run -> inline left-aligned live turn inside .joy-code-messages,
+    // ZERO sticky .joy-code-activity-status in .joy-code-footer, and ZERO repeated speaker headers!
+    const sendBtn = container.querySelector<HTMLButtonElement>(
+      '.joy-code-footer .joy-code-input button.joy-code-send',
+    )!;
+    await act(async () => {
+      sendBtn.click();
+      await Promise.resolve();
+    });
+    await vi.waitFor(() => {
+      expect(container!.querySelector('.joy-code-messages [data-joy-live-turn="true"]')).not.toBeNull();
+    });
+    expect(container.querySelector('.joy-code-footer .joy-code-activity-status')).toBeNull();
+    // Repeated "You" / "Joy Code" <strong> speaker headers are removed from message bubbles.
+    const messageStrongs = Array.from(
+      container.querySelectorAll('.joy-code-message > div > strong'),
+    ).map((el) => el.textContent);
+    expect(messageStrongs).not.toContain('You');
+    expect(messageStrongs).not.toContain('Joy Code');
+
+    // Finish stream cleanly.
+    await act(async () => {
+      resolveStream();
+      await Promise.resolve();
+    });
+    await vi.waitFor(() => {
+      expect(container!.textContent).toContain('clip-intro.mp4 updated.');
+    });
+
+    // 4. Cross-project switch regression (#140): switching project.id on a shared
+    // JoyComposerDraftStore MUST NEVER leak proj-A's unsent draft into proj-B!
+    const taBeforeSwitch = container.querySelector<HTMLTextAreaElement>(
+      'textarea[aria-label="Message Joy Code"]',
+    )!;
+    await act(async () => {
+      setter.call(taBeforeSwitch, 'Project A private draft');
+      taBeforeSwitch.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(taBeforeSwitch.value).toBe('Project A private draft');
+
+    const projectB = { ...buildReferenceSpikeProject(), id: 'proj-b-isolated' };
+    const sessionB = new EditorSession(memoryStorage(), projectB, INITIAL_EDITOR_PROJECT);
+    await act(async () => {
+      root?.render(
+        <AgentPanel
+          project={projectB}
+          selectedClipIds={[]}
+          playheadUs={0}
+          agentContext={buildEditorContext(projectB)}
+          onUndo={() => undefined}
+          session={sessionB}
+          settings={DEFAULT_AGENT_POLICY}
+          storage={panelStorage as never}
+          joyAgentEngineClient={client}
+          composerDraftStore={sharedStore}
+        />,
+      );
+    });
+    const taAfterSwitch = container.querySelector<HTMLTextAreaElement>(
+      'textarea[aria-label="Message Joy Code"]',
+    )!;
+    expect(taAfterSwitch.value).toBe('');
+    // Verify no proj-b-isolated scope in sharedStore received proj-A's draft!
+    const leakedSelect = container.querySelector<HTMLSelectElement>(
+      'select[aria-label="Project session"]',
+    );
+    const projBSessionId = leakedSelect?.value ?? '';
+    expect(sharedStore.getDraft(`proj-b-isolated::${projBSessionId}`).text).toBe('');
   });
 });

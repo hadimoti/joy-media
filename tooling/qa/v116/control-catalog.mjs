@@ -91,6 +91,197 @@ function item(category, target, label, details = {}) {
   return { id: `${category}/${target}`, category, target, label, ...details };
 }
 
+/**
+ * Audited noninteractive catalog constants captured by `inventory.mjs` that are
+ * passive feature flags / storage keys rather than shipped interactive catalogs.
+ * Still require reviewed `noninteractive` dispositions + owner dependency witness.
+ */
+export const NONINTERACTIVE_CATALOG_CONSTANTS = Object.freeze([
+  Object.freeze({
+    path: 'apps/desktop/src/main/gpu-encode-fallback.ts',
+    target: 'GPU_ENCODE_FALLBACK_FEATURE',
+    ownerAction: 'ipc/export:start',
+    reason: 'Static export encoder fallback feature identifier; passive configuration constant.',
+  }),
+  Object.freeze({
+    path: 'apps/editor-web/src/custom-shortcuts.ts',
+    target: 'SHORTCUT_STORAGE_KEY',
+    ownerAction: 'setting-page/shortcuts',
+    reason: 'Static localStorage key name for user keyboard shortcuts; passive persistence key.',
+  }),
+]);
+
+/**
+ * Shipped runtime catalog declarations indexed by `collectCatalog`.
+ * Together with `NONINTERACTIVE_CATALOG_CONSTANTS`, these cover 100% of `kind === 'catalog'`
+ * rows in `0af4b1cb` with zero unresolved catalog declarations.
+ */
+export const SHIPPED_CATALOG_DECLARATIONS = Object.freeze([
+  ['apps/desktop/src/ipc.ts', 'IPC_CHANNELS'],
+  ['apps/editor-web/src/app-menu.ts', 'APP_MENU_GROUPS'],
+  ['apps/editor-web/src/commands/timeline-commands.tsx', 'TIMELINE_COMMANDS'],
+  ['apps/editor-web/src/custom-shortcuts.ts', 'CUSTOMIZABLE_SHORTCUTS'],
+  ['apps/editor-web/src/feature-architecture.ts', 'FEATURE_HUBS'],
+  ['apps/editor-web/src/feature-architecture.ts', 'FEATURE_ACTIVATION_ROUTES'],
+  ['apps/editor-web/src/shortcut-reference.ts', 'SHORTCUT_REFERENCE'],
+  ['apps/editor-web/src/workspace.ts', 'PANEL_IDS'],
+  ['apps/editor-web/src/settings-wording.ts', 'SETTINGS_PAGE_IDS'],
+  ['packages/project-schema/src/text-template-catalog.ts', 'TEXT_TEMPLATES'],
+  ['packages/project-persistence/src/profile-settings-contract.ts', 'WORKSPACE_PROFILE_PRESETS'],
+  ['packages/transition-shaders/src/categories.ts', 'TRANSITION_CATEGORIES'],
+  ['packages/motion-core/src/looks/packs/index.ts', 'BUILT_IN_LOOK_PACKS'],
+  ['packages/commands/src/commands.ts', 'COMMAND_REGISTRY'],
+  ['packages/commands/src/graph-commands.ts', 'GRAPH_COMMAND_REGISTRY'],
+  ['packages/commands/src/artifact-commands.ts', 'ARTIFACT_COMMAND_REGISTRY'],
+]);
+
+/**
+ * Surfaces retired in Owner UI Review (`0af4b1cb`).
+ * Kept explicit so `0A-05` reconciliation classifies them as `retired` (requiring
+ * negative/destination retirement witnesses) and never silently drops or passes them.
+ */
+export const OWNER_REVIEW_RETIRED_UI_SURFACES = Object.freeze([
+  Object.freeze({
+    id: 'retired-effect-studio',
+    label: 'Effect Studio (retired in 0af4b1cb)',
+    destinationAction: 'feature/enhance/effects',
+    matchesRow: (row) => row.path.startsWith('apps/editor-web/src/effect-studio/'),
+  }),
+  Object.freeze({
+    id: 'retired-motion-studio',
+    label: 'Motion Studio (retired in 0af4b1cb)',
+    destinationAction: 'feature/enhance/motion',
+    matchesRow: (row) => row.path.startsWith('apps/editor-web/src/motion-studio/'),
+  }),
+  Object.freeze({
+    id: 'retired-my-motions-and-create-motion',
+    label: 'My Motions & Create Motion sections in MotionPanel (retired in 0af4b1cb)',
+    destinationAction: 'feature/enhance/motion',
+    matchesRow: (row) =>
+      row.path === 'apps/editor-web/src/MotionPanel.tsx' &&
+      (row.names?.['aria-label']?.some(
+        (name) => name.kind === 'exact' && /^(?:My Motions|Create Motion)$/u.test(name.text),
+      ) === true ||
+        /My Motions|Create Motion/u.test(row.text ?? '')),
+  }),
+  Object.freeze({
+    id: 'retired-empty-timeline-strip',
+    label: 'Empty timeline strip (TimelineEmptyState, retired in 0af4b1cb)',
+    destinationAction: 'panel/timeline',
+    matchesRow: (row) => row.path === 'apps/editor-web/src/TimelineEmptyState.tsx',
+  }),
+  Object.freeze({
+    id: 'retired-empty-animated-properties-row',
+    label: 'Empty Animated Properties row (TimelinePropertyLanes returns null when empty in 0af4b1cb)',
+    destinationAction: 'panel/timeline',
+    matchesRow: (row) =>
+      row.path === 'apps/editor-web/src/TimelinePropertyLanes.tsx' &&
+      /No animated properties/u.test(row.text ?? ''),
+  }),
+]);
+
+/**
+ * Verifies interactive and decorative controls introduced or refined in Owner UI Review `0af4b1cb`:
+ * - Circular track color button (`TimelinePanel.tsx`) uniquely bound to `handleTrackColorClick`.
+ * - `SlidingTabFrame.tsx` (`aria-hidden="true"`) contributes 0 interactive JSX rows.
+ */
+export function ownerReviewControls(sourceRows) {
+  const trackColorMatches = sourceRows.filter(
+    (row) =>
+      row.path === 'apps/editor-web/src/TimelinePanel.tsx' &&
+      row.kind === 'jsx' &&
+      row.tag === 'button' &&
+      row.props?.className?.includes('timeline-track-kind-button') &&
+      row.props?.title === '"Change track color"' &&
+      row.props?.['aria-haspopup'] === '"menu"' &&
+      row.props?.onClick === '{handleTrackColorClick}' &&
+      row.names?.['aria-label']?.some(
+        (name) => name.kind === 'template' && name.parts.join('{track}') === 'Change label color for {track}',
+      ),
+  );
+  assert.equal(
+    trackColorMatches.length,
+    1,
+    `Owner review circular track color button in TimelinePanel.tsx: found ${trackColorMatches.length}`,
+  );
+
+  const slidingTabInteractive = sourceRows.filter(
+    (row) => row.path === 'apps/editor-web/src/SlidingTabFrame.tsx' && row.kind === 'jsx',
+  );
+  assert.equal(
+    slidingTabInteractive.length,
+    0,
+    `SlidingTabFrame.tsx must stay purely decorative (aria-hidden): found ${slidingTabInteractive.length} interactive JSX rows`,
+  );
+
+  return [
+    item('track-control', 'label-color', 'Change label color for {track}', {
+      sourceRef: trackColorMatches[0].id,
+      handler: 'onClick',
+      decorativeFramesVerified: ['apps/editor-web/src/SlidingTabFrame.tsx'],
+    }),
+  ];
+}
+
+/**
+ * Reconciles every `kind === 'catalog'` row and `0af4b1cb` retired UI surface in a static
+ * inventory without silently dropping rows or granting unreviewed passes.
+ */
+export function reconcileCatalogInventory(sourceInventory) {
+  const shippedSet = new Set(SHIPPED_CATALOG_DECLARATIONS.map(([path, target]) => `${path}::${target}`));
+  const passiveMap = new Map(
+    NONINTERACTIVE_CATALOG_CONSTANTS.map((entry) => [`${entry.path}::${entry.target}`, entry]),
+  );
+
+  const shippedCatalogs = [];
+  const noninteractiveConstants = [];
+  const unresolvedCatalogs = [];
+
+  for (const row of sourceInventory.rows) {
+    if (row.kind !== 'catalog') continue;
+    const key = `${row.path}::${row.target}`;
+    if (shippedSet.has(key)) {
+      shippedCatalogs.push({ source: row.id, path: row.path, target: row.target });
+    } else if (passiveMap.has(key)) {
+      const spec = passiveMap.get(key);
+      noninteractiveConstants.push({
+        source: row.id,
+        path: row.path,
+        target: row.target,
+        class: 'noninteractive',
+        ownerAction: spec.ownerAction,
+        reason: spec.reason,
+        sourceSha256: row.sourceSha256,
+        referenceSha256: row.referenceSha256,
+      });
+    } else {
+      unresolvedCatalogs.push({ source: row.id, path: row.path, target: row.target });
+    }
+  }
+
+  const retiredSurfaces = OWNER_REVIEW_RETIRED_UI_SURFACES.map((surface) => {
+    const matchedRows = sourceInventory.rows.filter((row) => surface.matchesRow(row));
+    return {
+      id: surface.id,
+      label: surface.label,
+      destinationAction: surface.destinationAction,
+      requiredProofKind: 'retirement',
+      matchedSourceCount: matchedRows.length,
+      sources: matchedRows.map((row) => row.id),
+    };
+  });
+
+  return {
+    sha: sourceInventory.sha,
+    totalCatalogRows: shippedCatalogs.length + noninteractiveConstants.length + unresolvedCatalogs.length,
+    shippedCatalogs,
+    noninteractiveConstants,
+    unresolvedCatalogs,
+    retiredSurfaces,
+    catalogCoverageComplete: unresolvedCatalogs.length === 0,
+  };
+}
+
 export async function collectCatalog({ origin, stage, sourceRoot }) {
   const sourceInventory = inventory({ sourceRoot });
   const sourceInventorySha256 = sourceInventoryDigest(sourceInventory);

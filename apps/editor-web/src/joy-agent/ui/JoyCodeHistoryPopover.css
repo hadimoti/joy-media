@@ -10,9 +10,9 @@
   width: 100%;
   max-height: 360px;
   padding: 10px;
-  border: 1px solid var(--joy-border-strong, rgba(255, 255, 255, 0.16));
+  border: 1px solid var(--joy-border-strong, rgba(255, 255, 255, 0.14));
   border-radius: var(--radius-md, 8px);
-  background: var(--joy-bg-dropdown, #000000);
+  background: var(--joy-bg-panel, #141415);
   color: var(--joy-text, #f4f4f5);
   overflow-y: auto;
 }
@@ -38,7 +38,7 @@
 }
 
 .joy-history-search:focus-visible:not([data-joy-pointer-focus]) {
-  outline: 2px solid var(--joy-accent, #e7be5d);
+  outline: 2px solid var(--joy-accent, #f2c65a);
   outline-offset: -1px;
 }
 
@@ -48,21 +48,21 @@
   padding: 0 8px;
   border: 1px solid var(--joy-border, rgba(255, 255, 255, 0.12));
   border-radius: var(--radius-sm, 6px);
-  background: var(--joy-bg-input, #000000);
+  background: var(--joy-bg-elevated, #1c1c1e);
   color: var(--joy-text-secondary, rgba(255, 255, 255, 0.8));
-  font-size: 11px;
+  font-size: 12px;
   cursor: pointer;
 }
 
 .joy-history-toggle-btn[aria-pressed='true'] {
-  border-color: var(--joy-accent, #e7be5d);
-  color: var(--joy-accent, #e7be5d);
+  border-color: var(--joy-accent, #f2c65a);
+  color: var(--joy-accent, #f2c65a);
 }
 
 .joy-history-toggle-btn:focus-visible:not([data-joy-pointer-focus]),
 .joy-history-row-btn:focus-visible:not([data-joy-pointer-focus]),
 .joy-history-select-btn:focus-visible:not([data-joy-pointer-focus]) {
-  outline: 2px solid var(--joy-accent, #e7be5d);
+  outline: 2px solid var(--joy-accent, #f2c65a);
   outline-offset: -1px;
 }
 
@@ -80,11 +80,11 @@
   padding: 4px 6px;
   border: 1px solid var(--joy-border, rgba(255, 255, 255, 0.08));
   border-radius: var(--radius-sm, 6px);
-  background: var(--joy-bg-input, #000000);
+  background: var(--joy-bg-surface, #161617);
 }
 
 .joy-history-row[data-active='true'] {
-  border-color: var(--joy-accent, #e7be5d);
+  border-color: var(--joy-accent, #f2c65a);
 }
 
 .joy-history-select-btn {
@@ -94,7 +94,7 @@
   border: 0;
   background: transparent;
   color: var(--joy-text, #f4f4f5);
-  font-size: 11px;
+  font-size: 12px;
   text-align: start;
   white-space: nowrap;
   overflow: hidden;
@@ -112,7 +112,7 @@
   padding: 8px;
   border: 1px solid var(--joy-border, rgba(255, 255, 255, 0.12));
   border-radius: var(--radius-sm, 6px);
-  background: var(--joy-bg-input, #000000);
+  background: var(--joy-bg-surface, #161617);
   color: var(--joy-text-secondary, rgba(255, 255, 255, 0.78));
-  font-size: 11px;
+  font-size: 12px;
 }

@@ -37,15 +37,13 @@ describe('TransitionsPanel flattened browser & duration UI (2C-01)', () => {
     container = undefined;
   });
 
-  it('removes PanelShell header and 160px LibraryRail in favor of one-row toolbar + horizontal category pills', () => {
+  it('removes PanelShell header in favor of one-row toolbar + transition category rail (0af4b1cb)', () => {
     const markup = renderPanel();
     expect(markup).not.toContain('joy-panel-header');
-    expect(markup).not.toContain('library-rail');
+    expect(markup).toContain('library-rail');
     expect(markup).toContain('class="panel-toolbar transitions-toolbar"');
     expect(markup).toContain('aria-label="Search transitions"');
     expect(markup).toContain('aria-label="Default transition duration"');
-    expect(markup).toContain('aria-label="Show favorite transitions"');
-    expect(markup).toContain('class="panel-pill-strip"');
     expect(markup).toContain('aria-label="Transition categories"');
     for (const category of TRANSITION_CATEGORIES) {
       expect(markup).toContain(`data-transition-category="${category.id}"`);
@@ -106,11 +104,10 @@ describe('TransitionsPanel flattened browser & duration UI (2C-01)', () => {
       oneSecOption.click();
     });
 
-    // Click Add on Fade card -> dispatches with 1_000_000 us duration
+    // Click Fade card directly (0af4b1cb removed redundant Add button overlay) -> dispatches with 1_000_000 us duration
     const fadeCard = container.querySelector<HTMLElement>('[data-library-id="gl:fade"]')!;
-    const addBtn = fadeCard.querySelector<HTMLButtonElement>('.library-card-add')!;
     act(() => {
-      addBtn.click();
+      fadeCard.click();
     });
     expect(onAddTransition).toHaveBeenCalledWith(
       expect.objectContaining({

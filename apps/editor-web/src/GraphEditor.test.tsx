@@ -2,7 +2,19 @@
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { describe, expect, it } from 'vitest';
-import type { AnimationCurveV1, SpatialCanvasDocumentV1 } from '@joy-media/project-schema';
+import {
+  canonicalBindingKey,
+  DUAL_LENS_FLAG_KEY,
+  type AnimationCurveV1,
+  type JoyProjectV1,
+  type PropertyBindingV2,
+  type SpatialCanvasDocumentV1,
+  type VisualObjectV1,
+} from '@joy-media/project-schema';
+import {
+  applyVisualObjectProjectCommand,
+  type VisualObjectTransaction,
+} from '@joy-media/property-system';
 import {
   computeSpatialCanvasStaleness,
   copySelectedKeyframes,
@@ -16,7 +28,6 @@ import {
   boundedTimeToViewportX,
   createBoundedTimelineViewport,
 } from '@joy-media/timeline-engine';
-import { DUAL_LENS_FLAG_KEY } from '@joy-media/project-schema';
 import { buildReferenceSpikeProject } from '@joy-media/test-fixtures';
 import { EditorSession } from './editor-session.js';
 import { INITIAL_EDITOR_PROJECT } from './editor-project.js';
@@ -631,6 +642,130 @@ describe('spatial canvas multi-board persistence & stale dependency tracking (CA
       const keyRects = [...svg.querySelectorAll('rect')];
       const expectedFirstX = boundedTimeToViewportX(1_500_000, sharedViewport);
       expect(Number(keyRects[0]?.getAttribute('x')) + 4).toBeCloseTo(expectedFirstX, 4);
+    } finally {
+      act(() => root.unmount());
+      host.remove();
+    }
+  });
+
+  it('edits V2 scalar opacity bindings via propertyAnimation.replace without shadow legacy curves and blocks expression-owned opacity (5E.1-01)', () => {
+    const v2Obj: VisualObjectV1 = {
+      id: 'v2-opacity-obj',
+      kind: 'text',
+      text: 'V2 Opacity',
+      transform: {
+        x: 0,
+        y: 0,
+        scaleX: 1,
+        scaleY: 1,
+        rotationDeg: 0,
+        opacity: 1,
+        crop: { left: 0, top: 0, right: 0, bottom: 0 },
+      },
+      animations: {},
+    };
+    const opBinding: PropertyBindingV2 = {
+      ownerKind: 'visual-object',
+      ownerId: v2Obj.id,
+      propertyId: 'visual.transform.opacity',
+      timeDomain: 'composition',
+    };
+    const opKey = canonicalBindingKey(opBinding);
+    const project: JoyProjectV1 = {
+      ...INITIAL_EDITOR_PROJECT,
+      visualObjects: {
+        ...INITIAL_EDITOR_PROJECT.visualObjects,
+        [v2Obj.id]: v2Obj,
+      },
+      propertyAnimations: {
+        [opKey]: {
+          binding: opBinding,
+          value: {
+            kind: 'scalar',
+            curve: {
+              keyframes: [
+                { timeUs: 0, value: 0.25, interpolation: 'linear' },
+                { timeUs: 1_000_000, value: 1, interpolation: 'linear' },
+              ],
+            },
+          },
+        },
+      },
+    };
+    const dispatched: VisualObjectTransaction[] = [];
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    try {
+      act(() => {
+        root.render(
+          <GraphEditor
+            object={v2Obj}
+            project={project}
+            channel="opacity"
+            duration={2_000_000}
+            playheadUs={0}
+            onSeek={() => undefined}
+            onDispatch={(tx) => dispatched.push(tx)}
+          />,
+        );
+      });
+      const svg = host.querySelector('svg[role="img"]')!;
+      expect(svg).not.toBeNull();
+      const firstKey = svg.querySelector('rect')!;
+      // Select first key via pointerDown (stub setPointerCapture for jsdom)
+      (svg as unknown as { setPointerCapture: (id: number) => void }).setPointerCapture = () =>
+        undefined;
+      act(() => {
+        firstKey.dispatchEvent(
+          Object.assign(new MouseEvent('pointerdown', { bubbles: true }), { pointerId: 1 }),
+        );
+        svg.dispatchEvent(
+          Object.assign(new MouseEvent('pointerup', { bubbles: true }), { pointerId: 1 }),
+        );
+      });
+      // Click "Hold interpolation" button -> must dispatch propertyAnimation.replace, NOT object.replaceAnimation
+      const holdBtn = host.querySelector<HTMLButtonElement>('[aria-label="Hold interpolation"]')!;
+      expect(holdBtn.disabled).toBe(false);
+      act(() => holdBtn.click());
+      expect(dispatched).toHaveLength(1);
+      expect(dispatched[0]!.commands[0]?.type).toBe('propertyAnimation.replace');
+      expect(dispatched[0]!.commands.some((c) => c.type === 'object.replaceAnimation')).toBe(false);
+      let updated = project;
+      for (const cmd of dispatched[0]!.commands) {
+        updated = applyVisualObjectProjectCommand(updated, cmd).project;
+      }
+      expect(updated.visualObjects[v2Obj.id]?.animations?.opacity).toBeUndefined();
+      const updatedEntry = updated.propertyAnimations?.[opKey]?.value;
+      expect(updatedEntry?.kind).toBe('scalar');
+      if (updatedEntry?.kind === 'scalar') {
+        expect(updatedEntry.curve.keyframes[0]?.interpolation).toBe('hold');
+      }
+
+      // Expression-owned opacity must render read-only status and never expose editable SVG
+      const exprObj: VisualObjectV1 = {
+        ...v2Obj,
+        expressions: { opacity: '0.5 + 0.5 * sin(time)' },
+      };
+      const exprProject: JoyProjectV1 = {
+        ...updated,
+        visualObjects: { ...updated.visualObjects, [v2Obj.id]: exprObj },
+      };
+      act(() => {
+        root.render(
+          <GraphEditor
+            object={exprObj}
+            project={exprProject}
+            channel="opacity"
+            duration={2_000_000}
+            playheadUs={0}
+            onSeek={() => undefined}
+            onDispatch={(tx) => dispatched.push(tx)}
+          />,
+        );
+      });
+      expect(host.querySelector('svg[role="img"]')).toBeNull();
+      expect(host.querySelector('[role="status"]')?.textContent).toContain('expression');
     } finally {
       act(() => root.unmount());
       host.remove();

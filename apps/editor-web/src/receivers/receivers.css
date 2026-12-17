@@ -27,7 +27,7 @@
 }
 
 .joy-receiver-label {
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 500;
   color: rgba(244, 244, 245, 0.72);
 }
@@ -92,7 +92,7 @@
   border-radius: 5px;
   background: #000000;
   color: #f4f4f5;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 500;
   cursor: pointer;
 }
@@ -109,12 +109,12 @@
   border-radius: 5px;
   background: rgba(127, 29, 29, 0.28);
   color: #fecaca;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .joy-receiver-hint {
   margin: 0;
-  font-size: 11px;
+  font-size: 12px;
   color: rgba(244, 244, 245, 0.6);
 }
 

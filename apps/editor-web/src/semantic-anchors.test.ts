@@ -323,7 +323,7 @@ describe('SemanticAnchorRegistry (7A-02)', () => {
     expect(afterReparent.verified).toBe(true);
     expect(afterReparent.match).toBe('entity');
 
-    // Dispose cleans up every registration, subscriber, and pending waiter cleanly.
+    // Dispose cleans up every registration, subscriber, observer, and pending waiter cleanly.
     const pendingOnDispose = registry.waitForAnchor(
       {
         root,
@@ -334,13 +334,216 @@ describe('SemanticAnchorRegistry (7A-02)', () => {
       { timeoutMs: 5000, requireMatch: 'entity' },
     );
     expect(registry.pendingWaiterCount).toBe(1);
+    expect(registry.activeObserverCount).toBe(1);
     registry.dispose();
     const disposedResult = await pendingOnDispose;
     expect(disposedResult.verified).toBe(false);
     expect(disposedResult.match).toBe('stationary');
-    expect(registry.surfaceRegistrationCount).toBe(0);
-    expect(registry.entityRegistrationCount).toBe(0);
-    expect(registry.listenerCount).toBe(0);
+    expect(registry.diagnostics()).toEqual({
+      projectId: 'proj-1',
+      generationId: 'gen-1',
+      disposed: true,
+      surfaceRegistrationCount: 0,
+      entityRegistrationCount: 0,
+      listenerCount: 0,
+      pendingWaiterCount: 0,
+      activeObserverCount: 0,
+    });
+  });
+
+  it('disambiguates nested occurrences and timeline track header vs row duplicates without selecting the wrong target', () => {
+    const timelinePanel = document.createElement('div');
+    root.append(timelinePanel);
+    stubRect(timelinePanel, rect(0, 520, 1280, 320));
+
+    // Nested occurrence containers sharing the exact same data-clip-id inside one mounted surface.
+    const subA = document.createElement('div');
+    subA.dataset.compositionId = 'comp-nested';
+    subA.dataset.occurrencePath = JSON.stringify(['root', 'sub-a']);
+    const clipA = document.createElement('div');
+    clipA.className = 'timeline-clip';
+    clipA.dataset.clipId = 'clip-shared';
+    subA.append(clipA);
+
+    const subB = document.createElement('div');
+    subB.dataset.compositionId = 'comp-nested';
+    subB.dataset.occurrencePath = JSON.stringify(['root', 'sub-b']);
+    const clipB = document.createElement('div');
+    clipB.className = 'timeline-clip';
+    clipB.dataset.clipId = 'clip-shared';
+    subB.append(clipB);
+
+    timelinePanel.append(subA, subB);
+    stubRect(clipA, rect(100, 560, 160, 44));
+    stubRect(clipB, rect(320, 560, 160, 44));
+
+    registry.registerSurface('timeline', timelinePanel, {
+      compositionId: 'comp-nested',
+      occurrencePath: ['root', 'sub-b'],
+    });
+    registry.registerSurface('timeline', timelinePanel, {
+      compositionId: 'comp-nested',
+      occurrencePath: ['root', 'sub-c'],
+    });
+
+    hitElement = clipB;
+    const matchedOccurrence = registry.resolve({
+      root,
+      context: makeContext({
+        compositionId: 'comp-nested',
+        occurrencePath: ['root', 'sub-b'],
+      }),
+      surface: 'timeline',
+      entity: { kind: 'clip', id: 'clip-shared' },
+    });
+    expect(matchedOccurrence.verified).toBe(true);
+    expect(matchedOccurrence.match).toBe('entity');
+    if (matchedOccurrence.verified) {
+      expect(matchedOccurrence.element).toBe(clipB);
+    }
+
+    // Missing nested occurrence sub-c must NEVER match sub-a or sub-b; falls back to verified parent surface.
+    hitElement = timelinePanel;
+    const missingOccurrence = registry.resolve({
+      root,
+      context: makeContext({
+        compositionId: 'comp-nested',
+        occurrencePath: ['root', 'sub-c'],
+      }),
+      surface: 'timeline',
+      entity: { kind: 'clip', id: 'clip-shared' },
+    });
+    expect(missingOccurrence.verified).toBe(true);
+    expect(missingOccurrence.match).toBe('panel');
+    if (missingOccurrence.verified) {
+      expect(missingOccurrence.element).toBe(timelinePanel);
+    }
+
+    // Timeline track header + lane row both emit data-track-id; prefer canonical .timeline-track-header.
+    registry.registerSurface('timeline', timelinePanel, {
+      compositionId: 'comp-main',
+      occurrencePath: ['root'],
+    });
+    const trackHeader = document.createElement('div');
+    trackHeader.className = 'timeline-track-header';
+    trackHeader.dataset.trackId = 'track-v1';
+    const trackRow = document.createElement('div');
+    trackRow.className = 'timeline-track-row';
+    trackRow.dataset.trackId = 'track-v1';
+    timelinePanel.append(trackHeader, trackRow);
+    stubRect(trackHeader, rect(0, 620, 180, 48));
+    stubRect(trackRow, rect(180, 620, 1000, 48));
+
+    hitElement = trackHeader;
+    const trackResolved = registry.resolve({
+      root,
+      context: makeContext(),
+      surface: 'timeline',
+      entity: { kind: 'track', id: 'track-v1' },
+    });
+    expect(trackResolved.verified).toBe(true);
+    expect(trackResolved.match).toBe('entity');
+    if (trackResolved.verified) {
+      expect(trackResolved.element).toBe(trackHeader);
+    }
+
+    // Duplicate track headers with same trackId fail closed to parent surface.
+    const dupTrackHeader = document.createElement('div');
+    dupTrackHeader.className = 'timeline-track-header';
+    dupTrackHeader.dataset.trackId = 'track-v1';
+    timelinePanel.append(dupTrackHeader);
+    stubRect(dupTrackHeader, rect(0, 670, 180, 48));
+    hitElement = timelinePanel;
+    const dupTrack = registry.resolve({
+      root,
+      context: makeContext(),
+      surface: 'timeline',
+      entity: { kind: 'track', id: 'track-v1' },
+    });
+    expect(dupTrack.verified).toBe(true);
+    expect(dupTrack.match).toBe('panel');
+  });
+
+  it('waits via a shared MutationObserver until a hidden dock becomes visible and leaks zero observers or focus', async () => {
+    const editorInput = document.createElement('textarea');
+    editorInput.value = 'User draft text';
+    const dockPanel = document.createElement('section');
+    dockPanel.hidden = true;
+    root.append(editorInput, dockPanel);
+    stubRect(dockPanel, rect(920, 60, 380, 600));
+
+    editorInput.focus();
+    editorInput.setSelectionRange(5, 10);
+
+    registry.registerSurface('inspector', dockPanel, {
+      compositionId: 'comp-main',
+      occurrencePath: ['root'],
+    });
+
+    // Two concurrent waiters on the same root share a single MutationObserver.
+    const wait1 = registry.waitForAnchor(
+      { root, context: makeContext(), surface: 'inspector' },
+      { timeoutMs: 2000 },
+    );
+    const abortController = new AbortController();
+    const wait2 = registry.waitForAnchor(
+      { root, context: makeContext(), surface: 'inspector', sectionId: 'never-appears' },
+      { timeoutMs: 2000, requireMatch: 'section', signal: abortController.signal },
+    );
+
+    expect(registry.pendingWaiterCount).toBe(2);
+    expect(registry.activeObserverCount).toBe(1);
+
+    // Unhide the dock via DOM mutation ONLY (no manual registry.invalidate call).
+    hitElement = dockPanel;
+    dockPanel.hidden = false;
+
+    const settled1 = await wait1;
+    expect(settled1.verified).toBe(true);
+    expect(settled1.match).toBe('panel');
+    expect(registry.pendingWaiterCount).toBe(1);
+    expect(registry.activeObserverCount).toBe(1);
+
+    // Aborting the remaining waiter tears down the shared MutationObserver cleanly.
+    abortController.abort();
+    const settled2 = await wait2;
+    expect(settled2.verified).toBe(true); // parent panel is now visible, though section never appeared
+    expect(settled2.match).toBe('panel');
     expect(registry.pendingWaiterCount).toBe(0);
+    expect(registry.activeObserverCount).toBe(0);
+    expect(registry.listenerCount).toBe(0);
+
+    // Text focus and selection remained untouched throughout dock unhide & observer teardown.
+    expect(document.activeElement).toBe(editorInput);
+    expect(editorInput.selectionStart).toBe(5);
+    expect(editorInput.selectionEnd).toBe(10);
+  });
+
+  it('fails closed to stationary when a ready destination route maps to a panel with no registered semantic surface', () => {
+    const composer = document.createElement('div');
+    root.append(composer);
+    stubRect(composer, rect(1100, 60, 320, 700));
+    registry.registerSurface('composer', composer, {
+      compositionId: 'comp-main',
+      occurrencePath: ['root'],
+    });
+    hitElement = composer;
+
+    const context = makeContext();
+    const unmapped = registry.resolve({
+      root,
+      context,
+      request: {
+        entry: 'history',
+        intent: 'navigate',
+        focus: 'preserve',
+        context,
+      },
+    });
+    expect(unmapped.verified).toBe(false);
+    expect(unmapped.match).toBe('stationary');
+    if (!unmapped.verified) {
+      expect(unmapped.reason).toContain('No semantic surface is registered for dock panel history');
+    }
   });
 });

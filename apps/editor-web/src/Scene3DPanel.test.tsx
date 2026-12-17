@@ -416,7 +416,8 @@ describe('Scene3DPanel', () => {
     await act(async () => {
       add.click();
     });
-    expect(failedSnapshot).toHaveBeenCalledWith(backdrop, false, false);
+    // 3C-04: Capture clears scene.background to null for transparent matte and restores backdrop on failure.
+    expect(failedSnapshot).toHaveBeenCalledWith(null, false, false);
     expect(fixture.scene!.background).toBe(backdrop);
     expect(grid.visible).toBe(false);
     expect(gizmo.visible).toBe(true);

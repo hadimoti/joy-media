@@ -177,13 +177,12 @@ describe('the colour wheels panel (T-K02)', () => {
     expect(numbers('lift')).toEqual(['+0.00', '+0.00', '+0.00', '0.00']);
   });
 
-  it('resets one wheel without touching the others', () => {
+  it('resets one wheel via double-click without touching the others (0af4b1cb retires per-wheel Reset button)', () => {
     const onCommit = vi.fn();
     mount({ onCommit });
     key(face('lift'), 'ArrowUp');
-    const reset = container!.querySelector('.cw-reset');
-    if (reset === null) throw new Error('no reset button');
-    click(reset);
+    expect(container!.querySelector('.cw-reset')).toBeNull();
+    doubleClick(face('lift'));
 
     const grade = onCommit.mock.calls.at(-1)![0] as ColorGradeV2;
     expect(grade.wheels?.lift).toEqual({ r: 0, g: 0, b: 0, master: 0 });

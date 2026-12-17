@@ -2,8 +2,10 @@ import { describe, expect, it } from 'vitest';
 import type { AnimationCurveV1 } from '@joy-media/project-schema';
 import {
   copyKeyframes,
+  copySelectedKeyframes,
   hasKeyframeAt,
   pasteKeyframes,
+  pasteKeyframesWithPolicy,
   removeKeyframe,
   sampleCurve,
   scaleCurveValues,
@@ -139,5 +141,61 @@ describe('copy / paste', () => {
 
   it('rejects pasting an empty clipboard', () => {
     expect(() => pasteKeyframes(undefined, { relative: [] }, 0)).toThrow();
+  });
+
+  it('copies only explicitly selected keyframe identities A and C without unselected B and honors explicit collision policies (5E.1-04)', () => {
+    const abc: AnimationCurveV1 = {
+      keyframes: [
+        { timeUs: 0, value: 10, interpolation: 'linear' },
+        { timeUs: 500_000, value: 999, interpolation: 'hold' },
+        {
+          timeUs: 1_000_000,
+          value: 40,
+          interpolation: 'bezier',
+          bezier: { x1: 0.2, y1: 0.1, x2: 0.8, y2: 0.9 },
+        },
+      ],
+    };
+    const clip = copySelectedKeyframes(abc, [2, 0, 2]);
+    expect(clip).toBeDefined();
+    expect(clip!.relative).toEqual([
+      { timeUs: 0, value: 10, interpolation: 'linear' },
+      {
+        timeUs: 1_000_000,
+        value: 40,
+        interpolation: 'bezier',
+        bezier: { x1: 0.2, y1: 0.1, x2: 0.8, y2: 0.9 },
+      },
+    ]);
+    expect(copySelectedKeyframes(abc, [])).toBeUndefined();
+
+    // Preserve pre-existing off-grid key at 123_456µs when pasting elsewhere
+    const offGridBase: AnimationCurveV1 = {
+      keyframes: [
+        { timeUs: 0, value: 777, interpolation: 'hold' },
+        { timeUs: 123_456, value: 55, interpolation: 'linear' },
+      ],
+    };
+    const keep = pasteKeyframesWithPolicy(offGridBase, clip!, 0, {
+      collisionPolicy: 'keep-existing',
+    });
+    expect(keep.keyframes.find((k) => k.timeUs === 0)?.value).toBe(777);
+    expect(keep.keyframes.find((k) => k.timeUs === 123_456)?.value).toBe(55);
+    expect(keep.keyframes.find((k) => k.timeUs === 1_000_000)?.value).toBe(40);
+
+    const overwrite = pasteKeyframesWithPolicy(offGridBase, clip!, 0, {
+      collisionPolicy: 'overwrite',
+    });
+    expect(overwrite.keyframes.find((k) => k.timeUs === 0)?.value).toBe(10);
+    expect(overwrite.keyframes.find((k) => k.timeUs === 123_456)?.value).toBe(55);
+
+    const shifted = pasteKeyframesWithPolicy(offGridBase, clip!, 0, {
+      collisionPolicy: 'shift-one-frame',
+      nextFrameTimeUs: (t) => t + 33_334,
+      durationUs: 2_000_000,
+    });
+    expect(shifted.keyframes.find((k) => k.timeUs === 0)?.value).toBe(777);
+    expect(shifted.keyframes.find((k) => k.timeUs === 33_334)?.value).toBe(10);
+    expect(shifted.keyframes.find((k) => k.timeUs === 123_456)?.value).toBe(55);
   });
 });

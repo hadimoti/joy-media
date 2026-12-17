@@ -7,6 +7,7 @@ import {
 } from './components/PanelToolbar.js';
 import { CONTENT_TEMPLATES } from './content-template-catalog.js';
 import { FIRST_PARTY_SCENES } from '@joy-media/html-scene-runtime/first-party';
+import { StarFilledIcon, StarIcon } from './icons.js';
 import './TemplatesBrowser.css';
 
 export interface TemplatesBrowserEntry {
@@ -117,10 +118,11 @@ export function TemplatesBrowser({
           type="button"
           className="templates-browser-fav-toggle"
           aria-label="Filter favorite templates"
+          title="Filter favorite templates"
           aria-pressed={favoritesOnly}
           onClick={() => setFavoritesOnly((prev) => !prev)}
         >
-          ★
+          {favoritesOnly ? <StarFilledIcon /> : <StarIcon />}
         </button>
       </PanelToolbar>
       <PanelPillStrip
@@ -190,10 +192,11 @@ export function TemplatesBrowser({
                       type="button"
                       className="templates-browser-action-btn"
                       aria-label={isFav ? `Unfavorite ${entry.title}` : `Favorite ${entry.title}`}
+                      title={isFav ? `Unfavorite ${entry.title}` : `Favorite ${entry.title}`}
                       aria-pressed={isFav}
                       onClick={() => onToggleFavorite(entry.id)}
                     >
-                      ★
+                      {isFav ? <StarFilledIcon /> : <StarIcon />}
                     </button>
                   )}
                   {onSaveCopy !== undefined && (

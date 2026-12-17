@@ -33,8 +33,17 @@ describe('shared toolbar, pill strip, and single-scroller shell (7A-08)', () => 
           header={
             <>
               <PanelToolbar
-                leadingActions={<button type="button" className="icon-button" aria-label="Upload" />}
-                actions={<button type="button" className="icon-button" aria-label="Favorites" />}
+                leadingActions={
+                  <button type="button" className="icon-button" aria-label="Upload" title="Upload" />
+                }
+                actions={
+                  <button
+                    type="button"
+                    className="icon-button"
+                    aria-label="Favorites"
+                    title="Favorites"
+                  />
+                }
               >
                 <div className="joy-panel-search">
                   <input type="search" aria-label="Search items" />

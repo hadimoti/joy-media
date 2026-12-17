@@ -52,15 +52,25 @@ export type {
   AudioPathStereoMeterSnapshot,
   ChannelMeterReading,
   SamplePeakMeasurementMethod,
+  StereoMeterBallisticsState,
   StereoMeterSnapshot,
   StereoMeterStatus,
 } from './meter.js';
 export {
   AudioPathStereoMeter,
+  NEAR_FULL_SCALE_DB,
   NEAR_FULL_SCALE_LINEAR,
+  STEREO_METER_BAR_DECAY_DB_PER_SEC,
+  STEREO_METER_FLOOR_DB,
+  STEREO_METER_HOLD_DECAY_DB_PER_SEC,
+  STEREO_METER_PEAK_HOLD_MS,
   StereoMeterAccumulator,
   computeMeter,
+  createStereoMeterBallisticsState,
+  formatSamplePeakReadout,
   measureStereoBlock,
+  resetStereoMeterBallisticsLatch,
+  stepStereoMeterBallisticsInPlace,
 } from './meter.js';
 export type {
   AudioAudibilityCandidate,
@@ -79,6 +89,8 @@ export type {
 } from './retime-source-binding.js';
 export {
   RETIME_AUDIO_SOURCE_BINDING_MATRIX,
+  RetimeSourceBindingError,
+  assertRetimeSourceBinding,
   evaluateRetimeSourceBinding,
 } from './retime-source-binding.js';
 export type {
@@ -107,9 +119,11 @@ export {
 export type {
   QualifiedRetimeAudioMode,
   QualifiedRetimePcmRequest,
+  RetimeParityCheckResult,
   RetimeSamplePoint,
 } from './retime-dsp.js';
 export {
+  PART08_RETIME_AUDIO_THRESHOLDS,
   QUALIFIED_RETIME_AUDIO_POLICY,
   assertQualifiedRetimePolicy,
   constantRateSampleMapper,
@@ -117,6 +131,7 @@ export {
   renderQualifiedRetimePcm,
   resampleBandLimitedFollowRate,
   timeStretchPreservePitch,
+  verifyQualifiedRetimeParity,
 } from './retime-dsp.js';
 
 export type { DialogueNormalizationConfig, NormalizationResult } from './normalization.js';

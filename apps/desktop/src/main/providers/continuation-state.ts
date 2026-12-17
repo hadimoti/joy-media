@@ -259,6 +259,51 @@ export function callFingerprint(name: string, argumentsText: string): string {
     .digest('hex');
 }
 
+export interface PublicContinuationRecoveryNotice {
+  readonly invalidatedReason: ContinuationInvalidationReason;
+  readonly recoveryState: 'recovered-from-public-state';
+  readonly preservedReceiptIds: readonly string[];
+  readonly replayedSideEffects: 0;
+  readonly containsPrivateContinuation: false;
+  readonly notice: string;
+}
+
+/**
+ * Builds a sanitized, log/UI-safe recovery notice when private continuation is
+ * unavailable due to expiry, eviction, account replacement, or restart (`6A-07`).
+ * Never includes private provider signatures, thinking blocks, or credentials,
+ * and never replays previously committed edits.
+ */
+export function buildPublicContinuationRecoveryNotice(input: {
+  readonly outcome: Extract<ContinuationRecallOutcome, { readonly found: false }>;
+  readonly preservedReceiptIds: readonly string[];
+}): PublicContinuationRecoveryNotice {
+  const receiptIds = Object.freeze(
+    [...new Set(input.preservedReceiptIds.map((id) => id.trim()).filter(Boolean))],
+  );
+  const reasonLabel =
+    input.outcome.reason === 'account-replaced'
+      ? 'Account or credentials changed'
+      : input.outcome.reason === 'expired'
+        ? 'Provider continuation expired'
+        : input.outcome.reason === 'evicted'
+          ? 'Provider continuation cache rotated'
+          : input.outcome.reason === 'restarted'
+            ? 'Session resumed after restart'
+            : 'Starting fresh continuation';
+  return Object.freeze({
+    invalidatedReason: input.outcome.reason,
+    recoveryState: 'recovered-from-public-state' as const,
+    preservedReceiptIds: receiptIds,
+    replayedSideEffects: 0 as const,
+    containsPrivateContinuation: false as const,
+    notice:
+      receiptIds.length > 0
+        ? `${reasonLabel}. Continuing from verified public state (${receiptIds.length} saved edit receipt${receiptIds.length === 1 ? '' : 's'} preserved; no edits replayed).`
+        : `${reasonLabel}. Continuing cleanly from verified public state.`,
+  });
+}
+
 function keyOf(scope: CallScope): string {
   return [
     scope.profileId,

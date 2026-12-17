@@ -332,6 +332,8 @@ export interface ProviderBroker {
   invalidateAccountContinuation?(profileId: string): number;
   /** Resets in-memory continuation state on restart (`6A-07`). */
   resetContinuationOnRestart?(): void;
+  /** Bounded in-memory telemetry for continuation state without exposing private payloads (`6A-07`). */
+  continuationStats?(): ReturnType<ContinuationState['stats']>;
 }
 
 export interface BrokerCompletionStream {
@@ -378,9 +380,9 @@ export function createProviderBroker(deps: ProviderBrokerDeps): ProviderBroker {
   const resolveHost = deps.resolveHost ?? defaultResolveHost;
   const completeMs = deps.timeoutMs?.complete ?? COMPLETE_TIMEOUT_MS;
   const controlMs = deps.timeoutMs?.control ?? CONTROL_TIMEOUT_MS;
-  // The provider state each tool call of a reply carries back. Kept here, never sent on in a reply.
-  const continuation = new ContinuationState();
   const nowMs = deps.now ?? Date.now;
+  // The provider state each tool call of a reply carries back. Kept here, never sent on in a reply.
+  const continuation = new ContinuationState(nowMs);
   // A ChatGPT record is refreshed here, only just before a request. The refreshed record is written in one call, and
   // the binding is then recorded against that write (PLAN-v4 §6d).
   const tokens: ChatGptTokenKeeper = createChatGptTokenKeeper({
@@ -1364,6 +1366,10 @@ export function createProviderBroker(deps: ProviderBrokerDeps): ProviderBroker {
 
     resetContinuationOnRestart(): void {
       continuation.resetOnRestart();
+    },
+
+    continuationStats() {
+      return continuation.stats();
     },
   };
 }

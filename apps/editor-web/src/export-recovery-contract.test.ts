@@ -13,7 +13,9 @@ const exportCallback = appSource.slice(exportStart, exportEnd);
 
 describe('App export recovery contract', () => {
   it('hydrates canonical project audio before deriving clip rows on reload', () => {
-    const migration = appSource.indexOf('const audioMigrationRef = useRef(false)');
+    const migration = appSource.indexOf(
+      'const audioMigrationRef = useRef<EditorSession | undefined>(undefined)',
+    );
     const hydrated = appSource.indexOf('setAudioHydrated(true)', migration);
     const derive = appSource.indexOf('const next = ensureClipAudio(audioState, timelineClipIds)');
     const hydrationGuard = appSource.lastIndexOf('if (!audioHydrated) return;', derive);

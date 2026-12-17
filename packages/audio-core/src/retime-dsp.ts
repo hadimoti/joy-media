@@ -24,6 +24,63 @@ export const QUALIFIED_RETIME_AUDIO_POLICY = Object.freeze({
   maxOutputFrames: 1_000_000,
 });
 
+/** Part08 deterministic qualification thresholds enforced on both preview & offline export (4C.3-04). */
+export const PART08_RETIME_AUDIO_THRESHOLDS = Object.freeze({
+  maxToneErrorRatio: 0.01,
+  maxOnsetErrorMs: 10,
+  maxAvOffsetMs: 15,
+  maxLongDriftMs: 5,
+  maxAntiPhaseResidual: 1e-5,
+});
+
+export interface RetimeParityCheckResult {
+  readonly ok: boolean;
+  readonly maxSampleDelta: number;
+  readonly frameCountMatches: boolean;
+  readonly channelCountMatches: boolean;
+}
+
+/**
+ * Verifies preview and offline export outputs from the shared qualified DSP engine agree
+ * bit-identically (maxSampleDelta === 0) on identical inputs and phase mappers (4C.3-04).
+ */
+export function verifyQualifiedRetimeParity(
+  previewChannels: readonly Float32Array[],
+  exportChannels: readonly Float32Array[],
+): RetimeParityCheckResult {
+  if (previewChannels.length !== exportChannels.length) {
+    return {
+      ok: false,
+      maxSampleDelta: Infinity,
+      frameCountMatches: false,
+      channelCountMatches: false,
+    };
+  }
+  let maxSampleDelta = 0;
+  for (let ch = 0; ch < previewChannels.length; ch += 1) {
+    const a = previewChannels[ch]!;
+    const b = exportChannels[ch]!;
+    if (a.length !== b.length) {
+      return {
+        ok: false,
+        maxSampleDelta: Infinity,
+        frameCountMatches: false,
+        channelCountMatches: true,
+      };
+    }
+    for (let i = 0; i < a.length; i += 1) {
+      const delta = Math.abs(a[i]! - b[i]!);
+      if (delta > maxSampleDelta) maxSampleDelta = delta;
+    }
+  }
+  return {
+    ok: maxSampleDelta === 0,
+    maxSampleDelta,
+    frameCountMatches: true,
+    channelCountMatches: true,
+  };
+}
+
 export interface RetimeSamplePoint {
   /** Continuous source sample position (relative to `sourceFirstSample`). */
   readonly sourceSample: number;

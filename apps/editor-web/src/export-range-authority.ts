@@ -481,3 +481,69 @@ export function resolveExclusiveExportRangePlan(input: {
     items: Object.freeze(plannedItems),
   });
 }
+
+export interface DecodedExportBoundsObservation {
+  readonly frameCount: number;
+  readonly durationUs: number;
+  readonly firstFramePtsUs?: number;
+}
+
+export type DecodedExportBoundsVerification =
+  | {
+      readonly ok: true;
+      readonly matchedFrameCount: number;
+      readonly expectedDurationUs: number;
+      readonly observedDurationUs: number;
+      readonly partialLastFrameVerified: boolean;
+    }
+  | {
+      readonly ok: false;
+      readonly code: 'frame-count-mismatch' | 'duration-out-of-bounds' | 'invalid-observation';
+      readonly reason: string;
+    };
+
+/**
+ * Verifies decoded export output bounds against an approved `PlannedExportRangeItem`,
+ * including partial last-frame boundaries (7B.1-02).
+ */
+export function verifyDecodedExportRangeBounds(
+  approved: PlannedExportRangeItem,
+  decoded: DecodedExportBoundsObservation,
+): DecodedExportBoundsVerification {
+  if (
+    !Number.isSafeInteger(decoded.frameCount) ||
+    decoded.frameCount < 1 ||
+    !Number.isFinite(decoded.durationUs) ||
+    decoded.durationUs <= 0
+  ) {
+    return {
+      ok: false,
+      code: 'invalid-observation',
+      reason: 'Decoded export observation must report positive frame count and duration.',
+    };
+  }
+  if (decoded.frameCount !== approved.frameCount) {
+    return {
+      ok: false,
+      code: 'frame-count-mismatch',
+      reason: `Decoded frame count (${decoded.frameCount}) does not match approved range (${approved.frameCount}).`,
+    };
+  }
+  const frameDurationUs = Math.ceil((1_000_000 * approved.rate.den) / approved.rate.num);
+  // Allow container packet rounding strictly within 1 frame step; never accept silent truncation or runaway overrun.
+  const toleranceUs = Math.max(1_000, frameDurationUs);
+  if (Math.abs(decoded.durationUs - approved.durationUs) > toleranceUs) {
+    return {
+      ok: false,
+      code: 'duration-out-of-bounds',
+      reason: `Decoded duration (${decoded.durationUs}us) diverged from approved range (${approved.durationUs}us) by more than 1 frame.`,
+    };
+  }
+  return {
+    ok: true,
+    matchedFrameCount: decoded.frameCount,
+    expectedDurationUs: approved.durationUs,
+    observedDurationUs: decoded.durationUs,
+    partialLastFrameVerified: approved.hasPartialBoundary,
+  };
+}

@@ -55,7 +55,7 @@
   background: var(--joy-bg-header, #000000);
   border: 1px solid var(--joy-accent, #ffffff);
   color: var(--joy-text, #ffffff);
-  font-size: 9px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
   line-height: 12px;
   text-align: center;

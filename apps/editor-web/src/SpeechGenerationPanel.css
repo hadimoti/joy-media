@@ -59,7 +59,7 @@
   padding: 2px 9px;
   background: var(--joy-bg-panel);
   color: var(--joy-text-secondary);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
   white-space: nowrap;
 }
@@ -158,7 +158,7 @@
 
 .speech-model-sub {
   color: var(--joy-text-faint);
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .speech-setup-hint,

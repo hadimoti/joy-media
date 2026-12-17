@@ -1134,7 +1134,7 @@
   overflow-y: auto;
   border: 1px solid var(--joy-border-subtle);
   border-radius: var(--radius-sm);
-  background: var(--joy-bg-input);
+  background: var(--joy-bg-inset);
 }
 
 /* A chosen model. It carries the standard button class and looks like a chip. */

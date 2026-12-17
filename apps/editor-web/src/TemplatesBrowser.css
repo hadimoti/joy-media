@@ -101,7 +101,7 @@
   display: grid;
   place-items: center;
   padding: 6px;
-  font-size: 11px;
+  font-size: 12px;
   text-align: center;
   box-sizing: border-box;
 }
@@ -120,7 +120,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .templates-browser-card-actions {
@@ -137,7 +137,7 @@
   border-radius: 4px;
   background: #000000;
   color: #f4f4f5;
-  font-size: 10px;
+  font-size: 12px;
   cursor: pointer;
 }
 

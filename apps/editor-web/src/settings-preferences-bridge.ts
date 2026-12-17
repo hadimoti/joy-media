@@ -192,10 +192,11 @@ export const RESERVED_PA_ACCOUNT_SLOTS: readonly ReservedPersonalAiAccountSlot[]
   {
     id: 'pa-fr',
     gate: 'PA-FR',
-    label: 'Personal AI Account (Free Route)',
+    label: 'Runway Personal Account (PA-FR HOLD)',
     status: 'hold-unavailable',
     disabled: true,
-    reason: 'Reserved under PA-FR HOLD until independent provider verification closes.',
+    reason:
+      'Held disabled under signed PA-FR HOLD until independent Runway protocol and credit verification closes.',
     grantsAccountAuthority: false,
     grantsUploadAuthority: false,
     grantsSpendingAuthority: false,
@@ -203,10 +204,11 @@ export const RESERVED_PA_ACCOUNT_SLOTS: readonly ReservedPersonalAiAccountSlot[]
   {
     id: 'pa-fk',
     gate: 'PA-FK',
-    label: 'Personal AI Account (Key Route)',
+    label: 'Kling Personal Account (PA-FK HOLD)',
     status: 'hold-unavailable',
     disabled: true,
-    reason: 'Reserved under PA-FK HOLD until independent provider verification closes.',
+    reason:
+      'Held disabled under signed PA-FK HOLD until independent Kling protocol and personal credit verification closes.',
     grantsAccountAuthority: false,
     grantsUploadAuthority: false,
     grantsSpendingAuthority: false,

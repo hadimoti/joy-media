@@ -3,6 +3,7 @@ import type { JoyProjectV1, SpikeProject } from '@joy-media/project-schema';
 import {
   deterministicExportBatchFilename,
   resolveExclusiveExportRangePlan,
+  verifyDecodedExportRangeBounds,
   type ExportTimelineRangeAuthority,
 } from './export-range-authority.js';
 
@@ -208,6 +209,27 @@ describe('export-range-authority (7B.1-02 exclusive ranges & selected-root batch
     // Selection and marks were NOT mutated
     expect(authority.selectedClipIds).toEqual(selectedBefore);
     expect(authority.marks).toEqual(marksBefore);
+
+    // 4. Decoded output bounds verification (including partial last-frame boundaries)
+    const partialItem = selected.items[1]!;
+    expect(
+      verifyDecodedExportRangeBounds(partialItem, {
+        frameCount: partialItem.frameCount,
+        durationUs: partialItem.durationUs,
+      }),
+    ).toMatchObject({ ok: true, partialLastFrameVerified: true });
+    expect(
+      verifyDecodedExportRangeBounds(partialItem, {
+        frameCount: partialItem.frameCount - 1,
+        durationUs: partialItem.durationUs,
+      }),
+    ).toMatchObject({ ok: false, code: 'frame-count-mismatch' });
+    expect(
+      verifyDecodedExportRangeBounds(partialItem, {
+        frameCount: partialItem.frameCount,
+        durationUs: partialItem.durationUs + 500_000,
+      }),
+    ).toMatchObject({ ok: false, code: 'duration-out-of-bounds' });
   });
 
   it('rejects nested-composition selection, stale clip IDs, empty selection, and foreign marks with concise reasons', () => {

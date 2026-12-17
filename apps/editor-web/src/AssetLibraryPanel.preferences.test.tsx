@@ -207,3 +207,97 @@ it('hydrates Stock and persists an explicit return to Library without changing l
     else Reflect.deleteProperty(window, 'joyDesktop');
   }
 });
+
+it('recovers unsupported saved mediaKind without blanking, preserves legacy tag search, and isolates user names/units (1A-04, 7A-11)', async () => {
+  const saved = {
+    ...DEFAULT_EDITOR_UI_PREFERENCES,
+    assetLibrary: {
+      ...DEFAULT_EDITOR_UI_PREFERENCES.assetLibrary,
+      category: 'all',
+      mediaKind: '3d',
+      collectionByCategory: { all: 'category:logo' },
+    },
+  };
+  const values = new Map([[EDITOR_UI_PREFERENCES_KEY, JSON.stringify(saved)]]);
+  const storage = {
+    getItem: (key: string) => values.get(key) ?? null,
+    setItem: vi.fn((key: string, value: string) => void values.set(key, value)),
+    removeItem: vi.fn(),
+  };
+  const prior = Object.getOwnPropertyDescriptor(window, 'joyDesktop');
+  Object.defineProperty(window, 'joyDesktop', {
+    configurable: true,
+    value: {
+      channels: [],
+      invoke: vi.fn(async (channel: string) =>
+        channel === 'desktop.asset-library.get-catalog'
+          ? {
+              assets: [
+                {
+                  id: 'rtl-track',
+                  kind: 'audio',
+                  displayName: 'صدا intro.wav',
+                  bytes: 4096,
+                  createdAt: 1,
+                  projectId: 'p',
+                  descriptor: { mimeType: 'audio/wav' },
+                  tags: ['category-tracks', 'legacy-music'],
+                },
+                {
+                  id: 'brand-logo',
+                  kind: 'image',
+                  displayName: 'Brand Mark',
+                  bytes: 2048,
+                  createdAt: 2,
+                  projectId: 'p',
+                  descriptor: { mimeType: 'image/png' },
+                  tags: ['category-logo'],
+                },
+              ],
+            }
+          : undefined,
+      ),
+    },
+  });
+  const container = document.createElement('div');
+  document.body.append(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => {
+      root.render(<AssetLibraryPanel projectId="p" storage={storage} />);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // No blank panel, no obsolete VPS bucket sidebar, no dead availability filter.
+    expect(container.querySelector('.asset-library-sidebar')).toBeNull();
+    expect(container.querySelector('[aria-label="Filter by availability"]')).toBeNull();
+    expect(container.textContent).toContain('صدا intro.wav');
+    expect(container.textContent).toContain('Brand Mark');
+
+    // User-authored asset names use dir="auto" and byte sizes are wrapped in <bdi>.
+    const names = Array.from(container.querySelectorAll<HTMLElement>('.asset-card-name'));
+    expect(names.length).toBeGreaterThanOrEqual(2);
+    expect(names.every((el) => el.getAttribute('dir') === 'auto')).toBe(true);
+    expect(container.querySelector('.asset-card-meta bdi')).not.toBeNull();
+
+    // Searching by legacy `category-*` tag still matches cleanly after toggling the PanelShell search box.
+    const searchToggle = container.querySelector<HTMLButtonElement>('button[aria-label*="Search"]');
+    expect(searchToggle).not.toBeNull();
+    await act(async () => searchToggle!.click());
+    const search = container.querySelector<HTMLInputElement>('input[placeholder="Search media…"]');
+    expect(search).not.toBeNull();
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+      setter.call(search!, 'category-tracks');
+      search!.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(container.textContent).toContain('صدا intro.wav');
+    expect(container.textContent).not.toContain('Brand Mark');
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    if (prior) Object.defineProperty(window, 'joyDesktop', prior);
+    else Reflect.deleteProperty(window, 'joyDesktop');
+  }
+});

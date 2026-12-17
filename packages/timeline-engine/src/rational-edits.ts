@@ -194,6 +194,147 @@ function shiftByFrames(
   );
 }
 
+type FramePhaseBound = {
+  readonly kind: 'shift' | 'ripple-head';
+  readonly startFrame: number;
+  readonly endFrame: number;
+};
+
+function bigModulo(value: bigint, modulus: bigint): bigint {
+  const residue = value % modulus;
+  return residue < 0n ? residue + modulus : residue;
+}
+
+function phaseFloorSum(count: bigint, period: bigint, step: bigint, offset: bigint): bigint {
+  let sum = 0n;
+  for (;;) {
+    sum += ((count * (count - 1n)) / 2n) * (step / period) + count * (offset / period);
+    step %= period;
+    offset %= period;
+    const top = count * step + offset;
+    if (top < period) return sum;
+    count = top / period;
+    offset = top % period;
+    [period, step] = [step, period];
+  }
+}
+
+function nearestPhaseShift(
+  rate: Rate,
+  requestedDelta: number,
+  bounds: readonly FramePhaseBound[],
+): number | undefined {
+  if (!requestedDelta) return undefined;
+  if (bounds.length === 0) return requestedDelta;
+  const period = BigInt(rate.num);
+  const step = BigInt(rate.den) * 1_000_000n;
+  let allowed: Array<readonly [bigint, bigint]> = [[0n, period]];
+  for (const bound of bounds) {
+    const start = BigInt(bound.startFrame);
+    const end = BigInt(bound.endFrame);
+    let first: bigint;
+    let width: bigint;
+    if (bound.kind === 'shift') {
+      first = bigModulo(1n - start * step, period);
+      width = period - bigModulo((end - start) * step, period);
+    } else {
+      const remainder = bigModulo((start + end) * step, period);
+      first = bigModulo(remainder - end * step, period);
+      width = remainder === 0n ? 1n : period - remainder + 1n;
+    }
+    const last = first + width;
+    const parts: Array<readonly [bigint, bigint]> =
+      last <= period
+        ? [[first, last]]
+        : [
+            [first, period],
+            [0n, last - period],
+          ];
+    allowed = allowed.flatMap(([low, high]) =>
+      parts.flatMap(([left, right]) => {
+        const from = low > left ? low : left;
+        const to = high < right ? high : right;
+        return from < to ? [[from, to] as const] : [];
+      }),
+    );
+    if (allowed.length === 0) return undefined;
+  }
+  const direction = Math.sign(requestedDelta);
+  const stride = bigModulo(BigInt(direction) * step, period);
+  const countBefore = (count: bigint) =>
+    allowed.reduce(
+      (sum, [from, to]) =>
+        sum +
+        phaseFloorSum(count, period, stride, period - from) -
+        phaseFloorSum(count, period, stride, period - to),
+      0n,
+    );
+  let low = 1n;
+  let high = BigInt(Math.abs(requestedDelta));
+  const rank = countBefore(high + 1n);
+  if (rank === countBefore(low)) return undefined;
+  while (low < high) {
+    const middle = (low + high + 1n) / 2n;
+    if (countBefore(middle) < rank) low = middle;
+    else high = middle - 1n;
+  }
+  return Number(low) * direction;
+}
+
+function measuredMediaDuration(
+  clip: Clip,
+  assets: Readonly<Record<string, AssetRecordV1>> | undefined,
+): number | undefined {
+  if (
+    assets === undefined ||
+    clip.kind !== 'video' ||
+    clip.timeRemap !== undefined ||
+    clip.reversed === true ||
+    (clip.playbackRate !== undefined && clip.playbackRate !== 1)
+  ) {
+    return undefined;
+  }
+  const asset = assets[clip.assetId];
+  if (
+    asset === undefined ||
+    asset.id !== clip.assetId ||
+    asset.originalIdentity !== undefined ||
+    (asset.kind !== 'video' && asset.kind !== 'audio')
+  ) {
+    return undefined;
+  }
+  const durationUs = asset.descriptor?.durationUs;
+  return durationUs !== undefined && Number.isSafeInteger(durationUs) && durationUs > 0
+    ? durationUs
+    : undefined;
+}
+
+function collectShiftPhaseBounds(
+  context: EditContext,
+  clips: readonly Clip[],
+  deltaFrames: number,
+  assets: Readonly<Record<string, AssetRecordV1>> | undefined,
+): FramePhaseBound[] {
+  if (assets === undefined || deltaFrames === 0) return [];
+  const bounds: FramePhaseBound[] = [];
+  for (const item of clips) {
+    const mediaUs = measuredMediaDuration(item, assets);
+    if (mediaUs === undefined || item.kind !== 'video') continue;
+    const startFrame = context.frameOf(item.startUs);
+    const endFrame = context.frameOf(item.startUs + item.durationUs);
+    if (startFrame + deltaFrames < 0) continue;
+    const shiftedDurationUs =
+      context.frame(endFrame + deltaFrames) - context.frame(startFrame + deltaFrames);
+    if (
+      shiftedDurationUs === item.durationUs + 1 &&
+      item.sourceInUs + shiftedDurationUs > mediaUs
+    ) {
+      bounds.push({ kind: 'shift', startFrame, endFrame });
+    }
+  }
+  return bounds;
+}
+
 function commit(
   project: SpikeProject,
   label: string,
@@ -228,8 +369,16 @@ export function applyRippleTrim(
   const endFrame = context.frameOf(endUs);
   if (edge === 'end') {
     if (frameIndex <= startFrame) throw new RangeError('ripple trim must leave at least one frame');
-    const delta = frameIndex - endFrame;
-    const own = reframeCommands(target, clip, clip.startUs, context.frame(frameIndex), 0);
+    let delta = frameIndex - endFrame;
+    const phaseBounds = collectShiftPhaseBounds(context, later, delta, assets);
+    if (phaseBounds.length > 0) {
+      const resolved = nearestPhaseShift(context.rate, delta, phaseBounds);
+      if (resolved !== undefined && endFrame + resolved > startFrame) {
+        delta = resolved;
+      }
+    }
+    const targetEndFrame = endFrame + delta;
+    const own = reframeCommands(target, clip, clip.startUs, context.frame(targetEndFrame), 0);
     const downstream = shiftByFrames(context, later, delta);
     return commit(
       project,
@@ -241,13 +390,33 @@ export function applyRippleTrim(
   }
   assertSourceEditable(clip);
   if (frameIndex >= endFrame) throw new RangeError('ripple trim must leave at least one frame');
-  const delta = startFrame - frameIndex;
+  let delta = startFrame - frameIndex;
+  const phaseBounds = collectShiftPhaseBounds(context, later, delta, assets);
+  const headMediaUs = measuredMediaDuration(clip, assets);
+  if (headMediaUs !== undefined && clip.kind === 'video' && delta !== 0 && endFrame + delta > startFrame) {
+    const headSourceInUs = clip.sourceInUs + (context.frame(frameIndex) - clip.startUs);
+    const headDurationUs = context.frame(endFrame + delta) - clip.startUs;
+    if (
+      headSourceInUs >= 0 &&
+      headSourceInUs + headDurationUs === clip.sourceInUs + clip.durationUs + 1 &&
+      headSourceInUs + headDurationUs > headMediaUs
+    ) {
+      phaseBounds.push({ kind: 'ripple-head', startFrame, endFrame });
+    }
+  }
+  if (phaseBounds.length > 0) {
+    const resolved = nearestPhaseShift(context.rate, delta, phaseBounds);
+    if (resolved !== undefined && startFrame - resolved < endFrame) {
+      delta = resolved;
+    }
+  }
+  const targetStartFrame = startFrame - delta;
   const own = reframeCommands(
     target,
     clip,
     clip.startUs,
     context.frame(endFrame + delta),
-    context.frame(frameIndex) - clip.startUs,
+    context.frame(targetStartFrame) - clip.startUs,
   );
   const downstream = shiftByFrames(context, later, delta);
   return commit(
@@ -378,8 +547,14 @@ export function applySlideEdit(
   if (!Number.isSafeInteger(deltaFrames) || deltaFrames === 0) {
     throw new RangeError('slide needs a nonzero whole frame count');
   }
-  const newStartUs = context.frame(context.frameOf(clip.startUs) + deltaFrames);
-  const newEndUs = context.frame(context.frameOf(endUs) + deltaFrames);
+  let resolvedDelta = deltaFrames;
+  const slideBounds = collectShiftPhaseBounds(context, [clip], resolvedDelta, assets);
+  if (slideBounds.length > 0) {
+    const backedOff = nearestPhaseShift(context.rate, resolvedDelta, slideBounds);
+    if (backedOff !== undefined) resolvedDelta = backedOff;
+  }
+  const newStartUs = context.frame(context.frameOf(clip.startUs) + resolvedDelta);
+  const newEndUs = context.frame(context.frameOf(endUs) + resolvedDelta);
   const rightEndUs = right.startUs + right.durationUs;
   if (newStartUs <= left.startUs || newEndUs >= rightEndUs) {
     throw new RangeError('slide must leave at least one frame in each neighbour');
@@ -390,7 +565,7 @@ export function applySlideEdit(
   return commit(
     project,
     'Slide edit',
-    deltaFrames > 0
+    resolvedDelta > 0
       ? [...rightCommands, ...ownCommands, ...leftCommands]
       : [...leftCommands, ...ownCommands, ...rightCommands],
     assets,

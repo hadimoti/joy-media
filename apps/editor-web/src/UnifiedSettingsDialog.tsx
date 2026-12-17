@@ -44,6 +44,8 @@ export interface UnifiedSettingsDialogProps {
   readonly onPolicyCommit: (next: AgentPolicyPreferences) => void;
   readonly workhorseSlot?: DesktopAgentSlot | undefined;
   readonly onWorkhorseEffortCommit?: (effort: AgentReasoningEffort) => void;
+  readonly quickSlot?: DesktopAgentSlot | undefined;
+  readonly onQuickEffortCommit?: (effort: AgentReasoningEffort) => void;
   readonly libraryDirectory?: string | undefined;
   readonly stockProviders?: readonly DesktopStockProviderStatus[] | undefined;
   readonly runtimeAuthority?: LocalRuntimeBackendAuthority | undefined;
@@ -94,6 +96,8 @@ export function UnifiedSettingsDialog({
   onPolicyCommit,
   workhorseSlot,
   onWorkhorseEffortCommit,
+  quickSlot,
+  onQuickEffortCommit,
   libraryDirectory,
   stockProviders = [],
   runtimeAuthority,
@@ -117,16 +121,26 @@ export function UnifiedSettingsDialog({
     () => (workhorseSlot !== undefined ? projectSlotModelEffortIdentity(workhorseSlot) : undefined),
     [workhorseSlot],
   );
+  const initialQuick = useMemo(
+    () => (quickSlot !== undefined ? projectSlotModelEffortIdentity(quickSlot) : undefined),
+    [quickSlot],
+  );
 
   const [draftPolicy, setDraftPolicy] = useState<AgentPolicyPreferences>(policy);
   const [draftEffort, setDraftEffort] = useState<AgentReasoningEffort>(
     initialWorkhorse?.reasoningEffort ?? 'medium',
   );
+  const [draftQuickEffort, setDraftQuickEffort] = useState<AgentReasoningEffort>(
+    initialQuick?.reasoningEffort ?? 'low',
+  );
 
   const draftStoreRef = useRef<UnifiedSettingsDraftStore | null>(null);
   if (draftStoreRef.current === null) {
     draftStoreRef.current = new UnifiedSettingsDraftStore({
-      aiModels: { reasoningEffort: initialWorkhorse?.reasoningEffort ?? 'medium' },
+      aiModels: {
+        reasoningEffort: initialWorkhorse?.reasoningEffort ?? 'medium',
+        quickReasoningEffort: initialQuick?.reasoningEffort ?? 'low',
+      },
       agentSafety: {
         executionMode: policy.executionMode,
         privacyMode: policy.privacyMode,
@@ -141,9 +155,14 @@ export function UnifiedSettingsDialog({
     setActiveSection(resolvedRoute.section);
     setDraftPolicy(policy);
     const nextEffort = initialWorkhorse?.reasoningEffort ?? 'medium';
+    const nextQuickEffort = initialQuick?.reasoningEffort ?? 'low';
     setDraftEffort(nextEffort);
+    setDraftQuickEffort(nextQuickEffort);
     draftStoreRef.current = new UnifiedSettingsDraftStore({
-      aiModels: { reasoningEffort: nextEffort },
+      aiModels: {
+        reasoningEffort: nextEffort,
+        quickReasoningEffort: nextQuickEffort,
+      },
       agentSafety: {
         executionMode: policy.executionMode,
         privacyMode: policy.privacyMode,
@@ -158,7 +177,14 @@ export function UnifiedSettingsDialog({
           : null;
     draftStoreRef.current.captureReturnFocus(focusEl);
     setDraftSnap(draftStoreRef.current.snapshot());
-  }, [open, resolvedRoute.section, policy, initialWorkhorse?.reasoningEffort, returnFocusTo]);
+  }, [
+    open,
+    resolvedRoute.section,
+    policy,
+    initialWorkhorse?.reasoningEffort,
+    initialQuick?.reasoningEffort,
+    returnFocusTo,
+  ]);
 
   const handleCancel = (): void => {
     const store = draftStoreRef.current;
@@ -167,6 +193,7 @@ export function UnifiedSettingsDialog({
     }
     setDraftPolicy(policy);
     setDraftEffort(initialWorkhorse?.reasoningEffort ?? 'medium');
+    setDraftQuickEffort(initialQuick?.reasoningEffort ?? 'low');
     onClose();
     queueMicrotask(() => {
       draftStoreRef.current?.restoreReturnFocus();
@@ -179,8 +206,19 @@ export function UnifiedSettingsDialog({
     if (snap?.dirtySections.includes('agent-safety')) {
       onPolicyCommit(draftPolicy);
     }
-    if (snap?.dirtySections.includes('ai-models') && onWorkhorseEffortCommit !== undefined) {
-      onWorkhorseEffortCommit(draftEffort);
+    if (snap?.dirtySections.includes('ai-models')) {
+      if (
+        onWorkhorseEffortCommit !== undefined &&
+        draftEffort !== (initialWorkhorse?.reasoningEffort ?? 'medium')
+      ) {
+        onWorkhorseEffortCommit(draftEffort);
+      }
+      if (
+        onQuickEffortCommit !== undefined &&
+        draftQuickEffort !== (initialQuick?.reasoningEffort ?? 'low')
+      ) {
+        onQuickEffortCommit(draftQuickEffort);
+      }
     }
     if (store !== null) {
       setDraftSnap(store.commitAll());
@@ -221,6 +259,7 @@ export function UnifiedSettingsDialog({
             type="button"
             className="button-secondary button-sm"
             aria-label="Close settings"
+            title="Close settings"
             onClick={handleCancel}
           >
             <CloseIcon />
@@ -318,6 +357,52 @@ export function UnifiedSettingsDialog({
                     </div>
                   </div>
                 </div>
+
+                {initialQuick !== undefined && (
+                  <div className="unified-settings-card">
+                    <p className="unified-settings-card-title">Quick model</p>
+                    <div className="unified-settings-triplet" data-testid="settings-quick-triplet">
+                      <div className="unified-settings-field">
+                        <label htmlFor="unified-settings-quick-provider">Provider</label>
+                        <input
+                          id="unified-settings-quick-provider"
+                          type="text"
+                          readOnly
+                          value={initialQuick.providerLabel}
+                        />
+                      </div>
+                      <div className="unified-settings-field">
+                        <label htmlFor="unified-settings-quick-model">Model</label>
+                        <input
+                          id="unified-settings-quick-model"
+                          type="text"
+                          readOnly
+                          value={initialQuick.modelId ?? 'Not selected'}
+                        />
+                      </div>
+                      <div className="unified-settings-field">
+                        <label htmlFor="unified-settings-quick-effort">Effort</label>
+                        <AccessibleSelect
+                          id="unified-settings-quick-effort"
+                          ariaLabel="Quick effort"
+                          value={draftQuickEffort}
+                          options={EFFORT_OPTIONS}
+                          onChange={(nextValue) => {
+                            const next = nextValue as AgentReasoningEffort;
+                            setDraftQuickEffort(next);
+                            if (draftStoreRef.current !== null) {
+                              setDraftSnap(
+                                draftStoreRef.current.updateSectionDraft('ai-models', {
+                                  quickReasoningEffort: next,
+                                }),
+                              );
+                            }
+                          }}
+                        />
+                      </div>
+                    </div>
+                  </div>
+                )}
 
                 <div className="unified-settings-card" data-testid="reserved-pa-slots">
                   <p className="unified-settings-card-title">Personal AI accounts (reserved)</p>

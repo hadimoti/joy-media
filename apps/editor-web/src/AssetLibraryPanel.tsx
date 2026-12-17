@@ -66,6 +66,7 @@ import {
 } from './media-object-url.js';
 import './library-panels.css';
 import {
+  AudioIcon,
   CloseIcon,
   CloudSearchIcon,
   DownloadIcon,
@@ -347,9 +348,12 @@ export function AssetLibraryPanel({
   const [libraryIdentityError, setLibraryIdentityError] = useState<string | undefined>();
   const initialUiPreferences = useRef(loadEditorUiPreferences(storage));
   const [selectedAssetKeys, setSelectedAssetKeys] = useState<ReadonlySet<string>>(() => new Set());
-  const [category, setCategory] = useState<AssetCategory>(
-    initialUiPreferences.current.assetLibrary.category,
-  );
+  const [category, setCategory] = useState<AssetCategory>(() => {
+    const scopeKind = readAssetScope(initialUiPreferences.current.assetLibrary).mediaKind;
+    return scopeKind === 'image' || scopeKind === 'video' || scopeKind === 'audio'
+      ? scopeKind
+      : 'all';
+  });
   const [query, setQuery] = useState('');
   const deferredQuery = useDeferredValue(query);
   const [sort, setSort] = useState<AssetSort>(
@@ -2486,6 +2490,7 @@ export function AssetLibraryPanel({
                 <input
                   ref={cloudInputRef}
                   type="search"
+                  dir="auto"
                   className="asset-cloud-stock-input"
                   value={cloudQuery}
                   onChange={(event) => {
@@ -2814,7 +2819,7 @@ export function AssetLibraryPanel({
                         <span className="asset-stock-provider-pill">{providerLabel}</span>
                         <span className="asset-stock-badge">{badgeText}</span>
                       </div>
-                      <strong className="asset-card-name" title={item.title}>
+                      <strong className="asset-card-name" dir="auto" title={item.title}>
                         {item.title}
                       </strong>
                       <span
@@ -3340,18 +3345,18 @@ export function AssetLibraryPanel({
                             />
                           )}
                         </div>
-                        <strong className="asset-card-name" title={asset.displayName}>
+                        <strong className="asset-card-name" dir="auto" title={asset.displayName}>
                           {asset.displayName}
                         </strong>
                         {isProjectAsset ? (
                           <span className="asset-card-source">Project</span>
                         ) : isAdditional ? (
-                          <span className="asset-card-source" title={item.source?.root}>
+                          <span className="asset-card-source" dir="auto" title={item.source?.root}>
                             {`Library: ${item.source?.root}`}
                           </span>
                         ) : null}
                         <span className="asset-card-meta">
-                          {formatBytes(asset.bytes)}
+                          <bdi>{formatBytes(asset.bytes)}</bdi>
                           {asset.descriptor.animation !== undefined ? ' · Animated' : ''}
                         </span>
                         <div className="asset-card-actions">
@@ -3728,7 +3733,9 @@ export function AssetCardMedia({
               playing={audioPlaying}
             />
           ) : (
-            <span className="asset-card-placeholder" aria-hidden>♪</span>
+            <span className="asset-card-placeholder" aria-hidden="true">
+              <AudioIcon />
+            </span>
           )
         ) : url !== undefined && mimeType?.startsWith('video/') ? (
           <video

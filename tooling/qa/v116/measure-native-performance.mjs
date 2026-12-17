@@ -13,6 +13,7 @@ import {
   sampleDetachedRootCensus,
 } from './detached-root-census.mjs';
 import {
+  countZeroResourceCloses,
   measureInputs,
   measurePlayback,
   recordPerformance,
@@ -415,6 +416,9 @@ try {
     }, diagnosticClickOwners);
     write('property-handler-setup', setup);
   }
+  await page.evaluate(() => {
+    window.__joyRetiredWorkspaceNodes = [];
+  });
   if (diagnosticListeners) {
     await page.evaluate(() => {
       const prototype = EventTarget.prototype;
@@ -445,7 +449,6 @@ try {
       window.__joyListenerAdditions = additions;
       window.__joyListenerNodes = observedNodes;
       window.__joyListenerNodeIndex = eventNodes;
-      window.__joyRetiredWorkspaceNodes = [];
     });
   }
   for (const event of ['playersCreated', 'playerPropertiesChanged', 'playerEventsAdded']) {
@@ -740,22 +743,21 @@ try {
         .getEntriesByType('mark')
         .map(({ name, startTime }) => ({ name, startTime })),
       ...(window.__joyHandlerCounts ? { propertyHandlers: window.__joyHandlerCounts } : {}),
+      retiredWorkspaceNodes: (window.__joyRetiredWorkspaceNodes ?? []).map(
+        ({ stage, name, reference }) => {
+          const node = reference.deref();
+          return {
+            stage,
+            name,
+            state: node === undefined ? 'released' : node.isConnected ? 'reattached' : 'detached',
+          };
+        },
+      ),
       ...(window.__joyListenerAdditions
         ? {
             observedListenerAdds: [...window.__joyListenerAdditions.values()].reduce(
               (total, count) => total + count,
               0,
-            ),
-            retiredWorkspaceNodes: window.__joyRetiredWorkspaceNodes.map(
-              ({ stage, name, reference }) => {
-                const node = reference.deref();
-                return {
-                  stage,
-                  name,
-                  state:
-                    node === undefined ? 'released' : node.isConnected ? 'reattached' : 'detached',
-                };
-              },
             ),
             connectedPortalRegistrations: [
               ...document.querySelectorAll('.workspace .dv-react-part,.monitor-program-surface'),
@@ -804,20 +806,18 @@ try {
   const monitor = page.locator('[data-monitor-stage]').first();
   const open = async (label, reopen) => {
     if (reopen) {
-      if (diagnosticListeners) {
-        await page.evaluate((stage) => {
-          for (const [name, selector] of [
-            ['workspace', '.workspace'],
-            ['timeline', '.timeline-panel'],
-            ['monitor portal', '.monitor-program-surface'],
-            ['monitor canvas', '[data-monitor-renderer] canvas'],
-          ]) {
-            const node = document.querySelector(selector);
-            if (node !== null)
-              window.__joyRetiredWorkspaceNodes.push({ stage, name, reference: new WeakRef(node) });
-          }
-        }, label);
-      }
+      await page.evaluate((stage) => {
+        for (const [name, selector] of [
+          ['workspace', '.workspace'],
+          ['timeline', '.timeline-panel'],
+          ['monitor portal', '.monitor-program-surface'],
+          ['monitor canvas', '[data-monitor-renderer] canvas'],
+        ]) {
+          const node = document.querySelector(selector);
+          if (node !== null)
+            window.__joyRetiredWorkspaceNodes.push({ stage, name, reference: new WeakRef(node) });
+        }
+      }, label);
       await openMenu(page, 'File');
       await page.getByRole('menuitem', { name: /Projects Library/u }).click();
       if ((diagnosticListenerBrackets || diagnosticDetachedRoots) && label.startsWith('reopen-')) {
@@ -896,9 +896,10 @@ try {
     const { profile: cpu } = await cdp.send('Profiler.stop');
     write('cpu-profile', cpu);
   }
+  const idleSamples = [];
   for (const delay of short ? [1000, 4000] : [1000, 4000, 15000, 40000]) {
     await sleep(delay);
-    await snapshot(`idle-${delay}`);
+    idleSamples.push(await snapshot(`idle-${delay}`));
   }
   const playback = await measurePlayback(page, { targetFrames: 210, timeoutMs: 12000 });
   write('playback', playback);
@@ -966,10 +967,74 @@ try {
   write('media-events', mediaEvents);
   const nativeDecoders = nativeDecoderEvidence(mediaEvents);
   if (nativeDecoders.played > 0) timings.peakConcurrentDecoders = nativeDecoders.peak;
+  const zeroCloseCount = countZeroResourceCloses(observations.resourceEvents);
+  const detachedCountFor = (sample) =>
+    (sample?.web?.retiredWorkspaceNodes ?? []).filter(({ state }) => state === 'detached').length;
+  const settledSample = idleSamples.at(-1) ?? last;
+  const activeAttachedGrowth =
+    baseline.activeDomListeners && rapid.every((s) => s.activeDomListeners)
+      ? Math.max(...rapid.map((s) => s.activeDomListeners.attached)) -
+        baseline.activeDomListeners.attached
+      : null;
+  const activeWindowGrowth =
+    baseline.activeDomListeners && rapid.every((s) => s.activeDomListeners)
+      ? Math.max(...rapid.map((s) => s.activeDomListeners.window)) -
+        baseline.activeDomListeners.window
+      : null;
+  write('cycles', {
+    candidateSha: git('rev-parse', 'HEAD'),
+    forcedGcUsed: false,
+    baseline: {
+      label: baseline.label,
+      rawListeners: baseline.dom.jsEventListeners,
+      rawNodes: baseline.dom.nodes,
+      activeAttachedListeners: baseline.activeDomListeners?.attached ?? null,
+      activeWindowListeners: baseline.activeDomListeners?.window ?? null,
+      rssMiB: baseline.rssMiB,
+      retainedRoots: detachedCountFor(baseline),
+    },
+    cycles: rapid.map((sample) => ({
+      label: sample.label,
+      rawListeners: sample.dom.jsEventListeners,
+      rawNodes: sample.dom.nodes,
+      activeAttachedListeners: sample.activeDomListeners?.attached ?? null,
+      activeWindowListeners: sample.activeDomListeners?.window ?? null,
+      rssMiB: sample.rssMiB,
+      retainedRoots: detachedCountFor(sample),
+      workerRetired: zeroCloseCount >= rapid.length,
+    })),
+    settled: {
+      label: settledSample.label,
+      rawListeners: settledSample.dom.jsEventListeners,
+      rawNodes: settledSample.dom.nodes,
+      activeAttachedListeners: settledSample.activeDomListeners?.attached ?? null,
+      activeWindowListeners: settledSample.activeDomListeners?.window ?? null,
+      rssMiB: settledSample.rssMiB,
+      retainedRoots: detachedCountFor(settledSample),
+    },
+    attribution: {
+      rawPeakListenerGrowth: timings.listenerGrowth,
+      rawFinalListenerGrowth: last.dom.jsEventListeners - baseline.dom.jsEventListeners,
+      attachedListenerGrowth: activeAttachedGrowth,
+      windowListenerGrowth: activeWindowGrowth,
+      transientDetachedListenerPeak:
+        activeAttachedGrowth !== null
+          ? Math.max(0, timings.listenerGrowth - Math.max(0, activeAttachedGrowth))
+          : null,
+      peakRssGrowthMiB: timings.rssGrowthMiB,
+      finalRssGrowthMiB: last.rssMiB - baseline.rssMiB,
+      zeroCloseCount,
+      retiredRootsRemaining: detachedCountFor(settledSample),
+    },
+  });
   write('summary', {
     rapid: {
       listeners: last.dom.jsEventListeners - baseline.dom.jsEventListeners,
       peakListenerGrowth: timings.listenerGrowth,
+      activeAttachedGrowth,
+      activeWindowGrowth,
+      retiredRootsRemaining: detachedCountFor(settledSample),
+      allCloseResourcesZero: zeroCloseCount >= rapid.length,
       rssGrowthMiB: last.rssMiB - baseline.rssMiB,
       peakRssGrowthMiB: timings.rssGrowthMiB,
     },

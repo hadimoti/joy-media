@@ -1,10 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import {
   AudioPathStereoMeter,
-  computeMeter,
-  measureStereoBlock,
+  NEAR_FULL_SCALE_DB,
   NEAR_FULL_SCALE_LINEAR,
+  STEREO_METER_PEAK_HOLD_MS,
   StereoMeterAccumulator,
+  computeMeter,
+  createStereoMeterBallisticsState,
+  formatSamplePeakReadout,
+  measureStereoBlock,
+  resetStereoMeterBallisticsLatch,
+  stepStereoMeterBallisticsInPlace,
 } from './meter.js';
 
 describe('audio meter', () => {
@@ -216,5 +222,67 @@ describe('audio meter', () => {
     expect(stereoSnap.right.overloadCount).toBe(0);
     expect(stereoSnap.latchedOverloadLeft).toBe(true);
     expect(stereoSnap.latchedOverloadRight).toBe(false);
+  });
+
+  it('enforces Part05 -0.2 dBFS near-full-scale warning, elapsed-time 1.5s hold/decay ballistics, at-rest detection, and -∞ readout (5D-02 / 5D-03 / 5D-04)', () => {
+    expect(NEAR_FULL_SCALE_DB).toBe(-0.2);
+    expect(NEAR_FULL_SCALE_LINEAR).toBeCloseTo(Math.pow(10, -0.2 / 20), 6);
+
+    // -0.5 dBFS is below -0.2 dBFS warning; -0.1 dBFS triggers warning without overload; 1.0 triggers overload.
+    const belowWarn = measureStereoBlock(Float32Array.from([Math.pow(10, -0.5 / 20)]), new Float32Array(1));
+    expect(belowWarn.left.nearFullScale).toBe(false);
+    expect(belowWarn.left.overload).toBe(false);
+
+    const warnOnly = measureStereoBlock(Float32Array.from([Math.pow(10, -0.1 / 20)]), new Float32Array(1));
+    expect(warnOnly.left.nearFullScale).toBe(true);
+    expect(warnOnly.left.overload).toBe(false);
+
+    // Format exact minus-infinity on silence, signed dBFS on signal, pending/unavailable markers.
+    expect(formatSamplePeakReadout(-Infinity)).toBe('−∞');
+    expect(formatSamplePeakReadout(0)).toBe('0.0');
+    expect(formatSamplePeakReadout(-6.4)).toBe('-6.4');
+    expect(formatSamplePeakReadout(0.42)).toBe('+0.4');
+    expect(formatSamplePeakReadout(-6, { pending: true })).toBe('…');
+    expect(formatSamplePeakReadout(-6, { status: 'unavailable' })).toBe('—');
+
+    // Ballistics: 1.5s peak hold, elapsed-time decay, zero allocation in-place mutation, and atRest stop.
+    const state = createStereoMeterBallisticsState();
+    expect(state.atRest).toBe(true);
+
+    const hotSnap = measureStereoBlock(Float32Array.from([0.5]), Float32Array.from([1.0]));
+    const sameRef = stepStereoMeterBallisticsInPlace(state, hotSnap, 16);
+    expect(sameRef).toBe(state);
+    expect(state.atRest).toBe(false);
+    expect(state.barDbLeft).toBeCloseTo(20 * Math.log10(0.5), 3);
+    expect(state.barDbRight).toBeCloseTo(0, 3);
+    expect(state.holdDbRight).toBeCloseTo(0, 3);
+    expect(state.holdRemainingRightMs).toBe(STEREO_METER_PEAK_HOLD_MS);
+    expect(state.latchedOverloadRight).toBe(true);
+
+    const silentSnap = measureStereoBlock(new Float32Array(16), new Float32Array(16));
+    // Hold stays pinned during 1.4 s of silence while bar decays with elapsed time.
+    for (let i = 0; i < 7; i++) {
+      stepStereoMeterBallisticsInPlace(state, silentSnap, 200);
+    }
+    expect(state.holdDbRight).toBeCloseTo(0, 3);
+    expect(state.holdRemainingRightMs).toBeCloseTo(100, 3);
+    expect(state.barDbRight).toBeLessThan(-20);
+    expect(state.atRest).toBe(false);
+
+    // After hold expires and sufficient elapsed time passes, both bars and holds reach floor -> atRest = true.
+    for (let i = 0; i < 20; i++) {
+      stepStereoMeterBallisticsInPlace(state, silentSnap, 200);
+    }
+    expect(state.barDbLeft).toBe(-Infinity);
+    expect(state.barDbRight).toBe(-Infinity);
+    expect(state.holdDbLeft).toBe(-Infinity);
+    expect(state.holdDbRight).toBe(-Infinity);
+    expect(state.atRest).toBe(true);
+
+    // Explicit latch reset clears overload latch visuals cleanly.
+    stepStereoMeterBallisticsInPlace(state, hotSnap, 16);
+    resetStereoMeterBallisticsLatch(state);
+    expect(state.latchedOverloadLeft).toBe(false);
+    expect(state.latchedOverloadRight).toBe(false);
   });
 });

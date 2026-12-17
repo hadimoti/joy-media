@@ -1,14 +1,17 @@
 import { useContext, useMemo, useState } from 'react';
 import {
   canonicalBindingKey,
-  frameIndexAtUs,
-  frameStartUs,
   type AnimationCurveV1,
   type JoyProjectV1,
   type PropertyBindingV2,
   type Rational,
   type VisualObjectV1,
 } from '@joy-media/project-schema';
+import {
+  boundedTimeToViewportX,
+  boundedViewportXToTime,
+  type BoundedTimelineViewport,
+} from '@joy-media/timeline-engine';
 import {
   compileVisualTransformAnimationEdit,
   isVisualTransformAnimationProperty,
@@ -27,6 +30,12 @@ import {
 import { EditorPanelContext } from './editor-panel-context.js';
 import { KeyframeActiveIcon, KeyframeNoneIcon, KeyNextIcon, KeyPrevIcon } from './icons.js';
 import { objectDisplayLabel } from './object-display-label.js';
+import {
+  findNextKeyframeUs,
+  findPreviousKeyframeUs,
+  projectCompositionFrameRate,
+  snapUsToCanonicalFrame,
+} from './rational-keyframe-time.js';
 import {
   currentVisualObjectEditProject,
   visualObjectEditBlockReason,
@@ -167,12 +176,17 @@ export function visiblePropertyKeys(
   return keys.slice(first, low);
 }
 
-function snapToFrame(timeUs: number, frameUs: number, frameRate?: Rational): number {
-  const clamped = Math.max(0, Math.round(timeUs));
-  if (frameRate !== undefined && frameRate.num > 0 && frameRate.den > 0) {
-    return frameStartUs(frameIndexAtUs(clamped, frameRate), frameRate);
+function resolveEffectiveFrameRate(
+  project: JoyProjectV1 | undefined,
+  frameRate: Rational | undefined,
+  frameUs: number,
+): Rational {
+  if (frameRate !== undefined && frameRate.num > 0 && frameRate.den > 0) return frameRate;
+  if (project !== undefined) return projectCompositionFrameRate(project, frameRate);
+  if (Number.isFinite(frameUs) && frameUs > 0) {
+    return projectCompositionFrameRate(undefined, 1_000_000 / frameUs);
   }
-  return Math.max(0, Math.round(clamped / frameUs) * frameUs);
+  return projectCompositionFrameRate(undefined);
 }
 
 export function TimelinePropertyLanes({
@@ -181,6 +195,8 @@ export function TimelinePropertyLanes({
   playheadUs,
   frameUs,
   frameRate,
+  durationUs,
+  sharedViewport,
   pixelsPerSecond,
   laneWidthPx,
   scrollLeft,
@@ -195,6 +211,9 @@ export function TimelinePropertyLanes({
   readonly playheadUs: number;
   readonly frameUs: number;
   readonly frameRate?: Rational | undefined;
+  readonly durationUs?: number | undefined;
+  /** Optional shared bounded timeline viewport so Dopesheet & Graph share exact scroll/zoom transform (5E.1-03). */
+  readonly sharedViewport?: BoundedTimelineViewport | undefined;
   readonly pixelsPerSecond: number;
   readonly laneWidthPx: number;
   readonly scrollLeft: number;
@@ -207,15 +226,34 @@ export function TimelinePropertyLanes({
   const editorContext = useContext(EditorPanelContext);
   const ownerLockReason = visualObjectEditBlockReason(editorContext, project, object.id);
   const [editError, setEditError] = useState<string | undefined>(undefined);
+  const effectiveFrameRate = useMemo(
+    () => resolveEffectiveFrameRate(project, frameRate, frameUs),
+    [project, frameRate, frameUs],
+  );
+  const effectiveDurationUs =
+    durationUs ??
+    sharedViewport?.durationUs ??
+    project?.compositions[project.rootCompositionId]?.durationUs;
   const lanes = useMemo(
     () => buildResolvedTransformPropertyLanes(object, project),
     [object, project],
   );
   const objectLabel = objectDisplayLabel(object);
   const visibleLanes = showAnimatedOnly ? lanes.filter((lane) => lane.keys.length > 0) : lanes;
-  const viewportStartUs = Math.max(0, (scrollLeft / pixelsPerSecond) * 1_000_000);
-  const viewportEndUs = ((scrollLeft + viewportWidthPx) / pixelsPerSecond) * 1_000_000;
-  const overscanUs = Math.max(1_000_000, ((viewportWidthPx * 0.4) / pixelsPerSecond) * 1_000_000);
+  const viewportStartUs =
+    sharedViewport !== undefined
+      ? Math.max(0, boundedViewportXToTime(0, sharedViewport))
+      : Math.max(0, (scrollLeft / pixelsPerSecond) * 1_000_000);
+  const viewportEndUs =
+    sharedViewport !== undefined
+      ? boundedViewportXToTime(sharedViewport.viewportWidthPx, sharedViewport)
+      : ((scrollLeft + viewportWidthPx) / pixelsPerSecond) * 1_000_000;
+  const effectiveLaneWidthPx =
+    sharedViewport !== undefined ? sharedViewport.viewportWidthPx : laneWidthPx;
+  const overscanUs =
+    sharedViewport !== undefined
+      ? Math.max(1_000_000, (viewportEndUs - viewportStartUs) * 0.4)
+      : Math.max(1_000_000, ((viewportWidthPx * 0.4) / pixelsPerSecond) * 1_000_000);
 
   const dispatchLegacyCurve = (
     property: TransformKey,
@@ -239,7 +277,7 @@ export function TimelinePropertyLanes({
       setEditError(ownerLockReason ?? lane.blockedReason);
       return;
     }
-    const atUs = snapToFrame(playheadUs, frameUs, frameRate);
+    const atUs = snapUsToCanonicalFrame(playheadUs, effectiveFrameRate, effectiveDurationUs);
     if (project !== undefined && isVisualTransformAnimationProperty(lane.property)) {
       try {
         const latestProject = currentVisualObjectEditProject(editorContext, project, object.id);
@@ -337,13 +375,12 @@ export function TimelinePropertyLanes({
   };
 
   const seekKey = (keys: readonly TimelinePropertyKey[], direction: -1 | 1) => {
-    const current = snapToFrame(playheadUs, frameUs, frameRate);
-    const candidates =
+    const times = keys.map((key) => key.timeUs);
+    const target =
       direction < 0
-        ? keys.filter((key) => key.timeUs < current)
-        : keys.filter((key) => key.timeUs > current);
-    const target = direction < 0 ? candidates.at(-1) : candidates[0];
-    if (target !== undefined) onSeek(target.timeUs);
+        ? findPreviousKeyframeUs(times, playheadUs)
+        : findNextKeyframeUs(times, playheadUs);
+    if (target !== undefined) onSeek(target);
   };
 
   if (visibleLanes.length === 0 && editError === undefined) return null;
@@ -371,7 +408,7 @@ export function TimelinePropertyLanes({
       )}
       {visibleLanes.map((lane) => {
           const curve = lane.curve;
-          const atUs = snapToFrame(playheadUs, frameUs, frameRate);
+          const atUs = snapUsToCanonicalFrame(playheadUs, effectiveFrameRate, effectiveDurationUs);
           const keyed = curve !== undefined && hasKeyframeAtCurve(curve, atUs);
           const blocked = ownerLockReason ?? lane.blockedReason;
           const keys = visiblePropertyKeys(lane.keys, viewportStartUs, viewportEndUs, overscanUs);
@@ -416,18 +453,28 @@ export function TimelinePropertyLanes({
                   </button>
                 </div>
               </div>
-              <div className="timeline-property-key-track" style={{ minWidth: `${laneWidthPx}px` }}>
-                {keys.map((key) => (
-                  <button
-                    key={key.timeUs}
-                    type="button"
-                    className="timeline-property-key"
-                    data-key-time-us={key.timeUs}
-                    aria-label={`${lane.label} keyframe at ${(key.timeUs / 1_000_000).toFixed(3)} seconds`}
-                    style={{ left: `${(key.timeUs / 1_000_000) * pixelsPerSecond}px` }}
-                    onClick={() => onSeek(key.timeUs)}
-                  />
-                ))}
+              <div
+                className="timeline-property-key-track"
+                data-shared-viewport={sharedViewport !== undefined ? 'true' : undefined}
+                style={{ minWidth: `${effectiveLaneWidthPx}px` }}
+              >
+                {keys.map((key) => {
+                  const leftPx =
+                    sharedViewport !== undefined
+                      ? boundedTimeToViewportX(key.timeUs, sharedViewport)
+                      : (key.timeUs / 1_000_000) * pixelsPerSecond;
+                  return (
+                    <button
+                      key={key.timeUs}
+                      type="button"
+                      className="timeline-property-key"
+                      data-key-time-us={key.timeUs}
+                      aria-label={`${lane.label} keyframe at ${(key.timeUs / 1_000_000).toFixed(3)} seconds`}
+                      style={{ left: `${leftPx}px` }}
+                      onClick={() => onSeek(key.timeUs)}
+                    />
+                  );
+                })}
               </div>
             </div>
           );

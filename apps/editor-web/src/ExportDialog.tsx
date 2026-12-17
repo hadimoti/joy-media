@@ -194,6 +194,7 @@ export function ExportDialog({
             type="button"
             className="export-dialog-close"
             aria-label="Close export dialog"
+            title="Close export dialog"
             disabled={isDisabled}
             onClick={onCancel}
           >

@@ -1,4 +1,4 @@
-import { decodeFilmstripFrames } from './timeline-filmstrip-decoder.js';
+import { decodeFilmstripFrames, type FilmstripDecodeOptions } from './timeline-filmstrip-decoder.js';
 
 type FilmstripRequest =
   | {
@@ -6,6 +6,7 @@ type FilmstripRequest =
       readonly id: number;
       readonly blob: Blob;
       readonly times: readonly number[];
+      readonly options?: FilmstripDecodeOptions;
     }
   | { readonly kind: 'cancel'; readonly id: number };
 
@@ -26,7 +27,7 @@ worker.addEventListener('message', ({ data }: MessageEvent<FilmstripRequest>) =>
   }
   const controller = new AbortController();
   active.set(data.id, controller);
-  void decodeFilmstripFrames(data.blob, data.times, controller.signal)
+  void decodeFilmstripFrames(data.blob, data.times, controller.signal, data.options)
     .then((frames) => {
       if (!controller.signal.aborted) worker.postMessage({ id: data.id, frames });
     })

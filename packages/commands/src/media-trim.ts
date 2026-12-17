@@ -250,8 +250,9 @@ function incomingLeads({ timeline, visual }: SavedMediaTrimView) {
         const left = clips.get(transition.leftClipId);
         const right = clips.get(transition.rightClipId);
         if (
-          left?.kind !== 'video' ||
+          left === undefined ||
           right?.kind !== 'video' ||
+          left.startUs + left.durationUs !== right.startUs ||
           left.startUs >= end ||
           left.startUs + left.durationUs <= start ||
           right.startUs <= start ||
@@ -574,6 +575,8 @@ export function evaluateTransitionHandleBounds(options: {
 
   const effectiveMediaDuration = (
     clip: VideoClip,
+    targetCompId = compositionId,
+    targetTrackId = trackId,
   ): { readonly unbounded: boolean; readonly durationUs?: number | undefined } => {
     const asset = assets[clip.assetId];
     const maskId = masks?.[clip.id];
@@ -585,7 +588,7 @@ export function evaluateTransitionHandleBounds(options: {
     if (asset?.kind === 'image') {
       return maskLimit === undefined ? { unbounded: true } : { unbounded: false, durationUs: maskLimit };
     }
-    const auth = authority?.({ compositionId, trackId, clipId: clip.id }, clip);
+    const auth = authority?.({ compositionId: targetCompId, trackId: targetTrackId, clipId: clip.id }, clip);
     if (auth === 'authored') {
       return maskLimit === undefined ? { unbounded: true } : { unbounded: false, durationUs: maskLimit };
     }
@@ -605,11 +608,73 @@ export function evaluateTransitionHandleBounds(options: {
     };
   };
 
+  /**
+   * Recursively verify that every nested leaf sampled inside `[winStartUs, winEndUs)` of `childCompId`
+   * stays within its own verified source bounds (so nested composition transitions cannot hide media overruns).
+   */
+  const nestedWindowValid = (
+    childCompId: string,
+    winStartUs: number,
+    winEndUs: number,
+    visited: Set<string>,
+  ): boolean => {
+    const childComp = timeline.compositions[childCompId];
+    if (!childComp || winStartUs < 0 || winEndUs > childComp.durationUs || winStartUs >= winEndUs) {
+      return false;
+    }
+    if (visited.has(childCompId)) return false;
+    visited.add(childCompId);
+    try {
+      for (const childTrack of childComp.tracks) {
+        for (const childClip of childTrack.clips) {
+          const from = Math.max(winStartUs, childClip.startUs);
+          const to = Math.min(winEndUs, childClip.startUs + childClip.durationUs);
+          if (from >= to) continue;
+          if (childClip.kind === 'composition') {
+            const ok = nestedWindowValid(
+              childClip.compositionId,
+              childClip.childOffsetUs + (from - childClip.startUs),
+              childClip.childOffsetUs + (to - childClip.startUs),
+              visited,
+            );
+            if (!ok) return false;
+          } else {
+            const bound = effectiveMediaDuration(childClip, childCompId, childTrack.id);
+            if (bound.unbounded) continue;
+            if (bound.durationUs === undefined) return false;
+            const firstSample = sourceTimeAtVideoClipTime(childClip, from);
+            const lastSample = sourceTimeAtVideoClipTime(childClip, to - 1);
+            if (
+              !Number.isSafeInteger(firstSample) ||
+              !Number.isSafeInteger(lastSample) ||
+              Math.min(firstSample, lastSample) < 0 ||
+              Math.max(firstSample, lastSample) >= bound.durationUs
+            ) {
+              return false;
+            }
+          }
+        }
+      }
+      return true;
+    } finally {
+      visited.delete(childCompId);
+    }
+  };
+
   // Evaluate outgoing side (left): verify overlap fits inside left's timeline duration and source bounds.
   let leftMaxDurationUs = Math.max(0, Math.min(left.durationUs, maxOccurrenceOutgoing));
   if (left.kind === 'composition') {
     const child = timeline.compositions[left.compositionId];
-    if (!child || left.childOffsetUs + left.durationUs > child.durationUs) {
+    if (
+      !child ||
+      left.childOffsetUs + left.durationUs > child.durationUs ||
+      !nestedWindowValid(
+        left.compositionId,
+        left.childOffsetUs,
+        left.childOffsetUs + left.durationUs,
+        new Set([compositionId]),
+      )
+    ) {
       leftMaxDurationUs = 0;
     }
   } else {
@@ -633,10 +698,27 @@ export function evaluateTransitionHandleBounds(options: {
   let rightMaxDurationUs = rightCeiling;
   if (right.kind === 'composition') {
     const child = timeline.compositions[right.compositionId];
-    if (!child || right.childOffsetUs + right.durationUs > child.durationUs) {
+    if (
+      !child ||
+      right.childOffsetUs + right.durationUs > child.durationUs ||
+      !nestedWindowValid(
+        right.compositionId,
+        right.childOffsetUs,
+        right.childOffsetUs + right.durationUs,
+        new Set([compositionId]),
+      )
+    ) {
       rightMaxDurationUs = 0;
     } else {
-      rightMaxDurationUs = Math.min(rightCeiling, right.childOffsetUs);
+      const compCeiling = Math.min(rightCeiling, right.childOffsetUs);
+      rightMaxDurationUs = largestStep(compCeiling, (leadUs) =>
+        nestedWindowValid(
+          right.compositionId,
+          right.childOffsetUs - leadUs,
+          right.childOffsetUs + right.durationUs,
+          new Set([compositionId]),
+        ),
+      );
     }
   } else {
     const rightBound = effectiveMediaDuration(right);

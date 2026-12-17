@@ -43,7 +43,7 @@ interface Mounted {
 }
 
 async function mount(
-  options: { autoFit?: boolean; names?: readonly string[]; trackCount?: number } = {},
+  options: { autoFit?: boolean; names?: readonly (string | undefined)[]; trackCount?: number } = {},
 ): Promise<Mounted> {
   const container = document.createElement('div');
   document.body.appendChild(container);
@@ -352,7 +352,7 @@ describe('Timeline track rows and the bottom of the panel', () => {
 
   it('shows the default code once and preserves the full custom bidi name', async () => {
     const custom = 'تدوین — A very long custom track name';
-    const mounted = await mount({ names: [custom, 'V1'] });
+    const mounted = await mount({ names: ['V1', custom] });
     const automatic = mounted.container.querySelector('[aria-label="V1 track"]')!;
     expect(automatic.querySelector('.timeline-track-label')?.textContent).toBe('V1');
     expect(automatic.querySelector('.timeline-track-identity-icon')).toBeNull();
@@ -366,7 +366,8 @@ describe('Timeline track rows and the bottom of the panel', () => {
 
   it('keeps V100 unshrunk and ellipsizes long Persian track names inside a center-aligned clipped label', async () => {
     const persianName = 'لایه گرافیکی خیلی طولانی برای عنوان فارسی تدوین در تایم‌لاین';
-    const mounted = await mount({ trackCount: 100, names: [persianName] });
+    const names = Array.from({ length: 100 }, (_, i) => (i === 99 ? persianName : undefined));
+    const mounted = await mount({ trackCount: 100, names });
     const v100Row = mounted.container.querySelector<HTMLElement>(
       `[aria-label="V100 ${persianName} track"]`,
     );

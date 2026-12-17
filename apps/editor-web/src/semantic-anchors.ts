@@ -56,6 +56,17 @@ export interface WaitForSemanticAnchorOptions {
   readonly requireMatch?: 'any' | 'entity' | 'section';
 }
 
+export interface SemanticAnchorRegistryDiagnostics {
+  readonly projectId: string;
+  readonly generationId: string;
+  readonly disposed: boolean;
+  readonly surfaceRegistrationCount: number;
+  readonly entityRegistrationCount: number;
+  readonly listenerCount: number;
+  readonly pendingWaiterCount: number;
+  readonly activeObserverCount: number;
+}
+
 const PANEL_TO_SURFACE: Readonly<Partial<Record<PanelId, JoyAgentRunTargetSurface>>> = {
   agent: 'composer',
   timeline: 'timeline',
@@ -212,46 +223,116 @@ function targetToEntity(target?: DestinationTarget): SemanticAnchorEntity | unde
   return undefined;
 }
 
+function parseOccurrencePathAttr(raw: string): readonly string[] | undefined {
+  const trimmed = raw.trim();
+  if (!trimmed) return [];
+  if (trimmed.startsWith('[')) {
+    try {
+      const parsed: unknown = JSON.parse(trimmed);
+      if (Array.isArray(parsed) && parsed.every((item) => typeof item === 'string')) {
+        return parsed;
+      }
+      return undefined;
+    } catch {
+      return undefined;
+    }
+  }
+  return trimmed.split('/').filter((segment) => segment.length > 0);
+}
+
+function sameOccurrencePath(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((segment, index) => segment === b[index]);
+}
+
+/**
+ * Verifies any explicit scope attributes declared on a candidate element or its ancestors inside
+ * the parent surface so a duplicate clip/track/node in a different nested occurrence can never match.
+ */
+function matchesOptionalDomScope(
+  element: HTMLElement,
+  parentElement: HTMLElement,
+  scope: SemanticAnchorScope,
+): boolean {
+  const expectedOccurrence = normalizedOccurrencePath(scope.occurrencePath);
+  const expectedComposition = scope.compositionId ?? '';
+  let checkedProject = false;
+  let checkedGeneration = false;
+  let checkedComposition = false;
+  let checkedOccurrence = false;
+
+  for (let current: HTMLElement | null = element; current; current = current.parentElement) {
+    if (!checkedProject && current.dataset.projectId !== undefined) {
+      checkedProject = true;
+      if (current.dataset.projectId !== scope.projectId) return false;
+    }
+    if (!checkedGeneration && current.dataset.projectGeneration !== undefined) {
+      checkedGeneration = true;
+      if (current.dataset.projectGeneration !== scope.generationId) return false;
+    }
+    if (!checkedComposition && current.dataset.compositionId !== undefined) {
+      checkedComposition = true;
+      if (current.dataset.compositionId !== expectedComposition) return false;
+    }
+    if (!checkedOccurrence && current.dataset.occurrencePath !== undefined) {
+      checkedOccurrence = true;
+      const parsed = parseOccurrencePathAttr(current.dataset.occurrencePath);
+      if (parsed === undefined || !sameOccurrencePath(parsed, expectedOccurrence)) return false;
+    }
+    if (current === parentElement) break;
+  }
+  return true;
+}
+
 function queryVirtualizedEntityCandidates(
   parentElement: HTMLElement,
   entity: SemanticAnchorEntity,
+  scope: SemanticAnchorScope,
 ): HTMLElement[] {
-  const candidates: HTMLElement[] = [];
-  let selector: string;
-  let matchesId: (el: HTMLElement) => boolean;
+  const collect = (selector: string, matchesId: (el: HTMLElement) => boolean): HTMLElement[] => {
+    const out: HTMLElement[] = [];
+    for (const node of parentElement.querySelectorAll<HTMLElement>(selector)) {
+      if (matchesId(node) && matchesOptionalDomScope(node, parentElement, scope)) {
+        out.push(node);
+      }
+    }
+    return out;
+  };
 
   switch (entity.kind) {
-    case 'clip':
-      selector = '[data-clip-id]';
-      matchesId = (el) => el.dataset.clipId === entity.id;
-      break;
-    case 'track':
-      selector = '[data-track-id]';
-      matchesId = (el) => el.dataset.trackId === entity.id;
-      break;
+    case 'clip': {
+      const explicitClips = collect('.timeline-clip[data-clip-id]', (el) => el.dataset.clipId === entity.id);
+      if (explicitClips.length > 0 || parentElement.querySelector('.timeline-clip[data-clip-id]') !== null) {
+        return explicitClips;
+      }
+      return collect('[data-clip-id]', (el) => el.dataset.clipId === entity.id);
+    }
+    case 'track': {
+      // TimelinePanel emits data-track-id on both header and lane row; prefer canonical header
+      // when headers are present so a valid track does not falsely collide with its own row.
+      const headerMatches = collect(
+        '.timeline-track-header[data-track-id]',
+        (el) => el.dataset.trackId === entity.id,
+      );
+      if (
+        headerMatches.length > 0 ||
+        parentElement.querySelector('.timeline-track-header[data-track-id]') !== null
+      ) {
+        return headerMatches;
+      }
+      return collect('[data-track-id]', (el) => el.dataset.trackId === entity.id);
+    }
     case 'section':
-      selector = '[data-section-anchor], [data-agent-section]';
-      matchesId = (el) =>
-        el.dataset.sectionAnchor === entity.id || el.dataset.agentSection === entity.id;
-      break;
+      return collect(
+        '[data-section-anchor], [data-agent-section]',
+        (el) => el.dataset.sectionAnchor === entity.id || el.dataset.agentSection === entity.id,
+      );
     case 'node':
-      selector = '[data-scene-node-id]';
-      matchesId = (el) => el.dataset.sceneNodeId === entity.id;
-      break;
+      return collect('[data-scene-node-id]', (el) => el.dataset.sceneNodeId === entity.id);
     case 'asset':
-      selector = '[data-asset-id]';
-      matchesId = (el) => el.dataset.assetId === entity.id;
-      break;
+      return collect('[data-asset-id]', (el) => el.dataset.assetId === entity.id);
     case 'control':
-      selector = '[data-anchor-id]';
-      matchesId = (el) => el.dataset.anchorId === entity.id;
-      break;
+      return collect('[data-anchor-id]', (el) => el.dataset.anchorId === entity.id);
   }
-
-  for (const node of parentElement.querySelectorAll<HTMLElement>(selector)) {
-    if (matchesId(node)) candidates.push(node);
-  }
-  return candidates;
 }
 
 interface MountedSurfaceEntry {
@@ -268,6 +349,28 @@ interface MountedEntityEntry {
   readonly element: HTMLElement;
 }
 
+const WAIT_OBSERVER_ATTRIBUTES = [
+  'hidden',
+  'inert',
+  'aria-hidden',
+  'style',
+  'class',
+  'data-clip-id',
+  'data-track-id',
+  'data-section-anchor',
+  'data-agent-section',
+  'data-scene-node-id',
+  'data-asset-id',
+  'data-anchor-id',
+  'data-composition-id',
+  'data-occurrence-path',
+];
+
+interface RootObserverRecord {
+  readonly observer: MutationObserver;
+  readonly callbacks: Set<() => void>;
+}
+
 /**
  * Shared workspace-scoped semantic anchor registry for every editor surface.
  *
@@ -280,6 +383,7 @@ export class SemanticAnchorRegistry {
   private readonly surfaces = new Set<MountedSurfaceEntry>();
   private readonly entities = new Set<MountedEntityEntry>();
   private readonly cancelWaiters = new Set<() => void>();
+  private readonly rootObservers = new Map<Node, RootObserverRecord>();
   private disposed = false;
 
   constructor(
@@ -305,6 +409,63 @@ export class SemanticAnchorRegistry {
 
   get pendingWaiterCount(): number {
     return this.cancelWaiters.size;
+  }
+
+  get activeObserverCount(): number {
+    return this.rootObservers.size;
+  }
+
+  diagnostics(): SemanticAnchorRegistryDiagnostics {
+    return {
+      projectId: this.projectId,
+      generationId: this.generationId,
+      disposed: this.disposed,
+      surfaceRegistrationCount: this.surfaces.size,
+      entityRegistrationCount: this.entities.size,
+      listenerCount: this.listeners.size,
+      pendingWaiterCount: this.cancelWaiters.size,
+      activeObserverCount: this.rootObservers.size,
+    };
+  }
+
+  private observeRootWhileWaiting(root: ParentNode | null, onChange: () => void): () => void {
+    if (
+      this.disposed ||
+      root === null ||
+      typeof MutationObserver === 'undefined' ||
+      !(root instanceof Node)
+    ) {
+      return () => undefined;
+    }
+
+    let record = this.rootObservers.get(root);
+    if (record === undefined) {
+      const callbacks = new Set<() => void>();
+      const observer = new MutationObserver(() => {
+        for (const callback of [...callbacks]) {
+          callback();
+        }
+      });
+      observer.observe(root, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: WAIT_OBSERVER_ATTRIBUTES,
+      });
+      record = { observer, callbacks };
+      this.rootObservers.set(root, record);
+    }
+
+    record.callbacks.add(onChange);
+    return () => {
+      const active = this.rootObservers.get(root);
+      if (active === undefined) return;
+      active.callbacks.delete(onChange);
+      if (active.callbacks.size === 0) {
+        active.observer.disconnect();
+        this.rootObservers.delete(root);
+      }
+    };
   }
 
   readonly subscribe = (listener: () => void): (() => void) => {
@@ -387,7 +548,22 @@ export class SemanticAnchorRegistry {
     if (request !== undefined) {
       const route = resolveDestination(request, context);
       if (route.status === 'ready') {
-        resolvedSurface ??= PANEL_TO_SURFACE[route.destination.dockPanelId];
+        const mappedSurface = PANEL_TO_SURFACE[route.destination.dockPanelId];
+        resolvedSurface ??= mappedSurface;
+        if (resolvedSurface === undefined) {
+          const fallbackScopeKey = semanticAnchorKey({
+            projectId: this.projectId,
+            generationId: this.generationId,
+            surface: 'composer',
+            compositionId: context.compositionId,
+            occurrencePath: context.occurrencePath,
+          });
+          return stationaryFallback(
+            'composer',
+            fallbackScopeKey,
+            `No semantic surface is registered for dock panel ${route.destination.dockPanelId}.`,
+          );
+        }
         derivedSectionId ??= route.destination.sectionId;
         derivedEntity ??= targetToEntity(request.target);
       } else {
@@ -494,7 +670,11 @@ export class SemanticAnchorRegistry {
     }
 
     // 2. Virtualized / dynamic live child lookup strictly inside the verified parent surface.
-    const liveCandidates = queryVirtualizedEntityCandidates(parentAnchor.element, requestedTarget);
+    const liveCandidates = queryVirtualizedEntityCandidates(
+      parentAnchor.element,
+      requestedTarget,
+      scope,
+    );
     if (liveCandidates.length !== 1) {
       // Zero matches or duplicate IDs inside the surface -> fail closed to verified parent surface.
       return parentAnchor;
@@ -542,6 +722,7 @@ export class SemanticAnchorRegistry {
           timer = undefined;
         }
         unsubscribe();
+        stopObservingRoot();
         signal?.removeEventListener('abort', onAbort);
         this.cancelWaiters.delete(onDispose);
       };
@@ -567,6 +748,7 @@ export class SemanticAnchorRegistry {
       };
 
       const unsubscribe = this.subscribe(check);
+      const stopObservingRoot = this.observeRootWhileWaiting(query.root, check);
       this.cancelWaiters.add(onDispose);
       signal?.addEventListener('abort', onAbort, { once: true });
 
@@ -586,6 +768,11 @@ export class SemanticAnchorRegistry {
     this.disposed = true;
     const waiters = [...this.cancelWaiters];
     this.cancelWaiters.clear();
+    for (const record of this.rootObservers.values()) {
+      record.callbacks.clear();
+      record.observer.disconnect();
+    }
+    this.rootObservers.clear();
     this.surfaces.clear();
     this.entities.clear();
     this.listeners.clear();

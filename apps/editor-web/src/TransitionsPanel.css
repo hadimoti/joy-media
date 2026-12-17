@@ -54,7 +54,7 @@
   min-height: 26px;
   padding: 0 6px;
   background: var(--joy-bg-input, #000000);
-  font-size: 11px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
 
@@ -104,7 +104,7 @@
   margin: 0;
   padding: 0 2px;
   color: var(--joy-text-secondary);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
 }
 

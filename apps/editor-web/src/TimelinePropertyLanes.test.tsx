@@ -13,6 +13,10 @@ import {
   applyVisualObjectProjectCommand,
   type VisualObjectTransaction,
 } from '@joy-media/property-system';
+import {
+  boundedTimeToViewportX,
+  createBoundedTimelineViewport,
+} from '@joy-media/timeline-engine';
 import { INITIAL_EDITOR_PROJECT } from './editor-project.js';
 import {
   buildLegacyTransformPropertyLanes,
@@ -318,6 +322,157 @@ describe('TimelinePropertyLanes', () => {
       await act(async () => rotBtn.click());
       await act(async () => opBtn.click());
       expect(onDispatch).not.toHaveBeenCalled();
+    } finally {
+      await act(async () => root.unmount());
+      host.remove();
+    }
+  });
+
+  it('returns null when showAnimatedOnly is active and no lanes have keys or editError', () => {
+    const unkeyed: VisualObjectV1 = { ...OBJECT, id: 'static-obj', animations: {} };
+    const markup = renderToStaticMarkup(
+      <TimelinePropertyLanes
+        object={unkeyed}
+        playheadUs={0}
+        frameUs={33_333}
+        pixelsPerSecond={100}
+        laneWidthPx={1000}
+        scrollLeft={0}
+        viewportWidthPx={500}
+        showAnimatedOnly
+        onShowAnimatedOnlyChange={() => undefined}
+        onSeek={() => undefined}
+        onDispatch={() => undefined}
+      />,
+    );
+    expect(markup).toBe('');
+  });
+
+  it('keeps Frame 1 at 33,334us (30fps), navigates off-grid keys without snapping them away, and shares bounded viewport coordinates (5E.1-02 / 5E.1-03)', async () => {
+    const offGridObj: VisualObjectV1 = {
+      ...OBJECT,
+      id: 'off-grid-obj',
+      animations: {
+        x: {
+          keyframes: [
+            { timeUs: 0, value: 0, interpolation: 'linear' },
+            { timeUs: 15_000, value: 25, interpolation: 'linear' }, // off-grid between Frame 0 and Frame 1
+            { timeUs: 33_334, value: 50, interpolation: 'linear' }, // exact Frame 1 at 30fps
+          ],
+        },
+      },
+    };
+    const seeks: number[] = [];
+    const dispatched: VisualObjectTransaction[] = [];
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    try {
+      // 1. Playhead at 20,000us (between off-grid 15,000us and Frame 1 33,334us):
+      //    Previous must seek to 15,000us (not skip it!); Next must seek to 33,334us.
+      await act(async () =>
+        root.render(
+          <TimelinePropertyLanes
+            object={offGridObj}
+            playheadUs={20_000}
+            frameUs={33_333}
+            frameRate={{ num: 30, den: 1 }}
+            pixelsPerSecond={100}
+            laneWidthPx={1000}
+            scrollLeft={0}
+            viewportWidthPx={500}
+            showAnimatedOnly
+            onShowAnimatedOnlyChange={() => undefined}
+            onSeek={(t) => seeks.push(t)}
+            onDispatch={(tx) => dispatched.push(tx)}
+          />,
+        ),
+      );
+      await act(async () =>
+        host.querySelector<HTMLButtonElement>('[aria-label="Previous Position X keyframe"]')!.click(),
+      );
+      await act(async () =>
+        host.querySelector<HTMLButtonElement>('[aria-label="Next Position X keyframe"]')!.click(),
+      );
+      expect(seeks).toEqual([15_000, 33_334]);
+
+      // 2. Playhead at Frame 1 (33,334us at 30fps) with NO explicit frameRate prop (uses 33_333 -> 30/1):
+      //    Must detect key at 33,334us (Remove Position X keyframe) and NOT snap back to Frame 0!
+      await act(async () =>
+        root.render(
+          <TimelinePropertyLanes
+            object={offGridObj}
+            playheadUs={33_334}
+            frameUs={33_333}
+            frameRate={{ num: 30, den: 1 }}
+            pixelsPerSecond={100}
+            laneWidthPx={1000}
+            scrollLeft={0}
+            viewportWidthPx={500}
+            showAnimatedOnly
+            onShowAnimatedOnlyChange={() => undefined}
+            onSeek={() => undefined}
+            onDispatch={(tx) => dispatched.push(tx)}
+          />,
+        ),
+      );
+      const removeAtFrame1 = host.querySelector<HTMLButtonElement>(
+        '[aria-label="Remove Position X keyframe"]',
+      )!;
+      expect(removeAtFrame1).not.toBeNull();
+      await act(async () => removeAtFrame1.click());
+      expect(dispatched).toHaveLength(1);
+      const replaceCmd = dispatched[0]!.commands[0];
+      expect(replaceCmd?.type).toBe('object.replaceAnimation');
+      if (replaceCmd?.type === 'object.replaceAnimation') {
+        // Removing Frame 1 leaves Frame 0 (0) and the untouched off-grid key (15_000)!
+        expect(replaceCmd.payload.curve?.keyframes.map((k) => k.timeUs)).toEqual([0, 15_000]);
+      }
+
+      // 3. Shared bounded viewport on a 24-hour timeline maps key coordinates via boundedTimeToViewportX:
+      const twentyFourHoursUs = 24 * 3600 * 1_000_000;
+      const focusUs = 12 * 3600 * 1_000_000;
+      const sharedViewport = createBoundedTimelineViewport({
+        durationUs: twentyFourHoursUs,
+        frameRate: { num: 30, den: 1 },
+        pixelsPerSecond: 600,
+        viewportWidthPx: 800,
+        focusTimeUs: focusUs,
+      });
+      const longObj: VisualObjectV1 = {
+        ...OBJECT,
+        id: 'long-obj',
+        animations: {
+          x: {
+            keyframes: [{ timeUs: focusUs + 100_000, value: 42, interpolation: 'linear' }],
+          },
+        },
+      };
+      await act(async () =>
+        root.render(
+          <TimelinePropertyLanes
+            object={longObj}
+            playheadUs={focusUs}
+            frameUs={33_333}
+            frameRate={{ num: 30, den: 1 }}
+            sharedViewport={sharedViewport}
+            pixelsPerSecond={600}
+            laneWidthPx={800}
+            scrollLeft={0}
+            viewportWidthPx={800}
+            showAnimatedOnly
+            onShowAnimatedOnlyChange={() => undefined}
+            onSeek={() => undefined}
+            onDispatch={() => undefined}
+          />,
+        ),
+      );
+      const keyBtn = host.querySelector<HTMLButtonElement>(
+        `[data-key-time-us="${focusUs + 100_000}"]`,
+      )!;
+      expect(keyBtn).not.toBeNull();
+      const expectedLeft = boundedTimeToViewportX(focusUs + 100_000, sharedViewport);
+      expect(parseFloat(keyBtn.style.left)).toBeCloseTo(expectedLeft, 4);
     } finally {
       await act(async () => root.unmount());
       host.remove();

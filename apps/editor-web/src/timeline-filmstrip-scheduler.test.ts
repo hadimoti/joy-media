@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { createTimelineFilmstripBatchClient } from './timeline-filmstrip-client.js';
 import {
   VisibleFilmstripBatchScheduler,
   filmstripCacheKey,
@@ -132,5 +133,108 @@ describe('VisibleFilmstripBatchScheduler (5B-03)', () => {
         priority: 'visible',
       }),
     ).toBeUndefined();
+  });
+
+  it('integrates worker-backed visible-first batches, shared deduplication, source invalidation, and project-close disposal', async () => {
+    const sent: Array<{ kind: string; id: number; times?: readonly number[] }> = [];
+    const instances: FakeFilmstripWorker[] = [];
+    class FakeFilmstripWorker {
+      onmessage?: (event: { data: { id: number; frames?: Map<number, string> } }) => void;
+      readonly terminate = vi.fn();
+      constructor() {
+        instances.push(this);
+      }
+      postMessage(message: { kind: string; id: number; times?: readonly number[] }) {
+        sent.push(message);
+      }
+      deliver(requestId: number, ptsUs: number, url: string) {
+        this.onmessage?.({ data: { id: requestId, frames: new Map([[ptsUs, url]]) } });
+      }
+    }
+
+    vi.stubGlobal('document', {});
+    vi.stubGlobal('window', { joyDesktop: {} });
+    vi.stubGlobal('Worker', FakeFilmstripWorker);
+    vi.stubGlobal('OffscreenCanvas', class {});
+    try {
+      const owner = new AbortController();
+      const closedKeys: string[] = [];
+      const client = createTimelineFilmstripBatchClient({
+        owner: owner.signal,
+        maxCacheBytes: 1024 * 1024,
+        maxConcurrent: 1,
+        onResourceClosed: (key) => closedKeys.push(key),
+      });
+      const blob = new Blob(['video'], { type: 'video/mp4' });
+      const consumerA = new AbortController();
+      const consumerB = new AbortController();
+
+      // Consumer A requests 1 visible (1000) + 1 overscan (2000).
+      const batchA = client.requestVisibleBatch({
+        consumerId: 'scroll-a',
+        blob,
+        visibleIdentities: [id(1000, { widthPx: 40, heightPx: 20, dpr: 1 })],
+        overscanIdentities: [id(2000, { widthPx: 40, heightPx: 20, dpr: 1 })],
+        signal: consumerA.signal,
+      });
+      // Consumer B shares visible (1000) and requests another visible (3000) ahead of A's overscan (2000).
+      const batchB = client.requestVisibleBatch({
+        consumerId: 'scroll-b',
+        blob,
+        visibleIdentities: [
+          id(1000, { widthPx: 40, heightPx: 20, dpr: 1 }),
+          id(3000, { widthPx: 40, heightPx: 20, dpr: 1 }),
+        ],
+        signal: consumerB.signal,
+      });
+
+      // Only 1 worker decode message dispatched for shared pts=1000.
+      const decodesBefore = sent.filter((m) => m.kind === 'decode');
+      expect(decodesBefore).toHaveLength(1);
+      expect(decodesBefore[0]?.times).toEqual([1000]);
+
+      // Abort Consumer A (fast scroll): shared pts=1000 must NOT cancel because Consumer B still awaits it!
+      consumerA.abort();
+      expect(sent.some((m) => m.kind === 'cancel')).toBe(false);
+      expect(await batchA).toEqual(new Map());
+
+      // Finish shared pts=1000 -> pumps visible pts=3000 next (overscan pts=2000 was retired with A).
+      instances[0]!.deliver(decodesBefore[0]!.id, 1000, 'data:image/webp;base64,1000');
+      await vi.waitFor(() =>
+        expect(sent.filter((m) => m.kind === 'decode')).toHaveLength(2),
+      );
+      const secondDecode = sent.filter((m) => m.kind === 'decode')[1]!;
+      expect(secondDecode.times).toEqual([3000]);
+      instances[0]!.deliver(secondDecode.id, 3000, 'data:image/webp;base64,3000');
+
+      const resultB = await batchB;
+      expect(resultB.get(1000)).toBe('data:image/webp;base64,1000');
+      expect(resultB.get(3000)).toBe('data:image/webp;base64,3000');
+      expect(client.scheduler.cachedCount).toBe(2);
+
+      // Source replacement evicts & closes replaced source without touching unrelated source.
+      const otherBatch = client.requestVisibleBatch({
+        consumerId: 'other-src',
+        blob,
+        visibleIdentities: [id(500, { sourceId: 'asset-2', widthPx: 40, heightPx: 20, dpr: 1 })],
+      });
+      await vi.waitFor(() =>
+        expect(sent.filter((m) => m.kind === 'decode')).toHaveLength(3),
+      );
+      const thirdDecode = sent.filter((m) => m.kind === 'decode')[2]!;
+      instances[0]!.deliver(thirdDecode.id, 500, 'data:image/webp;base64,500');
+      expect((await otherBatch).get(500)).toBe('data:image/webp;base64,500');
+      expect(client.invalidateSource('asset-1')).toBe(2);
+      expect(closedKeys).toHaveLength(2);
+      expect(client.scheduler.cachedCount).toBe(1);
+
+      // Project close terminates worker and closes remaining cached bitmap.
+      owner.abort();
+      expect(instances[0]!.terminate).toHaveBeenCalledOnce();
+      expect(closedKeys).toHaveLength(3);
+      expect(client.scheduler.cachedCount).toBe(0);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

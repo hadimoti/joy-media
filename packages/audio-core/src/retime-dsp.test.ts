@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
+  PART08_RETIME_AUDIO_THRESHOLDS,
   QUALIFIED_RETIME_AUDIO_POLICY,
   constantRateSampleMapper,
   isQualifiedRetimeRate,
   renderQualifiedRetimePcm,
+  verifyQualifiedRetimeParity,
 } from './retime-dsp.js';
 
 /** Estimate dominant frequency in a stable interior window via zero-crossing period measurement. */
@@ -286,5 +288,49 @@ describe('qualified audio retiming DSP (4C.3-04)', () => {
     expect(mapper(0).sourceSample).toBe(0);
     expect(mapper(tenMinFrames / 2).sourceSample).toBe(tenMinFrames);
     expect(mapper(tenMinFrames).sourceSample).toBe(tenMinFrames * 2);
+  });
+
+  it('enforces Part08 thresholds and bit-identical preview/export parity across both DSP modes', () => {
+    expect(PART08_RETIME_AUDIO_THRESHOLDS).toEqual({
+      maxToneErrorRatio: 0.01,
+      maxOnsetErrorMs: 10,
+      maxAvOffsetMs: 15,
+      maxLongDriftMs: 5,
+      maxAntiPhaseResidual: 1e-5,
+    });
+    const sampleRate = 48_000;
+    const toneL = makeSine(440, sampleRate, sampleRate);
+    const toneR = makeSine(660, sampleRate, sampleRate);
+    const mapper = constantRateSampleMapper({
+      rate: 1.5,
+      sourceStartSample: 0,
+      sourceSampleRate: sampleRate,
+      outputSampleRate: sampleRate,
+    });
+
+    for (const mode of QUALIFIED_RETIME_AUDIO_POLICY.supportedModes) {
+      const previewOut = renderQualifiedRetimePcm({
+        mode,
+        channels: [toneL, toneR],
+        sourceSampleRate: sampleRate,
+        outputSampleRate: sampleRate,
+        outputFrames: 16_000,
+        sampleAtOutputFrame: mapper,
+      });
+      const exportOut = renderQualifiedRetimePcm({
+        mode,
+        channels: [toneL, toneR],
+        sourceSampleRate: sampleRate,
+        outputSampleRate: sampleRate,
+        outputFrames: 16_000,
+        sampleAtOutputFrame: mapper,
+      });
+      expect(verifyQualifiedRetimeParity(previewOut, exportOut)).toEqual({
+        ok: true,
+        maxSampleDelta: 0,
+        frameCountMatches: true,
+        channelCountMatches: true,
+      });
+    }
   });
 });

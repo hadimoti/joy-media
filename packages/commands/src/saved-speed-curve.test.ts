@@ -3,10 +3,12 @@ import {
   createSpeedCurvePlacement,
   migrateV0ToV1,
   resolveSpeedCurveEdit,
+  trimSpeedCurve,
   type AssetRecordV1,
 } from '@joy-media/project-schema';
 import { emptySpikeProject, makeVideoClip, withClips } from '@joy-media/test-fixtures';
-import { prepareSavedSpeedCurve } from './saved-speed-curve.js';
+import { applyRecordedTransaction, applyTransaction } from './history.js';
+import { prepareSavedSpeedCurve, previewSavedSpeedCurve } from './saved-speed-curve.js';
 
 const points = [
   { at: 0, speed: 1, easing: 'linear' as const },
@@ -174,5 +176,159 @@ describe('saved speed curve proposals', () => {
     expect(() => prepareSavedSpeedCurve(head, request, 'timeline.rateStretchClip')).toThrow(
       /unchanged/i,
     );
+  });
+
+  it('previews with deterministic proposalId, exact legalRangeUs, exact undo/redo, and normalized refusal codes (4C.2-07)', () => {
+    const { head, request } = fixture();
+    const curveReq = {
+      ...request,
+      shape: { preset: 'hero' },
+      target: { durationUs: 3_000_000 },
+    };
+    const p1 = previewSavedSpeedCurve(head, curveReq, 'timeline.setSpeedCurve');
+    const p2 = previewSavedSpeedCurve(head, curveReq, 'timeline.setSpeedCurve');
+    expect(p1.ok).toBe(true);
+    expect(p2.ok).toBe(true);
+    if (!p1.ok || !p2.ok) return;
+    expect(p1.preview.proposalId).toBe(p2.preview.proposalId);
+    expect(p1.preview.proposalId).toMatch(/^scprop_[0-9a-f]{16}$/);
+    expect(p1.preview.resolvedDurationUs).toBeGreaterThanOrEqual(p1.preview.legalRangeUs.minUs);
+    expect(p1.preview.resolvedDurationUs).toBeLessThanOrEqual(p1.preview.legalRangeUs.maxUs);
+
+    const applied = applyTransaction(
+      head.bundle.timeline,
+      p1.prepared.transaction,
+      head.bundle.visual.assets,
+    );
+    expect(applied.project).toStrictEqual(p1.prepared.timeline);
+    expect(applyRecordedTransaction(applied.project, applied.record, 'undo')).toStrictEqual(
+      head.bundle.timeline,
+    );
+    expect(applyRecordedTransaction(head.bundle.timeline, applied.record, 'redo')).toStrictEqual(
+      applied.project,
+    );
+
+    // INVALID_REQUEST (XOR violations)
+    const bothShapes = previewSavedSpeedCurve(
+      head,
+      { ...request, shape: { preset: 'hero', points } },
+      'timeline.setSpeedCurve',
+    );
+    expect(bothShapes.ok).toBe(false);
+    if (!bothShapes.ok) expect(bothShapes.code).toBe('INVALID_REQUEST');
+
+    const bothTargets = previewSavedSpeedCurve(
+      head,
+      { ...request, target: { durationUs: 3_000_000, edge: 'end', timeUs: 6_000_000 } },
+      'timeline.setSpeedCurve',
+    );
+    expect(bothTargets.ok).toBe(false);
+    if (!bothTargets.ok) expect(bothTargets.code).toBe('INVALID_REQUEST');
+
+    // STALE_REVISION
+    const stale = previewSavedSpeedCurve(
+      head,
+      { ...curveReq, baseRevision: 'rev-stale' },
+      'timeline.setSpeedCurve',
+    );
+    expect(stale.ok).toBe(false);
+    if (!stale.ok) expect(stale.code).toBe('STALE_REVISION');
+
+    // LOCKED_OR_LINKED (locked track and linked clip)
+    const lockedHead = {
+      ...head,
+      bundle: {
+        ...head.bundle,
+        timeline: {
+          ...head.bundle.timeline,
+          compositions: {
+            ...head.bundle.timeline.compositions,
+            root: {
+              ...head.bundle.timeline.compositions.root!,
+              tracks: head.bundle.timeline.compositions.root!.tracks.map((t) => ({
+                ...t,
+                locked: true,
+              })),
+            },
+          },
+        },
+      },
+    };
+    const lockedRes = previewSavedSpeedCurve(lockedHead, curveReq, 'timeline.setSpeedCurve');
+    expect(lockedRes.ok).toBe(false);
+    if (!lockedRes.ok) expect(lockedRes.code).toBe('LOCKED_OR_LINKED');
+
+    const linkedHead = {
+      ...head,
+      bundle: {
+        ...head.bundle,
+        timeline: {
+          ...head.bundle.timeline,
+          linkGroups: [{ id: 'lg-1', compositionId: 'root', clipIds: ['clip', 'audio-clip'] }],
+        },
+      },
+    };
+    const linkedRes = previewSavedSpeedCurve(linkedHead, curveReq, 'timeline.setSpeedCurve');
+    expect(linkedRes.ok).toBe(false);
+    if (!linkedRes.ok) expect(linkedRes.code).toBe('LOCKED_OR_LINKED');
+
+    // UNSUPPORTED: trimmed sub-domain curve for setSpeedCurve + shape change for rateStretchClip + preservePitch true
+    const originalClip = head.bundle.timeline.compositions.root!.tracks[0]!.clips[0]!;
+    if (originalClip.kind === 'video' && originalClip.speedCurve) {
+      const trimmedPlacement = trimSpeedCurve(originalClip.speedCurve.placement, 200_000, 1_800_000);
+      const trimmedCompiled = resolveSpeedCurveEdit(trimmedPlacement, {
+        sourceFrameRate: { num: 30, den: 1 },
+        audioSampleRate: 48_000,
+      });
+      if (trimmedCompiled.ok) {
+        const trimmedClip = {
+          ...originalClip,
+          durationUs: trimmedCompiled.placement.durationUs,
+          sourceInUs: trimmedCompiled.remap.keyframes[0]!.sourceTimeUs,
+          timeRemap: trimmedCompiled.remap,
+          speedCurve: {
+            ...originalClip.speedCurve,
+            placement: trimmedCompiled.placement,
+            effectiveSpeedScale: trimmedCompiled.effectiveSpeedScale,
+          },
+        };
+        const trimmedHead = {
+          ...head,
+          bundle: {
+            ...head.bundle,
+            timeline: withClips(head.bundle.timeline, 'track-0', [trimmedClip]),
+          },
+        };
+        const trimmedRes = previewSavedSpeedCurve(trimmedHead, curveReq, 'timeline.setSpeedCurve');
+        expect(trimmedRes.ok).toBe(false);
+        if (!trimmedRes.ok) expect(trimmedRes.code).toBe('UNSUPPORTED');
+      }
+    }
+
+    const shapeChangeStretch = previewSavedSpeedCurve(head, curveReq, 'timeline.rateStretchClip');
+    expect(shapeChangeStretch.ok).toBe(false);
+    if (!shapeChangeStretch.ok) expect(shapeChangeStretch.code).toBe('UNSUPPORTED');
+
+    const pitchTrue = previewSavedSpeedCurve(
+      head,
+      { ...curveReq, preservePitch: true },
+      'timeline.setSpeedCurve',
+    );
+    expect(pitchTrue.ok).toBe(false);
+    if (!pitchTrue.ok) expect(['INVALID_REQUEST', 'UNSUPPORTED']).toContain(pitchTrue.code);
+
+    // OUT_OF_RANGE
+    const outOfRange = previewSavedSpeedCurve(
+      head,
+      { ...request, target: { durationUs: 90_000_000 } },
+      'timeline.rateStretchClip',
+    );
+    expect(outOfRange.ok).toBe(false);
+    if (!outOfRange.ok) expect(outOfRange.code).toBe('OUT_OF_RANGE');
+
+    // UNCHANGED
+    const unchanged = previewSavedSpeedCurve(head, request, 'timeline.rateStretchClip');
+    expect(unchanged.ok).toBe(false);
+    if (!unchanged.ok) expect(unchanged.code).toBe('UNCHANGED');
   });
 });

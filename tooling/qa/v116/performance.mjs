@@ -336,3 +336,206 @@ export function evaluateSustainedPlaybackBaseline({
     failures,
   };
 }
+
+const RESOURCE_KEYS = Object.freeze([
+  'primary-decoder',
+  'partner-decoder',
+  'audio-context',
+  'pixi-renderer',
+  'gpu-frame-url',
+]);
+
+/**
+ * Verify that session-owned resources (decoders, audio contexts, Pixi renderers, GPU URLs)
+ * drop to zero at least once per close cycle in `resourceEvents`.
+ */
+export function countZeroResourceCloses(resourceEvents = []) {
+  let zeroStates = 0;
+  let wasNonZero = false;
+  for (const event of resourceEvents) {
+    const allZero = RESOURCE_KEYS.every((key) => (event?.[key] ?? 0) === 0);
+    if (!allZero) {
+      wasNonZero = true;
+    } else if (wasNonZero) {
+      zeroStates += 1;
+      wasNonZero = false;
+    }
+  }
+  return zeroStates;
+}
+
+/**
+ * Evaluate repeated open/close workspace lifecycle cycles for `0A-03` without relaxing
+ * any original budget or substituting forced GC for foreground qualification.
+ *
+ * Records BOTH raw peak/final CDP listener & RSS counters AND live attached/window
+ * listener growth, transient uncollected-DOM attribution, retained detached roots,
+ * and session-owned worker/resource retirement across cycles.
+ */
+export function evaluateLifecycleCycles({
+  candidateSha,
+  buildIdentity,
+  baseline,
+  cycles = [],
+  settledSample,
+  resourceEvents = [],
+  forcedGcUsed = false,
+  diagnosticOnly = false,
+  minimumCycles = 3,
+}) {
+  const failures = [];
+  if (typeof candidateSha !== 'string' || !HEX_SHA_PATTERN.test(candidateSha)) {
+    failures.push('missing-or-invalid-candidate-sha');
+  }
+  if (typeof buildIdentity !== 'string' || !SHA256_PATTERN.test(buildIdentity)) {
+    failures.push('missing-or-invalid-build-identity');
+  }
+  if (forcedGcUsed === true) failures.push('forced-gc-prohibited');
+  if (diagnosticOnly === true) failures.push('diagnostic-only-prohibited');
+
+  if (!baseline || !Number.isFinite(baseline.rawListeners) || !Number.isFinite(baseline.rssMiB)) {
+    failures.push('missing-warm-baseline');
+  }
+  if (!Array.isArray(cycles) || cycles.length < minimumCycles) {
+    failures.push(`insufficient-reopen-cycles:${Array.isArray(cycles) ? cycles.length : 0}<${minimumCycles}`);
+  }
+
+  const validCycles = Array.isArray(cycles) ? cycles : [];
+  const hasBaseline = baseline && Number.isFinite(baseline.rawListeners) && Number.isFinite(baseline.rssMiB);
+  const rawPeakListeners =
+    validCycles.length > 0 ? Math.max(...validCycles.map((c) => c.rawListeners)) : null;
+  const rawFinalListeners =
+    validCycles.length > 0 ? validCycles[validCycles.length - 1].rawListeners : null;
+  const rawPeakListenerGrowth =
+    hasBaseline && Number.isFinite(rawPeakListeners)
+      ? rawPeakListeners - baseline.rawListeners
+      : null;
+  const rawFinalListenerGrowth =
+    hasBaseline && Number.isFinite(rawFinalListeners)
+      ? rawFinalListeners - baseline.rawListeners
+      : null;
+
+  const settledListenerDelta =
+    hasBaseline && settledSample && Number.isFinite(settledSample.rawListeners)
+      ? settledSample.rawListeners - baseline.rawListeners
+      : null;
+
+  const hasAttached =
+    baseline &&
+    Number.isFinite(baseline.activeAttachedListeners) &&
+    validCycles.length > 0 &&
+    validCycles.every((c) => Number.isFinite(c.activeAttachedListeners));
+  const attachedListenerGrowth = hasAttached
+    ? Math.max(...validCycles.map((c) => c.activeAttachedListeners)) -
+      baseline.activeAttachedListeners
+    : null;
+
+  const hasWindow =
+    baseline &&
+    Number.isFinite(baseline.activeWindowListeners) &&
+    validCycles.length > 0 &&
+    validCycles.every((c) => Number.isFinite(c.activeWindowListeners));
+  const windowListenerGrowth = hasWindow
+    ? Math.max(...validCycles.map((c) => c.activeWindowListeners)) - baseline.activeWindowListeners
+    : null;
+
+  const transientDetachedListenerPeak =
+    Number.isFinite(rawPeakListenerGrowth) && Number.isFinite(attachedListenerGrowth)
+      ? Math.max(0, rawPeakListenerGrowth - Math.max(0, attachedListenerGrowth))
+      : null;
+
+  const peakRssMiB = validCycles.length > 0 ? Math.max(...validCycles.map((c) => c.rssMiB)) : null;
+  const finalRssMiB = validCycles.length > 0 ? validCycles[validCycles.length - 1].rssMiB : null;
+  const peakRssGrowthMiB =
+    hasBaseline && Number.isFinite(peakRssMiB) ? peakRssMiB - baseline.rssMiB : null;
+  const finalRssGrowthMiB =
+    hasBaseline && Number.isFinite(finalRssMiB) ? finalRssMiB - baseline.rssMiB : null;
+
+  const retainedDetachedRootsAfterSettle =
+    settledSample && Number.isInteger(settledSample.retainedRoots)
+      ? settledSample.retainedRoots
+      : validCycles.length > 0 && Number.isInteger(validCycles[validCycles.length - 1].retainedRoots)
+        ? validCycles[validCycles.length - 1].retainedRoots
+        : null;
+
+  const zeroCloseCount = countZeroResourceCloses(resourceEvents);
+  const workerRetiredAllCycles =
+    validCycles.length >= minimumCycles &&
+    validCycles.every((c) => c.workerRetired === true) &&
+    (resourceEvents.length === 0 || zeroCloseCount >= validCycles.length);
+
+  if (!Number.isFinite(rawPeakListenerGrowth)) {
+    failures.push('unmeasured-raw-peak-listener-growth');
+  } else if (rawPeakListenerGrowth > budgets.listenerGrowth) {
+    failures.push(`over-budget:rawPeakListenerGrowth:${rawPeakListenerGrowth}>${budgets.listenerGrowth}`);
+  }
+  if (!Number.isFinite(rawFinalListenerGrowth)) {
+    failures.push('unmeasured-raw-final-listener-growth');
+  } else if (rawFinalListenerGrowth > budgets.listenerGrowth) {
+    failures.push(`over-budget:rawFinalListenerGrowth:${rawFinalListenerGrowth}>${budgets.listenerGrowth}`);
+  }
+  if (Number.isFinite(attachedListenerGrowth) && attachedListenerGrowth > budgets.listenerGrowth) {
+    failures.push(`over-budget:attachedListenerGrowth:${attachedListenerGrowth}>${budgets.listenerGrowth}`);
+  }
+  if (Number.isFinite(windowListenerGrowth) && windowListenerGrowth > budgets.listenerGrowth) {
+    failures.push(`over-budget:windowListenerGrowth:${windowListenerGrowth}>${budgets.listenerGrowth}`);
+  }
+  if (!Number.isFinite(peakRssGrowthMiB)) {
+    failures.push('unmeasured-peak-rss-growth');
+  } else if (peakRssGrowthMiB > budgets.rssGrowthMiB) {
+    failures.push(`over-budget:rssGrowthMiB:${peakRssGrowthMiB.toFixed(2)}>${budgets.rssGrowthMiB}`);
+  }
+  if (retainedDetachedRootsAfterSettle === null) {
+    failures.push('unmeasured-retained-detached-roots');
+  } else if (retainedDetachedRootsAfterSettle > 0) {
+    failures.push(`retained-detached-roots:${retainedDetachedRootsAfterSettle}`);
+  }
+  if (!workerRetiredAllCycles) {
+    failures.push('session-resources-not-retired');
+  }
+
+  const transientOnlyAttribution =
+    Number.isFinite(attachedListenerGrowth) &&
+    attachedListenerGrowth <= budgets.listenerGrowth &&
+    (!Number.isFinite(windowListenerGrowth) || windowListenerGrowth <= budgets.listenerGrowth) &&
+    Number.isFinite(rawFinalListenerGrowth) &&
+    rawFinalListenerGrowth <= budgets.listenerGrowth &&
+    retainedDetachedRootsAfterSettle === 0 &&
+    workerRetiredAllCycles;
+
+  return {
+    candidateSha,
+    buildIdentity,
+    status: failures.length === 0 ? 'pass' : 'fail',
+    forcedGcUsed: Boolean(forcedGcUsed),
+    diagnosticOnly: Boolean(diagnosticOnly),
+    budgets: {
+      listenerGrowth: budgets.listenerGrowth,
+      rssGrowthMiB: budgets.rssGrowthMiB,
+    },
+    counters: {
+      rawPeakListenerGrowth,
+      rawFinalListenerGrowth,
+      settledListenerDelta,
+      attachedListenerGrowth,
+      windowListenerGrowth,
+      transientDetachedListenerPeak,
+      peakRssGrowthMiB,
+      finalRssGrowthMiB,
+      retainedDetachedRootsAfterSettle,
+      zeroCloseCount,
+      workerRetiredAllCycles,
+    },
+    attribution: {
+      transientOnlyUncollectedDomPeak:
+        transientOnlyAttribution &&
+        Number.isFinite(rawPeakListenerGrowth) &&
+        rawPeakListenerGrowth > budgets.listenerGrowth,
+      zeroRetainedActiveListeners:
+        Number.isFinite(attachedListenerGrowth) &&
+        attachedListenerGrowth <= 0 &&
+        (!Number.isFinite(windowListenerGrowth) || windowListenerGrowth <= 0),
+    },
+    failures,
+  };
+}

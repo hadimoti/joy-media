@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { monitorControls } from './control-catalog.mjs';
+import {
+  monitorControls,
+  ownerReviewControls,
+  reconcileCatalogInventory,
+} from './control-catalog.mjs';
 import { inventory } from './inventory.mjs';
 
 const current = inventory();
@@ -108,4 +112,64 @@ test('captures the installed catalog declarations and their real editor input re
     );
     assert.equal(matches.length, 1, `Missing or ambiguous ${path} ${target} ${firstArg}`);
   }
+});
+
+test('0A-05: reconciles 0af4b1cb circular track color button, decorative SlidingTabFrame, retired surfaces, and all catalog rows with zero unresolved entries', () => {
+  const reviewActions = ownerReviewControls(current.rows);
+  assert.deepEqual(
+    reviewActions.map(({ id }) => id),
+    ['track-control/label-color'],
+  );
+  const colorRow = current.rows.find(({ id }) => id === reviewActions[0].sourceRef);
+  assert.equal(colorRow?.path, 'apps/editor-web/src/TimelinePanel.tsx');
+  assert.equal(colorRow?.tag, 'button');
+  assert.equal(colorRow?.props?.title, '"Change track color"');
+
+  // Every catalog row in the repository is reconciled cleanly as either a shipped declaration
+  // or an audited noninteractive constant — zero unresolved catalog rows.
+  const reconciliation = reconcileCatalogInventory(current);
+  assert.equal(reconciliation.catalogCoverageComplete, true);
+  assert.deepEqual(reconciliation.unresolvedCatalogs, []);
+  assert.equal(reconciliation.shippedCatalogs.length, 16);
+  assert.deepEqual(
+    reconciliation.noninteractiveConstants.map(({ target }) => target).sort(),
+    ['GPU_ENCODE_FALLBACK_FEATURE', 'SHORTCUT_STORAGE_KEY'],
+  );
+
+  // Retired 0af4b1cb UI surfaces remain explicitly indexed and require retirement proofs (never silently passed).
+  const retiredById = new Map(reconciliation.retiredSurfaces.map((entry) => [entry.id, entry]));
+  for (const id of [
+    'retired-effect-studio',
+    'retired-motion-studio',
+    'retired-my-motions-and-create-motion',
+    'retired-empty-timeline-strip',
+    'retired-empty-animated-properties-row',
+  ]) {
+    const entry = retiredById.get(id);
+    assert(entry, `Missing retired surface group: ${id}`);
+    assert.equal(entry.requiredProofKind, 'retirement');
+  }
+  assert.equal(retiredById.get('retired-empty-animated-properties-row').matchedSourceCount, 0);
+  assert.ok(retiredById.get('retired-effect-studio').matchedSourceCount > 0);
+  assert.ok(retiredById.get('retired-motion-studio').matchedSourceCount > 0);
+
+  // An unclassified new catalog row fails closed instead of being silently ignored.
+  const withUnknownCatalog = {
+    ...current,
+    rows: [
+      ...current.rows,
+      {
+        id: 'apps/editor-web/src/fake.ts:1:1',
+        path: 'apps/editor-web/src/fake.ts',
+        kind: 'catalog',
+        target: 'UNCLASSIFIED_NEW_ROUTES',
+        sourceSha256: 'a'.repeat(64),
+        referenceSha256: 'b'.repeat(64),
+      },
+    ],
+  };
+  const failed = reconcileCatalogInventory(withUnknownCatalog);
+  assert.equal(failed.catalogCoverageComplete, false);
+  assert.equal(failed.unresolvedCatalogs.length, 1);
+  assert.equal(failed.unresolvedCatalogs[0].target, 'UNCLASSIFIED_NEW_ROUTES');
 });

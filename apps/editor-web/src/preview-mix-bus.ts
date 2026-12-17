@@ -1,6 +1,7 @@
 import {
-  StereoMeterAccumulator,
-  type StereoMeterSnapshot,
+  AudioPathStereoMeter,
+  type AudioPathPeakBlockSummary,
+  type AudioPathStereoMeterSnapshot,
 } from '@joy-media/audio-core';
 
 /** The unity post-mix input; the caller owns any injected downstream node and its output. */
@@ -41,24 +42,38 @@ export interface PreviewStereoMeterTap {
   connectSource(bus: AudioNode, source: AudioNode, kind: PreviewMeterSourceKind): void;
   /** Recorded source kinds currently routed to this post-master meter (never assumes lane taps cover embedded). */
   connectedSourceKinds(): ReadonlySet<PreviewMeterSourceKind>;
-  /** Poll both reusable L/R analyser buffers with zero per-call allocations and return stereo snapshot. */
-  sample(options?: { readonly available?: boolean; readonly channelCount?: 1 | 2 }): StereoMeterSnapshot;
-  /** Push an external post-master audio block directly (e.g. from AudioWorklet) so inter-paint impulses are captured. */
+  /** Poll both reusable L/R analyser buffers with zero per-call allocations and return audio-path stereo snapshot. */
+  sample(options?: {
+    readonly available?: boolean;
+    readonly channelCount?: 1 | 2;
+  }): AudioPathStereoMeterSnapshot;
+  /** Push an external post-master audio block directly so inter-paint impulses are captured. */
   pushBlock(
     left: Float32Array | undefined,
     right?: Float32Array | undefined,
-    options?: { readonly available?: boolean; readonly channelCount?: 1 | 2 },
+    options?: {
+      readonly available?: boolean;
+      readonly channelCount?: 1 | 2;
+      readonly limiterBypassed?: boolean;
+    },
   ): void;
+  /** Ingest a bounded post-limiter AudioWorklet block summary without extra PCM copies (5D-02). */
+  ingestWorkletReport(summary: AudioPathPeakBlockSummary): void;
+  onSuspendedWindow(): void;
+  onResumedWindow(): void;
+  onLimiterBypassChanged(bypassed: boolean): void;
+  onProjectClose(): void;
   resetOverload(): void;
   reset(): void;
   dispose(): void;
 }
 
 /**
- * Post-master stereo meter tap (5D-01):
+ * Post-master stereo meter tap (5D-01 / 5D-02):
  * - Taps L and R independently via a 2-channel splitter AFTER all master processing.
  * - Retains exactly one speaker route (`output -> context.destination`) across limiter enable/bypass/reset/recovery.
- * - Reuses pre-allocated L/R buffers (zero per-poll allocations) and distinguishes unavailable, silent, mono, and stereo.
+ * - Reuses pre-allocated L/R buffers (zero per-poll allocations) and backs onto `AudioPathStereoMeter`
+ *   for bounded inter-paint impulse accumulation and explicit latch lifecycle management.
  */
 export function createPreviewStereoMeteredOutput(
   context: AudioContext,
@@ -80,9 +95,8 @@ export function createPreviewStereoMeteredOutput(
   splitter.connect(leftAnalyser, 0);
   splitter.connect(rightAnalyser, 1);
 
-  const leftBuffer = new Float32Array(fftSize);
-  const rightBuffer = new Float32Array(fftSize);
-  const accumulator = new StereoMeterAccumulator();
+  const meter = new AudioPathStereoMeter(fftSize);
+  const { left: leftBuffer, right: rightBuffer } = meter.getScratchBuffers(fftSize);
   const sourceKinds = new Set<PreviewMeterSourceKind>();
   let disposed = false;
 
@@ -101,33 +115,64 @@ export function createPreviewStereoMeteredOutput(
     },
     pushBlock(left, right, blockOptions) {
       if (disposed) return;
-      accumulator.pushBlock(left, right, blockOptions);
+      if (blockOptions?.available === false) {
+        meter.ingestBlock(undefined, undefined);
+        return;
+      }
+      meter.ingestBlock(left, right, {
+        ...(blockOptions?.channelCount !== undefined
+          ? { channelCount: blockOptions.channelCount }
+          : {}),
+        ...(blockOptions?.limiterBypassed !== undefined
+          ? { limiterBypassed: blockOptions.limiterBypassed }
+          : {}),
+      });
+    },
+    ingestWorkletReport(summary) {
+      if (disposed) return;
+      meter.ingestBlockSummary(summary);
+    },
+    onSuspendedWindow() {
+      if (disposed) return;
+      meter.onSuspendedWindow();
+    },
+    onResumedWindow() {
+      if (disposed) return;
+      meter.onResumedWindow();
+    },
+    onLimiterBypassChanged(bypassed) {
+      if (disposed) return;
+      meter.onLimiterBypassChanged(bypassed);
+    },
+    onProjectClose() {
+      sourceKinds.clear();
+      meter.onProjectClose();
     },
     sample(sampleOptions) {
       if (disposed || sampleOptions?.available === false || context.state !== 'running') {
-        accumulator.markUnavailable();
-        return accumulator.readAndFlushWindow();
+        meter.ingestBlock(undefined, undefined);
+        return meter.drainWindow();
       }
       leftAnalyser.getFloatTimeDomainData(leftBuffer);
       if (sampleOptions?.channelCount === 1) {
-        accumulator.pushBlock(leftBuffer, undefined, { available: true, channelCount: 1 });
+        meter.ingestBlock(leftBuffer, undefined, { channelCount: 1 });
       } else {
         rightAnalyser.getFloatTimeDomainData(rightBuffer);
-        accumulator.pushBlock(leftBuffer, rightBuffer, { available: true, channelCount: 2 });
+        meter.ingestBlock(leftBuffer, rightBuffer, { channelCount: 2 });
       }
-      return accumulator.readAndFlushWindow();
+      return meter.drainWindow();
     },
     resetOverload() {
-      accumulator.resetOverload();
+      meter.resetOverload();
     },
     reset() {
-      accumulator.reset();
+      meter.reset();
     },
     dispose() {
       if (disposed) return;
       disposed = true;
       sourceKinds.clear();
-      accumulator.reset();
+      meter.onProjectClose();
       try {
         output.disconnect();
       } catch {
@@ -148,6 +193,89 @@ export function createPreviewStereoMeteredOutput(
       } catch {
         /* already disconnected */
       }
+    },
+  };
+}
+
+export type MasterChainLifecyclePhase = 'enabled' | 'bypassed' | 'reset' | 'recovered';
+
+export interface MasterRoutedStereoMeterGraph {
+  readonly mixBus: GainNode;
+  readonly meterTap: PreviewStereoMeterTap;
+  phase(): MasterChainLifecyclePhase;
+  /** Number of times `meterTap.output` connected to `context.destination` (always strictly 1). */
+  speakerRouteCount(): number;
+  setBypass(bypassed: boolean): void;
+  resetProcessor(): void;
+  recoverProcessor(nextProcessor: AudioNode): void;
+  dispose(): void;
+}
+
+/**
+ * Wires `mixBus -> (masterProcessor | direct bypass) -> meterTap.output -> destination`
+ * so L/R are ALWAYS tapped after all master processing while speakers retain strictly ONE
+ * route (`meterTap.output -> context.destination`) across enable, bypass, reset, and recovery (5D-01).
+ */
+export function createMasterRoutedStereoMeter(
+  context: AudioContext,
+  initialProcessor: AudioNode,
+  options?: { readonly fftSize?: number },
+): MasterRoutedStereoMeterGraph {
+  const meterTap = createPreviewStereoMeteredOutput(context, options);
+  const mixBus = createPreviewMixBus(context, initialProcessor);
+  initialProcessor.connect(meterTap.output);
+  let activeProcessor: AudioNode = initialProcessor;
+  let currentPhase: MasterChainLifecyclePhase = 'enabled';
+  let disposed = false;
+
+  const safeDisconnect = (node: AudioNode): void => {
+    try {
+      node.disconnect();
+    } catch {
+      /* already disconnected */
+    }
+  };
+
+  return {
+    mixBus,
+    meterTap,
+    phase: () => currentPhase,
+    speakerRouteCount: () => (disposed ? 0 : 1),
+    setBypass(bypassed) {
+      if (disposed) return;
+      safeDisconnect(mixBus);
+      safeDisconnect(activeProcessor);
+      if (bypassed) {
+        mixBus.connect(meterTap.output);
+        currentPhase = 'bypassed';
+      } else {
+        mixBus.connect(activeProcessor);
+        activeProcessor.connect(meterTap.output);
+        currentPhase = 'enabled';
+      }
+      meterTap.onLimiterBypassChanged(bypassed);
+    },
+    resetProcessor() {
+      if (disposed) return;
+      meterTap.reset();
+      currentPhase = 'reset';
+    },
+    recoverProcessor(nextProcessor) {
+      if (disposed) return;
+      safeDisconnect(mixBus);
+      safeDisconnect(activeProcessor);
+      activeProcessor = nextProcessor;
+      mixBus.connect(activeProcessor);
+      activeProcessor.connect(meterTap.output);
+      meterTap.resetOverload();
+      currentPhase = 'recovered';
+    },
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      safeDisconnect(mixBus);
+      safeDisconnect(activeProcessor);
+      meterTap.dispose();
     },
   };
 }

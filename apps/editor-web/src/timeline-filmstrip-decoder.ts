@@ -1,13 +1,51 @@
+import type { FilmstripTileCrop } from './timeline-filmstrip-scheduler.js';
+
 const VIDEO_THUMBNAIL_WIDTH = 160;
 const VIDEO_THUMBNAIL_HEIGHT = 90;
+const MAX_THUMBNAIL_WIDTH = 320;
+const MAX_THUMBNAIL_HEIGHT = 180;
 const MAX_SOURCE_CACHE_BYTES = 8 * 1024 * 1024;
 
-function createThumbnailCanvas(): HTMLCanvasElement | OffscreenCanvas {
-  if (typeof document === 'undefined')
-    return new OffscreenCanvas(VIDEO_THUMBNAIL_WIDTH, VIDEO_THUMBNAIL_HEIGHT);
+export interface FilmstripDecodeOptions {
+  readonly widthPx?: number;
+  readonly heightPx?: number;
+  readonly dpr?: number;
+  readonly crop?: FilmstripTileCrop;
+}
+
+function resolveThumbnailSize(options?: FilmstripDecodeOptions): {
+  readonly width: number;
+  readonly height: number;
+} {
+  if (options === undefined) {
+    return { width: VIDEO_THUMBNAIL_WIDTH, height: VIDEO_THUMBNAIL_HEIGHT };
+  }
+  const dpr =
+    options.dpr !== undefined && Number.isFinite(options.dpr) && options.dpr > 0
+      ? Math.min(3, Math.max(0.5, options.dpr))
+      : 1;
+  const rawW =
+    options.widthPx !== undefined && Number.isFinite(options.widthPx) && options.widthPx > 0
+      ? Math.round(options.widthPx * dpr)
+      : VIDEO_THUMBNAIL_WIDTH;
+  const rawH =
+    options.heightPx !== undefined && Number.isFinite(options.heightPx) && options.heightPx > 0
+      ? Math.round(options.heightPx * dpr)
+      : VIDEO_THUMBNAIL_HEIGHT;
+  return {
+    width: Math.max(32, Math.min(MAX_THUMBNAIL_WIDTH, rawW)),
+    height: Math.max(18, Math.min(MAX_THUMBNAIL_HEIGHT, rawH)),
+  };
+}
+
+function createThumbnailCanvas(
+  width = VIDEO_THUMBNAIL_WIDTH,
+  height = VIDEO_THUMBNAIL_HEIGHT,
+): HTMLCanvasElement | OffscreenCanvas {
+  if (typeof document === 'undefined') return new OffscreenCanvas(width, height);
   const canvas = document.createElement('canvas');
-  canvas.width = VIDEO_THUMBNAIL_WIDTH;
-  canvas.height = VIDEO_THUMBNAIL_HEIGHT;
+  canvas.width = width;
+  canvas.height = height;
   return canvas;
 }
 
@@ -16,12 +54,14 @@ export async function decodeFilmstripFrames(
   blob: Blob,
   sourceTimesUs: readonly number[],
   signal?: AbortSignal,
+  options?: FilmstripDecodeOptions,
 ): Promise<ReadonlyMap<number, string>> {
   if (signal?.aborted || sourceTimesUs.length === 0) return new Map();
+  const targetSize = resolveThumbnailSize(options);
   if (!blob.type.startsWith('video/') && !blob.type.startsWith('audio/')) {
     // A still picture (or a file with no type): try it as an image first, then as a video.
     try {
-      const still = await decodeStillImageFrames(blob, sourceTimesUs, signal);
+      const still = await decodeStillImageFrames(blob, sourceTimesUs, signal, targetSize, options?.crop);
       if (still.size > 0) return still;
     } catch {
       // not an image: fall through to the video decoder
@@ -40,7 +80,7 @@ export async function decodeFilmstripFrames(
     const track = await input.getPrimaryVideoTrack();
     if (track === null || !(await track.canDecode())) return new Map();
     const sink = new VideoSampleSink(track);
-    const canvas = createThumbnailCanvas();
+    const canvas = createThumbnailCanvas(targetSize.width, targetSize.height);
     const context = canvas.getContext('2d');
     if (context === null) return new Map();
 
@@ -60,17 +100,17 @@ export async function decodeFilmstripFrames(
       }
       if (sample === null) continue;
       try {
-        context.clearRect(0, 0, VIDEO_THUMBNAIL_WIDTH, VIDEO_THUMBNAIL_HEIGHT);
+        context.clearRect(0, 0, targetSize.width, targetSize.height);
         const scale = Math.min(
-          VIDEO_THUMBNAIL_WIDTH / Math.max(1, sample.displayWidth),
-          VIDEO_THUMBNAIL_HEIGHT / Math.max(1, sample.displayHeight),
+          targetSize.width / Math.max(1, sample.displayWidth),
+          targetSize.height / Math.max(1, sample.displayHeight),
         );
         const width = Math.max(1, Math.round(sample.displayWidth * scale));
         const height = Math.max(1, Math.round(sample.displayHeight * scale));
         sample.draw(
           context,
-          Math.round((VIDEO_THUMBNAIL_WIDTH - width) / 2),
-          Math.round((VIDEO_THUMBNAIL_HEIGHT - height) / 2),
+          Math.round((targetSize.width - width) / 2),
+          Math.round((targetSize.height - height) / 2),
           width,
           height,
         );
@@ -92,23 +132,33 @@ async function decodeStillImageFrames(
   blob: Blob,
   sourceTimesUs: readonly number[],
   signal?: AbortSignal,
+  targetSize: { readonly width: number; readonly height: number } = {
+    width: VIDEO_THUMBNAIL_WIDTH,
+    height: VIDEO_THUMBNAIL_HEIGHT,
+  },
+  crop?: FilmstripTileCrop,
 ): Promise<ReadonlyMap<number, string>> {
   const bitmap = await createImageBitmap(blob);
   try {
     if (signal?.aborted) return new Map();
-    const canvas = createThumbnailCanvas();
+    const canvas = createThumbnailCanvas(targetSize.width, targetSize.height);
     const context = canvas.getContext('2d');
     if (context === null) return new Map();
-    const scale = Math.min(
-      VIDEO_THUMBNAIL_WIDTH / Math.max(1, bitmap.width),
-      VIDEO_THUMBNAIL_HEIGHT / Math.max(1, bitmap.height),
-    );
-    const width = Math.max(1, Math.round(bitmap.width * scale));
-    const height = Math.max(1, Math.round(bitmap.height * scale));
+    const sx = Math.max(0, Math.round((crop?.left ?? 0) * bitmap.width));
+    const sy = Math.max(0, Math.round((crop?.top ?? 0) * bitmap.height));
+    const sw = Math.max(1, Math.round(bitmap.width * (1 - (crop?.left ?? 0) - (crop?.right ?? 0))));
+    const sh = Math.max(1, Math.round(bitmap.height * (1 - (crop?.top ?? 0) - (crop?.bottom ?? 0))));
+    const scale = Math.min(targetSize.width / sw, targetSize.height / sh);
+    const width = Math.max(1, Math.round(sw * scale));
+    const height = Math.max(1, Math.round(sh * scale));
     context.drawImage(
       bitmap,
-      Math.round((VIDEO_THUMBNAIL_WIDTH - width) / 2),
-      Math.round((VIDEO_THUMBNAIL_HEIGHT - height) / 2),
+      sx,
+      sy,
+      sw,
+      sh,
+      Math.round((targetSize.width - width) / 2),
+      Math.round((targetSize.height - height) / 2),
       width,
       height,
     );

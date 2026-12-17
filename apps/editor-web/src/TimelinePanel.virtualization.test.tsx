@@ -112,24 +112,20 @@ describe('TimelinePanel virtualization focus behavior', () => {
     expect(container.querySelector('[id="timeline-play-disabled-reason"]')?.textContent).toContain(
       'before playing',
     );
+    // Owner UI Review (0af4b1cb) retired the redundant empty-timeline strip in favor of direct insertion lanes.
     const emptyState = container.querySelector<HTMLElement>('[aria-label^="Empty timeline"]');
-    expect(emptyState).not.toBeNull();
-    expect(emptyState?.getAttribute('role')).toBe('region');
-    expect(emptyState?.getAttribute('tabindex')).toBe('0');
-    await act(async () => {
-      emptyState!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
-    });
+    expect(emptyState).toBeNull();
     const lane = container.querySelector<HTMLElement>('[aria-label^="Insert media"]');
     expect(lane).not.toBeNull();
     await act(async () => {
       lane!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
     });
-    expect(onOpenAssetLibrary).toHaveBeenCalledTimes(2);
+    expect(onOpenAssetLibrary).toHaveBeenCalledTimes(1);
     expect(lane?.getAttribute('aria-keyshortcuts')).toBe('Enter Space');
     const audioRunway = container.querySelector<HTMLElement>('[aria-label^="Audio runway"]');
     expect(audioRunway?.getAttribute('role')).toBe('button');
     await act(async () => audioRunway?.click());
-    expect(onOpenAssetLibrary).toHaveBeenCalledTimes(3);
+    expect(onOpenAssetLibrary).toHaveBeenCalledTimes(2);
     await act(async () => root.unmount());
     container.remove();
     vi.unstubAllGlobals();

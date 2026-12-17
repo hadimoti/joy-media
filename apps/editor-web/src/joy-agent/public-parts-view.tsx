@@ -97,6 +97,176 @@ function hasSanctionedReasoning(part: PublicReasoningSummaryPart | undefined): b
   return part !== undefined && part.summary.trim().length > 0;
 }
 
+export interface InlinePublicAssistantTurnProps {
+  readonly turn: Extract<PublicConversationTurn, { readonly role: 'assistant' }>;
+  readonly isLast?: boolean | undefined;
+  readonly expandedKeys: Readonly<Record<string, boolean>>;
+  readonly onToggleKey: (key: string) => void;
+  readonly statusAttributes?: Readonly<Record<string, string | undefined>> | undefined;
+}
+
+/**
+ * Shared inline left-aligned assistant turn renderer (`6D-04`).
+ * Used by both `PublicPartsConversationView` and live `AgentPanel.tsx` so streaming
+ * work, collapsible thought/completed-tool accordions, redaction, and expansion
+ * preservation stay 100% consistent across surfaces.
+ */
+export function InlinePublicAssistantTurn({
+  turn,
+  isLast = true,
+  expandedKeys,
+  onToggleKey,
+  statusAttributes,
+}: InlinePublicAssistantTurnProps) {
+  const showReasoning = hasSanctionedReasoning(turn.reasoning);
+  const reasoningKey = `${turn.id}:reasoning`;
+  const toolsKey = `${turn.id}:tools`;
+  const completedTools = turn.completedTools ?? [];
+  const elapsedLabel = formatElapsed(turn.workingElapsedSeconds);
+  const showInlineWorking =
+    turn.isLive === true &&
+    !showReasoning &&
+    turn.activeTool === undefined &&
+    (turn.text === undefined || turn.text.trim().length === 0);
+
+  return (
+    <div
+      className="joy-public-turn joy-public-turn--assistant"
+      data-joy-live-turn={turn.isLive && isLast ? 'true' : undefined}
+      {...statusAttributes}
+    >
+      {showReasoning && turn.reasoning && (
+        <div className="joy-public-accordion" data-part-kind="reasoning">
+          <button
+            type="button"
+            className="joy-public-accordion-trigger"
+            aria-expanded={expandedKeys[reasoningKey] === true}
+            onClick={() => onToggleKey(reasoningKey)}
+          >
+            <span className="joy-public-accordion-label">
+              Thought
+              {formatElapsed(turn.reasoning.elapsedSeconds)
+                ? ` · ${formatElapsed(turn.reasoning.elapsedSeconds)}`
+                : ''}
+            </span>
+            <span className="joy-public-accordion-chevron" aria-hidden="true">
+              {expandedKeys[reasoningKey] === true ? '▴' : '▾'}
+            </span>
+          </button>
+          {expandedKeys[reasoningKey] === true && (
+            <div className="joy-public-accordion-body" dir="auto">
+              {turn.reasoning.summary}
+            </div>
+          )}
+        </div>
+      )}
+
+      {completedTools.length > 0 && (
+        <div className="joy-public-accordion" data-part-kind="completed-tools">
+          <div className="joy-public-accordion-row">
+            <button
+              type="button"
+              className="joy-public-accordion-trigger"
+              aria-expanded={expandedKeys[toolsKey] === true}
+              onClick={() => onToggleKey(toolsKey)}
+            >
+              <span className="joy-public-accordion-label">
+                Completed {completedTools.length}{' '}
+                {completedTools.length === 1 ? 'action' : 'actions'}
+              </span>
+              <span className="joy-public-accordion-chevron" aria-hidden="true">
+                {expandedKeys[toolsKey] === true ? '▴' : '▾'}
+              </span>
+            </button>
+            {turn.canUndo && turn.onUndo && (
+              <button
+                type="button"
+                className="joy-public-inline-undo"
+                onClick={turn.onUndo}
+              >
+                Undo
+              </button>
+            )}
+          </div>
+          {expandedKeys[toolsKey] === true && (
+            <ul className="joy-public-tool-list">
+              {completedTools.map((tool) => {
+                const safeArgs = redactPublicToolDetail(tool.argsSummary);
+                const safeResult = redactPublicToolDetail(tool.resultSummary);
+                const safeError = redactPublicToolDetail(tool.errorDetail);
+                return (
+                  <li
+                    key={tool.id}
+                    className="joy-public-tool-item"
+                    data-tool-status={tool.status}
+                  >
+                    <span className="joy-public-tool-label" dir="auto">
+                      {tool.label}
+                    </span>
+                    {safeArgs && (
+                      <span className="joy-public-tool-detail" dir="auto">
+                        {safeArgs}
+                      </span>
+                    )}
+                    {safeResult && (
+                      <span className="joy-public-tool-detail" dir="auto">
+                        {safeResult}
+                      </span>
+                    )}
+                    {safeError && (
+                      <span className="joy-public-tool-error" role="alert" dir="auto">
+                        {safeError}
+                      </span>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </div>
+      )}
+
+      {turn.activeTool && (
+        <div
+          className="joy-public-live-pill"
+          data-part-kind="active-tool"
+          role="status"
+          aria-live="polite"
+        >
+          <span className="joy-public-live-dot" aria-hidden="true" />
+          <span dir="auto">{turn.activeTool.label}</span>
+          {elapsedLabel && <span className="joy-public-elapsed">{elapsedLabel}</span>}
+        </div>
+      )}
+
+      {showInlineWorking && (
+        <div
+          className="joy-public-live-pill"
+          data-part-kind="working"
+          role="status"
+          aria-live="polite"
+        >
+          <span className="joy-public-live-dot" aria-hidden="true" />
+          <span>Working</span>
+          {elapsedLabel && <span className="joy-public-elapsed">{elapsedLabel}</span>}
+        </div>
+      )}
+
+      {turn.text !== undefined && turn.text.trim().length > 0 && (
+        <div className="joy-public-assistant-prose" dir="auto">
+          {turn.text}
+        </div>
+      )}
+
+      {turn.errorMessage !== undefined && turn.errorMessage.trim().length > 0 && (
+        <div className="joy-public-turn-error" role="alert" dir="auto">
+          {redactPublicToolDetail(turn.errorMessage)}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function PublicPartsConversationView({
   turns,
   nearBottomThresholdPx = 48,
@@ -142,150 +312,14 @@ export function PublicPartsConversationView({
           );
         }
 
-        const isLast = index === turns.length - 1;
-        const showReasoning = hasSanctionedReasoning(turn.reasoning);
-        const reasoningKey = `${turn.id}:reasoning`;
-        const toolsKey = `${turn.id}:tools`;
-        const completedTools = turn.completedTools ?? [];
-        const elapsedLabel = formatElapsed(turn.workingElapsedSeconds);
-        const showInlineWorking =
-          turn.isLive === true &&
-          !showReasoning &&
-          turn.activeTool === undefined &&
-          (turn.text === undefined || turn.text.trim().length === 0);
-
         return (
-          <div
+          <InlinePublicAssistantTurn
             key={turn.id}
-            className="joy-public-turn joy-public-turn--assistant"
-            data-joy-live-turn={turn.isLive && isLast ? 'true' : undefined}
-          >
-            {showReasoning && turn.reasoning && (
-              <div className="joy-public-accordion" data-part-kind="reasoning">
-                <button
-                  type="button"
-                  className="joy-public-accordion-trigger"
-                  aria-expanded={expandedKeys[reasoningKey] === true}
-                  onClick={() => toggleKey(reasoningKey)}
-                >
-                  <span className="joy-public-accordion-label">
-                    Thought{formatElapsed(turn.reasoning.elapsedSeconds) ? ` · ${formatElapsed(turn.reasoning.elapsedSeconds)}` : ''}
-                  </span>
-                  <span className="joy-public-accordion-chevron" aria-hidden="true">
-                    {expandedKeys[reasoningKey] === true ? '▴' : '▾'}
-                  </span>
-                </button>
-                {expandedKeys[reasoningKey] === true && (
-                  <div className="joy-public-accordion-body" dir="auto">
-                    {turn.reasoning.summary}
-                  </div>
-                )}
-              </div>
-            )}
-
-            {completedTools.length > 0 && (
-              <div className="joy-public-accordion" data-part-kind="completed-tools">
-                <div className="joy-public-accordion-row">
-                  <button
-                    type="button"
-                    className="joy-public-accordion-trigger"
-                    aria-expanded={expandedKeys[toolsKey] === true}
-                    onClick={() => toggleKey(toolsKey)}
-                  >
-                    <span className="joy-public-accordion-label">
-                      Completed {completedTools.length}{' '}
-                      {completedTools.length === 1 ? 'action' : 'actions'}
-                    </span>
-                    <span className="joy-public-accordion-chevron" aria-hidden="true">
-                      {expandedKeys[toolsKey] === true ? '▴' : '▾'}
-                    </span>
-                  </button>
-                  {turn.canUndo && turn.onUndo && (
-                    <button
-                      type="button"
-                      className="joy-public-inline-undo"
-                      onClick={turn.onUndo}
-                    >
-                      Undo
-                    </button>
-                  )}
-                </div>
-                {expandedKeys[toolsKey] === true && (
-                  <ul className="joy-public-tool-list">
-                    {completedTools.map((tool) => {
-                      const safeArgs = redactPublicToolDetail(tool.argsSummary);
-                      const safeResult = redactPublicToolDetail(tool.resultSummary);
-                      const safeError = redactPublicToolDetail(tool.errorDetail);
-                      return (
-                        <li
-                          key={tool.id}
-                          className="joy-public-tool-item"
-                          data-tool-status={tool.status}
-                        >
-                          <span className="joy-public-tool-label" dir="auto">
-                            {tool.label}
-                          </span>
-                          {safeArgs && (
-                            <span className="joy-public-tool-detail" dir="auto">
-                              {safeArgs}
-                            </span>
-                          )}
-                          {safeResult && (
-                            <span className="joy-public-tool-detail" dir="auto">
-                              {safeResult}
-                            </span>
-                          )}
-                          {safeError && (
-                            <span className="joy-public-tool-error" role="alert" dir="auto">
-                              {safeError}
-                            </span>
-                          )}
-                        </li>
-                      );
-                    })}
-                  </ul>
-                )}
-              </div>
-            )}
-
-            {turn.activeTool && (
-              <div
-                className="joy-public-live-pill"
-                data-part-kind="active-tool"
-                role="status"
-                aria-live="polite"
-              >
-                <span className="joy-public-live-dot" aria-hidden="true" />
-                <span dir="auto">{turn.activeTool.label}</span>
-                {elapsedLabel && <span className="joy-public-elapsed">{elapsedLabel}</span>}
-              </div>
-            )}
-
-            {showInlineWorking && (
-              <div
-                className="joy-public-live-pill"
-                data-part-kind="working"
-                role="status"
-                aria-live="polite"
-              >
-                <span className="joy-public-live-dot" aria-hidden="true" />
-                <span>Working</span>
-                {elapsedLabel && <span className="joy-public-elapsed">{elapsedLabel}</span>}
-              </div>
-            )}
-
-            {turn.text !== undefined && turn.text.trim().length > 0 && (
-              <div className="joy-public-assistant-prose" dir="auto">
-                {turn.text}
-              </div>
-            )}
-
-            {turn.errorMessage !== undefined && turn.errorMessage.trim().length > 0 && (
-              <div className="joy-public-turn-error" role="alert" dir="auto">
-                {redactPublicToolDetail(turn.errorMessage)}
-              </div>
-            )}
-          </div>
+            turn={turn}
+            isLast={index === turns.length - 1}
+            expandedKeys={expandedKeys}
+            onToggleKey={toggleKey}
+          />
         );
       })}
     </div>

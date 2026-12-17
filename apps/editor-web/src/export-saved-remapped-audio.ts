@@ -1,6 +1,7 @@
 import {
   evaluateRetimeSourceBinding,
   type RetimeAudioBindingClass,
+  type RetimeAudioCoverageState,
   type RetimeSourceBindingDecision,
 } from '@joy-media/audio-core';
 import type { VideoClip } from '@joy-media/project-schema';
@@ -18,7 +19,15 @@ import type { ExportMediaSource } from './project-media-resolver.js';
 
 const MAX_OUTPUT_FRAMES = 1_000_000;
 
-interface SavedRemappedSource {
+export interface SavedRemappedBindingMetadata {
+  readonly hashAndBytesVerified?: boolean | undefined;
+  readonly allowQualifiedReplacement?: boolean | undefined;
+  readonly detachedProvenanceVerified?: boolean | undefined;
+  readonly isDetached?: boolean | undefined;
+  readonly isProxy?: boolean | undefined;
+}
+
+export interface SavedRemappedSource extends SavedRemappedBindingMetadata {
   readonly clip: VideoClip;
   readonly source: ExportMediaSource;
   readonly revision: string | undefined;
@@ -28,14 +37,10 @@ interface SavedRemappedSource {
 }
 
 export function evaluateSavedRetimeBinding(
-  options: Pick<SavedRemappedSource, 'clip' | 'source' | 'revision' | 'replacementAssetId'> & {
-    readonly coverage?: 'complete' | 'partial' | 'missing' | 'no-audio-track';
-    readonly hashAndBytesVerified?: boolean;
-    readonly allowQualifiedReplacement?: boolean;
-    readonly detachedProvenanceVerified?: boolean;
-    readonly isDetached?: boolean;
-    readonly isProxy?: boolean;
-  },
+  options: Pick<SavedRemappedSource, 'clip' | 'source' | 'revision' | 'replacementAssetId'> &
+    SavedRemappedBindingMetadata & {
+      readonly coverage?: RetimeAudioCoverageState | undefined;
+    },
 ): RetimeSourceBindingDecision {
   const bindingClass: RetimeAudioBindingClass =
     options.isProxy === true
@@ -43,11 +48,13 @@ export function evaluateSavedRetimeBinding(
       : options.source.source !== 'desktop'
         ? 'unverified-browser'
         : options.source.provenance === 'project-folder-original'
-          ? options.replacementAssetId !== undefined
-            ? 'replacement-audio'
-            : options.isDetached === true
-              ? 'detached-audio'
-              : 'project-folder-original'
+          ? options.isDetached === true && options.detachedProvenanceVerified !== true
+            ? 'detached-audio'
+            : options.replacementAssetId !== undefined
+              ? 'replacement-audio'
+              : options.isDetached === true
+                ? 'detached-audio'
+                : 'project-folder-original'
           : 'offline';
   return evaluateRetimeSourceBinding({
     bindingClass,
@@ -55,22 +62,48 @@ export function evaluateSavedRetimeBinding(
     savedRevision: options.source.savedRevision,
     expectedRevision: options.revision,
     coverage: options.coverage ?? 'complete',
-    assetKind: options.clip.speedCurve?.kind ?? 'video',
+    assetKind: options.clip.speedCurve?.kind ?? 'other',
     hashAndBytesVerified: options.hashAndBytesVerified ?? true,
     allowQualifiedReplacement: options.allowQualifiedReplacement,
     detachedProvenanceVerified: options.detachedProvenanceVerified,
   });
 }
 
-async function verifySavedSource(options: SavedRemappedSource) {
-  const { clip, signal, assertCurrent } = options;
-  signal.throwIfAborted();
-  const binding = evaluateSavedRetimeBinding(options);
-  if (clip.timeRemap === undefined || !binding.ok) {
+/**
+ * Shared fail-closed binding assertion for both saved and projected remap-audio
+ * routes so lifting remap limitations can never introduce a weaker access path.
+ */
+export function assertSavedRetimeBinding(
+  options: Pick<SavedRemappedSource, 'clip' | 'source' | 'revision' | 'replacementAssetId'> &
+    SavedRemappedBindingMetadata,
+  coverage: RetimeAudioCoverageState = 'complete',
+): Extract<RetimeSourceBindingDecision, { readonly ok: true }> {
+  if (options.clip.timeRemap === undefined) {
     throw new Error(
       'Time-remapped audio requires a saved folder original without replacement audio',
     );
   }
+  const binding = evaluateSavedRetimeBinding({ ...options, coverage });
+  if (!binding.ok) {
+    if (binding.code === 'MISSING_OR_PARTIAL_COVERAGE') {
+      throw new Error(`Time-remapped audio has missing decoded coverage: ${binding.reason}`);
+    }
+    if (binding.code === 'REPLACEMENT_NOT_QUALIFIED') {
+      throw new Error(
+        `Time-remapped audio requires a saved folder original without replacement audio: ${binding.reason}`,
+      );
+    }
+    throw new Error(
+      `Time-remapped audio requires a verified saved folder original (${binding.code}): ${binding.reason}`,
+    );
+  }
+  return binding;
+}
+
+async function verifySavedSource(options: SavedRemappedSource) {
+  const { signal, assertCurrent } = options;
+  signal.throwIfAborted();
+  assertSavedRetimeBinding(options, 'complete');
   await assertCurrent(signal);
   signal.throwIfAborted();
 }
@@ -104,6 +137,12 @@ export function prepareSavedRemappedAudio(
       await options.assertCurrent(options.signal);
     },
     () => verifySavedSource(options),
+    () => {
+      const decision = assertSavedRetimeBinding(options, 'no-audio-track');
+      if (!decision.silentVideoOnly) {
+        throw new Error('Time-remapped audio has missing decoded coverage');
+      }
+    },
   );
 }
 
@@ -116,12 +155,46 @@ export function prepareWorkerSavedRemappedAudio(
   options: PreparedRemapOptions & {
     readonly expectedBytes: number;
     readonly loadVerifiedOriginal: (signal: AbortSignal) => Promise<Blob | undefined>;
+    readonly binding?: {
+      readonly bindingClass: RetimeAudioBindingClass;
+      readonly savedRevision: string | undefined;
+      readonly expectedRevision: string | undefined;
+      readonly hashAndBytesVerified: boolean;
+      readonly allowQualifiedReplacement?: boolean | undefined;
+      readonly detachedProvenanceVerified?: boolean | undefined;
+    };
   },
 ): Promise<readonly Float32Array[]> {
-  const { clip, signal } = options;
+  const { clip, signal, binding } = options;
+  const verifyWorkerBinding = (coverage: RetimeAudioCoverageState) => {
+    if (binding === undefined) {
+      if (coverage === 'no-audio-track' && clip.speedCurve?.kind !== 'video') {
+        throw new Error('Time-remapped audio has missing decoded coverage');
+      }
+      return;
+    }
+    const decision = evaluateRetimeSourceBinding({
+      ...binding,
+      sourceHost: 'desktop',
+      coverage,
+      assetKind: clip.speedCurve?.kind ?? 'other',
+    });
+    if (!decision.ok) {
+      if (decision.code === 'MISSING_OR_PARTIAL_COVERAGE') {
+        throw new Error(`Time-remapped audio has missing decoded coverage: ${decision.reason}`);
+      }
+      throw new Error(
+        `Time-remapped audio requires a verified saved folder original (${decision.code}): ${decision.reason}`,
+      );
+    }
+    if (coverage === 'no-audio-track' && !decision.silentVideoOnly) {
+      throw new Error('Time-remapped audio has missing decoded coverage');
+    }
+  };
   return prepareRemappedPcm(
     options,
     async () => {
+      verifyWorkerBinding('complete');
       const blob = await options.loadVerifiedOriginal(signal);
       signal.throwIfAborted();
       if (blob === undefined || blob.size !== options.expectedBytes)
@@ -129,6 +202,11 @@ export function prepareWorkerSavedRemappedAudio(
       return openStrictExportAudioWindowSession({ blob, signal, label: clip.assetId });
     },
     () => signal.throwIfAborted(),
+    () => {
+      verifyWorkerBinding('complete');
+      signal.throwIfAborted();
+    },
+    () => verifyWorkerBinding('no-audio-track'),
   );
 }
 
@@ -137,6 +215,11 @@ async function prepareRemappedPcm(
   open: () => Promise<StrictExportAudioWindowSession>,
   recheck: () => void | Promise<void>,
   verifyWithoutDecoding = recheck,
+  verifyNoAudioTrack: () => void = () => {
+    if (options.clip.speedCurve?.kind !== 'video') {
+      throw new Error('Time-remapped audio has missing decoded coverage');
+    }
+  },
 ): Promise<readonly Float32Array[]> {
   const { clip, outputSampleRate, signal } = options;
   signal.throwIfAborted();
@@ -154,8 +237,7 @@ async function prepareRemappedPcm(
   const session = await open();
   if (session.status === 'no-audio') {
     signal.throwIfAborted();
-    if (clip.speedCurve?.kind !== 'video')
-      throw new Error('Time-remapped audio has missing decoded coverage');
+    verifyNoAudioTrack();
     await recheck();
     signal.throwIfAborted();
     // The mixer already skips empty channels. A long video-only curve has no PCM to allocate.

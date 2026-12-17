@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   RETIME_AUDIO_SOURCE_BINDING_MATRIX,
+  RetimeSourceBindingError,
+  assertRetimeSourceBinding,
   evaluateRetimeSourceBinding,
 } from './retime-source-binding.js';
 
@@ -108,5 +110,60 @@ describe('retimed audio source-binding support matrix (4C.3-08)', () => {
         detachedProvenanceVerified: false,
       }),
     ).toMatchObject({ ok: false, code: 'DETACHED_PROVENANCE_UNVERIFIED' });
+  });
+
+  it('refuses empty revisions, no-audio on non-video-original bindings, and throws RetimeSourceBindingError via assertRetimeSourceBinding', () => {
+    expect(evaluateRetimeSourceBinding({ ...baseValid, savedRevision: '   ' })).toMatchObject({
+      ok: false,
+      code: 'STALE_REVISION',
+      fakedSilence: false,
+      substitutedSource: false,
+    });
+    expect(
+      evaluateRetimeSourceBinding({
+        ...baseValid,
+        bindingClass: 'project-folder-original',
+        assetKind: 'audio',
+        coverage: 'no-audio-track',
+      }),
+    ).toMatchObject({
+      ok: false,
+      code: 'MISSING_OR_PARTIAL_COVERAGE',
+      fakedSilence: false,
+    });
+    expect(
+      evaluateRetimeSourceBinding({
+        ...baseValid,
+        bindingClass: 'replacement-audio',
+        assetKind: 'video',
+        allowQualifiedReplacement: true,
+        coverage: 'no-audio-track',
+      }),
+    ).toMatchObject({
+      ok: false,
+      code: 'MISSING_OR_PARTIAL_COVERAGE',
+      fakedSilence: false,
+    });
+    expect(
+      evaluateRetimeSourceBinding({
+        ...baseValid,
+        bindingClass: 'detached-audio',
+        assetKind: 'video',
+        detachedProvenanceVerified: true,
+        coverage: 'no-audio-track',
+      }),
+    ).toMatchObject({
+      ok: false,
+      code: 'MISSING_OR_PARTIAL_COVERAGE',
+      fakedSilence: false,
+    });
+
+    expect(assertRetimeSourceBinding(baseValid)).toMatchObject({
+      ok: true,
+      bindingClass: 'project-folder-original',
+    });
+    expect(() =>
+      assertRetimeSourceBinding({ ...baseValid, bindingClass: 'proxy' }),
+    ).toThrow(RetimeSourceBindingError);
   });
 });

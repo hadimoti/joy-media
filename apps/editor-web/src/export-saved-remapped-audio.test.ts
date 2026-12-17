@@ -9,7 +9,10 @@ import {
 } from '@joy-media/project-schema';
 import * as decoder from './export-audio-window.js';
 import { silentExportAudioChannels } from './export-audio.js';
-import { prepareSavedRemappedAudio } from './export-saved-remapped-audio.js';
+import {
+  prepareSavedRemappedAudio,
+  prepareWorkerSavedRemappedAudio,
+} from './export-saved-remapped-audio.js';
 import type { ExportMediaSource } from './project-media-resolver.js';
 
 const rate = 8000;
@@ -505,4 +508,107 @@ it('cancels during a bounded source read and disposes the real audio session', a
   ).rejects.toThrow();
   expect(read).toHaveBeenCalledOnce();
   expect(dispose).toHaveBeenCalledOnce();
+});
+
+it('qualifies verified replacement and detached bindings while failing closed on proxy, weaker browser paths, unverified hashes, and no-audio fake silence (4C.3-08)', async () => {
+  const fetcher = vi.fn(async () => new Response(wav()));
+  vi.stubGlobal('fetch', fetcher);
+  const input = options();
+
+  // Refused classes fail closed before touching fetch (no weaker path, no substitution).
+  await expect(prepareSavedRemappedAudio({ ...input, isProxy: true })).rejects.toThrow(
+    /BINDING_CLASS_UNSUPPORTED/i,
+  );
+  await expect(
+    prepareSavedRemappedAudio({ ...input, source: { ...source, source: 'opfs' } }),
+  ).rejects.toThrow(/BINDING_CLASS_UNSUPPORTED/i);
+  await expect(
+    prepareSavedRemappedAudio({ ...input, hashAndBytesVerified: false }),
+  ).rejects.toThrow(/UNVERIFIED_IDENTITY/i);
+  await expect(
+    prepareSavedRemappedAudio({ ...input, isDetached: true, detachedProvenanceVerified: false }),
+  ).rejects.toThrow(/DETACHED_PROVENANCE_UNVERIFIED/i);
+  await expect(prepareSavedRemappedAudio({ ...input, revision: '   ' })).rejects.toThrow(
+    /STALE_REVISION/i,
+  );
+  expect(fetcher).not.toHaveBeenCalled();
+
+  // Qualified replacement and verified detached bindings decode exact PCM through the same saved-original path.
+  const replacementOut = await prepareSavedRemappedAudio({
+    ...input,
+    replacementAssetId: 'replacement-original',
+    allowQualifiedReplacement: true,
+  });
+  expect(replacementOut[0]).toHaveLength(4000);
+  expect(replacementOut[0]![0]).toBeCloseTo(12000 / 32768);
+
+  const detachedOut = await prepareSavedRemappedAudio({
+    ...input,
+    isDetached: true,
+    detachedProvenanceVerified: true,
+  });
+  expect(detachedOut[0]).toEqual(replacementOut[0]);
+
+  // Even with a video speedCurve, replacement or detached audio with no-audio MUST NOT fake silence.
+  vi.spyOn(decoder, 'openStrictExportAudioWindowSession').mockResolvedValue({ status: 'no-audio' });
+  const videoCurveClip: VideoClip = {
+    ...clip,
+    speedCurve: {
+      version: 1,
+      placement: createSpeedCurvePlacement(
+        {
+          version: 1,
+          preservePitch: true,
+          points: [
+            { at: 0, speed: 1, easing: 'hold' },
+            { at: 1, speed: 1, easing: 'hold' },
+          ],
+        },
+        { startUs: 0, endUs: 500_000, mediaDurationUs: 500_000, direction: 'forward' },
+        500_000,
+      ),
+      effectiveSpeedScale: 1,
+      pitchMode: 'preserve',
+      assetId: clip.assetId,
+      kind: 'video',
+      sha256: 'a'.repeat(64),
+      bytes: 42,
+      sourceFrameRate: { num: 30, den: 1 },
+    },
+  };
+  await expect(
+    prepareSavedRemappedAudio({
+      ...input,
+      clip: videoCurveClip,
+      replacementAssetId: 'replacement-original',
+      allowQualifiedReplacement: true,
+    }),
+  ).rejects.toThrow(/coverage/i);
+  await expect(
+    prepareSavedRemappedAudio({
+      ...input,
+      clip: videoCurveClip,
+      isDetached: true,
+      detachedProvenanceVerified: true,
+    }),
+  ).rejects.toThrow(/coverage/i);
+
+  // Worker path also enforces binding policy before invoking loadVerifiedOriginal.
+  const loadVerifiedOriginal = vi.fn(async () => wav());
+  await expect(
+    prepareWorkerSavedRemappedAudio({
+      clip,
+      outputSampleRate: rate,
+      signal: new AbortController().signal,
+      expectedBytes: 1,
+      loadVerifiedOriginal,
+      binding: {
+        bindingClass: 'proxy',
+        savedRevision: 'rev',
+        expectedRevision: 'rev',
+        hashAndBytesVerified: true,
+      },
+    }),
+  ).rejects.toThrow(/BINDING_CLASS_UNSUPPORTED/i);
+  expect(loadVerifiedOriginal).not.toHaveBeenCalled();
 });

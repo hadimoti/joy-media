@@ -1,6 +1,6 @@
-import { decodeFilmstripFrames } from './timeline-filmstrip-decoder.js';
+import { decodeFilmstripFrames, type FilmstripDecodeOptions } from './timeline-filmstrip-decoder.js';
 import type { FilmstripResponse } from './timeline-filmstrip.worker.js';
-export {
+import {
   VisibleFilmstripBatchScheduler,
   filmstripCacheKey,
   type FilmstripBatchRequest,
@@ -10,6 +10,18 @@ export {
   type FilmstripTileCrop,
   type FilmstripTilePriority,
 } from './timeline-filmstrip-scheduler.js';
+
+export {
+  VisibleFilmstripBatchScheduler,
+  filmstripCacheKey,
+  type FilmstripBatchRequest,
+  type FilmstripBitmapResource,
+  type FilmstripCacheIdentity,
+  type FilmstripDecodeFn,
+  type FilmstripDecodeOptions,
+  type FilmstripTileCrop,
+  type FilmstripTilePriority,
+};
 
 type Finish = (frames: ReadonlyMap<number, string> | undefined) => void;
 
@@ -28,8 +40,10 @@ function filmstripWorker(owner: AbortSignal | undefined): FilmstripWorkerState |
     owner.aborted ||
     typeof window === 'undefined' ||
     window.joyDesktop === undefined ||
-    typeof Worker !== 'function' || typeof OffscreenCanvas !== 'function'
-  ) return undefined;
+    typeof Worker !== 'function' ||
+    typeof OffscreenCanvas !== 'function'
+  )
+    return undefined;
   const previous = workers.get(owner);
   if (previous !== undefined) return previous ?? undefined;
 
@@ -65,6 +79,7 @@ export async function decodeTimelineFilmstripFrames(
   times: readonly number[],
   signal?: AbortSignal,
   owner?: AbortSignal,
+  options?: FilmstripDecodeOptions,
 ): Promise<ReadonlyMap<number, string>> {
   if (signal?.aborted || owner?.aborted || times.length === 0 || typeof document === 'undefined')
     return new Map();
@@ -88,7 +103,11 @@ export async function decodeTimelineFilmstripFrames(
       active.requests.set(id, finish);
       signal?.addEventListener('abort', abort, { once: true });
       try {
-        active.worker.postMessage({ kind: 'decode', id, blob, times });
+        active.worker.postMessage(
+          options === undefined
+            ? { kind: 'decode', id, blob, times }
+            : { kind: 'decode', id, blob, times, options },
+        );
       } catch {
         active.stop();
       }
@@ -97,6 +116,134 @@ export async function decodeTimelineFilmstripFrames(
     if (result !== undefined) return result;
   }
   const lifetime =
-    signal !== undefined && owner !== undefined ? AbortSignal.any([signal, owner]) : signal ?? owner;
-  return decodeFilmstripFrames(blob, times, lifetime);
+    signal !== undefined && owner !== undefined
+      ? AbortSignal.any([signal, owner])
+      : (signal ?? owner);
+  return decodeFilmstripFrames(blob, times, lifetime, options);
+}
+
+export interface TimelineFilmstripBatchClientOptions {
+  readonly owner: AbortSignal;
+  readonly maxCacheBytes?: number;
+  readonly maxConcurrent?: number;
+  readonly onResourceClosed?: (key: string) => void;
+}
+
+export interface TimelineFilmstripBatchClient {
+  readonly scheduler: VisibleFilmstripBatchScheduler;
+  requestVisibleBatch(params: {
+    readonly consumerId: string;
+    readonly blob: Blob;
+    readonly visibleIdentities: readonly FilmstripCacheIdentity[];
+    readonly overscanIdentities?: readonly FilmstripCacheIdentity[];
+    readonly signal?: AbortSignal;
+  }): Promise<ReadonlyMap<number, string>>;
+  retireConsumer(consumerId: string): void;
+  invalidateSource(sourceId: string): number;
+  onUndoOrSameIdRestore(): number;
+  close(): void;
+}
+
+const DEFAULT_FILMSTRIP_CACHE_BYTES = 16 * 1024 * 1024;
+
+/**
+ * Owner-scoped visible-first filmstrip batch client (`5B-03`).
+ * Adapts the shared filmstrip worker/decoder to visible-first bounded batches,
+ * shared in-flight request deduplication, independent consumer retirement,
+ * LRU bitmap resource cleanup, and generation-safe Undo/same-ID/project-close disposal.
+ */
+export function createTimelineFilmstripBatchClient(
+  options: TimelineFilmstripBatchClientOptions,
+): TimelineFilmstripBatchClient {
+  const blobsByKey = new Map<string, Blob>();
+  const scheduler = new VisibleFilmstripBatchScheduler({
+    maxCacheBytes: options.maxCacheBytes ?? DEFAULT_FILMSTRIP_CACHE_BYTES,
+    maxConcurrent: options.maxConcurrent ?? 2,
+    decode: async (identity, signal) => {
+      const key = filmstripCacheKey(identity);
+      const blob = blobsByKey.get(key);
+      if (blob === undefined || signal.aborted || options.owner.aborted) return undefined;
+      const decodeOptions: FilmstripDecodeOptions = {
+        widthPx: identity.widthPx,
+        heightPx: identity.heightPx,
+        dpr: identity.dpr,
+        ...(identity.crop === undefined ? {} : { crop: identity.crop }),
+      };
+      const frames = await decodeTimelineFilmstripFrames(
+        blob,
+        [identity.ptsUs],
+        signal,
+        options.owner,
+        decodeOptions,
+      );
+      const dataUrl = frames.get(identity.ptsUs);
+      if (dataUrl === undefined) return undefined;
+      let closed = false;
+      const estimatedBytes = Math.max(
+        1,
+        Math.round(identity.widthPx * identity.dpr * identity.heightPx * identity.dpr * 4),
+      );
+      return {
+        byteLength: Math.max(dataUrl.length, estimatedBytes),
+        dataUrl,
+        close() {
+          if (closed) return;
+          closed = true;
+          blobsByKey.delete(key);
+          options.onResourceClosed?.(key);
+        },
+      };
+    },
+  });
+
+  const closeAll = () => {
+    blobsByKey.clear();
+    scheduler.close();
+  };
+  if (options.owner.aborted) {
+    closeAll();
+  } else {
+    options.owner.addEventListener('abort', closeAll, { once: true });
+  }
+
+  return {
+    scheduler,
+    async requestVisibleBatch({
+      consumerId,
+      blob,
+      visibleIdentities,
+      overscanIdentities = [],
+      signal,
+    }) {
+      const items: { identity: FilmstripCacheIdentity; priority: FilmstripTilePriority }[] = [];
+      for (const identity of visibleIdentities) {
+        blobsByKey.set(filmstripCacheKey(identity), blob);
+        items.push({ identity, priority: 'visible' });
+      }
+      for (const identity of overscanIdentities) {
+        blobsByKey.set(filmstripCacheKey(identity), blob);
+        items.push({ identity, priority: 'overscan' });
+      }
+      const resources = await scheduler.requestBatch(consumerId, items, signal);
+      const urls = new Map<number, string>();
+      for (const [ptsUs, resource] of resources) {
+        if (resource.dataUrl !== undefined) urls.set(ptsUs, resource.dataUrl);
+      }
+      return urls;
+    },
+    retireConsumer(consumerId) {
+      scheduler.retireConsumer(consumerId);
+    },
+    invalidateSource(sourceId) {
+      return scheduler.invalidateSource(sourceId);
+    },
+    onUndoOrSameIdRestore() {
+      blobsByKey.clear();
+      return scheduler.onUndoOrSameIdRestore();
+    },
+    close() {
+      options.owner.removeEventListener('abort', closeAll);
+      closeAll();
+    },
+  };
 }

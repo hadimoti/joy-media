@@ -734,6 +734,7 @@ import {
   normalizeDockLayoutConstraints,
   saveViewMode,
 } from './dock-layout.js';
+import { migrateAllSavedWorkspaces } from './workspace-layout-migration.js';
 import {
   SHORTCUT_STORAGE_KEY,
   parseShortcutOverrides,
@@ -12282,6 +12283,7 @@ function EditorWorkspace({
   const onReady = useCallback(
     (event: DockviewReadyEvent) => {
       dockviewApiRef.current = event.api;
+      migrateAllSavedWorkspaces(storage);
       migrateLegacyDockLayout(storage);
       for (const stale of SUPERSEDED_DOCK_LAYOUT_KEYS) {
         storage.removeItem(stale);

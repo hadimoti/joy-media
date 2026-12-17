@@ -120,6 +120,16 @@ export type RetimeSourceBindingDecision =
       readonly fakedSilence: false;
     };
 
+export class RetimeSourceBindingError extends Error {
+  readonly decision: Extract<RetimeSourceBindingDecision, { readonly ok: false }>;
+
+  constructor(decision: Extract<RetimeSourceBindingDecision, { readonly ok: false }>) {
+    super(`${decision.code}: ${decision.reason}`);
+    this.name = 'RetimeSourceBindingError';
+    this.decision = decision;
+  }
+}
+
 /**
  * Evaluate whether a media binding is qualified for time-remapped audio decoding.
  * Fails closed on proxies, offline media, unverified hosts, stale revisions,
@@ -144,7 +154,7 @@ export function evaluateRetimeSourceBinding(
   if (!policy.qualifiedForRetime) {
     return fail('BINDING_CLASS_UNSUPPORTED', policy.summary);
   }
-  if (request.sourceHost === 'browser') {
+  if (request.sourceHost !== 'desktop' && request.sourceHost !== 'cli') {
     return fail(
       'WEAKER_ACCESS_PATH_REFUSED',
       'Retimed audio requires verified desktop/CLI saved-folder original access (no weaker browser path).',
@@ -153,6 +163,8 @@ export function evaluateRetimeSourceBinding(
   if (
     request.expectedRevision === undefined ||
     request.savedRevision === undefined ||
+    request.expectedRevision.trim().length === 0 ||
+    request.savedRevision.trim().length === 0 ||
     request.savedRevision !== request.expectedRevision
   ) {
     return fail(
@@ -206,4 +218,18 @@ export function evaluateRetimeSourceBinding(
     substitutedSource: false,
     fakedSilence: false,
   };
+}
+
+/**
+ * Assert that a retimed audio source binding is qualified and fail closed with a
+ * structured RetimeSourceBindingError otherwise.
+ */
+export function assertRetimeSourceBinding(
+  request: RetimeSourceBindingRequest,
+): Extract<RetimeSourceBindingDecision, { readonly ok: true }> {
+  const decision = evaluateRetimeSourceBinding(request);
+  if (!decision.ok) {
+    throw new RetimeSourceBindingError(decision);
+  }
+  return decision;
 }

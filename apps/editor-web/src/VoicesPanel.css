@@ -35,7 +35,7 @@
   border-radius: 4px;
   background: transparent;
   color: rgba(244, 244, 245, 0.68);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 500;
   cursor: pointer;
 }
@@ -53,7 +53,7 @@
 }
 
 .voices-status-badge {
-  font-size: 11px;
+  font-size: 12px;
   color: rgba(244, 244, 245, 0.78);
   white-space: nowrap;
 }
@@ -73,7 +73,7 @@
   border-radius: 4px;
   background: #000000;
   color: #f4f4f5;
-  font-size: 11px;
+  font-size: 12px;
   cursor: pointer;
 }
 
@@ -125,7 +125,7 @@
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  font-size: 11px;
+  font-size: 12px;
   color: rgba(244, 244, 245, 0.78);
   cursor: pointer;
 }
@@ -151,7 +151,7 @@
 .voices-consent-checkbox:checked::after {
   content: '✓';
   color: #ffffff;
-  font-size: 10px;
+  font-size: 12px;
   line-height: 1;
 }
 
@@ -162,7 +162,7 @@
   border-radius: 6px;
   background: rgba(127, 29, 29, 0.28);
   color: #fecaca;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .voices-primary-btn {
@@ -189,7 +189,7 @@
 }
 
 .voices-group-label {
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 500;
   color: rgba(244, 244, 245, 0.64);
 }

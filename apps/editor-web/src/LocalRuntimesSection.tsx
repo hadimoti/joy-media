@@ -137,7 +137,11 @@ export function LocalRuntimesSection({
         <span className="unified-settings-scope-badge">On-device only · No remote trial</span>
       </div>
       {pendingTaskIntent !== undefined && (
-        <div className="unified-settings-intent-banner" data-pending-task-intent={pendingTaskIntent}>
+        <div
+          className="unified-settings-intent-banner"
+          data-pending-task-intent={pendingTaskIntent}
+          dir="auto"
+        >
           Pending task: {pendingTaskIntent}
         </div>
       )}
@@ -187,7 +191,11 @@ export function LocalRuntimesSection({
                 <div className="unified-runtime-meta">
                   <span>{descriptor.engineName}</span>
                   <span>{state.hardwareSummary}</span>
-                  {state.cachePath !== undefined && <span>{state.cachePath}</span>}
+                  {state.cachePath !== undefined && (
+                    <span>
+                      <bdi>{state.cachePath}</bdi>
+                    </span>
+                  )}
                 </div>
                 {state.reason !== undefined && (
                   <div
@@ -220,7 +228,7 @@ export function LocalRuntimesSection({
                     Retry recovery
                   </button>
                 )}
-                {(state.status === 'setup-required' || state.status === 'unavailable') && (
+                {state.status === 'setup-required' && (
                   <button
                     type="button"
                     className="button-secondary button-sm"
@@ -229,6 +237,17 @@ export function LocalRuntimesSection({
                     onClick={() => void handleSetup(descriptor.id)}
                   >
                     Set up locally
+                  </button>
+                )}
+                {state.status === 'unavailable' && (
+                  <button
+                    type="button"
+                    className="button-secondary button-sm"
+                    disabled
+                    aria-label={`${humanRuntimeLabel(descriptor.id)} unavailable`}
+                    title={state.reason}
+                  >
+                    Unavailable
                   </button>
                 )}
               </div>

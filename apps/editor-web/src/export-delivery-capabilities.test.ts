@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   QUALIFIED_EXPORT_CAPABILITIES,
+  assertPresetChangePreservesRetryManifest,
   assertQualifiedDeliveryOptions,
   buildQualifiedCodecOptions,
   buildQualifiedFrameRateOptions,
@@ -142,5 +143,13 @@ describe('export-delivery-capabilities (7B.1-03 qualified codec, FPS, and audio 
     expect(check.approvalPresetUnchanged).toBe(true);
     expect(check.approvalFingerprintUnchanged).toBe(true);
     expect(check.nextDelivery.preservedCanvas).toEqual({ width: 1920, height: 1080 });
+
+    const manifestCheck = assertPresetChangePreservesRetryManifest(
+      approved.approval,
+      'youtube-1080',
+    );
+    expect(manifestCheck.canvasPreserved).toBe(true);
+    expect(manifestCheck.retryManifestUnchanged).toBe(true);
+    expect(manifestCheck.approvalUnchanged).toBe(true);
   });
 });

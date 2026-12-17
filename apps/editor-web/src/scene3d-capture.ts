@@ -228,9 +228,28 @@ export async function captureAuthored3DFrame(
     getClearAlpha?: () => number;
     setClearColor?: (color: THREE.ColorRepresentation, alpha?: number) => void;
     setClearAlpha?: (alpha: number) => void;
+    getViewport?: (target: THREE.Vector4) => THREE.Vector4;
+    setViewport?: (
+      x: number | THREE.Vector4,
+      y?: number,
+      width?: number,
+      height?: number,
+    ) => void;
+    getScissor?: (target: THREE.Vector4) => THREE.Vector4;
+    setScissor?: (
+      x: number | THREE.Vector4,
+      y?: number,
+      width?: number,
+      height?: number,
+    ) => void;
+    getScissorTest?: () => boolean;
+    setScissorTest?: (enable: boolean) => void;
+    getPixelRatio?: () => number;
+    setPixelRatio?: (ratio: number) => void;
     clear?: (color?: boolean, depth?: boolean, stencil?: boolean) => void;
   };
 
+  const prevSceneBackground = scene.background;
   const prevRenderTarget =
     typeof rendererExt.getRenderTarget === 'function' ? rendererExt.getRenderTarget() : null;
   const prevClearColor =
@@ -239,11 +258,25 @@ export async function captureAuthored3DFrame(
       : undefined;
   const prevClearAlpha =
     typeof rendererExt.getClearAlpha === 'function' ? rendererExt.getClearAlpha() : undefined;
+  const prevViewport =
+    typeof rendererExt.getViewport === 'function'
+      ? rendererExt.getViewport(new THREE.Vector4())
+      : undefined;
+  const prevScissor =
+    typeof rendererExt.getScissor === 'function'
+      ? rendererExt.getScissor(new THREE.Vector4())
+      : undefined;
+  const prevScissorTest =
+    typeof rendererExt.getScissorTest === 'function' ? rendererExt.getScissorTest() : undefined;
+  const prevPixelRatio =
+    typeof rendererExt.getPixelRatio === 'function' ? rendererExt.getPixelRatio() : undefined;
 
   let blobPromise: Promise<Blob>;
 
   try {
     for (const { object } of savedHelpers) object.visible = false;
+    // Always capture with a transparent matte so the viewer backdrop never leaks into the PNG.
+    scene.background = null;
 
     if (supportsOffscreenRenderTarget(renderer)) {
       offscreenTarget = new THREE.WebGLRenderTarget(dims.width, dims.height, {
@@ -252,16 +285,20 @@ export async function captureAuthored3DFrame(
         depthBuffer: true,
         stencilBuffer: false,
       });
+      rendererExt.setPixelRatio?.(1);
+      rendererExt.setScissorTest?.(false);
       rendererExt.setRenderTarget!(offscreenTarget);
-      if (scene.background === null) {
-        rendererExt.setClearColor?.(0x000000, 0);
-        rendererExt.setClearAlpha?.(0);
-      }
+      rendererExt.setViewport?.(0, 0, dims.width, dims.height);
+      rendererExt.setClearColor?.(0x000000, 0);
+      rendererExt.setClearAlpha?.(0);
       rendererExt.clear?.(true, true, true);
       renderer.render(scene, camera);
 
       if (isRendererContextLost(renderer)) {
         throw new Error('WebGL context was lost during 3D capture.');
+      }
+      if (isCaptureCurrent?.() === false) {
+        throw new Error('The project changed while capturing the 3D render.');
       }
 
       const pixels = new Uint8Array(dims.width * dims.height * 4);
@@ -289,6 +326,9 @@ export async function captureAuthored3DFrame(
         });
       }
     } else {
+      rendererExt.setClearColor?.(0x000000, 0);
+      rendererExt.setClearAlpha?.(0);
+      rendererExt.clear?.(true, true, true);
       renderer.render(scene, camera);
       if (isRendererContextLost(renderer)) {
         throw new Error('WebGL context was lost during 3D capture.');
@@ -301,9 +341,22 @@ export async function captureAuthored3DFrame(
       });
     }
   } finally {
+    scene.background = prevSceneBackground;
     if (offscreenTarget !== undefined) {
       rendererExt.setRenderTarget?.(prevRenderTarget);
       offscreenTarget.dispose();
+    }
+    if (prevPixelRatio !== undefined) {
+      rendererExt.setPixelRatio?.(prevPixelRatio);
+    }
+    if (prevViewport !== undefined) {
+      rendererExt.setViewport?.(prevViewport);
+    }
+    if (prevScissor !== undefined) {
+      rendererExt.setScissor?.(prevScissor);
+    }
+    if (prevScissorTest !== undefined) {
+      rendererExt.setScissorTest?.(prevScissorTest);
     }
     if (prevClearColor !== undefined) {
       rendererExt.setClearColor?.(prevClearColor, prevClearAlpha);

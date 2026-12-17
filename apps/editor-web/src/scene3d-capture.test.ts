@@ -10,6 +10,11 @@ interface RecordedRender {
   readonly target: THREE.WebGLRenderTarget | null;
   readonly aspect: number;
   readonly helpersVisible: readonly boolean[];
+  readonly background: THREE.Color | THREE.Texture | THREE.CubeTexture | null;
+  readonly clearAlpha: number;
+  readonly pixelRatio: number;
+  readonly viewport: readonly [number, number, number, number];
+  readonly scissorTest: boolean;
 }
 
 function createFakeRenderer(options: {
@@ -17,9 +22,16 @@ function createFakeRenderer(options: {
   readonly maxTextureSize?: number;
   readonly throwOnRender?: boolean;
   readonly fillRgba?: readonly [number, number, number, number];
+  readonly initialPixelRatio?: number;
+  readonly initialViewport?: readonly [number, number, number, number];
+  readonly initialScissorTest?: boolean;
 } = {}) {
   let currentTarget: THREE.WebGLRenderTarget | null = null;
   let clearAlpha = 1;
+  let pixelRatio = options.initialPixelRatio ?? 2;
+  let scissorTest = options.initialScissorTest ?? true;
+  const viewport = new THREE.Vector4(...(options.initialViewport ?? [10, 20, 480, 320]));
+  const scissor = new THREE.Vector4(10, 20, 480, 320);
   const clearColor = new THREE.Color(0x151515);
   const renders: RecordedRender[] = [];
   const disposedTargets: THREE.WebGLRenderTarget[] = [];
@@ -50,6 +62,34 @@ function createFakeRenderer(options: {
     setClearAlpha: (alpha: number) => {
       clearAlpha = alpha;
     },
+    getViewport: (out: THREE.Vector4) => out.copy(viewport),
+    setViewport: (
+      x: number | THREE.Vector4,
+      y?: number,
+      width?: number,
+      height?: number,
+    ) => {
+      if (x instanceof THREE.Vector4) viewport.copy(x);
+      else viewport.set(x, y ?? 0, width ?? 0, height ?? 0);
+    },
+    getScissor: (out: THREE.Vector4) => out.copy(scissor),
+    setScissor: (
+      x: number | THREE.Vector4,
+      y?: number,
+      width?: number,
+      height?: number,
+    ) => {
+      if (x instanceof THREE.Vector4) scissor.copy(x);
+      else scissor.set(x, y ?? 0, width ?? 0, height ?? 0);
+    },
+    getScissorTest: () => scissorTest,
+    setScissorTest: (enable: boolean) => {
+      scissorTest = enable;
+    },
+    getPixelRatio: () => pixelRatio,
+    setPixelRatio: (ratio: number) => {
+      pixelRatio = ratio;
+    },
     clear: vi.fn(),
     render: vi.fn((scene: THREE.Scene, camera: THREE.Camera) => {
       if (options.throwOnRender && currentTarget !== null) {
@@ -67,6 +107,11 @@ function createFakeRenderer(options: {
         helpersVisible: scene.children
           .filter((c) => c instanceof THREE.GridHelper)
           .map((c) => c.visible),
+        background: scene.background,
+        clearAlpha,
+        pixelRatio,
+        viewport: [viewport.x, viewport.y, viewport.z, viewport.w],
+        scissorTest,
       });
     }),
     readRenderTargetPixels: vi.fn(
@@ -95,6 +140,9 @@ function createFakeRenderer(options: {
     disposedTargets,
     getCurrentTarget: () => currentTarget,
     getClearAlpha: () => clearAlpha,
+    getPixelRatio: () => pixelRatio,
+    getViewport: () => [viewport.x, viewport.y, viewport.z, viewport.w] as const,
+    getScissorTest: () => scissorTest,
   };
 }
 
@@ -143,6 +191,8 @@ describe('scene3d-capture (3C-04)', () => {
   it('produces identical authored framing and raster size across different dock widths, display scales, and camera projections', async () => {
     stubCanvas2DAndToBlob();
     const scene = new THREE.Scene();
+    const studioBg = new THREE.Color(0x18181b);
+    scene.background = studioBg;
     const grid = new THREE.GridHelper(10, 10);
     scene.add(grid);
 
@@ -154,8 +204,13 @@ describe('scene3d-capture (3C-04)', () => {
     const authoredSize = { width: 1080, height: 1920 }; // 9:16 portrait project
     const expectedAspect = 1080 / 1920;
 
-    for (const camera of [narrowCamera, wideCamera, orthoCamera]) {
-      const fake = createFakeRenderer();
+    for (const [index, camera] of [narrowCamera, wideCamera, orthoCamera].entries()) {
+      const initialPixelRatio = index === 0 ? 1 : index === 1 ? 2.5 : 1.5;
+      const fake = createFakeRenderer({
+        initialPixelRatio,
+        initialViewport: [4, 8, 320 + index * 200, 240],
+        initialScissorTest: true,
+      });
       const result = await captureAuthored3DFrame({
         renderer: fake.renderer,
         scene,
@@ -169,17 +224,26 @@ describe('scene3d-capture (3C-04)', () => {
       expect(result.height).toBe(1920);
       expect(result.aspect).toBeCloseTo(expectedAspect, 6);
 
-      // Offscreen render used exact authored aspect with grid hidden.
+      // Offscreen render used exact authored aspect, transparent matte, DPR=1, full target viewport, and hidden helpers.
       const offscreenPass = fake.renders[0]!;
       expect(offscreenPass.target).not.toBeNull();
       expect(offscreenPass.aspect).toBeCloseTo(expectedAspect, 6);
       expect(offscreenPass.helpersVisible).toEqual([false]);
+      expect(offscreenPass.background).toBeNull();
+      expect(offscreenPass.clearAlpha).toBe(0);
+      expect(offscreenPass.pixelRatio).toBe(1);
+      expect(offscreenPass.viewport).toEqual([0, 0, 1080, 1920]);
+      expect(offscreenPass.scissorTest).toBe(false);
 
-      // Live viewer restored immediately with original aspect, null render target, visible grid, and disposed RT.
+      // Live viewer restored immediately with original aspect, background, viewport, DPR, scissor, null RT, visible grid, and disposed RT.
       expect(fake.getCurrentTarget()).toBeNull();
       expect(fake.disposedTargets).toHaveLength(1);
       expect(grid.visible).toBe(true);
+      expect(scene.background).toBe(studioBg);
       expect(fake.getClearAlpha()).toBe(1);
+      expect(fake.getPixelRatio()).toBe(initialPixelRatio);
+      expect(fake.getViewport()).toEqual([4, 8, 320 + index * 200, 240]);
+      expect(fake.getScissorTest()).toBe(true);
     }
 
     // Verify original viewer camera projections were completely restored.
@@ -189,13 +253,20 @@ describe('scene3d-capture (3C-04)', () => {
     expect(orthoCamera.right).toBeCloseTo(1.5, 6);
   });
 
-  it('restores camera, viewport, render target, and helpers even when offscreen render throws', async () => {
+  it('restores camera, viewport, DPR, scissor, background, render target, and helpers even when offscreen render throws', async () => {
     stubCanvas2DAndToBlob();
     const scene = new THREE.Scene();
+    const studioBg = new THREE.Color(0x202024);
+    scene.background = studioBg;
     const grid = new THREE.GridHelper(10, 10);
     scene.add(grid);
     const camera = new THREE.PerspectiveCamera(50, 1.33, 0.1, 100);
-    const fake = createFakeRenderer({ throwOnRender: true });
+    const fake = createFakeRenderer({
+      throwOnRender: true,
+      initialPixelRatio: 2,
+      initialViewport: [0, 0, 640, 360],
+      initialScissorTest: true,
+    });
 
     await expect(
       captureAuthored3DFrame({
@@ -209,9 +280,13 @@ describe('scene3d-capture (3C-04)', () => {
 
     expect(camera.aspect).toBeCloseTo(1.33, 6);
     expect(grid.visible).toBe(true);
+    expect(scene.background).toBe(studioBg);
     expect(fake.getCurrentTarget()).toBeNull();
     expect(fake.disposedTargets).toHaveLength(1);
     expect(fake.getClearAlpha()).toBe(1);
+    expect(fake.getPixelRatio()).toBe(2);
+    expect(fake.getViewport()).toEqual([0, 0, 640, 360]);
+    expect(fake.getScissorTest()).toBe(true);
   });
 
   it('rejects stale completion when draft/project changes or WebGL context is lost mid-encode', async () => {

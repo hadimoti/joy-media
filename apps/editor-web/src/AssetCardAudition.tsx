@@ -7,7 +7,7 @@ import {
   type PointerEvent,
 } from 'react';
 import { LibraryWaveform, ProjectWaveform } from './LibraryWaveform.js';
-import { PauseIcon, PlayIcon } from './icons.js';
+import { AudioIcon, PauseIcon, PlayIcon } from './icons.js';
 import { libraryAudioAudition, type AuditionSource } from './library-audio-audition.js';
 import type { ProjectWaveformWitness } from './witnessed-waveform.js';
 
@@ -118,6 +118,7 @@ export function AssetCardAudition({
         type="button"
         className="asset-card-media asset-card-media--audio asset-card-audition-waveform"
         aria-label={addLabel ?? `Scrub ${name}`}
+        title={addLabel ?? `Scrub ${name}`}
         onKeyDown={addLabel ? undefined : onKeyDown}
         onClick={(event) => {
           if (suppressClick.current) {
@@ -186,8 +187,8 @@ export function AssetCardAudition({
             onDuration={handleMeasuredDuration}
           />
         ) : (
-          <span className="asset-card-placeholder" aria-hidden>
-            ♪
+          <span className="asset-card-placeholder" aria-hidden="true">
+            <AudioIcon />
           </span>
         )}
       </button>
@@ -195,6 +196,7 @@ export function AssetCardAudition({
         type="button"
         className="icon-button asset-card-audition-toggle"
         aria-label={`${active ? (state?.phase === 'loading' ? 'Cancel' : 'Pause') : 'Play'} ${name}`}
+        title={`${active ? (state?.phase === 'loading' ? 'Cancel' : 'Pause') : 'Play'} ${name}`}
         aria-keyshortcuts="Space Escape"
         onKeyDown={onKeyDown}
         onClick={() => libraryAudioAudition.toggle(source)}

@@ -101,7 +101,20 @@ function editorChunk(id: string): string | undefined {
   // is fetched as one independently cacheable panel bundle instead of pushing
   // the entry chunk over the release budget whenever a panel grows.
   // Joy Code grew past the shared budget on its own (T-B06, T-B07, T-C05), so it has its own chunk.
-  if (moduleId.includes('/apps/editor-web/src/joy-agent/ui/')) return 'joy-agent-ui';
+  if (moduleId.endsWith('/apps/editor-web/src/workspace-layout-migration.ts')) {
+    return 'joy-workspace-migration';
+  }
+  if (
+    moduleId.includes('/apps/editor-web/src/joy-agent/ui/') ||
+    moduleId.endsWith('/apps/editor-web/src/joy-agent/public-parts-view.tsx') ||
+    moduleId.endsWith('/apps/editor-web/src/joy-agent/session-history-store.ts') ||
+    moduleId.endsWith('/apps/editor-web/src/joy-agent/attachment-intake.ts')
+  ) {
+    return 'joy-agent-ui';
+  }
+  if (/\/apps\/editor-web\/src\/joy-agent\/(look-|living-look-)/.test(moduleId)) {
+    return 'joy-agent-looks';
+  }
   if (moduleId.includes('/apps/editor-web/src/AgentPanel')) return 'joy-panels-agent';
   if (moduleId.includes('/apps/editor-web/src/WorkflowsPanel')) return 'joy-panels-workflows';
   if (
