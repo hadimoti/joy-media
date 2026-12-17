@@ -232,6 +232,12 @@ function asNonEmptyString(value: unknown): string | undefined {
   return typeof value === 'string' && value.trim().length > 0 ? value.trim() : undefined;
 }
 
+function asNonEmptyId(value: unknown): string | undefined {
+  if (typeof value === 'string' && value.trim().length > 0) return value.trim();
+  if (typeof value === 'number' && Number.isFinite(value)) return String(value);
+  return undefined;
+}
+
 function sanitizePublicText(raw: string, maxLen = 180): string {
   const cleaned = raw
     .replaceAll(/\bBearer\s+[A-Za-z0-9._~+/=-]+/giu, 'Bearer [redacted]')
@@ -550,20 +556,45 @@ function extractIdentitySummary(
   const ws = tryParse(workspacesRaw);
   const cred = tryParse(creditsRaw);
 
+  const whoTeam = isRecord(who?.team)
+    ? who.team
+    : Array.isArray(who?.teams) && isRecord(who.teams[0])
+      ? who.teams[0]
+      : undefined;
+  const whoUser = isRecord(who?.user) ? who.user : undefined;
+  const whoAccount = isRecord(who?.account) ? who.account : undefined;
+  const whoData = isRecord(who?.data) ? who.data : undefined;
+  const credData = isRecord(cred?.data) ? cred.data : undefined;
+
   const emailMatch = `${whoamiRaw}\n${workspacesRaw}`.match(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/u);
+  const textIdMatch = `${whoamiRaw}\n${workspacesRaw}`.match(
+    /(?:"(?:user_?id|team_?id|workspace_?id|account_?id|id)"\s*:\s*"?([A-Za-z0-9_-]{4,})"?|\b(?:user|team|workspace|account)[\s._-]+id\s*[:=]\s*([A-Za-z0-9_-]{4,}))/iu,
+  );
+  const extractedTextId = textIdMatch?.[1] ?? textIdMatch?.[2];
   const subject =
-    asNonEmptyString(who?.id) ??
-    asNonEmptyString(who?.user_id) ??
-    asNonEmptyString(who?.userId) ??
+    asNonEmptyId(who?.id) ??
+    asNonEmptyId(who?.user_id) ??
+    asNonEmptyId(who?.userId) ??
+    asNonEmptyId(whoUser?.id) ??
+    asNonEmptyId(whoUser?.userId) ??
+    asNonEmptyId(whoAccount?.id) ??
+    asNonEmptyId(whoData?.userId) ??
+    asNonEmptyId(whoData?.id) ??
+    asNonEmptyId(cred?.userId) ??
+    asNonEmptyId(cred?.user_id) ??
+    asNonEmptyId(credData?.userId) ??
+    asNonEmptyId(whoTeam?.id) ??
     asNonEmptyString(who?.email) ??
     asNonEmptyString(who?.username) ??
     emailMatch?.[0] ??
+    extractedTextId ??
     `${providerId}-personal-user`;
 
   const workspaceName =
     asNonEmptyString(who?.workspace_name) ??
     asNonEmptyString(who?.workspaceName) ??
     asNonEmptyString(who?.team_name) ??
+    asNonEmptyString(whoTeam?.name) ??
     asNonEmptyString(who?.name) ??
     asNonEmptyString(who?.username) ??
     asNonEmptyString(ws?.name) ??
@@ -571,19 +602,22 @@ function extractIdentitySummary(
     `${PERSONAL_MCP_PROVIDERS[providerId].displayName} Personal`;
 
   const workspaceId =
-    asNonEmptyString(who?.workspace_id) ??
-    asNonEmptyString(who?.workspaceId) ??
-    asNonEmptyString(who?.team_id) ??
-    asNonEmptyString(ws?.id) ??
+    asNonEmptyId(who?.workspace_id) ??
+    asNonEmptyId(who?.workspaceId) ??
+    asNonEmptyId(who?.team_id) ??
+    asNonEmptyId(whoTeam?.id) ??
+    asNonEmptyId(ws?.id) ??
     subject;
 
   const combinedText = `${whoamiRaw}\n${workspacesRaw}\n${creditsRaw}`;
-  const isTeamOnly = /\bteam\s+workspace\b/iu.test(combinedText) && !/\bpersonal\b/iu.test(combinedText);
+  const isTeamOnly =
+    (whoTeam?.isPersonal === false) ||
+    (/\bteam\s+workspace\b/iu.test(combinedText) && !/\bpersonal\b/iu.test(combinedText));
   const creditNumberMatch =
-    creditsRaw.match(/(?:paid[_\s-]*credits?|credits?|balance|remaining)[^0-9]{0,20}([0-9]+(?:\.[0-9]+)?)/iu);
+    creditsRaw.match(/(?:paid[_\s-]*credits?|availableRemainCredits|available_remain_credits|credits?|balance|remaining)[^0-9]{0,20}([0-9]+(?:\.[0-9]+)?)/iu);
   const creditClass: 'personal-paid' | 'api-key' | 'ineligible' | 'unknown' = isTeamOnly
     ? 'ineligible'
-    : creditNumberMatch || cred !== undefined || /standard|pro|max|member|paid|credit/iu.test(combinedText)
+    : creditNumberMatch || cred !== undefined || /standard|pro|max|member|paid|credit|normal/iu.test(combinedText)
       ? 'personal-paid'
       : 'unknown';
 
@@ -1101,6 +1135,12 @@ export function createPersonalMcpService(deps: PersonalMcpServiceDeps) {
         a.accountRefId === accountRefId
           ? {
               ...a,
+              ...(discovered.identity.subject !== `${providerId}-personal-user`
+                ? { subject: discovered.identity.subject }
+                : {}),
+              ...(discovered.identity.workspaceId !== `${providerId}-personal-user`
+                ? { workspaceId: discovered.identity.workspaceId }
+                : {}),
               workspaceLabel: discovered.identity.workspaceLabel,
               creditClass: discovered.identity.creditClass,
               discoveredTools: discovered.tools.map((t) => t.name),
@@ -1339,36 +1379,74 @@ export function createPersonalMcpService(deps: PersonalMcpServiceDeps) {
       signal?: AbortSignal,
     ): Promise<AuthorizedDownloadOutcome> {
       const started = now();
-      let parsedUrl: URL;
-      try {
-        parsedUrl = new URL(rawUrl);
-      } catch {
-        return { ok: false, code: 'HOST_NOT_PINNED', message: 'Invalid result download URL.' };
-      }
-      if (parsedUrl.protocol !== 'https:') {
-        return { ok: false, code: 'HOST_NOT_PINNED', message: 'Download URL must use HTTPS.' };
-      }
-      const host = parsedUrl.hostname.toLowerCase();
-      const hostAllowed = allowedHostSuffixes.some(
-        (suffix) => host === suffix || host.endsWith(`.${suffix}`),
-      );
-      if (!hostAllowed) {
-        return {
-          ok: false,
-          code: 'HOST_NOT_PINNED',
-          message: `Download host '${host}' is not in the provider's pinned download host list.`,
-        };
+      const validatePinnedHttpsUrl = (
+        candidate: string,
+      ): { readonly ok: true; readonly url: URL; readonly host: string } | { readonly ok: false; readonly message: string } => {
+        let parsed: URL;
+        try {
+          parsed = new URL(candidate);
+        } catch {
+          return { ok: false, message: 'Invalid result download URL.' };
+        }
+        if (parsed.protocol !== 'https:') {
+          return { ok: false, message: 'Download URL must use HTTPS.' };
+        }
+        const candidateHost = parsed.hostname.toLowerCase();
+        const allowed = allowedHostSuffixes.some(
+          (suffix) => candidateHost === suffix || candidateHost.endsWith(`.${suffix}`),
+        );
+        if (!allowed) {
+          return {
+            ok: false,
+            message: `Download host '${candidateHost}' is not in the provider's pinned download host list.`,
+          };
+        }
+        return { ok: true, url: parsed, host: candidateHost };
+      };
+
+      const initialCheck = validatePinnedHttpsUrl(rawUrl);
+      if (!initialCheck.ok) {
+        return { ok: false, code: 'HOST_NOT_PINNED', message: initialCheck.message };
       }
 
+      let currentUrl = initialCheck.url;
+      let host = initialCheck.host;
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), Math.max(1_000, timeoutMs));
       const onExternalAbort = () => controller.abort();
       signal?.addEventListener('abort', onExternalAbort, { once: true });
       try {
-        const res = await fetchFn(parsedUrl.toString(), {
-          method: 'GET',
-          signal: controller.signal,
-        });
+        const MAX_REDIRECTS = 3;
+        let res: Response | undefined;
+        for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
+          res = await fetchFn(currentUrl.toString(), {
+            method: 'GET',
+            redirect: 'manual',
+            signal: controller.signal,
+          });
+          if (res.status >= 300 && res.status < 400) {
+            const location = res.headers.get('location');
+            if (!location || hop === MAX_REDIRECTS) {
+              return {
+                ok: false,
+                code: 'HOST_NOT_PINNED',
+                message: 'Download redirect limit exceeded or missing redirect target.',
+              };
+            }
+            const resolvedNext = new URL(location, currentUrl).toString();
+            const nextCheck = validatePinnedHttpsUrl(resolvedNext);
+            if (!nextCheck.ok) {
+              return { ok: false, code: 'HOST_NOT_PINNED', message: nextCheck.message };
+            }
+            currentUrl = nextCheck.url;
+            host = nextCheck.host;
+            continue;
+          }
+          break;
+        }
+        if (!res) {
+          return { ok: false, code: 'DOWNLOAD_FAILED', message: 'No response received during download.' };
+        }
         if (res.status === 403 || res.status === 404 || res.status === 410) {
           return {
             ok: false,

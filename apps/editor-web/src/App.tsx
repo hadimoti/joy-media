@@ -16480,6 +16480,7 @@ function EditorWorkspace({
                   open={unifiedSettingsEntry !== null}
                   entry={unifiedSettingsEntry}
                   returnFocusTo={unifiedSettingsReturnFocusRef.current}
+                  projectId={projectId}
                   policy={agentPolicy}
                   onPolicyCommit={setAgentPolicy}
                   workhorseSlot={unifiedWorkhorseSlot}
@@ -16492,6 +16493,16 @@ function EditorWorkspace({
                     setUnifiedSettingsEntry(null);
                     if (focus) setAssetLibrarySettingsFocus(focus);
                     setAssetLibrarySettingsOpen(true);
+                  }}
+                  onRevealLibraryAsset={(assetId) => {
+                    setUnifiedSettingsEntry(null);
+                    notifyAssetLibraryChanged();
+                    showToast(`Generated asset ${assetId} saved in Media Library.`, 'info');
+                  }}
+                  onPlaceOnTimeline={(assetId) => {
+                    setUnifiedSettingsEntry(null);
+                    notifyAssetLibraryChanged();
+                    showToast(`Generated asset ${assetId} is ready in Media Library to place on the timeline (Undoable).`, 'info');
                   }}
                   onClose={() => setUnifiedSettingsEntry(null)}
                 />

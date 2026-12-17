@@ -1171,4 +1171,142 @@ describe('KlingPersonalAdapter (PA-K-01 / PA-K-02 / PA-K-03)', () => {
       }),
     ).toMatchObject({ status: 'failed', code: 'SCHEMA_DRIFT', retryable: false });
   });
+
+  it('supports real Kling MCP 1.3.6 who_am_i.availableModels + NORMAL availableRemainCredits + QUEUING flow', async () => {
+    const liveTools: readonly DiscoveredMcpTool[] = [
+      { name: 'who_am_i', description: 'User & availableModels' },
+      { name: 'query_membership_and_credits', description: 'Credits' },
+      {
+        name: 'text_to_image',
+        description: 'Generate image',
+        inputSchema: { type: 'object', properties: { model: { type: 'string' }, arguments: { type: 'array' } } },
+      },
+      {
+        name: 'text_to_video',
+        description: 'Generate video',
+        inputSchema: { type: 'object', properties: { model: { type: 'string' }, arguments: { type: 'array' } } },
+      },
+      {
+        name: 'query_tasks',
+        description: 'Query tasks',
+        inputSchema: { type: 'object', properties: { generationId: { type: 'string' } } },
+      },
+    ];
+    const { service } = makeMockMcpService({
+      tools: liveTools,
+      onInvoke(toolName) {
+        if (toolName === 'who_am_i') {
+          return {
+            ok: true,
+            isError: false,
+            text: '',
+            parsed: {
+              user: { userId: 86521925 },
+              mcpVersion: '1.3.6',
+              availableModels: {
+                text_to_image: {
+                  defaultModel: 'kling-image-v4_0',
+                  models: [
+                    {
+                      model: 'kling-image-v4_0',
+                      alias: 'Kling Image 4.0',
+                      arguments: [{ name: 'aspect_ratio', allowedValues: ['16:9', '1:1'] }],
+                    },
+                  ],
+                },
+                text_to_video: {
+                  defaultModel: 'kling-video-v4_5_preview',
+                  models: [
+                    {
+                      model: 'kling-video-v4_5_preview',
+                      alias: 'Kling Video 4.5 Preview',
+                      arguments: [{ name: 'duration', allowedValues: ['5', '10'] }],
+                    },
+                  ],
+                },
+              },
+            },
+          };
+        }
+        if (toolName === 'query_membership_and_credits') {
+          return {
+            ok: true,
+            isError: false,
+            text: '',
+            parsed: {
+              userId: 86521925,
+              membershipType: 'NORMAL',
+              membershipTypeDescription: 'NORMAL',
+              availableRemainCredits: 66,
+            },
+          };
+        }
+        if (toolName === 'text_to_image') {
+          return {
+            ok: true,
+            isError: false,
+            text: '',
+            parsed: { generationId: 'gen_live_123456', status: 'QUEUING', model: 'kling-image-v4_0', creditsConsumed: 4 },
+          };
+        }
+        if (toolName === 'query_tasks') {
+          return {
+            ok: true,
+            isError: false,
+            text: '',
+            parsed: {
+              generationId: 'gen_live_123456',
+              status: 'COMPLETED',
+              works: [{ status: 'COMPLETED', contentType: 'image', url: 'https://s15-kling.klingai.com/out.png?sig=abc' }],
+            },
+          };
+        }
+        return { ok: true, isError: false, text: '{}', parsed: {} };
+      },
+    });
+
+    const adapter = createKlingPersonalAdapter({ mcpService: service, now: () => 1_700_000_000_000 });
+    const disc = await adapter.discover({ accountRefId: 'pa_kling_testacct01', connectionGeneration: 1 });
+    expect(disc.status).toBe('succeeded');
+    if (disc.status !== 'succeeded') return;
+    expect(disc.data.eligibleBalanceKnown).toBe(true);
+    expect(disc.data.eligibleBalanceUnits).toBe(66);
+    expect(disc.data.models.map((m) => m.modelId)).toEqual(['kling-image-v4_0', 'kling-video-v4_5_preview']);
+
+    const quote = await adapter.quote({
+      accountRefId: 'pa_kling_testacct01',
+      connectionGeneration: 1,
+      mediaKind: 'image',
+      modelId: 'kling-image-v4_0',
+      prompt: 'Obsidian studio cube',
+    });
+    expect(quote.status).toBe('succeeded');
+    if (quote.status !== 'succeeded' || !quote.data.known) return;
+    expect(quote.data.estimatedCredits).toBe(4);
+
+    const sub = await adapter.submit({
+      durableJobId: 'job-kl-live-1',
+      approvalDigest: 'd'.repeat(64),
+      accountRefId: 'pa_kling_testacct01',
+      connectionGeneration: 1,
+      mediaKind: 'image',
+      modelId: 'kling-image-v4_0',
+      prompt: 'Obsidian studio cube',
+      quoteId: quote.data.quoteId,
+    });
+    expect(sub.status).toBe('succeeded');
+    if (sub.status !== 'succeeded') return;
+    expect(sub.data.providerTaskRef).toBe('gen_live_123456');
+
+    const poll = await adapter.poll({
+      durableJobId: 'job-kl-live-1',
+      accountRefId: 'pa_kling_testacct01',
+      connectionGeneration: 1,
+      providerTaskRef: 'gen_live_123456',
+    });
+    expect(poll.status).toBe('succeeded');
+    if (poll.status !== 'succeeded') return;
+    expect(poll.data.remoteState).toBe('succeeded');
+    expect(poll.data.resultRefs?.length).toBe(1);
+  });
 });

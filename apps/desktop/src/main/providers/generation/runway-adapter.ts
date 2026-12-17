@@ -70,6 +70,20 @@ function asNonEmptyString(v: unknown): string | undefined {
   return typeof v === 'string' && v.trim().length > 0 ? v.trim() : undefined;
 }
 
+function sanitizeSafeText(raw: string, maxLen = 200): string {
+  const cleaned = raw
+    .replaceAll(/\bBearer\s+[A-Za-z0-9._~+/=-]+/giu, 'Bearer [redacted]')
+    .replaceAll(/\b(?:eyJ[A-Za-z0-9_-]+\.){2}[A-Za-z0-9_-]+\b/gu, '[redacted-jwt]')
+    .replaceAll(
+      /\b(?:access_token|refresh_token|authorization|token|api_key|apikey|secret|sig|signature|x-amz-signature|ossaccesskeyid)\s*[=:]\s*[^\s&"',;)}\]]+/giu,
+      '[redacted-secret]',
+    )
+    .replaceAll(/https?:\/\/[^\s"'<>)\]]+/giu, '[redacted-url]')
+    .replaceAll(/\s+/gu, ' ')
+    .trim();
+  return cleaned.length > maxLen ? `${cleaned.slice(0, maxLen - 1)}…` : cleaned;
+}
+
 function parseNumber(v: unknown): number | undefined {
   if (typeof v === 'number' && Number.isFinite(v)) return v;
   if (typeof v === 'string') {
@@ -484,15 +498,16 @@ export function createRunwayPersonalAdapter(deps: RunwayAdapterDeps): PersonalMc
           : { status: 'refused', code: estRes.code, message: estRes.message };
       }
       if (estRes.isError) {
+        const safeText = sanitizeSafeText(estRes.text);
         const cls = classifyErrorText(estRes.text);
-        if (cls.refused) return { status: 'refused', code: cls.refused, message: estRes.text };
+        if (cls.refused) return { status: 'refused', code: cls.refused, message: safeText };
         return {
           status: 'succeeded',
           data: {
             known: false,
             accountRefId: request.accountRefId,
             connectionGeneration: request.connectionGeneration,
-            reason: estRes.text || 'Unable to obtain Runway credit estimate.',
+            reason: safeText || 'Unable to obtain Runway credit estimate.',
             blocksCharge: true,
           },
         };
@@ -628,10 +643,11 @@ export function createRunwayPersonalAdapter(deps: RunwayAdapterDeps): PersonalMc
       }
 
       if (call.isError) {
+        const safeText = sanitizeSafeText(call.text);
         const cls = classifyErrorText(call.text);
-        if (cls.refused) return { status: 'refused', code: cls.refused, message: call.text };
-        if (cls.failed) return { status: 'failed', code: cls.failed, message: call.text, retryable: false };
-        return { status: 'failed', code: 'RESPONSE_INVALID', message: call.text, retryable: false };
+        if (cls.refused) return { status: 'refused', code: cls.refused, message: safeText };
+        if (cls.failed) return { status: 'failed', code: cls.failed, message: safeText, retryable: false };
+        return { status: 'failed', code: 'RESPONSE_INVALID', message: safeText, retryable: false };
       }
 
       const parsed = call.parsed;
@@ -708,10 +724,11 @@ export function createRunwayPersonalAdapter(deps: RunwayAdapterDeps): PersonalMc
         return { status: 'refused', code: call.code, message: call.message };
       }
       if (call.isError) {
+        const safeText = sanitizeSafeText(call.text);
         const cls = classifyErrorText(call.text);
-        if (cls.refused) return { status: 'refused', code: cls.refused, message: call.text };
-        if (cls.failed) return { status: 'failed', code: cls.failed, message: call.text, retryable: cls.failed === 'RATE_LIMITED' };
-        return { status: 'failed', code: 'RESPONSE_INVALID', message: call.text, retryable: false };
+        if (cls.refused) return { status: 'refused', code: cls.refused, message: safeText };
+        if (cls.failed) return { status: 'failed', code: cls.failed, message: safeText, retryable: cls.failed === 'RATE_LIMITED' };
+        return { status: 'failed', code: 'RESPONSE_INVALID', message: safeText, retryable: false };
       }
 
       const parsed = call.parsed;
@@ -763,10 +780,11 @@ export function createRunwayPersonalAdapter(deps: RunwayAdapterDeps): PersonalMc
         });
       }
 
-      const failureMsg =
+      const rawFailureMsg =
         remoteState === 'failed' && isRecord(parsed)
           ? asNonEmptyString(parsed.failure) ?? asNonEmptyString(parsed.error) ?? asNonEmptyString(parsed.failureCode)
           : undefined;
+      const failureMsg = rawFailureMsg ? sanitizeSafeText(rawFailureMsg) : undefined;
 
       const snapshot: PersonalMcpPollResult = {
         durableJobId: request.durableJobId,

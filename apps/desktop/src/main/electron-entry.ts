@@ -457,6 +457,28 @@ if (invalidManagedProfile) {
     },
     defaultLibraryRoot: () =>
       localDatabase.getAssetLibraryDirectory() ?? join(app.getPath('userData'), 'generated'),
+    registerImportedAsset: async (input) => {
+      const libraryAssetId = `pa_lib_${input.providerId}_${input.sha256.slice(0, 16)}`;
+      const sizeBytes = existsSync(input.filePath) ? statSync(input.filePath).size : 0;
+      localDatabase.localAssets.registerStored(
+        {
+          id: libraryAssetId,
+          kind: input.mediaKind,
+          displayName: path.basename(input.filePath),
+          sha256: input.sha256,
+          bytes: sizeBytes,
+          descriptor: {
+            source: 'personal-ai-generation',
+            providerId: input.providerId,
+            modelId: input.modelId,
+            durableJobId: input.durableJobId,
+            rootDir: input.rootDir,
+          },
+        },
+        input.filePath,
+      );
+      return { libraryAssetId };
+    },
   });
   // The provider calls in progress. A reload of the page ends them, since nothing will read their replies.
   const agentRequests = new AgentRequestRegistry();
@@ -1059,11 +1081,26 @@ if (invalidManagedProfile) {
         },
       });
     }
+    const isPersonalProviderChannel =
+      typeof request?.channel === 'string' &&
+      (request.channel.startsWith('desktop.personal-providers.') ||
+        request.channel.startsWith('desktop.personal-generation.'));
+    if (
+      isPersonalProviderChannel &&
+      (shuttingDown ||
+        senderOrigin === undefined ||
+        senderOrigin !== request.origin ||
+        !isAllowedEditorOrigin(senderOrigin, !isDev) ||
+        !isProfileSettingsMainFrame(event, mainWindow))
+    ) {
+      return { ok: false, error: 'Blocked IPC request' };
+    }
     const packagedScopedChannel =
       packageImportChannel ||
       pickerChannel ||
       (!isDev && nativeExportSave) ||
       (!isDev && agentCapability) ||
+      (!isDev && isPersonalProviderChannel) ||
       savedOriginalChannel ||
       folderSpeech ||
       request?.channel === 'desktop.media.project.folder.prores-preview' ||

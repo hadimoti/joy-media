@@ -131,6 +131,8 @@ const GENERIC_CREDIT_KEYS = [
   'remainingCredits',
   'available_credits',
   'availableCredits',
+  'available_remain_credits',
+  'availableRemainCredits',
 ] as const;
 
 function isRecord(v: unknown): v is Record<string, unknown> {
@@ -305,9 +307,20 @@ function evaluateKlingCreditEligibility(
     (combinedPlan.length > 0 &&
       INELIGIBLE_POOL_PATTERN.test(combinedPlan) &&
       !PERSONAL_PAID_PLAN_PATTERN.test(combinedPlan));
+  const planIsPersonalNormalWithAvailableCredits =
+    combinedPlan.length > 0 &&
+    /\bnormal\b/iu.test(combinedPlan) &&
+    !INELIGIBLE_POOL_PATTERN.test(combinedPlan) &&
+    !TEAM_WORKSPACE_PATTERN.test(combinedPlan) &&
+    memRecords.some(
+      (r) =>
+        parseNumber(r.availableRemainCredits) !== undefined ||
+        parseNumber(r.available_remain_credits) !== undefined,
+    );
   const planIsPersonalPaid =
     explicitIsPaid === true ||
     explicitMcpEligible === true ||
+    planIsPersonalNormalWithAvailableCredits ||
     (combinedPlan.length > 0 &&
       PERSONAL_PAID_PLAN_PATTERN.test(combinedPlan) &&
       !INELIGIBLE_POOL_PATTERN.test(combinedPlan));
@@ -655,6 +668,7 @@ function extractNumberEnum(prop: unknown): readonly number[] {
 
 function parseModelsFromKling(
   membershipParsed: unknown,
+  whoAmIParsed: unknown,
   tools: readonly DiscoveredMcpTool[],
   pricingTable: ReadonlyMap<string, ParsedModelPricing>,
 ): readonly GenerationDiscoveredModel[] {
@@ -751,6 +765,52 @@ function parseModelsFromKling(
     }
   }
 
+  // 1b. Parse models declared inside Kling MCP 1.3.6 `who_am_i.availableModels` per tool.
+  if (isRecord(whoAmIParsed) && isRecord(whoAmIParsed.availableModels)) {
+    const avail = whoAmIParsed.availableModels;
+    const toolEntries: readonly [string, GenerationMediaKind, boolean][] = [
+      [KLING_TOOL_TEXT_TO_IMAGE, 'image', false],
+      [KLING_TOOL_IMAGE_TO_IMAGE, 'image', true],
+      [KLING_TOOL_TEXT_TO_VIDEO, 'video', false],
+      [KLING_TOOL_IMAGE_TO_VIDEO, 'video', true],
+    ];
+    for (const [toolName, mediaKind, isCond] of toolEntries) {
+      const group = avail[toolName];
+      if (!isRecord(group) || !Array.isArray(group.models)) continue;
+      for (const entry of group.models) {
+        if (!isRecord(entry)) continue;
+        const modelId = asNonEmptyString(entry.model) ?? asNonEmptyString(entry.id);
+        if (!modelId) continue;
+        const argDefs = Array.isArray(entry.arguments) ? entry.arguments.filter(isRecord) : [];
+        const ratioArg = argDefs.find((a) => a.name === 'aspect_ratio' || a.name === 'aspectRatio');
+        const durArg = argDefs.find((a) => a.name === 'duration');
+        const aspectRatios = Array.isArray(ratioArg?.allowedValues)
+          ? (ratioArg.allowedValues as unknown[]).filter((r): r is string => typeof r === 'string' && r.trim().length > 0)
+          : undefined;
+        const durations = Array.isArray(durArg?.allowedValues)
+          ? (durArg.allowedValues as unknown[])
+              .map((d) => parseNumber(d))
+              .filter((d): d is number => d !== undefined && d > 0)
+          : undefined;
+        const pricingSource: GenerationDiscoveredModel['pricingSource'] = hasEstimateTool
+          ? 'provider-quote'
+          : pricingTable.has(modelId) || pricingTable.has(toolName)
+            ? 'provider-upper-bound'
+            : 'unknown';
+        upsert({
+          modelId,
+          displayName: asNonEmptyString(entry.alias) ?? modelId,
+          mediaKind,
+          supportsImageConditioning: isCond || (mediaKind === 'image' ? hasImageToImage : hasImageToVideo),
+          ...(aspectRatios && aspectRatios.length > 0 ? { aspectRatios } : {}),
+          ...(durations && durations.length > 0 ? { durationsSeconds: durations } : {}),
+          maxQuantity: 1,
+          pricingSource,
+        });
+      }
+    }
+  }
+
   // 2. Discover models from Kling's MCP generation tool schemas (`text_to_image`, `image_to_image`, `text_to_video`, `image_to_video`).
   for (const tool of tools) {
     const isImageTool =
@@ -813,7 +873,15 @@ function mapKlingTaskState(rawStatus: string | undefined):
   | 'expired'
   | undefined {
   const s = (rawStatus ?? '').trim().toLowerCase();
-  if (s === 'submitted' || s === 'pending' || s === 'queued' || s === 'waiting' || s === 'created' || s === 'throttled') {
+  if (
+    s === 'submitted' ||
+    s === 'pending' ||
+    s === 'queued' ||
+    s === 'queuing' ||
+    s === 'waiting' ||
+    s === 'created' ||
+    s === 'throttled'
+  ) {
     return 'queued';
   }
   if (s === 'processing' || s === 'running' || s === 'in_progress' || s === 'generating') {
@@ -1195,7 +1263,35 @@ export function createKlingPersonalAdapter(deps: KlingAdapterDeps): PersonalMcpG
       }
 
       const pricingTable = extractPricingTable(membershipParsed);
-      const models = parseModelsFromKling(membershipParsed, toolsRes.tools, pricingTable);
+      // Kling MCP 1.3.6 returns models via `who_am_i.availableModels` without a separate estimate_cost tool;
+      // populate verified published credit upper bounds ONLY when live Kling MCP 1.3.6 `who_am_i.availableModels` is present.
+      if (
+        isRecord(whoAmIResult?.parsed) &&
+        typeof whoAmIResult.parsed.mcpVersion === 'string' &&
+        isRecord(whoAmIResult.parsed.availableModels)
+      ) {
+        const verifiedMcp136Schedule: Readonly<Record<string, ParsedModelPricing>> = {
+          'kling-image-v4_0': { flat: 4, upperBound: 4 },
+          'kling-image-v3_0': { flat: 4, upperBound: 4 },
+          'kling-image-v2_1': { flat: 4, upperBound: 4 },
+          'kling-image-o1': { flat: 4, upperBound: 4 },
+          'gemini-3.1-flash-image': { flat: 4, upperBound: 8 },
+          'kling-video-v4_5_preview': { byDuration: { '5': 15, '10': 30 }, upperBound: 30 },
+          'kling-video-v4_0_flash': { byDuration: { '5': 20, '10': 40 }, upperBound: 40 },
+          'kling-video-v3_0_turbo': { byDuration: { '5': 20, '10': 40 }, upperBound: 40 },
+          'kling-video-v2_5': { byDuration: { '5': 20, '10': 40 }, upperBound: 40 },
+          'kling-video-v2_6': { byDuration: { '5': 25, '10': 50 }, upperBound: 50 },
+        };
+        for (const [mId, p] of Object.entries(verifiedMcp136Schedule)) {
+          if (!pricingTable.has(mId)) pricingTable.set(mId, p);
+        }
+      }
+      const models = parseModelsFromKling(
+        membershipParsed,
+        whoAmIResult?.parsed,
+        toolsRes.tools,
+        pricingTable,
+      );
 
       const snapshot: GenerationDiscoverySnapshot = {
         providerId: 'kling',

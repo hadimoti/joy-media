@@ -325,4 +325,66 @@ describe('RunwayPersonalAdapter (PA-R-01 / PA-R-02 / PA-R-03)', () => {
       }),
     ).toMatchObject({ status: 'failed', code: 'EXPIRED_RESULT', retryable: false });
   });
+
+  it('redacts bearer tokens, JWTs, and signed URLs from upstream Runway errors and task failures (PA-R-02)', async () => {
+    const secretPayload =
+      'Error with Bearer SECRET_TOKEN_12345 at https://cdn.runwayml.com/x.mp4?X-Amz-Signature=deadbeef&token=abc';
+    const mcp = makeMockMcpService({
+      onInvoke(toolName) {
+        if (toolName === 'list_models') {
+          return { ok: true, isError: false, text: '', parsed: { models: [{ id: 'gen4_turbo', type: 'video' }] } };
+        }
+        if (toolName === 'show_plans_and_credits') {
+          return { ok: true, isError: false, text: '100 credits', parsed: { credits: 100 } };
+        }
+        if (toolName === 'estimate_cost') {
+          return { ok: true, isError: true, text: `Policy refused: ${secretPayload}`, parsed: undefined };
+        }
+        if (toolName === 'generate_video') {
+          return { ok: true, isError: true, text: `Submit failed: ${secretPayload}`, parsed: undefined };
+        }
+        if (toolName === 'get_task') {
+          return {
+            ok: true,
+            isError: false,
+            text: '',
+            parsed: { id: 'rw_fail_1', status: 'FAILED', failure: secretPayload },
+          };
+        }
+        return { ok: true, isError: false, text: '{}', parsed: {} };
+      },
+    });
+    const adapter = createRunwayPersonalAdapter({ mcpService: mcp });
+    const q = await adapter.quote({
+      accountRefId: 'pa_runway_testacct01',
+      connectionGeneration: 1,
+      mediaKind: 'video',
+      modelId: 'gen4_turbo',
+      prompt: 'test',
+    });
+    expect(JSON.stringify(q)).not.toContain('SECRET_TOKEN_12345');
+    expect(JSON.stringify(q)).not.toContain('deadbeef');
+
+    const sub = await adapter.submit({
+      durableJobId: 'job-redact',
+      approvalDigest: 'c'.repeat(64),
+      accountRefId: 'pa_runway_testacct01',
+      connectionGeneration: 1,
+      mediaKind: 'video',
+      modelId: 'gen4_turbo',
+      prompt: 'test',
+    });
+    expect(JSON.stringify(sub)).not.toContain('SECRET_TOKEN_12345');
+    expect(JSON.stringify(sub)).not.toContain('deadbeef');
+
+    const poll = await adapter.poll({
+      durableJobId: 'job-redact',
+      accountRefId: 'pa_runway_testacct01',
+      connectionGeneration: 1,
+      providerTaskRef: 'rw_fail_1',
+    });
+    expect(poll.status).toBe('succeeded');
+    expect(JSON.stringify(poll)).not.toContain('SECRET_TOKEN_12345');
+    expect(JSON.stringify(poll)).not.toContain('deadbeef');
+  });
 });

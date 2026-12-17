@@ -72,6 +72,9 @@ export interface UnifiedSettingsDialogProps {
   readonly onRunDiagnostic?: (diagnosticId: string) => void;
   readonly onOpenProviderVault?: () => void;
   readonly onOpenLibraryStorage?: (focusSection?: 'folders' | 'stock') => void;
+  readonly projectId?: string | undefined;
+  readonly onRevealLibraryAsset?: ((libraryAssetId: string) => void) | undefined;
+  readonly onPlaceOnTimeline?: ((libraryAssetId: string) => void) | undefined;
   readonly onClose: () => void;
 }
 
@@ -126,6 +129,9 @@ export function UnifiedSettingsDialog({
   onRunDiagnostic,
   onOpenProviderVault,
   onOpenLibraryStorage,
+  projectId,
+  onRevealLibraryAsset,
+  onPlaceOnTimeline,
   onClose,
 }: UnifiedSettingsDialogProps) {
   const resolvedRoute = useMemo(
@@ -601,8 +607,11 @@ export function UnifiedSettingsDialog({
                   {livePersonalProviders !== null &&
                     livePersonalProviders.some((p) => p.status === 'connected') && (
                       <PersonalGenerationStudio
-                        projectId="active-editor-project"
+                        projectId={projectId ?? 'active-editor-project'}
+                        approvedRootId={libraryDirectory}
                         providers={livePersonalProviders}
+                        onRevealLibraryAsset={onRevealLibraryAsset}
+                        onPlaceOnTimeline={onPlaceOnTimeline}
                       />
                     )}
                 </div>

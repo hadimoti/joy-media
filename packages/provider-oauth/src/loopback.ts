@@ -57,7 +57,7 @@ const SIGN_IN_PAGE_CSS = [
   'h1{margin:4px 0 0;font-size:20px;font-weight:600;color:#f4f4f6;letter-spacing:-0.01em}',
   'p.note{margin:0;font-size:13px;line-height:1.5;color:#a1a1aa;max-width:320px}',
   '.meta{margin-top:6px;padding:6px 12px;border-radius:999px;background:#101012;border:1px solid rgba(255,255,255,0.08);',
-  'font-size:11px;color:#8c8c96;letter-spacing:0.01em}',
+  'font-size:12px;color:#8c8c96;letter-spacing:0.01em}',
 ].join('');
 
 const SUCCESS_ICON =
