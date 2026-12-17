@@ -34,6 +34,7 @@ export const JOY_AGENT_HOST_TOOL_NAMES = [
   'look_detach',
   'stock_search',
   'stock_import',
+  'update_plan_steps',
 ] as const;
 
 export type JoyAgentHostToolName = (typeof JOY_AGENT_HOST_TOOL_NAMES)[number];

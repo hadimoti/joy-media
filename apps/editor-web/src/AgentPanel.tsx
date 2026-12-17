@@ -428,6 +428,7 @@ import { isAcceptedProjectMediaKind } from './joy-agent/attachment-intake.js';
 import {
   InlinePublicAssistantTurn,
   shouldAutoScrollConversation,
+  type PublicTaskStepItem,
   type PublicToolPartItem,
 } from './joy-agent/public-parts-view.js';
 import type {
@@ -494,6 +495,7 @@ type ComposerCapability = 'edit' | 'creative-brief' | 'recipes' | 'looks';
 
 const LEGACY_JOY_AGENT_TOOL_NAMES = Object.freeze([
   'read_project_context',
+  'update_plan_steps',
   'validate_proposal',
 ] as const satisfies readonly JoyAgentHostToolName[]);
 
@@ -1338,6 +1340,7 @@ export function AgentPanel({
     Readonly<Record<string, boolean>>
   >({});
   const [liveToolParts, setLiveToolParts] = useState<readonly PublicToolPartItem[]>([]);
+  const [livePlanSteps, setLivePlanSteps] = useState<readonly PublicTaskStepItem[]>([]);
   const [liveElapsedSeconds, setLiveElapsedSeconds] = useState(0);
   const isNearBottomRef = useRef(true);
   const updateGenerationPartEvent = useEffectEvent(updateGenerationPart);
@@ -5524,6 +5527,10 @@ export function AgentPanel({
             qcAdapter,
             generationRpcAdapter,
             stockAdapter,
+            (steps) => {
+              if (activeModelRunIdRef.current !== runId) return;
+              setLivePlanSteps(steps);
+            },
           );
           const host =
             !structured && generationRpcAdapter === undefined && stockAdapter === undefined
@@ -5534,6 +5541,7 @@ export function AgentPanel({
                     getRevision: () => latestSessionRef.current.historyCursorSequence,
                     isRunCurrent: () => activeModelRunIdRef.current === runId,
                     onToolSettled: (entry) => {
+                      if (entry.methodName === 'update_plan_steps') return;
                       setLiveToolParts((prev) => [
                         ...prev.slice(-31),
                         {
@@ -5601,6 +5609,7 @@ export function AgentPanel({
           }
           const runScope = currentGenerationScope();
           setLiveToolParts([]);
+          setLivePlanSteps([]);
           if (mode === 'tool-loop') {
             publicRun = createJoyCodePublicRun({
               projectId: runScope.projectId,
@@ -8138,6 +8147,7 @@ export function AgentPanel({
 
   useEffect(() => {
     setLiveToolParts([]);
+    setLivePlanSteps([]);
     setLivePublicPartsExpanded({});
     setLastAttachmentDelivery(undefined);
     setActiveSlashIndex(0);
@@ -9413,7 +9423,8 @@ export function AgentPanel({
               const showLiveTurn =
                 activityStatus !== undefined ||
                 livePreviewText !== undefined ||
-                liveToolParts.length > 0;
+                liveToolParts.length > 0 ||
+                livePlanSteps.length >= 2;
               const showStationaryPause = effectiveContextualPause !== undefined;
               if (!showLiveTurn && !showStationaryPause) return null;
               const activeToolLabel =
@@ -9457,6 +9468,7 @@ export function AgentPanel({
                         role: 'assistant',
                         isLive: isProcessing,
                         workingElapsedSeconds: liveElapsedSeconds,
+                        ...(livePlanSteps.length >= 2 ? { steps: livePlanSteps } : {}),
                         ...(liveToolParts.length > 0 ? { completedTools: liveToolParts } : {}),
                         ...(activeToolLabel !== undefined
                           ? {

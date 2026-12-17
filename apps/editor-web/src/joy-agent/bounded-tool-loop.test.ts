@@ -105,6 +105,7 @@ describe('mounted Worker bounded semantic tool exchange', () => {
       'look_detach',
       'stock_search',
       'stock_import',
+      'update_plan_steps',
     ]);
 
     const allowedToolNames = [
@@ -1447,6 +1448,7 @@ describe('mounted Worker bounded semantic tool exchange', () => {
       'look_detach',
       'stock_search',
       'stock_import',
+      'update_plan_steps',
     ]);
     expect(catalog.tools.map((tool) => tool.function.name)).toEqual([
       'read_project_context',
@@ -1456,6 +1458,7 @@ describe('mounted Worker bounded semantic tool exchange', () => {
       'look_detach',
       'stock_search',
       'stock_import',
+      'update_plan_steps',
     ]);
     const applyTool = catalog.tools.find((tool) => tool.function.name === 'look_apply');
     expect(applyTool?.function.parameters).toMatchObject({

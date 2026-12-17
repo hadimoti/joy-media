@@ -96,6 +96,7 @@ const HOST_TOOL_PERMISSION_CLASSES: Readonly<
   Record<JoyAgentHostToolName, JoyAgentPermissionClass>
 > = Object.freeze({
   read_project_context: 'local-read',
+  update_plan_steps: 'local-read',
   media_describe: 'local-read',
   media_observe: 'local-read',
   media_frames: 'local-read',
@@ -266,6 +267,40 @@ const READ_PROJECT_CONTEXT_TOOL: BrowserAgentToolDefinition = {
         pageSize: { type: 'integer', minimum: 1, maximum: 32 },
         query: { type: 'string', maxLength: 120 },
       },
+      additionalProperties: false,
+    },
+  },
+};
+
+const UPDATE_PLAN_STEPS_TOOL: BrowserAgentToolDefinition = {
+  type: 'function' as const,
+  function: {
+    name: 'update_plan_steps',
+    strict: true,
+    description:
+      'Publish or update a live ordered checklist of 2 to 8 concise steps in the Joy Code panel for multi-step work (planning, multi-part edits, or multi-domain inspection). Call this BEFORE starting step 1 with step 1 marked "in_progress" and upcoming steps marked "pending", then update statuses as steps finish.',
+    parameters: {
+      type: 'object',
+      properties: {
+        steps: {
+          type: 'array',
+          minItems: 2,
+          maxItems: 8,
+          items: {
+            type: 'object',
+            properties: {
+              title: { type: 'string', minLength: 2, maxLength: 90 },
+              status: {
+                type: 'string',
+                enum: ['pending', 'in_progress', 'done', 'failed'],
+              },
+            },
+            required: ['title', 'status'],
+            additionalProperties: false,
+          },
+        },
+      },
+      required: ['steps'],
       additionalProperties: false,
     },
   },
@@ -824,6 +859,7 @@ function toolDefinitionFor(
   proposalParameters: ReturnType<typeof createModelVisibleJoyCodeProposalParameters>,
 ): BrowserAgentToolDefinition {
   if (name === 'read_project_context') return READ_PROJECT_CONTEXT_TOOL;
+  if (name === 'update_plan_steps') return UPDATE_PLAN_STEPS_TOOL;
   if (name === 'validate_proposal') {
     if (proposalParameters === undefined)
       throw new Error('JOY_AGENT_VALIDATE_PROPOSAL_REQUIRES_SCHEMA');
@@ -1330,7 +1366,11 @@ export async function runBoundedToolExchange(
               options.signal?.throwIfAborted();
               enforceToolPermission(name);
               const args = JSON.parse(call.function.arguments) as HostRpcJson;
-              if (name !== 'read_project_context' && !hadContextReadBeforeTurn)
+              if (
+                name !== 'read_project_context' &&
+                name !== 'update_plan_steps' &&
+                !hadContextReadBeforeTurn
+              )
                 throw new Error('JOY_AGENT_CONTEXT_REQUIRED');
               const hostResult = await readGate.run(async () => {
                 options.signal?.throwIfAborted();
@@ -1340,7 +1380,7 @@ export async function runBoundedToolExchange(
               const result: HostRpcJson =
                 name === 'read_project_context'
                   ? { ok: true, context: hostResult, applied: false }
-                  : name === 'qc_report_read'
+                  : name === 'qc_report_read' || name === 'update_plan_steps'
                     ? hostResult
                     : { ok: true, evidence: hostResult, applied: false };
               const content = boundedJson(result);
@@ -1393,7 +1433,11 @@ export async function runBoundedToolExchange(
         options.signal?.throwIfAborted();
         enforceToolPermission(name);
         const args = JSON.parse(call.function.arguments) as HostRpcJson;
-        if (name !== 'read_project_context' && (!contextRead || contextReadStep === step))
+        if (
+          name !== 'read_project_context' &&
+          name !== 'update_plan_steps' &&
+          (!contextRead || contextReadStep === step)
+        )
           throw new Error('JOY_AGENT_CONTEXT_REQUIRED');
         const requestedFrames = isQcImageToolName(name) ? requestedQcFrameCount(args) : undefined;
         if (isQcImageToolName(name) && requestedFrames === undefined) {

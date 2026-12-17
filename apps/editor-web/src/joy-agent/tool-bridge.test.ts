@@ -30,6 +30,7 @@ function method(
   methods: HostRpcMethods,
   name:
     | 'read_project_context'
+    | 'update_plan_steps'
     | 'validate_proposal'
     | 'media_describe'
     | 'media_observe'
@@ -49,6 +50,7 @@ async function invoke(
   methods: HostRpcMethods,
   name:
     | 'read_project_context'
+    | 'update_plan_steps'
     | 'validate_proposal'
     | 'media_describe'
     | 'media_observe'
@@ -274,6 +276,7 @@ describe('JOY Agent trusted host tool bridge', () => {
 
     expect(Object.keys(withoutObservation).sort()).toEqual([
       'read_project_context',
+      'update_plan_steps',
       'validate_proposal',
     ]);
     expect(Object.keys(withObservation).sort()).toEqual([
@@ -284,7 +287,28 @@ describe('JOY Agent trusted host tool bridge', () => {
       'media_observe',
       'media_transcript',
       'read_project_context',
+      'update_plan_steps',
       'validate_proposal',
+    ]);
+  });
+
+  it('validates and forwards live checklist steps through update_plan_steps', async () => {
+    const onPlanSteps = vi.fn();
+    const methods = createJoyAgentHostRpcMethods({
+      context: createJoyAgentPagedContext({ projectId: 'project-1', revision: 'revision-1' }),
+      prepareProposal: () => preparedResult(),
+      onPlanSteps,
+    });
+    const res = await invoke(methods, 'update_plan_steps', {
+      steps: [
+        { title: 'Inspect timeline tracks', status: 'in_progress' },
+        { title: 'Draft 4-step plan', status: 'pending' },
+      ],
+    });
+    expect(res).toEqual({ ok: true, stepCount: 2 });
+    expect(onPlanSteps).toHaveBeenCalledWith([
+      { id: 'plan-step-1', title: 'Inspect timeline tracks', status: 'in_progress' },
+      { id: 'plan-step-2', title: 'Draft 4-step plan', status: 'pending' },
     ]);
   });
 

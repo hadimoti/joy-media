@@ -144,7 +144,7 @@ export type JoyCodeMarkdownBlock =
   | { readonly kind: 'code'; readonly language?: string; readonly code: string }
   | { readonly kind: 'table'; readonly headers: readonly string[]; readonly rows: readonly (readonly string[])[] }
   | { readonly kind: 'ul'; readonly items: readonly string[] }
-  | { readonly kind: 'ol'; readonly items: readonly string[] }
+  | { readonly kind: 'ol'; readonly start?: number; readonly items: readonly string[] }
   | { readonly kind: 'blockquote'; readonly lines: readonly string[] }
   | { readonly kind: 'hr' }
   | { readonly kind: 'paragraph'; readonly lines: readonly string[] };
@@ -251,14 +251,35 @@ export function parseJoyCodeMarkdownBlocks(text: string): JoyCodeMarkdownBlock[]
       continue;
     }
 
-    // Ordered list: 1. item
-    if (/^\d+[.)]\s+/.test(trimmed)) {
+    // Ordered list: 1. item (coalesces items separated by blank lines and preserves start number)
+    const olFirst = /^(\d+)[.)]\s+/.exec(trimmed);
+    if (olFirst !== null) {
+      const start = Number.parseInt(olFirst[1] ?? '1', 10);
       const items: string[] = [];
-      while (i < lines.length && /^\s*\d+[.)]\s+/.test(lines[i] ?? '')) {
-        items.push((lines[i] ?? '').trim().replace(/^\d+[.)]\s+/, ''));
-        i += 1;
+      while (i < lines.length) {
+        const cur = (lines[i] ?? '').trim();
+        if (/^\d+[.)]\s+/.test(cur)) {
+          items.push(cur.replace(/^\d+[.)]\s+/, ''));
+          i += 1;
+          continue;
+        }
+        if (cur.length === 0) {
+          let lookahead = i + 1;
+          while (lookahead < lines.length && (lines[lookahead] ?? '').trim().length === 0) {
+            lookahead += 1;
+          }
+          if (lookahead < lines.length && /^\d+[.)]\s+/.test((lines[lookahead] ?? '').trim())) {
+            i = lookahead;
+            continue;
+          }
+        }
+        break;
       }
-      blocks.push({ kind: 'ol', items });
+      blocks.push({
+        kind: 'ol',
+        ...(Number.isFinite(start) && start > 1 ? { start } : {}),
+        items,
+      });
       continue;
     }
 
@@ -361,7 +382,12 @@ export function JoyCodeMarkdown({
             );
           case 'ol':
             return (
-              <ol key={index} className="joy-md-list joy-md-ol" dir="auto">
+              <ol
+                key={index}
+                className="joy-md-list joy-md-ol"
+                start={block.start}
+                dir="auto"
+              >
                 {block.items.map((item, ii) => (
                   <li key={ii} dir="auto">
                     <JoyCodeInlineText text={item} />

@@ -45,6 +45,16 @@ export function describeHostRpcPresence(
 ): HostRpcPresenceDescriptor | undefined {
   const obj = isPlainRecord(args) ? args : undefined;
 
+  if (methodName === 'update_plan_steps') {
+    return {
+      surface: 'composer',
+      target: { panelId: 'agent', sectionId: 'composer' },
+      operationKind: 'tool.update_plan_steps',
+      stepLabel: 'Updating plan in Joy Code',
+      autoOpenTarget: false,
+    };
+  }
+
   if (methodName === 'read_project_context') {
     const scope =
       typeof obj?.section === 'string'
