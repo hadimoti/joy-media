@@ -291,11 +291,12 @@ export function JoyAgentSettingsDialog({
     Partial<Record<QualityCheckBudgetKey, string>>
   >({});
 
-  // Accordion state (keys: section IDs)
+  // Accordion state (keys: section IDs) — AI Models cards closed by default for a clean scannable stack
   const [openAccordions, setOpenAccordions] = useState<Record<string, boolean>>({
-    'models-endpoint': true,
+    'models-saved': false,
+    'models-endpoint': false,
     'models-drawer': false,
-    'models-probe': true,
+    'models-probe': false,
     'exec-mode': true,
     'exec-budget': false,
     'exec-quality': false,
@@ -1286,122 +1287,142 @@ export function JoyAgentSettingsDialog({
                     ) : undefined
                   }
                 >
-                  {/* The saved connections: one row each, name at the left, actions at the right. */}
+                  {/* The saved connections: framed closed-by-default accordion, one row each inside. */}
                   {profiles.length > 0 && (
-                    <div className="joy-settings-vault-profiles">
-                      <div className="joy-settings-vault-profiles-header">
-                        <span>
-                          {SETTINGS_MODELS.savedConnections} ({profiles.length})
-                        </span>
-                      </div>
-                      <div className="joy-settings-vault-profiles-grid">
-                        {profiles.map((prof) => {
-                          const disabledLegacy = prof.state === 'disabled-legacy';
-                          // What this row's provider can make in JOY Media; nothing when it can make neither (T-C07).
-                          const canMake = canMakeLabel(
-                            generationSupport(prof.provider, 'image').supported,
-                            generationSupport(prof.provider, 'video').supported,
-                          );
-                          return (
-                            <div
-                              key={prof.id}
-                              data-profile-state={prof.state ?? 'active'}
-                              className={`joy-settings-provider-card ${savedProfile?.id === prof.id ? 'is-active' : ''} ${disabledLegacy ? 'is-disabled-legacy' : ''}`}
-                            >
-                              <div className="joy-settings-provider-meta">
-                                <strong style={{ display: 'inline-flex', alignItems: 'center', gap: '7px' }}>
-                                  <ProviderLogo
-                                    providerId={prof.provider}
-                                    modelId={prof.modelId}
-                                    size={16}
-                                  />
-                                  <span>{profileLabel(prof)}</span>
-                                </strong>
-                                <span>{displayModelId(prof.modelId)}</span>
-                                {canMake !== undefined && (
-                                  <span className="joy-settings-can-make">{canMake}</span>
-                                )}
-                                {disabledLegacy && (
-                                  <span className="joy-settings-legacy-status">
-                                    {SETTINGS_MODELS.legacyProfile}
-                                  </span>
-                                )}
-                                {prof.state === 'credential-unavailable' && (
-                                  <span className="joy-settings-legacy-status">
-                                    {SETTINGS_MODELS.keyUnreadable}
-                                  </span>
-                                )}
-                                {prof.bound === false &&
-                                  !disabledLegacy &&
-                                  prof.state !== 'credential-unavailable' && (
-                                    <span className="joy-settings-legacy-status">
-                                      {SETTINGS_MODELS.keyConfirmAgain}
-                                    </span>
-                                  )}
-                              </div>
-                              <div className="joy-settings-provider-actions">
-                                {disabledLegacy ? (
-                                  <button
-                                    type="button"
-                                    className="button-secondary button-sm"
-                                    onClick={() => void deferLegacyProfile(prof)}
-                                    disabled={working || prof.decision === 'later'}
-                                  >
-                                    {SETTINGS_MODELS.laterButton}
-                                  </button>
-                                ) : (
-                                  <>
-                                    {prof.provider === 'chatgpt' && (
+                    <div
+                      className={`joy-accordion-item joy-settings-vault-profiles ${openAccordions['models-saved'] ? 'is-open' : ''}`}
+                    >
+                      <button
+                        type="button"
+                        className="button-secondary joy-accordion-trigger"
+                        onClick={() => toggleAccordion('models-saved')}
+                        aria-expanded={openAccordions['models-saved']}
+                      >
+                        <div className="joy-accordion-trigger-title">
+                          <span className="joy-accordion-icon">
+                            <LockIcon />
+                          </span>
+                          <span>{SETTINGS_MODELS.savedConnections}</span>
+                        </div>
+                        <div className="joy-accordion-trigger-meta">
+                          <span className="joy-accordion-tag is-success">{profiles.length}</span>
+                          <span className="joy-accordion-chevron">
+                            <ChevronDownIcon />
+                          </span>
+                        </div>
+                      </button>
+                      {openAccordions['models-saved'] && (
+                        <div className="joy-accordion-content">
+                          <div className="joy-settings-vault-profiles-grid">
+                            {profiles.map((prof) => {
+                              const disabledLegacy = prof.state === 'disabled-legacy';
+                              // What this row's provider can make in JOY Media; nothing when it can make neither (T-C07).
+                              const canMake = canMakeLabel(
+                                generationSupport(prof.provider, 'image').supported,
+                                generationSupport(prof.provider, 'video').supported,
+                              );
+                              return (
+                                <div
+                                  key={prof.id}
+                                  data-profile-state={prof.state ?? 'active'}
+                                  className={`joy-settings-provider-card ${savedProfile?.id === prof.id ? 'is-active' : ''} ${disabledLegacy ? 'is-disabled-legacy' : ''}`}
+                                >
+                                  <div className="joy-settings-provider-meta">
+                                    <strong style={{ display: 'inline-flex', alignItems: 'center', gap: '7px' }}>
+                                      <ProviderLogo
+                                        providerId={prof.provider}
+                                        modelId={prof.modelId}
+                                        size={16}
+                                      />
+                                      <span>{profileLabel(prof)}</span>
+                                    </strong>
+                                    <span>{displayModelId(prof.modelId)}</span>
+                                    {canMake !== undefined && (
+                                      <span className="joy-settings-can-make">{canMake}</span>
+                                    )}
+                                    {disabledLegacy && (
+                                      <span className="joy-settings-legacy-status">
+                                        {SETTINGS_MODELS.legacyProfile}
+                                      </span>
+                                    )}
+                                    {prof.state === 'credential-unavailable' && (
+                                      <span className="joy-settings-legacy-status">
+                                        {SETTINGS_MODELS.keyUnreadable}
+                                      </span>
+                                    )}
+                                    {prof.bound === false &&
+                                      !disabledLegacy &&
+                                      prof.state !== 'credential-unavailable' && (
+                                        <span className="joy-settings-legacy-status">
+                                          {SETTINGS_MODELS.keyConfirmAgain}
+                                        </span>
+                                      )}
+                                  </div>
+                                  <div className="joy-settings-provider-actions">
+                                    {disabledLegacy ? (
+                                      <button
+                                        type="button"
+                                        className="button-secondary button-sm"
+                                        onClick={() => void deferLegacyProfile(prof)}
+                                        disabled={working || prof.decision === 'later'}
+                                      >
+                                        {SETTINGS_MODELS.laterButton}
+                                      </button>
+                                    ) : (
                                       <>
+                                        {prof.provider === 'chatgpt' && (
+                                          <>
+                                            <button
+                                              type="button"
+                                              className="button-secondary button-sm"
+                                              disabled={working || profileActionId !== undefined}
+                                              onClick={() => void reauthorizeChatGptProfile(prof)}
+                                            >
+                                              {profileActionId === prof.id
+                                                ? SETTINGS_MODELS.working
+                                                : SETTINGS_MODELS.signInAgain}
+                                            </button>
+                                            {signingInId === prof.id && <CopyChatGptLink />}
+                                            <button
+                                              type="button"
+                                              className="button-danger button-sm"
+                                              disabled={working || profileActionId !== undefined}
+                                              onClick={() => void signOutChatGptProfile(prof)}
+                                            >
+                                              {SETTINGS_MODELS.signOutAndRevoke}
+                                            </button>
+                                          </>
+                                        )}
                                         <button
                                           type="button"
                                           className="button-secondary button-sm"
                                           disabled={working || profileActionId !== undefined}
-                                          onClick={() => void reauthorizeChatGptProfile(prof)}
+                                          onClick={() => void connectSavedProfile(prof)}
                                         >
-                                          {profileActionId === prof.id
-                                            ? SETTINGS_MODELS.working
-                                            : SETTINGS_MODELS.signInAgain}
+                                          {SETTINGS_MODELS.useButton}
                                         </button>
-                                        {signingInId === prof.id && <CopyChatGptLink />}
                                         <button
                                           type="button"
-                                          className="button-danger button-sm"
-                                          disabled={working || profileActionId !== undefined}
-                                          onClick={() => void signOutChatGptProfile(prof)}
+                                          className="icon-button joy-settings-remove-btn"
+                                          disabled={profileActionId !== undefined}
+                                          onClick={() => void removeProfile(prof)}
+                                          aria-label={
+                                            prof.provider === 'chatgpt'
+                                              ? SETTINGS_MODELS.removeChatGptLabel
+                                              : removeProfileLabel(profileLabel(prof))
+                                          }
                                         >
-                                          {SETTINGS_MODELS.signOutAndRevoke}
+                                          ✕
                                         </button>
                                       </>
                                     )}
-                                    <button
-                                      type="button"
-                                      className="button-secondary button-sm"
-                                      disabled={working || profileActionId !== undefined}
-                                      onClick={() => void connectSavedProfile(prof)}
-                                    >
-                                      {SETTINGS_MODELS.useButton}
-                                    </button>
-                                    <button
-                                      type="button"
-                                      className="icon-button joy-settings-remove-btn"
-                                      disabled={profileActionId !== undefined}
-                                      onClick={() => void removeProfile(prof)}
-                                      aria-label={
-                                        prof.provider === 'chatgpt'
-                                          ? SETTINGS_MODELS.removeChatGptLabel
-                                          : removeProfileLabel(profileLabel(prof))
-                                      }
-                                    >
-                                      ✕
-                                    </button>
-                                  </>
-                                )}
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
                     </div>
                   )}
 

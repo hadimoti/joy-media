@@ -1742,3 +1742,208 @@
   background: var(--joy-bg-panel);
   text-align: left;
 }
+
+/* ─── Redesigned AI Models tab: unified framed obsidian accordions ──────── */
+/* Token-pure (--joy-* only, zero raw hex/rgba) with --joy-card-shadow glow. */
+
+.joy-settings-page .joy-settings-active-banner {
+  border: 1px solid var(--joy-border);
+  border-radius: var(--radius-md);
+  background: var(--joy-bg-raised);
+  box-shadow: var(--joy-card-shadow);
+}
+
+.joy-settings-page .agent-slots {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.joy-connections-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 6px;
+}
+
+.joy-connections-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 2px 2px 4px;
+}
+
+.joy-connections-section-head h4 {
+  margin: 0;
+  color: var(--joy-text-secondary);
+  font-size: var(--joy-type-2xs);
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.joy-connections-accordion-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.joy-settings-page .joy-accordion-item {
+  border: 1px solid var(--joy-border);
+  border-radius: var(--radius-md);
+  background: var(--joy-bg-raised);
+  box-shadow: var(--joy-card-shadow);
+  overflow: hidden;
+  transition:
+    border-color 150ms ease,
+    box-shadow 150ms ease;
+}
+
+.joy-settings-page .joy-accordion-item:hover {
+  border-color: var(--joy-border-strong);
+  box-shadow: var(--joy-card-shadow-hover);
+}
+
+.joy-settings-page .joy-accordion-item.is-open {
+  border-color: color-mix(in srgb, var(--joy-accent) 44%, var(--joy-border));
+}
+
+.joy-settings-page .joy-accordion-item > .joy-accordion-trigger {
+  width: 100%;
+  min-height: 46px;
+  padding: 11px 14px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  text-align: start;
+}
+
+.joy-settings-page .joy-accordion-item > .joy-accordion-trigger:hover {
+  background: color-mix(in srgb, var(--joy-text) 4%, transparent);
+}
+
+.joy-settings-page .joy-accordion-item.is-open > .joy-accordion-trigger {
+  border-bottom: 1px solid var(--joy-border);
+  background: color-mix(in srgb, var(--joy-accent) 6%, transparent);
+}
+
+.joy-settings-page .joy-accordion-trigger-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  color: var(--joy-text);
+  font-size: var(--joy-type-sm);
+  font-weight: 600;
+}
+
+.joy-settings-page .joy-accordion-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--joy-accent) 10%, transparent);
+  color: var(--joy-accent);
+  flex: none;
+}
+
+.joy-settings-page .joy-accordion-icon svg {
+  width: 14px;
+  height: 14px;
+}
+
+.joy-settings-page .joy-accordion-trigger-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+  max-width: 55%;
+}
+
+.joy-settings-page .joy-accordion-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px;
+  border: 1px solid var(--joy-border);
+  border-radius: 999px;
+  background: var(--joy-bg-panel);
+  color: var(--joy-text-secondary);
+  font-size: var(--joy-type-xs);
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.joy-settings-page .joy-accordion-tag.is-success {
+  border-color: color-mix(in srgb, var(--joy-accent) 42%, var(--joy-border));
+  background: color-mix(in srgb, var(--joy-accent) 12%, transparent);
+  color: var(--joy-accent);
+}
+
+.joy-settings-page .joy-accordion-chevron {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--joy-text-secondary);
+  transition: transform 160ms ease;
+}
+
+.joy-settings-page .joy-accordion-item.is-open > .joy-accordion-trigger .joy-accordion-chevron {
+  transform: rotate(180deg);
+  color: var(--joy-accent);
+}
+
+.joy-settings-page .joy-accordion-content {
+  padding: 14px 16px 16px;
+  background: var(--joy-bg-panel);
+}
+
+.joy-settings-page .agent-slot-compact-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.joy-settings-page .agent-slot-compact-grid .agent-slot-field-full {
+  grid-column: 1 / -1;
+}
+
+.joy-settings-page .agent-slot-account-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.joy-settings-page .agent-slot-account-row .agent-slots-note {
+  margin: 0;
+  color: var(--joy-text-secondary);
+  font-size: var(--joy-type-xs);
+}
+
+.joy-settings-page .agent-slot-account-body .agent-slot-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.joy-settings-page .joy-settings-provider-card {
+  box-shadow: var(--joy-card-shadow);
+}
+
+@media (max-width: 680px) {
+  .joy-settings-page .agent-slot-compact-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
