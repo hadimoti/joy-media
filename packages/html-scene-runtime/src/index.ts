@@ -20,16 +20,31 @@ export { SceneSandboxError, createSandboxedReactScene, captureSceneFrames } from
 
 export type {
   SceneManifestV1,
+  AnySceneManifestV1,
+  OpenFilmSceneManifestV1,
   ScenePermissionsV1,
   SceneDeterminismV1,
   SceneStoragePermission,
+  SceneRuntimeVersion,
   SceneInputKind,
   SceneInputDefV1,
   SceneInputSchemaV1,
 } from './manifest.js';
-export { isScenePackagePath, validateSceneManifest } from './manifest.js';
+export {
+  SCENE_RUNTIME_VERSIONS,
+  isSceneRuntimeVersion,
+  isScenePackagePath,
+  validateSceneManifest,
+} from './manifest.js';
 
-export { generateSceneCsp } from './csp.js';
+export {
+  generateSceneCsp,
+  generateOpenFilmOfflineCsp,
+  isAllowedOfflineSceneUrl,
+  OPENFILM_OFFLINE_LOOPBACK_CSP,
+  OPENFILM_SANDBOX_PREVIEW_CSP,
+  OPENFILM_CHROMIUM_OFFLINE_ARGS,
+} from './csp.js';
 
 export type {
   SceneVariableDef,
@@ -57,10 +72,12 @@ export type {
   ScenePreviewReady,
   ScenePreviewFailure,
   ScenePreviewSurface,
+  ScenePreviewOrphans,
   ScenePreviewEndpoint,
   SandboxedIframeDescriptor,
 } from './preview-protocol.js';
 export {
+  createOpenFilmIframeDescriptor,
   createSandboxedIframeDescriptor,
   invalidPreviewMessageDiagnostic,
   ScenePreviewSession,
@@ -72,6 +89,10 @@ export type {
   HeadlessCaptureRequest,
   HeadlessSceneDriver,
   HeadlessSurface,
+  ParallelSceneRenderRequest,
+  RenderedSceneSurface,
+  ParallelScenePoolMetrics,
+  AsyncHeadlessSceneDriver,
   SceneCaptureRequest,
   CapturedSceneSurface,
   CapturedSceneRegion,
@@ -116,3 +137,122 @@ export {
   REACT_STARTER_VARIABLE_SCHEMA,
   starterManifest,
 } from './template.js';
+
+export type {
+  JoyVirtualMountOptions,
+  ResolvedVirtualAsset,
+  OpenFilmSceneServerOptions,
+  OpenFilmSceneServerHandle,
+  OpenFilmFrameRenderRequest,
+  OpenFilmFrameRenderResult,
+  OpenFilmSceneAdapterOptions,
+} from './openfilm-scene-adapter.js';
+export {
+  resolveJoyVirtualAsset,
+  createOpenFilmSceneServer,
+  OpenFilmSceneAdapter,
+} from './openfilm-scene-adapter.js';
+
+export type { ParallelChromiumDriverOptions } from './parallel-chromium-driver.js';
+export {
+  findParallelChromiumExecutable,
+  defaultParallelWorkerCount,
+  computeTargetWorkerCount,
+  decodePngBufferToRgba,
+  ParallelChromiumSceneDriver,
+  createParallelChromiumSceneDriver,
+  BrowserMemoryError,
+} from './parallel-chromium-driver.js';
+
+export { listenLocal, BAD_PORTS } from './vendor/openfilm/listen-local.js';
+export type { FolderServing, FolderServerHandler, OwnAsked, PageAsked } from './vendor/openfilm/folder-server.js';
+export { folderServer, TYPES, within } from './vendor/openfilm/folder-server.js';
+export {
+  readableFile,
+  readableMedia,
+  readableLink,
+  linkAllowed,
+  linkedPlaces,
+  addLinkedPlaces,
+  fileOf,
+} from './vendor/openfilm/media-links.js';
+export type {
+  FilmOverride,
+  FilmTextRun,
+  FilmSplitConfig,
+  OverrideState,
+  DomWindowLike,
+  DomDocumentLike,
+  DomElementLike,
+  DomNodeLike,
+  DomStyleLike,
+} from './vendor/openfilm/overrides.js';
+export {
+  override,
+  restore,
+  wordsNodes,
+  linesOf,
+  createOverrideState,
+  collectOrphanedOverrideSelectors,
+  OVERRIDES_PAGE_SCRIPT,
+} from './vendor/openfilm/overrides.js';
+export type { OverrideGeometry, OverrideTarget } from './vendor/openfilm/film-overrides.js';
+export {
+  tidy,
+  mergeStyle,
+  overrideOf,
+  nextOverrides,
+  fromHtmlSceneDomOverride,
+  fromHtmlSceneDomOverrides,
+} from './vendor/openfilm/film-overrides.js';
+export type { RenderAheadHandle } from './vendor/openfilm/render-ahead.js';
+export { prepareInOrder } from './vendor/openfilm/render-ahead.js';
+export type {
+  WindowsMemoryRuntime,
+  WindowsMemorySnapshot,
+  WindowsMemoryStats,
+  WindowsMemoryWatcher,
+} from './vendor/openfilm/windows-memory.js';
+export {
+  WINDOWS_COMMIT_SHORT_BYTES,
+  windowsCommitAvailable,
+  tellCommitAvailable,
+  watchWindowsMemory,
+} from './vendor/openfilm/windows-memory.js';
+export type {
+  GuardBrowserLike,
+  BrowserMemoryGuardOptions,
+  BrowserMemoryGuardHandle,
+} from './vendor/openfilm/browser-memory.js';
+export {
+  MEMORY_MAX_MB,
+  memoryExceeded,
+  memoryError,
+  processesOf,
+  footprints,
+  guard as guardBrowserMemory,
+} from './vendor/openfilm/browser-memory.js';
+export type {
+  FilmPageProblem,
+  FilmPageOpenOptions,
+  FilmPageMeta,
+  FilmPageSeekOptions,
+  FilmPageSeekResult,
+} from './vendor/openfilm/host.js';
+export {
+  SEEK_NUDGE_SECONDS,
+  SEEK_INSIDE_FRAME,
+  FILM_CLOCK,
+  FONT_GRID,
+  GL_COUNT,
+  HOST_FLAG,
+  createHostFlag,
+  injectFirst,
+  holdPages,
+  isAllowedOfflineLoopbackUrl,
+  FrameError,
+  PageFrameError,
+  PagePlanningTimeout,
+  whileMoving,
+  FilmPage,
+} from './vendor/openfilm/host.js';

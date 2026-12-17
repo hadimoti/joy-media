@@ -11,6 +11,17 @@ import type { SceneDiagnostic } from './diagnostics.js';
 
 export type SceneStoragePermission = 'none';
 
+export type SceneRuntimeVersion = 'joy-html-scene-1' | 'openfilm-0.1';
+
+export const SCENE_RUNTIME_VERSIONS: readonly SceneRuntimeVersion[] = [
+  'joy-html-scene-1',
+  'openfilm-0.1',
+];
+
+export function isSceneRuntimeVersion(value: unknown): value is SceneRuntimeVersion {
+  return value === 'joy-html-scene-1' || value === 'openfilm-0.1';
+}
+
 export interface ScenePermissionsV1 {
   /** Allowlisted network origins (e.g. "https://cdn.example.com"); `[]` = no network. */
   readonly network: readonly string[];
@@ -41,12 +52,12 @@ export interface SceneInputDefV1 {
 
 export type SceneInputSchemaV1 = Readonly<Record<string, SceneInputDefV1>>;
 
-export interface SceneManifestV1 {
+export interface SceneManifestV1<TRuntime extends SceneRuntimeVersion = 'joy-html-scene-1'> {
   readonly formatVersion: 1;
   readonly id: string;
   readonly version: string;
-  readonly runtime: 'joy-html-scene-1';
-  /** Compiled bundle entry, relative to the package root (e.g. "dist/index.js"). */
+  readonly runtime: TRuntime;
+  /** Compiled bundle entry (`.js` for `joy-html-scene-1`, `.html` for `openfilm-0.1`), relative to the package root. */
   readonly entry: string;
   readonly viewport: { readonly width: number; readonly height: number };
   readonly transparent: boolean;
@@ -58,6 +69,9 @@ export interface SceneManifestV1 {
   /** Path to the variables JSON schema inside the package, when the scene has variables. */
   readonly variablesSchema?: string;
 }
+
+export type AnySceneManifestV1 = SceneManifestV1<SceneRuntimeVersion>;
+export type OpenFilmSceneManifestV1 = SceneManifestV1<'openfilm-0.1'>;
 
 const ORIGIN = /^https:\/\/[^/]+$/;
 
@@ -88,19 +102,29 @@ export function validateSceneManifest(value: unknown): SceneDiagnostic[] {
     diagnostics.push(
       sceneDiagnostic('SCENE_MANIFEST_VERSION', 'formatVersion must be 1', 'formatVersion'),
     );
-  if (value.runtime !== 'joy-html-scene-1')
+  if (!isSceneRuntimeVersion(value.runtime))
     diagnostics.push(
-      sceneDiagnostic('SCENE_MANIFEST_RUNTIME', 'runtime must be "joy-html-scene-1"', 'runtime'),
+      sceneDiagnostic(
+        'SCENE_MANIFEST_RUNTIME',
+        'runtime must be "joy-html-scene-1" or "openfilm-0.1"',
+        'runtime',
+      ),
     );
   if (!isNonEmptyString(value.id))
     diagnostics.push(sceneDiagnostic('SCENE_MANIFEST_ID', 'id is required', 'id'));
   if (!isNonEmptyString(value.version))
     diagnostics.push(sceneDiagnostic('SCENE_MANIFEST_VERSION', 'version is required', 'version'));
-  if (!isScenePackagePath(value.entry, '.js'))
+  const validEntry =
+    value.runtime === 'openfilm-0.1'
+      ? isScenePackagePath(value.entry, '.html') || isScenePackagePath(value.entry, '.htm')
+      : isScenePackagePath(value.entry, '.js');
+  if (!validEntry)
     diagnostics.push(
       sceneDiagnostic(
         'SCENE_MANIFEST_ENTRY',
-        'entry must be a package-relative .js file path',
+        value.runtime === 'openfilm-0.1'
+          ? 'entry must be a package-relative .html file path'
+          : 'entry must be a package-relative .js file path',
         'entry',
       ),
     );

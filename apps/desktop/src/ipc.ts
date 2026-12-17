@@ -1,9 +1,97 @@
+import type { AcpAgentId } from '@joy-media/joy-agent-engine';
 import { assertAllowedEditorOrigin } from './origin-policy.js';
 export const PAIRED_TITLE_CHANNEL = 'desktop.media.project.folder.paired-title';
 export const SAVED_FOLDER_ORIGINAL_CHANNEL = 'desktop.media.project.folder.export-original';
 export const WAVEFORM_PEAK_READ_CHANNEL = 'desktop.media.get-waveform-peaks';
 export const WAVEFORM_PEAK_CANCEL_CHANNEL = 'desktop.media.get-waveform-peaks.cancel';
 export const AGENT_STREAM_EVENT_CHANNEL = 'joy-desktop-agent-stream-v1-event';
+export const ACP_STREAM_EVENT_CHANNEL = 'joy-desktop-acp-v1-event';
+
+export interface AcpInstalledAgentInfo {
+  readonly id: AcpAgentId;
+  readonly name: string;
+  readonly summary: string;
+  readonly installed: boolean;
+  readonly authReady: boolean;
+  readonly authLabel?: string | undefined;
+  readonly installUrl?: string | undefined;
+  readonly configOptions?: ReadonlyArray<{
+    readonly id: string;
+    readonly name: string;
+    readonly category?: 'model' | 'thought_level' | 'mode' | string;
+    readonly currentValue: string;
+    readonly options: ReadonlyArray<{ readonly value: string; readonly name: string }>;
+  }>;
+}
+
+export type AcpPointedContextRef =
+  | {
+      readonly kind: 'monitor-box';
+      readonly ordinal: number;
+      readonly label: string;
+      readonly compositionId: string;
+      readonly timeUs: number;
+      readonly box: { readonly x: number; readonly y: number; readonly w: number; readonly h: number };
+      readonly stageWidth: number;
+      readonly stageHeight: number;
+      readonly hitClipId?: string | undefined;
+      readonly hitVisualObjectId?: string | undefined;
+      readonly hitDomSelector?: string | undefined;
+      readonly cropThumbDataUrl?: string | undefined;
+    }
+  | {
+      readonly kind: 'clip';
+      readonly ordinal: number;
+      readonly label: string;
+      readonly clipId: string;
+      readonly trackId: string;
+      readonly startUs: number;
+      readonly durationUs: number;
+    }
+  | {
+      readonly kind: 'timeline-range';
+      readonly ordinal: number;
+      readonly label: string;
+      readonly compositionId: string;
+      readonly inUs: number;
+      readonly outUs: number;
+      readonly trackIds?: readonly string[] | undefined;
+    }
+  | {
+      readonly kind: 'html-element';
+      readonly ordinal: number;
+      readonly label: string;
+      readonly visualObjectId: string;
+      readonly sceneId: string;
+      readonly selector: string;
+      readonly nthIndex?: number | undefined;
+      readonly timeUs: number;
+    };
+
+export interface AcpSessionPromptRequest {
+  readonly requestId: string;
+  readonly conversationId: string;
+  readonly agentId: AcpAgentId;
+  readonly promptText: string;
+  readonly pointedRefs?: readonly AcpPointedContextRef[] | undefined;
+  readonly attachments?: ReadonlyArray<{ readonly mimeType: string; readonly dataBase64: string }> | undefined;
+  readonly configOverrides?: Readonly<Record<string, string>> | undefined;
+}
+
+export interface AcpSteerRequest {
+  readonly conversationId: string;
+  readonly text: string;
+}
+
+export interface AcpCancelRequest {
+  readonly conversationId: string;
+  readonly forceStop?: boolean | undefined;
+}
+
+export interface AcpPermissionResolutionRequest {
+  readonly permissionId: string;
+  readonly outcome: 'allow_once' | 'reject_once';
+}
 export const IPC_CHANNELS = [
   'desktop.select-file',
   'desktop.revoke-file',
@@ -48,6 +136,12 @@ export const IPC_CHANNELS = [
   'desktop.agent.cancel-v1',
   'desktop.agent.stream-v1.start',
   'desktop.agent.stream-v1.cancel',
+  'desktop.acp.list-agents',
+  'desktop.acp.sign-in',
+  'desktop.acp.prompt',
+  'desktop.acp.steer',
+  'desktop.acp.cancel',
+  'desktop.acp.permission',
   'desktop.agent-slots.list',
   'desktop.agent-slots.save',
   'desktop.agent-capability',
@@ -196,5 +290,16 @@ export function isStockChannel(channel: string): boolean {
     channel === 'desktop.stock.download' ||
     channel === 'desktop.stock.cancel-download' ||
     channel === 'desktop.stock.open-attribution'
+  );
+}
+
+export function isAcpChannel(channel: string): boolean {
+  return (
+    channel === 'desktop.acp.list-agents' ||
+    channel === 'desktop.acp.sign-in' ||
+    channel === 'desktop.acp.prompt' ||
+    channel === 'desktop.acp.steer' ||
+    channel === 'desktop.acp.cancel' ||
+    channel === 'desktop.acp.permission'
   );
 }

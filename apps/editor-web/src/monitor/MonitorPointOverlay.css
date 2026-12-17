@@ -1,0 +1,45 @@
+.monitor-point-overlay {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 22;
+}
+
+.monitor-point-overlay.is-active {
+  pointer-events: auto;
+  cursor: crosshair;
+}
+
+.monitor-point-box {
+  position: absolute;
+  border: 1.5px solid #ffd568;
+  background: rgba(255, 213, 104, 0.12);
+  border-radius: 4px;
+  pointer-events: none;
+  box-sizing: border-box;
+}
+
+.monitor-point-box.is-hovered {
+  border-width: 2px;
+  background: rgba(255, 213, 104, 0.22);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.55);
+}
+
+.monitor-point-box.is-draft {
+  border-style: dashed;
+  background: rgba(255, 213, 104, 0.16);
+}
+
+.monitor-point-badge {
+  position: absolute;
+  top: -18px;
+  left: -1px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: #ffd568;
+  color: #141416;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.3;
+  font-variant-numeric: tabular-nums;
+}

@@ -9,6 +9,8 @@ import {
   PersonalLibraryCatalog,
   PluginCapabilityDeniedError,
   PluginPrincipalSandboxHost,
+  REVIEWED_SKILL_PLUGIN_CATALOG,
+  buildEnabledPluginSkillCatalogue,
   createPluginSdkHost,
   editorPluginPolicy,
   hashCuratedExampleBundle,
@@ -19,6 +21,7 @@ import {
   type AssetAttribution,
   type ContributionMountResult,
   type CuratedProjectExampleV1,
+  type EnabledPluginSkillCatalogue,
   type FirstPartyInstalledPlugin,
   type PersonalLibraryCatalogItem,
   type PersonalLibraryCatalogSnapshot,
@@ -134,6 +137,7 @@ export interface EditorPluginHost {
     handler: (payload?: unknown) => unknown | Promise<unknown>,
   ): void;
   discoverContributions(): ReturnType<PluginPrincipalSandboxHost['discoverActiveContributions']>;
+  getEnabledSkillCatalogue(): EnabledPluginSkillCatalogue;
   mountWorkbench<T = unknown>(workbenchId: string): ContributionMountResult<T>;
   renderCustomElement<T = unknown>(tagName: string, props?: unknown): ContributionMountResult<T>;
   invokeCommand(
@@ -1223,6 +1227,19 @@ export function createEditorPluginHost(
     },
     listRemixedProjects() {
       return remixedProjects.map((entry) => structuredClone(entry));
+    },
+    getEnabledSkillCatalogue() {
+      const reviewedById = new Map(
+        REVIEWED_SKILL_PLUGIN_CATALOG.map((entry) => [entry.manifest.id, entry.bundledSkills]),
+      );
+      const pluginInputs = this.inspectPlugins().map((insp) => ({
+        id: insp.manifest.id,
+        enabled: insp.state === 'enabled',
+        publisher: insp.manifest.publisher,
+        contributes: insp.manifest.contributes,
+        bundledSkills: reviewedById.get(insp.manifest.id) ?? [],
+      }));
+      return buildEnabledPluginSkillCatalogue(pluginInputs, { safeMode: this.isSafeMode() });
     },
     updateRemixedProject(projectId, patch) {
       const index = remixedProjects.findIndex((entry) => entry.projectId === projectId);

@@ -1,4 +1,6 @@
 import { MonitorFrameMatte } from './MonitorFrameMatte.js';
+import { MonitorPointOverlay } from './MonitorPointOverlay.js';
+import { pointedContextStore, usePointedContext } from '../joy-agent/pointed-context-store.js';
 import { useMonitorScenes } from './use-monitor-scenes.js';
 import { isSceneOccurrenceActiveAt, withSceneOccurrenceNodes } from '../scene-frame-surface.js';
 import { isSyntheticScene3dAssetRecord } from '../export-media-readiness.js';
@@ -27,6 +29,7 @@ import {
   declaredProjectFontFamilies,
   textGradientAnchors,
   type JoyProjectV1,
+  type JoyProjectV3,
   type TextGradientPointV1,
   type VisualObjectV1,
 } from '@joy-media/project-schema';
@@ -702,6 +705,7 @@ function MonitorPanelContent({
     readonly clipByNode: ReadonlyMap<string, string>;
   }>({ overlay: EMPTY_MONITOR_OVERLAY, clipByNode: new Map() });
   const [snapFeedback, setSnapFeedback] = useState<MonitorSnapFeedback | null>(null);
+  const pointedContext = usePointedContext();
   const readMonitorElementsRef = useRef<() => readonly MonitorElement[]>(() => []);
   const monitorElementsRef = useRef<readonly MonitorElement[]>([]);
   readMonitorElementsRef.current = () => {
@@ -1560,6 +1564,8 @@ function MonitorPanelContent({
       .sync(Object.fromEntries(visibleScenes.map((scene) => [scene.id, scene])), state.playheadUs, {
         pixelScale,
         variables: seedSceneVariables(previewVisualProject),
+        agentHtmlScenes: (previewVisualProject as { readonly agentHtmlScenes?: JoyProjectV3['agentHtmlScenes'] })
+          .agentHtmlScenes,
       })
       .then(() => {
         if (cancelled) return;
@@ -2034,6 +2040,52 @@ function MonitorPanelContent({
           frame={frameSize}
           playheadUs={state.playheadUs}
         />
+        <MonitorPointOverlay
+          active={pointedContext.pointMode}
+          frameRect={frameRect}
+          refs={pointedContext.refs}
+          hoveredOrdinal={pointedContext.hoveredOrdinal}
+          playheadUs={state.playheadUs}
+          onCancel={() => pointedContextStore.setPointMode(false)}
+          onCaptureBox={(box) => {
+            const centerX = (box.x + box.w / 2) * frameSize.width;
+            const centerY = (box.y + box.h / 2) * frameSize.height;
+            const hitClipId = monitorHitClipIds(
+              { x: centerX, y: centerY },
+              readMonitorElementsRef.current(),
+            )[0];
+            let cropThumbDataUrl: string | undefined;
+            const sourceCanvas = containerRef.current?.querySelector('canvas');
+            if (sourceCanvas !== null && sourceCanvas !== undefined && sourceCanvas.width > 0 && sourceCanvas.height > 0) {
+              try {
+                const sx = Math.floor(box.x * sourceCanvas.width);
+                const sy = Math.floor(box.y * sourceCanvas.height);
+                const sw = Math.max(1, Math.floor(box.w * sourceCanvas.width));
+                const sh = Math.max(1, Math.floor(box.h * sourceCanvas.height));
+                const scale = Math.min(1, 512 / Math.max(sw, sh));
+                const off = document.createElement('canvas');
+                off.width = Math.max(1, Math.round(sw * scale));
+                off.height = Math.max(1, Math.round(sh * scale));
+                const ctx = off.getContext('2d');
+                if (ctx !== null) {
+                  ctx.drawImage(sourceCanvas, sx, sy, sw, sh, 0, 0, off.width, off.height);
+                  cropThumbDataUrl = off.toDataURL('image/png');
+                }
+              } catch {
+                // Tainted or non-readable canvas; spatial JSON coordinates still attach cleanly.
+              }
+            }
+            pointedContextStore.addMonitorBox({
+              compositionId: previewVisualProject.rootCompositionId,
+              timeUs: state.playheadUs,
+              box,
+              stageWidth: frameSize.width,
+              stageHeight: frameSize.height,
+              ...(hitClipId !== undefined ? { hitClipId } : {}),
+              ...(cropThumbDataUrl !== undefined ? { cropThumbDataUrl } : {}),
+            });
+          }}
+        />
         <AgentPreviewBadge
           surface="Program Monitor"
           stockSourcesOnly={agentPreviewState.stockSourcesOnly === true}
@@ -2065,6 +2117,14 @@ function MonitorPanelContent({
         onViewOptionsChange={setViewOptions}
         cropMode={cropMode}
         cropAvailable={selectedCropOverlay !== undefined}
+        pointMode={pointedContext.pointMode}
+        onPointToggle={() => {
+          if (cropMode) {
+            setCropMode(false);
+            setCropObjectId(undefined);
+          }
+          pointedContextStore.togglePointMode();
+        }}
         onCropToggle={() => {
           if (cropMode) {
             setCropMode(false);

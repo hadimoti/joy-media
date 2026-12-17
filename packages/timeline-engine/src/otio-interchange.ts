@@ -17,6 +17,40 @@ import {
   type InterchangeTransform,
 } from './interchange-types.js';
 
+export interface OtioBakedOverlayAssetRef {
+  readonly clipId: string;
+  readonly assetId: string;
+  readonly name: string;
+  readonly relativePath: string;
+  readonly absolutePath?: string | undefined;
+  readonly width: number;
+  readonly height: number;
+  readonly durationUs: number;
+  readonly frameRate: InterchangeRational;
+  readonly hasAlpha: true;
+  readonly hasAudio?: boolean | undefined;
+  readonly codec: 'prores4444';
+  readonly sourcePlateAssetId?: string | undefined;
+  readonly sourcePlateClipName?: string | undefined;
+}
+
+export interface OtioExportOptions {
+  readonly clipSchema?: 'Clip.1' | 'Clip.2';
+  /** Emit RationalTime.1 using timeline frame rate (`rate: fps`) instead of microseconds (`rate: 1_000_000`). */
+  readonly timebaseMode?: 'microseconds' | 'frame-rate';
+  /** Shorthand alias for `timebaseMode: 'frame-rate'`. */
+  readonly useFrameRate?: boolean;
+  /**
+   * Emit plain filesystem paths for `ExternalReference.1.target_url` (never `file://`),
+   * avoiding Kdenlive's `QUrl::fromLocalFile` double-prefix bug. Defaults to `true`.
+   */
+  readonly plainFilesystemTargetUrl?: boolean;
+  /** Baked ProRes 4444 alpha overlay sidecars keyed by clip ID. */
+  readonly bakedOverlayAssets?: Readonly<Record<string, OtioBakedOverlayAssetRef>>;
+  /** Keep original source plates on a disabled video track beneath baked composite clips. */
+  readonly includeDisabledSourcePlateTrack?: boolean;
+}
+
 export type OtioTimelineExportResult =
   | {
       readonly ok: true;
@@ -45,11 +79,151 @@ function makeRationalTime(value: number, rate: number): Record<string, unknown> 
   return { OTIO_SCHEMA: 'RationalTime.1', value, rate };
 }
 
-function makeTimeRange(startUs: number, durationUs: number): Record<string, unknown> {
+function usToFrameValue(us: number, rate: InterchangeRational): number {
+  const safeUs = Math.max(0, Math.round(us));
+  const num = BigInt(rate.numerator);
+  const step = US_PER_SEC * BigInt(rate.denominator);
+  return Number((BigInt(safeUs) * num + step / 2n) / step);
+}
+
+function makeTimeForMode(
+  us: number,
+  frameRate: InterchangeRational,
+  useFrameRate: boolean,
+): Record<string, unknown> {
+  if (!useFrameRate) return makeRationalTime(us, 1_000_000);
+  const fps = frameRate.numerator / frameRate.denominator;
+  return makeRationalTime(usToFrameValue(us, frameRate), fps);
+}
+
+function makeTimeRange(
+  startUs: number,
+  durationUs: number,
+  frameRate?: InterchangeRational,
+  useFrameRate = false,
+): Record<string, unknown> {
+  if (useFrameRate && frameRate !== undefined) {
+    return {
+      OTIO_SCHEMA: 'TimeRange.1',
+      start_time: makeTimeForMode(startUs, frameRate, true),
+      duration: makeTimeForMode(durationUs, frameRate, true),
+    };
+  }
   return {
     OTIO_SCHEMA: 'TimeRange.1',
     start_time: makeRationalTime(startUs, 1_000_000),
     duration: makeRationalTime(durationUs, 1_000_000),
+  };
+}
+
+/**
+ * Normalize an OTIO `target_url` to a plain filesystem path (never `file://`), matching
+ * OpenFilm `otio.mjs` so Kdenlive's `OtioImport::resolveFile` opens files without joining
+ * `file:///...` as a literal relative segment.
+ */
+function normalizePlainFilesystemTargetUrl(rawUrl: string, plainFilesystem: boolean): string {
+  if (!plainFilesystem || !/^file:\/\//iu.test(rawUrl)) return rawUrl;
+  const withoutScheme = rawUrl.replace(/^file:\/\/localhost/iu, '').replace(/^file:\/\//iu, '');
+  let decoded = withoutScheme;
+  try {
+    decoded = decodeURIComponent(withoutScheme);
+  } catch {
+    decoded = withoutScheme;
+  }
+  // Strip leading slash before Windows drive letters (`file:///C:/foo` -> `C:/foo`).
+  return /^\/[A-Za-z]:\//u.test(decoded) ? decoded.slice(1) : decoded;
+}
+
+function applyOtioBakedOverlays(
+  doc: InterchangeTimelineDocument,
+  options: OtioExportOptions = {},
+): InterchangeTimelineDocument {
+  const bakedMap = options.bakedOverlayAssets;
+  if (!bakedMap || Object.keys(bakedMap).length === 0) return doc;
+
+  const assetsById = new Map<string, InterchangeMediaAsset>(
+    doc.assets.map((asset) => [asset.id, asset] as const),
+  );
+  const disabledPlateClips: InterchangeTimelineClip[] = [];
+  let minVideoOrder = Number.POSITIVE_INFINITY;
+  let anyReplaced = false;
+
+  const updatedTracks: InterchangeTimelineTrack[] = doc.tracks.map((track) => {
+    if (track.kind === 'video' || track.kind === 'title') {
+      minVideoOrder = Math.min(minVideoOrder, track.order);
+    }
+    let trackReplaced = false;
+    const updatedClips = track.clips.map((clip): InterchangeTimelineClip => {
+      const baked = bakedMap[clip.id];
+      if (!baked) return clip;
+      anyReplaced = true;
+      trackReplaced = true;
+      if (!assetsById.has(baked.assetId)) {
+        assetsById.set(baked.assetId, {
+          id: baked.assetId,
+          kind: 'video',
+          name: baked.name,
+          relativePath: baked.relativePath,
+          width: baked.width,
+          height: baked.height,
+          durationUs: baked.durationUs,
+          frameRate: baked.frameRate,
+          hasVideo: true,
+          hasAudio: baked.hasAudio ?? false,
+        });
+      }
+      if (options.includeDisabledSourcePlateTrack) {
+        const plateAssetId = baked.sourcePlateAssetId ?? clip.assetId;
+        if (plateAssetId !== undefined) {
+          disabledPlateClips.push({
+            ...clip,
+            id: `${clip.id}-source-plate`,
+            kind: clip.kind === 'title' ? 'video' : clip.kind,
+            name: baked.sourcePlateClipName
+              ? `${baked.sourcePlateClipName} (Source Plate)`
+              : `${clip.name} (Source Plate)`,
+            assetId: plateAssetId,
+            enabled: false,
+          });
+        }
+      }
+      return {
+        ...clip,
+        kind: 'video',
+        assetId: baked.assetId,
+        sourceInUs: 0,
+      };
+    });
+    if (!trackReplaced) return track;
+    return {
+      ...track,
+      kind: track.kind === 'title' ? 'video' : track.kind,
+      clips: updatedClips,
+    };
+  });
+
+  if (!anyReplaced) return doc;
+
+  const tracksWithPlates: InterchangeTimelineTrack[] =
+    options.includeDisabledSourcePlateTrack && disabledPlateClips.length > 0
+      ? [
+          {
+            id: 'track-source-plates-disabled',
+            kind: 'video',
+            name: 'Source Plates (Disabled)',
+            order: Number.isFinite(minVideoOrder) ? minVideoOrder - 1 : -1,
+            enabled: false,
+            locked: false,
+            clips: disabledPlateClips,
+          },
+          ...updatedTracks,
+        ]
+      : updatedTracks;
+
+  return {
+    ...doc,
+    assets: [...assetsById.values()],
+    tracks: tracksWithPlates,
   };
 }
 
@@ -155,17 +329,23 @@ function readMarkers(
     const dur = readRationalTimeUs(range.duration, `${path}[${i}].duration`, losses, false);
     if (!start) continue;
     const meta = isRecord(raw.metadata) ? raw.metadata : undefined;
+    const label =
+      typeof raw.name === 'string' && raw.name.length > 0
+        ? raw.name
+        : typeof raw.comment === 'string' && raw.comment.length > 0
+          ? raw.comment
+          : 'Marker';
     const note =
-      typeof raw.comment === 'string'
-        ? raw.comment
-        : typeof meta?.note === 'string'
-          ? meta.note
+      typeof meta?.note === 'string'
+        ? meta.note
+        : typeof raw.comment === 'string' && raw.comment.length > 0 && raw.comment !== label
+          ? raw.comment
           : undefined;
     markers.push({
       id: `otio-marker-${++counter.value}`,
       timeUs: Math.max(0, start.us - offsetUs),
       ...(dur && dur.us > 0 ? { durationUs: dur.us } : {}),
-      label: typeof raw.name === 'string' && raw.name.length > 0 ? raw.name : 'Marker',
+      label,
       ...(note ? { note } : {}),
       ...(typeof raw.color === 'string' ? { color: raw.color } : {}),
       kind: meta?.kind === 'chapter' ? 'chapter' : 'marker',
@@ -177,11 +357,19 @@ function readMarkers(
 function makeOtioMarkers(
   markers: readonly InterchangeMarker[],
   offsetUs = 0,
+  frameRate?: InterchangeRational,
+  useFrameRate = false,
 ): Record<string, unknown>[] {
   return markers.map((marker) => ({
     OTIO_SCHEMA: 'Marker.2',
     name: marker.label,
-    marked_range: makeTimeRange(Math.max(0, offsetUs + marker.timeUs), marker.durationUs ?? 0),
+    comment: marker.note && marker.note.length > 0 ? marker.note : marker.label,
+    marked_range: makeTimeRange(
+      Math.max(0, offsetUs + marker.timeUs),
+      marker.durationUs ?? 0,
+      frameRate,
+      useFrameRate,
+    ),
     color: marker.color ?? 'GREEN',
     metadata: {
       ...(marker.note ? { note: marker.note } : {}),
@@ -192,25 +380,25 @@ function makeOtioMarkers(
 
 /** Export a multi-track rational timeline (Video/Audio/Titles, Clip.1 or Clip.2, gaps, markers) to OpenTimelineIO JSON. */
 export function exportOtioTimeline(
-  doc: InterchangeTimelineDocument,
-  options: { readonly clipSchema?: 'Clip.1' | 'Clip.2' } = {},
+  rawDoc: InterchangeTimelineDocument,
+  options: OtioExportOptions = {},
 ): OtioTimelineExportResult {
   if (
-    !isRecord(doc) ||
-    typeof doc.name !== 'string' ||
-    !doc.name ||
-    !Number.isSafeInteger(doc.width) ||
-    doc.width < 1 ||
-    !Number.isSafeInteger(doc.height) ||
-    doc.height < 1 ||
-    !isRecord(doc.frameRate) ||
-    !Number.isSafeInteger(doc.frameRate.numerator) ||
-    doc.frameRate.numerator < 1 ||
-    !Number.isSafeInteger(doc.frameRate.denominator) ||
-    doc.frameRate.denominator < 1 ||
-    !Array.isArray(doc.assets) ||
-    !Array.isArray(doc.tracks) ||
-    !Array.isArray(doc.markers)
+    !isRecord(rawDoc) ||
+    typeof rawDoc.name !== 'string' ||
+    !rawDoc.name ||
+    !Number.isSafeInteger(rawDoc.width) ||
+    rawDoc.width < 1 ||
+    !Number.isSafeInteger(rawDoc.height) ||
+    rawDoc.height < 1 ||
+    !isRecord(rawDoc.frameRate) ||
+    !Number.isSafeInteger(rawDoc.frameRate.numerator) ||
+    rawDoc.frameRate.numerator < 1 ||
+    !Number.isSafeInteger(rawDoc.frameRate.denominator) ||
+    rawDoc.frameRate.denominator < 1 ||
+    !Array.isArray(rawDoc.assets) ||
+    !Array.isArray(rawDoc.tracks) ||
+    !Array.isArray(rawDoc.markers)
   ) {
     return {
       ok: false,
@@ -225,7 +413,10 @@ export function exportOtioTimeline(
     };
   }
 
+  const doc = applyOtioBakedOverlays(rawDoc, options);
   const clipSchema = options.clipSchema ?? 'Clip.2';
+  const useFrameRate = options.useFrameRate === true || options.timebaseMode === 'frame-rate';
+  const plainFilesystemTargetUrl = options.plainFilesystemTargetUrl !== false;
   const losses: InterchangeIssue[] = [];
   const assetById = new Map(doc.assets.map((asset) => [asset.id, asset] as const));
 
@@ -243,7 +434,7 @@ export function exportOtioTimeline(
         children.push({
           OTIO_SCHEMA: 'Gap.1',
           name: 'Gap',
-          source_range: makeTimeRange(0, clip.startUs - cursor),
+          source_range: makeTimeRange(0, clip.startUs - cursor, doc.frameRate, useFrameRate),
           metadata: {},
           effects: [],
           markers: [],
@@ -310,7 +501,12 @@ export function exportOtioTimeline(
       }
 
       const asset = clip.assetId ? assetById.get(clip.assetId) : undefined;
-      const targetUrl = asset?.relativePath ?? asset?.relinkHint;
+      const rawTargetUrl = asset?.relativePath ?? asset?.relinkHint;
+      const targetUrl =
+        rawTargetUrl !== undefined
+          ? normalizePlainFilesystemTargetUrl(rawTargetUrl, plainFilesystemTargetUrl)
+          : undefined;
+      const clipRate = asset?.frameRate ?? doc.frameRate;
       let mediaRef: Record<string, unknown>;
       if (clip.kind === 'title') {
         mediaRef = {
@@ -325,7 +521,7 @@ export function exportOtioTimeline(
           name: asset?.name ?? clip.assetId ?? clip.name,
           target_url: targetUrl,
           ...(asset?.durationUs !== undefined
-            ? { available_range: makeTimeRange(0, asset.durationUs) }
+            ? { available_range: makeTimeRange(0, asset.durationUs, clipRate, useFrameRate) }
             : {}),
           metadata: {},
         };
@@ -333,7 +529,7 @@ export function exportOtioTimeline(
           losses.push({
             code: 'media-unresolved',
             path: `${path}.assetId`,
-            assetId: asset?.id,
+            ...(asset?.id ? { assetId: asset.id } : {}),
             relinkHint: targetUrl,
             message: `OTIO ExternalReference "${asset?.name ?? targetUrl}" points to an external hint rather than bundled media.`,
           });
@@ -344,10 +540,11 @@ export function exportOtioTimeline(
           name: asset?.name ?? clip.assetId ?? clip.name,
           metadata: {},
         };
+        const missingAssetId = asset?.id ?? clip.assetId;
         losses.push({
           code: 'media-unresolved',
           path: `${path}.assetId`,
-          assetId: asset?.id ?? clip.assetId,
+          ...(missingAssetId ? { assetId: missingAssetId } : {}),
           referenceName: asset?.name ?? clip.assetId ?? clip.name,
           message: `OTIO clip "${clip.id}" has no media location and uses MissingReference.1.`,
         });
@@ -356,10 +553,10 @@ export function exportOtioTimeline(
       const baseClip: Record<string, unknown> = {
         OTIO_SCHEMA: clipSchema,
         name: clip.name,
-        source_range: makeTimeRange(clip.sourceInUs, clip.durationUs),
+        source_range: makeTimeRange(clip.sourceInUs, clip.durationUs, clipRate, useFrameRate),
         enabled: clip.enabled ?? true,
         effects,
-        markers: makeOtioMarkers(clip.markers ?? [], clip.sourceInUs),
+        markers: makeOtioMarkers(clip.markers ?? [], clip.sourceInUs, clipRate, useFrameRate),
         metadata: {
           ...(clip.id ? { joyClipId: clip.id } : {}),
           ...(clip.role ? { role: clip.role } : {}),
@@ -402,25 +599,42 @@ export function exportOtioTimeline(
     });
   }
 
+  const maxClipEndUs = doc.tracks.reduce(
+    (max, track) =>
+      Math.max(max, ...track.clips.map((c: InterchangeTimelineClip) => c.startUs + c.durationUs)),
+    0,
+  );
+  const stackDurationUs = Math.max(doc.durationUs, maxClipEndUs);
+  const timelineMarkers = makeOtioMarkers(doc.markers, 0, doc.frameRate, useFrameRate);
+  const stackMarkers = makeOtioMarkers(doc.markers, 0, doc.frameRate, useFrameRate);
+
   const otio: Record<string, unknown> = {
     OTIO_SCHEMA: 'Timeline.1',
     name: doc.name,
-    global_start_time: doc.tcStartUs ? makeRationalTime(doc.tcStartUs, 1_000_000) : null,
+    global_start_time: doc.tcStartUs
+      ? makeTimeForMode(doc.tcStartUs, doc.frameRate, useFrameRate)
+      : useFrameRate
+        ? makeTimeForMode(0, doc.frameRate, true)
+        : null,
+    // Mirror sequence markers on both Timeline.1 and Stack.1: Kdenlive reads Stack.1.markers,
+    // while standard OTIO tools read Timeline.1.markers.
+    markers: timelineMarkers,
     metadata: {
       joy: {
         width: doc.width,
         height: doc.height,
         frameRate: doc.frameRate,
-        durationUs: doc.durationUs,
+        durationUs: stackDurationUs,
         ...(doc.dropFrame ? { dropFrame: true } : {}),
       },
     },
     tracks: {
       OTIO_SCHEMA: 'Stack.1',
       name: 'tracks',
+      source_range: makeTimeRange(0, stackDurationUs, doc.frameRate, useFrameRate),
       children: otioTracks,
       effects: [],
-      markers: makeOtioMarkers(doc.markers),
+      markers: stackMarkers,
     },
   };
 
@@ -883,14 +1097,27 @@ export function importOtioTimeline(input: unknown): OtioTimelineImportResult {
   }
 
   const stackMarkers = readMarkers(stack.markers, 0, markerCounter, losses, '$.tracks.markers');
+  const resolvedMarkers =
+    stackMarkers.length > 0
+      ? stackMarkers
+      : readMarkers(input.markers, 0, markerCounter, losses, '$.markers');
   const maxEndUs = tracks.reduce(
     (max, track) => Math.max(max, ...track.clips.map((c) => c.startUs + c.durationUs)),
     0,
   );
+  const stackRangeDur =
+    isRecord(stack.source_range) && stack.source_range.OTIO_SCHEMA === 'TimeRange.1'
+      ? readRationalTimeUs(
+          stack.source_range.duration,
+          '$.tracks.source_range.duration',
+          losses,
+          false,
+        )?.us
+      : undefined;
   const durationUs =
     typeof timelineMeta?.durationUs === 'number' && Number.isSafeInteger(timelineMeta.durationUs)
       ? Math.max(timelineMeta.durationUs, maxEndUs)
-      : maxEndUs;
+      : Math.max(stackRangeDur ?? 0, maxEndUs);
 
   const document: InterchangeTimelineDocument = {
     name:
@@ -904,7 +1131,7 @@ export function importOtioTimeline(input: unknown): OtioTimelineImportResult {
     ...(tcStartUs > 0 ? { tcStartUs } : {}),
     assets: [...assets.values()],
     tracks,
-    markers: stackMarkers,
+    markers: resolvedMarkers,
   };
 
   const fidelityReport = buildFidelityReport('otio', 'import', document, losses, [

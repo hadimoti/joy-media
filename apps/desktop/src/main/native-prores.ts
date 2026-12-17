@@ -3,10 +3,14 @@ import { statfsSync, statSync } from 'node:fs';
 import { dirname } from 'node:path';
 
 const MAX_PCM_DECODE_BYTES = 600 * 48_000 * 2 * 2;
+export const PRORES_MAX_WIDTH = 3840;
+export const PRORES_MAX_HEIGHT = 2160;
+export const PRORES_MAX_PIXELS = PRORES_MAX_WIDTH * PRORES_MAX_HEIGHT;
 export const PRORES_FILE_LIMIT_BYTES = 32 * 1024 ** 3;
 export const PRORES_CLEANUP_UNCONFIRMED =
   'The native ProRes process cleanup could not be confirmed.';
 const PRORES_DISK_RESERVE_BYTES = 1024n ** 3n;
+const ALPHA_PRORES_PIX_FMTS = new Set(['yuva444p12le', 'yuva444p10le', 'ayuv64le']);
 
 /** This is a free-space check, not a reservation against concurrent writers. */
 export function assertProresDiskHeadroom(directory: string, pendingBytes = 0): void {
@@ -32,7 +36,8 @@ export interface ProresPlan {
   readonly frameCount: number;
   readonly durationUs: number;
   readonly rate: { readonly num: number; readonly den: number };
-  readonly audioFrames: number;
+  /** Omit or set to 0 for silent video-only ProRes 4444 alpha overlay MOVs. */
+  readonly audioFrames?: number | undefined;
 }
 
 /** The arguments are fixed; all paths are private renderer-owned staging paths. */
@@ -106,58 +111,59 @@ async function run(
   }
 }
 
-/** Encode alpha-bearing PNG frames with stereo float PCM and verify the complete MOV. */
+/** Encode 4K-capable alpha-bearing PNG frames (with optional stereo float PCM) and verify the complete MOV. */
 export async function encodeNativeProres(
   frames: string,
-  pcm: string,
+  pcm: string | null | undefined,
   output: string,
   plan: ProresPlan,
   signal: AbortSignal,
+  options: { readonly platform?: NodeJS.Platform | undefined } = {},
 ): Promise<Record<string, unknown>> {
   const { width, height, frameCount, rate, audioFrames, durationUs } = plan;
+  const hasAudio =
+    typeof pcm === 'string' && pcm.length > 0 && audioFrames !== undefined && audioFrames > 0;
   if (
-    ![width, height, frameCount, rate.num, rate.den, audioFrames, durationUs].every(
+    ![width, height, frameCount, rate.num, rate.den, durationUs].every(
       (n) => Number.isSafeInteger(n) && n > 0,
     ) ||
-    width * height > 1920 * 1080 ||
+    width > PRORES_MAX_WIDTH ||
+    height > PRORES_MAX_HEIGHT ||
+    width * height > PRORES_MAX_PIXELS ||
     frameCount > 72_000 ||
     rate.num / rate.den > 120 ||
-    audioFrames > 600 * 48000 ||
-    Math.abs(audioFrames - Math.round((durationUs * 48000) / 1_000_000)) > 1 ||
     Math.abs(durationUs - (frameCount * rate.den * 1_000_000) / rate.num) >
-      Math.ceil((rate.den * 1_000_000) / rate.num)
+      Math.ceil((rate.den * 1_000_000) / rate.num) ||
+    (audioFrames !== undefined &&
+      (!Number.isSafeInteger(audioFrames) || audioFrames < 0 || audioFrames > 600 * 48_000)) ||
+    (hasAudio && Math.abs(audioFrames - Math.round((durationUs * 48_000) / 1_000_000)) > 1) ||
+    (typeof pcm === 'string' && pcm.length > 0 && !hasAudio) ||
+    (!pcm && audioFrames !== undefined && audioFrames > 0)
   )
     throw new Error('Invalid ProRes render plan.');
   const sizeLimitError = 'The ProRes MOV exceeded its 32 GiB output limit.';
-  try {
-    await run(
-      'ffmpeg',
-      [
-        '-nostdin',
-        '-v',
-        'error',
-        '-n',
-        '-f',
-        'image2pipe',
-        '-framerate',
-        `${rate.num}/${rate.den}`,
+  const targetPlatform = options.platform ?? process.platform;
+  const useVideoToolbox = targetPlatform === 'darwin';
+  const encodeVideoArgs = useVideoToolbox
+    ? [
+        '-vf',
+        'format=bgra,setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709',
+        '-color_range',
+        'tv',
+        '-colorspace',
+        'bt709',
+        '-color_primaries',
+        'bt709',
+        '-color_trc',
+        'bt709',
         '-c:v',
-        'png',
-        '-i',
-        frames,
-        '-f',
-        'f32le',
-        '-ar',
-        '48000',
-        '-ac',
-        '2',
-        '-i',
-        pcm,
-        // Both finite staged inputs must reach EOF; -frames:v stops PCM muxing early.
-        '-map',
-        '0:v:0',
-        '-map',
-        '1:a:0',
+        'prores_videotoolbox',
+        '-profile:v',
+        '4444',
+        '-pix_fmt',
+        'ayuv64le',
+      ]
+    : [
         // Renderer PNGs contain sRGB values. Convert only the RGB-to-YUV matrix and
         // range; retain the sRGB transfer rather than relabeling it as BT.709.
         '-vf',
@@ -180,8 +186,28 @@ export async function encodeNativeProres(
         'yuva444p10le',
         '-alpha_bits',
         '16',
-        '-c:a',
-        'pcm_s24le',
+      ];
+  try {
+    await run(
+      'ffmpeg',
+      [
+        '-nostdin',
+        '-v',
+        'error',
+        '-n',
+        '-f',
+        'image2pipe',
+        '-framerate',
+        `${rate.num}/${rate.den}`,
+        '-c:v',
+        'png',
+        '-i',
+        frames,
+        ...(hasAudio
+          ? ['-f', 'f32le', '-ar', '48000', '-ac', '2', '-i', pcm, '-map', '0:v:0', '-map', '1:a:0']
+          : ['-map', '0:v:0', '-an']),
+        ...encodeVideoArgs,
+        ...(hasAudio ? ['-c:a', 'pcm_s24le'] : []),
         '-fs',
         String(PRORES_FILE_LIMIT_BYTES),
         '-f',
@@ -309,23 +335,30 @@ export async function verifyNativeProres(
     const frameData = JSON.parse(frameJson) as { frames?: { color_range?: unknown }[] };
     resolvedColorRange = frameData.frames?.[0]?.color_range;
   }
+  const expectAudio =
+    expected !== undefined
+      ? expected.audioFrames !== undefined && expected.audioFrames > 0
+      : audios.length > 0;
+  const audioCountValid = expectAudio ? audios.length === 1 : audios.length === 0;
+  const pixFmt = typeof video?.pix_fmt === 'string' ? video.pix_fmt : '';
+  const validColorTransfer =
+    video?.color_transfer === 'iec61966-2-1' || video?.color_transfer === 'bt709';
   if (
     videos.length !== 1 ||
-    audios.length !== 1 ||
+    !audioCountValid ||
     video?.codec_name !== 'prores' ||
     video.codec_tag_string !== 'ap4h' ||
-    video.pix_fmt !== 'yuva444p12le' ||
+    !ALPHA_PRORES_PIX_FMTS.has(pixFmt) ||
     !Number.isSafeInteger(width) ||
     (width as number) < 1 ||
+    (width as number) > PRORES_MAX_WIDTH ||
     !Number.isSafeInteger(height) ||
     (height as number) < 1 ||
-    (width as number) * (height as number) > 1920 * 1080 ||
+    (height as number) > PRORES_MAX_HEIGHT ||
+    (width as number) * (height as number) > PRORES_MAX_PIXELS ||
     !Number.isSafeInteger(frameCount) ||
     frameCount < 1 ||
     frameCount > 72_000 ||
-    !Number.isSafeInteger(audioSamples) ||
-    audioSamples < 1 ||
-    audioSamples > 600 * 48_000 ||
     !Number.isSafeInteger(rate.num) ||
     rate.num < 1 ||
     !Number.isSafeInteger(rate.den) ||
@@ -333,57 +366,66 @@ export async function verifyNativeProres(
     rate.num / rate.den > 120 ||
     !matchesRate(video.r_frame_rate, rate) ||
     !matchesRate(video.avg_frame_rate, rate) ||
-    audio?.codec_name !== 'pcm_s24le' ||
-    Number(audio.sample_rate) !== 48000 ||
-    audio.channels !== 2 ||
-    audio.time_base !== '1/48000' ||
-    !Number.isSafeInteger(audio.duration_ts) ||
+    (expectAudio &&
+      (!Number.isSafeInteger(audioSamples) ||
+        audioSamples < 1 ||
+        audioSamples > 600 * 48_000 ||
+        audio?.codec_name !== 'pcm_s24le' ||
+        Number(audio.sample_rate) !== 48000 ||
+        audio.channels !== 2 ||
+        audio.time_base !== '1/48000' ||
+        !Number.isSafeInteger(audio.duration_ts))) ||
     (expected !== undefined &&
       (resolvedColorRange !== 'tv' ||
         video.color_space !== 'bt709' ||
-        video.color_transfer !== 'iec61966-2-1' ||
+        !validColorTransfer ||
         video.color_primaries !== 'bt709' ||
         width !== expected.width ||
         height !== expected.height ||
         frameCount !== expected.frameCount ||
         !matchesRate(video.r_frame_rate, expected.rate) ||
         !matchesRate(video.avg_frame_rate, expected.rate) ||
-        Math.abs(audioSamples - expected.audioFrames) > 1))
+        (expectAudio &&
+          expected.audioFrames !== undefined &&
+          Math.abs(audioSamples - expected.audioFrames) > 1)))
   )
     throw new Error('The ProRes output did not match the planned alpha and audio streams.');
 
-  const pcmBytes = await runDecodedProresPcm(
-    [
-      '-v',
-      'error',
-      '-xerror',
-      ...safeInput,
-      '-i',
-      input,
-      '-map',
-      '0:v:0',
-      '-f',
-      'null',
-      '-',
-      '-map',
-      '0:a:0',
-      '-ar',
-      '48000',
-      '-ac',
-      '2',
-      '-c:a',
-      'pcm_s16le',
-      '-f',
-      's16le',
-      'pipe:1',
-    ],
-    signal,
-  );
-  if (pcmBytes === 0 || pcmBytes % 4 !== 0)
-    throw new Error('The ProRes MOV did not decode any complete stereo PCM samples.');
-  const decodedAudioSamples = pcmBytes / 4;
-  if (Math.abs(decodedAudioSamples - audioSamples) > 1)
-    throw new Error('The decoded PCM sample count did not match the ProRes MOV audio stream.');
+  let decodedAudioSamples: number | undefined;
+  if (expectAudio) {
+    const pcmBytes = await runDecodedProresPcm(
+      [
+        '-v',
+        'error',
+        '-xerror',
+        ...safeInput,
+        '-i',
+        input,
+        '-map',
+        '0:v:0',
+        '-f',
+        'null',
+        '-',
+        '-map',
+        '0:a:0',
+        '-ar',
+        '48000',
+        '-ac',
+        '2',
+        '-c:a',
+        'pcm_s16le',
+        '-f',
+        's16le',
+        'pipe:1',
+      ],
+      signal,
+    );
+    if (pcmBytes === 0 || pcmBytes % 4 !== 0)
+      throw new Error('The ProRes MOV did not decode any complete stereo PCM samples.');
+    decodedAudioSamples = pcmBytes / 4;
+    if (Math.abs(decodedAudioSamples - audioSamples) > 1)
+      throw new Error('The decoded PCM sample count did not match the ProRes MOV audio stream.');
+  }
   await run(
     'ffmpeg',
     [
@@ -415,7 +457,7 @@ export async function verifyNativeProres(
       {
         codec: 'prores',
         codecTag: 'ap4h',
-        pixelFormat: 'yuva444p12le',
+        pixelFormat: pixFmt,
         alphaDecoded: true,
         width,
         height,
@@ -423,25 +465,33 @@ export async function verifyNativeProres(
         frameRate: normalizedRate,
       },
     ],
-    audioTrackCount: 1,
-    decodedAudioFrames: decodedAudioSamples,
-    audioTracks: [
-      { codec: 'pcm_s24le', sampleRate: 48000, channels: 2, decodedFrames: decodedAudioSamples },
-    ],
+    audioTrackCount: expectAudio ? 1 : 0,
+    ...(expectAudio && decodedAudioSamples !== undefined
+      ? {
+          decodedAudioFrames: decodedAudioSamples,
+          audioTracks: [
+            { codec: 'pcm_s24le', sampleRate: 48000, channels: 2, decodedFrames: decodedAudioSamples },
+          ],
+        }
+      : { audioTracks: [] }),
   };
   return {
     artifact: {
       container: 'mov',
       videoCodec: 'prores',
-      audioCodec: 'pcm_s24le',
+      ...(expectAudio && decodedAudioSamples !== undefined
+        ? {
+            audioCodec: 'pcm_s24le',
+            decodedAudioFrames: decodedAudioSamples,
+            sampleRate: 48000,
+            channels: 2,
+          }
+        : {}),
       alpha: true,
       width,
       height,
       frameRate: normalizedRate,
       decodedFrames: frameCount,
-      decodedAudioFrames: decodedAudioSamples,
-      sampleRate: 48000,
-      channels: 2,
     },
     report,
   };

@@ -29,6 +29,7 @@ import {
   createToolRegistry,
   dryRunPlan,
   buildEditorContext,
+  formatPointedContextPromptSection,
   runPlanAtomically,
   RevisionConflictError,
   validateCreativeBrief,
@@ -440,6 +441,8 @@ import {
   composerDraftScopeKey,
 } from './joy-agent/ui/composer-draft-store.js';
 import { JoyAttachmentChips } from './joy-agent/ui/JoyAttachmentChips.js';
+import { PointedContextPills } from './joy-agent/ui/PointedContextPills.js';
+import { pointedContextStore, usePointedContext } from './joy-agent/pointed-context-store.js';
 import { JoyCodeHeader } from './joy-agent/ui/JoyCodeHeader.js';
 import { JoyCodeHistoryPopover } from './joy-agent/ui/JoyCodeHistoryPopover.js';
 import { JoyComposer } from './joy-agent/ui/JoyComposer.js';
@@ -2906,6 +2909,7 @@ export function AgentPanel({
   const [activeSlashIndex, setActiveSlashIndex] = useState(0);
   const [slashDismissedQuery, setSlashDismissedQuery] = useState<string | undefined>(undefined);
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
+  const pointedContext = usePointedContext();
   const [pendingNextRunModel, setPendingNextRunModel] = useState<
     QuickPickerSelectionCommit | undefined
   >(undefined);
@@ -4762,6 +4766,16 @@ export function AgentPanel({
 
   function submitPrompt(prompt: string, options?: { readonly skipUserMessage?: boolean }) {
     let body = prompt.trim().slice(0, MAX_COMPOSER_PROMPT_CHARS);
+    const activePointedRefs = pointedContextStore.getSnapshot().refs;
+    if (activePointedRefs.length > 0 && body.length > 0) {
+      const pointedSection = formatPointedContextPromptSection(activePointedRefs, {
+        includeImages: false,
+      });
+      if (pointedSection.length > 0) {
+        body = `${pointedSection}\n\n${body}`.slice(0, MAX_COMPOSER_PROMPT_CHARS);
+      }
+      pointedContextStore.clear();
+    }
     if (
       body.length === 0 ||
       thinkingThreadId !== undefined ||
@@ -10100,6 +10114,21 @@ export function AgentPanel({
                         };
                         attachInputRef.current?.click();
                       }}
+                      attachmentsSlot={
+                        pointedContext.refs.length > 0 ? (
+                          <PointedContextPills
+                            refs={pointedContext.refs}
+                            hoveredOrdinal={pointedContext.hoveredOrdinal}
+                            disabled={sessionTransition}
+                            onHoverOrdinal={(ordinal) =>
+                              pointedContextStore.setHoveredOrdinal(ordinal)
+                            }
+                            onRemoveOrdinal={(ordinal) =>
+                              pointedContextStore.removeOrdinal(ordinal)
+                            }
+                          />
+                        ) : undefined
+                      }
                       popoverSlot={
                         slashMenuOpen && activeSlashMatch !== undefined ? (
                           <JoySlashMenu

@@ -150,6 +150,9 @@ export type {
   ExportPresetId,
   VisualObjectV1,
   VisualObjectTransformV1,
+  HtmlSceneTextRunOverrideV1,
+  HtmlSceneDomOverrideV1,
+  AgentHtmlSceneRecordV1,
   CameraParamsV1,
   AnimatablePropertyV1,
   KeyframeInterpolationV1,
@@ -408,6 +411,7 @@ export {
   readVideoMaskSourceMap,
   VIDEO_MASK_SOURCE_PLUGIN_KEY,
   validateJoyProjectV1,
+  validateHtmlSceneDomOverrides,
   validateAnimationCurve,
   ANIMATABLE_PROPERTIES,
   DEFAULT_TRANSFORM_ANCHOR,
@@ -476,7 +480,12 @@ export type { JoyProjectV2, AnyJoyProject } from './v2.js';
 export { isJoyProjectV2, validateJoyProjectV2 } from './v2.js';
 
 export type { JoyProjectV3, AnyJoyProjectV3 } from './v3.js';
-export { LATEST_PROJECT_SCHEMA_VERSION, isJoyProjectV3, validateJoyProjectV3 } from './v3.js';
+export {
+  LATEST_PROJECT_SCHEMA_VERSION,
+  isJoyProjectV3,
+  validateJoyProjectV3,
+  validateAgentHtmlScenes,
+} from './v3.js';
 
 export type { LookInstance, LookInstancesV3 } from './living-look.js';
 export {

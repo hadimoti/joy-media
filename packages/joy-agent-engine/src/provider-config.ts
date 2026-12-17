@@ -13,7 +13,76 @@ export type JoyProviderMode =
   | 'openai-compatible'
   | 'anthropic-messages'
   | 'kilo'
-  | 'custom';
+  | 'custom'
+  | 'acp-harness';
+
+export type ProviderMode =
+  | 'api-key'
+  | 'oauth-desktop'
+  | 'local-openai'
+  | 'personal-web-session'
+  | 'acp-harness';
+
+export const ACP_AGENT_IDS = Object.freeze([
+  'claude',
+  'codex',
+  'cursor',
+  'kimi',
+  'qwen',
+  'opencode',
+  'gemini',
+  'copilot',
+  'goose',
+  'cline',
+  'roo',
+  'amp',
+  'augment',
+  'factory-droid',
+  'junie',
+  'kilo',
+  'kiro',
+  'mistral-vibe',
+  'autodev',
+  'codebuddy',
+  'minimax',
+  'deepseek',
+  'antigravity',
+  'qoder',
+  'grok',
+  'mimo',
+  'devin',
+  'muse',
+  'hermes',
+  'doubao',
+] as const);
+
+export type AcpAgentId = (typeof ACP_AGENT_IDS)[number];
+
+export type AcpWriteApprovalPolicy = 'staged-proposal' | 'auto-apply-reversible';
+
+export interface AcpHarnessProviderConfig {
+  readonly mode: 'acp-harness';
+  readonly agentId: AcpAgentId;
+  /** Optional ACP configOption model override discovered from session.configOptions. */
+  readonly acpModelOptionId?: string | undefined;
+  readonly acpReasoningOptionId?: string | undefined;
+  /** Default 'staged-proposal': mutating MCP calls stage an approval card unless auto-apply is enabled for reversible edits. */
+  readonly writeApprovalPolicy: AcpWriteApprovalPolicy;
+}
+
+export interface AcpHarnessProviderConfigInput {
+  readonly mode?: 'acp-harness' | undefined;
+  readonly agentId?: unknown;
+  readonly acpModelOptionId?: unknown;
+  readonly acpReasoningOptionId?: unknown;
+  readonly writeApprovalPolicy?: unknown;
+}
+
+const ACP_AGENT_ID_SET: ReadonlySet<string> = new Set(ACP_AGENT_IDS);
+
+export function isAcpAgentId(value: unknown): value is AcpAgentId {
+  return typeof value === 'string' && ACP_AGENT_ID_SET.has(value);
+}
 
 interface ByokSessionConfigFields {
   readonly provider: JoyProviderMode;
@@ -181,6 +250,51 @@ export function normalizeCustomBaseUrl(
     throw new ProviderConfigError();
   }
   return `${verdict.origin}${verdict.basePath}`;
+}
+
+export function normalizeAcpHarnessProviderConfig(
+  input: Readonly<AcpHarnessProviderConfigInput>,
+): AcpHarnessProviderConfig {
+  if (input.mode !== undefined && input.mode !== 'acp-harness') {
+    throw new ProviderConfigError();
+  }
+  if (!isAcpAgentId(input.agentId)) {
+    throw new ProviderConfigError();
+  }
+  const writeApprovalPolicy: AcpWriteApprovalPolicy =
+    input.writeApprovalPolicy === undefined
+      ? 'staged-proposal'
+      : input.writeApprovalPolicy === 'staged-proposal' ||
+          input.writeApprovalPolicy === 'auto-apply-reversible'
+        ? input.writeApprovalPolicy
+        : (() => {
+            throw new ProviderConfigError();
+          })();
+
+  const normalizeOption = (value: unknown): string | undefined => {
+    if (value === undefined) return undefined;
+    if (typeof value !== 'string') throw new ProviderConfigError();
+    const trimmed = value.trim();
+    if (
+      trimmed.length === 0 ||
+      trimmed.length > MAX_MODEL_ID_LENGTH ||
+      /[\r\n\0]/.test(trimmed)
+    ) {
+      throw new ProviderConfigError();
+    }
+    return trimmed;
+  };
+
+  const acpModelOptionId = normalizeOption(input.acpModelOptionId);
+  const acpReasoningOptionId = normalizeOption(input.acpReasoningOptionId);
+
+  return Object.freeze({
+    mode: 'acp-harness' as const,
+    agentId: input.agentId,
+    ...(acpModelOptionId === undefined ? {} : { acpModelOptionId }),
+    ...(acpReasoningOptionId === undefined ? {} : { acpReasoningOptionId }),
+    writeApprovalPolicy,
+  });
 }
 
 export { OPENROUTER_BASE_URL };

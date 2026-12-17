@@ -36,6 +36,7 @@ import {
   type TimeRemapV2,
   type VisualObjectV1,
 } from '@joy-media/project-schema';
+import { SceneOverridesSection } from './inspector/SceneOverridesSection.js';
 import type { AudioCommand, AudioState } from '@joy-media/commands';
 import { applyAudioCommand } from '@joy-media/commands';
 import type {
@@ -1769,6 +1770,29 @@ export function InspectorPanel({
               });
             }}
             {...(onImportProjectFont === undefined ? {} : { onImportProjectFont })}
+          />
+        )}
+
+      {!inspectorInactive &&
+        effectiveContextualShell &&
+        activeShellMode === 'edit' &&
+        !idle &&
+        target.kind === 'html-scene' &&
+        (target.agentSceneId !== undefined || (target.domOverrides?.length ?? 0) > 0) && (
+          <SceneOverridesSection
+            sceneId={target.agentSceneId ?? target.scenePackageId ?? target.id}
+            overrides={target.domOverrides ?? []}
+            onChange={(nextOverrides) => {
+              if (project === undefined || editorContext?.replaceVisualProject === undefined) return;
+              const nextObject: VisualObjectV1 = {
+                ...target,
+                domOverrides: nextOverrides,
+              };
+              editorContext.replaceVisualProject({
+                ...project,
+                visualObjects: { ...project.visualObjects, [target.id]: nextObject },
+              });
+            }}
           />
         )}
 

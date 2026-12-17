@@ -83,6 +83,7 @@ export type {
 
 export type {
   EditorContext,
+  EditorContextExtras,
   ProjectSummary,
   SelectionContext,
   TimelineContext,
@@ -95,8 +96,72 @@ export type {
   ContextOptions,
   CommandDispatcher,
   CommandDispatchResult,
+  NormalizedMonitorBox,
+  PointedContextRef,
+  AgentContextPointedPayload,
+  FormatPointedContextOptions,
+  PointedContextImageAttachment,
 } from './context.js';
-export { buildEditorContext } from './context.js';
+export {
+  buildEditorContext,
+  timeUsToMs,
+  msToTimeUs,
+  normalizedBoxToStageBox,
+  stageBoxToNormalizedBox,
+  monitorBoxRefToBoxAt,
+  pointedRefToChatPoint,
+  pointedRefsToDraftMarks,
+  draftBoxesAtTimeUs,
+  sanitizePointedContextRefs,
+  extractPointedContextImages,
+  formatPointedContextPromptSection,
+} from './context.js';
+
+export type {
+  PromptTextSegment,
+  PromptReferenceImageCrop,
+  PromptReferenceImageStage,
+  PromptReferenceImage,
+  PromptReference,
+  PromptDisplay,
+  PromptValidationResult,
+} from './vendor/openfilm/prompt-reference.js';
+export {
+  PROMPT_REFERENCE_MARK,
+  PROMPT_DISPLAY_MAX_CHARS,
+  PROMPT_DISPLAY_MAX_REFERENCES,
+  promptReferenceToken,
+  splitPromptReferenceText,
+  stripPromptReferenceTokens,
+  validatePromptReference,
+  isPromptReference,
+  validatePromptDisplay,
+  isPromptDisplay,
+  buildPromptDisplay,
+} from './vendor/openfilm/prompt-reference.js';
+
+export type {
+  StageBox,
+  FilmRange,
+  FilmRef,
+  StudioRef,
+  ClipKey,
+  BoxAt,
+  ChatPoint,
+  DraftMarks,
+  PictureMarks,
+} from './vendor/openfilm/chat-marks.js';
+export {
+  BOX_AT_MS,
+  NO_DRAFT,
+  sameClip,
+  chatPointOf,
+  boxNow,
+  draftMarksOf,
+  draftNumbersOf,
+  draftBoxesAt,
+  samePictureMarks,
+} from './vendor/openfilm/chat-marks.js';
 
 export type { QueryTool } from './queries.js';
 export {
@@ -468,6 +533,8 @@ export {
   JOY_MCP_HOST_VERSION,
   JOY_MCP_MAX_MESSAGE_BYTES,
   JOY_MCP_SUPPORTED_PROTOCOL_VERSIONS,
+  JOY_MCP_SCENE_TOOL_DEFINITIONS,
+  JOY_MCP_SCENE_TOOL_NAMES,
   JOY_MCP_TOOL_NAMES,
   JoyMcpError,
   createJoyMcpServer,
@@ -488,7 +555,13 @@ export {
   type JoyMcpRenderFormat,
   type JoyMcpRenderPreset,
   type JoyMcpRenderReceipt,
+  type JoyMcpSceneInspectFrameInput,
+  type JoyMcpSceneInspectFrameResult,
+  type JoyMcpSceneToolHandlers,
+  type JoyMcpSceneWriteHtmlInput,
+  type JoyMcpSceneWriteHtmlResult,
   type JoyMcpServer,
+  type JoyMcpServerOptions,
   type JoyMcpStockAssetItem,
   type JoyMcpStockProviderId,
   type JoyMcpStockProviderStatus,

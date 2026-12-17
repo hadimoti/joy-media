@@ -1,22 +1,59 @@
 /**
  * Browser-only HTML scene preview host (opaque iframe → RGBA → Pixi).
- * Safe for Vite: no Node `vm` / Chromium driver imports.
+ * Safe for Vite: zero `node:*` or `playwright-core` imports.
  */
 
+import type { AgentHtmlSceneRecordV1, HtmlSceneDomOverrideV1 } from '@joy-media/project-schema';
 import type { FirstPartyScenePackage } from './first-party.js';
 import { findFirstPartyScene, resolveFirstPartySceneInstance } from './first-party.js';
 import {
+  createOpenFilmIframeDescriptor,
   createSandboxedIframeDescriptor,
   ScenePreviewSession,
   validateScenePreviewEvent,
 } from './preview-protocol.js';
 import type { ScenePreviewMessage, ScenePreviewSurface } from './preview-protocol.js';
 import { resolveSceneVariables } from './variables.js';
+import {
+  fromHtmlSceneDomOverride,
+  fromHtmlSceneDomOverrides,
+  mergeStyle,
+  nextOverrides,
+  overrideOf,
+  tidy,
+} from './vendor/openfilm/film-overrides.js';
+import type { OverrideGeometry, OverrideTarget } from './vendor/openfilm/film-overrides.js';
+import {
+  collectOrphanedOverrideSelectors,
+  createOverrideState,
+  linesOf,
+  override,
+  restore,
+  wordsNodes,
+} from './vendor/openfilm/overrides.js';
+import type { FilmOverride, OverrideState } from './vendor/openfilm/overrides.js';
 
 export interface SceneSurfaceBitmap {
   readonly width: number;
   readonly height: number;
   readonly data: Uint8ClampedArray;
+  readonly orphanedOverrideSelectors?: readonly string[] | undefined;
+}
+
+export interface OpenFilmScenePreviewHost {
+  readonly instanceId: string;
+  readonly sceneId: string;
+  readonly iframe: HTMLIFrameElement;
+  readonly session: ScenePreviewSession;
+  readonly ready: Promise<void>;
+  update(
+    timeUs: number,
+    domOverrides?: readonly HtmlSceneDomOverrideV1[],
+    mode?: 'render' | 'scrub',
+  ): boolean;
+  capture(width: number, height: number, timeoutMs?: number): Promise<SceneSurfaceBitmap>;
+  getOrphanedSelectors(): readonly string[];
+  destroy(): void;
 }
 
 export interface ScenePreviewHost {
@@ -255,6 +292,170 @@ function surfaceToBitmap(surface: ScenePreviewSurface): SceneSurfaceBitmap {
     width: surface.width,
     height: surface.height,
     data: new Uint8ClampedArray(surface.rgba),
+    ...(surface.orphanedOverrideSelectors !== undefined
+      ? { orphanedOverrideSelectors: surface.orphanedOverrideSelectors }
+      : {}),
+  };
+}
+
+/**
+ * Creates a sandboxed browser preview host for an agent-authored `openfilm-0.1`
+ * (`window.film.frame(t)`) scene with injected `FILM_CLOCK` and post-frame `domOverrides`.
+ */
+export function createOpenFilmScenePreviewHost(options: {
+  readonly instanceId: string;
+  readonly scene: AgentHtmlSceneRecordV1;
+  readonly entryHtml?: string | undefined;
+  readonly parent?: HTMLElement | undefined;
+  readonly placement?: 'offscreen' | 'inline' | undefined;
+  readonly onOrphanedSelectors?: ((selectors: readonly string[]) => void) | undefined;
+}): OpenFilmScenePreviewHost {
+  const entryHtml =
+    options.entryHtml ??
+    options.scene.inlineFiles?.[options.scene.entryPath] ??
+    options.scene.inlineFiles?.['index.html'];
+  if (typeof entryHtml !== 'string' || entryHtml.length === 0) {
+    throw new Error(`openfilm-0.1 scene "${options.scene.id}" is missing entry HTML "${options.scene.entryPath}"`);
+  }
+
+  const descriptor = createOpenFilmIframeDescriptor(entryHtml, {
+    transparentBackground: options.scene.transparentBackground,
+  });
+  const iframe = document.createElement('iframe');
+  iframe.setAttribute('sandbox', descriptor.sandbox);
+  iframe.srcdoc = descriptor.srcDoc;
+  iframe.title = `joy-openfilm-scene:${options.instanceId}`;
+  const inline = options.placement === 'inline';
+  iframe.style.cssText = inline
+    ? [
+        'position:absolute',
+        'left:0',
+        'top:0',
+        `width:${options.scene.width}px`,
+        `height:${options.scene.height}px`,
+        'opacity:1',
+        'pointer-events:none',
+        'border:0',
+        'transform-origin:0 0',
+      ].join(';')
+    : [
+        'position:fixed',
+        'left:-10000px',
+        'top:0',
+        `width:${options.scene.width}px`,
+        `height:${options.scene.height}px`,
+        'opacity:0',
+        'pointer-events:none',
+        'border:0',
+      ].join(';');
+  const parent = options.parent ?? document.body;
+  parent.appendChild(iframe);
+
+  const session = new ScenePreviewSession(options.instanceId, {
+    postMessage(message: ScenePreviewMessage, _targetOrigin: '*'): void {
+      iframe.contentWindow?.postMessage(message, '*');
+    },
+  });
+
+  let readyResolve: () => void = () => undefined;
+  let readyReject: (error: Error) => void = () => undefined;
+  const ready = new Promise<void>((resolve, reject) => {
+    readyResolve = resolve;
+    readyReject = reject;
+  });
+  void ready.catch(() => undefined);
+
+  let destroyed = false;
+  let orphanedSelectors: readonly string[] = [];
+  const pending = new Map<
+    string,
+    {
+      readonly resolve: (bitmap: SceneSurfaceBitmap) => void;
+      readonly reject: (error: Error) => void;
+      readonly timer: ReturnType<typeof setTimeout>;
+    }
+  >();
+
+  const onMessage = (event: MessageEvent): void => {
+    if (event.source !== iframe.contentWindow) return;
+    const validated = validateScenePreviewEvent(event.data);
+    if (validated === undefined) return;
+    if (validated.type === 'joy.scene.ready.v1') {
+      readyResolve();
+      return;
+    }
+    if (validated.type === 'joy.scene.orphans.v1') {
+      orphanedSelectors = validated.selectors;
+      options.onOrphanedSelectors?.(orphanedSelectors);
+      return;
+    }
+    if (validated.type === 'joy.scene.failure.v1') {
+      const err = new Error(validated.diagnostic.message);
+      for (const [id, waiter] of pending) {
+        clearTimeout(waiter.timer);
+        waiter.reject(err);
+        pending.delete(id);
+      }
+      readyReject(err);
+      return;
+    }
+    if (validated.type === 'joy.scene.surface.v1') {
+      if (validated.orphanedOverrideSelectors !== undefined) {
+        orphanedSelectors = validated.orphanedOverrideSelectors;
+        options.onOrphanedSelectors?.(orphanedSelectors);
+      }
+      const waiter = pending.get(validated.requestId);
+      if (waiter === undefined) return;
+      clearTimeout(waiter.timer);
+      pending.delete(validated.requestId);
+      waiter.resolve(surfaceToBitmap(validated));
+    }
+  };
+  window.addEventListener('message', onMessage);
+
+  return {
+    instanceId: options.instanceId,
+    sceneId: options.scene.id,
+    iframe,
+    session,
+    ready,
+    update(timeUs, domOverrides, mode = 'scrub') {
+      if (destroyed) return false;
+      return session.update(timeUs, {}, { domOverrides, mode });
+    },
+    async capture(width, height, timeoutMs = 5_000) {
+      if (destroyed) throw new Error('openfilm scene preview host destroyed');
+      await ready;
+      if (destroyed) throw new Error('openfilm scene preview host destroyed');
+      const requestId = `cap-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      return new Promise<SceneSurfaceBitmap>((resolve, reject) => {
+        const timer = setTimeout(() => {
+          pending.delete(requestId);
+          reject(new Error('openfilm scene capture timed out'));
+        }, timeoutMs);
+        pending.set(requestId, { resolve, reject, timer });
+        if (!session.capture(requestId, width, height)) {
+          clearTimeout(timer);
+          pending.delete(requestId);
+          reject(new Error('openfilm scene capture suppressed while suspended'));
+        }
+      });
+    },
+    getOrphanedSelectors() {
+      return orphanedSelectors;
+    },
+    destroy() {
+      if (destroyed) return;
+      destroyed = true;
+      readyReject(new Error('openfilm scene preview host destroyed'));
+      window.removeEventListener('message', onMessage);
+      for (const waiter of pending.values()) {
+        clearTimeout(waiter.timer);
+        waiter.reject(new Error('openfilm scene preview host destroyed'));
+      }
+      pending.clear();
+      iframe.remove();
+    },
   };
 }
 
@@ -278,4 +479,25 @@ export function viewportForScene(scenePackageId: string): { width: number; heigh
   return scene?.manifest.viewport ?? { width: 1080, height: 1920 };
 }
 
-export { findFirstPartyScene, resolveFirstPartySceneInstance, type FirstPartyScenePackage };
+export {
+  findFirstPartyScene,
+  resolveFirstPartySceneInstance,
+  createOpenFilmIframeDescriptor,
+  override,
+  restore,
+  wordsNodes,
+  linesOf,
+  createOverrideState,
+  collectOrphanedOverrideSelectors,
+  tidy,
+  mergeStyle,
+  overrideOf,
+  nextOverrides,
+  fromHtmlSceneDomOverride,
+  fromHtmlSceneDomOverrides,
+  type FirstPartyScenePackage,
+  type FilmOverride,
+  type OverrideState,
+  type OverrideGeometry,
+  type OverrideTarget,
+};

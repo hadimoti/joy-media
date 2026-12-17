@@ -150,3 +150,25 @@ defined by ADR-0033.
   inspection, single-revision scene placement, synchronous workprint inspection, one-repair
   circuit breaker, RTL `U+200C` shaping preservation, and decoded master delivery receipts.
   See `skills/joy-film-craft/NOTICE.md` for full attribution and Apache-2.0 Section 4 notices.
+
+## Adapted OpenFilm modules
+
+- Project: [openfilm/openfilm](https://github.com/openfilm/openfilm)
+- Source commit / release: `da6c2f0` (`v0.5.7`)
+- License: MIT License (`Copyright (c) 2026 OpenFilm contributors`)
+- Vendored / adapted locations (MIT copyright and permission notices preserved in each file under `**/vendor/openfilm/` and `apps/desktop/src/main/acp/vendor/`; user-facing product strings scrubbed to JOY Media per upstream `TRADEMARK.md`):
+  - `apps/desktop/src/main/acp/vendor/` — ACP agent definitions and external coding harness session runner (`agent-definitions`, `agents`)
+  - `packages/agent-tools/src/vendor/openfilm/` — Point-to-Agent reference mark serialization and monitor draft box helpers (`prompt-reference`, `chat-marks`)
+  - `packages/html-scene-runtime/src/vendor/openfilm/` — deterministic HTML scene host prelude, loopback folder server, non-destructive DOM overrides, ordered render-ahead pool, Windows commit-memory guard, and browser working-set monitor (`host`, `listen-local`, `folder-server`, `overrides`, `film-overrides`, `render-ahead`, `windows-memory`, `browser-memory`)
+  - `packages/export-core/src/vendor/openfilm/` — progress-tied encoder watchdog, NVENC transient error detection, ProRes 4444 encoding option builders, and NLE motion/bake planning helpers (`encoder-wait`, `prores-encoders`, `nle-bake-plan`, `nvenc-errors`)
+  - `packages/plugin-sdk/src/vendor/openfilm/` — Agent Skills `SKILL.md` frontmatter parser/validator and skill catalogue builder helpers (`skill-file`, `plugin-skills`)
+  - `packages/timeline-engine/src/otio-interchange.ts` — NLE OpenTimelineIO interoperability adaptations (plain filesystem `target_url`, mirrored `Timeline.1`/`Stack.1` markers, frame-rate `RationalTime`, explicit `Stack.1.source_range`)
+- Trademark notice: JOY Media is an independent product and is neither endorsed by nor affiliated with the OpenFilm project. Protocol identifier `openfilm-0.1` is referenced strictly for scene-runtime format compatibility.
+
+## ACP Multi-Agent Harness dependencies
+
+- `@agentclientprotocol/sdk` 1.5.0 — Apache-2.0; Agent Client Protocol TypeScript SDK used in `apps/desktop` to communicate with local external coding agent harnesses over stdio NDJSON.
+
+## Headless Scene Browser Runtime dependencies
+
+- `playwright-core` 1.62.1 — Apache-2.0; browser automation library used by `packages/html-scene-runtime` and `apps/worker` to drive local Chromium/Edge/Electron instances for offline deterministic HTML scene rendering without bundling a test runner.

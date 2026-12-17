@@ -33,6 +33,8 @@ export interface MonitorTransportProps {
   readonly cropMode?: boolean;
   readonly cropAvailable?: boolean;
   readonly onCropToggle?: () => void;
+  readonly pointMode?: boolean;
+  readonly onPointToggle?: () => void;
 }
 
 /** Monitor-only tools; shared playback and editable timecode live in Timeline. */
@@ -54,6 +56,8 @@ export function MonitorTransport({
   cropMode = false,
   cropAvailable = false,
   onCropToggle = () => undefined,
+  pointMode = false,
+  onPointToggle,
 }: MonitorTransportProps) {
   const zoomText = formatZoomPercent(zoom);
   const [typedZoom, setTypedZoom] = useState(zoomText);
@@ -129,6 +133,40 @@ export function MonitorTransport({
       >
         <CropIcon />
       </button>
+      {onPointToggle !== undefined && (
+        <button
+          type="button"
+          className="monitor-transport-btn monitor-point-toggle"
+          data-testid="monitor-point-toggle"
+          aria-label="Point region to Joy Code"
+          aria-pressed={pointMode}
+          title={
+            pointMode
+              ? 'Cancel Point-to-Agent selection (Esc)'
+              : 'Point a Program Monitor region to Joy Code'
+          }
+          onClick={onPointToggle}
+        >
+          <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <rect
+              x="2.2"
+              y="2.2"
+              width="11.6"
+              height="11.6"
+              rx="2"
+              stroke="currentColor"
+              strokeWidth="1.35"
+              strokeDasharray="2.5 2"
+            />
+            <path
+              d="M8 5.2V10.8M5.2 8H10.8"
+              stroke="currentColor"
+              strokeWidth="1.35"
+              strokeLinecap="round"
+            />
+          </svg>
+        </button>
+      )}
       <MonitorViewMenu
         options={viewOptions}
         onChange={onViewOptionsChange}

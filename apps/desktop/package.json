@@ -21,6 +21,7 @@
     "test:smoke-standalone": "node scripts/smoke-standalone.mjs"
   },
   "dependencies": {
+    "@agentclientprotocol/sdk": "1.5.0",
     "@joy-media/audio-core": "workspace:*",
     "@joy-media/job-protocol": "workspace:*",
     "@joy-media/joy-agent-engine": "workspace:*",
@@ -30,8 +31,8 @@
     "@joy-media/provider-sdk": "workspace:*"
   },
   "devDependencies": {
-    "@types/node": "^22.16.0",
     "@joy-media/test-fixtures": "workspace:*",
+    "@types/node": "^22.16.0",
     "electron": "44.3.0",
     "resedit": "^3.1.0"
   }

@@ -6,7 +6,7 @@
  */
 
 import { createHash } from 'node:crypto';
-import type { Rational, TimeUs } from '@joy-media/project-schema';
+import type { HtmlSceneDomOverrideV1, Rational, TimeUs } from '@joy-media/project-schema';
 import type { SandboxedReactScene } from './runtime.js';
 import type { SceneResolvers } from './resolver.js';
 
@@ -28,6 +28,56 @@ export interface HeadlessSurface {
 /** Implemented by the pinned Chromium/runtime process in WP-04.4 consumers. */
 export interface HeadlessSceneDriver {
   capture(request: HeadlessCaptureRequest): HeadlessSurface;
+}
+
+/** Frame render request for the parallel async `openfilm-0.1` Chromium pool (WP-2.3). */
+export interface ParallelSceneRenderRequest {
+  readonly sceneId: string;
+  readonly entryUrl: string;
+  readonly width: number;
+  readonly height: number;
+  readonly frameIndex: number;
+  readonly timeSeconds: number;
+  readonly transparentBackground: boolean;
+  readonly mode?: 'render' | 'scrub' | undefined;
+  readonly domOverrides?: readonly HtmlSceneDomOverrideV1[] | undefined;
+}
+
+/** Captured RGBA frame surface plus scene diagnostics returned by `AsyncHeadlessSceneDriver`. */
+export interface RenderedSceneSurface {
+  readonly sceneId: string;
+  readonly frameIndex: number;
+  readonly timeSeconds: number;
+  readonly width: number;
+  readonly height: number;
+  readonly hasAlpha: boolean;
+  readonly rgba: Uint8Array;
+  readonly png?: Buffer | undefined;
+  readonly sha256: string;
+  readonly consoleErrors: readonly string[];
+  readonly missingAssets: readonly string[];
+  readonly orphanedOverrideSelectors: readonly string[];
+}
+
+/** Live pool concurrency and Windows/browser memory telemetry for parallel scene rendering. */
+export interface ParallelScenePoolMetrics {
+  readonly activeWorkers: number;
+  readonly maxWorkers: number;
+  readonly browserWorkingSetMb: number;
+  readonly windowsCommitFreeBytes: number | null;
+  readonly throttledByMemory: boolean;
+}
+
+/** Additive async Chromium pool contract (legacy sync `HeadlessSceneDriver` stays intact). */
+export interface AsyncHeadlessSceneDriver {
+  renderFrame(req: ParallelSceneRenderRequest, signal?: AbortSignal): Promise<RenderedSceneSurface>;
+  /** Uses vendored OpenFilm `prepareInOrder` to render frames across N pooled FilmPages in strict frame order. */
+  renderSequence(
+    requests: readonly ParallelSceneRenderRequest[],
+    onFrameInOrder: (surface: RenderedSceneSurface, index: number) => Promise<void>,
+    signal?: AbortSignal,
+  ): Promise<ParallelScenePoolMetrics>;
+  dispose(): Promise<void>;
 }
 
 export interface SceneCaptureRequest<TVariables> {

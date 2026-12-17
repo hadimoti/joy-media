@@ -3,12 +3,18 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
+  isAcpAgentId,
+  type AcpAgentId,
+} from '@joy-media/joy-agent-engine';
+import {
   parseJoyCodeStreamCommand,
   parseJoyCodeStreamEvent,
   type JoyCodeStreamCommand,
   type JoyCodeStreamEvent,
   type JoyCodeStreamIdentity,
 } from '@joy-media/joy-agent-engine/desktop-stream';
+import type { AcpBridgeUiEvent, JoyAcpBridge } from './acp/joy-acp-bridge.js';
+import type { AcpSessionPromptRequest } from '../ipc.js';
 import {
   isAllowedIpcRequest,
   isApprovedProjectHeadChannel,
@@ -184,6 +190,8 @@ export interface IpcHandlerDeps {
   readonly personalMcpService?: PersonalMcpService;
   /** Personal AI media-generation orchestrator (Runway & Kling adapters + durable jobs). */
   readonly personalGenerationOrchestrator?: PersonalGenerationOrchestrator;
+  /** External ACP coding-agent harness bridge (WP-1.2). Absent means ACP harness is unavailable. */
+  readonly acpBridge?: JoyAcpBridge;
   /** Runs a sign-in (oauth/sign-in.ts). Absent means sign-in is refused. The result is saved as a profile. */
   readonly providerSignIn?: (
     provider: SignInProvider,
@@ -227,6 +235,11 @@ interface IpcHandlerContext {
   readonly agentStream?: {
     readonly page: object;
     readonly publish: (event: JoyCodeStreamEvent) => void;
+  };
+  readonly acpStream?: {
+    readonly page: object;
+    readonly publish: (event: JoyCodeStreamEvent) => void;
+    readonly publishUiEvent?: (event: AcpBridgeUiEvent) => void;
   };
 }
 
@@ -1120,6 +1133,163 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
           attempt: agentStreamAttemptKey(identity),
         }),
       };
+    },
+    'desktop.acp.list-agents': async (): Promise<IpcResult> => {
+      if (deps.acpBridge === undefined) {
+        return { ok: false, error: 'ACP agent harness is unavailable in this build.' };
+      }
+      try {
+        return { ok: true, data: await deps.acpBridge.listAgents() };
+      } catch (error) {
+        return {
+          ok: false,
+          error: error instanceof Error ? error.message : 'Could not list ACP agents.',
+        };
+      }
+    },
+    'desktop.acp.sign-in': async (payload): Promise<IpcResult> => {
+      if (deps.acpBridge === undefined) {
+        return { ok: false, error: 'ACP agent harness is unavailable in this build.' };
+      }
+      const agentId =
+        typeof payload === 'string'
+          ? payload
+          : isRecord(payload)
+            ? payload['agentId']
+            : undefined;
+      if (!isAcpAgentId(agentId)) {
+        return { ok: false, error: 'Invalid ACP agent id.' };
+      }
+      try {
+        return { ok: true, data: await deps.acpBridge.signIn(agentId as AcpAgentId) };
+      } catch (error) {
+        return {
+          ok: false,
+          error: error instanceof Error ? error.message : 'Could not launch ACP agent sign-in.',
+        };
+      }
+    },
+    'desktop.acp.prompt': async (payload, context): Promise<IpcResult> => {
+      if (deps.acpBridge === undefined) {
+        return { ok: false, error: 'ACP agent harness is unavailable in this build.' };
+      }
+      if (
+        !isRecord(payload) ||
+        typeof payload['requestId'] !== 'string' ||
+        payload['requestId'].trim().length === 0 ||
+        typeof payload['conversationId'] !== 'string' ||
+        payload['conversationId'].trim().length === 0 ||
+        !isAcpAgentId(payload['agentId']) ||
+        typeof payload['promptText'] !== 'string'
+      ) {
+        return { ok: false, error: 'Invalid ACP prompt request.' };
+      }
+      const promptReq: AcpSessionPromptRequest = {
+        requestId: payload['requestId'],
+        conversationId: payload['conversationId'],
+        agentId: payload['agentId'] as AcpAgentId,
+        promptText: payload['promptText'],
+        ...(Array.isArray(payload['pointedRefs'])
+          ? { pointedRefs: payload['pointedRefs'] as AcpSessionPromptRequest['pointedRefs'] }
+          : {}),
+        ...(Array.isArray(payload['attachments'])
+          ? { attachments: payload['attachments'] as AcpSessionPromptRequest['attachments'] }
+          : {}),
+        ...(isRecord(payload['configOverrides'])
+          ? { configOverrides: payload['configOverrides'] as Record<string, string> }
+          : {}),
+      };
+      try {
+        const result = await deps.acpBridge.prompt(promptReq, {
+          publishStreamEvent: (event) => context?.acpStream?.publish(event),
+          ...(context?.acpStream?.publishUiEvent
+            ? { publishUiEvent: context.acpStream.publishUiEvent }
+            : {}),
+        });
+        return { ok: true, data: result };
+      } catch (error) {
+        return {
+          ok: false,
+          error: error instanceof Error ? error.message : 'ACP prompt execution failed.',
+        };
+      }
+    },
+    'desktop.acp.steer': async (payload): Promise<IpcResult> => {
+      if (deps.acpBridge === undefined) {
+        return { ok: false, error: 'ACP agent harness is unavailable in this build.' };
+      }
+      if (
+        !isRecord(payload) ||
+        typeof payload['conversationId'] !== 'string' ||
+        payload['conversationId'].trim().length === 0 ||
+        typeof payload['text'] !== 'string' ||
+        payload['text'].trim().length === 0
+      ) {
+        return { ok: false, error: 'Invalid ACP steer request.' };
+      }
+      try {
+        return {
+          ok: true,
+          data: await deps.acpBridge.steer({
+            conversationId: payload['conversationId'],
+            text: payload['text'],
+          }),
+        };
+      } catch (error) {
+        return {
+          ok: false,
+          error: error instanceof Error ? error.message : 'ACP steer failed.',
+        };
+      }
+    },
+    'desktop.acp.cancel': async (payload): Promise<IpcResult> => {
+      if (deps.acpBridge === undefined) {
+        return { ok: false, error: 'ACP agent harness is unavailable in this build.' };
+      }
+      if (
+        !isRecord(payload) ||
+        typeof payload['conversationId'] !== 'string' ||
+        payload['conversationId'].trim().length === 0
+      ) {
+        return { ok: false, error: 'Invalid ACP cancel request.' };
+      }
+      try {
+        await deps.acpBridge.cancel({
+          conversationId: payload['conversationId'],
+          ...(typeof payload['forceStop'] === 'boolean' ? { forceStop: payload['forceStop'] } : {}),
+        });
+        return { ok: true, data: undefined };
+      } catch (error) {
+        return {
+          ok: false,
+          error: error instanceof Error ? error.message : 'ACP cancel failed.',
+        };
+      }
+    },
+    'desktop.acp.permission': async (payload): Promise<IpcResult> => {
+      if (deps.acpBridge === undefined) {
+        return { ok: false, error: 'ACP agent harness is unavailable in this build.' };
+      }
+      if (
+        !isRecord(payload) ||
+        typeof payload['permissionId'] !== 'string' ||
+        payload['permissionId'].trim().length === 0 ||
+        (payload['outcome'] !== 'allow_once' && payload['outcome'] !== 'reject_once')
+      ) {
+        return { ok: false, error: 'Invalid ACP permission resolution request.' };
+      }
+      try {
+        await deps.acpBridge.resolvePermission({
+          permissionId: payload['permissionId'],
+          outcome: payload['outcome'],
+        });
+        return { ok: true, data: undefined };
+      } catch (error) {
+        return {
+          ok: false,
+          error: error instanceof Error ? error.message : 'ACP permission resolution failed.',
+        };
+      }
     },
     'desktop.agent-slots.list': (): IpcResult => ({
       ok: true,

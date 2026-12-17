@@ -25,6 +25,10 @@ import {
   type InterchangeTransform,
   type XmlElement,
 } from './interchange-model.js';
+import {
+  applyBakedOverlayAssetsToDocument,
+  type BakedOverlayAssetRef,
+} from './nle-dynamic-baker.js';
 
 export type XmemlExportResult =
   | {
@@ -251,7 +255,11 @@ function renderBasicMotionFilter(
 /** Export rational timeline tracks, cuts, transforms, titles, audio levels, and markers to Premiere/Resolve XMEML v4/v5. */
 export function exportXmemlTimeline(
   doc: InterchangeTimelineDocument,
-  options: { readonly version?: 4 | 5 } = {},
+  options: {
+    readonly version?: 4 | 5;
+    readonly bakedOverlayAssets?: Readonly<Record<string, BakedOverlayAssetRef>>;
+    readonly includeDisabledSourcePlateTrack?: boolean;
+  } = {},
 ): XmemlExportResult {
   if (
     !isRecord(doc) ||
@@ -280,18 +288,22 @@ export function exportXmemlTimeline(
     };
   }
 
+  const effectiveDoc = applyBakedOverlayAssetsToDocument(doc, {
+    bakedOverlayAssets: options.bakedOverlayAssets,
+    includeDisabledSourcePlateTrack: options.includeDisabledSourcePlateTrack,
+  });
   const version = options.version ?? 5;
   const losses: InterchangeIssue[] = [];
-  const xRate = rationalToXmemlRate(doc.frameRate);
+  const xRate = rationalToXmemlRate(effectiveDoc.frameRate);
   if (!xRate.exact) {
     losses.push({
       code: 'xmeml-rate-approximated',
       path: '$.frameRate',
-      message: `Frame rate ${doc.frameRate.numerator}/${doc.frameRate.denominator} is not an integer or NTSC timebase; approximated as ${xRate.timebase} fps.`,
+      message: `Frame rate ${effectiveDoc.frameRate.numerator}/${effectiveDoc.frameRate.denominator} is not an integer or NTSC timebase; approximated as ${xRate.timebase} fps.`,
     });
   }
   const effectiveRate = xmemlRateToRational(xRate.timebase, xRate.ntsc);
-  const assetById = new Map(doc.assets.map((asset) => [asset.id, asset] as const));
+  const assetById = new Map(effectiveDoc.assets.map((asset) => [asset.id, asset] as const));
   const emittedFiles = new Set<string>();
 
   const renderFileElement = (
@@ -531,7 +543,7 @@ export function exportXmemlTimeline(
     return lines;
   };
 
-  for (const eff of doc.unsupportedEffects ?? []) {
+  for (const eff of effectiveDoc.unsupportedEffects ?? []) {
     losses.push({
       code: 'unsupported-effect',
       path: eff.path,
@@ -540,19 +552,19 @@ export function exportXmemlTimeline(
     });
   }
 
-  const maxClipEndUs = doc.tracks.reduce(
+  const maxClipEndUs = effectiveDoc.tracks.reduce(
     (max, track) =>
       Math.max(max, ...track.clips.map((c: InterchangeTimelineClip) => c.startUs + c.durationUs)),
     0,
   );
   const seqDurationFrames = Math.max(
     1,
-    usToFrames(Math.max(doc.durationUs, maxClipEndUs), effectiveRate).frames,
+    usToFrames(Math.max(effectiveDoc.durationUs, maxClipEndUs), effectiveRate).frames,
   );
-  const videoTracks = doc.tracks
+  const videoTracks = effectiveDoc.tracks
     .map((track, index) => ({ track, index }))
     .filter(({ track }) => track.kind === 'video' || track.kind === 'title');
-  const audioTracks = doc.tracks
+  const audioTracks = effectiveDoc.tracks
     .map((track, index) => ({ track, index }))
     .filter(({ track }) => track.kind === 'audio');
 
@@ -561,22 +573,22 @@ export function exportXmemlTimeline(
     `<!DOCTYPE xmeml>`,
     `<xmeml version="${version}">`,
     `  <sequence id="seq-1">`,
-    `    <name>${escapeXmlBody(doc.name)}</name>`,
+    `    <name>${escapeXmlBody(effectiveDoc.name)}</name>`,
     `    <duration>${seqDurationFrames}</duration>`,
     renderRateXml(xRate, '    '),
     `    <timecode>`,
     renderRateXml(xRate, '      '),
     `      <string>00:00:00:00</string>`,
-    `      <frame>${doc.tcStartUs ? usToFrames(doc.tcStartUs, effectiveRate).frames : 0}</frame>`,
-    `      <displayformat>${doc.dropFrame ? 'DF' : 'NDF'}</displayformat>`,
+    `      <frame>${effectiveDoc.tcStartUs ? usToFrames(effectiveDoc.tcStartUs, effectiveRate).frames : 0}</frame>`,
+    `      <displayformat>${effectiveDoc.dropFrame ? 'DF' : 'NDF'}</displayformat>`,
     `    </timecode>`,
     `    <media>`,
     `      <video>`,
     `        <format>`,
     `          <samplecharacteristics>`,
     renderRateXml(xRate, '            '),
-    `            <width>${doc.width}</width>`,
-    `            <height>${doc.height}</height>`,
+    `            <width>${effectiveDoc.width}</width>`,
+    `            <height>${effectiveDoc.height}</height>`,
     `            <pixelaspectratio>square</pixelaspectratio>`,
     `          </samplecharacteristics>`,
     `        </format>`,
@@ -592,7 +604,7 @@ export function exportXmemlTimeline(
     ...audioTracks.flatMap(({ track, index }) => renderTrack(track, index, 'audio')),
     `      </audio>`,
     `    </media>`,
-    ...doc.markers.flatMap((m, mi) =>
+    ...effectiveDoc.markers.flatMap((m, mi) =>
       renderMarkerXml(m, effectiveRate, '    ', losses, `$.markers[${mi}]`),
     ),
     `  </sequence>`,
@@ -601,7 +613,7 @@ export function exportXmemlTimeline(
   ].join('\n');
 
   const formatId = version === 4 ? 'xmeml-4' : 'xmeml-5';
-  const fidelityReport = buildFidelityReport(formatId, 'export', doc, losses, [
+  const fidelityReport = buildFidelityReport(formatId, 'export', effectiveDoc, losses, [
     'XMEML represents video/audio tracks, frame cuts, Basic Motion, Opacity, Text generators, Audio Levels, and markers; custom filters and keyframed curves are reported as losses.',
   ]);
   return { ok: true, xml, fidelityReport, losses };

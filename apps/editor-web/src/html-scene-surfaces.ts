@@ -2,14 +2,16 @@
  * Hosts offscreen HTML-scene iframes and caches RGBA bitmaps for Pixi.
  */
 import {
+  createOpenFilmScenePreviewHost,
   createScenePreviewHost,
   defaultVariablesForScene,
   findFirstPartyScene,
   viewportForScene,
+  type OpenFilmScenePreviewHost,
   type ScenePreviewHost,
   type SceneSurfaceBitmap,
 } from '@joy-media/html-scene-runtime/browser';
-import type { VisualObjectV1 } from '@joy-media/project-schema';
+import type { AgentHtmlSceneRecordV1, VisualObjectV1 } from '@joy-media/project-schema';
 
 type SceneVariables = Readonly<Record<string, Readonly<Record<string, string | number | boolean>>>>;
 
@@ -25,6 +27,8 @@ export interface HtmlSceneExportCaptureOptions {
   readonly variables?: SceneVariables;
   /** Optional per-object occurrence-local timestamps (falls back to `timeUs`). */
   readonly objectTimesUs?: ReadonlyMap<string, number>;
+  /** Optional project-owned freeform `openfilm-0.1` scene documents (`v1.2.1`). */
+  readonly agentHtmlScenes?: Readonly<Record<string, AgentHtmlSceneRecordV1>> | undefined;
 }
 
 function waitForCapture<T>(
@@ -62,6 +66,10 @@ function waitForCapture<T>(
 
 export class HtmlSceneSurfaceCache {
   readonly #hosts = new Map<string, ScenePreviewHost>();
+  readonly #openFilmHosts = new Map<
+    string,
+    { readonly host: OpenFilmScenePreviewHost; readonly revision: number }
+  >();
   readonly #bitmaps = new Map<string, SceneSurfaceBitmap>();
   #generation = 0;
   #activeCapture: AbortController | undefined;
@@ -93,7 +101,11 @@ export class HtmlSceneSurfaceCache {
   async sync(
     objects: Readonly<Record<string, VisualObjectV1>>,
     timeUs: number,
-    options?: { readonly pixelScale?: number | undefined; readonly variables?: SceneVariables },
+    options?: {
+      readonly pixelScale?: number | undefined;
+      readonly variables?: SceneVariables;
+      readonly agentHtmlScenes?: Readonly<Record<string, AgentHtmlSceneRecordV1>> | undefined;
+    },
   ): Promise<HtmlSceneBitmapMap> {
     const generation = ++this.#generation;
     const htmlScenes = Object.values(objects).filter((object) => object.kind === 'html-scene');
@@ -106,9 +118,67 @@ export class HtmlSceneSurfaceCache {
         this.#bitmaps.delete(id);
       }
     }
+    for (const [id, entry] of this.#openFilmHosts) {
+      if (!liveIds.has(id)) {
+        entry.host.destroy();
+        this.#openFilmHosts.delete(id);
+        this.#bitmaps.delete(id);
+      }
+    }
 
     await Promise.all(
       htmlScenes.map(async (object) => {
+        if (object.agentSceneId !== undefined) {
+          const agentScene = options?.agentHtmlScenes?.[object.agentSceneId];
+          if (agentScene === undefined) return;
+          let entry = this.#openFilmHosts.get(object.id);
+          if (entry === undefined || entry.revision !== agentScene.contentRevision) {
+            entry?.host.destroy();
+            const host = createOpenFilmScenePreviewHost({
+              instanceId: object.id,
+              scene: agentScene,
+            });
+            entry = { host, revision: agentScene.contentRevision };
+            this.#openFilmHosts.set(object.id, entry);
+            try {
+              await host.ready;
+            } catch {
+              return;
+            }
+          }
+          if (generation !== this.#generation) return;
+          entry.host.update(timeUs, object.domOverrides, 'scrub');
+          const viewport = { width: agentScene.width, height: agentScene.height };
+          const requested = options?.pixelScale;
+          const transform = object.transform;
+          const objectScale = Math.max(
+            Math.abs(transform?.scaleX ?? 1),
+            Math.abs(transform?.scaleY ?? 1),
+          );
+          const density =
+            requested === undefined || !Number.isFinite(requested) || requested <= 0
+              ? 0.25
+              : requested * (Number.isFinite(objectScale) && objectScale > 0 ? objectScale : 1);
+          const memoryScale = Math.sqrt(
+            (64 * 1024 * 1024) / (4 * htmlScenes.length * viewport.width * viewport.height),
+          );
+          const scale = Math.min(
+            density,
+            1.5,
+            3072 / Math.max(viewport.width, viewport.height),
+            memoryScale,
+          );
+          const width = Math.max(1, Math.floor(viewport.width * scale));
+          const height = Math.max(1, Math.floor(viewport.height * scale));
+          try {
+            const bitmap = await entry.host.capture(width, height);
+            if (generation !== this.#generation) return;
+            this.#bitmaps.set(object.id, bitmap);
+          } catch {
+            // Keep last good frame; failure is non-fatal for Monitor paint.
+          }
+          return;
+        }
         const packageId = object.scenePackageId;
         if (packageId === undefined) return;
         const scene = findFirstPartyScene(packageId);
@@ -260,6 +330,8 @@ export class HtmlSceneSurfaceCache {
     this.#generation += 1;
     for (const host of this.#hosts.values()) host.destroy();
     this.#hosts.clear();
+    for (const entry of this.#openFilmHosts.values()) entry.host.destroy();
+    this.#openFilmHosts.clear();
     this.#bitmaps.clear();
   }
 }

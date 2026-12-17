@@ -364,6 +364,75 @@ export interface JoyMcpJobCancelReceipt {
   readonly alreadyCanceled?: boolean;
 }
 
+export interface JoyMcpSceneWriteHtmlInput {
+  readonly projectId: string;
+  readonly expectedRevision: string;
+  readonly idempotencyKey: string;
+  readonly sceneId?: string;
+  readonly title: string;
+  readonly entryPath?: string;
+  /** Primary HTML document content (written to entryPath, default 'index.html'). */
+  readonly html: string;
+  /** Optional relative sidecar files inside the scene directory (e.g. 'style.css', 'scene.js'). */
+  readonly files?: Readonly<Record<string, string>>;
+  readonly width?: number;
+  readonly height?: number;
+  readonly fps?: number;
+  readonly startUs?: number;
+  readonly durationUs: number;
+  readonly trackId?: string;
+  readonly transparentBackground?: boolean;
+}
+
+export interface JoyMcpSceneWriteHtmlResult {
+  readonly sceneId: string;
+  readonly clipId: string;
+  readonly visualObjectId?: string;
+  readonly revision?: string;
+  readonly consoleErrors: readonly string[];
+  readonly missingAssets: readonly string[];
+  readonly orphanedOverrideSelectors: readonly string[];
+}
+
+export interface JoyMcpSceneInspectFrameInput {
+  readonly projectId: string;
+  readonly sceneId: string;
+  readonly timeUs: number;
+  readonly width?: number;
+  readonly height?: number;
+  readonly visualObjectId?: string;
+  readonly includeDomOverrides?: boolean;
+  readonly mode?: 'scrub' | 'render';
+}
+
+export interface JoyMcpSceneInspectFrameResult {
+  readonly pngBase64: string;
+  readonly width: number;
+  readonly height: number;
+  readonly consoleErrors: readonly string[];
+  readonly orphanedOverrideSelectors: readonly string[];
+}
+
+export interface JoyMcpSceneToolHandlers {
+  readonly writeHtmlScene?: (
+    input: JoyMcpSceneWriteHtmlInput,
+  ) => Promise<JoyMcpSceneWriteHtmlResult> | JoyMcpSceneWriteHtmlResult;
+  readonly inspectSceneFrame?: (
+    input: JoyMcpSceneInspectFrameInput,
+  ) => Promise<JoyMcpSceneInspectFrameResult> | JoyMcpSceneInspectFrameResult;
+}
+
+export interface JoyMcpServerOptions {
+  /** Decoupled host callbacks for HTML scene authoring & frame inspection (WP-2.1). */
+  readonly sceneTools?: JoyMcpSceneToolHandlers;
+  /**
+   * When true, advertises `joy_scene_write_html` and `joy_scene_inspect_frame` even if
+   * callbacks are omitted (calls then return a `JOY_HOST_UNAVAILABLE` tool error).
+   * By default, each scene tool is registered automatically whenever its callback is provided.
+   */
+  readonly advertiseUnavailableSceneTools?: boolean;
+}
+
 export interface JoyMcpHostAdapter {
   readonly hostVersion: string;
   readonly available: boolean;
@@ -425,6 +494,12 @@ export interface JoyMcpHostAdapter {
     readonly maxWaitMs?: number;
   }) => Promise<JoyMcpRenderReceipt>;
   readonly cancelJob: (input: { readonly jobId: string }) => Promise<JoyMcpJobCancelReceipt>;
+  readonly writeHtmlScene?: (
+    input: JoyMcpSceneWriteHtmlInput,
+  ) => Promise<JoyMcpSceneWriteHtmlResult> | JoyMcpSceneWriteHtmlResult;
+  readonly inspectSceneFrame?: (
+    input: JoyMcpSceneInspectFrameInput,
+  ) => Promise<JoyMcpSceneInspectFrameResult> | JoyMcpSceneInspectFrameResult;
 }
 
 export interface JoyMcpToolDefinition {
@@ -1383,6 +1458,115 @@ const TOOL_DEFINITIONS: readonly JoyMcpToolDefinition[] = [
   },
 ];
 
+const SCENE_WRITE_HTML_MAX_BYTES = 2 * 1024 * 1024;
+const SCENE_WRITE_HTML_MAX_FILES = 64;
+
+function validateRelativeScenePath(rawPath: unknown, fieldLabel: string): string {
+  if (typeof rawPath !== 'string' || rawPath.trim().length === 0 || rawPath.length > 256) {
+    throw new JoyMcpError(
+      JOY_MCP_ERROR_CODES.MCP_PATH_CONFINEMENT_VIOLATION,
+      `${fieldLabel} must be a non-empty relative scene path <= 256 characters.`,
+      'protocol',
+      -32602,
+    );
+  }
+  if (
+    rawPath.includes('\0') ||
+    /[\r\n]/u.test(rawPath) ||
+    rawPath.includes('\\') ||
+    rawPath.startsWith('/') ||
+    rawPath.includes(':')
+  ) {
+    throw new JoyMcpError(
+      JOY_MCP_ERROR_CODES.MCP_PATH_CONFINEMENT_VIOLATION,
+      `${fieldLabel} must be a confined relative POSIX path without drive letters, URI schemes, or backslashes.`,
+      'protocol',
+      -32602,
+    );
+  }
+  const segments = rawPath.split('/');
+  if (segments.some((segment) => segment.length === 0 || segment === '.' || segment === '..')) {
+    throw new JoyMcpError(
+      JOY_MCP_ERROR_CODES.MCP_PATH_CONFINEMENT_VIOLATION,
+      `${fieldLabel} must not contain empty, ".", or ".." path segments.`,
+      'protocol',
+      -32602,
+    );
+  }
+  return rawPath;
+}
+
+const SCENE_WRITE_HTML_TOOL_DEFINITION: JoyMcpToolDefinition = {
+  name: 'joy_scene_write_html',
+  description:
+    'Create or update an offline openfilm-0.1 freeform HTML scene record, bind it to a timeline clip under CAS expectedRevision and idempotencyKey, run a 1-frame smoke seek, and report consoleErrors, missingAssets, and orphanedOverrideSelectors.',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      projectId: { type: 'string', minLength: 1, maxLength: 256 },
+      expectedRevision: { type: 'string', minLength: 1, maxLength: 256 },
+      idempotencyKey: { type: 'string', minLength: 1, maxLength: 256 },
+      sceneId: { type: 'string', minLength: 1, maxLength: 256 },
+      title: { type: 'string', minLength: 1, maxLength: 200 },
+      entryPath: { type: 'string', minLength: 1, maxLength: 256 },
+      html: { type: 'string', minLength: 1 },
+      files: { type: 'object' },
+      width: { type: 'integer', minimum: 2, maximum: 7680 },
+      height: { type: 'integer', minimum: 2, maximum: 7680 },
+      fps: { type: 'number', minimum: 1, maximum: 240 },
+      startUs: { type: 'integer', minimum: 0 },
+      durationUs: { type: 'integer', minimum: 1 },
+      trackId: { type: 'string', minLength: 1, maxLength: 256 },
+      transparentBackground: { type: 'boolean' },
+    },
+    required: ['projectId', 'expectedRevision', 'idempotencyKey', 'title', 'html', 'durationUs'],
+    additionalProperties: false,
+  },
+  annotations: {
+    readOnlyHint: false,
+    destructiveHint: false,
+    idempotentHint: true,
+    openWorldHint: false,
+  },
+};
+
+const SCENE_INSPECT_FRAME_TOOL_DEFINITION: JoyMcpToolDefinition = {
+  name: 'joy_scene_inspect_frame',
+  description:
+    'Render a deterministic frame of an openfilm-0.1 HTML scene at timeUs (with active domOverrides applied) and return pngBase64, width, height, consoleErrors, and orphanedOverrideSelectors for visual self-verification.',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      projectId: { type: 'string', minLength: 1, maxLength: 256 },
+      sceneId: { type: 'string', minLength: 1, maxLength: 256 },
+      timeUs: { type: 'integer', minimum: 0 },
+      width: { type: 'integer', minimum: 2, maximum: 7680 },
+      height: { type: 'integer', minimum: 2, maximum: 7680 },
+      visualObjectId: { type: 'string', minLength: 1, maxLength: 256 },
+      includeDomOverrides: { type: 'boolean' },
+      mode: { enum: ['scrub', 'render'] },
+    },
+    required: ['projectId', 'sceneId', 'timeUs'],
+    additionalProperties: false,
+  },
+  annotations: {
+    readOnlyHint: true,
+    destructiveHint: false,
+    idempotentHint: true,
+    openWorldHint: false,
+  },
+};
+
+export const JOY_MCP_SCENE_TOOL_DEFINITIONS: readonly [
+  JoyMcpToolDefinition,
+  JoyMcpToolDefinition,
+] = [SCENE_WRITE_HTML_TOOL_DEFINITION, SCENE_INSPECT_FRAME_TOOL_DEFINITION];
+
+export const JOY_MCP_SCENE_TOOL_NAMES = [
+  'joy_scene_write_html',
+  'joy_scene_inspect_frame',
+] as const;
+
 export const JOY_MCP_TOOL_NAMES: readonly string[] = TOOL_DEFINITIONS.map((tool) => tool.name);
 
 function formatValidationFailure(
@@ -1498,9 +1682,25 @@ export interface JoyMcpServer {
   listTools(): readonly JoyMcpToolDefinition[];
 }
 
-export function createJoyMcpServer(adapter: JoyMcpHostAdapter): JoyMcpServer {
+export function createJoyMcpServer(
+  adapter: JoyMcpHostAdapter,
+  options?: JoyMcpServerOptions,
+): JoyMcpServer {
   let state: 'new' | 'awaiting-notification' | 'ready' = 'new';
   let negotiatedProtocolVersion: JoyMcpProtocolVersion | undefined;
+
+  const writeHtmlSceneHandler = options?.sceneTools?.writeHtmlScene ?? adapter.writeHtmlScene;
+  const inspectSceneFrameHandler =
+    options?.sceneTools?.inspectSceneFrame ?? adapter.inspectSceneFrame;
+  const activeTools: readonly JoyMcpToolDefinition[] = [
+    ...TOOL_DEFINITIONS,
+    ...(writeHtmlSceneHandler !== undefined || options?.advertiseUnavailableSceneTools === true
+      ? [SCENE_WRITE_HTML_TOOL_DEFINITION]
+      : []),
+    ...(inspectSceneFrameHandler !== undefined || options?.advertiseUnavailableSceneTools === true
+      ? [SCENE_INSPECT_FRAME_TOOL_DEFINITION]
+      : []),
+  ];
 
   const rpcError = (
     id: unknown,
@@ -1570,7 +1770,7 @@ export function createJoyMcpServer(adapter: JoyMcpHostAdapter): JoyMcpServer {
   };
 
   const executeTool = async (name: string, rawArgs: unknown): Promise<unknown> => {
-    const toolDef = TOOL_DEFINITIONS.find((entry) => entry.name === name);
+    const toolDef = activeTools.find((entry) => entry.name === name);
     if (toolDef === undefined) {
       throw new JoyMcpError(
         JOY_MCP_ERROR_CODES.MCP_INVALID_ARGUMENTS,
@@ -1578,6 +1778,172 @@ export function createJoyMcpServer(adapter: JoyMcpHostAdapter): JoyMcpServer {
         'protocol',
         -32602,
       );
+    }
+    if (name === 'joy_scene_write_html') {
+      const normalized = rawArgs === undefined ? {} : rawArgs;
+      assertSafeJsonStructure(normalized);
+      if (!isPlainRecord(normalized)) {
+        throw new JoyMcpError(
+          JOY_MCP_ERROR_CODES.MCP_INVALID_ARGUMENTS,
+          'joy_scene_write_html arguments must be an object.',
+          'protocol',
+          -32602,
+        );
+      }
+      const schemaErr = validateAgainstJsonSchema(normalized, toolDef.inputSchema, 'arguments');
+      if (schemaErr !== null) {
+        throw new JoyMcpError(
+          JOY_MCP_ERROR_CODES.MCP_INVALID_ARGUMENTS,
+          schemaErr,
+          'protocol',
+          -32602,
+        );
+      }
+      assertNoInjectionStrings(normalized.projectId, false);
+      assertNoInjectionStrings(normalized.expectedRevision, false);
+      assertNoInjectionStrings(normalized.idempotencyKey, false);
+      assertNoInjectionStrings(normalized.title, false);
+      if (normalized.sceneId !== undefined) assertNoInjectionStrings(normalized.sceneId, false);
+      if (normalized.entryPath !== undefined) assertNoInjectionStrings(normalized.entryPath, false);
+      if (normalized.trackId !== undefined) assertNoInjectionStrings(normalized.trackId, false);
+
+      const projectId = normalized.projectId as string;
+      const expectedRevision = normalized.expectedRevision as string;
+      const idempotencyKey = normalized.idempotencyKey as string;
+      const title = normalized.title as string;
+      const html = normalized.html as string;
+      const durationUs = normalized.durationUs as number;
+      const startUs = normalized.startUs as number | undefined;
+      const sceneId = normalized.sceneId as string | undefined;
+      const trackId = normalized.trackId as string | undefined;
+      const width = normalized.width as number | undefined;
+      const height = normalized.height as number | undefined;
+      const fps = normalized.fps as number | undefined;
+      const transparentBackground = normalized.transparentBackground as boolean | undefined;
+
+      if (
+        !isSafeId(projectId) ||
+        expectedRevision.trim().length === 0 ||
+        idempotencyKey.trim().length === 0 ||
+        title.trim().length === 0
+      ) {
+        throw new JoyMcpError(
+          JOY_MCP_ERROR_CODES.MCP_INVALID_ARGUMENTS,
+          'joy_scene_write_html requires valid projectId, expectedRevision, idempotencyKey, and non-blank title.',
+          'protocol',
+          -32602,
+        );
+      }
+      if (sceneId !== undefined && !isSafeId(sceneId)) {
+        throw new JoyMcpError(
+          JOY_MCP_ERROR_CODES.MCP_INVALID_ARGUMENTS,
+          'Invalid sceneId.',
+          'protocol',
+          -32602,
+        );
+      }
+      if (trackId !== undefined && trackId !== 'new-visual-track' && !isSafeId(trackId)) {
+        throw new JoyMcpError(
+          JOY_MCP_ERROR_CODES.MCP_INVALID_ARGUMENTS,
+          'trackId must be "new-visual-track" or a valid timeline track identifier.',
+          'protocol',
+          -32602,
+        );
+      }
+      if (startUs !== undefined && !Number.isSafeInteger(startUs + durationUs)) {
+        throw new JoyMcpError(
+          JOY_MCP_ERROR_CODES.MCP_INVALID_ARGUMENTS,
+          'startUs + durationUs exceeds safe integer range.',
+          'protocol',
+          -32602,
+        );
+      }
+      const entryPath =
+        normalized.entryPath !== undefined
+          ? validateRelativeScenePath(normalized.entryPath, 'entryPath')
+          : undefined;
+
+      if (html.trim().length === 0) {
+        throw new JoyMcpError(
+          JOY_MCP_ERROR_CODES.MCP_INVALID_ARGUMENTS,
+          'joy_scene_write_html requires non-empty html content.',
+          'protocol',
+          -32602,
+        );
+      }
+
+      let totalBytes = utf8ByteLength(html);
+      let validatedFiles: Record<string, string> | undefined;
+      if (normalized.files !== undefined) {
+        const rawFiles = normalized.files as JsonObject;
+        const entries = Object.entries(rawFiles);
+        if (entries.length > SCENE_WRITE_HTML_MAX_FILES) {
+          throw new JoyMcpError(
+            JOY_MCP_ERROR_CODES.MCP_INVALID_ARGUMENTS,
+            `joy_scene_write_html supports at most ${SCENE_WRITE_HTML_MAX_FILES} sidecar files.`,
+            'protocol',
+            -32602,
+          );
+        }
+        validatedFiles = {};
+        for (const [relPath, content] of entries) {
+          assertNoInjectionStrings(relPath, false);
+          const safeRelPath = validateRelativeScenePath(relPath, `files["${relPath}"]`);
+          if (typeof content !== 'string') {
+            throw new JoyMcpError(
+              JOY_MCP_ERROR_CODES.MCP_INVALID_ARGUMENTS,
+              `files["${safeRelPath}"] must be a string.`,
+              'protocol',
+              -32602,
+            );
+          }
+          totalBytes += utf8ByteLength(content);
+          validatedFiles[safeRelPath] = content;
+        }
+      }
+      if (totalBytes > SCENE_WRITE_HTML_MAX_BYTES) {
+        throw new JoyMcpError(
+          JOY_MCP_ERROR_CODES.MCP_MESSAGE_TOO_LARGE,
+          'HTML scene payload exceeds 2 MiB limit.',
+          'protocol',
+          -32602,
+        );
+      }
+      if (writeHtmlSceneHandler === undefined) {
+        throw new JoyMcpError(
+          JOY_MCP_ERROR_CODES.JOY_HOST_UNAVAILABLE,
+          'HTML scene write handler is not configured on this host.',
+          'tool',
+          -32002,
+        );
+      }
+      const result = await writeHtmlSceneHandler({
+        projectId,
+        expectedRevision,
+        idempotencyKey,
+        title,
+        html,
+        durationUs,
+        ...(sceneId === undefined ? {} : { sceneId }),
+        ...(entryPath === undefined ? {} : { entryPath }),
+        ...(validatedFiles === undefined ? {} : { files: validatedFiles }),
+        ...(width === undefined ? {} : { width }),
+        ...(height === undefined ? {} : { height }),
+        ...(fps === undefined ? {} : { fps }),
+        ...(startUs === undefined ? {} : { startUs }),
+        ...(trackId === undefined ? {} : { trackId }),
+        ...(transparentBackground === undefined ? {} : { transparentBackground }),
+      });
+      return {
+        ok: true,
+        sceneId: result.sceneId,
+        clipId: result.clipId,
+        ...(result.visualObjectId === undefined ? {} : { visualObjectId: result.visualObjectId }),
+        ...(result.revision === undefined ? {} : { revision: result.revision }),
+        consoleErrors: result.consoleErrors,
+        missingAssets: result.missingAssets,
+        orphanedOverrideSelectors: result.orphanedOverrideSelectors,
+      };
     }
     if (name === 'joy_edit') {
       if (rawArgs === undefined || !isPlainRecord(rawArgs)) {
@@ -1856,6 +2222,58 @@ export function createJoyMcpServer(adapter: JoyMcpHostAdapter): JoyMcpServer {
         const receipt = await adapter.cancelJob({ jobId });
         return { ok: true, ...receipt };
       }
+      case 'joy_scene_inspect_frame': {
+        const projectId = args.projectId as string;
+        const sceneId = args.sceneId as string;
+        const timeUs = args.timeUs as number;
+        const width = args.width as number | undefined;
+        const height = args.height as number | undefined;
+        const visualObjectId = args.visualObjectId as string | undefined;
+        const includeDomOverrides = args.includeDomOverrides as boolean | undefined;
+        const mode = args.mode as 'scrub' | 'render' | undefined;
+        if (!isSafeId(projectId) || !isSafeId(sceneId)) {
+          throw new JoyMcpError(
+            JOY_MCP_ERROR_CODES.MCP_INVALID_ARGUMENTS,
+            'joy_scene_inspect_frame requires valid projectId and sceneId.',
+            'protocol',
+            -32602,
+          );
+        }
+        if (visualObjectId !== undefined && !isSafeId(visualObjectId)) {
+          throw new JoyMcpError(
+            JOY_MCP_ERROR_CODES.MCP_INVALID_ARGUMENTS,
+            'Invalid visualObjectId.',
+            'protocol',
+            -32602,
+          );
+        }
+        if (inspectSceneFrameHandler === undefined) {
+          throw new JoyMcpError(
+            JOY_MCP_ERROR_CODES.JOY_HOST_UNAVAILABLE,
+            'HTML scene frame inspection handler is not configured on this host.',
+            'tool',
+            -32002,
+          );
+        }
+        const result = await inspectSceneFrameHandler({
+          projectId,
+          sceneId,
+          timeUs,
+          ...(width === undefined ? {} : { width }),
+          ...(height === undefined ? {} : { height }),
+          ...(visualObjectId === undefined ? {} : { visualObjectId }),
+          ...(includeDomOverrides === undefined ? {} : { includeDomOverrides }),
+          ...(mode === undefined ? {} : { mode }),
+        });
+        return {
+          ok: true,
+          pngBase64: result.pngBase64,
+          width: result.width,
+          height: result.height,
+          consoleErrors: result.consoleErrors,
+          orphanedOverrideSelectors: result.orphanedOverrideSelectors,
+        };
+      }
       default:
         throw new JoyMcpError(
           JOY_MCP_ERROR_CODES.MCP_INVALID_ARGUMENTS,
@@ -2049,7 +2467,7 @@ export function createJoyMcpServer(adapter: JoyMcpHostAdapter): JoyMcpServer {
       return { jsonrpc: '2.0', id, result: {} };
     }
     if (request.method === 'tools/list') {
-      return { jsonrpc: '2.0', id, result: { tools: TOOL_DEFINITIONS } };
+      return { jsonrpc: '2.0', id, result: { tools: activeTools } };
     }
     if (request.method === 'tools/call') {
       const params = request.params;
@@ -2065,7 +2483,7 @@ export function createJoyMcpServer(adapter: JoyMcpHostAdapter): JoyMcpServer {
           JOY_MCP_ERROR_CODES.MCP_INVALID_ARGUMENTS,
         );
       }
-      if (!TOOL_DEFINITIONS.some((tool) => tool.name === params.name)) {
+      if (!activeTools.some((tool) => tool.name === params.name)) {
         return rpcError(id, -32602, 'Unknown tool', JOY_MCP_ERROR_CODES.MCP_INVALID_ARGUMENTS);
       }
       try {
@@ -2105,6 +2523,6 @@ export function createJoyMcpServer(adapter: JoyMcpHostAdapter): JoyMcpServer {
     handleRequest,
     getState: () => state,
     getNegotiatedProtocolVersion: () => negotiatedProtocolVersion,
-    listTools: () => TOOL_DEFINITIONS,
+    listTools: () => activeTools,
   };
 }

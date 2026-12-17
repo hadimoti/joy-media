@@ -67,7 +67,9 @@ import { resolvePackagedPairedTitleCli } from './paired-title-action.js';
 import { registerJoyProtocol } from './protocol-registration.js';
 import type { IpcRequest } from '../ipc.js';
 import {
+  ACP_STREAM_EVENT_CHANNEL,
   AGENT_STREAM_EVENT_CHANNEL,
+  isAcpChannel,
   isApprovedProjectHeadChannel,
   isJoyCodeSessionChannel,
   isStockChannel,
@@ -76,6 +78,7 @@ import {
   WAVEFORM_PEAK_READ_CHANNEL,
   WAVEFORM_PEAK_CANCEL_CHANNEL,
 } from '../ipc.js';
+import { createJoyAcpBridge } from './acp/joy-acp-bridge.js';
 import { isAllowedEditorOrigin, originOfPageUrl } from '../origin-policy.js';
 import { writeSupportReport } from './support-report.js';
 import { createVoiceoverPermission, installVoiceoverPermission } from './voiceover-permission.js';
@@ -777,7 +780,12 @@ if (invalidManagedProfile) {
       },
     },
   });
+  const acpBridge = createJoyAcpBridge({
+    cwd: () => process.cwd(),
+    appHomes: [app.getPath('userData')],
+  });
   const ipcHandlers = createIpcHandlers({
+    acpBridge,
     waveformPeaks,
     agentRequests,
     folderWorker,
@@ -1081,6 +1089,35 @@ if (invalidManagedProfile) {
         },
       });
     }
+    if (isAcpChannel(request?.channel ?? '')) {
+      const frame = event.senderFrame;
+      if (
+        frame === null ||
+        senderOrigin === undefined ||
+        senderOrigin !== request.origin ||
+        !isAllowedEditorOrigin(senderOrigin, !isDev) ||
+        !isProfileSettingsMainFrame(event, mainWindow)
+      ) {
+        return { ok: false, error: 'Blocked IPC request' };
+      }
+      const page = agentStreamPage;
+      const canPublish = () =>
+        page === agentStreamPage &&
+        !shuttingDown &&
+        originOfPageUrl(frame.url) === senderOrigin &&
+        isProfileSettingsMainFrame(event, mainWindow);
+      return dispatchIpcRequest(ipcHandlers, request, {
+        acpStream: {
+          page,
+          publish(message) {
+            if (canPublish()) frame.send(AGENT_STREAM_EVENT_CHANNEL, message);
+          },
+          publishUiEvent(uiEvent) {
+            if (canPublish()) frame.send(ACP_STREAM_EVENT_CHANNEL, uiEvent);
+          },
+        },
+      });
+    }
     const isPersonalProviderChannel =
       typeof request?.channel === 'string' &&
       (request.channel.startsWith('desktop.personal-providers.') ||
@@ -1171,6 +1208,7 @@ if (invalidManagedProfile) {
     onProcessSignal: (signalName, listener) => process.on(signalName, listener),
     beforeShutdown: async () => {
       shuttingDown = true;
+      acpBridge.dispose();
       waveformPeaks.revoke();
       pairedTitle.cancel();
       storageFlush.flushNow();

@@ -95,14 +95,23 @@ export {
   toSafeJoyAgentError,
 } from './redaction.js';
 export type {
+  AcpAgentId,
+  AcpHarnessProviderConfig,
+  AcpHarnessProviderConfigInput,
+  AcpWriteApprovalPolicy,
   ByokBearerTokenAuth,
   ByokSessionConfig,
   ByokSessionConfigInput,
   ByokSessionStatus,
+  JoyProviderMode,
+  ProviderMode,
 } from './provider-config.js';
 export {
+  ACP_AGENT_IDS,
   OPENROUTER_BASE_URL,
   ProviderConfigError,
+  isAcpAgentId,
+  normalizeAcpHarnessProviderConfig,
   normalizeByokSessionConfig,
   normalizeCustomBaseUrl,
   safeByokSessionStatus,

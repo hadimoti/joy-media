@@ -189,3 +189,51 @@ function releaseKey(value: Pick<ReviewedRelease, 'publisherId' | 'pluginId' | 'v
 function clone<T>(value: T): T {
   return structuredClone(value);
 }
+
+// Re-export browser-safe first-party skill-bundled plugin catalog entries & catalogue builder.
+export type {
+  ReviewedSkillPluginCatalogEntry,
+  ReviewedSkillPluginValidationResult,
+} from './manifest.js';
+export {
+  FIRST_PARTY_SKILL_PLUGIN_CATALOG,
+  REVIEWED_SKILL_PLUGIN_CATALOG,
+  validateReviewedSkillPluginEntry,
+} from './manifest.js';
+export type {
+  ParsedSkillFile,
+  SkillFileAdvice,
+  SkillFileProblems,
+} from './vendor/openfilm/skill-file.js';
+export {
+  DESCRIPTION_KEPT,
+  DESCRIPTION_MAX,
+  parseSkillFile,
+  skillFileProblems,
+} from './vendor/openfilm/skill-file.js';
+export type {
+  BuildEnabledPluginSkillCatalogueOptions,
+  BundledPluginSkillDocument,
+  EnabledPluginSkillCatalogue,
+  EnabledPluginSkillEntry,
+  PluginSkillCatalogueInput,
+  PluginSkillCategory,
+  RequiredSkillsResult,
+  SkillCatalogueEntry,
+  SkillCatalogueSource,
+  SkillCatalogueSourceItem,
+  SkillDependencyNode,
+} from './vendor/openfilm/plugin-skills.js';
+export {
+  CATALOGUE_HEAD,
+  PLUGIN_SKILL_CATEGORIES,
+  agentName,
+  agentNames,
+  buildEnabledPluginSkillCatalogue,
+  catalogueLine,
+  catalogueLines,
+  catalogueOrder,
+  inPersonsOrder,
+  requiredSkills,
+  skillCatalogue,
+} from './vendor/openfilm/plugin-skills.js';

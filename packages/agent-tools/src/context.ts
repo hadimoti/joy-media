@@ -10,6 +10,15 @@ import type {
 } from '@joy-media/project-schema';
 import type { AudioState, SpikeCommand } from '@joy-media/commands';
 import type { JsonValue } from './types.js';
+import {
+  draftBoxesAt,
+  NO_DRAFT,
+  type BoxAt,
+  type ChatPoint,
+  type ClipKey,
+  type DraftMarks,
+  type StageBox,
+} from './vendor/openfilm/chat-marks.js';
 
 /**
  * The live seam between an edit tool and the real, undoable command bus the
@@ -45,6 +54,76 @@ export interface EditorContext {
   readonly exportTarget?: ExportTargetContext;
   readonly constraints: readonly string[];
   readonly dispatch?: CommandDispatcher;
+  readonly pointed?: AgentContextPointedPayload | undefined;
+}
+
+export interface NormalizedMonitorBox {
+  /** Normalized [0..1] coordinates in active Program Monitor composition space. */
+  readonly x: number;
+  readonly y: number;
+  readonly w: number;
+  readonly h: number;
+}
+
+export type PointedContextRef =
+  | {
+      readonly kind: 'monitor-box';
+      readonly ordinal: number;
+      readonly label: string;
+      readonly compositionId: string;
+      readonly timeUs: number;
+      readonly box: NormalizedMonitorBox;
+      readonly stageWidth: number;
+      readonly stageHeight: number;
+      /** Optional hit-tested top visual object or clip under the box. */
+      readonly hitClipId?: string | undefined;
+      readonly hitVisualObjectId?: string | undefined;
+      readonly hitDomSelector?: string | undefined;
+      /** Downscaled PNG data URL (<= 512px max edge) attached for multimodal LLMs / ACP image blocks. */
+      readonly cropThumbDataUrl?: string | undefined;
+    }
+  | {
+      readonly kind: 'clip';
+      readonly ordinal: number;
+      readonly label: string;
+      readonly clipId: string;
+      readonly trackId: string;
+      readonly startUs: number;
+      readonly durationUs: number;
+    }
+  | {
+      readonly kind: 'timeline-range';
+      readonly ordinal: number;
+      readonly label: string;
+      readonly compositionId: string;
+      readonly inUs: number;
+      readonly outUs: number;
+      readonly trackIds?: readonly string[] | undefined;
+    }
+  | {
+      readonly kind: 'html-element';
+      readonly ordinal: number;
+      readonly label: string;
+      readonly visualObjectId: string;
+      readonly sceneId: string;
+      readonly selector: string;
+      readonly nthIndex?: number | undefined;
+      readonly timeUs: number;
+    };
+
+export interface AgentContextPointedPayload {
+  readonly refs: readonly PointedContextRef[];
+}
+
+export interface FormatPointedContextOptions {
+  /** When false (default), strips `cropThumbDataUrl` for non-vision models while preserving structured spatial/temporal JSON. */
+  readonly includeImages?: boolean | undefined;
+}
+
+export interface PointedContextImageAttachment {
+  readonly ordinal: number;
+  readonly label: string;
+  readonly dataUrl: string;
 }
 
 export interface ProjectSummary {
@@ -174,6 +253,7 @@ export interface EditorContextExtras {
   readonly availableTools?: readonly string[];
   readonly recentHistory?: readonly string[];
   readonly constraints?: readonly string[];
+  readonly pointed?: AgentContextPointedPayload | undefined;
 }
 
 export function buildEditorContext(
@@ -212,6 +292,7 @@ export function buildEditorContext(
     recentHistory: (extras?.recentHistory ?? []).slice(0, opts.maxHistoryItems),
     constraints: extras?.constraints ?? [],
     ...(dispatch !== undefined ? { dispatch } : {}),
+    ...(extras?.pointed !== undefined ? { pointed: extras.pointed } : {}),
   };
 }
 
@@ -524,4 +605,213 @@ function isV1Project(value: unknown): value is JoyProjectV1 {
     'schemaVersion' in value &&
     (value as { schemaVersion: unknown }).schemaVersion === 1
   );
+}
+
+/** Converts JOY Media integer microseconds (`timeUs`) to milliseconds for chat-mark helpers. */
+export function timeUsToMs(timeUs: number): number {
+  return timeUs / 1_000;
+}
+
+/** Converts milliseconds back to JOY Media integer microseconds (`timeUs`). */
+export function msToTimeUs(timeMs: number): number {
+  return Math.round(timeMs * 1_000);
+}
+
+function clampUnit(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  return Math.min(1, Math.max(0, value));
+}
+
+/** Projects a normalized `[0..1]` monitor box into stage pixel coordinates. */
+export function normalizedBoxToStageBox(
+  box: NormalizedMonitorBox,
+  stageWidth: number,
+  stageHeight: number,
+): StageBox {
+  const safeW = Number.isFinite(stageWidth) && stageWidth > 0 ? stageWidth : 0;
+  const safeH = Number.isFinite(stageHeight) && stageHeight > 0 ? stageHeight : 0;
+  return {
+    x: clampUnit(box.x) * safeW,
+    y: clampUnit(box.y) * safeH,
+    w: clampUnit(box.w) * safeW,
+    h: clampUnit(box.h) * safeH,
+  };
+}
+
+/** Normalizes a pixel `StageBox` into `[0..1]` composition coordinates. */
+export function stageBoxToNormalizedBox(
+  box: StageBox,
+  stageWidth: number,
+  stageHeight: number,
+): NormalizedMonitorBox {
+  if (!Number.isFinite(stageWidth) || stageWidth <= 0 || !Number.isFinite(stageHeight) || stageHeight <= 0) {
+    return { x: 0, y: 0, w: 0, h: 0 };
+  }
+  return {
+    x: clampUnit(box.x / stageWidth),
+    y: clampUnit(box.y / stageHeight),
+    w: clampUnit(box.w / stageWidth),
+    h: clampUnit(box.h / stageHeight),
+  };
+}
+
+/** Converts a `monitor-box` pointed ref (`timeUs` + normalized box) into a vendored `BoxAt` (`timeMs` + pixel `StageBox`). */
+export function monitorBoxRefToBoxAt(
+  ref: Extract<PointedContextRef, { readonly kind: 'monitor-box' }>,
+): BoxAt {
+  return {
+    timeMs: timeUsToMs(ref.timeUs),
+    box: normalizedBoxToStageBox(ref.box, ref.stageWidth, ref.stageHeight),
+  };
+}
+
+/** Converts a JOY Media `PointedContextRef` into a `ChatPoint` highlight descriptor. */
+export function pointedRefToChatPoint(ref: PointedContextRef): ChatPoint {
+  switch (ref.kind) {
+    case 'monitor-box':
+      return {
+        clip: ref.hitClipId !== undefined ? { clipId: ref.hitClipId } : null,
+        box: monitorBoxRefToBoxAt(ref),
+        span: null,
+        track: null,
+        file: null,
+      };
+    case 'clip':
+      return {
+        clip: { clipId: ref.clipId },
+        box: null,
+        span: {
+          startMs: timeUsToMs(ref.startUs),
+          endMs: timeUsToMs(ref.startUs + ref.durationUs),
+        },
+        track: null,
+        file: null,
+      };
+    case 'timeline-range':
+      return {
+        clip: null,
+        box: null,
+        span: {
+          startMs: timeUsToMs(Math.min(ref.inUs, ref.outUs)),
+          endMs: timeUsToMs(Math.max(ref.inUs, ref.outUs)),
+        },
+        track: null,
+        file: null,
+      };
+    case 'html-element':
+      return {
+        clip: null,
+        box: null,
+        span: {
+          startMs: timeUsToMs(ref.timeUs),
+          endMs: timeUsToMs(ref.timeUs),
+        },
+        track: null,
+        file: null,
+      };
+  }
+}
+
+/** Converts JOY Media `PointedContextRef` items into vendored `DraftMarks` for Program Monitor & Timeline overlays. */
+export function pointedRefsToDraftMarks(refs: readonly PointedContextRef[]): DraftMarks {
+  if (refs.length === 0) return NO_DRAFT;
+  const clips: Array<{ n: number; clip: ClipKey }> = [];
+  const boxes: Array<{ n: number } & BoxAt> = [];
+  for (const ref of refs) {
+    if (ref.kind === 'clip') {
+      clips.push({ n: ref.ordinal, clip: { clipId: ref.clipId } });
+    } else if (ref.kind === 'monitor-box') {
+      boxes.push({ n: ref.ordinal, ...monitorBoxRefToBoxAt(ref) });
+    }
+  }
+  return { clips, boxes };
+}
+
+/** Microsecond wrapper around vendored `draftBoxesAt` (`±20 ms` playhead visibility window). */
+export function draftBoxesAtTimeUs(
+  marks: DraftMarks,
+  playheadUs: number,
+): Array<{ n: number; box: StageBox }> {
+  return draftBoxesAt(marks, timeUsToMs(playheadUs));
+}
+
+/**
+ * Strips `cropThumbDataUrl` when `includeImages` is false (default) so non-vision models
+ * receive only structured spatial/temporal metadata without base64 image payloads.
+ */
+export function sanitizePointedContextRefs(
+  refs: readonly PointedContextRef[],
+  options?: FormatPointedContextOptions,
+): readonly PointedContextRef[] {
+  const includeImages = options?.includeImages === true;
+  if (includeImages) return refs;
+  return refs.map((ref) => {
+    if (ref.kind !== 'monitor-box' || ref.cropThumbDataUrl === undefined) return ref;
+    const { cropThumbDataUrl: _stripped, ...rest } = ref;
+    return rest;
+  });
+}
+
+/** Extracts inline thumbnail data URLs from `monitor-box` pointed refs for multimodal / ACP image blocks. */
+export function extractPointedContextImages(
+  refs: readonly PointedContextRef[],
+): readonly PointedContextImageAttachment[] {
+  const attachments: PointedContextImageAttachment[] = [];
+  for (const ref of refs) {
+    if (ref.kind === 'monitor-box' && typeof ref.cropThumbDataUrl === 'string' && ref.cropThumbDataUrl.length > 0) {
+      attachments.push({
+        ordinal: ref.ordinal,
+        label: ref.label,
+        dataUrl: ref.cropThumbDataUrl,
+      });
+    }
+  }
+  return attachments;
+}
+
+function summarizePointedRefLine(ref: PointedContextRef): string {
+  switch (ref.kind) {
+    case 'monitor-box': {
+      const targetParts: string[] = [];
+      if (ref.hitClipId !== undefined) targetParts.push(`clip=${ref.hitClipId}`);
+      if (ref.hitVisualObjectId !== undefined) targetParts.push(`object=${ref.hitVisualObjectId}`);
+      if (ref.hitDomSelector !== undefined) targetParts.push(`selector=${ref.hitDomSelector}`);
+      const targetSuffix = targetParts.length > 0 ? ` (${targetParts.join(', ')})` : '';
+      return `- [${ref.ordinal}] monitor-box "${ref.label}" @ ${ref.timeUs}us stage=${ref.stageWidth}x${ref.stageHeight} box=(${ref.box.x.toFixed(4)},${ref.box.y.toFixed(4)},${ref.box.w.toFixed(4)},${ref.box.h.toFixed(4)})${targetSuffix}`;
+    }
+    case 'clip':
+      return `- [${ref.ordinal}] clip "${ref.label}" clipId=${ref.clipId} trackId=${ref.trackId} range=${ref.startUs}..${ref.startUs + ref.durationUs}us`;
+    case 'timeline-range': {
+      const tracksSuffix =
+        ref.trackIds !== undefined && ref.trackIds.length > 0
+          ? ` tracks=[${ref.trackIds.join(',')}]`
+          : '';
+      return `- [${ref.ordinal}] timeline-range "${ref.label}" comp=${ref.compositionId} range=${ref.inUs}..${ref.outUs}us${tracksSuffix}`;
+    }
+    case 'html-element': {
+      const nthSuffix = ref.nthIndex !== undefined ? ` nth=${ref.nthIndex}` : '';
+      return `- [${ref.ordinal}] html-element "${ref.label}" scene=${ref.sceneId} object=${ref.visualObjectId} selector=${ref.selector}${nthSuffix} @ ${ref.timeUs}us`;
+    }
+  }
+}
+
+/**
+ * Formats pointed spatial/temporal references into a deterministic prompt section.
+ * Non-vision models (`includeImages: false`, the default) strip `cropThumbDataUrl`
+ * automatically while retaining all structured spatial/temporal JSON fields.
+ */
+export function formatPointedContextPromptSection(
+  refs: readonly PointedContextRef[],
+  options?: FormatPointedContextOptions,
+): string {
+  if (refs.length === 0) return '';
+  const sanitized = sanitizePointedContextRefs(refs, options);
+  const summaryLines = sanitized.map(summarizePointedRefLine);
+  return [
+    '## Pointed Editor Context',
+    ...summaryLines,
+    '```json',
+    JSON.stringify({ refs: sanitized }, null, 2),
+    '```',
+  ].join('\n');
 }

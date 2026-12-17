@@ -36,7 +36,17 @@ export function resolveProviderLogoKind(
   modelId?: string | null,
 ): ProviderLogoKind {
   const id = (providerId ?? '').trim().toLowerCase();
-  if (id === 'chatgpt' || id === 'openai') return 'openai';
+  if (id === 'acp-harness') {
+    const sub = (modelId ?? '').trim().toLowerCase();
+    if (sub.includes('claude')) return 'claude';
+    if (sub.includes('codex') || sub.includes('openai')) return 'openai';
+    if (sub.includes('gemini')) return 'gemini';
+    if (sub.includes('kimi')) return 'kimi';
+    if (sub.includes('deepseek')) return 'deepseek';
+    if (sub.includes('xai') || sub.includes('grok')) return 'xai';
+    return 'joy-custom';
+  }
+  if (id === 'chatgpt' || id === 'openai' || id === 'codex') return 'openai';
   if (id === 'claude' || id === 'anthropic') return 'claude';
   if (id === 'gemini' || id === 'google') return 'gemini';
   if (id === 'deepseek') return 'deepseek';

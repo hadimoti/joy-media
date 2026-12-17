@@ -19,6 +19,28 @@ import {
 
 export type CapcutVariant = 'capcut' | 'jianying';
 
+export interface CapcutBakedOverlayAssetRef {
+  readonly clipId: string;
+  readonly assetId: string;
+  readonly name: string;
+  readonly relativePath: string;
+  readonly absolutePath?: string | undefined;
+  readonly width: number;
+  readonly height: number;
+  readonly durationUs: number;
+  readonly frameRate: InterchangeRational;
+  readonly hasAlpha: true;
+  readonly hasAudio?: boolean | undefined;
+  readonly codec: 'prores4444';
+  readonly sourcePlateAssetId?: string | undefined;
+  readonly sourcePlateClipName?: string | undefined;
+}
+
+export interface CapcutExportOptions {
+  readonly bakedOverlayAssets?: Readonly<Record<string, CapcutBakedOverlayAssetRef>>;
+  readonly includeDisabledSourcePlateTrack?: boolean;
+}
+
 export interface CapcutDraftBundle {
   readonly variant: CapcutVariant;
   readonly draftContent: Record<string, unknown>;
@@ -158,29 +180,122 @@ function normalizeDraftPath(rawPath: string): {
   return { isBundledRelative: false, relinkHint: rawPath };
 }
 
-function exportDraftInternal(
+function applyCapcutBakedOverlays(
   doc: InterchangeTimelineDocument,
+  options: CapcutExportOptions = {},
+): InterchangeTimelineDocument {
+  const bakedMap = options.bakedOverlayAssets;
+  if (!bakedMap || Object.keys(bakedMap).length === 0) return doc;
+  const assetsById = new Map<string, InterchangeMediaAsset>(
+    doc.assets.map((asset) => [asset.id, asset] as const),
+  );
+  const disabledPlateClips: InterchangeTimelineClip[] = [];
+  let minVideoOrder = Number.POSITIVE_INFINITY;
+  let anyReplaced = false;
+
+  const updatedTracks: InterchangeTimelineTrack[] = doc.tracks.map((track) => {
+    if (track.kind === 'video' || track.kind === 'title') {
+      minVideoOrder = Math.min(minVideoOrder, track.order);
+    }
+    let trackReplaced = false;
+    const updatedClips = track.clips.map((clip): InterchangeTimelineClip => {
+      const baked = bakedMap[clip.id];
+      if (!baked) return clip;
+      anyReplaced = true;
+      trackReplaced = true;
+      if (!assetsById.has(baked.assetId)) {
+        assetsById.set(baked.assetId, {
+          id: baked.assetId,
+          kind: 'video',
+          name: baked.name,
+          relativePath: baked.relativePath,
+          width: baked.width,
+          height: baked.height,
+          durationUs: baked.durationUs,
+          frameRate: baked.frameRate,
+          hasVideo: true,
+          hasAudio: baked.hasAudio ?? false,
+        });
+      }
+      if (options.includeDisabledSourcePlateTrack) {
+        const plateAssetId = baked.sourcePlateAssetId ?? clip.assetId;
+        if (plateAssetId !== undefined) {
+          disabledPlateClips.push({
+            ...clip,
+            id: `${clip.id}-source-plate`,
+            kind: clip.kind === 'title' ? 'video' : clip.kind,
+            name: baked.sourcePlateClipName
+              ? `${baked.sourcePlateClipName} (Source Plate)`
+              : `${clip.name} (Source Plate)`,
+            assetId: plateAssetId,
+            enabled: false,
+          });
+        }
+      }
+      return {
+        ...clip,
+        kind: 'video',
+        assetId: baked.assetId,
+        sourceInUs: 0,
+      };
+    });
+    if (!trackReplaced) return track;
+    return {
+      ...track,
+      kind: track.kind === 'title' ? 'video' : track.kind,
+      clips: updatedClips,
+    };
+  });
+
+  if (!anyReplaced) return doc;
+
+  const tracksWithPlates: InterchangeTimelineTrack[] =
+    options.includeDisabledSourcePlateTrack && disabledPlateClips.length > 0
+      ? [
+          {
+            id: 'track-source-plates-disabled',
+            kind: 'video',
+            name: 'Source Plates (Disabled)',
+            order: Number.isFinite(minVideoOrder) ? minVideoOrder - 1 : -1,
+            enabled: false,
+            locked: false,
+            clips: disabledPlateClips,
+          },
+          ...updatedTracks,
+        ]
+      : updatedTracks;
+
+  return {
+    ...doc,
+    assets: [...assetsById.values()],
+    tracks: tracksWithPlates,
+  };
+}
+
+function exportDraftInternal(
+  rawDoc: InterchangeTimelineDocument,
   variant: CapcutVariant,
+  options: CapcutExportOptions = {},
 ): CapcutExportResult {
   if (
-    !isRecord(doc) ||
-    typeof doc.name !== 'string' ||
-    !doc.name ||
-    hasMalformedSurrogates(doc.name) ||
-    !Number.isSafeInteger(doc.width) ||
-    doc.width < 1 ||
-    !Number.isSafeInteger(doc.height) ||
-    doc.height < 1 ||
-    !isRecord(doc.frameRate) ||
-    !Number.isSafeInteger(doc.frameRate.numerator) ||
-    doc.frameRate.numerator < 1 ||
-    !Number.isSafeInteger(doc.frameRate.denominator) ||
-    doc.frameRate.denominator < 1 ||
-    !Number.isSafeInteger(doc.durationUs) ||
-    doc.durationUs < 0 ||
-    !Array.isArray(doc.assets) ||
-    !Array.isArray(doc.tracks) ||
-    !Array.isArray(doc.markers)
+    !isRecord(rawDoc) ||
+    typeof rawDoc.name !== 'string' ||
+    !rawDoc.name ||
+    hasMalformedSurrogates(rawDoc.name) ||
+    !Number.isSafeInteger(rawDoc.width) ||
+    rawDoc.width < 1 ||
+    !Number.isSafeInteger(rawDoc.height) ||
+    rawDoc.height < 1 ||
+    !isRecord(rawDoc.frameRate) ||
+    !Number.isSafeInteger(rawDoc.frameRate.numerator) ||
+    rawDoc.frameRate.numerator < 1 ||
+    !Number.isSafeInteger(rawDoc.frameRate.denominator) ||
+    rawDoc.frameRate.denominator < 1 ||
+    !Number.isSafeInteger(rawDoc.durationUs) ||
+    rawDoc.durationUs < 0 ||
+    !Array.isArray(rawDoc.assets) ||
+    !Array.isArray(rawDoc.tracks) ||
+    !Array.isArray(rawDoc.markers)
   ) {
     return {
       ok: false,
@@ -194,6 +309,8 @@ function exportDraftInternal(
       ],
     };
   }
+
+  const doc = applyCapcutBakedOverlays(rawDoc, options);
 
   const losses: InterchangeIssue[] = [];
   const draftId = `${variant}-draft-1`;
@@ -993,8 +1110,11 @@ function importDraftInternal(
   }
 }
 
-export function exportCapcutDraft(doc: InterchangeTimelineDocument): CapcutExportResult {
-  return exportDraftInternal(doc, 'capcut');
+export function exportCapcutDraft(
+  doc: InterchangeTimelineDocument,
+  options: CapcutExportOptions = {},
+): CapcutExportResult {
+  return exportDraftInternal(doc, 'capcut', options);
 }
 
 export function importCapcutDraft(
@@ -1004,8 +1124,11 @@ export function importCapcutDraft(
   return importDraftInternal(draftContentInput, draftMetaInfoInput, 'capcut');
 }
 
-export function exportJianyingDraft(doc: InterchangeTimelineDocument): CapcutExportResult {
-  return exportDraftInternal(doc, 'jianying');
+export function exportJianyingDraft(
+  doc: InterchangeTimelineDocument,
+  options: CapcutExportOptions = {},
+): CapcutExportResult {
+  return exportDraftInternal(doc, 'jianying', options);
 }
 
 export function importJianyingDraft(

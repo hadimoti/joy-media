@@ -41,6 +41,7 @@ import {
 } from './icons.js';
 import { confirmDialog } from './app-dialogs.js';
 import { AgentSlotsSection } from './AgentSlotsSection.js';
+import { AcpHarnessesAccordion } from './joy-agent/ui/AcpHarnessesAccordion.js';
 import type { DesktopAgentSlot } from './desktop-client.js';
 import { profileLabel } from './provider-labels.js';
 import { sessionProviderFor } from './joy-agent/provider-call.js';
@@ -1889,6 +1890,9 @@ export function JoyAgentSettingsDialog({
 
                   {/* Connections Hub: closed-by-default obsidian accordion for BYOK/OAuth/Local endpoints, transfer controls & run usage */}
                   <ConnectionsHubView {...connectionsHub} />
+
+                  {/* Local Coding Harnesses (ACP): closed-by-default obsidian accordion */}
+                  <AcpHarnessesAccordion />
                 </AgentSlotsSection>
 
                 {/* (d) The media support check, last. */}
