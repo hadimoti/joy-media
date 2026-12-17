@@ -1744,13 +1744,13 @@
 }
 
 /* ─── Redesigned AI Models tab: unified framed obsidian accordions ──────── */
-/* Token-pure (--joy-* only, zero raw hex/rgba) with --joy-card-shadow glow. */
+/* Token-pure (--joy-* only, zero raw hex/rgba), flat crisp framing without outer dark glow. */
 
 .joy-settings-page .joy-settings-active-banner {
   border: 1px solid var(--joy-border);
   border-radius: var(--radius-md);
   background: var(--joy-bg-raised);
-  box-shadow: var(--joy-card-shadow);
+  box-shadow: none;
 }
 
 .joy-settings-page .agent-slots {
@@ -1783,7 +1783,8 @@
   text-transform: uppercase;
 }
 
-.joy-connections-accordion-stack {
+.joy-connections-accordion-stack,
+.joy-settings-page .joy-provider-route-accordions {
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -1793,16 +1794,14 @@
   border: 1px solid var(--joy-border);
   border-radius: var(--radius-md);
   background: var(--joy-bg-raised);
-  box-shadow: var(--joy-card-shadow);
+  box-shadow: none;
   overflow: hidden;
-  transition:
-    border-color 150ms ease,
-    box-shadow 150ms ease;
+  transition: border-color 150ms ease;
 }
 
 .joy-settings-page .joy-accordion-item:hover {
   border-color: var(--joy-border-strong);
-  box-shadow: var(--joy-card-shadow-hover);
+  box-shadow: none;
 }
 
 .joy-settings-page .joy-accordion-item.is-open {
@@ -1910,11 +1909,46 @@
 .joy-settings-page .agent-slot-compact-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
   gap: 12px;
+}
+
+.joy-settings-page .agent-slot-compact-grid .agent-slot-field {
+  margin: 0;
+  gap: var(--joy-gap-label);
+}
+
+.joy-settings-page .agent-slot-compact-grid .agent-slot-field > span {
+  display: block;
+  margin: 0;
+  line-height: 1.35;
+}
+
+.joy-settings-page .agent-slot-compact-grid .agent-slot-field select,
+.joy-settings-page .agent-slot-compact-grid .agent-slot-field input {
+  height: var(--joy-control-height);
+  min-height: var(--joy-control-height);
+  margin: 0;
 }
 
 .joy-settings-page .agent-slot-compact-grid .agent-slot-field-full {
   grid-column: 1 / -1;
+}
+
+.joy-settings-page .agent-slot-refresh-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--joy-control-height);
+  min-width: var(--joy-control-height);
+  height: var(--joy-control-height);
+  min-height: var(--joy-control-height);
+  padding: 0;
+}
+
+.joy-settings-page .agent-slot-refresh-btn svg {
+  width: 15px;
+  height: 15px;
 }
 
 .joy-settings-page .agent-slot-account-row {
@@ -1939,7 +1973,7 @@
 }
 
 .joy-settings-page .joy-settings-provider-card {
-  box-shadow: var(--joy-card-shadow);
+  box-shadow: none;
 }
 
 @media (max-width: 680px) {

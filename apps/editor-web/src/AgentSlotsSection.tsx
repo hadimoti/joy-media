@@ -19,7 +19,7 @@ import {
   type AgentSlotEffort,
 } from './agent-slot-effort.js';
 import { SETTINGS_AGENT_SLOTS } from './settings-wording.js';
-import { ChevronDownIcon } from './icons.js';
+import { ChevronDownIcon, RefreshIcon } from './icons.js';
 import { ProviderLogo } from './joy-agent/ui/ProviderLogo.js';
 
 /** Providers that JOY Media no longer runs (PLAN-v4 §9a). A slot cannot name them. */
@@ -526,11 +526,13 @@ function AgentSlotCard({
               </label>
               <button
                 type="button"
-                className="button-secondary"
+                className="button-secondary agent-slot-refresh-btn"
                 disabled={busy || listingBusy || profileId === ''}
                 onClick={() => void refreshModels()}
+                aria-label={SETTINGS_AGENT_SLOTS.refreshModels}
+                title={SETTINGS_AGENT_SLOTS.refreshModels}
               >
-                {SETTINGS_AGENT_SLOTS.refreshModels}
+                <RefreshIcon />
               </button>
             </div>
             <label className="agent-slot-field agent-slot-field-full">

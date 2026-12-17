@@ -1426,7 +1426,23 @@ export function JoyAgentSettingsDialog({
                     </div>
                   )}
 
-                  {/* Connection and sign-in: the ChatGPT, Kimi and xAI rows, then your own API key. */}
+                  {/* Direct OAuth & sign-in provider accordions (ChatGPT, Kimi, xAI / Grok) at top level */}
+                  <ProviderSignInPanel
+                    onSignedIn={() => void loadProfiles()}
+                    onSaved={() => void loadProfiles()}
+                    xaiSignIn={xaiSignIn}
+                    connectionsHub={connectionsHub}
+                    signedInProviderIds={profiles
+                      .filter(
+                        (p) =>
+                          p.provider !== 'xai' &&
+                          (p.state ?? 'active') === 'active' &&
+                          isSignInProfile(p),
+                      )
+                      .map((p) => p.provider)}
+                  />
+
+                  {/* Connection and sign-in: your own API key / custom endpoint. */}
                   <div
                     className={`joy-accordion-item ${openAccordions['models-endpoint'] ? 'is-open' : ''}`}
                   >
@@ -1726,21 +1742,6 @@ export function JoyAgentSettingsDialog({
                             </button>
                           </div>
                         </section>
-
-                        <ProviderSignInPanel
-                          onSignedIn={() => void loadProfiles()}
-                          onSaved={() => void loadProfiles()}
-                          xaiSignIn={xaiSignIn}
-                          connectionsHub={connectionsHub}
-                          signedInProviderIds={profiles
-                            .filter(
-                              (p) =>
-                                p.provider !== 'xai' &&
-                                (p.state ?? 'active') === 'active' &&
-                                isSignInProfile(p),
-                            )
-                            .map((p) => p.provider)}
-                        />
                       </div>
                     )}
                   </div>
