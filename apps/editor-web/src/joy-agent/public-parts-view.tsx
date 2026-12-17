@@ -13,6 +13,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import joyCodeStateGifUrl from '../brand-assets/joycode-state.gif';
 import joyCodeStateStaticUrl from '../brand-assets/joycode-state-static.png';
+import { JoyCodeMarkdown } from '../joy-code-inline-marks.js';
 import './public-parts-view.css';
 
 function prefersReducedMotionNow(): boolean {
@@ -293,7 +294,10 @@ export function InlinePublicAssistantTurn({
 
       {turn.text !== undefined && turn.text.trim().length > 0 && (
         <div className="joy-public-assistant-prose" dir="auto">
-          {turn.text}
+          <JoyCodeMarkdown
+            text={turn.text}
+            lang={/[\u0600-\u06ff]/u.test(turn.text) ? 'fa' : undefined}
+          />
         </div>
       )}
 

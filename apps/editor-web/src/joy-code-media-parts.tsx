@@ -11,6 +11,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ReactNode, RefObject } from 'react';
 import { releaseMediaObjectUrl } from './media-object-url.js';
 import type { JoyCodeJobState, JoyCodeMessagePart } from './joy-code-history.js';
+import { JoyCodeMarkdown } from './joy-code-inline-marks.js';
 
 /** The bytes of a finished job, or undefined when the main process has none. */
 export type JoyCodeMediaReader = (
@@ -430,9 +431,12 @@ export function JoyCodeMediaParts({
         switch (part.kind) {
           case 'text':
             return (
-              <p key={key} className="joy-code-part-text" dir="auto">
-                {part.text}
-              </p>
+              <div key={key} className="joy-code-part-text">
+                <JoyCodeMarkdown
+                  text={part.text}
+                  lang={/[\u0600-\u06ff]/u.test(part.text) ? 'fa' : undefined}
+                />
+              </div>
             );
           case 'image':
             return (

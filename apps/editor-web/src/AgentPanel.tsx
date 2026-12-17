@@ -302,7 +302,7 @@ import {
   type JoyCodeMessageKey,
 } from './joy-code-messages.js';
 import { JoyCodeFailureCard } from './joy-code-failure-card.js';
-import { JoyCodeInlineText } from './joy-code-inline-marks.js';
+import { JoyCodeMarkdown } from './joy-code-inline-marks.js';
 import { JoyCodeMediaParts, type JoyCodeMediaPartsProps } from './joy-code-media-parts.js';
 import { readQcReportView, type QcReportView } from './joy-code-qc-report.js';
 import { JoyCodeQcReportCard } from './joy-code-qc-report-card.js';
@@ -9181,22 +9181,15 @@ export function AgentPanel({
                       <>
                         {/* A body that no text part repeats is still shown, so no words are lost. */}
                         {displayedBody.length > 0 &&
-                          !message.parts.some((part) => part.kind === 'text') && (
-                            <p
-                              dir="auto"
-                              lang={
-                                message.role === 'assistant' && /[؀-ۿ]/u.test(displayedBody)
-                                  ? 'fa'
-                                  : undefined
-                              }
-                            >
-                              {message.role === 'assistant' ? (
-                                <JoyCodeInlineText text={displayedBody} />
-                              ) : (
-                                displayedBody
-                              )}
-                            </p>
-                          )}
+                          !message.parts.some((part) => part.kind === 'text') &&
+                          (message.role === 'assistant' ? (
+                            <JoyCodeMarkdown
+                              text={displayedBody}
+                              lang={/[؀-ۿ]/u.test(displayedBody) ? 'fa' : undefined}
+                            />
+                          ) : (
+                            <p dir="auto">{displayedBody}</p>
+                          ))}
                         <JoyCodeMediaParts
                           {...generatedMedia}
                           {...(generationAdapter?.cancel === undefined
@@ -9205,21 +9198,13 @@ export function AgentPanel({
                           parts={message.parts}
                         />
                       </>
+                    ) : message.role === 'assistant' ? (
+                      <JoyCodeMarkdown
+                        text={displayedBody}
+                        lang={/[\u0600-\u06ff]/u.test(displayedBody) ? 'fa' : undefined}
+                      />
                     ) : (
-                      <p
-                        dir="auto"
-                        lang={
-                          message.role === 'assistant' && /[\u0600-\u06ff]/u.test(displayedBody)
-                            ? 'fa'
-                            : undefined
-                        }
-                      >
-                        {message.role === 'assistant' ? (
-                          <JoyCodeInlineText text={displayedBody} />
-                        ) : (
-                          displayedBody
-                        )}
-                      </p>
+                      <p dir="auto">{displayedBody}</p>
                     )}
                   </div>
                   {committedEdit === undefined &&
