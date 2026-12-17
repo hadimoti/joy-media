@@ -281,6 +281,7 @@ export function AcpHarnessesAccordion({
                             <button
                               type="button"
                               className="button-secondary joy-acp-inline-btn"
+                              aria-label={`Sign in to ${agent.name}`}
                               onClick={() => void handleSignIn(agent.id)}
                             >
                               Sign in
@@ -290,6 +291,7 @@ export function AcpHarnessesAccordion({
                             <button
                               type="button"
                               className="button-secondary joy-acp-inline-btn"
+                              aria-label={isActive ? `Deactivate ${agent.name}` : `Use ${agent.name}`}
                               aria-pressed={isActive}
                               onClick={() =>
                                 onSelectAcpAgent({
