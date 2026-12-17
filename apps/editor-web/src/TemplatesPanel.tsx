@@ -51,8 +51,10 @@ import './library-panels.css';
 interface TemplatesPanelProps {
   readonly onApplyTemplate: (seeded: SeededContentTemplate) => void;
   readonly showToast: (message: string, kind: 'info' | 'success' | 'error') => void;
-  /** Supplied by LibraryPanel from the root project-writer gate. */
+  /** Supplied from the root project-writer gate. */
   readonly storage: BrowserKeyValueStore;
+  /** 1B-08: Direct one-click insertion without blocking confirmation dialog. */
+  readonly directInsert?: boolean;
 }
 
 type TemplateView =
@@ -81,15 +83,23 @@ const SIDEBAR_VIEWS: readonly {
 /** The preference key (in `disclosures`) that skips the "add this template?" question. */
 export const SKIP_TEMPLATE_APPLY_CONFIRM_KEY = 'templates.skipApplyConfirm';
 
-export function TemplatesPanel({ onApplyTemplate, showToast, storage }: TemplatesPanelProps) {
+export function TemplatesPanel({
+  onApplyTemplate,
+  showToast,
+  storage,
+  directInsert = false,
+}: TemplatesPanelProps) {
   const railPanelId = useId();
   const [view, setView] = useState<TemplateView>('library');
   const catalogStorage = storage;
 
-  // Adding a template puts new elements on the timeline: ask first, unless the owner ticked "Don't ask next time".
+  // Adding a template puts new elements on the timeline: ask first unless directInsert or "Don't ask next time".
   const confirmApply = useCallback(
     async (label: string): Promise<boolean> => {
-      if (loadEditorUiPreferences(storage).disclosures[SKIP_TEMPLATE_APPLY_CONFIRM_KEY] === true) {
+      if (
+        directInsert ||
+        loadEditorUiPreferences(storage).disclosures[SKIP_TEMPLATE_APPLY_CONFIRM_KEY] === true
+      ) {
         return true;
       }
       const answer = await confirmDialogRemember({
@@ -105,7 +115,7 @@ export function TemplatesPanel({ onApplyTemplate, showToast, storage }: Template
       }
       return answer.confirmed;
     },
-    [storage],
+    [directInsert, storage],
   );
 
   const handleApplyLibraryTemplate = useCallback(
@@ -206,7 +216,7 @@ export function TemplatesPanel({ onApplyTemplate, showToast, storage }: Template
       iconUrl={panelTabIconUrl('templates')}
       className="templates-panel library-panel"
     >
-      <div className="templates-content library-browser">
+      <div className="templates-content library-browser" data-templates-panel="true">
         <LibraryRail
           label="Template categories"
           panelId={railPanelId}

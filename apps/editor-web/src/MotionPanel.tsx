@@ -26,17 +26,13 @@ import type {
 } from '@joy-media/project-schema';
 import { ANIMATABLE_PROPERTIES } from '@joy-media/project-schema';
 import {
-  applyVisualObjectProjectTransaction,
-  compileVisualTransformAnimationEdit,
   isVisualTransformAnimationProperty,
   resolveVisualTransformAnimation,
   type ResolvedVisualTransformAnimation,
-  type VisualObjectCommand,
   type VisualObjectTransaction,
   type VisualTransformAnimationProperty,
 } from '@joy-media/property-system';
 import {
-  buildPresetChannels,
   JOY_MOTION_PRESETS,
   parentChain,
   sampleCurve,
@@ -64,7 +60,6 @@ import {
   MotionPathIcon,
   PlusIcon,
   SaveIcon,
-  DuplicateIcon,
   ScenesIcon,
   SpatialIcon,
   StarIcon,
@@ -84,6 +79,16 @@ import { JOY_COLORS } from './theme.js';
 import { PanelShell } from './PanelShell.js';
 import { objectDisplayLabel, objectDisplayLabels } from './object-display-label.js';
 import type { BrowserKeyValueStore } from '@joy-media/project-persistence';
+import {
+  buildClearMotionTransaction,
+  buildMotionPresetTransaction,
+  classifyMotionPresetPhase,
+  MOTION_CATEGORY_TABS,
+  MOTION_DURATION_OPTIONS,
+  MOTION_PRESET_DRAG_MIME,
+  type MotionCategoryTabId,
+} from './enhance/motion-preset-authority.js';
+import './MotionPanel.css';
 
 interface MotionPanelProps {
   readonly object: VisualObjectV1 | undefined;
@@ -201,38 +206,87 @@ const MOTION_CARD_PREVIEWS: Readonly<Record<string, readonly [string, string]>> 
   'joy-fly-through-out': ['m-fly-through-out', 'cubic-bezier(0.5, 0, 0.9, 0.4)'],
 };
 
-function animationForMotion(motion: MotionDescriptor): CSSProperties | undefined {
+function previewAnimationValue(motion: MotionDescriptor): string | undefined {
   const preview = MOTION_CARD_PREVIEWS[motion.id];
   if (preview === undefined) return undefined;
   const [keyframes, easing] = preview;
-  return { animation: `${keyframes} ${motion.durationMs}ms ${easing} infinite alternate` };
+  return `${keyframes} ${motion.durationMs}ms ${easing} infinite alternate`;
 }
 
 function MotionCard({
   motion,
   isFavorite,
+  isActive,
+  canApply,
+  chosenDurationUs,
+  onApply,
   onToggleFavorite,
-  onDuplicate,
 }: {
   readonly motion: MotionDescriptor;
   readonly isFavorite: boolean;
+  readonly isActive: boolean;
+  readonly canApply: boolean;
+  readonly chosenDurationUs?: number;
+  readonly onApply: (motion: MotionDescriptor) => void;
   readonly onToggleFavorite: (id: string) => void;
-  readonly onDuplicate: (id: string) => void;
 }) {
-  const animStyle = animationForMotion(motion);
+  const [previewActive, setPreviewActive] = useState(false);
+  const animValue = previewAnimationValue(motion);
+  const phase = classifyMotionPresetPhase(motion.id);
+  const cardStyle =
+    animValue === undefined
+      ? undefined
+      : ({ '--joy-motion-preview-anim': animValue } as CSSProperties);
+
   return (
-    <div className="motion-card" role="listitem">
-      <div className="motion-card-preview" aria-hidden="true">
-        <div className="motion-card-live" style={animStyle}>
-          <img src="/assets/JoyCodeNew_32x32.png" alt="" draggable={false} />
+    <div
+      className={`motion-card is-quiet${isActive ? ' is-active' : ''}`}
+      role="listitem"
+      data-motion-id={motion.id}
+      data-motion-phase={phase}
+      data-active-preset={isActive ? 'true' : 'false'}
+      data-preview-animating={previewActive ? 'true' : 'false'}
+      style={cardStyle}
+      onMouseEnter={() => setPreviewActive(true)}
+      onMouseLeave={() => setPreviewActive(false)}
+      onFocus={() => setPreviewActive(true)}
+      onBlur={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+          setPreviewActive(false);
+        }
+      }}
+    >
+      <button
+        type="button"
+        className="motion-card-apply-surface"
+        aria-label={`Apply ${motion.name}`}
+        aria-pressed={isActive}
+        title={canApply ? `Apply ${motion.name}` : `Select a clip to apply ${motion.name}`}
+        draggable
+        onDragStart={(event) => {
+          event.dataTransfer.effectAllowed = 'copy';
+          event.dataTransfer.setData(
+            MOTION_PRESET_DRAG_MIME,
+            JSON.stringify({
+              presetId: motion.id,
+              ...(chosenDurationUs === undefined ? {} : { durationUs: chosenDurationUs }),
+            }),
+          );
+        }}
+        onClick={() => onApply(motion)}
+      >
+        <div className="motion-card-preview" aria-hidden="true">
+          <div className="motion-card-live">
+            <span className="motion-card-geometric-glyph" />
+          </div>
+          <span className="motion-card-duration">{(motion.durationMs / 1000).toFixed(1)}s</span>
         </div>
-        <span className="motion-card-duration">{(motion.durationMs / 1000).toFixed(1)}s</span>
-      </div>
-      <div className="motion-card-body">
-        <span className="motion-card-name" title={motion.name}>
-          {motion.name}
-        </span>
-      </div>
+        <div className="motion-card-body">
+          <span className="motion-card-name" title={motion.name}>
+            {motion.name}
+          </span>
+        </div>
+      </button>
       <div className="motion-card-actions">
         <button
           type="button"
@@ -244,15 +298,6 @@ function MotionCard({
           onClick={() => onToggleFavorite(motion.id)}
         >
           {isFavorite ? <StarFilledIcon /> : <StarIcon />}
-        </button>
-        <button
-          type="button"
-          className="icon-button"
-          aria-label={`Duplicate ${motion.name}`}
-          title={`Duplicate · ${motion.name}`}
-          onClick={() => onDuplicate(motion.id)}
-        >
-          <DuplicateIcon />
         </button>
       </div>
     </div>
@@ -267,16 +312,22 @@ function MotionLibrarySection({
   hideHeading = false,
   emptyMessage,
   favorites,
+  activePresetIds,
+  canApply,
+  chosenDurationUs,
+  onApply,
   onToggleFavorite,
-  onDuplicate,
 }: {
   readonly motions: readonly MotionDescriptor[];
   readonly label: string;
   readonly hideHeading?: boolean;
   readonly emptyMessage: string;
   readonly favorites: Set<string>;
+  readonly activePresetIds: ReadonlySet<string>;
+  readonly canApply: boolean;
+  readonly chosenDurationUs?: number;
+  readonly onApply: (motion: MotionDescriptor) => void;
   readonly onToggleFavorite: (id: string) => void;
-  readonly onDuplicate: (id: string) => void;
 }) {
   if (motions.length === 0) {
     return (
@@ -295,8 +346,11 @@ function MotionLibrarySection({
             key={motion.id}
             motion={motion}
             isFavorite={favorites.has(motion.id)}
+            isActive={activePresetIds.has(motion.id)}
+            canApply={canApply}
+            {...(chosenDurationUs === undefined ? {} : { chosenDurationUs })}
+            onApply={onApply}
             onToggleFavorite={onToggleFavorite}
-            onDuplicate={onDuplicate}
           />
         ))}
       </div>
@@ -309,80 +363,132 @@ function MotionLibrarySection({
 function LibraryTab({
   registry,
   favorites,
+  activePresetIds,
+  canApply,
+  hasExistingMotion,
+  category,
+  onChangeCategory,
+  durationChoice,
+  onChangeDurationChoice,
+  chosenDurationUs,
+  onApply,
+  onClearMotion,
   onToggleFavorite,
-  onDuplicate,
   favoritesOnly,
   query,
+  feedback,
 }: {
   readonly registry: MotionRegistry;
   readonly favorites: Set<string>;
+  readonly activePresetIds: ReadonlySet<string>;
+  readonly canApply: boolean;
+  readonly hasExistingMotion: boolean;
+  readonly category: MotionCategoryTabId;
+  readonly onChangeCategory: (category: MotionCategoryTabId) => void;
+  readonly durationChoice: string;
+  readonly onChangeDurationChoice: (value: string) => void;
+  readonly chosenDurationUs?: number;
+  readonly onApply: (motion: MotionDescriptor) => void;
+  readonly onClearMotion: () => void;
   readonly onToggleFavorite: (id: string) => void;
-  readonly onDuplicate: (id: string) => void;
   readonly favoritesOnly: boolean;
   readonly query: string;
+  readonly feedback?: string;
 }) {
   const allMotions = useMemo(() => registry.getAll(), [registry]);
+  const effectiveCategory: MotionCategoryTabId = favoritesOnly ? 'favorites' : category;
 
   const matching = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (q === '') return allMotions;
-    return allMotions.filter(
-      (motion) => motion.name.toLowerCase().includes(q) || motion.id.toLowerCase().includes(q),
-    );
-  }, [allMotions, query]);
-
-  const filtered = useMemo(
-    () => matching.filter((motion) => favorites.has(motion.id)),
-    [matching, favorites],
-  );
-
-  const rest = useMemo(() => {
-    if (favoritesOnly) return [];
-    return matching.filter((motion) => !favorites.has(motion.id));
-  }, [matching, favorites, favoritesOnly]);
-
-  const builtinRest = useMemo(() => rest.filter((motion) => motion.source === 'built-in'), [rest]);
-  const userRest = useMemo(() => rest.filter((motion) => motion.source !== 'built-in'), [rest]);
+    return allMotions.filter((motion) => {
+      if (effectiveCategory === 'favorites' && !favorites.has(motion.id)) return false;
+      if (
+        effectiveCategory !== 'all' &&
+        effectiveCategory !== 'favorites' &&
+        classifyMotionPresetPhase(motion.id) !== effectiveCategory
+      ) {
+        return false;
+      }
+      if (q === '') return true;
+      return motion.name.toLowerCase().includes(q) || motion.id.toLowerCase().includes(q);
+    });
+  }, [allMotions, effectiveCategory, favorites, query]);
 
   return (
-    <div className="motion-library">
+    <div className="motion-library" data-testid="enhance-motion-browser">
+      <div className="motion-browser-bar">
+        <div className="motion-category-strip" role="tablist" aria-label="Motion categories">
+          {MOTION_CATEGORY_TABS.map((tab) => {
+            const active = effectiveCategory === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                className={`motion-category-pill${active ? ' is-active' : ''}`}
+                aria-selected={active}
+                data-motion-category={tab.id}
+                onClick={() => onChangeCategory(tab.id)}
+              >
+                {tab.label}
+              </button>
+            );
+          })}
+        </div>
+        <div className="motion-duration-row">
+          <label className="motion-duration-label" htmlFor="motion-preset-duration-select">
+            Duration
+            <select
+              id="motion-preset-duration-select"
+              className="motion-duration-select"
+              aria-label="Motion preset duration"
+              value={durationChoice}
+              onChange={(event) => onChangeDurationChoice(event.currentTarget.value)}
+            >
+              {MOTION_DURATION_OPTIONS.map((option) => (
+                <option key={option.value} value={option.value}>
+                  {option.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <button
+            type="button"
+            className="motion-clear-btn"
+            aria-label="Clear motion"
+            title="Clear motion keyframes from selected clip"
+            disabled={!canApply || !hasExistingMotion}
+            onClick={onClearMotion}
+          >
+            Clear
+          </button>
+        </div>
+      </div>
+      {feedback !== undefined && (
+        <p className="motion-feedback-bar" role="status">
+          {feedback}
+        </p>
+      )}
       <div className="motion-library-scroll">
-        {filtered.length === 0 && rest.length === 0 ? (
-          <p className="motion-library-empty">No motions available.</p>
+        {matching.length === 0 ? (
+          <p className="motion-library-empty">
+            {effectiveCategory === 'favorites'
+              ? 'No favorite motions yet.'
+              : 'No motions available.'}
+          </p>
         ) : (
-          <>
-            {filtered.length > 0 && (
-              <MotionLibrarySection
-                motions={filtered}
-                label={favoritesOnly ? 'Favorites' : 'Favorited'}
-                emptyMessage=""
-                favorites={favorites}
-                onToggleFavorite={onToggleFavorite}
-                onDuplicate={onDuplicate}
-              />
-            )}
-            {builtinRest.length > 0 && (
-              <MotionLibrarySection
-                motions={builtinRest}
-                label="Motions"
-                hideHeading={true}
-                emptyMessage=""
-                favorites={favorites}
-                onToggleFavorite={onToggleFavorite}
-                onDuplicate={onDuplicate}
-              />
-            )}
-            {userRest.length > 0 && (
-              <MotionLibrarySection
-                motions={userRest}
-                label="User-created"
-                emptyMessage=""
-                favorites={favorites}
-                onToggleFavorite={onToggleFavorite}
-                onDuplicate={onDuplicate}
-              />
-            )}
-          </>
+          <MotionLibrarySection
+            motions={matching}
+            label="Motions"
+            hideHeading={true}
+            emptyMessage=""
+            favorites={favorites}
+            activePresetIds={activePresetIds}
+            canApply={canApply}
+            {...(chosenDurationUs === undefined ? {} : { chosenDurationUs })}
+            onApply={onApply}
+            onToggleFavorite={onToggleFavorite}
+          />
         )}
       </div>
     </div>
@@ -936,7 +1042,11 @@ export function MotionPanel({
       ? undefined
       : visualObjectEditBlockReason(editorContext, project, object.id);
   const [motionError, setMotionError] = useState<string | undefined>(undefined);
+  const [motionFeedback, setMotionFeedback] = useState<string | undefined>(undefined);
   const [subtab, setSubtab] = useState<LibrarySubtab>('library');
+  const [libraryCategory, setLibraryCategory] = useState<MotionCategoryTabId>('all');
+  const [durationChoice, setDurationChoice] = useState<string>('natural');
+  const [activePresetIds, setActivePresetIds] = useState<ReadonlySet<string>>(() => new Set());
   const [graphChannel, setGraphChannel] = useState<AnimatablePropertyV1 | undefined>(undefined);
   const [presetId, setPresetId] = useState<string>(JOY_MOTION_PRESETS[0]!.id);
   const [favorites, setFavorites] = useState<Set<string>>(() => loadFavorites(storage));
@@ -945,6 +1055,16 @@ export function MotionPanel({
   // box rendered and filtered nothing. PanelShell owns the toggle now and this
   // is the query it feeds.
   const [query, setQuery] = useState('');
+
+  const chosenDurationUs = useMemo(
+    () => MOTION_DURATION_OPTIONS.find((option) => option.value === durationChoice)?.durationUs,
+    [durationChoice],
+  );
+
+  useEffect(() => {
+    setActivePresetIds(new Set());
+    setMotionFeedback(undefined);
+  }, [object?.id]);
 
   const animationGraphFocus = editorContext?.animationGraphFocus;
 
@@ -986,65 +1106,85 @@ export function MotionPanel({
     [storage],
   );
 
-  const duplicateMotion = useCallback((id: string) => {
-    const newId = `user-${crypto.randomUUID()}`;
-    const duplicated = motionRegistry.duplicate(
-      id,
-      newId,
-      `${motionRegistry.get(id)?.name ?? 'Motion'} (Copy)`,
-    );
-    if (duplicated) {
-      setFavorites((prev) => prev);
-    }
-  }, []);
+  const applyMotionPresetById = useCallback(
+    (targetPresetId: string, naturalDurationMs?: number, mergeExisting = true) => {
+      if (object === undefined) {
+        setMotionFeedback('Select a visual clip to apply a motion preset.');
+        return;
+      }
+      if (ownerLockReason !== undefined) {
+        setMotionFeedback(ownerLockReason);
+        setMotionError(ownerLockReason);
+        return;
+      }
+      try {
+        const latestProject = currentVisualObjectEditProject(editorContext, project, object.id);
+        const latestObject = latestProject?.visualObjects[object.id] ?? object;
+        const result = buildMotionPresetTransaction({
+          project: latestProject,
+          object: latestObject,
+          presetId: targetPresetId,
+          playheadUs,
+          naturalDurationUs: (naturalDurationMs ?? 1000) * 1000,
+          ...(chosenDurationUs === undefined ? {} : { chosenDurationUs }),
+          compositionDurationUs: duration,
+          mergeExisting,
+          ...(ownerLockReason === undefined ? {} : { targetLocked: true, lockReason: ownerLockReason }),
+        });
+        if (!result.ok) {
+          setMotionFeedback(result.message);
+          setMotionError(result.message);
+          return;
+        }
+        onDispatch(result.transaction);
+        setActivePresetIds((prev) => {
+          const next = new Set(prev);
+          next.add(targetPresetId);
+          return next;
+        });
+        setMotionFeedback(undefined);
+        setMotionError(undefined);
+      } catch (error) {
+        const msg =
+          error instanceof Error ? error.message : 'This motion could not be applied.';
+        setMotionFeedback(msg);
+        setMotionError(msg);
+      }
+    },
+    [chosenDurationUs, duration, editorContext, object, onDispatch, ownerLockReason, playheadUs, project],
+  );
 
   const applyPreset = () => {
-    if (object === undefined) return;
+    applyMotionPresetById(presetId, PRESET_DURATION_US / 1000, false);
+  };
+
+  const clearAllMotion = useCallback(() => {
+    if (object === undefined) {
+      setMotionFeedback('Select a visual clip to clear motion.');
+      return;
+    }
     try {
       const latestProject = currentVisualObjectEditProject(editorContext, project, object.id);
       const latestObject = latestProject?.visualObjects[object.id] ?? object;
-      const built = buildPresetChannels(presetId, {
-        startUs: Math.max(0, Math.round(playheadUs)),
-        durationUs: PRESET_DURATION_US,
-        base: latestObject.transform,
+      const result = buildClearMotionTransaction({
+        project: latestProject,
+        object: latestObject,
+        ...(ownerLockReason === undefined ? {} : { targetLocked: true, lockReason: ownerLockReason }),
       });
-      const label = `Apply preset ${presetId}`;
-      const commands: VisualObjectCommand[] = [];
-      let workingProject = latestProject;
-      for (const [property, curve] of Object.entries(built)) {
-        if (curve === undefined) continue;
-        const nextCommands: readonly VisualObjectCommand[] =
-          workingProject !== undefined && isVisualTransformAnimationProperty(property)
-            ? compileVisualTransformAnimationEdit(workingProject, object.id, property, {
-                kind: 'replace',
-                curve,
-              }).commands
-            : [
-                {
-                  type: 'object.replaceAnimation',
-                  payload: {
-                    objectId: object.id,
-                    property: property as AnimatablePropertyV1,
-                    curve,
-                  },
-                },
-              ];
-        if (nextCommands.length === 0) continue;
-        // Compose component replacements before dispatch so two writes to one
-        // vector preserve each other. A refusal emits no partial transaction.
-        if (workingProject !== undefined)
-          workingProject = applyVisualObjectProjectTransaction(workingProject, {
-            label,
-            commands: nextCommands,
-          });
-        commands.push(...nextCommands);
+      if (!result.ok) {
+        setMotionFeedback(result.message);
+        return;
       }
-      if (commands.length > 0) onDispatch({ label, commands });
+      onDispatch(result.transaction);
+      setActivePresetIds(new Set());
+      setMotionFeedback(undefined);
       setMotionError(undefined);
     } catch (error) {
-      setMotionError(error instanceof Error ? error.message : 'This motion could not be applied.');
+      const msg = error instanceof Error ? error.message : 'Motion could not be cleared.';
+      setMotionFeedback(msg);
+      setMotionError(msg);
     }
-  };
+  }, [editorContext, object, onDispatch, ownerLockReason, project]);
 
   const setParent = (parentId: string) => {
     if (object === undefined) return;
@@ -1174,10 +1314,23 @@ export function MotionPanel({
             <LibraryTab
               registry={motionRegistry}
               favorites={favorites}
+              activePresetIds={activePresetIds}
+              canApply={object !== undefined && ownerLockReason === undefined}
+              hasExistingMotion={channels.length > 0}
+              category={libraryCategory}
+              onChangeCategory={(next) => {
+                setFavoritesOnly(next === 'favorites');
+                setLibraryCategory(next);
+              }}
+              durationChoice={durationChoice}
+              onChangeDurationChoice={setDurationChoice}
+              {...(chosenDurationUs === undefined ? {} : { chosenDurationUs })}
+              onApply={(motion) => applyMotionPresetById(motion.id, motion.durationMs)}
+              onClearMotion={clearAllMotion}
               onToggleFavorite={toggleFavorite}
-              onDuplicate={duplicateMotion}
               favoritesOnly={favoritesOnly}
               query={query}
+              {...(motionFeedback === undefined ? {} : { feedback: motionFeedback })}
             />
           )}
 

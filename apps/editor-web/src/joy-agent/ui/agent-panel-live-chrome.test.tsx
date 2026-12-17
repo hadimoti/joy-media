@@ -733,4 +733,100 @@ describe('AgentPanel live JoyCodeHeader (6D-01) and JoyComposer (6C-01) wiring',
       expect(client.startRun).toHaveBeenCalledTimes(2);
     });
   });
+
+  it('wires 6B.1-04 /compact authority preservation and 6D-06 honest JoyUsageMeter exhaustion state without mutating conversation history', async () => {
+    const project = buildReferenceSpikeProject();
+    const session = new EditorSession(memoryStorage(), project, INITIAL_EDITOR_PROJECT);
+    const panelStorage = memoryStorage();
+    const onOpenSettings = vi.fn();
+
+    const client = {
+      getStatus: () => ({
+        provider: 'openai-compatible',
+        providerId: 'openai-compatible',
+        modelId: 'joy-fixture-114',
+        reasoningEffort: 'medium',
+        capability: 'tool-loop',
+      }) as ByokSessionStatus,
+      getMediaCapabilities: () => undefined,
+      startRun: vi.fn((request: { readonly runId: string }) => {
+        const iterator = (async function* () {
+          yield {
+            protocolVersion: 1,
+            runId: request.runId,
+            runEpoch: 1,
+            seq: 1,
+            at: '2026-12-17T15:10:00.000Z',
+            phase: 'failed',
+            errorCode: 'JOY_AGENT_BUDGET_EXHAUSTED',
+            message: 'Run budget reached.',
+          } as never;
+        })();
+        return Object.assign(iterator, { run: { runId: request.runId, epoch: 1 } });
+      }),
+      cancel: vi.fn(async () => undefined),
+    } as unknown as JoyAgentEngineClient;
+
+    container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+
+    await act(async () => {
+      root?.render(
+        <AgentPanel
+          project={project}
+          selectedClipIds={['clip-1']}
+          playheadUs={1_000_000}
+          agentContext={buildEditorContext(project)}
+          onUndo={() => undefined}
+          session={session}
+          settings={DEFAULT_AGENT_POLICY}
+          storage={panelStorage as never}
+          joyAgentEngineClient={client}
+          onOpenSettings={onOpenSettings}
+        />,
+      );
+    });
+
+    // 1. Trigger /compact -> invokes compactClosedContextChains and updates JoyUsageMeter without mutating accepted turns
+    const ta = container.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message Joy Code"]')!;
+    const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!;
+    await act(async () => {
+      setter.call(ta, '/compact');
+      ta.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    const sendBtn = container.querySelector<HTMLButtonElement>(
+      '.joy-code-footer .joy-code-input button.joy-code-send',
+    )!;
+    await act(async () => {
+      sendBtn.click();
+      await Promise.resolve();
+    });
+    await vi.waitFor(() => {
+      expect(
+        container!.querySelector('.joy-code-composer')?.getAttribute('data-compacted-count'),
+      ).toBe('1');
+    });
+    const meterAfterCompact = container.querySelector('[data-testid="joy-usage-meter"]');
+    expect(meterAfterCompact).not.toBeNull();
+    expect(meterAfterCompact?.getAttribute('data-usage-accuracy')).toBe('unknown');
+
+    // 2. Trigger a run that hits JOY_AGENT_BUDGET_EXHAUSTED -> JoyUsageMeter reflects exhausted mode + actionable policy alert
+    await act(async () => {
+      setter.call(ta, 'Trigger budget limit');
+      ta.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => {
+      container!
+        .querySelector<HTMLButtonElement>('.joy-code-footer .joy-code-input button.joy-code-send')
+        ?.click();
+      await Promise.resolve();
+    });
+    await vi.waitFor(() => {
+      const meter = container!.querySelector('[data-testid="joy-usage-meter"]');
+      expect(meter?.getAttribute('data-timer-mode')).toBe('exhausted');
+      expect(meter?.getAttribute('data-policy-error')).toBe('JOY_AGENT_BUDGET_EXHAUSTED');
+    });
+    expect(container.querySelector('[data-testid="joy-usage-meter-alert"]')).not.toBeNull();
+  });
 });

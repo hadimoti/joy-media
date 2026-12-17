@@ -17,9 +17,12 @@ import {
   audioClipPropertyBinding,
   canonicalBindingKey,
   type AnimatablePropertyV1,
+  type CaptionClipStyleV2,
   type JoyProjectV1,
   type PropertyBindingV2,
   type SpeedCurvePlacement,
+  type TextDirectionV1,
+  type TransitionV1,
   type VideoClip,
   type TimeRemapV2,
   type VisualObjectV1,
@@ -124,6 +127,23 @@ import {
   type ClipAudioDspDescriptor,
   type MixerRouteIntent,
 } from './inspector-audio-receiver.js';
+import {
+  collectAuthoritativeKeyframedProperties,
+  resolveInspectorGraphNavigation,
+  type InspectorGraphNavigationRequest,
+} from './inspector-animation-receiver.js';
+import { InspectorTextReceiver } from './inspector/InspectorTextReceiver.js';
+import {
+  InspectorCaptionReceiver,
+  type CaptionStyleHandoffState,
+} from './inspector/InspectorCaptionReceiver.js';
+import {
+  InspectorTransitionReceiver,
+  type InspectorTransitionReceiverProps,
+  type TransitionCutAlignment,
+  type TransitionHandleBounds,
+} from './inspector/InspectorTransitionReceiver.js';
+import { resolveLegacyInspectorRoute } from './inspector/inspector-route-migration.js';
 
 const TABS: readonly PanelTabSpec[] = [
   { id: 'visual', label: 'Visual', ariaLabel: 'Visual (Transform)' },
@@ -318,6 +338,19 @@ interface InspectorPanelProps {
   readonly colorScopesActive?: boolean;
   readonly onToggleColorCompare?: () => void;
   readonly onToggleColorScopes?: () => void;
+  /** Project-scoped font import callback for contextual Text receiver (4D-02). */
+  readonly onImportProjectFont?: ((file: File, objectId: string) => Promise<void>) | undefined;
+  /** Contextual Caption styling handoff (4D-05, 4D-06). */
+  readonly captionStyleHandoff?: CaptionStyleHandoffState | undefined;
+  readonly onCaptionStyleChange?: ((next: CaptionClipStyleV2, label: string) => void) | undefined;
+  readonly onCaptionDirectionChange?: ((direction: TextDirectionV1) => void) | undefined;
+  /** Contextual Transition cut receiver (4D-07). */
+  readonly selectedTransition?: TransitionV1 | undefined;
+  readonly transitionAlignment?: TransitionCutAlignment | undefined;
+  readonly transitionHandleBounds?: TransitionHandleBounds | undefined;
+  readonly onUpdateTransition?: InspectorTransitionReceiverProps['onUpdateTransition'] | undefined;
+  /** Binding-aware Graph Editor navigation for V2/effect-instance bindings (4B-08). */
+  readonly onOpenBindingGraph?: ((request: InspectorGraphNavigationRequest) => void) | undefined;
 }
 
 const NUMERIC_PROPERTIES = VISUAL_INSPECTOR.filter((property) => property.kind === 'number');
@@ -757,6 +790,15 @@ export function InspectorPanel({
   colorScopesActive = false,
   onToggleColorCompare,
   onToggleColorScopes,
+  onImportProjectFont,
+  captionStyleHandoff,
+  onCaptionStyleChange,
+  onCaptionDirectionChange,
+  selectedTransition,
+  transitionAlignment,
+  transitionHandleBounds,
+  onUpdateTransition,
+  onOpenBindingGraph,
 }: InspectorPanelProps) {
   const editorContext = useContext(EditorPanelContext);
   const [, refreshOwnerLocks] = useState(0);
@@ -829,9 +871,13 @@ export function InspectorPanel({
   const onSetStatic: InspectorPanelProps['onSetStatic'] = (objectId, key, value) => {
     if (canEdit(objectId)) dispatchStatic(objectId, key, value);
   };
-  // A timeline controller may supply speed for a selected video before it has
+  // A timeline controller may supply speed, caption style, or a transition cut before it has
   // a visual-object counterpart. Transform remains disabled through `idle`.
-  const inspectorInactive = idle && clipSpeed === undefined;
+  const inspectorInactive =
+    idle &&
+    clipSpeed === undefined &&
+    captionStyleHandoff === undefined &&
+    selectedTransition === undefined;
   const isAdjustmentLayer = adjustmentLayer !== undefined;
 
   const timeUs = Math.max(0, Math.round(playheadUs));
@@ -961,6 +1007,12 @@ export function InspectorPanel({
     // The owner clears the request on the callback, so a remount does not replay it.
     if (tabRequest === undefined || tabRequest === null) return;
     setTab(tabRequest.tab);
+    const resolvedRoute = resolveLegacyInspectorRoute(tabRequest.tab, {
+      isSequenceIdle:
+        inspectorInactive && (useContextualShell ?? (project !== undefined || compositionTiming !== undefined)),
+    });
+    setShellMode(resolvedRoute.mode);
+    setContextualSectionOpen(resolvedRoute.section, true);
     onTabRequestApplied?.(tabRequest.serial);
   }, [tabRequest, onTabRequestApplied]);
 
@@ -1689,6 +1741,61 @@ export function InspectorPanel({
         </div>
       )}
 
+      {!inspectorInactive &&
+        effectiveContextualShell &&
+        activeShellMode === 'edit' &&
+        !idle &&
+        target.kind === 'text' && (
+          <InspectorTextReceiver
+            object={target}
+            {...(project === undefined ? {} : { project })}
+            disabled={ownerLockReason !== undefined}
+            isOpen={isContextualOpen}
+            onToggleOpen={setContextualSectionOpen}
+            onCommitObject={(next) => {
+              if (project === undefined || editorContext?.replaceVisualProject === undefined) return;
+              editorContext.replaceVisualProject({
+                ...project,
+                visualObjects: { ...project.visualObjects, [next.id]: next },
+              });
+            }}
+            {...(onImportProjectFont === undefined ? {} : { onImportProjectFont })}
+          />
+        )}
+
+      {!inspectorInactive &&
+        effectiveContextualShell &&
+        activeShellMode === 'edit' &&
+        captionStyleHandoff !== undefined &&
+        onCaptionStyleChange !== undefined && (
+          <InspectorCaptionReceiver
+            handoff={captionStyleHandoff}
+            disabled={ownerLockReason !== undefined}
+            isOpen={isContextualOpen}
+            onToggleOpen={setContextualSectionOpen}
+            onStyleChange={onCaptionStyleChange}
+            {...(onCaptionDirectionChange === undefined
+              ? {}
+              : { onDirectionChange: onCaptionDirectionChange })}
+          />
+        )}
+
+      {!inspectorInactive &&
+        effectiveContextualShell &&
+        activeShellMode === 'edit' &&
+        selectedTransition !== undefined &&
+        onUpdateTransition !== undefined && (
+          <InspectorTransitionReceiver
+            transition={selectedTransition}
+            {...(transitionAlignment === undefined ? {} : { alignment: transitionAlignment })}
+            {...(transitionHandleBounds === undefined ? {} : { handleBounds: transitionHandleBounds })}
+            disabled={ownerLockReason !== undefined}
+            isOpen={isContextualOpen}
+            onToggleOpen={setContextualSectionOpen}
+            onUpdateTransition={onUpdateTransition}
+          />
+        )}
+
       {!inspectorInactive && (effectiveContextualShell ? activeShellMode === 'edit' : tab === 'visual') && (
         <section className="inspector-section">
           <div className="inspector-section-head">
@@ -1780,49 +1887,152 @@ export function InspectorPanel({
       {!inspectorInactive &&
         (effectiveContextualShell ? activeShellMode === 'edit' : tab === 'visual') &&
         !idle &&
-        animatedProperties.length > 0 && (
-          <section className="inspector-section" aria-label="Animations">
-            <h3>Animations</h3>
-            <div className="inspector-animations-list">
-              {animatedProperties.map(({ property, label, keyframeCount }) => (
-                <div
-                  className="inspector-animation-entry"
-                  data-animation-property={property}
-                  key={property}
-                >
-                  <div className="inspector-animation-property">
-                    <strong>{label}</strong>
-                    <span>
-                      {keyframeCount} {keyframeCount === 1 ? 'keyframe' : 'keyframes'}
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    className="inspector-animation-action"
-                    aria-label={`Edit ${label} animation`}
-                    title={`Edit ${label} animation`}
-                    disabled={onOpenAnimationGraph === undefined}
-                    onClick={() => onOpenAnimationGraph?.(target.id, property)}
-                  >
-                    Edit
-                  </button>
-                  <button
-                    type="button"
-                    className="inspector-animation-action"
-                    aria-label={`Remove ${label} animation`}
-                    title={`Remove ${label} animation`}
-                    disabled={
-                      idle || ownerLockReason !== undefined || transformReadOnly.has(property)
-                    }
-                    onClick={() => removeAnimation(property, label)}
-                  >
-                    Remove
-                  </button>
+        (() => {
+          const authoritativeBindings = collectAuthoritativeKeyframedProperties(target, project);
+          const effectBindings = authoritativeBindings.filter(
+            (entry) => entry.effectInstanceId !== undefined,
+          );
+          const parentCandidates = Object.values(allObjects).filter(
+            (candidate) => candidate.id !== target.id,
+          );
+          if (animatedProperties.length === 0 && effectBindings.length === 0 && !effectiveContextualShell) {
+            return null;
+          }
+          if (animatedProperties.length === 0 && effectBindings.length === 0 && parentCandidates.length === 0) {
+            return null;
+          }
+          const body = (
+            <>
+              {animatedProperties.length > 0 && (
+                <div className="inspector-animations-list">
+                  {animatedProperties.map(({ property, label, keyframeCount }) => (
+                    <div
+                      className="inspector-animation-entry"
+                      data-animation-property={property}
+                      key={property}
+                    >
+                      <div className="inspector-animation-property">
+                        <strong>{label}</strong>
+                        <span>
+                          {keyframeCount} {keyframeCount === 1 ? 'keyframe' : 'keyframes'}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        className="inspector-animation-action"
+                        aria-label={`Edit ${label} animation`}
+                        title={`Edit ${label} animation`}
+                        disabled={onOpenAnimationGraph === undefined}
+                        onClick={() => onOpenAnimationGraph?.(target.id, property)}
+                      >
+                        Edit
+                      </button>
+                      <button
+                        type="button"
+                        className="inspector-animation-action"
+                        aria-label={`Remove ${label} animation`}
+                        title={`Remove ${label} animation`}
+                        disabled={
+                          idle || ownerLockReason !== undefined || transformReadOnly.has(property)
+                        }
+                        onClick={() => removeAnimation(property, label)}
+                      >
+                        Remove
+                      </button>
+                    </div>
+                  ))}
                 </div>
-              ))}
-            </div>
-          </section>
-        )}
+              )}
+              {effectBindings.length > 0 && (
+                <div className="inspector-animations-list" data-testid="inspector-v2-effect-bindings">
+                  {effectBindings.map((entry) => {
+                    const nav = resolveInspectorGraphNavigation(entry, {
+                      selectedObjectId: target.id,
+                      timeCursorUs: timeUs,
+                      undoOwnerId: project?.id ?? 'session',
+                    });
+                    return (
+                      <div
+                        className="inspector-animation-entry"
+                        data-binding-key={entry.bindingKey}
+                        key={entry.bindingKey}
+                      >
+                        <div className="inspector-animation-property">
+                          <strong>{entry.label}</strong>
+                          <span>
+                            {entry.keyframeCount} {entry.keyframeCount === 1 ? 'keyframe' : 'keyframes'}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          className="inspector-animation-action"
+                          aria-label={`Graph ${entry.label}`}
+                          disabled={!nav.ok || onOpenBindingGraph === undefined}
+                          onClick={() => {
+                            if (nav.ok) onOpenBindingGraph?.(nav.target);
+                          }}
+                        >
+                          Graph
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+              {effectiveContextualShell && parentCandidates.length > 0 && (
+                <div className="inspector-grid-row-plain" data-testid="inspector-parent-row">
+                  <label htmlFor={`insp-parent-${target.id}`}>Parent</label>
+                  <select
+                    id={`insp-parent-${target.id}`}
+                    aria-label="Parent layer"
+                    value={target.parentId ?? ''}
+                    disabled={ownerLockReason !== undefined}
+                    onChange={(event) => {
+                      const nextParentId = event.currentTarget.value || undefined;
+                      onDispatch({
+                        label: nextParentId === undefined ? 'Clear parent layer' : 'Set parent layer',
+                        commands: [
+                          {
+                            type: 'object.setParent',
+                            payload: {
+                              objectId: target.id,
+                              ...(nextParentId === undefined ? {} : { parentId: nextParentId }),
+                            },
+                          },
+                        ],
+                      });
+                    }}
+                  >
+                    <option value="">None</option>
+                    {parentCandidates.map((candidate) => (
+                      <option key={candidate.id} value={candidate.id}>
+                        {candidate.text?.trim() || candidate.id}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+            </>
+          );
+          if (effectiveContextualShell) {
+            return (
+              <SectionAccordion
+                title="Animation & Parent"
+                anchorId="inspector-animation"
+                open={isContextualOpen('animation')}
+                onOpenChange={(open) => setContextualSectionOpen('animation', open)}
+              >
+                {body}
+              </SectionAccordion>
+            );
+          }
+          return (
+            <section className="inspector-section" aria-label="Animations">
+              <h3>Animations</h3>
+              {body}
+            </section>
+          );
+        })()}
 
       {!inspectorInactive &&
         (effectiveContextualShell ? activeShellMode === 'edit' : tab === 'visual') &&
@@ -1890,7 +2100,27 @@ export function InspectorPanel({
 
       {!inspectorInactive &&
         (effectiveContextualShell ? activeShellMode === 'edit' : tab === 'adjust') &&
-        adjustmentLayer !== undefined && (
+        adjustmentLayer !== undefined &&
+        (effectiveContextualShell ? (
+          <SectionAccordion
+            title="Adjustment Target"
+            anchorId="inspector-adjustment"
+            open={isContextualOpen('adjustment')}
+            onOpenChange={(open) => setContextualSectionOpen('adjustment', open)}
+          >
+            <AdjustmentLayerSection
+              object={target}
+              adjustment={adjustmentLayer}
+              playheadUs={timeUs}
+              humanReadableTarget
+              {...(project === undefined ? {} : { project })}
+              {...(onAdjustmentTargetChange === undefined
+                ? {}
+                : { onTargetChange: onAdjustmentTargetChange })}
+              onDispatch={onDispatch}
+            />
+          </SectionAccordion>
+        ) : (
           <AdjustmentLayerSection
             object={target}
             adjustment={adjustmentLayer}
@@ -1901,7 +2131,7 @@ export function InspectorPanel({
               : { onTargetChange: onAdjustmentTargetChange })}
             onDispatch={onDispatch}
           />
-        )}
+        ))}
 
       {!inspectorInactive &&
         (effectiveContextualShell ? activeShellMode === 'edit' && !idle : tab === 'effects') && (
@@ -2041,6 +2271,7 @@ function AdjustmentLayerSection({
   adjustment,
   project,
   playheadUs,
+  humanReadableTarget = false,
   onTargetChange,
   onDispatch,
 }: {
@@ -2048,9 +2279,13 @@ function AdjustmentLayerSection({
   readonly adjustment: InspectorAdjustmentLayer;
   readonly project?: Pick<JoyProjectV1, 'propertyAnimations'>;
   readonly playheadUs: number;
+  readonly humanReadableTarget?: boolean;
   readonly onTargetChange?: (targetClipId: string) => void;
   readonly onDispatch: (transaction: VisualObjectTransaction) => void;
 }) {
+  const matchedAdjustmentTarget = adjustment.targets.find(
+    (candidate) => candidate.clipId === adjustment.targetClipId,
+  );
   const adjustmentEffects = (object.effects ?? []).filter(
     (effect) =>
       effect.effectId === 'brightness-contrast' ||
@@ -2080,7 +2315,12 @@ function AdjustmentLayerSection({
           </select>
         </label>
         <span className="inspector-adjustment-routing" role="status">
-          Adjust → {adjustment.targetClipId ?? 'No parent selected'}
+          Adjust →{' '}
+          {humanReadableTarget
+            ? matchedAdjustmentTarget !== undefined
+              ? `${matchedAdjustmentTarget.label} · ${matchedAdjustmentTarget.kind}`
+              : 'No parent selected'
+            : (adjustment.targetClipId ?? 'No parent selected')}
         </span>
       </section>
       <section className="inspector-section" aria-label="Adjustments">

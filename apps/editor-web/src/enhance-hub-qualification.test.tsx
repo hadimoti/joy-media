@@ -14,8 +14,16 @@ import {
 import {
   CANONICAL_ENHANCE_TOOLS,
   LIBRARY_RAIL_DISPOSITION,
+  RETIRED_SPLIT_ENHANCE_PANELS,
   resolveTreatmentRouteHandoff,
 } from './treatment-route-handoff.js';
+import {
+  buildTreatmentLayerInsertion,
+  DEFAULT_ADJUSTMENT_LAYER_DURATION_US,
+} from './adjustment-layer.js';
+import { buildReferenceSpikeProject } from '@joy-media/test-fixtures';
+import { INITIAL_EDITOR_PROJECT } from './editor-project.js';
+import { TransitionsPanel } from './TransitionsPanel.js';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const here = dirname(fileURLToPath(import.meta.url));
@@ -203,5 +211,120 @@ describe('Enhance hub qualification (2B-02..07, 2C-01..08)', () => {
       'EffectsPanel.tsx',
       'TransitionsPanel.tsx',
     ]);
+    expect(RETIRED_SPLIT_ENHANCE_PANELS.distinctFrom31FileStudioManifest).toBe(true);
+    expect(RETIRED_SPLIT_ENHANCE_PANELS.redirectedLegacyCommands).toEqual(['filters', 'adjust']);
+  });
+
+  it('2B-06: rejects locked track and stale revision on shared adjustment-layer insertion and honors playhead/default duration', () => {
+    const timeline = buildReferenceSpikeProject();
+    const rootComp = timeline.compositions[timeline.rootCompositionId]!;
+    const firstClip = rootComp.tracks[0]!.clips[0]!;
+
+    const atPlayhead = buildTreatmentLayerInsertion({
+      timeline,
+      project: INITIAL_EDITOR_PROJECT,
+      targetClipId: firstClip.id,
+      token: 'tok-1',
+      kind: 'adjust',
+      playheadUs: 2_000_000,
+    });
+    const insertCmd = atPlayhead.timeline.commands.find((c) => c.type === 'timeline.insertClip');
+    expect(insertCmd).toBeDefined();
+    if (insertCmd?.type === 'timeline.insertClip') {
+      expect(insertCmd.payload.clip.startUs).toBe(2_000_000);
+      expect(insertCmd.payload.clip.durationUs).toBe(DEFAULT_ADJUSTMENT_LAYER_DURATION_US);
+    }
+
+    const lockedTimeline = structuredClone(timeline);
+    (lockedTimeline.compositions[lockedTimeline.rootCompositionId]!.tracks[0] as unknown as {
+      locked: boolean;
+    }).locked = true;
+    expect(() =>
+      buildTreatmentLayerInsertion({
+        timeline: lockedTimeline,
+        project: INITIAL_EDITOR_PROJECT,
+        targetClipId: firstClip.id,
+        token: 'tok-2',
+        kind: 'adjust',
+      }),
+    ).toThrow(/locked/i);
+
+    expect(() =>
+      buildTreatmentLayerInsertion({
+        timeline,
+        project: INITIAL_EDITOR_PROJECT,
+        targetClipId: firstClip.id,
+        token: 'tok-3',
+        kind: 'adjust',
+        expectedRevisionId: 'rev-a',
+        liveRevisionId: 'rev-b',
+      }),
+    ).toThrow(/changed/i);
+  });
+
+  it('2C-01 & 2C-02: hands off newly added transition to cut Inspector and refuses locked tracks', async () => {
+    const timeline = buildReferenceSpikeProject();
+    const onAddTransition = vi.fn();
+    const onOpenTransitionInspector = vi.fn();
+    const showToast = vi.fn();
+
+    container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+
+    await act(async () => {
+      root!.render(
+        <TransitionsPanel
+          delegateInspectorEditing
+          project={INITIAL_EDITOR_PROJECT}
+          timelineProject={timeline}
+          selectedClipIds={['intro', 'product']}
+          onAddTransition={onAddTransition}
+          onRemoveTransition={vi.fn()}
+          onUpdateTransition={vi.fn()}
+          onOpenTransitionInspector={onOpenTransitionInspector}
+          showToast={showToast}
+        />,
+      );
+    });
+
+    const panel = container.querySelector<HTMLElement>('[data-testid="enhance-transitions-panel"]')!;
+    expect(panel.getAttribute('data-delegate-inspector')).toBe('true');
+    // Single click card applies new transition and hands off immediately to cut Inspector
+    const card = container.querySelector<HTMLElement>('[data-library-id="gl:fade"]')!;
+    expect(card).not.toBeNull();
+    await act(async () => {
+      card.click();
+    });
+    expect(onAddTransition).toHaveBeenCalledOnce();
+    expect(onOpenTransitionInspector).toHaveBeenCalledOnce();
+
+    // Locked track refuses transition mutation cleanly with actionable toast
+    const lockedTimeline = structuredClone(timeline);
+    (lockedTimeline.compositions[lockedTimeline.rootCompositionId]!.tracks[0] as unknown as {
+      locked: boolean;
+    }).locked = true;
+    const onAddLocked = vi.fn();
+    const onToastLocked = vi.fn();
+    await act(async () => {
+      root!.render(
+        <TransitionsPanel
+          delegateInspectorEditing
+          project={INITIAL_EDITOR_PROJECT}
+          timelineProject={lockedTimeline}
+          selectedClipIds={['intro', 'product']}
+          onAddTransition={onAddLocked}
+          onRemoveTransition={vi.fn()}
+          onUpdateTransition={vi.fn()}
+          showToast={onToastLocked}
+        />,
+      );
+    });
+    const lockedCard = container.querySelector<HTMLElement>('[data-library-id="gl:fade"]')!;
+    await act(async () => {
+      lockedCard.click();
+    });
+    expect(onAddLocked).not.toHaveBeenCalled();
+    expect(onToastLocked).toHaveBeenCalledWith(expect.stringMatching(/Unlock the track/i), 'info');
   });
 });

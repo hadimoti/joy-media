@@ -80,6 +80,9 @@ export interface SpeechGenerationPanelProps {
   ) => Promise<SpeechReferenceAsset>;
   readonly onOpenLocalAssets: () => void;
   readonly onOpenSavedSetup?: () => void;
+  /** 1C.2-05 / 1C.2-08: Concise Ready/Setup status linked to Settings -> Local Runtimes without embedded install prose. */
+  readonly compactRuntimeStatus?: boolean;
+  readonly onOpenRuntimeSettings?: () => void;
   readonly progress?: number;
   /** Optional shared singleton inline audition binding for selected Voices reference audio. */
   readonly onAuditionReference?: (assetId: string) =>
@@ -156,6 +159,8 @@ export function SpeechGenerationPanel({
   onImportLibraryReference,
   onOpenLocalAssets,
   onOpenSavedSetup,
+  compactRuntimeStatus = false,
+  onOpenRuntimeSettings,
   progress,
   onAuditionReference,
 }: SpeechGenerationPanelProps): ReactElement {
@@ -387,99 +392,123 @@ export function SpeechGenerationPanel({
         </span>
       </header>
 
-      <section className="speech-model-status" aria-label="Local speech model status">
-        <div className="speech-card-head">
-          <span className="speech-card-icon" aria-hidden="true">
-            <SpeakerOnIcon />
+      {compactRuntimeStatus ? (
+        <section
+          className="speech-model-status speech-model-status--compact"
+          aria-label="Local speech runtime status"
+          data-testid="speech-compact-runtime"
+        >
+          <span role="status">
+            {modelStatus.some((m) => m.state === 'preflight-ready')
+              ? 'Local Voices Ready'
+              : 'Local Voices · Setup required'}
           </span>
-          <h3>Local model status</h3>
-        </div>
-        <div className="speech-model-list">
-          {modelStatus.map((model) => (
-            <div
-              className="speech-model-status-row"
-              key={model.modelId}
-              data-reason-code={model.reasonCode}
-            >
-              <div className="speech-model-name-col">
-                <span className="speech-model-name">{ENGINE_LABEL[model.modelId]}</span>
-                {model.state === 'last-observed' && (
-                  <small className="speech-model-sub">
-                    Previously{' '}
-                    {model.lastObservedState === undefined
-                      ? 'unknown'
-                      : statusText(model.lastObservedState)}{' '}
-                    at {model.lastObservedAt ?? 'unknown time'}
-                  </small>
-                )}
-              </div>
-              <span
-                className={`speech-state speech-state-${model.state}`}
-                title={model.reasonCode}
-              >
-                {statusText(model.state)}
-              </span>
-            </div>
-          ))}
-        </div>
-        {modelStatus.some((model) => model.state === 'setup-required') && (
-          <p className="speech-setup-hint">
-            Install speech models from Local assets, then restart JOY Media to refresh their status.
-          </p>
-        )}
-        {modelStatus.some((model) => model.state === 'unavailable') && (
-          <p className="speech-setup-hint">
-            The local Worker is unavailable. Start it to check speech engines.
-          </p>
-        )}
-        {modelStatus.some((model) => model.state === 'last-observed') && (
-          <p className="speech-setup-hint">
-            Saved capabilities are from the last Worker hello and are not current readiness.
-          </p>
-        )}
-        <p className="speech-setup-hint">
-          Model license terms are not checked automatically; review them before use.
-        </p>
-        <div className="speech-setup-actions">
           <button
             type="button"
             className="speech-action-subtle-accent"
-            onClick={onOpenLocalAssets}
+            data-testid="speech-open-runtime-settings"
+            onClick={onOpenRuntimeSettings ?? onOpenLocalAssets}
           >
-            <FolderIcon />
-            <span>Open Local assets</span>
+            Runtime setup
           </button>
-          {onOpenSavedSetup !== undefined && (
-            <button type="button" onClick={onOpenSavedSetup}>
-              Open saved custom setup
-            </button>
-          )}
-        </div>
-      </section>
+        </section>
+      ) : (
+        <>
+          <section className="speech-model-status" aria-label="Local speech model status">
+            <div className="speech-card-head">
+              <span className="speech-card-icon" aria-hidden="true">
+                <SpeakerOnIcon />
+              </span>
+              <h3>Local model status</h3>
+            </div>
+            <div className="speech-model-list">
+              {modelStatus.map((model) => (
+                <div
+                  className="speech-model-status-row"
+                  key={model.modelId}
+                  data-reason-code={model.reasonCode}
+                >
+                  <div className="speech-model-name-col">
+                    <span className="speech-model-name">{ENGINE_LABEL[model.modelId]}</span>
+                    {model.state === 'last-observed' && (
+                      <small className="speech-model-sub">
+                        Previously{' '}
+                        {model.lastObservedState === undefined
+                          ? 'unknown'
+                          : statusText(model.lastObservedState)}{' '}
+                        at {model.lastObservedAt ?? 'unknown time'}
+                      </small>
+                    )}
+                  </div>
+                  <span
+                    className={`speech-state speech-state-${model.state}`}
+                    title={model.reasonCode}
+                  >
+                    {statusText(model.state)}
+                  </span>
+                </div>
+              ))}
+            </div>
+            {modelStatus.some((model) => model.state === 'setup-required') && (
+              <p className="speech-setup-hint">
+                Install speech models from Local assets, then restart JOY Media to refresh their status.
+              </p>
+            )}
+            {modelStatus.some((model) => model.state === 'unavailable') && (
+              <p className="speech-setup-hint">
+                The local Worker is unavailable. Start it to check speech engines.
+              </p>
+            )}
+            {modelStatus.some((model) => model.state === 'last-observed') && (
+              <p className="speech-setup-hint">
+                Saved capabilities are from the last Worker hello and are not current readiness.
+              </p>
+            )}
+            <p className="speech-setup-hint">
+              Model license terms are not checked automatically; review them before use.
+            </p>
+            <div className="speech-setup-actions">
+              <button
+                type="button"
+                className="speech-action-subtle-accent"
+                onClick={onOpenLocalAssets}
+              >
+                <FolderIcon />
+                <span>Open Local assets</span>
+              </button>
+              {onOpenSavedSetup !== undefined && (
+                <button type="button" onClick={onOpenSavedSetup}>
+                  Open saved custom setup
+                </button>
+              )}
+            </div>
+          </section>
 
-      <section className="speech-transcription-setup" aria-label="Speech-to-text setup">
-        <div className="speech-card-head">
-          <span className="speech-card-icon" aria-hidden="true">
-            {transcriberStatus?.state === 'preflight-ready' ? <CheckIcon /> : <InfoIcon />}
-          </span>
-          <h3>Speech-to-text setup</h3>
-        </div>
-        {transcriberStatus?.state === 'preflight-ready' ? (
-          <p>Faster Whisper local preflight passed; inference has not been run.</p>
-        ) : transcriberStatus?.state === 'unavailable' ? (
-          <p>Local Worker unavailable. Start it to check Faster Whisper availability.</p>
-        ) : transcriberStatus?.state === 'last-observed' ? (
-          <p>
-            Last observed {transcriberStatus.lastObservedState} at{' '}
-            {transcriberStatus.lastObservedAt}; current Worker readiness is unconfirmed.
-          </p>
-        ) : (
-          <p>
-            Speech-to-text setup required. Find Faster Whisper in Local assets. You can also use an
-            optional saved custom setup. Install it and restart JOY Media before transcribing.
-          </p>
-        )}
-      </section>
+          <section className="speech-transcription-setup" aria-label="Speech-to-text setup">
+            <div className="speech-card-head">
+              <span className="speech-card-icon" aria-hidden="true">
+                {transcriberStatus?.state === 'preflight-ready' ? <CheckIcon /> : <InfoIcon />}
+              </span>
+              <h3>Speech-to-text setup</h3>
+            </div>
+            {transcriberStatus?.state === 'preflight-ready' ? (
+              <p>Faster Whisper local preflight passed; inference has not been run.</p>
+            ) : transcriberStatus?.state === 'unavailable' ? (
+              <p>Local Worker unavailable. Start it to check Faster Whisper availability.</p>
+            ) : transcriberStatus?.state === 'last-observed' ? (
+              <p>
+                Last observed {transcriberStatus.lastObservedState} at{' '}
+                {transcriberStatus.lastObservedAt}; current Worker readiness is unconfirmed.
+              </p>
+            ) : (
+              <p>
+                Speech-to-text setup required. Find Faster Whisper in Local assets. You can also use an
+                optional saved custom setup. Install it and restart JOY Media before transcribing.
+              </p>
+            )}
+          </section>
+        </>
+      )}
 
       <form onSubmit={(event) => void generate(event)}>
         <div className="speech-field-row">
@@ -623,7 +652,9 @@ export function SpeechGenerationPanel({
                   ? 'The local Worker is unavailable. Start it to check this engine.'
                   : selectedEngineStatus?.state === 'last-observed'
                     ? `Last observed ${selectedEngineStatus.lastObservedState} at ${selectedEngineStatus.lastObservedAt}; current Worker readiness is unconfirmed.`
-                    : 'This engine needs local setup. Install it from Local assets and restart JOY Media.'}
+                    : compactRuntimeStatus
+                      ? 'Setup required in Settings -> Local Runtimes.'
+                      : 'This engine needs local setup. Install it from Local assets and restart JOY Media.'}
               </p>
             )}
 

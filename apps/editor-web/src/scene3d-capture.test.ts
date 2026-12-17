@@ -330,4 +330,48 @@ describe('scene3d-capture (3C-04)', () => {
     completeBlob!(new Blob(['blank-png'], { type: 'image/png' }));
     await expect(lostPromise).rejects.toThrow(/WebGL context was lost/i);
   });
+
+  it('samples transparent matte cornerAlpha === 0, rejects empty blobs, and records telemetry', async () => {
+    const win = window as unknown as { __joy3DCaptureTelemetry?: unknown[] };
+    win.__joy3DCaptureTelemetry = [];
+    stubCanvas2DAndToBlob();
+    const scene = new THREE.Scene();
+    const grid = new THREE.GridHelper(10, 10);
+    scene.add(grid);
+    const camera = new THREE.PerspectiveCamera(50, 1.5, 0.1, 100);
+    const fake = createFakeRenderer({ fillRgba: [0, 0, 0, 0] });
+
+    const okResult = await captureAuthored3DFrame({
+      renderer: fake.renderer,
+      scene,
+      camera,
+      editorHelpers: [grid],
+      outputSize: { width: 1920, height: 1080 },
+    });
+    expect(okResult.cornerAlpha).toBe(0);
+    expect(win.__joy3DCaptureTelemetry).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          ok: true,
+          width: 1920,
+          height: 1080,
+          cornerAlpha: 0,
+          cameraKind: 'perspective',
+          helpersRestored: true,
+        }),
+      ]),
+    );
+
+    vi.restoreAllMocks();
+    stubCanvas2DAndToBlob((_canvas, cb) => cb(new Blob([], { type: 'image/png' })));
+    await expect(
+      captureAuthored3DFrame({
+        renderer: fake.renderer,
+        scene,
+        camera,
+        editorHelpers: [grid],
+        outputSize: { width: 1920, height: 1080 },
+      }),
+    ).rejects.toThrow(/empty image/i);
+  });
 });

@@ -15201,6 +15201,7 @@ function EditorWorkspace({
       return withFeatureHub(
         <TemplatesPanel
           storage={context.storage}
+          directInsert
           onApplyTemplate={(seeded) => {
             buildContentTemplateTransaction(seeded, {
               session: context.session,

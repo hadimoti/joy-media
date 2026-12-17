@@ -863,6 +863,13 @@
   min-width: 0;
 }
 
+.enhance-inspector .enhance-control-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  min-width: 0;
+}
+
 .inspector-black-stat {
   display: flex;
   flex-direction: column;

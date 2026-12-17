@@ -196,13 +196,13 @@ export function EffectsPanel({
   );
 
   const handleAdd = useCallback(
-    (effectId: string) => {
+    (effectId: string): boolean => {
       if (!canApplyEffects || !objectId) {
         showToast('Select one video clip to apply effects.', 'info');
-        return;
+        return false;
       }
       const descriptor = effectRegistry.getEffect(effectId);
-      if (!descriptor) return;
+      if (!descriptor) return false;
       const defaults: Record<string, unknown> = {};
       for (const p of descriptor.params) {
         defaults[p.key] = p.defaultValue;
@@ -211,6 +211,7 @@ export function EffectsPanel({
         type: 'effect.add' as const,
         payload: { objectId, effectId, params: defaults },
       });
+      return true;
     },
     [canApplyEffects, objectId, onDispatch, showToast],
   );
@@ -233,9 +234,10 @@ export function EffectsPanel({
               className="button-secondary button-sm"
               aria-label="Add Adjustment Layer"
               title="Add Adjustment Layer"
+              data-testid="effects-add-adjustment-layer"
               onClick={onCreateAdjustmentLayer}
             >
-              + Adjust Layer
+              Adjust Layer
             </button>
           )}
           <button
@@ -260,7 +262,11 @@ export function EffectsPanel({
       {query.trim().length > 0 && (
         <p className="library-search-note">Searching for “{query.trim()}”</p>
       )}
-      <div className="effects-panel-content library-browser">
+      <div
+        className="effects-panel-content library-browser"
+        data-testid="enhance-effects-panel"
+        data-unified-catalog={unified ? 'true' : 'false'}
+      >
         <LibraryRail
           label="Effect categories"
           panelId={railPanelId}
@@ -303,8 +309,9 @@ export function EffectsPanel({
                   canApply={canApplyEffects}
                   linked={linkedId === desc.id}
                   onAdd={() => {
-                    handleAdd(desc.id);
-                    onOpenInspectorEffect?.(desc.id);
+                    if (handleAdd(desc.id)) {
+                      onOpenInspectorEffect?.(desc.id);
+                    }
                   }}
                   onToggleFavorite={() => toggleFavorite(desc.id)}
                 />

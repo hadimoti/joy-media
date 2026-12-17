@@ -159,3 +159,15 @@ export const LIBRARY_RAIL_DISPOSITION = {
   migratedZeroRailConsumers: ['TemplatesBrowser.tsx', 'LooksPanel.tsx', 'AudioEnhancementPanel.tsx'] as const,
   distinctFrom31FileStudioRemoval: true,
 } as const;
+
+/**
+ * 2B-07: Split Filters/Adjust retirement ledger — strictly distinct from the 31-file Studio manifest.
+ * Legacy saved routes (`filters`, `adjust`) resolve through `resolveTreatmentRouteHandoff` into
+ * unified `EffectsPanel` without mounting duplicate Filters/Adjust panels or cross-tab search redirects.
+ */
+export const RETIRED_SPLIT_ENHANCE_PANELS = {
+  retiredPanelModules: ['FiltersPanel.tsx', 'AdjustmentLayersPanel.tsx'] as const,
+  retiredSearchRedirectBehavior: 'library-search-cross-tab-ping-pong',
+  redirectedLegacyCommands: ['filters', 'adjust'] as const,
+  distinctFrom31FileStudioManifest: true,
+} as const;

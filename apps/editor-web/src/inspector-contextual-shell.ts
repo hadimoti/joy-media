@@ -18,6 +18,7 @@ export type InspectorTargetKind =
   | 'audio'
   | 'text'
   | 'caption'
+  | 'transition'
   | 'shape'
   | 'adjustment'
   | 'scene3d';
@@ -27,6 +28,7 @@ export type InspectorAccordionSectionId =
   | 'contents'
   | 'output-color'
   | 'transform'
+  | 'animation'
   | 'crop-fill'
   | 'effects'
   | 'audio'
@@ -34,7 +36,16 @@ export type InspectorAccordionSectionId =
   | 'mask'
   | 'enhance'
   | 'adjustment'
-  | 'clip-color';
+  | 'clip-color'
+  | 'text-content'
+  | 'text-typography'
+  | 'text-style'
+  | 'text-spans'
+  | 'caption-template'
+  | 'caption-typography'
+  | 'caption-placement'
+  | 'caption-colors'
+  | 'transition';
 
 export interface InspectorSequenceSummary {
   readonly width: number;
@@ -69,6 +80,7 @@ export const DEFAULT_INSPECTOR_ACCORDION_OPEN: Readonly<
   contents: false,
   'output-color': false,
   transform: false,
+  animation: false,
   'crop-fill': false,
   effects: false,
   audio: false,
@@ -77,6 +89,15 @@ export const DEFAULT_INSPECTOR_ACCORDION_OPEN: Readonly<
   enhance: false,
   adjustment: false,
   'clip-color': false,
+  'text-content': false,
+  'text-typography': false,
+  'text-style': false,
+  'text-spans': false,
+  'caption-template': false,
+  'caption-typography': false,
+  'caption-placement': false,
+  'caption-colors': false,
+  transition: false,
 });
 
 const EMPTY_AGENT_TARGETS: AgentInspectorAccordionTargets = Object.freeze({

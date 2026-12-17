@@ -250,6 +250,7 @@ export function MonitorViewMenu({
       <button
         type="button"
         className="monitor-transport-btn monitor-view-trigger"
+        data-testid="monitor-view-trigger"
         ref={triggerRef}
         aria-label="View options for Program Monitor"
         aria-description={isModified ? `Active view options: ${nonDefaultItems.join(', ')}` : undefined}

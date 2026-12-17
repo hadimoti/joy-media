@@ -18,6 +18,31 @@ export interface Authored3DCaptureResult {
   readonly height: number;
   readonly aspect: number;
   readonly usedOffscreenTarget: boolean;
+  /** Top-left corner alpha sampled from offscreen readback (0 = transparent matte). */
+  readonly cornerAlpha?: number;
+}
+
+export interface ThreeDCaptureTelemetryEntry {
+  readonly ok: boolean;
+  readonly width?: number;
+  readonly height?: number;
+  readonly aspect?: number;
+  readonly usedOffscreenTarget?: boolean;
+  readonly cornerAlpha?: number;
+  readonly cameraKind: 'perspective' | 'orthographic' | 'other';
+  readonly helperCount: number;
+  readonly helpersRestored: boolean;
+  readonly error?: string;
+  readonly at: number;
+}
+
+function record3DCaptureTelemetry(entry: ThreeDCaptureTelemetryEntry): void {
+  if (typeof window === 'undefined') return;
+  const host = window as unknown as { __joy3DCaptureTelemetry?: ThreeDCaptureTelemetryEntry[] };
+  const list = host.__joy3DCaptureTelemetry ?? [];
+  list.push(entry);
+  if (list.length > 16) list.splice(0, list.length - 16);
+  host.__joy3DCaptureTelemetry = list;
 }
 
 export interface CaptureAuthored3DFrameOptions {
@@ -188,11 +213,36 @@ export async function captureAuthored3DFrame(
 ): Promise<Authored3DCaptureResult> {
   const { renderer, scene, camera, editorHelpers, outputSize, isCaptureCurrent } = options;
 
+  const cameraKind: ThreeDCaptureTelemetryEntry['cameraKind'] =
+    camera instanceof THREE.PerspectiveCamera
+      ? 'perspective'
+      : camera instanceof THREE.OrthographicCamera
+        ? 'orthographic'
+        : 'other';
+
   if (isRendererContextLost(renderer)) {
-    throw new Error('WebGL context is lost; 3D capture aborted.');
+    const error = 'WebGL context is lost; 3D capture aborted.';
+    record3DCaptureTelemetry({
+      ok: false,
+      cameraKind,
+      helperCount: editorHelpers.length,
+      helpersRestored: true,
+      error,
+      at: Date.now(),
+    });
+    throw new Error(error);
   }
   if (isCaptureCurrent?.() === false) {
-    throw new Error('The project changed while capturing the 3D render.');
+    const error = 'The project changed while capturing the 3D render.';
+    record3DCaptureTelemetry({
+      ok: false,
+      cameraKind,
+      helperCount: editorHelpers.length,
+      helpersRestored: true,
+      error,
+      at: Date.now(),
+    });
+    throw new Error(error);
   }
 
   const rendererMaxTex = (
@@ -212,6 +262,7 @@ export async function captureAuthored3DFrame(
   const savedCamera = snapshotAndApplyCameraAspect(camera, dims.aspect);
 
   let usedOffscreenTarget = false;
+  let cornerAlpha: number | undefined;
   let offscreenTarget: THREE.WebGLRenderTarget | undefined;
   const rendererExt = renderer as unknown as {
     getRenderTarget?: () => THREE.WebGLRenderTarget | null;
@@ -303,6 +354,9 @@ export async function captureAuthored3DFrame(
 
       const pixels = new Uint8Array(dims.width * dims.height * 4);
       rendererExt.readRenderTargetPixels!(offscreenTarget, 0, 0, dims.width, dims.height, pixels);
+      // WebGL readPixels origin is bottom-left; top-left pixel is row (height - 1), col 0.
+      const topLeftOffset = (dims.height - 1) * dims.width * 4;
+      cornerAlpha = pixels[topLeftOffset + 3];
       const offscreenCanvas = flipPixelsVerticallyIntoCanvas(pixels, dims.width, dims.height);
 
       if (offscreenCanvas !== undefined) {
@@ -371,13 +425,69 @@ export async function captureAuthored3DFrame(
   }
 
   const blob = await blobPromise;
+  const helpersRestored = savedHelpers.every(({ object, visible }) => object.visible === visible);
 
   if (isRendererContextLost(renderer)) {
-    throw new Error('WebGL context was lost before 3D capture finished encoding.');
+    const error = 'WebGL context was lost before 3D capture finished encoding.';
+    record3DCaptureTelemetry({
+      ok: false,
+      width: dims.width,
+      height: dims.height,
+      aspect: dims.aspect,
+      usedOffscreenTarget,
+      cameraKind,
+      helperCount: savedHelpers.length,
+      helpersRestored,
+      error,
+      at: Date.now(),
+    });
+    throw new Error(error);
   }
   if (isCaptureCurrent?.() === false) {
-    throw new Error('The project changed while capturing the 3D render.');
+    const error = 'The project changed while capturing the 3D render.';
+    record3DCaptureTelemetry({
+      ok: false,
+      width: dims.width,
+      height: dims.height,
+      aspect: dims.aspect,
+      usedOffscreenTarget,
+      cameraKind,
+      helperCount: savedHelpers.length,
+      helpersRestored,
+      error,
+      at: Date.now(),
+    });
+    throw new Error(error);
   }
+  if (blob.size === 0) {
+    const error = 'The 3D render produced an empty image.';
+    record3DCaptureTelemetry({
+      ok: false,
+      width: dims.width,
+      height: dims.height,
+      aspect: dims.aspect,
+      usedOffscreenTarget,
+      cameraKind,
+      helperCount: savedHelpers.length,
+      helpersRestored,
+      error,
+      at: Date.now(),
+    });
+    throw new Error(error);
+  }
+
+  record3DCaptureTelemetry({
+    ok: true,
+    width: dims.width,
+    height: dims.height,
+    aspect: dims.aspect,
+    usedOffscreenTarget,
+    ...(cornerAlpha === undefined ? {} : { cornerAlpha }),
+    cameraKind,
+    helperCount: savedHelpers.length,
+    helpersRestored,
+    at: Date.now(),
+  });
 
   return {
     blob,
@@ -385,5 +495,6 @@ export async function captureAuthored3DFrame(
     height: dims.height,
     aspect: dims.aspect,
     usedOffscreenTarget,
+    ...(cornerAlpha === undefined ? {} : { cornerAlpha }),
   };
 }

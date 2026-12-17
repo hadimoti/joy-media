@@ -22,7 +22,7 @@ import { beginEditorPointerDrag } from './editor-pointer-dnd.js';
 import { LibraryCard } from './LibraryCard.js';
 import { LibraryRail, libraryTabPanelProps, type LibraryRailItem } from './LibraryRail.js';
 import { TransitionStripPreview } from './TransitionStripPreview.js';
-import { EnhanceIcon, LibraryIcon, StarIcon } from './icons.js';
+import { CloseIcon, EnhanceIcon, LibraryIcon, StarIcon } from './icons.js';
 import { AccessibleSelect, type AccessibleSelectOption } from './components/AccessibleSelect.js';
 import { PanelToolbar } from './components/PanelToolbar.js';
 import {
@@ -496,6 +496,11 @@ export function TransitionsPanel({
         }
         return;
       }
+      const targetTrack = rootComp?.tracks.find((track) => track.id === selectedJunction.trackId);
+      if ((targetTrack as { readonly locked?: boolean } | undefined)?.locked === true) {
+        showToast('Unlock the track to add or replace a transition.', 'info');
+        return;
+      }
       const entry = SHADER_CATALOG.find((item) => item.id === type);
       const params: Record<string, number> = {};
       if (entry !== undefined) {
@@ -521,12 +526,11 @@ export function TransitionsPanel({
         showToast(`Replaced with ${entry?.label ?? type}`, 'success');
       }
       setPendingType(type);
-      if (selectedTransition !== undefined) {
-        onOpenTransitionInspector?.(selectedTransition.id);
-      }
+      onOpenTransitionInspector?.(selectedTransition?.id ?? 'pending');
     },
     [
       defaultDurationUs,
+      rootComp,
       selectedJunction,
       selectedTransition,
       selectedClipIds,
@@ -568,7 +572,12 @@ export function TransitionsPanel({
   );
 
   return (
-    <div className="joy-panel-root joy-single-scroll-host transitions-panel library-panel">
+    <div
+      className="joy-panel-root joy-single-scroll-host transitions-panel library-panel"
+      data-testid="enhance-transitions-panel"
+      data-delegate-inspector={delegateInspectorEditing ? 'true' : 'false'}
+      data-default-duration-us={defaultDurationUs}
+    >
       <div className="transitions-header">
         <PanelToolbar
           className="transitions-toolbar"
@@ -596,7 +605,7 @@ export function TransitionsPanel({
                     showToast('Transition removed', 'info');
                   }}
                 >
-                  ×
+                  <CloseIcon />
                 </button>
               )}
             </>

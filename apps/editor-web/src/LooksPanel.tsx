@@ -26,6 +26,8 @@ export interface LooksPanelProps {
   readonly onApplyLook: (assignment: LookGradeAssignment) => void;
   readonly onImportCubeLut?: () => void;
   readonly onOpenColorInspector?: () => void;
+  readonly onToggleCompare?: () => void;
+  readonly onToggleBypass?: () => void;
 }
 
 /**
@@ -49,6 +51,8 @@ export function LooksPanel({
   onApplyLook,
   onImportCubeLut,
   onOpenColorInspector,
+  onToggleCompare,
+  onToggleBypass,
 }: LooksPanelProps) {
   const [query, setQuery] = useState('');
   const [notice, setNotice] = useState<string | undefined>(undefined);
@@ -100,6 +104,12 @@ export function LooksPanel({
       className="joy-looks-panel"
       aria-label="Looks browser"
       data-testid="enhance-looks-panel"
+      data-target-scope={targetScope}
+      data-active-look={activeLookId}
+      data-intensity={intensityPercent}
+      data-has-monitor-sample={monitorSampleUrl !== undefined ? 'true' : 'false'}
+      data-bypassed={bypassed ? 'true' : 'false'}
+      data-comparing={comparing ? 'true' : 'false'}
     >
       <div className="joy-looks-toolbar">
         <div className="joy-looks-scope-group" role="group" aria-label="Look target scope">
@@ -202,15 +212,37 @@ export function LooksPanel({
             onChange={(event) => commitLook(activeLookId, Number(event.currentTarget.value) / 100)}
           />
         </div>
-        {onOpenColorInspector !== undefined && (
-          <button
-            type="button"
-            className="joy-looks-grade-btn"
-            onClick={onOpenColorInspector}
-          >
-            Grade in Inspector
-          </button>
-        )}
+        <div className="joy-looks-footer-actions">
+          {onToggleCompare !== undefined && (
+            <button
+              type="button"
+              className={`joy-looks-scope-btn${comparing ? ' is-active' : ''}`}
+              aria-pressed={comparing}
+              onClick={onToggleCompare}
+            >
+              Compare
+            </button>
+          )}
+          {onToggleBypass !== undefined && (
+            <button
+              type="button"
+              className={`joy-looks-scope-btn${bypassed ? ' is-active' : ''}`}
+              aria-pressed={bypassed}
+              onClick={onToggleBypass}
+            >
+              {bypassed ? 'Bypassed' : 'Bypass'}
+            </button>
+          )}
+          {onOpenColorInspector !== undefined && (
+            <button
+              type="button"
+              className="joy-looks-grade-btn"
+              onClick={onOpenColorInspector}
+            >
+              Grade in Inspector
+            </button>
+          )}
+        </div>
       </footer>
     </section>
   );

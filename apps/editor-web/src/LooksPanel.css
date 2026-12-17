@@ -179,8 +179,14 @@
   text-align: right;
 }
 
+.joy-looks-footer-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .joy-looks-grade-btn {
-  width: 100%;
+  flex: 1 1 auto;
 }
 
 .joy-looks-scope-btn:focus-visible:not([data-joy-pointer-focus]),

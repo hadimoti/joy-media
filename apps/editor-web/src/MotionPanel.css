@@ -1,0 +1,165 @@
+/* Quiet Animate preset browser (2B-02, 2B-03 / 0af4b1cb obsidian + Black-Box Law). */
+
+.motion-browser-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--joy-border-subtle, #26262a);
+  background: var(--joy-bg-surface, #101012);
+}
+
+.motion-category-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.motion-category-pill {
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--joy-border-subtle, #26262a);
+  border-radius: 5px;
+  background: var(--joy-bg-elevated, #141416);
+  color: var(--joy-text-secondary, #b2b2b8);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.motion-category-pill.is-active {
+  border-color: var(--joy-accent, #ffd568);
+  background: var(--joy-bg-card, #1d1d20);
+  color: var(--joy-accent, #ffd568);
+}
+
+.motion-category-pill:focus-visible:not([data-joy-pointer-focus]) {
+  outline: 2px solid var(--joy-accent, #ffd568);
+  outline-offset: 1px;
+}
+
+.motion-duration-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.motion-duration-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--joy-text-secondary, #b2b2b8);
+}
+
+.motion-duration-select {
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid var(--joy-border-subtle, #26262a);
+  border-radius: 5px;
+  background: var(--joy-bg-input, #000000);
+  color: var(--joy-text, #f4f4f6);
+  font-size: 12px;
+}
+
+.motion-duration-select:focus-visible:not([data-joy-pointer-focus]) {
+  outline: 2px solid var(--joy-accent, #ffd568);
+  outline-offset: 1px;
+}
+
+.motion-clear-btn {
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid var(--joy-border-subtle, #26262a);
+  border-radius: 5px;
+  background: var(--joy-bg-elevated, #141416);
+  color: var(--joy-text, #f4f4f6);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.motion-clear-btn:hover:not(:disabled) {
+  border-color: var(--joy-accent, #ffd568);
+  color: var(--joy-accent, #ffd568);
+}
+
+.motion-clear-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.motion-clear-btn:focus-visible:not([data-joy-pointer-focus]) {
+  outline: 2px solid var(--joy-accent, #ffd568);
+  outline-offset: 1px;
+}
+
+.motion-feedback-bar {
+  margin: 0;
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--joy-border-subtle, #26262a);
+  background: var(--joy-bg-elevated, #141416);
+  color: var(--joy-accent, #ffd568);
+  font-size: 12px;
+}
+
+/* Quiet cards: geometric preview stays completely static at rest; animates only on hover or focus. */
+.motion-card.is-quiet {
+  position: relative;
+  border: 1px solid var(--joy-border-subtle, #26262a);
+  background: var(--joy-bg-elevated, #141416);
+  border-radius: 6px;
+  transition: border-color 120ms ease;
+}
+
+.motion-card.is-quiet.is-active {
+  border-color: var(--joy-accent, #ffd568);
+}
+
+.motion-card-apply-surface {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.motion-card-apply-surface:focus-visible:not([data-joy-pointer-focus]) {
+  outline: 2px solid var(--joy-accent, #ffd568);
+  outline-offset: -2px;
+  border-radius: 5px;
+}
+
+.motion-card-geometric-glyph {
+  width: 28px;
+  height: 18px;
+  border-radius: 4px;
+  border: 1.5px solid var(--joy-text-secondary, #b2b2b8);
+  background: rgba(255, 213, 104, 0.14);
+  box-sizing: border-box;
+}
+
+.motion-card.is-active .motion-card-geometric-glyph {
+  border-color: var(--joy-accent, #ffd568);
+}
+
+.motion-card.is-quiet .motion-card-live {
+  animation: none;
+}
+
+.motion-card.is-quiet:hover .motion-card-live,
+.motion-card.is-quiet:focus-within .motion-card-live,
+.motion-card.is-quiet[data-preview-animating='true'] .motion-card-live {
+  animation: var(--joy-motion-preview-anim, none);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .motion-card.is-quiet:hover .motion-card-live,
+  .motion-card.is-quiet:focus-within .motion-card-live,
+  .motion-card.is-quiet[data-preview-animating='true'] .motion-card-live {
+    animation: none;
+  }
+}

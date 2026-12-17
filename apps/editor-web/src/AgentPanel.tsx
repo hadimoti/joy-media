@@ -404,10 +404,26 @@ import {
 } from './joy-agent/presence-dispatch-bridge.js';
 import type { JoyCodeJobState, JoyCodeMessagePart } from './joy-code-history.js';
 import {
+  compactClosedContextChains,
   evaluateReceiptUndoEligibility,
+  type JoyAgentPolicyErrorCode,
+  type JoyContextMessage,
+  type JoyPreservedReceiptReference,
   type LiveHistoryHeadSnapshot,
   type ReceiptUndoBinding,
 } from '@joy-media/joy-agent-engine';
+
+const POLICY_METER_ERROR_CODES = new Set<JoyAgentPolicyErrorCode>([
+  'JOY_AGENT_BUDGET_EXHAUSTED',
+  'TOOL_CALL_LIMIT_EXCEEDED',
+  'JOY_AGENT_IDLE_TIMEOUT',
+  'JOY_AGENT_APPROVAL_EXPIRED',
+  'JOY_AGENT_PERMISSION_DENIED',
+]);
+
+function isJoyPolicyErrorCode(code: string | undefined): code is JoyAgentPolicyErrorCode {
+  return code !== undefined && POLICY_METER_ERROR_CODES.has(code as JoyAgentPolicyErrorCode);
+}
 import { isAcceptedProjectMediaKind } from './joy-agent/attachment-intake.js';
 import {
   InlinePublicAssistantTurn,
@@ -2737,6 +2753,20 @@ export function AgentPanel({
   const [lastRunPublicUsage, setLastRunPublicUsage] = useState<JoyAgentPublicUsage | undefined>(
     undefined,
   );
+  const [lastPolicyErrorCode, setLastPolicyErrorCode] = useState<
+    JoyAgentPolicyErrorCode | undefined
+  >(undefined);
+  const [compactionState, setCompactionState] = useState<{
+    readonly count: number;
+    readonly preservedReceipts: number;
+    readonly preservedApprovals: number;
+    readonly openChainProtected: boolean;
+  }>({
+    count: 0,
+    preservedReceipts: 0,
+    preservedApprovals: 0,
+    openChainProtected: false,
+  });
   const [lastCancelAck, setLastCancelAck] = useState<JoyAgentCancelAcknowledgement | undefined>(
     undefined,
   );
@@ -2896,6 +2926,88 @@ export function AgentPanel({
   const activeSlashCommand = slashMenuOpen
     ? activeSlashMatch.matches[clampedSlashIndex]
     : undefined;
+  const runJoyCodeCompaction = useCallback(
+    (targetThreadId: string) => {
+      const openRunId = activeModelRunIdRef.current;
+      const messages: JoyContextMessage[] = activeThread.messages.map((msg) => ({
+        id: msg.id,
+        role: msg.role,
+        content: msg.body,
+      }));
+      if (openRunId !== undefined) {
+        messages.push({
+          id: `open-call-${openRunId}`,
+          role: 'assistant',
+          content: 'In-flight tool chain',
+          toolCallIds: [`call-${openRunId}`],
+        });
+      }
+      const receiptReferences: JoyPreservedReceiptReference[] = Array.from(
+        committedReceiptBindingsRef.current.values(),
+      ).map((binding) => ({
+        receiptId: binding.executionId,
+        operationCount: 1,
+        changes: [binding.resultRevision],
+        baseRevision: binding.baseRevision,
+      }));
+      const unresolvedApprovals =
+        pending !== undefined
+          ? [
+              {
+                approvalId: pending.runId,
+                callId: pending.runId,
+                status: 'pending' as const,
+                changeSetId: pending.runId,
+              },
+            ]
+          : [];
+      const constraints = [
+        `privacy:${settings.privacyMode}`,
+        `execution:${settings.executionMode}`,
+      ];
+      void compactClosedContextChains({
+        messages,
+        authority: {
+          constraints,
+          activeEntities: [...selectedClipIds],
+          unresolvedApprovals,
+          receiptReferences,
+        },
+        budgetContext: {
+          knownContextTokens: 8_192,
+          reservedResponseTokens: 1_024,
+          currentUsedTokens: 6_400,
+        },
+        preserveRecentClosedMessages: 1,
+      }).then((result) => {
+        setCompactionState((prev) => ({
+          count: prev.count,
+          preservedReceipts: result.preservedAuthority.receiptReferences.length,
+          preservedApprovals: result.preservedAuthority.unresolvedApprovals.length,
+          openChainProtected: result.unresolvedCallIds.length > 0,
+        }));
+      });
+      setCompactionState((prev) => ({
+        count: prev.count + 1,
+        preservedReceipts: receiptReferences.length,
+        preservedApprovals: unresolvedApprovals.length,
+        openChainProtected: openRunId !== undefined,
+      }));
+      appendMessage(
+        targetThreadId,
+        'assistant',
+        'Compacted conversation context; committed receipts and project constraints are preserved.',
+      );
+    },
+    [
+      activeThread.messages,
+      appendMessage,
+      pending,
+      selectedClipIds,
+      settings.executionMode,
+      settings.privacyMode,
+    ],
+  );
   const selectSlashCommand = useCallback(
     (command: JoySlashCommandSpec) => {
       const remainder =
@@ -2922,11 +3034,7 @@ export function AgentPanel({
       }
       if (command.id === 'compact') {
         setDraft('');
-        appendMessage(
-          activeThread.id,
-          'assistant',
-          'Compacted conversation context; committed receipts and project constraints are preserved.',
-        );
+        runJoyCodeCompaction(activeThread.id);
         return;
       }
       if (command.id === 'qc') {
@@ -4683,11 +4791,7 @@ export function AgentPanel({
       }
       if (cmd === 'compact') {
         setDraft('');
-        appendMessage(
-          threadId,
-          'assistant',
-          'Compacted conversation context; committed receipts and project constraints are preserved.',
-        );
+        runJoyCodeCompaction(threadId);
         return;
       }
       if (cmd === 'qc') {
@@ -4946,6 +5050,7 @@ export function AgentPanel({
         let runOutcome: 'succeeded' | 'failed' | 'cancelled' = 'succeeded';
         let publicRun: ReturnType<typeof createJoyCodePublicRun> | undefined;
         setLastRunPublicUsage(undefined);
+        setLastPolicyErrorCode(undefined);
         setLastCancelAck(undefined);
         const routeInfo = resolveActiveUsageRouteInfo({
           status: connectionStatus,
@@ -5599,6 +5704,9 @@ export function AgentPanel({
               });
             } else if (event.phase === 'failed' && event.errorCode !== undefined) {
               const errCode = event.errorCode;
+              if (isJoyPolicyErrorCode(errCode)) {
+                setLastPolicyErrorCode(errCode);
+              }
               setLiveToolParts((prev) => [
                 ...prev.slice(-31),
                 {
@@ -8296,6 +8404,10 @@ export function AgentPanel({
           data-usage-billable-jobs={runUsageSummary?.billableJobs ?? 0}
           data-usage-unknown-jobs={runUsageSummary?.unknownJobs ?? 0}
           data-transfer-remote-bytes={runTransferSummary?.totalRemoteBytesSent ?? 0}
+          data-compacted-count={compactionState.count}
+          data-preserved-receipts={compactionState.preservedReceipts}
+          data-preserved-approvals={compactionState.preservedApprovals}
+          data-open-chain-protected={String(compactionState.openChainProtected)}
           data-agent-processing={isProcessing ? 'true' : undefined}
         >
           {(() => {
@@ -8525,18 +8637,31 @@ export function AgentPanel({
                 )}
               />
             </div>
-            {displayedPublicUsage !== undefined && (
+            {(displayedPublicUsage !== undefined ||
+              lastPolicyErrorCode !== undefined ||
+              compactionState.count > 0) && (
               <JoyUsageMeter
                 snapshot={{
-                  accuracy: displayedPublicUsage.accuracy,
-                  ...(displayedPublicUsage.accuracy === 'unknown'
+                  accuracy: displayedPublicUsage?.accuracy ?? 'unknown',
+                  ...(displayedPublicUsage === undefined ||
+                  displayedPublicUsage.accuracy === 'unknown'
                     ? {}
                     : { totalTokens: displayedPublicUsage.totalTokens }),
-                  timerMode: liveAgentBusy
-                    ? 'active'
-                    : pending !== undefined
-                      ? 'approval-paused'
-                      : 'idle',
+                  ...(compactionState.count > 0
+                    ? { compactedCount: compactionState.count }
+                    : {}),
+                  ...(lastPolicyErrorCode !== undefined
+                    ? { policyErrorCode: lastPolicyErrorCode }
+                    : {}),
+                  timerMode:
+                    lastPolicyErrorCode === 'JOY_AGENT_BUDGET_EXHAUSTED' ||
+                    lastPolicyErrorCode === 'TOOL_CALL_LIMIT_EXCEEDED'
+                      ? 'exhausted'
+                      : liveAgentBusy
+                        ? 'active'
+                        : pending !== undefined
+                          ? 'approval-paused'
+                          : 'idle',
                 }}
                 onOpenSettings={onOpenSettings}
               />
@@ -9650,6 +9775,12 @@ export function AgentPanel({
                     className="empty-hint"
                     data-testid="joy-attachment-delivery-status"
                     data-unauthorized-bytes={lastAttachmentDelivery?.unauthorizedTransferBytes ?? 0}
+                    data-delivered-count={
+                      lastAttachmentDelivery === undefined
+                        ? 0
+                        : lastAttachmentDelivery.items.filter((item) => item.delivered).length
+                    }
+                    data-unavailable-count={lastAttachmentDelivery?.unavailableItems.length ?? 0}
                   >
                     {lastAttachmentDelivery !== undefined &&
                     lastAttachmentDelivery.unavailableItems.length > 0

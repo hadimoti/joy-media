@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import { SectionAccordion } from './components/SectionAccordion.js';
 import './AudioEnhancementPanel.css';
 
 export type AudioEnhanceScopeKind = 'selected' | 'dialogue' | 'all-audio';
@@ -110,7 +111,11 @@ export interface AudioEnhancementPanelProps {
   readonly clips: readonly AudioEnhanceCandidateClip[];
   readonly localWorkerReady: boolean;
   readonly activeJob?: ActiveAudioEnhanceJob;
-  readonly onApplyBrowserDsp: (presetId: string, eligibleClipIds: readonly string[]) => void;
+  readonly onApplyBrowserDsp: (
+    presetId: string,
+    eligibleClipIds: readonly string[],
+    options?: { readonly targetLufs?: '-14' | '-16' | '-24' },
+  ) => void;
   readonly onStartLocalAiJob: (presetId: string, eligibleClipIds: readonly string[]) => void;
   readonly onCancelJob?: (jobId: string) => void;
   readonly onReviewJob?: (jobId: string) => void;
@@ -135,15 +140,25 @@ export function AudioEnhancementPanel({
 }: AudioEnhancementPanelProps) {
   const [scope, setScope] = useState<AudioEnhanceScopeKind>('selected');
   const [targetLufs, setTargetLufs] = useState<'-14' | '-16' | '-24'>('-16');
+  const [dspOpen, setDspOpen] = useState(true);
+  const [localAiOpen, setLocalAiOpen] = useState(true);
 
   const resolution = useMemo(() => resolveAudioEnhancementScope(scope, clips), [clips, scope]);
   const hasEligible = resolution.eligibleClipIds.length > 0;
+  const browserDspPresets = AUDIO_ENHANCE_PRESETS.filter((p) => p.engine === 'browser-dsp');
+  const localAiPresets = AUDIO_ENHANCE_PRESETS.filter((p) => p.engine === 'local-ai-worker');
 
   return (
     <section
       className="joy-audio-enhance-panel"
       aria-label="Audio Enhancement"
       data-testid="enhance-audio-panel"
+      data-scope={scope}
+      data-target-lufs={targetLufs}
+      data-coverage-partial={resolution.partialCoverage ? 'true' : 'false'}
+      data-eligible-count={resolution.eligibleClipIds.length}
+      data-skipped-locked-count={resolution.skippedLockedIds.length}
+      data-local-worker-ready={localWorkerReady ? 'true' : 'false'}
     >
       <div className="joy-audio-enhance-header">
         <div className="joy-audio-enhance-scopes" role="group" aria-label="Audio enhancement scope">
@@ -183,54 +198,89 @@ export function AudioEnhancementPanel({
       </div>
 
       <div className="joy-audio-enhance-body">
-        <div className="joy-audio-row-controls">
-          <label className="joy-audio-row-label" htmlFor="joy-audio-lufs-select">
-            Loudness target
-          </label>
-          <select
-            id="joy-audio-lufs-select"
-            className="joy-audio-select"
-            aria-label="Loudness target LUFS"
-            value={targetLufs}
-            onChange={(event) => setTargetLufs(event.currentTarget.value as '-14' | '-16' | '-24')}
-          >
-            <option value="-14">-14 LUFS (Web)</option>
-            <option value="-16">-16 LUFS (Standard)</option>
-            <option value="-24">-24 LUFS (Broadcast)</option>
-          </select>
-        </div>
+        <SectionAccordion
+          title="Voice & Loudness"
+          summary="Browser DSP"
+          open={dspOpen}
+          onOpenChange={setDspOpen}
+          anchorId="enhance.audio.dsp"
+        >
+          <div className="joy-audio-row-controls">
+            <label className="joy-audio-row-label" htmlFor="joy-audio-lufs-select">
+              Loudness target
+            </label>
+            <select
+              id="joy-audio-lufs-select"
+              className="joy-audio-select"
+              aria-label="Loudness target LUFS"
+              value={targetLufs}
+              onChange={(event) =>
+                setTargetLufs(event.currentTarget.value as '-14' | '-16' | '-24')
+              }
+            >
+              <option value="-14">-14 LUFS (Web)</option>
+              <option value="-16">-16 LUFS (Standard)</option>
+              <option value="-24">-24 LUFS (Broadcast)</option>
+            </select>
+          </div>
 
-        <div className="joy-audio-preset-list">
-          {AUDIO_ENHANCE_PRESETS.map((preset) => {
-            const isAi = preset.engine === 'local-ai-worker';
-            const disabled = !hasEligible || (isAi && !localWorkerReady);
-            return (
+          <div className="joy-audio-preset-list">
+            {browserDspPresets.map((preset) => (
               <div key={preset.id} className="joy-audio-preset-row">
                 <div className="joy-audio-preset-meta">
                   <span className="joy-audio-preset-name">{preset.label}</span>
-                  <span className="joy-audio-preset-engine">
-                    {isAi ? 'Local AI Worker' : 'Browser DSP'}
-                  </span>
+                  <span className="joy-audio-preset-engine">Browser DSP</span>
                 </div>
                 <button
                   type="button"
                   className="joy-audio-apply-btn"
-                  disabled={disabled}
+                  disabled={!hasEligible}
                   data-preset-id={preset.id}
                   onClick={() => {
-                    if (isAi) {
-                      onStartLocalAiJob(preset.id, resolution.eligibleClipIds);
+                    if (preset.id === 'loudness-r128') {
+                      onApplyBrowserDsp(preset.id, resolution.eligibleClipIds, { targetLufs });
                     } else {
                       onApplyBrowserDsp(preset.id, resolution.eligibleClipIds);
                     }
                   }}
                 >
-                  {isAi ? 'Queue' : 'Apply'}
+                  Apply
                 </button>
               </div>
-            );
-          })}
-        </div>
+            ))}
+          </div>
+        </SectionAccordion>
+
+        <SectionAccordion
+          title="Local AI Cleanup"
+          summary={localWorkerReady ? 'Ready' : 'Setup required'}
+          open={localAiOpen}
+          onOpenChange={setLocalAiOpen}
+          anchorId="enhance.audio.local-ai"
+        >
+          <div className="joy-audio-preset-list">
+            {localAiPresets.map((preset) => {
+              const disabled = !hasEligible || !localWorkerReady;
+              return (
+                <div key={preset.id} className="joy-audio-preset-row">
+                  <div className="joy-audio-preset-meta">
+                    <span className="joy-audio-preset-name">{preset.label}</span>
+                    <span className="joy-audio-preset-engine">Local AI Worker</span>
+                  </div>
+                  <button
+                    type="button"
+                    className="joy-audio-apply-btn"
+                    disabled={disabled}
+                    data-preset-id={preset.id}
+                    onClick={() => onStartLocalAiJob(preset.id, resolution.eligibleClipIds)}
+                  >
+                    Queue
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        </SectionAccordion>
 
         {activeJob !== undefined && (
           <div className="joy-audio-job-bar" role="status" data-testid="audio-enhance-job-bar">
