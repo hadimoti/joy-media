@@ -134,12 +134,15 @@ export function JoyCodeHistoryPopover({
                   className="joy-history-row-btn"
                   data-history-action="rename"
                   aria-label={`Rename ${session.title}`}
+                  title="Rename"
                   onClick={() => {
                     setEditingId(session.id);
                     setRenameDraft(session.title);
                   }}
                 >
-                  Rename
+                  <svg aria-hidden="true" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M11.4 2.6a1.4 1.4 0 0 1 2 2L5.3 12.7l-2.8.8.8-2.8 8.1-8.1Z" />
+                  </svg>
                 </button>
                 {session.archived ? (
                   <button
@@ -147,9 +150,13 @@ export function JoyCodeHistoryPopover({
                     className="joy-history-row-btn"
                     data-history-action="restore"
                     aria-label={`Restore ${session.title}`}
+                    title="Restore"
                     onClick={() => onRestoreSession(session.id)}
                   >
-                    Restore
+                    <svg aria-hidden="true" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
+                      <path d="M3.5 7.5A4.8 4.8 0 1 1 5 11.4" />
+                      <path d="M3.5 4.2v3.3h3.3" />
+                    </svg>
                   </button>
                 ) : (
                   <button
@@ -157,9 +164,14 @@ export function JoyCodeHistoryPopover({
                     className="joy-history-row-btn"
                     data-history-action="archive"
                     aria-label={`Archive ${session.title}`}
+                    title="Archive"
                     onClick={() => onArchiveSession(session.id)}
                   >
-                    Archive
+                    <svg aria-hidden="true" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
+                      <rect x="2" y="2.5" width="12" height="3" rx="0.8" />
+                      <path d="M3.2 5.5v7a1 1 0 0 0 1 1h7.6a1 1 0 0 0 1-1v-7" />
+                      <path d="M6.5 8.8h3" />
+                    </svg>
                   </button>
                 )}
                 {onInspectDiagnostics !== undefined && (
@@ -168,19 +180,29 @@ export function JoyCodeHistoryPopover({
                     className="joy-history-row-btn"
                     data-history-action="diagnostics"
                     aria-label={`Diagnostics for ${session.title}`}
+                    title="Diagnostics"
                     onClick={() => setDiagnostics(onInspectDiagnostics(session.id))}
                   >
-                    Diagnostics
+                    <svg aria-hidden="true" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
+                      <circle cx="8" cy="8" r="5.8" />
+                      <path d="M8 7.4v3.4" />
+                      <circle cx="8" cy="5.1" r="0.65" fill="currentColor" stroke="none" />
+                    </svg>
                   </button>
                 )}
                 <button
                   type="button"
-                  className="joy-history-row-btn"
+                  className="joy-history-row-btn is-danger"
                   data-history-action="delete"
                   aria-label={`Delete ${session.title}`}
+                  title="Delete"
                   onClick={() => onDeleteSession(session.id)}
                 >
-                  Delete
+                  <svg aria-hidden="true" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M2.8 4.4h10.4" />
+                    <path d="M6 4.4V3.1a.9.9 0 0 1 .9-.9h2.2a.9.9 0 0 1 .9.9v1.3" />
+                    <path d="M4.2 4.4l.7 8.4a1 1 0 0 0 1 .9h4.2a1 1 0 0 0 1-.9l.7-8.4" />
+                  </svg>
                 </button>
               </div>
             </div>
