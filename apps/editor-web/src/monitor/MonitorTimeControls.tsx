@@ -1,9 +1,8 @@
-import { useContext, useEffect, useState, type ReactNode } from 'react';
-import { computeMeter } from '@joy-media/audio-core';
+import { useContext, type ReactNode } from 'react';
 import { EditorPanelContext } from '../editor-panel-context.js';
 import type { MonitorTransportControls } from './useMonitorTransportControls.js';
 import { formatMonitorTimecode } from './monitor-timecode.js';
-import { clipHoldUntil, isClipHeld, jklSpeed, meterFill } from './monitor-transport-model.js';
+import { jklSpeed } from './monitor-transport-model.js';
 
 function MonitorIcon({ children }: { readonly children: ReactNode }) {
   return (
@@ -23,73 +22,19 @@ function MonitorIcon({ children }: { readonly children: ReactNode }) {
   );
 }
 
-/** How often the level meter reads the preview audio tap. */
-const METER_INTERVAL_MS = 100;
-
 function speedText(controls: MonitorTransportControls): string {
   if (controls.jkl.direction === 0) return '';
   const sign = controls.jkl.direction < 0 ? '-' : '';
   return `${sign}${jklSpeed(controls.jkl)}x`;
 }
 
-/** A small peak meter with a clip mark that stays lit for two seconds. */
-function LevelMeter({ read }: { readonly read: () => AnalyserNode | null }) {
-  const [fill, setFill] = useState(0);
-  const [clipping, setClipping] = useState(false);
-  useEffect(() => {
-    let holdUntil = 0;
-    let scratch: Float32Array<ArrayBuffer> | undefined;
-    const timer = window.setInterval(() => {
-      const analyser = read();
-      const now = performance.now();
-      if (analyser === null) {
-        setFill(0);
-        setClipping(false);
-        return;
-      }
-      if (scratch === undefined || scratch.length !== analyser.fftSize) {
-        scratch = new Float32Array(new ArrayBuffer(analyser.fftSize * 4));
-      }
-      analyser.getFloatTimeDomainData(scratch);
-      const reading = computeMeter(scratch);
-      holdUntil = clipHoldUntil(holdUntil, reading.clipping, now);
-      setFill(meterFill(reading.peakDb));
-      setClipping(isClipHeld(holdUntil, now));
-    }, METER_INTERVAL_MS);
-    return () => window.clearInterval(timer);
-  }, [read]);
-  const percent = Math.round(fill * 100);
-  return (
-    <div
-      className="monitor-meter"
-      role="meter"
-      aria-label="Audio level"
-      aria-valuemin={0}
-      aria-valuemax={100}
-      aria-valuenow={percent}
-      title="Audio level of the preview. The red mark lights when the signal clips."
-    >
-      <span className="monitor-meter-track" aria-hidden="true">
-        <span className="monitor-meter-bar" style={{ width: `${percent}%` }} />
-      </span>
-      <span className={`monitor-meter-clip${clipping ? ' is-lit' : ''}`} aria-hidden="true">
-        <MonitorIcon>
-          <path d="M10 3 2 17h16L10 3Zm0 5v4m0 2v.1" />
-        </MonitorIcon>
-      </span>
-    </div>
-  );
-}
-
 /**
- * The Monitor's frame, J K L, in and out, loop and level controls
- * (T-M10). Each control is driven by the shared transport controls; the key
- * table uses the same functions, so a button and its key never disagree.
+ * The Monitor's frame, J K L, in and out, and loop controls (T-M10).
+ * Master stereo audio level metering now lives on the Timeline right-side meter rail.
  */
 export function MonitorTimeControls() {
   const context = useContext(EditorPanelContext);
   const controls = context?.monitorTransport;
-  const readMeter = context?.readPreviewMeterAnalyser;
   if (controls === undefined) return null;
   const speed = speedText(controls);
   const inText =
@@ -227,7 +172,6 @@ export function MonitorTimeControls() {
           </MonitorIcon>
         </button>
       </div>
-      {readMeter !== undefined && <LevelMeter read={readMeter} />}
     </div>
   );
 }

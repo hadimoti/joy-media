@@ -76,6 +76,7 @@ import {
   requireCustomEndpointAcknowledgement,
 } from './custom-endpoint-acknowledgement.js';
 import { ProviderSignInPanel } from './ProviderSignInPanel.js';
+import { ProviderLogo } from './joy-agent/ui/ProviderLogo.js';
 import { useDialogConnectionsHub } from './ProviderSignInPanel.hub.js';
 import {
   allowedToolsTag,
@@ -1308,7 +1309,14 @@ export function JoyAgentSettingsDialog({
                               className={`joy-settings-provider-card ${savedProfile?.id === prof.id ? 'is-active' : ''} ${disabledLegacy ? 'is-disabled-legacy' : ''}`}
                             >
                               <div className="joy-settings-provider-meta">
-                                <strong>{profileLabel(prof)}</strong>
+                                <strong style={{ display: 'inline-flex', alignItems: 'center', gap: '7px' }}>
+                                  <ProviderLogo
+                                    providerId={prof.provider}
+                                    modelId={prof.modelId}
+                                    size={16}
+                                  />
+                                  <span>{profileLabel(prof)}</span>
+                                </strong>
                                 <span>{displayModelId(prof.modelId)}</span>
                                 {canMake !== undefined && (
                                   <span className="joy-settings-can-make">{canMake}</span>
@@ -1447,7 +1455,10 @@ export function JoyAgentSettingsDialog({
                           <div className="joy-settings-form-grid">
                             <div className="joy-settings-field">
                               <label>
-                                <span>{SETTINGS_MODELS.providerLabel}</span>
+                                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                                  {provider !== '' && <ProviderLogo providerId={provider} size={14} />}
+                                  <span>{SETTINGS_MODELS.providerLabel}</span>
+                                </span>
                                 <select
                                   value={provider}
                                   onChange={(e) =>

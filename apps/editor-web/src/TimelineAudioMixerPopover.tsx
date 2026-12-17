@@ -281,9 +281,32 @@ export function TimelineAudioMixerPopover({
       data-relocation-parity-ready={relocationParity.ready ? 'true' : 'false'}
     >
       <header className="timeline-mixer-header">
-        <h3 id={titleId} className="timeline-mixer-title">
-          Audio Mixer
-        </h3>
+        <div className="timeline-mixer-header-title">
+          <svg
+            className="timeline-mixer-header-icon"
+            viewBox="0 0 16 16"
+            width="14"
+            height="14"
+            fill="none"
+            aria-hidden="true"
+          >
+            <path
+              d="M3 2.5v11M8 2.5v11M13 2.5v11"
+              stroke="currentColor"
+              strokeWidth="1.35"
+              strokeLinecap="round"
+            />
+            <circle cx="3" cy="6" r="1.7" fill="#ffd568" />
+            <circle cx="8" cy="10.5" r="1.7" fill="#ffd568" />
+            <circle cx="13" cy="5" r="1.7" fill="#ffd568" />
+          </svg>
+          <h3 id={titleId} className="timeline-mixer-title">
+            Audio Mixer
+          </h3>
+          <span className="timeline-mixer-count-pill">
+            {tracks.length} {tracks.length === 1 ? 'track' : 'tracks'}
+          </span>
+        </div>
         <div className="timeline-mixer-header-actions">
           {onOpenRuntimeSettings && (
             <button
@@ -310,7 +333,7 @@ export function TimelineAudioMixerPopover({
 
       <div className="timeline-mixer-body">
         <div
-          className="timeline-mixer-section"
+          className="timeline-mixer-section timeline-mixer-master-section"
           data-testid="timeline-mixer-master-strip"
           data-master-mute={masterBus.mute ? 'true' : 'false'}
           data-master-gain-db={masterGainDb.toFixed(1)}
@@ -489,7 +512,10 @@ export function TimelineAudioMixerPopover({
           </div>
         </div>
 
-        <div className="timeline-mixer-section" data-testid="timeline-mixer-tracks-section">
+        <div
+          className="timeline-mixer-section timeline-mixer-tracks-section"
+          data-testid="timeline-mixer-tracks-section"
+        >
           <div className="timeline-mixer-section-head">
             <span className="timeline-mixer-section-label">Tracks</span>
           </div>

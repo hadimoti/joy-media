@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { lstatSync, realpathSync } from 'node:fs';
+import { lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { userInfo } from 'node:os';
 import { join } from 'node:path';
 import { CHATGPT_AUTHORIZE_URL } from '@joy-media/provider-sdk';
@@ -31,6 +31,110 @@ export function existingChromeRoot(home: string): string | undefined {
       : undefined;
   } catch {
     return undefined;
+  }
+}
+
+/**
+ * Resolves the user's existing Windows Chrome `User Data` root and active/last-used
+ * profile directory (falling back to `Default`). Never creates a fresh/unknown profile
+ * and never reads cookies or credentials — only `profile.last_used` from `Local State`.
+ */
+export function resolveActiveChromeProfile(
+  home: string,
+): { readonly root: string; readonly profileDirectory: string } | undefined {
+  const root = existingChromeRoot(home);
+  if (!root) return undefined;
+  let candidate = 'Default';
+  try {
+    const raw = readFileSync(join(root, 'Local State'), 'utf8');
+    const parsed = JSON.parse(raw) as { profile?: { last_used?: unknown } };
+    const lastUsed = parsed?.profile?.last_used;
+    if (
+      typeof lastUsed === 'string' &&
+      /^(?:Default|Profile \d+)$/u.test(lastUsed) &&
+      verifyExisting(join(root, lastUsed), true) &&
+      verifyExisting(join(root, lastUsed, 'Preferences'), false)
+    ) {
+      candidate = lastUsed;
+    }
+  } catch {
+    candidate = 'Default';
+  }
+  return { root, profileDirectory: candidate };
+}
+
+/**
+ * Opens an OAuth authorization URL for a personal AI provider (Runway / Kling)
+ * in the user's real existing Chrome profile (never headless, never an unknown/temp profile).
+ */
+export async function openPersonalProviderInChrome(
+  link: string,
+  expectedAuthorizationUrl: string,
+): Promise<void> {
+  try {
+    const expected = new URL(expectedAuthorizationUrl);
+    const target = new URL(link);
+    if (
+      process.platform !== 'win32' ||
+      expected.protocol !== 'https:' ||
+      target.protocol !== 'https:' ||
+      target.origin !== expected.origin ||
+      target.pathname !== expected.pathname ||
+      target.username ||
+      target.password ||
+      target.hash ||
+      !target.search ||
+      !verifyExisting(chrome, false)
+    ) {
+      throw new Error('Invalid Chrome OAuth authorization URL or Chrome binary unavailable.');
+    }
+    const home = userInfo().homedir;
+    const resolved = resolveActiveChromeProfile(home);
+    if (!resolved) {
+      throw new Error('Existing Chrome user profile not found.');
+    }
+    await new Promise<void>((resolve, reject) => {
+      const child = spawn(
+        chrome,
+        [
+          '--user-data-dir=' + resolved.root,
+          '--profile-directory=' + resolved.profileDirectory,
+          link,
+        ],
+        {
+          shell: false,
+          stdio: 'ignore',
+          detached: true,
+          windowsHide: false,
+          env: {
+            SystemRoot: process.env.SystemRoot,
+            WINDIR: process.env.WINDIR,
+            SystemDrive: process.env.SystemDrive,
+            ProgramData: process.env.ProgramData,
+            ProgramFiles: process.env.ProgramFiles,
+            'ProgramFiles(x86)': process.env['ProgramFiles(x86)'],
+            USERPROFILE: home,
+            HOME: home,
+            LOCALAPPDATA: join(home, 'AppData', 'Local'),
+            APPDATA: join(home, 'AppData', 'Roaming'),
+            TEMP: process.env.TEMP,
+            TMP: process.env.TMP,
+          },
+        },
+      );
+      child.once('error', () => reject(new Error('Failed to launch Chrome')));
+      child.once('spawn', () => {
+        child.unref();
+        resolve();
+      });
+    });
+  } catch (error) {
+    throw new OAuthFlowError(
+      'EXCHANGE_FAILED',
+      error instanceof Error && error.message
+        ? error.message
+        : 'Could not open the user Chrome profile for sign-in.',
+    );
   }
 }
 

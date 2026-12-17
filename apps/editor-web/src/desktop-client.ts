@@ -1133,3 +1133,235 @@ export async function openDesktopStockAttribution(
     url,
   });
 }
+
+export interface DesktopPersonalProviderAccountOption {
+  readonly accountRefId: string;
+  readonly workspaceLabel: string;
+  readonly connectionGeneration: number;
+  readonly creditClass: 'personal-paid' | 'api-key' | 'ineligible' | 'unknown';
+  readonly discoveredTools?: readonly string[] | undefined;
+  readonly creditSummary?: string | undefined;
+}
+
+export interface DesktopPersonalProviderEntry {
+  readonly providerId: 'runway' | 'kling';
+  readonly displayName: string;
+  readonly status: 'connected' | 'disconnected' | 'reauth-required' | 'unsupported' | 'hold-disabled';
+  readonly activeAccountRefId?: string | undefined;
+  readonly accounts: readonly DesktopPersonalProviderAccountOption[];
+  readonly oauthDisclosure: string;
+  readonly creditDisclosure: string;
+  readonly reason?: string | undefined;
+}
+
+export async function listDesktopPersonalProviders(): Promise<readonly DesktopPersonalProviderEntry[]> {
+  const data = await requireBridge().invoke('desktop.personal-providers.list');
+  return Array.isArray(data) ? (data as readonly DesktopPersonalProviderEntry[]) : [];
+}
+
+export async function connectDesktopPersonalProvider(
+  providerId: 'runway' | 'kling',
+): Promise<DesktopPersonalProviderEntry> {
+  return (await requireBridge().invoke('desktop.personal-providers.connect', {
+    providerId,
+  })) as DesktopPersonalProviderEntry;
+}
+
+export async function refreshDesktopPersonalProvider(
+  providerId: 'runway' | 'kling',
+  accountRefId: string,
+): Promise<DesktopPersonalProviderEntry> {
+  return (await requireBridge().invoke('desktop.personal-providers.refresh', {
+    providerId,
+    accountRefId,
+  })) as DesktopPersonalProviderEntry;
+}
+
+export async function reconnectDesktopPersonalProvider(
+  providerId: 'runway' | 'kling',
+  accountRefId: string,
+): Promise<DesktopPersonalProviderEntry> {
+  return (await requireBridge().invoke('desktop.personal-providers.reconnect', {
+    providerId,
+    accountRefId,
+  })) as DesktopPersonalProviderEntry;
+}
+
+export async function switchDesktopPersonalProviderAccount(
+  providerId: 'runway' | 'kling',
+  accountRefId: string,
+): Promise<DesktopPersonalProviderEntry> {
+  return (await requireBridge().invoke('desktop.personal-providers.switch', {
+    providerId,
+    accountRefId,
+  })) as DesktopPersonalProviderEntry;
+}
+
+export async function disconnectDesktopPersonalProvider(
+  providerId: 'runway' | 'kling',
+  accountRefId: string,
+): Promise<DesktopPersonalProviderEntry> {
+  return (await requireBridge().invoke('desktop.personal-providers.disconnect', {
+    providerId,
+    accountRefId,
+  })) as DesktopPersonalProviderEntry;
+}
+
+export interface DesktopPersonalGenerationModel {
+  readonly modelId: string;
+  readonly displayName: string;
+  readonly mediaKind: 'image' | 'video';
+  readonly supportsImageConditioning: boolean;
+  readonly aspectRatios?: readonly string[] | undefined;
+  readonly durationsSeconds?: readonly number[] | undefined;
+}
+
+export interface DesktopPersonalGenerationDiscovery {
+  readonly providerId: 'runway' | 'kling';
+  readonly accountRefId: string;
+  readonly connectionGeneration: number;
+  readonly discoveredAt: string;
+  readonly models: readonly DesktopPersonalGenerationModel[];
+  readonly eligibleBalanceKnown: boolean;
+  readonly eligibleBalanceUnits?: number | undefined;
+  readonly balanceUnitLabel?: string | undefined;
+}
+
+export interface DesktopPersonalGenerationQuote {
+  readonly durableJobId: string;
+  readonly providerId: 'runway' | 'kling';
+  readonly accountRefId: string;
+  readonly connectionGeneration: number;
+  readonly modelId: string;
+  readonly mediaKind: 'image' | 'video';
+  readonly prompt: string;
+  readonly durationSeconds?: number | undefined;
+  readonly aspectRatio?: string | undefined;
+  readonly quote:
+    | {
+        readonly known: true;
+        readonly quoteId: string;
+        readonly estimatedCredits: number;
+        readonly upperBoundCredits?: number | undefined;
+        readonly unitLabel: string;
+        readonly blocksCharge: false;
+      }
+    | {
+        readonly known: false;
+        readonly reason: string;
+        readonly blocksCharge: true;
+      };
+  readonly approvalDigest: string;
+}
+
+export interface DesktopPersonalGenerationJob {
+  readonly durableJobId: string;
+  readonly projectId: string;
+  readonly approvedRootId: string;
+  readonly providerId: 'runway' | 'kling';
+  readonly modelId: string;
+  readonly mediaKind: 'image' | 'video';
+  readonly prompt: string;
+  readonly originalAccountRefId: string;
+  readonly originalConnectionGeneration: number;
+  readonly approvalDigest: string;
+  readonly estimatedCredits?: number | undefined;
+  readonly unitLabel?: string | undefined;
+  readonly phase:
+    | 'queued'
+    | 'submitting'
+    | 'uncertain-send'
+    | 'polling'
+    | 'downloading'
+    | 'importing'
+    | 'completed'
+    | 'cancelled'
+    | 'failed';
+  readonly providerTaskRef?: string | undefined;
+  readonly progressPercent?: number | undefined;
+  readonly safeError?: string | undefined;
+  readonly importedOutputs: readonly {
+    readonly outputIndex: number;
+    readonly sha256: string;
+    readonly bytes: number;
+    readonly localPath: string;
+    readonly libraryAssetId: string;
+    readonly mediaKind: 'image' | 'video';
+    readonly width?: number | undefined;
+    readonly height?: number | undefined;
+    readonly durationSec?: number | undefined;
+  }[];
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export async function discoverDesktopPersonalGeneration(
+  providerId: 'runway' | 'kling',
+): Promise<DesktopPersonalGenerationDiscovery> {
+  return (await requireBridge().invoke('desktop.personal-generation.discover', {
+    providerId,
+  })) as DesktopPersonalGenerationDiscovery;
+}
+
+export async function quoteDesktopPersonalGeneration(input: {
+  readonly projectId: string;
+  readonly approvedRootId?: string | undefined;
+  readonly providerId: 'runway' | 'kling';
+  readonly modelId: string;
+  readonly mediaKind: 'image' | 'video';
+  readonly prompt: string;
+  readonly durationSeconds?: number | undefined;
+  readonly aspectRatio?: string | undefined;
+}): Promise<DesktopPersonalGenerationQuote> {
+  return (await requireBridge().invoke('desktop.personal-generation.quote', input)) as DesktopPersonalGenerationQuote;
+}
+
+export async function submitDesktopPersonalGeneration(input: {
+  readonly durableJobId: string;
+  readonly projectId: string;
+  readonly approvedRootId: string;
+  readonly providerId: 'runway' | 'kling';
+  readonly accountRefId: string;
+  readonly connectionGeneration: number;
+  readonly modelId: string;
+  readonly mediaKind: 'image' | 'video';
+  readonly prompt: string;
+  readonly durationSeconds?: number | undefined;
+  readonly aspectRatio?: string | undefined;
+  readonly quoteId?: string | undefined;
+  readonly estimatedCredits?: number | undefined;
+  readonly approvalDigest: string;
+}): Promise<DesktopPersonalGenerationJob> {
+  return (await requireBridge().invoke('desktop.personal-generation.submit', input)) as DesktopPersonalGenerationJob;
+}
+
+export async function listDesktopPersonalGenerationJobs(): Promise<readonly DesktopPersonalGenerationJob[]> {
+  const data = await requireBridge().invoke('desktop.personal-generation.list-jobs');
+  return Array.isArray(data) ? (data as readonly DesktopPersonalGenerationJob[]) : [];
+}
+
+export async function cancelDesktopPersonalGenerationJob(
+  durableJobId: string,
+  mode: 'cancel' | 'stop-tracking',
+): Promise<DesktopPersonalGenerationJob> {
+  return (await requireBridge().invoke('desktop.personal-generation.cancel-or-stop', {
+    durableJobId,
+    mode,
+  })) as DesktopPersonalGenerationJob;
+}
+
+export async function retryDesktopPersonalGenerationDownload(
+  durableJobId: string,
+): Promise<DesktopPersonalGenerationJob> {
+  return (await requireBridge().invoke('desktop.personal-generation.retry-download', {
+    durableJobId,
+  })) as DesktopPersonalGenerationJob;
+}
+
+export async function reconcileDesktopPersonalGenerationJob(
+  durableJobId: string,
+): Promise<DesktopPersonalGenerationJob> {
+  return (await requireBridge().invoke('desktop.personal-generation.reconcile', {
+    durableJobId,
+  })) as DesktopPersonalGenerationJob;
+}

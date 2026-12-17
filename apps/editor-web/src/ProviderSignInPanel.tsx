@@ -20,6 +20,7 @@ import {
 } from './desktop-client.js';
 import { providerLabel } from './provider-labels.js';
 import { ChevronDownIcon } from './icons.js';
+import { ProviderLogo } from './joy-agent/ui/ProviderLogo.js';
 import { SETTINGS_PROVIDER_SIGN_IN } from './settings-wording.js';
 import {
   ConnectionsHubView,
@@ -296,7 +297,10 @@ function ProviderRouteAccordion({
         aria-controls={'joy-provider-routes-' + provider.id}
         onClick={toggle}
       >
-        <span className="joy-accordion-trigger-title">{label}</span>
+        <span className="joy-accordion-trigger-title">
+          <ProviderLogo providerId={provider.id} size={18} />
+          <span>{label}</span>
+        </span>
         <span className="joy-accordion-trigger-meta">
           <span className="joy-accordion-tag">
             {regions.length > 0

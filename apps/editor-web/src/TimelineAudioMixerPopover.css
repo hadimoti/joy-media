@@ -1,20 +1,22 @@
-/* Anchored Master & Track Audio Mixer Popover (5D-05 / 5D-06 / 5D-07).
+/* Full-Width Horizontal Studio Audio Mixer Console (5D-05 / 5D-06 / 5D-07).
  * Compliant with Owner UI Review 0af4b1cb:
- * - Neutral obsidian popover/card chrome (#101012 / #141416 / #18181a)
+ * - Neutral obsidian console/card chrome (#101012 / #141416 / #18181a)
  * - Solid #000000 strictly on numeric inputs, dropdowns, and checkboxes
  * - Warm yellow accent (#ffd568 / #f2c65a), readable >= 12px type floor, pointer-focus guarded rings */
 
 .timeline-mixer-popover {
-  width: 340px;
-  max-width: min(360px, calc(100vw - 24px));
-  max-height: min(460px, calc(100vh - 64px));
+  width: calc(100% - 16px);
+  max-width: calc(100% - 16px);
+  margin: 6px 8px 8px;
+  max-height: min(260px, 46vh);
+  flex: 0 0 auto;
   display: flex;
   flex-direction: column;
   background: #101012;
   border: 1px solid rgba(255, 255, 255, 0.1);
   border-radius: 10px;
   color: #e4e4e7;
-  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.52);
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.45);
   overflow: hidden;
   font-size: 12px;
   box-sizing: border-box;
@@ -24,10 +26,23 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  padding: 10px 12px;
+  gap: 10px;
+  padding: 8px 12px;
   background: #141416;
   border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  flex: 0 0 auto;
+}
+
+.timeline-mixer-header-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.timeline-mixer-header-icon {
+  flex: 0 0 auto;
+  color: #a1a1aa;
 }
 
 .timeline-mixer-title {
@@ -37,6 +52,16 @@
   color: #f4f4f6;
 }
 
+.timeline-mixer-count-pill {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #1b1b1f;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  color: #a1a1aa;
+  font-size: 12px;
+  font-weight: 500;
+}
+
 .timeline-mixer-header-actions {
   display: flex;
   align-items: center;
@@ -44,7 +69,7 @@
 }
 
 .timeline-mixer-link-btn {
-  padding: 4px 8px;
+  padding: 4px 9px;
   border-radius: 6px;
   border: 1px solid rgba(255, 255, 255, 0.1);
   background: #18181a;
@@ -79,21 +104,33 @@
 }
 
 .timeline-mixer-body {
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid-template-columns: minmax(300px, 348px) minmax(0, 1fr);
   gap: 10px;
   padding: 10px 12px 12px;
   overflow-y: auto;
+  align-items: stretch;
+}
+
+@media (max-width: 780px) {
+  .timeline-mixer-body {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .timeline-mixer-section {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 10px;
+  padding: 10px 12px;
   border-radius: 8px;
   background: #141416;
   border: 1px solid rgba(255, 255, 255, 0.07);
+  min-width: 0;
+}
+
+.timeline-mixer-master-section {
+  border-color: rgba(255, 213, 104, 0.16);
 }
 
 .timeline-mixer-section-head {
@@ -104,11 +141,12 @@
 }
 
 .timeline-mixer-section-label {
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.04em;
   color: #a1a1aa;
+  flex: 0 0 auto;
 }
 
 .timeline-mixer-control-row {
@@ -116,6 +154,7 @@
   align-items: center;
   gap: 8px;
   width: 100%;
+  min-width: 0;
 }
 
 .timeline-mixer-slider {
@@ -138,8 +177,9 @@
 }
 
 .timeline-mixer-number {
-  width: 68px;
+  width: 64px;
   text-align: right;
+  flex: 0 0 auto;
 }
 
 .timeline-mixer-select {
@@ -154,6 +194,7 @@
   font-size: 12px;
   color: #e4e4e7;
   cursor: pointer;
+  flex: 0 0 auto;
 }
 
 .timeline-mixer-checkbox {
@@ -213,19 +254,26 @@
 }
 
 .timeline-mixer-tracks {
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
   gap: 8px;
+  flex: 1 1 auto;
+  align-items: stretch;
+  align-content: stretch;
 }
 
 .timeline-mixer-track-strip {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 8px;
-  border-radius: 7px;
+  justify-content: space-between;
+  gap: 7px;
+  padding: 9px 10px;
+  border-radius: 8px;
   background: #18181a;
-  border: 1px solid rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  min-width: 0;
+  height: 100%;
+  box-sizing: border-box;
 }
 
 .timeline-mixer-track-head {
@@ -240,7 +288,7 @@
   padding: 1px 6px;
   border-radius: 4px;
   background: #101012;
-  color: var(--joy-accent, #f2c65a);
+  color: var(--joy-accent, #ffd568);
   font-size: 12px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;

@@ -125,7 +125,11 @@ import { createElectronSecretStore } from './secrets/electron-secret-store.js';
 import { createProviderBroker } from './providers/provider-broker.js';
 import { pinnedFetch } from './providers/pinned-transport.js';
 import { createProviderSignIn, loadOrCreateInstallId } from './oauth/sign-in.js';
-import { openChatGptInChrome } from './oauth/chrome-sign-in.js';
+import { openChatGptInChrome, openPersonalProviderInChrome } from './oauth/chrome-sign-in.js';
+import { createPersonalMcpService } from './providers/generation/personal-mcp-service.js';
+import { createRunwayPersonalAdapter } from './providers/generation/runway-adapter.js';
+import { createKlingPersonalAdapter } from './providers/generation/kling-adapter.js';
+import { createPersonalGenerationOrchestrator } from './providers/generation/personal-generation-orchestrator.js';
 import { createSignInAttempts } from './oauth/sign-in-attempts.js';
 import { CALLBACK_TIMEOUT_MS } from '@joy-media/provider-oauth';
 import { revokeChatGptRefreshToken } from './oauth/chatgpt.js';
@@ -403,6 +407,56 @@ if (invalidManagedProfile) {
     generatedDirectory: join(app.getPath('userData'), 'generated'),
     download: createPinnedGenerationDownloader(),
     probe: probeGeneratedMedia,
+  });
+  const personalMcpService = createPersonalMcpService({
+    database: localDatabase,
+    secretStore,
+    isSecureStorageAvailable: () => safeStorage.isEncryptionAvailable(),
+    openAuthorizationUrl: async (authorizationUrl, expectedAuthorizationEndpoint) => {
+      if (process.platform === 'win32') {
+        await openPersonalProviderInChrome(authorizationUrl, expectedAuthorizationEndpoint);
+        return;
+      }
+      await shell.openExternal(authorizationUrl);
+    },
+    onCallbackReceived: () => {
+      const win = mainWindow ?? BrowserWindow.getAllWindows()[0];
+      if (win && !win.isDestroyed()) {
+        if (win.isMinimized()) win.restore();
+        win.show();
+        win.setAlwaysOnTop(true);
+        win.focus();
+        win.setAlwaysOnTop(false);
+      }
+    },
+    fetch: (url, init) => fetch(url, init),
+  });
+  const personalGenerationOrchestrator = createPersonalGenerationOrchestrator({
+    database: localDatabase,
+    mcpService: personalMcpService,
+    adapters: {
+      runway: createRunwayPersonalAdapter({ mcpService: personalMcpService }),
+      kling: createKlingPersonalAdapter({ mcpService: personalMcpService }),
+    },
+    probeMedia: async (filePath, expectedKind) => {
+      try {
+        const probed = await probeGeneratedMedia(filePath);
+        if (probed.kind !== expectedKind) {
+          return {
+            ok: false,
+            reason: `Expected ${expectedKind} output, but decoded ${probed.kind}.`,
+          };
+        }
+        return { ok: true };
+      } catch (err) {
+        return {
+          ok: false,
+          reason: err instanceof Error ? err.message : 'Media probe failed.',
+        };
+      }
+    },
+    defaultLibraryRoot: () =>
+      localDatabase.getAssetLibraryDirectory() ?? join(app.getPath('userData'), 'generated'),
   });
   // The provider calls in progress. A reload of the page ends them, since nothing will read their replies.
   const agentRequests = new AgentRequestRegistry();
@@ -740,6 +794,8 @@ if (invalidManagedProfile) {
     classifyDrive: async (directory) => classifyDriveOfDirectory(directory),
     secretStore,
     providerBroker,
+    personalMcpService,
+    personalGenerationOrchestrator,
     providerSignIn: (provider, context, call) => signInRunner(provider, context, call),
     openExternal: (url) => shell.openExternal(url),
     signInAttempts,

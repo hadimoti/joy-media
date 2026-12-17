@@ -24,6 +24,7 @@ import {
   type VisibleTransferRecord,
 } from './joy-agent/transfer-controls.js';
 import type { AgentPolicyPreferences } from './agent-policy-settings.js';
+import { ProviderLogo } from './joy-agent/ui/ProviderLogo.js';
 
 export type ConnectionsHubCategoryFilter = 'all' | ConnectionCategory;
 
@@ -736,7 +737,14 @@ function ConnectionCategorySection({
                 data-auth-state={connection.authState}
               >
                 <div className="joy-settings-provider-meta">
-                  <strong>{connection.displayName}</strong>
+                  <strong style={{ display: 'inline-flex', alignItems: 'center', gap: '7px' }}>
+                    <ProviderLogo
+                      providerId={connection.providerId}
+                      modelId={connection.modelId}
+                      size={16}
+                    />
+                    <span>{connection.displayName}</span>
+                  </strong>
                   <span className="joy-settings-hint-muted">
                     {connection.routeKind} · {AUTH_STATUS_LABELS[connection.authState]} ·{' '}
                     {connection.entitlement.planLabel}

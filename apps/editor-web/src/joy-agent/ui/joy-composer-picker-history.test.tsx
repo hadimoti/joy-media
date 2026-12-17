@@ -133,8 +133,10 @@ describe('Candidate 113: 6C-02 draft/IME/bidi, 6C-03 monochrome logos & quick pi
     expect(resolveProviderLogoKind('xai')).toBe('xai');
     expect(resolveProviderLogoKind('grok')).toBe('xai');
     expect(resolveProviderLogoKind('kimi')).toBe('kimi');
+    expect(resolveProviderLogoKind('kling')).toBe('kling');
     expect(resolveProviderLogoKind('minimax')).toBe('minimax');
     expect(resolveProviderLogoKind('openrouter')).toBe('openrouter');
+    expect(resolveProviderLogoKind('runway')).toBe('runway');
     expect(resolveProviderLogoKind('openrouter', 'anthropic/claude-sonnet-4')).toBe('claude');
     expect(resolveProviderLogoKind('openai-compatible')).toBe('joy-custom');
     expect(resolveProviderLogoKind('custom')).toBe('joy-custom');
@@ -183,9 +185,13 @@ describe('Candidate 113: 6C-02 draft/IME/bidi, 6C-03 monochrome logos & quick pi
       );
     });
 
-    // Monochrome currentColor SVGs (zero third-party hex fills).
+    // Formatted brand PNG logos for Claude + monochrome currentColor SVGs for DeepSeek & JOY custom.
+    const logos = [...container.querySelectorAll('[data-provider-logo]')];
+    expect(logos.length).toBeGreaterThanOrEqual(4);
+    const claudeImg = container.querySelector<HTMLImageElement>('img[data-provider-logo="claude"]');
+    expect(claudeImg?.getAttribute('src')).toBe('/assets/ai-icons/claude.png');
     const svgs = [...container.querySelectorAll('svg')];
-    expect(svgs.length).toBeGreaterThanOrEqual(4);
+    expect(svgs.length).toBeGreaterThanOrEqual(3);
     for (const svg of svgs) {
       expect(svg.outerHTML).not.toMatch(/#[0-9a-f]{3,6}/i);
     }

@@ -1,38 +1,44 @@
 /* Pinned right-edge vertical stereo master sample-peak meter rail (5D-03 / 5D-04).
- * Compliant with Owner UI Review 0af4b1cb: neutral obsidian chrome (#0b0b0d/#141416/#18181a),
- * subtle warm yellow (#ffd568/#f2c65a), no pure-black rail chrome, pointer-focus guarded rings. */
+ * Framed obsidian card (#18181b) with rounded corners matching workspace tabs,
+ * separated L/R meter well and dB scale column, warm yellow (#ffd568) accents,
+ * zero pure-black chrome, and pointer-focus guarded focus rings. */
 
 .timeline-master-meter-rail {
   position: sticky;
   right: 0;
   top: 0;
   flex: 0 0 auto;
-  width: 30px;
-  min-width: 30px;
+  width: 52px;
+  min-width: 52px;
   align-self: stretch;
+  margin: 4px 6px 4px 6px;
+  padding: 4px;
+  gap: 5px;
   display: flex;
   flex-direction: column;
   align-items: stretch;
-  background: #0b0b0d;
-  border-left: 1px solid rgba(255, 255, 255, 0.08);
+  background: #18181b;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 10px;
   color: #d4d4d8;
   user-select: none;
   z-index: 3;
   box-sizing: border-box;
+  overflow: hidden;
   contain: layout style paint;
 }
 
 .timeline-master-meter-reset {
   flex: 0 0 auto;
-  height: 24px;
-  min-height: 24px;
+  height: 22px;
+  min-height: 22px;
   width: 100%;
   contain: strict;
-  padding: 2px 1px;
+  padding: 2px 3px;
   margin: 0;
-  border: 0;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
-  background: transparent;
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  border-radius: 6px;
+  background: #202024;
   color: #d4d4d8;
   display: flex;
   align-items: center;
@@ -41,19 +47,24 @@
   font: 600 10px/1.1 var(--font-mono, ui-monospace, 'SFMono-Regular', Consolas, monospace);
   font-variant-numeric: tabular-nums;
   letter-spacing: -0.02em;
-  transition: background-color 110ms ease, color 110ms ease;
+  box-sizing: border-box;
+  transition: background-color 110ms ease, border-color 110ms ease, color 110ms ease;
 }
 
 .timeline-master-meter-reset:hover {
-  background: #18181a;
+  background: #27272c;
+  border-color: rgba(255, 255, 255, 0.14);
+  color: #f4f4f6;
 }
 
 .timeline-master-meter-reset[data-near-full-scale='true'] {
-  color: var(--joy-accent, #f2c65a);
+  color: var(--joy-accent, #ffd568);
+  border-color: rgba(255, 213, 104, 0.35);
 }
 
 .timeline-master-meter-reset[data-latched='true'] {
   background: rgba(239, 68, 68, 0.22);
+  border-color: rgba(239, 68, 68, 0.45);
   color: #fca5a5;
 }
 
@@ -87,8 +98,8 @@
   display: flex;
   flex-direction: column;
   align-items: stretch;
-  padding: 4px 2px 2px;
-  gap: 2px;
+  padding: 2px 1px 0;
+  gap: 4px;
   contain: layout style paint;
 }
 
@@ -97,28 +108,45 @@
   flex: 1 1 auto;
   min-height: 54px;
   width: 100%;
+  display: flex;
+  flex-direction: row;
+  align-items: stretch;
+  gap: 4px;
   contain: layout style paint;
+}
+
+.timeline-master-meter-bars-well {
+  flex: 0 0 18px;
+  width: 18px;
+  min-width: 18px;
+  border-radius: 5px;
+  background: #121215;
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  padding: 1px;
+  box-sizing: border-box;
+  overflow: hidden;
+  display: flex;
 }
 
 .timeline-master-meter-canvas {
   display: block;
   width: 100%;
   height: 100%;
+  border-radius: 3px;
 }
 
 .timeline-master-meter-ticks {
-  position: absolute;
-  inset: 0;
+  flex: 1 1 auto;
+  min-width: 0;
   pointer-events: none;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
   align-items: flex-end;
-  padding: 1px 1px;
-  font: 600 8px/1 var(--font-mono, ui-monospace, 'SFMono-Regular', Consolas, monospace);
+  padding: 2px 1px 2px 0;
+  font: 600 9px/1 var(--font-mono, ui-monospace, 'SFMono-Regular', Consolas, monospace);
   font-variant-numeric: tabular-nums;
-  color: rgba(228, 228, 231, 0.78);
-  text-shadow: 0 1px 2px rgba(11, 11, 13, 0.92);
+  color: #a1a1aa;
 }
 
 .timeline-master-meter-channels {
@@ -126,36 +154,41 @@
   display: flex;
   align-items: center;
   justify-content: space-around;
+  width: 18px;
   min-height: 16px;
-  padding: 1px 0;
+  padding: 0;
   font: 600 12px/1.15 var(--font-sans, system-ui, -apple-system, sans-serif);
-  color: #d4d4d8;
+  color: #b7b7c2;
 }
 
 .timeline-master-meter-mixer {
   flex: 0 0 auto;
+  height: 24px;
   min-height: 24px;
   width: 100%;
   padding: 2px 0;
   margin: 0;
-  border: 0;
-  border-top: 1px solid rgba(255, 255, 255, 0.08);
-  background: transparent;
-  color: #b4b4be;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 7px;
+  background: #202024;
+  color: #c4c4cc;
   display: flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
-  transition: background-color 110ms ease, color 110ms ease;
+  box-sizing: border-box;
+  transition: background-color 110ms ease, border-color 110ms ease, color 110ms ease;
 }
 
 .timeline-master-meter-mixer:hover {
-  background: #18181a;
-  color: #f4f4f6;
+  background: #27272c;
+  border-color: rgba(255, 213, 104, 0.34);
+  color: var(--joy-accent, #ffd568);
 }
 
 .timeline-master-meter-mixer[data-open='true'] {
-  background: #1c1c1e;
+  background: rgba(255, 213, 104, 0.12);
+  border-color: rgba(255, 213, 104, 0.45);
   color: var(--joy-accent, #ffd568);
 }
 

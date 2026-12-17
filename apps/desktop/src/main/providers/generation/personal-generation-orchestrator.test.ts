@@ -1,0 +1,369 @@
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createPersonalGenerationOrchestrator } from './personal-generation-orchestrator.js';
+import type { PersonalMcpGenerationAdapter } from './personal-mcp-adapter-types.js';
+import type { BoundPersonalAccountRecord, PersonalMcpProviderId, PersonalMcpService } from './personal-mcp-service.js';
+
+const tempDirs: string[] = [];
+
+afterEach(async () => {
+  for (const dir of tempDirs.splice(0)) {
+    await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
+  }
+});
+
+function createMemorySettingsDb(rootDir: string) {
+  const settings = new Map<string, string>();
+  return {
+    getSetting: (k: string) => settings.get(k),
+    setSetting: (k: string, v: string) => {
+      settings.set(k, v);
+    },
+    getAssetLibraryDirectories: () => [rootDir],
+    settings,
+  };
+}
+
+function makeAdapter(providerId: PersonalMcpProviderId, overrides?: Partial<PersonalMcpGenerationAdapter>): PersonalMcpGenerationAdapter {
+  let pollCalls = 0;
+  return {
+    providerId,
+    capabilities: {
+      mediaKinds: ['image', 'video'],
+      supportsOAuth: true,
+      supportsRefresh: true,
+      supportsDisconnectRevoke: true,
+      supportsMultiAccount: true,
+      supportsCreditQuote: true,
+      supportsRemoteCancel: providerId === 'runway',
+      supportsDownloadRetry: true,
+      supportsImageConditioning: true,
+      supportsIdempotencyKey: false,
+      supportsLegacyRouteFallback: false,
+    },
+    allowedDownloadHosts: ['cdn.example.com'],
+    discover: vi.fn(async ({ accountRefId, connectionGeneration }) => ({
+      status: 'succeeded' as const,
+      data: {
+        providerId,
+        accountRefId,
+        connectionGeneration,
+        discoveredAt: '2026-12-17T00:00:00.000Z',
+        models: [
+          {
+            modelId: providerId === 'runway' ? 'gen4_turbo' : 'kling-v2-1',
+            displayName: providerId === 'runway' ? 'Gen-4 Turbo' : 'Kling 2.1',
+            mediaKind: 'video' as const,
+            supportsImageConditioning: true,
+            pricingSource: 'provider-quote' as const,
+          },
+        ],
+        eligibleBalanceKnown: true,
+        eligibleBalanceUnits: 100,
+        balanceUnitLabel: 'credits',
+      },
+    })),
+    quote: vi.fn(async (req) => ({
+      status: 'succeeded' as const,
+      data: {
+        known: true as const,
+        quoteId: `q_${providerId}_1`,
+        accountRefId: req.accountRefId,
+        connectionGeneration: req.connectionGeneration,
+        estimatedCredits: 10,
+        upperBoundCredits: 10,
+        unitLabel: 'credits',
+        quotedAt: '2026-12-17T00:00:00.000Z',
+        blocksCharge: false as const,
+      },
+    })),
+    submit: vi.fn(async (req) => ({
+      status: 'succeeded' as const,
+      data: {
+        durableJobId: req.durableJobId,
+        accountRefId: req.accountRefId,
+        connectionGeneration: req.connectionGeneration,
+        providerTaskRef: `${providerId}_task_001`,
+        acceptedAt: '2026-12-17T00:00:01.000Z',
+        remoteState: 'queued' as const,
+      },
+    })),
+    poll: vi.fn(async (req) => {
+      pollCalls += 1;
+      if (pollCalls === 1) {
+        return {
+          status: 'succeeded' as const,
+          data: {
+            durableJobId: req.durableJobId,
+            providerTaskRef: req.providerTaskRef,
+            remoteState: 'running' as const,
+            progressPercent: 50,
+          },
+        };
+      }
+      return {
+        status: 'succeeded' as const,
+        data: {
+          durableJobId: req.durableJobId,
+          providerTaskRef: req.providerTaskRef,
+          remoteState: 'succeeded' as const,
+          progressPercent: 100,
+          outputCount: 1,
+          resultRefs: [`${providerId}_res_1`],
+        },
+      };
+    }),
+    cancel: vi.fn(async (req) =>
+      providerId === 'runway'
+        ? {
+            status: 'succeeded' as const,
+            data: {
+              durableJobId: req.durableJobId,
+              providerTaskRef: req.providerTaskRef,
+              disposition: 'remote-cancel-requested' as const,
+              creditNote: 'Requested cancel.',
+            },
+          }
+        : {
+            status: 'unsupported' as const,
+            capability: 'supportsRemoteCancel' as const,
+            reason: 'Kling does not support remote cancel.',
+          },
+    ),
+    download: vi.fn(async (req) => ({
+      status: 'succeeded' as const,
+      data: {
+        resultRef: req.resultRef,
+        mediaKind: req.mediaKind,
+        bytes: new Uint8Array([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d]),
+        contentType: 'video/mp4',
+        finalHost: 'cdn.example.com',
+        elapsedMs: 12,
+        sha256: 'a'.repeat(64),
+        suggestedExtension: '.mp4',
+      },
+    })),
+    ...overrides,
+  };
+}
+
+function makeMcp(): PersonalMcpService {
+  const accounts: Record<PersonalMcpProviderId, BoundPersonalAccountRecord> = {
+    runway: {
+      accountRefId: 'pa_runway_acct1',
+      providerId: 'runway',
+      issuer: 'https://mcp.runwayml.com',
+      subject: 'user-r',
+      workspaceId: 'ws-r',
+      workspaceLabel: 'Runway Personal',
+      connectionGeneration: 1,
+      creditClass: 'personal-paid',
+      discoveredTools: ['list_models', 'estimate_cost', 'generate_video', 'get_task'],
+      creditSummary: '632 credits available',
+      status: 'connected',
+    },
+    kling: {
+      accountRefId: 'pa_kling_acct1',
+      providerId: 'kling',
+      issuer: 'https://kling.ai/auth',
+      subject: 'user-k',
+      workspaceId: 'ws-k',
+      workspaceLabel: 'Kling Personal',
+      connectionGeneration: 1,
+      creditClass: 'personal-paid',
+      discoveredTools: ['text_to_video', 'query_tasks', 'query_membership_and_credits'],
+      creditSummary: '66.0 credits available',
+      status: 'connected',
+    },
+  };
+  return {
+    getBoundAccount: vi.fn((providerId: PersonalMcpProviderId) => accounts[providerId]),
+  } as unknown as PersonalMcpService;
+}
+
+describe('PersonalGenerationOrchestrator (PA-Q / PA-V)', () => {
+  it('completes quote -> approval -> single submit -> poll -> verified download -> automatic Library import -> restart persistence with duplicate-approval protection', async () => {
+    const rootDir = await fs.mkdtemp(path.join(os.tmpdir(), 'joy-pa-orch-'));
+    tempDirs.push(rootDir);
+    const db = createMemorySettingsDb(rootDir);
+    const runway = makeAdapter('runway');
+    const kling = makeAdapter('kling');
+
+    const orch = createPersonalGenerationOrchestrator({
+      database: db,
+      mcpService: makeMcp(),
+      adapters: { runway, kling },
+      probeMedia: vi.fn(async () => ({ ok: true as const, width: 1280, height: 720, durationSec: 5 })),
+      defaultLibraryRoot: () => rootDir,
+      pollIntervalMsOverride: 1,
+    });
+
+    const quoted = await orch.quote({
+      projectId: 'proj-1',
+      approvedRootId: rootDir,
+      providerId: 'runway',
+      modelId: 'gen4_turbo',
+      mediaKind: 'video',
+      prompt: 'Studio light sweep',
+      durationSeconds: 5,
+    });
+    expect(quoted.quote.known).toBe(true);
+
+    // Tampered prompt after approval MUST fail closed!
+    await expect(
+      orch.submitApproved({
+        durableJobId: quoted.durableJobId,
+        projectId: 'proj-1',
+        approvedRootId: rootDir,
+        providerId: 'runway',
+        accountRefId: quoted.accountRefId,
+        connectionGeneration: quoted.connectionGeneration,
+        modelId: quoted.modelId,
+        mediaKind: quoted.mediaKind,
+        prompt: 'TAMPERED PROMPT',
+        durationSeconds: 5,
+        quoteId: quoted.quote.known ? quoted.quote.quoteId : undefined,
+        estimatedCredits: quoted.quote.known ? quoted.quote.estimatedCredits : undefined,
+        approvalDigest: quoted.approvalDigest,
+      }),
+    ).rejects.toThrow(/Approval digest mismatch/i);
+
+    const finished = await orch.submitApproved(
+      {
+        durableJobId: quoted.durableJobId,
+        projectId: 'proj-1',
+        approvedRootId: rootDir,
+        providerId: 'runway',
+        accountRefId: quoted.accountRefId,
+        connectionGeneration: quoted.connectionGeneration,
+        modelId: quoted.modelId,
+        mediaKind: quoted.mediaKind,
+        prompt: quoted.prompt,
+        durationSeconds: 5,
+        quoteId: quoted.quote.known ? quoted.quote.quoteId : undefined,
+        estimatedCredits: quoted.quote.known ? quoted.quote.estimatedCredits : undefined,
+        approvalDigest: quoted.approvalDigest,
+      },
+      { awaitCompletion: true },
+    );
+
+    expect(finished.phase).toBe('completed');
+    expect(finished.importedOutputs).toHaveLength(1);
+    expect(finished.importedOutputs[0]?.width).toBe(1280);
+    expect(finished.importedOutputs[0]?.durationSec).toBe(5);
+    const stat = await fs.stat(finished.importedOutputs[0]!.localPath);
+    expect(stat.size).toBeGreaterThan(0);
+
+    // Duplicate approval callback MUST NOT resubmit or double-import!
+    const dup = await orch.submitApproved({
+      durableJobId: quoted.durableJobId,
+      projectId: 'proj-1',
+      approvedRootId: rootDir,
+      providerId: 'runway',
+      accountRefId: quoted.accountRefId,
+      connectionGeneration: quoted.connectionGeneration,
+      modelId: quoted.modelId,
+      mediaKind: quoted.mediaKind,
+      prompt: quoted.prompt,
+      durationSeconds: 5,
+      quoteId: quoted.quote.known ? quoted.quote.quoteId : undefined,
+      estimatedCredits: quoted.quote.known ? quoted.quote.estimatedCredits : undefined,
+      approvalDigest: quoted.approvalDigest,
+    });
+    expect(dup.durableJobId).toBe(finished.durableJobId);
+    expect(runway.submit).toHaveBeenCalledTimes(1);
+
+    // Survives restart intact with exact imported output provenance!
+    const restarted = createPersonalGenerationOrchestrator({
+      database: db,
+      mcpService: makeMcp(),
+      adapters: { runway, kling },
+      probeMedia: vi.fn(async () => ({ ok: true as const })),
+      defaultLibraryRoot: () => rootDir,
+    });
+    expect(restarted.getJob(finished.durableJobId)?.importedOutputs).toHaveLength(1);
+    expect(restarted.getJob(finished.durableJobId)?.phase).toBe('completed');
+  });
+
+  it('fences uncertain-send without blind retry and separates Kling unsupported remote-cancel from local stop-tracking', async () => {
+    const rootDir = await fs.mkdtemp(path.join(os.tmpdir(), 'joy-pa-orch-fail-'));
+    tempDirs.push(rootDir);
+    const db = createMemorySettingsDb(rootDir);
+    const runway = makeAdapter('runway', {
+      submit: vi.fn(async () => ({
+        status: 'failed' as const,
+        code: 'NETWORK_OR_TIMEOUT' as const,
+        message: 'Connection reset during submit.',
+        retryable: false,
+      })),
+    });
+    const kling = makeAdapter('kling');
+
+    const orch = createPersonalGenerationOrchestrator({
+      database: db,
+      mcpService: makeMcp(),
+      adapters: { runway, kling },
+      probeMedia: vi.fn(async () => ({ ok: true as const })),
+      defaultLibraryRoot: () => rootDir,
+      pollIntervalMsOverride: 1000,
+    });
+
+    const rq = await orch.quote({
+      projectId: 'proj-1',
+      approvedRootId: rootDir,
+      providerId: 'runway',
+      modelId: 'gen4_turbo',
+      mediaKind: 'video',
+      prompt: 'Uncertain submit test',
+    });
+    const uncertain = await orch.submitApproved({
+      durableJobId: rq.durableJobId,
+      projectId: 'proj-1',
+      approvedRootId: rootDir,
+      providerId: 'runway',
+      accountRefId: rq.accountRefId,
+      connectionGeneration: rq.connectionGeneration,
+      modelId: rq.modelId,
+      mediaKind: rq.mediaKind,
+      prompt: rq.prompt,
+      quoteId: rq.quote.known ? rq.quote.quoteId : undefined,
+      estimatedCredits: rq.quote.known ? rq.quote.estimatedCredits : undefined,
+      approvalDigest: rq.approvalDigest,
+    });
+    expect(uncertain.phase).toBe('uncertain-send');
+
+    // Reconcile MUST NOT auto-resubmit an uncertain-send job!
+    const reconciled = await orch.reconcileJob(uncertain.durableJobId);
+    expect(reconciled.phase).toBe('uncertain-send');
+    expect(runway.submit).toHaveBeenCalledTimes(1);
+
+    // Kling unsupported remote cancel transitions cleanly to stop-tracking
+    const kq = await orch.quote({
+      projectId: 'proj-1',
+      approvedRootId: rootDir,
+      providerId: 'kling',
+      modelId: 'kling-v2-1',
+      mediaKind: 'video',
+      prompt: 'Kling stop tracking test',
+    });
+    const kJob = await orch.submitApproved({
+      durableJobId: kq.durableJobId,
+      projectId: 'proj-1',
+      approvedRootId: rootDir,
+      providerId: 'kling',
+      accountRefId: kq.accountRefId,
+      connectionGeneration: kq.connectionGeneration,
+      modelId: kq.modelId,
+      mediaKind: kq.mediaKind,
+      prompt: kq.prompt,
+      quoteId: kq.quote.known ? kq.quote.quoteId : undefined,
+      estimatedCredits: kq.quote.known ? kq.quote.estimatedCredits : undefined,
+      approvalDigest: kq.approvalDigest,
+    });
+    const stopped = await orch.cancelOrStop(kJob.durableJobId, 'cancel');
+    expect(stopped.lifecycle.cancellationState).toBe('stop-tracking');
+    expect(stopped.lifecycle.impliesRefund).toBe(false);
+  });
+});

@@ -69,10 +69,7 @@ it('renders named SVG controls and preserves their actions and meter', async () 
   expect(pressJkl.mock.calls).toEqual([['j'], ['k'], ['l']]);
   for (const action of [setInPoint, setOutPoint, clearMarks, playInToOut, toggleLoop])
     expect(action).toHaveBeenCalledOnce();
-  expect(
-    container.querySelector(
-      '[role="meter"][aria-label="Audio level"] .monitor-meter-clip svg[aria-hidden="true"]',
-    ),
-  ).not.toBeNull();
+  // Master audio level metering now lives exclusively on the Timeline right-side volume meter rail.
+  expect(container.querySelector('[role="meter"][aria-label="Audio level"]')).toBeNull();
   await act(async () => root.unmount());
 });

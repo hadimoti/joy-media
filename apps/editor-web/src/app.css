@@ -3959,9 +3959,9 @@ label {
   background: transparent;
 }
 .timeline-runway {
-  min-height: 2.5rem;
-  border: 1px dashed color-mix(in srgb, var(--joy-accent) 45%, var(--joy-border));
-  background: color-mix(in srgb, var(--joy-accent) 3%, transparent);
+  min-height: 2.25rem;
+  border: 0;
+  background: transparent;
 }
 .timeline-runway-header {
   padding-left: 0.35rem;
@@ -4954,6 +4954,15 @@ label {
   cursor: crosshair;
   user-select: none;
   -webkit-user-select: none;
+}
+.timeline-track:has(.timeline-clip[data-clip-chrome-v116='true']) .timeline-lane {
+  min-height: 44px;
+}
+.timeline-track:has(.timeline-clip[data-clip-height-px='48']) .timeline-lane {
+  min-height: 56px;
+}
+.timeline-track:has(.timeline-clip[data-clip-height-px='54']) .timeline-lane {
+  min-height: 62px;
 }
 .timeline-marquee-selection {
   position: absolute;

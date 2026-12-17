@@ -19,6 +19,7 @@ import {
   type AgentSlotEffort,
 } from './agent-slot-effort.js';
 import { SETTINGS_AGENT_SLOTS } from './settings-wording.js';
+import { ProviderLogo } from './joy-agent/ui/ProviderLogo.js';
 
 /** Providers that JOY Media no longer runs (PLAN-v4 §9a). A slot cannot name them. */
 const RETIRED_PROVIDERS: ReadonlySet<string> = new Set(['kilo', 'joy-hosted']);
@@ -144,7 +145,10 @@ export function AgentSlotsSection({
   const accountElement = (
     <section className="agent-slot-account" aria-label={SETTINGS_AGENT_SLOTS.accountLabel}>
       <div className="agent-slot-account-name">
-        <h4>{SETTINGS_AGENT_SLOTS.accountLabel}</h4>
+        <h4 style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
+          <ProviderLogo providerId="chatgpt" size={18} />
+          <span>{SETTINGS_AGENT_SLOTS.accountLabel}</span>
+        </h4>
         <p className="agent-slots-note">
           {chatGpt === undefined
             ? SETTINGS_AGENT_SLOTS.accountDisconnected

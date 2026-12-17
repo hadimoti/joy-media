@@ -67,6 +67,14 @@ import type {
 } from './oauth/sign-in.js';
 import type { SignInAttemptContext, SignInAttempts } from './oauth/sign-in-attempts.js';
 import type { GenerationJobs } from './generation-jobs.js';
+import {
+  isPersonalMcpProviderId,
+  type PersonalMcpService,
+} from './providers/generation/personal-mcp-service.js';
+import type {
+  PersonalGenerationOrchestrator,
+  PersonalGenerationSubmitPayload,
+} from './providers/generation/personal-generation-orchestrator.js';
 import type { GenerationJobRecord } from '../store/generation-job-store.js';
 import { validateJoyCodeProjectSessionRecord } from '@joy-media/project-persistence';
 import { MEDIA_CHANNELS, type MediaChannel, type MediaResult } from './media-channel.js';
@@ -172,6 +180,10 @@ export interface IpcHandlerDeps {
   readonly providerBroker: ProviderBroker;
   /** The persisted picture/video job manager. Absent means generation is unavailable. */
   readonly generationJobs?: GenerationJobs;
+  /** Personal AI media-generation OAuth + MCP service (Runway & Kling). */
+  readonly personalMcpService?: PersonalMcpService;
+  /** Personal AI media-generation orchestrator (Runway & Kling adapters + durable jobs). */
+  readonly personalGenerationOrchestrator?: PersonalGenerationOrchestrator;
   /** Runs a sign-in (oauth/sign-in.ts). Absent means sign-in is refused. The result is saved as a profile. */
   readonly providerSignIn?: (
     provider: SignInProvider,
@@ -1544,6 +1556,288 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
         return { ok: true, data: { opened: true } };
       } catch {
         return { ok: false, error: 'Could not open stock attribution link.' };
+      }
+    },
+    'desktop.personal-providers.list': (): IpcResult => {
+      if (deps.personalMcpService === undefined) {
+        return { ok: false, error: 'Personal AI providers are unavailable in this build.' };
+      }
+      return { ok: true, data: deps.personalMcpService.list() };
+    },
+    'desktop.personal-providers.connect': async (payload): Promise<IpcResult> => {
+      if (deps.personalMcpService === undefined) {
+        return { ok: false, error: 'Personal AI providers are unavailable in this build.' };
+      }
+      const providerId =
+        typeof payload === 'object' && payload !== null && 'providerId' in payload
+          ? (payload as { providerId?: unknown }).providerId
+          : undefined;
+      if (!isPersonalMcpProviderId(providerId)) {
+        return { ok: false, error: 'Invalid personal AI provider ID.' };
+      }
+      try {
+        const entry = await deps.personalMcpService.connect(providerId);
+        return { ok: true, data: entry };
+      } catch (error) {
+        return {
+          ok: false,
+          error: error instanceof Error ? error.message : 'Personal AI sign-in did not complete.',
+        };
+      }
+    },
+    'desktop.personal-providers.refresh': async (payload): Promise<IpcResult> => {
+      if (deps.personalMcpService === undefined) {
+        return { ok: false, error: 'Personal AI providers are unavailable in this build.' };
+      }
+      const req =
+        typeof payload === 'object' && payload !== null
+          ? (payload as { providerId?: unknown; accountRefId?: unknown })
+          : undefined;
+      if (!isPersonalMcpProviderId(req?.providerId) || typeof req?.accountRefId !== 'string') {
+        return { ok: false, error: 'Invalid refresh request.' };
+      }
+      try {
+        const entry = await deps.personalMcpService.refresh(req.providerId, req.accountRefId);
+        return { ok: true, data: entry };
+      } catch (error) {
+        return {
+          ok: false,
+          error: error instanceof Error ? error.message : 'Could not refresh personal AI account.',
+        };
+      }
+    },
+    'desktop.personal-providers.reconnect': async (payload): Promise<IpcResult> => {
+      if (deps.personalMcpService === undefined) {
+        return { ok: false, error: 'Personal AI providers are unavailable in this build.' };
+      }
+      const req =
+        typeof payload === 'object' && payload !== null
+          ? (payload as { providerId?: unknown; accountRefId?: unknown })
+          : undefined;
+      if (!isPersonalMcpProviderId(req?.providerId) || typeof req?.accountRefId !== 'string') {
+        return { ok: false, error: 'Invalid reconnect request.' };
+      }
+      try {
+        const entry = await deps.personalMcpService.reconnect(req.providerId, req.accountRefId);
+        return { ok: true, data: entry };
+      } catch (error) {
+        return {
+          ok: false,
+          error: error instanceof Error ? error.message : 'Could not reconnect personal AI account.',
+        };
+      }
+    },
+    'desktop.personal-providers.switch': (payload): IpcResult => {
+      if (deps.personalMcpService === undefined) {
+        return { ok: false, error: 'Personal AI providers are unavailable in this build.' };
+      }
+      const req =
+        typeof payload === 'object' && payload !== null
+          ? (payload as { providerId?: unknown; accountRefId?: unknown })
+          : undefined;
+      if (!isPersonalMcpProviderId(req?.providerId) || typeof req?.accountRefId !== 'string') {
+        return { ok: false, error: 'Invalid account switch request.' };
+      }
+      try {
+        const entry = deps.personalMcpService.switchAccount(req.providerId, req.accountRefId);
+        return { ok: true, data: entry };
+      } catch (error) {
+        return {
+          ok: false,
+          error: error instanceof Error ? error.message : 'Could not switch personal AI account.',
+        };
+      }
+    },
+    'desktop.personal-providers.disconnect': async (payload): Promise<IpcResult> => {
+      if (deps.personalMcpService === undefined) {
+        return { ok: false, error: 'Personal AI providers are unavailable in this build.' };
+      }
+      const req =
+        typeof payload === 'object' && payload !== null
+          ? (payload as { providerId?: unknown; accountRefId?: unknown })
+          : undefined;
+      if (!isPersonalMcpProviderId(req?.providerId) || typeof req?.accountRefId !== 'string') {
+        return { ok: false, error: 'Invalid disconnect request.' };
+      }
+      try {
+        const entry = await deps.personalMcpService.disconnect(req.providerId, req.accountRefId);
+        return { ok: true, data: entry };
+      } catch (error) {
+        return {
+          ok: false,
+          error: error instanceof Error ? error.message : 'Could not disconnect personal AI account.',
+        };
+      }
+    },
+    'desktop.personal-generation.discover': async (payload): Promise<IpcResult> => {
+      if (deps.personalGenerationOrchestrator === undefined) {
+        return { ok: false, error: 'Personal AI generation is unavailable in this build.' };
+      }
+      const providerId =
+        typeof payload === 'object' && payload !== null && 'providerId' in payload
+          ? (payload as { providerId?: unknown }).providerId
+          : undefined;
+      if (!isPersonalMcpProviderId(providerId)) {
+        return { ok: false, error: 'Unsupported personal generation provider.' };
+      }
+      try {
+        const snapshot = await deps.personalGenerationOrchestrator.discover(providerId);
+        return { ok: true, data: snapshot };
+      } catch (error) {
+        return {
+          ok: false,
+          error: error instanceof Error ? error.message : 'Could not discover personal provider capabilities.',
+        };
+      }
+    },
+    'desktop.personal-generation.quote': async (payload): Promise<IpcResult> => {
+      if (deps.personalGenerationOrchestrator === undefined) {
+        return { ok: false, error: 'Personal AI generation is unavailable in this build.' };
+      }
+      const req = typeof payload === 'object' && payload !== null ? (payload as Record<string, unknown>) : undefined;
+      if (
+        !req ||
+        !isPersonalMcpProviderId(req.providerId) ||
+        typeof req.projectId !== 'string' ||
+        typeof req.modelId !== 'string' ||
+        (req.mediaKind !== 'image' && req.mediaKind !== 'video') ||
+        typeof req.prompt !== 'string'
+      ) {
+        return { ok: false, error: 'Invalid personal generation quote request.' };
+      }
+      try {
+        const quoted = await deps.personalGenerationOrchestrator.quote({
+          projectId: req.projectId,
+          ...(typeof req.approvedRootId === 'string' ? { approvedRootId: req.approvedRootId } : {}),
+          providerId: req.providerId,
+          modelId: req.modelId,
+          mediaKind: req.mediaKind,
+          prompt: req.prompt,
+          ...(typeof req.durationSeconds === 'number' ? { durationSeconds: req.durationSeconds } : {}),
+          ...(typeof req.aspectRatio === 'string' ? { aspectRatio: req.aspectRatio } : {}),
+        });
+        return { ok: true, data: quoted };
+      } catch (error) {
+        return {
+          ok: false,
+          error: error instanceof Error ? error.message : 'Could not quote personal generation cost.',
+        };
+      }
+    },
+    'desktop.personal-generation.submit': async (payload): Promise<IpcResult> => {
+      if (deps.personalGenerationOrchestrator === undefined) {
+        return { ok: false, error: 'Personal AI generation is unavailable in this build.' };
+      }
+      const req = typeof payload === 'object' && payload !== null ? (payload as Record<string, unknown>) : undefined;
+      if (
+        !req ||
+        typeof req.durableJobId !== 'string' ||
+        typeof req.projectId !== 'string' ||
+        typeof req.approvedRootId !== 'string' ||
+        !isPersonalMcpProviderId(req.providerId) ||
+        typeof req.accountRefId !== 'string' ||
+        typeof req.connectionGeneration !== 'number' ||
+        typeof req.modelId !== 'string' ||
+        (req.mediaKind !== 'image' && req.mediaKind !== 'video') ||
+        typeof req.prompt !== 'string' ||
+        typeof req.approvalDigest !== 'string'
+      ) {
+        return { ok: false, error: 'Invalid approved personal generation submit request.' };
+      }
+      try {
+        const submitPayload: PersonalGenerationSubmitPayload = {
+          durableJobId: req.durableJobId,
+          projectId: req.projectId,
+          approvedRootId: req.approvedRootId,
+          providerId: req.providerId,
+          accountRefId: req.accountRefId,
+          connectionGeneration: req.connectionGeneration,
+          modelId: req.modelId,
+          mediaKind: req.mediaKind,
+          prompt: req.prompt,
+          ...(typeof req.durationSeconds === 'number' ? { durationSeconds: req.durationSeconds } : {}),
+          ...(typeof req.aspectRatio === 'string' ? { aspectRatio: req.aspectRatio } : {}),
+          ...(typeof req.quoteId === 'string' ? { quoteId: req.quoteId } : {}),
+          ...(typeof req.estimatedCredits === 'number' ? { estimatedCredits: req.estimatedCredits } : {}),
+          approvalDigest: req.approvalDigest,
+        };
+        const job = await deps.personalGenerationOrchestrator.submitApproved(submitPayload);
+        return { ok: true, data: job };
+      } catch (error) {
+        return {
+          ok: false,
+          error: error instanceof Error ? error.message : 'Could not submit personal generation job.',
+        };
+      }
+    },
+    'desktop.personal-generation.list-jobs': (): IpcResult => {
+      if (deps.personalGenerationOrchestrator === undefined) {
+        return { ok: false, error: 'Personal AI generation is unavailable in this build.' };
+      }
+      return { ok: true, data: deps.personalGenerationOrchestrator.listJobs() };
+    },
+    'desktop.personal-generation.cancel-or-stop': async (payload): Promise<IpcResult> => {
+      if (deps.personalGenerationOrchestrator === undefined) {
+        return { ok: false, error: 'Personal AI generation is unavailable in this build.' };
+      }
+      const req = typeof payload === 'object' && payload !== null ? (payload as Record<string, unknown>) : undefined;
+      if (
+        !req ||
+        typeof req.durableJobId !== 'string' ||
+        (req.mode !== 'cancel' && req.mode !== 'stop-tracking')
+      ) {
+        return { ok: false, error: 'Invalid cancel/stop request.' };
+      }
+      try {
+        const job = await deps.personalGenerationOrchestrator.cancelOrStop(req.durableJobId, req.mode);
+        return { ok: true, data: job };
+      } catch (error) {
+        return {
+          ok: false,
+          error: error instanceof Error ? error.message : 'Could not update personal generation job.',
+        };
+      }
+    },
+    'desktop.personal-generation.retry-download': async (payload): Promise<IpcResult> => {
+      if (deps.personalGenerationOrchestrator === undefined) {
+        return { ok: false, error: 'Personal AI generation is unavailable in this build.' };
+      }
+      const durableJobId =
+        typeof payload === 'object' && payload !== null && 'durableJobId' in payload
+          ? (payload as { durableJobId?: unknown }).durableJobId
+          : undefined;
+      if (typeof durableJobId !== 'string') {
+        return { ok: false, error: 'Invalid retry-download request.' };
+      }
+      try {
+        const job = await deps.personalGenerationOrchestrator.retryDownload(durableJobId);
+        return { ok: true, data: job };
+      } catch (error) {
+        return {
+          ok: false,
+          error: error instanceof Error ? error.message : 'Could not retry download.',
+        };
+      }
+    },
+    'desktop.personal-generation.reconcile': async (payload): Promise<IpcResult> => {
+      if (deps.personalGenerationOrchestrator === undefined) {
+        return { ok: false, error: 'Personal AI generation is unavailable in this build.' };
+      }
+      const durableJobId =
+        typeof payload === 'object' && payload !== null && 'durableJobId' in payload
+          ? (payload as { durableJobId?: unknown }).durableJobId
+          : undefined;
+      if (typeof durableJobId !== 'string') {
+        return { ok: false, error: 'Invalid reconcile request.' };
+      }
+      try {
+        const job = await deps.personalGenerationOrchestrator.reconcileJob(durableJobId);
+        return { ok: true, data: job };
+      } catch (error) {
+        return {
+          ok: false,
+          error: error instanceof Error ? error.message : 'Could not reconcile job.',
+        };
       }
     },
   };

@@ -77,7 +77,7 @@ export function JoyModelQuickPicker({
             <ProviderLogo
               providerId={items[0]?.providerId}
               modelId={items[0]?.modelId}
-              size={12}
+              size={15}
             />
             <span>{providerGroupLabel}</span>
           </div>

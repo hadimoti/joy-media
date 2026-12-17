@@ -102,15 +102,16 @@ function paintStereoMeterCanvas(
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, cssWidth, cssHeight);
 
-  // Two distinct L/R bar tracks on the left side, leaving right margin for high-contrast ticks.
+  // Two crisp L/R bar tracks filling the dedicated meter well (ticks live in their own adjacent column).
   const barGap = 2;
-  const trackAreaWidth = Math.max(10, cssWidth - 10);
-  const barWidth = Math.max(4, Math.floor((trackAreaWidth - barGap) / 2));
-  const leftX = 1;
+  const insetX = 1;
+  const usableWidth = Math.max(8, cssWidth - insetX * 2);
+  const barWidth = Math.max(4, Math.floor((usableWidth - barGap) / 2));
+  const leftX = insetX;
   const rightX = leftX + barWidth + barGap;
 
-  // Neutral obsidian bar wells.
-  ctx.fillStyle = '#141416';
+  // Neutral recessed obsidian bar wells (not pure black).
+  ctx.fillStyle = '#1b1b20';
   ctx.fillRect(leftX, 0, barWidth, cssHeight);
   ctx.fillRect(rightX, 0, barWidth, cssHeight);
 
@@ -139,7 +140,7 @@ function paintStereoMeterCanvas(
       if (topY < greenTopY) {
         const segTop = Math.max(topY, amberTopY);
         if (greenTopY > segTop) {
-          ctx.fillStyle = '#f2c65a';
+          ctx.fillStyle = '#ffd568';
           ctx.fillRect(x, segTop, barWidth, greenTopY - segTop);
         }
       }
@@ -569,12 +570,14 @@ export function TimelineMasterMeter({
 
       <div className="timeline-master-meter-body">
         <div className="timeline-master-meter-canvas-wrap">
-          <canvas
-            ref={canvasRef}
-            className="timeline-master-meter-canvas"
-            data-testid="timeline-meter-canvas"
-            aria-hidden="true"
-          />
+          <div className="timeline-master-meter-bars-well">
+            <canvas
+              ref={canvasRef}
+              className="timeline-master-meter-canvas"
+              data-testid="timeline-meter-canvas"
+              aria-hidden="true"
+            />
+          </div>
           <div className="timeline-master-meter-ticks" aria-hidden="true">
             {METER_SCALE_TICKS.map((tick) => (
               <span key={tick}>{tick}</span>

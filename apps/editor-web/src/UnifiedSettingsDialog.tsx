@@ -4,9 +4,25 @@ import { useModalKeys } from './AppDialogs.js';
 import { AccessibleSelect, type AccessibleSelectOption } from './components/AccessibleSelect.js';
 import { CloseIcon } from './icons.js';
 import type { AgentPolicyPreferences } from './agent-policy-settings.js';
-import type { DesktopAgentSlot, DesktopStockProviderStatus } from './desktop-client.js';
+import {
+  connectDesktopPersonalProvider,
+  disconnectDesktopPersonalProvider,
+  isDesktopHost,
+  listDesktopPersonalProviders,
+  reconnectDesktopPersonalProvider,
+  refreshDesktopPersonalProvider,
+  switchDesktopPersonalProviderAccount,
+  type DesktopAgentSlot,
+  type DesktopPersonalProviderEntry,
+  type DesktopStockProviderStatus,
+} from './desktop-client.js';
 import { LocalRuntimesSection } from './LocalRuntimesSection.js';
-import { PersonalProviderAccountPanel } from './PersonalProviderAccountPanel.js';
+import {
+  PersonalProviderAccountPanel,
+  type PersonalProviderAccountEntry,
+} from './PersonalProviderAccountPanel.js';
+import { PersonalGenerationStudio } from './PersonalGenerationStudio.js';
+import { ProviderLogo } from './joy-agent/ui/ProviderLogo.js';
 import type {
   LocalRuntimeBackendAuthority,
   LocalRuntimeCancelOutcome,
@@ -154,6 +170,71 @@ export function UnifiedSettingsDialog({
     });
   }
   const [draftSnap, setDraftSnap] = useState(() => draftStoreRef.current!.snapshot());
+  const [livePersonalProviders, setLivePersonalProviders] = useState<
+    readonly DesktopPersonalProviderEntry[] | null
+  >(null);
+  const [paBusyProviderId, setPaBusyProviderId] = useState<string | null>(null);
+  const [paErrorByProvider, setPaErrorByProvider] = useState<Record<string, string | undefined>>({});
+
+  useEffect(() => {
+    if (!open || !isDesktopHost()) return;
+    let cancelled = false;
+    void listDesktopPersonalProviders()
+      .then((entries) => {
+        if (!cancelled && entries.length > 0) {
+          setLivePersonalProviders(entries);
+        }
+      })
+      .catch(() => {
+        /* keep fallback entries when bridge channel unavailable */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open]);
+
+  const updateProviderEntry = (next: DesktopPersonalProviderEntry): void => {
+    setLivePersonalProviders((prev) => {
+      if (!prev) return [next];
+      const exists = prev.some((p) => p.providerId === next.providerId);
+      return exists
+        ? prev.map((p) => (p.providerId === next.providerId ? next : p))
+        : [...prev, next];
+    });
+  };
+
+  const runPaAction = async (
+    providerId: string,
+    action: (id: 'runway' | 'kling') => Promise<DesktopPersonalProviderEntry>,
+  ): Promise<void> => {
+    if (providerId !== 'runway' && providerId !== 'kling') return;
+    setPaBusyProviderId(providerId);
+    setPaErrorByProvider((prev) => ({ ...prev, [providerId]: undefined }));
+    try {
+      const updated = await action(providerId);
+      updateProviderEntry(updated);
+    } catch (error) {
+      setPaErrorByProvider((prev) => ({
+        ...prev,
+        [providerId]: error instanceof Error ? error.message : 'Action failed.',
+      }));
+    } finally {
+      setPaBusyProviderId((prev) => (prev === providerId ? null : prev));
+    }
+  };
+
+  const resolvedPersonalProviders: readonly PersonalProviderAccountEntry[] =
+    livePersonalProviders !== null
+      ? livePersonalProviders
+      : RESERVED_PA_ACCOUNT_SLOTS.map((slot) => ({
+          providerId: slot.id,
+          displayName: slot.label,
+          status: 'hold-disabled' as const,
+          accounts: [],
+          oauthDisclosure: 'OAuth disabled while provider eligibility is on HOLD.',
+          creditDisclosure: 'No personal credit spending authorized.',
+          reason: slot.reason,
+        }));
 
   useEffect(() => {
     if (!open) return;
@@ -360,16 +441,34 @@ export function UnifiedSettingsDialog({
                   <div className="unified-settings-triplet" data-testid="settings-model-triplet">
                     <div className="unified-settings-field">
                       <label htmlFor="unified-settings-provider">Provider</label>
-                      <input
-                        id="unified-settings-provider"
-                        type="text"
-                        readOnly
-                        value={
-                          initialWorkhorse !== undefined
-                            ? initialWorkhorse.providerLabel
-                            : humanProviderDisplayLabel(null)
-                        }
-                      />
+                      <div className="unified-settings-provider-input-wrap">
+                        {initialWorkhorse?.providerId !== undefined &&
+                          initialWorkhorse.providerId !== null && (
+                            <span className="unified-settings-provider-icon" aria-hidden="true">
+                              <ProviderLogo
+                                providerId={initialWorkhorse.providerId}
+                                modelId={initialWorkhorse.modelId}
+                                size={16}
+                              />
+                            </span>
+                          )}
+                        <input
+                          id="unified-settings-provider"
+                          type="text"
+                          readOnly
+                          className={
+                            initialWorkhorse?.providerId !== undefined &&
+                            initialWorkhorse.providerId !== null
+                              ? 'unified-settings-input-with-icon'
+                              : undefined
+                          }
+                          value={
+                            initialWorkhorse !== undefined
+                              ? initialWorkhorse.providerLabel
+                              : humanProviderDisplayLabel(null)
+                          }
+                        />
+                      </div>
                     </div>
                     <div className="unified-settings-field">
                       <label htmlFor="unified-settings-model">Model</label>
@@ -409,12 +508,28 @@ export function UnifiedSettingsDialog({
                     <div className="unified-settings-triplet" data-testid="settings-quick-triplet">
                       <div className="unified-settings-field">
                         <label htmlFor="unified-settings-quick-provider">Provider</label>
-                        <input
-                          id="unified-settings-quick-provider"
-                          type="text"
-                          readOnly
-                          value={initialQuick.providerLabel}
-                        />
+                        <div className="unified-settings-provider-input-wrap">
+                          {initialQuick.providerId !== null && (
+                            <span className="unified-settings-provider-icon" aria-hidden="true">
+                              <ProviderLogo
+                                providerId={initialQuick.providerId}
+                                modelId={initialQuick.modelId}
+                                size={16}
+                              />
+                            </span>
+                          )}
+                          <input
+                            id="unified-settings-quick-provider"
+                            type="text"
+                            readOnly
+                            className={
+                              initialQuick.providerId !== null
+                                ? 'unified-settings-input-with-icon'
+                                : undefined
+                            }
+                            value={initialQuick.providerLabel}
+                          />
+                        </div>
                       </div>
                       <div className="unified-settings-field">
                         <label htmlFor="unified-settings-quick-model">Model</label>
@@ -450,23 +565,46 @@ export function UnifiedSettingsDialog({
                 )}
 
                 <div className="unified-settings-card" data-testid="reserved-pa-slots">
-                  <p className="unified-settings-card-title">Personal AI accounts (reserved)</p>
+                  <p className="unified-settings-card-title">
+                    {livePersonalProviders !== null
+                      ? 'Personal AI accounts (Runway & Kling)'
+                      : 'Personal AI accounts (reserved)'}
+                  </p>
                   <PersonalProviderAccountPanel
-                    providers={RESERVED_PA_ACCOUNT_SLOTS.map((slot) => ({
-                      providerId: slot.id,
-                      displayName: slot.label,
-                      status: 'hold-disabled' as const,
-                      accounts: [],
-                      oauthDisclosure: 'OAuth disabled while provider eligibility is on HOLD.',
-                      creditDisclosure: 'No personal credit spending authorized.',
-                      reason: slot.reason,
-                    }))}
-                    onConnect={() => {}}
-                    onRefresh={() => {}}
-                    onReconnect={() => {}}
-                    onSwitchAccount={() => {}}
-                    onDisconnect={() => {}}
+                    providers={resolvedPersonalProviders}
+                    busyProviderId={paBusyProviderId}
+                    errorByProvider={paErrorByProvider}
+                    onConnect={(providerId) => {
+                      void runPaAction(providerId, (id) => connectDesktopPersonalProvider(id));
+                    }}
+                    onRefresh={(providerId, accountRefId) => {
+                      void runPaAction(providerId, (id) =>
+                        refreshDesktopPersonalProvider(id, accountRefId),
+                      );
+                    }}
+                    onReconnect={(providerId, accountRefId) => {
+                      void runPaAction(providerId, (id) =>
+                        reconnectDesktopPersonalProvider(id, accountRefId),
+                      );
+                    }}
+                    onSwitchAccount={(providerId, accountRefId) => {
+                      void runPaAction(providerId, (id) =>
+                        switchDesktopPersonalProviderAccount(id, accountRefId),
+                      );
+                    }}
+                    onDisconnect={(providerId, accountRefId) => {
+                      void runPaAction(providerId, (id) =>
+                        disconnectDesktopPersonalProvider(id, accountRefId),
+                      );
+                    }}
                   />
+                  {livePersonalProviders !== null &&
+                    livePersonalProviders.some((p) => p.status === 'connected') && (
+                      <PersonalGenerationStudio
+                        projectId="active-editor-project"
+                        providers={livePersonalProviders}
+                      />
+                    )}
                 </div>
               </div>
             )}

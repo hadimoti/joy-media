@@ -383,7 +383,7 @@ export function JoyComposer({
             <ProviderLogo
               providerId={providerId}
               modelId={modelLabel}
-              size={14}
+              size={15}
             />
           )}
           <span>{displayModel}</span>

@@ -38,27 +38,36 @@ export interface LoopbackCallback {
   readonly closed: Promise<void>;
 }
 
-/** The JOY Media look for the sign-in page: black ground, light text, the gold accent of the app (app.css). */
+/** The JOY Media look for the sign-in page: obsidian card on black ground, subtle warm yellow #ffd568 accent. */
 const SIGN_IN_PAGE_CSS = [
+  '*{box-sizing:border-box}',
   'html,body{height:100%;margin:0}',
   'body{display:flex;align-items:center;justify-content:center;background:#000000;color:#ececef;',
+  'background-image:radial-gradient(620px 340px at 50% 42%,rgba(255,213,104,0.08),transparent 70%);',
   "font-family:'Inter Variable','Vazirmatn Variable','Noto Sans Arabic',Tahoma,system-ui,sans-serif}",
-  'main{display:flex;flex-direction:column;align-items:center;gap:12px;padding:32px;text-align:center}',
-  '.brand{margin:0 0 12px;font-size:20px;font-weight:700;letter-spacing:0.02em}',
-  '.brand span{color:#f4b72f}',
-  'svg{width:56px;height:56px}',
-  'h1{margin:8px 0 0;font-size:22px;font-weight:600}',
-  'p.note{margin:0;font-size:15px;color:#a8a8b0}',
+  'main{display:flex;flex-direction:column;align-items:center;gap:14px;padding:34px 36px;text-align:center;',
+  'width:min(420px,calc(100% - 32px));background:#141416;border:1px solid rgba(255,213,104,0.22);',
+  'border-radius:16px;box-shadow:0 24px 64px rgba(0,0,0,0.72)}',
+  '.brand{display:inline-flex;align-items:center;gap:8px;margin:0 0 4px;font-size:15px;font-weight:700;letter-spacing:0.03em;color:#e4e4e7}',
+  '.brand span{color:#ffd568}',
+  '.badge{display:flex;align-items:center;justify-content:center;width:60px;height:60px;border-radius:999px}',
+  '.badge.ok{background:rgba(255,213,104,0.12);border:1px solid rgba(255,213,104,0.38)}',
+  '.badge.err{background:rgba(232,112,95,0.12);border:1px solid rgba(232,112,95,0.38)}',
+  '.badge svg{width:28px;height:28px}',
+  'h1{margin:4px 0 0;font-size:20px;font-weight:600;color:#f4f4f6;letter-spacing:-0.01em}',
+  'p.note{margin:0;font-size:13px;line-height:1.5;color:#a1a1aa;max-width:320px}',
+  '.meta{margin-top:6px;padding:6px 12px;border-radius:999px;background:#101012;border:1px solid rgba(255,255,255,0.08);',
+  'font-size:11px;color:#8c8c96;letter-spacing:0.01em}',
 ].join('');
 
 const SUCCESS_ICON =
-  '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="11" fill="#f4b72f"/>' +
-  '<path d="M7 12.5l3.2 3.2L17 9" fill="none" stroke="#1a1408" stroke-width="2.4" ' +
-  'stroke-linecap="round" stroke-linejoin="round"/></svg>';
+  '<div class="badge ok"><svg viewBox="0 0 24 24" aria-hidden="true">' +
+  '<path d="M5.5 12.5l4.2 4.2L18.5 7.8" fill="none" stroke="#ffd568" stroke-width="2.4" ' +
+  'stroke-linecap="round" stroke-linejoin="round"/></svg></div>';
 const FAILURE_ICON =
-  '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="11" fill="#e8705f"/>' +
-  '<path d="M8 8l8 8M16 8l-8 8" fill="none" stroke="#1a1408" stroke-width="2.4" ' +
-  'stroke-linecap="round"/></svg>';
+  '<div class="badge err"><svg viewBox="0 0 24 24" aria-hidden="true">' +
+  '<path d="M7.5 7.5l9 9M16.5 7.5l-9 9" fill="none" stroke="#e8705f" stroke-width="2.4" ' +
+  'stroke-linecap="round"/></svg></div>';
 
 /** A static page in the app's style. Its wording is fixed here, so it never echoes a parameter back. */
 function signInPage(title: string, note: string, succeeded: boolean): string {
@@ -66,25 +75,26 @@ function signInPage(title: string, note: string, succeeded: boolean): string {
     '<!doctype html><html lang="en"><head><meta charset="utf-8">',
     '<meta name="viewport" content="width=device-width, initial-scale=1">',
     '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'">',
-    '<title>JOY Media</title>',
+    '<title>JOY Media · Sign-in</title>',
     `<style>${SIGN_IN_PAGE_CSS}</style>`,
     '</head><body><main>',
     '<p class="brand"><span>JOY</span> Media</p>',
     succeeded ? SUCCESS_ICON : FAILURE_ICON,
     `<h1>${title}</h1>`,
     `<p class="note">${note}</p>`,
+    `<div class="meta">${succeeded ? 'Encrypted in OS secure storage · Local callback' : 'No credentials were saved · Local callback'}</div>`,
     '</main></body></html>',
   ].join('');
 }
 
 const PAGE_DONE = signInPage(
   'Sign-in complete',
-  'You can close this window and return to JOY Media.',
+  'Returning you to JOY Media. You can safely close this tab.',
   true,
 );
 const PAGE_FAILED = signInPage(
   'Sign-in did not complete',
-  'Return to JOY Media and try again.',
+  'Return to JOY Media and try connecting again.',
   false,
 );
 
