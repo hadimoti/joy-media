@@ -276,7 +276,9 @@ export function JoyContextualPauseIsland({
   }
 
   const primaryActionLabel = isRunning
-    ? 'Pause Joy Code'
+    ? presentation === 'stationary-turn'
+      ? 'Pause current Joy Code turn'
+      : 'Pause Joy Code'
     : isPausePending
       ? 'Pausing Joy Code…'
       : isResuming
@@ -289,7 +291,9 @@ export function JoyContextualPauseIsland({
               ? 'Send steering instruction and resume Joy Code'
               : hasPendingApproval
                 ? 'Resume Joy Code to pending approval'
-                : 'Resume Joy Code';
+                : presentation === 'stationary-turn'
+                  ? 'Resume current Joy Code turn'
+                  : 'Resume Joy Code';
 
   const handlePrimaryTriggerClick = () => {
     if (isRunning) {

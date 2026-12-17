@@ -9442,7 +9442,7 @@ export function AgentPanel({
                       turn={{
                         id: `live-${activeRunId ?? 'turn'}`,
                         role: 'assistant',
-                        isLive: true,
+                        isLive: isProcessing,
                         workingElapsedSeconds: liveElapsedSeconds,
                         ...(liveToolParts.length > 0 ? { completedTools: liveToolParts } : {}),
                         ...(activeToolLabel !== undefined
