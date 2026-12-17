@@ -607,18 +607,21 @@ import { Scene3DWorkspaceProvider } from './scene3d-workspace.js';
 import type { JoyAgentSettingsTab } from './JoyAgentSettingsDialog.js';
 import { SettingsLoadBoundary } from './SettingsLoadBoundary.js';
 import { ModelDrawer } from './ModelDrawer.js';
+import type { AgentReasoningEffort } from '@joy-media/provider-sdk';
 import {
   isDesktopHost,
   hasDesktopStockBridge,
   getDesktopAssetLibraryCatalog,
   storeDesktopSpeechReference,
   listDesktopAgentSlots,
+  saveDesktopAgentSlot,
   listDesktopProviderProfiles,
   isDesktopWindowMaximized,
   minimizeDesktopWindow,
   toggleMaximizeDesktopWindow,
   toggleFullscreenDesktopWindow,
   closeDesktopWindow,
+  type DesktopAgentSlot,
 } from './desktop-client.js';
 import { DesktopProjectOpenGate, type DesktopProjectSaveStatus } from './desktop-project-open.js';
 import { EditPlanStatus, runApplyCliEditPlan } from './apply-cli-edit-plan.js';
@@ -3421,6 +3424,46 @@ function EditorWorkspace({
   useEffect(() => {
     saveAgentPolicy(storage, agentPolicy);
   }, [agentPolicy, storage]);
+  const [workhorseEffort, setWorkhorseEffort] = useState<AgentReasoningEffort>(() => {
+    try {
+      const saved = storage.getItem('joy-media.workhorse-effort.v1');
+      if (saved === 'off' || saved === 'low' || saved === 'medium' || saved === 'high') {
+        return saved;
+      }
+    } catch {
+      /* ignore unavailable storage */
+    }
+    return 'medium';
+  });
+  useEffect(() => {
+    try {
+      storage.setItem('joy-media.workhorse-effort.v1', workhorseEffort);
+    } catch {
+      /* ignore unavailable storage */
+    }
+  }, [workhorseEffort, storage]);
+  const unifiedWorkhorseSlot = useMemo<DesktopAgentSlot>(
+    () => ({
+      id: 'workhorse',
+      label: 'Workhorse',
+      profileId: null,
+      profileName: agentConnectionStatus?.provider ?? null,
+      profileProvider: agentConnectionStatus?.provider ?? null,
+      model: agentConnectionStatus?.modelId ?? null,
+      instructions: '',
+      settings: { reasoningEffort: workhorseEffort },
+      ready: Boolean(agentConnectionStatus?.modelId),
+    }),
+    [agentConnectionStatus, workhorseEffort],
+  );
+  const handleWorkhorseEffortCommit = useCallback((next: AgentReasoningEffort): void => {
+    setWorkhorseEffort(next);
+    if (isDesktopHost()) {
+      void saveDesktopAgentSlot('workhorse', { settings: { reasoningEffort: next } }).catch(
+        () => undefined,
+      );
+    }
+  }, []);
   const [agentSettingsOpen, setAgentSettingsOpen] = useState(false);
   const [agentSettingsTab, setAgentSettingsTab] = useState<JoyAgentSettingsTab>('models');
   const [unifiedSettingsEntry, setUnifiedSettingsEntry] = useState<
@@ -16439,6 +16482,8 @@ function EditorWorkspace({
                   returnFocusTo={unifiedSettingsReturnFocusRef.current}
                   policy={agentPolicy}
                   onPolicyCommit={setAgentPolicy}
+                  workhorseSlot={unifiedWorkhorseSlot}
+                  onWorkhorseEffortCommit={handleWorkhorseEffortCommit}
                   onOpenProviderVault={() => {
                     setUnifiedSettingsEntry(null);
                     setAgentSettingsOpen(true);
