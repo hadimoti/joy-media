@@ -146,4 +146,69 @@ describe('6D-04: inline live public parts with clean collapsible conversation rh
     ).toBe(false);
     expect(redactPublicToolDetail('/Users/alice/video.mp4')).toBe('[local-path]');
   });
+
+  it('renders nested collapsible code-box sub-accordions and live multi-step checklist card', async () => {
+    const host = document.createElement('div');
+    document.body.append(host);
+    const root = createRoot(host);
+    activeRoots.push({ root, host });
+
+    const turns: PublicConversationTurn[] = [
+      {
+        id: 'a-harness',
+        role: 'assistant',
+        isLive: true,
+        workingElapsedSeconds: 7,
+        completedTools: [
+          {
+            id: 't-overview',
+            label: 'Reading project context in Joy Code',
+            status: 'completed',
+            argsSummary: '{"domain":"overview","cursor":0,"pageSize":32}',
+            resultSummary: '{"projectId":"local-editor-project"}',
+          },
+          {
+            id: 't-presets',
+            label: 'Reading project context in Joy Code',
+            status: 'completed',
+            argsSummary: '{"domain":"presets","query":"title"}',
+            resultSummary: '{"items":[]}',
+          },
+        ],
+        activeTool: {
+          id: 't-active',
+          label: 'Reading project context in Joy Code',
+          status: 'running',
+        },
+      },
+    ];
+
+    await act(async () => {
+      root.render(<PublicPartsConversationView turns={turns} />);
+    });
+
+    // Live multi-step checklist card renders with done + in_progress rows.
+    const stepsCard = host.querySelector('[data-part-kind="task-steps"]');
+    expect(stepsCard).not.toBeNull();
+    expect(stepsCard?.querySelectorAll('[data-step-status="done"]')).toHaveLength(2);
+    expect(stepsCard?.querySelectorAll('[data-step-status="in_progress"]')).toHaveLength(1);
+
+    // Expanding the outer actions accordion shows nested <details> sub-accordions with formatted code boxes.
+    const trigger = host.querySelector<HTMLButtonElement>(
+      '[data-part-kind="completed-tools"] .joy-public-accordion-trigger',
+    )!;
+    await act(async () => {
+      trigger.click();
+    });
+    const subAccordions = host.querySelectorAll('details.joy-public-tool-details');
+    expect(subAccordions).toHaveLength(2);
+    expect(subAccordions[0]?.hasAttribute('open')).toBe(false);
+    expect(subAccordions[0]?.querySelector('summary')?.textContent).toContain('Analyzed');
+    expect(subAccordions[0]?.querySelector('summary')?.textContent).toContain('overview');
+    expect(subAccordions[1]?.querySelector('summary')?.textContent).toContain('Searched');
+    expect(subAccordions[1]?.querySelector('summary')?.textContent).toContain('presets · "title"');
+    expect(subAccordions[0]?.querySelector('pre.joy-public-tool-pre')?.textContent).toContain(
+      '"domain": "overview"',
+    );
+  });
 });

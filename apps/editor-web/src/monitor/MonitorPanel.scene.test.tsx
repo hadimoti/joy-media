@@ -37,6 +37,9 @@ import { bindClipToObject } from '../sticker-bindings.js';
 import { compileJoyCodeCompoundDraft } from '../joy-code-compound-compiler.js';
 import { stageJoyAgentPreview } from '../joy-agent/stage-preview.js';
 import { buildTimelineElementsShowcase } from '../timeline-elements-showcase.js';
+import { INITIAL_EDITOR_PROJECT } from '../editor-project.js';
+import { seedsForCatalogEntry } from '../project-factory.js';
+import { REFERENCE_PROJECT } from '@joy-media/test-fixtures';
 
 vi.mock('../JoyCode3DViewer.js', async () => {
   const { createPortal } = await import('react-dom');
@@ -684,6 +687,89 @@ it('reports the active staged scene failure and clears it after a successful rep
       expect(appAgentPreviewStore.getBundle()?.readiness.document).toBe('acknowledged'),
     );
     expect(appAgentPreviewStore.getBundle()?.failure).toBeUndefined();
+  } finally {
+    await close();
+  }
+});
+
+it('never renders unmaterialized local-sample overlays or deleted/orphaned text objects on Program Monitor', async () => {
+  const { seek, close } = await mountScene();
+  const { timeline: localTimeline, visual: localVisual } = seedsForCatalogEntry({
+    id: INITIAL_EDITOR_PROJECT.id,
+    title: 'Local editor project',
+    createdAt: '1970-01-01T00:00:00.000Z',
+    updatedAt: '1970-01-01T00:00:00.000Z',
+    timelineProjectId: REFERENCE_PROJECT.id,
+    visualProjectId: INITIAL_EDITOR_PROJECT.id,
+  });
+  try {
+    // Playhead inside Sample intro (2s), Sample product (12s), and Sample outro (25s):
+    // none of the hidden non-timeline seed overlays (intro-title, scene-title,
+    // product-image, scene-lower-third, outro-shape) may draw on the Program Monitor.
+    for (const timeUs of [2_000_000, 12_000_000, 25_000_000]) {
+      const [frame] = await seek(timeUs, localVisual, false, localTimeline);
+      const nodeIds = frame.nodes.map((node) => node.id);
+      for (const phantom of [
+        'intro-title',
+        'scene-title',
+        'product-image',
+        'scene-lower-third',
+        'outro-shape',
+      ]) {
+        expect(nodeIds).not.toContain(phantom);
+      }
+    }
+
+    // Even when a deleted text clip leaves a stale mirror clip in visual.compositions
+    // and an orphaned visualObject, an empty timeline must render zero text nodes.
+    const emptyTimeline = emptySpikeProject({ durationUs: 10_000_000 });
+    const staleTextVisual = {
+      ...localVisual,
+      id: 'hadi-test',
+      pluginData: { 'joy.clipObjects': { 'deleted-text-clip': 'orphaned-text-obj' } },
+      compositions: {
+        ...localVisual.compositions,
+        root: {
+          ...localVisual.compositions.root!,
+          tracks: [
+            {
+              id: 'V1',
+              kind: 'video' as const,
+              name: 'Text',
+              order: 0,
+              enabled: true,
+              locked: false,
+              clips: [
+                {
+                  id: 'deleted-text-clip',
+                  kind: 'video' as const,
+                  assetId: 'joy.text:clean-title',
+                  startUs: 0,
+                  durationUs: 5_000_000,
+                  sourceInUs: 0,
+                },
+              ],
+            },
+          ],
+        },
+      },
+      visualObjects: {
+        'orphaned-text-obj': {
+          id: 'orphaned-text-obj',
+          kind: 'text' as const,
+          text: 'A Better Story',
+          transform: INITIAL_EDITOR_PROJECT.visualObjects['intro-title']!.transform,
+        },
+        'unbound-text-obj': {
+          id: 'unbound-text-obj',
+          kind: 'text' as const,
+          text: 'Unbound Ghost',
+          transform: INITIAL_EDITOR_PROJECT.visualObjects['intro-title']!.transform,
+        },
+      },
+    };
+    const [emptyFrame] = await seek(1_000_000, staleTextVisual, false, emptyTimeline);
+    expect(emptyFrame.nodes.filter((node) => node.kind === 'text')).toEqual([]);
   } finally {
     await close();
   }

@@ -26,28 +26,94 @@ import type { EditorOverlayIR, RenderFrameIR } from '@joy-media/render-ir';
 import {
   declaredProjectFontFamilies,
   textGradientAnchors,
+  type JoyProjectV1,
   type TextGradientPointV1,
   type VisualObjectV1,
 } from '@joy-media/project-schema';
 import { MonitorGradientAnchors } from './MonitorGradientAnchors.js';
 import type { VisualObjectTransaction } from '@joy-media/property-system';
 import { evaluateCameraExpressionTransform } from '@joy-media/evaluator';
-import {
-  buildRenderFrameIR,
-  isBoundObjectActive,
-  type ResolvedObject,
-} from '@joy-media/visual-object-renderer';
+import { buildRenderFrameIR, type ResolvedObject } from '@joy-media/visual-object-renderer';
 import { effectRegistry } from '@joy-media/visual-effects';
 import { createMonitorBackend, type MonitorBackend } from './monitor-pixi-backend.js';
 import type { PreviewFrame } from './monitor-pixi-protocol.js';
 import { HtmlSceneSurfaceCache } from '../html-scene-surfaces.js';
 import { withCaptionBurnInNodes } from '../caption-burn-in.js';
 import { setMonitorPixelReader, setMonitorUngradedPixelReader } from '../monitor-readback.js';
-import {
-  readImageMatteMap,
-  resolveObjectIdForSelection,
-  seedVisibilityBindings,
-} from '../sticker-bindings.js';
+import { TIMELINE_OBJECT_IDS } from '../editor-project.js';
+import { readImageMatteMap, resolveObjectIdForSelection } from '../sticker-bindings.js';
+
+const SEED_RESERVED_OBJECT_IDS: ReadonlySet<string> = new Set(
+  Object.values(TIMELINE_OBJECT_IDS).flat(),
+);
+
+/**
+ * Program Monitor visibility gate: visual objects only render when backed by a
+ * live, visible clip on the current timeline at the playhead.
+ *
+ * - Never draws unmaterialized implicit seed overlays (`intro-title`, `scene-title`,
+ *   `product-image`, `scene-lower-third`, `outro-shape`) on plain video clips when
+ *   no real overlay clip exists on the timeline.
+ * - Never falls back to stale mirror clips left behind in `visual.compositions`
+ *   after a clip was deleted from `timelineProject`.
+ * - Never floats orphaned `text` or `html-scene` objects with no active timeline clip.
+ */
+function collectLiveTimelineClipIds(timeline: {
+  readonly compositions: Readonly<
+    Record<string, { readonly tracks: readonly { readonly clips: readonly { readonly id: string }[] }[] }>
+  >;
+}): ReadonlySet<string> {
+  const ids = new Set<string>();
+  for (const composition of Object.values(timeline.compositions)) {
+    for (const track of composition.tracks) {
+      for (const clip of track.clips) ids.add(clip.id);
+    }
+  }
+  return ids;
+}
+
+function isMonitorVisualObjectActive(
+  project: JoyProjectV1,
+  object: VisualObjectV1,
+  hiddenClipIds: ReadonlySet<string>,
+  occurrences: {
+    readonly knownClipIds: ReadonlySet<string>;
+    readonly visibleClipIds: ReadonlySet<string>;
+  },
+  liveTimelineClipIds: ReadonlySet<string>,
+): boolean {
+  const boundClipIds = new Set<string>();
+  const rawBindings = project.pluginData?.['joy.clipObjects'];
+  if (rawBindings !== null && typeof rawBindings === 'object' && !Array.isArray(rawBindings)) {
+    for (const [clipId, candidate] of Object.entries(rawBindings as Record<string, unknown>)) {
+      if (candidate === object.id) boundClipIds.add(clipId);
+    }
+  }
+  for (const item of project.universalTimeline?.items ?? []) {
+    if (item.source.kind === 'object' && item.source.id === object.id) {
+      boundClipIds.add(item.id);
+    }
+  }
+
+  if (boundClipIds.size > 0) {
+    for (const clipId of boundClipIds) {
+      if (
+        liveTimelineClipIds.has(clipId) &&
+        occurrences.visibleClipIds.has(clipId) &&
+        !hiddenClipIds.has(clipId)
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  if (object.kind === 'text' || object.kind === 'html-scene') return false;
+  if (project.id === 'local-editor-project' && SEED_RESERVED_OBJECT_IDS.has(object.id)) {
+    return false;
+  }
+  return true;
+}
 import { isSingleVideoClipSelected } from '../effects-apply-state.js';
 import {
   loadEditorUiPreferences,
@@ -1155,7 +1221,6 @@ function MonitorPanelContent({
         transitionClipTimes(timelineProject),
         unavailable,
       );
-    const seedBindings = seedVisibilityBindings(drawnProject, timelineProject);
     // Keep 2D playback moving while textures load. Only hold a previous scene
     // during playback and only within the same visible occurrence, never on a seek.
     const sceneLayers =
@@ -1170,16 +1235,15 @@ function MonitorPanelContent({
         { width: composition.width, height: composition.height },
       ]),
     );
+    const liveTimelineClipIds = collectLiveTimelineClipIds(timelineProject);
     const resolved: ResolvedObject[] = Object.values(drawnProject.visualObjects)
       .filter((object) =>
-        isBoundObjectActive(
+        isMonitorVisualObjectActive(
           drawnProject,
-          object.id,
-          state.playheadUs,
+          object,
           hidden,
-          timelineProject,
           occurrences,
-          seedBindings,
+          liveTimelineClipIds,
         ),
       )
       .filter(
@@ -1267,11 +1331,12 @@ function MonitorPanelContent({
     if (decodedFrame !== undefined) {
       videoBitmaps.set(decodedFrame.node.id, decodedFrame.bitmap);
     }
+    const resolvedObjectIds = new Set(resolved.map((entry) => entry.object.id));
     for (const [id, bitmap] of sceneCacheRef.current.bitmaps()) {
-      videoBitmaps.set(id, bitmap);
+      if (resolvedObjectIds.has(id)) videoBitmaps.set(id, bitmap);
     }
     for (const [id, bitmap] of stickerImageCache.bitmaps(state.playheadUs)) {
-      videoBitmaps.set(id, bitmap);
+      if (resolvedObjectIds.has(id)) videoBitmaps.set(id, bitmap);
     }
     for (const { bitmapKey, bitmap } of sceneLayers) videoBitmaps.set(bitmapKey, bitmap);
     applyClipGradesToTransitionBitmaps(
@@ -1469,16 +1534,14 @@ function MonitorPanelContent({
       previewVisualProject,
     );
     const hidden = hiddenClipIds(timelineProject, previewVisualProject);
-    const seedBindings = seedVisibilityBindings(previewVisualProject, timelineProject);
+    const liveTimelineClipIds = collectLiveTimelineClipIds(timelineProject);
     const visibleScenes = scenes.filter((object) =>
-      isBoundObjectActive(
+      isMonitorVisualObjectActive(
         previewVisualProject,
-        object.id,
-        state.playheadUs,
+        object,
         hidden,
-        timelineProject,
         occurrences,
-        seedBindings,
+        liveTimelineClipIds,
       ),
     );
     if (visibleScenes.length === 0) {
