@@ -25113,6 +25113,16 @@ input[type='number']::-webkit-outer-spin-button {
   box-shadow: var(--joy-card-shadow-hover);
 }
 
+/* List view rows stay flat without dark ambient drop shadows. */
+:is(
+  .asset-grid--list .asset-card,
+  .asset-grid--list .asset-card:is(:hover, :focus-within),
+  .project-library-grid.is-list .project-library-card,
+  .project-library-grid.is-list .project-library-card:is(:hover, :focus-within)
+) {
+  box-shadow: none;
+}
+
 :is(
   .templates-browser-grid,
   .library-card-grid,
