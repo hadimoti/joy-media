@@ -8534,10 +8534,24 @@ export function AgentPanel({
         >
           {(() => {
             const activeStatus = joyAgentEngineClient?.getStatus();
-            const headerTitle =
-              activeSession?.title !== undefined && activeSession.title.trim().length > 0
-                ? activeSession.title.trim()
-                : 'New conversation';
+            const deriveConversationTitle = (
+              explicitTitle: string | undefined,
+              messages: readonly { readonly role: string; readonly body: string }[],
+            ): string => {
+              if (explicitTitle !== undefined && explicitTitle.trim().length > 0) {
+                return explicitTitle.trim();
+              }
+              const firstUser = messages.find(
+                (msg) => msg.role === 'user' && msg.body.trim().length > 0,
+              );
+              if (firstUser === undefined) return 'New conversation';
+              const singleLine = firstUser.body.replace(/\s+/gu, ' ').trim();
+              return singleLine.length > 52 ? `${singleLine.slice(0, 51)}…` : singleLine;
+            };
+            const headerTitle = deriveConversationTitle(
+              activeSession?.title,
+              activeSession?.conversation.messages ?? [],
+            );
             return (
               <JoyCodeHeader
                 title={headerTitle}
@@ -8601,11 +8615,25 @@ export function AgentPanel({
               </div>
             )}
             {(() => {
+              const deriveHistoryTitle = (
+                explicitTitle: string | undefined,
+                messages: readonly { readonly role: string; readonly body: string }[],
+              ): string => {
+                if (explicitTitle !== undefined && explicitTitle.trim().length > 0) {
+                  return explicitTitle.trim();
+                }
+                const firstUser = messages.find(
+                  (msg) => msg.role === 'user' && msg.body.trim().length > 0,
+                );
+                if (firstUser === undefined) return 'New conversation';
+                const singleLine = firstUser.body.replace(/\s+/gu, ' ').trim();
+                return singleLine.length > 52 ? `${singleLine.slice(0, 51)}…` : singleLine;
+              };
               const historyRecords: readonly PersistedJoySessionRecord[] =
                 sessionContract.sessions.map((item) => ({
                   id: item.id,
                   projectId: project.id,
-                  title: item.title ?? 'New conversation',
+                  title: deriveHistoryTitle(item.title, item.conversation.messages),
                   createdAt: item.createdAt,
                   updatedAt: item.updatedAt,
                   archived: item.archivedAt !== undefined,
