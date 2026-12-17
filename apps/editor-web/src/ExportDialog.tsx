@@ -326,13 +326,14 @@ export function ExportDialog({
                   data-testid="export-dialog-normalize"
                   checked={draft.audioNormalization === 'ebu-r128'}
                   disabled={isDisabled}
-                  onChange={(event) =>
+                  onChange={(event) => {
+                    const checked = event.currentTarget.checked;
                     setDraft((c) =>
                       updateExportDraft(c, {
-                        audioNormalization: event.currentTarget.checked ? 'ebu-r128' : 'off',
+                        audioNormalization: checked ? 'ebu-r128' : 'off',
                       }),
-                    )
-                  }
+                    );
+                  }}
                 />
                 <span>Normalize audio (−23 LUFS)</span>
               </label>
@@ -351,9 +352,10 @@ export function ExportDialog({
                 className="export-dialog-input"
                 value={draft.filenameStem}
                 disabled={isDisabled}
-                onChange={(event) =>
-                  setDraft((c) => updateExportDraft(c, { filenameStem: event.currentTarget.value }))
-                }
+                onChange={(event) => {
+                  const filenameStem = event.currentTarget.value;
+                  setDraft((c) => updateExportDraft(c, { filenameStem }));
+                }}
               />
               <span className="export-dialog-ext">
                 {draft.targetKind === 'still-png' ? '.png' : '.mp4'}
