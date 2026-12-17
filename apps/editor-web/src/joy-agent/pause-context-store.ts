@@ -30,7 +30,7 @@ import {
 export interface PauseContextStorageLike {
   getItem(key: string): string | null;
   setItem(key: string, value: string): void;
-  removeItem(key: string): void;
+  removeItem?: ((key: string) => void) | undefined;
 }
 
 const REDACT_PUBLIC_PATTERNS: readonly [RegExp, string][] = [
@@ -389,7 +389,12 @@ export function clearPausedInterventionEvidence(
   storage: PauseContextStorageLike,
   scope: { readonly projectId: string; readonly sessionId: string; readonly runId: string },
 ): void {
-  storage.removeItem(storageKeyForScope(scope));
+  const key = storageKeyForScope(scope);
+  if (typeof storage.removeItem === 'function') {
+    storage.removeItem(key);
+  } else {
+    storage.setItem(key, '');
+  }
 }
 
 export interface SendAndResumeOutcome {

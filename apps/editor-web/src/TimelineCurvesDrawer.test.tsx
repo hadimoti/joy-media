@@ -12,7 +12,10 @@ import {
   type VisualObjectV1,
 } from '@joy-media/project-schema';
 import { createBoundedTimelineViewport } from '@joy-media/timeline-engine';
-import type { VisualObjectTransaction } from '@joy-media/property-system';
+import {
+  applyVisualObjectProjectCommand,
+  type VisualObjectTransaction,
+} from '@joy-media/property-system';
 import { INITIAL_EDITOR_PROJECT } from './editor-project.js';
 import { TimelineCurvesDrawer } from './TimelineCurvesDrawer.js';
 
@@ -197,6 +200,11 @@ describe('5E.1-05 / 5E.2-04: Default-collapsed Properties & Curves drawer', () =
     });
     expect(dispatched).toHaveLength(1);
     expect(dispatched[0]!.commands[0]?.type).toBe('object.replaceAnimation');
+    // Applying the dispatched keyframe edit and its inverse restores the exact prior state cleanly (5E.1-05)
+    const applied = applyVisualObjectProjectCommand(projectWithV2, dispatched[0]!.commands[0]!);
+    expect(applied.project.visualObjects[OBJECT.id]?.animations?.opacity?.keyframes).toHaveLength(1);
+    const undone = applyVisualObjectProjectCommand(applied.project, applied.inverse);
+    expect(undone.project.visualObjects[OBJECT.id]?.animations?.opacity).toBeUndefined();
 
     // 2. Curves mode on V2 animated `x`: mounts GraphEditor on exact shared viewport.
     act(() => {

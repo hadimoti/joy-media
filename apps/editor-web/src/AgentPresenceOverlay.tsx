@@ -3,6 +3,7 @@ import {
   useEffect,
   useRef,
   useState,
+  useSyncExternalStore,
   type CSSProperties,
   type RefObject,
 } from 'react';
@@ -38,6 +39,7 @@ import type { AgentReasoningEffort } from '@joy-media/provider-sdk';
 import type { JoyAgentRunTargetSurface } from './joy-agent/run-events.js';
 import type { JoyComposerDraftStore } from './joy-agent/ui/composer-draft-store.js';
 import { JoyContextualPauseIsland } from './joy-agent/ui/JoyContextualPauseIsland.js';
+import { getLivePauseBridgeForStore } from './joy-agent/live-pause-session-bridge.js';
 import './AgentPresenceOverlay.css';
 
 export interface AgentPresenceContextualPauseBinding {
@@ -121,14 +123,21 @@ export function AgentPresenceOverlay({
   resolveTimeline,
   subscribeTimeline,
   ciPaused: ciPausedProp = false,
-  contextualPause,
+  contextualPause: contextualPauseProp,
 }: AgentPresenceOverlayProps) {
+  const contextStore = useAgentPresenceStore();
+  const store = storeProp ?? contextStore;
+  const livePauseBridge = getLivePauseBridgeForStore(store);
+  const storePauseBinding = useSyncExternalStore(
+    livePauseBridge.subscribe,
+    livePauseBridge.getBinding,
+    livePauseBridge.getBinding,
+  );
+  const contextualPause = contextualPauseProp ?? storePauseBinding;
   const ciPaused =
     ciPausedProp ||
     contextualPause?.pauseStatus === 'paused' ||
     contextualPause?.pauseStatus === 'pauseRequested';
-  const contextStore = useAgentPresenceStore();
-  const store = storeProp ?? contextStore;
   const presence = useAgentPresenceSnapshot();
   // Support explicit `store` override even when rendered outside a matching Provider.
   const [propState, setPropState] = useState<AgentPresenceState>(() => store.getState());

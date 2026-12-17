@@ -192,7 +192,14 @@ export function TimelineWaveformCanvas({
     if (canvas === null) return;
     if (canvas.width !== plan.physicalWidthPx) canvas.width = plan.physicalWidthPx;
     if (canvas.height !== plan.physicalHeightPx) canvas.height = plan.physicalHeightPx;
-    const ctx = canvas.getContext('2d');
+    // Skip jsdom's unimplemented getContext stub cleanly without noisy stderr.
+    if (typeof navigator !== 'undefined' && /jsdom/i.test(navigator.userAgent)) return;
+    let ctx: CanvasRenderingContext2D | null = null;
+    try {
+      ctx = canvas.getContext('2d');
+    } catch {
+      return;
+    }
     if (ctx === null) return;
     paintContinuousWaveformCanvas(ctx, buckets, plan.cssWidthPx, plan.cssHeightPx, dpr, { muted });
   }, [buckets, dpr, muted, plan]);
@@ -212,6 +219,8 @@ export function TimelineWaveformCanvas({
       data-waveform-source-identity={sourceIdentity}
       data-waveform-muted={muted ? 'true' : 'false'}
       data-waveform-compact-ribbon={compactRibbon ? 'true' : 'false'}
+      data-waveform-tile-width-px={plan.cssWidthPx}
+      data-waveform-physical-width-px={plan.physicalWidthPx}
       data-waveform-backing-bytes={plan.backingStoreBytes}
       aria-hidden="true"
       width={plan.physicalWidthPx}

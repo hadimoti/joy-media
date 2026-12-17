@@ -253,4 +253,26 @@ describe('ExportDialog (7B.1-01..04 integrated UI behavior)', () => {
     });
     expect(onCancel).toHaveBeenCalledOnce();
   });
+
+  it('enforces single-flight submission so rapid double-click can never enqueue two export jobs (7B.1-06)', async () => {
+    let release!: () => void;
+    const pending = new Promise<{ readonly ok: true }>((resolve) => {
+      release = () => resolve({ ok: true });
+    });
+    const onApprove = vi.fn(() => pending);
+    mount({ onApprove });
+
+    const submit = container!.querySelector<HTMLButtonElement>('[data-testid="export-dialog-submit"]')!;
+    act(() => {
+      submit.click();
+      submit.click();
+    });
+    expect(onApprove).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      release();
+      await pending;
+    });
+    expect(onApprove).toHaveBeenCalledTimes(1);
+  });
 });

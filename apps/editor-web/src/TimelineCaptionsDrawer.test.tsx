@@ -129,17 +129,19 @@ describe('5E.1-06 / 5E.2-05: Default-collapsed resizable CC drawer', () => {
     });
     expect(onSelect).toHaveBeenCalledWith('seg-2', 3_000_000);
 
-    // Add cue, delete cue, local ASR, VTT export, and Inspector style routing
+    // Add cue, delete cue, local ASR, SRT & VTT export, and Inspector style routing
     act(() => {
       host?.querySelector<HTMLButtonElement>('[data-testid="cc-add-cue"]')?.click();
       host?.querySelector<HTMLButtonElement>('[aria-label="Delete cue seg-1"]')?.click();
       host?.querySelector<HTMLButtonElement>('[data-testid="cc-transcribe-local"]')?.click();
+      host?.querySelector<HTMLButtonElement>('[data-testid="cc-export-srt"]')?.click();
       host?.querySelector<HTMLButtonElement>('[data-testid="cc-export-vtt"]')?.click();
       host?.querySelector<HTMLButtonElement>('[data-testid="cc-route-inspector-style"]')?.click();
     });
     expect(onAdd).toHaveBeenCalledWith(1_500_000);
     expect(onDelete).toHaveBeenCalledWith('seg-1');
     expect(onTranscribe).toHaveBeenCalledWith({ language: 'fa', model: 'whisper-small' });
+    expect(onExport).toHaveBeenCalledWith('srt', expect.stringContaining('00:00:01,000'));
     expect(onExport).toHaveBeenCalledWith('vtt', expect.stringContaining('WEBVTT'));
     expect(onStyle).toHaveBeenCalledTimes(1);
 

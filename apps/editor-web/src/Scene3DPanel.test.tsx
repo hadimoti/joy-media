@@ -942,5 +942,24 @@ describe('Scene3DPanel', () => {
     expect(container.querySelector<HTMLInputElement>('[aria-label="Position X"]')!.value).toBe(
       beforeVal,
     );
+
+    // Also verify native DOM input+change commit without Enter/blur followed by immediate Ctrl+Z on the input!
+    const posX2 = container.querySelector<HTMLInputElement>('[aria-label="Position X"]')!;
+    await act(async () => {
+      posX2.focus();
+      setValue.call(posX2, '7');
+      posX2.dispatchEvent(new Event('input', { bubbles: true }));
+      posX2.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    expect(container.querySelector<HTMLInputElement>('[aria-label="Position X"]')!.value).toBe('7');
+    await act(async () => {
+      posX2.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true, cancelable: true }),
+      );
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(container.querySelector<HTMLInputElement>('[aria-label="Position X"]')!.value).toBe(
+      beforeVal,
+    );
   });
 });

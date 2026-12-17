@@ -237,6 +237,7 @@ export function TimelineCaptionsDrawer({
         <button
           type="button"
           className="timeline-cc-icon-btn"
+          data-testid="cc-export-srt"
           aria-label="Export SRT"
           title="Export SRT"
           disabled={captionDoc === undefined || onExportSubtitles === undefined}

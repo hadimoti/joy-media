@@ -427,6 +427,15 @@ import { JoyCodeHeader } from './joy-agent/ui/JoyCodeHeader.js';
 import { JoyCodeHistoryPopover } from './joy-agent/ui/JoyCodeHistoryPopover.js';
 import { JoyComposer } from './joy-agent/ui/JoyComposer.js';
 import { JoyContextualPauseIsland } from './joy-agent/ui/JoyContextualPauseIsland.js';
+import {
+  JoyModelQuickPicker,
+  type QuickPickerModelOption,
+  type QuickPickerSelectionCommit,
+} from './joy-agent/ui/JoyModelQuickPicker.js';
+import {
+  createLivePauseSessionBridge,
+  getLivePauseBridgeForStore,
+} from './joy-agent/live-pause-session-bridge.js';
 import type { AgentPresenceContextualPauseBinding } from './AgentPresenceOverlay.js';
 import { JoyReceiptCard } from './joy-agent/ui/JoyReceiptCard.js';
 import {
@@ -2863,6 +2872,10 @@ export function AgentPanel({
   const slashListboxId = useId();
   const [activeSlashIndex, setActiveSlashIndex] = useState(0);
   const [slashDismissedQuery, setSlashDismissedQuery] = useState<string | undefined>(undefined);
+  const [modelPickerOpen, setModelPickerOpen] = useState(false);
+  const [pendingNextRunModel, setPendingNextRunModel] = useState<
+    QuickPickerSelectionCommit | undefined
+  >(undefined);
   const [lastAttachmentDelivery, setLastAttachmentDelivery] = useState<
     TurnAttachmentDeliverySummary | undefined
   >(undefined);
@@ -7808,13 +7821,96 @@ export function AgentPanel({
     return () => window.clearInterval(timer);
   }, [isProcessing, activeRunId]);
 
+  const livePauseBridge = useMemo(
+    () =>
+      agentPresenceStore !== undefined
+        ? getLivePauseBridgeForStore(agentPresenceStore)
+        : createLivePauseSessionBridge(),
+    [agentPresenceStore],
+  );
+  const livePauseBinding = useSyncExternalStore(
+    livePauseBridge.subscribe,
+    livePauseBridge.getBinding,
+    livePauseBridge.getBinding,
+  );
+  const effectiveContextualPause = contextualPause ?? livePauseBinding;
+  const playheadUsRef = useRef(playheadUs);
+  playheadUsRef.current = playheadUs;
+  const selectedClipIdsRef = useRef(selectedClipIds);
+  selectedClipIdsRef.current = selectedClipIds;
+  const submitPromptRef = useRef(submitPrompt);
+  submitPromptRef.current = submitPrompt;
+
+  useEffect(() => {
+    const activeStatus = joyAgentEngineClient?.getStatus();
+    const pauseRunId = activeRunId ?? agentRunId;
+    if ((isProcessing || hasApprovalCards) && pauseRunId !== undefined) {
+      livePauseBridge.syncActiveRun({
+        projectId: project.id,
+        sessionId: sessionContract.activeSessionId,
+        runId: pauseRunId,
+        revisionId: session.projectRevisionId,
+        workPhase: hasApprovalCards
+          ? 'awaitingApproval'
+          : liveAgentPhase === 'applying'
+            ? 'applying'
+            : liveAgentPhase === 'inspecting'
+              ? 'reading'
+              : 'streaming',
+        hasPendingApproval: hasApprovalCards,
+        playheadUs: playheadUsRef.current,
+        selectedClipIds: selectedClipIdsRef.current,
+        activeSurface: presenceState.targetSurface ?? 'composer',
+        taskSummary: activityStatus ?? 'Running Joy Code',
+        draftStore: activeComposerDraftStore,
+        draftScopeKey: activeDraftScopeKey,
+        storage,
+        providerId: activeStatus?.providerId ?? activeStatus?.provider ?? null,
+        modelLabel: activeStatus?.modelId ?? null,
+        reasoningEffort: activeStatus?.reasoningEffort,
+        getLatestRevisionId: () => latestSessionRef.current.projectRevisionId,
+        getLatestPlayheadUs: () => playheadUsRef.current,
+        getLatestSelectedClipIds: () => selectedClipIdsRef.current,
+        onCooperativeAbort: (runId) => {
+          void joyAgentEngineClient?.cancel(runId).catch(() => undefined);
+        },
+        onResumeContinuation: (steering) => {
+          if (steering.trim().length > 0) {
+            queueMicrotask(() => submitPromptRef.current(steering));
+          }
+        },
+        onOpenModelPicker: () => setModelPickerOpen((open) => !open),
+      });
+    } else {
+      livePauseBridge.clearIfNotPaused();
+    }
+  }, [
+    activeComposerDraftStore,
+    activeDraftScopeKey,
+    activeRunId,
+    activityStatus,
+    agentRunId,
+    hasApprovalCards,
+    isProcessing,
+    joyAgentEngineClient,
+    liveAgentPhase,
+    livePauseBridge,
+    presenceState.targetSurface,
+    project.id,
+    session.projectRevisionId,
+    sessionContract.activeSessionId,
+    storage,
+  ]);
+
   useEffect(() => {
     setLiveToolParts([]);
     setLivePublicPartsExpanded({});
     setLastAttachmentDelivery(undefined);
     setActiveSlashIndex(0);
     setSlashDismissedQuery(undefined);
-  }, [project.id, sessionContract.activeSessionId]);
+    setModelPickerOpen(false);
+    livePauseBridge.terminateRun('cancelled');
+  }, [project.id, sessionContract.activeSessionId, livePauseBridge]);
 
   useLayoutEffect(() => {
     if (
@@ -8185,6 +8281,8 @@ export function AgentPanel({
           }
           data-active-model-id={joyAgentEngineClient?.getStatus()?.modelId ?? ''}
           data-active-reasoning-effort={joyAgentEngineClient?.getStatus()?.reasoningEffort ?? ''}
+          data-next-run-model-id={pendingNextRunModel?.modelId ?? ''}
+          data-next-run-reasoning-effort={pendingNextRunModel?.reasoningEffort ?? ''}
           data-last-cancel-match={lastCancelAck?.match ?? ''}
           data-last-cancel-abort-dispatched={
             lastCancelAck === undefined ? '' : String(lastCancelAck.abortDispatched)
@@ -9050,7 +9148,8 @@ export function AgentPanel({
                 activityStatus !== undefined ||
                 livePreviewText !== undefined ||
                 liveToolParts.length > 0;
-              if (!showLiveTurn) return null;
+              const showStationaryPause = effectiveContextualPause !== undefined;
+              if (!showLiveTurn && !showStationaryPause) return null;
               const activeToolLabel =
                 activityStatus !== undefined &&
                 activityStatus !== 'Thinking…' &&
@@ -9059,55 +9158,59 @@ export function AgentPanel({
                   : undefined;
               return (
                 <>
-                  <InlinePublicAssistantTurn
-                    turn={{
-                      id: `live-${activeRunId ?? 'turn'}`,
-                      role: 'assistant',
-                      isLive: true,
-                      workingElapsedSeconds: liveElapsedSeconds,
-                      ...(liveToolParts.length > 0 ? { completedTools: liveToolParts } : {}),
-                      ...(activeToolLabel !== undefined
-                        ? {
-                            activeTool: {
-                              id: `active-${activeRunId ?? 'step'}`,
-                              label: activeToolLabel,
-                              status: 'running' as const,
-                            },
-                          }
-                        : {}),
-                      ...(livePreviewText !== undefined ? { text: livePreviewText } : {}),
-                    }}
-                    isLast
-                    expandedKeys={livePublicPartsExpanded}
-                    onToggleKey={(key) =>
-                      setLivePublicPartsExpanded((prev) => ({ ...prev, [key]: !prev[key] }))
-                    }
-                    statusAttributes={{
-                      'data-project-id': project.id,
-                      'data-run-id': presenceState.runId ?? activeRunId ?? '',
-                      'data-seq': String(presenceState.seq),
-                      'data-target-surface': presenceState.targetSurface ?? 'composer',
-                      'data-operation-kind': presenceState.operationKind ?? '',
-                      'data-can-stop': String(liveAgentBusy && activeRunId !== undefined),
-                    }}
-                  />
-                  {contextualPause !== undefined && (
+                  {showLiveTurn && (
+                    <InlinePublicAssistantTurn
+                      turn={{
+                        id: `live-${activeRunId ?? 'turn'}`,
+                        role: 'assistant',
+                        isLive: true,
+                        workingElapsedSeconds: liveElapsedSeconds,
+                        ...(liveToolParts.length > 0 ? { completedTools: liveToolParts } : {}),
+                        ...(activeToolLabel !== undefined
+                          ? {
+                              activeTool: {
+                                id: `active-${activeRunId ?? 'step'}`,
+                                label: activeToolLabel,
+                                status: 'running' as const,
+                              },
+                            }
+                          : {}),
+                        ...(livePreviewText !== undefined ? { text: livePreviewText } : {}),
+                      }}
+                      isLast
+                      expandedKeys={livePublicPartsExpanded}
+                      onToggleKey={(key) =>
+                        setLivePublicPartsExpanded((prev) => ({ ...prev, [key]: !prev[key] }))
+                      }
+                      statusAttributes={{
+                        'data-project-id': project.id,
+                        'data-run-id': presenceState.runId ?? activeRunId ?? '',
+                        'data-seq': String(presenceState.seq),
+                        'data-target-surface': presenceState.targetSurface ?? 'composer',
+                        'data-operation-kind': presenceState.operationKind ?? '',
+                        'data-can-stop': String(liveAgentBusy && activeRunId !== undefined),
+                      }}
+                    />
+                  )}
+                  {effectiveContextualPause !== undefined && (
                     <JoyContextualPauseIsland
-                      pauseStatus={contextualPause.pauseStatus}
-                      contextSummary={contextualPause.contextSummary}
-                      recoveryNotice={contextualPause.recoveryNotice}
-                      hasPendingApproval={contextualPause.hasPendingApproval ?? hasApprovalCards}
+                      pauseStatus={effectiveContextualPause.pauseStatus}
+                      contextSummary={effectiveContextualPause.contextSummary}
+                      recoveryNotice={effectiveContextualPause.recoveryNotice}
+                      hasPendingApproval={
+                        effectiveContextualPause.hasPendingApproval ?? hasApprovalCards
+                      }
                       presentation="stationary-turn"
-                      draftStore={contextualPause.draftStore}
-                      draftScopeKey={contextualPause.draftScopeKey}
-                      providerId={contextualPause.providerId}
-                      modelLabel={contextualPause.modelLabel}
-                      reasoningEffort={contextualPause.reasoningEffort}
-                      onRequestPause={contextualPause.onRequestPause}
-                      onResume={contextualPause.onResume}
-                      onReconcileUnknown={contextualPause.onReconcileUnknown}
-                      onOpenModelPicker={contextualPause.onOpenModelPicker}
-                      onOpenAttach={contextualPause.onOpenAttach}
+                      draftStore={effectiveContextualPause.draftStore}
+                      draftScopeKey={effectiveContextualPause.draftScopeKey}
+                      providerId={effectiveContextualPause.providerId}
+                      modelLabel={effectiveContextualPause.modelLabel}
+                      reasoningEffort={effectiveContextualPause.reasoningEffort}
+                      onRequestPause={effectiveContextualPause.onRequestPause}
+                      onResume={effectiveContextualPause.onResume}
+                      onReconcileUnknown={effectiveContextualPause.onReconcileUnknown}
+                      onOpenModelPicker={effectiveContextualPause.onOpenModelPicker}
+                      onOpenAttach={effectiveContextualPause.onOpenAttach}
                     />
                   )}
                 </>
@@ -9616,12 +9719,29 @@ export function AgentPanel({
                     (isThinking && !stopActionActive) ||
                     (!isThinking && liveAgentBusy && activeRunId === undefined) ||
                     (pending === undefined && !liveAgentBusy && draft.trim().length === 0);
+                  const activeProviderId =
+                    activeStatus?.providerId ?? activeStatus?.provider ?? null;
+                  const activeModelId = activeStatus?.modelId ?? null;
+                  const activeProfileId = activeConnectionRoute?.connectionId ?? activeProviderId ?? 'active';
+                  const quickPickerOptions: QuickPickerModelOption[] =
+                    activeModelId !== null && activeProviderId !== null
+                      ? [
+                          {
+                            profileId: activeProfileId,
+                            profileName: activeConnectionRoute?.connectionId ?? 'Connected',
+                            providerId: activeProviderId,
+                            modelId: activeModelId,
+                            supportedEfforts: ['off', 'low', 'medium', 'high'],
+                          },
+                        ]
+                      : [];
                   return (
                     <JoyComposer
                       value={draft}
                       onChange={setDraft}
                       onSubmit={() => submitPrompt(draft)}
                       onStop={() => {
+                        livePauseBridge.terminateRun('cancelled');
                         if (activeRunId !== undefined) stopActiveRun(activeRunId);
                       }}
                       onSecondaryAction={pending !== undefined ? reject : undefined}
@@ -9662,10 +9782,19 @@ export function AgentPanel({
                       }
                       draftStore={draftScopeSynced ? activeComposerDraftStore : undefined}
                       draftScopeKey={draftScopeSynced ? activeDraftScopeKey : undefined}
-                      providerId={activeStatus?.providerId ?? activeStatus?.provider ?? null}
-                      modelLabel={activeStatus?.modelId ?? null}
-                      reasoningEffort={activeStatus?.reasoningEffort}
-                      onOpenModelPicker={onOpenSettings}
+                      providerId={activeProviderId}
+                      modelLabel={activeModelId}
+                      reasoningEffort={
+                        liveAgentBusy
+                          ? activeStatus?.reasoningEffort
+                          : (pendingNextRunModel?.reasoningEffort ?? activeStatus?.reasoningEffort)
+                      }
+                      modelPickerOpen={modelPickerOpen}
+                      onOpenModelPicker={() => {
+                        setHistoryPopoverOpen(false);
+                        setStudioToolsOpen(false);
+                        setModelPickerOpen((open) => !open);
+                      }}
                       onOpenAttach={() => {
                         if (sessionTransitionRef.current || pickerScopeRef.current !== undefined)
                           return;
@@ -9686,6 +9815,36 @@ export function AgentPanel({
                             matches={activeSlashMatch.matches}
                             activeIndex={clampedSlashIndex}
                             onSelect={selectSlashCommand}
+                          />
+                        ) : modelPickerOpen ? (
+                          <JoyModelQuickPicker
+                            open={modelPickerOpen}
+                            options={quickPickerOptions}
+                            activeProfileId={
+                              liveAgentBusy
+                                ? activeProfileId
+                                : (pendingNextRunModel?.profileId ?? activeProfileId)
+                            }
+                            activeModelId={
+                              liveAgentBusy
+                                ? activeModelId
+                                : (pendingNextRunModel?.modelId ?? activeModelId)
+                            }
+                            activeEffort={
+                              liveAgentBusy
+                                ? activeStatus?.reasoningEffort
+                                : (pendingNextRunModel?.reasoningEffort ??
+                                  activeStatus?.reasoningEffort)
+                            }
+                            activeRunInFlight={liveAgentBusy}
+                            onSelectForNextRun={(selection) => {
+                              setPendingNextRunModel(selection);
+                              setModelPickerOpen(false);
+                            }}
+                            onManageProviders={() => {
+                              setModelPickerOpen(false);
+                              onOpenSettings?.();
+                            }}
                           />
                         ) : undefined
                       }
@@ -9850,6 +10009,11 @@ export function AgentPanel({
                             setSlashDismissedQuery(activeSlashMatch.rawQuery);
                             return true;
                           }
+                        }
+                        if (event.key === 'Escape' && modelPickerOpen) {
+                          event.preventDefault();
+                          setModelPickerOpen(false);
+                          return true;
                         }
                         if (event.key === 'Escape' && attachImportProgress !== undefined) {
                           event.preventDefault();

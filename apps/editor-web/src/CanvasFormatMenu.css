@@ -1,14 +1,25 @@
 /* Compact Canvas Format Drawer (3C-01 / 3C-02 — 0af4b1cb Black-Box Law & >=12px type floor). */
 
-.canvas-format-popover--compact {
+.header-dropdown.canvas-format-popover.canvas-format-popover--compact {
   width: min(268px, calc(100vw - 16px));
-  max-width: calc(100vw - 16px);
+  min-width: 248px;
+  max-width: min(276px, calc(100vw - 16px));
   padding: 10px;
   border: 1px solid var(--joy-border-strong);
   border-radius: var(--radius-md);
   background: var(--joy-bg-panel, #101012);
   color: var(--joy-text);
   box-sizing: border-box;
+}
+
+.canvas-format-popover--compact .canvas-format-shapes {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 5px;
+}
+
+.canvas-format-popover--compact .canvas-preview-proxy input[type='checkbox'] {
+  background: var(--joy-bg-input, #000000);
 }
 
 .canvas-format-tiers {

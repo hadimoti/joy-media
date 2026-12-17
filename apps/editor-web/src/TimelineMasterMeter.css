@@ -19,12 +19,15 @@
   user-select: none;
   z-index: 3;
   box-sizing: border-box;
+  contain: layout style paint;
 }
 
 .timeline-master-meter-reset {
   flex: 0 0 auto;
+  height: 24px;
   min-height: 24px;
   width: 100%;
+  contain: strict;
   padding: 2px 1px;
   margin: 0;
   border: 0;
@@ -86,6 +89,7 @@
   align-items: stretch;
   padding: 4px 2px 2px;
   gap: 2px;
+  contain: layout style paint;
 }
 
 .timeline-master-meter-canvas-wrap {
@@ -93,6 +97,7 @@
   flex: 1 1 auto;
   min-height: 54px;
   width: 100%;
+  contain: layout style paint;
 }
 
 .timeline-master-meter-canvas {

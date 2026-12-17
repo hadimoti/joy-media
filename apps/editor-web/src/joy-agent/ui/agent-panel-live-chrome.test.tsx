@@ -126,12 +126,17 @@ describe('AgentPanel live JoyCodeHeader (6D-01) and JoyComposer (6C-01) wiring',
     expect(sendBtn).not.toBeNull();
     expect(sendBtn?.disabled).toBe(true);
 
-    // Footer model trigger displays active provider/model/effort and opens Settings.
+    // Footer model trigger displays active provider/model/effort, opens Quick Picker, and routes Manage providers -> Settings.
     const modelTrigger = composerShell?.querySelector<HTMLButtonElement>('.joy-composer-model-trigger');
     expect(modelTrigger?.textContent).toContain('deepseek-reasoner');
     expect(modelTrigger?.textContent).toContain('High');
     expect(modelTrigger?.getAttribute('data-composer-provider-id')).toBe('deepseek');
     await act(async () => modelTrigger?.click());
+    const manageBtn = container.querySelector<HTMLButtonElement>(
+      '[data-testid="joy-model-quick-picker"] [data-picker-action="manage-providers"]',
+    );
+    expect(manageBtn).not.toBeNull();
+    await act(async () => manageBtn?.click());
     expect(onOpenSettings).toHaveBeenCalledTimes(2);
   });
 
@@ -524,5 +529,173 @@ describe('AgentPanel live JoyCodeHeader (6D-01) and JoyComposer (6C-01) wiring',
     );
     const projBSessionId = leakedSelect?.value ?? '';
     expect(sharedStore.getDraft(`proj-b-isolated::${projBSessionId}`).text).toBe('');
+  });
+
+  it('wires 6C-03 live JoyModelQuickPicker and CI-1..4 live contextual pause -> floating composer -> Escape -> reopen -> Send-and-Resume', async () => {
+    const project = buildReferenceSpikeProject();
+    const session = new EditorSession(memoryStorage(), project, INITIAL_EDITOR_PROJECT);
+    const sharedStore = new JoyComposerDraftStore();
+    const panelStorage = memoryStorage();
+    const onOpenSettings = vi.fn();
+
+    let releaseFirstStream!: () => void;
+    let runCount = 0;
+    const client = {
+      getStatus: () => ({
+        provider: 'openai-compatible',
+        providerId: 'deepseek',
+        modelId: 'deepseek-reasoner',
+        reasoningEffort: 'medium' as const,
+        capability: 'tool-loop',
+      }),
+      getMediaCapabilities: () => undefined,
+      startRun: vi.fn((request: { runId: string }) => {
+        runCount += 1;
+        const currentRun = runCount;
+        const iterator = (async function* () {
+          yield {
+            protocolVersion: 1,
+            runId: request.runId,
+            runEpoch: 1,
+            seq: 1,
+            at: '2026-12-17T12:15:00.000Z',
+            phase: 'planning',
+          } as never;
+          if (currentRun === 1) {
+            await new Promise<void>((resolve) => {
+              releaseFirstStream = resolve;
+            });
+          }
+          yield {
+            protocolVersion: 1,
+            runId: request.runId,
+            runEpoch: 1,
+            seq: 2,
+            at: '2026-12-17T12:15:02.000Z',
+            phase: 'completed',
+            result: { kind: 'answer', text: `Completed run ${currentRun}` },
+          } as never;
+        })();
+        return Object.assign(iterator, { run: { runId: request.runId, epoch: 1 } });
+      }),
+      cancel: vi.fn(async () => {
+        releaseFirstStream?.();
+      }),
+    } as unknown as JoyAgentEngineClient;
+
+    container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+
+    await act(async () => {
+      root?.render(
+        <AgentPanel
+          project={project}
+          selectedClipIds={['clip-1']}
+          playheadUs={2_000_000}
+          agentContext={buildEditorContext(project)}
+          onUndo={() => undefined}
+          session={session}
+          settings={DEFAULT_AGENT_POLICY}
+          storage={panelStorage as never}
+          joyAgentEngineClient={client}
+          composerDraftStore={sharedStore}
+          onOpenSettings={onOpenSettings}
+        />,
+      );
+    });
+
+    // 1. 6C-03: Model/effort quick picker opens from composer bottom-left pill without jumping straight to Settings!
+    const pickerTrigger = container.querySelector<HTMLButtonElement>('.joy-composer-model-trigger')!;
+    expect(pickerTrigger).not.toBeNull();
+    expect(container.querySelector('[data-testid="joy-model-quick-picker"]')).toBeNull();
+
+    await act(async () => {
+      pickerTrigger.click();
+    });
+    const picker = container.querySelector('[data-testid="joy-model-quick-picker"]');
+    expect(picker).not.toBeNull();
+    expect(onOpenSettings).not.toHaveBeenCalled();
+
+    // Selecting "High" effort commits for next run cleanly.
+    const highEffortBtn = Array.from(picker!.querySelectorAll<HTMLButtonElement>('button')).find(
+      (btn) => btn.textContent?.trim() === 'High',
+    );
+    expect(highEffortBtn).not.toBeUndefined();
+    await act(async () => {
+      highEffortBtn?.click();
+    });
+    expect(container.querySelector('[data-testid="joy-model-quick-picker"]')).toBeNull();
+    expect(
+      container.querySelector('.joy-code-composer')?.getAttribute('data-next-run-reasoning-effort'),
+    ).toBe('high');
+
+    // Reopen picker and verify "Manage providers" routes cleanly to Settings.
+    await act(async () => {
+      pickerTrigger.click();
+    });
+    const manageBtn = container.querySelector<HTMLButtonElement>(
+      '[data-testid="joy-model-quick-picker"] [data-picker-action="manage-providers"]',
+    );
+    await act(async () => {
+      manageBtn?.click();
+    });
+    expect(onOpenSettings).toHaveBeenCalledTimes(1);
+
+    // 2. CI-1..CI-4: Start a hold-turn -> Pause SVG trigger appears -> click Pause -> floating composer opens -> Escape dismiss -> reopen -> Send-and-Resume!
+    const ta = container.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message Joy Code"]')!;
+    const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!;
+    await act(async () => {
+      setter.call(ta, 'Analyze timeline cuts');
+      ta.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    const sendBtn = container!.querySelector<HTMLButtonElement>(
+      '.joy-code-footer .joy-code-input button.joy-code-send',
+    );
+    expect(sendBtn?.disabled).toBe(false);
+    await act(async () => {
+      sendBtn?.click();
+      await Promise.resolve();
+    });
+    await vi.waitFor(() => {
+      expect(container!.querySelector('[data-testid="joy-pause-trigger"]')).not.toBeNull();
+    });
+
+    // Click Pause -> cooperatively stops hold-turn and opens authoritative floating composer!
+    await act(async () => {
+      container!.querySelector<HTMLButtonElement>('[data-testid="joy-pause-trigger"]')?.click();
+    });
+    await vi.waitFor(() => {
+      expect(container!.querySelector('[data-testid="joy-floating-composer-host"]')).not.toBeNull();
+    });
+
+    // Type bilingual steering in floating composer, Escape dismisses without losing draft!
+    const floatingTa = container.querySelector<HTMLTextAreaElement>(
+      '[data-testid="joy-floating-composer-host"] textarea',
+    )!;
+    await act(async () => {
+      setter.call(floatingTa, 'فقط برش اول keep intro');
+      floatingTa.dispatchEvent(new Event('input', { bubbles: true }));
+      floatingTa.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+      );
+    });
+    expect(container.querySelector('[data-testid="joy-floating-composer-host"]')).toBeNull();
+
+    // Reopen restores exact same draft, then Send-and-Resume runs the steering turn once!
+    await act(async () => {
+      container!.querySelector<HTMLButtonElement>('[data-testid="joy-pause-trigger"]')?.click();
+    });
+    const reopenedTa = container.querySelector<HTMLTextAreaElement>(
+      '[data-testid="joy-floating-composer-host"] textarea',
+    )!;
+    expect(reopenedTa.value).toBe('فقط برش اول keep intro');
+
+    await act(async () => {
+      container!.querySelector<HTMLButtonElement>('[data-testid="joy-pause-trigger"]')?.click();
+    });
+    await vi.waitFor(() => {
+      expect(client.startRun).toHaveBeenCalledTimes(2);
+    });
   });
 });

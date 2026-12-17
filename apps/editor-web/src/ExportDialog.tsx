@@ -83,6 +83,7 @@ export function ExportDialog({
   const rangeLabelId = useId();
   const outputInputId = useId();
   const closeRef = useRef<HTMLButtonElement>(null);
+  const submittingRef = useRef(false);
 
   const [draft, setDraft] = useState<ExportDraft>(() => createExportDraft(stage, defaults));
   const [submitting, setSubmitting] = useState(false);
@@ -90,6 +91,7 @@ export function ExportDialog({
   // Re-initialize a fresh draft from untouched defaults each time the dialog opens.
   useEffect(() => {
     if (!open) return;
+    submittingRef.current = false;
     setDraft(createExportDraft(stage, defaults));
     setSubmitting(false);
     closeRef.current?.focus();
@@ -145,12 +147,13 @@ export function ExportDialog({
       : undefined;
 
   const handleSubmit = async () => {
-    if (isDisabled) return;
+    if (isDisabled || submittingRef.current) return;
     const approved = approveExportDraft(draft, stage, capabilities);
     if (!approved.ok) {
       setDraft(approved.preservedDraft);
       return;
     }
+    submittingRef.current = true;
     setSubmitting(true);
     try {
       const outcome = await onApprove(approved.approval);
@@ -167,6 +170,7 @@ export function ExportDialog({
         ),
       );
     } finally {
+      submittingRef.current = false;
       setSubmitting(false);
     }
   };
@@ -184,6 +188,9 @@ export function ExportDialog({
         aria-modal="true"
         aria-labelledby={titleId}
         data-export-draft-id={draft.draftId}
+        data-export-target={draft.targetKind}
+        data-export-preset={draft.presetId}
+        data-export-range={draft.rangeMode}
       >
         <header className="export-dialog-header">
           <h2 id={titleId} className="export-dialog-title">
@@ -394,6 +401,7 @@ export function ExportDialog({
             <button
               type="button"
               className="export-dialog-btn export-dialog-btn--primary"
+              data-testid="export-dialog-submit"
               disabled={isDisabled}
               onClick={() => void handleSubmit()}
             >

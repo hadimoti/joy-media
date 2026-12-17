@@ -1940,6 +1940,7 @@ export function InspectorPanel({
               onApplyResult={onApplyMaskResult}
               onClear={onClearMask}
               frameRate={maskFrameRate}
+              compactRuntimeStatus
               {...(maskTrackFrames === undefined ? {} : { trackFrames: maskTrackFrames })}
               {...(resolvedMaskTrackMotion === undefined
                 ? {}

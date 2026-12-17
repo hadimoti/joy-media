@@ -105,5 +105,40 @@ describe('5B-09: Volume rubberband and fade handles with transient preview, canc
       kind: 'fadeIn',
       value: 100_000,
     });
+
+    // Pointer drag on fade-out handle previews transiently and commits strictly once on pointerup
+    const fadeOutBtn = host.querySelector<HTMLButtonElement>(
+      '[aria-label^="Clip aud-1 fade out"]',
+    )!;
+    const makePointer = (type: string, clientX: number, clientY: number) =>
+      Object.assign(new MouseEvent(type, { bubbles: true, button: 0, clientX, clientY }), {
+        pointerId: 7,
+      });
+    act(() => {
+      fadeOutBtn.dispatchEvent(makePointer('pointerdown', 200, 10));
+    });
+    act(() => {
+      fadeOutBtn.dispatchEvent(makePointer('pointermove', 170, 10)); // 30px / 240px * 4s = 500_000us
+    });
+    expect(onCommit).toHaveBeenCalledTimes(2); // still transient
+    expect(host.querySelector('[role="status"]')?.textContent).toBe('Fade Out 0.50s');
+    act(() => {
+      fadeOutBtn.dispatchEvent(makePointer('pointerup', 170, 10));
+    });
+    expect(onCommit).toHaveBeenCalledTimes(3);
+    expect(onCommit).toHaveBeenLastCalledWith({
+      clipId: 'aud-1',
+      kind: 'fadeOut',
+      value: 500_000,
+    });
+
+    // Pointer cancel aborts drag with 0 commits
+    act(() => {
+      gainBtn.dispatchEvent(makePointer('pointerdown', 100, 20));
+      gainBtn.dispatchEvent(makePointer('pointermove', 100, 5));
+      gainBtn.dispatchEvent(makePointer('pointercancel', 100, 5));
+    });
+    expect(onCommit).toHaveBeenCalledTimes(3);
+    expect(host.querySelector('[role="status"]')).toBeNull();
   });
 });

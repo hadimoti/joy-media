@@ -211,6 +211,7 @@ export function TimelineCurvesDrawer({
       className="timeline-curves-drawer"
       data-testid="timeline-curves-drawer"
       data-drawer-mode={mode}
+      data-active-key-count={activeLane?.keys.length ?? 0}
       aria-label="Properties and Curves drawer"
     >
       <header className="timeline-curves-drawer-header">
@@ -220,6 +221,7 @@ export function TimelineCurvesDrawer({
             <button
               type="button"
               role="tab"
+              data-testid="curves-mode-dopesheet"
               aria-selected={mode === 'dopesheet'}
               className={`timeline-curves-mode-btn${mode === 'dopesheet' ? ' is-active' : ''}`}
               onClick={() => onModeChange('dopesheet')}
@@ -229,6 +231,7 @@ export function TimelineCurvesDrawer({
             <button
               type="button"
               role="tab"
+              data-testid="curves-mode-curves"
               aria-selected={mode === 'curves'}
               className={`timeline-curves-mode-btn${mode === 'curves' ? ' is-active' : ''}`}
               onClick={() => onModeChange('curves')}
@@ -237,6 +240,7 @@ export function TimelineCurvesDrawer({
             </button>
           </div>
           <select
+            data-testid="curves-channel-select"
             aria-label="Animated property channel"
             className="timeline-curves-channel-select"
             value={selectedChannel}

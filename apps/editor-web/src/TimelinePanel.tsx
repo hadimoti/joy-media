@@ -206,6 +206,10 @@ import {
   TimelineAudioMixerPopover,
   type MixerTrackDescriptor,
 } from './TimelineAudioMixerPopover.js';
+import {
+  TimelineClipAudioOverlay,
+  type ClipAudioOverlayCommit,
+} from './TimelineClipAudioOverlay.js';
 import { measureStereoBlock } from '@joy-media/audio-core';
 import { TimelineElementGlyph, TimelineElementMedia } from './TimelineElementVisual.js';
 import { TimelineLinkedAudioStrips } from './TimelineLinkedAudio.js';
@@ -494,6 +498,10 @@ function TimelineClip({
   onRestoreSelection,
   missingName,
   onRelinkMissing,
+  clipGainDb = 0,
+  clipFadeInUs = 0,
+  clipFadeOutUs = 0,
+  onClipAudioOverlayCommit,
 }: {
   readonly clip: Clip;
   readonly trimAsset?: JoyProjectV1['assets'][string] | undefined;
@@ -554,6 +562,10 @@ function TimelineClip({
     targetTrackId?: string,
   ) => void;
   readonly onRestoreSelection: () => void;
+  readonly clipGainDb?: number | undefined;
+  readonly clipFadeInUs?: number | undefined;
+  readonly clipFadeOutUs?: number | undefined;
+  readonly onClipAudioOverlayCommit?: ((edit: ClipAudioOverlayCommit) => void) | undefined;
 }) {
   const mediaSource = useMemo<TimelineElementMediaSource | undefined>(() => {
     if (clip.kind !== 'video') return undefined;
@@ -1282,6 +1294,18 @@ function TimelineClip({
         projectWaveform={projectWaveform}
         {...(elementKind === 'audio' ? { waveformRenderer: 'canvas' as const } : {})}
       />
+      {elementKind === 'audio' && onClipAudioOverlayCommit !== undefined && (
+        <TimelineClipAudioOverlay
+          clipId={clip.id}
+          clipDurationUs={displayDurationUs}
+          clipWidthPx={layoutWidthPx}
+          gainDb={clipGainDb}
+          fadeInUs={clipFadeInUs}
+          fadeOutUs={clipFadeOutUs}
+          locked={locked}
+          onCommit={onClipAudioOverlayCommit}
+        />
+      )}
       {showChrome && (
         <span className="timeline-clip-chrome">
           <span className="timeline-clip-icon" aria-hidden="true">
@@ -6379,6 +6403,53 @@ export function TimelinePanel({
                             for (const selectedId of selectedIds) onToggleSelection(selectedId);
                           }
                         }}
+                        {...(() => {
+                          const clipAudio = panelContext?.audioState?.clips[clip.id];
+                          const gainLinear = clipAudio?.gain ?? 1;
+                          const clipGainDb =
+                            gainLinear > 0 ? Math.max(-60, Math.min(12, 20 * Math.log10(gainLinear))) : -60;
+                          return {
+                            clipGainDb,
+                            clipFadeInUs: clipAudio?.fadeInUs ?? 0,
+                            clipFadeOutUs: clipAudio?.fadeOutUs ?? 0,
+                            onClipAudioOverlayCommit:
+                              panelContext?.setAudioState === undefined
+                                ? undefined
+                                : (edit: ClipAudioOverlayCommit) => {
+                                    const currentAudio =
+                                      panelContext.audioState ??
+                                      audioStateFromProject(visualProject ?? {});
+                                    const prev = currentAudio.clips[edit.clipId] ?? {
+                                      gain: 1,
+                                      pan: 0,
+                                      mute: false,
+                                      solo: false,
+                                    };
+                                    const nextClip =
+                                      edit.kind === 'gain'
+                                        ? {
+                                            ...prev,
+                                            gain:
+                                              edit.value <= -60
+                                                ? 0
+                                                : Math.pow(10, edit.value / 20),
+                                          }
+                                        : edit.kind === 'fadeIn'
+                                          ? { ...prev, fadeInUs: Math.max(0, Math.round(edit.value)) }
+                                          : {
+                                              ...prev,
+                                              fadeOutUs: Math.max(0, Math.round(edit.value)),
+                                            };
+                                    panelContext.setAudioState({
+                                      ...currentAudio,
+                                      clips: {
+                                        ...currentAudio.clips,
+                                        [edit.clipId]: nextClip,
+                                      },
+                                    });
+                                  },
+                          };
+                        })()}
                       />
                     ))}
                     {source.clips
@@ -6583,7 +6654,7 @@ export function TimelinePanel({
       />
       </div>
 
-      <TimelineAudioMixerPopover
+      {mixerOpen && <TimelineAudioMixerPopover
         open={mixerOpen}
         projectId={project.id}
         audioState={panelContext?.audioState ?? audioStateFromProject(visualProject ?? {})}
@@ -6670,9 +6741,9 @@ export function TimelinePanel({
           }
         }}
         onClose={() => setMixerOpen(false)}
-      />
+      />}
 
-      <TimelineCurvesDrawer
+      {curvesDrawerOpen && <TimelineCurvesDrawer
         open={curvesDrawerOpen}
         mode={curvesDrawerMode}
         onModeChange={setCurvesDrawerMode}
@@ -6693,9 +6764,9 @@ export function TimelinePanel({
         onShowAnimatedOnlyChange={setShowAnimatedProperties}
         onSeek={onSeek}
         onDispatch={onPropertyDispatch ?? (() => undefined)}
-      />
+      />}
 
-      <TimelineCaptionsDrawer
+      {ccDrawerOpen && <TimelineCaptionsDrawer
         open={ccDrawerOpen}
         onClose={() => setCcDrawerOpen(false)}
         document={Object.values(visualProject?.captionDocuments ?? {})[0]}
@@ -6774,7 +6845,16 @@ export function TimelinePanel({
             captionDocuments: { ...existingDocs, [existingDoc.id]: nextDoc },
           });
         }}
-      />
+        onExportSubtitles={(format, content) => {
+          panelContext?.showToast?.(
+            `Exported ${format.toUpperCase()} (${content.length} chars)`,
+            'success',
+          );
+        }}
+        onOpenInspectorStyling={() => {
+          panelContext?.activatePanel?.('inspector');
+        }}
+      />}
 
       {menu !== undefined && <TimelineContextMenu menu={menu} onClose={() => setMenu(undefined)} />}
     </article>

@@ -202,6 +202,7 @@ function editorChunk(id: string): string | undefined {
     return 'joy-editing';
   }
   if (packageName === 'html-scene-runtime') return 'joy-scenes';
+  if (packageName === 'joy-agent-engine') return 'joy-agent-runtime';
   if (packageName === 'agent-tools' || packageName === 'workflow-engine') {
     return 'joy-automation';
   }

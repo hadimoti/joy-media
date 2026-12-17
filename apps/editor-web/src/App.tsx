@@ -659,7 +659,7 @@ import {
 import { HistoryPanel } from './HistoryPanel.js';
 import { WorkflowsPanel } from './WorkflowsPanel.js';
 import { PluginsPanel } from './PluginsPanel.js';
-import { LibraryPanel } from './LibraryPanel.js';
+import { TemplatesPanel } from './TemplatesPanel.js';
 import { buildContentTemplateTransaction } from './content-template-transaction.js';
 import { createEditorPluginHost } from './plugin-host.js';
 import { guardBrowserStorage } from './app-storage-boundary.js';
@@ -3801,6 +3801,7 @@ function EditorWorkspace({
   );
   const resetMasterMeterOverload = useCallback(() => {
     previewStereoMeterTapRef.current?.resetOverload();
+    previewMasterLimiterRef.current?.resetMeter();
   }, []);
   const readAudioTrackAnalyser = useCallback(
     (compositionId: string, trackId: string) =>
@@ -3848,6 +3849,10 @@ function EditorWorkspace({
         previewOutputRef.current,
       );
       previewMasterLimiterRef.current.set(previewLimiterSettingRef.current);
+      previewMasterLimiterRef.current.setMeterReportListener(
+        (report) => previewStereoMeterTapRef.current?.ingestWorkletReport(report),
+        4,
+      );
     }
     if (previewAudioSourceRef.current === null) {
       previewAudioSourceRef.current = audioContext.createMediaElementSource(video);
@@ -15194,7 +15199,7 @@ function EditorWorkspace({
     }
     if (effectivePanelId === 'templates') {
       return withFeatureHub(
-        <LibraryPanel
+        <TemplatesPanel
           storage={context.storage}
           onApplyTemplate={(seeded) => {
             buildContentTemplateTransaction(seeded, {
@@ -15205,7 +15210,6 @@ function EditorWorkspace({
             setRevision((r) => r + 1);
           }}
           showToast={context.showToast}
-          openMotionStudio={(sceneId) => context.openMotionStudio(sceneId)}
         />,
       );
     }
@@ -15236,13 +15240,6 @@ function EditorWorkspace({
     () => setState((current) => ({ ...current, selectedIds: [] })),
     [],
   );
-  const handleOpenMotionStudio = useCallback((_sceneId: string) => undefined, []);
-  const handleCloseMotionStudio = useCallback(() => undefined, []);
-  const handleOpenEffectStudio = useCallback(
-    (_recipeId: string, _objectId?: string) => undefined,
-    [],
-  );
-  const handleCloseEffectStudio = useCallback(() => undefined, []);
   const playbackSnapshot = retainPlaybackSnapshot(
     playbackSnapshotRef.current,
     playbackDiagnostics.current.snapshot(),
@@ -15251,8 +15248,6 @@ function EditorWorkspace({
   const speedCurvesEditable =
     nativeSave?.confirmedRevision !== undefined && folderBoundForTimeline;
   const importProjectFontAction = nativeSave === undefined ? undefined : importTextProjectFont;
-  const motionStudioOpen = false;
-  const effectStudioOpen = false;
   const workflowGraphForPanel = session.graphEnabled ? session.workflowGraph : undefined;
   const artifactsForPanel = session.graphEnabled ? session.artifacts : undefined;
   const editorPanelContextValue = useMemo<EditorPanelContextValue>(
@@ -15355,12 +15350,6 @@ function EditorWorkspace({
       bumpProjectRevision,
       bumpPluginRevision,
       showToast,
-      motionStudioOpen,
-      openMotionStudio: handleOpenMotionStudio,
-      closeMotionStudio: handleCloseMotionStudio,
-      effectStudioOpen,
-      openEffectStudio: handleOpenEffectStudio,
-      closeEffectStudio: handleCloseEffectStudio,
       timelineViewport,
       onTimelineViewportChange: setTimelineViewport,
       timelineTrackFlags,
@@ -15474,12 +15463,6 @@ function EditorWorkspace({
       bumpProjectRevision,
       bumpPluginRevision,
       showToast,
-      motionStudioOpen,
-      handleOpenMotionStudio,
-      handleCloseMotionStudio,
-      effectStudioOpen,
-      handleOpenEffectStudio,
-      handleCloseEffectStudio,
       timelineViewport,
       timelineTrackFlags,
       timelineAutoFit,
@@ -16262,6 +16245,27 @@ function EditorWorkspace({
                 const clipEnds = (rootComp?.tracks ?? []).flatMap((track) =>
                   track.clips.map((clip) => clip.startUs + clip.durationUs),
                 );
+                const owner = monitorMarksOwnerRef.current;
+                const liveMarks = monitorTransportRef.current.marks;
+                const currentMarkedRange =
+                  owner.projectId === projectId &&
+                  owner.session === session &&
+                  owner.rootId === session.timelineProject.rootCompositionId &&
+                  liveMarks.inUs !== undefined &&
+                  liveMarks.outUs !== undefined
+                    ? { startUs: liveMarks.inUs, endUs: liveMarks.outUs }
+                    : undefined;
+                const currentSelectedRanges = (() => {
+                  try {
+                    return selectedRootExportRanges(
+                      session.timelineProject,
+                      session.visualProject,
+                      state.selectedIds,
+                    );
+                  } catch {
+                    return [];
+                  }
+                })();
                 return {
                   projectId: session.visualProject.id,
                   projectTitle: session.visualProject.title,
@@ -16272,6 +16276,10 @@ function EditorWorkspace({
                   sequenceFrameRate: rootComp?.frameRate ?? { num: 30, den: 1 },
                   sequenceDurationUs: Math.max(1_000_000, ...clipEnds),
                   defaultPresetId: exportPreset,
+                  ...(currentMarkedRange === undefined ? {} : { markedRange: currentMarkedRange }),
+                  ...(currentSelectedRanges.length === 0
+                    ? {}
+                    : { selectedRanges: currentSelectedRanges }),
                   playheadTimeUs: Math.max(0, Math.round(state.playheadUs)),
                 };
               })()}
@@ -16290,6 +16298,8 @@ function EditorWorkspace({
               }}
               onCancel={() => setExportDialogOpen(false)}
               onApprove={async (approval) => {
+                setExportVideoFormat(approval.manifest.videoCodec ?? 'h264');
+                setNormalizeExportLoudness(approval.manifest.audioNormalization === 'ebu-r128');
                 setExportMarkedRange(approval.rangeMode === 'in-out');
                 setExportSelectedRanges(approval.rangeMode === 'selected');
                 setExportDialogOpen(false);

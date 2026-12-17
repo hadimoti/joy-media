@@ -6,6 +6,7 @@ import { CloseIcon } from './icons.js';
 import type { AgentPolicyPreferences } from './agent-policy-settings.js';
 import type { DesktopAgentSlot, DesktopStockProviderStatus } from './desktop-client.js';
 import { LocalRuntimesSection } from './LocalRuntimesSection.js';
+import { PersonalProviderAccountPanel } from './PersonalProviderAccountPanel.js';
 import type {
   LocalRuntimeBackendAuthority,
   LocalRuntimeCancelOutcome,
@@ -449,22 +450,22 @@ export function UnifiedSettingsDialog({
 
                 <div className="unified-settings-card" data-testid="reserved-pa-slots">
                   <p className="unified-settings-card-title">Personal AI accounts (reserved)</p>
-                  <div className="unified-settings-pa-grid">
-                    {RESERVED_PA_ACCOUNT_SLOTS.map((slot) => (
-                      <div
-                        key={slot.id}
-                        className="unified-settings-pa-card"
-                        data-pa-gate={slot.gate}
-                        data-pa-status={slot.status}
-                      >
-                        <strong>{slot.label}</strong>
-                        <span className="unified-runtime-reason">{slot.reason}</span>
-                        <button type="button" className="button-secondary button-sm" disabled>
-                          Held ({slot.gate})
-                        </button>
-                      </div>
-                    ))}
-                  </div>
+                  <PersonalProviderAccountPanel
+                    providers={RESERVED_PA_ACCOUNT_SLOTS.map((slot) => ({
+                      providerId: slot.id,
+                      displayName: slot.label,
+                      status: 'hold-disabled' as const,
+                      accounts: [],
+                      oauthDisclosure: 'OAuth disabled while provider eligibility is on HOLD.',
+                      creditDisclosure: 'No personal credit spending authorized.',
+                      reason: slot.reason,
+                    }))}
+                    onConnect={() => {}}
+                    onRefresh={() => {}}
+                    onReconnect={() => {}}
+                    onSwitchAccount={() => {}}
+                    onDisconnect={() => {}}
+                  />
                 </div>
               </div>
             )}

@@ -14,7 +14,33 @@ import type { PreviewLimiterStatus } from './preview-master-limiter.js';
 import './TimelineMasterMeter.css';
 
 const READOUT_THROTTLE_MS = 83; // ~12 Hz numeric readout update (Part 05 §4.3)
+const MIN_ACTIVE_SAMPLE_INTERVAL_MS = 32; // ~30 Hz steady-state meter polling/paint (0A-04 D3D11 overlay parity)
 const METER_SCALE_TICKS = ['0', '-12', '-24', '-36', '-48'] as const;
+
+function quantizeMeterPaintKey(
+  cssWidth: number,
+  cssHeight: number,
+  state: StereoMeterBallisticsState,
+): string {
+  const barPxL = Math.round(dbToNormalizedHeight(state.barDbLeft) * cssHeight);
+  const barPxR = Math.round(dbToNormalizedHeight(state.barDbRight) * cssHeight);
+  const holdPxL = Math.round(dbToNormalizedHeight(state.holdDbLeft) * cssHeight);
+  const holdPxR = Math.round(dbToNormalizedHeight(state.holdDbRight) * cssHeight);
+  return `${cssWidth}x${cssHeight}:${barPxL}:${barPxR}:${holdPxL}:${holdPxR}:${state.latchedOverloadLeft ? 1 : 0}:${state.latchedOverloadRight ? 1 : 0}`;
+}
+
+function updateReadoutTextInPlace(el: HTMLSpanElement, nextText: string): void {
+  const first = el.firstChild;
+  if (first && first.nodeType === 3) {
+    if (first.nodeValue !== nextText) {
+      first.nodeValue = nextText;
+    }
+    return;
+  }
+  if (el.textContent !== nextText) {
+    el.textContent = nextText;
+  }
+}
 
 export type TimelineMasterMeterState = 'live' | 'silent' | 'pending' | 'unavailable' | 'error';
 
@@ -214,6 +240,7 @@ export function TimelineMasterMeter({
   const lastMeterStateRef = useRef<TimelineMasterMeterState | null>(null);
   const lastLatchedRef = useRef<boolean | null>(null);
   const lastNearFullScaleRef = useRef<boolean | null>(null);
+  const lastPaintKeyRef = useRef<string | null>(null);
 
   const syncDomFromBallistics = useCallback((nowMs: number, forceReadout: boolean) => {
     const state = ballisticsRef.current;
@@ -266,8 +293,8 @@ export function TimelineMasterMeter({
         error: limiterStatusRef.current === 'error',
       });
       lastReadoutTimeRef.current = nowMs;
-      if (readoutRef.current && readoutRef.current.textContent !== nextText) {
-        readoutRef.current.textContent = nextText;
+      if (readoutRef.current && lastReadoutTextRef.current !== nextText) {
+        updateReadoutTextInPlace(readoutRef.current, nextText);
       }
       lastReadoutTextRef.current = nextText;
     }
@@ -277,6 +304,7 @@ export function TimelineMasterMeter({
       if (canvasCtxOwnerRef.current !== canvas) {
         canvasCtxOwnerRef.current = canvas;
         canvasCtxRef.current = canvas.getContext('2d');
+        lastPaintKeyRef.current = null;
       }
       const ctx = canvasCtxRef.current;
       if (ctx) {
@@ -286,14 +314,22 @@ export function TimelineMasterMeter({
             height: Math.max(48, canvas.clientHeight || 120),
           };
         }
-        paintStereoMeterCanvas(
-          canvas,
-          ctx,
+        const paintKey = quantizeMeterPaintKey(
           canvasSizeRef.current.width,
           canvasSizeRef.current.height,
           state,
         );
-        paintCountRef.current += 1;
+        if (forceReadout || lastPaintKeyRef.current !== paintKey) {
+          lastPaintKeyRef.current = paintKey;
+          paintStereoMeterCanvas(
+            canvas,
+            ctx,
+            canvasSizeRef.current.width,
+            canvasSizeRef.current.height,
+            state,
+          );
+          paintCountRef.current += 1;
+        }
       }
     }
   }, []);
@@ -311,16 +347,25 @@ export function TimelineMasterMeter({
     rafIdRef.current = null;
     const prev = lastFrameTimeRef.current;
     const dtMs = prev === null ? 0 : Math.max(0, timestamp - prev);
-    lastFrameTimeRef.current = timestamp;
 
+    // During steady active playback, throttle analyser polling & 2D canvas paints to ~30 Hz (32ms)
+    // to eliminate 60 Hz GPU compositor / D3D11 video-overlay contention on 4K displays.
+    if (activeRef.current && prev !== null && dtMs < MIN_ACTIVE_SAMPLE_INTERVAL_MS) {
+      rafIdRef.current = requestAnimationFrame((nextTs) => tickRef.current(nextTs));
+      return;
+    }
+
+    lastFrameTimeRef.current = timestamp;
     const wasAtRest = ballisticsRef.current.atRest;
+    const wasLatched =
+      ballisticsRef.current.latchedOverloadLeft || ballisticsRef.current.latchedOverloadRight;
     const snapshot = readSnapshotRef.current();
     stepStereoMeterBallisticsInPlace(ballisticsRef.current, snapshot, dtMs);
+    const isLatched =
+      ballisticsRef.current.latchedOverloadLeft || ballisticsRef.current.latchedOverloadRight;
+    // Edge-only forced readout: never bypass the 12 Hz throttle while latched or at rest.
     const shouldForceReadout =
-      wasAtRest !== ballisticsRef.current.atRest ||
-      ballisticsRef.current.atRest ||
-      ballisticsRef.current.latchedOverloadLeft ||
-      ballisticsRef.current.latchedOverloadRight;
+      wasAtRest !== ballisticsRef.current.atRest || wasLatched !== isLatched;
     syncDomFromBallistics(timestamp, shouldForceReadout);
 
     if (activeRef.current || !ballisticsRef.current.atRest) {
@@ -392,6 +437,7 @@ export function TimelineMasterMeter({
         width: Math.max(18, Math.round(rect.width || 26)),
         height: Math.max(48, Math.round(rect.height || 120)),
       };
+      lastPaintKeyRef.current = null;
     });
     observer.observe(canvas);
     return () => {
@@ -454,6 +500,7 @@ export function TimelineMasterMeter({
           ref={readoutRef}
           className="timeline-master-meter-readout"
           data-testid="timeline-meter-readout"
+          aria-hidden="true"
         >
           {initialReadout}
         </span>

@@ -1,4 +1,4 @@
-import { useId, useLayoutEffect, useRef } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef } from 'react';
 import {
   updateSceneNodeTransform,
   type SceneDocumentV1,
@@ -43,6 +43,10 @@ function TransformAxisInput({
     }
   }, [formatted, nodeId]);
 
+  const finishRef = useRef<(input: HTMLInputElement, commit: boolean) => void>(() => undefined);
+  const valueRef = useRef(value);
+  valueRef.current = value;
+
   const finish = (input: HTMLInputElement, commit: boolean) => {
     const previous = draftBase.current;
     if (previous === undefined) return;
@@ -52,6 +56,21 @@ function TransformAxisInput({
       commit && Number.isFinite(next) ? onCommit(previous, next) : value,
     );
   };
+  finishRef.current = finish;
+
+  // 3C-05: Native DOM 'change' fires on stepper commits, blur commits, and accessibility/automation commits
+  // (unlike React JSX onChange which listens to 'input'). Committing on native 'change' ensures the 3D scene
+  // transaction is recorded immediately and draftBase clears so Ctrl+Z undoes cleanly without requiring blur.
+  useEffect(() => {
+    const input = inputRef.current;
+    if (input === null) return;
+    const handleNativeChange = () => {
+      draftBase.current ??= valueRef.current;
+      finishRef.current(input, true);
+    };
+    input.addEventListener('change', handleNativeChange);
+    return () => input.removeEventListener('change', handleNativeChange);
+  }, []);
 
   return (
     <input

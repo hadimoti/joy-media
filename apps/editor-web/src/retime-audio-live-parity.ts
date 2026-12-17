@@ -7,13 +7,17 @@
  */
 
 import {
+  AudioPathStereoMeter,
   PART08_RETIME_AUDIO_THRESHOLDS,
   assertSingleRetimeStage,
   constantRateSampleMapper,
+  createStereoMeterBallisticsState,
   evaluateAudioAudibilityMatrix,
   evaluateRetimeSourceBinding,
+  formatSamplePeakReadout,
   produceRetimedPcmForEncoder,
   renderQualifiedRetimePcm,
+  stepStereoMeterBallisticsInPlace,
   verifyQualifiedRetimeParity,
   type QualifiedRetimeAudioMode,
   type RetimeEncoderAdapterKind,
@@ -144,5 +148,98 @@ export function runLiveRetimeAudioParityCheck(options?: {
     alreadyRetimed: encodedPayload.alreadyRetimed,
     bindingApproved: binding.ok,
     mutedSuppressedDecode,
+  });
+}
+
+export interface LiveStereoMeterMatrixReport {
+  readonly ok: boolean;
+  readonly leftOnlyDistinct: boolean;
+  readonly rightOnlyDistinct: boolean;
+  readonly antiPhaseBothLoud: boolean;
+  readonly impulseRetainedAndLatched: boolean;
+  readonly bypassPreservedLatch: boolean;
+  readonly resetClearedLatch: boolean;
+  readonly silenceReadout: string;
+  readonly unavailableReadout: string;
+}
+
+/** Deterministic browser-safe 5D-08 signal-matrix check callable from live Run 4 harnesses. */
+export function verifyLiveStereoMeterMatrix(): LiveStereoMeterMatrixReport {
+  const meter = new AudioPathStereoMeter(128);
+  const silent = new Float32Array(128);
+
+  const leftOnly = new Float32Array(128);
+  leftOnly[8] = 0.5;
+  meter.ingestBlock(leftOnly, silent);
+  const sLeft = meter.drainWindow();
+  const leftOnlyDistinct = sLeft.left.peak > 0.49 && sLeft.right.peak === 0 && sLeft.right.peakDb === -Infinity;
+
+  const rightOnly = new Float32Array(128);
+  rightOnly[16] = 0.75;
+  meter.ingestBlock(silent, rightOnly);
+  const sRight = meter.drainWindow();
+  const rightOnlyDistinct = sRight.right.peak > 0.74 && sRight.left.peak === 0 && sRight.left.peakDb === -Infinity;
+
+  const pos = new Float32Array(128).fill(0.8);
+  const neg = new Float32Array(128).fill(-0.8);
+  meter.ingestBlock(pos, neg);
+  const sAnti = meter.drainWindow();
+  const antiPhaseBothLoud = sAnti.left.peak > 0.79 && sAnti.right.peak > 0.79;
+
+  // Single-sample inter-paint impulse followed by silent block survives and latches L only.
+  const impL = new Float32Array(128);
+  impL[21] = 1.05;
+  meter.ingestBlock(impL, silent, { limiterBypassed: true });
+  meter.ingestBlock(silent, silent, { limiterBypassed: true });
+  const sImp = meter.drainWindow();
+  const impulseRetainedAndLatched =
+    sImp.left.overload &&
+    sImp.latchedOverloadLeft &&
+    !sImp.latchedOverloadRight &&
+    sImp.measurementMethod === 'sample-peak' &&
+    !sImp.claimsLufs &&
+    !sImp.claimsTruePeak;
+
+  meter.onLimiterBypassChanged(false);
+  meter.ingestBlock(silent, silent, { limiterBypassed: false });
+  const sBypass = meter.drainWindow();
+  const bypassPreservedLatch = sBypass.latchedOverloadLeft && !sBypass.limiterBypassed;
+
+  meter.resetOverload();
+  meter.ingestBlock(silent, silent);
+  const sSilent = meter.drainWindow();
+  const resetClearedLatch = !sSilent.latchedOverloadLeft && sSilent.status === 'silent';
+
+  const ballistics = createStereoMeterBallisticsState();
+  stepStereoMeterBallisticsInPlace(ballistics, sSilent, 16);
+  const silenceReadout = formatSamplePeakReadout(
+    Math.max(ballistics.barDbLeft, ballistics.barDbRight),
+    { status: sSilent.status },
+  );
+
+  meter.onProjectClose();
+  const sClosed = meter.drainWindow();
+  const unavailableReadout = formatSamplePeakReadout(-Infinity, { status: sClosed.status });
+
+  const ok =
+    leftOnlyDistinct &&
+    rightOnlyDistinct &&
+    antiPhaseBothLoud &&
+    impulseRetainedAndLatched &&
+    bypassPreservedLatch &&
+    resetClearedLatch &&
+    silenceReadout === '−∞' &&
+    unavailableReadout === '—';
+
+  return Object.freeze({
+    ok,
+    leftOnlyDistinct,
+    rightOnlyDistinct,
+    antiPhaseBothLoud,
+    impulseRetainedAndLatched,
+    bypassPreservedLatch,
+    resetClearedLatch,
+    silenceReadout,
+    unavailableReadout,
   });
 }

@@ -233,12 +233,6 @@ export interface EditorPanelContextValue {
     kind?: 'info' | 'success' | 'error',
     action?: ToastAction,
   ) => void;
-  readonly motionStudioOpen: boolean;
-  readonly openMotionStudio: (sceneId: string) => void;
-  readonly closeMotionStudio: () => void;
-  readonly effectStudioOpen: boolean;
-  readonly openEffectStudio: (recipeId: string, objectId?: string) => void;
-  readonly closeEffectStudio: () => void;
   readonly timelineViewport: TimelineViewport;
   readonly onTimelineViewportChange: (next: TimelineViewport) => void;
   readonly timelineTrackFlags: readonly TimelineTrackView[];

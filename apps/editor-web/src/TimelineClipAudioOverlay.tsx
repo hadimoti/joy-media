@@ -1,4 +1,4 @@
-import { useState, type KeyboardEvent } from 'react';
+import { useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
 import './TimelineClipAudioOverlay.css';
 
 export const MIN_RUBBERBAND_GAIN_DB = -60;
@@ -34,13 +34,24 @@ function clampFadeUs(valueUs: number, clipDurationUs: number, otherFadeUs: numbe
 /** Map gainDb in [-60, +12] to vertical percentage (10% = +12dB, 90% = -60dB). */
 export function gainDbToPercentY(gainDb: number): number {
   const clamped = clampGainDb(gainDb);
-  const ratio = (clamped - MIN_RUBBERBAND_GAIN_DB) / (MAX_RUBBERBAND_GAIN_DB - MIN_RUBBERBAND_GAIN_DB);
+  const ratio =
+    (clamped - MIN_RUBBERBAND_GAIN_DB) / (MAX_RUBBERBAND_GAIN_DB - MIN_RUBBERBAND_GAIN_DB);
   return 90 - ratio * 80;
 }
 
+interface PointerDragState {
+  readonly kind: 'gain' | 'fadeIn' | 'fadeOut';
+  readonly pointerId: number;
+  readonly startClientX: number;
+  readonly startClientY: number;
+  readonly startValue: number;
+  readonly overlayHeightPx: number;
+}
+
 /**
- * Compact hover/focus volume rubberband & fade handles with transient preview,
- * Escape cancel, and single-history-entry commit via authoritative clip audio commands (5B-09).
+ * Compact hover/focus volume rubberband & fade handles with pointer drag & keyboard
+ * transient preview, Escape/pointercancel revert, and single-history-entry commit
+ * via authoritative clip audio commands (5B-09).
  */
 export function TimelineClipAudioOverlay({
   clipId,
@@ -52,7 +63,15 @@ export function TimelineClipAudioOverlay({
   locked = false,
   onCommit,
 }: TimelineClipAudioOverlayProps) {
+  const overlayRef = useRef<HTMLDivElement | null>(null);
+  const dragRef = useRef<PointerDragState | null>(null);
+  const previewRef = useRef<ClipAudioOverlayCommit | undefined>(undefined);
   const [preview, setPreview] = useState<ClipAudioOverlayCommit | undefined>(undefined);
+
+  const setPreviewSynced = (next: ClipAudioOverlayCommit | undefined) => {
+    previewRef.current = next;
+    setPreview(next);
+  };
 
   const activeGainDb = preview?.kind === 'gain' ? preview.value : gainDb;
   const activeFadeInUs = preview?.kind === 'fadeIn' ? preview.value : fadeInUs;
@@ -64,7 +83,8 @@ export function TimelineClipAudioOverlay({
   const fadeStepUs = Math.max(50_000, Math.round(clipDurationUs / 40));
 
   const commitPreview = (next: ClipAudioOverlayCommit | undefined) => {
-    setPreview(undefined);
+    dragRef.current = null;
+    setPreviewSynced(undefined);
     if (next === undefined || locked) return;
     if (next.kind === 'gain' && next.value === gainDb) return;
     if (next.kind === 'fadeIn' && next.value === fadeInUs) return;
@@ -72,23 +92,96 @@ export function TimelineClipAudioOverlay({
     onCommit(next);
   };
 
+  const cancelPreview = () => {
+    dragRef.current = null;
+    setPreviewSynced(undefined);
+  };
+
+  const beginPointerDrag =
+    (kind: 'gain' | 'fadeIn' | 'fadeOut') => (event: PointerEvent<HTMLButtonElement>) => {
+      if (locked || event.button !== 0) return;
+      event.stopPropagation();
+      if (typeof event.currentTarget.setPointerCapture === 'function') {
+        try {
+          event.currentTarget.setPointerCapture(event.pointerId);
+        } catch {
+          // jsdom synthetic events may not have an active pointerId
+        }
+      }
+      const rect = overlayRef.current?.getBoundingClientRect();
+      const overlayHeightPx = rect && rect.height > 0 ? rect.height : 36;
+      const startValue = kind === 'gain' ? gainDb : kind === 'fadeIn' ? fadeInUs : fadeOutUs;
+      dragRef.current = {
+        kind,
+        pointerId: event.pointerId,
+        startClientX: event.clientX,
+        startClientY: event.clientY,
+        startValue,
+        overlayHeightPx,
+      };
+      setPreviewSynced({ clipId, kind, value: startValue });
+    };
+
+  const onPointerMove = (event: PointerEvent<HTMLButtonElement>) => {
+    const drag = dragRef.current;
+    if (drag === null || drag.pointerId !== event.pointerId) return;
+    event.stopPropagation();
+    if (drag.kind === 'gain') {
+      const usableHeight = Math.max(12, drag.overlayHeightPx * 0.8);
+      const deltaY = drag.startClientY - event.clientY;
+      const deltaDb = (deltaY / usableHeight) * (MAX_RUBBERBAND_GAIN_DB - MIN_RUBBERBAND_GAIN_DB);
+      setPreviewSynced({
+        clipId,
+        kind: 'gain',
+        value: clampGainDb(drag.startValue + deltaDb),
+      });
+      return;
+    }
+    const safeWidth = Math.max(1, clipWidthPx);
+    const deltaX =
+      drag.kind === 'fadeIn'
+        ? event.clientX - drag.startClientX
+        : drag.startClientX - event.clientX;
+    const deltaUs = (deltaX / safeWidth) * clipDurationUs;
+    const other = drag.kind === 'fadeIn' ? fadeOutUs : fadeInUs;
+    setPreviewSynced({
+      clipId,
+      kind: drag.kind,
+      value: clampFadeUs(drag.startValue + deltaUs, clipDurationUs, other),
+    });
+  };
+
+  const onPointerUp = (event: PointerEvent<HTMLButtonElement>) => {
+    const drag = dragRef.current;
+    if (drag === null || drag.pointerId !== event.pointerId) return;
+    event.stopPropagation();
+    commitPreview(previewRef.current);
+  };
+
+  const onPointerCancel = (event: PointerEvent<HTMLButtonElement>) => {
+    const drag = dragRef.current;
+    if (drag === null || drag.pointerId !== event.pointerId) return;
+    event.stopPropagation();
+    cancelPreview();
+  };
+
   const onGainKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
     if (locked) return;
     if (event.key === 'Escape') {
       event.preventDefault();
-      setPreview(undefined);
+      cancelPreview();
       return;
     }
     if (event.key === 'Enter') {
       event.preventDefault();
-      commitPreview(preview);
+      commitPreview(previewRef.current);
       return;
     }
     if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
       event.preventDefault();
       const delta = event.key === 'ArrowUp' ? 1 : -1;
       const nextValue = clampGainDb(activeGainDb + delta);
-      setPreview({ clipId, kind: 'gain', value: nextValue });
+      setPreviewSynced({ clipId, kind: 'gain', value: nextValue });
     }
   };
 
@@ -97,12 +190,12 @@ export function TimelineClipAudioOverlay({
       if (locked) return;
       if (event.key === 'Escape') {
         event.preventDefault();
-        setPreview(undefined);
+        cancelPreview();
         return;
       }
       if (event.key === 'Enter') {
         event.preventDefault();
-        commitPreview(preview);
+        commitPreview(previewRef.current);
         return;
       }
       if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
@@ -118,7 +211,7 @@ export function TimelineClipAudioOverlay({
         const current = which === 'fadeIn' ? activeFadeInUs : activeFadeOutUs;
         const other = which === 'fadeIn' ? activeFadeOutUs : activeFadeInUs;
         const nextValue = clampFadeUs(current + dir * fadeStepUs, clipDurationUs, other);
-        setPreview({ clipId, kind: which, value: nextValue });
+        setPreviewSynced({ clipId, kind: which, value: nextValue });
       }
     };
 
@@ -126,6 +219,7 @@ export function TimelineClipAudioOverlay({
 
   return (
     <div
+      ref={overlayRef}
       className={`timeline-clip-audio-overlay${preview !== undefined ? ' is-active' : ''}`}
       data-testid={`clip-audio-overlay-${clipId}`}
       data-gain-db={activeGainDb}
@@ -151,11 +245,17 @@ export function TimelineClipAudioOverlay({
         type="button"
         className="timeline-clip-rubberband-hit"
         aria-label={`Clip ${clipId} volume rubberband ${activeGainDb.toFixed(1)} dB`}
-        title={`Volume ${activeGainDb.toFixed(1)} dB (Arrow Up/Down, Enter commit, Esc cancel)`}
+        title={`Volume ${activeGainDb.toFixed(1)} dB (Drag or Arrow Up/Down, Enter commit, Esc cancel)`}
         disabled={locked}
         style={{ top: `${gainDbToPercentY(activeGainDb)}%` }}
+        onPointerDown={beginPointerDrag('gain')}
+        onPointerMove={onPointerMove}
+        onPointerUp={onPointerUp}
+        onPointerCancel={onPointerCancel}
         onKeyDown={onGainKeyDown}
-        onBlur={() => commitPreview(preview)}
+        onBlur={() => {
+          if (dragRef.current === null) commitPreview(previewRef.current);
+        }}
       >
         <span className="timeline-clip-rubberband-line" aria-hidden="true" />
       </button>
@@ -164,22 +264,34 @@ export function TimelineClipAudioOverlay({
         type="button"
         className="timeline-clip-fade-handle"
         aria-label={`Clip ${clipId} fade in ${(activeFadeInUs / 1_000_000).toFixed(2)}s`}
-        title={`Fade in ${(activeFadeInUs / 1_000_000).toFixed(2)}s (Arrow Left/Right, Enter commit, Esc cancel)`}
+        title={`Fade in ${(activeFadeInUs / 1_000_000).toFixed(2)}s (Drag or Arrow Left/Right, Enter commit, Esc cancel)`}
         disabled={locked}
         style={{ left: `calc(${fadeInPct}% - 2px)` }}
+        onPointerDown={beginPointerDrag('fadeIn')}
+        onPointerMove={onPointerMove}
+        onPointerUp={onPointerUp}
+        onPointerCancel={onPointerCancel}
         onKeyDown={onFadeKeyDown('fadeIn')}
-        onBlur={() => commitPreview(preview)}
+        onBlur={() => {
+          if (dragRef.current === null) commitPreview(previewRef.current);
+        }}
       />
 
       <button
         type="button"
         className="timeline-clip-fade-handle"
         aria-label={`Clip ${clipId} fade out ${(activeFadeOutUs / 1_000_000).toFixed(2)}s`}
-        title={`Fade out ${(activeFadeOutUs / 1_000_000).toFixed(2)}s (Arrow Left/Right, Enter commit, Esc cancel)`}
+        title={`Fade out ${(activeFadeOutUs / 1_000_000).toFixed(2)}s (Drag or Arrow Left/Right, Enter commit, Esc cancel)`}
         disabled={locked}
         style={{ right: `calc(${fadeOutPct}% - 2px)` }}
+        onPointerDown={beginPointerDrag('fadeOut')}
+        onPointerMove={onPointerMove}
+        onPointerUp={onPointerUp}
+        onPointerCancel={onPointerCancel}
         onKeyDown={onFadeKeyDown('fadeOut')}
-        onBlur={() => commitPreview(preview)}
+        onBlur={() => {
+          if (dragRef.current === null) commitPreview(previewRef.current);
+        }}
       />
 
       {preview !== undefined && (

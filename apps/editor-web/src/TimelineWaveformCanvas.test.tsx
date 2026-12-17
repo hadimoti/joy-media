@@ -124,6 +124,7 @@ describe('5B-05 / 5B-06: Continuous bounded-DPR waveform canvas & embedded linke
     const canvas = canvases[0] as HTMLCanvasElement;
     expect(canvas.dataset.waveformCompactRibbon).toBe('true');
     expect(canvas.dataset.waveformSourceIdentity).toBe('clip-v1:asset-a:gen-2');
+    expect(canvas.dataset.waveformTileWidthPx).toBe('600');
     expect(canvas.style.height).toBe(`${EMBEDDED_LINKED_AUDIO_RIBBON_HEIGHT_PX}px`);
   });
 });

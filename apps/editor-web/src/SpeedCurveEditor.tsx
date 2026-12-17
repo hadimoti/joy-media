@@ -367,7 +367,12 @@ export function SpeedCurveEditor({
   const canAdd = !disabled && points.length < MAX_SPEED_CURVE_POINTS;
 
   return (
-    <section className="speed-curve-editor" aria-label="Speed curve">
+    <section
+      className="speed-curve-editor"
+      aria-label="Speed curve"
+      data-speed-curve-preset={shown.curve.presetId ?? 'custom'}
+      data-speed-curve-points={shown.curve.points.length}
+    >
       <CompactField label="Preset" controlId={fieldId + '-preset'}>
         <select
           id={fieldId + '-preset'}

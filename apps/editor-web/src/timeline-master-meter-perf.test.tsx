@@ -1,6 +1,9 @@
 // @vitest-environment jsdom
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { measureStereoBlock, type StereoMeterSnapshot } from '@joy-media/audio-core';
 import { TimelineMasterMeter, type TimelineMasterMeterHandle } from './TimelineMasterMeter.js';
@@ -17,7 +20,7 @@ function makeSnapshot(peakDb: number, overload = false): StereoMeterSnapshot {
 let root: Root | undefined;
 let container: HTMLDivElement | undefined;
 
-describe('TimelineMasterMeter zero-reflow rAF performance contract (0A-04)', () => {
+describe('TimelineMasterMeter zero-reflow & zero-AX-churn rAF performance contract (0A-04)', () => {
   afterEach(() => {
     if (root) {
       act(() => {
@@ -31,7 +34,7 @@ describe('TimelineMasterMeter zero-reflow rAF performance contract (0A-04)', () 
     vi.unstubAllGlobals();
   });
 
-  it('performs zero clientWidth/clientHeight layout reads, zero getContext calls, and zero redundant DOM attribute writes during steady-state playback rAF frames', () => {
+  it('eliminates 60 Hz reflows, redundant canvas repaints, UIA AX-tree readout churn, and post-latch throttle bypass', () => {
     const rafQueue: Array<(ts: number) => void> = [];
     let rafSeq = 1;
     const cancelSpy = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {});
@@ -78,6 +81,7 @@ describe('TimelineMasterMeter zero-reflow rAF performance contract (0A-04)', () 
       .mockImplementation((() => fakeCtx) as unknown as typeof HTMLCanvasElement.prototype.getContext);
 
     let currentSnapshot = makeSnapshot(-18, false);
+    const readSnapshotSpy = vi.fn(() => currentSnapshot);
     const handleRef = React.createRef<TimelineMasterMeterHandle>();
 
     container = document.createElement('div');
@@ -87,7 +91,7 @@ describe('TimelineMasterMeter zero-reflow rAF performance contract (0A-04)', () 
     act(() => {
       root?.render(
         <TimelineMasterMeter
-          readSnapshot={() => currentSnapshot}
+          readSnapshot={readSnapshotSpy}
           active
           onResetOverload={() => {}}
           onToggleMixer={() => {}}
@@ -102,10 +106,21 @@ describe('TimelineMasterMeter zero-reflow rAF performance contract (0A-04)', () 
     const resetBtn = container.querySelector(
       '[data-testid="timeline-meter-reset"]',
     ) as HTMLButtonElement;
+    const readout = container.querySelector(
+      '[data-testid="timeline-meter-readout"]',
+    ) as HTMLSpanElement;
     const rail = container.querySelector('[data-testid="timeline-master-meter"]') as HTMLElement;
     expect(canvas).not.toBeNull();
     expect(resetBtn).not.toBeNull();
+    expect(readout).not.toBeNull();
     expect(rail).not.toBeNull();
+
+    // Readout span is aria-hidden so 12 Hz numeric updates never trigger Windows UIA AX-tree churn
+    // while parent Reset button keeps its stable accessible label.
+    expect(readout.getAttribute('aria-hidden')).toBe('true');
+    expect(resetBtn.getAttribute('aria-label')).toContain('Reset master sample peak overload latch');
+    const originalTextNode = readout.firstChild;
+    expect(originalTextNode?.nodeType).toBe(3);
 
     // Spy on layout reads and attribute mutations AFTER initial mount/first paint.
     let layoutReadCount = 0;
@@ -127,8 +142,10 @@ describe('TimelineMasterMeter zero-reflow rAF performance contract (0A-04)', () 
     const resetSetAttrSpy = vi.spyOn(resetBtn, 'setAttribute');
     const railSetAttrSpy = vi.spyOn(rail, 'setAttribute');
     const getContextCallsBeforeLoop = getContextSpy.mock.calls.length;
+    const sampleCallsBeforeLoop = readSnapshotSpy.mock.calls.length;
+    const paintsBeforeLoop = handleRef.current?.getDiagnostics().paintCount ?? 0;
 
-    // Run 30 steady-state playback frames at 60 Hz (500 ms).
+    // Run 30 steady-state playback frames at 60 Hz (500 ms) at a constant -18 dBFS level.
     act(() => {
       for (let frame = 1; frame <= 30; frame += 1) {
         const next = rafQueue.shift();
@@ -142,18 +159,30 @@ describe('TimelineMasterMeter zero-reflow rAF performance contract (0A-04)', () 
     expect(getContextSpy.mock.calls.length).toBe(getContextCallsBeforeLoop);
     expect(resetSetAttrSpy).not.toHaveBeenCalled();
     expect(railSetAttrSpy).not.toHaveBeenCalled();
-    expect(handleRef.current?.getDiagnostics().paintCount).toBeGreaterThanOrEqual(30);
+    // 30 Hz throttle cuts 60 Hz polling roughly in half (<= 16 calls over 500ms).
+    expect(readSnapshotSpy.mock.calls.length - sampleCallsBeforeLoop).toBeLessThanOrEqual(16);
+    // Quantized pixel-dirty skip avoids redundant 2D canvas paints when bar geometry is steady.
+    const steadyPaints = (handleRef.current?.getDiagnostics().paintCount ?? 0) - paintsBeforeLoop;
+    expect(steadyPaints).toBeLessThanOrEqual(2);
 
-    // State transition (overload spike) MUST immediately update aria-pressed & data-latched.
+    // Overload spike updates aria-pressed & data-latched immediately AND mutates Text.nodeValue in place.
     currentSnapshot = makeSnapshot(0, true);
     act(() => {
       const next = rafQueue.shift();
-      next?.(31 * 16.666);
+      next?.(32 * 16.666);
     });
     expect(resetBtn.dataset.latched).toBe('true');
     expect(resetBtn.getAttribute('aria-pressed')).toBe('true');
     expect(resetBtn.dataset.nearFullScale).toBe('true');
     expect(resetSetAttrSpy).toHaveBeenCalledTimes(1);
+    expect(readout.firstChild).toBe(originalTextNode);
+    expect(readout.textContent).toBe('+0.4');
+
+    // Verify CSS containment rules isolate meter updates from parent Timeline layout.
+    const cssPath = join(dirname(fileURLToPath(import.meta.url)), 'TimelineMasterMeter.css');
+    const css = readFileSync(cssPath, 'utf8');
+    expect(css).toMatch(/\.timeline-master-meter-rail[\s\S]*?contain:\s*layout style paint/);
+    expect(css).toMatch(/\.timeline-master-meter-reset[\s\S]*?contain:\s*strict/);
 
     // Unmount cleans up both ResizeObserver and active rAF cleanly.
     act(() => {
