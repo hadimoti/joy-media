@@ -2,7 +2,7 @@ import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Request } from '@playwright/test';
 
 // Runtime checks for the landing site preview (PLAN-v4 7e, runtime part; 7d; P6 acceptance).
-const PAGES = ['/', '/download', '/providers', '/privacy', '/source'];
+const PAGES = ['/', '/fa', '/download', '/providers', '/privacy', '/source'];
 
 /** Paths the v1.0.x clients call (PLAN-v4 7d). Each must return 404 from 404.html. */
 const CLIENT_API_PATHS = ['/api/v1/auth/session', '/api/health', '/api/v1/billing/invoices'];
@@ -86,14 +86,19 @@ test.describe('landing site preview', () => {
     expect(cells.every((state) => state === expected)).toBe(true);
   });
 
-  test('the page does not overflow horizontally at phone width', async ({ page }) => {
-    await page.setViewportSize({ width: 375, height: 812 });
-    for (const path of PAGES) {
-      await page.goto(path);
-      const overflow = await page.evaluate(
-        () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
-      );
-      expect(overflow, path).toBeLessThanOrEqual(0);
+  test('the page does not overflow horizontally at desktop or phone width', async ({ page }) => {
+    for (const viewport of [
+      { width: 1280, height: 800 },
+      { width: 375, height: 812 },
+    ]) {
+      await page.setViewportSize(viewport);
+      for (const path of PAGES) {
+        await page.goto(path);
+        const overflow = await page.evaluate(
+          () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+        );
+        expect(overflow, `${path} (${viewport.width}px)`).toBeLessThanOrEqual(0);
+      }
     }
   });
 });

@@ -2,6 +2,7 @@
 // writes the map to dist/, and the tests read the same map. The site has no scripts, forms, cookies,
 // analytics, /api calls or payment links (PLAN-v4 section 7a).
 
+import { createHash } from 'node:crypto';
 import {
   PLACEHOLDER_HASH,
   REPOSITORY_URL,
@@ -67,6 +68,7 @@ function layout({
   lang = 'en',
   dir = 'ltr',
   description = 'JOY Media v1.2.0 is a free, local-first video editor, headless CLI, and agentic MCP studio for Windows, macOS, and Linux CLI. Native Persian RTL, 36 local ACP coding harnesses, Point-to-Agent, and 4K UHD export.',
+  cssFile = CSS_FILE,
 }) {
   const navItems = lang === 'fa' ? NAV_FA : NAV;
   const nav = navItems
@@ -92,7 +94,7 @@ function layout({
   <title>${esc(docTitle)}</title>
   <meta name="description" content="${esc(description)}">
   <link rel="icon" type="image/png" href="/img/joy-media-mark.png">
-  <link rel="stylesheet" href="/site.css">
+  <link rel="stylesheet" href="/${cssFile}">
 </head>
 <body>
   <a class="skip-link" href="#main">${lang === 'fa' ? 'پرش به محتوا' : 'Skip to content'}</a>
@@ -543,8 +545,32 @@ html[dir="rtl"] .eyebrow {
 a { color: var(--link); text-underline-offset: 3px; transition: color 140ms ease; }
 a:hover { color: var(--accent-hover); }
 a:focus-visible, .button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
-.skip-link { position: absolute; left: -9999px; }
-.skip-link:focus { left: 16px; top: 16px; background: var(--panel); padding: 8px 12px; border-radius: var(--radius-sm); }
+.skip-link {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+.skip-link:focus {
+  position: fixed;
+  inset-inline-start: 16px;
+  top: 16px;
+  z-index: 100;
+  width: auto;
+  height: auto;
+  margin: 0;
+  overflow: visible;
+  clip-path: none;
+  background: var(--panel);
+  border: 1px solid var(--accent);
+  padding: 8px 14px;
+  border-radius: var(--radius-sm);
+}
 
 .site-header, main, .site-footer { max-width: 1140px; margin: 0 auto; padding-inline: 24px; }
 .site-header {
@@ -765,6 +791,10 @@ pre code { background: none; border: 0; padding: 0; }
 }
 `;
 
+const CSS_TEXT = CSS.replace(/\r\n/g, '\n');
+const CSS_HASH = createHash('sha256').update(CSS_TEXT).digest('hex').slice(0, 8);
+const CSS_FILE = `site.${CSS_HASH}.css`;
+
 /**
  * @param {{ tag: string, commit: string, sums?: Map<string, string> | null, sumsSha256?: string | null }} options
  * @returns {Record<string, string>} output path to contents
@@ -798,12 +828,16 @@ export function renderSite({ tag, commit, sums = null, sumsSha256 = null }) {
     'privacy.html': layout({ title: 'Privacy', active: '/privacy', body: PRIVACY_BODY }),
     'source.html': layout({ title: 'Source and licence', active: '/source', body: SOURCE_BODY }),
     '404.html': layout({ title: 'Page not found', body: NOT_FOUND_BODY }),
-    'site.css': CSS,
+    [CSS_FILE]: CSS_TEXT,
+    'site.css': CSS_TEXT,
     _headers: [
       '/*',
       "  Content-Security-Policy: default-src 'self'; script-src 'none'; style-src 'self'; img-src 'self'; media-src 'self'; font-src 'self'; connect-src 'none'; object-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'",
       '  X-Content-Type-Options: nosniff',
       '  Referrer-Policy: strict-origin-when-cross-origin',
+      '',
+      '/site.*.css',
+      '  Cache-Control: public, max-age=31536000, immutable',
       '',
     ].join('\n'),
     'build.txt': [

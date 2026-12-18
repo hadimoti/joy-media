@@ -233,7 +233,8 @@ test.describe('WP-29 R5 batch C — captions', () => {
         () =>
           page.evaluate(() =>
             Object.values(localStorage).some(
-              (value) => value.includes('documentRevisionId') && /:document=[3-9]\d*/.test(value),
+              (value) =>
+                value.includes('documentRevisionId') && /:document=(?:[3-9]|\d{2,})/.test(value),
             ),
           ),
         { timeout: 10_000 },

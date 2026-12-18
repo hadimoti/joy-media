@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import {
   existsSync,
@@ -24,6 +24,28 @@ import {
   withProjectFolderOperation,
   type ProjectFolderBinding,
 } from './project-folder-store.js';
+
+async function waitForGuardRelease(root: string, timeoutMs = 5000): Promise<void> {
+  if (process.platform !== 'linux') {
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    return;
+  }
+  const anchor = join(root, 'assets', '.anchor.sqlite');
+  const deadline = Date.now() + timeoutMs;
+  while (true) {
+    const probe = spawnSync('flock', ['-n', '-x', anchor, 'true'], {
+      stdio: 'ignore',
+      timeout: 2000,
+    });
+    if (probe.status === 0) return;
+    if (Date.now() >= deadline) {
+      throw new Error(
+        `Timed out after ${timeoutMs}ms waiting for killed child flock guard to exit on ${anchor} (status=${String(probe.status)}, error=${probe.error?.message ?? 'none'})`,
+      );
+    }
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+}
 
 async function killAfterReady(script: string, args: string[]): Promise<void> {
   const child = spawn(process.execPath, ['-e', script, ...args], {
@@ -136,14 +158,14 @@ it('resumes an owner-marked folder after the creator exits without closing SQLit
     ]);
     const binding = JSON.parse(readFileSync(bindingPath, 'utf8')) as ProjectFolderBinding;
     const root = join(parent, projectFolderName('Crash', 'project'));
-    await new Promise((resolve) => setTimeout(resolve, 500));
+    await waitForGuardRelease(root);
     const resumed = await resumeProjectFolder(root, 'project', creation, binding);
     expect(resumed.ok, resumed.ok ? '' : resumed.message).toBe(true);
     if (resumed.ok) await resumed.value.close();
   } finally {
     rmSync(parent, { recursive: true, force: true });
   }
-});
+}, 30_000);
 
 it('recovers a committed folder write after a hard exit without replacing its binding', async () => {
   const parent = mkdtempSync(join(tmpdir(), 'joy-migration-crash-write-'));
@@ -189,7 +211,7 @@ it('recovers a committed folder write after a hard exit without replacing its bi
     const root = join(parent, projectFolderName('Crash', 'project'));
     expect(existsSync(join(root, 'project.sqlite-wal'))).toBe(true);
     expect(statSync(join(root, 'project.sqlite-wal')).size).toBeGreaterThan(0);
-    await new Promise((resolve) => setTimeout(resolve, 500));
+    await waitForGuardRelease(root);
     const wrong = await resumeProjectFolder(
       root,
       'project',
@@ -211,7 +233,7 @@ it('recovers a committed folder write after a hard exit without replacing its bi
   } finally {
     rmSync(parent, { recursive: true, force: true });
   }
-});
+}, 30_000);
 
 it('binds an unrecorded published skeleton only when its staged owner matches', async () => {
   const parent = mkdtempSync(join(tmpdir(), 'joy-migration-unbound-'));

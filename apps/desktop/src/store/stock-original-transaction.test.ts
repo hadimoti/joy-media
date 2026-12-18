@@ -71,6 +71,25 @@ commitWithStockOriginals(opened.value,heads,{expectedRevision:'head',bundle:{vis
 db.close();await opened.value.close();
 `;
 
+async function waitForGuardRelease(root: string, timeoutMs = 5000): Promise<void> {
+  if (process.platform !== 'linux') return;
+  const anchor = join(root, 'assets', '.anchor.sqlite');
+  const deadline = Date.now() + timeoutMs;
+  while (true) {
+    const probe = spawnSync('flock', ['-n', '-x', anchor, 'true'], {
+      stdio: 'ignore',
+      timeout: 2000,
+    });
+    if (probe.status === 0) return;
+    if (Date.now() >= deadline) {
+      throw new Error(
+        `Timed out after ${timeoutMs}ms waiting for crashed child flock guard to exit on ${anchor} (status=${String(probe.status)}, error=${probe.error?.message ?? 'none'})`,
+      );
+    }
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+}
+
 it.each(['copy', 'link', 'before-commit'])(
   'recovers after process exit at %s without replacing an original',
   async (mode) => {
@@ -146,6 +165,10 @@ it.each(['copy', 'link', 'before-commit'])(
       expect(rows()).toEqual([]);
       const crash = run(mode);
       expect(crash.status, crash.stderr).toBe(87);
+      // After an abrupt child process.exit(87), its orphaned Linux flock/sh helper may take
+      // a brief scheduling tick to observe stdin EOF and release the OS flock on .anchor.sqlite.
+      // Probing flock directly touches zero SQLite/WAL/recovery state.
+      await waitForGuardRelease(root);
       expect(rows()).toEqual([]);
       if (mode === 'copy') {
         expect(existsSync(original)).toBe(false);
