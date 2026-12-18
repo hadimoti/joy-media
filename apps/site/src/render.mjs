@@ -13,20 +13,31 @@ import {
 /** Links in the page header. Everything else is in the footer. */
 export const NAV = [
   ['/download', 'Download'],
+  ['/providers', 'AI & ACP'],
+  ['/fa', 'فارسی'],
   [REPOSITORY_URL, 'GitHub'],
+];
+
+const NAV_FA = [
+  ['/download', 'دانلود'],
+  ['/providers', 'هوش مصنوعی و ACP'],
+  ['/', 'English'],
+  [REPOSITORY_URL, 'گیت‌هاب'],
 ];
 
 /** Links in the footer. */
 const FOOTER_NAV = [
-  ['/providers', 'Providers'],
+  ['/providers', 'AI & ACP Harnesses'],
   ['/privacy', 'Privacy'],
   ['/source', 'Source and licence'],
-  [`${REPOSITORY_URL}/releases`, 'Older releases'],
+  ['/fa', 'نسخه فارسی'],
+  [`${REPOSITORY_URL}/releases`, 'All releases'],
 ];
 
 /** Clean path to output file. */
 export const PAGE_FILES = {
   '/': 'index.html',
+  '/fa': 'fa.html',
   '/download': 'download.html',
   '/providers': 'providers.html',
   '/privacy': 'privacy.html',
@@ -46,47 +57,63 @@ function esc(value) {
 }
 
 /**
- * @param {{ title: string, active?: string, body: string, wide?: boolean }} options
+ * @param {{ title: string, active?: string, body: string, lang?: 'en' | 'fa', dir?: 'ltr' | 'rtl', description?: string }} options
  * @returns {string} a complete HTML document
  */
-function layout({ title, active, body, wide = false }) {
-  const nav = NAV.map(
-    ([href, label]) =>
-      `        <li><a href="${href}"${href === active ? ' aria-current="page"' : ''}>${esc(label)}</a></li>`,
-  ).join('\n');
+function layout({
+  title,
+  active,
+  body,
+  lang = 'en',
+  dir = 'ltr',
+  description = 'JOY Media v1.2.0 is a free, local-first video editor, headless CLI, and agentic MCP studio for Windows, macOS, and Linux CLI. Native Persian RTL, 36 local ACP coding harnesses, Point-to-Agent, and 4K UHD export.',
+}) {
+  const navItems = lang === 'fa' ? NAV_FA : NAV;
+  const nav = navItems
+    .map(
+      ([href, label]) =>
+        `        <li><a href="${href}"${href === active ? ' aria-current="page"' : ''}>${esc(label)}</a></li>`,
+    )
+    .join('\n');
   const footerNav = FOOTER_NAV.map(
     ([href, label]) => `        <li><a href="${href}">${esc(label)}</a></li>`,
   ).join('\n');
+  const docTitle =
+    lang === 'fa'
+      ? 'JOY Media | استودیو ویدیو محلی و آزاد با پشتیبانی بومی فارسی'
+      : title === 'Home'
+        ? 'JOY Media — Local-First Video Editor & Agentic Studio'
+        : `${title} | JOY Media`;
   return `<!doctype html>
-<html lang="en">
+<html lang="${lang}" dir="${dir}">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>${esc(title === 'Home' ? 'JOY Media: a free video editor for Windows' : `${title} | JOY Media`)}</title>
-  <meta name="description" content="JOY Media is a free, open-source video editor for Windows. No account, no upload: your media stays on your PC.">
+  <title>${esc(docTitle)}</title>
+  <meta name="description" content="${esc(description)}">
   <link rel="icon" type="image/png" href="/img/joy-media-mark.png">
   <link rel="stylesheet" href="/site.css">
 </head>
 <body>
-  <a class="skip-link" href="#main">Skip to content</a>
+  <a class="skip-link" href="#main">${lang === 'fa' ? 'پرش به محتوا' : 'Skip to content'}</a>
   <header class="site-header">
-    <a class="brand" href="/"><img src="/img/joy-media-mark.png" alt="" aria-hidden="true" width="32" height="32">JOY Media</a>
-    <nav aria-label="Main">
+    <a class="brand" href="${lang === 'fa' ? '/fa' : '/'}"><img src="/img/joy-media-mark.png" alt="" aria-hidden="true" width="32" height="32"><span>JOY Media</span><span class="brand-badge">v1.2.0</span></a>
+    <nav aria-label="${lang === 'fa' ? 'منوی اصلی' : 'Main'}">
       <ul>
 ${nav}
       </ul>
     </nav>
   </header>
-  <main id="main"${wide ? ' class="wide"' : ''}>
+  <main id="main">
 ${body}
   </main>
   <footer class="site-footer">
-    <nav aria-label="Footer">
+    <nav aria-label="${lang === 'fa' ? 'پاورقی' : 'Footer'}">
       <ul>
 ${footerNav}
       </ul>
     </nav>
-    <p>JOY Media is free and open-source software under the <a href="${REPOSITORY_URL}/blob/main/LICENSE">MIT License</a>.</p>
+    <p>JOY Media is free and open-source software under the <a href="${REPOSITORY_URL}/blob/main/LICENSE">MIT License</a>. Showcase film music: Sascha Ende, ende.app (CC BY 4.0).</p>
   </footer>
 </body>
 </html>
@@ -116,61 +143,71 @@ function downloadBody(tag, sums) {
     ? ''
     : `
       <p class="notice" role="status">Checksums for ${tag} are not published yet. The hash cells are placeholders and must not be trusted.</p>`;
-  return `    <h1>Download JOY Media</h1>
-    <p class="lead">Version <strong>${tag}</strong> for Windows x64. Free, with no account.</p>${note}
+  return `    <section class="page-head">
+      <p class="eyebrow">Release ${tag}</p>
+      <h1>Download JOY Media</h1>
+      <p class="lead">Version <strong>${tag}</strong> for Windows x64 — free, MIT open source, with zero cloud upload and zero telemetry.</p>${note}
+    </section>
+
     <div class="cards">
       <section class="card card-primary" aria-labelledby="installer">
-        <h2 id="installer">Installer <span class="tag">recommended</span></h2>
-        <p>Installs JOY Media for your Windows user, adds Desktop and Start Menu shortcuts and puts the <code>joy</code> command on your PATH. Your projects and settings stay when you uninstall.</p>
+        <h2 id="installer">Windows Installer <span class="tag">recommended</span></h2>
+        <p>Installs JOY Media for your Windows user, adds Desktop and Start Menu shortcuts, and puts <code>joy</code> &amp; <code>joy-media</code> on your PATH. Your projects and vault keys stay intact on upgrade or uninstall.</p>
         <p><a class="button" href="${downloadUrl(tag, installer)}">Download ${esc(installer)}</a></p>
-        <p class="small">About 200 MB.</p>
+        <p class="small">Windows 10 / 11 x64 · Includes Electron desktop studio, CLI, and 9-tool stdio MCP server.</p>
       </section>
       <section class="card" aria-labelledby="portable">
-        <h2 id="portable">Portable zip</h2>
-        <p>No install. Unzip it anywhere and run <code>joy-media.exe</code>.</p>
+        <h2 id="portable">Portable ZIP</h2>
+        <p>Zero install footprint. Extract anywhere and launch <code>joy-media.exe</code> directly from the folder.</p>
         <p><a class="button button-quiet" href="${downloadUrl(tag, zip)}">Download ${esc(zip)}</a></p>
-        <p class="small">About 200 MB.</p>
+        <p class="small">Ideal for USB drives, isolated lab machines, or side-by-side testing.</p>
       </section>
     </div>
 
     <section class="callout" aria-labelledby="signing">
-      <h2 id="signing">These files are not code-signed</h2>
-      <p>Windows SmartScreen will warn you when you run them, because the files are not signed. Check your download first. Open PowerShell in the folder that holds it and run:</p>
+      <h2 id="signing">Verify your SHA-256 before launching</h2>
+      <p>The Windows binaries are not code-signed yet, so Windows SmartScreen may prompt before first launch. Verify your download in PowerShell first:</p>
       <pre><code>Get-FileHash .\\${installer} -Algorithm SHA256</code></pre>
-      <p>Continue only if the result matches the SHA-256 value for that file in the table below.</p>
+      <p>Continue only if the hash matches the exact SHA-256 entry for that file in the table below.</p>
     </section>
 
-    <h2>All files and their SHA-256</h2>
-    <table>
-      <caption>Files in ${tag}</caption>
-      <thead>
-        <tr><th scope="col">File</th><th scope="col">SHA-256</th><th scope="col">Link</th></tr>
-      </thead>
-      <tbody>
+    <section class="section-block" aria-labelledby="checksums">
+      <h2 id="checksums">All ${tag} release files &amp; SHA-256 checksums</h2>
+      <table>
+        <caption>Verified payload files in ${tag}</caption>
+        <thead>
+          <tr><th scope="col">File</th><th scope="col">SHA-256</th><th scope="col">Link</th></tr>
+        </thead>
+        <tbody>
 ${rows}
-      </tbody>
-    </table>
+        </tbody>
+      </table>
+    </section>
 
-    <h2>Good to know</h2>
-    <ul>
-      <li>JOY Media does not update itself. Return to this page for newer versions.</li>
-      <li>The installer, the zip and <code>joy-media.exe</code> are the app. <code>joy-worker.exe</code>, the bundle and the manifest are for the command line and for checking the release.</li>
-      <li>Earlier versions are on the <a href="${REPOSITORY_URL}/releases">GitHub releases page</a>.</li>
-    </ul>`;
+    <section class="section-block" aria-labelledby="platforms">
+      <h2 id="platforms">Platform support &amp; notes</h2>
+      <ul>
+        <li><strong>Desktop apps:</strong> Windows x64 (pre-built installer &amp; portable ZIP) and macOS (build from source).</li>
+        <li><strong>Linux CLI:</strong> Headless project automation, rendering, and <code>joy-media mcp</code> server from source.</li>
+        <li><strong>Offline by default:</strong> JOY Media does not auto-update or phone home. Return here or to the <a href="${REPOSITORY_URL}/releases">GitHub releases page</a> for updates.</li>
+        <li>The installer, ZIP, and <code>joy-media.exe</code> are the desktop app. <code>joy-worker.exe</code>, the bundle, and manifest power headless CLI rendering and release verification.</li>
+      </ul>
+    </section>`;
 }
 
 const PROVIDERS = [
-  ['OpenAI', 'API key', 'International'],
-  ['Claude (Anthropic)', 'API key', 'International'],
-  ['Google Gemini', 'API key', 'International'],
-  ['Grok (xAI)', 'API key or sign-in', 'International'],
-  ['MiniMax', 'API key', 'International, China'],
-  ['Kimi (Moonshot AI)', 'API key or sign-in', 'International, China'],
-  ['OpenRouter', 'API key', 'International'],
-  ['ChatGPT (preview)', 'Sign-in only', 'International'],
+  ['Claude Code (ACP)', 'Local CLI harness via stdio ACP', '36-harness local runner'],
+  ['Codex CLI (ACP)', 'Local CLI harness via stdio ACP', '36-harness local runner'],
+  ['Grok Build / xAI', 'Local CLI (ACP) · API key or sign-in', 'International'],
+  ['Qwen Code (ACP)', 'Local CLI harness (Qwen4-Max)', 'International, China'],
+  ['Kimi (Moonshot AI)', 'Local CLI (ACP) · API key or sign-in', 'International, China'],
+  ['MiniMax mcode (ACP)', 'Local CLI harness · API key', 'International, China'],
+  ['OpenCode / ZCode / DeepSeek / Kilo / Cursor / Gemini / Antigravity', 'Local CLI harnesses via stdio ACP', '36 harnesses total'],
+  ['OpenAI / Anthropic / Google Gemini / OpenRouter', 'Direct API key (encrypted locally)', 'International'],
+  ['Runway & Kling (Personal AI Media)', 'Chrome OAuth 2.1 + PKCE (local vault)', 'Spend-gated on approval'],
+  ['Local Ollama / OpenAI-compatible', 'Localhost endpoint (no key required)', '100% offline'],
 ];
 
-/** @returns {string} the provider table rows, shared by the test and the page */
 function providerRows() {
   return PROVIDERS.map(
     ([name, sign, regions]) =>
@@ -181,207 +218,458 @@ function providerRows() {
 /** @param {string} tag */
 function homeBody(tag) {
   return `    <section class="hero">
-      <h1>A free video editor for Windows that stays on your PC.</h1>
-      <p class="lead">No account. No upload. Open source.</p>
+      <p class="eyebrow">Open-Source MIT · Release ${tag}</p>
+      <h1>The local-first video editor built for creators &amp; coding agents.</h1>
+      <p class="lead">Transactional SQLite NLE, native Persian RTL typography, Point-to-Agent spatial context, and 36 local ACP coding harnesses — with zero cloud upload.</p>
       <p class="actions">
         <a class="button" href="/download">Download for Windows (${tag})</a>
         <a class="button button-quiet" href="${REPOSITORY_URL}">View source on GitHub</a>
+        <a class="button button-quiet" href="/fa">نسخه فارسی</a>
       </p>
-      <p class="small">Windows x64. Free under the MIT License.</p>
-      <img class="shot shot-hero" src="/img/hero.webp" width="2000" height="1082" alt="JOY Media v1.1.4 editor: Create media panel, 16:9 Program Monitor with a logo reveal, Inspector transform controls, Joy Code sidebar, and multi-track Timeline.">
-    </section>
+      <p class="small">Windows x64 installer &amp; portable ZIP · macOS desktop &amp; Linux CLI from source · MIT License</p>
 
-    <section class="feature feature-split feature-split-left" aria-labelledby="media">
-      <img class="shot" src="/img/media.webp" width="828" height="1092" alt="The Create Media panel with video clips, images, and audio tracks as crisp thumbnails.">
-      <div class="feature-text">
-        <h2 id="media">Your photos and clips, ready to use</h2>
-        <p>Import video, photos and audio, see them as large thumbnails, and add any of them to the timeline with one click. Your files stay on your PC.</p>
+      <div class="media-stage">
+        <video class="showcase-video" controls playsinline muted loop preload="metadata" poster="/img/video-poster.webp" width="1920" height="1080">
+          <source src="/video/joy-media-v120-showcase.webm" type="video/webm">
+        </video>
+        <p class="media-caption">JOY Media ${tag} launch film — edited, staged, and verified locally. Watch with sound for the full tour.</p>
       </div>
     </section>
 
-    <section class="feature" aria-labelledby="timeline">
-      <div class="feature-text">
-        <h2 id="timeline">Cut on a real timeline</h2>
-        <p>Stack clips on video and audio tracks. Trim, split and zoom along a ruler you can read, and see your whole edit at a glance.</p>
-      </div>
-      <img class="shot" src="/img/timeline.webp" width="1600" height="336" alt="The v1.1.4 timeline with multi-track video filmstrips, audio waveform, playhead ruler, and editing toolbar.">
+    <section class="pill-strip" aria-label="v1.2.0 highlights">
+      <div class="stat-card"><strong>36 Harnesses</strong><span>Local ACP coding agents auto-wired to Live-Editor MCP</span></div>
+      <div class="stat-card"><strong>4K UHD &amp; ProRes</strong><span>Parallel Chromium pool + ProRes 4444 alpha baking</span></div>
+      <div class="stat-card"><strong>Native EN / FA RTL</strong><span>First-class Persian typography, Vazirmatn &amp; RTL captions</span></div>
+      <div class="stat-card"><strong>100% Local Vault</strong><span>SQLite WAL <code>.joyproj</code> folders, DPAPI-encrypted keys</span></div>
     </section>
 
-    <section class="feature feature-split" aria-labelledby="control">
+    <section class="feature" aria-labelledby="workspace">
       <div class="feature-text">
-        <h2 id="control">Fine control when you want it</h2>
-        <p>Set position, scale, rotation and opacity for every clip, and animate any of them with keyframes. Effects, Mask, Enhance and Speed sit in tabs right next to it.</p>
+        <p class="eyebrow">Obsidian Studio Workspace</p>
+        <h2 id="workspace">Precision multi-color timeline. Instant hover video previews.</h2>
+        <p>Every project lives in a portable, transactional WAL SQLite <code>.joyproj</code> folder shared seamlessly between Desktop and CLI. Organize tracks with real circular color labels that recolor clips and waveforms together, preview library videos inline on hover, snap to authored duration with Fit-to-Width (<code>Shift+Z</code>), and undo any change atomically.</p>
       </div>
-      <img class="shot" src="/img/inspector.webp" width="828" height="1092" alt="The Inspector panel with the Visual, Enhance, Mask, Effects, Audio and Speed tabs and transform controls.">
+      <img class="shot" src="/img/hero.webp" width="1920" height="1038" alt="JOY Media v1.2.0 Obsidian workspace showing Create Media panel, 16:9 Program Monitor with 3D golden ribbon logo, Inspector accordions, Joy Code sidebar, and 5-color uniform multi-track timeline.">
     </section>
 
-    <section class="feature feature-pair" aria-labelledby="titles">
+    <section class="feature feature-grid" aria-labelledby="agent-workflow">
       <div class="feature-text">
-        <h2 id="titles">Titles and 3D scenes built in</h2>
-        <p>Start from a title template or drop in a rigged 3D character and primitives with real camera keyframes and lighting. No plug-ins to hunt for.</p>
+        <p class="eyebrow">New in v1.2.0 · Agentic Editing</p>
+        <h2 id="agent-workflow">Point-to-Agent spatial context &amp; 36 local ACP harnesses</h2>
+        <p>Drag a box anywhere on the Program Monitor to attach numbered <code>[1]</code> spatial &amp; temporal context pills straight to Joy Code. Run your own local coding harness — Claude Code, Codex, Grok, Qwen, Kimi, MiniMax mcode, OpenCode, Cursor, Gemini CLI, or any of 36 supported harnesses — connected automatically to JOY's Live-Editor MCP bridge with Contextual Pause &amp; Steering and Staged Approval safety gates.</p>
       </div>
-      <img class="shot" src="/img/titles.webp" width="828" height="1092" alt="Title templates: Clean Title, Bold Stack, Cinematic Wide, Outline Impact, Gradient Headline, and Hero Title.">
-      <img class="shot" src="/img/motion.webp" width="828" height="1092" alt="The 3D Scene panel with rigged character presets, shot framing, primitives, and lighting outliner.">
+      <figure class="shot-card">
+        <img class="shot" src="/img/point-to-agent.webp" width="1920" height="1038" alt="Point-to-Agent spatial selection box [1] drawn on the Program Monitor and attached as a thumbnail context pill above the Joy Code composer.">
+        <figcaption>Point-to-Agent: spatial box + exact microsecond frame attached to Joy Code.</figcaption>
+      </figure>
+      <figure class="shot-card">
+        <img class="shot" src="/img/acp-harnesses.webp" width="1920" height="1038" alt="Joy Code Settings showing the Local Coding Harnesses (ACP) accordion with Grok Build, Qwen Code, Claude Code, Codex, Antigravity, MiniMax Code, Kimi, OpenCode, ZCode, and DeepSeek Harness.">
+        <figcaption>36 Local ACP Harnesses auto-detected with per-harness model pickers and write safety.</figcaption>
+      </figure>
+    </section>
+
+    <section class="feature feature-grid" aria-labelledby="finishing">
+      <div class="feature-text">
+        <p class="eyebrow">Full-Stack Finishing</p>
+        <h2 id="finishing">Studio Audio Console, GPU Effects, 3D Stage &amp; Personal AI</h2>
+        <p>Mix every track in the full-width Audio Mixer console with Master Bus Limiter and LUFS normalization. Layer GPU effects, Living Looks, gl-transitions, rigged MIT 3D humanoids, and freeform <code>openfilm-0.1</code> HTML scenes with non-destructive <code>domOverrides</code>. Connect your own Runway or Kling personal AI media plans through Chrome OAuth 2.1 + PKCE with explicit spend approval.</p>
+      </div>
+      <figure class="shot-card">
+        <img class="shot" src="/img/audio-mixer.webp" width="1920" height="1038" alt="Full-width Studio Audio Mixer console below the timeline with Master Bus fader, pan, limiter, LUFS normalize, and per-track mute, solo, gain, and pan strips.">
+        <figcaption>Full-width Studio Audio Mixer Console with real-time master metering &amp; limiter.</figcaption>
+      </figure>
+      <figure class="shot-card">
+        <img class="shot" src="/img/enhance-effects.webp" width="1920" height="1038" alt="Enhance panel showing live GPU effects thumbnails including Gaussian Blur, Zoom Blur, Radial Blur, Tilt Shift, Bloom, and Glow alongside the Program Monitor.">
+        <figcaption>Real-time GPU effects, transitions, looks, and 3D lighting — all offline.</figcaption>
+      </figure>
+      <figure class="shot-card shot-card-wide">
+        <img class="shot" src="/img/personal-ai.webp" width="1920" height="1038" alt="Unified Settings dialog showing AI Models & Providers with Runway and Kling Personal AI OAuth cards and local encrypted vault status.">
+        <figcaption>Personal AI Media Providers (Runway &amp; Kling) via local OS-encrypted OAuth 2.1 + PKCE.</figcaption>
+      </figure>
+    </section>
+
+    <section class="feature" aria-labelledby="openfilm-interchange">
+      <div class="cards cards-3">
+        <article class="card">
+          <p class="eyebrow">HTML Scenes</p>
+          <h3 id="openfilm-interchange">Freeform <code>openfilm-0.1</code> &amp; <code>domOverrides</code></h3>
+          <p>Author deterministic animated HTML scenes under a strict offline CSP. Manual tweaks persist as <code>domOverrides</code> re-applied after every frame so agent rewrites never wipe your edits.</p>
+        </article>
+        <article class="card">
+          <p class="eyebrow">Throughput &amp; Interchange</p>
+          <h3>Parallel Chromium Pool &amp; ProRes 4444</h3>
+          <p>Bounded parallel scene workers with Windows commit-memory guards and NVENC stall recovery. Auto-bake HTML and 3D clips to ProRes 4444 alpha MOVs for XMEML, FCPXML, and CapCut export.</p>
+        </article>
+        <article class="card">
+          <p class="eyebrow">Extensibility</p>
+          <h3>Skill-Bundled Extensions</h3>
+          <p>Sandboxed plugins ship <code>skills/&lt;name&gt;/SKILL.md</code> and <code>agentAbout</code> metadata directly into Joy Code's catalog drawer — toggleable with Safe Mode.</p>
+        </article>
+      </div>
     </section>
 
     <section class="feature feature-plain" aria-labelledby="cli">
-      <h2 id="cli">A command line for scripting</h2>
-      <p>The installer adds the <code>joy</code> and <code>joy-media</code> commands to your PATH. Manage projects and assets, edit the timeline, render without opening the editor, check the GPU worker, or talk to the Joy Agent from a terminal. Everything runs on your PC.</p>
-      <pre><code>joy-media project list
-joy-media assets list --kind image --json
-joy-media render --project &lt;project&gt; --out result.mp4
-joy-media worker status
-joy-media agent chat
-joy-media doctor</code></pre>
-      <p class="small">Add <code>--json</code> to any command for output that scripts can read. Run <code>joy-media help</code> for the full list.</p>
-    </section>
-
-    <section class="feature feature-plain" aria-labelledby="ai">
-      <h2 id="ai">Bring your own AI, or use none</h2>
-      <p>The editor works with no internet connection. Joy Code, the optional assistant, uses a model that you connect yourself: an API key, or a sign-in with a supported plan. Your keys stay on this PC and nothing goes through a JOY server. <a href="/providers">See the providers</a> and the <a href="/privacy">privacy facts</a>.</p>
+      <p class="eyebrow">Headless Automation &amp; MCP</p>
+      <h2 id="cli">One command line &amp; stdio MCP server for every script</h2>
+      <p>The Windows installer puts <code>joy</code> and <code>joy-media</code> on your PATH. Inspect projects, apply CAS-protected timeline operations, render decode-verified 4K masters, or attach external coding agents over stdio MCP.</p>
+      <pre><code>joy-media project list --json
+joy-media inspect --project ./Launch.joyproj --json
+joy-media render master --project ./Launch.joyproj --out release.mp4
+joy-media mcp --project ./Launch.joyproj</code></pre>
+      <p class="small">Every subcommand supports <code>--json</code> for deterministic pipelines. See <a href="/providers">AI &amp; ACP Harnesses</a> and <a href="/privacy">Privacy</a>.</p>
     </section>
 
     <section class="callout" aria-labelledby="start">
-      <h2 id="start">Get JOY Media ${tag}</h2>
-      <p>The files are not code-signed, so Windows will warn you. The download page shows how to check them.</p>
-      <p><a class="button" href="/download">Go to the download page</a></p>
+      <h2 id="start">Ready to edit locally with JOY Media ${tag}?</h2>
+      <p>Free forever under the MIT License. No login wall, no cloud lock-in, and full SHA-256 verification on every release artifact.</p>
+      <p><a class="button" href="/download">Go to Downloads (${tag})</a></p>
     </section>`;
 }
 
-const PROVIDERS_BODY = `    <h1>Providers</h1>
-    <p>JOY Media connects to the AI providers you choose. You supply your own key or sign in with your own plan. Keys are stored on this PC, encrypted with Windows DPAPI. Nothing goes through a JOY server.</p>
+/** @param {string} tag */
+function persianHomeBody(tag) {
+  return `    <section class="hero">
+      <p class="eyebrow">متن‌باز تحت مجوز MIT · نسخه ${tag}</p>
+      <h1>ویرایشگر ویدیو محلی و آزاد؛ ساخته‌شده برای تدوین‌گران و عامل‌های هوشمند</h1>
+      <p class="lead">تایم‌لاین دقیق میکروثانیه‌ای با پایگاه‌داده SQLite، تایپوگرافی بومی فارسی و راست‌به‌چپ، انتخاب نقطه‌ای روی مانیتور (Point-to-Agent) و پشتیبانی از ۳۶ عامل کدنویسی محلی (ACP) — بدون آپلود ابری.</p>
+      <p class="actions">
+        <a class="button" href="/download">دانلود برای ویندوز (${tag})</a>
+        <a class="button button-quiet" href="${REPOSITORY_URL}">مشاهده کد در گیت‌هاب</a>
+        <a class="button button-quiet" href="/">English Version</a>
+      </p>
+      <p class="small">نصب‌کننده و نسخه قابل‌حمل ویندوز ۶۴بیتی · نسخه مک و خط فرمان لینوکس از سورس · کاملاً رایگان و متن‌باز</p>
+
+      <div class="media-stage">
+        <video class="showcase-video" controls playsinline muted loop preload="metadata" poster="/img/video-poster.webp" width="1920" height="1080">
+          <source src="/video/joy-media-v120-showcase.webm" type="video/webm">
+        </video>
+        <p class="media-caption">ویدیوی معرفی نسخه ${tag} — تدوین و رندر محلی روی دسکتاپ بدون سرور واسط.</p>
+      </div>
+    </section>
+
+    <section class="pill-strip" aria-label="ویژگی‌های کلیدی نسخه ۱.۲.۰">
+      <div class="stat-card"><strong>۳۶ عامل محلی ACP</strong><span>اتصال مستقیم Claude Code، Codex، Grok، Qwen، Kimi و MiniMax به MCP</span></div>
+      <div class="stat-card"><strong>خروجی 4K و ProRes</strong><span>رندر موازی Chromium و خروجی شفاف ProRes 4444 برای نرم‌افزارهای تدوین</span></div>
+      <div class="stat-card"><strong>پشتیبانی بومی فارسی RTL</strong><span>فونت Vazirmatn، شکل‌دهی دقیق حروف و زیرنویس دوزبانه فارسی/انگلیسی</span></div>
+      <div class="stat-card"><strong>صددرصد محلی و امن</strong><span>ذخیره‌سازی امن کلیدها با رمزنگاری سیستم‌عامل و بدون هیچ سرور واسط</span></div>
+    </section>
+
+    <section class="feature" aria-labelledby="fa-workspace">
+      <div class="feature-text">
+        <p class="eyebrow">محیط کار ابسیدین</p>
+        <h2 id="fa-workspace">تایم‌لاین چندرنگ دقیق و پیش‌نمایش زنده ویدیو با هاور</h2>
+        <p>تمام پروژه‌ها در پوشه مستقل <code>.joyproj</code> با SQLite WAL ذخیره می‌شوند و بین نسخه دسکتاپ و خط فرمان مشترک هستند. رنگ‌بندی دایره‌ای ترک‌ها، پیش‌نمایش زنده کارت‌های ویدیو با حرکت ماوس، میکسر صوتی کامل و بازگشت دقیق تغییرات همیشه در اختیار شماست.</p>
+      </div>
+      <img class="shot" src="/img/hero.webp" width="1920" height="1038" alt="نمای محیط کار JOY Media نسخه ۱.۲.۰ با مانیتور ۱۶:۹، پنل رسانه، بازرس تنظیمات، Joy Code و تایم‌لاین چندرنگ.">
+    </section>
+
+    <section class="feature feature-grid" aria-labelledby="fa-agent">
+      <div class="feature-text">
+        <p class="eyebrow">جدید در نسخه ۱.۲.۰</p>
+        <h2 id="fa-agent">انتخاب نقطه‌ای روی تصویر و اجرای ۳۶ عامل کدنویسی محلی</h2>
+        <p>هر ناحیه‌ای از مانیتور را انتخاب کنید تا مختصات و زمان دقیق آن به‌صورت برچسب <code>[1]</code> به Joy Code متصل شود. همچنین می‌توانید عامل‌های کدنویسی محلی خود را با پل زنده MCP و دروازه تأیید تغییرات اجرا کنید.</p>
+      </div>
+      <figure class="shot-card">
+        <img class="shot" src="/img/point-to-agent.webp" width="1920" height="1038" alt="انتخاب ناحیه روی مانیتور و اتصال برچسب زمینه [1] به Joy Code.">
+        <figcaption>انتخاب مستقیم ناحیه روی مانیتور و ارسال دقیق فریم به Joy Code.</figcaption>
+      </figure>
+      <figure class="shot-card">
+        <img class="shot" src="/img/acp-harnesses.webp" width="1920" height="1038" alt="لیست عامل‌های کدنویسی محلی ACP در تنظیمات Joy Code شامل Grok، Qwen، Claude، Codex و Kimi.">
+        <figcaption>شناسایی خودکار ۳۶ عامل کدنویسی محلی با انتخاب مدل و سیاست ایمنی.</figcaption>
+      </figure>
+    </section>
+
+    <section class="callout" aria-labelledby="fa-download">
+      <h2 id="fa-download">شروع کار با JOY Media ${tag}</h2>
+      <p>رایگان و متن‌باز تحت مجوز MIT. فایل‌های نسخه ویندوز به همراه کد بررسی اصالت SHA-256 در صفحه دانلود در دسترس هستند.</p>
+      <p><a class="button" href="/download">ورود به صفحه دانلود (${tag})</a></p>
+    </section>`;
+}
+
+const PROVIDERS_BODY = `    <section class="page-head">
+      <p class="eyebrow">Bring Your Own Model or Local CLI</p>
+      <h1>AI Providers &amp; 36 Local ACP Harnesses</h1>
+      <p class="lead">JOY Media works 100% offline with zero AI connected. When you opt in, requests go directly from your computer to the provider or local CLI harness you choose — keys stay encrypted in your OS vault and never touch a JOY server.</p>
+    </section>
+
     <table>
-      <caption>Supported providers</caption>
+      <caption>Supported AI models, personal media providers, and local ACP harnesses</caption>
       <thead>
-        <tr><th scope="col">Provider</th><th scope="col">How to connect</th><th scope="col">Regions</th></tr>
+        <tr><th scope="col">Provider / Harness</th><th scope="col">Connection Mode</th><th scope="col">Availability</th></tr>
       </thead>
       <tbody>
 ${providerRows()}
       </tbody>
     </table>
-    <h2>ChatGPT sign-in is a preview</h2>
-    <p>Sign-in with a ChatGPT plan is marked preview. Use an API key for providers that do not offer sign-in.</p>
-    <h2>Local models</h2>
-    <p>A model that runs on this computer can be used without a key. The app only accepts a local address that resolves to this computer.</p>`;
 
-const PRIVACY_BODY = `    <h1>Privacy</h1>
+    <section class="section-block" aria-labelledby="acp-safety">
+      <h2 id="acp-safety">Staged Approval &amp; Spend Gates</h2>
+      <p>External coding harnesses run over stdio ACP and connect automatically to JOY Media's Live-Editor MCP bridge. Protected SQLite project files and secret files are blocked from direct shell writes, while timeline edits and personal media generation (Runway &amp; Kling) default to explicit approval.</p>
+    </section>
+
+    <section class="section-block" aria-labelledby="local-models">
+      <h2 id="local-models">100% Offline Local Models</h2>
+      <p>Point Joy Code at Ollama, LM Studio, or any OpenAI-compatible server on localhost with no API key required.</p>
+    </section>`;
+
+const PRIVACY_BODY = `    <section class="page-head">
+      <p class="eyebrow">Local-First Guarantee</p>
+      <h1>Privacy</h1>
+      <p class="lead">Your footage, timelines, and keys stay on your machine.</p>
+    </section>
     <ul>
-      <li><strong>No account.</strong> JOY Media does not ask you to sign up.</li>
-      <li><strong>No telemetry.</strong> The app does not report usage to anyone.</li>
-      <li><strong>No JOY server.</strong> There is no JOY Media server in the path of your projects or keys.</li>
-      <li><strong>Keys stay on this PC.</strong> Provider keys are encrypted with Windows DPAPI.</li>
-      <li><strong>Only the provider you choose.</strong> Network traffic goes to the AI provider you select, and only when you use the agent.</li>
+      <li><strong>No sign-up wall.</strong> JOY Media never asks you to register or log into a JOY service.</li>
+      <li><strong>No telemetry.</strong> Zero usage tracking, analytics, or crash pings leave your computer.</li>
+      <li><strong>No JOY server in the loop.</strong> Core editing, 3D rendering, HTML scenes, and 4K encoding run completely offline.</li>
+      <li><strong>OS-encrypted local vault.</strong> Optional AI keys and OAuth tokens are encrypted via Windows DPAPI / OS secure storage.</li>
+      <li><strong>Direct provider traffic only when invoked.</strong> Network calls go strictly to the AI provider or local harness you explicitly configure.</li>
     </ul>
-    <p>This website has no forms, cookies, analytics or sign-in.</p>`;
+    <p>This website itself is 100% static HTML and CSS with zero JavaScript, zero cookies, zero forms, and zero analytics.</p>`;
 
-const SOURCE_BODY = `    <h1>Source and licence</h1>
-    <p>JOY Media is free and open-source software under the <a href="${REPOSITORY_URL}/blob/main/LICENSE">MIT License</a>. Copyright (c) 2026 JOY Media contributors.</p>
+const SOURCE_BODY = `    <section class="page-head">
+      <p class="eyebrow">Open Source</p>
+      <h1>Source and licence</h1>
+      <p class="lead">JOY Media is free and open-source software released under the <a href="${REPOSITORY_URL}/blob/main/LICENSE">MIT License</a>.</p>
+    </section>
+    <p>Copyright (c) 2026 JOY Media contributors.</p>
     <ul>
       <li><a href="${REPOSITORY_URL}">Source code on GitHub</a></li>
-      <li><a href="${REPOSITORY_URL}/blob/main/THIRD_PARTY_NOTICES.md">Third-party notices</a></li>
+      <li><a href="${REPOSITORY_URL}/blob/main/THIRD_PARTY_NOTICES.md">Third-party notices</a> (MIT, Apache-2.0, SIL OFL-1.1, MPL-2.0, and CC BY 4.0 showcase film music by Sascha Ende, ende.app)</li>
+      <li><a href="${REPOSITORY_URL}/releases">All GitHub releases</a></li>
     </ul>`;
 
 const NOT_FOUND_BODY = `    <h1>Page not found</h1>
     <p>There is nothing at this address. Try one of these pages:</p>
     <ul>
       <li><a href="/">Home</a></li>
+      <li><a href="/fa">صفحه اصلی فارسی</a></li>
       <li><a href="/download">Download</a></li>
     </ul>`;
 
 const CSS = `:root {
   color-scheme: dark;
-  --bg: #0c0c0e;
-  --panel: #1a1b1e;
-  --elevated: #222327;
-  --inset: #131416;
-  --rule: #2f3036;
-  --fg: #e9e9ed;
-  --muted: #a9abb4;
-  --faint: #8a8c96;
-  --link: #f4b72f;
-  --accent: #f4b72f;
-  --accent-fg: #14120a;
-  --radius: 8px;
+  --bg: #09090b;
+  --panel: #121215;
+  --elevated: #18181c;
+  --inset: #000000;
+  --rule: rgba(255, 255, 255, 0.10);
+  --rule-strong: rgba(255, 255, 255, 0.18);
+  --fg: #f4f4f6;
+  --muted: #a1a1aa;
+  --faint: #71717a;
+  --link: #ffd568;
+  --accent: #ffd568;
+  --accent-hover: #ffe08a;
+  --accent-fg: #09090b;
+  --radius: 12px;
+  --radius-sm: 8px;
+  --card-shadow: 0 12px 34px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(255, 255, 255, 0.06);
 }
 * { box-sizing: border-box; }
 html { scroll-behavior: smooth; }
 body {
   margin: 0;
-  background: var(--bg);
+  background: radial-gradient(1200px 580px at 50% -80px, rgba(255, 213, 104, 0.09), transparent 65%), var(--bg);
   color: var(--fg);
-  font: 16px/1.65 "Segoe UI", system-ui, -apple-system, Roboto, sans-serif;
+  font: 16px/1.68 "Inter", "Segoe UI", "Vazirmatn", "Tahoma", system-ui, -apple-system, sans-serif;
   -webkit-font-smoothing: antialiased;
 }
+[dir="rtl"] body, body[dir="rtl"], html[dir="rtl"] body {
+  font-family: "Vazirmatn", "Segoe UI", "Tahoma", system-ui, sans-serif;
+}
 a { color: var(--link); text-underline-offset: 3px; }
-a:hover { text-decoration-thickness: 2px; }
+a:hover { color: var(--accent-hover); }
 a:focus-visible, .button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 .skip-link { position: absolute; left: -9999px; }
-.skip-link:focus { left: 16px; top: 16px; background: var(--panel); padding: 8px 12px; border-radius: var(--radius); }
-.site-header, main, .site-footer { max-width: 1080px; margin: 0 auto; padding-left: 24px; padding-right: 24px; }
-.site-header { display: flex; flex-wrap: wrap; gap: 12px 24px; align-items: center; justify-content: space-between; padding-top: 20px; padding-bottom: 20px; }
-.brand { display: inline-flex; align-items: center; gap: 8px; font-weight: 700; text-decoration: none; color: var(--fg); font-size: 1.15rem; letter-spacing: 0.01em; }
-.site-header ul, .site-footer ul { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 8px 24px; }
-.site-header a { color: var(--muted); text-decoration: none; }
-.site-header a:hover, .site-header a[aria-current] { color: var(--fg); }
-main { padding-top: 24px; padding-bottom: 48px; }
-h1 { font-size: clamp(2rem, 4.5vw, 3.1rem); line-height: 1.12; letter-spacing: -0.02em; margin: 0 0 16px; }
-h2 { font-size: 1.5rem; line-height: 1.25; margin: 40px 0 12px; letter-spacing: -0.01em; }
-p { margin: 0 0 16px; }
-.lead { font-size: 1.2rem; color: var(--muted); }
-.small { font-size: 0.9rem; color: var(--faint); }
-.hero { text-align: center; padding-top: 24px; }
-.hero h1 { max-width: 18ch; margin-left: auto; margin-right: auto; }
-.actions { display: flex; flex-wrap: wrap; gap: 12px; justify-content: center; margin: 28px 0 12px; }
-.button { display: inline-block; background: var(--accent); color: var(--accent-fg); padding: 12px 22px; border-radius: var(--radius); text-decoration: none; font-weight: 600; border: 1px solid var(--accent); }
-.button:hover { filter: brightness(1.08); }
-.button-quiet { background: transparent; color: var(--fg); border-color: var(--rule); }
-.button-quiet:hover { border-color: var(--muted); filter: none; }
-.shot { display: block; max-width: 100%; height: auto; border: 1px solid var(--rule); border-radius: var(--radius); box-shadow: 0 18px 60px rgba(0, 0, 0, 0.55); background: var(--inset); }
-.shot-hero { margin: 40px auto 0; }
-.feature { margin-top: 72px; }
-.feature .shot { margin-top: 24px; }
-.feature-text { max-width: 56ch; }
-.feature-split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 360px); gap: 8px 48px; align-items: center; }
-.feature-split .feature-text { grid-column: 1; grid-row: 1; }
-.feature-split .shot { grid-column: 2; grid-row: 1; margin-top: 0; }
-.feature-split-left { grid-template-columns: minmax(0, 360px) minmax(0, 1fr); }
-.feature-split-left .shot { grid-column: 1; grid-row: 1; }
-.feature-split-left .feature-text { grid-column: 2; grid-row: 1; }
-.feature-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px; align-items: start; }
-.feature-pair .feature-text { grid-column: 1 / -1; }
-.feature-pair .shot { margin-top: 0; }
-.feature-plain { max-width: 66ch; }
-.callout { margin-top: 72px; padding: 24px; background: var(--panel); border: 1px solid var(--rule); border-radius: var(--radius); }
-.callout h2 { margin-top: 0; font-size: 1.25rem; }
+.skip-link:focus { left: 16px; top: 16px; background: var(--panel); padding: 8px 12px; border-radius: var(--radius-sm); }
+
+.site-header, main, .site-footer { max-width: 1160px; margin: 0 auto; padding-left: 24px; padding-right: 24px; }
+.site-header {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 24px;
+  align-items: center;
+  justify-content: space-between;
+  padding-top: 20px;
+  padding-bottom: 20px;
+  border-bottom: 1px solid var(--rule);
+}
+.brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  font-weight: 750;
+  text-decoration: none;
+  color: var(--fg);
+  font-size: 1.15rem;
+  letter-spacing: -0.01em;
+}
+.brand-badge {
+  font-size: 0.72rem;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(255, 213, 104, 0.14);
+  border: 1px solid rgba(255, 213, 104, 0.36);
+  color: var(--accent);
+}
+.site-header ul, .site-footer ul { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 10px 24px; }
+.site-header nav a { color: var(--muted); text-decoration: none; font-weight: 500; font-size: 0.95rem; }
+.site-header nav a:hover, .site-header nav a[aria-current] { color: var(--accent); }
+
+main { padding-top: 36px; padding-bottom: 64px; }
+.eyebrow {
+  margin: 0 0 10px;
+  font-size: 0.78rem;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--accent);
+}
+h1 { font-size: clamp(2.1rem, 4.4vw, 3.35rem); line-height: 1.1; letter-spacing: -0.03em; margin: 0 0 18px; color: #ffffff; }
+h2 { font-size: clamp(1.45rem, 2.5vw, 2rem); line-height: 1.22; margin: 0 0 12px; letter-spacing: -0.02em; color: #ffffff; }
+h3 { font-size: 1.15rem; line-height: 1.3; margin: 0 0 10px; color: #ffffff; }
+p { margin: 0 0 16px; color: #d4d4d8; }
+.lead { font-size: 1.16rem; color: var(--muted); max-width: 64ch; }
+.small { font-size: 0.88rem; color: var(--faint); }
+
+.hero { text-align: center; padding-top: 16px; }
+.hero h1 { max-width: 22ch; margin-left: auto; margin-right: auto; }
+.hero .lead { margin-left: auto; margin-right: auto; }
+.actions { display: flex; flex-wrap: wrap; gap: 12px; justify-content: center; margin: 28px 0 14px; }
+.button {
+  display: inline-block;
+  background: var(--accent);
+  color: var(--accent-fg);
+  padding: 12px 24px;
+  border-radius: var(--radius-sm);
+  text-decoration: none;
+  font-weight: 700;
+  border: 1px solid var(--accent);
+  box-shadow: 0 8px 24px rgba(255, 213, 104, 0.22);
+}
+.button:hover { background: var(--accent-hover); color: var(--accent-fg); }
+.button-quiet {
+  background: var(--panel);
+  color: var(--fg);
+  border-color: var(--rule-strong);
+  box-shadow: none;
+}
+.button-quiet:hover { background: var(--elevated); border-color: rgba(255, 213, 104, 0.45); color: #ffffff; }
+
+.media-stage { margin: 36px auto 0; max-width: 1080px; }
+.showcase-video {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: var(--radius);
+  border: 1px solid rgba(255, 213, 104, 0.26);
+  background: #000000;
+  box-shadow: 0 28px 80px rgba(0, 0, 0, 0.82), 0 0 0 1px rgba(255, 255, 255, 0.06);
+}
+.media-caption { margin: 12px 0 0; font-size: 0.88rem; color: var(--faint); }
+
+.pill-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 16px;
+  margin-top: 48px;
+}
+.stat-card {
+  padding: 18px 20px;
+  border-radius: var(--radius);
+  background: var(--panel);
+  border: 1px solid var(--rule);
+  box-shadow: var(--card-shadow);
+}
+.stat-card strong { display: block; color: var(--accent); font-size: 1.05rem; margin-bottom: 4px; }
+.stat-card span { display: block; font-size: 0.88rem; color: var(--muted); line-height: 1.5; }
+
+.feature { margin-top: 84px; }
+.feature-text { max-width: 66ch; margin-bottom: 24px; }
+.feature-plain { max-width: 72ch; }
+.shot {
+  display: block;
+  width: 100%;
+  height: auto;
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--radius);
+  box-shadow: 0 22px 64px rgba(0, 0, 0, 0.72);
+  background: #000000;
+}
+.feature-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 24px;
+  align-items: start;
+}
+.feature-grid .feature-text { grid-column: 1 / -1; margin-bottom: 4px; }
+.shot-card {
+  margin: 0;
+  padding: 12px;
+  border-radius: var(--radius);
+  background: var(--panel);
+  border: 1px solid var(--rule);
+  box-shadow: var(--card-shadow);
+}
+.shot-card-wide { grid-column: 1 / -1; }
+.shot-card .shot { border-radius: var(--radius-sm); box-shadow: none; }
+.shot-card figcaption { margin-top: 10px; font-size: 0.88rem; color: var(--muted); padding: 0 4px; }
+
+.page-head { margin-bottom: 28px; }
+.section-block { margin-top: 48px; }
+.callout {
+  margin-top: 72px;
+  padding: 28px;
+  background: linear-gradient(180deg, rgba(255, 213, 104, 0.06), transparent 60%), var(--panel);
+  border: 1px solid rgba(255, 213, 104, 0.28);
+  border-radius: var(--radius);
+  box-shadow: var(--card-shadow);
+}
+.callout h2 { margin-top: 0; font-size: 1.35rem; }
 .callout p:last-child { margin-bottom: 0; }
-.cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px; margin: 32px 0; }
-.card { padding: 24px; background: var(--panel); border: 1px solid var(--rule); border-radius: var(--radius); }
+
+.cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 22px; margin: 28px 0; }
+.cards-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.card {
+  padding: 24px;
+  background: var(--panel);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius);
+  box-shadow: var(--card-shadow);
+}
 .card h2 { margin-top: 0; font-size: 1.3rem; }
-.card-primary { border-color: var(--accent); }
-.tag { font-size: 0.75rem; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--accent); margin-left: 8px; }
-table { width: 100%; border-collapse: collapse; margin: 16px 0; }
-th, td { text-align: left; vertical-align: top; padding: 10px 8px; border-bottom: 1px solid var(--rule); }
-caption { text-align: left; font-weight: 600; padding-bottom: 8px; color: var(--muted); }
-code, pre { font-family: ui-monospace, "Cascadia Mono", Consolas, "Courier New", monospace; font-size: 0.9rem; }
-code { background: var(--inset); padding: 2px 6px; border-radius: 4px; overflow-wrap: anywhere; }
-pre { background: var(--inset); padding: 14px 16px; border-radius: var(--radius); overflow-x: auto; border: 1px solid var(--rule); }
-pre code { background: none; padding: 0; }
-.notice { border-left: 4px solid var(--accent); padding: 8px 12px; background: var(--panel); }
-.site-footer { border-top: 1px solid var(--rule); padding-top: 24px; padding-bottom: 40px; color: var(--faint); font-size: 0.9rem; }
+.card-primary { border-color: rgba(255, 213, 104, 0.48); }
+.tag { font-size: 0.72rem; font-weight: 700; letter-spacing: 0.07em; text-transform: uppercase; color: var(--accent); margin-inline-start: 8px; }
+
+table { width: 100%; border-collapse: collapse; margin: 16px 0; background: var(--panel); border-radius: var(--radius); overflow: hidden; border: 1px solid var(--rule); }
+th, td { text-align: start; vertical-align: top; padding: 12px 14px; border-bottom: 1px solid var(--rule); }
+thead th { background: var(--elevated); color: #ffffff; font-weight: 600; }
+caption { text-align: start; font-weight: 600; padding-bottom: 10px; color: var(--muted); }
+
+code, pre { font-family: ui-monospace, "Cascadia Mono", Consolas, "Courier New", monospace; font-size: 0.88rem; }
+code { background: var(--inset); border: 1px solid var(--rule); padding: 2px 6px; border-radius: 5px; overflow-wrap: anywhere; color: #f4f4f6; }
+pre { background: var(--inset); padding: 16px 18px; border-radius: var(--radius-sm); overflow-x: auto; border: 1px solid var(--rule-strong); direction: ltr; text-align: left; }
+pre code { background: none; border: 0; padding: 0; }
+
+.notice { border-inline-start: 4px solid var(--accent); padding: 10px 14px; background: var(--panel); border-radius: var(--radius-sm); }
+.site-footer { border-top: 1px solid var(--rule); padding-top: 28px; padding-bottom: 44px; color: var(--faint); font-size: 0.88rem; }
 .site-footer a { color: var(--muted); }
-.site-footer nav { margin-bottom: 12px; }
-@media (max-width: 760px) {
-  .feature-split, .feature-pair, .cards { grid-template-columns: minmax(0, 1fr); }
-  .feature-split .feature-text, .feature-split .shot,
-  .feature-split-left .feature-text, .feature-split-left .shot { grid-column: 1; grid-row: auto; }
-  .feature-split .shot { margin-top: 24px; max-width: min(360px, 100%); }
-  .feature { margin-top: 48px; }
+.site-footer nav { margin-bottom: 14px; }
+
+@media (max-width: 900px) {
+  .pill-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .cards-3 { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 720px) {
+  .feature-grid, .cards, .pill-strip { grid-template-columns: minmax(0, 1fr); }
+  .feature { margin-top: 56px; }
 }
 @media (max-width: 600px) {
   .site-header, main, .site-footer { padding-left: 16px; padding-right: 16px; }
   table, thead, tbody, tr, th, td { display: block; }
   thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
-  tr { border-bottom: 1px solid var(--rule); padding: 8px 0; }
+  tr { border-bottom: 1px solid var(--rule); padding: 10px 12px; }
   th, td { border: 0; padding: 4px 0; }
 }
 @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
@@ -398,19 +686,27 @@ export function renderSite({ tag, commit, sums = null, sumsSha256 = null }) {
   }
   const files = {
     'index.html': layout({ title: 'Home', active: '/', body: homeBody(tag) }),
+    'fa.html': layout({
+      title: 'خانه',
+      active: '/fa',
+      lang: 'fa',
+      dir: 'rtl',
+      description: 'JOY Media نسخه ۱.۲.۰؛ ویرایشگر ویدیو محلی و آزاد با تایپوگرافی بومی فارسی، انتخاب نقطه‌ای روی مانیتور و ۳۶ عامل کدنویسی محلی.',
+      body: persianHomeBody(tag),
+    }),
     'download.html': layout({
       title: 'Download',
       active: '/download',
       body: downloadBody(tag, sums),
     }),
-    'providers.html': layout({ title: 'Providers', active: '/providers', body: PROVIDERS_BODY }),
+    'providers.html': layout({ title: 'AI & ACP Harnesses', active: '/providers', body: PROVIDERS_BODY }),
     'privacy.html': layout({ title: 'Privacy', active: '/privacy', body: PRIVACY_BODY }),
     'source.html': layout({ title: 'Source and licence', active: '/source', body: SOURCE_BODY }),
     '404.html': layout({ title: 'Page not found', body: NOT_FOUND_BODY }),
     'site.css': CSS,
     _headers: [
       '/*',
-      "  Content-Security-Policy: default-src 'self'; script-src 'none'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'none'; object-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'",
+      "  Content-Security-Policy: default-src 'self'; script-src 'none'; style-src 'self'; img-src 'self'; media-src 'self'; font-src 'self'; connect-src 'none'; object-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'",
       '  X-Content-Type-Options: nosniff',
       '  Referrer-Policy: strict-origin-when-cross-origin',
       '',

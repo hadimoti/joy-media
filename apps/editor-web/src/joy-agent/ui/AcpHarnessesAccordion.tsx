@@ -148,10 +148,16 @@ export function AcpHarnessesAccordion({
     setNotice(null);
     try {
       const result = (await invoke('desktop.acp.sign-in', { agentId })) as
-        | { readonly ok?: boolean; readonly error?: string }
+        | {
+            readonly ok?: boolean;
+            readonly error?: string;
+            readonly data?: { readonly ok?: boolean; readonly error?: string };
+          }
         | undefined;
       if (result?.ok === false) {
         setNotice(result.error ?? `Sign-in failed for ${agentId}.`);
+      } else if (result?.data?.ok === false) {
+        setNotice(result.data.error ?? `Sign-in failed for ${agentId}.`);
       } else {
         setNotice(`Opened ${agentId} sign-in flow.`);
         void refreshAgents();
