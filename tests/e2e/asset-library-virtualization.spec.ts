@@ -96,20 +96,22 @@ test('only mounts nearby local media while keeping every asset reachable', async
   await expect(first).toBeVisible();
   const boundary = cards.last();
   const position = Number(await boundary.getAttribute('aria-posinset'));
-  await boundary.getByRole('button', { name: /^Delete / }).focus();
+  const boundaryLastButton = boundary.locator('button').last();
+  await boundaryLastButton.focus();
   await page.keyboard.press('Tab');
   const next = cards.and(viewport.locator(`[aria-posinset="${position + 1}"]`));
-  await expect(next.getByRole('checkbox')).toBeFocused();
+  await expect(next).toBeFocused();
   await viewport.evaluate((element) => {
     element.scrollTop = element.scrollHeight;
   });
   await expect(last).toBeVisible();
-  await expect(next.getByRole('checkbox')).toBeFocused();
+  await expect(next).toBeFocused();
   await page.keyboard.press('Shift+Tab');
   await expect(
     cards
       .and(viewport.locator(`[aria-posinset="${position}"]`))
-      .getByRole('button', { name: /^Delete / }),
+      .locator('button')
+      .last(),
   ).toBeFocused();
 
   await page.getByRole('button', { name: 'Search Assets' }).click();

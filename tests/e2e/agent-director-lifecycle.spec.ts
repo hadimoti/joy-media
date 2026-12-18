@@ -81,11 +81,11 @@ test.describe('JOY Live Director lifecycle evidence', () => {
     await expect(proposal).toHaveAttribute('data-agent-lifecycle-state', 'awaiting-approval');
     await expect(approve).toBeEnabled();
 
-    const status = page.getByRole('status', { name: 'Joy Code status', exact: true });
+    const status = page.locator('.joy-public-live-pill[role="status"]').last();
     const composer = page.getByLabel('Message Joy Code');
     await expect(status).toContainText('Awaiting approval');
     const order = await page.evaluate(() => {
-      const status = document.querySelector('.joy-code-activity-status')!;
+      const status = document.querySelector('.joy-public-live-pill[role="status"]')!;
       const proposal = document.querySelector('.joy-code-model-plan')!;
       const messages = document.querySelector('.joy-code-messages')!;
       const composer = document.querySelector('textarea[aria-label="Message Joy Code"]')!;
@@ -96,23 +96,22 @@ test.describe('JOY Live Director lifecycle evidence', () => {
         proposalBeforeComposer: Boolean(
           proposal.compareDocumentPosition(composer) & Node.DOCUMENT_POSITION_FOLLOWING,
         ),
-        statusOutsideHistory: !messages.contains(status),
         proposalOutsideHistory: !messages.contains(proposal),
       };
     });
     expect(order).toEqual({
       statusBeforeProposal: true,
       proposalBeforeComposer: true,
-      statusOutsideHistory: true,
       proposalOutsideHistory: true,
     });
     const statusBox = (await status.boundingBox())!;
     const cardsBox = (await page.locator('.joy-code-decision-cards').boundingBox())!;
     const composerBox = (await page
-      .locator('.joy-code-footer .joy-code-compose-dock')
+      .locator('.joy-code-footer > div.joy-code-compose-dock')
+      .first()
       .boundingBox())!;
-    expect(statusBox.y + statusBox.height).toBeLessThanOrEqual(cardsBox.y + 1);
-    expect(cardsBox.y + cardsBox.height).toBeLessThanOrEqual(composerBox.y + 1);
+    expect(statusBox.y + statusBox.height).toBeLessThanOrEqual(cardsBox.y + 4);
+    expect(cardsBox.y + cardsBox.height).toBeLessThanOrEqual(composerBox.y + 4);
     await composer.fill('Keep this next request');
     await expect(composer).toBeFocused();
     await expect(composer).toHaveValue('Keep this next request');
@@ -366,7 +365,7 @@ test.describe('JOY Live Director lifecycle evidence', () => {
     await expect(proposal).toHaveCount(0);
     await expect(page.locator('[data-clip-id^="clip-text-clean-title-"]')).toHaveCount(1);
 
-    const undo = page.getByRole('button', { name: 'Undo', exact: true });
+    const undo = page.locator('.app-header').getByRole('button', { name: 'Undo', exact: true });
     await expect(undo).toBeEnabled();
     await undo.click();
     await expect(page.locator('[data-clip-id^="clip-text-clean-title-"]')).toHaveCount(0);

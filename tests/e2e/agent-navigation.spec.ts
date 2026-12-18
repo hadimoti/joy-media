@@ -1,5 +1,11 @@
 import { expect, test } from '@playwright/test';
-import { authenticate, openPanel, openReferenceWorkspace } from './wp29-r5-harness.js';
+import {
+  authenticate,
+  openJoyCodeCapability,
+  openPanel,
+  openReferenceWorkspace,
+  openStudioToolsToolbar,
+} from './wp29-r5-harness.js';
 import { assertBrowserAudit, setupBrowserAudit } from './helpers/browser-console-audit.js';
 
 test.describe('JOY Agent navigation', () => {
@@ -40,8 +46,7 @@ test.describe('JOY Agent navigation', () => {
     await openReferenceWorkspace(page);
     await openPanel(page, 'Joy Code');
 
-    const toolbar = page.getByRole('toolbar', { name: 'Composer capabilities' });
-    await expect(toolbar).toBeVisible();
+    const toolbar = await openStudioToolsToolbar(page);
     await expect(toolbar.getByText('Create with JOY', { exact: true })).toHaveCount(0);
   });
 
@@ -52,9 +57,8 @@ test.describe('JOY Agent navigation', () => {
     await openReferenceWorkspace(page);
     await openPanel(page, 'Joy Code');
 
-    const toolbar = page.getByRole('toolbar', { name: 'Composer capabilities' });
-    await expect(toolbar).toBeVisible();
-    await expect(toolbar.getByRole('button', { name: 'Joy Code Settings' })).toBeVisible();
+    const toolbar = await openStudioToolsToolbar(page);
+    await expect(page.getByRole('button', { name: 'Joy Code Settings' })).toBeVisible();
     await expect(toolbar.getByRole('button', { name: 'Select AI Model' })).toHaveCount(0);
     for (const capability of ['Edit', 'Creative Brief', 'Recipes', 'Looks']) {
       await expect(toolbar.getByRole('button', { name: capability, exact: true })).toBeVisible();
@@ -78,7 +82,7 @@ test.describe('JOY Agent navigation', () => {
       };
     });
     expect(geometry.scrollWidth).toBeLessThanOrEqual(geometry.width);
-    expect(geometry.controls).toHaveLength(5);
+    expect(geometry.controls).toHaveLength(4);
     for (const control of geometry.controls) {
       expect(control.left).toBeGreaterThanOrEqual(0);
       expect(control.right).toBeLessThanOrEqual(geometry.width);
@@ -126,8 +130,7 @@ test.describe('JOY Agent navigation', () => {
     await openReferenceWorkspace(page);
     await openPanel(page, 'Joy Code');
 
-    const toolbar = page.getByRole('toolbar', { name: 'Composer capabilities' });
-    await toolbar.getByRole('button', { name: 'Recipes', exact: true }).click();
+    await openJoyCodeCapability(page, 'Recipes');
 
     const readiness = page.getByRole('status', { name: 'Recipes readiness' });
     await expect(readiness).toBeVisible();
@@ -149,8 +152,7 @@ test.describe('JOY Agent navigation', () => {
     await openReferenceWorkspace(page);
     await openPanel(page, 'Joy Code');
 
-    const toolbar = page.getByRole('toolbar', { name: 'Composer capabilities' });
-    await toolbar.getByRole('button', { name: 'Looks', exact: true }).click();
+    await openJoyCodeCapability(page, 'Looks');
 
     const readiness = page.getByRole('status', { name: 'Looks readiness' });
     await expect(readiness).toBeVisible();
@@ -175,8 +177,7 @@ test.describe('JOY Agent navigation', () => {
     await openReferenceWorkspace(page);
     await openPanel(page, 'Joy Code');
 
-    const toolbar = page.getByRole('toolbar', { name: 'Composer capabilities' });
-    await toolbar.getByRole('button', { name: 'Creative Brief', exact: true }).click();
+    await openJoyCodeCapability(page, 'Creative Brief');
 
     const brief = page.locator('.joy-code-creative-brief');
     await expect(brief.getByRole('heading', { name: 'Connect a model to start' })).toBeVisible();
@@ -191,8 +192,7 @@ test.describe('JOY Agent navigation', () => {
     await openReferenceWorkspace(page);
     await openPanel(page, 'Joy Code');
 
-    const toolbar = page.getByRole('toolbar', { name: 'Composer capabilities' });
-    await toolbar.getByRole('button', { name: 'Joy Code Settings' }).click();
+    await page.getByRole('button', { name: 'Joy Code Settings' }).click();
     const settings = page.getByRole('dialog', { name: 'Joy Code Settings' });
     await expect(settings).toBeVisible();
 
@@ -205,6 +205,8 @@ test.describe('JOY Agent navigation', () => {
     await modelDrawer.getByRole('button', { name: 'Close Model Drawer' }).click();
     await expect(modelDrawer).toBeHidden();
     await expect(settings).toBeVisible();
-    await expect(settings.getByRole('button', { name: 'Connect model' })).toBeVisible();
+    await expect(
+      settings.getByRole('button', { name: /Connection and sign-in/ }).first(),
+    ).toBeVisible();
   });
 });

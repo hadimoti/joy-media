@@ -73,8 +73,11 @@ test.describe('Timeline editing features — aspect ratio, merge, and speed', ()
     await openReferenceWorkspace(page);
     await selectFirstTimelineClip(page);
     await openPanel(page, 'Inspector');
-    await page.getByRole('tab', { name: 'Speed' }).click();
-    const rate = page.getByLabel('Rate');
+    const speedToggle = page.locator('.inspector-speed-section .inspector-section-toggle');
+    if ((await speedToggle.getAttribute('aria-expanded')) !== 'true') {
+      await speedToggle.click();
+    }
+    const rate = page.getByRole('spinbutton', { name: 'Rate' });
     await expect(rate).toHaveValue('1');
     await rate.fill('1.25');
     await expect(rate).toHaveValue('1.25');
@@ -85,11 +88,18 @@ test.describe('Timeline editing features — aspect ratio, merge, and speed', ()
     const restoreForward = page.getByRole('menuitem', { name: 'Restore forward playback' });
     await expect(restoreForward).toBeVisible();
 
-    // Restore forward, then apply a duration-preserving three-segment ramp.
+    // Restore forward, then switch to Curve mode in Speed & Time and apply Ease In.
     await restoreForward.click();
-    await page.getByRole('button', { name: 'Ease In', exact: true }).click();
-    await expect(page.locator('.timeline-clip[data-clip-id*="-ramp-ease-in-"]')).toHaveCount(3);
-    await page.getByRole('button', { name: 'Undo' }).click();
-    await expect(page.locator('.timeline-clip[data-clip-id*="-ramp-ease-in-"]')).toHaveCount(0);
+    const speedAccordion = page.getByTestId('inspector-speed-time-accordion');
+    await speedAccordion.getByRole('tab', { name: 'Curve', exact: true }).click();
+    const curvePreset = speedAccordion.getByRole('combobox', { name: 'Speed curve preset' });
+    await expect(curvePreset).toBeVisible();
+    await curvePreset.selectOption('ease-in');
+    await expect(curvePreset).toHaveValue('ease-in');
+    await expect(
+      speedAccordion.getByTestId('speed-curve-editor-surface').locator('circle.joy-speed-node'),
+    ).toHaveCount(3);
+    await speedAccordion.getByRole('tab', { name: 'Constant', exact: true }).click();
+    await page.locator('.app-header').getByRole('button', { name: 'Undo', exact: true }).click();
   });
 });

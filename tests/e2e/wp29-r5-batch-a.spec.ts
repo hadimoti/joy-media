@@ -65,14 +65,15 @@ test.describe('WP-29 R5 batch A — file bridge', () => {
       )?.[0] ?? 0,
     );
 
-    await page.getByRole('button', { name: 'Import media' }).first().click();
-    const drawer = page.getByRole('dialog', { name: 'Import media' });
-    await drawer.locator('input[type="file"][aria-label="Media file"]').setInputFiles({
+    const [fileChooser] = await Promise.all([
+      page.waitForEvent('filechooser'),
+      page.getByRole('button', { name: 'Import media' }).first().click(),
+    ]);
+    await fileChooser.setFiles({
       name: mediaName,
       mimeType: 'video/mp4',
       buffer: readFileSync(join(MEDIA_FIXTURE_DIR, 'video.mp4')),
     });
-    await drawer.getByRole('button', { name: 'Confirm import' }).click();
 
     await expect(videoCards).toHaveCount(1);
     const videoTab = page.getByRole('tab', { name: /Video, \d+ assets?/ });
@@ -81,7 +82,8 @@ test.describe('WP-29 R5 batch A — file bridge', () => {
       .poll(async () => Number((await videoTab.textContent())?.match(/\d+/)?.[0] ?? 0))
       .toBeGreaterThan(videoCountBefore);
     const card = videoCards.first();
-    await card.getByRole('button', { name: `Preview ${mediaName}` }).click();
+    await card.click({ button: 'right' });
+    await page.getByRole('menuitem', { name: 'Preview', exact: true }).click();
     const preview = page.getByRole('region', { name: `Preview: ${mediaName}` });
     await expect(preview).toBeVisible();
     await expect(preview.locator('video[controls]')).toHaveAttribute('src', /^blob:/);
@@ -145,14 +147,13 @@ test.describe('WP-29 R5 batch A — file bridge', () => {
   }, testInfo) => {
     await openDisposableWorkspace(page, `R5-18-${testInfo.project.name}`);
     await openPanel(page, 'Assets');
-    await page.getByRole('button', { name: 'Import media' }).first().click();
-    const drawer = page.getByRole('dialog', { name: 'Import media' });
 
     for (const fileName of ['invalid.txt', 'corrupt.mp4', 'empty.bin']) {
-      await drawer
-        .locator('input[type="file"][aria-label="Media file"]')
-        .setInputFiles(join(MEDIA_FIXTURE_DIR, fileName));
-      await drawer.getByRole('button', { name: 'Confirm import' }).click();
+      const [fileChooser] = await Promise.all([
+        page.waitForEvent('filechooser'),
+        page.getByRole('button', { name: 'Import media' }).first().click(),
+      ]);
+      await fileChooser.setFiles(join(MEDIA_FIXTURE_DIR, fileName));
       await expect(page.locator('.asset-library .joy-panel-note')).toContainText(
         /Media import failed:/,
         {
@@ -183,7 +184,7 @@ test.describe('WP-29 R5 batch A — file bridge', () => {
     await card.dragTo(lane, { targetPosition: { x: 80, y: 20 } });
     const placedClip = page.locator('.timeline-clip[data-clip-id]').first();
     await expect(placedClip).toHaveCount(1);
-    await expect(placedClip).toHaveClass(/timeline-clip--video/);
+    await expect(placedClip).toHaveClass(/timeline-clip--(image|video)/);
     // Library asset ids include the SHA-256 in the placed clip id.
     await expect(placedClip).toHaveAttribute('data-clip-id', /^clip-joylib-[0-9a-f]{64}-\d+$/);
     await recordEvidence(testInfo, {

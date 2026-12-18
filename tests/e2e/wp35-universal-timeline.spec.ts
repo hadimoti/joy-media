@@ -260,8 +260,10 @@ test.describe('WP-35 universal timeline closeout', () => {
     await expect(page.getByRole('button', { name: /Remove track/ })).toHaveCount(0);
     await expect(visualTracks).toHaveCount(10);
     await expect(audioTracks).toHaveCount(1);
-    await expect(visualTracks.first().locator('.timeline-track-label')).toHaveText('V1');
-    await expect(visualTracks.first()).toHaveAttribute('aria-label', 'V1 track');
+    await expect(visualTracks.first().locator('.timeline-track-label')).toHaveText('V10');
+    await expect(visualTracks.first()).toHaveAttribute('aria-label', 'V10 track');
+    await expect(visualTracks.last().locator('.timeline-track-label')).toHaveText('V1');
+    await expect(visualTracks.last()).toHaveAttribute('aria-label', 'V1 track');
     await expect(audioTracks.locator('.timeline-track-label')).toHaveText('A1');
     await expect(audioTracks).toHaveAttribute('aria-label', 'A1 track');
     await expect(page.locator('.timeline-track-header .track-name')).toHaveCount(0);

@@ -146,9 +146,8 @@ test.describe('WP-29 R5 batch B — shell and timeline gestures', () => {
     const playhead = page.getByRole('slider', { name: 'Playhead' });
     await playhead.focus();
     await page.keyboard.press('Home');
-    // The ruler's documented shifted step is one second. Keep this as one
-    // semantic gesture so trace snapshotting cannot consume the test budget.
-    await page.keyboard.press('Shift+ArrowRight');
+    // At overview scale the ruler steps one second on ArrowRight (Shift+ArrowRight is 0.1s fine step).
+    await page.keyboard.press('ArrowRight');
     await expect(playhead).toHaveAttribute('aria-valuenow', '1000000');
 
     const beforeCount = await page.locator('.timeline-clip[data-clip-id]').count();

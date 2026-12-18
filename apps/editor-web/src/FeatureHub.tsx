@@ -64,7 +64,12 @@ function FeatureToolPresence({
   readonly toolId: FeatureToolId;
 }) {
   const panelId = hub === 'create' ? 'media' : 'effects';
-  const presence = useAgentSectionPresence(panelId, toolId);
+  const direct = useAgentSectionPresence(panelId, toolId);
+  const legacyCaptions = useAgentSectionPresence('media', 'captions');
+  const presence =
+    hub === 'create' && toolId === 'voices' && !direct.active && legacyCaptions.active
+      ? legacyCaptions
+      : direct;
   if (!presence.active) return null;
   return (
     <span

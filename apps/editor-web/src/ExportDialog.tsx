@@ -83,18 +83,29 @@ export function ExportDialog({
   const rangeLabelId = useId();
   const outputInputId = useId();
   const closeRef = useRef<HTMLButtonElement>(null);
+  const returnFocusRef = useRef<HTMLElement | null>(null);
   const submittingRef = useRef(false);
 
   const [draft, setDraft] = useState<ExportDraft>(() => createExportDraft(stage, defaults));
   const [submitting, setSubmitting] = useState(false);
 
-  // Re-initialize a fresh draft from untouched defaults each time the dialog opens.
+  // Re-initialize a fresh draft from untouched defaults each time the dialog opens,
+  // and restore focus to the opener when the dialog closes or unmounts.
   useEffect(() => {
     if (!open) return;
+    returnFocusRef.current =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
     submittingRef.current = false;
     setDraft(createExportDraft(stage, defaults));
     setSubmitting(false);
     closeRef.current?.focus();
+    return () => {
+      const target = returnFocusRef.current;
+      returnFocusRef.current = null;
+      if (target !== null && target.isConnected) {
+        target.focus();
+      }
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- intentionally reset only on open/project identity change
   }, [open, stage.projectId, stage.rootCompositionId]);
 

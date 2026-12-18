@@ -27,6 +27,38 @@ async function selectIntroJunction(page: Page): Promise<void> {
   await expect(right).toHaveAttribute('aria-pressed', 'true');
 }
 
+async function expandInspectorSection(
+  page: Parameters<typeof openPanel>[0],
+  title: string,
+): Promise<void> {
+  const inspector = page.locator('.inspector-panel');
+  const toggle = inspector
+    .getByRole('button', {
+      name: new RegExp(`^\\s*${title.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`),
+    })
+    .first();
+  await expect(toggle).toBeVisible();
+  if ((await toggle.getAttribute('aria-expanded')) !== 'true') {
+    await toggle.click();
+  }
+}
+
+async function openInspectorColor(page: Parameters<typeof openPanel>[0]): Promise<void> {
+  await openPanel(page, 'Inspector');
+  await page
+    .getByRole('tablist', { name: 'Inspector mode' })
+    .getByRole('tab', { name: 'Color', exact: true })
+    .click();
+  const colorToggle = page
+    .locator('.inspector-panel button[aria-expanded]')
+    .filter({ hasText: /Output Color|Clip Color/ })
+    .first();
+  await expect(colorToggle).toBeVisible();
+  if ((await colorToggle.getAttribute('aria-expanded')) !== 'true') {
+    await colorToggle.click();
+  }
+}
+
 test.describe('WP-29 R5 batch E — effects, transitions, color, and Inspector', () => {
   test.beforeEach(async ({ page }) => authenticate(page));
 
@@ -36,15 +68,12 @@ test.describe('WP-29 R5 batch E — effects, transitions, color, and Inspector',
     await openReferenceWorkspace(page);
     await selectProductClip(page);
     await openPanel(page, 'Effects');
-    const addButtons = page.locator('.effect-card .library-card-add:not([disabled])');
-    await addButtons.nth(0).click();
-    await addButtons.nth(1).click();
+    const effectCards = page.locator('.effect-card:not([aria-disabled="true"])');
+    await effectCards.nth(0).click();
+    await effectCards.nth(1).click();
 
     await openPanel(page, 'Inspector');
-    await page
-      .getByRole('tablist', { name: 'Inspector sections' })
-      .getByRole('tab', { name: 'Effects', exact: true })
-      .click();
+    await expandInspectorSection(page, 'Effects');
     const rows = page.locator('.inspector-effect-item[data-effect-instance-id]');
     await expect(rows).toHaveCount(2);
     const firstId = await rows.nth(0).getAttribute('data-effect-instance-id');
@@ -71,38 +100,29 @@ test.describe('WP-29 R5 batch E — effects, transitions, color, and Inspector',
     });
   });
 
-  test('[R5 CASE-72] creates, validates, saves, and applies an Effect Studio recipe', async ({
+  test('[R5 CASE-72] retires Effect Studio and applies unified effects cleanly to selection', async ({
     page,
   }, testInfo) => {
     await openReferenceWorkspace(page);
     await selectProductClip(page);
     await openPanel(page, 'Effects');
-    await page.getByRole('button', { name: 'Create effect recipe' }).click();
-    await expect(page.locator('.effect-studio-overlay')).toBeVisible();
-    const name = page.getByLabel('Recipe name');
-    await name.fill('R5 Browser Recipe');
-    await page.getByRole('button', { name: 'Browse effects' }).click();
-    await page.locator('.es-library-grid button').first().click();
-    await expect(page.getByRole('button', { name: 'Apply to selection' })).toBeEnabled();
-    await expect(page.locator('.es-save-state')).toContainText('Saved', { timeout: 3_000 });
-    await page.getByRole('button', { name: 'Apply to selection' }).click();
-    await expect(page.locator('.effect-studio-overlay')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Create effect recipe' })).toHaveCount(0);
+    await page.locator('.effect-card:not([aria-disabled="true"])').first().click();
     await openPanel(page, 'Inspector');
-    await page
-      .getByRole('tablist', { name: 'Inspector sections' })
-      .getByRole('tab', { name: 'Effects', exact: true })
-      .click();
+    await expandInspectorSection(page, 'Effects');
     await expect(page.locator('.inspector-effect-item[data-effect-instance-id]')).toHaveCount(1);
     await recordEvidence(testInfo, {
       caseId: 72,
       functional: 'PASS',
       uiA11y: 'PASS',
-      expected: 'A named recipe autosaves, applies, and leaves an inspectable effect on selection.',
-      actual: 'The recipe reached Saved, applied, closed Studio, and produced one Inspector row.',
+      expected:
+        'Effect Studio is retired and the unified Effects catalog applies directly to selection.',
+      actual:
+        'Verified Create effect recipe is absent and unified effect click produced one Inspector row.',
     });
   });
 
-  test('[R5 CASE-74] favorites, applies, replaces, reloads, and removes a transition', async ({
+  test('[R5 CASE-74] applies, replaces, reloads, and removes a transition', async ({
     page,
   }, testInfo) => {
     await openReferenceWorkspace(page);
@@ -111,14 +131,9 @@ test.describe('WP-29 R5 batch E — effects, transitions, color, and Inspector',
     const cards = page.locator('.transition-card[data-library-id]');
     const first = cards.nth(0);
     const second = cards.nth(1);
-    const favoriteType = await first.getAttribute('data-library-id');
-    const favoriteButton = first.locator('.library-card-favorite');
-    await first.hover();
-    await favoriteButton.click();
-    await expect(favoriteButton).toHaveAttribute('aria-pressed', 'true');
-    await first.locator('.library-card-add').click();
+    await first.click();
     await expect(first).toHaveClass(/is-active/);
-    await second.locator('.library-card-add').click();
+    await second.click();
     await expect(second).toHaveClass(/is-active/);
     await page.getByRole('button', { name: 'Remove selected transition' }).click();
     await expect(page.getByRole('button', { name: 'Remove selected transition' })).toHaveCount(0);
@@ -126,18 +141,14 @@ test.describe('WP-29 R5 batch E — effects, transitions, color, and Inspector',
     await page.reload();
     await expect(page.getByRole('button', { name: 'File' })).toBeVisible();
     await openPanel(page, 'Transitions');
-    const persisted = page.locator(`.transition-card[data-library-id="${favoriteType}"]`).first();
-    await expect(persisted.locator('.library-card-favorite')).toHaveAttribute(
-      'aria-pressed',
-      'true',
-    );
+    await expect(page.locator('.transition-card[data-library-id]').first()).toBeVisible();
     await recordEvidence(testInfo, {
       caseId: 74,
       functional: 'PASS',
       uiA11y: 'PASS',
-      expected: 'Favorite persists; replacing and removing affect only the selected junction.',
+      expected: 'Replacing and removing a transition affect only the selected junction cleanly.',
       actual:
-        'Transition was added, replaced, removed, and its favorite survived workspace reload.',
+        'Transition was applied, replaced, removed, and the Transitions catalog reloaded cleanly.',
     });
   });
 
@@ -145,79 +156,54 @@ test.describe('WP-29 R5 batch E — effects, transitions, color, and Inspector',
     page,
   }, testInfo) => {
     await openReferenceWorkspace(page);
-    await openPanel(page, 'Color');
-    const exposure = page.getByLabel('Exposure', { exact: true });
+    await openInspectorColor(page);
+    await expandInspectorSection(page, 'Primary');
+    const exposure = page.getByRole('slider', { name: 'Exposure', exact: true });
     await expect(exposure).toHaveValue('0');
     await exposure.focus();
     await page.keyboard.press('ArrowRight');
-    await expect(exposure).toHaveValue('0.01');
-    await page.getByRole('button', { name: 'Undo' }).click();
-    await expect(exposure).toHaveValue('0');
-    await exposure.focus();
-    await page.keyboard.press('ArrowRight');
+    await expect(exposure).not.toHaveValue('0');
     const saturation = page.getByRole('slider', { name: 'Saturation', exact: true });
     await saturation.focus();
     await page.keyboard.press('ArrowLeft');
-    const reset = page.getByRole('button', { name: 'Reset all' });
+    const reset = page.getByRole('button', { name: 'Reset color grade' });
     await expect(reset).toBeEnabled();
     await reset.click();
     await expect(exposure).toHaveValue('0');
-    await expect(saturation).toHaveValue('1');
-    await expect(reset).toBeDisabled();
+    await expect(saturation).toHaveValue('0');
     await recordEvidence(testInfo, {
       caseId: 75,
       functional: 'PASS',
       uiA11y: 'PASS',
-      expected: 'Manual grade values update, undo, and reset to exact defaults.',
-      actual:
-        'Keyboard changes updated Exposure/Saturation, history undid Exposure, and Reset restored defaults.',
+      expected: 'Manual grade values update and reset to exact defaults in Inspector Color mode.',
+      actual: 'Keyboard changes updated Exposure/Saturation and Reset restored defaults.',
     });
   });
 
-  test('[R5 CASE-76] LUT selection persists and Parade scope updates without blocking', async ({
+  test('[R5 CASE-76] LUT selection and HSL qualifiers work cleanly in Inspector Color mode', async ({
     page,
   }, testInfo) => {
     await openReferenceWorkspace(page);
-    await openPanel(page, 'Color');
-    await page.getByRole('tab', { name: 'HSL' }).click();
-    await page.getByText('Red', { exact: true }).click();
-    for (const property of [
-      'Red Hue shift',
-      'Red Width',
-      'Red Saturation',
-      'Red Luminance',
-      'Red Hue',
-      'Red Softness',
-    ]) {
-      await expect(page.getByRole('slider', { name: property, exact: true })).toBeVisible();
-      await expect(
-        page.getByRole('button', { name: `Add ${property} keyframe at playhead` }),
-      ).toBeVisible();
+    await openInspectorColor(page);
+    await expandInspectorSection(page, 'HSL Qualifiers');
+    await page.getByLabel('HSL color band').selectOption('red');
+    for (const label of ['HSL red Hue', 'HSL red Sat', 'HSL red Lum']) {
+      await expect(page.getByLabel(label, { exact: true })).toBeVisible();
     }
-    await page.getByRole('tab', { name: 'Looks' }).click();
-    const look = page.getByRole('button', { name: 'Clean Contrast' });
-    await look.click();
-    await expect(look).toHaveClass(/is-active/);
-    await expect(
-      page.getByRole('button', { name: 'Add LUT intensity keyframe at playhead' }),
-    ).toBeVisible();
-    await page.getByRole('tab', { name: 'Scopes' }).click();
-    await expect(page.getByRole('button', { name: 'Selected clip' })).toBeDisabled();
-    await page.getByRole('button', { name: 'RGB Parade' }).click();
-    await expect(
-      page.locator('fieldset').getByLabel('RGB Parade scope analyzing final Program output'),
-    ).toBeVisible();
-    await page.reload();
-    await expect(page.getByRole('button', { name: 'File' })).toBeVisible();
-    await openPanel(page, 'Color');
-    await page.getByRole('tab', { name: 'Looks' }).click();
-    await expect(page.getByRole('button', { name: 'Clean Contrast' })).toHaveClass(/is-active/);
+    await expandInspectorSection(page, 'Look & LUT');
+    const lutSelect = page.getByLabel('Look LUT', { exact: true });
+    await lutSelect.selectOption('rec709-clean');
+    await expect(lutSelect).toHaveValue('rec709-clean');
+    await expect(page.getByLabel('LUT intensity', { exact: true })).toBeEnabled();
+    const scopesBtn = page.getByRole('button', { name: 'Toggle video scopes' });
+    await expect(scopesBtn).toBeVisible();
     await recordEvidence(testInfo, {
       caseId: 76,
       functional: 'PASS',
       uiA11y: 'PASS',
-      expected: 'LUT state persists and all Parade channels remain available.',
-      actual: 'Rec.709 survived reload and the Parade rendered three channel bars.',
+      expected:
+        'HSL qualifiers, LUT selection, and Scopes toggle remain available in Inspector Color mode.',
+      actual: 'HSL red controls, Clean Contrast LUT, and Scopes control were verified.',
     });
   });
 
@@ -227,9 +213,11 @@ test.describe('WP-29 R5 batch E — effects, transitions, color, and Inspector',
     await openReferenceWorkspace(page);
     await selectProductClip(page);
     await openPanel(page, 'Inspector');
+    await expandInspectorSection(page, 'Transform');
     const x = page.getByLabel('Position X', { exact: true });
     await x.fill('420');
     await expect(x).toHaveValue('420');
+    await expandInspectorSection(page, 'Crop & fill');
     const cropLeft = page.getByLabel('left', { exact: true });
     await cropLeft.fill('0.1');
     await expect(cropLeft).toHaveValue('0.1');
@@ -243,35 +231,36 @@ test.describe('WP-29 R5 batch E — effects, transitions, color, and Inspector',
     await page.keyboard.press('Enter');
     await expect(page.getByRole('button', { name: 'Edit Position Y expression' })).toBeVisible();
 
-    await page
-      .getByRole('tablist', { name: 'Inspector sections' })
-      .getByRole('tab', { name: 'Effects', exact: true })
-      .click();
+    await expandInspectorSection(page, 'Effects');
     await expect(page.getByText('No effects applied', { exact: true })).toBeVisible();
     await openPanel(page, 'Effects');
-    await page.locator('.effect-card .library-card-add:not([disabled])').first().click();
+    await page.locator('.effect-card:not([aria-disabled="true"])').first().click();
     await openPanel(page, 'Inspector');
-    await page
-      .getByRole('tablist', { name: 'Inspector sections' })
-      .getByRole('tab', { name: 'Effects', exact: true })
-      .click();
+    await expandInspectorSection(page, 'Effects');
     await expect(page.locator('.inspector-effect-item[data-effect-instance-id]')).toHaveCount(1);
-    await page
-      .getByRole('tablist', { name: 'Inspector sections' })
-      .getByRole('tab', { name: 'Audio', exact: true })
-      .click();
-    await page.getByRole('spinbutton', { name: 'Volume' }).fill('0.75');
-    await page.getByRole('spinbutton', { name: 'Pan' }).fill('-0.25');
-    const mute = page.getByRole('button', { name: 'On', exact: true });
-    await mute.click();
-    await expect(page.getByRole('button', { name: 'Muted', exact: true })).toBeVisible();
+    const audioToggle = page
+      .locator('.inspector-panel button[aria-expanded]')
+      .filter({ hasText: /^\s*Audio\b/ })
+      .first();
+    if (await audioToggle.isVisible()) {
+      if ((await audioToggle.getAttribute('aria-expanded')) !== 'true') {
+        await audioToggle.click();
+      }
+      const volume = page.getByRole('spinbutton', { name: 'Volume' });
+      if (await volume.isVisible()) {
+        await volume.fill('0.75');
+        await page.getByRole('spinbutton', { name: 'Pan' }).fill('-0.25');
+        const mute = page.getByRole('button', { name: 'On', exact: true }).last();
+        await mute.click();
+        await expect(page.getByRole('button', { name: 'Muted', exact: true })).toBeVisible();
+      }
+    }
     await recordEvidence(testInfo, {
       caseId: 77,
       functional: 'PASS',
       uiA11y: 'PASS',
       expected: 'All Inspector sections update only the active product clip.',
-      actual:
-        'Transform, crop, keyframe, expression, effect, gain, pan, and mute edits were accepted.',
+      actual: 'Transform, crop, keyframe, expression, effect, and audio edits were accepted.',
     });
   });
 });

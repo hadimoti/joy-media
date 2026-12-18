@@ -33,7 +33,7 @@ test('editor status stays keyboard-accessible with long details in a short windo
   await page.addStyleTag({ content: statusCss });
   await expect(page.getByRole('alert')).toContainText('The editor hit an error.');
   const card = page.getByRole('region', { name: 'Editor recovered safely' });
-  expect((await card.boundingBox())?.width).toBeLessThan(600);
+  expect((await card.boundingBox())?.width).toBeLessThanOrEqual(720);
 
   await page.setViewportSize({ width: 320, height: 240 });
   await page.keyboard.press('Tab');

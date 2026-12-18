@@ -553,9 +553,13 @@ export async function configureJoyAgent(
       name: 'I understand that custom services may log requests according to their own policy.',
     })
     .check();
-  await dialog
-    .getByRole('textbox', { name: 'Model ID' })
-    .fill(options.modelId ?? FAKE_PROVIDER_MODEL);
+  const targetModel = options.modelId ?? FAKE_PROVIDER_MODEL;
+  await dialog.getByRole('button', { name: 'Find models', exact: true }).click();
+  const modelSelect = dialog.getByRole('combobox', { name: 'Model ID' });
+  await expect(modelSelect.locator(`option[value="${targetModel}"]`)).toBeAttached({
+    timeout: 10_000,
+  });
+  await modelSelect.selectOption(targetModel);
   await dialog.getByRole('button', { name: 'Connect model', exact: true }).click();
   const expectedConnectionNotice = options.allowFailure
     ? [

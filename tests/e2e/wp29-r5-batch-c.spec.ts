@@ -100,15 +100,16 @@ async function openVideoCaptionTrack(
 ): Promise<void> {
   await openDisposableWorkspace(page, title);
   await openPanel(page, 'Assets');
-  await page.getByRole('button', { name: 'Import media' }).first().click();
-  const drawer = page.getByRole('dialog', { name: 'Import media' });
   const mediaName = `wp29-caption-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.mp4`;
-  await drawer.locator('input[type="file"][aria-label="Media file"]').setInputFiles({
+  const [fileChooser] = await Promise.all([
+    page.waitForEvent('filechooser'),
+    page.getByRole('button', { name: 'Import media' }).first().click(),
+  ]);
+  await fileChooser.setFiles({
     name: mediaName,
     mimeType: 'video/mp4',
     buffer: readFileSync(join(MEDIA_FIXTURE_DIR, 'video.mp4')),
   });
-  await drawer.getByRole('button', { name: 'Confirm import' }).click();
   const card = page.locator('.asset-card', { hasText: mediaName });
   await expect(card).toHaveCount(1);
   const addButton = card.getByRole('button', { name: `Add ${mediaName} to timeline` });
@@ -452,10 +453,11 @@ test.describe('WP-29 R5 batch C — captions', () => {
     expect(server.requests[0]!.fileBytes).toBeGreaterThan(0);
 
     const timeline = page.locator('.timeline-panel');
+    const timecode = timeline.getByRole('textbox', { name: 'Timecode' });
     await timeline.getByRole('button', { name: 'Forward one second' }).click();
-    await expect(timeline.locator('.timeline-timecode')).toHaveText('0:01.00');
+    await expect(timecode).toHaveValue('00:00:01:00');
     await section.getByRole('button', { name: 'Seek to 0.00s' }).click();
-    await expect(timeline.locator('.timeline-timecode')).toHaveText('0:00.00');
+    await expect(timecode).toHaveValue('00:00:00:00');
 
     const computedDirection = await source.evaluate(
       (element) => window.getComputedStyle(element).direction,

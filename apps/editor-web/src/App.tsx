@@ -482,6 +482,7 @@ import {
   type FolderDroppedReceipt,
   type FolderMediaImportTarget,
 } from './media-import.js';
+import { supportsFolderStreamImport } from './folder-media-preview.js';
 import {
   applyLiveTimelineMediaPlacement,
   commitLiveProjectAudioState,
@@ -7253,7 +7254,9 @@ function EditorWorkspace({
           getDesktopBridge: () => window.joyDesktop,
           isOwnerCurrent: () => libraryPlacementHostRef.current.importOwnerIsCurrent(),
           isFolderBound: libraryPlacementFolder.isFolderBound,
-          inspectFolderImport: libraryPlacementFolder.inspectFolderImport,
+          ...(supportsFolderStreamImport()
+            ? { inspectFolderImport: libraryPlacementFolder.inspectFolderImport }
+            : {}),
           getProjectId: () => projectId,
           getControlPlaneProject: () => libraryPlacementHostRef.current.controlPlaneProject,
           getClient: () => mediaControlPlaneClient,
@@ -12075,12 +12078,15 @@ function EditorWorkspace({
         automatic &&
         previous?.runId === followedAgentRunIdRef.current &&
         agentTargetIdentity(previous?.target) === agentTargetIdentity(target);
+      const targetEntry = destinationEntryForTarget(target);
       const request =
         reusingPending && previous !== undefined
           ? previous.request
-          : captureDestinationRequest(destinationEntryForTarget(target), readDestinationContext(), {
+          : captureDestinationRequest(targetEntry, readDestinationContext(), {
               ...(target.sectionId === undefined ? {} : { sectionId: target.sectionId }),
-              ...(target.entity === undefined ? {} : { target: target.entity }),
+              ...(targetEntry === 'timeline' && target.entity !== undefined
+                ? { target: target.entity }
+                : {}),
             });
       const resolved = resolvePanelDestination(request);
       if (resolved.status !== 'ready') {
@@ -12119,8 +12125,11 @@ function EditorWorkspace({
           destinationGroup,
           route.toolId,
         );
+      const activeInJoyCodeComposer =
+        active instanceof HTMLElement &&
+        active.closest('.joy-code-composer, .joy-code-footer, .joy-composer-shell') !== null;
       const protectedInteraction =
-        destinationInputOwnsFocus(active) ||
+        (!activeInJoyCodeComposer && destinationInputOwnsFocus(active)) ||
         workbenchPopupRef.current !== null ||
         performance.now() < workbenchHandoffUntil.current ||
         (active instanceof HTMLElement &&
@@ -14516,7 +14525,9 @@ function EditorWorkspace({
           }
           return { kind: 'aborted' };
         }
-        const disposition = await libraryPlacementFolder.inspectFolderImport(projectId);
+        const disposition = supportsFolderStreamImport()
+          ? await libraryPlacementFolder.inspectFolderImport(projectId)
+          : ({ kind: 'unbound' } as const);
         if (!fence.isCurrent()) return { kind: 'aborted' };
         if (disposition.kind !== 'unbound') {
           if (importOwnerIsCurrent()) {

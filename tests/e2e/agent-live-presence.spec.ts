@@ -1,6 +1,11 @@
 import { performance } from 'node:perf_hooks';
 import { expect, test } from '@playwright/test';
-import { authenticate, openPanel, openReferenceWorkspace } from './wp29-r5-harness.js';
+import {
+  authenticate,
+  openJoyCodeCapability,
+  openPanel,
+  openReferenceWorkspace,
+} from './wp29-r5-harness.js';
 import { configureJoyAgent, installFakeOpenAIProvider } from './fixtures/fake-openai-provider.js';
 import { installJoyProviderHost } from './support/provider-profile-handlers.js';
 
@@ -17,32 +22,27 @@ test.describe('built-in JOY Agent live presence', () => {
     await dialog.getByRole('button', { name: 'Done' }).click();
   });
 
-  test('keeps the session picker aligned with its action buttons', async ({ page }) => {
-    const controls = page.getByRole('group', { name: 'Joy Code sessions' });
-    const picker = controls.getByRole('combobox', { name: 'Project session' });
-    const actions = ['New session', 'Rename', 'Archive', 'Delete', 'Support info'].map((name) =>
-      controls.getByRole('button', { name, exact: true }),
-    );
-    await expect(picker).toBeVisible();
+  test('keeps the session header aligned with its action buttons', async ({ page }) => {
+    const header = page.locator('.joy-code-header').first();
+    const controls = header.getByRole('toolbar', { name: 'Joy Code actions' });
+    const historyBtn = controls.getByRole('button', { name: 'Conversation history', exact: true });
+    const studioBtn = controls.getByRole('button', { name: 'Studio tools', exact: true });
+    const newBtn = controls.locator('[data-header-action="new-conversation"]');
+    const actions = [newBtn, historyBtn, studioBtn];
+    await expect(controls).toBeVisible();
     for (const action of actions) await expect(action).toBeVisible();
 
-    await controls.evaluate((group) => {
-      group.style.inlineSize = '660px';
-    });
-    const pickerBox = (await picker.boundingBox())!;
-    const rowCenter = pickerBox.y + pickerBox.height / 2;
+    const firstBox = (await newBtn.boundingBox())!;
+    const rowCenter = firstBox.y + firstBox.height / 2;
     for (const action of actions) {
       const box = (await action.boundingBox())!;
-      expect(Math.abs(box.y + box.height / 2 - rowCenter)).toBeLessThan(1);
+      expect(Math.abs(box.y + box.height / 2 - rowCenter)).toBeLessThan(2);
     }
 
-    await controls.evaluate((group) => {
-      group.style.inlineSize = '240px';
-    });
-    const wrapFits = await controls.evaluate((group) => group.scrollWidth <= group.clientWidth + 1);
-    expect(wrapFits).toBe(true);
-    await picker.focus();
-    await expect(picker).toBeFocused();
+    const fits = await header.evaluate((el) => el.scrollWidth <= el.clientWidth + 1);
+    expect(fits).toBe(true);
+    await historyBtn.focus();
+    await expect(historyBtn).toBeFocused();
   });
 
   test('shows the semantic target and opens the proposal from the approval entry', async ({
@@ -73,12 +73,9 @@ test.describe('built-in JOY Agent live presence', () => {
     await expect(approval).toBeVisible();
     await expect(page.getByRole('menuitemcheckbox', { name: 'Follow target' })).not.toBeChecked();
     await page.getByRole('menuitem', { name: 'Show target' }).click();
-    await expect(
-      page.locator('[data-feature-tool="captions"][aria-selected="true"]'),
-    ).toBeVisible();
+    await expect(page.locator('[data-feature-tool="voices"][aria-selected="true"]')).toBeVisible();
 
-    const toolbar = page.getByRole('toolbar', { name: 'Composer capabilities' });
-    await toolbar.getByRole('button', { name: 'Creative Brief', exact: true }).click();
+    await openJoyCodeCapability(page, 'Creative Brief');
     await expect(composer).toBeHidden();
     await page.locator('.app-menu-trigger').filter({ hasText: 'Joy Code' }).click();
     await approval.click();
@@ -108,7 +105,7 @@ test.describe('built-in JOY Agent live presence', () => {
       await expect(composer).toBeFocused();
 
       await expect(
-        page.locator('[data-feature-tool="captions"][aria-selected="true"]'),
+        page.locator('[data-feature-tool="voices"][aria-selected="true"]'),
       ).toBeVisible();
       record('caption-tab-routed');
       await expect(
@@ -125,8 +122,7 @@ test.describe('built-in JOY Agent live presence', () => {
             processing:
               document.querySelector('.joy-code-composer[data-agent-processing="true"]') !== null,
             captionTabSelected:
-              document.querySelector('[data-feature-tool="captions"][aria-selected="true"]') !==
-              null,
+              document.querySelector('[data-feature-tool="voices"][aria-selected="true"]') !== null,
             composerFocused:
               document.activeElement?.getAttribute('aria-label') === 'Message Joy Code',
             approvalStatus: [...document.querySelectorAll('[role="status"]')].some((element) =>

@@ -1010,9 +1010,9 @@ export function AssetLibraryPanel({
     [client, originalAssetCache, projectId, projectTitle, refresh],
   );
   const importPickedFiles = useCallback(
-    (files: readonly File[]) => {
+    (files: readonly File[], source: 'picker' | 'drop' = 'picker') => {
       if (files.length === 0) return;
-      if (onImportFiles !== undefined) {
+      if (onImportFiles !== undefined && (source === 'drop' || folderProjectBound)) {
         void Promise.resolve(onImportFiles(files))
           .then(() => refresh())
           .catch((error: unknown) => {
@@ -1024,7 +1024,7 @@ export function AssetLibraryPanel({
         for (const file of files) await importFile(file);
       })();
     },
-    [importFile, onImportFiles, refresh],
+    [folderProjectBound, importFile, onImportFiles, refresh],
   );
   const openMediaFilePicker = useCallback(() => {
     setFilterOpen(false);
@@ -1050,7 +1050,7 @@ export function AssetLibraryPanel({
       event.stopPropagation();
       setDropActive(false);
       const files = Array.from(event.dataTransfer.files ?? []);
-      importPickedFiles(files);
+      importPickedFiles(files, 'drop');
     },
     [importPickedFiles],
   );

@@ -322,7 +322,7 @@ test('Asset Library Storage reflows path controls and inspection cards at narrow
   expect(pickerBounds!.y).toBeGreaterThan(inputBounds!.y);
   expect(
     await dialog
-      .locator('.asset-library-storage-actions')
+      .locator('.asset-library-storage-path-row')
       .evaluate((element) => getComputedStyle(element).flexWrap),
   ).toBe('wrap');
   expect(

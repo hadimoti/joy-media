@@ -1,5 +1,10 @@
 import { expect, test } from '@playwright/test';
-import { authenticate, openDisposableWorkspace, openPanel } from './wp29-r5-harness.js';
+import {
+  authenticate,
+  openDisposableWorkspace,
+  openJoyCodeCapability,
+  openPanel,
+} from './wp29-r5-harness.js';
 
 test.describe('WP-32 responsive workflow checkpoints', () => {
   test.beforeEach(async ({ page }) => authenticate(page));
@@ -29,8 +34,8 @@ test.describe('WP-32 responsive workflow checkpoints', () => {
       [
         menubar.getByRole('button', { name: 'Edit', exact: true }),
         'Asset Library Folder…',
-        'Asset Library Storage',
-        'Close dialog',
+        'Settings',
+        'Close settings',
       ],
       [
         menubar.locator('.app-menu-trigger').filter({ hasText: 'Joy Code' }),
@@ -111,7 +116,7 @@ test.describe('WP-32 responsive workflow checkpoints', () => {
     // Creative Brief is a composer capability inside the Joy Code panel, not a
     // dock tab — reveal it the way the app does, then re-check overflow.
     await openPanel(page, 'Joy Code');
-    await page.getByRole('button', { name: 'Creative Brief', exact: true }).click();
+    await openJoyCodeCapability(page, 'Creative Brief');
     await expect(page.locator('.creative-brief-panel')).toBeVisible();
     await noHorizontalOverflow('after opening Creative Brief');
 

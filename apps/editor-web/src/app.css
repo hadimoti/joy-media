@@ -8516,6 +8516,9 @@ label {
   cursor: default;
   overflow: hidden;
 }
+.asset-card-media > * {
+  pointer-events: none;
+}
 .asset-card-media-wrap {
   display: block;
   width: 100%;
@@ -9621,6 +9624,13 @@ label {
   }
 }
 @media (max-width: 380px) {
+  .asset-library-storage-dialog .agent-settings-body {
+    padding: 14px 12px;
+  }
+  .asset-library-storage-card-head,
+  .asset-library-storage-extra-head {
+    flex-wrap: wrap;
+  }
   .asset-library-storage-count-grid {
     grid-template-columns: 1fr;
   }
@@ -20846,6 +20856,9 @@ body:has(.joy-code-composer[data-agent-processing='true'])
   /* Safe margin: the whole picture sits inside the tile, not cut at its edges (T-D15). */
   padding: var(--space-3);
   box-sizing: border-box;
+}
+.template-card-preview > * {
+  pointer-events: none;
 }
 .template-card-preview-img {
   width: 100%;

@@ -642,7 +642,12 @@ async function sendObservationEvidence(
       ),
     );
     const result = await transport.send({
-      connection,
+      connection: {
+        provider: connection.provider,
+        baseUrl: connection.baseUrl,
+        modelId: connection.modelId,
+        profileId: connection.profileId,
+      },
       projectId: active.authority.projectId,
       runId: active.authority.run.runId,
       range: active.range,

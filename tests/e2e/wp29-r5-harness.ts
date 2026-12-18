@@ -323,7 +323,8 @@ const PANEL_ID_BY_LABEL: Readonly<Record<string, string>> = {
   Create: 'media',
   Media: 'media',
   Text: 'text',
-  Captions: 'captions',
+  Captions: 'voices',
+  Voices: 'voices',
   Audio: 'audio',
   Templates: 'templates',
   Library: 'templates',
@@ -332,37 +333,78 @@ const PANEL_ID_BY_LABEL: Readonly<Record<string, string>> = {
   Motion: 'motion',
   Animate: 'motion',
   Transitions: 'transitions',
-  Filters: 'filters',
-  Color: 'color',
-  Adjust: 'adjust',
+  Filters: 'effects',
+  Color: 'looks',
+  Looks: 'looks',
+  Adjust: 'effects',
 };
 
-const PANEL_TITLE_BY_ID: Readonly<Record<string, string>> = {
-  media: 'Assets',
-  text: 'Text',
-  captions: 'Captions',
-  audio: 'Audio',
-  templates: 'Templates',
-  effects: 'Effects',
-  motion: 'Animate',
-  transitions: 'Transitions',
-  filters: 'Filters',
-  color: 'Color',
-  adjust: 'Adjust',
+const CANONICAL_HUB_ROUTE_BY_PANEL_ID: Readonly<
+  Record<
+    string,
+    {
+      readonly hub: 'create' | 'enhance';
+      readonly toolId: string;
+      readonly readySelector?: string;
+      readonly articleTitle?: string;
+    }
+  >
+> = {
+  media: { hub: 'create', toolId: 'media', articleTitle: 'Assets' },
+  templates: { hub: 'create', toolId: 'templates', articleTitle: 'Templates' },
+  text: { hub: 'create', toolId: 'text', articleTitle: 'Text' },
+  voices: { hub: 'create', toolId: 'voices', articleTitle: 'Captions' },
+  effects: { hub: 'enhance', toolId: 'effects', articleTitle: 'Effects' },
+  transitions: {
+    hub: 'enhance',
+    toolId: 'transitions',
+    readySelector: '[data-testid="enhance-transitions-panel"], .transitions-panel',
+  },
+  motion: { hub: 'enhance', toolId: 'motion', articleTitle: 'Animate' },
+  looks: {
+    hub: 'enhance',
+    toolId: 'looks',
+    readySelector: '[data-testid="enhance-looks-panel"], .joy-looks-panel, .color-panel',
+  },
+  audio: {
+    hub: 'enhance',
+    toolId: 'audio',
+    readySelector: '[data-testid="enhance-audio-panel"], .joy-audio-enhance-panel, .audio-panel',
+  },
 };
+
+/** Opens the Joy Code Studio tools header popover containing Composer capabilities. */
+export async function openStudioToolsToolbar(page: Page): Promise<Locator> {
+  const toolbar = page.getByRole('toolbar', { name: 'Composer capabilities' });
+  if (!(await toolbar.isVisible())) {
+    await page.getByRole('button', { name: 'Studio tools', exact: true }).click();
+  }
+  await expect(toolbar).toBeVisible();
+  return toolbar;
+}
+
+/** Switches Joy Code to one of its header Studio tools capabilities. */
+export async function openJoyCodeCapability(
+  page: Page,
+  capability: 'Edit' | 'Creative Brief' | 'Recipes' | 'Looks',
+): Promise<void> {
+  const toolbar = await openStudioToolsToolbar(page);
+  await toolbar.getByRole('button', { name: capability, exact: true }).click();
+}
 
 /** Opens both compact hub tools and on-demand specialist Dockview panels. */
 export async function openPanel(page: Page, label: string): Promise<Locator> {
   const panelId = PANEL_ID_BY_LABEL[label];
-  const route = panelId === undefined ? undefined : featureActivationRoute(panelId);
+  const canonicalRoute =
+    panelId === undefined ? undefined : CANONICAL_HUB_ROUTE_BY_PANEL_ID[panelId];
+  const route =
+    canonicalRoute ?? (panelId === undefined ? undefined : featureActivationRoute(panelId));
   if (route !== undefined) {
     const hubLabel = route.hub === 'create' ? 'Create' : 'Enhance';
     const dockTab = page.locator(`.panel-tab[aria-label="${hubLabel}"]`).first();
     await expect(dockTab).toBeVisible();
     await dockTab.click();
 
-    const definition = featureTool(route.hub, route.toolId);
-    if (definition === undefined) throw new Error(`Unknown feature route for ${label}`);
     const hub = page.locator(`.feature-hub--${route.hub}`);
     if (!(await hub.isVisible())) {
       const viewMenu = page
@@ -377,12 +419,16 @@ export async function openPanel(page: Page, label: string): Promise<Locator> {
     const featureTab = hub.locator(`[data-feature-tool="${route.toolId}"]`);
     await expect(featureTab).toBeVisible();
     await featureTab.click();
-    const panelTitle = PANEL_TITLE_BY_ID[panelId];
-    if (panelTitle === undefined) throw new Error(`Unknown panel title for ${label}`);
-    // Panel titles are intentionally not rendered as duplicate visible chrome.
-    // Assert the accessible panel root instead so this journey follows the
-    // same contract as the desktop UI (dock/tab identity + aria-label).
-    await expect(hub.getByRole('article', { name: panelTitle, exact: true })).toBeVisible();
+    if (canonicalRoute?.readySelector !== undefined) {
+      await expect(hub.locator(canonicalRoute.readySelector).first()).toBeVisible();
+    } else if (canonicalRoute?.articleTitle !== undefined) {
+      await expect(
+        hub.getByRole('article', { name: canonicalRoute.articleTitle, exact: true }),
+      ).toBeVisible();
+    } else {
+      const definition = featureTool(route.hub, route.toolId as never);
+      if (definition === undefined) throw new Error(`Unknown feature route for ${label}`);
+    }
     return featureTab;
   }
 
@@ -440,16 +486,15 @@ export async function importMediaFixture(
   uploadedFileName = fileName,
 ): Promise<void> {
   await openPanel(page, 'Assets');
-  await page.getByRole('button', { name: 'Import media' }).first().click();
-  const drawer = page.getByRole('dialog', { name: 'Import media' });
-  await expect(drawer).toBeVisible();
-  await drawer.locator('input[type="file"][aria-label="Media file"]').setInputFiles({
+  const [fileChooser] = await Promise.all([
+    page.waitForEvent('filechooser'),
+    page.getByRole('button', { name: 'Import media' }).first().click(),
+  ]);
+  await fileChooser.setFiles({
     name: uploadedFileName,
     mimeType: fixtureMimeTypes[fileName.slice(fileName.lastIndexOf('.')).toLowerCase()],
     buffer: await readFile(join(MEDIA_FIXTURE_DIR, fileName)),
   });
-  await expect(drawer.getByText(uploadedFileName, { exact: true })).toBeVisible();
-  await drawer.getByRole('button', { name: 'Confirm import' }).click();
   await expect(page.locator('.asset-card', { hasText: uploadedFileName }).first()).toBeVisible({
     timeout: 15_000,
   });
