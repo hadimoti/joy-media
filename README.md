@@ -14,6 +14,7 @@
 <p align="center">
   <a href="https://joyst.ir"><strong>Watch Launch Film on joyst.ir</strong></a> ·
   <a href="https://github.com/hadimoti/joy-media/releases/tag/v1.2.0"><strong>Download v1.2.0 (Windows)</strong></a> ·
+  <a href="RELEASE_NOTES_v1.2.0.md"><strong>Release Notes</strong></a> ·
   <a href="https://joyst.ir/fa"><strong>نسخه فارسی</strong></a> ·
   <a href="LICENSE"><strong>MIT License</strong></a>
 </p>
@@ -123,5 +124,5 @@ joy-media mcp --project ./MyFilm.joyproj
 ## License & Attribution
 
 - **JOY Media** is released under the [MIT License](LICENSE).
-- See [THIRD_PARTY_NOTICES.md](apps/desktop/THIRD_PARTY_NOTICES.md) for bundled fonts (Inter, Vazirmatn, Noto Sans/Naskh Arabic — SIL OFL-1.1), Mediabunny (MPL-2.0), gl-transitions (MIT), `playwright-core` & `@agentclientprotocol/sdk` (Apache-2.0), adapted OpenFilm runtime modules (MIT, commit `da6c2f0`), and launch video soundtrack attribution (Sascha Ende, `ende.app`, CC BY 4.0).
-- Additional docs: [Developer Guide](docs/DEVELOPMENT.md) · [User Guide](docs/USER-GUIDE-v1.1.4.md) · [joyst.ir](https://joyst.ir)
+- See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for bundled fonts (Inter, Vazirmatn, Noto Sans/Naskh Arabic — SIL OFL-1.1), Mediabunny (MPL-2.0), gl-transitions (MIT), `playwright-core` & `@agentclientprotocol/sdk` (Apache-2.0), adapted OpenFilm runtime modules (MIT, commit `da6c2f0`), and launch video soundtrack attribution (Sascha Ende, `ende.app`, CC BY 4.0).
+- Additional docs: [Release Notes (v1.2.0)](RELEASE_NOTES_v1.2.0.md) · [User Guide (v1.2.0)](docs/USER-GUIDE-v1.2.0.md) · [Developer Guide](docs/DEVELOPMENT.md) · [joyst.ir](https://joyst.ir)

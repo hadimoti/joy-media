@@ -1,97 +1,59 @@
 # JOY Media — Current State & Architecture Ledger
 
-**Last Updated:** 2026-09-19 (UTC)  
-**Primary Surface:** 100% Offline-First Windows Desktop NLE (Electron + React 19 + Local SQLite)  
-**Web Surface:** Hardened Control Plane & Account Web (`joyst.ir` via `apps/account-web`)  
+**Last Updated:** 2026-12-18 (UTC)  
+**Release:** `v1.2.0` (MIT Open Source)  
+**Primary Surfaces:** Local-First Desktop NLE (Windows x64 installer/ZIP, macOS from source), Headless CLI & 9-Tool Stdio MCP Server (Windows/macOS/Linux)  
+**Public Landing Site:** Static bilingual EN/FA RTL site at [`https://joyst.ir`](https://joyst.ir) / [`https://joyst.ir/fa`](https://joyst.ir/fa) (`apps/site`, zero scripts, zero forms, zero cookies, zero server API)  
 **Historical Log:** Preserved at [`docs/archive/STATE-historical-2026-09-18.md`](docs/archive/STATE-historical-2026-09-18.md)
 
 ---
 
 ## 1. Executive Summary & Architecture
 
-JOY Media has transitioned from a dual web/desktop architecture into a dedicated, **100% offline-first Windows desktop creative suite**.
+JOY Media is a **100% local-first, open-source MIT video editor, headless CLI, and agentic MCP studio**. All account gates, hosted servers, billing, and telemetry have been permanently retired.
 
-```
-┌────────────────────────────────────────────────────────────────────────┐
-│                        JOY Media Desktop (NLE)                         │
-│  Electron Shell ── Windows DPAPI ── Local SQLite ── OPFS Caching       │
-│  joy-asset:// Protocol ── Local Worker ── In-App OTP Account Bridge     │
-└───────────────────────────────────┬────────────────────────────────────┘
-                                    │ HTTPS (Bearer Token)
-                                    ▼
-┌────────────────────────────────────────────────────────────────────────┐
-│                   Hardened Edge Boundary (joyst.ir)                    │
-│  Nginx Cutover (client_max_body_size 10m) ── apps/account-web SPA     │
-│  Allowed: /v1/(auth|devices|account|entitlements|releases|agent)       │
-│  Edge Denied: /v1/(projects|media|jobs) -> 404/410                     │
-└───────────────────────────────────┬────────────────────────────────────┘
-                                    │ Proxy
-                                    ▼
-┌────────────────────────────────────────────────────────────────────────┐
-│                      VPS Control Plane (apps/api)                      │
-│  Fastify API ── PostgreSQL Ledger ── Gmail/Telegram OTP Mailer         │
-│  Joy Model Gateway (/v1/agent/chat/completions) ── Device Entitlements │
-└────────────────────────────────────────────────────────────────────────┘
+```text
+┌────────────────────────────────────────────────────────────────────────────┐
+│                       JOY Media Desktop & Headless CLI                     │
+│  Electron + React 19 · Native .joyproj WAL SQLite · Rational Microseconds  │
+│  Pixi/WebGL 3D & Effects · Offline openfilm-0.1 HTML Scenes (Strict CSP)   │
+│  Parallel Chromium Pool · FFmpeg 4K UHD & ProRes 4444 Alpha Interchange    │
+│  Joy Code (36 Local ACP Harnesses · Point-to-Agent · Staged Approval)      │
+│  9-Tool Local Stdio MCP Server (joy-media mcp) · Local OS Credential Vault │
+└────────────────────────────────────────────────────────────────────────────┘
+                                     │
+                 Direct optional provider / local CLI calls
+             (User's own API keys, OAuth sessions, or local CLIs;
+              zero JOY server, zero cloud project upload, zero telemetry)
 ```
 
-- **Local-First Timeline Engine**: Track virtualization, sample-accurate playhead sync, Living Looks GPU color science, 3D scenes, motion typography, and audio polish run entirely on the user's workstation without cloud latency.
-- **Data Privacy & Storage**: Local media assets are streamed via the custom `joy-asset://` protocol. Projects are stored in SQLite with WAL mode.
-- **AI Agent Intelligence**: Dual-mode engine supporting Free/Open BYOK (OpenRouter / OpenAI) or Joy Pro curated frontier models (`minimax/minimax-m3`, `claude-3.5-sonnet`, `gpt-4o-mini`) through the zero-knowledge model gateway.
+- **Transactional `.joyproj` Persistence:** Authoritative WAL SQLite project heads with revision-fenced CAS commits, idempotent command replay, atomic Undo/Redo shared across Desktop and CLI, and portable `.joyproject.json` packages.
+- **Native Persian RTL & Self-Hosted Fonts:** Bundled SIL OFL-1.1 Inter, Vazirmatn, Noto Sans Arabic, and Noto Naskh Arabic across the editor, RTL captions (preserving literal `U+200C` half-spaces), and `joyst.ir/fa`.
+- **Agentic Editing & Extensions:** Joy Code integrates 36 local ACP coding harnesses, Point-to-Agent canvas/timeline context pills (`[1]`, `[2]`), Contextual Pause & Steering, live multi-step checklists, Personal AI media providers (Runway & Kling Chrome OAuth 2.1 + PKCE), and skill-bundled extensions (`skills/<name>/SKILL.md`) with Safe Mode isolation.
 
 ---
 
-## 2. Current Checkpoint Milestones (2026-09-19)
+## 2. Release v1.2.0 Highlights
 
-### Goal 1: Desktop In-App Account Connection
+See [`RELEASE_NOTES_v1.2.0.md`](RELEASE_NOTES_v1.2.0.md) and [`docs/USER-GUIDE-v1.2.0.md`](docs/USER-GUIDE-v1.2.0.md) for the complete user-facing breakdown:
 
-- Authoring and integration of `DesktopAccountModal.tsx` in `apps/editor-web`.
-- Enables "Local Creator" desktop users to connect their JOY account via email/Telegram OTP directly inside the desktop app.
-- Activates keyless Joy-hosted model capabilities with automated token ledger synchronization.
-- Status: **Complete & Verified** (10/10 Vitest in `JoyAgentSettingsDialog.test.tsx`).
-
-### Goal 2: Web Retirement & Account Web Package
-
-- Retired full editor SPA from web serving (`joyst.ir`).
-- Authored `apps/account-web` (`@joy-media/account-web`):
-  - `LandingHero.tsx`: Showcase of offline-first NLE features, architecture, and installer downloads.
-  - `LoginCard.tsx`: Gmail and Telegram OTP sign-in with 6-digit PIN verification.
-  - `AccountLanding.tsx`: Creator dashboard for desktop installers, SHA-256 checksum verification, subscription tiers, device management, and token usage ledgers.
-- Authored `deploy/joy-media-account-web.nginx.conf` and updated `deploy/apply-nginx-cutover.sh` to allow control-plane routes including `agent`.
-- Authored `deploy/deploy-control-plane.sh` with automated Postgres backup, atomic build swap, and migration execution.
-- Status: **Complete & Verified** (Production build passes in 622ms).
-
-### Goal 3: Repository Hygiene & Monorepo Cleanup
-
-- Deleted unreferenced root logos (`joycode-logo.png`, `joycode-logo-hoizontal*.png`) and untracked artifacts (`worker_output.txt`).
-- Cleaned unreferenced heavy sample videos (`asset-outro.mp4`, `asset-product.mp4`) while strictly preserving test fixtures (`asset-intro.mp4`).
-- Purged 10 binary QA screenshots from `docs/qa/evidence/20260809/` and `docs/qa/wp35/`.
-- Archived 290 KB of pre-desktop planning documentation to `docs/archive/legacy-plans/`.
-- Configured all `.github/workflows/` to `workflow_dispatch` only (zero minute consumption on push).
-- Status: **Complete & Verified** (Monorepo test suite: 588 files passed, 4,819 tests passed).
-
-### Goal 4: Documentation & Private Repository Identity
-
-- Root `README.md` re-engineered with cool English visual guides, architecture maps, and clear private evaluation status.
-- Status: **Complete & Verified**.
+1. **36 Local ACP Coding Harnesses** (`apps/desktop/src/main/acp/`, `packages/joy-agent-engine/`) auto-wired to JOY Media's local MCP bridge with Staged Approval and spend gates.
+2. **Point-to-Agent Spatial & Temporal Context** (`packages/agent-tools/`, `apps/editor-web/`) attaching numbered canvas region thumbnails and timeline selections into Joy Code.
+3. **Freeform `openfilm-0.1` HTML Scenes & Non-Destructive `domOverrides`** (`packages/html-scene-runtime/`) under strict offline CSP with parallel Chromium render pool, Windows commit-memory guard, and NVENC stall fallback.
+4. **4K UHD & ProRes 4444 Alpha NLE Interchange** (`packages/export-core/`, `packages/timeline-engine/`) for XMEML, FCPXML, OTIO, and CapCut.
+5. **Skill-Bundled Extensions & Obsidian Workspace Polish** (`packages/plugin-sdk/`, `apps/editor-web/`): Extensions & Agent Skills Catalog modal, uniform 62px multi-color tracks, decoded video card thumbnails + hover-to-play preview, accurate Fit-to-Width (`Shift+Z`), and full-width Studio Audio Mixer.
+6. **Static Bilingual `joyst.ir` Landing Site** (`apps/site/`): Obsidian neutral theme, self-hosted SIL OFL-1.1 Vazirmatn variable font, `.webm` showcase video, strict zero-script CSP, and verified RTL `/fa` layout.
 
 ---
 
-## 3. Verification Matrix
+## 3. Verification Summary (`main` — PR #59)
 
-| Check                        | Scope                    | Tool / Command                               | Result                            |
-| :--------------------------- | :----------------------- | :------------------------------------------- | :-------------------------------- |
-| **Unit & Integration Tests** | Full Monorepo            | `pnpm test`                                  | **588 passed**, 4,819 tests green |
-| **TypeScript Types**         | Full Monorepo            | `pnpm typecheck` (`tsc -b`)                  | **Clean** (0 errors)              |
-| **Account Web Build**        | `@joy-media/account-web` | `pnpm --filter @joy-media/account-web build` | **Clean** (0.62s)                 |
-| **Desktop Editor Build**     | `@joy-media/editor-web`  | `pnpm --filter @joy-media/editor-web build`  | **Clean**                         |
-| **CI Budget Guard**          | `.github/workflows/`     | Manual inspection                            | **100% `workflow_dispatch`**      |
-
----
-
-## 4. Pending Operational Handoffs
-
-1. **VPS Deployment**:
-   - Push 4 pending commits (`e07e398c..6d809229`) plus current cleanup commits to `vps/main`.
-   - Execute `deploy/deploy-control-plane.sh` on the Sweden VPS to migrate PostgreSQL schema (`009_agent_usage_ledger`), deploy `account-web`, and apply the hardened Nginx boundary.
-2. **Windows Desktop Binary**:
-   - Packaged release `apps/desktop/dist/releases/joy-media-windows-x64-v1.0.0.zip` (198 MB) is verified and ready for distribution via `joyst.ir/releases/`.
+| Lane                                     | Scope                                                         | Result   |
+| :--------------------------------------- | :------------------------------------------------------------ | :------- |
+| `ci / check`                             | `pnpm verify:ci` (typecheck, lint, format, 18k+ Vitest, prod) | **PASS** |
+| `ci / browser-e2e`                       | `desktop-primary` (136/136), `compact`, `minimum`             | **PASS** |
+| `ci-dev / static + unit/integration`     | `verify:ci` + Linux POSIX `pnpm run test:harness`             | **PASS** |
+| `ci-dev / landing site build and checks` | `apps/site` Vitest + Playwright (`/`, `/fa`, axe WCAG AA)     | **PASS** |
+| `ci-dev / browser suite`                 | `desktop-primary`, `compact`, `minimum`                       | **PASS** |
+| Packaged Windows Desktop & CLI Smoke     | `package:unpacked`, `test:smoke-packaged`, `Setup-JoyMedia`   | **PASS** |
+| Trademark & Third-Party License Audit    | `node scripts/check-trademark-clean.mjs` (0 violations)       | **PASS** |

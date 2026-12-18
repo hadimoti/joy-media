@@ -172,3 +172,8 @@ defined by ADR-0033.
 ## Headless Scene Browser Runtime dependencies
 
 - `playwright-core` 1.62.1 — Apache-2.0; browser automation library used by `packages/html-scene-runtime` and `apps/worker` to drive local Chromium/Edge/Electron instances for offline deterministic HTML scene rendering without bundling a test runner.
+
+## Static landing site (`apps/site`) assets
+
+- `apps/site/assets/fonts/Vazirmatn-VF.woff2` — Vazirmatn Variable v33.003 by Saber Rastikerdar, licensed under the SIL Open Font License 1.1 (OFL-1.1).
+- `apps/site/assets/video/joy-media-v120-showcase.webm` soundtrack — music by Sascha Ende (`https://ende.app`), licensed under Creative Commons Attribution 4.0 International (CC BY 4.0).
