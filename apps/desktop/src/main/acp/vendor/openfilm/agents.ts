@@ -1518,7 +1518,9 @@ export function findProtectedStorageInPermission(params: Record<string, unknown>
   const title = String(toolCall['title'] ?? '');
   const isReadOnly = kind === 'read' || kind === 'search' || kind === 'fetch';
   const isSecretFilePath = (value: string): boolean =>
-    /(?:^|[\\/])(?:providers\.json|secrets\.db|local-database\.sqlite|run\.json)$/i.test(value.trim());
+    /(?:^|[\\/\s"'`])(?:providers\.json|secrets\.db(?:-wal|-shm)?|local-database\.sqlite(?:-wal|-shm)?|run\.json)(?:$|[\\/\s"'`&|;])/i.test(
+      value,
+    ) || /(?:^|[\\/])key(?:$|\s|["'`&|;])/i.test(value.trim());
 
   const locations = toolCall['locations'];
   if (Array.isArray(locations)) {

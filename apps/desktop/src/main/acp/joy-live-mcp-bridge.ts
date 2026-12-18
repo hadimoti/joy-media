@@ -660,7 +660,9 @@ export async function startJoyLiveMcpBridge(
 
       const mustStage =
         !isPreApproved &&
-        (destructive || (name === 'joy_edit' && policy === 'staged-proposal'));
+        (destructive ||
+          ((name === 'joy_edit' || name === 'joy_scene_write_html') &&
+            policy === 'staged-proposal'));
 
       if (mustStage) {
         const proposalId = `prop-${randomUUID().slice(0, 12)}`;

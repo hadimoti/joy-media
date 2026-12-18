@@ -1,7 +1,7 @@
-import { spawn, type ChildProcess } from 'node:child_process';
-import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { spawn, type ChildProcess, type SpawnOptions } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import {
   AGENTS,
@@ -66,6 +66,41 @@ function writeTempMcpConfig(
   return file;
 }
 
+function writeTempSettingsConfig(denyRules: readonly string[]): string | null {
+  if (denyRules.length === 0) return null;
+  const dir = join(tmpdir(), 'joy-media-acp-mcp');
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const file = join(dir, `settings-${randomUUID().slice(0, 12)}.json`);
+  writeFileSync(file, JSON.stringify({ permissions: { deny: denyRules } }, null, 2), {
+    encoding: 'utf8',
+    mode: 0o600,
+  });
+  return file;
+}
+
+/**
+ * Resolves a standard npm `.cmd` shim on Windows directly to its target `.js` script so we spawn
+ * `process.execPath` directly without ever invoking `cmd.exe`.
+ */
+function resolveWindowsNpmCmdToJs(cmdPath: string): string | null {
+  if (process.platform !== 'win32' || !/\.cmd$/i.test(cmdPath)) return null;
+  try {
+    const content = readFileSync(cmdPath, 'utf8');
+    const match = /"%dp0%\\([^"\r\n]+\.(?:c|m)?js)"/i.exec(content);
+    if (!match?.[1]) return null;
+    const candidate = resolve(dirname(cmdPath), match[1]);
+    return existsSync(candidate) ? candidate : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Quotes a fixed flag or path token for `cmd.exe /d /s /c` with `windowsVerbatimArguments: true`. */
+function winCmdSafeArg(arg: string): string {
+  const escaped = arg.replace(/%/g, '%%').replace(/"/g, '\\"');
+  return `"${escaped}"`;
+}
+
 function flattenPromptBlocks(blocks: readonly Record<string, unknown>[]): string {
   const parts: string[] = [];
   for (const block of blocks) {
@@ -92,6 +127,7 @@ export class CliStreamSession {
   private selectedModel: string | null = null;
   private cancelled = false;
   private mcpConfigFile: string | null = null;
+  private settingsConfigFile: string | null = null;
 
   constructor(opts: CliStreamSessionOptions) {
     this.opts = opts;
@@ -151,6 +187,14 @@ export class CliStreamSession {
       }
       this.mcpConfigFile = null;
     }
+    if (this.settingsConfigFile && existsSync(this.settingsConfigFile)) {
+      try {
+        rmSync(this.settingsConfigFile, { force: true });
+      } catch {
+        // Ignore temp file cleanup errors.
+      }
+      this.settingsConfigFile = null;
+    }
     this.exited = { code: 0 };
   }
 
@@ -177,25 +221,48 @@ export class CliStreamSession {
         // Ignore stale temp cleanup errors.
       }
     }
+    if (this.settingsConfigFile && existsSync(this.settingsConfigFile)) {
+      try {
+        rmSync(this.settingsConfigFile, { force: true });
+      } catch {
+        // Ignore stale temp cleanup errors.
+      }
+    }
     this.mcpConfigFile = writeTempMcpConfig(this.opts.mcpServers);
+    const denyRules = keyFileRules(this.opts.appHomes ?? [], this.opts.projectDirs ?? []);
+    this.settingsConfigFile =
+      this.opts.agent === 'claude' || this.opts.agent === 'qwen'
+        ? writeTempSettingsConfig(denyRules)
+        : null;
 
-    const { cmd, args, extraEnv } = this.buildCommand(cli.path, promptText);
+    const { cmd, args, extraEnv, stdinText } = this.buildCommand(cli.path, promptText);
     const env = sanitizeChildEnv(this.opts.agent, process.env, {
       ...extraEnv,
       JOY_MEDIA_AGENT_NAME: this.spec.label,
     });
 
     return new Promise<string>((resolve, reject) => {
-      const isWinBatch = process.platform === 'win32' && /\.(?:cmd|bat)$/i.test(cmd);
-      const spawnCmd = isWinBatch ? (process.env['ComSpec'] || 'cmd.exe') : cmd;
-      const spawnArgs = isWinBatch ? ['/d', '/s', '/c', cmd, ...args] : args;
-      const child = spawn(spawnCmd, spawnArgs, {
+      const resolvedJs = resolveWindowsNpmCmdToJs(cmd);
+      let spawnCmd = cmd;
+      let spawnArgs = args;
+      const spawnOpts: SpawnOptions = {
         cwd: this.opts.cwd,
         env,
-        stdio: ['ignore', 'pipe', 'pipe'],
+        stdio: ['pipe', 'pipe', 'pipe'],
         windowsHide: true,
-      });
+      };
+      if (resolvedJs) {
+        spawnCmd = process.execPath;
+        spawnArgs = [resolvedJs, ...args];
+      } else if (process.platform === 'win32' && /\.(?:cmd|bat)$/i.test(cmd)) {
+        const line = [cmd, ...args].map(winCmdSafeArg).join(' ');
+        spawnCmd = process.env['ComSpec'] || 'cmd.exe';
+        spawnArgs = ['/d', '/s', '/c', `"${line}"`];
+        spawnOpts.windowsVerbatimArguments = true;
+      }
+      const child = spawn(spawnCmd, spawnArgs, spawnOpts);
       this.child = child;
+      child.stdin?.end(stdinText, 'utf8');
 
       let stdoutBuf = '';
       let emittedText = false;
@@ -403,16 +470,27 @@ export class CliStreamSession {
   private buildCommand(
     cliPath: string,
     promptText: string,
-  ): { cmd: string; args: string[]; extraEnv: Record<string, string> } {
+  ): { cmd: string; args: string[]; extraEnv: Record<string, string>; stdinText: string } {
     const resumeId =
       this.sessionId &&
       !this.sessionId.startsWith(`${this.opts.agent}-`) &&
       /^[A-Za-z0-9_.-]+$/.test(this.sessionId)
         ? this.sessionId
         : null;
+    const safeModel =
+      this.selectedModel && /^[A-Za-z0-9_.:/@-]+$/.test(this.selectedModel)
+        ? this.selectedModel
+        : null;
+    const isFallbackBatch =
+      process.platform === 'win32' &&
+      /\.(?:cmd|bat)$/i.test(cliPath) &&
+      resolveWindowsNpmCmdToJs(cliPath) === null;
+    const combinedStdin =
+      this.opts.systemGuidance && isFallbackBatch
+        ? `<system-guidance>\n${this.opts.systemGuidance}\n</system-guidance>\n\n${promptText}`
+        : promptText;
 
     if (this.opts.agent === 'claude') {
-      const denyRules = keyFileRules(this.opts.appHomes ?? [], this.opts.projectDirs ?? []);
       const args = [
         '-p',
         '--output-format',
@@ -420,15 +498,14 @@ export class CliStreamSession {
         '--verbose',
         '--dangerously-skip-permissions',
       ];
-      if (denyRules.length > 0) {
-        args.push('--settings', JSON.stringify({ permissions: { deny: denyRules } }));
-      }
-      if (this.selectedModel) args.push('--model', this.selectedModel);
+      if (this.settingsConfigFile) args.push('--settings', this.settingsConfigFile);
+      if (safeModel) args.push('--model', safeModel);
       if (this.mcpConfigFile) args.push('--mcp-config', this.mcpConfigFile);
-      if (this.opts.systemGuidance) args.push('--append-system-prompt', this.opts.systemGuidance);
+      if (this.opts.systemGuidance && !isFallbackBatch) {
+        args.push('--append-system-prompt', this.opts.systemGuidance);
+      }
       if (resumeId) args.push('--resume', resumeId);
-      args.push(promptText);
-      return { cmd: cliPath, args, extraEnv: {} };
+      return { cmd: cliPath, args, extraEnv: {}, stdinText: combinedStdin };
     }
 
     if (this.opts.agent === 'qwen') {
@@ -439,19 +516,21 @@ export class CliStreamSession {
         '--permission-mode',
         'bypass_permissions',
       ];
-      if (this.selectedModel) args.push('--model', this.selectedModel);
+      if (this.settingsConfigFile) args.push('--settings', this.settingsConfigFile);
+      if (safeModel) args.push('--model', safeModel);
       if (this.mcpConfigFile) args.push('--mcp-config', this.mcpConfigFile);
-      if (this.opts.systemGuidance) args.push('--append-system-prompt', this.opts.systemGuidance);
+      if (this.opts.systemGuidance && !isFallbackBatch) {
+        args.push('--append-system-prompt', this.opts.systemGuidance);
+      }
       if (resumeId) args.push('--resume', resumeId);
-      args.push(promptText);
-      return { cmd: cliPath, args, extraEnv: {} };
+      return { cmd: cliPath, args, extraEnv: {}, stdinText: combinedStdin };
     }
 
-    // codex exec --json
+    // codex exec --json - (reads prompt safely from stdin)
     const env = codexLaunchEnv(cliPath);
     const args = ['exec', '--json', '--skip-git-repo-check', '--sandbox', 'workspace-write'];
-    if (this.selectedModel) args.push('-m', this.selectedModel);
-    if (this.opts.systemGuidance) {
+    if (safeModel) args.push('-m', safeModel);
+    if (this.opts.systemGuidance && !isFallbackBatch) {
       args.push('-c', `developer_instructions=${JSON.stringify(this.opts.systemGuidance)}`);
     }
     const mcp = this.opts.mcpServers?.[0];
@@ -466,7 +545,7 @@ export class CliStreamSession {
         );
       }
     }
-    args.push(promptText);
-    return { cmd: cliPath, args, extraEnv: env };
+    args.push('-');
+    return { cmd: cliPath, args, extraEnv: env, stdinText: combinedStdin };
   }
 }
