@@ -43,7 +43,7 @@ export function effectiveTrackEnabled(sources: {
 }): boolean {
   return (
     sources.classic?.enabled !== false &&
-    (sources.deck?.enabled ?? sources.creative?.enabled ?? true)
+    (sources.deck?.enabled ?? sources.classic?.enabled ?? sources.creative?.enabled ?? true)
   );
 }
 

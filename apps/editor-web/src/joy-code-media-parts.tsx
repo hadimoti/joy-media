@@ -431,7 +431,7 @@ export function JoyCodeMediaParts({
         switch (part.kind) {
           case 'text':
             return (
-              <div key={key} className="joy-code-part-text">
+              <div key={key} className="joy-code-part-text" dir="auto">
                 <JoyCodeMarkdown
                   text={part.text}
                   lang={/[\u0600-\u06ff]/u.test(part.text) ? 'fa' : undefined}

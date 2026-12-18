@@ -19,7 +19,7 @@
   border-radius: 12px;
   border: 1px solid rgba(255, 255, 255, 0.14);
   background: var(--joy-surface-panel, #18181a);
-  color: var(--joy-text-primary, #f2f2f2);
+  color: var(--joy-text, #f2f2f2);
   box-shadow: var(--joy-card-shadow, 0 12px 32px rgba(0, 0, 0, 0.55));
 }
 
@@ -112,7 +112,7 @@
 }
 
 .joy-ext-catalog-meta {
-  font-size: 11px;
+  font-size: 12px;
   color: rgba(255, 255, 255, 0.58);
 }
 
@@ -133,7 +133,7 @@
 
 .joy-ext-catalog-btn {
   padding: 4px 10px;
-  font-size: 11.5px;
+  font-size: 12px;
 }
 
 .joy-ext-catalog-body {
@@ -159,5 +159,5 @@
 
 .joy-ext-catalog-skills code {
   color: #ffd568;
-  font-size: 11.5px;
+  font-size: 12px;
 }

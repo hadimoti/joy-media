@@ -340,12 +340,14 @@ export async function runJoyAgent(options: RunAgentOptions): Promise<RunAgentOut
     bridge,
     policy: unifiedPolicy,
     permissionPolicy: unifiedPermissionPolicy,
-    // CLI proposal tools only stage operations in memory; disk persistence is gated
-    // explicitly by --apply after full schema & project validation.
+    // CLI proposal tools only stage operations in memory; stock tools save only into the local
+    // Asset Library (and remain denied in local-only mode by policy). Disk project writes are
+    // gated explicitly by --apply after full schema & project validation.
     isApproved: ({ toolId }) =>
       toolId === 'propose_timeline_operations' ||
       toolId === 'propose_document_operations' ||
-      toolId === 'submit_plan',
+      toolId === 'submit_plan' ||
+      (options.timeline !== undefined && (toolId === 'stock_search' || toolId === 'stock_import')),
     onEvent: eventLogger,
     ...(slotSettings === undefined ? {} : { slot: slotSettings }),
   });

@@ -107,12 +107,15 @@ export const MENU_SPEC = [
     group: 'View',
     items: [
       { id: 'view.fullscreen', label: 'Toggle Full Screen', shortcut: 'F11' },
+      { id: 'view.keyboardShortcuts', label: 'Keyboard Shortcuts', shortcut: '?' },
       ...VIEW_PANELS.map(([id, label]) => ({ id: `view.panel.${id}`, label, shortcut: '' })),
     ],
   },
   {
     group: 'Window',
     items: [
+      { id: 'window.focusNextPanel', label: 'Focus next panel', shortcut: 'F6' },
+      { id: 'window.resetWorkspace', label: 'Reset Workspace', shortcut: '' },
       { id: 'window.minimize', label: 'Minimize', shortcut: 'Ctrl+M' },
       { id: 'window.maximize', label: 'Zoom / Maximize', shortcut: '' },
       { id: 'window.close', label: 'Close Window', shortcut: 'Alt+F4' },

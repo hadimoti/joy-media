@@ -69,6 +69,26 @@ async function render(
       </Fragment>,
     );
   });
+  // AI Models cards start closed by default in the redesigned UI; expand the
+  // saved-profiles, endpoint, and media accordions so behavior tests can interact with them.
+  // Leave "Models found on this service" closed because discovery tests click it open themselves.
+  const autoExpandTitles = [
+    SETTINGS_MODELS.savedConnections,
+    SETTINGS_MODELS.connectionTitle,
+    'Media support check',
+  ];
+  for (const trigger of [
+    ...container.querySelectorAll<HTMLButtonElement>('.joy-accordion-trigger'),
+  ].filter(
+    (candidate) =>
+      candidate.getAttribute('aria-expanded') === 'false' &&
+      autoExpandTitles.some((title) => candidate.textContent?.includes(title)),
+  )) {
+    await act(async () => {
+      trigger.click();
+      await Promise.resolve();
+    });
+  }
   return container;
 }
 
@@ -123,6 +143,17 @@ function setInputValue(input: HTMLInputElement, value: string): void {
   )?.set;
   nativeValueSetter?.call(input, value);
   input.dispatchEvent(new Event('input', { bubbles: true }));
+}
+
+function setModelSelectValue(select: HTMLSelectElement, value: string): void {
+  if (![...select.options].some((option) => option.value === value)) {
+    const option = document.createElement('option');
+    option.value = value;
+    option.textContent = value;
+    select.append(option);
+  }
+  select.value = value;
+  select.dispatchEvent(new Event('change', { bubbles: true }));
 }
 
 afterEach(async () => {
@@ -278,7 +309,7 @@ describe('JOY Agent Settings connection status', () => {
     expect(
       rendered.querySelector<HTMLInputElement>('input[placeholder="https://..."]')?.value,
     ).toBe('');
-    const modelInput = rendered.querySelector<HTMLInputElement>('input[aria-label="Model ID"]');
+    const modelInput = rendered.querySelector<HTMLSelectElement>('select[aria-label="Model ID"]');
     expect(modelInput?.value).toBe('');
   });
 
@@ -298,7 +329,7 @@ describe('JOY Agent Settings connection status', () => {
     expect(
       rendered.querySelector<HTMLInputElement>('input[placeholder="https://..."]')?.value,
     ).toBe('');
-    const modelInput = rendered.querySelector<HTMLInputElement>('input[aria-label="Model ID"]');
+    const modelInput = rendered.querySelector<HTMLSelectElement>('select[aria-label="Model ID"]');
     expect(modelInput?.value).toBe('');
   });
 
@@ -318,7 +349,7 @@ describe('JOY Agent Settings connection status', () => {
     expect(
       rendered.querySelector<HTMLInputElement>('input[placeholder="https://..."]')?.value,
     ).toBe('');
-    const modelInput = rendered.querySelector<HTMLInputElement>('input[aria-label="Model ID"]');
+    const modelInput = rendered.querySelector<HTMLSelectElement>('select[aria-label="Model ID"]');
     expect(modelInput?.value).toBe('local-model');
   });
 
@@ -905,14 +936,14 @@ describe('JOY Agent Settings custom provider acknowledgement', () => {
     await selectCustomPreset(rendered);
     await changeProvider(rendered, 'openai-compatible');
     const baseUrl = rendered.querySelector<HTMLInputElement>('input[placeholder="https://..."]');
-    const model = rendered.querySelector<HTMLInputElement>('input[placeholder="provider/model"]');
+    const model = rendered.querySelector<HTMLSelectElement>('select[aria-label="Model ID"]');
     const key = rendered.querySelector<HTMLInputElement>('input[type="password"]');
     const consent = rendered.querySelector<HTMLInputElement>('input[type="checkbox"]');
     if (!baseUrl || !model || !key || !consent)
       throw new Error('Expected the custom endpoint fields');
     await act(async () => {
       setInputValue(baseUrl, 'http://127.0.0.1:1234/v1');
-      setInputValue(model, 'llama3');
+      setModelSelectValue(model, 'llama3');
       setInputValue(key, 'local-key');
       consent.click();
     });
@@ -970,14 +1001,14 @@ describe('JOY Agent Settings custom provider acknowledgement', () => {
     await selectCustomPreset(rendered);
     await changeProvider(rendered, 'openai-compatible');
     const baseUrl = rendered.querySelector<HTMLInputElement>('input[placeholder="https://..."]');
-    const model = rendered.querySelector<HTMLInputElement>('input[placeholder="provider/model"]');
+    const model = rendered.querySelector<HTMLSelectElement>('select[aria-label="Model ID"]');
     const key = rendered.querySelector<HTMLInputElement>('input[type="password"]');
     const consent = rendered.querySelector<HTMLInputElement>('input[type="checkbox"]');
     if (!baseUrl || !model || !key || !consent)
       throw new Error('Expected the custom endpoint fields');
     await act(async () => {
       setInputValue(baseUrl, 'https://custom.example/v1');
-      setInputValue(model, 'llama3');
+      setModelSelectValue(model, 'llama3');
       setInputValue(key, 'local-key');
       consent.click();
     });
@@ -1405,14 +1436,14 @@ describe('JOY Agent Settings saved profile connect', () => {
       select.dispatchEvent(new Event('change', { bubbles: true }));
     });
     const baseUrl = rendered.querySelector<HTMLInputElement>('input[placeholder="https://..."]');
-    const model = rendered.querySelector<HTMLInputElement>('input[placeholder="provider/model"]');
+    const model = rendered.querySelector<HTMLSelectElement>('select[aria-label="Model ID"]');
     const key = rendered.querySelector<HTMLInputElement>('input[type="password"]');
     const consent = rendered.querySelector<HTMLInputElement>('input[type="checkbox"]');
     if (!baseUrl || !model || !key || !consent)
       throw new Error('Expected the custom endpoint fields');
     await act(async () => {
       setInputValue(baseUrl, 'http://127.0.0.1:1234/v1');
-      setInputValue(model, 'llama3');
+      setModelSelectValue(model, 'llama3');
       setInputValue(key, 'local-key');
       consent.click();
     });
@@ -2091,9 +2122,9 @@ describe('JOY Agent Settings desktop profile persistence', () => {
 
     expect(invoke).toHaveBeenCalledWith('desktop.provider-profile.list');
     // Nothing is preselected (PLAN-v4 §6d-1 rule 3): the profile is listed, and the form waits for the user.
-    expect(
-      rendered.querySelector<HTMLInputElement>('input[placeholder="provider/model"]')?.value,
-    ).toBe('');
+    expect(rendered.querySelector<HTMLSelectElement>('select[aria-label="Model ID"]')?.value).toBe(
+      '',
+    );
     expect(rendered.textContent).toContain('anthropic/claude-3.5-sonnet');
     await act(async () => {
       const use = [...rendered.querySelectorAll('button')].find(
@@ -2102,9 +2133,9 @@ describe('JOY Agent Settings desktop profile persistence', () => {
       use?.click();
       await Promise.resolve();
     });
-    expect(
-      rendered.querySelector<HTMLInputElement>('input[placeholder="provider/model"]')?.value,
-    ).toBe('anthropic/claude-3.5-sonnet');
+    expect(rendered.querySelector<HTMLSelectElement>('select[aria-label="Model ID"]')?.value).toBe(
+      'anthropic/claude-3.5-sonnet',
+    );
     expect(rendered.textContent).toContain('(Saved on this computer)');
   });
 
@@ -2375,7 +2406,7 @@ describe('JOY Agent Settings sign-in state', () => {
     });
     // The connection and sign-in section is open when the dialog opens.
     expect(rendered.textContent).toContain(SETTINGS_MODELS.connectionTitle);
-    for (const provider of ['ChatGPT', 'Kimi', 'xAI']) {
+    for (const provider of ['Kimi', 'xAI']) {
       const toggle = rendered.querySelector<HTMLButtonElement>(
         'button[aria-label="Toggle ' + provider + ' connection routes"]',
       );
@@ -2389,11 +2420,8 @@ describe('JOY Agent Settings sign-in state', () => {
     const kimiRoute = rendered.querySelector<HTMLElement>('section[aria-label="Kimi OAuth route"]');
     expect(kimiRoute?.querySelector('.joy-provider-signed-in')?.textContent).toBe('Signed in.');
     expect(kimiRoute?.querySelector('button')?.textContent?.trim()).toBe('Sign in again');
-    const chatGptRoute = rendered.querySelector<HTMLElement>(
-      'section[aria-label="ChatGPT OAuth route"]',
-    );
-    expect(chatGptRoute?.querySelector('.joy-provider-signed-in')?.textContent).toBe('Signed in.');
-    expect(chatGptRoute?.querySelector('button')?.textContent?.trim()).toBe('Sign in again');
+    // ChatGPT sign-in lives in AgentSlotsSection (excluded from ProviderSignInPanel to avoid duplication).
+    expect(rendered.textContent).toContain('ChatGPT is connected.');
   });
 
   it.each([

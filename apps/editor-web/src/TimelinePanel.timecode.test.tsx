@@ -140,7 +140,7 @@ describe('Timeline transport timecode', () => {
     expect(field.value).toBe('00:00:02:00');
     expect(container.querySelector('.timeline-timecode')).toBeNull();
     expect(container.querySelector('.monitor-time-controls input')).toBeNull();
-    expect(container.querySelector('.monitor-time-controls [role="meter"]')).not.toBeNull();
+    expect(container.querySelector('.monitor-time-controls [role="meter"]')).toBeNull();
     const step = container.querySelector<HTMLButtonElement>(
       '.monitor-time-controls button[aria-label="Step back one frame"]',
     )!;

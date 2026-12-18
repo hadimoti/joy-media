@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -21,6 +21,13 @@ import {
 } from '../apps/editor-web/src/missing-media-host.js';
 import type { RelinkCache } from '../apps/editor-web/src/media-relink.js';
 import type { OriginalAssetDescriptor } from '../apps/editor-web/src/opfs-original-asset-cache.js';
+
+vi.mock('../apps/editor-web/src/media-import.js', () => ({
+  describeMedia: vi.fn(async (_file: Blob, _kind: string, mimeType: string) => ({
+    mimeType,
+    durationUs: 120_000_000,
+  })),
+}));
 
 const encode = (text: string): Uint8Array<ArrayBuffer> =>
   new Uint8Array(new TextEncoder().encode(text));
@@ -194,7 +201,7 @@ describe('native local-only relink', () => {
         const bytes = variant === 'sha-only-empty' ? encode('') : encode('new replacement bytes');
         const replacement = await initial.useDifferentFile(
           old!,
-          new Blob([encode('new replacement bytes')]),
+          new File([encode('new replacement bytes')], 'replacement.mp4', { type: 'video/mp4' }),
         );
         expect(replacement.ok).toBe(true);
         if (!replacement.ok) throw new Error('replacement failed');

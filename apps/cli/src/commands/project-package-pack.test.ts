@@ -162,8 +162,18 @@ describe('saved native project package pack', () => {
     const visual = {
       ...initial.visual,
       assets: {
-        'asset-a': { id: 'asset-a', kind: 'video' as const, displayName: 'a' },
-        'asset-b': { id: 'asset-b', kind: 'video' as const, displayName: 'b' },
+        'asset-a': {
+          id: 'asset-a',
+          kind: 'video' as const,
+          displayName: 'a',
+          descriptor: { mimeType: 'video/mp4', durationUs: 10_000_000 },
+        },
+        'asset-b': {
+          id: 'asset-b',
+          kind: 'video' as const,
+          displayName: 'b',
+          descriptor: { mimeType: 'video/mp4', durationUs: 10_000_000 },
+        },
       },
       timelineTrackDeck: { schemaVersion: 1 as const, rows: [] },
       universalTimeline: {

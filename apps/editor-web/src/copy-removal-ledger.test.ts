@@ -12,7 +12,7 @@ const assetLibraryPath = resolve(here, 'AssetLibraryPanel.tsx');
 describe('copy-removal-ledger & retired global explainers (7A-11)', () => {
   it('documents every retired explainer in docs/copy-removal-ledger.md with Surface, Removed, Retained, and Reason', () => {
     const ledger = readFileSync(ledgerPath, 'utf8');
-    expect(ledger).toContain('| Surface | Removed | Retained | Reason |');
+    expect(ledger).toMatch(/\|\s*Surface\s*\|\s*Removed\s*\|\s*Retained\s*\|\s*Reason\s*\|/);
     expect(ledger).toContain('Camera → Transform');
     expect(ledger).toContain('3D Scene → Stage Header');
     expect(ledger).toContain('3D Scene → Status Bar');

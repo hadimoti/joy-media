@@ -284,10 +284,10 @@ function ProviderRouteAccordion({
         setModelId(ids[0] ?? '');
       }
       if (ids.length === 0) {
-        setApiKeyMessage('No models were listed for this API key.');
+        setApiKeyMessage(SETTINGS_PROVIDER_SIGN_IN.noModelsListed);
       }
     } catch {
-      setApiKeyMessage('Could not load models from this endpoint.');
+      setApiKeyMessage(SETTINGS_PROVIDER_SIGN_IN.couldNotLoadModels);
     } finally {
       setLoadingModels(false);
     }
@@ -486,10 +486,10 @@ function ProviderRouteAccordion({
                       >
                         <option value="">
                           {loadingModels
-                            ? 'Loading models…'
+                            ? SETTINGS_PROVIDER_SIGN_IN.loadingModelsOption
                             : availableModels.length > 0
-                              ? 'Choose a model'
-                              : 'Fetch models with API key'}
+                              ? SETTINGS_PROVIDER_SIGN_IN.chooseModelOption
+                              : SETTINGS_PROVIDER_SIGN_IN.fetchModelsWithKeyOption}
                         </option>
                         {modelId !== '' && !availableModels.includes(modelId) && (
                           <option value={modelId}>{modelId}</option>
@@ -505,8 +505,11 @@ function ProviderRouteAccordion({
                         className="button-secondary agent-slot-refresh-btn"
                         disabled={loadingModels || saving}
                         onClick={() => void loadApiKeyModels()}
-                        aria-label={`Fetch ${label} models`}
-                        title="Fetch models"
+                        aria-label={SETTINGS_PROVIDER_SIGN_IN.fetchModelsAriaLabel.replace(
+                          '{provider}',
+                          label,
+                        )}
+                        title={SETTINGS_PROVIDER_SIGN_IN.fetchModelsTooltip}
                       >
                         <RefreshIcon />
                       </button>

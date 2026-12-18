@@ -4620,7 +4620,7 @@ label {
   border: 1px dashed var(--joy-border-subtle);
   border-radius: var(--radius-sm);
   background: color-mix(in srgb, var(--joy-text-secondary) 6%, transparent);
-  opacity: 0.85;
+  opacity: 1;
   pointer-events: none;
   user-select: none;
 }

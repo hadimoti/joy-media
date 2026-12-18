@@ -158,10 +158,8 @@ export function appearanceOutputEndUs(head: ProjectHead): number {
       // This is the same enabled precedence used by Desktop timelinePlaybackTracks.
       // Muting and solo affect presentation, but do not shorten its export duration.
       if (!(
-        deck.get(track.id)?.enabled ??
-        track.enabled ??
-        creative.get(track.id)?.enabled ??
-        true
+        track.enabled !== false &&
+        (deck.get(track.id)?.enabled ?? track.enabled ?? creative.get(track.id)?.enabled ?? true)
       ))
         continue;
       for (const clip of track.clips) {

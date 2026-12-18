@@ -16,8 +16,8 @@
   border-radius: 6px;
   border: 1px solid rgba(255, 255, 255, 0.12);
   background: var(--joy-surface-elevated, #1c1c1e);
-  color: var(--joy-text-primary, #f2f2f2);
-  font-size: 11px;
+  color: var(--joy-text, #f2f2f2);
+  font-size: 12px;
   line-height: 1.25;
   transition:
     border-color 120ms ease,

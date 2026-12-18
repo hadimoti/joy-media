@@ -11593,7 +11593,7 @@ describe('native edit command', () => {
       value: { code: 'EDIT_REVERSE_SOURCE_RANGE' },
     });
     expect(store.readHead(projectId)).toEqual(fractional);
-    const outOfBounds = seed('reverse-guard-source-bounds', {
+    const outOfBoundsBundle: ProjectDocumentBundle = {
       ...tiny.bundle,
       timeline: {
         ...tiny.bundle.timeline,
@@ -11631,7 +11631,17 @@ describe('native edit command', () => {
           ),
         },
       },
-    });
+    };
+    const { DatabaseSync } = await import('node:sqlite');
+    const legacyWriter = new DatabaseSync(database);
+    try {
+      legacyWriter
+        .prepare('UPDATE project_heads SET revision = ?, bundle_json = ? WHERE project_id = ?')
+        .run('rev-legacy-overrun', JSON.stringify(outOfBoundsBundle), projectId);
+    } finally {
+      legacyWriter.close();
+    }
+    const outOfBounds = store.readHead(projectId)!;
     expect(await invoke(reverseCommand)).toMatchObject({
       code: 2,
       value: { code: 'EDIT_REVERSE_SOURCE_RANGE' },

@@ -541,7 +541,7 @@
   background: var(--joy-bg-surface, #151517);
   color: var(--joy-text-secondary, #d4d4dc);
   font-family: var(--joy-font-mono, monospace);
-  font-size: 0.74rem;
+  font-size: 0.75rem;
   line-height: 1.46;
   max-height: 170px;
   overflow: auto;

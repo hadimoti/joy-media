@@ -1724,8 +1724,8 @@ export function JoyAgentSettingsDialog({
                                       {isDiscovering
                                         ? SETTINGS_MODELS.findingModels
                                         : discoveredModels.length > 0
-                                          ? 'Choose a model'
-                                          : 'Click Find models to load list'}
+                                          ? SETTINGS_MODELS.chooseModelOption
+                                          : SETTINGS_MODELS.clickFindModelsOption}
                                     </option>
                                     {modelId !== '' && !discoveredModels.includes(modelId) && (
                                       <option value={modelId}>{modelId}</option>

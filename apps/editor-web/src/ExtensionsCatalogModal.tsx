@@ -108,6 +108,7 @@ export function ExtensionsCatalogModal({
             type="button"
             className="icon-button"
             aria-label="Close extensions catalog"
+            title="Close extensions catalog"
             onClick={onClose}
           >
             <CloseIcon />
