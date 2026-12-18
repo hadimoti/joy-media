@@ -92,9 +92,23 @@ export function AcpHarnessesAccordion({
     setLoading(true);
     setNotice(null);
     try {
-      const result = await invoke('desktop.acp.list-agents');
+      const result = (await invoke('desktop.acp.list-agents')) as
+        | readonly AcpInstalledAgentInfo[]
+        | { readonly ok?: boolean; readonly data?: unknown; readonly error?: string }
+        | undefined;
       if (Array.isArray(result)) {
         setAgents(result as readonly AcpInstalledAgentInfo[]);
+      } else if (result && typeof result === 'object') {
+        const envelope = result as {
+          readonly ok?: boolean;
+          readonly data?: unknown;
+          readonly error?: string;
+        };
+        if (envelope.ok === false) {
+          setNotice(envelope.error ?? 'Could not scan local ACP agents.');
+        } else if (Array.isArray(envelope.data)) {
+          setAgents(envelope.data as readonly AcpInstalledAgentInfo[]);
+        }
       }
     } catch (error) {
       setNotice(error instanceof Error ? error.message : 'Could not scan local ACP agents.');

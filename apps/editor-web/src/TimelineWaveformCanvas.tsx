@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { WaveformBucket } from '@joy-media/audio-core';
 
 /** Maximum single-tile CSS width (px) so 1h/24h clips never allocate a giant full-clip canvas. */
@@ -176,6 +176,19 @@ export function TimelineWaveformCanvas({
   compactRibbon = false,
 }: TimelineWaveformCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const [trackColorEpoch, setTrackColorEpoch] = useState(0);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (canvas === null || typeof MutationObserver === 'undefined') return;
+    const trackEl = canvas.closest('.timeline-track');
+    if (trackEl === null) return;
+    const observer = new MutationObserver(() => {
+      setTrackColorEpoch((value) => value + 1);
+    });
+    observer.observe(trackEl, { attributes: true, attributeFilter: ['data-track-label-color'] });
+    return () => observer.disconnect();
+  }, []);
   const resolvedHeightPx = compactRibbon
     ? EMBEDDED_LINKED_AUDIO_RIBBON_HEIGHT_PX
     : (cssHeightPx ?? 32);
@@ -220,7 +233,7 @@ export function TimelineWaveformCanvas({
       ...(fillColor === undefined ? {} : { fillColor }),
       ...(contourColor === undefined ? {} : { contourColor }),
     });
-  }, [buckets, dpr, muted, plan]);
+  }, [buckets, dpr, muted, plan, trackColorEpoch]);
 
   const safeDpr = Number.isFinite(dpr) && dpr > 0 ? Math.min(4, dpr) : 1;
   const silenceFlat = useMemo(

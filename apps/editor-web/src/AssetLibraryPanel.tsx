@@ -364,6 +364,9 @@ export function AssetLibraryPanel({
 
   const [mediaRetryKey, setMediaRetryKey] = useState(0);
   const [hoveredVideoCardKey, setHoveredVideoCardKey] = useState<string | null>(null);
+  useEffect(() => {
+    setHoveredVideoCardKey(null);
+  }, [catalogView.generation, projectId]);
   const [libraryRoot, setLibraryRoot] = useState('');
   const [libraryIdentityError, setLibraryIdentityError] = useState<string | undefined>();
   const initialUiPreferences = useRef(loadEditorUiPreferences(storage));

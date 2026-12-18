@@ -333,7 +333,7 @@ describe('Timeline track rows and the bottom of the panel', () => {
       expect(row.querySelector('.timeline-audio-dsp-pills')).toBeNull();
       expect(row.querySelectorAll('.timeline-track-controls button')).toHaveLength(5);
     }
-    for (const row of visualRows) expect(row.style.height).toBe('44px');
+    for (const row of visualRows) expect(row.style.height).toBe('62px');
     await act(async () => root.unmount());
     container.remove();
   });

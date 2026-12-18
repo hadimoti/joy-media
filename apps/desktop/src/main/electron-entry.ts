@@ -1433,7 +1433,6 @@ if (invalidManagedProfile) {
             headers: { 'Access-Control-Allow-Origin': '*' },
           });
         }
-        const sniffedType = sniffMediaMime(readFileHead(resolvedPath, 32));
         const ext = extname(resolvedPath).toLowerCase();
         const extMime: Record<string, string> = {
           '.mp4': 'video/mp4',
@@ -1458,7 +1457,8 @@ if (invalidManagedProfile) {
           '.svg': 'image/svg+xml',
           '.avif': 'image/avif',
         };
-        const mimeType = sniffedType ?? extMime[ext] ?? 'application/octet-stream';
+        const mimeType =
+          extMime[ext] ?? sniffMediaMime(readFileHead(resolvedPath, 32)) ?? 'application/octet-stream';
         const response = localMediaResponse(
           resolvedPath,
           mimeType,
@@ -1469,6 +1469,8 @@ if (invalidManagedProfile) {
         headers.set('Access-Control-Allow-Origin', '*');
         headers.set('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
         headers.set('Access-Control-Expose-Headers', 'Content-Range, Accept-Ranges, Content-Length');
+        headers.set('X-Content-Type-Options', 'nosniff');
+        headers.set('Content-Security-Policy', "default-src 'none'; sandbox");
         return new Response(response.body, {
           status: response.status,
           statusText: response.statusText,

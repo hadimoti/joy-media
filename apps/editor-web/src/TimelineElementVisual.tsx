@@ -375,14 +375,15 @@ function Waveform({
         readonly bucketUs: number;
       }
   >();
+  const hasProjectSource = sourceKey !== undefined && projectSource?.sourceKey === sourceKey;
   // When a clip moves across tracks (unmount/remount) while autosave advances the
   // project head revision, retry as soon as `revision` updates if peaks have not
   // loaded yet — without re-fetching once `projectSource` already matches `sourceKey`.
-  const retryRevision =
-    sourceKey !== undefined && projectSource?.sourceKey !== sourceKey ? revision : undefined;
+  const retryRevision = sourceKey !== undefined && !hasProjectSource ? revision : undefined;
   useEffect(() => {
     if (
       !sourceKey ||
+      hasProjectSource ||
       !assetId ||
       !projectId ||
       !hash ||
@@ -429,7 +430,15 @@ function Waveform({
         });
         return;
       }
-      if (result.kind === 'cancelled' || !loadAssetBlob) return;
+      // Preserve fail-closed semantics on 'stale', 'missing', 'invalid', and 'cancelled';
+      // only fall back to hash+bytes-verified local decode when packed IPC is unsupported/unavailable/busy.
+      if (
+        (result.kind !== 'unsupported' &&
+          result.kind !== 'unavailable' &&
+          result.kind !== 'busy') ||
+        !loadAssetBlob
+      )
+        return;
       const decoded = await getCachedWaveformPeaks(
         cacheScope,
         assetId,
@@ -461,6 +470,7 @@ function Waveform({
     return () => controller.abort();
   }, [
     sourceKey,
+    hasProjectSource,
     retryRevision,
     assetId,
     projectId,
