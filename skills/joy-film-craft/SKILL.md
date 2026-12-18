@@ -1,6 +1,6 @@
 ---
 name: joy-film-craft
-description: Make one short film end to end in JOY Media from an open brief - a launch film, title sequence, showreel or one-line prompt. Use when the film is yours to make inside a JOY project.
+description: Make one short film end to end in JOY Media from an open brief - a launch film, title sequence, showreel, Instagram Reel, vertical Short, or 3D social clip. Use when the film is yours to make inside a JOY project.
 license: Apache-2.0
 ---
 
@@ -33,3 +33,17 @@ Request the master only after the workprint reads. Read the delivery receipt onc
 Hand over the film with its editable project. Say what you checked and what you could not.
 
 Done when the delivered file decodes in full at the right length, its sound lines up with the picture and has headroom, and what happens in the film survives in frames decoded from it.
+
+## Instagram Reel or vertical 3D clip
+
+Use this when the brief is a Reel, a Short, or a vertical 3D clip. Make it in the JOY project. Do not post it. JoyCode stays inside this skill and the three built-in content skills. It does not use Gbrain, Agent Desktop, Remotion, or a development plan.
+
+- Frame is 9:16. Working length is 15 to 45 seconds. One idea.
+- Frame 1 is the claim. Write the spoken line and the on-screen line separately. No greeting, logo, or fade from black.
+- Write three hooks that are actually different. Keep the hook card to six words or fewer.
+- Then one line of stake, one idea per beat, the payoff the hook promised, and a last line that echoes a word from the hook.
+- On a 1080×1920 frame, leave the top bar, the bottom quarter, and the right edge clear.
+- Burn captions for the body in English and Persian. Keep U+200C literal.
+- The caption has one hook line before "... more", one ask, and at most five hashtags. Do not invent numbers.
+- For a 3D subject, name seconds, subject, camera, light, motion, and sound before the edit. The subject is in frame 1. Something visible changes by about 1.5 seconds. Move the camera. About 0.7 hard cuts per 10 seconds. One light change per story beat. Keep the subject in the middle band.
+- Look at the hook frame, each beat change, and the last frame. Master as H.264/AAC, 9:16, about 30 fps, 8-bit. Take the cover from the hook frame. Hand back the project, the file, the cover, the caption, and what you could not check.
