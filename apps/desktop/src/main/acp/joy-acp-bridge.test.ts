@@ -17,7 +17,9 @@ import {
   isProtectedProjectStoragePath,
   keyFileRules,
   parseAgyModelsOutput,
+  parseLineModelsOutput,
   readCodexModelsConfig,
+  readDeepSeekHarnessModelsConfig,
   readGrokModelsConfig,
   readKiloAuthConfig,
   readKiloModelsConfig,
@@ -403,6 +405,46 @@ describe('JoyAcpBridge + vendored OpenFilm ACP harness (WP-1.2)', () => {
       'kilo/anthropic/claude-sonnet-4.6',
       'kilo/meta/muse-spark-1.3',
       'kilo/qwen/qwen3-30b',
+    ]);
+
+    // DeepSeek Harness desktop profile YAML model discovery
+    mkdirSync(join(fakeHome, '.dsh', 'profiles', 'desktop'), { recursive: true });
+    writeFileSync(
+      join(fakeHome, '.dsh', 'profiles', 'desktop', 'cordis.patch.yml'),
+      [
+        '- id: llm',
+        '  config:',
+        '    providers:',
+        '      nvidia:',
+        '        apiKey: should-be-ignored',
+        '        models:',
+        '          - id: deepseek-ai/deepseek-v4.1-flash',
+        '            name: DeepSeek V4.1 Flash',
+        '          - id: z-ai/glm-5.3-flash',
+        '            name: GLM-5.3-Flash',
+        '- id: agent-default-model',
+        '  config:',
+        '    model: z-ai/glm-5.3-flash',
+      ].join('\n'),
+    );
+    expect(readDeepSeekHarnessModelsConfig(fakeHome)).toEqual({
+      hasAuth: true,
+      defaultModel: 'z-ai/glm-5.3-flash',
+      models: [
+        { value: 'deepseek-ai/deepseek-v4.1-flash', name: 'DeepSeek V4.1 Flash' },
+        { value: 'z-ai/glm-5.3-flash', name: 'GLM-5.3-Flash' },
+      ],
+    });
+
+    // Line-delimited OpenCode CLI model output
+    expect(
+      parseLineModelsOutput(
+        'openrouter/meta/llama\nopencode/big-pickle\nopenrouter/~x-ai/grok-latest\n',
+      ),
+    ).toEqual([
+      { value: 'opencode/big-pickle', name: 'opencode/big-pickle' },
+      { value: 'openrouter/~x-ai/grok-latest', name: 'openrouter/~x-ai/grok-latest' },
+      { value: 'openrouter/meta/llama', name: 'openrouter/meta/llama' },
     ]);
   });
 

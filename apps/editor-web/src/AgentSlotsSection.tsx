@@ -21,6 +21,7 @@ import {
 import { SETTINGS_AGENT_SLOTS } from './settings-wording.js';
 import { ChevronDownIcon, RefreshIcon } from './icons.js';
 import { ProviderLogo } from './joy-agent/ui/ProviderLogo.js';
+import { formatAcpSlotOverrideTitle } from './joy-agent/acp-selection-store.js';
 
 /** Providers that JOY Media no longer runs (PLAN-v4 §9a). A slot cannot name them. */
 const RETIRED_PROVIDERS: ReadonlySet<string> = new Set(['kilo', 'joy-hosted']);
@@ -453,7 +454,7 @@ function AgentSlotCard({
             className={`joy-accordion-tag ${slot.ready && !acpOverrideActive ? 'is-success' : ''}`}
             title={
               acpOverrideActive && acpOverrideLabel
-                ? `Saved slot preset — currently overridden by ${acpOverrideLabel} (ACP)`
+                ? formatAcpSlotOverrideTitle(acpOverrideLabel)
                 : undefined
             }
           >

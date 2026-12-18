@@ -116,11 +116,14 @@ export const AGENTS: Readonly<Record<ExternalAcpAgentId, AgentCliSpec>> = Object
   },
   opencode: {
     label: AGENT_DEFINITIONS.opencode.name,
-    binNames: ['opencode'],
+    binNames: ['opencode', 'opencode-cli'],
     args: ['acp'],
     login: ['auth', 'login'],
     approve: true,
-    extraDirs: (home) => [join(home, '.opencode', 'bin')],
+    extraDirs: (home, win) => [
+      join(home, '.opencode', 'bin'),
+      ...(win ? [join(localAppData(home), 'Programs', 'ai.opencode.desktop', 'resources')] : []),
+    ],
   },
   codebuddy: {
     label: AGENT_DEFINITIONS.codebuddy.name,
@@ -184,6 +187,7 @@ export const AGENTS: Readonly<Record<ExternalAcpAgentId, AgentCliSpec>> = Object
     extraDirs: (home, win) =>
       win
         ? [
+            join(localAppData(home), 'Programs', 'dsh'),
             join(
               localAppData(home),
               'Programs',
@@ -1326,6 +1330,134 @@ export function readOpenCodeModelsConfig(home = homedir()): {
 }
 
 /**
+ * Parses line-delimited `<provider>/<model>` CLI output (e.g. `opencode-cli models`) into
+ * model picker options with zero truncation.
+ */
+export function parseLineModelsOutput(
+  stdout: string,
+): ReadonlyArray<{ readonly value: string; readonly name: string }> {
+  const seen = new Set<string>();
+  const priority: Array<{ readonly value: string; readonly name: string }> = [];
+  const rest: Array<{ readonly value: string; readonly name: string }> = [];
+  for (const rawLine of stdout.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || /\s/.test(line) || !line.includes('/') || seen.has(line)) continue;
+    seen.add(line);
+    const entry = { value: line, name: line };
+    if (line.startsWith('opencode/') || line.includes('/~')) {
+      priority.push(entry);
+    } else {
+      rest.push(entry);
+    }
+  }
+  return [...priority, ...rest];
+}
+
+/**
+ * Reads non-secret DeepSeek Harness (`dsh`) models and default model from
+ * `~/.dsh/profiles/desktop/cordis.patch.yml` (or `web/cordis.patch.yml`) without reading API keys.
+ */
+export function readDeepSeekHarnessModelsConfig(home = homedir()): {
+  readonly hasAuth: boolean;
+  readonly models: ReadonlyArray<{ readonly value: string; readonly name: string }>;
+  readonly defaultModel?: string;
+} {
+  const candidates = [
+    join(home, '.dsh', 'profiles', 'desktop', 'cordis.patch.yml'),
+    join(home, '.dsh', 'profiles', 'web', 'cordis.patch.yml'),
+  ];
+  const seen = new Set<string>();
+  const models: Array<{ readonly value: string; readonly name: string }> = [];
+  let defaultModel: string | undefined;
+
+  for (const filePath of candidates) {
+    if (!existsSync(filePath)) continue;
+    try {
+      const lines = readFileSync(filePath, 'utf8').split(/\r?\n/);
+      let inModels = false;
+      let modelsIndent = -1;
+      let pendingId: string | undefined;
+      let inDefaultBlock = false;
+      for (const rawLine of lines) {
+        if (/^\s*(?:apiKey|api_key|token|secret|password)\s*:/i.test(rawLine)) continue;
+        const indent = rawLine.length - rawLine.trimStart().length;
+        const trimmed = rawLine.trim();
+        if (!trimmed || trimmed.startsWith('#')) continue;
+
+        if (/^-?\s*id:\s*agent-default-model\b/.test(trimmed)) {
+          inDefaultBlock = true;
+          inModels = false;
+          continue;
+        }
+        if (inDefaultBlock) {
+          if (indent === 0 && trimmed.startsWith('-')) {
+            inDefaultBlock = false;
+          } else {
+            const defMatch = /^model:\s*["']?([^"'\s#]+)["']?/.exec(trimmed);
+            if (defMatch?.[1]) defaultModel = defMatch[1].trim();
+            continue;
+          }
+        }
+
+        if (trimmed === 'models:') {
+          inModels = true;
+          modelsIndent = indent;
+          pendingId = undefined;
+          continue;
+        }
+        if (inModels) {
+          if (indent <= modelsIndent) {
+            if (pendingId && !seen.has(pendingId)) {
+              seen.add(pendingId);
+              models.push({ value: pendingId, name: pendingId });
+            }
+            pendingId = undefined;
+            inModels = false;
+            continue;
+          }
+          const idMatch = /^-\s*id:\s*["']?([^"'\s#]+)["']?/.exec(trimmed);
+          if (idMatch?.[1]) {
+            if (pendingId && !seen.has(pendingId)) {
+              seen.add(pendingId);
+              models.push({ value: pendingId, name: pendingId });
+            }
+            pendingId = idMatch[1].trim();
+            continue;
+          }
+          const nameMatch = /^name:\s*["']?([^"'#]+)["']?/.exec(trimmed);
+          if (pendingId && nameMatch?.[1]) {
+            const label = nameMatch[1].trim();
+            if (!seen.has(pendingId)) {
+              seen.add(pendingId);
+              models.push({ value: pendingId, name: label || pendingId });
+            }
+            pendingId = undefined;
+          }
+        }
+      }
+      if (pendingId && !seen.has(pendingId)) {
+        seen.add(pendingId);
+        models.push({ value: pendingId, name: pendingId });
+      }
+      if (models.length > 0) break;
+    } catch {
+      // Ignore unreadable cordis.patch.yml.
+    }
+  }
+
+  if (defaultModel && !seen.has(defaultModel)) {
+    models.unshift({ value: defaultModel, name: defaultModel });
+  }
+  const hasAuth = models.length > 0 || Boolean(process.env['DEEPSEEK_API_KEY']?.trim());
+  const resolvedDefault = defaultModel ?? models[0]?.value;
+  return {
+    hasAuth,
+    models,
+    ...(resolvedDefault ? { defaultModel: resolvedDefault } : {}),
+  };
+}
+
+/**
  * Reads non-secret Kilo Code CLI authentication status from `~/.local/share/kilo/auth.json`
  * without ever reading or exposing credential token values.
  */
@@ -1440,25 +1572,40 @@ export async function agentStatus(
   }
   if (id === 'opencode') {
     const oc = readOpenCodeModelsConfig(home);
-    if (oc.hasAuth) {
+    let models = oc.models;
+    let defaultModel = oc.defaultModel;
+    if (models.length === 0) {
+      const how = starting(cliPath, ['models']);
+      const env = sanitizeChildEnv(id, process.env, how.env);
+      const r = await runCommandSafe(how.cmd, how.args, 15_000, { env, options: how.options });
+      if (r.ok) {
+        models = parseLineModelsOutput(r.stdout);
+        defaultModel = defaultModel ?? models[0]?.value;
+      }
+    }
+    if (oc.hasAuth || models.length > 0) {
       return {
         signedIn: true,
         account: { method: 'other', plan: 'OpenCode' },
-        ...(oc.models.length > 0 ? { models: oc.models } : {}),
-        ...(oc.defaultModel ? { defaultModel: oc.defaultModel } : {}),
+        ...(models.length > 0 ? { models } : {}),
+        ...(defaultModel ? { defaultModel } : {}),
       };
     }
+    return { signedIn: null, account: null };
+  }
+  if (id === 'deepseek') {
+    const dsh = readDeepSeekHarnessModelsConfig(home);
     return {
-      signedIn: null,
-      account: null,
-      ...(oc.models.length > 0 ? { models: oc.models } : {}),
-      ...(oc.defaultModel ? { defaultModel: oc.defaultModel } : {}),
+      signedIn: dsh.hasAuth ? true : null,
+      account: dsh.hasAuth ? { method: 'other', plan: 'DeepSeek Harness' } : null,
+      ...(dsh.models.length > 0 ? { models: dsh.models } : {}),
+      ...(dsh.defaultModel ? { defaultModel: dsh.defaultModel } : {}),
     };
   }
   if (id === 'antigravity') {
     const how = starting(cliPath, ['models']);
     const env = sanitizeChildEnv(id, process.env, how.env);
-    const r = await runCommandSafe(how.cmd, how.args, 10_000, { env, options: how.options });
+    const r = await runCommandSafe(how.cmd, how.args, 25_000, { env, options: how.options });
     const models = r.ok ? parseAgyModelsOutput(r.stdout) : [];
     if (models.length > 0) {
       return {

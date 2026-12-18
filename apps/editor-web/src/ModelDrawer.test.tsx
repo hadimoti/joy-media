@@ -107,7 +107,7 @@ describe('ModelDrawer', () => {
     });
 
     expect(container?.textContent).toContain('Model Drawer');
-    expect(container?.textContent).toContain('openrouter: openrouter/free');
+    expect(container?.textContent).toContain('OpenRouter: openrouter/free');
     expect(container?.textContent).toContain('OpenRouter Secondary');
     expect(container?.textContent).toContain('OpenRouter Primary');
     expect(container?.textContent).toContain('openrouter/auto');

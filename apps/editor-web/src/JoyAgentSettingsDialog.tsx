@@ -42,7 +42,13 @@ import {
 import { confirmDialog } from './app-dialogs.js';
 import { AgentSlotsSection } from './AgentSlotsSection.js';
 import { AcpHarnessesAccordion } from './joy-agent/ui/AcpHarnessesAccordion.js';
-import { acpSelectionStore, useAcpSelection } from './joy-agent/acp-selection-store.js';
+import {
+  ACP_ACTIVE_BANNER_STATUS,
+  acpSelectionStore,
+  formatAcpAgentName,
+  formatAcpDisconnectedNotice,
+  useAcpSelection,
+} from './joy-agent/acp-selection-store.js';
 import type { DesktopAgentSlot } from './desktop-client.js';
 import { profileLabel } from './provider-labels.js';
 import { sessionProviderFor } from './joy-agent/provider-call.js';
@@ -1110,11 +1116,26 @@ export function JoyAgentSettingsDialog({
     await removeProfile(target);
   };
 
+  const activeAcpDisplayName = activeAcpSelection
+    ? formatAcpAgentName(activeAcpSelection)
+    : undefined;
+
+  const disconnectAcp = () => {
+    if (activeAcpSelection === null) return;
+    const message = formatAcpDisconnectedNotice(activeAcpSelection);
+    acpSelectionStore.select(null);
+    setConnectionNotice({ kind: 'info', message });
+    onNotice?.(message, 'info');
+  };
+
   const connectionsHub = useDialogConnectionsHub({
     policy,
     profiles,
     xaiSignIn,
     activeModelId: modelId,
+    activeAcpSelection,
+    activeAcpDisplayName,
+    onDisconnectAcp: disconnectAcp,
     onConnectProfile: connectSavedProfile,
     onModelSelected: setModelId,
     onLogoutProfile: signOutHubConnection,
@@ -1177,29 +1198,6 @@ export function JoyAgentSettingsDialog({
 
   const activeTabMeta = TAB_CONFIG.find((t) => t.id === activeTab) ?? TAB_CONFIG[0];
 
-  const activeAcpDisplayName = (() => {
-    if (!activeAcpSelection) return undefined;
-    if (activeAcpSelection.agentName?.trim()) return activeAcpSelection.agentName.trim();
-    const fallbackNames: Partial<Record<string, string>> = {
-      qwen: 'Qwen Code',
-      grok: 'Grok Build',
-      claude: 'Claude Code',
-      codex: 'Codex',
-      antigravity: 'Google Antigravity',
-      kilo: 'Kilo Code',
-      cursor: 'Cursor',
-      minimax: 'MiniMax Code',
-      kimi: 'Kimi Code',
-      opencode: 'OpenCode',
-      zcode: 'ZCode',
-      deepseek: 'DeepSeek Harness',
-      gemini: 'Gemini CLI',
-      hermes: 'Hermes Agent',
-      'mistral-vibe': 'Mistral Vibe',
-    };
-    return fallbackNames[activeAcpSelection.agentId] ?? activeAcpSelection.agentId;
-  })();
-
   const activeAcpBannerModel = activeAcpSelection
     ? activeAcpSelection.modelName || activeAcpSelection.modelOptionId
       ? `${activeAcpDisplayName} · ${activeAcpSelection.modelName ?? activeAcpSelection.modelOptionId}`
@@ -1208,10 +1206,7 @@ export function JoyAgentSettingsDialog({
 
   const disconnectActive = () => {
     if (activeAcpSelection !== null) {
-      acpSelectionStore.select(null);
-      const message = `Disconnected ${activeAcpDisplayName ?? activeAcpSelection.agentId} (ACP).`;
-      setConnectionNotice({ kind: 'info', message });
-      onNotice?.(message, 'info');
+      disconnectAcp();
       return;
     }
     clear();
@@ -1310,7 +1305,7 @@ export function JoyAgentSettingsDialog({
                   </strong>
                   <span role="status" className="joy-settings-active-state">
                     {activeAcpSelection !== null
-                      ? 'Local coding harness (ACP) active'
+                      ? ACP_ACTIVE_BANNER_STATUS
                       : connectionStatus?.capability === 'tool-loop'
                         ? SETTINGS_MODELS.readyToEdit
                         : connectionStatus?.capability === 'plan-only'
@@ -1391,7 +1386,7 @@ export function JoyAgentSettingsDialog({
                                 <div
                                   key={prof.id}
                                   data-profile-state={prof.state ?? 'active'}
-                                  className={`joy-settings-provider-card ${savedProfile?.id === prof.id ? 'is-active' : ''} ${disabledLegacy ? 'is-disabled-legacy' : ''}`}
+                                  className={`joy-settings-provider-card ${activeAcpSelection === null && savedProfile?.id === prof.id ? 'is-active' : ''} ${disabledLegacy ? 'is-disabled-legacy' : ''}`}
                                 >
                                   <div className="joy-settings-provider-meta">
                                     <strong

@@ -6,7 +6,12 @@ import { sessionProviderFor } from './joy-agent/provider-call.js';
 import { PROVIDER_REGISTRY, type RegistryProviderId } from '@joy-media/provider-sdk';
 import { BoltIcon, CloseIcon, PlusIcon, CheckIcon, SearchIcon } from './icons.js';
 import { ProviderLogo } from './joy-agent/ui/ProviderLogo.js';
-import { acpSelectionStore, useAcpSelection } from './joy-agent/acp-selection-store.js';
+import {
+  acpSelectionStore,
+  formatAcpAgentName,
+  useAcpSelection,
+} from './joy-agent/acp-selection-store.js';
+import { providerLabel } from './provider-labels.js';
 import {
   isDesktopHost,
   saveDesktopProviderProfile,
@@ -478,8 +483,14 @@ export function ModelDrawer({
               <span>
                 <BoltIcon /> Model Drawer
               </span>
-              <span className={`model-drawer-active-badge ${status ? '' : 'is-disconnected'}`}>
-                {status ? `${status.provider}: ${status.modelId}` : 'Disconnected'}
+              <span
+                className={`model-drawer-active-badge ${activeAcpSelection !== null || status ? '' : 'is-disconnected'}`}
+              >
+                {activeAcpSelection !== null
+                  ? `${formatAcpAgentName(activeAcpSelection)}: ${activeAcpSelection.modelName ?? activeAcpSelection.modelOptionId ?? 'ACP'}`
+                  : status
+                    ? `${providerLabel(status.providerId ?? status.provider)}: ${status.modelId}`
+                    : 'Disconnected'}
               </span>
             </h2>
           </div>
