@@ -112,7 +112,10 @@ export function resolveJoyVirtualAsset(
   if (decoded.startsWith('/__joy/fonts/')) {
     const rest = decoded.slice('/__joy/fonts/'.length);
     if (!isSafeVirtualSubpath(rest)) return null;
-    const explicit = options.extraFontFiles?.[rest];
+    const explicit =
+      options.extraFontFiles && Object.hasOwn(options.extraFontFiles, rest)
+        ? options.extraFontFiles[rest]
+        : undefined;
     if (explicit && existsSync(explicit)) {
       const type = TYPES[extname(explicit).toLowerCase()] ?? 'application/octet-stream';
       return { filePath: explicit, contentType: type };
@@ -121,7 +124,9 @@ export function resolveJoyVirtualAsset(
     const cssMatch = /^([a-z0-9-]+)\.css$/i.exec(rest);
     if (cssMatch?.[1]) {
       const alias = cssMatch[1].toLowerCase();
-      const pkgCandidates = FONT_PACKAGE_ALIASES[alias];
+      const pkgCandidates = Object.hasOwn(FONT_PACKAGE_ALIASES, alias)
+        ? FONT_PACKAGE_ALIASES[alias]
+        : undefined;
       if (pkgCandidates) {
         for (const pkgName of pkgCandidates) {
           const pkgDir = findPackageDir(pkgName, roots);
@@ -142,7 +147,9 @@ export function resolveJoyVirtualAsset(
     if (slash > 0) {
       const alias = rest.slice(0, slash).toLowerCase();
       const sub = rest.slice(slash + 1);
-      const pkgCandidates = FONT_PACKAGE_ALIASES[alias];
+      const pkgCandidates = Object.hasOwn(FONT_PACKAGE_ALIASES, alias)
+        ? FONT_PACKAGE_ALIASES[alias]
+        : undefined;
       if (pkgCandidates && isSafeVirtualSubpath(sub)) {
         for (const pkgName of pkgCandidates) {
           const pkgDir = findPackageDir(pkgName, roots);
@@ -161,7 +168,10 @@ export function resolveJoyVirtualAsset(
   if (decoded.startsWith('/__joy/libs/')) {
     const rest = decoded.slice('/__joy/libs/'.length);
     if (!isSafeVirtualSubpath(rest)) return null;
-    const explicit = options.extraLibFiles?.[rest];
+    const explicit =
+      options.extraLibFiles && Object.hasOwn(options.extraLibFiles, rest)
+        ? options.extraLibFiles[rest]
+        : undefined;
     if (explicit && existsSync(explicit)) {
       const type = TYPES[extname(explicit).toLowerCase()] ?? 'text/javascript; charset=utf-8';
       return { filePath: explicit, contentType: type };
@@ -170,7 +180,9 @@ export function resolveJoyVirtualAsset(
     const slash = rest.indexOf('/');
     const alias = (slash > 0 ? rest.slice(0, slash) : rest.split('.')[0] ?? '').toLowerCase();
     const sub = slash > 0 ? rest.slice(slash + 1) : rest;
-    const pkgCandidates = LIB_PACKAGE_ALIASES[alias];
+    const pkgCandidates = Object.hasOwn(LIB_PACKAGE_ALIASES, alias)
+      ? LIB_PACKAGE_ALIASES[alias]
+      : undefined;
     if (pkgCandidates && isSafeVirtualSubpath(sub)) {
       for (const pkgName of pkgCandidates) {
         const pkgDir = findPackageDir(pkgName, roots);

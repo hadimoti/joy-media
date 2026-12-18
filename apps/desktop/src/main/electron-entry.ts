@@ -79,6 +79,8 @@ import {
   WAVEFORM_PEAK_CANCEL_CHANNEL,
 } from '../ipc.js';
 import { createJoyAcpBridge } from './acp/joy-acp-bridge.js';
+import { startJoyLiveMcpBridge, type JoyLiveMcpBridge } from './acp/joy-live-mcp-bridge.js';
+import { createDesktopSkillCoordinator } from './agent-skill-session.js';
 import { isAllowedEditorOrigin, originOfPageUrl } from '../origin-policy.js';
 import { writeSupportReport } from './support-report.js';
 import { createVoiceoverPermission, installVoiceoverPermission } from './voiceover-permission.js';
@@ -780,9 +782,55 @@ if (invalidManagedProfile) {
       },
     },
   });
+  const acpSkillCoordinator = createDesktopSkillCoordinator();
+  let liveMcpBridge: JoyLiveMcpBridge | undefined;
+  void startJoyLiveMcpBridge({
+    coordinator: acpSkillCoordinator,
+    writeApprovalPolicy: 'staged-proposal',
+    // PA-Q fail-closed spend gate: chargeable Runway/Kling jobs require explicit operator approval.
+    isSpendDigestApproved: () => false,
+    rpc: {
+      inspectProject: async () => {
+        const active = acpSkillCoordinator.getActiveWindowBinding();
+        return {
+          projectId: active?.projectId ?? 'local-editor-project',
+          title: active?.title ?? 'JOY Media',
+          workspaceState: active?.workspaceState ?? 'Writable',
+          projectsRoot: configuredProjectsRoot ?? null,
+        };
+      },
+      discoverTargets: async () => {
+        const active = acpSkillCoordinator.getActiveWindowBinding();
+        return {
+          projectId: active?.projectId ?? 'local-editor-project',
+          title: active?.title ?? 'JOY Media',
+          workspaceState: active?.workspaceState ?? 'Writable',
+          projectsRoot: configuredProjectsRoot ?? null,
+        };
+      },
+      applyEdit: async () => ({
+        ok: false,
+        code: 'STAGED_APPROVAL_REQUIRED',
+        message: 'Live edits from external ACP harnesses require operator approval in Joy Code.',
+      }),
+      undoEdit: async () => ({
+        ok: false,
+        code: 'STAGED_APPROVAL_REQUIRED',
+        message: 'Undo from external ACP harnesses requires operator approval in Joy Code.',
+      }),
+    },
+  })
+    .then((bridge) => {
+      liveMcpBridge = bridge;
+    })
+    .catch(() => {
+      liveMcpBridge = undefined;
+    });
   const acpBridge = createJoyAcpBridge({
     cwd: () => process.cwd(),
     appHomes: [app.getPath('userData')],
+    projectDirs: () => (configuredProjectsRoot ? [configuredProjectsRoot] : []),
+    liveMcpBridge: () => liveMcpBridge,
   });
   const ipcHandlers = createIpcHandlers({
     acpBridge,
@@ -1209,6 +1257,11 @@ if (invalidManagedProfile) {
     beforeShutdown: async () => {
       shuttingDown = true;
       acpBridge.dispose();
+      if (liveMcpBridge) {
+        const bridgeToClose = liveMcpBridge;
+        liveMcpBridge = undefined;
+        await bridgeToClose.close().catch(() => {});
+      }
       waveformPeaks.revoke();
       pairedTitle.cancel();
       storageFlush.flushNow();
@@ -1541,6 +1594,13 @@ if (invalidManagedProfile) {
       });
     });
     cancelWhenPageGoes(agentRequests, win);
+    acpSkillCoordinator.bindWindow({
+      windowId: win.id,
+      title: win.getTitle() || 'JOY Media',
+      projectId: 'local-editor-project',
+      workspaceState: 'Writable',
+      browserWindow: win,
+    });
     const replaceAgentStreamPage = (): void => {
       agentStreamPage = {};
       waveformPeaks.revoke(waveformPage);

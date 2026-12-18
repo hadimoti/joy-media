@@ -472,6 +472,8 @@ export function createJoyAcpBridge(options: JoyAcpBridgeOptions): JoyAcpBridge {
           cwd: options.cwd(),
           mcpServers,
           systemGuidance: options.systemGuidance ?? DEFAULT_SYSTEM_GUIDANCE,
+          ...(options.appHomes ? { appHomes: options.appHomes } : {}),
+          ...(options.projectDirs ? { projectDirs: options.projectDirs() } : {}),
           onUpdate: (update) => {
             if (entryRef) handleSessionUpdate(entryRef, update);
           },

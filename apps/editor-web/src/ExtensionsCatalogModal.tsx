@@ -29,6 +29,7 @@ export function ExtensionsCatalogModal({
   const closeRef = useRef<HTMLButtonElement>(null);
 
   useModalKeys({
+    active: open,
     dialogRef,
     initialFocusRef: closeRef,
     onCancel: onClose,

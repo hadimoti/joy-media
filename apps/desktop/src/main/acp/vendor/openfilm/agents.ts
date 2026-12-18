@@ -523,11 +523,11 @@ export function keyFileRules(
   platform: string = process.platform,
 ): string[] {
   const absolute = (p: string): string =>
-    `/${
-      platform === 'win32'
-        ? p.replace(/\\/g, '/').replace(/^([A-Za-z]):/, (_, d: string) => `/${d.toLowerCase()}`)
-        : p
-    }`;
+    platform === 'win32'
+      ? p.replace(/\\/g, '/').replace(/^([A-Za-z]):/, (_, d: string) => `/${d.toLowerCase()}`)
+      : p.startsWith('/')
+        ? p
+        : `/${p}`;
   const pathJoin = platform === 'win32' ? win32.join : posix.join;
 
   const homeDeny = [...new Set(homes.filter((h): h is string => Boolean(h)))].flatMap((home) =>
@@ -1517,14 +1517,16 @@ export function findProtectedStorageInPermission(params: Record<string, unknown>
   const kind = String(toolCall['kind'] ?? 'other').toLowerCase();
   const title = String(toolCall['title'] ?? '');
   const isReadOnly = kind === 'read' || kind === 'search' || kind === 'fetch';
-  if (isReadOnly) return null;
+  const isSecretFilePath = (value: string): boolean =>
+    /(?:^|[\\/])(?:providers\.json|secrets\.db|local-database\.sqlite|run\.json)$/i.test(value.trim());
 
   const locations = toolCall['locations'];
   if (Array.isArray(locations)) {
     for (const loc of locations) {
       const locPath = typeof loc === 'string' ? loc : (loc as { path?: unknown })?.path;
-      if (typeof locPath === 'string' && isProtectedProjectStoragePath(locPath)) {
-        return locPath;
+      if (typeof locPath === 'string') {
+        if (isSecretFilePath(locPath)) return locPath;
+        if (!isReadOnly && isProtectedProjectStoragePath(locPath)) return locPath;
       }
     }
   }
@@ -1532,7 +1534,8 @@ export function findProtectedStorageInPermission(params: Record<string, unknown>
   const rawInput = toolCall['rawInput'];
   const inspectValue = (val: unknown): string | null => {
     if (typeof val === 'string') {
-      if (isProtectedProjectStoragePath(val) || isProtectedProjectStorageCommand(val)) return val;
+      if (isSecretFilePath(val)) return val;
+      if (!isReadOnly && (isProtectedProjectStoragePath(val) || isProtectedProjectStorageCommand(val))) return val;
       return null;
     }
     if (Array.isArray(val)) {

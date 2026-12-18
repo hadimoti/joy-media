@@ -342,6 +342,12 @@ export async function runJoyAgent(options: RunAgentOptions): Promise<RunAgentOut
     bridge,
     policy: unifiedPolicy,
     permissionPolicy: unifiedPermissionPolicy,
+    // CLI proposal tools only stage operations in memory; disk persistence is gated
+    // explicitly by --apply after full schema & project validation.
+    isApproved: ({ toolId }) =>
+      toolId === 'propose_timeline_operations' ||
+      toolId === 'propose_document_operations' ||
+      toolId === 'submit_plan',
     onEvent: eventLogger,
     ...(slotSettings === undefined ? {} : { slot: slotSettings }),
   });

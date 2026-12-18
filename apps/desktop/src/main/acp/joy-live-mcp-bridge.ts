@@ -245,7 +245,7 @@ export function evaluatePaQSpendGate(
     };
   }
 
-  if (options.isSpendDigestApproved && !options.isSpendDigestApproved(request.approvalDigest, providerId)) {
+  if (!options.isSpendDigestApproved || !options.isSpendDigestApproved(request.approvalDigest, providerId)) {
     return {
       allowed: false,
       code: 'PA_Q_SPEND_APPROVAL_REQUIRED',
@@ -697,9 +697,37 @@ export async function startJoyLiveMcpBridge(
       }
 
       if (isPreApproved && approvedProposalId) {
+        const stored = stagedProposals.get(approvedProposalId);
+        if (!stored || stored.toolName !== name || stored.projectId !== projectId) {
+          return toolResultPayload(
+            {
+              code: 'PROPOSAL_ARGUMENTS_MISMATCH',
+              message: 'Approved proposal does not match the requested tool or project.',
+            },
+            true,
+          );
+        }
+        const submittedWithoutApproval: Record<string, unknown> = { ...rawArgs, projectId };
+        delete submittedWithoutApproval['approvedProposalId'];
+        const storedWithoutApproval: Record<string, unknown> = { ...stored.arguments };
+        delete storedWithoutApproval['approvedProposalId'];
+        if (canonicalJson(submittedWithoutApproval) !== canonicalJson(storedWithoutApproval)) {
+          return toolResultPayload(
+            {
+              code: 'PROPOSAL_ARGUMENTS_MISMATCH',
+              message: 'Submitted arguments do not match the operator-approved staged proposal.',
+            },
+            true,
+          );
+        }
         approvedProposalIds.delete(approvedProposalId);
         stagedProposals.delete(approvedProposalId);
       }
+
+      const executionArgs =
+        isPreApproved && approvedProposalId
+          ? { ...rawArgs, projectId }
+          : { ...rawArgs, projectId };
 
       try {
         const data = await options.coordinator.runWindowBoundOperation({
@@ -709,8 +737,8 @@ export async function startJoyLiveMcpBridge(
           requireWritable: true,
           run: (signal) =>
             name === 'joy_scene_write_html' && options.rpc.writeHtmlScene
-              ? options.rpc.writeHtmlScene({ ...rawArgs, projectId }, signal)
-              : options.rpc.applyEdit({ ...rawArgs, projectId }, signal),
+              ? options.rpc.writeHtmlScene(executionArgs, signal)
+              : options.rpc.applyEdit(executionArgs, signal),
         });
         return toolResultPayload(data, false);
       } catch (error) {
@@ -869,8 +897,17 @@ export async function startJoyLiveMcpBridge(
     close: () =>
       new Promise<void>((resolveClose) => {
         server.close(() => resolveClose());
+        server.closeAllConnections?.();
       }),
   };
+}
+
+function canonicalJson(value: unknown): string {
+  if (value === null || typeof value !== 'object') return JSON.stringify(value);
+  if (Array.isArray(value)) return `[${value.map((item) => canonicalJson(item)).join(',')}]`;
+  const record = value as Record<string, unknown>;
+  const keys = Object.keys(record).sort();
+  return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalJson(record[k])}`).join(',')}}`;
 }
 
 function formatBridgeError(error: unknown): Record<string, unknown> {

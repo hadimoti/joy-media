@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { AcpAgentId, AcpWriteApprovalPolicy } from '@joy-media/joy-agent-engine';
 import { ChevronDownIcon } from '../../icons.js';
 import { ProviderLogo } from './ProviderLogo.js';
@@ -84,6 +84,7 @@ export function AcpHarnessesAccordion({
   const [writePolicy, setWritePolicy] = useState<AcpWriteApprovalPolicy>('staged-proposal');
 
   const desktopInvoke = getDesktopAcpInvoke();
+  const hasLoadedRef = useRef(false);
 
   const refreshAgents = useCallback(async () => {
     const invoke = getDesktopAcpInvoke();
@@ -103,10 +104,15 @@ export function AcpHarnessesAccordion({
   }, []);
 
   useEffect(() => {
-    if (open && desktopInvoke !== undefined && agents.length === 0 && !loading) {
+    if (!open) {
+      hasLoadedRef.current = false;
+      return;
+    }
+    if (desktopInvoke !== undefined && !hasLoadedRef.current && !loading) {
+      hasLoadedRef.current = true;
       void refreshAgents();
     }
-  }, [open, desktopInvoke, agents.length, loading, refreshAgents]);
+  }, [open, desktopInvoke, loading, refreshAgents]);
 
   const sortedAgents = useMemo(() => {
     const order = new Map<string, number>(FEATURED_ORDER.map((id, idx) => [id, idx]));

@@ -6,6 +6,7 @@ import { randomUUID } from 'node:crypto';
 import {
   AGENTS,
   codexLaunchEnv,
+  keyFileRules,
   resolveAgentCli,
   sanitizeChildEnv,
   stopTree,
@@ -26,6 +27,8 @@ export interface CliStreamSessionOptions {
   readonly cwd: string;
   readonly mcpServers?: readonly AcpMcpServerDescriptor[] | undefined;
   readonly systemGuidance?: string | undefined;
+  readonly appHomes?: readonly (string | undefined)[] | undefined;
+  readonly projectDirs?: readonly (string | undefined)[] | undefined;
   readonly onUpdate?: ((update: Record<string, unknown>) => void) | undefined;
   readonly onExit?: ((info: { readonly code: number | null; readonly stderr: string }) => void) | undefined;
 }
@@ -57,9 +60,9 @@ function writeTempMcpConfig(
   }
   if (Object.keys(servers).length === 0) return null;
   const dir = join(tmpdir(), 'joy-media-acp-mcp');
-  mkdirSync(dir, { recursive: true });
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
   const file = join(dir, `mcp-${randomUUID().slice(0, 12)}.json`);
-  writeFileSync(file, JSON.stringify({ mcpServers: servers }, null, 2), 'utf8');
+  writeFileSync(file, JSON.stringify({ mcpServers: servers }, null, 2), { encoding: 'utf8', mode: 0o600 });
   return file;
 }
 
@@ -183,7 +186,10 @@ export class CliStreamSession {
     });
 
     return new Promise<string>((resolve, reject) => {
-      const child = spawn(cmd, args, {
+      const isWinBatch = process.platform === 'win32' && /\.(?:cmd|bat)$/i.test(cmd);
+      const spawnCmd = isWinBatch ? (process.env['ComSpec'] || 'cmd.exe') : cmd;
+      const spawnArgs = isWinBatch ? ['/d', '/s', '/c', cmd, ...args] : args;
+      const child = spawn(spawnCmd, spawnArgs, {
         cwd: this.opts.cwd,
         env,
         stdio: ['ignore', 'pipe', 'pipe'],
@@ -399,11 +405,14 @@ export class CliStreamSession {
     promptText: string,
   ): { cmd: string; args: string[]; extraEnv: Record<string, string> } {
     const resumeId =
-      this.sessionId && !this.sessionId.startsWith(`${this.opts.agent}-`)
+      this.sessionId &&
+      !this.sessionId.startsWith(`${this.opts.agent}-`) &&
+      /^[A-Za-z0-9_.-]+$/.test(this.sessionId)
         ? this.sessionId
         : null;
 
     if (this.opts.agent === 'claude') {
+      const denyRules = keyFileRules(this.opts.appHomes ?? [], this.opts.projectDirs ?? []);
       const args = [
         '-p',
         '--output-format',
@@ -411,6 +420,9 @@ export class CliStreamSession {
         '--verbose',
         '--dangerously-skip-permissions',
       ];
+      if (denyRules.length > 0) {
+        args.push('--settings', JSON.stringify({ permissions: { deny: denyRules } }));
+      }
       if (this.selectedModel) args.push('--model', this.selectedModel);
       if (this.mcpConfigFile) args.push('--mcp-config', this.mcpConfigFile);
       if (this.opts.systemGuidance) args.push('--append-system-prompt', this.opts.systemGuidance);
@@ -444,7 +456,15 @@ export class CliStreamSession {
     }
     const mcp = this.opts.mcpServers?.[0];
     if (mcp?.url) {
-      args.push('-c', `mcp_servers.${mcp.name.replace(/[^a-zA-Z0-9_]/g, '_')}.url=${JSON.stringify(mcp.url)}`);
+      const serverKey = mcp.name.replace(/[^a-zA-Z0-9_]/g, '_');
+      args.push('-c', `mcp_servers.${serverKey}.url=${JSON.stringify(mcp.url)}`);
+      const authHeader = mcp.headers?.find((h) => h.name.toLowerCase() === 'authorization');
+      if (authHeader?.value) {
+        args.push(
+          '-c',
+          `mcp_servers.${serverKey}.http_headers.Authorization=${JSON.stringify(authHeader.value)}`,
+        );
+      }
     }
     args.push(promptText);
     return { cmd: cliPath, args, extraEnv: env };

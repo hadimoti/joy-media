@@ -58,7 +58,7 @@ namespace JoyMedia.Setup
     {
         /// <summary>Single source of truth for the installer's product version. Keep in sync with
         /// the payload archive name passed to build-installer.ps1 (-Version).</summary>
-        public const string ProductVersion = "1.1.5";
+        public const string ProductVersion = "1.2.0";
 
         private const string LockFileName = ".joy-upgrade.lock";
         private const string JournalFileName = ".joy-upgrade-journal.json";
