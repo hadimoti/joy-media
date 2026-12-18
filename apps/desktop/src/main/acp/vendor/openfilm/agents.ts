@@ -105,7 +105,7 @@ export const AGENTS: Readonly<Record<ExternalAcpAgentId, AgentCliSpec>> = Object
   },
   cursor: {
     label: AGENT_DEFINITIONS.cursor.name,
-    binNames: ['cursor-agent', 'agent'],
+    binNames: ['cursor-agent'],
     args: ['--force', 'acp'],
     auth: ['status'],
     login: ['login'],
@@ -856,6 +856,7 @@ export interface AgentStatusResult {
   readonly signedIn: boolean | null;
   readonly account: AgentAccount | null;
   readonly problem?: string | undefined;
+  readonly models?: ReadonlyArray<{ readonly value: string; readonly name: string }> | undefined;
 }
 
 export function readAgentStatus(id: string, stdout: string, out: string): AgentStatusResult {
@@ -1002,14 +1003,91 @@ export function readClaudeProxyConfig(home = homedir()): {
   };
 }
 
+/**
+ * Reads non-secret Qwen Code CLI authentication status from `~/.qwen/` or environment
+ * without ever reading or exposing credential token values.
+ */
+export function readQwenAuthConfig(home = homedir()): {
+  readonly hasAuth: boolean;
+  readonly selectedType?: string;
+} {
+  const qwenDir = join(home, '.qwen');
+  let selectedType: string | undefined;
+  let hasAuth = Boolean(
+    process.env['DASHSCOPE_API_KEY']?.trim() ||
+      process.env['QWEN_API_KEY']?.trim() ||
+      existsSync(join(qwenDir, 'subscription_credentials.json')) ||
+      existsSync(join(qwenDir, 'oauth_creds.json')),
+  );
+
+  const settingsPath = join(qwenDir, 'settings.json');
+  if (existsSync(settingsPath)) {
+    try {
+      const parsed = JSON.parse(readFileSync(settingsPath, 'utf8')) as {
+        security?: { auth?: { selectedType?: unknown } };
+      };
+      const rawType = parsed.security?.auth?.selectedType;
+      if (typeof rawType === 'string' && rawType.trim()) {
+        selectedType = rawType.trim();
+        hasAuth = true;
+      }
+    } catch {
+      // Ignore unreadable Qwen settings.json.
+    }
+  }
+  return {
+    hasAuth,
+    ...(selectedType ? { selectedType } : {}),
+  };
+}
+
+/**
+ * Reads non-secret Kilo Code CLI authentication status from `~/.local/share/kilo/auth.json`
+ * without ever reading or exposing credential token values.
+ */
+export function readKiloAuthConfig(home = homedir()): { readonly hasAuth: boolean } {
+  const authPath = join(home, '.local', 'share', 'kilo', 'auth.json');
+  if (!existsSync(authPath)) return { hasAuth: false };
+  try {
+    const parsed = JSON.parse(readFileSync(authPath, 'utf8')) as unknown;
+    if (parsed && typeof parsed === 'object' && Object.keys(parsed as object).length > 0) {
+      return { hasAuth: true };
+    }
+  } catch {
+    // Ignore unreadable auth.json.
+  }
+  return { hasAuth: false };
+}
+
+/**
+ * Parses `agy models` stdout lines (`<model-id>\t<Display Name>`) into model picker options.
+ */
+export function parseAgyModelsOutput(
+  stdout: string,
+): ReadonlyArray<{ readonly value: string; readonly name: string }> {
+  const seen = new Set<string>();
+  const models: Array<{ readonly value: string; readonly name: string }> = [];
+  for (const rawLine of stdout.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || /^fetching\b/i.test(line)) continue;
+    const parts = line.split('\t').map((p) => p.trim());
+    const id = parts[0] ?? '';
+    if (!id || !/^[a-z0-9][a-z0-9._-]{2,}$/i.test(id) || seen.has(id)) continue;
+    seen.add(id);
+    models.push({ value: id, name: parts[1] || id });
+  }
+  return models;
+}
+
 export async function agentStatus(
   id: ExternalAcpAgentId,
   cliPath: string | null | undefined,
+  home = homedir(),
 ): Promise<AgentStatusResult> {
   const spec = AGENTS[id];
   if (!spec || !cliPath) return { signedIn: null, account: null };
   if (id === 'claude') {
-    const proxy = readClaudeProxyConfig();
+    const proxy = readClaudeProxyConfig(home);
     if (spec.auth) {
       const how = starting(cliPath, spec.auth);
       const env = sanitizeChildEnv(id, process.env, how.env);
@@ -1037,6 +1115,45 @@ export async function agentStatus(
     }
     return { signedIn: false, account: null };
   }
+  if (id === 'qwen') {
+    const qwenAuth = readQwenAuthConfig(home);
+    if (qwenAuth.hasAuth) {
+      return {
+        signedIn: true,
+        account: {
+          method: 'other',
+          plan: qwenAuth.selectedType ?? 'Qwen CLI',
+        },
+      };
+    }
+    return { signedIn: false, account: null };
+  }
+  if (id === 'kilo') {
+    if (readKiloAuthConfig(home).hasAuth) {
+      return { signedIn: true, account: { method: 'other', plan: 'Kilo Gateway' } };
+    }
+    const how = starting(cliPath, ['auth', 'list']);
+    const env = sanitizeChildEnv(id, process.env, how.env);
+    const r = await runCommandSafe(how.cmd, how.args, 10_000, { env, options: how.options });
+    if (r.ok && /\b[1-9]\d*\s+credentials?\b/i.test(r.out)) {
+      return { signedIn: true, account: { method: 'other', plan: 'Kilo Gateway' } };
+    }
+    return { signedIn: false, account: null };
+  }
+  if (id === 'antigravity') {
+    const how = starting(cliPath, ['models']);
+    const env = sanitizeChildEnv(id, process.env, how.env);
+    const r = await runCommandSafe(how.cmd, how.args, 10_000, { env, options: how.options });
+    const models = r.ok ? parseAgyModelsOutput(r.stdout) : [];
+    if (models.length > 0) {
+      return {
+        signedIn: true,
+        account: { method: 'other', plan: 'Google Antigravity' },
+        models,
+      };
+    }
+    return { signedIn: false, account: null };
+  }
   if (id === 'grok') {
     return { signedIn: true, account: { method: 'other', plan: 'xAI CLI' } };
   }
@@ -1055,6 +1172,7 @@ export interface DiscoveredAgent {
   readonly chosen: string | null;
   readonly signedIn: boolean | null;
   readonly account: AgentAccount | null;
+  readonly models?: ReadonlyArray<{ readonly value: string; readonly name: string }> | undefined;
   readonly problem?: string | undefined;
   readonly install: string | null;
   readonly adapterAvailable: boolean;
@@ -1106,7 +1224,9 @@ export async function listAgents(
         ...(options.home ? { home: options.home } : {}),
       });
       const status: AgentStatusResult =
-        cli && checkAuth ? await agentStatus(id, cli.path) : { signedIn: null, account: null };
+        cli && checkAuth
+          ? await agentStatus(id, cli.path, options.home)
+          : { signedIn: null, account: null };
       const adapterAvailable = spec.adapter ? tryResolveAdapterScript(spec.adapter) !== null : true;
       return {
         id,
@@ -1116,6 +1236,7 @@ export async function listAgents(
         chosen: chosenPaths[id] ?? null,
         signedIn: status.signedIn,
         account: status.account,
+        ...(status.models && status.models.length > 0 ? { models: status.models } : {}),
         ...(status.problem ? { problem: status.problem } : {}),
         install: def.install,
         adapterAvailable,

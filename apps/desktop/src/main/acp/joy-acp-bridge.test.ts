@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -16,6 +16,9 @@ import {
   isProtectedProjectStorageCommand,
   isProtectedProjectStoragePath,
   keyFileRules,
+  parseAgyModelsOutput,
+  readKiloAuthConfig,
+  readQwenAuthConfig,
 } from './vendor/openfilm/agents.js';
 
 /**
@@ -295,6 +298,37 @@ describe('JoyAcpBridge + vendored OpenFilm ACP harness (WP-1.2)', () => {
     expect(claude).toBeDefined();
     // Must not crash even though @agentclientprotocol/claude-agent-acp is not bundled
     expect(claude?.name).toBe('Claude Code');
+  });
+
+  it('detects Qwen and Kilo local auth configs and parses agy models output without reading secrets', () => {
+    const fakeHome = makeTempDir();
+    expect(readQwenAuthConfig(fakeHome).hasAuth).toBe(false);
+    expect(readKiloAuthConfig(fakeHome).hasAuth).toBe(false);
+
+    mkdirSync(join(fakeHome, '.qwen'), { recursive: true });
+    writeFileSync(
+      join(fakeHome, '.qwen', 'settings.json'),
+      JSON.stringify({ security: { auth: { selectedType: 'qwen-subscription' } } }),
+    );
+    expect(readQwenAuthConfig(fakeHome)).toEqual({
+      hasAuth: true,
+      selectedType: 'qwen-subscription',
+    });
+
+    mkdirSync(join(fakeHome, '.local', 'share', 'kilo'), { recursive: true });
+    writeFileSync(
+      join(fakeHome, '.local', 'share', 'kilo', 'auth.json'),
+      JSON.stringify({ kilo: { type: 'oauth' } }),
+    );
+    expect(readKiloAuthConfig(fakeHome)).toEqual({ hasAuth: true });
+
+    const parsed = parseAgyModelsOutput(
+      'Fetching available models...\ngemini-4-neon-high\tGemini Neon (High)\ngemini-4-carbon-medium\tGemini Carbon (Medium)\n',
+    );
+    expect(parsed).toEqual([
+      { value: 'gemini-4-neon-high', name: 'Gemini Neon (High)' },
+      { value: 'gemini-4-carbon-medium', name: 'Gemini Carbon (Medium)' },
+    ]);
   });
 
   it('enforces keyFileRules denying direct writes to .joyproj and .sqlite* files with MCP guidance', () => {

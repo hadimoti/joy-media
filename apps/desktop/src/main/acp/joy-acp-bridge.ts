@@ -620,6 +620,14 @@ export function createJoyAcpBridge(options: JoyAcpBridgeOptions): JoyAcpBridge {
               { value: 'qwen3.8-flash', name: 'Qwen3.8-Flash' },
             ],
           });
+        } else if (agent.models && agent.models.length > 0) {
+          extraConfigOptions.push({
+            id: 'model',
+            name: 'Model',
+            category: 'model',
+            currentValue: agent.models[0]!.value,
+            options: agent.models.map((m) => ({ value: m.value, name: m.name })),
+          });
         }
         return {
           id: agent.id as AcpAgentId,

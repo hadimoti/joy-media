@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { AcpAgentId, AcpWriteApprovalPolicy } from '@joy-media/joy-agent-engine';
 import { ChevronDownIcon } from '../../icons.js';
 import { ProviderLogo } from './ProviderLogo.js';
@@ -70,12 +70,27 @@ function getDesktopAcpInvoke():
   return bridge.invoke;
 }
 
+// Session-wide cache: remembers scanned local ACP CLIs until the app closes so reopening
+// Joy Code Settings or toggling the accordion never re-runs slow CLI discovery automatically.
+let sessionCachedAcpAgents: readonly AcpInstalledAgentInfo[] | null = null;
+let sessionInFlightAcpScan: Promise<{
+  readonly agents?: readonly AcpInstalledAgentInfo[];
+  readonly error?: string;
+}> | null = null;
+
+export function resetAcpHarnessesCacheForTests(): void {
+  sessionCachedAcpAgents = null;
+  sessionInFlightAcpScan = null;
+}
+
 export function AcpHarnessesAccordion({
   activeAcpAgentId,
   onSelectAcpAgent,
 }: AcpHarnessesAccordionProps) {
   const [open, setOpen] = useState(false);
-  const [agents, setAgents] = useState<readonly AcpInstalledAgentInfo[]>([]);
+  const [agents, setAgents] = useState<readonly AcpInstalledAgentInfo[]>(
+    () => sessionCachedAcpAgents ?? [],
+  );
   const [loading, setLoading] = useState(false);
   const [showAll, setShowAll] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
@@ -83,31 +98,51 @@ export function AcpHarnessesAccordion({
   const [writePolicy, setWritePolicy] = useState<AcpWriteApprovalPolicy>('staged-proposal');
 
   const desktopInvoke = getDesktopAcpInvoke();
-  const hasLoadedRef = useRef(false);
 
-  const refreshAgents = useCallback(async () => {
+  const refreshAgents = useCallback(async (force = false) => {
     const invoke = getDesktopAcpInvoke();
     if (invoke === undefined) return;
+    if (!force && sessionCachedAcpAgents !== null) {
+      setAgents(sessionCachedAcpAgents);
+      return;
+    }
     setLoading(true);
     setNotice(null);
     try {
-      const result = (await invoke('desktop.acp.list-agents')) as
-        | readonly AcpInstalledAgentInfo[]
-        | { readonly ok?: boolean; readonly data?: unknown; readonly error?: string }
-        | undefined;
-      if (Array.isArray(result)) {
-        setAgents(result as readonly AcpInstalledAgentInfo[]);
-      } else if (result && typeof result === 'object') {
-        const envelope = result as {
-          readonly ok?: boolean;
-          readonly data?: unknown;
-          readonly error?: string;
-        };
-        if (envelope.ok === false) {
-          setNotice(envelope.error ?? 'Could not scan local ACP agents.');
-        } else if (Array.isArray(envelope.data)) {
-          setAgents(envelope.data as readonly AcpInstalledAgentInfo[]);
-        }
+      if (force || sessionInFlightAcpScan === null) {
+        sessionInFlightAcpScan = (async () => {
+          const result = (await invoke('desktop.acp.list-agents')) as
+            | readonly AcpInstalledAgentInfo[]
+            | { readonly ok?: boolean; readonly data?: unknown; readonly error?: string }
+            | undefined;
+          if (Array.isArray(result)) {
+            sessionCachedAcpAgents = result as readonly AcpInstalledAgentInfo[];
+            return { agents: sessionCachedAcpAgents };
+          }
+          if (result && typeof result === 'object') {
+            const envelope = result as {
+              readonly ok?: boolean;
+              readonly data?: unknown;
+              readonly error?: string;
+            };
+            if (envelope.ok === false) {
+              return { error: envelope.error ?? 'Could not scan local ACP agents.' };
+            }
+            if (Array.isArray(envelope.data)) {
+              sessionCachedAcpAgents = envelope.data as readonly AcpInstalledAgentInfo[];
+              return { agents: sessionCachedAcpAgents };
+            }
+          }
+          return {};
+        })().finally(() => {
+          sessionInFlightAcpScan = null;
+        });
+      }
+      const outcome = await sessionInFlightAcpScan;
+      if (outcome.error !== undefined) {
+        setNotice(outcome.error);
+      } else if (outcome.agents !== undefined) {
+        setAgents(outcome.agents);
       }
     } catch (error) {
       setNotice(error instanceof Error ? error.message : 'Could not scan local ACP agents.');
@@ -117,15 +152,13 @@ export function AcpHarnessesAccordion({
   }, []);
 
   useEffect(() => {
-    if (!open) {
-      hasLoadedRef.current = false;
+    if (!open || desktopInvoke === undefined) return;
+    if (sessionCachedAcpAgents !== null) {
+      setAgents(sessionCachedAcpAgents);
       return;
     }
-    if (desktopInvoke !== undefined && !hasLoadedRef.current && !loading) {
-      hasLoadedRef.current = true;
-      void refreshAgents();
-    }
-  }, [open, desktopInvoke, loading, refreshAgents]);
+    void refreshAgents(false);
+  }, [open, desktopInvoke, refreshAgents]);
 
   const sortedAgents = useMemo(() => {
     const order = new Map<string, number>(FEATURED_ORDER.map((id, idx) => [id, idx]));
@@ -159,7 +192,7 @@ export function AcpHarnessesAccordion({
         setNotice(result.data.error ?? `Sign-in failed for ${agentId}.`);
       } else {
         setNotice(`Opened ${agentId} sign-in flow.`);
-        void refreshAgents();
+        void refreshAgents(true);
       }
     } catch (error) {
       setNotice(error instanceof Error ? error.message : `Sign-in failed for ${agentId}.`);
@@ -201,12 +234,23 @@ export function AcpHarnessesAccordion({
           <span>Local Coding Harnesses (ACP)</span>
         </div>
         <div className="joy-accordion-trigger-meta">
-          <span className={`joy-accordion-tag${installedCount > 0 ? ' is-success' : ''}`}>
-            {desktopInvoke === undefined
-              ? 'Desktop only'
-              : installedCount > 0
-                ? `${installedCount} detected`
-                : 'Scan local CLIs'}
+          <span
+            className={`joy-accordion-tag${
+              loading ? ' is-scanning' : installedCount > 0 ? ' is-success' : ''
+            }`}
+          >
+            {desktopInvoke === undefined ? (
+              'Desktop only'
+            ) : loading ? (
+              <span className="joy-acp-tag-scanning">
+                <span className="joy-acp-spinner" aria-hidden="true" />
+                <span>Scanning…</span>
+              </span>
+            ) : installedCount > 0 ? (
+              `${installedCount} detected`
+            ) : (
+              'Scan local CLIs'
+            )}
           </span>
           <span className="joy-accordion-chevron">
             <ChevronDownIcon />
@@ -242,11 +286,11 @@ export function AcpHarnessesAccordion({
 
                 <button
                   type="button"
-                  className="icon-button joy-acp-refresh-btn"
+                  className={`icon-button joy-acp-refresh-btn${loading ? ' is-spinning' : ''}`}
                   aria-label="Refresh installed ACP agents"
                   title="Refresh installed ACP agents"
                   disabled={loading}
-                  onClick={() => void refreshAgents()}
+                  onClick={() => void refreshAgents(true)}
                 >
                   <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
                     <path
@@ -259,6 +303,18 @@ export function AcpHarnessesAccordion({
                   </svg>
                 </button>
               </div>
+
+              {loading && (
+                <div className="joy-acp-loading-bar" role="status" aria-live="polite">
+                  <div className="joy-acp-loading-header">
+                    <span className="joy-acp-spinner" aria-hidden="true" />
+                    <span>Scanning installed local coding CLIs…</span>
+                  </div>
+                  <div className="joy-acp-progress-track" aria-hidden="true">
+                    <div className="joy-acp-progress-indicator" />
+                  </div>
+                </div>
+              )}
 
               {notice !== null && (
                 <p className="joy-acp-notice" role="status">
@@ -286,7 +342,7 @@ export function AcpHarnessesAccordion({
                           <span className="joy-acp-row-name">{agent.name}</span>
                           <span
                             className={`joy-acp-status-pill${
-                              agent.installed && agent.authReady
+                              agent.installed && (agent.authReady || isActive)
                                 ? ' is-ready'
                                 : agent.installed
                                   ? ' is-installed'
@@ -294,7 +350,7 @@ export function AcpHarnessesAccordion({
                             }`}
                           >
                             {agent.installed
-                              ? agent.authReady
+                              ? agent.authReady || isActive
                                 ? 'Ready'
                                 : 'Installed'
                               : 'Not installed'}
@@ -302,7 +358,7 @@ export function AcpHarnessesAccordion({
                         </div>
 
                         <div className="joy-acp-row-actions">
-                          {agent.installed && !agent.authReady && (
+                          {agent.installed && !agent.authReady && !isActive && (
                             <button
                               type="button"
                               className="button-secondary joy-acp-inline-btn"
