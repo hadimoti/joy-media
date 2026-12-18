@@ -194,7 +194,7 @@ describe('AssetCardMedia library preview', () => {
     expect(container.querySelector('[data-source="library"] img')).not.toBeNull();
   });
 
-  it('shows equalizer lines on audio cards and opens the player on click', async () => {
+  it('keeps playback accessible without inventing peaks for unwitnessed audio', async () => {
     const open = vi.fn();
     await mountAssetCardMedia(
       {
@@ -208,7 +208,8 @@ describe('AssetCardMedia library preview', () => {
     const card = container?.querySelector<HTMLButtonElement>(
       'button[aria-label="Preview Audio fixture"]',
     );
-    expect(card?.querySelectorAll('.asset-audio-bars span').length).toBeGreaterThan(2);
+    expect(card?.querySelector('canvas')).toBeNull();
+    expect(card?.querySelector('svg')).not.toBeNull();
     await act(async () => card?.click());
     expect(open).toHaveBeenCalledOnce();
   });
@@ -355,5 +356,61 @@ describe('AssetCardMedia library preview', () => {
     expect(mediaButton?.getAttribute('data-source')).toBe('none');
     expect(mediaButton?.querySelector('img')).toBeNull();
     expect(mediaButton?.querySelector('.asset-card-placeholder')).not.toBeNull();
+  });
+
+  it('mounts and tears down an inline muted hover-to-play video element when hoverActive toggles', async () => {
+    setBridge({ channels: [], invoke: async () => undefined });
+    const playSpy = vi
+      .spyOn(HTMLMediaElement.prototype, 'play')
+      .mockImplementation(() => Promise.resolve());
+    const pauseSpy = vi
+      .spyOn(HTMLMediaElement.prototype, 'pause')
+      .mockImplementation(() => undefined);
+    const loadSpy = vi
+      .spyOn(HTMLMediaElement.prototype, 'load')
+      .mockImplementation(() => undefined);
+    const videoAsset: BrowserAsset = {
+      ...asset,
+      id: 'joylib-video-hover-1',
+      kind: 'video',
+      displayName: 'Boat Clip',
+      descriptor: { mimeType: 'video/mp4', durationUs: 5_000_000 },
+      relativePath: 'videos/boat.mp4',
+    };
+    container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+
+    const renderWithHover = async (hoverActive: boolean) =>
+      act(async () => {
+        root?.render(
+          <AssetCardMedia
+            asset={videoAsset}
+            derivatives={[]}
+            projectId="project-1"
+            resolverPromise={Promise.resolve(resolver)}
+            originalCachePromise={Promise.resolve(originalCache)}
+            hoverActive={hoverActive}
+          />,
+        );
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+    await renderWithHover(false);
+    expect(container.querySelector('video.asset-card-hover-video')).toBeNull();
+
+    await renderWithHover(true);
+    const hoverVideo = container.querySelector<HTMLVideoElement>('video.asset-card-hover-video');
+    expect(hoverVideo).not.toBeNull();
+    expect(hoverVideo?.muted).toBe(true);
+    expect(hoverVideo?.loop).toBe(true);
+    expect(hoverVideo?.getAttribute('crossorigin')).toBe('anonymous');
+    expect(playSpy).toHaveBeenCalled();
+
+    await renderWithHover(false);
+    expect(container.querySelector('video.asset-card-hover-video')).toBeNull();
+    expect(pauseSpy).toHaveBeenCalled();
+    expect(loadSpy).toHaveBeenCalled();
   });
 });

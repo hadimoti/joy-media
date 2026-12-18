@@ -1,0 +1,146 @@
+.joy-acp-accordion {
+  box-shadow: none;
+}
+
+.joy-acp-content {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.joy-acp-note {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--joy-text-secondary, rgba(255, 255, 255, 0.7));
+}
+
+.joy-acp-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.joy-acp-policy-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--joy-text-secondary, rgba(255, 255, 255, 0.78));
+}
+
+/* Black-Box Law: strictly #000000 on selects/inputs */
+.joy-acp-select {
+  background: #000000;
+  color: #f2f2f2;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 6px;
+  padding: 4px 8px;
+  font-size: 12px;
+}
+
+.joy-acp-notice {
+  margin: 0;
+  font-size: 12px;
+  color: #ffd568;
+}
+
+.joy-acp-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.joy-acp-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: var(--joy-surface-elevated, #1c1c1e);
+  box-shadow: none;
+}
+
+.joy-acp-row.is-active {
+  border-color: rgba(255, 213, 104, 0.58);
+}
+
+/* Sign-In Row Law: provider info + inline flush-right button on 1 row */
+.joy-acp-row-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.joy-acp-row-identity {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.joy-acp-row-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--joy-text, #f2f2f2);
+}
+
+.joy-acp-status-pill {
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.65);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+.joy-acp-status-pill.is-ready {
+  color: #7ee2a8;
+  border-color: rgba(126, 226, 168, 0.35);
+}
+
+.joy-acp-status-pill.is-installed {
+  color: #ffd568;
+  border-color: rgba(255, 213, 104, 0.35);
+}
+
+.joy-acp-row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.joy-acp-inline-btn {
+  width: auto !important;
+  padding: 3px 10px;
+  font-size: 12px;
+}
+
+.joy-acp-model-row {
+  display: flex;
+  align-items: center;
+}
+
+.joy-acp-model-row .joy-acp-select {
+  width: 100%;
+}
+
+.joy-acp-toggle-all {
+  align-self: flex-start;
+  background: transparent;
+  border: none;
+  padding: 2px 0;
+  color: rgba(255, 255, 255, 0.65);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.joy-acp-toggle-all:hover {
+  color: #ffd568;
+}

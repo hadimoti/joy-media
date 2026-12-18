@@ -17,6 +17,7 @@ import {
   findColorPropertyDescriptor,
   IDENTITY_COLOR_ADJUSTMENTS,
   IDENTITY_COLOR_WHEELS,
+  IDENTITY_HSL_BANDS,
   isColorLutReferenceAvailable,
 } from '@joy-media/project-schema';
 import { PanelShell, type PanelTabSpec } from './PanelShell.js';
@@ -26,9 +27,12 @@ import { ColorCurves } from './ColorCurves.js';
 import { ColorHsl } from './ColorHsl.js';
 import { ColorCompareButton } from './ColorCompareButton.js';
 import { panelTabIconUrl } from './panel-tab-icons.js';
-import { readMonitorPixels as readLiveMonitorPixels } from './monitor-readback.js';
+import {
+  readMonitorPixels as readLiveMonitorPixels,
+  type MonitorPixelReader,
+} from './monitor-readback.js';
 import type { VisualObjectTransaction } from '@joy-media/property-system';
-import { CloseIcon, LayersIcon, RefreshIcon } from './icons.js';
+import { CloseIcon, ImportMediaIcon, LayersIcon, RefreshIcon } from './icons.js';
 import { EditorPanelContext } from './editor-panel-context.js';
 import {
   computeHistogram,
@@ -94,7 +98,7 @@ interface ColorPanelProps {
   readonly selectedClipStartUs?: number;
   readonly selectedClipDurationUs?: number;
   readonly playheadUs?: number;
-  readonly readMonitorPixels?: () => ScopePixels | undefined;
+  readonly readMonitorPixels?: MonitorPixelReader;
   readonly onCreateFilterLayer?: () => void;
 }
 
@@ -631,19 +635,38 @@ export function ColorPanel({
         >
           Output
         </button>
-        <button
-          type="button"
-          className="color-bypass"
-          aria-label="Bypass current grade"
-          title={draft.enabled ? 'Turn the grade off without losing it' : 'Turn the grade back on'}
-          onClick={() => {
-            const next = { ...draft, enabled: !draft.enabled };
-            setDraft(next);
-            commit(next);
-          }}
-        >
-          {draft.enabled ? 'Bypass' : 'Enable'}
-        </button>
+        <div className="color-target-actions">
+          {tab === 'hsl' && (
+            <button
+              type="button"
+              className="color-hsl-reset-btn"
+              aria-label="Reset hue bands"
+              title="Reset hue bands"
+              onClick={() => {
+                const next = { ...draft, hsl: IDENTITY_HSL_BANDS };
+                setDraft(next);
+                commit(next);
+              }}
+            >
+              <RefreshIcon />
+            </button>
+          )}
+          <button
+            type="button"
+            className="color-bypass"
+            aria-label="Bypass current grade"
+            title={
+              draft.enabled ? 'Turn the grade off without losing it' : 'Turn the grade back on'
+            }
+            onClick={() => {
+              const next = { ...draft, enabled: !draft.enabled };
+              setDraft(next);
+              commit(next);
+            }}
+          >
+            {draft.enabled ? 'Bypass' : 'Enable'}
+          </button>
+        </div>
       </div>
       {target === 'clip' && !clipAvailable && (
         <p className="color-empty">Select one visual clip to grade it.</p>
@@ -756,7 +779,7 @@ export function ColorPanel({
 export function AdjustSection({
   draft,
   onPatch,
-  onCommit,
+  onCommit: _onCommit,
   animationStateFor,
   onToggleAnimation,
   canAnimate,
@@ -806,13 +829,6 @@ export function AdjustSection({
           />
         </PropertyRow>
       ))}
-      <button
-        type="button"
-        className="section-reset"
-        onClick={() => onCommit({ ...draft, adjust: IDENTITY_COLOR_ADJUSTMENTS })}
-      >
-        Reset section
-      </button>
     </section>
   );
 }
@@ -933,11 +949,19 @@ export function LooksSection({
         </div>
       </PropertyRow>
       {onImportCube !== undefined && (
-        <label>
-          Import project LUT{' '}
+        <label className="color-lut-import-row">
+          <span className="color-lut-import-copy">
+            <strong>Import project LUT</strong>
+            <small>{customLutName ?? '.cube file'}</small>
+          </span>
+          <span className="color-lut-import-btn" aria-hidden="true">
+            <ImportMediaIcon />
+            <span>Choose file</span>
+          </span>
           <input
             type="file"
             accept=".cube"
+            className="color-lut-file-input"
             aria-label="Import project LUT"
             onClick={() => onBeginCubePick?.()}
             onDrop={() => onBeginCubePick?.()}
@@ -990,16 +1014,12 @@ export function LooksSection({
   );
 }
 
-function ScopeSection({
-  readMonitorPixels,
-}: {
-  readMonitorPixels?: () => ScopePixels | undefined;
-}) {
+function ScopeSection({ readMonitorPixels }: { readMonitorPixels?: MonitorPixelReader }) {
   const [scope, setScope] = useState<ScopeKind>('waveform');
   return (
-    <section className="color-section">
+    <section className="color-section color-scopes-section">
       <h3>Program scopes</h3>
-      <div className="scope-source" role="group" aria-label="Scope source">
+      <div className="scope-source scope-source--centered" role="group" aria-label="Scope source">
         <button type="button" className="is-active" aria-pressed="true">
           Program
         </button>
@@ -1011,8 +1031,8 @@ function ScopeSection({
           Selected clip
         </button>
       </div>
-      <ScopeTypeButtons scope={scope} onScopeChange={setScope} />
       <ScopeCanvas scope={scope} readMonitorPixels={readMonitorPixels ?? readLiveMonitorPixels} />
+      <ScopeTypeButtons scope={scope} onScopeChange={setScope} />
     </section>
   );
 }
@@ -1026,7 +1046,7 @@ function ScopeTypeButtons({
   onScopeChange: (scope: ScopeKind) => void;
 }) {
   return (
-    <div className="scope-source" role="group" aria-label="Scope type">
+    <div className="scope-source scope-source--centered" role="group" aria-label="Scope type">
       {(['waveform', 'parade', 'vectorscope', 'histogram'] as const).map((id) => (
         <button
           type="button"
@@ -1256,13 +1276,15 @@ function drawScope(
 ): void {
   ctx.fillStyle = SCOPE_BACKGROUND;
   ctx.fillRect(0, 0, width, height);
-  const gutterLeft = scope === 'waveform' || scope === 'parade' ? 32 : 6;
-  const footer = scope === 'vectorscope' ? 4 : 16;
+  const gutterLeft = scope === 'waveform' || scope === 'parade' ? 38 : 6;
+  const gutterRight = 6;
+  const gutterTop = scope === 'waveform' || scope === 'parade' ? 12 : 6;
+  const footer = scope === 'vectorscope' ? 6 : 18;
   const plot: ScopePlot = {
     x: gutterLeft,
-    y: 0,
-    width: Math.max(1, width - gutterLeft),
-    height: Math.max(1, height - footer),
+    y: gutterTop,
+    width: Math.max(1, width - gutterLeft - gutterRight),
+    height: Math.max(1, height - gutterTop - footer),
   };
   drawScopeGrid(ctx, plot);
   if (pixels !== undefined) {
@@ -1285,7 +1307,7 @@ export function ScopeCanvas({
   scope = 'waveform',
   className,
 }: {
-  readMonitorPixels?: () => ScopePixels | undefined;
+  readMonitorPixels?: MonitorPixelReader;
   scope?: ScopeKind;
   className?: string;
 }) {
@@ -1293,7 +1315,10 @@ export function ScopeCanvas({
   useEffect(() => {
     const canvas = ref.current;
     if (!canvas) return;
+    let active = true;
+    let reading = false;
     const draw = () => {
+      if (reading) return;
       const rect = canvas.getBoundingClientRect();
       const width = Math.round(rect.width);
       const height = Math.round(rect.height);
@@ -1306,11 +1331,27 @@ export function ScopeCanvas({
       const ctx = canvas.getContext('2d');
       if (!ctx) return;
       ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
-      drawScope(ctx, width, height, scope, readMonitorPixels?.());
+      const pixels = readMonitorPixels?.();
+      if (pixels instanceof Promise) {
+        reading = true;
+        void pixels
+          .then((result) => {
+            if (active) drawScope(ctx, width, height, scope, result);
+          })
+          .catch(() => undefined)
+          .finally(() => {
+            reading = false;
+          });
+      } else {
+        drawScope(ctx, width, height, scope, pixels);
+      }
     };
     draw();
     const timer = window.setInterval(draw, 84);
-    return () => window.clearInterval(timer);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
   }, [readMonitorPixels, scope]);
   const axis = scopeAxisLabels(scope);
   return (
@@ -1344,7 +1385,7 @@ function FloatingScopesWindow({
   onGeometryChange,
   onClose,
 }: {
-  readonly readMonitorPixels?: () => ScopePixels | undefined;
+  readonly readMonitorPixels?: MonitorPixelReader;
   readonly geometry: ColorScopesWindowGeometry;
   readonly onGeometryChange: (next: ColorScopesWindowGeometry) => void;
   readonly onClose: () => void;

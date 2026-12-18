@@ -1,0 +1,25 @@
+.composition-frame-rate {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 8px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--joy-border-strong);
+  font-size: 12px;
+}
+.composition-frame-rate select,
+.composition-frame-rate select option {
+  background: #000000;
+  color: #eee;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.composition-frame-rate select {
+  min-height: 26px;
+  max-width: 100%;
+  border: 1px solid var(--joy-border-strong);
+  border-radius: 5px;
+  padding-inline: 6px;
+}

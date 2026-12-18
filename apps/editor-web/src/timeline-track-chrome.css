@@ -1,0 +1,26 @@
+/* Quiet Timeline Runway & Compact Track DSP Chrome (5C-02 / 5C-03) */
+
+.timeline-runway {
+  border-style: none;
+  background: transparent;
+}
+
+.timeline-runway[data-runway-drag-active='true'] {
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.timeline-track-dsp-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--joy-accent, #ffffff);
+  flex: none;
+}
+
+.timeline-runway:focus-visible:not([data-joy-pointer-focus]),
+.timeline-add-track-compact:focus-visible:not([data-joy-pointer-focus]) {
+  outline: 1.5px solid var(--joy-accent, #ffffff);
+  outline-offset: 1px;
+}

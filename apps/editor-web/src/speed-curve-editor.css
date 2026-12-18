@@ -1,0 +1,186 @@
+.speed-curve-editor {
+  display: grid;
+  container-type: inline-size;
+  grid-template-columns: minmax(0, 1fr);
+  min-inline-size: 0;
+  gap: 0.5rem;
+}
+
+.speed-curve-header {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.speed-curve-header label {
+  display: flex;
+  flex-wrap: wrap;
+  min-inline-size: 0;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.speed-curve-header select,
+.speed-curve-editor input[type='number'],
+.speed-curve-editor select {
+  background: #000000;
+  color: #f4f4f6;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 6px;
+}
+
+.speed-curve-header select {
+  flex: 1 1 5rem;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+}
+
+.speed-curve-editor .compact-field-group-fallback > span {
+  min-inline-size: 0;
+}
+
+.speed-curve-editor .compact-field-group-fallback > button {
+  flex: none;
+}
+
+.speed-curve-graph {
+  position: relative;
+  margin-inline: 0.75rem;
+  min-inline-size: 0;
+  block-size: 9rem;
+  direction: ltr;
+  background: #101012;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 0.375rem;
+  user-select: none;
+}
+
+.speed-curve-graph svg {
+  display: block;
+  inline-size: 100%;
+  block-size: 100%;
+}
+
+.speed-curve-line,
+.speed-curve-guide,
+.speed-curve-unity,
+.speed-curve-playhead {
+  vector-effect: non-scaling-stroke;
+  fill: none;
+}
+
+.speed-curve-line {
+  stroke: var(--joy-accent, #ffd568);
+  stroke-width: 2;
+}
+
+.speed-curve-guide {
+  stroke: #3f3f48;
+  stroke-dasharray: 4 4;
+}
+
+.speed-curve-unity {
+  stroke: #747480;
+  stroke-dasharray: 4 3;
+}
+
+.speed-curve-excluded {
+  fill: #1c1c20;
+  opacity: 0.7;
+}
+
+.speed-curve-playhead {
+  stroke: #f2c65a;
+}
+
+.speed-curve-unity-label {
+  position: absolute;
+  inset-inline-start: 0.5em;
+  color: #c1c1cc;
+  font-size: 12px;
+  pointer-events: none;
+  translate: 0 -115%;
+}
+
+.speed-curve-editor .speed-curve-point {
+  position: absolute;
+  display: grid;
+  place-items: center;
+  inline-size: 1.5rem;
+  block-size: 1.5rem;
+  min-inline-size: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  translate: -50% -50%;
+  cursor: grab;
+  touch-action: none;
+}
+
+.speed-curve-point::before {
+  content: '';
+  inline-size: 0.56rem;
+  block-size: 0.56rem;
+  border: 1px solid var(--joy-accent, #ffd568);
+  border-radius: 50%;
+  background: #18181a;
+  pointer-events: none;
+}
+
+.speed-curve-point[aria-pressed='true']::before {
+  background: var(--joy-accent, #ffd568);
+}
+
+.speed-curve-point:disabled {
+  opacity: 0.42;
+  pointer-events: none;
+}
+
+.speed-curve-point:focus-visible:not([data-joy-pointer-focus]) {
+  outline: 2px solid var(--joy-accent, #ffd568);
+  outline-offset: -3px;
+}
+
+.speed-curve-row {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.375rem;
+}
+
+.speed-curve-row button {
+  min-inline-size: 0;
+  padding-inline: 0.25em;
+  white-space: normal;
+}
+
+@container (max-width: 15rem) {
+  .speed-curve-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.speed-curve-remove {
+  justify-self: start;
+}
+
+.speed-curve-preview,
+.speed-curve-error {
+  font-size: 0.75rem;
+  margin: 0;
+}
+
+.speed-curve-error {
+  color: var(--color-danger-text, #ffaeae);
+}
+
+.speed-curve-sr-only {
+  position: absolute;
+  overflow: hidden;
+  inline-size: 1px;
+  block-size: 1px;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}

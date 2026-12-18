@@ -1,5 +1,5 @@
 import { hasExceededDragThreshold } from './timeline-clip-interaction.js';
-import type { AnimationDescriptorV1 } from '@joy-media/project-schema';
+import type { AnimationDescriptorV1, JoyProjectV1 } from '@joy-media/project-schema';
 import type { BrowserAsset } from './control-plane-client.js';
 
 /** Canonical Primary / Additional Desktop Asset Library catalog identifier (`joylib-<64hex>`). */
@@ -20,9 +20,40 @@ export interface EditorPointerMediaAsset {
   };
 }
 
+/** Locate a saved candidate to verify through the project's pinned original channel. */
+export function resolveSavedCurveReplacementId(
+  assets: JoyProjectV1['assets'],
+  card: EditorPointerMediaAsset,
+): string | undefined {
+  if (
+    card.kind !== 'video' ||
+    !/^[a-f0-9]{64}$/u.test(card.sha256) ||
+    !Number.isSafeInteger(card.bytes) ||
+    card.bytes <= 0
+  )
+    return undefined;
+
+  const matchesCard = (id: string, asset: JoyProjectV1['assets'][string] | undefined) =>
+    asset?.id === id &&
+    asset.kind === 'video' &&
+    asset.sha256 === card.sha256 &&
+    asset.bytes === card.bytes;
+  if (!LIBRARY_CATALOG_ASSET_ID_PATTERN.test(card.assetId)) {
+    return matchesCard(card.assetId, assets[card.assetId]) ? card.assetId : undefined;
+  }
+  if (card.assetId !== `joylib-${card.sha256}`) return undefined;
+
+  const matches = Object.entries(assets).filter(([id, asset]) => matchesCard(id, asset));
+  return matches.length === 1 ? matches[0]?.[0] : undefined;
+}
+
 export interface EditorPointerLibrarySource {
   readonly witness: string;
   readonly asset: BrowserAsset;
+  readonly root?: string;
+  readonly itemKey?: string;
+  readonly catalogGeneration?: number;
+  readonly isCurrent?: () => boolean;
 }
 
 export type EditorPointerDragPayload =
@@ -145,12 +176,17 @@ export function beginEditorPointerDrag(
   document.addEventListener('pointerup', onPointerUp, true);
   document.addEventListener('pointercancel', onPointerCancel, true);
   document.addEventListener('keydown', onKeyDown, true);
-  window.addEventListener('blur', cancelActiveDrag, true);
+  // Only cancel when the window blurs. Pointer-down can move focus between controls.
+  window.addEventListener('blur', cancelActiveDrag);
 }
 
 function onPointerMove(event: PointerEvent): void {
   const drag = activeDrag;
   if (drag === undefined || drag.pointerId !== event.pointerId) return;
+  if (drag.payload.kind === 'media' && drag.payload.librarySource?.isCurrent?.() === false) {
+    cancelActiveDrag();
+    return;
+  }
   if (!drag.started) {
     if (!hasExceededDragThreshold(event.clientX - drag.originX, event.clientY - drag.originY))
       return;
@@ -182,6 +218,10 @@ function onPointerUp(event: PointerEvent): void {
   if (drag === undefined || drag.pointerId !== event.pointerId) return;
   if (drag.started) {
     event.preventDefault();
+    if (drag.payload.kind === 'media' && drag.payload.librarySource?.isCurrent?.() === false) {
+      cancelActiveDrag();
+      return;
+    }
     const location = rootAtPoint(event.clientX, event.clientY);
     try {
       suppressClickAtPoint(event.clientX, event.clientY);
@@ -239,7 +279,7 @@ function finishActiveDrag(): void {
   document.removeEventListener('pointerup', onPointerUp, true);
   document.removeEventListener('pointercancel', onPointerCancel, true);
   document.removeEventListener('keydown', onKeyDown, true);
-  window.removeEventListener('blur', cancelActiveDrag, true);
+  window.removeEventListener('blur', cancelActiveDrag);
   activeDrag = undefined;
   onEnd?.();
 }

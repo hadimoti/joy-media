@@ -1,3 +1,4 @@
+import { claimApprovedHeadAdmission } from './approved-head-admission.js';
 import { isMainThread, parentPort, workerData } from 'node:worker_threads';
 import { createHash, randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
@@ -722,20 +723,37 @@ export function createProjectFolderWorkerRuntime(
       await existing.handle.close();
       sessions.delete(projectId);
     }
-    const opened = await openProjectFolder(
+    let opened = await openProjectFolder(
       locator.root,
       projectId,
       write ? 'write' : 'read-only',
       undefined,
       locator.binding,
     );
+    let recoveredAsWrite = false;
+    // After an unclean exit or crash, an orphaned -wal/-shm sidecar makes read-only
+    // immutable open return 'busy'. Attempt a writable open: if another live process holds
+    // the exclusive anchor lease it still returns 'busy'; otherwise SQLite recovers the WAL.
+    if (!opened.ok && !write && opened.code === 'busy') {
+      const recovered = await openProjectFolder(
+        locator.root,
+        projectId,
+        'write',
+        undefined,
+        locator.binding,
+      );
+      if (recovered.ok) {
+        opened = recovered;
+        recoveredAsWrite = true;
+      }
+    }
     if (!opened.ok) throw new ProjectFolderServiceError(opened.code);
     try {
       const captured = captureProjectFolderBinding(opened.value);
       if (!captured.ok) throw new ProjectFolderServiceError(captured.code);
       if (!sameProjectFolderBinding(locator.binding, captured.value))
         throw new ProjectFolderServiceError('changed');
-      if (!write) {
+      if (!write && !recoveredAsWrite) {
         const session = { handle: opened.value };
         sessions.set(projectId, session);
         return session;
@@ -828,6 +846,7 @@ export function createProjectFolderWorkerRuntime(
     session: FolderSession,
     commit: ProjectHeadCommitRequest,
     undo: boolean,
+    admission?: Int32Array,
   ) => {
     const result = commitWithStockOriginals(
       session.handle,
@@ -836,6 +855,7 @@ export function createProjectFolderWorkerRuntime(
       undo,
       recovery.stock,
       config.catalogPath,
+      admission === undefined ? undefined : () => claimApprovedHeadAdmission(admission),
     );
     for (const id of Object.keys(commit.bundle.visual.assets))
       if (STOCK_FOLDER_ID.test(id)) await recovery.discardStock(commit.projectId, id);
@@ -1635,7 +1655,17 @@ export function createProjectFolderWorkerRuntime(
       },
       'head.commit-with-undo': (request) => {
         const commit = commitRequest(request);
-        return inSession(request, true, (session) => commitHead(session, commit, true));
+        const admission = (commit as ProjectHeadCommitRequest & { approvalAdmission?: unknown })
+          .approvalAdmission;
+        if (
+          admission !== undefined &&
+          (!(admission instanceof Int32Array) ||
+            !(admission.buffer instanceof SharedArrayBuffer) ||
+            admission.length !== 1)
+        ) {
+          throw new InvalidProjectHeadInputError('Invalid approved commit admission');
+        }
+        return inSession(request, true, (session) => commitHead(session, commit, true, admission));
       },
       // Only the trusted parent can use this private bridge. A caller must retain
       // this fence alongside the request; replacing it is not an exact retry.

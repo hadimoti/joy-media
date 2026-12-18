@@ -3,11 +3,16 @@ import { createHash } from 'node:crypto';
 import {
   applyCommand,
   applyRecordedTransaction,
+  assertAuthoredTimingCompanionSupport,
   CommandError,
+  savedTrimSourceAuthority,
   validateCommandEnvelope,
 } from '@joy-media/commands';
 import type { CommandEnvelope, SpikeCommand } from '@joy-media/commands';
-import { projectCommandTimeline as projectTrackColor } from './project-command-projection.js';
+import {
+  projectCommandInverse,
+  projectCommandTimeline as projectTrackColor,
+} from './project-command-projection.js';
 import {
   ProjectHeadRequestConflictError,
   StaleProjectHeadError,
@@ -95,8 +100,22 @@ export function executeSqliteProjectCommand(
     }
     throw new StaleProjectHeadError(head?.revision ?? null);
   }
-  const applied = applyCommand(head.bundle.timeline, command);
-  const inverse = JSON.parse(canonicalJson(applied.inverse)) as SpikeCommand;
+  const applied = applyCommand(
+    head.bundle.timeline,
+    command,
+    head.bundle.visual.assets,
+    savedTrimSourceAuthority(head.bundle.visual, head.bundle.timeline),
+  );
+  if (command.type === 'timeline.retimeClip' && applied.project === head.bundle.timeline)
+    throw new CommandError('COMMAND_VALIDATION_NO_CHANGE', 'The clip timing is unchanged.');
+  if (applied.project !== head.bundle.timeline)
+    assertAuthoredTimingCompanionSupport(head.bundle.timeline, command, {
+      before: head.bundle.visual,
+      after: head.bundle.visual,
+    });
+  const inverse = JSON.parse(
+    canonicalJson(projectCommandInverse(head.bundle, applied.inverse)),
+  ) as SpikeCommand;
   const record = { commands: [command], inverses: [inverse] };
   const resultBundle = projectTrackColor(head.bundle, applied.project, command);
   const undone = applyRecordedTransaction(applied.project, record, 'undo');

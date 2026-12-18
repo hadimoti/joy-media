@@ -395,6 +395,15 @@ export function mapContractProjectId(
     events: contract.events.map((event) => ({ ...event, projectId })),
     sessions: contract.sessions.map((session) => ({
       ...session,
+      ...(session.publicHistory === undefined
+        ? {}
+        : {
+            publicHistory: {
+              ...session.publicHistory,
+              checkpoint: { ...session.publicHistory.checkpoint, projectId },
+              events: session.publicHistory.events.map((event) => ({ ...event, projectId })),
+            },
+          }),
       conversation: {
         ...session.conversation,
         ...(session.conversation.recentEntityReferences === undefined

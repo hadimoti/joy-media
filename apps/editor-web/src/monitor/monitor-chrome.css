@@ -1,0 +1,165 @@
+/* Monitor SVG Transport Alignment, Vertical Single-Row Footer & Compact 3D Bar (3B-04 / 3C-06) */
+
+.monitor-transport {
+  flex-wrap: nowrap;
+  justify-content: safe center;
+  align-items: center;
+  white-space: nowrap;
+}
+
+.monitor-transport .monitor-time-group {
+  flex-wrap: nowrap;
+  flex-shrink: 0;
+}
+
+.monitor-transport .monitor-time-marks {
+  font-variant-numeric: tabular-nums;
+  font-size: var(--joy-type-xs, 12px);
+  white-space: nowrap;
+}
+
+.monitor-transport-end {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  height: 100%;
+  min-height: 0;
+}
+
+.monitor-preview-control select,
+.monitor-zoom-input {
+  background: var(--joy-bg-input, #000000);
+  color: var(--joy-text, #f4f4f6);
+  border: 1px solid var(--joy-border-strong, rgba(255, 255, 255, 0.16));
+  font-size: var(--joy-type-xs, 12px);
+}
+
+.monitor-scene-edit-toolbar {
+  height: 30px;
+  min-height: 30px;
+  padding: 0 0.5rem;
+  font-size: var(--joy-type-xs, 12px);
+  background: var(--joy-bg-panel, #131315);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  box-sizing: border-box;
+}
+
+.monitor-scene-edit-toolbar > span {
+  font-size: var(--joy-type-xs, 12px);
+  color: var(--joy-text-secondary, #a1a1aa);
+}
+
+.monitor-scene-return-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  min-width: 26px;
+  min-height: 26px;
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--joy-text, #f4f4f6);
+  font-size: var(--joy-type-xs, 12px);
+  cursor: pointer;
+}
+
+.monitor-scene-return-btn:hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.monitor-scene-return-btn:focus-visible:not([data-joy-pointer-focus]),
+.monitor-transport-btn:focus-visible:not([data-joy-pointer-focus]),
+.monitor-time-btn:focus-visible:not([data-joy-pointer-focus]),
+.monitor-preview-control select:focus-visible:not([data-joy-pointer-focus]),
+.monitor-zoom-input:focus-visible:not([data-joy-pointer-focus]),
+.monitor-view-menu button:focus-visible:not([data-joy-pointer-focus]) {
+  outline: 1.5px solid var(--joy-accent, #ffffff);
+  outline-offset: 1px;
+}
+
+/* 3B-06 Consolidated opaque solid-black View & Playback popover */
+.monitor-view-trigger {
+  position: relative;
+}
+
+.monitor-view-indicator-dot {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 5px;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--joy-accent, #ffffff);
+  pointer-events: none;
+}
+
+.monitor-view-menu {
+  background: var(--joy-bg-input, #000000);
+  border: 1px solid var(--joy-border-strong, rgba(255, 255, 255, 0.16));
+}
+
+.monitor-view-quality-group {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 2px;
+  width: 100%;
+}
+
+.monitor-view-proxy-status {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: var(--joy-type-xs, 12px);
+  color: var(--joy-text-secondary, #a1a1aa);
+  padding: 0.15rem 0.25rem;
+}
+
+/* 3B-07 Transient Monitor Zoom HUD (non-obstructing overlay, reduced-motion safe) */
+.monitor-zoom-hud-layer {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: flex-end;
+  justify-content: flex-end;
+  padding: 0.5rem;
+  pointer-events: none;
+  z-index: 4;
+}
+
+.monitor-zoom-hud {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  height: 1.65rem;
+  padding: 0 0.55rem;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 999px;
+  background: var(--joy-bg-input, #000000);
+  color: var(--joy-text, #f4f4f6);
+  font-size: var(--joy-type-xs, 12px);
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  opacity: 0.96;
+  transition: opacity 180ms ease;
+}
+
+.monitor-zoom-hud[data-hud-faded='true'] {
+  opacity: 0.45;
+}
+
+.monitor-zoom-hud:hover,
+.monitor-zoom-hud:focus-visible:not([data-joy-pointer-focus]) {
+  opacity: 1;
+  outline: 1.5px solid var(--joy-accent, #ffffff);
+  outline-offset: 1px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .monitor-zoom-hud {
+    transition: none;
+  }
+}

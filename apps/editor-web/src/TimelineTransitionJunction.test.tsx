@@ -42,4 +42,50 @@ describe('TimelineTransitionJunction', () => {
     expect(html).toContain('data-left-clip-id="a"');
     expect(html).toContain('Drop transition between clips');
   });
+
+  it('exposes data-handle-limited and tooltip cue when duration hits maxFeasibleDurationUs', () => {
+    const atLimit = renderToStaticMarkup(
+      <TimelineTransitionJunction
+        transition={{
+          id: 'tr-1',
+          trackId: 'track-0',
+          leftClipId: 'left',
+          rightClipId: 'right',
+          type: 'gl:fade',
+          durationUs: 500_000,
+        }}
+        trackId="track-0"
+        leftClipId="left"
+        rightClipId="right"
+        boundaryUs={2_000_000}
+        viewport={{ originUs: 0, pixelsPerSecond: 100 }}
+        maxFeasibleDurationUs={500_000}
+        onSeek={() => undefined}
+      />,
+    );
+    expect(atLimit).toContain('data-handle-limited="true"');
+    expect(atLimit).toContain('Handle limit reached');
+
+    const belowLimit = renderToStaticMarkup(
+      <TimelineTransitionJunction
+        transition={{
+          id: 'tr-1',
+          trackId: 'track-0',
+          leftClipId: 'left',
+          rightClipId: 'right',
+          type: 'gl:fade',
+          durationUs: 400_000,
+        }}
+        trackId="track-0"
+        leftClipId="left"
+        rightClipId="right"
+        boundaryUs={2_000_000}
+        viewport={{ originUs: 0, pixelsPerSecond: 100 }}
+        maxFeasibleDurationUs={500_000}
+        onSeek={() => undefined}
+      />,
+    );
+    expect(belowLimit).not.toContain('data-handle-limited');
+    expect(belowLimit).not.toContain('Handle limit reached');
+  });
 });

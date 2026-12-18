@@ -1,0 +1,99 @@
+/* Inspector AI Upscale Single Three-Field Video Row (4B-10 — 0af4b1cb Black-Box Law & >=12px type floor). */
+
+.inspector-upscale-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  color: var(--joy-text);
+  font-size: 12px;
+}
+
+/* Single full-width 3-column video row: Preset | Scale | Memory. Never orphans the 3rd control alone. */
+.inspector-upscale-video-triplet {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+}
+
+.inspector-upscale-image-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+}
+
+.inspector-upscale-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.inspector-upscale-field > label {
+  font-size: 12px;
+  color: var(--joy-text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.inspector-upscale-field > select {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  height: 28px;
+  padding: 0 6px;
+  border: 1px solid var(--joy-border-strong);
+  border-radius: var(--radius-sm, 6px);
+  background: var(--joy-bg-input, #000000);
+  color: var(--joy-text, #f4f4f6);
+  font-size: 12px;
+}
+
+.inspector-upscale-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+}
+
+.inspector-upscale-actions > button {
+  flex: 1 1 0;
+  min-height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--joy-border-strong);
+  border-radius: var(--radius-sm, 6px);
+  background: var(--joy-bg-elevated, #141416);
+  color: var(--joy-text);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.inspector-upscale-actions > button:hover:not(:disabled) {
+  background: var(--joy-bg-hover, #1c1c1e);
+  border-color: var(--joy-accent, #ffd568);
+}
+
+.inspector-upscale-status {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border: 1px solid var(--joy-border);
+  border-radius: var(--radius-sm, 6px);
+  background: var(--joy-bg-elevated, #141416);
+  color: var(--joy-text-secondary);
+  font-size: 12px;
+}
+
+.inspector-upscale-panel select:focus-visible:not([data-joy-pointer-focus]),
+.inspector-upscale-panel button:focus-visible:not([data-joy-pointer-focus]) {
+  outline: 2px solid var(--joy-accent, #ffd568);
+  outline-offset: 1px;
+}

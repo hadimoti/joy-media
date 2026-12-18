@@ -1,4 +1,9 @@
-import { syncSceneClipsForTransaction, type CommandTransaction } from '@joy-media/commands';
+import {
+  CommandError,
+  projectSlipClip,
+  syncSceneClipsForTransaction,
+  type CommandTransaction,
+} from '@joy-media/commands';
 import type {
   Clip,
   JoyProjectV1,
@@ -10,6 +15,7 @@ import type {
 } from '@joy-media/project-schema';
 import {
   normalizeUniversalTimeline,
+  projectUniversalRetime,
   UNIVERSAL_TIMELINE_SCHEMA_VERSION,
 } from '@joy-media/project-schema';
 
@@ -82,11 +88,39 @@ export function updateUniversalTimelineForTransaction(
   transaction: CommandTransaction,
   timeline?: SpikeProject,
 ): JoyProjectV1 {
+  const first = transaction.commands[0];
+  if (transaction.commands.length === 1 && first?.type === 'timeline.retimeClip')
+    return applyUniversalRetime(project, first.payload);
+  if (transaction.commands.length === 1 && first?.type === 'timeline.slipClip')
+    return applySlipPlacement(project, first.payload);
   const normalized = normalizeUniversalTimeline(project);
   let items = [...normalized.document.items];
   let changed = false;
   for (const command of transaction.commands) {
     switch (command.type) {
+      case 'timeline.retimeClip': {
+        const previous = changed
+          ? { ...project, universalTimeline: { ...normalized.document, items } }
+          : project;
+        const next = applyUniversalRetime(previous, command.payload);
+        if (next !== previous) {
+          items = [...next.universalTimeline!.items];
+          changed = true;
+        }
+        break;
+      }
+      case 'timeline.slipClip': {
+        const previous = changed
+          ? { ...project, universalTimeline: { ...normalized.document, items } }
+          : project;
+        const projected = applySlipPlacement(previous, command.payload);
+        if (projected.universalTimeline !== previous.universalTimeline) {
+          items = [...projected.universalTimeline!.items];
+          changed = true;
+        }
+        project = projected;
+        break;
+      }
       case 'timeline.trimClipStart': {
         items = items.map((item) => {
           if (
@@ -488,6 +522,35 @@ export function updateUniversalTimelineForTransaction(
         changed = true;
         break;
       }
+      case 'property.setTrackEnabled': {
+        const { compositionId, trackId, enabled } = command.payload;
+        const composition = project.compositions[compositionId];
+        const creativeTrack = composition?.tracks.find((track) => track.id === trackId);
+        const deckTrack = project.timelineTrackDeck?.rows.find(
+          (row) => row.compositionId === compositionId && row.trackId === trackId,
+        );
+        if (
+          composition !== undefined &&
+          creativeTrack !== undefined &&
+          creativeTrack.enabled !== enabled
+        ) {
+          project = {
+            ...project,
+            compositions: {
+              ...project.compositions,
+              [compositionId]: {
+                ...composition,
+                tracks: composition.tracks.map((track) =>
+                  track === creativeTrack ? { ...track, enabled } : track,
+                ),
+              },
+            },
+          };
+          changed = true;
+        }
+        if (deckTrack !== undefined && deckTrack.enabled !== enabled) changed = true;
+        break;
+      }
       case 'timeline.setTrackFamily':
       case 'timeline.setTrackLocked':
       case 'timeline.setTrackSolo': {
@@ -539,6 +602,32 @@ export function updateUniversalTimelineForTransaction(
     transaction,
     timeline,
   );
+}
+
+function applyUniversalRetime(
+  project: JoyProjectV1,
+  payload: Parameters<typeof projectUniversalRetime>[1],
+): JoyProjectV1 {
+  const projected = projectUniversalRetime(project, payload);
+  if (!projected)
+    throw new CommandError(
+      'COMMAND_VALIDATION_UNSUPPORTED',
+      'The saved timeline placement does not match the clip being retimed.',
+    );
+  return projected;
+}
+
+function applySlipPlacement(
+  project: JoyProjectV1,
+  payload: Parameters<typeof projectSlipClip>[1],
+): JoyProjectV1 {
+  const projected = projectSlipClip(project, payload);
+  if (!projected)
+    throw new CommandError(
+      'COMMAND_VALIDATION_UNSUPPORTED',
+      'The saved timeline source does not match the clip being slipped.',
+    );
+  return projected;
 }
 
 function sourceInAfterStartTrim(
@@ -701,7 +790,11 @@ function syncTrackDeckMetadata(
           rows[index] = rest;
         }
       }
-    } else if (command.type === 'timeline.setTrackLocked')
+    } else if (command.type === 'property.setTrackEnabled')
+      upsert(command.payload.compositionId, command.payload.trackId, {
+        enabled: command.payload.enabled,
+      });
+    else if (command.type === 'timeline.setTrackLocked')
       upsert(command.payload.compositionId, command.payload.trackId, {
         locked: command.payload.locked ?? false,
       });

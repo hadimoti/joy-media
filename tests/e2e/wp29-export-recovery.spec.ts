@@ -27,15 +27,15 @@ async function downloadSha256(download: Download): Promise<{ bytes: number; sha2
 async function addFixtureVideo(page: Parameters<typeof authenticate>[0]): Promise<void> {
   const videoName = `export-${Date.now()}-${Math.random().toString(16).slice(2)}.mp4`;
   await openPanel(page, 'Assets');
-  await page.getByRole('button', { name: 'Import media' }).first().click();
-  const drawer = page.getByRole('dialog', { name: 'Import media' });
-  await drawer.locator('input[type="file"][aria-label="Media file"]').setInputFiles({
+  const [fileChooser] = await Promise.all([
+    page.waitForEvent('filechooser'),
+    page.getByRole('button', { name: 'Import media' }).first().click(),
+  ]);
+  await fileChooser.setFiles({
     name: videoName,
     mimeType: 'video/mp4',
     buffer: readFileSync(join(MEDIA_FIXTURE_DIR, 'video.mp4')),
   });
-  await expect(drawer.getByText(videoName, { exact: true })).toBeVisible();
-  await drawer.getByRole('button', { name: 'Confirm import' }).click();
   await expect(page.locator('.asset-card', { hasText: videoName }).first()).toBeVisible({
     timeout: 15_000,
   });
@@ -122,6 +122,9 @@ test.describe('WP-29 export recovery acceptance', () => {
     );
     if (!isPackagedDesktopOrigin) {
       await page.getByRole('button', { name: 'Export MP4' }).click();
+      const exportDialog = page.getByRole('dialog', { name: 'Export', exact: true });
+      await expect(exportDialog).toBeVisible();
+      await exportDialog.getByRole('button', { name: 'Export MP4', exact: true }).click();
       await expect(
         page.getByText(/Export failed: The project is not the confirmed saved revision/),
       ).toBeVisible();

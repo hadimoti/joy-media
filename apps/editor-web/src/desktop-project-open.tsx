@@ -37,6 +37,14 @@ import {
   createProjectPackageFromBundle,
   type CreateProjectPackageOptions,
 } from './project-package.js';
+import {
+  CheckIcon,
+  DownloadIcon,
+  FolderIcon,
+  HistoryIcon,
+  InfoIcon,
+  WarningIcon,
+} from './icons.js';
 
 type OpenState =
   | { readonly kind: 'checking' }
@@ -48,6 +56,7 @@ type OpenState =
       readonly flushSave: () => Promise<string | undefined>;
       readonly readConfirmedRevision: () => string;
       readonly confirmedRevision: string;
+      readonly confirmedAssets: ProjectDocumentBundle['visual']['assets'] | undefined;
       readonly canReopen: () => boolean;
       readonly matchesSavedDraft: (
         revision: string,
@@ -78,6 +87,7 @@ export interface DesktopProjectSaveStatus {
   readonly flushSave: () => Promise<string | undefined>;
   readonly readConfirmedRevision: () => string;
   readonly confirmedRevision: string;
+  readonly confirmedAssets?: ProjectDocumentBundle['visual']['assets'] | undefined;
   readonly matchesSavedDraft?: (
     revision: string,
     readDraft: () => ProjectDocumentBundle | undefined,
@@ -470,7 +480,11 @@ export function DesktopProjectOpenGate({
             savedRevision = confirmedRevision;
             setState((current) =>
               current.kind === 'native' && current.confirmedRevision !== confirmedRevision
-                ? { ...current, confirmedRevision }
+                ? {
+                    ...current,
+                    confirmedRevision,
+                    confirmedAssets: nativeLifecycle.confirmedAssets?.(confirmedRevision),
+                  }
                 : current,
             );
           };
@@ -571,6 +585,7 @@ export function DesktopProjectOpenGate({
             kind: 'native',
             projectId: entry.id,
             confirmedRevision: initialRevision,
+            confirmedAssets: nativeLifecycle.confirmedAssets?.(initialRevision),
             readConfirmedRevision: () => savedRevision,
             flushSave: async () => {
               await activeRevisionCheck;
@@ -1025,6 +1040,7 @@ export function DesktopProjectOpenGate({
         flushSave: state.flushSave,
         readConfirmedRevision: state.readConfirmedRevision,
         confirmedRevision: state.confirmedRevision,
+        confirmedAssets: state.confirmedAssets,
         matchesSavedDraft: state.matchesSavedDraft,
         beginApprovedWrite: state.beginApprovedWrite,
         acceptProjectedHead: state.acceptProjectedHead,
@@ -1080,28 +1096,68 @@ export function DesktopProjectOpenGate({
 
   const title = state.kind === 'recovery' ? state.bundle.visual.title : entry.title;
   const localBundle = state.kind === 'recovery' ? state.localBundle : undefined;
+  const tone =
+    state.kind === 'checking'
+      ? 'pending'
+      : state.kind === 'error'
+        ? 'error'
+        : localBundle !== undefined
+          ? 'conflict'
+          : 'recovery';
+  const eyebrow =
+    state.kind === 'checking'
+      ? 'Opening project'
+      : state.kind === 'error'
+        ? 'Verification error'
+        : localBundle !== undefined
+          ? 'Revision conflict'
+          : 'Saved recovery';
   return (
-    <main className="project-library" aria-labelledby="desktop-project-open-title">
+    <main
+      className="project-library desktop-project-open-page"
+      data-tone={tone}
+      aria-labelledby="desktop-project-open-title"
+    >
       <section className="desktop-project-open" aria-busy={state.kind === 'checking'}>
-        <h1 id="desktop-project-open-title">{title}</h1>
-        {state.kind === 'checking' && <p role="status">Checking the saved revision…</p>}
-        {state.kind === 'error' && (
-          <p role="status">Could not verify the saved revision. Try opening the project again.</p>
-        )}
-        {state.kind === 'recovery' && (
-          <p>
-            {localBundle === undefined
-              ? 'A saved revision is available for recovery. Download an editable copy to open or share it.'
-              : 'The saved revision and your local draft differ. Download either copy as an editable project.'}
-          </p>
-        )}
+        <div className="desktop-project-open-head">
+          <div className={`desktop-project-open-badge is-${tone}`} aria-hidden="true">
+            {state.kind === 'checking' ? (
+              <span className="desktop-project-open-spinner" />
+            ) : state.kind === 'error' ? (
+              <WarningIcon />
+            ) : localBundle !== undefined ? (
+              <HistoryIcon />
+            ) : (
+              <DownloadIcon />
+            )}
+          </div>
+          <div className="desktop-project-open-heading">
+            <span className={`desktop-project-open-eyebrow is-${tone}`}>{eyebrow}</span>
+            <h1 id="desktop-project-open-title">{title}</h1>
+          </div>
+        </div>
+        <div className="desktop-project-open-body">
+          {state.kind === 'checking' && <p role="status">Checking the saved revision…</p>}
+          {state.kind === 'error' && (
+            <p role="status">Could not verify the saved revision. Try opening the project again.</p>
+          )}
+          {state.kind === 'recovery' && (
+            <p>
+              {localBundle === undefined
+                ? 'A saved revision is available for recovery. Download an editable copy to open or share it.'
+                : 'The saved revision and your local draft differ. Download either copy as an editable project.'}
+            </p>
+          )}
+        </div>
         <div className="desktop-project-open-actions">
-          <button type="button" className="ghost-button" onClick={onBack}>
-            Projects Library
+          <button type="button" className="desktop-project-open-btn is-subtle" onClick={onBack}>
+            <FolderIcon />
+            <span>Projects Library</span>
           </button>
           {state.kind === 'error' && (
-            <button type="button" className="primary-button" onClick={reopen}>
-              Retry
+            <button type="button" className="desktop-project-open-btn is-accent" onClick={reopen}>
+              <HistoryIcon />
+              <span>Retry</span>
             </button>
           )}
           {state.kind === 'recovery' && (
@@ -1109,35 +1165,51 @@ export function DesktopProjectOpenGate({
               {state.openSaved !== undefined && (
                 <button
                   type="button"
-                  className="primary-button"
+                  className="desktop-project-open-btn is-accent"
                   disabled={openingSaved || downloading}
                   onClick={() => void state.openSaved?.()}
                 >
-                  {openingSaved ? 'Opening saved revision…' : 'Open saved revision'}
+                  <CheckIcon />
+                  <span>{openingSaved ? 'Opening saved revision…' : 'Open saved revision'}</span>
                 </button>
               )}
               <button
                 type="button"
-                className={state.openSaved === undefined ? 'primary-button' : 'ghost-button'}
+                className={
+                  state.openSaved === undefined
+                    ? 'desktop-project-open-btn is-accent'
+                    : 'desktop-project-open-btn is-subtle'
+                }
                 disabled={downloading || openingSaved}
                 onClick={() => void downloadRecoveryPackage(state.bundle)}
               >
-                {downloading ? 'Preparing recovery package…' : 'Download editable recovery package'}
+                <DownloadIcon />
+                <span>
+                  {downloading
+                    ? 'Preparing recovery package…'
+                    : 'Download editable recovery package'}
+                </span>
               </button>
             </>
           )}
           {localBundle !== undefined && (
             <button
               type="button"
-              className="ghost-button"
+              className="desktop-project-open-btn is-subtle"
               disabled={downloading}
               onClick={() => void downloadRecoveryPackage(localBundle, 'local-draft')}
             >
-              Download local draft
+              <DownloadIcon />
+              <span>Download local draft</span>
             </button>
           )}
         </div>
-        {notice !== undefined && <p role="status">{notice}</p>}
+        {notice !== undefined && (
+          <p className="desktop-project-open-notice" role="status">
+            <InfoIcon />
+            <span>{notice}</span>
+          </p>
+        )}
       </section>
     </main>
   );

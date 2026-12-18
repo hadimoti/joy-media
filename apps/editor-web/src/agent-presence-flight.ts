@@ -1,8 +1,15 @@
 import type { AgentPresenceState } from './agent-presence.js';
-import { semanticSurfaceSpec, verifyResolvedTargetGeometry } from './agent-surface-specs.js';
-import type {
-  JoyAgentRunTargetSurface,
-  JoyAgentTargetDiagnosticCode,
+import {
+  resolveScopedEntitySelectors,
+  semanticSurfaceSpec,
+  verifyResolvedTargetGeometry,
+  WORKING_TARGET_MIGRATION_SPECS,
+} from './agent-surface-specs.js';
+import {
+  scopedTargetRefKey,
+  type JoyAgentRunTargetSurface,
+  type JoyAgentScopedTargetRef,
+  type JoyAgentTargetDiagnosticCode,
 } from './joy-agent/run-events.js';
 
 export interface Point2D {
@@ -243,6 +250,427 @@ export function resolveSemanticSurfaceAnchor(
     surface,
     diagnosticCode: 'unavailable',
     reason: `${label} target element could not be mounted in the active view.`,
+  };
+}
+
+export interface ActivePresenceScope {
+  readonly projectId: string;
+  readonly projectGeneration: string;
+  readonly activeDockId: string;
+  readonly compositionId: string;
+  readonly occurrencePath: readonly string[];
+}
+
+export type ScopedPresenceAnchorResolution = SurfaceAnchorResolution & {
+  readonly refKey: string;
+  readonly match: 'entity' | 'surface' | 'stationary';
+};
+
+function sameOccurrencePath(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((item, index) => item === b[index]);
+}
+
+/**
+ * 6E-01: Resolve a scoped presence target keyed by project generation, active
+ * dock, composition, occurrence path, and entity. Enforces exact `data-clip-id`
+ * and disjoint track-lane vs track-header selectors; fails closed on stale
+ * scopes, wrong docks, hidden elements, or ambiguous duplicates.
+ */
+export function resolveScopedPresenceAnchor(
+  root: ParentNode | null | undefined,
+  ref: JoyAgentScopedTargetRef,
+  activeScope: ActivePresenceScope,
+): ScopedPresenceAnchorResolution {
+  const refKey = scopedTargetRefKey(ref);
+  if (
+    ref.projectId !== activeScope.projectId ||
+    ref.projectGeneration !== activeScope.projectGeneration ||
+    ref.activeDockId !== activeScope.activeDockId ||
+    ref.compositionId !== activeScope.compositionId ||
+    !sameOccurrencePath(ref.occurrencePath, activeScope.occurrencePath)
+  ) {
+    return {
+      verified: false,
+      surface: ref.surface,
+      refKey,
+      match: 'stationary',
+      diagnosticCode: 'unverified-target',
+      reason:
+        'Scoped target does not match the active project generation, dock, or composition occurrence.',
+    };
+  }
+
+  const dockContainer =
+    root && typeof root.querySelector === 'function'
+      ? root.querySelector<HTMLElement>(
+          `[data-dock-id="${activeScope.activeDockId.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"]`,
+        )
+      : null;
+  const searchRoot: ParentNode | null | undefined = dockContainer ?? root;
+  const surfaceAnchor = resolveSemanticSurfaceAnchor(searchRoot, ref.surface);
+  if (!surfaceAnchor.verified) {
+    return { ...surfaceAnchor, refKey, match: 'stationary' };
+  }
+
+  if (ref.entity === undefined) {
+    return { ...surfaceAnchor, refKey, match: 'surface' };
+  }
+
+  const selectors = resolveScopedEntitySelectors(ref.entity);
+  const candidates = new Set<HTMLElement>();
+  for (const selector of selectors) {
+    for (const candidate of surfaceAnchor.element.querySelectorAll<HTMLElement>(selector)) {
+      if (
+        ref.entity.kind === 'track-lane' &&
+        candidate.classList.contains('timeline-track-header')
+      ) {
+        continue;
+      }
+      if (
+        ref.entity.kind === 'track-header' &&
+        candidate.classList.contains('timeline-track-lane')
+      ) {
+        continue;
+      }
+      if (!isElementVisibleInLayout(candidate)) continue;
+      const raw = candidate.getBoundingClientRect();
+      const check = verifyResolvedTargetGeometry(
+        {
+          left: raw.left,
+          top: raw.top,
+          width: raw.width,
+          height: raw.height,
+          visible: true,
+        },
+        ref.surface,
+        true,
+      );
+      if (check.verified) candidates.add(candidate);
+    }
+  }
+
+  if (candidates.size === 1) {
+    const element = [...candidates][0]!;
+    const raw = element.getBoundingClientRect();
+    const check = verifyResolvedTargetGeometry(
+      { left: raw.left, top: raw.top, width: raw.width, height: raw.height, visible: true },
+      ref.surface,
+      true,
+    );
+    if (check.verified) {
+      return {
+        verified: true,
+        surface: ref.surface,
+        element,
+        rect: check.rect,
+        anchor: anchorPointForSurface(check.rect, ref.surface),
+        refKey,
+        match: 'entity',
+      };
+    }
+  }
+
+  if (candidates.size > 1) {
+    return {
+      verified: false,
+      surface: ref.surface,
+      refKey,
+      match: 'stationary',
+      diagnosticCode: 'unverified-target',
+      reason: `Ambiguous visible ${ref.entity.kind} anchors matched "${ref.entity.id}".`,
+    };
+  }
+
+  return {
+    verified: false,
+    surface: ref.surface,
+    refKey,
+    match: 'stationary',
+    diagnosticCode: 'unverified-target',
+    reason: `Visible ${ref.entity.kind} "${ref.entity.id}" is not mounted in the active ${semanticSurfaceSpec(ref.surface).label} scope.`,
+  };
+}
+
+export type WorkingSurfaceDrawerResolution = SurfaceAnchorResolution & {
+  /** 'body' when the actual drawer/panel body is visible; 'parent' for verified parent fallback; 'stationary' when only a tab exists or nothing is mounted. */
+  readonly granularity: 'body' | 'parent' | 'stationary';
+};
+
+/**
+ * 6E-02: Visible tab existence is NOT proof that a drawer or panel body is
+ * visible. Probes preferred body selectors first; if only a tab header exists
+ * (drawer collapsed/hidden), falls back to a verified parent surface or
+ * stationary status rather than reporting a false drawer anchor.
+ */
+export function resolveWorkingDrawerTarget(
+  root: ParentNode | null | undefined,
+  surface: JoyAgentRunTargetSurface,
+  parentFallbackSurface?: JoyAgentRunTargetSurface,
+): WorkingSurfaceDrawerResolution {
+  const spec = WORKING_TARGET_MIGRATION_SPECS[surface];
+  if (!root || typeof root.querySelectorAll !== 'function') {
+    return {
+      verified: false,
+      surface,
+      granularity: 'stationary',
+      diagnosticCode: 'unavailable',
+      reason: `${semanticSurfaceSpec(surface).label} workspace root is not mounted.`,
+    };
+  }
+
+  for (const selector of spec.preferredSelectors) {
+    for (const element of root.querySelectorAll<HTMLElement>(selector)) {
+      if (selector.includes('.panel-tab')) continue;
+      if (!isElementVisibleInLayout(element)) continue;
+      const raw = element.getBoundingClientRect();
+      const check = verifyResolvedTargetGeometry(
+        { left: raw.left, top: raw.top, width: raw.width, height: raw.height, visible: true },
+        surface,
+        true,
+      );
+      if (check.verified) {
+        return {
+          verified: true,
+          surface,
+          granularity: 'body',
+          element,
+          rect: check.rect,
+          anchor: anchorPointForSurface(check.rect, surface),
+        };
+      }
+    }
+  }
+
+  if (parentFallbackSurface && parentFallbackSurface !== surface) {
+    const parentSpec = WORKING_TARGET_MIGRATION_SPECS[parentFallbackSurface];
+    for (const selector of parentSpec.preferredSelectors) {
+      for (const element of root.querySelectorAll<HTMLElement>(selector)) {
+        if (selector.includes('.panel-tab')) continue;
+        if (!isElementVisibleInLayout(element)) continue;
+        const raw = element.getBoundingClientRect();
+        const check = verifyResolvedTargetGeometry(
+          { left: raw.left, top: raw.top, width: raw.width, height: raw.height, visible: true },
+          parentFallbackSurface,
+          true,
+        );
+        if (check.verified) {
+          return {
+            verified: true,
+            surface: parentFallbackSurface,
+            granularity: 'parent',
+            element,
+            rect: check.rect,
+            anchor: anchorPointForSurface(check.rect, parentFallbackSurface),
+          };
+        }
+      }
+    }
+  }
+
+  return {
+    verified: false,
+    surface,
+    granularity: 'stationary',
+    diagnosticCode: 'unverified-target',
+    reason: `${semanticSurfaceSpec(surface).label} drawer body is not visible (tab-only presence cannot prove drawer visibility).`,
+  };
+}
+
+export interface PresenceGeometryObserverHandle {
+  /** Schedule one coalesced rAF resample (safe to call many times per frame). */
+  readonly schedule: () => void;
+  /** Update the currently tracked target element so splitter/container resizes trigger resamples. */
+  readonly trackElement: (element: Element | null | undefined) => void;
+  /** Disconnect all observers, DPI listeners, DOM listeners, and pending rAFs cleanly. */
+  readonly dispose: () => void;
+  /** Diagnostic count of active subscriptions (0 after dispose). */
+  readonly activeSubscriptionCount: () => number;
+}
+
+/**
+ * 6E-03: Coalesced single-rAF geometry observer covering splitter translation,
+ * dock collapse, tab move, virtualization, scroll, resize, and DPI changes,
+ * with complete lifecycle disposal and zero ghost callbacks after dispose.
+ */
+export function createPresenceGeometryObserver(options: {
+  readonly root: ParentNode | null;
+  readonly onFrame: () => void;
+  readonly subscribeExternal?: (listener: () => void) => () => void;
+  readonly win?: Window;
+  /** When true, window resize/scroll sample immediately to retire lost targets without a 1-frame ghost delay. */
+  readonly immediateWindowEvents?: boolean;
+}): PresenceGeometryObserverHandle {
+  const win = options.win ?? (typeof window !== 'undefined' ? window : undefined);
+  let disposed = false;
+  let rafId: number | undefined;
+  let trackedElement: Element | null = null;
+  let subscriptions = 0;
+
+  const schedule = () => {
+    if (disposed || !win) return;
+    if (rafId !== undefined) return;
+    rafId = win.requestAnimationFrame(() => {
+      rafId = undefined;
+      if (disposed) return;
+      options.onFrame();
+    });
+  };
+
+  const onWindowLayoutEvent = () => {
+    if (disposed) return;
+    if (options.immediateWindowEvents) {
+      if (rafId !== undefined && win) {
+        win.cancelAnimationFrame(rafId);
+        rafId = undefined;
+      }
+      options.onFrame();
+      return;
+    }
+    schedule();
+  };
+
+  let resizeObserver: ResizeObserver | undefined;
+  if (typeof ResizeObserver !== 'undefined') {
+    resizeObserver = new ResizeObserver(schedule);
+    if (options.root instanceof Element) {
+      resizeObserver.observe(options.root);
+      subscriptions += 1;
+    }
+  }
+
+  let mutationObserver: MutationObserver | undefined;
+  if (typeof MutationObserver !== 'undefined' && options.root instanceof Node) {
+    mutationObserver = new MutationObserver(schedule);
+    mutationObserver.observe(options.root, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['class', 'style', 'hidden', 'data-clip-id', 'data-joy-surface'],
+    });
+    subscriptions += 1;
+  }
+
+  let dprMediaQuery: MediaQueryList | undefined;
+  const onDprChange = () => {
+    bindDprWatcher();
+    schedule();
+  };
+  const bindDprWatcher = () => {
+    if (dprMediaQuery !== undefined) {
+      dprMediaQuery.removeEventListener?.('change', onDprChange);
+      dprMediaQuery = undefined;
+      subscriptions = Math.max(0, subscriptions - 1);
+    }
+    if (disposed || !win || typeof win.matchMedia !== 'function') return;
+    const dpr = win.devicePixelRatio || 1;
+    dprMediaQuery = win.matchMedia(`(resolution: ${dpr}dppx)`);
+    dprMediaQuery.addEventListener?.('change', onDprChange);
+    subscriptions += 1;
+  };
+  bindDprWatcher();
+
+  if (win) {
+    win.addEventListener('resize', onWindowLayoutEvent, { passive: true });
+    win.addEventListener('scroll', onWindowLayoutEvent, { capture: true, passive: true });
+    subscriptions += 2;
+  }
+
+  const unsubscribeExternal = options.subscribeExternal?.(schedule);
+  if (unsubscribeExternal !== undefined) subscriptions += 1;
+
+  return {
+    schedule,
+    trackElement(element) {
+      if (disposed || !resizeObserver) return;
+      if (trackedElement === (element ?? null)) return;
+      if (trackedElement !== null) {
+        resizeObserver.unobserve(trackedElement);
+        subscriptions = Math.max(0, subscriptions - 1);
+      }
+      trackedElement = element ?? null;
+      if (trackedElement !== null) {
+        resizeObserver.observe(trackedElement);
+        subscriptions += 1;
+      }
+    },
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      if (rafId !== undefined && win) {
+        win.cancelAnimationFrame(rafId);
+        rafId = undefined;
+      }
+      if (resizeObserver) {
+        resizeObserver.disconnect();
+        resizeObserver = undefined;
+      }
+      if (mutationObserver) {
+        mutationObserver.disconnect();
+        mutationObserver = undefined;
+      }
+      if (dprMediaQuery) {
+        dprMediaQuery.removeEventListener?.('change', onDprChange);
+        dprMediaQuery = undefined;
+      }
+      if (win) {
+        win.removeEventListener('resize', onWindowLayoutEvent);
+        win.removeEventListener('scroll', onWindowLayoutEvent, true);
+      }
+      unsubscribeExternal?.();
+      trackedElement = null;
+      subscriptions = 0;
+    },
+    activeSubscriptionCount: () => subscriptions,
+  };
+}
+
+export type PresenceReturnChoreographyMode =
+  | 'track-working-target'
+  | 'hold-working-anchor'
+  | 'return-approval-stationary'
+  | 'return-terminal-settle';
+
+export interface PresenceReturnChoreographyDecision {
+  readonly mode: PresenceReturnChoreographyMode;
+  readonly shouldReturnToComposer: boolean;
+  readonly clearWorkingAnchor: boolean;
+}
+
+/**
+ * 6E-04: Distinguish explicit CI contextual pause (which holds the working
+ * anchor without returning or settling) from awaiting-approval return
+ * (stationary status at composer) and terminal completion/stop/failure return.
+ */
+export function classifyPresenceReturnChoreography(input: {
+  readonly status: AgentPresenceState['status'];
+  readonly phase: AgentPresenceState['phase'];
+  readonly ciPaused?: boolean;
+}): PresenceReturnChoreographyDecision {
+  if (input.ciPaused === true && input.status === 'active') {
+    return {
+      mode: 'hold-working-anchor',
+      shouldReturnToComposer: false,
+      clearWorkingAnchor: false,
+    };
+  }
+  if (input.phase === 'awaiting-approval') {
+    return {
+      mode: 'return-approval-stationary',
+      shouldReturnToComposer: true,
+      clearWorkingAnchor: false,
+    };
+  }
+  if (input.status === 'completed' || input.status === 'cancelled' || input.status === 'failed') {
+    return {
+      mode: 'return-terminal-settle',
+      shouldReturnToComposer: true,
+      clearWorkingAnchor: true,
+    };
+  }
+  return {
+    mode: 'track-working-target',
+    shouldReturnToComposer: false,
+    clearWorkingAnchor: false,
   };
 }
 

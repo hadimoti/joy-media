@@ -14,6 +14,10 @@
       "types": "./dist/blur-contract.d.ts",
       "default": "./dist/blur-contract.js"
     },
+    "./pixi": {
+      "types": "./dist/factories/pixi/BrightnessContrastFilter.d.ts",
+      "default": "./dist/factories/pixi/BrightnessContrastFilter.js"
+    },
     "./vidstab": {
       "types": "./dist/vidstab-runner.d.ts",
       "default": "./dist/vidstab-runner.js"

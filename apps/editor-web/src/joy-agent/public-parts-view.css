@@ -1,0 +1,595 @@
+/* 6D-04: Clean inline public parts conversation rhythm (no sticky footer or speaker headers). */
+.joy-public-conversation {
+  display: flex;
+  flex-direction: column;
+  gap: 0.625rem;
+  overflow-y: auto;
+  min-height: 0;
+  padding: 0.5rem 0.625rem;
+  font-size: 0.75rem;
+  line-height: 1.45;
+}
+
+.joy-public-turn {
+  display: flex;
+  flex-direction: column;
+  gap: 0.375rem;
+  max-width: 100%;
+}
+
+.joy-public-turn--user {
+  align-items: flex-end;
+}
+
+.joy-public-turn--assistant {
+  align-items: flex-start;
+}
+
+.joy-public-user-bubble {
+  max-width: 100%;
+  padding: 0.55rem 0.85rem;
+  border: 1px solid var(--joy-border, rgba(255, 255, 255, 0.1));
+  border-radius: 10px 10px 3px 10px;
+  background: var(--joy-bg-deep, #0c0c0e);
+  color: var(--joy-text, #f4f4f5);
+  font-size: 0.875rem;
+  line-height: 1.55;
+  word-break: break-word;
+  text-align: start;
+}
+
+.joy-public-user-bubble p {
+  margin: 0;
+  font-size: 0.875rem;
+  line-height: 1.55;
+  text-align: start;
+  unicode-bidi: plaintext;
+}
+
+.joy-public-assistant-prose {
+  flex: 1 1 auto;
+  width: 100%;
+  max-width: 100%;
+  color: var(--joy-text-secondary, #d4d4dc);
+  font-size: 0.875rem;
+  line-height: 1.62;
+  word-break: break-word;
+}
+
+/* ─── Clean Markdown preview typography inside Joy Code chat ─── */
+.joy-md {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+  width: 100%;
+  min-width: 0;
+}
+
+.joy-md-p {
+  width: 100%;
+  margin: 0;
+  color: var(--joy-text-secondary, #d4d4dc);
+  font-size: 0.875rem;
+  line-height: 1.62;
+  text-align: start;
+  unicode-bidi: plaintext;
+}
+
+.joy-md-h {
+  width: 100%;
+  margin: 0.45rem 0 0;
+  color: var(--joy-text, #f4f4f5);
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  line-height: 1.38;
+  text-align: start;
+  unicode-bidi: plaintext;
+}
+
+.joy-md-h:first-child {
+  margin-top: 0;
+}
+
+.joy-md-h1 {
+  font-size: 1.05rem;
+}
+
+.joy-md-h2 {
+  font-size: 0.96rem;
+  padding-bottom: 0.24rem;
+  border-bottom: 1px solid var(--joy-border-subtle, rgba(255, 255, 255, 0.08));
+}
+
+.joy-md-h3,
+.joy-md-h4 {
+  font-size: 0.9rem;
+}
+
+.joy-md-list {
+  margin: 0;
+  padding-inline-start: 1.3rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.34rem;
+  color: var(--joy-text-secondary, #d4d4dc);
+  font-size: 0.875rem;
+}
+
+.joy-md-list li {
+  line-height: 1.58;
+  text-align: start;
+  unicode-bidi: plaintext;
+}
+
+.joy-md-list li::marker {
+  color: var(--joy-text-faint, #8b8b94);
+}
+
+.joy-md-quote {
+  margin: 0;
+  padding: 0.3rem 0.72rem;
+  border-inline-start: 2px solid color-mix(in srgb, var(--joy-accent, #f2c65a) 60%, transparent);
+  background: color-mix(in srgb, var(--joy-bg-surface, #161617) 75%, transparent);
+  border-radius: 0 6px 6px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.joy-md-quote p {
+  margin: 0;
+  color: var(--joy-text-secondary, #b8b8c2);
+  font-size: 0.85rem;
+  text-align: start;
+  unicode-bidi: plaintext;
+}
+
+.joy-md-hr {
+  margin: 0.3rem 0;
+  border: 0;
+  border-top: 1px solid var(--joy-border-subtle, rgba(255, 255, 255, 0.08));
+}
+
+.joy-md-codeblock {
+  border: 1px solid var(--joy-border, rgba(255, 255, 255, 0.1));
+  border-radius: 7px;
+  background: var(--joy-bg-deep, #0c0c0e);
+  overflow: hidden;
+}
+
+.joy-md-code-lang {
+  padding: 0.25rem 0.6rem;
+  border-bottom: 1px solid var(--joy-border-subtle, rgba(255, 255, 255, 0.07));
+  background: var(--joy-bg-surface, #141416);
+  color: var(--joy-text-faint, #8b8b94);
+  font-family: var(--joy-font-mono, monospace);
+  font-size: 0.75rem;
+  text-transform: lowercase;
+}
+
+.joy-md-codeblock pre {
+  margin: 0;
+  padding: 0.6rem 0.7rem;
+  overflow-x: auto;
+  font-family: var(--joy-font-mono, monospace);
+  font-size: 0.8rem;
+  line-height: 1.55;
+  color: var(--joy-text, #f4f4f5);
+}
+
+.joy-md-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  border: 1px solid var(--joy-border, rgba(255, 255, 255, 0.1));
+  border-radius: 7px;
+  background: var(--joy-bg-deep, #0c0c0e);
+}
+
+.joy-md-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.8125rem;
+  line-height: 1.48;
+}
+
+.joy-md-table th,
+.joy-md-table td {
+  padding: 0.44rem 0.6rem;
+  text-align: start;
+  border-bottom: 1px solid var(--joy-border-subtle, rgba(255, 255, 255, 0.07));
+  vertical-align: top;
+}
+
+.joy-md-table th {
+  background: var(--joy-bg-surface, #151517);
+  color: var(--joy-text, #f4f4f5);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.joy-md-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.joy-md code:not(pre code) {
+  padding: 0.08rem 0.32rem;
+  border: 1px solid var(--joy-border-subtle, rgba(255, 255, 255, 0.08));
+  border-radius: 4px;
+  background: var(--joy-bg-deep, #0c0c0e);
+  color: var(--joy-accent, #f2c65a);
+  font-family: var(--joy-font-mono, monospace);
+  font-size: 0.8rem;
+}
+
+.joy-md strong {
+  color: var(--joy-text, #f4f4f5);
+  font-weight: 650;
+}
+
+.joy-md em {
+  color: var(--joy-text, #f4f4f5);
+  font-style: italic;
+}
+
+/* ─── Live multi-step task checklist card (professional agent harness) ─── */
+.joy-public-steps-card {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 0.65rem 0.85rem;
+  border: 1px solid var(--joy-border, rgba(255, 255, 255, 0.1));
+  border-radius: 10px;
+  background: var(--joy-bg-panel, #161618);
+  display: flex;
+  flex-direction: column;
+  gap: 0.48rem;
+}
+
+.joy-public-step-row {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  min-width: 0;
+  font-size: 0.84rem;
+  line-height: 1.4;
+}
+
+.joy-public-step-icon {
+  width: 14px;
+  height: 14px;
+  flex: none;
+}
+
+.joy-public-step-icon.is-done {
+  color: var(--joy-text-faint, #858590);
+}
+
+.joy-public-step-icon.is-active {
+  color: var(--joy-accent, #f2c65a);
+  animation: joy-step-pulse 1.2s ease-in-out infinite;
+}
+
+.joy-public-step-icon.is-pending {
+  color: var(--joy-text-faint, #787882);
+}
+
+.joy-public-step-icon.is-failed {
+  color: #f87171;
+}
+
+@keyframes joy-step-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.45;
+  }
+}
+
+.joy-public-step-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.joy-public-step-row.is-done .joy-public-step-title {
+  color: var(--joy-text-faint, #90909a);
+  font-weight: 400;
+}
+
+.joy-public-step-row.is-in_progress .joy-public-step-title {
+  color: var(--joy-text, #f4f4f5);
+  font-weight: 600;
+}
+
+.joy-public-step-row.is-pending .joy-public-step-title {
+  color: var(--joy-text-secondary, #c8c8d0);
+  font-weight: 450;
+}
+
+.joy-public-step-row.is-failed .joy-public-step-title {
+  color: #fca5a5;
+  font-weight: 500;
+}
+
+.joy-public-accordion {
+  width: 100%;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  font-size: 0.8125rem;
+}
+
+.joy-public-accordion-row {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+}
+
+.joy-public-accordion-trigger {
+  flex: 0 1 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 0.35rem;
+  padding: 0.22rem 0.35rem;
+  margin-inline-start: -0.35rem;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--joy-text-secondary, #a8a8b2);
+  font: inherit;
+  font-weight: 500;
+  text-align: start;
+  cursor: pointer;
+  transition:
+    color 0.14s ease,
+    background-color 0.14s ease;
+}
+
+.joy-public-accordion-trigger:hover {
+  color: var(--joy-text, #f4f4f5);
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.joy-public-chevron-svg {
+  width: 12px;
+  height: 12px;
+  flex: none;
+  color: var(--joy-text-faint, #80808a);
+  transition:
+    transform 0.15s ease,
+    color 0.15s ease;
+}
+
+.joy-public-chevron-svg.is-open {
+  transform: rotate(180deg);
+  color: var(--joy-text-secondary, #c4c4cc);
+}
+
+.joy-public-accordion-trigger:focus-visible:not([data-joy-pointer-focus]),
+.joy-public-inline-undo:focus-visible:not([data-joy-pointer-focus]),
+.joy-public-tool-summary:focus-visible:not([data-joy-pointer-focus]) {
+  outline: 1px solid var(--joy-accent, #f2c65a);
+  outline-offset: -1px;
+}
+
+.joy-public-inline-undo {
+  flex: 0 0 auto;
+  padding: 0.1875rem 0.45rem;
+  margin-inline-start: auto;
+  border: 1px solid var(--joy-border-strong, rgba(255, 255, 255, 0.14));
+  border-radius: 5px;
+  background: var(--joy-bg-elevated, #1c1c1e);
+  color: var(--joy-text-secondary, #d4d4d8);
+  font: inherit;
+  font-size: 0.75rem;
+  cursor: pointer;
+}
+
+.joy-public-inline-undo:hover {
+  border-color: rgba(242, 198, 90, 0.45);
+  color: var(--joy-text, #f4f4f5);
+}
+
+.joy-public-accordion-body {
+  padding: 0.35rem 0.55rem 0.45rem;
+  margin-top: 0.2rem;
+  border-inline-start: 2px solid var(--joy-border, rgba(255, 255, 255, 0.1));
+  color: var(--joy-text-secondary, #a8a8b2);
+  font-size: 0.8125rem;
+  line-height: 1.5;
+}
+
+.joy-public-tool-list {
+  list-style: none;
+  margin: 0.2rem 0 0.15rem;
+  padding: 0.15rem 0 0.15rem 0.65rem;
+  border-inline-start: 1px solid var(--joy-border-subtle, rgba(255, 255, 255, 0.08));
+  display: flex;
+  flex-direction: column;
+  gap: 0.18rem;
+}
+
+.joy-public-tool-item {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.joy-public-tool-details {
+  display: block;
+  min-width: 0;
+}
+
+.joy-public-tool-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  max-width: 100%;
+  padding: 0.24rem 0.42rem;
+  margin-inline-start: -0.42rem;
+  border-radius: 6px;
+  color: var(--joy-text-secondary, #b2b2bc);
+  font-size: 0.8125rem;
+  line-height: 1.38;
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+  transition:
+    background-color 0.14s ease,
+    color 0.14s ease;
+}
+
+.joy-public-tool-summary::-webkit-details-marker {
+  display: none;
+}
+
+.joy-public-tool-summary:hover {
+  background: rgba(255, 255, 255, 0.045);
+  color: var(--joy-text, #f4f4f5);
+}
+
+.joy-public-tool-summary--plain {
+  cursor: default;
+}
+
+.joy-public-tool-summary--plain:hover {
+  background: transparent;
+}
+
+.joy-public-tool-icon {
+  width: 13px;
+  height: 13px;
+  flex: none;
+  color: var(--joy-text-faint, #888892);
+}
+
+.joy-public-tool-icon.is-error {
+  color: #f87171;
+}
+
+.joy-public-tool-verb {
+  color: var(--joy-text-secondary, #b2b2bc);
+  font-weight: 450;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.joy-public-tool-subject {
+  color: var(--joy-text, #e8e8ee);
+  font-family: var(--joy-font-mono, monospace);
+  font-size: 0.775rem;
+  font-weight: 500;
+  padding: 0.04rem 0.34rem;
+  border-radius: 4px;
+  background: var(--joy-bg-panel, #18181a);
+  border: 1px solid var(--joy-border-subtle, rgba(255, 255, 255, 0.07));
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.joy-public-tool-subchevron {
+  width: 11px;
+  height: 11px;
+  flex: none;
+  color: var(--joy-text-faint, #787882);
+  transition:
+    transform 0.14s ease,
+    color 0.14s ease;
+}
+
+.joy-public-tool-details[open] > .joy-public-tool-summary .joy-public-tool-subchevron {
+  transform: rotate(90deg);
+  color: var(--joy-accent, #f2c65a);
+}
+
+.joy-public-tool-codebox {
+  margin: 0.25rem 0 0.42rem;
+  padding: 0.45rem 0.55rem;
+  border: 1px solid var(--joy-border, rgba(255, 255, 255, 0.09));
+  border-radius: 7px;
+  background: var(--joy-bg-deep, #101012);
+  display: flex;
+  flex-direction: column;
+  gap: 0.42rem;
+}
+
+.joy-public-tool-code-section {
+  display: flex;
+  flex-direction: column;
+  gap: 0.18rem;
+  min-width: 0;
+}
+
+.joy-public-tool-code-caption {
+  font-size: 0.6875rem;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  color: var(--joy-text-faint, #858590);
+}
+
+.joy-public-tool-pre {
+  margin: 0;
+  padding: 0.4rem 0.5rem;
+  border-radius: 5px;
+  border: 1px solid var(--joy-border-subtle, rgba(255, 255, 255, 0.06));
+  background: var(--joy-bg-surface, #151517);
+  color: var(--joy-text-secondary, #d4d4dc);
+  font-family: var(--joy-font-mono, monospace);
+  font-size: 0.75rem;
+  line-height: 1.46;
+  max-height: 170px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.joy-public-tool-error,
+.joy-public-turn-error {
+  padding: 0.375rem 0.5rem;
+  border: 1px solid rgba(239, 68, 68, 0.4);
+  border-radius: 6px;
+  background: var(--joy-bg-surface, #161617);
+  color: #fca5a5;
+}
+
+.joy-public-live-row {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+}
+
+.joy-public-live-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  color: var(--joy-text-secondary, #c4c4cc);
+  font-size: 0.875rem;
+}
+
+.joy-public-live-gif {
+  width: 24px;
+  height: 24px;
+  flex: none;
+  display: inline-block;
+  object-fit: contain;
+  pointer-events: none;
+  user-select: none;
+  filter: brightness(1.35);
+}
+
+.joy-public-elapsed {
+  color: var(--joy-text-faint, #8b8b94);
+  font-variant-numeric: tabular-nums;
+}

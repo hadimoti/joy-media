@@ -26,9 +26,19 @@ export const AGENT_SLOT_LIMITS = Object.freeze({
   maxOutputTokensMax: 32_000,
 });
 
+export const AGENT_REASONING_EFFORTS = ['off', 'low', 'medium', 'high'] as const;
+export type AgentReasoningEffort = (typeof AGENT_REASONING_EFFORTS)[number];
+
+export function parseAgentReasoningEffort(value: unknown): AgentReasoningEffort | undefined {
+  return (AGENT_REASONING_EFFORTS as readonly unknown[]).includes(value)
+    ? (value as AgentReasoningEffort)
+    : undefined;
+}
+
 export interface AgentSlotSettings {
   readonly temperature?: number;
   readonly maxOutputTokens?: number;
+  readonly reasoningEffort?: AgentReasoningEffort;
 }
 
 /** What the owner sets for one slot. An absent or empty text field means "not set". */
@@ -55,7 +65,7 @@ export type AgentSlotResult =
   | { readonly ok: false; readonly issue: AgentSlotIssue; readonly field?: string };
 
 const SLOT_FIELDS: readonly string[] = ['profileId', 'model', 'instructions', 'settings'];
-const SETTING_FIELDS: readonly string[] = ['temperature', 'maxOutputTokens'];
+const SETTING_FIELDS: readonly string[] = ['temperature', 'maxOutputTokens', 'reasoningEffort'];
 
 export function parseAgentSlotId(value: unknown): AgentSlotId | undefined {
   return (AGENT_SLOT_IDS as readonly unknown[]).includes(value)
@@ -133,7 +143,11 @@ function optionalSettings(value: unknown): AgentSlotSettings | null {
   const record = value as Record<string, unknown>;
   if (Object.keys(record).some((key) => !SETTING_FIELDS.includes(key))) return null;
 
-  const settings: { temperature?: number; maxOutputTokens?: number } = {};
+  const settings: {
+    temperature?: number;
+    maxOutputTokens?: number;
+    reasoningEffort?: AgentReasoningEffort;
+  } = {};
   if (record.temperature !== undefined) {
     const temperature = record.temperature;
     if (
@@ -157,6 +171,11 @@ function optionalSettings(value: unknown): AgentSlotSettings | null {
       return null;
     }
     settings.maxOutputTokens = maxOutputTokens;
+  }
+  if (record.reasoningEffort !== undefined) {
+    const reasoningEffort = parseAgentReasoningEffort(record.reasoningEffort);
+    if (reasoningEffort === undefined) return null;
+    settings.reasoningEffort = reasoningEffort;
   }
   return Object.freeze(settings);
 }

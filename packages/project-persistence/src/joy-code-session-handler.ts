@@ -4,6 +4,7 @@ import {
   type JoyCodeProjectSessionContract,
 } from './joy-code-session-validation.js';
 import {
+  isJoyCodeSessionReceiptLimit,
   isJoyCodeSessionStoreCorruption,
   type JoyCodeSessionCommitResult,
   type JoyCodeSessionRecord,
@@ -67,6 +68,7 @@ export type JoyCodeSessionNativeCommitResponse =
         | 'PROJECT_MISMATCH'
         | 'SESSION_MISSING'
         | 'INVALID_STORED_RECORD'
+        | 'RECEIPT_LIMIT_REACHED'
         | 'STORAGE_UNAVAILABLE';
     };
 
@@ -161,6 +163,8 @@ export function createJoyCodeSessionNativeHandlers(
       } catch (error) {
         if (isJoyCodeSessionStoreCorruption(error))
           return { schemaVersion: 1, status: 'corrupt', code: 'INVALID_STORED_RECORD' };
+        if (isJoyCodeSessionReceiptLimit(error))
+          return { schemaVersion: 1, status: 'unavailable', code: 'RECEIPT_LIMIT_REACHED' };
         return { schemaVersion: 1, status: 'unavailable', code: 'STORAGE_UNAVAILABLE' };
       }
     },

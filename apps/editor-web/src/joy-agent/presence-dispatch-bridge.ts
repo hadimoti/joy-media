@@ -11,10 +11,14 @@ import {
   type AgentTargetSnapshot,
   type JoyAgentOperationDispatchInput,
 } from '../agent-ui-targets.js';
+import { migrateLegacyPresenceIntent } from '../agent-surface-specs.js';
 import {
+  isAuthorizedPresenceOrigin,
   type JoyAgentActiveRunState,
   type JoyAgentLiveActivityTracker,
   type JoyAgentRunTargetSurface,
+  type JoyAgentScopedTargetRef,
+  type JoyAgentTargetOrigin,
 } from './run-events.js';
 import type { HostRpcHandlerContext, HostRpcMethod, HostRpcMethods } from './host-rpc.js';
 
@@ -40,6 +44,16 @@ export function describeHostRpcPresence(
   args: unknown,
 ): HostRpcPresenceDescriptor | undefined {
   const obj = isPlainRecord(args) ? args : undefined;
+
+  if (methodName === 'update_plan_steps') {
+    return {
+      surface: 'composer',
+      target: { panelId: 'agent', sectionId: 'composer' },
+      operationKind: 'tool.update_plan_steps',
+      stepLabel: 'Updating plan in Joy Code',
+      autoOpenTarget: false,
+    };
+  }
 
   if (methodName === 'read_project_context') {
     const scope =
@@ -95,11 +109,16 @@ export function describeHostRpcPresence(
   }
 
   if (methodName === 'media_transcript') {
+    const migrated = migrateLegacyPresenceIntent({
+      panelId: 'media',
+      sectionId: 'captions',
+      operationKind: 'tool.media_transcript',
+    });
     return {
-      surface: 'captions',
-      target: { panelId: 'media', sectionId: 'captions' },
+      surface: migrated.surface,
+      target: { panelId: migrated.panelId, sectionId: migrated.sectionId },
       operationKind: 'tool.create_captions',
-      stepLabel: 'Inspecting transcript in Captions',
+      stepLabel: 'Inspecting transcript in Timeline CC',
       autoOpenTarget: true,
     };
   }
@@ -228,9 +247,13 @@ export interface JoyAgentPresenceBridge {
     readonly progress?: JoyAgentPresenceEvent['progress'];
     readonly preview?: JoyAgentPresenceEvent['preview'];
     readonly errorCode?: JoyAgentPresenceEvent['errorCode'];
+    readonly origin?: JoyAgentTargetOrigin;
+    readonly scopedTarget?: JoyAgentScopedTargetRef;
   }): AgentPresenceState | undefined;
   emitValidatedOperations(input: {
     readonly source: JoyAgentOperationDispatchInput['source'];
+    readonly origin?: JoyAgentTargetOrigin;
+    readonly scopedTarget?: JoyAgentScopedTargetRef;
     readonly operations?: JoyAgentOperationDispatchInput['operations'];
     readonly toolName?: string;
     readonly snapshot?: AgentTargetSnapshot;
@@ -303,6 +326,9 @@ export function createJoyAgentPresenceBridge(
 
   const emitActivity: JoyAgentPresenceBridge['emitActivity'] = (input) => {
     if (!isOwnedRun() || terminalDispatched) return undefined;
+    if (input.origin !== undefined && !isAuthorizedPresenceOrigin(input.origin)) {
+      return undefined;
+    }
     if (!begun) {
       begin(input.revision, input.at, input.stepLabel);
     }
@@ -364,6 +390,8 @@ export function createJoyAgentPresenceBridge(
       targetSurface: input.targetSurface,
       canStop,
       targetStatus: 'verified',
+      ...(input.scopedTarget === undefined ? {} : { scopedTarget: input.scopedTarget }),
+      ...(input.origin === undefined ? {} : { origin: input.origin }),
     });
     return store?.getState();
   };
@@ -373,6 +401,8 @@ export function createJoyAgentPresenceBridge(
     const at = input.at ?? new Date().toISOString();
     const resolution = resolveValidatedOperationDispatch({
       source: input.source,
+      ...(input.origin === undefined ? {} : { origin: input.origin }),
+      ...(input.scopedTarget === undefined ? {} : { scopedTarget: input.scopedTarget }),
       ...(input.operations === undefined ? {} : { operations: input.operations }),
       ...(input.toolName === undefined ? {} : { toolName: input.toolName }),
       ...(input.snapshot === undefined ? {} : { snapshot: input.snapshot }),
@@ -434,6 +464,8 @@ export function createJoyAgentPresenceBridge(
         targets: [step.target],
         autoOpenTarget: step.surface !== 'composer',
         canStop: input.canStop ?? true,
+        ...(input.origin === undefined ? {} : { origin: input.origin }),
+        ...(input.scopedTarget === undefined ? {} : { scopedTarget: input.scopedTarget }),
       });
       emittedAny = true;
     }
@@ -499,6 +531,27 @@ export function createJoyAgentPresenceBridge(
   };
 }
 
+export interface InstrumentedToolSettledEntry {
+  readonly methodName: string;
+  readonly label: string;
+  readonly status: 'completed' | 'failed';
+  readonly argsSummary?: string | undefined;
+  readonly resultSummary?: string | undefined;
+  readonly errorDetail?: string | undefined;
+}
+
+function summarizeToolPayload(value: unknown): string | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value === 'string') return value.slice(0, 180);
+  if (typeof value === 'number' || typeof value === 'boolean') return String(value);
+  try {
+    const serialized = JSON.stringify(value);
+    return serialized.length > 180 ? `${serialized.slice(0, 177)}…` : serialized;
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * Wrap validated Host RPC methods so active tool executions stream truthful,
  * run-scoped target activity without granting routing control to provider inputs.
@@ -509,6 +562,7 @@ export function instrumentJoyAgentHostRpcMethods(
     readonly bridge: JoyAgentPresenceBridge;
     readonly getRevision: () => number;
     readonly isRunCurrent: () => boolean;
+    readonly onToolSettled?: ((entry: InstrumentedToolSettledEntry) => void) | undefined;
   },
 ): HostRpcMethods {
   const wrapped: Record<string, HostRpcMethod<unknown, unknown>> = {};
@@ -520,8 +574,8 @@ export function instrumentJoyAgentHostRpcMethods(
     wrapped[name] = {
       ...method,
       execute: (args: unknown, context: HostRpcHandlerContext) => {
+        const descriptor = describeHostRpcPresence(name, args);
         if (deps.isRunCurrent()) {
-          const descriptor = describeHostRpcPresence(name, args);
           if (descriptor !== undefined) {
             deps.bridge.emitActivity({
               revision: deps.getRevision(),
@@ -532,10 +586,57 @@ export function instrumentJoyAgentHostRpcMethods(
               targets: [descriptor.target],
               autoOpenTarget: descriptor.autoOpenTarget,
               canStop: true,
+              origin: 'validated-tool-start',
             });
           }
         }
-        return method.execute(args, context);
+        const label = descriptor?.stepLabel ?? name;
+        const argsSummary = summarizeToolPayload(args);
+        const notifyOk = (res: unknown) => {
+          if (!deps.isRunCurrent() || deps.onToolSettled === undefined) return;
+          deps.onToolSettled({
+            methodName: name,
+            label,
+            status: 'completed',
+            argsSummary,
+            resultSummary: summarizeToolPayload(res) ?? 'Completed',
+          });
+        };
+        const notifyErr = (err: unknown) => {
+          if (!deps.isRunCurrent() || deps.onToolSettled === undefined) return;
+          deps.onToolSettled({
+            methodName: name,
+            label,
+            status: 'failed',
+            argsSummary,
+            errorDetail: err instanceof Error ? err.message : String(err),
+          });
+        };
+        try {
+          const out = method.execute(args, context);
+          if (
+            out !== null &&
+            typeof out === 'object' &&
+            'then' in out &&
+            typeof out.then === 'function'
+          ) {
+            return Promise.resolve(out).then(
+              (resolved) => {
+                notifyOk(resolved);
+                return resolved;
+              },
+              (rejected) => {
+                notifyErr(rejected);
+                throw rejected;
+              },
+            );
+          }
+          notifyOk(out);
+          return out;
+        } catch (err) {
+          notifyErr(err);
+          throw err;
+        }
       },
     };
   }

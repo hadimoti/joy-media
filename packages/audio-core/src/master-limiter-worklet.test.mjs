@@ -202,3 +202,33 @@ test('invalid settings and malformed or non-finite blocks fail safely and recove
     0.25,
   );
 });
+
+test('accumulates post-limiter L/R sample-peak maxima and overload counts across blocks independently of paint rate (5D-02)', () => {
+  const processor = new Processor({
+    processorOptions: { setting: { ...setting, enabled: false }, meterReportIntervalBlocks: 3 },
+  });
+  // Block 1: 1-sample L overload (1.25), R quiet (0.2)
+  render(processor, [Float32Array.of(0, 1.25, 0), Float32Array.of(0, 0.2, 0)], 3);
+  // Block 2: silence
+  render(processor, [new Float32Array(3), new Float32Array(3)], 3);
+  assert.equal(processor.port.messages.filter((m) => m.type === 'meter-report').length, 0);
+  // Block 3: R near-full-scale (-0.95), triggers interval flush preserving Block 1 L impulse!
+  render(processor, [new Float32Array(3), Float32Array.of(0, -0.95, 0)], 3);
+  const report = processor.port.messages.at(-1);
+  assert.equal(report.type, 'meter-report');
+  assert.equal(report.peakLeft, 1.25);
+  assert.ok(Math.abs(report.peakRight - 0.95) < 1e-6);
+  assert.equal(report.overloadCountLeft, 1);
+  assert.equal(report.overloadCountRight, 0);
+  assert.equal(report.frameCount, 9);
+  assert.equal(report.limiterBypassed, true);
+
+  // On-demand flush after reset reports cleared zeroes.
+  render(processor, [Float32Array.of(1.5), Float32Array.of(0)], 1);
+  send(processor, { type: 'meter-reset' });
+  send(processor, { type: 'meter-flush' });
+  const cleared = processor.port.messages.at(-1);
+  assert.equal(cleared.type, 'meter-report');
+  assert.equal(cleared.peakLeft, 0);
+  assert.equal(cleared.overloadCountLeft, 0);
+});

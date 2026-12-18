@@ -67,3 +67,15 @@ JOY Media's own shaders (3), MIT, adapted from gl-transitions `FadeColor.glsl` b
 ## playwright-core
 
 The Worker imports `playwright-core` 1.62.1 for its GPU preview host. It is licensed under the Apache License 2.0. See its [license](node_modules/playwright-core/LICENSE) and [third-party notices](node_modules/playwright-core/ThirdPartyNotices.txt).
+
+## @agentclientprotocol/sdk
+
+The Desktop ACP bridge imports `@agentclientprotocol/sdk` 1.5.0 for connecting local coding harnesses over stdio JSON-RPC. It is licensed under the Apache License 2.0. See its [license](node_modules/@agentclientprotocol/sdk/LICENSE).
+
+## OpenFilm
+
+JOY Media v1.2.0 adapts and vendors selected MIT-licensed runtime modules from OpenFilm (commit `da6c2f0`, MIT License, Copyright (c) OpenFilm contributors) for the ACP local-harness bridge, Point-to-Agent marks, `openfilm-0.1` offline HTML scene host, `SKILL.md` frontmatter parser, and NLE ProRes alpha baking helpers. Each adapted module retains its original MIT license header.
+
+## Showcase video soundtrack
+
+The JOY Media v1.2.0 website showcase video (`apps/site/assets/video/joy-media-v120-showcase.webm`) uses background music by Sascha Ende (`ende.app`), licensed under Creative Commons Attribution 4.0 International (CC BY 4.0).

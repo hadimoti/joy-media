@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import './designer-ui-polish.css';
 import { ChevronDownIcon } from './icons.js';
 import type { WorkspacePresetId } from './panel-metadata.js';
-import { POPUP_TRIGGER_ATTRIBUTE, usePopup } from './popup-manager.js';
+import { POPUP_PORTAL_ATTRIBUTE, POPUP_TRIGGER_ATTRIBUTE, usePopup } from './popup-manager.js';
 import { POPUP_IDS } from './popup-ids.js';
 import { WORKSPACE_PRESETS, workspacePresetLabel } from './workspace-presets.js';
 
@@ -81,6 +81,7 @@ export function WorkspaceSwitcher({
         aria-expanded={open}
         title="Workspace preset"
         ref={triggerRef}
+        {...{ [POPUP_TRIGGER_ATTRIBUTE]: POPUP_IDS.workspaceSwitcher }}
         onPointerDown={(event) => {
           if (document.querySelector('[data-monitor-draft-active]') !== null)
             event.preventDefault();
@@ -107,7 +108,7 @@ export function WorkspaceSwitcher({
             role="menu"
             aria-label="Workspace presets"
             style={menuStyle}
-            {...{ [POPUP_TRIGGER_ATTRIBUTE]: POPUP_IDS.workspaceSwitcher }}
+            {...{ [POPUP_PORTAL_ATTRIBUTE]: POPUP_IDS.workspaceSwitcher }}
             onKeyDown={(event) => {
               if (event.key === 'Tab') {
                 // Return to the trigger before the browser's ordinary Tab traversal.

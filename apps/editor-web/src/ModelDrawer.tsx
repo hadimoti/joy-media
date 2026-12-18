@@ -5,6 +5,7 @@ import { confirmDialog } from './app-dialogs.js';
 import { sessionProviderFor } from './joy-agent/provider-call.js';
 import { PROVIDER_REGISTRY, type RegistryProviderId } from '@joy-media/provider-sdk';
 import { BoltIcon, CloseIcon, PlusIcon, CheckIcon, SearchIcon } from './icons.js';
+import { ProviderLogo } from './joy-agent/ui/ProviderLogo.js';
 import {
   isDesktopHost,
   saveDesktopProviderProfile,
@@ -721,6 +722,11 @@ export function ModelDrawer({
                   >
                     <div className="model-drawer-provider-header">
                       <div className="model-drawer-provider-info">
+                        <ProviderLogo
+                          providerId={profile.provider}
+                          modelId={profile.modelId}
+                          size={16}
+                        />
                         <strong>{profile.name || profile.provider}</strong>
                         <span className="model-drawer-provider-tag">{profile.provider}</span>
                         <span className="model-drawer-legacy-status">
@@ -758,6 +764,11 @@ export function ModelDrawer({
                 >
                   <div className="model-drawer-provider-header">
                     <div className="model-drawer-provider-info">
+                      <ProviderLogo
+                        providerId={profile.provider}
+                        modelId={profile.modelId}
+                        size={16}
+                      />
                       <strong>{profile.name || profile.provider}</strong>
                       <span className="model-drawer-provider-tag">{profile.provider}</span>
                     </div>

@@ -913,6 +913,8 @@ export function createDroppedMediaImportService(
           const descriptor = safeDescriptor(mimeType, rawDescriptor);
           const obj = (value: unknown): value is Record<string, unknown> =>
             typeof value === 'object' && value !== null && !Array.isArray(value);
+          const staleProject = 'The saved project changed during import.';
+          const retryCurrentProject = staleProject + ' Retry the import from the current project.';
           let token: string | undefined,
             beginSent = false,
             finishSent = false;
@@ -937,6 +939,13 @@ export function createDroppedMediaImportService(
             if (obj(begun) && typeof begun.token === 'string' && RECOVERY_TOKEN.test(begun.token))
               token = begun.token;
             if (
+              obj(begun) &&
+              begun.kind === 'stale' &&
+              begun.token === undefined &&
+              begun.cleanupWarning !== true
+            ) {
+              result = { ok: false, error: retryCurrentProject };
+            } else if (
               !obj(begun) ||
               begun.kind !== 'begun' ||
               token === undefined ||
@@ -996,7 +1005,20 @@ export function createDroppedMediaImportService(
               if (isCancelled(controller.signal)) throw cancellationError();
               finishSent = true;
               const receipt = await folder.request({ action: 'finish', token });
-              if (
+              // The worker emits stale before calling the importer. A failed
+              // readback after publication is unavailable, so it remains uncertain.
+              if (obj(receipt) && receipt.kind === 'stale') {
+                result = {
+                  ok: false,
+                  error:
+                    receipt.cleanupWarning === true
+                      ? staleProject +
+                        ' Folder staging cleanup is unconfirmed for ' +
+                        id +
+                        '. Reconcile before retrying.'
+                      : retryCurrentProject,
+                };
+              } else if (
                 obj(receipt) &&
                 receipt.kind === 'added' &&
                 receipt.assetId === id &&

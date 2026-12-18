@@ -147,6 +147,16 @@ it('authorizes saved originals only and revokes bounded streams on revision chan
       };
     };
     expect(await control.open('wrong-project', ask)).toEqual({ kind: 'unbound' });
+    expect(await control.open('wrong-project', ask, true)).toEqual({ kind: 'missing' });
+    expect(await control.open(projectId, { ...ask, revision: 'stale-revision' }, true)).toEqual({
+      kind: 'stale',
+    });
+    expect(await control.open(projectId, { ...ask, assetId: 'missing-asset' }, true)).toEqual({
+      kind: 'missing',
+    });
+    expect(await control.open(projectId, { ...ask, assetId: 'missing-asset' })).toEqual(
+      unavailable,
+    );
     expect(await control.open(projectId, { ...ask, revision: 'stale-revision' })).toEqual(
       unavailable,
     );

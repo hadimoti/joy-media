@@ -44,20 +44,20 @@ async function downloadSha256(download: Download): Promise<{ bytes: number; sha2
 
 async function importFixture(page: Page, fileName: string, displayName: string): Promise<void> {
   await openPanel(page, 'Assets');
-  await page.getByRole('button', { name: 'Import media' }).first().click();
-  const drawer = page.getByRole('dialog', { name: 'Import media' });
   const mimeType = fileName.endsWith('.mp4')
     ? 'video/mp4'
     : fileName.endsWith('.wav')
       ? 'audio/wav'
       : 'image/png';
-  await drawer.locator('input[type="file"][aria-label="Media file"]').setInputFiles({
+  const [fileChooser] = await Promise.all([
+    page.waitForEvent('filechooser'),
+    page.getByRole('button', { name: 'Import media' }).first().click(),
+  ]);
+  await fileChooser.setFiles({
     name: displayName,
     mimeType,
     buffer: readFileSync(join(MEDIA_FIXTURE_DIR, fileName)),
   });
-  await expect(drawer.getByText(displayName, { exact: true })).toBeVisible();
-  await drawer.getByRole('button', { name: 'Confirm import' }).click();
   await expect(page.locator('.asset-card', { hasText: displayName }).first()).toBeVisible({
     timeout: 15_000,
   });
@@ -82,11 +82,23 @@ async function previewAsset(page: Page, displayName: string): Promise<void> {
   if (assetCategory(displayName).source === '^Images') {
     // A picture already shows on its card: it has no preview button and opens no large copy above the grid.
     await expect(card.getByRole('button', { name: `Preview ${displayName}` })).toHaveCount(0);
-    await card.click();
     await expect(page.getByRole('region', { name: `Preview: ${displayName}` })).toHaveCount(0);
     return;
   }
-  await card.getByRole('button', { name: `Preview ${displayName}` }).click();
+  if (assetCategory(displayName).source === '^Audio') {
+    const playButton = card.getByRole('button', { name: `Play ${displayName}` });
+    await expect(playButton).toBeVisible();
+    await playButton.click();
+    const stopOrPause = card.getByRole('button', {
+      name: new RegExp(`^(?:Pause|Cancel) ${displayName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`),
+    });
+    if (await stopOrPause.isVisible()) {
+      await stopOrPause.click();
+    }
+    return;
+  }
+  await card.click({ button: 'right' });
+  await page.getByRole('menuitem', { name: 'Preview', exact: true }).click();
   const preview = page.getByRole('region', { name: `Preview: ${displayName}` });
   await expect(preview).toBeVisible();
   await expect(preview.locator('img, video, audio')).toBeVisible();
@@ -264,7 +276,7 @@ test.describe('WP-32 real-project workflow acceptance', () => {
           await page
             .locator(`.timeline-clip[aria-label^="${clipNameWithoutExtension(names.audio)},"]`)
             .click();
-          await openPanel(page, 'Audio');
+          await page.locator('.panel-tab[aria-label="Audio"]').first().click();
           // The Review button appears only after a preset is chosen (T-D15): choose Voice Polish first.
           await page.locator('.audio-workflow-choice', { hasText: 'Voice Polish' }).click();
           await page.getByRole('button', { name: 'Review Voice Polish changes' }).click();
@@ -292,6 +304,9 @@ test.describe('WP-32 real-project workflow acceptance', () => {
       await runCheckpoint(checkpoints, 'export and verify MP4', async () => {
         if (!isPackagedDesktopOrigin) {
           await page.getByRole('button', { name: 'Export MP4' }).click();
+          const exportDialog = page.getByRole('dialog', { name: 'Export', exact: true });
+          await expect(exportDialog).toBeVisible();
+          await exportDialog.getByRole('button', { name: 'Export MP4', exact: true }).click();
           await expect(
             page.getByText(/Export failed: The project is not the confirmed saved revision/),
           ).toBeVisible();

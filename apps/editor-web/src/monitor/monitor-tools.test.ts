@@ -111,10 +111,10 @@ describe('Space key handlers', () => {
     vi.useRealTimers();
   });
 
-  function setup() {
+  function setup(permitsTarget?: (target: EventTarget | null) => boolean) {
     const gesture = createSpaceGesture();
     const onTap = vi.fn();
-    const handlers = createSpaceKeyHandlers(gesture, onTap);
+    const handlers = createSpaceKeyHandlers(gesture, onTap, permitsTarget);
     const down = (target: EventTarget, init: KeyboardEventInit = {}) => {
       const event = new KeyboardEvent('keydown', { key: ' ', cancelable: true, ...init });
       Object.defineProperty(event, 'target', { value: target });
@@ -138,6 +138,21 @@ describe('Space key handlers', () => {
     vi.advanceTimersByTime(100);
     up(document.body);
     expect(onTap).toHaveBeenCalledTimes(1);
+  });
+
+  it('uses the editor pointer handoff for both halves of a Space tap', () => {
+    const button = document.createElement('button');
+    let ownsSpace = true;
+    const { down, up, onTap } = setup((target) => ownsSpace && target === button);
+    expect(down(button).defaultPrevented).toBe(true);
+    expect(down(button, { repeat: true }).defaultPrevented).toBe(true);
+    expect(up(button).defaultPrevented).toBe(true);
+    expect(onTap).toHaveBeenCalledOnce();
+
+    ownsSpace = false;
+    expect(down(button).defaultPrevented).toBe(false);
+    expect(up(button).defaultPrevented).toBe(false);
+    expect(onTap).toHaveBeenCalledOnce();
   });
 
   it('a hold does not play', () => {

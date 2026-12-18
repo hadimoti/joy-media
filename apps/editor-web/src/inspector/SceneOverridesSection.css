@@ -1,0 +1,143 @@
+.joy-scene-overrides-accordion {
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  background: var(--joy-surface-elevated, #1c1c1e);
+  box-shadow: none;
+  margin-top: 8px;
+}
+
+.joy-scene-overrides-accordion.is-open {
+  border-color: rgba(255, 213, 104, 0.42);
+}
+
+.joy-scene-overrides-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 8px;
+  gap: 6px;
+}
+
+.joy-scene-overrides-trigger {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  border: none;
+  background: transparent;
+  color: var(--joy-text, #f2f2f2);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 2px 0;
+}
+
+.joy-scene-overrides-chevron {
+  display: inline-flex;
+  opacity: 0.7;
+  transition: transform 140ms ease;
+}
+
+.joy-scene-overrides-accordion.is-open .joy-scene-overrides-chevron {
+  transform: rotate(180deg);
+}
+
+.joy-scene-overrides-body {
+  padding: 8px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.joy-scene-overrides-empty {
+  margin: 0;
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.62);
+  line-height: 1.4;
+}
+
+.joy-scene-overrides-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.joy-scene-override-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.joy-scene-override-row.is-orphan {
+  border-color: rgba(255, 213, 104, 0.55);
+}
+
+.joy-scene-override-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.joy-scene-override-selector {
+  font-size: 12px;
+  color: #ffd568;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+}
+
+.joy-scene-override-orphan {
+  font-size: 12px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(255, 213, 104, 0.16);
+  color: #ffd568;
+}
+
+.joy-scene-override-remove {
+  border: none;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.65);
+  cursor: pointer;
+  font-size: 13px;
+  padding: 0 4px;
+}
+
+.joy-scene-override-fields {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.joy-scene-override-fields label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+/* Black-Box Law: strictly #000000 on inputs */
+.joy-scene-override-input,
+.joy-scene-override-text {
+  background: #000000;
+  color: #f2f2f2;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 5px;
+  padding: 3px 6px;
+  font-size: 12px;
+}
+
+.joy-scene-override-input {
+  width: 56px;
+}
+
+.joy-scene-override-text {
+  width: 100%;
+  box-sizing: border-box;
+}

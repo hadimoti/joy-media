@@ -7,6 +7,54 @@
  * head store provides durable replay. Desktop and CLI integration remain separate.
  */
 export const PACKAGE_NAME = '@joy-media/commands' as const;
+export {
+  prepareSavedSpeedCurve,
+  previewSavedSpeedCurve,
+  type SavedSpeedCurveMode,
+  type SavedSpeedCurvePreview,
+  type SavedSpeedCurvePreviewResult,
+  type SavedSpeedCurveRefusalCode,
+} from './saved-speed-curve.js';
+export {
+  applyRetimeCompanionReconciliation,
+  planRetimeCompanionReconciliation,
+  undoRetimeCompanionReconciliation,
+  type CompanionKeyframeTimeDomain,
+  type RetimeCompanionApplyResult,
+  type RetimeCompanionAudioFades,
+  type RetimeCompanionBundle,
+  type RetimeCompanionInverse,
+  type RetimeCompanionKeyframe,
+  type RetimeCompanionNestedOccurrence,
+  type RetimeCompanionObjectRange,
+  type RetimeCompanionPlanRefusal,
+  type RetimeCompanionPlanResult,
+  type RetimeCompanionPlanSuccess,
+  type RetimeCompanionRefusalCode,
+  type RetimeCompanionState,
+  type RetimeCompanionTranscriptLink,
+  type UnsupportedRetimeCompanion,
+} from './retime-companion-reconciliation.js';
+export { projectSlipClip } from './slip-clip-projection.js';
+export {
+  createLinkedRetimeExecutor,
+  createLinkedRetimePlanner,
+  type LinkedRetimeAuthority,
+  type LinkedRetimeCommitResult,
+  type LinkedRetimeCommitSuccess,
+  type LinkedRetimePlanResult,
+  type LinkedRetimePlanSuccess,
+  type LinkedRetimePlannedMember,
+  type LinkedRetimeRefusal,
+  type LinkedRetimeRefusalCode,
+  type LinkedRetimeReplayResult,
+  type LinkedRetimeReplaySuccess,
+  type LinkedRetimeRequest,
+  type LinkedRetimeScope,
+  type LinkedRetimeUndoReceipt,
+  type TrustedLinkedRetimeGroup,
+  type TrustedLinkedRetimeMember,
+} from './linked-retime-plan.js';
 
 export type {
   SpikeCommand,
@@ -14,6 +62,7 @@ export type {
   CommandEnvelope,
   ApplyResult,
   TrackTarget,
+  TrimSourceAuthority,
   InsertClipPayload,
   RemoveClipPayload,
   MoveClipPayload,
@@ -32,6 +81,8 @@ export type {
   FreezeFramePayload,
   ToggleClipReversePayload,
   SetTimeRemapPayload,
+  RetimeClipPayload,
+  SlipClipPayload,
   CreateCompoundPayload,
   RestoreCompoundPayload,
   RestoreTrackClipsPayload,
@@ -55,7 +106,52 @@ export type {
   TransactionRecord,
   TransactionResult,
 } from './history.js';
-export { applyRecordedTransaction, applyTransaction, ProjectHistory } from './history.js';
+export {
+  applyRecordedTransaction,
+  applyTransaction,
+  assertAuthoredTimingCompanionSupport,
+  ProjectHistory,
+} from './history.js';
+export {
+  clampMediaTrimBoundary,
+  clampPairedMediaTrimBoundary,
+  evaluateTransitionHandleBounds,
+  findSavedMediaOverrun,
+  fitsUnknownRateWindow,
+  hasUnknownTimedMediaDuration,
+  type TransitionHandleEvaluation,
+  type TrimMediaAssets,
+} from './media-trim.js';
+export {
+  qualifyRetimeAuthoringLifecycle,
+  type RetimeAuthoringRouteKind,
+  type RetimeLifecycleQualificationReport,
+  type RetimeRouteLifecycleOutcome,
+  type RetimeRouteSubmission,
+} from './retime-lifecycle-qualification.js';
+export {
+  evaluateSpeedCurveDowngrade,
+  roundTripSpeedCurveBundle,
+  verifySpeedCurveHistoricalRestore,
+  type HistoricalRestoreVerification,
+  type SpeedCurveDowngradeDecision,
+  type SpeedCurveRoundTripResult,
+} from './speed-curve-persistence.js';
+export {
+  assessAuthoredCurveCoherence,
+  planCurveAssetReplacement,
+  planCurveDirectionChange,
+  planCurveRateChange,
+  type AuthoredCurveCoherenceAssessment,
+  type AuthoredCurveCoherenceStatus,
+  type AuthoredCurveLifecyclePlan,
+  type CurveClipTarget,
+} from './speed-curve-lifecycle.js';
+export {
+  classicCaptionBinding,
+  recordString,
+  savedTrimSourceAuthority,
+} from './saved-trim-source-authority.js';
 
 export type { AudioState, AudioCommand, AudioApplyResult } from './audio-commands.js';
 export { applyAudioCommand, AudioCommandError } from './audio-commands.js';

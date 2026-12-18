@@ -20,6 +20,61 @@ import {
 } from './timeline-clip-interaction.js';
 import { audioStateFromProject, prepareTimelinePresentation } from './timeline-presentation.js';
 import { readClipObjectMap } from './sticker-bindings.js';
+import { staticTrimCommands } from './timeline-static-trim.js';
+import { trimSourceAuthority } from './timeline-trim-authority.js';
+
+function classicCaptionPlacement() {
+  const source = {
+    ...INITIAL_EDITOR_PROJECT,
+    captionDocuments: {
+      captions: {
+        id: 'captions',
+        language: 'en-US',
+        direction: 'auto' as const,
+        speakers: [],
+        words: {
+          word: { id: 'word', text: 'hello', startUs: 500_000, endUs: 1_000_000 },
+        },
+        segments: [{ id: 'segment', startUs: 500_000, endUs: 1_000_000, wordIds: ['word'] }],
+      },
+    },
+    compositions: {
+      ...INITIAL_EDITOR_PROJECT.compositions,
+      root: {
+        ...INITIAL_EDITOR_PROJECT.compositions.root!,
+        tracks: [
+          {
+            id: 'caption-track-move',
+            kind: 'caption' as const,
+            name: 'CC',
+            order: 10,
+            enabled: true,
+            locked: false,
+            clips: [
+              {
+                id: 'caption-move',
+                kind: 'caption' as const,
+                startUs: 2_000_000,
+                durationUs: 2_000_000,
+                captionDocumentId: 'captions',
+              },
+            ],
+          },
+        ],
+      },
+    },
+  };
+  return addClassicCaptionTimelinePlacement({
+    timeline: buildReferenceSpikeProject(),
+    project: source,
+    clipId: 'caption-move',
+    documentId: 'captions',
+    controllerId: 'caption-controller-move',
+    trackId: 'classic-captions',
+    startUs: 2_000_000,
+    durationUs: 2_000_000,
+  });
+}
 
 function projectWithIntroPlacement() {
   return {
@@ -625,58 +680,169 @@ describe('shared timeline presentation preparation', () => {
     expect(readClipObjectMap(splitDerived.project)['intro-right-right']).toBe('intro-title');
   });
 
-  it('moves the matching v1 caption clip with its Desktop Classic CC placement', () => {
-    const source = {
-      ...INITIAL_EDITOR_PROJECT,
-      captionDocuments: {
-        captions: {
-          id: 'captions',
-          language: 'en-US',
-          direction: 'auto' as const,
-          speakers: [],
-          words: {
-            word: { id: 'word', text: 'hello', startUs: 500_000, endUs: 1_000_000 },
-          },
-          segments: [{ id: 'segment', startUs: 500_000, endUs: 1_000_000, wordIds: ['word'] }],
+  it.each([
+    { edge: 'start', requestedUs: 3_000_000, startUs: 3_000_000, durationUs: 1_000_000 },
+    { edge: 'start', requestedUs: 1_000_000, startUs: 1_000_000, durationUs: 3_000_000 },
+    { edge: 'end', requestedUs: 5_000_000, startUs: 2_000_000, durationUs: 3_000_000 },
+  ] as const)(
+    'keeps paired Classic caption placements in sync when trimming $edge to $requestedUs',
+    ({ edge, requestedUs, startUs, durationUs }) => {
+      const placement = classicCaptionPlacement();
+      const storage = new Map<string, string>();
+      const session = new EditorSession(
+        {
+          getItem: (key) => storage.get(key) ?? null,
+          setItem: (key, value) => void storage.set(key, value),
+          removeItem: (key) => void storage.delete(key),
         },
-      },
-      compositions: {
-        ...INITIAL_EDITOR_PROJECT.compositions,
-        root: {
-          ...INITIAL_EDITOR_PROJECT.compositions.root!,
-          tracks: [
-            ...INITIAL_EDITOR_PROJECT.compositions.root!.tracks,
-            {
-              id: 'caption-track-move',
-              kind: 'caption' as const,
-              name: 'CC',
-              order: 10,
-              enabled: true,
-              locked: false,
-              clips: [
-                {
-                  id: 'caption-move',
-                  kind: 'caption' as const,
-                  startUs: 2_000_000,
-                  durationUs: 2_000_000,
-                  captionDocumentId: 'captions',
-                },
-              ],
-            },
-          ],
-        },
+        placement.timeline,
+        placement.project,
+      );
+      const beforeTimeline = session.timelineProject;
+      const beforeProject = session.visualProject;
+      const tx = {
+        label: 'Trim captions',
+        commands: staticTrimCommands('root', placement.track.id, placement.clip, edge, requestedUs),
+      };
+      const prepared = prepareTimelinePresentation(
+        beforeProject,
+        audioStateFromProject(beforeProject),
+        beforeTimeline,
+        tx,
+      );
+      session.dispatchCompound(tx.label, { timeline: tx, document: prepared.project });
+      const afterTimeline = session.timelineProject;
+      const afterProject = session.visualProject;
+      expect(
+        afterTimeline.compositions.root!.tracks.find((track) => track.id === placement.track.id)!
+          .clips[0],
+      ).toEqual({
+        ...placement.clip,
+        startUs,
+        durationUs,
+      });
+      const caption = afterProject.compositions.root!.tracks.find(
+        (track) => track.id === 'caption-track-move',
+      )!.clips[0];
+      expect(caption).toMatchObject({
+        kind: 'caption',
+        startUs,
+        durationUs,
+        captionDocumentId: 'captions',
+      });
+      expect(
+        afterProject.universalTimeline!.items.find((item) => item.id === placement.clip.id),
+      ).toMatchObject({
+        startUs,
+        durationUs,
+        trackId: placement.track.id,
+        source: { kind: 'caption', id: 'captions' },
+      });
+      expect(afterProject.captionDocuments).toEqual(beforeProject.captionDocuments);
+      expect(
+        captionCuesAt(
+          afterProject.compositions.root!,
+          afterProject.captionDocuments,
+          startUs + 750_000,
+        ),
+      ).toHaveLength(1);
+      expect(
+        captionCuesAt(
+          afterProject.compositions.root!,
+          afterProject.captionDocuments,
+          startUs + durationUs,
+        ),
+      ).toEqual([]);
+      session.undo();
+      expect(session.timelineProject).toEqual(beforeTimeline);
+      expect(session.visualProject).toEqual(beforeProject);
+      session.redo();
+      expect(session.timelineProject).toEqual(afterTimeline);
+      expect(session.visualProject).toEqual(afterProject);
+    },
+  );
+
+  it('requires a verified caption binding and an untimed controller asset', () => {
+    const { clip, project, track } = classicCaptionPlacement();
+    const target = { compositionId: 'root', trackId: track.id, clipId: clip.id };
+    const asset = project.assets[clip.assetId]!;
+    expect(trimSourceAuthority(project)(target, clip)).toBe('authored');
+    expect(trimSourceAuthority({ ...project, captionDocuments: {} })(target, clip)).toBe(
+      'unverified',
+    );
+    expect(trimSourceAuthority(project)({ ...target, trackId: 'wrong' }, clip)).toBe('unverified');
+    expect(trimSourceAuthority(project, new Set([clip.assetId]))(target, clip)).toBe('unverified');
+    for (const change of [
+      { kind: 'video' as const },
+      { descriptor: { mimeType: 'video/mp4', durationUs: 3_000_000 } },
+      { id: 'different' },
+    ]) {
+      expect(
+        trimSourceAuthority({ ...project, assets: { [clip.assetId]: { ...asset, ...change } } })(
+          target,
+          clip,
+        ),
+      ).toBe('unverified');
+    }
+  });
+
+  it('keeps a legacy caption with separate Spike and V1 row IDs aligned across a left trim', () => {
+    const { timeline, visual: project } = buildTimelineElementsShowcase();
+    const track = timeline.compositions.root!.tracks.find((row) =>
+      row.clips.some((clip) => clip.id === 'showcase-caption'),
+    )!;
+    const clip = track.clips.find((candidate) => candidate.id === 'showcase-caption')!;
+    if (clip.kind !== 'video') throw new Error('Expected Classic caption clip');
+    const tx = {
+      label: 'Trim captions',
+      commands: staticTrimCommands('root', track.id, clip, 'start', 1_000_000),
+    };
+    const next = prepareTimelinePresentation(
+      project,
+      audioStateFromProject(project),
+      timeline,
+      tx,
+    ).project;
+    const expected = { startUs: 1_000_000, durationUs: clip.durationUs - 1_000_000 };
+    expect(
+      next.compositions.root!.tracks.find((row) => row.kind === 'caption')!.clips[0],
+    ).toMatchObject(expected);
+    expect(next.universalTimeline!.items.find((item) => item.id === clip.id)).toMatchObject(
+      expected,
+    );
+  });
+
+  it('refuses a source-shifting Classic caption head trim and an unverified tail trim', () => {
+    const { timeline, project, track, clip } = classicCaptionPlacement();
+    const audio = audioStateFromProject(project);
+    const identity = { compositionId: 'root', trackId: track.id, clipId: clip.id };
+    expect(() =>
+      prepareTimelinePresentation(project, audio, timeline, {
+        label: 'Shift source',
+        commands: [
+          { type: 'timeline.trimClipStart', payload: { ...identity, newStartUs: 3_000_000 } },
+        ],
+      }),
+    ).toThrow(/source-preserving placement/);
+    const stale = {
+      ...project,
+      universalTimeline: {
+        ...project.universalTimeline!,
+        items: project.universalTimeline!.items.map((item) =>
+          item.id !== clip.id ? item : { ...item, durationUs: item.durationUs + 1 },
+        ),
       },
     };
-    const placement = addClassicCaptionTimelinePlacement({
-      timeline: buildReferenceSpikeProject(),
-      project: source,
-      clipId: 'caption-move',
-      documentId: 'captions',
-      controllerId: 'caption-controller-move',
-      trackId: 'classic-captions',
-      startUs: 2_000_000,
-      durationUs: 2_000_000,
-    });
+    expect(() =>
+      prepareTimelinePresentation(stale, audio, timeline, {
+        label: 'Stale tail trim',
+        commands: [{ type: 'timeline.trimClipEnd', payload: { ...identity, newEndUs: 5_000_000 } }],
+      }),
+    ).toThrow(/does not match its saved caption placement/);
+  });
+
+  it('moves the matching v1 caption clip with its Desktop Classic CC placement', () => {
+    const placement = classicCaptionPlacement();
     const trackId = 'classic-captions';
     const move = {
       label: 'Move captions',

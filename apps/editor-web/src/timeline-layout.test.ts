@@ -16,15 +16,15 @@ import {
 } from './timeline-layout.js';
 
 describe('timeline layout helpers', () => {
-  it('keeps pixel measurements and CSS offsets on the exact 168px gutter', () => {
-    expect(TIMELINE_TRACK_GUTTER_WIDTH_PX).toBe(168);
+  it('keeps pixel measurements and CSS offsets on the exact 192px gutter', () => {
+    expect(TIMELINE_TRACK_GUTTER_WIDTH_PX).toBe(192);
     expect(TIMELINE_END_PADDING_PX).toBe(24);
-    expect(timelineContentWidthPx(1262.6)).toBeCloseTo(1094.6);
+    expect(timelineContentWidthPx(1262.6)).toBeCloseTo(1070.6);
     expect(timelineMinWidthStyle(320)).toBe('calc(var(--timeline-track-gutter-width) + 320px)');
     expect(timelineOriginStyle(42)).toBe('calc(var(--timeline-track-gutter-width) + 42px)');
   });
 
-  it('measures with a resized gutter and keeps it inside 120 px and 420 px or 40 percent', () => {
+  it('measures with a resized gutter and keeps it inside 176 px and 420 px or 40 percent', () => {
     expect(timelineContentWidthPx(1_000, 240)).toBe(760);
     expect(timelineContentWidthPx(100, 240)).toBe(0);
     expect(clampTimelineTrackGutterWidthPx(90)).toBe(TIMELINE_TRACK_GUTTER_MIN_PX);
@@ -47,7 +47,7 @@ describe('timeline layout helpers', () => {
         gutterWidthPx: 260,
       }),
     ).toBe(1_458);
-    // The same playhead is already visible past the default 168 px gutter.
+    // The same playhead is already visible past the default gutter.
     expect(
       timelineFollowScrollLeft({
         scrollLeft: 1_500,
@@ -58,11 +58,11 @@ describe('timeline layout helpers', () => {
     ).toBe(1_500);
   });
 
-  it('keeps audio rows tall enough for their header content', () => {
-    expect(TIMELINE_AUDIO_TRACK_MIN_HEIGHT_PX).toBe(56);
-    expect(timelineTrackRowHeightPx({ family: 'audio', heightPx: 44 })).toBe(56);
+  it('keeps every visual and audio track row at the uniform minimum height', () => {
+    expect(TIMELINE_AUDIO_TRACK_MIN_HEIGHT_PX).toBe(62);
+    expect(timelineTrackRowHeightPx({ family: 'audio', heightPx: 44 })).toBe(62);
     expect(timelineTrackRowHeightPx({ family: 'audio', heightPx: 80 })).toBe(80);
-    expect(timelineTrackRowHeightPx({ family: 'visual', heightPx: 44 })).toBe(44);
+    expect(timelineTrackRowHeightPx({ family: 'visual', heightPx: 44 })).toBe(62);
   });
 
   it('fits the authored content end when a clip exceeds the seeded composition duration', () => {
@@ -88,7 +88,7 @@ describe('timeline layout helpers', () => {
         scrollWidth: 3_000,
         playheadContentX: 1_200,
       }),
-    ).toBe(720);
+    ).toBe(696);
     expect(
       timelineFollowScrollLeft({
         scrollLeft: 1_500,

@@ -1,5 +1,10 @@
 import { expect, test, type Page } from '@playwright/test';
-import { authenticate, openPanel, openReferenceWorkspace } from './wp29-r5-harness.js';
+import {
+  authenticate,
+  openJoyCodeCapability,
+  openPanel,
+  openReferenceWorkspace,
+} from './wp29-r5-harness.js';
 import { configureJoyAgent, installFakeOpenAIProvider } from './fixtures/fake-openai-provider.js';
 import { installJoyProviderHost } from './support/provider-profile-handlers.js';
 import {
@@ -95,7 +100,7 @@ test.describe('JOY Live Director runtime boundary', () => {
     await requestPreview(page, 'Apply the repaired caption style.');
     expect(await page.locator('.timeline-clip').count()).toBe(canonicalClipCount);
     await page.getByRole('button', { name: /Approve & apply/ }).click();
-    const undo = page.getByRole('button', { name: 'Undo', exact: true });
+    const undo = page.locator('.app-header').getByRole('button', { name: 'Undo', exact: true });
     await expect(undo).toBeEnabled();
     await undo.click();
     await expect(page.locator('[data-agent-preview="true"]')).toHaveCount(0);
@@ -186,7 +191,7 @@ test.describe('JOY Live Director runtime boundary', () => {
       { timeout: 20_000 },
     );
     await expect(page.getByText(/No edits were applied\./)).toBeVisible();
-    await page.getByRole('button', { name: 'Creative Brief', exact: true }).click();
+    await openJoyCodeCapability(page, 'Creative Brief');
     await expect(composer).toBeHidden();
     await page.locator('.app-menu-trigger').filter({ hasText: 'Joy Code' }).click();
     await page.getByRole('menuitem', { name: /^View error ·/ }).click();
@@ -212,6 +217,10 @@ test.describe('JOY Live Director runtime boundary', () => {
     await page.locator('.app-menu-trigger').filter({ hasText: 'Joy Code' }).click();
     await page.getByRole('menuitem', { name: 'Joy Code Settings…', exact: true }).click();
     const settings = page.getByRole('dialog', { name: 'Joy Code Settings' });
+    const connectionToggle = settings.getByRole('button', { name: /Connection and sign-in/i });
+    if ((await connectionToggle.getAttribute('aria-expanded')) !== 'true') {
+      await connectionToggle.click();
+    }
     await settings.getByRole('button', { name: 'Clear connection', exact: true }).click();
 
     const composerPanel = page.getByRole('region', { name: 'Joy Code composer' });

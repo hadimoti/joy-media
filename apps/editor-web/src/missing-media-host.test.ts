@@ -1,6 +1,14 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ProjectMediaResolver } from './project-media-resolver.js';
-import type { AssetRecordV1, JoyProjectV1, SpikeProject } from '@joy-media/project-schema';
+import {
+  createEmptyEditorProject,
+  createSpeedCurvePlacement,
+  resolveSpeedCurveEdit,
+  type AssetRecordV1,
+  type JoyProjectV1,
+  type SpikeProject,
+} from '@joy-media/project-schema';
+import { EditorSession } from './editor-session.js';
 import { applyTransaction, type CommandTransaction } from '@joy-media/commands';
 import {
   emptySpikeProject,
@@ -11,11 +19,29 @@ import {
 } from '@joy-media/test-fixtures';
 import { createMissingMediaHost, type MissingMediaSession } from './missing-media-host.js';
 import { missingExportClips } from './export-missing-media.js';
+import { describeMedia } from './media-import.js';
 import type { RelinkCache } from './media-relink.js';
 import type { OriginalAssetDescriptor } from './opfs-original-asset-cache.js';
 
 const encode = (text: string): Uint8Array<ArrayBuffer> =>
   new Uint8Array(new TextEncoder().encode(text));
+
+vi.mock('./media-import.js', () => ({ describeMedia: vi.fn() }));
+
+beforeEach(() => {
+  vi.mocked(describeMedia).mockImplementation(async (_file, _kind, mimeType) => ({
+    mimeType,
+    durationUs: 8 * SECOND_US,
+  }));
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+const replacementFile = (bytes = encode('a different file'), mimeType = 'video/mp4'): File =>
+  new File([bytes], 'replacement', { type: mimeType });
 
 async function sha256(bytes: Uint8Array<ArrayBuffer>): Promise<string> {
   const digest = await crypto.subtle.digest('SHA-256', await new Blob([bytes]).arrayBuffer());
@@ -491,6 +517,131 @@ describe('missing media host', () => {
     expect(cache.stored.size).toBe(0);
   });
 
+  it.each(['browser cache', 'saved folder'] as const)(
+    'refuses a fitting replacement for a live authored speed source before writing to %s',
+    async (storageRoute) => {
+      const originalBytes = encode('authored speed original');
+      const original = {
+        ...(await recordFor('curve-source', originalBytes)),
+        descriptor: { mimeType: 'video/mp4', durationUs: 5 * SECOND_US },
+      };
+      const initial = createEmptyEditorProject({
+        projectId: 'native-project-id',
+        title: 'Speed source review',
+        now: '2026-12-01T00:00:00Z',
+        width: 320,
+        height: 180,
+        fps: 30,
+      });
+      const placement = createSpeedCurvePlacement(
+        {
+          version: 1,
+          preservePitch: false,
+          points: [
+            { at: 0, speed: 1, easing: 'hold' },
+            { at: 1, speed: 1, easing: 'hold' },
+          ],
+        },
+        { startUs: 0, endUs: SECOND_US, mediaDurationUs: 5 * SECOND_US, direction: 'forward' },
+        SECOND_US,
+      );
+      const sourceFrameRate = { num: 30, den: 1 };
+      const compiled = resolveSpeedCurveEdit(placement, { sourceFrameRate });
+      if (!compiled.ok) throw new Error(compiled.reason);
+      const clip = makeVideoClip('authored-clip', 0, SECOND_US, {
+        assetId: original.id,
+        sourceInUs: compiled.remap.keyframes[0]!.sourceTimeUs,
+        timeRemap: compiled.remap,
+        speedCurve: {
+          version: 1,
+          placement: compiled.placement,
+          effectiveSpeedScale: compiled.effectiveSpeedScale,
+          pitchMode: 'follow-rate',
+          assetId: original.id,
+          kind: 'video',
+          sha256: original.sha256!,
+          bytes: original.bytes!,
+          sourceFrameRate,
+        },
+      });
+      const timeline = withClips(initial.timeline, 'track-0', [clip]);
+      const values = new Map<string, string>();
+      const storage = {
+        getItem: (key: string) => values.get(key) ?? null,
+        setItem: vi.fn((key: string, value: string) => void values.set(key, value)),
+      };
+      const session = new EditorSession(storage, timeline, {
+        ...initial.visual,
+        assets: { [original.id]: original },
+      });
+      const cache = memoryCache([]);
+      const put = vi.spyOn(cache, 'put');
+      const preview = 'desktop.media.project.folder.preview';
+      const restore = 'desktop.media.project.folder.restore-original';
+      const replace = 'desktop.media.project.folder.import-replacement';
+      const invoke = vi.fn(async (channel: string, payload: Record<string, unknown>) => {
+        if (channel === restore) return { kind: 'restored', revision: 'revision-1' };
+        if (channel === replace)
+          return {
+            kind: 'imported',
+            revision: 'revision-1',
+            replacementId: payload.replacementId,
+            sha256: payload.sha256,
+            bytes: payload.bytes,
+          };
+        return {
+          kind: 'missing',
+          revision: 'revision-1',
+          sha256: original.sha256,
+          bytes: original.bytes,
+          mimeType: 'video/mp4',
+        };
+      });
+      if (storageRoute === 'saved folder')
+        vi.stubGlobal('window', {
+          location: { origin: 'joy-media-app://renderer' },
+          joyDesktop: { channels: [preview, restore, replace], invoke },
+        });
+      const host = createMissingMediaHost(session, async () => cache);
+      const [entry] = await host.list();
+      expect(entry).toBeDefined();
+      if (storageRoute === 'saved folder')
+        expect(entry!.folderExactRestoreRevision).toBe('revision-1');
+
+      const before = {
+        revision: session.projectRevisionId,
+        visual: session.visualProject,
+        timeline: session.timelineProject,
+        history: session.historyEntries,
+        journal: [...values],
+      };
+      storage.setItem.mockClear();
+      vi.mocked(describeMedia).mockClear();
+      const different = replacementFile();
+      const readDifferent = vi.spyOn(different, 'arrayBuffer');
+      expect(await host.useDifferentFile(entry!, different)).toEqual({
+        ok: false,
+        reason: 'authored-speed-source',
+      });
+      expect(vi.mocked(describeMedia)).not.toHaveBeenCalled();
+      expect(readDifferent).not.toHaveBeenCalled();
+      expect(put).not.toHaveBeenCalled();
+      expect(invoke.mock.calls.some(([channel]) => channel === replace)).toBe(false);
+
+      if (storageRoute === 'saved folder') {
+        expect(await host.relink(entry!, replacementFile(originalBytes))).toEqual({ ok: true });
+        expect(invoke.mock.calls.some(([channel]) => channel === restore)).toBe(true);
+      }
+      expect(session.projectRevisionId).toBe(before.revision);
+      expect(session.visualProject).toBe(before.visual);
+      expect(session.timelineProject).toBe(before.timeline);
+      expect(session.historyEntries).toEqual(before.history);
+      expect([...values]).toEqual(before.journal);
+      expect(storage.setItem).not.toHaveBeenCalled();
+      expect(cache.stored.size).toBe(0);
+    },
+  );
+
   it('use-different-file adds a replacement asset, repoints the clips, and keeps the original intact', async () => {
     const originalBytes = encode('original clip');
     const original = await recordFor('asset-1', originalBytes);
@@ -503,7 +654,7 @@ describe('missing media host', () => {
     const host = createMissingMediaHost(session, async () => cache);
     const [entry] = await host.list();
     const replacement = encode('a different file');
-    const outcome = await host.useDifferentFile(entry!, new Blob([replacement]));
+    const outcome = await host.useDifferentFile(entry!, replacementFile(replacement));
     expect(outcome).toMatchObject({ ok: true, clipCount: 2 });
     const replacementId = (outcome as { replacementId: string }).replacementId;
 
@@ -515,12 +666,82 @@ describe('missing media host', () => {
     expect(session.state.visual.assets[replacementId]).toMatchObject({
       sha256: await sha256(replacement),
       bytes: replacement.byteLength,
+      descriptor: { mimeType: 'video/mp4', durationUs: 8 * SECOND_US },
     });
     expect(session.state.visual.assets['asset-1']).toEqual(original);
     expect(cache.stored.has(replacementId)).toBe(true);
     expect(cache.stored.has('asset-1')).toBe(false);
     // Nothing references the original now, so it leaves the missing list.
     expect(await host.list()).toEqual([]);
+  });
+
+  it('rejects short or unprobed different media before a browser cache write or dispatch', async () => {
+    const original = {
+      ...(await recordFor('asset-1', encode('original clip'))),
+      descriptor: { mimeType: 'video/mp4', durationUs: 5 * SECOND_US },
+    };
+    const timeline = withClips(emptySpikeProject({ trackCount: 1 }), 'track-0', [
+      makeVideoClip('clip-1', 0, SECOND_US, {
+        assetId: 'asset-1',
+        sourceInUs: SECOND_US,
+        playbackRate: 0.5,
+      }),
+    ]);
+    const cache = memoryCache([]);
+    const put = vi.spyOn(cache, 'put');
+    const session = fakeSession(timeline, { 'asset-1': original });
+    const host = createMissingMediaHost(session, async () => cache);
+    const [entry] = await host.list();
+
+    // Last sampled source microsecond is 1,500,000, so a duration of 1,500,000 is short.
+    vi.mocked(describeMedia).mockResolvedValueOnce({
+      mimeType: 'video/mp4',
+      durationUs: 1_500_000,
+    });
+    expect(await host.useDifferentFile(entry!, replacementFile())).toEqual({
+      ok: false,
+      reason: 'source-boundary',
+    });
+    expect(
+      await host.useDifferentFile(entry!, new Blob(['unprobed'], { type: 'video/mp4' })),
+    ).toEqual({
+      ok: false,
+      reason: 'source-boundary',
+    });
+    expect(put).not.toHaveBeenCalled();
+    expect(session.state.dispatches).toEqual([]);
+
+    vi.mocked(describeMedia).mockResolvedValueOnce({
+      mimeType: 'video/mp4',
+      durationUs: 1_500_001,
+    });
+    expect(await host.useDifferentFile(entry!, replacementFile())).toMatchObject({ ok: true });
+    expect(put).toHaveBeenCalledOnce();
+  });
+
+  it('removes a browser copy if a same-id source window grows during the write', async () => {
+    const original = await recordFor('asset-1', encode('original clip'));
+    const clip = makeVideoClip('clip-1', 0, SECOND_US, { assetId: 'asset-1', sourceInUs: 0 });
+    const timeline = withClips(emptySpikeProject({ trackCount: 1 }), 'track-0', [clip]);
+    const session = fakeSession(timeline, { 'asset-1': original });
+    const cache = memoryCache([]);
+    const put = cache.put.bind(cache);
+    cache.put = async (descriptor, file) => {
+      await put(descriptor, file);
+      session.state.timeline = withClips(timeline, 'track-0', [
+        { ...clip, sourceInUs: 8 * SECOND_US },
+      ]);
+    };
+    const host = createMissingMediaHost(session, async () => cache);
+    const [entry] = await host.list();
+
+    expect(await host.useDifferentFile(entry!, replacementFile())).toEqual({
+      ok: false,
+      reason: 'stale',
+    });
+    expect(cache.removed).toHaveLength(1);
+    expect(cache.stored.size).toBe(0);
+    expect(session.state.dispatches).toEqual([]);
   });
 
   it('use-different-file replaces a missing configured audio source', async () => {
@@ -557,7 +778,10 @@ describe('missing media host', () => {
     const [missingAudio] = await host.list();
     expect(missingAudio?.assetId).toBe('asset-audio');
 
-    const outcome = await host.useDifferentFile(missingAudio!, new Blob([encode('new voiceover')]));
+    const outcome = await host.useDifferentFile(
+      missingAudio!,
+      replacementFile(encode('new voiceover'), 'audio/wav'),
+    );
     expect(outcome).toMatchObject({ ok: true, clipCount: 1 });
     const replacementId = (outcome as { replacementId: string }).replacementId;
     expect(session.state.visual.audio?.clips['clip-1']?.sourceAssetId).toBe(replacementId);
@@ -581,9 +805,10 @@ describe('missing media host', () => {
     const host = createMissingMediaHost(session, async () => cache);
     const [entry] = await host.list();
 
-    await expect(
-      host.useDifferentFile(entry!, new Blob([encode('a different file')])),
-    ).resolves.toEqual({ ok: false, reason: 'write-failed' });
+    await expect(host.useDifferentFile(entry!, replacementFile())).resolves.toEqual({
+      ok: false,
+      reason: 'write-failed',
+    });
 
     expect(partialIds).toHaveLength(1);
     expect(cache.removed).toEqual(partialIds);
@@ -609,9 +834,10 @@ describe('missing media host', () => {
     const host = createMissingMediaHost(session, async () => cache);
     const [entry] = await host.list();
 
-    await expect(
-      host.useDifferentFile(entry!, new Blob([encode('a different file')])),
-    ).resolves.toEqual({ ok: false, reason: 'write-failed' });
+    await expect(host.useDifferentFile(entry!, replacementFile())).resolves.toEqual({
+      ok: false,
+      reason: 'write-failed',
+    });
     expect(cache.removed).toHaveLength(1);
   });
 
@@ -625,7 +851,7 @@ describe('missing media host', () => {
       const session = fakeSession(timeline, { 'asset-1': original });
       const host = createMissingMediaHost(session, async () => cache);
       const [entry] = await host.list();
-      const outcome = await host.useDifferentFile(entry!, new Blob([encode('a different file')]));
+      const outcome = await host.useDifferentFile(entry!, replacementFile());
       const replacementId = (outcome as { replacementId: string }).replacementId;
       return { cache, session, host, replacementId };
     }
@@ -684,7 +910,7 @@ describe('missing media host', () => {
         listedDuringWrite = host.list();
         await listedDuringWrite;
       };
-      await host.useDifferentFile(entry!, new Blob([encode('a different file')]));
+      await host.useDifferentFile(entry!, replacementFile());
       expect(cache.removed).toEqual([]);
     });
 
@@ -698,9 +924,9 @@ describe('missing media host', () => {
       const host = createMissingMediaHost(session, async () => cache);
       const [entry] = await host.list();
       session.failNextDispatch();
-      await expect(
-        host.useDifferentFile(entry!, new Blob([encode('a different file')])),
-      ).rejects.toThrow('persistence failed');
+      await expect(host.useDifferentFile(entry!, replacementFile())).rejects.toThrow(
+        'persistence failed',
+      );
       expect(cache.stored.size).toBe(0);
       expect(session.state.visual.assets['asset-1']).toEqual(original);
     });

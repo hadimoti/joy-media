@@ -21,7 +21,12 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { emptySpikeProject, makeVideoClip, SECOND_US } from '@joy-media/test-fixtures';
 import type { AudioState, CommandTransaction } from '@joy-media/commands';
-import type { Composition, SpikeProject } from '@joy-media/project-schema';
+import {
+  createSpeedCurvePlacement,
+  resolveSpeedCurveEdit,
+  type Composition,
+  type SpikeProject,
+} from '@joy-media/project-schema';
 import { AssetLibraryPanel } from './AssetLibraryPanel.js';
 import type { DroppedImportProgressState } from './DroppedImportProgress.js';
 import type { OpfsDirectoryHandle } from './opfs-asset-cache.js';
@@ -60,7 +65,6 @@ import {
   type PendingImportCleanupRegistry,
 } from './owned-library-import.js';
 import type { RelinkCache } from './media-relink.js';
-import type { PopupControl } from './popup-manager.js';
 import { ProjectOperationLedger } from './project-operation-ledger.js';
 import {
   applyTimelineMediaPlacement,
@@ -607,21 +611,25 @@ function installFolderProjectDesktopBridge(
 
 function createProductionPlacementSetup(options?: {
   readonly timeline?: SpikeProject;
+  readonly projectId?: string;
   readonly folderBound?: boolean;
   readonly originalAssetCache?: Promise<OpfsOriginalAssetCache>;
+  readonly assets?: typeof INITIAL_EDITOR_PROJECT.assets;
   readonly hostOverrides?: Partial<LibraryFolderPlacementHost>;
 }) {
+  const projectId = options?.projectId ?? 'project-folder-1';
   const timeline =
     options?.timeline ?? emptySpikeProject({ trackCount: 1, durationUs: 60 * SECOND_US });
   const session = new EditorSession(storage, timeline, {
     ...INITIAL_EDITOR_PROJECT,
-    assets: {},
+    ...(options?.projectId === undefined ? {} : { id: projectId }),
+    assets: options?.assets ?? {},
     visualObjects: {},
   });
   const audioStateRef: { current: AudioState } = {
     current: audioStateFromProject(session.visualProject),
   };
-  const operationLedger = new ProjectOperationLedger(storage, 'project-folder-1');
+  const operationLedger = new ProjectOperationLedger(storage, projectId);
   const persistFolderPublication = createFolderPublicationPersister({
     operationLedger,
     getRevision: () => session.historyCursorSequence,
@@ -683,9 +691,9 @@ function createProductionPlacementSetup(options?: {
     getDesktopBridge: () => (window as unknown as { joyDesktop?: unknown }).joyDesktop,
     isOwnerCurrent: () => true,
     isFolderBound: () => folderBound,
-    getProjectId: () => 'project-folder-1',
+    getProjectId: () => projectId,
     getControlPlaneProject: () => ({
-      controlPlaneProjectId: 'project-folder-1',
+      controlPlaneProjectId: projectId,
       title: 'Folder Project',
     }),
     getClient: () => controlPlaneClient,
@@ -743,7 +751,7 @@ function createProductionPlacementSetup(options?: {
         kind: 'resolved',
         asset: {
           id: existing.id,
-          projectId: 'project-folder-1',
+          projectId,
           kind: existing.kind,
           displayName: existing.displayName,
           sha256: existing.sha256 ?? '',
@@ -774,7 +782,7 @@ function createProductionPlacementSetup(options?: {
         });
         return { kind: 'aborted' };
       }
-      const disposition = await inspectFolderMediaImport('project-folder-1').catch(() => ({
+      const disposition = await inspectFolderMediaImport(projectId).catch(() => ({
         kind: 'unavailable' as const,
       }));
       if (!fence.isCurrent()) return { kind: 'aborted' };
@@ -803,6 +811,7 @@ function createProductionPlacementSetup(options?: {
   };
 
   return {
+    projectId,
     session,
     audioStateRef,
     operationLedger,
@@ -896,6 +905,7 @@ function makeMinimalMonitorContext(
     clipFrameTick: 0,
     timelineProject: session.timelineProject,
     visualProject: session.visualProject,
+    audioState: audioStateFromProject(session.visualProject),
     controlPlaneProject: {
       visualProjectId: session.visualProject.id,
       controlPlaneProjectId: 'project-folder-1',
@@ -917,14 +927,6 @@ function makeMinimalMonitorContext(
     clearSelection: noop,
   } as unknown as EditorPanelContextValue;
 }
-
-const dummyFormatMenu: PopupControl = {
-  open: false,
-  show: () => undefined,
-  close: () => undefined,
-  toggle: () => undefined,
-  rootRef: () => undefined,
-};
 
 async function flushAsync(turns = 8, macroCycles = 3): Promise<void> {
   for (let cycle = 0; cycle < macroCycles; cycle++) {
@@ -1073,11 +1075,22 @@ describe('AssetLibraryPanel folder-bound .joyproj placement & drag-and-drop', ()
     expect(badgeButton).not.toBeNull();
     expect(posterButton).not.toBeNull();
 
-    // Fire 3 rapid un-awaited clicks on 24 Badge + 1 click on Hero Poster in the same tick (#7):
+    // A second click of one physical double-click must not enqueue another placement.
+    await act(async () =>
+      badgeButton.dispatchEvent(
+        new MouseEvent('click', { bubbles: true, cancelable: true, detail: 2 }),
+      ),
+    );
+    expect(addToTimeline).not.toHaveBeenCalled();
+    // Distinct activations still enqueue separately and reuse the verified import.
     await act(async () => {
       badgeButton.click();
       badgeButton.click();
-      badgeButton.click();
+      badgeButton
+        .closest('li')!
+        .dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+        );
       posterButton.click();
       await flushAsync(14);
     });
@@ -2161,11 +2174,25 @@ describe('AssetLibraryPanel folder-bound .joyproj placement & drag-and-drop', ()
       await flushAsync();
     });
 
-    // 1) Unknown / unverified joylib-* on TimelineEmptyState fails closed with 0 offline clips:
-    const emptyDropZone = container.querySelector<HTMLElement>('.timeline-empty-state')!;
-    expect(emptyDropZone).not.toBeNull();
+    // Empty timeline renders no empty-state prompt strip; drops go directly onto lanes/runways.
+    expect(container.querySelector<HTMLElement>('.timeline-empty-state')).toBeNull();
+
+    // 1) Unknown / unverified joylib-* on track lane fails closed with 0 offline clips:
+    const trackLane = container.querySelector<HTMLElement>('.timeline-track .timeline-lane')!;
+    expect(trackLane).not.toBeNull();
+    vi.spyOn(trackLane, 'getBoundingClientRect').mockReturnValue({
+      left: 0,
+      right: 1000,
+      top: 0,
+      bottom: 60,
+      width: 1000,
+      height: 60,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    } as DOMRect);
     await act(async () => {
-      emptyDropZone.dispatchEvent(
+      trackLane.dispatchEvent(
         htmlAssetDropEvent({
           assetId: `joylib-${'f'.repeat(64)}`,
           kind: 'image',
@@ -2181,39 +2208,30 @@ describe('AssetLibraryPanel folder-bound .joyproj placement & drag-and-drop', ()
       setup.session.timelineProject.compositions[emptyBase.rootCompositionId]!.tracks[0]!.clips,
     ).toHaveLength(0);
 
-    // 2) Verified Primary joylib-* on TimelineEmptyState imports into .joyproj as folder-import-*:
+    // 2) Verified Primary joylib-* on track lane imports into .joyproj as folder-import-*:
     const folderId = `folder-import-${'0'.repeat(31)}1`;
     await act(async () => {
-      emptyDropZone.dispatchEvent(
-        htmlAssetDropEvent({
-          assetId: PRIMARY_BADGE.id,
-          kind: 'image',
-          displayName: PRIMARY_BADGE.displayName,
-        }),
+      trackLane.dispatchEvent(
+        htmlAssetDropEvent(
+          {
+            assetId: PRIMARY_BADGE.id,
+            kind: 'image',
+            displayName: PRIMARY_BADGE.displayName,
+          },
+          0,
+        ),
       );
       await flushAsync();
     });
 
-    const afterEmptyClips =
+    const afterFirstClips =
       setup.session.timelineProject.compositions[emptyBase.rootCompositionId]!.tracks[0]!.clips;
-    expect(afterEmptyClips).toHaveLength(1);
-    expect('assetId' in afterEmptyClips[0]! ? afterEmptyClips[0]!.assetId : undefined).toBe(
+    expect(afterFirstClips).toHaveLength(1);
+    expect('assetId' in afterFirstClips[0]! ? afterFirstClips[0]!.assetId : undefined).toBe(
       folderId,
     );
 
-    // 3) HTML5 drop on track lane reuses verified folder-import-*:
-    const trackLane = container.querySelector<HTMLElement>('.timeline-track .timeline-lane')!;
-    vi.spyOn(trackLane, 'getBoundingClientRect').mockReturnValue({
-      left: 0,
-      right: 1000,
-      top: 0,
-      bottom: 60,
-      width: 1000,
-      height: 60,
-      x: 0,
-      y: 0,
-      toJSON: () => ({}),
-    } as DOMRect);
+    // 3) Second HTML5 drop on track lane reuses verified folder-import-*:
     await act(async () => {
       trackLane.dispatchEvent(
         htmlAssetDropEvent(
@@ -2347,7 +2365,6 @@ describe('AssetLibraryPanel folder-bound .joyproj placement & drag-and-drop', ()
               />
               {showMonitor && (
                 <MonitorPanel
-                  formatMenu={dummyFormatMenu}
                   onAssetDrop={async (_asset, librarySource, surfaceGuard) => {
                     const fence = setup.controller.captureFence(undefined, surfaceGuard);
                     if (librarySource === undefined) return;
@@ -2558,7 +2575,6 @@ describe('AssetLibraryPanel folder-bound .joyproj placement & drag-and-drop', ()
               }
             />
             <MonitorPanel
-              formatMenu={dummyFormatMenu}
               onAssetDrop={async (asset, librarySource, surfaceGuard) => {
                 const fence = setup.controller.captureFence(undefined, surfaceGuard);
                 if (librarySource !== undefined) {
@@ -2602,7 +2618,7 @@ describe('AssetLibraryPanel folder-bound .joyproj placement & drag-and-drop', ()
       'button[aria-label="Add 24 Badge to timeline"]',
     )!;
     const card = container.querySelector<HTMLElement>('.asset-card')!;
-    const emptyDropZone = container.querySelector<HTMLElement>('.timeline-empty-state')!;
+    const emptyDropZone = container.querySelector<HTMLElement>('.timeline-track .timeline-lane')!;
     const monitorTarget = container.querySelector<HTMLElement>(
       '[data-editor-pointer-dnd-target="monitor"]',
     )!;
@@ -2979,253 +2995,653 @@ describe('AssetLibraryPanel folder-bound .joyproj placement & drag-and-drop', ()
     ]);
   });
 
-  it('refuses a delayed Alt+Replace when the target clip media source (assetId or sourceInUs) changes mid-import at the exact same startUs and durationUs (Round 2 #7)', async () => {
-    let releaseImport!: () => void;
-    installFolderProjectDesktopBridge({
-      primaryAssets: [PRIMARY_BADGE, PRIMARY_POSTER],
-      beforeFinalizeImport: () =>
-        new Promise<void>((resolve) => {
-          releaseImport = resolve;
-        }),
-    });
-
-    const base = emptySpikeProject({ trackCount: 1, durationUs: 30 * SECOND_US });
-    const rootComp = base.compositions[base.rootCompositionId]!;
-    const trackId = rootComp.tracks[0]!.id;
-    const initialTimeline: SpikeProject = {
-      ...base,
-      compositions: {
-        [base.rootCompositionId]: {
-          ...rootComp,
-          tracks: [
-            {
-              ...rootComp.tracks[0]!,
-              clips: [
-                makeVideoClip('target-clip', 0, 3 * SECOND_US, {
-                  assetId: 'orig-asset',
-                  sourceInUs: 0,
-                }),
-              ],
-            },
-          ],
+  it.each([
+    'asset',
+    'sourceIn',
+    'timeRemap',
+    'selection',
+    'selection-away-and-back',
+    'selection-during-attachment',
+    'shorter',
+    'authored-initial',
+    'authored-proof-valid',
+    'authored-proof-selection',
+    'authored-proof-generation',
+    'authored-proof-project',
+    'mask-identity',
+    'mask-generation',
+    'original-generation',
+    'replacement-generation',
+    'project-switch',
+    'project-switch-during-attachment',
+    'resolved-replacement-generation',
+  ] as const)(
+    'refuses delayed Alt+Replace when target %s changes at the same range',
+    async (change) => {
+      const authoredProof = change.startsWith('authored-proof-');
+      const authoredClip = change === 'authored-initial' || authoredProof;
+      let releaseProof: (() => void) | undefined;
+      const proofCommitted = vi.fn();
+      const proof = vi.fn(
+        async (
+          _track: string,
+          _clip: unknown,
+          _id: string,
+          signal: AbortSignal,
+          current: () => boolean,
+        ) => {
+          await new Promise<void>((resolve) => {
+            releaseProof = resolve;
+          });
+          if (!signal.aborted && current()) proofCommitted();
         },
-      },
-    };
-
-    const setup = createProductionPlacementSetup({ timeline: initialTimeline });
-    const showToast = vi.fn();
-    const noop = vi.fn();
-
-    container = document.createElement('div');
-    document.body.append(container);
-    root = createRoot(container);
-
-    const renderWithTimeline = (project: SpikeProject) =>
-      root?.render(
-        <div>
-          <AssetLibraryPanel
-            projectId="project-folder-1"
-            storage={storage}
-            folderProjectBound={true}
-            onResolveLibraryAssetForPlacement={(source, commitInQueue, surfaceGuard) =>
-              setup.controller.resolve(source, {
-                toastOnError: false,
-                ...(commitInQueue === undefined ? {} : { commitInQueue }),
-                ...(surfaceGuard === undefined ? {} : { surfaceGuard }),
-              })
-            }
-            onAddToTimeline={noop}
-          />
-          <TimelinePanel
-            project={project}
-            visualProject={setup.session.visualProject}
-            playheadUs={0}
-            playing={false}
-            selectedIds={[]}
-            viewport={{ originUs: 0, pixelsPerSecond: 50 }}
-            onViewportChange={noop}
-            autoFit={false}
-            onAutoFitChange={noop}
-            onTogglePlayback={noop}
-            onSeek={noop}
-            onToggleSelection={noop}
-            onClearSelection={noop}
-            onDispatch={noop}
-            showToast={showToast}
-            folderProjectBound={true}
-            onResolveLibraryAssetForPlacement={(source, surfaceGuard) =>
-              setup.controller.resolve(source, {
-                toastOnError: true,
-                ...(surfaceGuard === undefined ? {} : { surfaceGuard }),
-              })
-            }
-            onMediaPlacement={(placements, transaction) =>
-              setup.dispatchMediaPlacement(placements, transaction)
-            }
-          />
-        </div>,
       );
-
-    await act(async () => {
-      renderWithTimeline(initialTimeline);
-      await flushAsync();
-    });
-
-    const cards = container.querySelectorAll<HTMLElement>('.asset-card');
-    const badgeCard = cards[0]!;
-    const posterCard = cards[1]!;
-    const getTrackEl = () =>
-      container!.querySelector<HTMLElement>(
-        `[data-editor-pointer-dnd-target="timeline-track"][data-track-id="${trackId}"]`,
-      )!;
-    const getClipEl = () =>
-      container!.querySelector<HTMLElement>(
-        '[data-editor-pointer-dnd-target="timeline-clip"][data-clip-id="target-clip"]',
-      )!;
-
-    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
-      left: 0,
-      right: 1000,
-      top: 0,
-      bottom: 60,
-      width: 1000,
-      height: 60,
-      x: 0,
-      y: 0,
-      toJSON: () => ({}),
-    } as DOMRect);
-
-    let dropHitElements: Element[] = [getClipEl(), getTrackEl()];
-    const priorElementsFromPoint = document.elementsFromPoint;
-    const priorElementFromPoint = document.elementFromPoint;
-    document.elementsFromPoint = () => dropHitElements;
-    document.elementFromPoint = () => dropHitElements[0] ?? null;
-    restorePoints = () => {
-      document.elementsFromPoint = priorElementsFromPoint;
-      document.elementFromPoint = priorElementFromPoint;
-    };
-
-    // 1) Start delayed Alt+Replace on target-clip (0..3s, assetId: 'orig-asset'):
-    await act(async () => {
-      badgeCard.dispatchEvent(pointerEvent('pointerdown', 10, 10));
-      document.dispatchEvent(pointerEvent('pointermove', 30, 30, { altKey: true }));
-      document.dispatchEvent(pointerEvent('pointerup', 30, 30, { altKey: true }));
-      await flushAsync();
-    });
-
-    // User replaces target-clip's media source with 'newer-user-asset' at IDENTICAL startUs=0 & durationUs=3s!
-    const sameRangeReplacedTimeline: SpikeProject = {
-      ...base,
-      compositions: {
-        [base.rootCompositionId]: {
-          ...rootComp,
-          tracks: [
-            {
-              ...rootComp.tracks[0]!,
-              clips: [
-                makeVideoClip('target-clip', 0, 3 * SECOND_US, {
-                  assetId: 'newer-user-asset',
-                  sourceInUs: 0,
+      const projectSwitch =
+        change === 'project-switch' ||
+        change === 'project-switch-during-attachment' ||
+        change === 'authored-proof-project';
+      const resolvedGeneration = change === 'resolved-replacement-generation';
+      const resolvedPending =
+        resolvedGeneration ||
+        change === 'project-switch-during-attachment' ||
+        change === 'selection-during-attachment';
+      const observeAttachment =
+        resolvedPending || change === 'selection-away-and-back' || change === 'original-generation';
+      let ownerIsCurrent = true;
+      let releaseImport: (() => void) | undefined;
+      let releaseAttachment: (() => void) | undefined;
+      let resolvedId: string | undefined;
+      let pointerDrop: Promise<LibraryPlacementResolution> | undefined;
+      const rollbackAttachment = vi.fn();
+      const prepareAttachment = vi.fn();
+      installFolderProjectDesktopBridge({
+        primaryAssets:
+          change === 'shorter' || authoredProof
+            ? [
+                {
+                  ...PRIMARY_BADGE,
+                  kind: 'video',
+                  descriptor: { mimeType: 'video/mp4', durationUs: 3 * SECOND_US },
+                },
+              ]
+            : [PRIMARY_BADGE, PRIMARY_POSTER],
+        ...(resolvedPending
+          ? {}
+          : {
+              beforeFinalizeImport: () =>
+                new Promise<void>((resolve) => {
+                  releaseImport = resolve;
                 }),
-              ],
-            },
+            }),
+      });
+
+      const base = emptySpikeProject({ trackCount: 1, durationUs: 30 * SECOND_US });
+      const rootComp = base.compositions[base.rootCompositionId]!;
+      const trackId = rootComp.tracks[0]!.id;
+      const sourceFrameRate = { num: 30, den: 1 };
+      const speedPlacement = createSpeedCurvePlacement(
+        {
+          version: 1,
+          preservePitch: false,
+          points: [
+            { at: 0, speed: 1, easing: 'linear' },
+            { at: 1, speed: 1, easing: 'linear' },
           ],
         },
-      },
-    };
-    setup.session.dispatchTimeline({
-      label: 'Replace clip media',
-      commands: [
-        {
-          type: 'timeline.setClipAsset',
-          payload: {
-            compositionId: base.rootCompositionId,
-            trackId,
-            clipId: 'target-clip',
-            assetId: 'newer-user-asset',
+        { startUs: 0, endUs: 3 * SECOND_US, mediaDurationUs: 3 * SECOND_US, direction: 'forward' },
+        3 * SECOND_US,
+      );
+      const speedEdit = resolveSpeedCurveEdit(speedPlacement, { sourceFrameRate });
+      if (!speedEdit.ok) throw new Error(speedEdit.reason);
+      const initialTimeline: SpikeProject = {
+        ...base,
+        compositions: {
+          [base.rootCompositionId]: {
+            ...rootComp,
+            tracks: [
+              {
+                ...rootComp.tracks[0]!,
+                clips: [
+                  makeVideoClip('target-clip', 0, (change === 'shorter' ? 5 : 3) * SECOND_US, {
+                    assetId: 'orig-asset',
+                    sourceInUs: 0,
+                    ...(authoredClip
+                      ? {
+                          timeRemap: speedEdit.remap,
+                          speedCurve: {
+                            version: 1,
+                            placement: speedEdit.placement,
+                            effectiveSpeedScale: speedEdit.effectiveSpeedScale,
+                            pitchMode: 'follow-rate',
+                            assetId: 'orig-asset',
+                            kind: 'video',
+                            sha256: 'a'.repeat(64),
+                            bytes: 42,
+                            sourceFrameRate,
+                          },
+                        }
+                      : {}),
+                  }),
+                ],
+              },
+            ],
           },
         },
-      ],
-    });
-    await act(async () => {
-      renderWithTimeline(sameRangeReplacedTimeline);
-      await flushAsync();
-    });
+      };
 
-    await act(async () => {
-      releaseImport();
-      await flushAsync();
-    });
+      const setup = createProductionPlacementSetup({
+        timeline: initialTimeline,
+        ...(authoredClip
+          ? {
+              assets: {
+                'orig-asset': {
+                  id: 'orig-asset',
+                  kind: 'video' as const,
+                  displayName: 'Original',
+                  sha256: 'a'.repeat(64),
+                  bytes: 42,
+                  descriptor: { mimeType: 'video/mp4', durationUs: 3 * SECOND_US },
+                },
+                ...(authoredProof
+                  ? {
+                      'saved-replacement': {
+                        id: 'saved-replacement',
+                        kind: 'video' as const,
+                        displayName: 'Replacement',
+                        sha256: PRIMARY_BADGE.sha256,
+                        bytes: PRIMARY_BADGE.bytes,
+                        descriptor: { mimeType: 'video/mp4', durationUs: 3 * SECOND_US },
+                      },
+                    }
+                  : {}),
+              },
+            }
+          : {}),
+        ...(projectSwitch ? { hostOverrides: { isOwnerCurrent: () => ownerIsCurrent } } : {}),
+      });
+      if (change === 'shorter')
+        setup.session.replaceVisualProject({
+          ...setup.session.visualProject,
+          assets: {
+            'orig-asset': {
+              id: 'orig-asset',
+              kind: 'video',
+              displayName: 'Original',
+              descriptor: { mimeType: 'video/mp4', durationUs: 5 * SECOND_US },
+            },
+          },
+        });
+      if (change === 'original-generation')
+        setup.session.replaceVisualProject({
+          ...setup.session.visualProject,
+          assets: {
+            'orig-asset': {
+              id: 'orig-asset',
+              kind: 'video',
+              displayName: 'Original',
+              sha256: 'a'.repeat(64),
+              bytes: 42,
+              descriptor: { mimeType: 'video/mp4', durationUs: 10 * SECOND_US },
+            },
+          },
+        });
+      const generationCase =
+        change === 'mask-identity' ||
+        change === 'mask-generation' ||
+        change === 'original-generation' ||
+        change === 'replacement-generation' ||
+        resolvedGeneration;
+      if (change === 'mask-identity' || change === 'mask-generation') {
+        setup.session.replaceVisualProject({
+          ...setup.session.visualProject,
+          assets: {
+            'orig-asset': {
+              id: 'orig-asset',
+              kind: 'video',
+              displayName: 'Original',
+              sha256: 'a'.repeat(64),
+              bytes: 42,
+              descriptor: { mimeType: 'video/mp4', durationUs: 10 * SECOND_US },
+            },
+            mask: {
+              id: 'mask',
+              kind: 'video',
+              displayName: 'Mask',
+              sha256: 'b'.repeat(64),
+              bytes: 42,
+              descriptor: { mimeType: 'video/webm', durationUs: 10 * SECOND_US },
+            },
+          },
+          pluginData: {
+            ...setup.session.visualProject.pluginData,
+            'joy.videoMaskSource': { 'target-clip': 'mask' },
+          },
+        });
+      }
+      const scope = setup.session.timelineMediaCacheScope;
+      const generationId =
+        change === 'replacement-generation'
+          ? PRIMARY_BADGE.id
+          : change === 'original-generation'
+            ? 'orig-asset'
+            : 'mask';
+      const initialGenerationKey =
+        generationCase && !resolvedGeneration ? scope.assetKey(generationId) : undefined;
+      const placement = vi.spyOn(setup, 'dispatchMediaPlacement');
+      const showToast = vi.fn();
+      const noop = vi.fn();
 
-    expect(showToast).toHaveBeenCalledWith(
-      'The target clip changed before media replacement could finish.',
-      'info',
-    );
-    const liveClipsAfterAssetSwap =
-      setup.session.timelineProject.compositions[base.rootCompositionId]!.tracks[0]!.clips;
-    expect(liveClipsAfterAssetSwap).toHaveLength(1);
-    expect(
-      'assetId' in liveClipsAfterAssetSwap[0]! ? liveClipsAfterAssetSwap[0]!.assetId : undefined,
-    ).toBe('newer-user-asset');
+      container = document.createElement('div');
+      document.body.append(container);
+      root = createRoot(container);
 
-    const badgeLedgerRecord = setup.operationLedger.get(
-      `folder-publication:confirmed:folder-import-${'0'.repeat(31)}1`,
-    );
-    expect(badgeLedgerRecord?.status).toBe('review');
-    expect(JSON.parse(badgeLedgerRecord!.resultRef!)).toMatchObject({
-      attachment: 'not-attached',
-    });
+      const renderWithTimeline = (
+        project: SpikeProject,
+        selectedIds: readonly string[] = [],
+        active = setup,
+      ) =>
+        root?.render(
+          <div>
+            <AssetLibraryPanel
+              projectId={active.projectId}
+              storage={storage}
+              folderProjectBound={true}
+              onResolveLibraryAssetForPlacement={(source, commitInQueue, surfaceGuard) =>
+                active.controller.resolve(source, {
+                  toastOnError: false,
+                  ...(commitInQueue === undefined ? {} : { commitInQueue }),
+                  ...(surfaceGuard === undefined ? {} : { surfaceGuard }),
+                })
+              }
+              onAddToTimeline={noop}
+            />
+            <EditorPanelContext.Provider
+              value={
+                generationCase || projectSwitch || authoredProof
+                  ? makeMinimalMonitorContext(active.session, showToast)
+                  : undefined
+              }
+            >
+              <TimelinePanel
+                project={project}
+                visualProject={active.session.visualProject}
+                playheadUs={0}
+                playing={false}
+                selectedIds={selectedIds}
+                viewport={{ originUs: 0, pixelsPerSecond: 50 }}
+                onViewportChange={noop}
+                autoFit={false}
+                onAutoFitChange={noop}
+                onTogglePlayback={noop}
+                onSeek={noop}
+                onToggleSelection={noop}
+                onClearSelection={noop}
+                onDispatch={noop}
+                showToast={showToast}
+                folderProjectBound={true}
+                {...(authoredProof ? { onReplaceAuthoredCurveSource: proof } : {})}
+                onResolveLibraryAssetForPlacement={(source, surfaceGuard, commitInQueue) => {
+                  pointerDrop = active.controller.resolve(source, {
+                    toastOnError: true,
+                    ...(surfaceGuard === undefined ? {} : { surfaceGuard }),
+                    ...(commitInQueue !== undefined && (observeAttachment || projectSwitch)
+                      ? {
+                          commitInQueue: async (resolution) => {
+                            if (!observeAttachment || resolution.kind !== 'resolved') {
+                              await commitInQueue(resolution);
+                              return;
+                            }
+                            resolvedId = resolution.asset.id;
+                            await commitInQueue({
+                              ...resolution,
+                              prepareAttachment: async () => {
+                                prepareAttachment();
+                                // Keep the real folder resolution and pause only the pre-attachment await.
+                                await resolution.prepareAttachment?.();
+                                if (resolvedPending)
+                                  await new Promise<void>((resolve) => {
+                                    releaseAttachment = resolve;
+                                  });
+                              },
+                              rollbackAttachment: async () => {
+                                rollbackAttachment();
+                                await resolution.rollbackAttachment?.();
+                              },
+                            });
+                          },
+                        }
+                      : {}),
+                  });
+                  return pointerDrop;
+                }}
+                onMediaPlacement={(placements, transaction) =>
+                  active.dispatchMediaPlacement(placements, transaction)
+                }
+              />
+            </EditorPanelContext.Provider>
+          </div>,
+        );
 
-    // 2) Start second delayed Alt+Replace, then slip sourceInUs (0 -> 1s) at identical startUs & durationUs:
-    showToast.mockClear();
-    dropHitElements = [getClipEl(), getTrackEl()];
-    await act(async () => {
-      posterCard.dispatchEvent(pointerEvent('pointerdown', 10, 10));
-      document.dispatchEvent(pointerEvent('pointermove', 30, 30, { altKey: true }));
-      document.dispatchEvent(pointerEvent('pointerup', 30, 30, { altKey: true }));
-      await flushAsync();
-    });
+      await act(async () => {
+        renderWithTimeline(initialTimeline);
+        await flushAsync();
+      });
 
-    const slippedTimeline: SpikeProject = {
-      ...base,
-      compositions: {
-        [base.rootCompositionId]: {
-          ...rootComp,
-          tracks: [
+      const cards = container.querySelectorAll<HTMLElement>('.asset-card');
+      const badgeCard = cards[0]!;
+      const getTrackEl = () =>
+        container!.querySelector<HTMLElement>(
+          `[data-editor-pointer-dnd-target="timeline-track"][data-track-id="${trackId}"]`,
+        )!;
+      const getClipEl = () =>
+        container!.querySelector<HTMLElement>(
+          '[data-editor-pointer-dnd-target="timeline-clip"][data-clip-id="target-clip"]',
+        )!;
+
+      vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
+        left: 0,
+        right: 1000,
+        top: 0,
+        bottom: 60,
+        width: 1000,
+        height: 60,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      } as DOMRect);
+
+      const dropHitElements: Element[] = [getClipEl(), getTrackEl()];
+      const priorElementsFromPoint = document.elementsFromPoint;
+      const priorElementFromPoint = document.elementFromPoint;
+      document.elementsFromPoint = () => dropHitElements;
+      document.elementFromPoint = () => dropHitElements[0] ?? null;
+      restorePoints = () => {
+        document.elementsFromPoint = priorElementsFromPoint;
+        document.elementFromPoint = priorElementFromPoint;
+      };
+
+      const initialRevision = setup.session.projectRevisionId;
+      const initialHistory = setup.session.historyEntries;
+
+      // Hold the real library import until the target is edited.
+      await act(async () => {
+        badgeCard.dispatchEvent(pointerEvent('pointerdown', 10, 10));
+        document.dispatchEvent(pointerEvent('pointermove', 30, 30, { altKey: true }));
+        document.dispatchEvent(pointerEvent('pointerup', 30, 30, { altKey: true }));
+        await flushAsync();
+      });
+
+      if (change === 'authored-initial') {
+        expect(showToast).toHaveBeenCalledWith(
+          'Speed curve replacement requires verified saved folder originals.',
+          'info',
+        );
+        expect(pointerDrop).toBeUndefined();
+        expect(releaseImport).toBeUndefined();
+        expect(placement).not.toHaveBeenCalled();
+        expect(setup.session.projectRevisionId).toBe(initialRevision);
+        expect(setup.session.historyEntries).toEqual(initialHistory);
+        expect(setup.session.timelineProject).toEqual(initialTimeline);
+        return;
+      }
+
+      if (authoredProof) {
+        expect(proof).toHaveBeenCalledOnce();
+        expect(proof.mock.calls[0]![2]).toBe('saved-replacement');
+        expect(pointerDrop).toBeUndefined();
+        expect(releaseProof).toBeTypeOf('function');
+        const [, , , signal, current] = proof.mock.calls[0]!;
+        expect(current()).toBe(true);
+        if (change === 'authored-proof-selection') {
+          await act(async () => {
+            renderWithTimeline(initialTimeline, ['target-clip']);
+            await flushAsync();
+          });
+          await act(async () => {
+            renderWithTimeline(initialTimeline, []);
+            await flushAsync();
+          });
+        } else if (change === 'authored-proof-generation') {
+          await act(async () => scope.invalidateAsset('saved-replacement'));
+          expect(signal.aborted).toBe(true);
+        } else if (change === 'authored-proof-project') {
+          const next = createProductionPlacementSetup({
+            projectId: 'other-project',
+            timeline: { ...emptySpikeProject({ trackCount: 1 }), id: 'other-timeline' },
+          });
+          await act(async () => {
+            renderWithTimeline(next.session.timelineProject, [], next);
+            await flushAsync();
+          });
+        }
+        await act(async () => {
+          releaseProof?.();
+          await flushAsync();
+        });
+        expect(proofCommitted).toHaveBeenCalledTimes(change === 'authored-proof-valid' ? 1 : 0);
+        expect(setup.session.projectRevisionId).toBe(initialRevision);
+        expect(setup.session.historyEntries).toEqual(initialHistory);
+        expect(placement).not.toHaveBeenCalled();
+        return;
+      }
+
+      if (resolvedPending) {
+        expect(releaseAttachment).toBeTypeOf('function');
+        expect(resolvedId).toBe(`folder-import-${'0'.repeat(31)}1`);
+        expect(resolvedId).not.toBe(PRIMARY_BADGE.id);
+      } else {
+        expect(releaseImport).toBeTypeOf('function');
+      }
+      const next = projectSwitch
+        ? createProductionPlacementSetup({
+            timeline: { ...initialTimeline, id: 'second-project-timeline' },
+            projectId: 'project-folder-2',
+          })
+        : undefined;
+      const nextPlacement =
+        next === undefined ? undefined : vi.spyOn(next, 'dispatchMediaPlacement');
+      if (next !== undefined) {
+        next.session.dispatchTimeline({
+          label: 'New project track edit',
+          commands: [
             {
-              ...rootComp.tracks[0]!,
-              clips: [
-                makeVideoClip('target-clip', 0, 3 * SECOND_US, {
-                  assetId: 'newer-user-asset',
-                  sourceInUs: 1 * SECOND_US,
-                }),
-              ],
+              type: 'timeline.renameTrack',
+              payload: {
+                compositionId: base.rootCompositionId,
+                trackId,
+                newName: 'New project edit',
+              },
             },
           ],
-        },
-      },
-    };
-    await act(async () => {
-      renderWithTimeline(slippedTimeline);
-      await flushAsync();
-    });
-    await act(async () => {
-      releaseImport();
-      await flushAsync();
-    });
-
-    expect(showToast).toHaveBeenCalledWith(
-      'The target clip changed before media replacement could finish.',
-      'info',
-    );
-    const posterLedgerRecord = setup.operationLedger.get(
-      `folder-publication:confirmed:folder-import-${'0'.repeat(31)}2`,
-    );
-    expect(posterLedgerRecord?.status).toBe('review');
-    expect(JSON.parse(posterLedgerRecord!.resultRef!)).toMatchObject({
-      attachment: 'not-attached',
-    });
-  });
+        });
+        ownerIsCurrent = false;
+        setup.bumpEpoch();
+      }
+      const timeRemap = {
+        version: 2 as const,
+        direction: 'forward' as const,
+        keyframes: [{ timeUs: 0, sourceTimeUs: 0, interpolation: 'linear' as const }],
+      };
+      if (change === 'asset') {
+        setup.session.dispatchTimeline({
+          label: 'Replace clip media',
+          commands: [
+            {
+              type: 'timeline.setClipAsset',
+              payload: {
+                compositionId: base.rootCompositionId,
+                trackId,
+                clipId: 'target-clip',
+                assetId: 'newer-user-asset',
+              },
+            },
+          ],
+        });
+      } else if (change === 'timeRemap') {
+        setup.session.dispatchTimeline({
+          label: 'Change time remap',
+          commands: [
+            {
+              type: 'timeline.setTimeRemap',
+              payload: {
+                compositionId: base.rootCompositionId,
+                trackId,
+                clipId: 'target-clip',
+                timeRemap,
+              },
+            },
+          ],
+        });
+      }
+      if (change === 'mask-identity') {
+        const visual = setup.session.visualProject;
+        setup.session.replaceVisualProject({
+          ...visual,
+          assets: { ...visual.assets, mask: { ...visual.assets.mask!, sha256: 'c'.repeat(64) } },
+        });
+      } else if (
+        change === 'mask-generation' ||
+        change === 'replacement-generation' ||
+        change === 'original-generation'
+      ) {
+        await act(async () => scope.invalidateAsset(generationId));
+      }
+      if (generationCase && !resolvedGeneration)
+        expect(scope.assetKey(generationId)).not.toBe(initialGenerationKey);
+      if (resolvedGeneration) {
+        const catalogGeneration = scope.assetKey(PRIMARY_BADGE.id);
+        const projectGeneration = scope.assetKey(resolvedId!);
+        scope.invalidateAsset(resolvedId!);
+        expect(scope.assetKey(resolvedId!)).not.toBe(projectGeneration);
+        expect(scope.assetKey(PRIMARY_BADGE.id)).toBe(catalogGeneration);
+      }
+      const editedTimeline: SpikeProject =
+        change === 'sourceIn'
+          ? {
+              ...initialTimeline,
+              compositions: {
+                ...initialTimeline.compositions,
+                [base.rootCompositionId]: {
+                  ...rootComp,
+                  tracks: [
+                    {
+                      ...rootComp.tracks[0]!,
+                      clips: [
+                        makeVideoClip('target-clip', 0, 3 * SECOND_US, {
+                          assetId: 'orig-asset',
+                          sourceInUs: SECOND_US,
+                        }),
+                      ],
+                    },
+                  ],
+                },
+              },
+            }
+          : setup.session.timelineProject;
+      await act(async () => {
+        renderWithTimeline(
+          next?.session.timelineProject ?? editedTimeline,
+          change === 'selection' ||
+            change === 'selection-away-and-back' ||
+            change === 'selection-during-attachment'
+            ? ['target-clip']
+            : [],
+          next,
+        );
+        await flushAsync();
+      });
+      if (change === 'selection-away-and-back') {
+        await act(async () => {
+          renderWithTimeline(editedTimeline, []);
+          await flushAsync();
+        });
+      }
+      const beforeTimeline = setup.session.timelineProject;
+      const beforeVisual = setup.session.visualProject;
+      const beforeRevision = setup.session.projectRevisionId;
+      const beforeHistory = setup.session.historyEntries;
+      const nextTimeline = next?.session.timelineProject;
+      const nextVisual = next?.session.visualProject;
+      const nextRevision = next?.session.projectRevisionId;
+      const nextHistory = next?.session.historyEntries;
+      await act(async () => {
+        if (resolvedPending) releaseAttachment?.();
+        else releaseImport?.();
+        await pointerDrop;
+        await flushAsync();
+      });
+      if (projectSwitch || resolvedGeneration || change === 'selection-during-attachment') {
+        expect(placement).not.toHaveBeenCalled();
+        expect(setup.session.timelineProject).toStrictEqual(beforeTimeline);
+        expect(setup.session.visualProject).toStrictEqual(beforeVisual);
+        expect(setup.session.projectRevisionId).toBe(beforeRevision);
+        expect(setup.session.historyEntries).toStrictEqual(beforeHistory);
+        expect(setup.publications.every(({ attached }) => !attached)).toBe(true);
+        if (next !== undefined) {
+          expect(nextPlacement).not.toHaveBeenCalled();
+          expect(next.session.timelineProject).toStrictEqual(nextTimeline);
+          expect(next.session.visualProject).toStrictEqual(nextVisual);
+          expect(next.session.projectRevisionId).toBe(nextRevision);
+          expect(next.session.historyEntries).toStrictEqual(nextHistory);
+          expect(
+            next.session.timelineProject.compositions[base.rootCompositionId]!.tracks[0]!.name,
+          ).toBe('New project edit');
+          if (resolvedPending) expect(rollbackAttachment).toHaveBeenCalled();
+        } else {
+          expect(rollbackAttachment).toHaveBeenCalled();
+          if (change === 'selection-during-attachment')
+            expect(showToast).toHaveBeenCalledWith(
+              'The target clip changed before media replacement could finish.',
+              'info',
+            );
+        }
+      } else if (change === 'shorter') {
+        expect(placement).toHaveBeenCalledOnce();
+        expect(placement.mock.results[0]).toMatchObject({
+          type: 'throw',
+          value: { code: 'COMMAND_VALIDATION_SOURCE_BOUNDARY' },
+        });
+        expect(showToast).toHaveBeenCalledWith(
+          'The replacement cannot cover this clip’s source range. The original clip is unchanged.',
+          'error',
+        );
+        expect(setup.session.timelineProject).toStrictEqual(beforeTimeline);
+        expect(setup.session.visualProject).toStrictEqual(beforeVisual);
+        expect(setup.session.projectRevisionId).toBe(beforeRevision);
+        expect(setup.session.historyEntries).toStrictEqual(beforeHistory);
+      } else {
+        expect(placement).not.toHaveBeenCalled();
+        expect(showToast).toHaveBeenCalledWith(
+          'The target clip changed before media replacement could finish.',
+          'info',
+        );
+        if (change === 'selection-away-and-back' || change === 'original-generation')
+          expect(prepareAttachment).not.toHaveBeenCalled();
+      }
+      const live =
+        setup.session.timelineProject.compositions[base.rootCompositionId]!.tracks[0]!.clips[0]!;
+      if (change === 'asset')
+        expect(live).toMatchObject({ id: 'target-clip', assetId: 'newer-user-asset' });
+      if (change === 'timeRemap')
+        expect(live).toMatchObject({ id: 'target-clip', assetId: 'orig-asset', timeRemap });
+      if (generationCase || change === 'selection' || change === 'selection-away-and-back') {
+        expect(setup.session.timelineProject).toStrictEqual(beforeTimeline);
+        expect(setup.session.visualProject).toStrictEqual(beforeVisual);
+        expect(setup.session.projectRevisionId).toBe(beforeRevision);
+        expect(setup.session.historyEntries).toStrictEqual(beforeHistory);
+      }
+      const ledger = setup.operationLedger.get(
+        `folder-publication:confirmed:folder-import-${'0'.repeat(31)}1`,
+      );
+      if (projectSwitch && ledger === undefined) {
+        // A fenced import may cancel before publication becomes visible to the old owner.
+        expect(setup.publications).toHaveLength(0);
+      } else {
+        expect(ledger?.status).toBe('review');
+        expect(JSON.parse(ledger!.resultRef!)).toMatchObject({ attachment: 'not-attached' });
+      }
+    },
+  );
 
   it('preserves existingRecord metadata authority on HTML5 drop without overwriting stored durationUs, mimeType, or displayName (Round 2 #8)', async () => {
     installFolderProjectDesktopBridge([PRIMARY_BADGE]);
@@ -3288,7 +3704,7 @@ describe('AssetLibraryPanel folder-bound .joyproj placement & drag-and-drop', ()
       await flushAsync();
     });
 
-    const emptyDropZone = container.querySelector<HTMLElement>('.timeline-empty-state')!;
+    const emptyDropZone = container.querySelector<HTMLElement>('.timeline-track .timeline-lane')!;
     expect(emptyDropZone).not.toBeNull();
 
     // Dispatch an HTML5 drop for existingId carrying stale/mutated displayName, mimeType, and 1s durationUs:
@@ -3948,7 +4364,7 @@ describe('AssetLibraryPanel folder-bound .joyproj placement & drag-and-drop', ()
       await flushAsync();
     });
 
-    const emptyDropZone = container.querySelector<HTMLElement>('.timeline-empty-state')!;
+    const emptyDropZone = container.querySelector<HTMLElement>('.timeline-track .timeline-lane')!;
     expect(emptyDropZone).not.toBeNull();
 
     // 1) Drop existing saved joylib-* asset with stale/forged drag displayName, mimeType, durationUs, sha256, and bytes:

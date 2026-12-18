@@ -12,13 +12,16 @@ import {
   type Stats,
 } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
-import type { SpikeCommand } from '@joy-media/commands';
+import { isDeepStrictEqual } from 'node:util';
+import { findSavedMediaOverrun, type SpikeCommand } from '@joy-media/commands';
 import { assertLegacyProjectAdmission } from './project-folder-admission.js';
+import { projectCommandBundle } from './project-command-projection.js';
 import { dirname, join, resolve } from 'node:path';
 import {
   type AssetRecordV1,
   validateArtifactContentRef,
   validateArtifactProvenance,
+  validateAuthoredSpeedSources,
   validateCreativeArtifact,
   validateJoyProjectV1,
   validateLookInstancesDocument,
@@ -719,7 +722,7 @@ export class SqliteProjectHeadStore {
     inTransactionHook?: (db: DatabaseSync) => void,
   ): ProjectHeadReceipt {
     if (attribution !== undefined) delete attribution.disposition;
-    const { serializedBundle, inputDigest } = validateRequest(request);
+    const { bundle, serializedBundle, inputDigest } = validateRequest(request);
     this.db.exec('BEGIN IMMEDIATE');
     let verifiedPrivateAssets: readonly VerifiedPackageOriginal[] = [];
     try {
@@ -766,6 +769,21 @@ export class SqliteProjectHeadStore {
         throw new InvalidProjectHeadInputError(
           'An existing project revision is required for undo.',
         );
+      }
+
+      if (head !== undefined) {
+        const prior = JSON.parse(head.bundle_json) as ProjectDocumentBundle;
+        if (
+          findSavedMediaOverrun(
+            { timeline: prior.timeline, assets: prior.visual.assets, visual: prior.visual },
+            { timeline: bundle.timeline, assets: bundle.visual.assets, visual: bundle.visual },
+          ) !== undefined &&
+          !this.#matchesRecordedUndo(head, prior, bundle, keepUndo, historyChange)
+        ) {
+          throw new InvalidProjectHeadInputError(
+            'A media edit would exceed its known source duration.',
+          );
+        }
       }
 
       verifiedPrivateAssets = privateAssets();
@@ -840,6 +858,25 @@ export class SqliteProjectHeadStore {
     }
   }
 
+  /** A known overrun may be restored only by a matching saved history operation. */
+  #matchesRecordedUndo(
+    head: HeadRow,
+    prior: ProjectDocumentBundle,
+    bundle: ProjectDocumentBundle,
+    keepUndo: boolean,
+    change: ProjectCommandHistoryChange | undefined,
+  ): boolean {
+    if (change?.kind === 'undo' || change?.kind === 'redo') {
+      const entry = this.readCommandHistory(head.project_id, head.revision, change.kind);
+      if (entry === undefined || entry.position !== change.position) return false;
+      const command = change.kind === 'undo' ? entry.inverse : entry.command;
+      const replayed = projectCommandBundle(prior, command);
+      return isDeepStrictEqual(JSON.parse(JSON.stringify(replayed)), bundle);
+    }
+    if (keepUndo || change !== undefined) return false;
+    const saved = this.readUndoHead(head.project_id, head.revision);
+    return saved !== undefined && isDeepStrictEqual(saved.bundle, bundle);
+  }
   #updateCommandHistory(
     request: ProjectHeadCommitRequest,
     resultingRevision: string,
@@ -1855,6 +1892,7 @@ export function assertValidProjectHeadCommitRequest(request: ProjectHeadCommitRe
 }
 
 function validateRequest(request: ProjectHeadCommitRequest): {
+  readonly bundle: ProjectDocumentBundle;
   readonly serializedBundle: string;
   readonly inputDigest: string;
 } {
@@ -1886,8 +1924,10 @@ function validateRequest(request: ProjectHeadCommitRequest): {
     );
   }
   let diagnostics: readonly string[];
+  let bundle: unknown;
   try {
-    diagnostics = validateBundle(JSON.parse(serializedBundle) as unknown);
+    bundle = JSON.parse(serializedBundle) as unknown;
+    diagnostics = validateBundle(bundle);
   } catch {
     throw new InvalidProjectHeadInputError('Project bundle could not be validated.');
   }
@@ -1895,7 +1935,7 @@ function validateRequest(request: ProjectHeadCommitRequest): {
     throw new InvalidProjectHeadInputError(`Invalid project bundle: ${diagnostics[0]}`);
   }
   const inputDigest = createHash('sha256').update(serializedBundle, 'utf8').digest('hex');
-  return { serializedBundle, inputDigest };
+  return { bundle: bundle as ProjectDocumentBundle, serializedBundle, inputDigest };
 }
 
 function validateRequestIdentity(request: Omit<ProjectHeadCommitRequest, 'bundle'>): void {
@@ -2314,6 +2354,10 @@ function validateBundle(value: unknown): readonly string[] {
     diagnostics.push(...validateWorkflowGraph(value.graph, 'graph').map((item) => item.message));
   }
   if (value.artifacts !== undefined) diagnostics.push(...validateArtifactStore(value.artifacts));
+  if (diagnostics.length === 0) {
+    const bundle = value as unknown as ProjectDocumentBundle;
+    diagnostics.push(...validateAuthoredSpeedSources(bundle.timeline, bundle.visual));
+  }
   return diagnostics;
 }
 

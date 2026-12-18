@@ -130,4 +130,23 @@ describe('agent slot drafts', () => {
     expect(validateAgentSlot('workhorse', agentSlotDraft(result.slot))).toEqual(result);
     expect(agentSlotDraft(emptyAgentSlot('creative'))).toEqual({});
   });
+
+  it('accepts and round-trips reasoningEffort and refuses invalid values (6A-08)', () => {
+    for (const reasoningEffort of ['off', 'low', 'medium', 'high'] as const) {
+      const result = validateAgentSlot('workhorse', {
+        profileId: 'profile-1',
+        model: 'model-1',
+        settings: { reasoningEffort },
+      });
+      expect(result).toMatchObject({
+        ok: true,
+        slot: { settings: { reasoningEffort } },
+      });
+      if (!result.ok) throw new Error('expected valid slot');
+      expect(validateAgentSlot('workhorse', agentSlotDraft(result.slot))).toEqual(result);
+    }
+    expect(
+      validateAgentSlot('workhorse', { settings: { reasoningEffort: 'extreme' } }),
+    ).toMatchObject({ ok: false, issue: 'INVALID_VALUE', field: 'settings' });
+  });
 });

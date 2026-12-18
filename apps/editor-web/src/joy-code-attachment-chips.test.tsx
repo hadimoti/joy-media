@@ -154,10 +154,19 @@ function chipsText() {
   return container.querySelector('[aria-label="Attached media"]')?.textContent ?? '';
 }
 
-function addFromLibrary() {
-  container
-    .querySelector<HTMLButtonElement>('button[aria-label="Edit library.png with AI"]')!
-    .click();
+async function addFromLibrary() {
+  const card = container.querySelector<HTMLElement>(`[data-asset-id="${asset.id}"]`);
+  expect(card).not.toBeNull();
+  await act(async () => {
+    card!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+  });
+  const menu = document.body.querySelector('[role="menu"]');
+  expect(menu).not.toBeNull();
+  const edit = [...menu!.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find(
+    (item) => item.textContent?.trim() === 'Edit with AI',
+  );
+  expect(edit).toBeDefined();
+  await act(async () => edit!.click());
 }
 
 describe('Joy Code attachment chips', () => {
@@ -176,7 +185,7 @@ describe('Joy Code attachment chips', () => {
       bytes: meta.bytes,
     });
     await act(async () => root.render(<Harness projectId="project-a" />));
-    await act(async () => addFromLibrary());
+    await addFromLibrary();
     const drop = new Event('drop', { bubbles: true, cancelable: true });
     Object.defineProperty(drop, 'dataTransfer', {
       value: { files: [new File(['hello'], 'note.md')], getData: () => '' },
@@ -260,7 +269,7 @@ describe('Joy Code attachment chips', () => {
   });
   it('isolates library attachments by session, restores them on return, and detaches only the owner', async () => {
     await act(async () => root.render(<Harness projectId="project-a" />));
-    await act(async () => addFromLibrary());
+    await addFromLibrary();
     expect(chipsText()).toContain('library.png');
     await act(async () => button('New session').click());
     const second = container.querySelector<HTMLSelectElement>(
@@ -293,7 +302,7 @@ describe('Joy Code attachment chips', () => {
     await act(async () =>
       root.render(<Harness projectId="project-a" timelineId="shared-timeline" />),
     );
-    await act(async () => addFromLibrary());
+    await addFromLibrary();
     await act(async () =>
       root.render(<Harness projectId="project-b" timelineId="shared-timeline" />),
     );
@@ -315,7 +324,7 @@ describe('Joy Code attachment chips', () => {
 
   it('reports an unavailable owner instead of claiming the library item was added', async () => {
     await act(async () => root.render(<Harness projectId="project-a" denyAttachments />));
-    await act(async () => addFromLibrary());
+    await addFromLibrary();
     expect(chipsText()).toBe('');
     expect(container.textContent).toContain('Open Joy Code and wait for its session');
     expect(container.textContent).not.toContain('added to the current Joy Code draft');
@@ -324,7 +333,7 @@ describe('Joy Code attachment chips', () => {
   it('shows the library item when Joy Code is opened for the first time', async () => {
     await act(async () => root.render(<Harness projectId="project-a" startClosed />));
     expect(container.querySelector('[aria-label="Project session"]')).toBeNull();
-    await act(async () => addFromLibrary());
+    await addFromLibrary();
     expect(chipsText()).toContain('library.png');
   });
 

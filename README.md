@@ -1,49 +1,127 @@
-# ![JOY Media](docs/images/v1.1.2/github/editorial-cover.webp)
+<p align="center">
+  <a href="https://joyst.ir">
+    <img src="docs/images/v1.2.0/video-poster.webp" alt="JOY Media v1.2.0 — Local-First Video Studio & Agentic NLE" width="100%" />
+  </a>
+</p>
 
-**A local-first Windows desktop editor, headless CLI, and MCP studio for graphic, motion, and 3D design.** Layer artwork, video, bilingual typography, and rigged 3D scenes on a rational microsecond timeline — with no account and no cloud upload.
+<h1 align="center">JOY Media v1.2.0</h1>
 
-[![Windows downloads](docs/images/v1.1.2/github/windows-downloads.png)](https://github.com/hadimoti/joy-media/releases/tag/v1.1.4)
-[![Designer guide](docs/images/v1.1.2/github/designer-guide.png)](docs/USER-GUIDE-v1.1.4.md)
-[![Release notes](docs/images/v1.1.2/github/release-notes.png)](RELEASE_NOTES_v1.1.4.md)
-[![MIT License](docs/images/v1.1.2/github/mit-license.png)](LICENSE)
+<p align="center">
+  <strong>Local-first desktop video editor, headless CLI, and agentic MCP studio.</strong><br/>
+  Transactional SQLite NLE · Native Persian RTL · Point-to-Agent · 36 Local ACP Coding Harnesses · 4K UHD &amp; ProRes 4444
+</p>
 
-## What changed in v1.1.4
+<p align="center">
+  <a href="https://joyst.ir"><strong>Watch Launch Film on joyst.ir</strong></a> ·
+  <a href="https://github.com/hadimoti/joy-media/releases/tag/v1.2.0"><strong>Download v1.2.0 (Windows)</strong></a> ·
+  <a href="https://joyst.ir/fa"><strong>نسخه فارسی</strong></a> ·
+  <a href="LICENSE"><strong>MIT License</strong></a>
+</p>
 
-- **Native `.joyproj` folders and precision timeline.** Self-contained WAL SQLite project folders shared across Desktop and CLI, legacy v1.1.2 migration with rollback, rational microsecond editing (ripple, roll, slip, slide, A/V sync locks, markers, compound clips), and FCPXML / OTIO / EDL interchange.
-- **Editable 3D scenes and MIT rigged humanoids.** Multi-primitive GLB intake, offline PNG-to-3D extrusion, two procedural 18-bone MIT humanoid actors (`humanoid-stylized-neutral`, `humanoid-mannequin-articulated`) with facial/breathing morph targets and five skeletal takes, plus occurrence-aware 3D + HTML card compositing.
-- **Fast zero-poll filmmaking (`joy-film-craft`).** Fused `scene.importAndPlace`, synchronous `render workprint` (`<= 6 s` MP4 + contact sheet + seam frames + text crops + `audioPeakDb` in one call), decode-verified `render master`, and bilingual English/Persian RTL caption shaping.
-- **9-tool stdio MCP & Agent Kit.** Connect Codex, Claude Code, or Cursor directly to `joy-media mcp` using the bundled skills or the standalone [`hadimoti/joy-media-agent-kit`](https://github.com/hadimoti/joy-media-agent-kit) repository.
+---
 
-Core editing, 3D rendering, and MP4 encoding run locally without a JOY account or AI model. Local speech requires opt-in Python and model setup. Optional Joy Code requests go directly to the AI provider you configure, using your own key or plan. [Release notes and limits](RELEASE_NOTES_v1.1.4.md) · [Windows, terminal, and Agent Kit guide](docs/USER-GUIDE-v1.1.4.md) · [joyst.ir](https://joyst.ir)
+[![JOY Media v1.2.0 Obsidian workspace showing Create Media panel, 16:9 Program Monitor, Inspector accordions, Joy Code sidebar, and 5-color uniform multi-track timeline.](docs/images/v1.2.0/hero.webp)](docs/images/v1.2.0/hero.webp)
 
-## From type and 3D on a canvas to a finished MP4
+## What's New in v1.2.0
 
-[![JOY Media v1.1.4 Studio showing a logo reveal in the Program Monitor, multi-track Timeline clips, Inspector transform controls, and the Joy Code sidebar.](docs/images/v1.1.4/studio.webp)](docs/images/v1.1.4/studio.webp)
+- **36 Local Coding Harnesses via ACP (`Local Coding Harnesses`).** Run your own local coding CLI — **Claude Code, Codex, Grok Build, Qwen Code, Kimi, MiniMax mcode, OpenCode, ZCode (GLM), DeepSeek Harness, Kilo, Cursor, Gemini CLI, Google Antigravity**, and 23 more — directly inside Joy Code over stdio ACP, auto-wired to JOY Media's Live-Editor MCP bridge with **Staged Approval** and fail-closed spend gates.
+- **Point-to-Agent Spatial & Temporal Context.** Drag a region box directly on the Program Monitor (`[1]`, `[2]`, …) or select timeline clips/ranges to attach visual thumbnail context pills with exact microsecond timestamps and normalized coordinates to Joy Code.
+- **Freeform `openfilm-0.1` HTML Scenes & Non-Destructive `domOverrides`.** Author deterministic `window.film.frame(t)` HTML scenes under a strict offline CSP alongside JOY's existing templates; manual edits persist as `domOverrides` re-applied after every frame so agent rewrites never wipe your tweaks.
+- **Parallel Chromium Scene Pool & 4K ProRes 4444 NLE Interchange.** Bounded parallel Chromium page pool with Windows commit-memory guards and NVENC stall fallback, plus automatic ProRes 4444 alpha MOV baking for XMEML, FCPXML, and CapCut exports.
+- **Skill-Bundled Extensions & Catalog Modal.** Sandboxed plugins ship `skills/<name>/SKILL.md` + `agentAbout` directly into Joy Code with Safe Mode isolation.
+- **Obsidian Workspace & Live QA Polish.** Uniform 62px multi-color tracks (circular track color labels recoloring clips & canvas waveforms), instant decoded video card thumbnails with single-slot hover-to-play preview, accurate Fit-to-Width (`Shift+Z`), full-width Studio Audio Mixer console, Contextual Pause & Steering in Joy Code, and Personal AI Media Providers (Runway & Kling Chrome OAuth 2.1 + PKCE in your local OS-encrypted vault).
 
-1. **Build the frame.** Choose a canvas format, bring in video, artwork, `.glb` props, or a built-in rigged 3D actor, and stack elements across tracks.
-2. **Shape the type, look, and lighting.** Position titles and 3D cameras in the Monitor, apply Living Looks or `.cube` LUTs, and refine bilingual English/Persian RTL captions.
-3. **Verify and cut.** Scrub keyframes on the rational timeline or run a synchronous `render workprint` contact sheet check from Joy Code or the CLI.
-4. **Export the master.** Select **Export MP4** (or `joy-media render master`) to encode and decode-verify the final H.264/AAC MP4 on your PC.
+---
 
-[![Frame from the Form & Time MP4 showing Persian and English titles beside gold rings on a dark grid.](docs/images/v1.1.4/rendered-frame.webp)](docs/images/v1.1.4/rendered-frame.webp)
+## Visual Tour
 
-[Projects workspace](docs/images/v1.1.4/projects.webp) · [3D Scene panel](docs/images/v1.1.4/3d-scene.webp) · [Typography panel](docs/images/v1.1.4/typography.webp) · [Color & Enhance panel](docs/images/v1.1.4/color.webp) · [Joy Code settings](docs/images/v1.1.4/joy-code-settings.webp)
+<table>
+  <tr>
+    <td width="50%">
+      <a href="docs/images/v1.2.0/point-to-agent.webp">
+        <img src="docs/images/v1.2.0/point-to-agent.webp" alt="Point-to-Agent spatial box [1] attached as a context pill in Joy Code" />
+      </a>
+      <br/><strong>Point-to-Agent Spatial Context</strong> — Select any region on the Program Monitor to attach numbered <code>[1]</code> frame pills to Joy Code.
+    </td>
+    <td width="50%">
+      <a href="docs/images/v1.2.0/acp-harnesses.webp">
+        <img src="docs/images/v1.2.0/acp-harnesses.webp" alt="36 Local Coding Harnesses (ACP) inside Joy Code Settings" />
+      </a>
+      <br/><strong>36 Local ACP Coding Harnesses</strong> — Auto-detected CLIs with per-harness model selectors, Live-Editor MCP, and staged write approval.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%">
+      <a href="docs/images/v1.2.0/audio-mixer.webp">
+        <img src="docs/images/v1.2.0/audio-mixer.webp" alt="Full-Width Studio Audio Mixer Console with Master Bus Limiter and per-track faders" />
+      </a>
+      <br/><strong>Full-Width Studio Audio Mixer</strong> — Master bus gain/pan/limiter, LUFS normalization, and per-track mute, solo, gain, and pan strips.
+    </td>
+    <td width="50%">
+      <a href="docs/images/v1.2.0/personal-ai.webp">
+        <img src="docs/images/v1.2.0/personal-ai.webp" alt="Runway and Kling Personal AI accounts in Unified Settings" />
+      </a>
+      <br/><strong>Personal AI Media (Runway &amp; Kling)</strong> — Chrome OAuth 2.1 + PKCE stored in OS-encrypted local vault with explicit spend approval.
+    </td>
+  </tr>
+</table>
 
-## Install on Windows
+---
 
-Download `joy-media-setup.exe`, the portable ZIP `joy-media-windows-x64-v1.1.4.zip`, and `SHA256SUMS.txt` from the [v1.1.4 Windows release](https://github.com/hadimoti/joy-media/releases/tag/v1.1.4) or [joyst.ir/download](https://joyst.ir/download), then verify the SHA-256 hash in PowerShell:
+## Supported Local ACP Coding Harnesses (36 Total)
+
+| Category                         | Supported Harnesses                                                                                                                                                                                                                                                                                                                                                     |
+| -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Featured Frontier CLIs**       | Claude Code (`claude`), OpenAI Codex (`codex`), Grok Build (`grok`), Qwen Code (`qwen`), Kimi CLI (`kimi`), MiniMax Code (`mcode`), Google Antigravity (`agy`), Gemini CLI (`gemini`)                                                                                                                                                                                   |
+| **Open & Multi-Model Harnesses** | OpenCode (`opencode`), ZCode / GLM (`zcode`), DeepSeek Harness (`dsh`), Kilo CLI (`kilo`), Cursor Agent (`cursor-agent`), Goose, Aider, Cline, Roo Code, Amp, Factory Droid, Augment (`auggie`), Windsurf, Continue, Crush, Amazon Q / Kiro, GitHub Copilot CLI, Mistral Vibe, Pi Agent, Warp Oz, Plandex, Mentat, Sweep, Forge, Tabby, Smol Developer, Void, Zed Agent |
+
+> Every ACP harness connects strictly to JOY Media's local stdio/HTTP MCP bridge, respects protected SQLite/secret file guardrails, and defaults to **Staged Approval** for timeline and document edits.
+
+---
+
+## Install & Verify
+
+### Windows Desktop (Recommended)
+
+Download `joy-media-setup.exe` or portable `joy-media-windows-x64-v1.2.0.zip` and `SHA256SUMS.txt` from [GitHub Releases (`v1.2.0`)](https://github.com/hadimoti/joy-media/releases/tag/v1.2.0) or [joyst.ir/download](https://joyst.ir/download), then verify the checksum in PowerShell:
 
 ```powershell
 Get-FileHash .\joy-media-setup.exe -Algorithm SHA256
 ```
 
-Match the hash to the installer entry in `SHA256SUMS.txt`. The Windows binaries are unsigned, so Windows SmartScreen may warn before first launch. [Installation and portable setup](docs/USER-GUIDE-v1.1.4.md#install-and-check-the-download)
+Match the output against `SHA256SUMS.txt`. The Windows installer adds Desktop & Start Menu shortcuts and places `joy` / `joy-media` on your `PATH`. _(Binaries are currently unsigned, so Windows SmartScreen may warn before first launch.)_
 
-## Agent Kit, help, and contributor setup
+### macOS Desktop & Linux CLI (Build from Source)
 
-- [v1.1.4 Windows, terminal, and Agent Kit guide](docs/USER-GUIDE-v1.1.4.md) · [v1.1.4 release notes](RELEASE_NOTES_v1.1.4.md)
-- [JOY Media Agent Kit (`hadimoti/joy-media-agent-kit`)](https://github.com/hadimoti/joy-media-agent-kit) — skills + 9-tool MCP config for Codex, Claude Code, and Cursor
-- [v1.1.2 designer walkthroughs](docs/USER-GUIDE-v1.1.2.md) · [v1.1.2 release notes](RELEASE_NOTES_v1.1.2.md)
-- [Developer and contributor guide](docs/DEVELOPMENT.md) · [Third-party notices](THIRD_PARTY_NOTICES.md) · [MIT License](LICENSE)
+JOY Media targets **Windows + macOS** for the Electron desktop studio and **Linux** for the headless CLI & MCP server.
 
-JOY Media is built with Electron, React, PixiJS, and Three.js and released under the MIT License.
+```bash
+git clone https://github.com/hadimoti/joy-media.git
+cd joy-media
+pnpm install
+pnpm typecheck
+pnpm --filter @joy-media/cli build
+```
+
+Headless CLI & stdio MCP usage:
+
+```bash
+joy-media project list --json
+joy-media inspect --project ./MyFilm.joyproj --json
+joy-media render master --project ./MyFilm.joyproj --out output.mp4
+joy-media mcp --project ./MyFilm.joyproj
+```
+
+---
+
+## Architecture & Privacy
+
+- **100% Local-First.** Core editing, 3D scenes, GPU effects, HTML scenes, and 4K MP4/ProRes encoding run completely offline with zero JOY server, zero account wall, and zero telemetry.
+- **Portable `.joyproj` Folders.** Transactional WAL SQLite project heads with CAS revision guards and atomic Undo shared across Desktop and CLI.
+- **Bring Your Own AI.** Optional API keys and OAuth tokens are encrypted locally via Windows DPAPI / OS secure storage and sent directly to the provider or local CLI harness you choose.
+
+## License & Attribution
+
+- **JOY Media** is released under the [MIT License](LICENSE).
+- See [THIRD_PARTY_NOTICES.md](apps/desktop/THIRD_PARTY_NOTICES.md) for bundled fonts (Inter, Vazirmatn, Noto Sans/Naskh Arabic — SIL OFL-1.1), Mediabunny (MPL-2.0), gl-transitions (MIT), `playwright-core` & `@agentclientprotocol/sdk` (Apache-2.0), adapted OpenFilm runtime modules (MIT, commit `da6c2f0`), and launch video soundtrack attribution (Sascha Ende, `ende.app`, CC BY 4.0).
+- Additional docs: [Developer Guide](docs/DEVELOPMENT.md) · [User Guide](docs/USER-GUIDE-v1.1.4.md) · [joyst.ir](https://joyst.ir)

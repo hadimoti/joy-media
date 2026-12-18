@@ -1,4 +1,4 @@
-import { ALL_FORMATS, BlobSource, Input, VideoSampleSink } from 'mediabunny';
+import { ALL_FORMATS, BlobSource, Input, VideoSampleSink, type InputVideoTrack } from 'mediabunny';
 import {
   createSourceObservationFrame,
   ObservationResourceBackpressureError,
@@ -100,6 +100,8 @@ export class BrowserSourceObservationDecoder implements SourceObservationDecoder
           'This video codec is not supported by the current browser for source observation.',
         );
 
+      await applyLegacySdObservationMatrix(videoTrack);
+      throwIfAborted(signal);
       const sink = new VideoSampleSink(videoTrack);
       let presentationIndex = 0;
       // Enumerating from the stream origin gives every returned frame its real
@@ -180,6 +182,32 @@ export function createBrowserSourceObservationDecoder(
   options: BrowserSourceObservationDecoderOptions,
 ): SourceObservationDecoder {
   return new BrowserSourceObservationDecoder(options);
+}
+
+async function applyLegacySdObservationMatrix(track: InputVideoTrack): Promise<void> {
+  if ((await track.getCodec()) !== 'avc') return;
+  const config = await track.getDecoderConfig();
+  if (config === null) return;
+  const { codedWidth, codedHeight, colorSpace } = config;
+  if (
+    codedWidth === undefined ||
+    codedHeight === undefined ||
+    codedWidth <= codedHeight ||
+    codedWidth > 720 ||
+    ![480, 486, 576].includes(codedHeight) ||
+    colorSpace?.matrix != null ||
+    colorSpace?.primaries != null ||
+    colorSpace?.transfer != null
+  )
+    return;
+
+  // This scan owns this track. Supply the legacy SD matrix to its WebCodecs
+  // decode before Mediabunny fills missing color metadata with BT.709.
+  const withMatrix: VideoDecoderConfig = {
+    ...config,
+    colorSpace: { ...colorSpace, matrix: 'smpte170m' },
+  };
+  track.getDecoderConfig = async () => withMatrix;
 }
 
 function closeOnce(sample: {

@@ -1,5 +1,10 @@
 import { expect, test } from '@playwright/test';
-import { authenticate, openPanel, openReferenceWorkspace } from './wp29-r5-harness.js';
+import {
+  authenticate,
+  openJoyCodeCapability,
+  openPanel,
+  openReferenceWorkspace,
+} from './wp29-r5-harness.js';
 import { configureJoyAgent, installFakeOpenAIProvider } from './fixtures/fake-openai-provider.js';
 import { installJoyProviderHost } from './support/provider-profile-handlers.js';
 import { assertBrowserAudit, setupBrowserAudit } from './helpers/browser-console-audit.js';
@@ -25,7 +30,7 @@ test.describe('JOY Living Looks', () => {
     await openReferenceWorkspace(page);
     await openPanel(page, 'Joy Code');
 
-    await page.getByRole('button', { name: 'Looks', exact: true }).click();
+    await openJoyCodeCapability(page, 'Looks');
     const panel = page.getByRole('region', { name: 'Living Looks' });
     await expect(panel).toBeVisible();
 
@@ -79,7 +84,7 @@ test.describe('JOY Living Looks', () => {
     await authenticate(page);
     await openReferenceWorkspace(page);
     await openPanel(page, 'Joy Code');
-    await page.getByRole('button', { name: 'Looks', exact: true }).click();
+    await openJoyCodeCapability(page, 'Looks');
     const panel = page.getByRole('region', { name: 'Living Looks' });
     await expect(panel).toBeVisible();
     await panel.getByRole('tab', { name: 'Configure', exact: true }).click();
@@ -105,7 +110,7 @@ test.describe('JOY Living Looks', () => {
     await expect(applied.getByText('Editorial Clean', { exact: true })).toBeVisible();
     await page.reload({ waitUntil: 'domcontentloaded' });
     await openPanel(page, 'Joy Code');
-    await page.getByRole('button', { name: 'Looks', exact: true }).click();
+    await openJoyCodeCapability(page, 'Looks');
     await panel.getByRole('tab', { name: /Applied/ }).click();
     await expect(applied.getByText('Editorial Clean', { exact: true })).toBeVisible();
 
@@ -138,7 +143,7 @@ test.describe('JOY Living Looks', () => {
     await authenticate(page);
     await openReferenceWorkspace(page);
     await openPanel(page, 'Joy Code');
-    await page.getByRole('button', { name: 'Looks', exact: true }).click();
+    await openJoyCodeCapability(page, 'Looks');
     const panel = page.getByRole('region', { name: 'Living Looks' });
     await expect(panel.locator('.living-look')).toHaveCount(5);
     // Every pack is selectable (available) in the shipped editor.
@@ -149,7 +154,7 @@ test.describe('JOY Living Looks', () => {
     await authenticate(page);
     await openReferenceWorkspace(page);
     await openPanel(page, 'Joy Code');
-    await page.getByRole('button', { name: 'Looks', exact: true }).click();
+    await openJoyCodeCapability(page, 'Looks');
     const panel = page.getByRole('region', { name: 'Living Looks' });
     const metrics = await panel.evaluate((element) => {
       const composer = element.closest('.joy-code-panel');
@@ -171,6 +176,34 @@ test.describe('JOY Living Looks', () => {
     expect(metrics.viewportClientHeight).toBeGreaterThan(0);
     expect(metrics.viewportScrollHeight).toBeGreaterThanOrEqual(metrics.viewportClientHeight);
     expect(metrics.messagesDisplay).not.toBe('none');
+
+    if (await page.evaluate(() => matchMedia('(max-width: 80rem)').matches)) {
+      await test.step('keep dismissible notices below the compact workspace', async () => {
+        await page.locator('.timeline-clip[data-clip-id]').first().click();
+        await page
+          .locator('.app-header')
+          .getByRole('button', { name: 'Edit', exact: true })
+          .click();
+        await page.getByRole('menuitem', { name: /^Copy\b/u }).click();
+
+        const notice = page.locator('.toast').filter({ hasText: 'Copied 1 clip.' });
+        await expect(notice).toBeVisible();
+        const workspace = page.locator('main > div:has(> .workspace)');
+        const [noticeBox, workspaceBox] = await Promise.all([
+          notice.boundingBox(),
+          workspace.boundingBox(),
+        ]);
+        if (!noticeBox || !workspaceBox)
+          throw new Error('Expected the editor and its Copy notification to be visible.');
+        expect(noticeBox.y).toBeGreaterThanOrEqual(workspaceBox.y + workspaceBox.height);
+
+        const dismiss = notice.getByRole('button', { name: 'Dismiss' });
+        await dismiss.focus();
+        await expect(dismiss).toBeFocused();
+        await dismiss.press('Enter');
+        await expect(notice).toHaveCount(0);
+      });
+    }
   });
 
   test('matches the Edit composer while keeping Looks controls reachable without overflow', async ({
@@ -237,12 +270,9 @@ test.describe('JOY Living Looks', () => {
         };
       });
 
-    await page
-      .getByLabel('Composer capabilities')
-      .getByRole('button', { name: 'Edit', exact: true })
-      .click();
+    await openJoyCodeCapability(page, 'Edit');
     const editStyle = await readComposerStyle('[aria-label="Message Joy Code"]');
-    await page.getByRole('button', { name: 'Looks', exact: true }).click();
+    await openJoyCodeCapability(page, 'Looks');
     const panel = page.getByRole('region', { name: 'Living Looks' });
     const looksPrompt = panel.getByRole('textbox', { name: 'Ask JOY to work with a Look' });
     await expect(looksPrompt).toBeVisible();

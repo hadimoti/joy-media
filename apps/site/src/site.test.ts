@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { PAGE_FILES, renderSite } from './render.mjs';
 import { REPOSITORY_URL, downloadUrl, parseSha256Sums, payloadNames } from './release.mjs';
 
-const TAG = 'v1.1.1';
+const TAG = 'v1.2.0';
 const NAMES = payloadNames(TAG);
 
 /** A SHA256SUMS.txt with distinct, valid hashes for the payload set. */
@@ -156,12 +156,17 @@ describe('static checks (PLAN-v4 7e, source and build)', () => {
     }
   });
 
-  it('loads only same-site images from /img/ with appropriate alternative text', () => {
+  it('loads only same-site images from /img/ and videos from /video/ with appropriate alt/poster attributes', () => {
     const assets = join(dirname(fileURLToPath(import.meta.url)), '..', 'assets');
     for (const [path, html] of markup) {
       for (const tagText of html.match(/<[a-z]+[^>]*\ssrc=[^>]*>/gi) ?? []) {
-        expect(tagText, path).toMatch(/^<img\s/);
         const src = /\ssrc="([^"]+)"/.exec(tagText)?.[1] ?? '';
+        if (/^<source\s/i.test(tagText)) {
+          expect(src.startsWith('/video/'), `${path} video source ${src}`).toBe(true);
+          expect(existsSync(join(assets, src.slice(1))), `${path} video ${src} exists`).toBe(true);
+          continue;
+        }
+        expect(tagText, path).toMatch(/^<img\s/);
         expect(src.startsWith('/img/'), `${path} image ${src}`).toBe(true);
         if (src === '/img/joy-media-mark.png') {
           expect(tagText).toMatch(/\salt=""/u);
@@ -172,6 +177,13 @@ describe('static checks (PLAN-v4 7e, source and build)', () => {
           );
         }
         expect(existsSync(join(assets, src.slice(1))), `${path} image ${src} exists`).toBe(true);
+      }
+      for (const posterMatch of html.matchAll(/<video[^>]*\sposter="([^"]+)"/gi)) {
+        const poster = posterMatch[1] ?? '';
+        expect(poster.startsWith('/img/'), `${path} video poster ${poster}`).toBe(true);
+        expect(existsSync(join(assets, poster.slice(1))), `${path} poster ${poster} exists`).toBe(
+          true,
+        );
       }
     }
   });
@@ -218,10 +230,21 @@ describe('static checks (PLAN-v4 7e, source and build)', () => {
     }
   });
 
-  it('sends a strict CSP without scripts, plus nosniff', () => {
+  it('sends a strict CSP without scripts, plus media-src self and nosniff', () => {
     expect(files['_headers']).toContain("script-src 'none'");
+    expect(files['_headers']).toContain("media-src 'self'");
     expect(files['_headers']).toContain("connect-src 'none'");
     expect(files['_headers']).toContain('X-Content-Type-Options: nosniff');
+  });
+
+  it('includes a static Persian RTL landing page at /fa with self-hosted Vazirmatn font and hero logo', () => {
+    const assets = join(dirname(fileURLToPath(import.meta.url)), '..', 'assets');
+    expect(files['fa.html']).toContain('<html lang="fa" dir="rtl">');
+    expect(files['fa.html']).toContain('/video/joy-media-v120-showcase.webm');
+    expect(files['fa.html']).toContain('class="hero-logo"');
+    expect(files['index.html']).toContain('class="hero-logo"');
+    expect(files['site.css']).toContain('/fonts/Vazirmatn-VF.woff2');
+    expect(existsSync(join(assets, 'fonts', 'Vazirmatn-VF.woff2'))).toBe(true);
   });
 
   it('has a 404 page that is not the home page', () => {

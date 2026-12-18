@@ -2,6 +2,11 @@ import {
   createIsolatedCompositionCapture,
   type IsolatedCompositionCaptureInput,
 } from './media-observation/isolated-composition-capture.js';
+import {
+  resolveExportDeliveryOutcome,
+  type ExportDeliveryOutcome,
+  type FrozenExportApproval,
+} from './export-draft.js';
 
 /** Render one isolated saved composition frame and hand it to the existing download boundary. */
 export async function exportSavedStillPng(
@@ -40,5 +45,61 @@ export async function exportSavedStillPng(
     input.download(blob, input.filename);
   } finally {
     capture.release();
+  }
+}
+
+/**
+ * Runs Still PNG export through a frozen approval with explicit save-picker cancellation,
+ * abort, and failure outcomes so no duplicate artifact or unintended write can occur (7B.1-04).
+ */
+export async function exportSavedStillPngWithOutcome(
+  input: IsolatedCompositionCaptureInput & {
+    readonly approval: FrozenExportApproval;
+    readonly assertCurrent: (signal: AbortSignal) => Promise<void>;
+    readonly pickOutputFilename?:
+      ((suggested: string, signal: AbortSignal) => Promise<string | null>) | undefined;
+    readonly download: (blob: Blob, filename: string) => void;
+    readonly signal: AbortSignal;
+  },
+): Promise<ExportDeliveryOutcome> {
+  const { approval, signal } = input;
+  if (signal.aborted) {
+    return resolveExportDeliveryOutcome(approval, { kind: 'aborted' });
+  }
+  let targetFilename = approval.filename;
+  if (input.pickOutputFilename !== undefined) {
+    const chosen = await input.pickOutputFilename(approval.filename, signal);
+    if (signal.aborted) {
+      return resolveExportDeliveryOutcome(approval, { kind: 'aborted' });
+    }
+    if (chosen === null || chosen.trim().length === 0) {
+      return resolveExportDeliveryOutcome(approval, { kind: 'picker-cancelled' });
+    }
+    targetFilename = chosen;
+  }
+  let published = false;
+  try {
+    await exportSavedStillPng({
+      ...input,
+      timeUs: approval.playheadTimeUs ?? 0,
+      filename: targetFilename,
+      download(blob, filename) {
+        if (published) return;
+        published = true;
+        input.download(blob, filename);
+      },
+    });
+    return resolveExportDeliveryOutcome(approval, {
+      kind: 'completed',
+      filename: targetFilename,
+    });
+  } catch (error) {
+    if (signal.aborted) {
+      return resolveExportDeliveryOutcome(approval, { kind: 'aborted' });
+    }
+    return resolveExportDeliveryOutcome(approval, {
+      kind: 'worker-failed',
+      reason: error instanceof Error ? error.message : 'Still PNG export failed.',
+    });
   }
 }

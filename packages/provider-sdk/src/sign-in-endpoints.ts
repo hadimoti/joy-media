@@ -15,3 +15,9 @@ export const CHATGPT_AUTHORIZE_URL = 'https://auth.openai.com/api/accounts/autho
 export const CHATGPT_TOKEN_URL = 'https://auth.openai.com/api/accounts/oauth/token';
 export const CHATGPT_JWKS_URL = 'https://auth.openai.com/.well-known/jwks.json';
 export const CHATGPT_RESPONSES_BASE_URL = 'https://api.openai.com/v1';
+
+/** Personal AI media provider MCP/OAuth endpoints (PA-FR / PA-FK). */
+export const RUNWAY_MCP_URL = 'https://mcp.runwayml.com/mcp';
+export const RUNWAY_DEFAULT_ISSUER = 'https://mcp.runwayml.com';
+export const KLING_MCP_URL = 'https://kling.ai/mcp';
+export const KLING_DEFAULT_ISSUER = 'https://kling.ai/auth';

@@ -8,6 +8,7 @@ import { LocalDatabase } from '../store/local-database.js';
 import { readAgentSlot, writeAgentSlot } from '../store/agent-slots.js';
 import type { ProviderBroker } from './providers/provider-broker.js';
 import { OAuthFlowError } from './oauth/errors.js';
+import { encodeTokenRecord } from './oauth/chatgpt.js';
 import type { ProviderSignInContext, SignInProvider, SignInResult } from './oauth/sign-in.js';
 
 const ORIGIN = 'joy-media-app://renderer';
@@ -51,6 +52,62 @@ function harness(
 }
 
 describe('a first sign-in in the desktop', () => {
+  it('reports the current ChatGPT authentication without contacting the provider or exposing a secret', async () => {
+    const baseUrl = 'https://api.openai.com/v1';
+    const modelId = 'gpt-fixture';
+    const secret = encodeTokenRecord({
+      version: 1,
+      clientId: 'fixture-client',
+      accountId: 'fixture-account',
+      accessToken: 'fixture-access',
+      refreshToken: 'fixture-refresh',
+      accessExpiresAt: 1_234_567,
+    });
+    const { handlers, localDatabase, secretStore } = harness(async () => ({
+      provider: 'chatgpt',
+      baseUrl,
+      modelId,
+      secret,
+    }));
+    try {
+      await expect(
+        dispatchIpcRequest(handlers, {
+          origin: ORIGIN,
+          channel: 'desktop.provider-profile.sign-in',
+          payload: { provider: 'chatgpt' },
+        }),
+      ).resolves.toMatchObject({ ok: true });
+      const [profile] = localDatabase.listProviderProfiles();
+      const config = { profileId: profile!.id, baseUrl, modelId };
+      const capability = (payload: unknown = config) =>
+        dispatchIpcRequest(handlers, {
+          origin: ORIGIN,
+          channel: 'desktop.agent-capability',
+          payload,
+        });
+      const listed = () =>
+        dispatchIpcRequest(handlers, { origin: ORIGIN, channel: 'desktop.provider-profile.list' });
+      const ready = await capability();
+      expect(ready).toMatchObject({ ok: true, data: { authentication: 'chatgpt-oauth' } });
+      expect(await listed()).toMatchObject({
+        ok: true,
+        data: [{ id: profile!.id, authentication: 'chatgpt-oauth' }],
+      });
+      expect(JSON.stringify(ready)).not.toMatch(/fixture-account|fixture-access|fixture-refresh/);
+      await expect(capability({ ...config, modelId: 'other-model' })).resolves.toEqual({
+        ok: true,
+        data: null,
+      });
+      await secretStore.set(profile!.secretHandleId, 'non-oauth-fixture');
+      expect((await capability()).data).not.toHaveProperty('authentication');
+      expect((await listed()).data).not.toEqual([
+        expect.objectContaining({ authentication: 'chatgpt-oauth' }),
+      ]);
+    } finally {
+      localDatabase.close();
+    }
+  });
+
   it('fills an empty Workhorse with the new profile and its model, and keeps the model list the sign-in read', async () => {
     const providerSignIn = vi.fn(async (): Promise<SignInResult> => ({
       provider: 'chatgpt',

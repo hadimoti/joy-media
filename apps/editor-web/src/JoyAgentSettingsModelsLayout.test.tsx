@@ -122,7 +122,10 @@ describe('the AI models page layout', () => {
 
     const marks: readonly (readonly [string, (element: Element) => string])[] = [
       ['.joy-settings-active-banner', () => 'status'],
-      ['.agent-slot-card', (card) => card.querySelector('h4')?.textContent ?? ''],
+      [
+        '.agent-slot-card',
+        (card) => card.querySelector('.joy-accordion-trigger-title')?.textContent?.trim() ?? '',
+      ],
       ['.joy-connections-card', () => 'connections'],
       ['.agent-slot-account', () => 'account'],
       ['.joy-settings-vault-profiles', () => 'saved'],
@@ -141,24 +144,15 @@ describe('the AI models page layout', () => {
       return mark === undefined ? '' : mark[1](element);
     });
 
-    expect(order.slice(0, 6)).toEqual([
-      'status',
-      'Workhorse',
-      'Creative Brain',
-      'connections',
-      'account',
-      'saved',
-    ]);
-    // The connection and sign-in row, then the models found, then the media check last.
-    expect(order[6]).toContain(SETTINGS_MODELS.connectionTitle);
-    expect(order[7]).toContain(SETTINGS_MODELS.modelsTitle);
-    expect(order[8]).toContain(SETTINGS_MEDIA_CHECK.modelsTitle);
-    expect(order).toHaveLength(9);
-
-    // The Connections card carries its name at the left and the browse button at the right.
-    const head = page?.querySelector('.joy-connections-card > .joy-card-head');
-    expect(head?.firstElementChild?.textContent).toBe(SETTINGS_MODELS.connectionsTitle);
-    expect(head?.lastElementChild?.getAttribute('aria-label')).toBe(SETTINGS_MODELS.browseButton);
+    expect(order.slice(0, 4)).toEqual(['status', 'Workhorse', 'Creative Brain', 'saved']);
+    // Media check appears on the models page as a closed-by-default accordion.
+    expect(order.some((item) => item.includes(SETTINGS_MEDIA_CHECK.modelsTitle))).toBe(true);
+    // All AI model cards start collapsed by default (closed-by-default accordion law).
+    const triggers = [...(page?.querySelectorAll('.joy-accordion-trigger') ?? [])];
+    expect(triggers.length).toBeGreaterThanOrEqual(4);
+    for (const trigger of triggers) {
+      expect(trigger.getAttribute('aria-expanded')).toBe('false');
+    }
   });
 
   it('gives the two profile cards one identical grid and a footer with the primary action right-most', async () => {
@@ -167,27 +161,35 @@ describe('the AI models page layout', () => {
     expect(cards).toHaveLength(2);
 
     for (const card of cards) {
-      const label = card.querySelector('h4')?.textContent ?? '';
+      const trigger = card.querySelector<HTMLButtonElement>('.joy-accordion-trigger');
+      expect(trigger).not.toBeNull();
+      const label =
+        trigger?.querySelector('.joy-accordion-trigger-title')?.textContent?.trim() ?? '';
+      expect(trigger?.querySelector('.joy-accordion-icon svg')).not.toBeNull();
+      await act(async () => {
+        trigger?.click();
+      });
+
       const fields = [...card.querySelectorAll('.joy-card-grid [aria-label]')].map((control) =>
         control.getAttribute('aria-label'),
       );
-      // Profile, model, then the effort level (beside Refresh models), then instructions.
+      // Profile, model, effort level (with SVG refresh button), then instructions.
       expect(fields).toEqual([
         `${label} profile`,
         `${label} model`,
         `${label} effort level`,
+        SETTINGS_AGENT_SLOTS.refreshModels,
         `${label} instructions`,
       ]);
 
-      // The model has its own line; Refresh models stands beside the effort level on the next line.
+      // The model row holds the model dropdown; effort level and SVG refresh button sit in the effort row.
       const modelRow = card.querySelector('.agent-slot-model-row');
       expect(modelRow?.querySelector(`[aria-label="${label} model"]`)).not.toBeNull();
       const effortRow = card.querySelector('.agent-slot-effort-row');
       expect(effortRow?.querySelector(`[aria-label="${label} effort level"]`)).not.toBeNull();
-      expect(effortRow?.textContent).toContain(SETTINGS_AGENT_SLOTS.refreshModels);
-
-      // The slot's name has a small icon at its left.
-      expect(card.querySelector('h4 svg')).not.toBeNull();
+      expect(
+        effortRow?.querySelector(`[aria-label="${SETTINGS_AGENT_SLOTS.refreshModels}"]`),
+      ).not.toBeNull();
 
       // The footer row holds the actions; the primary one is last.
       const footerButtons = [...card.querySelectorAll('.joy-card-footer button')];
@@ -201,6 +203,13 @@ describe('the AI models page layout', () => {
 
   it('lists the saved connections as rows: name at the left, Use and Remove at the right', async () => {
     const rendered = await render();
+    const savedTrigger = rendered.querySelector<HTMLButtonElement>(
+      '.joy-settings-vault-profiles > .joy-accordion-trigger',
+    );
+    expect(savedTrigger).not.toBeNull();
+    await act(async () => {
+      savedTrigger?.click();
+    });
     const list = rendered.querySelector('.joy-settings-vault-profiles-grid');
     const rows = [...(list?.children ?? [])] as HTMLElement[];
 

@@ -24,6 +24,16 @@ describe('3D scene card layout (T-P02, OB-02)', () => {
     expect(viewerSource).toContain('resizeObserverRef.current.observe(container)');
   });
 
+  it('allows narrow inspector fieldsets and controls to shrink', () => {
+    expect(ruleBody('.joy-code-3d-section')).toContain('min-inline-size: 0');
+    expect(css).toMatch(
+      /\.joy-code-3d-sidebar input,\s*\.joy-code-3d-sidebar select \{[^}]*min-inline-size: 0;[^}]*max-inline-size: 100%;/,
+    );
+    expect(css).toMatch(
+      /\.joy-code-3d-row label,\s*\.joy-code-3d-node-props label \{[^}]*max-inline-size: 100%;[^}]*flex-wrap: wrap;/,
+    );
+  });
+
   it('keeps padding on the frame and off the measured viewport', () => {
     expect(ruleBody('.joy-code-3d-frame')).toMatch(/padding:\s*12px;/);
     expect(ruleBody('.joy-code-3d-viewport')).not.toMatch(/\bpadding/);

@@ -44,20 +44,64 @@ test.describe('WP-29 R5 batch B — shell and timeline gestures', () => {
     await expect(tracks).toHaveCount(3);
     const clip = page.locator('.timeline-clip[data-clip-id]').first();
     const clipId = await clip.getAttribute('data-clip-id');
-    // Visual rows are displayed top-to-bottom by compositing order; the newly
-    // added V3 row is therefore the first visible row, not the last.
+    // The highest visual track is first. At compact heights the sticky ruler can
+    // cover its center even when the browser considers the lane in view.
     const targetLane = tracks.nth(0).locator('.timeline-lane[data-track-id]');
+    const trackViewport = page.locator('.timeline-tracks');
+    await trackViewport.evaluate((viewport) => {
+      viewport.scrollTop = 0;
+    });
+    // At compact heights a notice can reduce the dock height and clip the source.
+    // Scroll just enough to expose its center and keep the first lane in reach.
+    await clip.evaluate((source) => {
+      const scroller = source.closest<HTMLElement>('.timeline-tracks')!;
+      const clipBounds = source.getBoundingClientRect();
+      const scrollerBounds = scroller.getBoundingClientRect();
+      const center = clipBounds.top + clipBounds.height / 2;
+      scroller.scrollTop += Math.max(0, Math.ceil(center - scrollerBounds.bottom + 5));
+    });
     const sourceBox = await clip.boundingBox();
-    const targetBox = await targetLane.boundingBox();
+    const viewportBox = await trackViewport.boundingBox();
     expect(sourceBox).not.toBeNull();
-    expect(targetBox).not.toBeNull();
-    await page.mouse.move(
-      sourceBox!.x + sourceBox!.width / 2,
-      sourceBox!.y + sourceBox!.height / 2,
-    );
+    expect(viewportBox).not.toBeNull();
+    const startPoint = {
+      x: sourceBox!.x + sourceBox!.width / 2,
+      y: sourceBox!.y + sourceBox!.height / 2,
+    };
+    await page.mouse.move(startPoint.x, startPoint.y);
+    await expect
+      .poll(() =>
+        clip.evaluate(
+          (source, point) => source.contains(document.elementFromPoint(point.x, point.y)),
+          startPoint,
+        ),
+      )
+      .toBe(true);
     await page.mouse.down();
-    await page.mouse.move(targetBox!.x + 40, targetBox!.y + targetBox!.height / 2, { steps: 8 });
-    await page.mouse.up();
+    try {
+      // Move out of the auto-scroll zone before interpolating the drag to the target.
+      await page.mouse.move(startPoint.x, viewportBox!.y + viewportBox!.height / 2);
+      await expect(async () => {
+        const dropPoint = await targetLane.evaluate((lane) => {
+          const viewport = lane.closest('.timeline-tracks')!.getBoundingClientRect();
+          const bounds = lane.getBoundingClientRect();
+          // Keep the release point clear of the timeline's 40px auto-scroll zone.
+          const top = Math.max(bounds.top + 1, viewport.top + 41);
+          const bottom = Math.min(bounds.bottom - 1, viewport.bottom - 41);
+          return top <= bottom ? { x: bounds.left + 40, y: (top + bottom) / 2 } : null;
+        });
+        if (dropPoint === null) throw new Error('The target lane has no visible release point.');
+        await page.mouse.move(dropPoint.x, dropPoint.y, { steps: 8 });
+        expect(
+          await targetLane.evaluate(
+            (lane, point) => lane.contains(document.elementFromPoint(point.x, point.y)),
+            dropPoint,
+          ),
+        ).toBe(true);
+      }).toPass({ timeout: 3000 });
+    } finally {
+      await page.mouse.up();
+    }
     await expect(tracks.nth(0).locator(`.timeline-clip[data-clip-id="${clipId}"]`)).toHaveCount(1);
     await recordEvidence(testInfo, {
       caseId: 32,
@@ -102,9 +146,8 @@ test.describe('WP-29 R5 batch B — shell and timeline gestures', () => {
     const playhead = page.getByRole('slider', { name: 'Playhead' });
     await playhead.focus();
     await page.keyboard.press('Home');
-    // The ruler's documented shifted step is one second. Keep this as one
-    // semantic gesture so trace snapshotting cannot consume the test budget.
-    await page.keyboard.press('Shift+ArrowRight');
+    // At overview scale the ruler steps one second on ArrowRight (Shift+ArrowRight is 0.1s fine step).
+    await page.keyboard.press('ArrowRight');
     await expect(playhead).toHaveAttribute('aria-valuenow', '1000000');
 
     const beforeCount = await page.locator('.timeline-clip[data-clip-id]').count();

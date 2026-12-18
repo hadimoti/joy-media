@@ -32,11 +32,6 @@ export type {
   TransitionDragPayload,
 } from './types.js';
 
-export {
-  createBrightnessContrastFilter,
-  normalizeBrightnessContrastParams,
-  updateBrightnessContrastFilter,
-} from './factories/pixi/BrightnessContrastFilter.js';
 export type { BrightnessContrastParams } from './factories/pixi/BrightnessContrastFilter.js';
 
 export { listBuiltinEffects, registerBuiltins } from './builtin/metadata.js';

@@ -13,15 +13,15 @@ import { clipNameWithoutExtension } from '../../apps/editor-web/src/media-label.
 
 async function importAnimatedGif(page: Page, name: string): Promise<void> {
   await openPanel(page, 'Assets');
-  await page.getByRole('button', { name: 'Import media' }).first().click();
-  const drawer = page.getByRole('dialog', { name: 'Import media' });
-  await drawer.locator('input[type="file"][aria-label="Media file"]').setInputFiles({
+  const [fileChooser] = await Promise.all([
+    page.waitForEvent('filechooser'),
+    page.getByRole('button', { name: 'Import media' }).first().click(),
+  ]);
+  await fileChooser.setFiles({
     name,
     mimeType: 'image/gif',
     buffer: readFileSync(join(MEDIA_FIXTURE_DIR, 'animated.gif')),
   });
-  await expect(drawer.getByText(name, { exact: true })).toBeVisible();
-  await drawer.getByRole('button', { name: 'Confirm import' }).click();
   const card = page.locator('.asset-card', { hasText: name });
   await expect(card).toBeVisible({ timeout: 15_000 });
   await card.getByRole('button', { name: `Add ${name} to timeline` }).click();
@@ -85,6 +85,9 @@ test.describe('WP-30 animated timeline export', () => {
       );
       if (!isPackagedDesktopOrigin) {
         await page.getByRole('button', { name: 'Export MP4' }).click();
+        const exportDialog = page.getByRole('dialog', { name: 'Export', exact: true });
+        await expect(exportDialog).toBeVisible();
+        await exportDialog.getByRole('button', { name: 'Export MP4', exact: true }).click();
         await expect(
           page.getByText(/Export failed: The project is not the confirmed saved revision/),
         ).toBeVisible();

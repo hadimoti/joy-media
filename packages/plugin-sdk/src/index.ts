@@ -44,19 +44,64 @@ export type {
   PluginPermission,
   PluginDependencySpec,
   PluginEntrypointMap,
+  PluginSkillContributionV1,
   PluginContributionsV1,
   PluginManifestV1,
   PluginManifestIssue,
   ValidatedPluginManifest,
   ValidatePluginManifestOptions,
+  ReviewedSkillPluginCatalogEntry,
+  ReviewedSkillPluginValidationResult,
 } from './manifest.js';
 export {
   PLUGIN_ENTRYPOINTS,
   PLUGIN_EXECUTION_TIERS,
+  FIRST_PARTY_SKILL_PLUGIN_CATALOG,
+  REVIEWED_SKILL_PLUGIN_CATALOG,
   executionTierFor,
   isPluginPermission,
   validatePluginManifest,
+  validateReviewedSkillPluginEntry,
 } from './manifest.js';
+
+export type {
+  ParsedSkillFile,
+  SkillFileAdvice,
+  SkillFileProblems,
+} from './vendor/openfilm/skill-file.js';
+export {
+  DESCRIPTION_KEPT,
+  DESCRIPTION_MAX,
+  parseSkillFile,
+  skillFileProblems,
+} from './vendor/openfilm/skill-file.js';
+
+export type {
+  BuildEnabledPluginSkillCatalogueOptions,
+  BundledPluginSkillDocument,
+  EnabledPluginSkillCatalogue,
+  EnabledPluginSkillEntry,
+  PluginSkillCatalogueInput,
+  PluginSkillCategory,
+  RequiredSkillsResult,
+  SkillCatalogueEntry,
+  SkillCatalogueSource,
+  SkillCatalogueSourceItem,
+  SkillDependencyNode,
+} from './vendor/openfilm/plugin-skills.js';
+export {
+  CATALOGUE_HEAD,
+  PLUGIN_SKILL_CATEGORIES,
+  agentName,
+  agentNames,
+  buildEnabledPluginSkillCatalogue,
+  catalogueLine,
+  catalogueLines,
+  catalogueOrder,
+  inPersonsOrder,
+  requiredSkills,
+  skillCatalogue,
+} from './vendor/openfilm/plugin-skills.js';
 
 export type {
   PluginPackageSignatureV1,

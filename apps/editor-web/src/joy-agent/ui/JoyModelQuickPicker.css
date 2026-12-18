@@ -1,0 +1,130 @@
+/* Solid-black Model & Effort Quick Picker (6C-03 — Rules 1-6).
+ * Every :focus-visible selector includes :not([data-joy-pointer-focus]) for 7A-09 compliance.
+ */
+
+.joy-model-picker-popover {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  box-sizing: border-box;
+  width: 100%;
+  max-height: 320px;
+  padding: 10px;
+  border: 1px solid var(--joy-border-strong, rgba(255, 255, 255, 0.16));
+  border-radius: var(--radius-md, 8px);
+  background: var(--joy-bg-dropdown, #000000);
+  color: var(--joy-text, #f4f4f5);
+  overflow-y: auto;
+}
+
+.joy-model-picker-banner {
+  padding: 4px 8px;
+  border: 1px solid var(--joy-border, rgba(255, 255, 255, 0.12));
+  border-radius: var(--radius-sm, 6px);
+  background: var(--joy-bg-input, #000000);
+  color: var(--joy-text-secondary, rgba(255, 255, 255, 0.72));
+  font-size: var(--joy-type-xs, 11px);
+}
+
+.joy-model-picker-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.joy-model-picker-group-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 4px;
+  color: var(--joy-text-faint, rgba(255, 255, 255, 0.55));
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.joy-model-picker-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  min-height: 28px;
+  padding: 4px 8px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm, 6px);
+  background: var(--joy-bg-input, #000000);
+  color: var(--joy-text, #f4f4f5);
+  font-family: var(--joy-font-ui, inherit);
+  font-size: var(--joy-type-xs, 11px);
+  text-align: start;
+  cursor: pointer;
+}
+
+.joy-model-picker-item:hover {
+  border-color: var(--joy-border-strong, rgba(255, 255, 255, 0.16));
+}
+
+.joy-model-picker-item[data-active='true'] {
+  border-color: var(--joy-accent, #e7be5d);
+  color: var(--joy-accent, #e7be5d);
+}
+
+.joy-model-picker-item:focus-visible:not([data-joy-pointer-focus]) {
+  outline: 2px solid var(--joy-accent, #e7be5d);
+  outline-offset: -1px;
+}
+
+.joy-model-picker-effort-bar {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: 4px;
+  width: 100%;
+  padding-top: 6px;
+  border-top: 1px solid var(--joy-border, rgba(255, 255, 255, 0.08));
+}
+
+.joy-model-picker-effort-btn {
+  min-height: 26px;
+  padding: 0 6px;
+  border: 1px solid var(--joy-border, rgba(255, 255, 255, 0.12));
+  border-radius: var(--radius-sm, 6px);
+  background: var(--joy-bg-input, #000000);
+  color: var(--joy-text-secondary, rgba(255, 255, 255, 0.78));
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.joy-model-picker-effort-btn[aria-pressed='true'] {
+  border-color: var(--joy-accent, #e7be5d);
+  color: var(--joy-accent, #e7be5d);
+  font-weight: 600;
+}
+
+.joy-model-picker-effort-btn:focus-visible:not([data-joy-pointer-focus]) {
+  outline: 2px solid var(--joy-accent, #e7be5d);
+  outline-offset: -1px;
+}
+
+.joy-model-picker-manage-btn {
+  width: 100%;
+  min-height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--joy-border, rgba(255, 255, 255, 0.12));
+  border-radius: var(--radius-sm, 6px);
+  background: var(--joy-bg-input, #000000);
+  color: var(--joy-text-secondary, rgba(255, 255, 255, 0.8));
+  font-size: 12px;
+  text-align: center;
+  cursor: pointer;
+}
+
+.joy-model-picker-manage-btn:hover {
+  border-color: var(--joy-border-strong, rgba(255, 255, 255, 0.24));
+  color: var(--joy-text, #f4f4f5);
+}
+
+.joy-model-picker-manage-btn:focus-visible:not([data-joy-pointer-focus]) {
+  outline: 2px solid var(--joy-accent, #e7be5d);
+  outline-offset: -1px;
+}

@@ -1,0 +1,67 @@
+/* Honest compact budget, progress & context usage meter (6D-06).
+ * Every :focus-visible selector includes :not([data-joy-pointer-focus]) for 7A-09 compliance.
+ */
+
+.joy-usage-meter {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 6px 10px;
+  border: 1px solid var(--joy-border, rgba(255, 255, 255, 0.08));
+  border-radius: var(--radius-sm, 6px);
+  background: var(--joy-bg-panel, #141415);
+  color: var(--joy-text-secondary, rgba(255, 255, 255, 0.72));
+  font-size: 12px;
+  line-height: 1.35;
+}
+
+.joy-usage-meter-group {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.joy-usage-meter-item {
+  white-space: nowrap;
+}
+
+.joy-usage-meter-item strong {
+  color: var(--joy-text, #f4f4f5);
+  font-weight: 600;
+}
+
+.joy-usage-meter-alert {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding-top: 4px;
+  border-top: 1px solid var(--joy-border, rgba(255, 255, 255, 0.1));
+  color: var(--joy-accent, #e7be5d);
+}
+
+.joy-usage-meter-action {
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--joy-border-strong, rgba(255, 255, 255, 0.14));
+  border-radius: 5px;
+  background: var(--joy-bg-elevated, #1c1c1e);
+  color: var(--joy-text, #f4f4f5);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.joy-usage-meter-action:hover {
+  border-color: var(--joy-accent, #e7be5d);
+  color: var(--joy-accent, #e7be5d);
+}
+
+.joy-usage-meter-action:focus-visible:not([data-joy-pointer-focus]) {
+  outline: 2px solid var(--joy-accent, #e7be5d);
+  outline-offset: 1px;
+}

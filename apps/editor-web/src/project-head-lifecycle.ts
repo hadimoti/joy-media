@@ -122,6 +122,7 @@ interface ActiveBinding {
   mode: 'opening' | 'bound' | 'local-draft' | 'conflict' | 'recovery';
   baseRevision?: string;
   confirmedSha256?: string;
+  confirmedAssets?: ProjectDocumentBundle['visual']['assets'];
 }
 
 /** Pure lifecycle coordinator; it never writes Browser project logs or owns renderer UI. */
@@ -132,6 +133,12 @@ export class ProjectHeadLifecycle {
 
   constructor(private readonly options: ProjectHeadLifecycleOptions) {
     this.#hashBundle = options.hashBundle ?? sha256ProjectBundle;
+  }
+
+  confirmedAssets(revision: string): ProjectDocumentBundle['visual']['assets'] | undefined {
+    const active = this.#active;
+    if (active?.baseRevision === revision) return active.confirmedAssets;
+    return undefined;
   }
 
   async open(
@@ -344,6 +351,7 @@ export class ProjectHeadLifecycle {
       this.#active.mode = 'bound';
       this.#active.baseRevision = receipt.resultingRevision;
       this.#active.confirmedSha256 = replayHash;
+      this.#active.confirmedAssets = pending.request.bundle.visual.assets;
     }
 
     let head: ProjectHeadReadResult;
@@ -445,6 +453,7 @@ export class ProjectHeadLifecycle {
       this.#active.mode = 'bound';
       this.#active.baseRevision = head.revision;
       this.#active.confirmedSha256 = headHash;
+      this.#active.confirmedAssets = head.bundle.visual.assets;
       return {
         kind: 'bound',
         projectId,
@@ -462,6 +471,7 @@ export class ProjectHeadLifecycle {
       this.#active.mode = 'local-draft';
       this.#active.baseRevision = head.revision;
       this.#active.confirmedSha256 = headHash;
+      this.#active.confirmedAssets = head.bundle.visual.assets;
       return {
         kind: 'local-draft',
         projectId,
@@ -614,6 +624,7 @@ export class ProjectHeadLifecycle {
     active.mode = 'bound';
     active.baseRevision = outcome.result.receipt.resultingRevision;
     active.confirmedSha256 = digest;
+    active.confirmedAssets = frozenBundle.visual.assets;
     return { kind: 'saved', revision: outcome.result.receipt.resultingRevision };
   }
 
@@ -759,6 +770,7 @@ export class ProjectHeadLifecycle {
       active.mode = 'bound';
       active.baseRevision = revision;
       active.confirmedSha256 = digest;
+      active.confirmedAssets = bundle.visual.assets;
       return true;
     } catch {
       return false;
@@ -867,6 +879,7 @@ export class ProjectHeadLifecycle {
     this.#active!.mode = 'bound';
     this.#active!.baseRevision = outcome.result.receipt.resultingRevision;
     this.#active!.confirmedSha256 = digest;
+    this.#active!.confirmedAssets = bundle.visual.assets;
     return { kind: 'promoted', projectId, revision: outcome.result.receipt.resultingRevision };
   }
 

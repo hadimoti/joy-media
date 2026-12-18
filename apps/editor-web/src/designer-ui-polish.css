@@ -86,7 +86,7 @@
 }
 
 .project-library-card:hover,
-.project-library-card:focus-visible {
+.project-library-card:focus-visible:not([data-joy-pointer-focus]) {
   border-color: color-mix(in srgb, var(--joy-accent) 72%, var(--joy-border));
   background: var(--joy-bg-raised);
 }
@@ -134,7 +134,7 @@
 }
 
 .project-library-new-tile:hover,
-.project-library-new-tile:focus-visible {
+.project-library-new-tile:focus-visible:not([data-joy-pointer-focus]) {
   border-color: var(--joy-accent);
   background: color-mix(in srgb, var(--joy-accent) 16%, var(--joy-bg-surface));
   box-shadow: 0 0.35rem 1.2rem color-mix(in srgb, var(--joy-accent) 10%, transparent);
@@ -167,18 +167,18 @@
   color: var(--joy-accent);
 }
 
-.workspace-switcher-menu > button:focus-visible,
-.workspace-switcher-reset:focus-visible {
+.workspace-switcher-menu > button:focus-visible:not([data-joy-pointer-focus]),
+.workspace-switcher-reset:focus-visible:not([data-joy-pointer-focus]) {
   outline: 2px solid var(--joy-accent);
   outline-offset: -2px;
 }
 
 .joy-panel-tab[aria-selected='true'] {
-  box-shadow: inset 0 -2px 0 var(--joy-accent);
-  color: var(--joy-accent);
+  box-shadow: none;
+  color: var(--joy-text);
 }
 
-.joy-panel-tab:focus-visible {
+.joy-panel-tab:focus-visible:not([data-joy-pointer-focus]) {
   outline: 2px solid var(--joy-accent);
   outline-offset: -2px;
 }
@@ -191,7 +191,7 @@
   font-weight: 600;
 }
 
-.library-rail-item:focus-visible {
+.library-rail-item:focus-visible:not([data-joy-pointer-focus]) {
   outline: 2px solid var(--joy-accent);
   outline-offset: -2px;
 }
@@ -202,7 +202,7 @@
   color: var(--joy-text-secondary);
 }
 
-#root .workspace .dv-tabs-overflow-dropdown-default:focus-visible {
+#root .workspace .dv-tabs-overflow-dropdown-default:focus-visible:not([data-joy-pointer-focus]) {
   outline: 2px solid var(--joy-accent);
   outline-offset: -2px;
 }
@@ -215,23 +215,20 @@
 
 /* Inspector: reinforce a single selected-layer heading and state cues. */
 .inspector-panel .inspector-clip-header {
-  padding: 0.35rem 0.5rem 0.55rem;
-  border: 1px solid var(--joy-border);
+  padding: 9px 10px;
+  border: 1px solid var(--joy-border-strong);
   border-radius: var(--radius-sm);
-  background: color-mix(in srgb, var(--joy-bg-panel) 84%, transparent);
+  background: color-mix(in srgb, var(--joy-bg-inset) 82%, transparent);
 }
 
 .inspector-panel .inspector-selection-summary {
-  column-gap: var(--space-3);
-}
-
-.inspector-panel .inspector-selection-detail {
-  grid-template-columns: 4.25rem minmax(0, 1fr);
+  gap: 5px;
 }
 
 .inspector-panel .inspector-selected-name {
-  font-size: var(--joy-type-md);
-  line-height: 1.35;
+  font-size: 12.5px;
+  line-height: 1.3;
+  text-align: start;
 }
 
 .inspector-panel .inspector-grid-row .property-row-keyframe.is-keyed {
@@ -254,16 +251,8 @@
 
 /* Monitor controls: separate transport from preview/view settings and keep each group legible. */
 .monitor-transport {
-  min-height: 2rem;
-  height: 2rem;
-  gap: 0.35rem;
   border-top-color: var(--joy-border-strong);
   background: var(--joy-bg-panel);
-}
-
-.monitor-transport-controls {
-  padding-inline: 0.25rem;
-  border-inline-end: 1px solid var(--joy-border);
 }
 
 .monitor-transport-end > .monitor-preview-control,
@@ -333,10 +322,6 @@
   .project-library-grid {
     grid-template-columns: repeat(auto-fill, minmax(min(100%, 13rem), 1fr));
   }
-
-  .inspector-panel .inspector-selection-summary {
-    grid-template-columns: minmax(0, 1fr);
-  }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -344,4 +329,91 @@
   .project-library-new-tile {
     transition-duration: 0.01ms !important;
   }
+}
+
+/* Internal navigation is centered within its content surface. Main window
+   titles, Dockview tabs and Timeline/Flow chrome retain their existing layout.
+   Safe alignment keeps the first item reachable when a row must scroll. */
+/* These rules must beat later base/lazy styles without changing dock headers. */
+:root .joy-panel-tabs:not(.joy-panel-tabs-in-header),
+:root .asset-library > .joy-panel-tabs,
+:root .feature-hub-nav,
+:root .joy-code-composer > .joy-code-capabilities,
+:root .library-panel-tabs,
+:root .living-looks-tabs,
+:root .text-category-row,
+:root .ccv-tabs,
+:root .plugins-section-tabs {
+  justify-content: flex-start;
+  justify-content: safe center;
+  min-inline-size: 0;
+}
+
+:root .feature-hub-nav,
+:root .library-panel-tabs,
+:root .plugins-section-tabs {
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-inline: contain;
+}
+
+.library-panel-tabs > button,
+.plugins-section-tabs > .plugins-section-tab {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+/* Only non-inspector standalone headings center; Inspector headings and accordion toggles stay flush left. */
+.caption-style-section > h4,
+.text-editor-section > h4,
+.joy-code-welcome-title {
+  text-align: center;
+}
+
+.inspector-panel .joy-panel-body .inspector-section h3,
+.inspector-panel .joy-panel-body .inspector-section-toggle {
+  justify-content: flex-start;
+  text-align: start;
+}
+
+.audio-section-heading {
+  justify-content: flex-start;
+  justify-content: safe center;
+}
+
+.audio-section-heading > div {
+  text-align: center;
+}
+
+.inspector-panel .inspector-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.inspector-panel .inspector-section-head > .inspector-section-toggle {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.inspector-panel .inspector-section-head > .inspector-kf-row {
+  flex: none;
+}
+
+.inspector-panel .inspector-selection-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.inspector-panel .inspector-selection-row > .inspector-selected-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  text-align: start;
+}
+
+.inspector-panel .inspector-selection-row > .inspector-playhead-meta {
+  flex: none;
 }

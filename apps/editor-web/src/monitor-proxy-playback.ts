@@ -3,6 +3,8 @@ import { requestFolderProxy } from './folder-proxy-client.js';
 import type { ProjectMediaResolver } from './project-media-resolver.js';
 import type { AssetRecordV1 } from '@joy-media/project-schema';
 import { openSavedFolderExportOriginal } from './saved-folder-export-original.js';
+import { namesShippedSample } from './shipped-samples.js';
+import { inspectFolderMediaImport } from './folder-media-preview.js';
 
 type Fork = ProjectMediaResolver;
 type Lease = { dispose(): void };
@@ -12,10 +14,34 @@ export async function openMonitorOriginal(
   revision: string,
   assetId: string,
   asset: AssetRecordV1,
+  onUnbound?: (packagedSample: boolean) => Promise<void>,
 ) {
   let expired = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const pending = openSavedFolderExportOriginal(projectId, revision, assetId, asset);
+  const confirmUnbound = async () => {
+    // Only the packaged sample is eligible for ordinary preview. Other saved
+    // records must be handled by the caller's pinned local-original route.
+    const sample = namesShippedSample(asset);
+    const packagedSample =
+      sample !== undefined &&
+      asset.id === assetId &&
+      asset.bytes === sample.bytes &&
+      asset.originalIdentity === undefined;
+    if (
+      onUnbound !== undefined &&
+      typeof window !== 'undefined' &&
+      window.location.origin === 'joy-media-app://renderer'
+    ) {
+      await onUnbound(packagedSample);
+      if (expired) throw new Error('The saved original check timed out.');
+      if ((await inspectFolderMediaImport(projectId)).kind !== 'unbound')
+        throw new Error('The saved project folder binding changed or is unavailable.');
+      return undefined;
+    }
+    if (packagedSample) return undefined;
+    throw new Error('The saved original is unavailable.');
+  };
   void pending.then(
     (value) => {
       if (expired) value?.release();
@@ -31,10 +57,10 @@ export async function openMonitorOriginal(
   let original: Awaited<typeof pending>;
   try {
     original = await Promise.race([pending, timeout]);
+    if (!original) return await Promise.race([confirmUnbound(), timeout]);
   } finally {
     if (timer !== undefined) clearTimeout(timer);
   }
-  if (!original) throw new Error('The saved original is unavailable.');
   try {
     await original.assertLive();
     return { check: () => original.assertLive(), dispose: () => original.release() };

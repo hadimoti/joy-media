@@ -1,0 +1,198 @@
+/* Matte Media card and list layouts (1B-05). Preserves 5:4 audio preview. Scoped outside app.css. */
+
+.media-catalog-surface {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+
+.media-catalog-surface--list {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 4px;
+}
+
+.media-matte-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 6px;
+  background: #141416;
+  overflow: hidden;
+}
+
+.media-matte-card--list {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 6px;
+}
+
+.media-matte-card.is-selected {
+  border-color: var(--joy-accent, #e9b949);
+}
+
+.media-matte-preview {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  background: #0d0e11;
+  overflow: hidden;
+}
+
+.media-matte-card--list .media-matte-preview {
+  width: 56px;
+  flex: none;
+  border-radius: 4px;
+}
+
+/* Preserve the verified 5:4 audio preview ratio (1C.2-04). */
+.media-matte-preview--audio-5-4 {
+  aspect-ratio: 5 / 4;
+}
+
+.media-matte-preview.has-alpha-checkerboard {
+  background-color: #161618;
+  background-image:
+    linear-gradient(45deg, #242428 25%, transparent 25%),
+    linear-gradient(-45deg, #242428 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #242428 75%),
+    linear-gradient(-45deg, transparent 75%, #242428 75%);
+  background-size: 12px 12px;
+  background-position:
+    0 0,
+    0 6px,
+    6px -6px,
+    -6px 0;
+}
+
+.media-matte-img--cover {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.media-matte-img--contain {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+}
+
+.media-matte-placeholder {
+  width: 100%;
+  height: 100%;
+  display: grid;
+  place-items: center;
+  font-size: 12px;
+  color: rgba(244, 244, 245, 0.56);
+}
+
+.media-matte-select-tick {
+  position: absolute;
+  top: 5px;
+  left: 5px;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, 0.45);
+  border-radius: 4px;
+  background: rgba(0, 0, 0, 0.82);
+  color: #ffffff;
+  font-size: 12px;
+  display: inline-grid;
+  place-items: center;
+  cursor: pointer;
+}
+
+.media-matte-duration {
+  position: absolute;
+  right: 5px;
+  bottom: 5px;
+  padding: 1px 5px;
+  border-radius: 3px;
+  background: rgba(0, 0, 0, 0.78);
+  color: #f4f4f5;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.media-matte-offline-badge {
+  position: absolute;
+  left: 5px;
+  bottom: 5px;
+  padding: 1px 5px;
+  border-radius: 3px;
+  background: rgba(127, 29, 29, 0.9);
+  color: #fecaca;
+  font-size: 12px;
+}
+
+/* Non-layout-shifting overlay actions */
+.media-matte-actions-overlay {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+
+.media-matte-card:hover .media-matte-actions-overlay,
+.media-matte-card:focus-within .media-matte-actions-overlay {
+  opacity: 1;
+}
+
+.media-matte-add-btn {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  border-radius: 4px;
+  background: #000000;
+  color: #ffffff;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.media-matte-add-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.media-matte-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+  padding: 5px 6px;
+}
+
+.media-matte-card--list .media-matte-meta {
+  flex: 1 1 0;
+  padding: 0;
+}
+
+.media-matte-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: #f4f4f5;
+}
+
+.media-matte-list-duration {
+  flex: none;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: rgba(244, 244, 245, 0.64);
+}
+
+.media-matte-select-tick:focus-visible:not([data-joy-pointer-focus]),
+.media-matte-add-btn:focus-visible:not([data-joy-pointer-focus]) {
+  outline: 2px solid var(--joy-accent, #e9b949);
+  outline-offset: 1px;
+}

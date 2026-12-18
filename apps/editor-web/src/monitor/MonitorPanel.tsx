@@ -1,3 +1,6 @@
+import { MonitorFrameMatte } from './MonitorFrameMatte.js';
+import { MonitorPointOverlay } from './MonitorPointOverlay.js';
+import { pointedContextStore, usePointedContext } from '../joy-agent/pointed-context-store.js';
 import { useMonitorScenes } from './use-monitor-scenes.js';
 import { isSceneOccurrenceActiveAt, withSceneOccurrenceNodes } from '../scene-frame-surface.js';
 import { isSyntheticScene3dAssetRecord } from '../export-media-readiness.js';
@@ -15,37 +18,108 @@ import {
   type RefObject,
 } from 'react';
 import { createPortal } from 'react-dom';
-import { EditorPanelContext, type EditorPanelContextValue } from '../editor-panel-context.js';
+import {
+  EditorPanelContext,
+  MonitorHeaderContext,
+  type EditorPanelContextValue,
+} from '../editor-panel-context.js';
 import { withVideoFrameNode } from '@joy-media/playback-engine';
 import type { EditorOverlayIR, RenderFrameIR } from '@joy-media/render-ir';
 import {
   declaredProjectFontFamilies,
   textGradientAnchors,
+  type JoyProjectV1,
+  type JoyProjectV3,
   type TextGradientPointV1,
   type VisualObjectV1,
 } from '@joy-media/project-schema';
 import { MonitorGradientAnchors } from './MonitorGradientAnchors.js';
 import type { VisualObjectTransaction } from '@joy-media/property-system';
 import { evaluateCameraExpressionTransform } from '@joy-media/evaluator';
-import {
-  buildRenderFrameIR,
-  isBoundObjectActive,
-  type ResolvedObject,
-} from '@joy-media/visual-object-renderer';
+import { buildRenderFrameIR, type ResolvedObject } from '@joy-media/visual-object-renderer';
 import { effectRegistry } from '@joy-media/visual-effects';
-import {
-  createBrowserPixiRenderer,
-  type BrowserPixiRenderer,
-} from '@joy-media/renderer-pixi/browser';
+import { createMonitorBackend, type MonitorBackend } from './monitor-pixi-backend.js';
+import type { PreviewFrame } from './monitor-pixi-protocol.js';
 import { HtmlSceneSurfaceCache } from '../html-scene-surfaces.js';
 import { withCaptionBurnInNodes } from '../caption-burn-in.js';
-import { canvasFormatPresetId } from '../canvas-format.js';
 import { setMonitorPixelReader, setMonitorUngradedPixelReader } from '../monitor-readback.js';
-import {
-  readImageMatteMap,
-  resolveObjectIdForSelection,
-  seedVisibilityBindings,
-} from '../sticker-bindings.js';
+import { TIMELINE_OBJECT_IDS } from '../editor-project.js';
+import { readImageMatteMap, resolveObjectIdForSelection } from '../sticker-bindings.js';
+
+const SEED_RESERVED_OBJECT_IDS: ReadonlySet<string> = new Set(
+  Object.values(TIMELINE_OBJECT_IDS).flat(),
+);
+
+/**
+ * Program Monitor visibility gate: visual objects only render when backed by a
+ * live, visible clip on the current timeline at the playhead.
+ *
+ * - Never draws unmaterialized implicit seed overlays (`intro-title`, `scene-title`,
+ *   `product-image`, `scene-lower-third`, `outro-shape`) on plain video clips when
+ *   no real overlay clip exists on the timeline.
+ * - Never falls back to stale mirror clips left behind in `visual.compositions`
+ *   after a clip was deleted from `timelineProject`.
+ * - Never floats orphaned `text` or `html-scene` objects with no active timeline clip.
+ */
+function collectLiveTimelineClipIds(timeline: {
+  readonly compositions: Readonly<
+    Record<
+      string,
+      { readonly tracks: readonly { readonly clips: readonly { readonly id: string }[] }[] }
+    >
+  >;
+}): ReadonlySet<string> {
+  const ids = new Set<string>();
+  for (const composition of Object.values(timeline.compositions)) {
+    for (const track of composition.tracks) {
+      for (const clip of track.clips) ids.add(clip.id);
+    }
+  }
+  return ids;
+}
+
+function isMonitorVisualObjectActive(
+  project: JoyProjectV1,
+  object: VisualObjectV1,
+  hiddenClipIds: ReadonlySet<string>,
+  occurrences: {
+    readonly knownClipIds: ReadonlySet<string>;
+    readonly visibleClipIds: ReadonlySet<string>;
+  },
+  liveTimelineClipIds: ReadonlySet<string>,
+): boolean {
+  const boundClipIds = new Set<string>();
+  const rawBindings = project.pluginData?.['joy.clipObjects'];
+  if (rawBindings !== null && typeof rawBindings === 'object' && !Array.isArray(rawBindings)) {
+    for (const [clipId, candidate] of Object.entries(rawBindings as Record<string, unknown>)) {
+      if (candidate === object.id) boundClipIds.add(clipId);
+    }
+  }
+  for (const item of project.universalTimeline?.items ?? []) {
+    if (item.source.kind === 'object' && item.source.id === object.id) {
+      boundClipIds.add(item.id);
+    }
+  }
+
+  if (boundClipIds.size > 0) {
+    for (const clipId of boundClipIds) {
+      if (
+        liveTimelineClipIds.has(clipId) &&
+        occurrences.visibleClipIds.has(clipId) &&
+        !hiddenClipIds.has(clipId)
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  if (object.kind === 'text' || object.kind === 'html-scene') return false;
+  if (project.id === 'local-editor-project' && SEED_RESERVED_OBJECT_IDS.has(object.id)) {
+    return false;
+  }
+  return true;
+}
 import { isSingleVideoClipSelected } from '../effects-apply-state.js';
 import {
   loadEditorUiPreferences,
@@ -80,6 +154,7 @@ import {
   isDecodedPreviewClipVisible,
   renderFrameOptions,
   transitionClipTimes,
+  resolvePreviewTransition,
 } from '../preview-frame-helpers.js';
 import {
   useColorGradePreview,
@@ -93,7 +168,7 @@ import {
 } from '../color-grade-bypass.js';
 import { MonitorEyedropper } from './MonitorEyedropper.js';
 import { appAgentPreviewStore, stickerImageCache } from '../editor-runtime-singletons.js';
-import { usePopup, type PopupControl } from '../popup-manager.js';
+import { usePopup } from '../popup-manager.js';
 import { POPUP_IDS } from '../popup-ids.js';
 import { MonitorTransport } from './MonitorTransport.js';
 import { TimelineContextMenu, type TimelineContextMenuState } from '../TimelineContextMenu.js';
@@ -182,6 +257,7 @@ import type { LibraryPlacementSurfaceGuard } from '../owned-library-import.js';
 
 /** How long the project stays unchanged before its library card is refreshed. */
 const PROJECT_CARD_SAVE_DELAY_MS = 3000;
+let idleProgramSurface: HTMLDivElement | undefined;
 /** The Monitor draws nothing behind the clips, so an empty frame shows the transparency grid. */
 export const MONITOR_EMPTY_FRAME_BACKGROUND = Object.freeze({ r: 0, g: 0, b: 0, a: 0 });
 
@@ -191,7 +267,6 @@ export function MonitorPanel({
   onAssetDrop,
   droppedImportProgress,
   onCancelDroppedImport,
-  formatMenu,
   missingAssetIds,
   onRelinkMissing,
 }: {
@@ -204,8 +279,6 @@ export function MonitorPanel({
   ) => void | Promise<void>;
   readonly droppedImportProgress?: DroppedImportProgressState;
   readonly onCancelDroppedImport?: () => void;
-  /** The App-owned Format popup; the monitor bar's read-out opens the same popover. */
-  readonly formatMenu: PopupControl;
   readonly missingAssetIds?: ReadonlySet<string>;
   readonly onRelinkMissing?: () => void;
 }) {
@@ -221,11 +294,32 @@ export function MonitorPanel({
     if (sceneActive && !wasEditing.current) returnButtonRef.current?.focus({ preventScroll: true });
     wasEditing.current = sceneActive;
   }, [sceneActive]);
+  const monitorTokenRef = useRef<symbol | null>(null);
+  if (monitorTokenRef.current === null) monitorTokenRef.current = Symbol('monitor');
   const registerMonitor = sceneWorkspace?.registerMonitor;
   useLayoutEffect(() => {
-    registerMonitor?.(agentPreviewSurfaceVisible);
-    return () => registerMonitor?.(false);
+    const token = monitorTokenRef.current!;
+    if (!agentPreviewSurfaceVisible) {
+      registerMonitor?.(false, token);
+      return undefined;
+    }
+    registerMonitor?.(true, token);
+    return () => registerMonitor?.(false, token);
   }, [agentPreviewSurfaceVisible, registerMonitor]);
+  const setViewportHost = sceneWorkspace?.setViewportHost;
+  const ownedViewportSlotRef = useRef<HTMLDivElement | null>(null);
+  const bindViewportSlot = useCallback(
+    (node: HTMLDivElement | null) => {
+      const previous = ownedViewportSlotRef.current;
+      ownedViewportSlotRef.current = node;
+      if (node !== null) {
+        setViewportHost?.(node);
+      } else if (previous !== null) {
+        setViewportHost?.(null, previous);
+      }
+    },
+    [setViewportHost],
+  );
   if (context === undefined)
     return (
       <article className="joy-panel-root" aria-label="Monitor">
@@ -247,21 +341,44 @@ export function MonitorPanel({
         onAssetDrop={onAssetDrop}
         droppedImportProgress={droppedImportProgress}
         onCancelDroppedImport={onCancelDroppedImport}
-        formatMenu={formatMenu}
         missingAssetIds={currentMissingAssetIds(context.missingAssetIds, missingAssetIds)}
         onRelinkMissing={onRelinkMissing}
       />
       {editingScene && (
         <>
           <div className="monitor-scene-edit-toolbar">
-            <span title={sceneWorkspace.draft?.label}>{sceneWorkspace.draft?.label}</span>
-            <button type="button" ref={returnButtonRef} onClick={sceneWorkspace.returnToProgram}>
-              Return to Program
+            <span dir="auto" title={sceneWorkspace.draft?.label}>
+              {sceneWorkspace.draft?.label}
+            </span>
+            <button
+              type="button"
+              className="icon-button monitor-scene-return-btn"
+              ref={returnButtonRef}
+              aria-label="Return to Program"
+              title="Return to Program"
+              onClick={sceneWorkspace.returnToProgram}
+            >
+              <svg
+                aria-hidden="true"
+                focusable="false"
+                viewBox="0 0 16 16"
+                width="14"
+                height="14"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.5"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
+                <path d="M6.5 3.5 2 8l4.5 4.5" />
+                <path d="M2.5 8H14" />
+              </svg>
+              <span className="sr-only">Return to Program</span>
             </button>
           </div>
           <div
             className="monitor-scene-edit-slot"
-            ref={sceneWorkspace.setViewportHost}
+            ref={bindViewportSlot}
             aria-label="Interactive 3D viewport"
             role="region"
           />
@@ -282,7 +399,6 @@ function MonitorPanelContent({
   onAssetDrop,
   droppedImportProgress,
   onCancelDroppedImport,
-  formatMenu,
   missingAssetIds,
   onRelinkMissing,
 }: {
@@ -304,7 +420,6 @@ function MonitorPanelContent({
   readonly missingAssetIds?: ReadonlySet<string> | undefined;
   readonly onRelinkMissing?: (() => void) | undefined;
   readonly onCancelDroppedImport?: (() => void) | undefined;
-  readonly formatMenu: PopupControl;
 }) {
   const {
     state,
@@ -315,8 +430,6 @@ function MonitorPanelContent({
     timelineProject,
     loadProjectAssetBlob,
     stickerTick,
-    togglePlayback,
-    seek,
     dispatchProject,
     session,
     storage,
@@ -358,15 +471,16 @@ function MonitorPanelContent({
   const editingTextId = textDraft?.draft?.object.id;
   const [cropMode, setCropMode] = useState(false);
   const [cropObjectId, setCropObjectId] = useState<string | undefined>();
-  const rendererRef = useRef<BrowserPixiRenderer | null>(null);
+  const rendererRef = useRef<MonitorBackend | null>(null);
   const [rendererReadyVersion, setRendererReadyVersion] = useState(0);
-  const rendererPromiseRef = useRef<Promise<BrowserPixiRenderer> | null>(null);
+  const rendererPromiseRef = useRef<Promise<MonitorBackend> | null>(null);
   const rendererDisposeTimerRef = useRef<number | undefined>(undefined);
   const paintRef = useRef<() => void>(() => {});
+  const composeRef = useRef<(ungraded?: boolean) => PreviewFrame | undefined>(() => undefined);
   const colorLutResolverRef = useRef<ReturnType<typeof createProjectColorLutResolver> | undefined>(
     undefined,
   );
-  const applyViewRef = useRef<(renderer: BrowserPixiRenderer) => void>(() => {});
+  const applyViewRef = useRef<(renderer: MonitorBackend) => void>(() => {});
   const currentFrameRef = useRef<RenderFrameIR | undefined>(undefined);
   const sceneCacheRef = useRef(new HtmlSceneSurfaceCache());
   const [sceneTick, setSceneTick] = useState(0);
@@ -449,24 +563,39 @@ function MonitorPanelContent({
   // portal keeps its renderer, view, and controls mounted with no attached 2D
   // canvas or focus targets during editing.
   const [programSurface] = useState(() => {
+    if (idleProgramSurface !== undefined) {
+      const element = idleProgramSurface;
+      idleProgramSurface = undefined;
+      return element;
+    }
     const element = document.createElement('div');
     element.className = 'monitor-program-surface';
     element.setAttribute('data-editor-pointer-dnd-root', '');
     return element;
   });
   const programSurfaceRef = useRef(programSurface);
+  useEffect(
+    () => () => {
+      queueMicrotask(() => {
+        // Reuse only the empty React portal container. Project content and DnD
+        // registrations have already been removed by their normal cleanup.
+        if (!programSurface.isConnected && !programSurface.hasChildNodes()) {
+          idleProgramSurface = programSurface;
+        }
+      });
+    },
+    [programSurface],
+  );
   useLayoutEffect(() => {
     if (!programActive) return;
     programSlotRef.current?.appendChild(programSurface);
     return () => programSurface.remove();
   }, [programActive, programSlotRef, programSurface]);
 
-  const initialPreviewPreference = useRef(
-    loadEditorUiPreferences(storage).monitorPreview ??
-      DEFAULT_EDITOR_UI_PREFERENCES.monitorPreview!,
-  );
   const [previewQuality, setPreviewQuality] = useState<PreviewQuality>(
-    initialPreviewPreference.current.quality,
+    () =>
+      loadEditorUiPreferences(storage).monitorPreview?.quality ??
+      DEFAULT_EDITOR_UI_PREFERENCES.monitorPreview!.quality,
   );
   const [autoPreviewQuality, setAutoPreviewQuality] = useState<FixedPreviewQuality>('full');
   const autoPreviewQualityStateRef = useRef(INITIAL_AUTO_PREVIEW_QUALITY_STATE);
@@ -504,7 +633,9 @@ function MonitorPanelContent({
     programActive,
   );
   const frameSize = useMemo(() => ({ width, height }), [width, height]);
-  const monitorView = useMonitorView(frameSize, programSurfaceRef, programActive);
+  const monitorHeader = useContext(MonitorHeaderContext);
+  const zoomHeader = programActive && !fullscreen ? monitorHeader : null;
+  const monitorView = useMonitorView(frameSize, programSurfaceRef, programActive, zoomHeader);
   useLayoutEffect(() => {
     if (restoreProgramFocus && document.activeElement === document.body) {
       monitorView.viewportRef.current?.focus({ preventScroll: true });
@@ -520,20 +651,45 @@ function MonitorPanelContent({
   // playhead for a card capture. Save a first-frame cover only when the monitor is already at 0.
   // A missing frame keeps the old cover or the placeholder (see saveProjectCard).
   const cardSnapshotRef = useRef<() => void>(() => undefined);
+  const cardCaptureRef = useRef(0);
+  const cardProjects = useMemo(
+    () => ({ visualProject, timelineProject }),
+    [visualProject, timelineProject],
+  );
+  const latestCardProjects = useRef(cardProjects);
+  latestCardProjects.current = cardProjects;
   cardSnapshotRef.current = () => {
     const rootId = timelineProject.rootCompositionId;
     const timelineComposition = timelineProject.compositions[rootId];
     const visualComposition = visualProject.compositions[visualProject.rootCompositionId];
     if (timelineComposition === undefined || visualComposition === undefined) return;
-    saveProjectCard(storage, {
+    const snapshot = {
       projectId: visualProject.id,
       canvas: { width: visualComposition.width, height: visualComposition.height },
       durationUs: timelineEffectiveDurationUs(timelineComposition),
-      readFrame: () =>
-        programActive && state.playheadUs === 0
+    };
+    const capture = ++cardCaptureRef.current;
+    try {
+      const pixels =
+        programActive && state.playheadUs === 0 && currentFrameRef.current?.timeUs === 0
           ? rendererRef.current?.readPixels(COVER_MAX_SIDE, COVER_MAX_SIDE)
-          : undefined,
-    });
+          : undefined;
+      if (pixels instanceof Promise) {
+        saveProjectCard(storage, snapshot);
+        void pixels.then((result) => {
+          if (
+            capture === cardCaptureRef.current &&
+            latestCardProjects.current === cardProjects &&
+            result !== undefined
+          )
+            saveProjectCard(storage, { ...snapshot, readFrame: () => result });
+        });
+      } else {
+        saveProjectCard(storage, { ...snapshot, readFrame: () => pixels });
+      }
+    } catch {
+      saveProjectCard(storage, snapshot);
+    }
   };
   useEffect(() => {
     const timer = window.setTimeout(() => cardSnapshotRef.current(), PROJECT_CARD_SAVE_DELAY_MS);
@@ -552,6 +708,7 @@ function MonitorPanelContent({
     readonly clipByNode: ReadonlyMap<string, string>;
   }>({ overlay: EMPTY_MONITOR_OVERLAY, clipByNode: new Map() });
   const [snapFeedback, setSnapFeedback] = useState<MonitorSnapFeedback | null>(null);
+  const pointedContext = usePointedContext();
   const readMonitorElementsRef = useRef<() => readonly MonitorElement[]>(() => []);
   const monitorElementsRef = useRef<readonly MonitorElement[]>([]);
   readMonitorElementsRef.current = () => {
@@ -614,7 +771,6 @@ function MonitorPanelContent({
   // Hold to compare (T-K04) draws the picture without any colour grade; the
   // eyedropper's read-back draws one such frame, copies it and draws again.
   const gradeBypassed = useColorGradeBypass();
-  const ungradedPaintRef = useRef(false);
   const transformHost = useMemo<MonitorTransformHost>(
     () => ({
       preview: (patches) => monitorTransformPreview.set(patches),
@@ -1025,16 +1181,17 @@ function MonitorPanelContent({
   // Zoom, pan, panel size, screen pixel ratio and quality go to the renderer
   // as a Monitor-only view and pixel scale. They re-draw the pixels without
   // rebuilding the frame, and they never enter the IR or the export.
-  applyViewRef.current = (renderer: BrowserPixiRenderer): void => {
+  applyViewRef.current = (renderer: MonitorBackend): void => {
     if (!programActive) return;
-    renderer.setPixelScale(monitorPixelScale(activePreviewQuality, devicePixelRatio));
-    renderer.setView(monitorView.view, monitorView.viewportSize);
+    renderer.setView(
+      monitorView.view,
+      monitorView.viewportSize,
+      monitorPixelScale(activePreviewQuality, devicePixelRatio),
+    );
   };
 
-  paintRef.current = (): void => {
-    const renderStartedAtMs = performance.now();
-    const renderer = rendererRef.current;
-    if (!programActive || renderer === null || missingFonts.length > 0) return;
+  composeRef.current = (ungraded = false): PreviewFrame | undefined => {
+    if (!programActive || missingFonts.length > 0) return;
     const composition = previewVisualProject.compositions[previewVisualProject.rootCompositionId];
     if (composition === undefined) return;
     const cameraId = composition.activeCameraId;
@@ -1042,7 +1199,7 @@ function MonitorPanelContent({
     const patches = monitorTransformPreview.get();
     const drawnProject = withTransformPatches(previewVisualProject, patches, state.playheadUs);
     // A colour gesture in progress draws with its live grade (never written yet).
-    const withoutGrade = gradeBypassed || ungradedPaintRef.current;
+    const withoutGrade = gradeBypassed || ungraded;
     const drawnGrade = withoutGrade ? undefined : liveGrade;
     const gradedProject = withoutGrade
       ? withoutColorGrades(previewVisualProject)
@@ -1057,13 +1214,20 @@ function MonitorPanelContent({
     const hidden = hiddenClipIds(timelineProject, drawnProject);
     const unavailable =
       offlineClipIds.size === 0 ? hidden : new Set([...hidden, ...offlineClipIds]);
-    const transition = activeTransitionAt(
+    const pair = resolvePreviewTransition(
       gradedProject,
+      timelineProject,
       state.playheadUs,
-      transitionClipTimes(timelineProject),
       unavailable,
     );
-    const seedBindings = seedVisibilityBindings(drawnProject, timelineProject);
+    const transition =
+      pair?.transition ??
+      activeTransitionAt(
+        gradedProject,
+        state.playheadUs,
+        transitionClipTimes(timelineProject),
+        unavailable,
+      );
     // Keep 2D playback moving while textures load. Only hold a previous scene
     // during playback and only within the same visible occurrence, never on a seek.
     const sceneLayers =
@@ -1078,17 +1242,10 @@ function MonitorPanelContent({
         { width: composition.width, height: composition.height },
       ]),
     );
+    const liveTimelineClipIds = collectLiveTimelineClipIds(timelineProject);
     const resolved: ResolvedObject[] = Object.values(drawnProject.visualObjects)
       .filter((object) =>
-        isBoundObjectActive(
-          drawnProject,
-          object.id,
-          state.playheadUs,
-          hidden,
-          timelineProject,
-          occurrences,
-          seedBindings,
-        ),
+        isMonitorVisualObjectActive(drawnProject, object, hidden, occurrences, liveTimelineClipIds),
       )
       .filter(
         (object) =>
@@ -1123,6 +1280,8 @@ function MonitorPanelContent({
             state.playheadUs,
             { ...imageSizesFromCache(state.playheadUs), ...sceneSizes },
             unavailable,
+            false,
+            pair ?? null,
           ),
           // Nothing drawn means transparent here, so the Monitor shows its checkerboard (or the black or
           // grey it was set to) instead of a solid colour. Export keeps its own solid background.
@@ -1168,17 +1327,17 @@ function MonitorPanelContent({
               state.playheadUs,
             ),
           );
-    currentFrameRef.current = frame;
     const videoBitmaps = new Map(clipFrameCache);
     for (const id of offlineClipIds) videoBitmaps.delete(id);
     if (decodedFrame !== undefined) {
       videoBitmaps.set(decodedFrame.node.id, decodedFrame.bitmap);
     }
+    const resolvedObjectIds = new Set(resolved.map((entry) => entry.object.id));
     for (const [id, bitmap] of sceneCacheRef.current.bitmaps()) {
-      videoBitmaps.set(id, bitmap);
+      if (resolvedObjectIds.has(id)) videoBitmaps.set(id, bitmap);
     }
     for (const [id, bitmap] of stickerImageCache.bitmaps(state.playheadUs)) {
-      videoBitmaps.set(id, bitmap);
+      if (resolvedObjectIds.has(id)) videoBitmaps.set(id, bitmap);
     }
     for (const { bitmapKey, bitmap } of sceneLayers) videoBitmaps.set(bitmapKey, bitmap);
     applyClipGradesToTransitionBitmaps(
@@ -1188,9 +1347,13 @@ function MonitorPanelContent({
       state.playheadUs,
       videoBitmaps,
       (grade) => colorLutResolverRef.current?.resolveColorLut(grade),
+      pair,
     );
-    applyViewRef.current(renderer);
-    renderer.render(frame, videoBitmaps);
+    return { frame, bitmaps: videoBitmaps };
+  };
+
+  const finishMonitorPaint = (frame: RenderFrameIR, renderStartedAtMs: number): void => {
+    currentFrameRef.current = frame;
     const renderedAtMs = performance.now();
     if (state.playing) {
       const sample = recordMonitorFrame(
@@ -1250,6 +1413,25 @@ function MonitorPanelContent({
     }
   };
 
+  paintRef.current = (): void => {
+    const renderStartedAtMs = performance.now();
+    const renderer = rendererRef.current;
+    if (renderer === null) return;
+    const image = composeRef.current();
+    if (image === undefined) return;
+    applyViewRef.current(renderer);
+    const result = renderer.render(image.frame, image.bitmaps);
+    if (result instanceof Promise) {
+      const { signal } = monitorSurfaceAbortRef.current;
+      void result.then((drawn) => {
+        if (drawn && !signal.aborted && rendererRef.current === renderer)
+          finishMonitorPaint(image.frame, renderStartedAtMs);
+      });
+    } else {
+      finishMonitorPaint(image.frame, renderStartedAtMs);
+    }
+  };
+
   useEffect(() => {
     const container = containerRef.current;
     if (container === null) return;
@@ -1261,10 +1443,11 @@ function MonitorPanelContent({
     let disposed = false;
     const initialization =
       rendererPromiseRef.current ??
-      createBrowserPixiRenderer({
+      createMonitorBackend({
         parent: container,
         resolution: previewQualityResolution(activePreviewQualityRef.current),
         resolveColorLut: (grade) => colorLutResolverRef.current?.resolveColorLut(grade),
+        onError: (reason) => setError(reason instanceof Error ? reason.message : String(reason)),
       });
     rendererPromiseRef.current = initialization;
     initialization
@@ -1309,13 +1492,17 @@ function MonitorPanelContent({
     if (!programActive || renderer === null) return;
     setMonitorPixelReader(() => renderer.readPixels());
     setMonitorUngradedPixelReader((maxWidth, maxHeight, region) => {
-      ungradedPaintRef.current = true;
+      const alternate = composeRef.current(true);
+      if (alternate === undefined) return undefined;
+      if (renderer.readAlternate !== undefined)
+        return renderer.readAlternate(alternate, [maxWidth, maxHeight, region]);
+      const displayed = composeRef.current();
+      if (displayed === undefined) return undefined;
       try {
-        paintRef.current();
+        renderer.render(alternate.frame, alternate.bitmaps);
         return renderer.readPixels(maxWidth, maxHeight, region);
       } finally {
-        ungradedPaintRef.current = false;
-        paintRef.current();
+        renderer.render(displayed.frame, displayed.bitmaps);
       }
     });
     return () => {
@@ -1333,21 +1520,51 @@ function MonitorPanelContent({
   }, [previewQuality, storage]);
 
   useEffect(() => {
-    if (!programActive) return;
+    const sceneCache = sceneCacheRef.current;
+    const scenes = Object.values(previewVisualProject.visualObjects).filter(
+      (object) => object.kind === 'html-scene',
+    );
+    if (!programActive || scenes.length === 0) {
+      sceneCache.destroy();
+      return;
+    }
+    // Match Program paint so an offscreen sandbox only exists while its scene can be drawn.
+    const occurrences = timelineClipOccurrencesAt(
+      timelineProject,
+      state.playheadUs,
+      previewVisualProject,
+    );
+    const hidden = hiddenClipIds(timelineProject, previewVisualProject);
+    const liveTimelineClipIds = collectLiveTimelineClipIds(timelineProject);
+    const visibleScenes = scenes.filter((object) =>
+      isMonitorVisualObjectActive(
+        previewVisualProject,
+        object,
+        hidden,
+        occurrences,
+        liveTimelineClipIds,
+      ),
+    );
+    if (visibleScenes.length === 0) {
+      sceneCache.destroy();
+      return;
+    }
     let cancelled = false;
     const renderer = rendererRef.current;
     if (renderer !== null) applyViewRef.current(renderer);
-    const density =
-      renderer?.resolution ?? monitorPixelScale(activePreviewQuality, devicePixelRatio);
-    const captureOptions =
-      !state.playing && activePreviewQuality === 'full'
-        ? {
-            pixelScale: density * monitorView.view.zoom,
-            variables: seedSceneVariables(previewVisualProject),
-          }
-        : { variables: seedSceneVariables(previewVisualProject) };
-    void sceneCacheRef.current
-      .sync(previewVisualProject.visualObjects, state.playheadUs, captureOptions)
+    // The worker acknowledges setView asynchronously; its last resolution may
+    // still describe another quality. Capture against the requested active view
+    // during play and pause; Auto resolves to its current adaptive quality here.
+    const pixelScale =
+      monitorPixelScale(activePreviewQuality, devicePixelRatio) * monitorView.view.zoom;
+    void sceneCache
+      .sync(Object.fromEntries(visibleScenes.map((scene) => [scene.id, scene])), state.playheadUs, {
+        pixelScale,
+        variables: seedSceneVariables(previewVisualProject),
+        agentHtmlScenes: (
+          previewVisualProject as { readonly agentHtmlScenes?: JoyProjectV3['agentHtmlScenes'] }
+        ).agentHtmlScenes,
+      })
       .then(() => {
         if (cancelled) return;
         setSceneTick((value) => value + 1);
@@ -1359,6 +1576,7 @@ function MonitorPanelContent({
     programActive,
     state.playheadUs,
     state.playing,
+    timelineProject,
     previewVisualProject,
     activePreviewQuality,
     devicePixelRatio,
@@ -1404,15 +1622,6 @@ function MonitorPanelContent({
     offlineClipIds,
   ]);
 
-  // The read-out follows the persisted canvas, so Undo, Redo and reload keep it true.
-  const canvasPresetId = canvasFormatPresetId(visualProject.exportPreset, { width, height });
-  const timelineComposition = timelineProject.compositions[timelineProject.rootCompositionId];
-  const durationUs =
-    timelineComposition === undefined
-      ? (composition?.durationUs ?? 30_000_000)
-      : timelineEffectiveDurationUs(timelineComposition);
-  const hasTimelineContent =
-    timelineComposition?.tracks.some((track) => track.clips.length > 0) ?? false;
   const zoomLabel = monitorZoomLabel(monitorView.fit, monitorView.view.zoom);
   const spaceHeld = useSpaceHold();
   const transformOverlays = useMemo(
@@ -1740,6 +1949,7 @@ function MonitorPanelContent({
         playing={state.playing}
         onContextMenu={openMonitorContextMenu}
       >
+        <MonitorFrameMatte background={viewOptions.background} rect={frameRect} />
         <div
           ref={containerRef}
           className="monitor-canvas"
@@ -1828,6 +2038,57 @@ function MonitorPanelContent({
           frame={frameSize}
           playheadUs={state.playheadUs}
         />
+        <MonitorPointOverlay
+          active={pointedContext.pointMode}
+          frameRect={frameRect}
+          refs={pointedContext.refs}
+          hoveredOrdinal={pointedContext.hoveredOrdinal}
+          playheadUs={state.playheadUs}
+          onCancel={() => pointedContextStore.setPointMode(false)}
+          onCaptureBox={(box) => {
+            const centerX = (box.x + box.w / 2) * frameSize.width;
+            const centerY = (box.y + box.h / 2) * frameSize.height;
+            const hitClipId = monitorHitClipIds(
+              { x: centerX, y: centerY },
+              readMonitorElementsRef.current(),
+            )[0];
+            let cropThumbDataUrl: string | undefined;
+            const sourceCanvas = containerRef.current?.querySelector('canvas');
+            if (
+              sourceCanvas !== null &&
+              sourceCanvas !== undefined &&
+              sourceCanvas.width > 0 &&
+              sourceCanvas.height > 0
+            ) {
+              try {
+                const sx = Math.floor(box.x * sourceCanvas.width);
+                const sy = Math.floor(box.y * sourceCanvas.height);
+                const sw = Math.max(1, Math.floor(box.w * sourceCanvas.width));
+                const sh = Math.max(1, Math.floor(box.h * sourceCanvas.height));
+                const scale = Math.min(1, 512 / Math.max(sw, sh));
+                const off = document.createElement('canvas');
+                off.width = Math.max(1, Math.round(sw * scale));
+                off.height = Math.max(1, Math.round(sh * scale));
+                const ctx = off.getContext('2d');
+                if (ctx !== null) {
+                  ctx.drawImage(sourceCanvas, sx, sy, sw, sh, 0, 0, off.width, off.height);
+                  cropThumbDataUrl = off.toDataURL('image/png');
+                }
+              } catch {
+                // Tainted or non-readable canvas; spatial JSON coordinates still attach cleanly.
+              }
+            }
+            pointedContextStore.addMonitorBox({
+              compositionId: previewVisualProject.rootCompositionId,
+              timeUs: state.playheadUs,
+              box,
+              stageWidth: frameSize.width,
+              stageHeight: frameSize.height,
+              ...(hitClipId !== undefined ? { hitClipId } : {}),
+              ...(cropThumbDataUrl !== undefined ? { cropThumbDataUrl } : {}),
+            });
+          }}
+        />
         <AgentPreviewBadge
           surface="Program Monitor"
           stockSourcesOnly={agentPreviewState.stockSourcesOnly === true}
@@ -1843,8 +2104,7 @@ function MonitorPanelContent({
         <TimelineContextMenu menu={contextMenu} onClose={() => setContextMenu(undefined)} />
       )}
       <MonitorTransport
-        proxyPlayback={context.proxyPlayback}
-        onProxyPlaybackChange={context.onProxyPlaybackChange}
+        zoomHeader={zoomHeader}
         zoomDrawer={zoomDrawer}
         zoomFit={monitorView.fit}
         zoom={monitorView.view.zoom}
@@ -1853,24 +2113,21 @@ function MonitorPanelContent({
         zoomLabel={zoomLabel}
         fullscreen={fullscreen}
         toggleFullscreen={toggleFullscreen}
-        playing={state.playing}
-        playheadUs={state.playheadUs}
-        durationUs={durationUs}
-        hasTimelineContent={hasTimelineContent}
-        seek={seek}
-        togglePlayback={togglePlayback}
         previewQuality={previewQuality}
-        activePreviewQuality={activePreviewQuality}
         setPreviewQuality={setPreviewQuality}
         performanceStats={performanceStats}
-        formatMenu={formatMenu}
-        width={width}
-        height={height}
-        canvasPresetId={canvasPresetId}
         viewOptions={viewOptions}
         onViewOptionsChange={setViewOptions}
         cropMode={cropMode}
         cropAvailable={selectedCropOverlay !== undefined}
+        pointMode={pointedContext.pointMode}
+        onPointToggle={() => {
+          if (cropMode) {
+            setCropMode(false);
+            setCropObjectId(undefined);
+          }
+          pointedContextStore.togglePointMode();
+        }}
         onCropToggle={() => {
           if (cropMode) {
             setCropMode(false);

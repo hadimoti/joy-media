@@ -3,10 +3,12 @@ import {
   useEffect,
   useRef,
   useState,
+  useSyncExternalStore,
   type CSSProperties,
   type RefObject,
 } from 'react';
 import {
+  agentTargetIdentity,
   useAgentPresenceSnapshot,
   useAgentPresenceStore,
   type AgentPresenceState,
@@ -16,7 +18,9 @@ import {
 import {
   AGENT_PRESENCE_TIMING,
   ZERO_WIGGLE_TRANSFORM,
+  classifyPresenceReturnChoreography,
   computeArrivalWiggle,
+  createPresenceGeometryObserver,
   formatPresenceStatusLabel,
   interpolatePoint,
   prefersReducedMotion,
@@ -30,12 +34,48 @@ import {
   type WiggleTransform,
 } from './agent-presence-flight.js';
 import { JoyMovingLogoMark } from './JoyCodeProcessingIcon.js';
+import type { JoyCodePauseLifecycleState } from '@joy-media/joy-agent-engine';
+import type { AgentReasoningEffort } from '@joy-media/provider-sdk';
 import type { JoyAgentRunTargetSurface } from './joy-agent/run-events.js';
+import type { JoyComposerDraftStore } from './joy-agent/ui/composer-draft-store.js';
+import { JoyContextualPauseIsland } from './joy-agent/ui/JoyContextualPauseIsland.js';
+import { getLivePauseBridgeForStore } from './joy-agent/live-pause-session-bridge.js';
+import './AgentPresenceOverlay.css';
+
+export interface AgentPresenceContextualPauseBinding {
+  readonly pauseStatus: JoyCodePauseLifecycleState;
+  readonly contextSummary?: string | undefined;
+  readonly pauseContextJson?: string | undefined;
+  readonly recoveryNotice?: string | undefined;
+  readonly hasPendingApproval?: boolean | undefined;
+  readonly dismissed?: boolean | undefined;
+  /** True when the floating presence badge overlay is currently visible and hosting the floating composer. */
+  readonly badgeOverlayMounted?: boolean | undefined;
+  readonly onDismissChange?: ((dismissed: boolean) => void) | undefined;
+  readonly draftStore: JoyComposerDraftStore;
+  readonly draftScopeKey: string;
+  readonly providerId?: string | null | undefined;
+  readonly modelLabel?: string | null | undefined;
+  readonly reasoningEffort?: AgentReasoningEffort | undefined;
+  readonly onRequestPause: () => void;
+  readonly onResume: (steeringDraft: string) => void;
+  readonly onReconcileUnknown?: (() => void) | undefined;
+  readonly onOpenModelPicker?: (() => void) | undefined;
+  readonly onOpenAttach?: (() => void) | undefined;
+}
 
 export interface AgentPresenceOverlayProps {
+  readonly resolveTimeline?: (
+    root: ParentNode | null,
+  ) => ReturnType<typeof resolveSemanticSurfaceAnchor>;
+  readonly subscribeTimeline?: (listener: () => void) => () => void;
   readonly store?: AgentPresenceStore;
   readonly rootRef?: RefObject<HTMLElement | null>;
   readonly onRevealSurface?: (surface: JoyAgentRunTargetSurface, target?: JoyAgentTarget) => void;
+  /** 6E-04: Explicit CI contextual pause holds the working anchor without running terminal return. */
+  readonly ciPaused?: boolean;
+  /** CI-3-01: Authoritative host contextual-pause binding (never a cosmetic renderer flag). */
+  readonly contextualPause?: AgentPresenceContextualPauseBinding | undefined;
 }
 
 interface OverlayRenderState {
@@ -77,13 +117,32 @@ function nowMs(): number {
     : Date.now();
 }
 
+function diagnosticTargetKey(state: AgentPresenceState, surface: JoyAgentRunTargetSurface): string {
+  return JSON.stringify([surface, agentTargetIdentity(state.targets[0])]);
+}
+
 export function AgentPresenceOverlay({
   store: storeProp,
   rootRef,
   onRevealSurface,
+  resolveTimeline,
+  subscribeTimeline,
+  ciPaused: ciPausedProp = false,
+  contextualPause: contextualPauseProp,
 }: AgentPresenceOverlayProps) {
   const contextStore = useAgentPresenceStore();
   const store = storeProp ?? contextStore;
+  const livePauseBridge = getLivePauseBridgeForStore(store);
+  const storePauseBinding = useSyncExternalStore(
+    livePauseBridge.subscribe,
+    livePauseBridge.getBinding,
+    livePauseBridge.getBinding,
+  );
+  const contextualPause = contextualPauseProp ?? storePauseBinding;
+  const ciPaused =
+    ciPausedProp ||
+    contextualPause?.pauseStatus === 'paused' ||
+    contextualPause?.pauseStatus === 'pauseRequested';
   const presence = useAgentPresenceSnapshot();
   // Support explicit `store` override even when rendered outside a matching Provider.
   const [propState, setPropState] = useState<AgentPresenceState>(() => store.getState());
@@ -120,6 +179,13 @@ export function AgentPresenceOverlay({
     if (rootRef?.current) return rootRef.current;
     return typeof document !== 'undefined' ? document.body : null;
   }, [rootRef]);
+  const sampleSurface = useCallback(
+    (root: ParentNode | null, surface: JoyAgentRunTargetSurface) =>
+      surface === 'timeline' && resolveTimeline
+        ? resolveTimeline(root)
+        : resolveSemanticSurfaceAnchor(root, surface),
+    [resolveTimeline],
+  );
 
   const cancelAsyncWork = useCallback(() => {
     const cur = internalsRef.current;
@@ -145,6 +211,33 @@ export function AgentPresenceOverlay({
     }
   }, []);
 
+  const discardAnchor = useCallback(
+    (keepStationary = false) => {
+      cancelFlightLoop();
+      const cur = internalsRef.current;
+      cur.fromPoint = undefined;
+      cur.currentPoint = undefined;
+      cur.targetPoint = undefined;
+      setRenderState((prev) => {
+        if (!keepStationary) return HIDDEN_RENDER_STATE;
+        return prev.position === undefined ? prev : { ...prev, position: undefined };
+      });
+    },
+    [cancelFlightLoop],
+  );
+
+  const scheduleHandoff = useCallback(
+    (runId: string, delay: number) => {
+      const cur = internalsRef.current;
+      if (cur.settleTimerId !== undefined) window.clearTimeout(cur.settleTimerId);
+      cur.settleTimerId = window.setTimeout(() => {
+        cur.settleTimerId = undefined;
+        store.completeHandoff(runId);
+      }, delay);
+    },
+    [store],
+  );
+
   useEffect(() => {
     if (typeof window === 'undefined') return undefined;
     setReducedMotion(prefersReducedMotion(window));
@@ -159,7 +252,7 @@ export function AgentPresenceOverlay({
       reason: string,
     ) => {
       if (!snapshot.runId) return;
-      const key = `${snapshot.projectId ?? ''}:${snapshot.runId}:${surface}`;
+      const key = diagnosticTargetKey(snapshot, surface);
       if (internalsRef.current.diagnosedKeys.has(key)) return;
       internalsRef.current.diagnosedKeys.add(key);
       store.recordTargetDiagnostic({
@@ -272,14 +365,9 @@ export function AgentPresenceOverlay({
         position: cur.targetPoint,
         wiggle: ZERO_WIGGLE_TRANSFORM,
       });
-      const expectedRunId = latest.runId;
-      if (cur.settleTimerId !== undefined) window.clearTimeout(cur.settleTimerId);
-      cur.settleTimerId = window.setTimeout(() => {
-        cur.settleTimerId = undefined;
-        store.completeHandoff(expectedRunId);
-      }, AGENT_PRESENCE_TIMING.SETTLE_HIDE_DELAY_MS);
+      scheduleHandoff(latest.runId, AGENT_PRESENCE_TIMING.SETTLE_HIDE_DELAY_MS);
     }
-  }, [store]);
+  }, [scheduleHandoff]);
 
   const startFlightTo = useCallback(
     (surface: JoyAgentRunTargetSurface, destination: Point2D, returning: boolean) => {
@@ -341,6 +429,18 @@ export function AgentPresenceOverlay({
 
     const root = resolveRoot();
     const targetSurface = state.targetSurface ?? 'composer';
+    const activeSampleIsCurrent = () => {
+      // The store can receive a new target before React commits its next render.
+      const live = store.getState();
+      return (
+        live.status === 'active' &&
+        live.projectId === state.projectId &&
+        live.runId === state.runId &&
+        live.revision === state.revision &&
+        live.seq === state.seq
+      );
+    };
+    if (state.status === 'active' && !activeSampleIsCurrent()) return;
 
     // Auto-open hidden/collapsed/overflow target tabs cleanly without stealing focus.
     if (shouldRevealPresenceTarget(state)) {
@@ -357,31 +457,26 @@ export function AgentPresenceOverlay({
       cur.surface = targetSurface;
 
       if (state.status === 'active' && targetSurface !== 'composer') {
-        const directCheck = resolveSemanticSurfaceAnchor(root, targetSurface);
+        const directCheck = sampleSurface(root, targetSurface);
         if (!directCheck.verified) {
           const waitBudgetMs =
             onRevealSurface !== undefined ? AGENT_PRESENCE_TIMING.REVEAL_POLL_TIMEOUT_MS : 48;
           cur.revealTimerId = window.setTimeout(() => {
+            if (!activeSampleIsCurrent()) return;
             cur.revealTimerId = undefined;
-            const latest = latestStateRef.current;
-            if (
-              latest.runId !== state.runId ||
-              latest.projectId !== state.projectId ||
-              latest.status !== 'active'
-            ) {
-              return;
-            }
-            const retry = resolveSemanticSurfaceAnchor(resolveRoot(), targetSurface);
+            const retry = sampleSurface(resolveRoot(), targetSurface);
             if (!retry.verified) {
-              recordDiagnosticOnce(latest, targetSurface, retry.diagnosticCode, retry.reason);
+              recordDiagnosticOnce(state, targetSurface, retry.diagnosticCode, retry.reason);
             }
           }, waitBudgetMs);
         }
       }
 
       const composerCheck = resolveSemanticSurfaceAnchor(root, 'composer');
-      const stationPoint = composerCheck.verified ? composerCheck.anchor : cur.currentPoint;
-      if (stationPoint) cur.currentPoint = stationPoint;
+      const stationPoint = composerCheck.verified ? composerCheck.anchor : undefined;
+      cur.fromPoint = undefined;
+      cur.currentPoint = stationPoint;
+      cur.targetPoint = stationPoint;
 
       setRenderState({
         visible: true,
@@ -397,11 +492,7 @@ export function AgentPresenceOverlay({
         state.status === 'cancelled' ||
         state.status === 'failed'
       ) {
-        const expectedRunId = state.runId;
-        cur.settleTimerId = window.setTimeout(() => {
-          cur.settleTimerId = undefined;
-          store.completeHandoff(expectedRunId);
-        }, AGENT_PRESENCE_TIMING.REDUCED_MOTION_HOLD_MS);
+        scheduleHandoff(state.runId, AGENT_PRESENCE_TIMING.REDUCED_MOTION_HOLD_MS);
       }
       return;
     }
@@ -411,75 +502,56 @@ export function AgentPresenceOverlay({
         window.clearTimeout(cur.revealTimerId);
         cur.revealTimerId = undefined;
       }
-      const diagKey = `${state.projectId ?? ''}:${state.runId}:${targetSurface}`;
-      if (cur.diagnosedKeys.has(diagKey)) {
+      if (!activeSampleIsCurrent()) return;
+      const resolved = sampleSurface(root, targetSurface);
+      if (resolved.verified) {
+        if (
+          cur.surface === targetSurface &&
+          cur.currentPoint &&
+          cur.phase !== 'returning' &&
+          cur.phase !== 'reduced-stationary'
+        ) {
+          // Keep tracking the same surface without restarting its current flight.
+          cur.targetPoint = resolved.anchor;
+          if (cur.phase === 'idle') {
+            cur.currentPoint = resolved.anchor;
+            setRenderState({
+              visible: true,
+              mode: 'flight',
+              phase: 'idle',
+              surface: targetSurface,
+              position: resolved.anchor,
+              wiggle: ZERO_WIGGLE_TRANSFORM,
+            });
+          }
+          return;
+        }
+        startFlightTo(targetSurface, resolved.anchor, false);
         return;
       }
 
-      const attemptSample = (allowRetry: boolean) => {
-        const latest = latestStateRef.current;
-        if (
-          latest.runId !== state.runId ||
-          latest.projectId !== state.projectId ||
-          latest.status !== 'active'
-        ) {
+      discardAnchor();
+      cur.phase = 'idle';
+      cur.surface = targetSurface;
+      if (cur.diagnosedKeys.has(diagnosticTargetKey(state, targetSurface))) return;
+      const deadline =
+        nowMs() +
+        (onRevealSurface !== undefined ? AGENT_PRESENCE_TIMING.REVEAL_POLL_TIMEOUT_MS : 48);
+      const poll = () => {
+        if (!activeSampleIsCurrent()) return;
+        cur.revealTimerId = undefined;
+        const retry = sampleSurface(resolveRoot(), targetSurface);
+        if (retry.verified) {
+          startFlightTo(targetSurface, retry.anchor, false);
           return;
         }
-        const resolved = resolveSemanticSurfaceAnchor(resolveRoot(), targetSurface);
-        if (resolved.verified) {
-          if (cur.surface === targetSurface && cur.currentPoint && cur.phase !== 'returning') {
-            // Same target already tracked: keep position aligned on resize/update without resetting wiggle.
-            cur.targetPoint = resolved.anchor;
-            if (cur.phase === 'idle') {
-              cur.currentPoint = resolved.anchor;
-              setRenderState({
-                visible: true,
-                mode: 'flight',
-                phase: 'idle',
-                surface: targetSurface,
-                position: resolved.anchor,
-                wiggle: ZERO_WIGGLE_TRANSFORM,
-              });
-            }
-            return;
-          }
-          startFlightTo(targetSurface, resolved.anchor, false);
+        if (nowMs() < deadline) {
+          cur.revealTimerId = window.setTimeout(poll, 32);
           return;
         }
-
-        if (!allowRetry) {
-          recordDiagnosticOnce(latest, targetSurface, resolved.diagnosticCode, resolved.reason);
-          return;
-        }
-
-        const deadline =
-          nowMs() +
-          (onRevealSurface !== undefined ? AGENT_PRESENCE_TIMING.REVEAL_POLL_TIMEOUT_MS : 48);
-        const poll = () => {
-          cur.revealTimerId = undefined;
-          const activeLatest = latestStateRef.current;
-          if (
-            activeLatest.runId !== state.runId ||
-            activeLatest.projectId !== state.projectId ||
-            activeLatest.status !== 'active'
-          ) {
-            return;
-          }
-          const retry = resolveSemanticSurfaceAnchor(resolveRoot(), targetSurface);
-          if (retry.verified) {
-            startFlightTo(targetSurface, retry.anchor, false);
-            return;
-          }
-          if (nowMs() < deadline) {
-            cur.revealTimerId = window.setTimeout(poll, 32);
-            return;
-          }
-          recordDiagnosticOnce(activeLatest, targetSurface, retry.diagnosticCode, retry.reason);
-        };
-        cur.revealTimerId = window.setTimeout(poll, 16);
+        recordDiagnosticOnce(state, targetSurface, retry.diagnosticCode, retry.reason);
       };
-
-      attemptSample(true);
+      cur.revealTimerId = window.setTimeout(poll, 16);
       return;
     }
 
@@ -496,19 +568,18 @@ export function AgentPresenceOverlay({
     }
 
     // If composer anchor is unmounted during shutdown/error, settle cleanly without fabricating (0, 0).
-    const expectedRunId = state.runId;
+    discardAnchor();
     cur.phase = 'settled';
-    setRenderState(HIDDEN_RENDER_STATE);
-    cur.settleTimerId = window.setTimeout(() => {
-      cur.settleTimerId = undefined;
-      store.completeHandoff(expectedRunId);
-    }, AGENT_PRESENCE_TIMING.SETTLE_HIDE_DELAY_MS);
+    scheduleHandoff(state.runId, AGENT_PRESENCE_TIMING.SETTLE_HIDE_DELAY_MS);
   }, [
     cancelAsyncWork,
+    discardAnchor,
     onRevealSurface,
+    sampleSurface,
     recordDiagnosticOnce,
     reducedMotion,
     resolveRoot,
+    scheduleHandoff,
     startFlightTo,
     state,
     store,
@@ -521,14 +592,38 @@ export function AgentPresenceOverlay({
 
     const resample = () => {
       const cur = internalsRef.current;
-      const latest = latestStateRef.current;
-      if (latest.status === 'idle' || latest.runId === undefined) return;
-      const surface =
-        reducedMotionRef.current || cur.phase === 'returning' || cur.phase === 'settled'
-          ? 'composer'
-          : (cur.surface ?? latest.targetSurface ?? 'composer');
-      const resolved = resolveSemanticSurfaceAnchor(resolveRoot(), surface);
-      if (!resolved.verified) return;
+      const latest = store.getState();
+      if (
+        latest !== latestStateRef.current ||
+        latest.status === 'idle' ||
+        latest.runId === undefined
+      )
+        return;
+      const active = latest.status === 'active';
+      const reduced = reducedMotionRef.current;
+      const surface = reduced || !active ? 'composer' : (latest.targetSurface ?? 'composer');
+      if (active && !reduced && cur.surface !== surface) return;
+      const resolved = sampleSurface(resolveRoot(), surface);
+      if (!resolved.verified) {
+        discardAnchor(reduced);
+        if (cur.phase === 'returning') {
+          cur.phase = 'settled';
+          scheduleHandoff(latest.runId, AGENT_PRESENCE_TIMING.SETTLE_HIDE_DELAY_MS);
+        } else if (active && !reduced) {
+          cur.phase = 'idle';
+        }
+        return;
+      }
+      if (!reduced && cur.currentPoint === undefined) {
+        if (active) {
+          if (cur.revealTimerId !== undefined) {
+            window.clearTimeout(cur.revealTimerId);
+            cur.revealTimerId = undefined;
+          }
+          startFlightTo(surface, resolved.anchor, false);
+        }
+        return;
+      }
       cur.targetPoint = resolved.anchor;
       if (
         cur.phase === 'idle' ||
@@ -548,15 +643,62 @@ export function AgentPresenceOverlay({
       }
     };
 
-    window.addEventListener('resize', resample, { passive: true });
-    window.addEventListener('scroll', resample, { capture: true, passive: true });
+    // 6E-03: Coalesce splitter/dock resize, DOM mutations, scroll, DPI, and
+    // timeline updates into a single rAF resample and dispose cleanly on exit.
+    const root = resolveRoot();
+    const observer = createPresenceGeometryObserver({
+      root,
+      immediateWindowEvents: true,
+      onFrame: () => {
+        resample();
+        const latest = store.getState();
+        const active = latest.status === 'active';
+        const surface =
+          reducedMotionRef.current || !active ? 'composer' : (latest.targetSurface ?? 'composer');
+        const resolved = sampleSurface(resolveRoot(), surface);
+        observer.trackElement(resolved.verified ? resolved.element : null);
+      },
+      ...(state.status === 'active' && state.targetSurface === 'timeline' && subscribeTimeline
+        ? { subscribeExternal: subscribeTimeline }
+        : {}),
+    });
+    const initialSurface =
+      reducedMotionRef.current || state.status !== 'active'
+        ? 'composer'
+        : (state.targetSurface ?? 'composer');
+    const initialAnchor = sampleSurface(root, initialSurface);
+    observer.trackElement(initialAnchor.verified ? initialAnchor.element : null);
     return () => {
-      window.removeEventListener('resize', resample);
-      window.removeEventListener('scroll', resample, true);
+      observer.dispose();
     };
-  }, [resolveRoot, state.runId, state.status]);
+  }, [
+    discardAnchor,
+    resolveRoot,
+    subscribeTimeline,
+    state.targetSurface,
+    sampleSurface,
+    scheduleHandoff,
+    startFlightTo,
+    state.runId,
+    state.status,
+    store,
+  ]);
 
   useEffect(() => () => cancelAsyncWork(), [cancelAsyncWork]);
+
+  const badgeOverlayActive =
+    renderState.visible &&
+    state.status !== 'idle' &&
+    state.runId !== undefined &&
+    contextualPause !== undefined &&
+    renderState.position !== undefined;
+
+  useEffect(() => {
+    livePauseBridge.setBadgeOverlayMounted(badgeOverlayActive);
+    return () => {
+      livePauseBridge.setBadgeOverlayMounted(false);
+    };
+  }, [badgeOverlayActive, livePauseBridge]);
 
   if (!renderState.visible || state.status === 'idle' || state.runId === undefined) {
     return null;
@@ -582,12 +724,19 @@ export function AgentPresenceOverlay({
         }
       : { pointerEvents: 'none' };
 
+  const choreography = classifyPresenceReturnChoreography({
+    status: state.status,
+    phase: state.phase,
+    ciPaused,
+  });
+
   return (
     <div
       className="joy-presence-overlay"
       dir="ltr"
       data-presence-mode={renderState.mode}
       data-presence-phase={renderState.phase}
+      data-presence-choreography={choreography.mode}
       data-presence-status={state.status}
       data-presence-surface={renderState.surface ?? state.targetSurface ?? 'composer'}
       data-presence-run-id={state.runId}
@@ -639,6 +788,38 @@ export function AgentPresenceOverlay({
           <JoyMovingLogoMark />
         </div>
       ) : null}
+      {contextualPause !== undefined && x !== undefined && y !== undefined && (
+        <div
+          style={{
+            position: 'fixed',
+            left: `${Math.round(x + 17)}px`,
+            top: `${Math.round(y - 9)}px`,
+            pointerEvents: 'none',
+          }}
+        >
+          <JoyContextualPauseIsland
+            pauseStatus={contextualPause.pauseStatus}
+            contextSummary={contextualPause.contextSummary}
+            pauseContextJson={contextualPause.pauseContextJson}
+            recoveryNotice={contextualPause.recoveryNotice}
+            hasPendingApproval={contextualPause.hasPendingApproval}
+            dismissed={contextualPause.dismissed}
+            onDismissChange={contextualPause.onDismissChange}
+            presentation="badge-island"
+            badgeBox={{ left: x - 14, top: y - 14, width: 28, height: 28 }}
+            draftStore={contextualPause.draftStore}
+            draftScopeKey={contextualPause.draftScopeKey}
+            providerId={contextualPause.providerId}
+            modelLabel={contextualPause.modelLabel}
+            reasoningEffort={contextualPause.reasoningEffort}
+            onRequestPause={contextualPause.onRequestPause}
+            onResume={contextualPause.onResume}
+            onReconcileUnknown={contextualPause.onReconcileUnknown}
+            onOpenModelPicker={contextualPause.onOpenModelPicker}
+            onOpenAttach={contextualPause.onOpenAttach}
+          />
+        </div>
+      )}
     </div>
   );
 }

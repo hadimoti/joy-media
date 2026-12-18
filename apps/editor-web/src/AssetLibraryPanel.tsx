@@ -1,3 +1,9 @@
+import type { AssetRecordV1 } from '@joy-media/project-schema';
+import { AssetCardAudition, handleAuditionKey } from './AssetCardAudition.js';
+import { libraryAudioAudition, type AuditionSource } from './library-audio-audition.js';
+import { LibraryWaveform, ProjectWaveform } from './LibraryWaveform.js';
+import type { ProjectWaveformWitness } from './witnessed-waveform.js';
+import { initialAssetLibraryView, readAssetScope } from './asset-library-preferences.js';
 import {
   useCallback,
   useDeferredValue,
@@ -10,6 +16,7 @@ import {
 } from 'react';
 import { confirmDialog } from './app-dialogs.js';
 import { AuthorizedDerivativeResolver } from './asset-resolver.js';
+import { sha256OfBlob } from './blob-sha256.js';
 import {
   BrowserControlPlaneClient,
   type BrowserAsset,
@@ -17,23 +24,35 @@ import {
 } from './control-plane-client.js';
 import { describeMedia, importMediaFile } from './media-import.js';
 import {
-  assetCollectionId,
-  assetCollectionLabel,
-  assetCollectionsForCategory,
+  canExtractVideoPosterInEnvironment,
+  sharedVideoPosterExtractor,
+} from './video-poster-extractor.js';
+import {
   assetLibraryItemKey,
   filterAssetLibrary,
   includeOwnedAsset,
   indexAssetLibraryCatalogs,
   importedAssetRevealState,
-  type AssetAvailability,
   type AssetCategory,
-  type AssetCollectionId,
   type AssetLibraryItem,
   type AssetLibrarySource,
   type AssetSort,
   type AssetViewMode,
 } from './asset-library-state.js';
+import {
+  buildAssetCatalogSnapshot,
+  createAssetIdentityToken,
+  createAsyncAssetActionGuard,
+  createJoyCodeAssetAttachmentPayload,
+  reconcileRootAwareSelection,
+  resolveRootAwareAssetAction,
+  validateAssetIdentity,
+  type AssetIdentityToken,
+  type AssetRootCatalogSnapshot,
+  type AsyncAssetActionGuard,
+} from './asset-library-identity.js';
 import { VirtualAssetGrid } from './VirtualAssetGrid.js';
+import { TimelineContextMenu } from './TimelineContextMenu.js';
 import { StockThumbnail } from './StockThumbnail.js';
 import { openOpfsDerivativeCache } from './opfs-asset-cache.js';
 import {
@@ -47,9 +66,11 @@ import {
   releaseMediaObjectUrl,
   usePendingObjectUrlOwner,
   useReleasableObjectUrl,
+  revokeDetachedObjectUrl,
 } from './media-object-url.js';
 import './library-panels.css';
 import {
+  AudioIcon,
   CloseIcon,
   CloudSearchIcon,
   DownloadIcon,
@@ -59,8 +80,7 @@ import {
   RefreshIcon,
   AiEffectIcon,
   FilterIcon,
-  UploadIcon,
-  CheckIcon,
+  ImportMediaIcon,
   GridDenseIcon,
   GridUiIcon,
   ListIcon,
@@ -99,7 +119,7 @@ import {
   MAX_MISSING_LIBRARY_MEDIA_ATTEMPTS,
   missingLibraryMediaCache,
 } from './missing-library-media-cache.js';
-import { ASSET_CATEGORY_ICONS, assetCollectionIconUrl } from './asset-library-icons.js';
+import { ASSET_CATEGORY_ICONS } from './asset-library-icons.js';
 import { beginEditorPointerDrag } from './editor-pointer-dnd.js';
 import {
   LIBRARY_CATALOG_ASSET_ID_PATTERN,
@@ -117,6 +137,21 @@ import {
   saveEditorUiPreferences,
   type UiPreferenceStorage,
 } from './ui-preferences.js';
+
+if (typeof window !== 'undefined') {
+  (
+    window as unknown as {
+      __joyCreateQualification?: {
+        runFullMatrix: () => Promise<unknown>;
+      };
+    }
+  ).__joyCreateQualification = {
+    runFullMatrix: () =>
+      import('./audio/c127-create-qualification.js').then((m) =>
+        m.runC127CreateQualificationMatrix(),
+      ),
+  };
+}
 
 type AssetLibraryStorage = UiPreferenceStorage & { removeItem(key: string): void };
 
@@ -137,6 +172,7 @@ interface Preview {
   readonly url: string;
   readonly revoke: () => void;
   readonly source: AssetThumbSource;
+  readonly identity?: AssetIdentityToken;
 }
 
 const ASSET_TIMELINE_OPERATION_TIMEOUT_MS = 15_000;
@@ -183,6 +219,7 @@ export function withAssetTimelineTimeout<T>(
 export const ASSET_LIBRARY_CHANGED_EVENT = 'joy-media:asset-library-changed';
 /** Window event: cloud stock provider API keys changed in Settings. */
 export const STOCK_PROVIDERS_CHANGED_EVENT = 'joy-media:stock-providers-changed';
+const PROJECT_SOURCE_ROOT = '__project__';
 
 /**
  * Asset discovery stays metadata-only. A preview is hydrated through the
@@ -205,6 +242,9 @@ export function AssetLibraryPanel({
   droppedImportProgress,
   onCancelDroppedImport,
   missingMedia,
+  getProjectWaveformWitness,
+  projectAssets,
+  loadProjectAssetBlob,
 }: {
   readonly projectId: string;
   readonly projectTitle?: string;
@@ -268,6 +308,14 @@ export function AssetLibraryPanel({
     readonly reviewTargetAssetId?: string | undefined;
     readonly onReviewRequestHandled?: (() => void) | undefined;
   };
+  /** Verified project-folder waveform witness for project-owned audio cards. */
+  readonly getProjectWaveformWitness?:
+    ((assetId: string) => ProjectWaveformWitness | undefined) | undefined;
+  /** Media assets already attached to the open project (e.g., dropped directly onto Timeline/Monitor). */
+  readonly projectAssets?: Readonly<Record<string, AssetRecordV1>> | undefined;
+  /** Reads a project-owned media blob for inline card previews and audition. */
+  readonly loadProjectAssetBlob?:
+    ((assetId: string, signal?: AbortSignal) => Promise<Blob | undefined>) | undefined;
 }) {
   const client = useMemo(() => new BrowserControlPlaneClient(), []);
   const resolver = useMemo(
@@ -284,37 +332,62 @@ export function AssetLibraryPanel({
   const originalAssetCache = useMemo(() => openOpfsOriginalAssetCache(), []);
   const timelineAddRef = useRef<Set<string>>(new Set());
   const mountedRef = useRef(true);
+  const auditionOwner = useRef(Symbol('library audition')).current;
   const surfaceAbortRef = useRef<AbortController>(new AbortController());
   const refreshSeqRef = useRef(0);
   const deleteNoticeSeqRef = useRef(0);
   const previewSeqRef = useRef(0);
   const activeCatalogContextRef = useRef<CatalogContext | undefined>(undefined);
+  const activeCatalogSnapshotRef = useRef<AssetRootCatalogSnapshot | undefined>(undefined);
   const selectionContextRef = useRef<CatalogContext | undefined>(undefined);
   const [catalogView, setCatalogView] = useState<{
     readonly context: CatalogContext | undefined;
     readonly items: readonly AssetLibraryItem[];
-  }>({ context: undefined, items: [] });
+    readonly generation: number;
+  }>({ context: undefined, items: [], generation: 0 });
   const { context: catalogContext, items } = catalogView;
+  const [assetMenu, setAssetMenu] = useState<{
+    item: AssetLibraryItem;
+    x: number;
+    y: number;
+    opener: HTMLElement;
+    projectId: string;
+    context: CatalogContext | undefined;
+    identity: AssetIdentityToken | undefined;
+  }>();
+  const menuAction = useRef(false);
+  useEffect(() => {
+    setAssetMenu(undefined);
+  }, [projectId, catalogContext, catalogView.generation]);
+
   const [mediaRetryKey, setMediaRetryKey] = useState(0);
+  const [hoveredVideoCardKey, setHoveredVideoCardKey] = useState<string | null>(null);
+  useEffect(() => {
+    setHoveredVideoCardKey(null);
+  }, [catalogView.generation, projectId]);
   const [libraryRoot, setLibraryRoot] = useState('');
   const [libraryIdentityError, setLibraryIdentityError] = useState<string | undefined>();
   const initialUiPreferences = useRef(loadEditorUiPreferences(storage));
   const [selectedAssetKeys, setSelectedAssetKeys] = useState<ReadonlySet<string>>(() => new Set());
-  const [category, setCategory] = useState<AssetCategory>(
-    initialUiPreferences.current.assetLibrary.category,
-  );
-  const [collection, setCollection] = useState<AssetCollectionId>('browse');
+  const [category, setCategory] = useState<AssetCategory>(() => {
+    const scopeKind = readAssetScope(initialUiPreferences.current.assetLibrary).mediaKind;
+    return scopeKind === 'image' || scopeKind === 'video' || scopeKind === 'audio'
+      ? scopeKind
+      : 'all';
+  });
   const [query, setQuery] = useState('');
   const deferredQuery = useDeferredValue(query);
-  const [availability, setAvailability] = useState<AssetAvailability>('all');
-  const [sort, setSort] = useState<AssetSort>('name');
+  const [sort, setSort] = useState<AssetSort>(
+    () => initialAssetLibraryView(initialUiPreferences.current.assetLibrary).sort,
+  );
   const [viewMode, setViewMode] = useState<AssetViewMode>(
     initialUiPreferences.current.assetLibrary.view,
   );
   const [importRevealVersion, setImportRevealVersion] = useState(0);
   const [status, setStatus] = useState<string | { error: string; catalogFailed?: true }>();
   const [preview, setPreview] = useState<Preview | undefined>(undefined);
-  const [audioPreviewPlaying, setAudioPreviewPlaying] = useState(false);
+  const previewRef = useRef<Preview | undefined>(undefined);
+  previewRef.current = preview;
   // Owns an async preview URL from creation until the hook adopts it on commit.
   const pendingPreviewOwner = usePendingObjectUrlOwner();
   const previewMediaRef = useReleasableObjectUrl<HTMLMediaElement | HTMLImageElement>(
@@ -323,12 +396,12 @@ export function AssetLibraryPanel({
     preview?.revoke,
     pendingPreviewOwner,
   );
-  const [selectedFile, setSelectedFile] = useState<File | undefined>(undefined);
   const [filterOpen, setFilterOpen] = useState(false);
-  const [importOpen, setImportOpen] = useState(false);
   const [importProgress, setImportProgress] = useState<number | undefined>(undefined);
   const [dropActive, setDropActive] = useState(false);
-  const [cloudOpen, setCloudOpen] = useState(false);
+  const [cloudOpen, setCloudOpen] = useState(
+    () => readAssetScope(initialUiPreferences.current.assetLibrary).location === 'stock',
+  );
   const [cloudQuery, setCloudQuery] = useState('');
   const [cloudProvider, setCloudProvider] = useState<'all' | StockProviderId>('all');
   const [cloudProviders, setCloudProviders] = useState<readonly DesktopStockProviderStatus[]>([]);
@@ -365,38 +438,53 @@ export function AssetLibraryPanel({
         : category === 'all'
           ? 'all'
           : undefined;
-  const filterActive = availability !== 'all' || sort !== 'name';
-  const canImport = selectedFile !== undefined && importProgress === undefined;
+  const filterActive = sort !== 'name';
 
+  const lastSavedAssetView = useRef({ category, sort, viewMode, cloudOpen });
   useEffect(() => {
+    const previous = lastSavedAssetView.current;
+    if (
+      previous.category === category &&
+      previous.sort === sort &&
+      previous.viewMode === viewMode &&
+      previous.cloudOpen === cloudOpen
+    )
+      return;
+    lastSavedAssetView.current = { category, sort, viewMode, cloudOpen };
     const current = loadEditorUiPreferences(storage);
     saveEditorUiPreferences(storage, {
       ...current,
       assetLibrary: {
         ...current.assetLibrary,
-        category,
-        view: viewMode,
-        sort,
-        collectionByCategory: {
-          ...current.assetLibrary.collectionByCategory,
-          [category]: collection,
-        },
+        ...(previous.cloudOpen !== cloudOpen
+          ? { location: cloudOpen ? ('stock' as const) : ('library' as const) }
+          : {}),
+        ...(previous.category !== category ? { category } : {}),
+        ...(previous.viewMode !== viewMode ? { view: viewMode } : {}),
+        ...(previous.sort !== sort ? { sort } : {}),
       },
     });
-  }, [category, collection, sort, storage, viewMode]);
+  }, [category, sort, storage, viewMode, cloudOpen]);
 
   const clearPreview = useCallback(() => {
     previewSeqRef.current += 1;
     // A superseded or cleared request may own a URL React never committed.
     pendingPreviewOwner.revokePending();
     setPreview(undefined);
-    setAudioPreviewPlaying(false);
   }, [pendingPreviewOwner]);
+  useLayoutEffect(
+    () => () => {
+      libraryAudioAudition.stop(auditionOwner);
+    },
+    [auditionOwner, projectId, cloudOpen, category],
+  );
   useLayoutEffect(() => {
     activeCatalogContextRef.current = undefined;
+    activeCatalogSnapshotRef.current = undefined;
     projectGenerationRef.current += 1;
     return () => {
       activeCatalogContextRef.current = undefined;
+      activeCatalogSnapshotRef.current = undefined;
       refreshSeqRef.current += 1;
       cancelCloudSearch();
       projectGenerationRef.current += 1;
@@ -405,15 +493,18 @@ export function AssetLibraryPanel({
 
   const refresh = useCallback(
     async (retryMedia = false) => {
+      libraryAudioAudition.stop(auditionOwner);
       const requestId = ++refreshSeqRef.current;
       const deleteNoticeAtStart = deleteNoticeSeqRef.current;
+      const previousSnapshot = activeCatalogSnapshotRef.current;
       // A confirmation made against the previous catalog must not outlive a reload.
       activeCatalogContextRef.current = undefined;
       if (retryMedia) setMediaRetryKey((current) => current + 1);
       if (!isDesktopHost()) {
         selectionContextRef.current = undefined;
+        activeCatalogSnapshotRef.current = undefined;
         setSelectedAssetKeys(new Set());
-        setCatalogView({ context: undefined, items: [] });
+        setCatalogView({ context: undefined, items: [], generation: requestId });
         setStatus('The asset library needs the JOY Media desktop app.');
         return;
       }
@@ -507,6 +598,14 @@ export function AssetLibraryPanel({
             (entry): entry is NonNullable<typeof entry> => entry !== undefined,
           ),
         ]);
+        const nextSnapshot = buildAssetCatalogSnapshot({
+          projectId,
+          projectGeneration: projectGenerationRef.current,
+          catalogGeneration: requestId,
+          primaryRoot: catalogRoot,
+          primaryWitness: witness,
+          items: indexedItems,
+        });
         const previousContext = selectionContextRef.current;
         if (
           nextContext === undefined ||
@@ -516,13 +615,21 @@ export function AssetLibraryPanel({
         ) {
           setSelectedAssetKeys(new Set());
         } else {
-          const indexedKeys = new Set(indexedItems.map(assetLibraryItemKey));
-          setSelectedAssetKeys(
-            (current) => new Set([...current].filter((key) => indexedKeys.has(key))),
+          setSelectedAssetKeys((current) =>
+            reconcileRootAwareSelection(current, previousSnapshot, nextSnapshot),
           );
         }
         selectionContextRef.current = nextContext;
         activeCatalogContextRef.current = nextContext;
+        activeCatalogSnapshotRef.current = nextSnapshot;
+        if (
+          previewRef.current?.identity !== undefined &&
+          !validateAssetIdentity(previewRef.current.identity, nextSnapshot, {
+            allowGenerationAdvance: true,
+          }).ok
+        ) {
+          clearPreview();
+        }
         setLibraryIdentityError(catalog.libraryIdentityError);
         setLibraryRoot(catalogRoot ?? librarySettings?.directory ?? '');
         // Render catalog metadata immediately. Derivatives only improve add-to-
@@ -531,6 +638,7 @@ export function AssetLibraryPanel({
         setCatalogView({
           context: nextContext,
           items: indexedItems,
+          generation: requestId,
         });
         if (deleteNoticeAtStart === deleteNoticeSeqRef.current)
           setStatus(
@@ -542,27 +650,39 @@ export function AssetLibraryPanel({
         // import drawer does not open on its own: one empty state, one message.
 
         void Promise.all(
-          indexedItems.map(async ({ asset }) => {
+          indexedItems.map(async (item) => {
+            const key = assetLibraryItemKey(item);
             try {
               return [
-                asset.id,
-                await client.derivatives(asset.projectId || projectId, asset.id),
+                key,
+                await client.derivatives(item.asset.projectId || projectId, item.asset.id),
               ] as const;
             } catch {
-              return [asset.id, [] as readonly BrowserDerivative[]] as const;
+              return [key, [] as readonly BrowserDerivative[]] as const;
             }
           }),
         ).then((derivatives) => {
           if (requestId !== refreshSeqRef.current) return;
-          const byAsset = new Map(derivatives);
+          const byItemKey = new Map(derivatives);
           setCatalogView((current) => {
             if (requestId !== refreshSeqRef.current) return current;
+            const nextItems = current.items.map((item) => ({
+              ...item,
+              derivatives: byItemKey.get(assetLibraryItemKey(item)) ?? item.derivatives,
+            }));
+            if (activeCatalogSnapshotRef.current?.catalogGeneration === requestId) {
+              activeCatalogSnapshotRef.current = buildAssetCatalogSnapshot({
+                projectId,
+                projectGeneration: activeCatalogSnapshotRef.current.projectGeneration,
+                catalogGeneration: requestId,
+                primaryRoot: activeCatalogSnapshotRef.current.primaryRoot,
+                primaryWitness: activeCatalogSnapshotRef.current.primaryWitness,
+                items: nextItems,
+              });
+            }
             return {
               ...current,
-              items: current.items.map((item) => ({
-                ...item,
-                derivatives: byAsset.get(item.asset.id) ?? item.derivatives,
-              })),
+              items: nextItems,
             };
           });
         });
@@ -570,13 +690,14 @@ export function AssetLibraryPanel({
         if (requestId !== refreshSeqRef.current) return;
         const detail = message(error);
         activeCatalogContextRef.current = undefined;
+        activeCatalogSnapshotRef.current = undefined;
         selectionContextRef.current = undefined;
         setSelectedAssetKeys(new Set());
-        setCatalogView({ context: undefined, items: [] });
+        setCatalogView({ context: undefined, items: [], generation: requestId });
         setStatus({ error: `Failed to load media catalog: ${detail}`, catalogFailed: true });
       }
     },
-    [client, projectId],
+    [auditionOwner, clearPreview, client, projectId],
   );
 
   useEffect(() => {
@@ -744,17 +865,15 @@ export function AssetLibraryPanel({
   }, []);
 
   useEffect(() => {
-    if (!filterOpen && !importOpen) return;
+    if (!filterOpen) return;
     const onPointerDown = (event: PointerEvent) => {
       const root = assetLibraryContentRef.current;
       if (root === null || root.contains(event.target as Node)) return;
       setFilterOpen(false);
-      if (selectedFile === undefined) setImportOpen(false);
     };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return;
       setFilterOpen(false);
-      setImportOpen(false);
     };
     window.addEventListener('pointerdown', onPointerDown);
     window.addEventListener('keydown', onKeyDown);
@@ -762,10 +881,11 @@ export function AssetLibraryPanel({
       window.removeEventListener('pointerdown', onPointerDown);
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, [filterOpen, importOpen, selectedFile]);
+  }, [filterOpen]);
 
   const editWithAi = useCallback(
-    (asset: BrowserAsset) => {
+    (item: AssetLibraryItem, capturedToken?: AssetIdentityToken) => {
+      const { asset } = item;
       if (asset.kind !== 'image' && asset.kind !== 'video') {
         setStatus('AI editing supports images and video only.');
         return;
@@ -774,11 +894,29 @@ export function AssetLibraryPanel({
         setStatus('Attaching media to the JOY Agent Engine is not available in this session.');
         return;
       }
-      const added = onEditWithAi({
-        assetId: asset.id,
-        kind: asset.kind,
-        displayName: asset.displayName,
-      });
+      const snapshot = activeCatalogSnapshotRef.current;
+      const token =
+        capturedToken ??
+        (snapshot === undefined ? undefined : createAssetIdentityToken(item, snapshot));
+      if (token !== undefined) {
+        const check = resolveRootAwareAssetAction(token, snapshot, 'joycode-attach');
+        if (!check.ok) {
+          setStatus({ error: check.message });
+          return;
+        }
+      }
+      const payload =
+        token !== undefined
+          ? createJoyCodeAssetAttachmentPayload(
+              { id: asset.id, kind: asset.kind, displayName: asset.displayName },
+              token,
+            )
+          : {
+              assetId: asset.id,
+              kind: asset.kind,
+              displayName: asset.displayName,
+            };
+      const added = onEditWithAi(payload);
       if (added === false) {
         setStatus('Open Joy Code and wait for its session, then try again.');
         return;
@@ -788,20 +926,54 @@ export function AssetLibraryPanel({
     [onEditWithAi],
   );
 
-  const sourceItems = items;
-  const collections = useMemo(
-    () => assetCollectionsForCategory(sourceItems, category),
-    [sourceItems, category],
-  );
-  useEffect(() => {
-    if (collections.some((entry) => entry.id === collection)) return;
-    setCollection('browse');
-  }, [collection, collections]);
+  const projectItems = useMemo<readonly AssetLibraryItem[]>(() => {
+    if (projectAssets === undefined) return [];
+    const catalogIds = new Set(items.map((item) => item.asset.id));
+    const catalogHashes = new Set(items.map((item) => `${item.asset.kind}:${item.asset.sha256}`));
+    const result: AssetLibraryItem[] = [];
+    for (const record of Object.values(projectAssets)) {
+      if (record.kind !== 'image' && record.kind !== 'video' && record.kind !== 'audio') continue;
+      if (catalogIds.has(record.id)) continue;
+      if (record.sha256 !== undefined && catalogHashes.has(`${record.kind}:${record.sha256}`))
+        continue;
+      const mimeType =
+        record.descriptor?.mimeType ??
+        (record.kind === 'image'
+          ? 'image/png'
+          : record.kind === 'video'
+            ? 'video/mp4'
+            : 'audio/mpeg');
+      const asset: BrowserAsset = {
+        id: record.id,
+        projectId,
+        kind: record.kind,
+        displayName: record.displayName || record.id,
+        bytes: typeof record.bytes === 'number' && Number.isFinite(record.bytes) ? record.bytes : 0,
+        sha256: record.sha256 ?? record.id,
+        cloudBacked: false,
+        createdAt: 0,
+        descriptor: {
+          ...(record.descriptor ?? {}),
+          mimeType,
+        },
+      };
+      result.push({
+        asset,
+        derivatives: [],
+        source: { root: PROJECT_SOURCE_ROOT },
+      });
+    }
+    return result;
+  }, [items, projectAssets, projectId]);
+
+  const sourceItems = useMemo(() => [...projectItems, ...items], [items, projectItems]);
+  // 1A-04: Obsolete VPS bucket collections and cache-only availability filters are retired;
+  // always browse the full scope while keeping legacy `category-*` tags searchable via `query`.
   const visible = useMemo(
-    () => filterAssetLibrary(sourceItems, category, collection, deferredQuery, availability, sort),
-    [sourceItems, category, collection, deferredQuery, availability, sort],
+    () => filterAssetLibrary(sourceItems, category, 'browse', deferredQuery, 'all', sort),
+    [sourceItems, category, deferredQuery, sort],
   );
-  /** Imports one media file: the same path the import drawer uses. */
+  /** Imports one media file directly into the local library. */
   const importFile = useCallback(
     async (file: File) => {
       try {
@@ -822,16 +994,12 @@ export function AssetLibraryPanel({
         }));
         const reveal = importedAssetRevealState(imported);
         setCategory(reveal.category);
-        setCollection(reveal.collection);
         setQuery(reveal.query);
-        setAvailability(reveal.availability);
         setSort(reveal.sort);
         setImportRevealVersion((version) => version + 1);
         setStatus(`${file.name} imported. Agent tags applied; catalog refreshing.`);
         setImportProgress(1);
-        setSelectedFile(undefined);
         if (fileInputRef.current !== null) fileInputRef.current.value = '';
-        setImportOpen(false);
         await refresh();
         window.setTimeout(() => setImportProgress(undefined), 350);
       } catch (error) {
@@ -841,13 +1009,27 @@ export function AssetLibraryPanel({
     },
     [client, originalAssetCache, projectId, projectTitle, refresh],
   );
-  const registerSelectedAsset = useCallback(async () => {
-    if (selectedFile === undefined) {
-      setStatus('Choose a media file to register.');
-      return;
-    }
-    await importFile(selectedFile);
-  }, [importFile, selectedFile]);
+  const importPickedFiles = useCallback(
+    (files: readonly File[], source: 'picker' | 'drop' = 'picker') => {
+      if (files.length === 0) return;
+      if (onImportFiles !== undefined && (source === 'drop' || folderProjectBound)) {
+        void Promise.resolve(onImportFiles(files))
+          .then(() => refresh())
+          .catch((error: unknown) => {
+            setStatus({ error: `Media import failed: ${message(error)}` });
+          });
+        return;
+      }
+      void (async () => {
+        for (const file of files) await importFile(file);
+      })();
+    },
+    [folderProjectBound, importFile, onImportFiles, refresh],
+  );
+  const openMediaFilePicker = useCallback(() => {
+    setFilterOpen(false);
+    fileInputRef.current?.click();
+  }, []);
 
   /** The empty library is a drop zone: a file dropped on it is imported. */
   const handleDropOver = useCallback((event: React.DragEvent) => {
@@ -868,18 +1050,9 @@ export function AssetLibraryPanel({
       event.stopPropagation();
       setDropActive(false);
       const files = Array.from(event.dataTransfer.files ?? []);
-      if (files.length === 0) return;
-      if (onImportFiles !== undefined) {
-        void Promise.resolve(onImportFiles(files))
-          .then(() => refresh())
-          .catch((error: unknown) => {
-            setStatus({ error: `Media import failed: ${message(error)}` });
-          });
-        return;
-      }
-      for (const file of files) void importFile(file);
+      importPickedFiles(files, 'drop');
     },
-    [importFile, onImportFiles, refresh],
+    [importPickedFiles],
   );
   const addAssetToTimeline = useCallback(
     async (
@@ -898,6 +1071,37 @@ export function AssetLibraryPanel({
       const setMountedStatus = (next: typeof status) => {
         if (mountedRef.current) setStatus(next);
       };
+      if (catalogItem?.source?.root === PROJECT_SOURCE_ROOT) {
+        if (onAddToTimeline === undefined) {
+          setMountedStatus({
+            error: 'Timeline insertion is unavailable; refresh the editor and retry.',
+          });
+          return 'aborted';
+        }
+        try {
+          await withAssetTimelineTimeout(
+            onAddToTimeline(asset, preCapturedFence),
+            `Adding ${asset.displayName} to the timeline`,
+          );
+          setMountedStatus(`${asset.displayName} added to the timeline.`);
+          return 'placed';
+        } catch (error) {
+          setMountedStatus({
+            error: `Could not add ${asset.displayName} to this project: ${message(error)}`,
+          });
+          return 'aborted';
+        }
+      }
+      const snapshotAtStart = activeCatalogSnapshotRef.current;
+      const identityGuard: AsyncAssetActionGuard | undefined =
+        catalogItem !== undefined &&
+        snapshotAtStart !== undefined &&
+        snapshotAtStart.itemsByKey.has(assetLibraryItemKey(catalogItem))
+          ? createAsyncAssetActionGuard(
+              createAssetIdentityToken(catalogItem, snapshotAtStart),
+              () => activeCatalogSnapshotRef.current,
+            )
+          : undefined;
       if (
         LIBRARY_CATALOG_ASSET_ID_PATTERN.test(asset.assetId) &&
         ((folderProjectBound &&
@@ -925,16 +1129,25 @@ export function AssetLibraryPanel({
             if (
               !mountedRef.current ||
               surfaceAbortRef.current.signal.aborted ||
+              identityGuard?.isCurrent() === false ||
               Boolean(resolution.fence?.signal?.aborted) ||
               (resolution.fence !== undefined && !resolution.fence.isCurrent())
             ) {
-              setMountedStatus(undefined);
+              if (resolution.kind === 'resolved') {
+                await resolution.rollbackAttachment?.();
+              }
+              setMountedStatus(
+                identityGuard?.isCurrent() === false
+                  ? 'The libraries changed. Refresh and try again.'
+                  : undefined,
+              );
               queuedOutcome = 'aborted';
               return;
             }
             if (resolution.kind === 'passthrough') {
               queuedOutcome = await placeDirectCatalogAsset(asset, catalogItem, resolution.fence, {
                 serializedInQueue: true,
+                ...(identityGuard === undefined ? {} : { identityGuard }),
                 ...(resolution.prepareAttachment === undefined
                   ? {}
                   : { prepareAttachment: resolution.prepareAttachment }),
@@ -947,11 +1160,16 @@ export function AssetLibraryPanel({
             if (
               !mountedRef.current ||
               surfaceAbortRef.current.signal.aborted ||
+              identityGuard?.isCurrent() === false ||
               Boolean(resolution.fence?.signal?.aborted) ||
               (resolution.fence !== undefined && !resolution.fence.isCurrent())
             ) {
               await resolution.rollbackAttachment?.();
-              setMountedStatus(undefined);
+              setMountedStatus(
+                identityGuard?.isCurrent() === false
+                  ? 'The libraries changed. Refresh and try again.'
+                  : undefined,
+              );
               queuedOutcome = 'aborted';
               return;
             }
@@ -980,13 +1198,17 @@ export function AssetLibraryPanel({
             librarySource,
             commitResolvedOrPassthrough,
             {
-              isCurrent: () => mountedRef.current,
+              isCurrent: () => mountedRef.current && identityGuard?.isCurrent() !== false,
               signal: surfaceAbortRef.current.signal,
             },
             preCapturedFence,
           );
           if (resolution.kind === 'aborted') {
-            setMountedStatus(undefined);
+            setMountedStatus(
+              identityGuard?.isCurrent() === false
+                ? 'The libraries changed. Refresh and try again.'
+                : undefined,
+            );
             return 'aborted';
           }
           if (!committedInQueue) {
@@ -1000,7 +1222,12 @@ export function AssetLibraryPanel({
           return 'aborted';
         }
       }
-      return await placeDirectCatalogAsset(asset, catalogItem, preCapturedFence);
+      return await placeDirectCatalogAsset(
+        asset,
+        catalogItem,
+        preCapturedFence,
+        identityGuard === undefined ? undefined : { identityGuard },
+      );
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [
@@ -1020,7 +1247,6 @@ export function AssetLibraryPanel({
     (item: DesktopStockAssetItem) => {
       previewSeqRef.current += 1;
       pendingPreviewOwner.revokePending();
-      setAudioPreviewPlaying(false);
       setPreview({
         derivativeId: `stock:${item.id}`,
         displayName: `${item.title} (${item.author})`,
@@ -1226,27 +1452,37 @@ export function AssetLibraryPanel({
     options?: {
       readonly serializedInQueue?: boolean;
       readonly prepareAttachment?: () => Promise<void>;
+      readonly identityGuard?: AsyncAssetActionGuard;
     },
   ): Promise<'placed' | 'aborted'> {
     const setMountedStatus = (next: typeof status) => {
       if (mountedRef.current) setStatus(next);
     };
+    const identityGuard = options?.identityGuard;
+    const addTrackingKey =
+      identityGuard?.actionKey ??
+      (catalogItem !== undefined ? assetLibraryItemKey(catalogItem) : asset.assetId);
     const trackInAddSet = options?.serializedInQueue !== true;
     if (trackInAddSet) {
-      if (timelineAddRef.current.has(asset.assetId)) {
+      if (timelineAddRef.current.has(addTrackingKey)) {
         setMountedStatus(`${asset.displayName} is already being prepared for this project.`);
         return 'aborted';
       }
-      timelineAddRef.current.add(asset.assetId);
+      timelineAddRef.current.add(addTrackingKey);
     }
     try {
       const isActive = () =>
         mountedRef.current &&
         !surfaceAbortRef.current.signal.aborted &&
+        identityGuard?.isCurrent() !== false &&
         fence?.signal?.aborted !== true &&
         (fence === undefined || fence.isCurrent());
       const abortDirectPlacement = (): 'aborted' => {
-        setMountedStatus(undefined);
+        setMountedStatus(
+          identityGuard?.isCurrent() === false
+            ? 'The libraries changed. Refresh and try again.'
+            : undefined,
+        );
         return 'aborted';
       };
       const cacheOriginalIfActive = async (
@@ -1276,11 +1512,14 @@ export function AssetLibraryPanel({
       if (!isActive()) {
         return abortDirectPlacement();
       }
-      const catalogAsset = items.find(
-        (candidate) =>
-          (candidate.source?.root === undefined || candidate.source.root === libraryRoot) &&
-          candidate.asset.id === asset.assetId,
-      )?.asset;
+      const catalogAsset =
+        catalogItem !== undefined
+          ? catalogItem.asset
+          : items.find(
+              (candidate) =>
+                (candidate.source?.root === undefined || candidate.source.root === libraryRoot) &&
+                candidate.asset.id === asset.assetId,
+            )?.asset;
       const effectiveCatalogAsset = catalogItem?.asset ?? catalogAsset;
       const isCatalogLibraryAsset =
         LIBRARY_CATALOG_ASSET_ID_PATTERN.test(asset.assetId) ||
@@ -1617,7 +1856,7 @@ export function AssetLibraryPanel({
       return 'aborted';
     } finally {
       if (trackInAddSet) {
-        timelineAddRef.current.delete(asset.assetId);
+        timelineAddRef.current.delete(addTrackingKey);
       }
     }
   }
@@ -1627,7 +1866,18 @@ export function AssetLibraryPanel({
       const setMountedStatus = (next: typeof status) => {
         if (mountedRef.current) setStatus(next);
       };
-      const witness = item.source?.witness;
+      const snapshot = activeCatalogSnapshotRef.current;
+      const token = snapshot === undefined ? undefined : createAssetIdentityToken(item, snapshot);
+      const actionResolution =
+        token === undefined
+          ? undefined
+          : resolveRootAwareAssetAction(token, snapshot, 'add-to-timeline');
+      if (actionResolution !== undefined && !actionResolution.ok) {
+        setMountedStatus({ error: actionResolution.message });
+        return;
+      }
+      const witness =
+        actionResolution?.ok === true ? actionResolution.witness : item.source?.witness;
       if (
         !witness ||
         (onResolveLibraryAssetForPlacement === undefined &&
@@ -1638,6 +1888,12 @@ export function AssetLibraryPanel({
         return;
       }
       const generation = refreshSeqRef.current;
+      const identityGuard =
+        token === undefined
+          ? undefined
+          : createAsyncAssetActionGuard(token, () => activeCatalogSnapshotRef.current);
+      const isIdentityCurrent = () =>
+        generation === refreshSeqRef.current && identityGuard?.isCurrent() !== false;
       try {
         setMountedStatus(`Verifying ${item.asset.displayName} from its library…`);
         if (onResolveLibraryAssetForPlacement !== undefined && onAddToTimeline !== undefined) {
@@ -1653,6 +1909,7 @@ export function AssetLibraryPanel({
             const isAttachmentActive = () =>
               mountedRef.current &&
               !surfaceAbortRef.current.signal.aborted &&
+              isIdentityCurrent() &&
               resolution.fence?.signal?.aborted !== true &&
               (resolution.fence === undefined || resolution.fence.isCurrent());
             if (!isAttachmentActive()) {
@@ -1688,12 +1945,14 @@ export function AssetLibraryPanel({
             { witness, asset: item.asset, isAdditional: true },
             commitAdditional,
             {
-              isCurrent: () => mountedRef.current,
+              isCurrent: () => mountedRef.current && isIdentityCurrent(),
               signal: surfaceAbortRef.current.signal,
             },
           );
           if (resolution.kind === 'aborted') {
-            setMountedStatus(undefined);
+            setMountedStatus(
+              !isIdentityCurrent() ? 'The libraries changed. Refresh and try again.' : undefined,
+            );
             return;
           }
           if (!committedInQueue) {
@@ -1701,7 +1960,9 @@ export function AssetLibraryPanel({
           }
           if (resolution.kind === 'resolved') {
             if (placedDisplayName === undefined) {
-              setMountedStatus(undefined);
+              setMountedStatus(
+                !isIdentityCurrent() ? 'The libraries changed. Refresh and try again.' : undefined,
+              );
               return;
             }
             setMountedStatus(`${placedDisplayName} added to the timeline.`);
@@ -1713,6 +1974,10 @@ export function AssetLibraryPanel({
           return;
         }
         if (!mountedRef.current || surfaceAbortRef.current.signal.aborted) {
+          return;
+        }
+        if (!isIdentityCurrent()) {
+          setMountedStatus('The libraries changed. Refresh and try again.');
           return;
         }
         if (item.asset.bytes > 32 * 1024 * 1024) {
@@ -1728,7 +1993,7 @@ export function AssetLibraryPanel({
           if (
             !mountedRef.current ||
             surfaceAbortRef.current.signal.aborted ||
-            generation !== refreshSeqRef.current
+            !isIdentityCurrent()
           ) {
             if (mountedRef.current && !surfaceAbortRef.current.signal.aborted) {
               setMountedStatus('The libraries changed. Refresh and try again.');
@@ -1757,17 +2022,26 @@ export function AssetLibraryPanel({
   );
 
   const openPreview = useCallback(
-    async (asset: BrowserAsset, assetDerivatives: readonly BrowserDerivative[]) => {
-      // A picture already shows on its card, and a big copy above the grid only pushes the cards down.
-      // Sound and video keep their player here so they can be heard and watched before use.
-      if (asset.kind === 'image') return;
-      const stopAudio =
-        asset.kind === 'audio' && audioPreviewPlaying && preview?.derivativeId === asset.id;
-      clearPreview();
-      if (stopAudio) {
-        setStatus(undefined);
-        return;
+    async (item: AssetLibraryItem, capturedToken?: AssetIdentityToken) => {
+      const { asset, derivatives: assetDerivatives } = item;
+      if (asset.kind !== 'video') return;
+      const snapshot = activeCatalogSnapshotRef.current;
+      const token =
+        capturedToken ??
+        (snapshot === undefined ? undefined : createAssetIdentityToken(item, snapshot));
+      if (token !== undefined) {
+        const check = resolveRootAwareAssetAction(token, snapshot, 'preview');
+        if (!check.ok) {
+          setStatus({ error: check.message });
+          return;
+        }
       }
+      const identityGuard =
+        token === undefined
+          ? undefined
+          : createAsyncAssetActionGuard(token, () => activeCatalogSnapshotRef.current);
+      libraryAudioAudition.stop(auditionOwner);
+      clearPreview();
       const requestId = previewSeqRef.current;
       setStatus(`Opening ${asset.kind} preview…`);
       try {
@@ -1780,8 +2054,11 @@ export function AssetLibraryPanel({
           originalCache,
           ...(isDesktopHost() ? { libraryUrl: resolveDesktopAssetUrl } : {}),
         });
-        if (requestId !== previewSeqRef.current) {
+        if (requestId !== previewSeqRef.current || identityGuard?.isCurrent() === false) {
           outcome.revoke();
+          if (requestId === previewSeqRef.current && identityGuard?.isCurrent() === false) {
+            setStatus('The libraries changed. Refresh and try again.');
+          }
           return;
         }
         if (outcome.url === undefined) {
@@ -1797,6 +2074,7 @@ export function AssetLibraryPanel({
           url: outcome.url,
           revoke: outcome.revoke,
           source: outcome.source,
+          ...(token === undefined ? {} : { identity: token }),
         };
         pendingPreviewOwner.track(outcome.url, () => outcome.revoke());
         setPreview(nextPreview);
@@ -1808,19 +2086,11 @@ export function AssetLibraryPanel({
               : `Preview for ${asset.displayName} is shown from this browser’s local copy.`,
         );
       } catch (error) {
-        if (requestId !== previewSeqRef.current) return;
+        if (requestId !== previewSeqRef.current || identityGuard?.isCurrent() === false) return;
         setStatus({ error: `Failed to open preview: ${message(error)}` });
       }
     },
-    [
-      audioPreviewPlaying,
-      clearPreview,
-      originalAssetCache,
-      pendingPreviewOwner,
-      preview?.derivativeId,
-      projectId,
-      resolver,
-    ],
+    [auditionOwner, clearPreview, originalAssetCache, pendingPreviewOwner, projectId, resolver],
   );
 
   const toggleSelected = useCallback((key: string) => {
@@ -1924,6 +2194,7 @@ export function AssetLibraryPanel({
       setStatus('Attaching media to the JOY Agent Engine is not available in this session.');
       return;
     }
+    const snapshot = activeCatalogSnapshotRef.current;
     let attached = 0;
     let sessionUnavailable = false;
     for (const item of visible) {
@@ -1931,11 +2202,25 @@ export function AssetLibraryPanel({
       if (item.source?.root !== undefined && item.source.root !== libraryRoot) continue;
       if (!selectedAssetKeys.has(assetLibraryItemKey(item))) continue;
       if (asset.kind !== 'image' && asset.kind !== 'video') continue;
-      const added = onEditWithAi({
-        assetId: asset.id,
-        kind: asset.kind,
-        displayName: asset.displayName,
-      });
+      const token = snapshot === undefined ? undefined : createAssetIdentityToken(item, snapshot);
+      if (
+        token !== undefined &&
+        !resolveRootAwareAssetAction(token, snapshot, 'joycode-attach').ok
+      ) {
+        continue;
+      }
+      const payload =
+        token !== undefined
+          ? createJoyCodeAssetAttachmentPayload(
+              { id: asset.id, kind: asset.kind, displayName: asset.displayName },
+              token,
+            )
+          : {
+              assetId: asset.id,
+              kind: asset.kind,
+              displayName: asset.displayName,
+            };
+      const added = onEditWithAi(payload);
       if (added === false) {
         sessionUnavailable = true;
         continue;
@@ -2086,8 +2371,8 @@ export function AssetLibraryPanel({
         if ((id as AssetCategory) !== category) {
           invalidateCloudResults();
         }
-        setCategory(id as AssetCategory);
-        setCollection('browse');
+        const nextCategory = id as AssetCategory;
+        setCategory(nextCategory);
       }}
       search={{ value: query, onChange: setQuery, placeholder: 'Search media…' }}
       note={status}
@@ -2110,15 +2395,10 @@ export function AssetLibraryPanel({
             className="icon-button"
             aria-label="Import media"
             title="Import media"
-            aria-expanded={importOpen}
-            aria-pressed={importOpen}
-            data-active={importOpen ? 'true' : undefined}
-            onClick={() => {
-              setFilterOpen(false);
-              setImportOpen((open) => !open);
-            }}
+            disabled={importProgress !== undefined}
+            onClick={openMediaFilePicker}
           >
-            <UploadIcon />
+            <ImportMediaIcon />
           </button>
           <button
             type="button"
@@ -2129,7 +2409,6 @@ export function AssetLibraryPanel({
             aria-pressed={filterActive || filterOpen}
             data-active={filterActive || filterOpen ? 'true' : undefined}
             onClick={() => {
-              setImportOpen(false);
               setFilterOpen((open) => !open);
             }}
           >
@@ -2222,43 +2501,6 @@ export function AssetLibraryPanel({
         className={`asset-library-content${cloudOpen ? ' asset-library-content--cloud' : ''}`}
         ref={assetLibraryContentRef}
       >
-        {!cloudOpen && (
-          <aside className="asset-library-sidebar" aria-label={`${category} collections`}>
-            <span className="asset-library-sidebar-title">Collections</span>
-            <div
-              className="asset-library-collections"
-              role="tablist"
-              aria-label={`${category} collections`}
-            >
-              {collections.map((entry) => {
-                const collectionIcon = assetCollectionIconUrl(entry.id);
-                return (
-                  <button
-                    key={entry.id}
-                    type="button"
-                    role="tab"
-                    className="asset-library-collection-tab"
-                    aria-label={`${entry.label} (${entry.count})`}
-                    title={`${entry.label} (${entry.count})`}
-                    aria-selected={collection === entry.id}
-                    onClick={() => setCollection(entry.id)}
-                  >
-                    {collectionIcon !== undefined && (
-                      <span
-                        className="asset-library-collection-tab-icon"
-                        style={{
-                          maskImage: `url(${collectionIcon})`,
-                          WebkitMaskImage: `url(${collectionIcon})`,
-                        }}
-                        aria-hidden="true"
-                      />
-                    )}
-                  </button>
-                );
-              })}
-            </div>
-          </aside>
-        )}
         <div
           className={`asset-library-main${dropActive ? ' is-file-drop-target' : ''}`}
           onDragOver={handleDropOver}
@@ -2271,6 +2513,7 @@ export function AssetLibraryPanel({
                 <input
                   ref={cloudInputRef}
                   type="search"
+                  dir="auto"
                   className="asset-cloud-stock-input"
                   value={cloudQuery}
                   onChange={(event) => {
@@ -2394,6 +2637,22 @@ export function AssetLibraryPanel({
               onReviewRequestHandled={missingMedia.onReviewRequestHandled}
             />
           )}
+          <input
+            ref={fileInputRef}
+            className="sr-only"
+            type="file"
+            multiple
+            accept="video/*,audio/*,image/*"
+            disabled={importProgress !== undefined}
+            onChange={(event) => {
+              const files = Array.from(event.currentTarget.files ?? []);
+              event.currentTarget.value = '';
+              importPickedFiles(files);
+            }}
+            aria-label="Media file"
+            aria-hidden="true"
+            tabIndex={-1}
+          />
           {importProgress !== undefined && (
             <div
               className="asset-upload-progress"
@@ -2404,71 +2663,6 @@ export function AssetLibraryPanel({
               aria-valuenow={Math.round(importProgress * 100)}
             >
               <span style={{ width: `${Math.min(100, importProgress * 100).toFixed(1)}%` }} />
-            </div>
-          )}
-          {importOpen && (
-            <div className="asset-import-drawer" role="dialog" aria-label="Import media">
-              <div className="asset-filter-drawer-head">
-                <strong>Import media</strong>
-                <button
-                  type="button"
-                  className="icon-button"
-                  aria-label="Close import"
-                  title="Close import"
-                  onClick={() => setImportOpen(false)}
-                >
-                  <CloseIcon />
-                </button>
-              </div>
-              <div className="asset-import-row">
-                <input
-                  ref={fileInputRef}
-                  className="sr-only"
-                  type="file"
-                  accept="video/*,audio/*,image/*"
-                  disabled={importProgress !== undefined}
-                  onChange={(event) => setSelectedFile(event.currentTarget.files?.[0])}
-                  aria-label="Media file"
-                  aria-hidden="true"
-                  tabIndex={-1}
-                />
-                <button
-                  type="button"
-                  className="icon-button"
-                  aria-label="Choose media"
-                  title="Choose media"
-                  disabled={importProgress !== undefined}
-                  data-active={selectedFile !== undefined ? 'true' : undefined}
-                  onClick={() => fileInputRef.current?.click()}
-                >
-                  <PlusIcon />
-                </button>
-                <span className="asset-import-file" title={selectedFile?.name}>
-                  {selectedFile?.name ?? 'Choose file'}
-                </span>
-                <button
-                  type="button"
-                  className="icon-button"
-                  disabled={!canImport}
-                  aria-label="Confirm import"
-                  title="Import media"
-                  onClick={() => void registerSelectedAsset()}
-                >
-                  <CheckIcon />
-                </button>
-              </div>
-              {importProgress !== undefined && (
-                <div
-                  className="asset-upload-progress asset-upload-progress--inline"
-                  role="progressbar"
-                  aria-label="Asset upload progress"
-                  aria-valuemin={0}
-                  aria-valuemax={100}
-                  aria-valuenow={Math.round(importProgress * 100)}
-                >
-                  <span style={{ width: `${Math.min(100, importProgress * 100).toFixed(1)}%` }} />
-                </div>
-              )}
             </div>
           )}
           {filterOpen && (
@@ -2485,21 +2679,6 @@ export function AssetLibraryPanel({
                   <CloseIcon />
                 </button>
               </div>
-              <label className="asset-filter-field">
-                <span>Availability</span>
-                <select
-                  value={availability}
-                  onChange={(event) => setAvailability(event.target.value as AssetAvailability)}
-                  aria-label="Filter by availability"
-                >
-                  <option value="all">Any status</option>
-                  <option value="available-local">Cached locally</option>
-                  <option value="pending">Processing</option>
-                  <option value="evicted">Cache evicted</option>
-                  <option value="invalid">Needs repair</option>
-                  <option value="none">No derivative</option>
-                </select>
-              </label>
               <label className="asset-filter-field">
                 <span>Sort</span>
                 <select
@@ -2518,7 +2697,6 @@ export function AssetLibraryPanel({
                   type="button"
                   className="asset-filter-reset"
                   onClick={() => {
-                    setAvailability('all');
                     setSort('name');
                   }}
                 >
@@ -2530,13 +2708,11 @@ export function AssetLibraryPanel({
           {filterActive && (
             <div className="asset-filter-summary" aria-label="Active asset filters">
               <span>Active filters</span>
-              {availability !== 'all' && <span className="asset-filter-chip">{availability}</span>}
-              {sort !== 'name' && <span className="asset-filter-chip">Sort: {sort}</span>}
+              <span className="asset-filter-chip">Sort: {sort}</span>
               <button
                 type="button"
                 className="asset-filter-summary-clear"
                 onClick={() => {
-                  setAvailability('all');
                   setSort('name');
                 }}
               >
@@ -2574,23 +2750,6 @@ export function AssetLibraryPanel({
                   src={preview.url}
                   controls
                   autoPlay
-                />
-              ) : preview.mimeType.startsWith('audio/') ? (
-                <audio
-                  ref={previewMediaRef}
-                  key={preview.derivativeId}
-                  src={preview.url}
-                  controls
-                  autoPlay
-                  onPlaying={() => setAudioPreviewPlaying(true)}
-                  onPause={() => setAudioPreviewPlaying(false)}
-                  onEnded={() => setAudioPreviewPlaying(false)}
-                  onError={() => {
-                    clearPreview();
-                    setStatus({
-                      error: `Could not play ${preview.displayName}. Check the original file and audio format.`,
-                    });
-                  }}
                 />
               ) : (
                 <img
@@ -2698,7 +2857,7 @@ export function AssetLibraryPanel({
                         <span className="asset-stock-provider-pill">{providerLabel}</span>
                         <span className="asset-stock-badge">{badgeText}</span>
                       </div>
-                      <strong className="asset-card-name" title={item.title}>
+                      <strong className="asset-card-name" dir="auto" title={item.title}>
                         {item.title}
                       </strong>
                       <span
@@ -2854,7 +3013,7 @@ export function AssetLibraryPanel({
                 {isDesktopHost() && typeof status === 'object' && status.catalogFailed ? (
                   // The status line is the shell's note now — do not print it twice.
                   <p>Failed to load media catalog.</p>
-                ) : items.length === 0 ? (
+                ) : sourceItems.length === 0 ? (
                   // An empty library says one thing and offers one way out: drop a
                   // file here, or use the gold Import button.
                   <div className={`asset-library-drop-zone${dropActive ? ' is-drag-active' : ''}`}>
@@ -2862,10 +3021,11 @@ export function AssetLibraryPanel({
                     <button
                       type="button"
                       className="button-primary"
-                      onClick={() => setImportOpen(true)}
+                      onClick={openMediaFilePicker}
                       disabled={importProgress !== undefined}
                     >
-                      Import
+                      <ImportMediaIcon />
+                      <span>Import</span>
                     </button>
                   </div>
                 ) : (
@@ -2899,7 +3059,6 @@ export function AssetLibraryPanel({
                     </label>
                     <span className="asset-list-header-thumb" />
                     <span className="asset-list-header-name">Name</span>
-                    <span className="asset-list-header-collection">Collection</span>
                     <span className="asset-list-header-size">Size</span>
                     <span className="asset-list-header-actions">Actions</span>
                   </div>
@@ -2911,22 +3070,100 @@ export function AssetLibraryPanel({
                     projectId,
                     libraryRoot,
                     category,
-                    collection,
                     deferredQuery,
-                    availability,
                     sort,
                     importRevealVersion,
                   ])}
                   renderItem={(item, index) => {
                     const { asset, derivatives } = item;
                     const itemKey = assetLibraryItemKey(item);
+                    const isProjectAsset = item.source?.root === PROJECT_SOURCE_ROOT;
                     const selected = selectedAssetKeys.has(itemKey);
+                    const libraryWitness = item.source?.witness;
+                    const durationUs = asset.descriptor.durationUs ?? 0;
+                    const readOriginal = async (signal: AbortSignal) => {
+                      signal.throwIfAborted();
+                      if (isProjectAsset && loadProjectAssetBlob !== undefined) {
+                        const projectBlob = await loadProjectAssetBlob(asset.id, signal);
+                        signal.throwIfAborted();
+                        if (!projectBlob) throw new Error('Audio original unavailable');
+                        return projectBlob;
+                      }
+                      const blob =
+                        libraryWitness !== undefined
+                          ? await readDesktopLibraryOriginal(libraryWitness, asset)
+                          : await (await originalAssetCache).get(asset.id);
+                      signal.throwIfAborted();
+                      if (
+                        !blob ||
+                        blob.size !== asset.bytes ||
+                        (libraryWitness === undefined &&
+                          (await sha256OfBlob(blob, { signal })) !== asset.sha256)
+                      )
+                        throw new Error('Audio original unavailable');
+                      signal.throwIfAborted();
+                      return blob;
+                    };
+                    const audition: AuditionSource | undefined =
+                      asset.kind !== 'audio'
+                        ? undefined
+                        : {
+                            owner: auditionOwner,
+                            key: JSON.stringify([
+                              projectId,
+                              itemKey,
+                              libraryWitness,
+                              asset.sha256,
+                              asset.bytes,
+                            ]),
+                            ...(Number.isFinite(durationUs) && durationUs > 0
+                              ? { duration: durationUs / 1_000_000 }
+                              : {}),
+                            readOriginal,
+                            async resolve(signal) {
+                              const blob = await readOriginal(signal);
+                              signal.throwIfAborted();
+                              const url = URL.createObjectURL(blob);
+                              return { url, revoke: () => revokeDetachedObjectUrl(url) };
+                            },
+                          };
                     const isAdditional =
-                      item.source?.root !== undefined && item.source.root !== libraryRoot;
-                    const assetCollection = assetCollectionLabel(assetCollectionId(asset));
+                      !isProjectAsset &&
+                      item.source?.root !== undefined &&
+                      item.source.root !== libraryRoot;
+                    const canAdd =
+                      onAddToTimeline !== undefined ||
+                      (isAdditional &&
+                        (onImportFilesToTimeline !== undefined ||
+                          onResolveLibraryAssetForPlacement !== undefined));
+                    const addLabel = isAdditional
+                      ? `Add ${asset.displayName} from ${item.source?.root} to timeline`
+                      : `Add ${asset.displayName} to timeline`;
+                    const addCardAsset = () => {
+                      if (!canAdd) return;
+                      if (isAdditional) {
+                        void addAdditionalLibraryAsset(item);
+                        return;
+                      }
+                      const witnessedSource =
+                        item.source?.witness === undefined
+                          ? undefined
+                          : { witness: item.source.witness, asset };
+                      void addAssetToTimeline(
+                        {
+                          assetId: asset.id,
+                          kind: asset.kind,
+                          displayName: asset.displayName,
+                          sha256: asset.sha256,
+                          bytes: asset.bytes,
+                          descriptor: asset.descriptor,
+                        },
+                        witnessedSource,
+                        item,
+                      );
+                    };
                     const detailHint = [
                       asset.kind,
-                      assetCollection,
                       asset.descriptor.mimeType,
                       formatBytes(asset.bytes),
                     ].join(' · ');
@@ -2934,11 +3171,35 @@ export function AssetLibraryPanel({
                       <li
                         key={itemKey}
                         data-asset-id={asset.id}
+                        data-asset-root={item.source?.root ?? ''}
+                        data-asset-key={itemKey}
                         data-asset-index={index}
                         role="listitem"
                         aria-posinset={index + 1}
                         aria-setsize={visible.length}
-                        tabIndex={-1}
+                        tabIndex={0}
+                        onContextMenu={(event) => {
+                          if (isAdditional || isProjectAsset) return;
+                          event.preventDefault();
+                          event.stopPropagation();
+                          menuAction.current = false;
+                          const snapshot = activeCatalogSnapshotRef.current;
+                          setAssetMenu({
+                            item,
+                            projectId,
+                            context: catalogContext,
+                            identity:
+                              snapshot === undefined
+                                ? undefined
+                                : createAssetIdentityToken(item, snapshot),
+                            x: event.clientX,
+                            y: event.clientY,
+                            opener:
+                              event.target instanceof HTMLElement
+                                ? event.target
+                                : event.currentTarget,
+                          });
+                        }}
                         className={`asset-card${selected ? ' is-selected' : ''}`}
                         onPointerDown={(event) => {
                           if (isAdditional) return;
@@ -2948,6 +3209,18 @@ export function AssetLibraryPanel({
                             ) !== null
                           )
                             return;
+                          const snapshot = activeCatalogSnapshotRef.current;
+                          const dragToken =
+                            snapshot === undefined
+                              ? undefined
+                              : createAssetIdentityToken(item, snapshot);
+                          const dragGuard =
+                            dragToken === undefined
+                              ? undefined
+                              : createAsyncAssetActionGuard(
+                                  dragToken,
+                                  () => activeCatalogSnapshotRef.current,
+                                );
                           beginEditorPointerDrag(
                             event.nativeEvent,
                             event.currentTarget,
@@ -2963,7 +3236,24 @@ export function AssetLibraryPanel({
                               },
                               ...(item.source?.witness === undefined
                                 ? {}
-                                : { librarySource: { witness: item.source.witness, asset } }),
+                                : {
+                                    librarySource: {
+                                      witness: item.source.witness,
+                                      asset,
+                                      ...(dragToken?.root === undefined
+                                        ? {}
+                                        : { root: dragToken.root }),
+                                      ...(dragToken === undefined
+                                        ? {}
+                                        : {
+                                            itemKey: dragToken.itemKey,
+                                            catalogGeneration: dragToken.catalogGeneration,
+                                          }),
+                                      ...(dragGuard === undefined
+                                        ? {}
+                                        : { isCurrent: () => dragGuard.isCurrent() }),
+                                    },
+                                  }),
                             },
                             { allowInteractiveTarget: true },
                           );
@@ -2976,15 +3266,74 @@ export function AssetLibraryPanel({
                         // The editor's pointer drag above moves the card; the browser's own image drag
                         // would start first on the thumbnail and drop it as a skipped file.
                         onDragStart={(event) => event.preventDefault()}
-                        onClick={(event) => {
+                        onKeyDown={(event) => {
                           if (
-                            isAdditional ||
-                            (event.target as HTMLElement).closest('button, input, label') !== null
+                            !isAdditional &&
+                            (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10'))
+                          ) {
+                            event.preventDefault();
+                            event.stopPropagation();
+                            const rect = event.currentTarget.getBoundingClientRect();
+                            menuAction.current = false;
+                            const snapshot = activeCatalogSnapshotRef.current;
+                            setAssetMenu({
+                              item,
+                              projectId,
+                              context: catalogContext,
+                              identity:
+                                snapshot === undefined
+                                  ? undefined
+                                  : createAssetIdentityToken(item, snapshot),
+                              x: rect.left + 12,
+                              y: rect.top + 12,
+                              opener:
+                                event.target instanceof HTMLElement
+                                  ? event.target
+                                  : event.currentTarget,
+                            });
+                            return;
+                          }
+                          if (!canAdd && audition && event.target === event.currentTarget) {
+                            handleAuditionKey(event, audition);
+                            return;
+                          }
+                          if (
+                            canAdd &&
+                            event.target === event.currentTarget &&
+                            (event.key === 'Enter' || event.key === ' ')
+                          ) {
+                            event.preventDefault();
+                            if (!event.repeat) addCardAsset();
+                          }
+                        }}
+                        onMouseEnter={() => {
+                          if (asset.kind === 'video') setHoveredVideoCardKey(itemKey);
+                        }}
+                        onMouseLeave={() => {
+                          if (asset.kind === 'video') {
+                            setHoveredVideoCardKey((prev) => (prev === itemKey ? null : prev));
+                          }
+                        }}
+                        onClick={(event) => {
+                          if (!canAdd) {
+                            if ((event.target as HTMLElement).closest('button, input, label'))
+                              return;
+                            if (audition) libraryAudioAudition.toggle(audition);
+                            else if (!isAdditional && asset.kind === 'video')
+                              void openPreview(item);
+                            return;
+                          }
+                          if (event.defaultPrevented || event.detail > 1) return;
+                          const target = event.target as HTMLElement;
+                          if (
+                            target.closest(
+                              'input, label, .asset-card-actions, .asset-card-audition-toggle, .asset-card-media-status',
+                            )
                           )
                             return;
-                          if (asset.kind === 'video' || asset.kind === 'audio') {
-                            void openPreview(asset, derivatives);
-                          }
+                          if (target.closest('button') && !target.closest('.asset-card-media'))
+                            return;
+                          addCardAsset();
                         }}
                       >
                         <label
@@ -2995,14 +3344,36 @@ export function AssetLibraryPanel({
                           <input
                             type="checkbox"
                             checked={selected}
-                            disabled={isAdditional}
+                            disabled={isAdditional || isProjectAsset}
                             aria-label={`Select ${asset.displayName}`}
                             onChange={() => toggleSelected(itemKey)}
                           />
                         </label>
                         <div className="asset-card-media-wrap">
-                          {isAdditional ? (
-                            <span aria-label="Additional library item">{asset.kind}</span>
+                          {audition !== undefined ? (
+                            <AssetCardAudition
+                              name={asset.displayName}
+                              addLabel={canAdd ? addLabel : undefined}
+                              assetId={asset.id}
+                              source={audition}
+                              libraryWitness={libraryWitness}
+                              projectWitness={
+                                libraryWitness === undefined
+                                  ? getProjectWaveformWitness?.(asset.id)
+                                  : undefined
+                              }
+                              rootId={item.source?.root ?? libraryRoot}
+                              streamVersion={asset.sha256}
+                            />
+                          ) : isAdditional ? (
+                            <button
+                              type="button"
+                              className="asset-card-media"
+                              aria-label={addLabel}
+                              disabled={!canAdd}
+                            >
+                              <span aria-hidden="true">{asset.kind}</span>
+                            </button>
                           ) : (
                             <AssetCardMedia
                               asset={asset}
@@ -3010,106 +3381,51 @@ export function AssetLibraryPanel({
                               projectId={projectId}
                               resolverPromise={resolver}
                               originalCachePromise={originalAssetCache}
-                              libraryRoot={libraryRoot}
-                              retryKey={mediaRetryKey}
-                              audioPlaying={
-                                audioPreviewPlaying && preview?.derivativeId === asset.id
-                              }
-                              {...(asset.kind === 'video' || asset.kind === 'audio'
-                                ? { onOpenDerivative: () => void openPreview(asset, derivatives) }
+                              libraryRoot={item.source?.root ?? libraryRoot}
+                              {...(item.source?.witness
+                                ? { libraryWitness: item.source.witness }
                                 : {})}
+                              projectWitness={
+                                item.source?.witness === undefined
+                                  ? getProjectWaveformWitness?.(asset.id)
+                                  : undefined
+                              }
+                              {...(isProjectAsset && loadProjectAssetBlob !== undefined
+                                ? { loadProjectAssetBlob }
+                                : {})}
+                              retryKey={mediaRetryKey}
+                              hoverActive={
+                                asset.kind === 'video' && hoveredVideoCardKey === itemKey
+                              }
+                              {...(canAdd
+                                ? { addLabel }
+                                : asset.kind === 'video'
+                                  ? { onOpenDerivative: () => void openPreview(item) }
+                                  : {})}
                             />
                           )}
                         </div>
-                        <strong className="asset-card-name" title={asset.displayName}>
+                        <strong className="asset-card-name" dir="auto" title={asset.displayName}>
                           {asset.displayName}
                         </strong>
-                        <span
-                          className="asset-card-collection"
-                          title={isAdditional ? item.source?.root : assetCollection}
-                        >
-                          {isAdditional ? `Library: ${item.source?.root}` : assetCollection}
-                        </span>
+                        {isProjectAsset ? (
+                          <span className="asset-card-source">Project</span>
+                        ) : isAdditional ? (
+                          <span className="asset-card-source" dir="auto" title={item.source?.root}>
+                            {`Library: ${item.source?.root}`}
+                          </span>
+                        ) : null}
                         <span className="asset-card-meta">
-                          {formatBytes(asset.bytes)}
+                          <bdi>{formatBytes(asset.bytes)}</bdi>
                           {asset.descriptor.animation !== undefined ? ' · Animated' : ''}
                         </span>
                         <div className="asset-card-actions">
-                          {!isAdditional && (asset.kind === 'image' || asset.kind === 'video') && (
-                            <button
-                              type="button"
-                              className="icon-button"
-                              aria-label={`Edit ${asset.displayName} with AI`}
-                              title="Edit with AI"
-                              data-guide="Edit with AI"
-                              onClick={() => editWithAi(asset)}
-                            >
-                              <AiEffectIcon />
-                            </button>
-                          )}
-                          {(onAddToTimeline !== undefined ||
-                            (isAdditional &&
-                              (onImportFilesToTimeline !== undefined ||
-                                onResolveLibraryAssetForPlacement !== undefined))) && (
-                            <button
-                              type="button"
-                              className="icon-button asset-card-add"
-                              aria-label={
-                                isAdditional
-                                  ? `Add ${asset.displayName} from ${item.source?.root} to timeline`
-                                  : `Add ${asset.displayName} to timeline`
-                              }
-                              title={
-                                isAdditional
-                                  ? 'Copy verified original into this project and add to timeline'
-                                  : 'Add to timeline'
-                              }
-                              data-guide="Add to timeline"
-                              onClick={(event) => {
-                                event.stopPropagation();
-                                if (isAdditional) {
-                                  void addAdditionalLibraryAsset(item);
-                                  return;
-                                }
-                                const witnessedSource =
-                                  item.source?.witness === undefined
-                                    ? undefined
-                                    : { witness: item.source.witness, asset };
-                                void addAssetToTimeline(
-                                  {
-                                    assetId: asset.id,
-                                    kind: asset.kind,
-                                    displayName: asset.displayName,
-                                    sha256: asset.sha256,
-                                    bytes: asset.bytes,
-                                    descriptor: asset.descriptor,
-                                  },
-                                  witnessedSource,
-                                  item,
-                                );
-                              }}
-                            >
-                              <PlusIcon />
-                            </button>
-                          )}
                           {!isAdditional && asset.kind === 'video' && (
                             <AssetLocateOriginalButton
                               asset={asset}
                               originalCachePromise={originalAssetCache}
                               onRecover={(file) => void recoverOriginal(asset, file)}
                             />
-                          )}
-                          {!isAdditional && (
-                            <button
-                              type="button"
-                              className="icon-button"
-                              aria-label={`Delete ${asset.displayName}`}
-                              title="Delete"
-                              data-guide="Delete"
-                              onClick={() => void deleteAsset(item)}
-                            >
-                              <TrashIcon />
-                            </button>
                           )}
                         </div>
                       </li>
@@ -3120,6 +3436,79 @@ export function AssetLibraryPanel({
             ))}
         </div>
       </div>
+      {assetMenu && (
+        <TimelineContextMenu
+          autoFocus
+          menu={{
+            x: assetMenu.x,
+            y: assetMenu.y,
+            items: [
+              ...(assetMenu.item.asset.kind === 'video'
+                ? [
+                    {
+                      label: 'Preview',
+                      icon: PlayIcon,
+                      action: () => {
+                        menuAction.current = true;
+                        if (
+                          assetMenu.projectId !== projectId ||
+                          assetMenu.context !== activeCatalogContextRef.current ||
+                          (assetMenu.identity !== undefined &&
+                            !validateAssetIdentity(
+                              assetMenu.identity,
+                              activeCatalogSnapshotRef.current,
+                            ).ok)
+                        )
+                          return;
+                        void openPreview(assetMenu.item, assetMenu.identity);
+                      },
+                    },
+                  ]
+                : []),
+              ...(assetMenu.item.asset.kind === 'image' || assetMenu.item.asset.kind === 'video'
+                ? [
+                    {
+                      label: 'Edit with AI',
+                      icon: AiEffectIcon,
+                      action: () => {
+                        menuAction.current = true;
+                        if (
+                          assetMenu.projectId !== projectId ||
+                          assetMenu.context !== activeCatalogContextRef.current ||
+                          (assetMenu.identity !== undefined &&
+                            !validateAssetIdentity(
+                              assetMenu.identity,
+                              activeCatalogSnapshotRef.current,
+                            ).ok)
+                        )
+                          return;
+                        editWithAi(assetMenu.item, assetMenu.identity);
+                      },
+                    },
+                  ]
+                : []),
+              {
+                label: 'Remove',
+                icon: TrashIcon,
+                action: () => {
+                  menuAction.current = true;
+                  if (
+                    assetMenu.identity !== undefined &&
+                    !validateAssetIdentity(assetMenu.identity, activeCatalogSnapshotRef.current).ok
+                  )
+                    return;
+                  void deleteAsset(assetMenu.item);
+                },
+              },
+            ],
+          }}
+          onClose={() => {
+            const opener = assetMenu.opener;
+            setAssetMenu(undefined);
+            if (!menuAction.current && opener.isConnected) opener.focus();
+          }}
+        />
+      )}
     </PanelShell>
   );
 }
@@ -3168,10 +3557,42 @@ function AssetLocateOriginalButton({
         title="Locate original"
         onClick={() => inputRef.current?.click()}
       >
-        <UploadIcon />
+        <FolderIcon />
       </button>
     </>
   );
+}
+
+let activeHoverVideoKey: string | null = null;
+const hoverVideoListeners = new Map<string, Set<(active: boolean) => void>>();
+
+function subscribeActiveHoverVideo(key: string, listener: (active: boolean) => void): () => void {
+  let set = hoverVideoListeners.get(key);
+  if (!set) {
+    set = new Set();
+    hoverVideoListeners.set(key, set);
+  }
+  set.add(listener);
+  return () => {
+    set?.delete(listener);
+    if (set?.size === 0) hoverVideoListeners.delete(key);
+    if (activeHoverVideoKey === key) activeHoverVideoKey = null;
+  };
+}
+
+function claimActiveHoverVideo(key: string): void {
+  if (activeHoverVideoKey === key) return;
+  const previous = activeHoverVideoKey;
+  activeHoverVideoKey = key;
+  if (previous !== null) {
+    hoverVideoListeners.get(previous)?.forEach((listener) => listener(false));
+  }
+}
+
+function releaseActiveHoverVideo(key: string): void {
+  if (activeHoverVideoKey === key) {
+    activeHoverVideoKey = null;
+  }
 }
 
 export function AssetCardMedia({
@@ -3181,9 +3602,14 @@ export function AssetCardMedia({
   resolverPromise,
   originalCachePromise,
   libraryRoot = '',
+  libraryWitness,
+  projectWitness,
+  loadProjectAssetBlob,
   onOpenDerivative,
+  addLabel,
   audioPlaying = false,
   retryKey = 0,
+  hoverActive = false,
 }: {
   readonly asset: BrowserAsset;
   readonly derivatives: readonly BrowserDerivative[];
@@ -3192,10 +3618,17 @@ export function AssetCardMedia({
   readonly originalCachePromise: Promise<OpfsOriginalAssetCache>;
   /** In-memory source identity only; never rendered or persisted. */
   readonly libraryRoot?: string;
+  readonly libraryWitness?: string;
+  readonly projectWitness?: ProjectWaveformWitness | undefined;
+  readonly loadProjectAssetBlob?:
+    ((assetId: string, signal?: AbortSignal) => Promise<Blob | undefined>) | undefined;
   readonly onOpenDerivative?: () => void;
+  readonly addLabel?: string;
   readonly audioPlaying?: boolean;
   /** Incremented by explicit refresh only. */
   readonly retryKey?: number;
+  /** Controlled hover state from the enclosing video card so hovering anywhere on the tile plays inline. */
+  readonly hoverActive?: boolean;
 }) {
   const mediaRef = useRef<HTMLButtonElement | null>(null);
   const [nearViewport, setNearViewport] = useState(false);
@@ -3250,13 +3683,28 @@ export function AssetCardMedia({
     let cancelled = false;
     let revoke: () => void = () => undefined;
     let activeUrl: string | undefined;
+    const abortController = new AbortController();
     setLoading(true);
     setUrl(undefined);
     setMimeType(undefined);
     setSource('none');
     void (async () => {
-      const [resolver, originalCache] = await Promise.all([resolverPromise, originalCachePromise]);
       const request = requestRef.current;
+      if (loadProjectAssetBlob !== undefined) {
+        const projectBlob = await loadProjectAssetBlob(request.asset.id, abortController.signal);
+        if (cancelled) return;
+        if (projectBlob !== undefined) {
+          const objectUrl = URL.createObjectURL(projectBlob);
+          revoke = () => revokeDetachedObjectUrl(objectUrl);
+          activeUrl = objectUrl;
+          setUrl(objectUrl);
+          setMimeType(projectBlob.type || request.asset.descriptor.mimeType);
+          setSource('opfs');
+          setLoading(false);
+          return;
+        }
+      }
+      const [resolver, originalCache] = await Promise.all([resolverPromise, originalCachePromise]);
       const result = await resolveAssetThumb({
         asset: request.asset,
         derivatives: request.derivatives,
@@ -3294,12 +3742,21 @@ export function AssetCardMedia({
     });
     return () => {
       cancelled = true;
+      abortController.abort();
       const media =
         container?.querySelector<HTMLImageElement | HTMLVideoElement>('img, video') ?? null;
       if (activeUrl !== undefined) releaseMediaObjectUrl(media, activeUrl, revoke);
       else revoke();
     };
-  }, [sourceKey, derivativeKey, resolverPromise, originalCachePromise, nearViewport, retryNonce]);
+  }, [
+    sourceKey,
+    derivativeKey,
+    resolverPromise,
+    originalCachePromise,
+    loadProjectAssetBlob,
+    nearViewport,
+    retryNonce,
+  ]);
 
   // Catalog reloads do not retry an unchanged missing source. New asset/root
   // identities naturally miss this cache; automatic retries cover late copies.
@@ -3319,53 +3776,205 @@ export function AssetCardMedia({
     setRetryNonce((nonce) => nonce + 1);
   }, [retryKey, sourceKey]);
 
-  const interactive = onOpenDerivative !== undefined;
+  const interactive = addLabel !== undefined || onOpenDerivative !== undefined;
   const previewLabel = audioPlaying
     ? `Stop preview of ${asset.displayName}`
     : `Preview ${asset.displayName}`;
-  const handleMediaError = () => {
+  const handleMediaError = useCallback(() => {
     if (source !== 'library') return;
     setUrl(undefined);
     setSource('none');
     missingLibraryMediaCache.recordFailure(sourceKey, libraryAttemptId.current);
     setFailureVersion((version) => version + 1);
-  };
-  const handleMediaLoaded = () => {
+  }, [source, sourceKey]);
+  const handleMediaLoaded = useCallback(() => {
     if (source !== 'library') return;
     missingLibraryMediaCache.clear(sourceKey);
     setFailureVersion((version) => version + 1);
-  };
+  }, [source, sourceKey]);
+
+  const useSerializedVideoPoster = useMemo(() => canExtractVideoPosterInEnvironment(), []);
+  const [videoPosterUrl, setVideoPosterUrl] = useState<string | undefined>(() =>
+    useSerializedVideoPoster && url !== undefined && mimeType?.startsWith('video/')
+      ? sharedVideoPosterExtractor.getCachedPoster(url)
+      : undefined,
+  );
+  const [posterFailed, setPosterFailed] = useState(false);
+  const [localHoverPlaying, setLocalHoverPlaying] = useState(false);
+  const hoverVideoRef = useRef<HTMLVideoElement | null>(null);
+  const hoverSlotKey = `${sourceKey}:${asset.id}`;
+  const isVideoMedia = url !== undefined && mimeType?.startsWith('video/');
+  const hoverPlaying = Boolean(isVideoMedia && (hoverActive || localHoverPlaying));
+
+  useEffect(() => {
+    setPosterFailed(false);
+  }, [url, mimeType]);
+
+  useEffect(() => {
+    return subscribeActiveHoverVideo(hoverSlotKey, (isActive) => {
+      if (!isActive) setLocalHoverPlaying(false);
+    });
+  }, [hoverSlotKey]);
+
+  useEffect(() => {
+    if (!hoverPlaying) return undefined;
+    claimActiveHoverVideo(hoverSlotKey);
+    const video = hoverVideoRef.current;
+    if (!video) return undefined;
+    const startPlayback = () => {
+      try {
+        const maybePromise = video.play();
+        if (maybePromise && typeof maybePromise.catch === 'function') {
+          void maybePromise.catch(() => undefined);
+        }
+      } catch {
+        // Ignore autoplay errors in non-media/jsdom environments.
+      }
+    };
+    startPlayback();
+    video.addEventListener('canplay', startPlayback, { once: true });
+    return () => {
+      video.removeEventListener('canplay', startPlayback);
+      releaseActiveHoverVideo(hoverSlotKey);
+      try {
+        video.pause();
+        video.removeAttribute('src');
+        video.load();
+      } catch {
+        // Ignore teardown errors.
+      }
+    };
+  }, [hoverPlaying, hoverSlotKey, url]);
+
+  useEffect(() => {
+    if (!useSerializedVideoPoster || url === undefined || !mimeType?.startsWith('video/')) {
+      setVideoPosterUrl(undefined);
+      return undefined;
+    }
+    const cached = sharedVideoPosterExtractor.getCachedPoster(url);
+    if (cached !== undefined) {
+      setVideoPosterUrl(cached);
+      setPosterFailed(false);
+      handleMediaLoaded();
+      return undefined;
+    }
+    const controller = new AbortController();
+    let active = true;
+    void sharedVideoPosterExtractor.requestPoster(url, controller.signal).then((result) => {
+      if (!active || controller.signal.aborted) return;
+      if (result.status === 'ready') {
+        setVideoPosterUrl(result.posterUrl);
+        setPosterFailed(false);
+        handleMediaLoaded();
+      } else if (result.status === 'error') {
+        setVideoPosterUrl(undefined);
+        // Fall back to native <video preload="metadata"> instead of wiping `url`
+        // so transient seek/canvas failures still render a frame; only a real
+        // <video onError> records a missing library file.
+        setPosterFailed(true);
+      }
+    });
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [useSerializedVideoPoster, url, mimeType, handleMediaLoaded]);
+
+  const videoCrossOrigin =
+    url !== undefined && !/^(?:blob|data):/i.test(url) ? ('anonymous' as const) : undefined;
 
   return (
     <>
       <button
         ref={mediaRef}
         type="button"
-        className={`asset-card-media asset-card-media--${asset.kind}${loading ? ' is-loading' : ''}`}
-        aria-label={interactive ? previewLabel : `${asset.kind} preview for ${asset.displayName}`}
+        className={`asset-card-media asset-card-media--${asset.kind}${loading ? ' is-loading' : ''}${hoverPlaying ? ' is-hover-playing' : ''}`}
+        aria-label={
+          addLabel ??
+          (interactive ? previewLabel : `${asset.kind} preview for ${asset.displayName}`)
+        }
         disabled={!interactive}
-        onClick={() => onOpenDerivative?.()}
+        onClick={() => {
+          if (!addLabel) onOpenDerivative?.();
+        }}
+        onMouseEnter={() => {
+          if (!isVideoMedia) return;
+          claimActiveHoverVideo(hoverSlotKey);
+          setLocalHoverPlaying(true);
+        }}
+        onMouseLeave={() => {
+          if (!localHoverPlaying) return;
+          releaseActiveHoverVideo(hoverSlotKey);
+          setLocalHoverPlaying(false);
+        }}
         data-source={source}
+        data-hover-playing={hoverPlaying ? 'true' : undefined}
       >
         {asset.kind === 'audio' ? (
-          <span className={`asset-audio-bars${audioPlaying ? ' is-playing' : ''}`} aria-hidden>
-            <span />
-            <span />
-            <span />
-            <span />
-            <span />
-            <span />
-            <span />
-          </span>
-        ) : url !== undefined && mimeType?.startsWith('video/') ? (
-          <video
-            src={url}
-            muted
-            playsInline
-            preload="metadata"
-            onError={handleMediaError}
-            onLoadedData={handleMediaLoaded}
-          />
+          projectWitness ? (
+            <ProjectWaveform
+              projectId={projectWitness.source.projectId}
+              projectAssetId={projectWitness.source.projectAssetId}
+              revision={projectWitness.source.revision}
+              expectedHash={projectWitness.expectedHash}
+              expectedBytes={projectWitness.expectedBytes}
+              streamVersion={asset.sha256}
+              playing={audioPlaying}
+            />
+          ) : libraryWitness ? (
+            <LibraryWaveform
+              libraryWitness={libraryWitness}
+              rootId={libraryRoot}
+              streamVersion={asset.sha256}
+              assetId={asset.id}
+              playing={audioPlaying}
+            />
+          ) : (
+            <span className="asset-card-placeholder" aria-hidden="true">
+              <AudioIcon />
+            </span>
+          )
+        ) : isVideoMedia ? (
+          hoverPlaying ? (
+            <video
+              ref={hoverVideoRef}
+              className="asset-card-hover-video"
+              src={url}
+              poster={videoPosterUrl}
+              crossOrigin={videoCrossOrigin}
+              autoPlay
+              muted
+              loop
+              playsInline
+              preload="auto"
+              onError={handleMediaError}
+              onLoadedData={handleMediaLoaded}
+            />
+          ) : useSerializedVideoPoster && !posterFailed ? (
+            videoPosterUrl !== undefined ? (
+              <img
+                src={videoPosterUrl}
+                alt=""
+                decoding="async"
+                data-video-poster="true"
+                onError={handleMediaError}
+              />
+            ) : (
+              <span className="asset-card-placeholder" aria-hidden="true">
+                <PlayIcon />
+              </span>
+            )
+          ) : (
+            <video
+              src={url}
+              crossOrigin={videoCrossOrigin}
+              muted
+              playsInline
+              preload="metadata"
+              onError={handleMediaError}
+              onLoadedData={handleMediaLoaded}
+            />
+          )
         ) : url !== undefined && mimeType?.startsWith('image/') ? (
           <img
             src={url}

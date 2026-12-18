@@ -114,12 +114,13 @@ export function createProviderSignIn(
         ...(call?.signal === undefined ? {} : { signal: call.signal }),
       });
       throwIfCancelled(call?.signal);
-      const modelId = await firstXaiModel(record, deps.fetch, call?.signal);
+      const choice = await xaiModelChoice(record, deps.fetch, call?.signal);
       throwIfCancelled(call?.signal);
       return {
         provider,
         baseUrl: XAI_OAUTH_INFERENCE_BASE_URL,
-        modelId,
+        modelId: choice.modelId,
+        cachedModels: choice.models,
         secret: encodeXaiTokenRecord(record),
       };
     }
@@ -134,12 +135,13 @@ export function createProviderSignIn(
         ...(call?.signal === undefined ? {} : { signal: call.signal }),
       });
       throwIfCancelled(call?.signal);
-      const modelId = await firstKimiCodeModel(record, deps.fetch, call?.signal);
+      const choice = await kimiCodeModelChoice(record, deps.fetch, call?.signal);
       throwIfCancelled(call?.signal);
       return {
         provider,
         baseUrl: KIMI_CODE_BASE_URL,
-        modelId,
+        modelId: choice.modelId,
+        cachedModels: choice.models,
         secret: encodeKimiTokenRecord(record),
       };
     }
@@ -306,13 +308,13 @@ async function boundedModelList(
   }
 }
 
-/** The first usable model xAI lists for this account; token values can never become model IDs. */
-export async function firstXaiModel(
+/** All usable models xAI lists for this account, plus the initial choice; token values can never become model IDs. */
+async function xaiModelChoice(
   record: XaiTokenRecord,
   fetch: FetchLike,
   signal?: AbortSignal,
-): Promise<string> {
-  const models = await boundedModelList(
+): Promise<{ readonly modelId: string; readonly models: readonly string[] }> {
+  const listed = await boundedModelList(
     fetch,
     `${XAI_OAUTH_INFERENCE_BASE_URL}/models`,
     record.accessToken,
@@ -320,11 +322,47 @@ export async function firstXaiModel(
     signal,
   );
   const tokens = [record.accessToken, record.refreshToken];
-  const first = models.find((model) => !tokens.some((token) => holdsCredential(model.id, token)));
+  const models = listed.filter(
+    (model) => !tokens.some((token) => holdsCredential(model.id, token)),
+  );
+  const first = models[0];
   if (first === undefined) {
     throw new OAuthFlowError('EXCHANGE_FAILED', 'xAI lists no usable model for this account.');
   }
-  return first.id;
+  return { modelId: first.id, models: models.map((model) => model.id) };
+}
+
+/** The first usable model xAI lists for this account; token values can never become model IDs. */
+export async function firstXaiModel(
+  record: XaiTokenRecord,
+  fetch: FetchLike,
+  signal?: AbortSignal,
+): Promise<string> {
+  return (await xaiModelChoice(record, fetch, signal)).modelId;
+}
+
+/** All usable Kimi Code models listed for the signed-in account, plus the initial choice; token values can never become model IDs. */
+async function kimiCodeModelChoice(
+  record: KimiTokenRecord,
+  fetch: FetchLike,
+  signal?: AbortSignal,
+): Promise<{ readonly modelId: string; readonly models: readonly string[] }> {
+  const listed = await boundedModelList(
+    fetch,
+    `${KIMI_CODE_BASE_URL}/models`,
+    record.accessToken,
+    'Kimi lists no usable model for this account.',
+    signal,
+  );
+  const tokens = [record.accessToken, record.refreshToken];
+  const models = listed.filter(
+    (model) => !tokens.some((token) => holdsCredential(model.id, token)),
+  );
+  const first = models[0];
+  if (first === undefined) {
+    throw new OAuthFlowError('EXCHANGE_FAILED', 'Kimi lists no usable model for this account.');
+  }
+  return { modelId: first.id, models: models.map((model) => model.id) };
 }
 
 /** The first Kimi Code model listed for the signed-in account; token values can never become model IDs. */
@@ -333,19 +371,7 @@ export async function firstKimiCodeModel(
   fetch: FetchLike,
   signal?: AbortSignal,
 ): Promise<string> {
-  const models = await boundedModelList(
-    fetch,
-    `${KIMI_CODE_BASE_URL}/models`,
-    record.accessToken,
-    'Kimi lists no usable model for this account.',
-    signal,
-  );
-  const tokens = [record.accessToken, record.refreshToken];
-  const first = models.find((model) => !tokens.some((token) => holdsCredential(model.id, token)));
-  if (first === undefined) {
-    throw new OAuthFlowError('EXCHANGE_FAILED', 'Kimi lists no usable model for this account.');
-  }
-  return first.id;
+  return (await kimiCodeModelChoice(record, fetch, signal)).modelId;
 }
 
 /** The models of a ChatGPT list. A list this build cannot read is a sign-in failure the person can see. */

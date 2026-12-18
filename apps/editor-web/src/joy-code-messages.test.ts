@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { JoyAgentPolicyError } from '@joy-media/joy-agent-engine';
 import { USAGE_LIMIT_REACHED } from '@joy-media/provider-sdk';
 import { CREATIVE_SKILL_BLOCK_REASONS } from './joy-agent/skill-runner.js';
 import { CREATIVE_SKILL_HOST_FAILURE_CODES } from './joy-agent/creative-skill-host-adapter.js';
@@ -226,5 +227,40 @@ describe('Joy Code plain messages', () => {
       'The model used all its room thinking and sent no answer. No edits were applied.',
     );
     expect(message.action).toEqual({ label: 'Try again', kind: 'retry' });
+  });
+
+  it('provides dedicated policy cards for budget exhaustion, idle timeout, permission denial, and approval expiration (6B.1-03)', () => {
+    expect(JOY_CODE_MESSAGES.JOY_AGENT_BUDGET_EXHAUSTED).toEqual({
+      title: 'Run budget reached',
+      sentence: 'Joy Code reached its active run budget before finishing. No edits were applied.',
+      action: { label: 'Try again', kind: 'retry' },
+    });
+    expect(JOY_CODE_MESSAGES.JOY_AGENT_IDLE_TIMEOUT).toEqual({
+      title: 'The model stopped responding',
+      sentence:
+        'The model went idle without sending progress before the turn finished. No edits were applied.',
+      action: { label: 'Try again', kind: 'retry' },
+    });
+    expect(JOY_CODE_MESSAGES.JOY_AGENT_PERMISSION_DENIED).toEqual({
+      title: 'Action blocked by permissions',
+      sentence: 'Current Joy Code permissions do not allow this action. No edits were applied.',
+      action: { label: 'Open Agent Settings', kind: 'open-settings' },
+    });
+    expect(JOY_CODE_MESSAGES.JOY_AGENT_APPROVAL_EXPIRED).toEqual({
+      title: 'Approval timed out',
+      sentence:
+        'This preview expired before it was approved. Request a fresh preview to continue. No edits were applied.',
+      action: { label: 'Try again', kind: 'retry' },
+    });
+
+    for (const code of [
+      'JOY_AGENT_BUDGET_EXHAUSTED',
+      'JOY_AGENT_IDLE_TIMEOUT',
+      'JOY_AGENT_PERMISSION_DENIED',
+      'JOY_AGENT_APPROVAL_EXPIRED',
+    ] as const) {
+      expect(joyCodeKeyForRunError(code)).toBe(code);
+      expect(joyCodeKeyForThrown(new JoyAgentPolicyError(code, 'reason'))).toBe(code);
+    }
   });
 });

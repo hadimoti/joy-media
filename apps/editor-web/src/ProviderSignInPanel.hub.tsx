@@ -24,6 +24,8 @@ import {
   type VisibleTransferRecord,
 } from './joy-agent/transfer-controls.js';
 import type { AgentPolicyPreferences } from './agent-policy-settings.js';
+import { ChevronDownIcon, PlugIcon } from './icons.js';
+import { ProviderLogo } from './joy-agent/ui/ProviderLogo.js';
 
 export type ConnectionsHubCategoryFilter = 'all' | ConnectionCategory;
 
@@ -527,6 +529,7 @@ export function ConnectionsHubView({
   usageSummary,
 }: ConnectionsHubPanelProps) {
   const [categoryFilter, setCategoryFilter] = useState<ConnectionsHubCategoryFilter>('all');
+  const [hubOpen, setHubOpen] = useState(false);
   // JOY-owned Community / account logins (EXT-02) remain permanently excluded.
   const permittedConnections = connections.filter(
     (connection) => !isRemovedJoyAccountProvider(connection.providerId),
@@ -534,162 +537,193 @@ export function ConnectionsHubView({
   const categories = categorizeConnections(permittedConnections);
 
   return (
-    <div className="joy-connections-hub" dir="ltr" aria-label="Connections Hub">
-      <div className="joy-connections-hub-header">
-        <h4>Connections Hub</h4>
-        <p className="joy-settings-hint-muted">
-          Configure API-key (BYOK), third-party OAuth or CLI subscription sessions, and local
-          endpoints separately. Local runtimes keep project data on this PC; JOY-owned Community
-          accounts remain disabled.
-        </p>
-        {snapshotDiagnostic !== undefined && (
-          <p role="alert" className="joy-settings-notice is-error">
-            {snapshotDiagnostic}
-          </p>
-        )}
-        <div
-          className="joy-connections-category-filters"
-          role="group"
-          aria-label="Filter connection categories"
-        >
-          {CATEGORY_FILTER_OPTIONS.map((option) => (
-            <button
-              key={option.id}
-              type="button"
-              className={
-                categoryFilter === option.id
-                  ? 'button-primary button-sm'
-                  : 'button-secondary button-sm'
-              }
-              aria-pressed={categoryFilter === option.id}
-              onClick={() => setCategoryFilter(option.id)}
-            >
-              {option.label}
-            </button>
-          ))}
+    <div
+      className={`joy-accordion-item joy-connections-hub-accordion ${hubOpen ? 'is-open' : ''}`}
+      dir="ltr"
+      aria-label="Connections Hub"
+    >
+      <button
+        type="button"
+        className="button-secondary joy-accordion-trigger"
+        onClick={() => setHubOpen((open) => !open)}
+        aria-expanded={hubOpen}
+      >
+        <div className="joy-accordion-trigger-title">
+          <span className="joy-accordion-icon">
+            <PlugIcon />
+          </span>
+          <span>Connections Hub</span>
         </div>
-      </div>
+        <div className="joy-accordion-trigger-meta">
+          <span className="joy-accordion-tag">
+            {permittedConnections.length}{' '}
+            {permittedConnections.length === 1 ? 'endpoint' : 'endpoints'}
+          </span>
+          <span className="joy-accordion-chevron">
+            <ChevronDownIcon />
+          </span>
+        </div>
+      </button>
 
-      {(categoryFilter === 'all' || categoryFilter === 'api-key') && (
-        <ConnectionCategorySection
-          title="API keys (BYOK)"
-          ariaLabel="API-key connections (BYOK)"
-          emptyMessage="No API-key connections configured."
-          items={categories.apiKey}
-          selectedConnectionId={selectedConnectionId}
-          onSelectConnection={onSelectConnection}
-          onSelectModel={onSelectModel}
-          onSelectEffort={onSelectEffort}
-          onLogout={onLogout}
-          onDeleteCredentials={onDeleteCredentials}
-        />
-      )}
-
-      {(categoryFilter === 'all' || categoryFilter === 'subscription-oauth') && (
-        <ConnectionCategorySection
-          title="Subscription / OAuth & CLI sessions"
-          ariaLabel="Subscription, OAuth, and CLI connections"
-          emptyMessage="No third-party OAuth or signed-in CLI sessions connected."
-          items={categories.subscriptionOAuth}
-          selectedConnectionId={selectedConnectionId}
-          onSelectConnection={onSelectConnection}
-          onSelectModel={onSelectModel}
-          onSelectEffort={onSelectEffort}
-          onLogout={onLogout}
-          onDeleteCredentials={onDeleteCredentials}
-        />
-      )}
-
-      {(categoryFilter === 'all' || categoryFilter === 'local-endpoint') && (
-        <ConnectionCategorySection
-          title="Local model endpoints"
-          ariaLabel="Local model endpoints"
-          emptyMessage="No local loopback or worker endpoints configured."
-          items={categories.localEndpoint}
-          selectedConnectionId={selectedConnectionId}
-          onSelectConnection={onSelectConnection}
-          onSelectModel={onSelectModel}
-          onSelectEffort={onSelectEffort}
-          onLogout={onLogout}
-          onDeleteCredentials={onDeleteCredentials}
-        />
-      )}
-
-      {transferSummary !== undefined && (
-        <section
-          className="joy-provider-route joy-transfer-controls-panel"
-          aria-label="Transfer controls and privacy"
-        >
-          <h4 className="joy-provider-route-title">Transfer controls and privacy</h4>
-          <p className="joy-provider-capability-note">
-            {transferSummary.allowFullOriginalMedia
-              ? 'Full original media opt-in is enabled for this run.'
-              : 'Excerpt-only by default: only bounded excerpts leave the project unless full originals are explicitly enabled.'}
-          </p>
-          <p className="joy-settings-hint-muted">
-            Remote egress: {formatBytesShort(transferSummary.totalRemoteBytesSent)} · Hosts:{' '}
-            {transferSummary.hostsContacted.length > 0
-              ? transferSummary.hostsContacted.join(', ')
-              : 'None (local only)'}{' '}
-            · 3D reconstruction remote egress:{' '}
-            {formatBytesShort(transferSummary.reconstructionRemoteBytesSent)}
-          </p>
-
-          <div className="joy-transfer-controls-actions">
-            {onToggleFullOriginal !== undefined && (
-              <label className="joy-settings-cap-item">
-                <input
-                  type="checkbox"
-                  checked={transferSummary.allowFullOriginalMedia}
-                  disabled={transferSummary.revoked}
-                  onChange={(event) => onToggleFullOriginal(event.currentTarget.checked)}
-                />
-                <span>Allow full original media for this run (opt-in)</span>
-              </label>
+      {hubOpen && (
+        <div className="joy-accordion-content joy-connections-hub" dir="ltr">
+          <div className="joy-connections-hub-header">
+            <p className="joy-settings-hint-muted">
+              Manage API keys (BYOK), OAuth/CLI sessions, local endpoints, transfer controls, and
+              per-run usage.
+            </p>
+            {snapshotDiagnostic !== undefined && (
+              <p role="alert" className="joy-settings-notice is-error">
+                {snapshotDiagnostic}
+              </p>
             )}
-            {onRevokeTransfers !== undefined && (
-              <button
-                type="button"
-                className="button-danger button-sm"
-                disabled={transferSummary.revoked}
-                onClick={onRevokeTransfers}
-              >
-                {transferSummary.revoked ? 'Transfer consent revoked' : 'Revoke transfer consent'}
-              </button>
-            )}
+            <div
+              className="joy-connections-category-filters"
+              role="group"
+              aria-label="Filter connection categories"
+            >
+              {CATEGORY_FILTER_OPTIONS.map((option) => (
+                <button
+                  key={option.id}
+                  type="button"
+                  className={
+                    categoryFilter === option.id
+                      ? 'button-primary button-sm'
+                      : 'button-secondary button-sm'
+                  }
+                  aria-pressed={categoryFilter === option.id}
+                  onClick={() => setCategoryFilter(option.id)}
+                >
+                  {option.label}
+                </button>
+              ))}
+            </div>
           </div>
 
-          {transferRecords.length > 0 && (
-            <ul className="joy-transfer-log" aria-label="Visible transfer records">
-              {transferRecords.map((record) => (
-                <li key={record.recordId}>
-                  <span>{record.host}</span> · <span>{record.modality}</span> ·{' '}
-                  <span>{record.payloadKind}</span> ·{' '}
-                  <span>{formatBytesShort(record.bytesSent)}</span>
-                </li>
-              ))}
-            </ul>
+          {(categoryFilter === 'all' || categoryFilter === 'api-key') && (
+            <ConnectionCategorySection
+              title="API keys (BYOK)"
+              ariaLabel="API-key connections (BYOK)"
+              emptyMessage="No API-key connections configured."
+              items={categories.apiKey}
+              selectedConnectionId={selectedConnectionId}
+              onSelectConnection={onSelectConnection}
+              onSelectModel={onSelectModel}
+              onSelectEffort={onSelectEffort}
+              onLogout={onLogout}
+              onDeleteCredentials={onDeleteCredentials}
+            />
           )}
-        </section>
-      )}
 
-      {usageSummary !== undefined && (
-        <section
-          className="joy-provider-route joy-usage-ledger-panel"
-          aria-label="Per-run usage and cost ledger"
-        >
-          <h4 className="joy-provider-route-title">Run usage and cost summary</h4>
-          <p className="joy-settings-hint-muted">
-            Run {usageSummary.runId}: {usageSummary.billableJobs} billable job
-            {usageSummary.billableJobs === 1 ? '' : 's'} · {usageSummary.disabledOrLocalJobs} local
-            or disabled · {usageSummary.retryAttempts} retr
-            {usageSummary.retryAttempts === 1 ? 'y' : 'ies'} · {usageSummary.unknownJobs} unknown
-            billing · Estimated cost:{' '}
-            {usageSummary.estimatedCostUsd === null
-              ? 'unknown'
-              : `$${usageSummary.estimatedCostUsd.toFixed(2)}`}
-          </p>
-        </section>
+          {(categoryFilter === 'all' || categoryFilter === 'subscription-oauth') && (
+            <ConnectionCategorySection
+              title="Subscription / OAuth & CLI sessions"
+              ariaLabel="Subscription, OAuth, and CLI connections"
+              emptyMessage="No third-party OAuth or signed-in CLI sessions connected."
+              items={categories.subscriptionOAuth}
+              selectedConnectionId={selectedConnectionId}
+              onSelectConnection={onSelectConnection}
+              onSelectModel={onSelectModel}
+              onSelectEffort={onSelectEffort}
+              onLogout={onLogout}
+              onDeleteCredentials={onDeleteCredentials}
+            />
+          )}
+
+          {(categoryFilter === 'all' || categoryFilter === 'local-endpoint') && (
+            <ConnectionCategorySection
+              title="Local model endpoints"
+              ariaLabel="Local model endpoints"
+              emptyMessage="No local loopback or worker endpoints configured."
+              items={categories.localEndpoint}
+              selectedConnectionId={selectedConnectionId}
+              onSelectConnection={onSelectConnection}
+              onSelectModel={onSelectModel}
+              onSelectEffort={onSelectEffort}
+              onLogout={onLogout}
+              onDeleteCredentials={onDeleteCredentials}
+            />
+          )}
+
+          {transferSummary !== undefined && (
+            <section
+              className="joy-provider-route joy-transfer-controls-panel"
+              aria-label="Transfer controls and privacy"
+            >
+              <h4 className="joy-provider-route-title">Transfer controls and privacy</h4>
+              <p className="joy-provider-capability-note">
+                {transferSummary.allowFullOriginalMedia
+                  ? 'Full original media opt-in is enabled for this run.'
+                  : 'Excerpt-only by default: only bounded excerpts leave the project unless full originals are explicitly enabled.'}
+              </p>
+              <p className="joy-settings-hint-muted">
+                Remote egress: {formatBytesShort(transferSummary.totalRemoteBytesSent)} · Hosts:{' '}
+                {transferSummary.hostsContacted.length > 0
+                  ? transferSummary.hostsContacted.join(', ')
+                  : 'None (local only)'}{' '}
+                · 3D reconstruction remote egress:{' '}
+                {formatBytesShort(transferSummary.reconstructionRemoteBytesSent)}
+              </p>
+
+              <div className="joy-transfer-controls-actions">
+                {onToggleFullOriginal !== undefined && (
+                  <label className="joy-settings-cap-item">
+                    <input
+                      type="checkbox"
+                      checked={transferSummary.allowFullOriginalMedia}
+                      disabled={transferSummary.revoked}
+                      onChange={(event) => onToggleFullOriginal(event.currentTarget.checked)}
+                    />
+                    <span>Allow full original media for this run (opt-in)</span>
+                  </label>
+                )}
+                {onRevokeTransfers !== undefined && (
+                  <button
+                    type="button"
+                    className="button-danger button-sm"
+                    disabled={transferSummary.revoked}
+                    onClick={onRevokeTransfers}
+                  >
+                    {transferSummary.revoked
+                      ? 'Transfer consent revoked'
+                      : 'Revoke transfer consent'}
+                  </button>
+                )}
+              </div>
+
+              {transferRecords.length > 0 && (
+                <ul className="joy-transfer-log" aria-label="Visible transfer records">
+                  {transferRecords.map((record) => (
+                    <li key={record.recordId}>
+                      <span>{record.host}</span> · <span>{record.modality}</span> ·{' '}
+                      <span>{record.payloadKind}</span> ·{' '}
+                      <span>{formatBytesShort(record.bytesSent)}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
+          )}
+
+          {usageSummary !== undefined && (
+            <section
+              className="joy-provider-route joy-usage-ledger-panel"
+              aria-label="Per-run usage and cost ledger"
+            >
+              <h4 className="joy-provider-route-title">Run usage and cost summary</h4>
+              <p className="joy-settings-hint-muted">
+                Run {usageSummary.runId}: {usageSummary.billableJobs} billable job
+                {usageSummary.billableJobs === 1 ? '' : 's'} · {usageSummary.disabledOrLocalJobs}{' '}
+                local or disabled · {usageSummary.retryAttempts} retr
+                {usageSummary.retryAttempts === 1 ? 'y' : 'ies'} · {usageSummary.unknownJobs}{' '}
+                unknown billing · Estimated cost:{' '}
+                {usageSummary.estimatedCostUsd === null
+                  ? 'unknown'
+                  : `$${usageSummary.estimatedCostUsd.toFixed(2)}`}
+              </p>
+            </section>
+          )}
+        </div>
       )}
     </div>
   );
@@ -736,7 +770,14 @@ function ConnectionCategorySection({
                 data-auth-state={connection.authState}
               >
                 <div className="joy-settings-provider-meta">
-                  <strong>{connection.displayName}</strong>
+                  <strong style={{ display: 'inline-flex', alignItems: 'center', gap: '7px' }}>
+                    <ProviderLogo
+                      providerId={connection.providerId}
+                      modelId={connection.modelId}
+                      size={16}
+                    />
+                    <span>{connection.displayName}</span>
+                  </strong>
                   <span className="joy-settings-hint-muted">
                     {connection.routeKind} · {AUTH_STATUS_LABELS[connection.authState]} ·{' '}
                     {connection.entitlement.planLabel}

@@ -1,9 +1,124 @@
 import type { TimelineElementKind } from './timeline-element-kind.js';
 
 export type CreateToolId = 'media' | 'text' | 'captions' | 'audio' | 'templates';
-export type EnhanceToolId = 'motion' | 'transitions' | 'effects' | 'filters' | 'color' | 'adjust';
-export type FeatureToolId = CreateToolId | EnhanceToolId;
+export type CanonicalCreateToolId = 'media' | 'templates' | 'text' | 'voices';
+export type EnhanceToolId =
+  'motion' | 'transitions' | 'effects' | 'filters' | 'color' | 'adjust' | 'looks';
+export type CanonicalEnhanceToolId = 'effects' | 'transitions' | 'motion' | 'looks' | 'audio';
+export type FeatureToolId = CreateToolId | CanonicalCreateToolId | EnhanceToolId;
 export type FeatureHubId = 'create' | 'enhance';
+
+export const DEFAULT_CREATE_TOOL_ID: CanonicalCreateToolId = 'media';
+
+export interface CanonicalCreateToolDefinition {
+  readonly id: CanonicalCreateToolId;
+  readonly label: string;
+  readonly shortLabel: string;
+  readonly timelineKinds: readonly (TimelineElementKind | 'transition')[];
+  readonly timelineBehavior: 'layer' | 'junction' | 'property-or-layer' | 'media';
+}
+
+/**
+ * Canonical 1A-01 four-tool Create hub map (`Media` default, `Templates`, `Text`, `Voices`).
+ * Kept alongside `FEATURE_HUBS` while legacy `captions`/`audio` receivers qualify.
+ */
+export const CANONICAL_CREATE_TOOLS: readonly CanonicalCreateToolDefinition[] = Object.freeze([
+  {
+    id: 'media',
+    label: 'Media',
+    shortLabel: 'Media',
+    timelineKinds: ['video', 'overlay', 'audio'],
+    timelineBehavior: 'media',
+  },
+  {
+    id: 'templates',
+    label: 'Templates',
+    shortLabel: 'Templates',
+    timelineKinds: ['text', 'motion', 'scene3d'],
+    timelineBehavior: 'layer',
+  },
+  {
+    id: 'text',
+    label: 'Text',
+    shortLabel: 'Text',
+    timelineKinds: ['text'],
+    timelineBehavior: 'layer',
+  },
+  {
+    id: 'voices',
+    label: 'Voices',
+    shortLabel: 'Voices',
+    timelineKinds: ['audio', 'caption'],
+    timelineBehavior: 'media',
+  },
+]);
+
+export function isCanonicalCreateToolId(value: string): value is CanonicalCreateToolId {
+  return value === 'media' || value === 'templates' || value === 'text' || value === 'voices';
+}
+
+/**
+ * Canonical 2B/2C five-tool Enhance hub map (`Effects`, `Transitions`, `Animate`, `Looks`, `Audio`).
+ * Retires legacy split `Filters`/`Adjust` tabs into unified `Effects` while keeping `FEATURE_HUBS`
+ * readable for legacy route/command resolution.
+ */
+export const CANONICAL_ENHANCE_TOOLS: readonly FeatureToolDefinition[] = Object.freeze([
+  {
+    id: 'effects',
+    label: 'Effects',
+    shortLabel: 'Effects',
+    timelineKinds: ['effect', 'filter', 'adjust'],
+    timelineBehavior: 'property-or-layer',
+  },
+  {
+    id: 'transitions',
+    label: 'Transitions',
+    shortLabel: 'Transition',
+    timelineKinds: ['transition'],
+    timelineBehavior: 'junction',
+  },
+  {
+    id: 'motion',
+    label: 'Animate / Motion',
+    shortLabel: 'Animate',
+    timelineKinds: ['motion'],
+    timelineBehavior: 'property-or-layer',
+  },
+  {
+    id: 'looks',
+    label: 'Looks',
+    shortLabel: 'Looks',
+    timelineKinds: ['filter'],
+    timelineBehavior: 'property-or-layer',
+  },
+  {
+    id: 'audio',
+    label: 'Audio',
+    shortLabel: 'Audio',
+    timelineKinds: ['audio'],
+    timelineBehavior: 'property-or-layer',
+  },
+]);
+
+export function normalizeEnhanceToolId(value: string): CanonicalEnhanceToolId {
+  switch (value) {
+    case 'effects':
+    case 'filters':
+    case 'adjust':
+      return 'effects';
+    case 'transitions':
+      return 'transitions';
+    case 'motion':
+      return 'motion';
+    case 'looks':
+    case 'color':
+      return 'looks';
+    case 'audio':
+      return 'audio';
+    default:
+      return 'effects';
+  }
+}
 
 export interface FeatureToolDefinition {
   readonly id: FeatureToolId;
@@ -143,7 +258,9 @@ const FEATURE_ACTIVATION_ROUTES: Readonly<Record<string, FeatureActivationRoute>
 };
 
 export function featureActivationRoute(panelId: string): FeatureActivationRoute | undefined {
-  return FEATURE_ACTIVATION_ROUTES[panelId];
+  return Object.hasOwn(FEATURE_ACTIVATION_ROUTES, panelId)
+    ? FEATURE_ACTIVATION_ROUTES[panelId]
+    : undefined;
 }
 
 export function featureTool(hub: FeatureHubId, id: string): FeatureToolDefinition | undefined {

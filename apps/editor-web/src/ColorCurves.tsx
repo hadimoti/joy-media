@@ -424,29 +424,6 @@ export function ColorCurves({
           {readout ?? 'Click the line to add a point.'}
         </output>
       </PropertyRow>
-      <div className="ccv-actions">
-        <button
-          type="button"
-          className="section-reset"
-          disabled={isIdentityCurve(points)}
-          onClick={() => resetChannel(channel)}
-        >
-          Reset {label} curve
-        </button>
-        <button
-          type="button"
-          className="section-reset"
-          onClick={() => {
-            const grade = { ...draft, curves: IDENTITY_COLOR_CURVES };
-            onChange(grade);
-            onCommit(grade);
-            colorGradePreview.set(undefined);
-            setSelected(undefined);
-          }}
-        >
-          Reset curves
-        </button>
-      </div>
     </section>
   );
 }

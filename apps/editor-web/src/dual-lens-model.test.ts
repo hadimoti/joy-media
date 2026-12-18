@@ -6,6 +6,52 @@ import type { HistoryEntry } from './editor-session.js';
 import { buildTimelineElementsShowcase } from './timeline-elements-showcase.js';
 
 describe('Dual Lens Creative Document projections', () => {
+  it('preserves a legacy hold and jump in the Time-view media projection', () => {
+    const timeline = buildReferenceSpikeProject();
+    const root = timeline.compositions[timeline.rootCompositionId]!;
+    const track = root.tracks[0]!;
+    const clip = track.clips[0]!;
+    if (clip.kind !== 'video') throw new Error('Expected video clip');
+    const timeRemap = {
+      version: 2 as const,
+      direction: 'forward' as const,
+      keyframes: [
+        { timeUs: 0, sourceTimeUs: 0, interpolation: 'hold' as const },
+        {
+          timeUs: 2_000_000,
+          sourceTimeUs: 4_000_000,
+          interpolation: 'linear' as const,
+        },
+        {
+          timeUs: 4_000_000,
+          sourceTimeUs: 6_000_000,
+          interpolation: 'linear' as const,
+        },
+      ],
+    };
+    const changed = {
+      ...timeline,
+      compositions: {
+        ...timeline.compositions,
+        [root.id]: {
+          ...root,
+          tracks: [
+            {
+              ...track,
+              clips: [{ ...clip, startUs: 0, durationUs: 4_000_000, timeRemap }],
+            },
+          ],
+        },
+      },
+    };
+    const projection = buildDualLensProjection(changed, INITIAL_EDITOR_PROJECT, 0, []);
+    expect(
+      projection.lanes
+        .find((lane) => lane.sourceTrackId === track.id)!
+        .items.find((item) => item.clipId === clip.id)!.media,
+    ).toMatchObject({ timeRemap });
+  });
+
   it('projects effective Deck solo over Creative and Classic lane values', () => {
     const timeline = buildReferenceSpikeProject();
     const root = timeline.compositions[timeline.rootCompositionId]!;

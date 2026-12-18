@@ -157,6 +157,28 @@ export function zoomViewAt(
   return clampPan(zoomAtPoint(view, nextZoom, anchor), viewport, frame);
 }
 
+/**
+ * Plain wheel zooms around the viewport midpoint and enters Fit only when its
+ * requested zoom reaches Fit from one side. Pointer-anchored zoom keeps that
+ * anchor even when it passes the numeric Fit scale.
+ */
+export function nextWheelZoom(
+  view: MonitorViewState,
+  factor: number,
+  viewport: MonitorSize,
+  frame: MonitorSize,
+  pointer?: MonitorPoint,
+): { readonly fit: true } | { readonly fit: false; readonly view: MonitorViewState } | undefined {
+  const zoom = clampZoom(view.zoom * factor);
+  if (zoom === view.zoom) return;
+  if (pointer === undefined) {
+    const fit = fitZoom(viewport, frame);
+    if ((view.zoom < fit && zoom >= fit) || (view.zoom > fit && zoom <= fit)) return { fit: true };
+  }
+  const anchor = pointer ?? { x: viewport.width / 2, y: viewport.height / 2 };
+  return { fit: false, view: zoomViewAt(view, zoom, anchor, viewport, frame) };
+}
+
 /** DOM `WheelEvent.deltaMode` values. */
 const DOM_DELTA_LINE = 1;
 const DOM_DELTA_PAGE = 2;

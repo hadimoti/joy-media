@@ -552,9 +552,12 @@ describe('EDIT-01-T1 rational-tick ripple, roll, slip and slide', () => {
     const roundTrip = (project: SpikeProject, result: ReturnType<typeof applyRippleTrim>) => {
       expect(result.record.commands.length).toBeGreaterThan(0);
       for (const command of result.record.commands) {
-        expect(['timeline.trimClipStart', 'timeline.trimClipEnd', 'timeline.moveClip']).toContain(
-          command.type,
-        );
+        expect([
+          'timeline.trimClipStart',
+          'timeline.trimClipEnd',
+          'timeline.moveClip',
+          'timeline.slipClip',
+        ]).toContain(command.type);
       }
       const undone = applyRecordedTransaction(result.project, result.record, 'undo');
       expect(undone).toEqual(project);
@@ -663,6 +666,54 @@ describe('EDIT-01-T1 rational-tick ripple, roll, slip and slide', () => {
       roundTrip(project, slideBack);
     });
 
+    it(`slips an entire nested window in either direction at ${num}/${den} with an exact inverse`, () => {
+      const base = fixture();
+      const root = base.compositions.root!;
+      const original = {
+        id: 'compound',
+        kind: 'composition' as const,
+        compositionId: 'child',
+        startUs: frame(30),
+        durationUs: frame(60) - frame(30),
+        childOffsetUs: frame(60),
+      };
+      const project = {
+        ...base,
+        compositions: {
+          ...base.compositions,
+          child: { ...root, id: 'child', tracks: [] },
+          root: {
+            ...root,
+            tracks: root.tracks.map((track) =>
+              track.id === 'v'
+                ? {
+                    ...track,
+                    clips: track.clips.map((clip) => (clip.id === 'b' ? original : clip)),
+                  }
+                : track,
+            ),
+          },
+        },
+      };
+      for (const delta of [-50, 50]) {
+        const result = applySlipEdit(project, target, original.id, delta);
+        expect(result.record.commands.map((command) => command.type)).toEqual([
+          'timeline.slipClip',
+        ]);
+        expect(clips(result.project)[original.id]).toEqual({
+          ...original,
+          childOffsetUs: frame(60 + delta),
+        });
+        roundTrip(project, result);
+      }
+    });
+
+    it(`requires known media for a large video slip at ${num}/${den}`, () => {
+      expect(() => applySlipEdit(fixture(), target, 'b', 60)).toThrow(
+        expect.objectContaining({ code: 'COMMAND_VALIDATION_SOURCE_BOUNDARY' }),
+      );
+    });
+
     it(`stays on the grid and undoes 120 mixed edits exactly at ${num}/${den}`, () => {
       const project = fixture();
       const history: Array<ReturnType<typeof applyRippleTrim>> = [];
@@ -755,6 +806,62 @@ describe('EDIT-01-T1 rational-tick ripple, roll, slip and slide', () => {
         expect(edit).toThrow(message);
         expect(subject).toEqual(before);
       }
+    });
+
+    it(`enforces verified media bounds atomically across ripple, roll, slip and slide at ${num}/${den}`, () => {
+      const project = fixture();
+      const [clipA, clipB, clipC] = project.compositions.root!.tracks[0]!.clips;
+      if (clipA?.kind !== 'video' || clipB?.kind !== 'video' || clipC?.kind !== 'video') {
+        throw new Error('Expected video clips');
+      }
+      const assets = {
+        [clipA.assetId]: {
+          id: clipA.assetId,
+          kind: 'video' as const,
+          displayName: 'A',
+          descriptor: { mimeType: 'video/mp4', durationUs: clipA.sourceInUs + clipA.durationUs },
+        },
+        [clipB.assetId]: {
+          id: clipB.assetId,
+          kind: 'video' as const,
+          displayName: 'B',
+          descriptor: {
+            mimeType: 'video/mp4',
+            durationUs: clipB.sourceInUs + clipB.durationUs + frame(2),
+          },
+        },
+        [clipC.assetId]: {
+          id: clipC.assetId,
+          kind: 'video' as const,
+          displayName: 'C',
+          descriptor: {
+            mimeType: 'video/mp4',
+            durationUs: clipC.sourceInUs + clipC.durationUs + frame(2),
+          },
+        },
+      };
+      const before = JSON.stringify(project);
+      // Ripple end beyond A's media duration refuses atomically.
+      expect(() => applyRippleTrim(project, target, 'a', 'end', 35, assets)).toThrow(
+        /available source/,
+      );
+      // Roll right beyond A's media duration refuses atomically.
+      expect(() => applyRollEdit(project, target, 'a', 'b', 35, assets)).toThrow(
+        /available source/,
+      );
+      // Small slip beyond C's tail handle refuses atomically (still < clip.durationUs).
+      expect(() => applySlipEdit(project, target, 'c', 5, assets)).toThrow(/available source/);
+      // Slide right beyond A's media duration refuses atomically.
+      expect(() => applySlideEdit(project, target, 'b', 5, assets)).toThrow(/available source/);
+      expect(JSON.stringify(project)).toBe(before);
+
+      // In-bounds edits with assets succeed and round-trip cleanly.
+      const legalSlip = applySlipEdit(project, target, 'c', 1, assets);
+      expect(clips(legalSlip.project).c).toMatchObject({
+        startUs: clipC.startUs,
+        durationUs: clipC.durationUs,
+      });
+      roundTrip(project, legalSlip);
     });
   }
 });

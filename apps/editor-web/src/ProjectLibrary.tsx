@@ -1,6 +1,6 @@
 import { WindowControls } from './WindowControls.js';
 import './designer-ui-polish.css';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
 import type { BrowserKeyValueStore } from '@joy-media/project-persistence';
 import {
   listCatalogProjects,
@@ -25,11 +25,13 @@ import {
   DuplicateIcon,
   EditIcon,
   FolderIcon,
+  FolderPlusIcon,
   GridLargeIcon,
   ListIcon,
   MoreVerticalIcon,
   PlusIcon,
   TrashIcon,
+  WarningIcon,
 } from './icons.js';
 import { JOY_MEDIA_NAME } from './product-identity.js';
 import { projectCardView } from './project-card.js';
@@ -77,7 +79,14 @@ export function ProjectLibrary({
   onPurge,
 }: {
   readonly storage: BrowserKeyValueStore;
-  readonly onOpen: (entry: ProjectCatalogEntry) => void;
+  readonly onOpen: (
+    entry: ProjectCatalogEntry,
+  ) =>
+    | void
+    | 'opened'
+    | 'unavailable'
+    | 'draft-blocked'
+    | Promise<void | 'opened' | 'unavailable' | 'draft-blocked'>;
   readonly onOpenSaved?: (projectId: string, signal: AbortSignal) => Promise<void>;
   readonly onCreate: (
     title: string,
@@ -501,121 +510,484 @@ export function ProjectLibrary({
         </div>
       </header>
 
-      <main className="project-library-main">
-        <div className="project-library-intro">
-          <h1>{showTrash ? 'Trash' : 'Projects'}</h1>
-          <p>
-            {showTrash
-              ? 'Restore a project or permanently remove it.'
-              : 'Open a recent project or create a new one to enter the editor.'}
-          </p>
-        </div>
+      <div className="project-library-shell">
+        <div className="project-library-surface">
+          <div className="project-library-scroll">
+            <main className="project-library-main">
+              <div className="project-library-intro">
+                <h1 className="project-library-heading">
+                  <span className="project-library-heading-icon" aria-hidden="true">
+                    {showTrash ? <TrashIcon /> : <FolderIcon />}
+                  </span>
+                  <span>{showTrash ? 'Trash' : 'Projects'}</span>
+                </h1>
+                <p>
+                  {showTrash
+                    ? 'Restore a project or permanently remove it.'
+                    : 'Open a recent project or create a new one to enter the editor.'}
+                </p>
+              </div>
 
-        {notice !== undefined && (
-          <p className={`project-library-notice is-${notice.kind}`} role="status">
-            {notice.text}
-          </p>
-        )}
+              {notice !== undefined && (
+                <p className={`project-library-notice is-${notice.kind}`} role="status">
+                  {notice.text}
+                </p>
+              )}
 
-        {!showTrash && (
-          <div className="project-library-toolbar" role="search">
-            <label className="project-library-search">
-              <span className="sr-only">Search projects</span>
-              <input
-                value={query}
-                placeholder="Search projects"
-                onChange={(event) => setQuery(event.currentTarget.value)}
-              />
-            </label>
-            <label className="project-library-sort">
-              <span className="sr-only">Sort projects</span>
-              <select
-                aria-label="Sort projects"
-                value={sort}
-                onChange={(event) =>
-                  setSort(
-                    event.currentTarget.value as EditorUiPreferencesV2['projectLibrary']['sort'],
-                  )
+              {!showTrash && (
+                <div className="project-library-toolbar" role="search">
+                  <label className="project-library-search">
+                    <span className="sr-only">Search projects</span>
+                    <input
+                      value={query}
+                      placeholder="Search projects"
+                      onChange={(event) => setQuery(event.currentTarget.value)}
+                    />
+                  </label>
+                  <label className="project-library-sort">
+                    <span className="sr-only">Sort projects</span>
+                    <select
+                      aria-label="Sort projects"
+                      value={sort}
+                      onChange={(event) =>
+                        setSort(
+                          event.currentTarget
+                            .value as EditorUiPreferencesV2['projectLibrary']['sort'],
+                        )
+                      }
+                    >
+                      <option value="updated-desc">Recently updated</option>
+                      <option value="created-desc">Recently created</option>
+                      <option value="name-asc">Name A–Z</option>
+                      <option value="name-desc">Name Z–A</option>
+                    </select>
+                  </label>
+                  <div className="project-library-view" role="group" aria-label="Project view">
+                    <button
+                      type="button"
+                      aria-label="Grid view"
+                      title="Grid view"
+                      aria-pressed={view === 'grid'}
+                      onClick={() => setView('grid')}
+                    >
+                      <GridLargeIcon />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="List view"
+                      title="List view"
+                      aria-pressed={view === 'list'}
+                      onClick={() => setView('list')}
+                    >
+                      <ListIcon />
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              <div
+                data-testid="folder-create-status"
+                role="status"
+                className={
+                  !showTrash && pendingFolderCreate !== undefined && creationBusy
+                    ? 'project-library-notice'
+                    : undefined
                 }
               >
-                <option value="updated-desc">Recently updated</option>
-                <option value="created-desc">Recently created</option>
-                <option value="name-asc">Name A–Z</option>
-                <option value="name-desc">Name Z–A</option>
-              </select>
-            </label>
-            <div className="project-library-view" role="group" aria-label="Project view">
-              <button
-                type="button"
-                aria-label="Grid view"
-                title="Grid view"
-                aria-pressed={view === 'grid'}
-                onClick={() => setView('grid')}
-              >
-                <GridLargeIcon />
-              </button>
-              <button
-                type="button"
-                aria-label="List view"
-                title="List view"
-                aria-pressed={view === 'list'}
-                onClick={() => setView('list')}
-              >
-                <ListIcon />
-              </button>
-            </div>
+                {!showTrash && pendingFolderCreate !== undefined && creationBusy && (
+                  <>
+                    <strong>Creating project…</strong>
+                    <p>{pendingFolderCreate.title}</p>
+                  </>
+                )}
+              </div>
+              {!showTrash && pendingFolderCreate !== undefined && !creationBusy && (
+                <div className="project-library-notice is-error" role="alert">
+                  <strong>{pendingFolderCreate.title}</strong>
+                  <p>{pendingFolderCreate.message}</p>
+                  {pendingFolderCreate.projectId !== undefined && (
+                    <p>Project ID: {pendingFolderCreate.projectId}</p>
+                  )}
+                  {createError !== undefined && createError !== pendingFolderCreate.message && (
+                    <p>{createError}</p>
+                  )}
+                  {onRetryFolderCreate !== undefined && (
+                    <button
+                      type="button"
+                      disabled={creationBusy}
+                      onClick={() => {
+                        void runCreate(onRetryFolderCreate);
+                      }}
+                    >
+                      Retry pending project creation
+                    </button>
+                  )}
+                </div>
+              )}
+              {projects.length === 0 && (
+                <div className="project-library-empty" role="status">
+                  <strong>{showTrash ? 'Trash is empty' : 'No projects yet'}</strong>
+                  <span>
+                    {showTrash
+                      ? 'Deleted projects will stay here until you remove them permanently.'
+                      : 'Create a project to get started.'}
+                  </span>
+                </div>
+              )}
+              {(projects.length > 0 || !showTrash) && (
+                <ul
+                  className={`project-library-grid${view === 'list' ? ' is-list' : ''}`}
+                  style={
+                    view === 'list'
+                      ? ({
+                          '--project-library-action-cols': String(
+                            showTrash
+                              ? 1
+                              : 1 +
+                                  (onOpenSaved !== undefined ? 1 : 0) +
+                                  (onOpenSaved !== undefined && supportsDirectoryPicker ? 1 : 0),
+                          ),
+                        } as CSSProperties)
+                      : undefined
+                  }
+                >
+                  {!showTrash && (
+                    <li className="project-library-action-item">
+                      <button
+                        type="button"
+                        className="project-library-new-tile"
+                        aria-label="New project"
+                        data-guide="New project"
+                        disabled={creationBusy || pendingFolderCreate !== undefined}
+                        onClick={startCreate}
+                      >
+                        <PlusIcon />
+                        <span>New project</span>
+                      </button>
+                    </li>
+                  )}
+                  {!showTrash && onOpenSaved !== undefined && supportsDirectoryPicker && (
+                    <li className="project-library-action-item">
+                      <button
+                        type="button"
+                        className="project-library-new-tile"
+                        disabled={openingSaved || creationBusy}
+                        onClick={() => void chooseSavedProject(true)}
+                      >
+                        <FolderIcon />
+                        <span>Open project folder</span>
+                      </button>
+                    </li>
+                  )}
+                  {!showTrash && onOpenSaved !== undefined && (
+                    <li className="project-library-action-item">
+                      <button
+                        type="button"
+                        className="project-library-new-tile"
+                        disabled={openingSaved || creationBusy}
+                        onClick={() => {
+                          void chooseSavedProject();
+                        }}
+                      >
+                        <FolderIcon />
+                        <span>Open saved project</span>
+                      </button>
+                    </li>
+                  )}
+                  {projects.map((entry) => {
+                    const busy = busyProjectId === entry.id;
+                    const pendingCreation =
+                      pendingFolderCreate !== undefined &&
+                      (pendingFolderCreate.projectId === undefined ||
+                        pendingFolderCreate.projectId === entry.id);
+                    const card = projectCardView(entry, now, showTrash);
+                    return (
+                      <li
+                        key={entry.id}
+                        className={highlightProjectId === entry.id ? 'is-highlighted' : undefined}
+                      >
+                        <button
+                          type="button"
+                          className="project-library-card"
+                          aria-label={
+                            card.meta.length === 0 ? entry.title : `${entry.title}, ${card.meta}`
+                          }
+                          disabled={busy || creationBusy || pendingCreation}
+                          onClick={() => {
+                            if (!showTrash && !creationBusy && !pendingCreation) {
+                              setNotice(undefined);
+                              void Promise.resolve(onOpen(entry)).then((result) => {
+                                if (result === 'unavailable') {
+                                  setNotice({
+                                    kind: 'error',
+                                    text: `Could not open “${entry.title}”. Close any other window using it or try again.`,
+                                  });
+                                }
+                              });
+                            }
+                          }}
+                        >
+                          <span className="project-library-card-thumb" aria-hidden="true">
+                            {card.coverUrl !== undefined ? (
+                              <img
+                                className="project-library-card-cover"
+                                src={card.coverUrl}
+                                alt=""
+                                decoding="async"
+                                draggable={false}
+                              />
+                            ) : (
+                              <span
+                                className={`project-library-card-placeholder ${card.aspect >= PLACEHOLDER_WIDE_ASPECT ? 'is-wide' : 'is-tall'}`}
+                                style={{ aspectRatio: String(card.aspect) }}
+                              >
+                                <AspectRatioIcon />
+                                {card.format !== undefined && <span>{card.format}</span>}
+                              </span>
+                            )}
+                          </span>
+                          <span className="project-library-card-body">
+                            <span className="project-library-card-title">
+                              <strong dir="auto" title={entry.title}>
+                                {entry.title}
+                              </strong>
+                            </span>
+                            {card.meta.length > 0 && (
+                              <span className="project-library-card-meta">{card.meta}</span>
+                            )}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          className="project-library-actions-trigger"
+                          aria-label={`Project actions for ${entry.title}`}
+                          title={`Project actions for ${entry.title}`}
+                          aria-haspopup="menu"
+                          aria-expanded={menuProjectId === entry.id}
+                          disabled={busy || pendingCreation}
+                          ref={(element) => {
+                            if (element === null) triggerRefs.current.delete(entry.id);
+                            else triggerRefs.current.set(entry.id, element);
+                          }}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            if (menuProjectId === entry.id) closeMenu(true);
+                            else openMenu(entry, event.currentTarget);
+                          }}
+                          onKeyDown={(event) => {
+                            if (
+                              event.key !== 'ArrowDown' &&
+                              event.key !== 'Enter' &&
+                              event.key !== ' '
+                            )
+                              return;
+                            event.preventDefault();
+                            openMenu(entry, event.currentTarget);
+                          }}
+                        >
+                          {busy ? (
+                            <span className="project-library-spinner" aria-hidden="true" />
+                          ) : (
+                            <MoreVerticalIcon />
+                          )}
+                        </button>
+                        {menuEntry?.id === entry.id && (
+                          <div
+                            ref={(element) => {
+                              menuRef.current = element;
+                              registerProjectMenuRoot(element);
+                            }}
+                            className="project-library-action-menu"
+                            role="menu"
+                            aria-label={`Actions for ${entry.title}`}
+                            style={{ top: menuPosition.top, left: menuPosition.left }}
+                          >
+                            {showTrash ? (
+                              <>
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  onClick={() => {
+                                    closeMenu(true);
+                                    void runOperation(entry, 'restore', () => onRestore(entry));
+                                  }}
+                                >
+                                  <CheckIcon /> Restore
+                                </button>
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  className="is-destructive"
+                                  onClick={() => {
+                                    closeMenu(true);
+                                    setDialog({ kind: 'purge', entry });
+                                  }}
+                                >
+                                  <TrashIcon /> Delete permanently
+                                </button>
+                              </>
+                            ) : (
+                              <>
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  onClick={() => {
+                                    closeMenu(true);
+                                    setDialog({ kind: 'rename', entry, title: entry.title });
+                                  }}
+                                >
+                                  <EditIcon /> Rename
+                                </button>
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  onClick={() => {
+                                    closeMenu(true);
+                                    setDialog({
+                                      kind: 'duplicate',
+                                      entry,
+                                      title: uniqueCopyTitle(
+                                        entry.title,
+                                        listCatalogProjects(storage),
+                                      ),
+                                    });
+                                  }}
+                                >
+                                  <DuplicateIcon /> Duplicate
+                                </button>
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  className="is-destructive"
+                                  onClick={() => {
+                                    closeMenu(true);
+                                    setDialog({ kind: 'trash', entry });
+                                  }}
+                                >
+                                  <TrashIcon /> Move to Trash
+                                </button>
+                              </>
+                            )}
+                          </div>
+                        )}
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </main>
           </div>
-        )}
-
-        <div
-          data-testid="folder-create-status"
-          role="status"
-          className={
-            !showTrash && pendingFolderCreate !== undefined && creationBusy
-              ? 'project-library-notice'
-              : undefined
-          }
-        >
-          {!showTrash && pendingFolderCreate !== undefined && creationBusy && (
-            <>
-              <strong>Creating project…</strong>
-              <p>{pendingFolderCreate.title}</p>
-            </>
-          )}
         </div>
-        {!showTrash && pendingFolderCreate !== undefined && !creationBusy && (
-          <div className="project-library-notice is-error" role="alert">
-            <strong>{pendingFolderCreate.title}</strong>
-            <p>{pendingFolderCreate.message}</p>
-            {pendingFolderCreate.projectId !== undefined && (
-              <p>Project ID: {pendingFolderCreate.projectId}</p>
-            )}
-            {createError !== undefined && createError !== pendingFolderCreate.message && (
-              <p>{createError}</p>
-            )}
-            {onRetryFolderCreate !== undefined && (
-              <button
-                type="button"
-                disabled={creationBusy}
-                onClick={() => {
-                  void runCreate(onRetryFolderCreate);
-                }}
-              >
-                Retry pending project creation
-              </button>
-            )}
-          </div>
-        )}
-        {!showTrash && creating && pendingFolderCreate === undefined && (
+      </div>
+
+      {!showTrash && creating && pendingFolderCreate === undefined && (
+        <div
+          className="project-library-create-backdrop"
+          onMouseDown={() => {
+            if (!creationBusy) resetCreateForm();
+          }}
+        >
           <form
             className="project-library-create"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="new-project-dialog-title"
             // Our own messages explain the limits; the browser's bubble would not match the app.
             noValidate
+            onMouseDown={(event) => event.stopPropagation()}
+            onKeyDown={(event) => {
+              if (event.key === 'Escape' && !creationBusy) {
+                event.preventDefault();
+                resetCreateForm();
+              }
+            }}
             onSubmit={(event) => {
               event.preventDefault();
               submitCreate();
             }}
           >
+            <div className="new-project-dialog-header">
+              <div className="new-project-dialog-heading">
+                <h2 id="new-project-dialog-title" className="new-project-dialog-title">
+                  <span className="new-project-dialog-icon" aria-hidden="true">
+                    <FolderPlusIcon />
+                  </span>
+                  <span>New project</span>
+                </h2>
+                <p>Name your project, choose where it lives, and pick a canvas format.</p>
+              </div>
+              <button
+                type="button"
+                className="new-project-dialog-close"
+                aria-label="Close new project dialog"
+                title="Close"
+                disabled={creationBusy}
+                onClick={resetCreateForm}
+              >
+                <CloseIcon />
+              </button>
+            </div>
+
+            <div
+              className={
+                supportsDirectoryPicker ? 'new-project-top-row has-location' : 'new-project-top-row'
+              }
+            >
+              <div className="new-project-field new-project-name">
+                <label htmlFor="new-project-name-input">Project name</label>
+                <div className="new-project-input-control">
+                  <input
+                    id="new-project-name-input"
+                    autoFocus
+                    value={draftTitle}
+                    disabled={creationBusy}
+                    placeholder="Project name"
+                    aria-invalid={createError !== undefined}
+                    aria-describedby={
+                      createError !== undefined ? 'project-create-error' : undefined
+                    }
+                    onChange={(event) => {
+                      setDraftTitle(event.currentTarget.value);
+                      if (createError !== undefined) setCreateError(undefined);
+                    }}
+                  />
+                </div>
+              </div>
+
+              {supportsDirectoryPicker && (
+                <div className="new-project-field new-project-location-field">
+                  <label htmlFor="new-project-location-input">Location</label>
+                  <div className="new-project-location-control">
+                    <input
+                      id="new-project-location-input"
+                      value={location?.path ?? 'Default project folder'}
+                      readOnly
+                    />
+                    <button
+                      type="button"
+                      className="new-project-browse-btn"
+                      aria-label="Browse…"
+                      title="Browse folder…"
+                      disabled={creationBusy}
+                      onClick={() => void chooseProjectLocation()}
+                    >
+                      <FolderIcon />
+                    </button>
+                    {location !== undefined && (
+                      <button
+                        type="button"
+                        className="new-project-reset-location-btn"
+                        disabled={creationBusy}
+                        onClick={() => setLocation(undefined)}
+                      >
+                        Use default
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+
             <fieldset className="new-project-formats" disabled={creationBusy}>
               <legend>Format</legend>
               <div className="new-project-format-grid">
@@ -633,7 +1005,6 @@ export function ProjectLibrary({
                         name="new-project-format"
                         value={choice.id}
                         checked={selected}
-                        autoFocus={choice.id === DEFAULT_NEW_PROJECT_FORMAT_ID}
                         onChange={() => {
                           setFormatId(choice.id);
                           setCreateError(undefined);
@@ -660,6 +1031,7 @@ export function ProjectLibrary({
                 })}
               </div>
             </fieldset>
+
             {formatId === 'custom' && (
               <div className="new-project-custom-size">
                 <label>
@@ -698,297 +1070,43 @@ export function ProjectLibrary({
                 </label>
               </div>
             )}
-            <div className="new-project-name-row">
-              <label className="new-project-name">
-                <span>Project name</span>
-                <input
-                  value={draftTitle}
-                  disabled={creationBusy}
-                  placeholder="Project name"
-                  aria-invalid={createError !== undefined}
-                  aria-describedby={createError !== undefined ? 'project-create-error' : undefined}
-                  onChange={(event) => {
-                    setDraftTitle(event.currentTarget.value);
-                    if (createError !== undefined) setCreateError(undefined);
-                  }}
-                />
-              </label>
-              <button
-                type="submit"
-                className="icon-button"
-                aria-label="Create project"
-                disabled={creationBusy}
-                title="Create project"
-                data-guide="Create"
-              >
-                <CheckIcon />
-              </button>
-              <button
-                type="button"
-                className="icon-button"
-                aria-label="Cancel"
-                title="Cancel"
-                data-guide="Cancel"
-                disabled={creationBusy}
-                onClick={resetCreateForm}
-              >
-                <CloseIcon />
-              </button>
-            </div>
-            {supportsDirectoryPicker && (
-              <div className="new-project-name-row">
-                <label className="new-project-name">
-                  <span>Location</span>
-                  <input value={location?.path ?? 'Default project folder'} readOnly />
-                </label>
-                <button
-                  type="button"
-                  className="ghost-button"
-                  disabled={creationBusy}
-                  onClick={() => void chooseProjectLocation()}
-                >
-                  Browse…
-                </button>
-                {location !== undefined && (
-                  <button
-                    type="button"
-                    className="ghost-button"
-                    disabled={creationBusy}
-                    onClick={() => setLocation(undefined)}
-                  >
-                    Use default
-                  </button>
+
+            <div className="new-project-dialog-footer">
+              <div className="new-project-dialog-feedback">
+                {createError !== undefined && (
+                  <p id="project-create-error" className="new-project-error" role="alert">
+                    {createError}
+                  </p>
                 )}
               </div>
-            )}
-            {createError !== undefined && (
-              <p id="project-create-error" className="empty-hint" role="alert">
-                {createError}
-              </p>
-            )}
+              <div className="new-project-dialog-actions">
+                <button
+                  type="button"
+                  className="new-project-btn"
+                  aria-label="Cancel"
+                  title="Cancel"
+                  data-guide="Cancel"
+                  disabled={creationBusy}
+                  onClick={resetCreateForm}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="new-project-btn is-primary"
+                  aria-label="Create project"
+                  disabled={creationBusy}
+                  title="Create project"
+                  data-guide="Create"
+                >
+                  <CheckIcon />
+                  <span>Create project</span>
+                </button>
+              </div>
+            </div>
           </form>
-        )}
-
-        {projects.length === 0 && (
-          <div className="project-library-empty" role="status">
-            <strong>{showTrash ? 'Trash is empty' : 'No projects yet'}</strong>
-            <span>
-              {showTrash
-                ? 'Deleted projects will stay here until you remove them permanently.'
-                : 'Create a project to get started.'}
-            </span>
-          </div>
-        )}
-        {(projects.length > 0 || !showTrash) && (
-          <ul className={`project-library-grid${view === 'list' ? ' is-list' : ''}`}>
-            {!showTrash && (
-              <li>
-                <button
-                  type="button"
-                  className="project-library-new-tile"
-                  aria-label="New project"
-                  data-guide="New project"
-                  disabled={creationBusy || pendingFolderCreate !== undefined}
-                  onClick={startCreate}
-                >
-                  <PlusIcon />
-                  <span>New project</span>
-                </button>
-              </li>
-            )}
-            {!showTrash && onOpenSaved !== undefined && supportsDirectoryPicker && (
-              <li>
-                <button
-                  type="button"
-                  className="project-library-new-tile"
-                  disabled={openingSaved || creationBusy}
-                  onClick={() => void chooseSavedProject(true)}
-                >
-                  <FolderIcon />
-                  <span>Open project folder</span>
-                </button>
-              </li>
-            )}
-            {!showTrash && onOpenSaved !== undefined && (
-              <li>
-                <button
-                  type="button"
-                  className="project-library-new-tile"
-                  disabled={openingSaved || creationBusy}
-                  onClick={() => {
-                    void chooseSavedProject();
-                  }}
-                >
-                  <FolderIcon />
-                  <span>Open saved project</span>
-                </button>
-              </li>
-            )}
-            {projects.map((entry) => {
-              const busy = busyProjectId === entry.id;
-              const pendingCreation =
-                pendingFolderCreate !== undefined &&
-                (pendingFolderCreate.projectId === undefined ||
-                  pendingFolderCreate.projectId === entry.id);
-              const card = projectCardView(entry, now, showTrash);
-              return (
-                <li
-                  key={entry.id}
-                  className={highlightProjectId === entry.id ? 'is-highlighted' : undefined}
-                >
-                  <button
-                    type="button"
-                    className="project-library-card"
-                    aria-label={
-                      card.meta.length === 0 ? entry.title : `${entry.title}, ${card.meta}`
-                    }
-                    disabled={busy || creationBusy || pendingCreation}
-                    onClick={() => {
-                      if (!showTrash && !creationBusy && !pendingCreation) onOpen(entry);
-                    }}
-                  >
-                    <span className="project-library-card-thumb" aria-hidden="true">
-                      {card.coverUrl !== undefined ? (
-                        <img
-                          className="project-library-card-cover"
-                          src={card.coverUrl}
-                          alt=""
-                          decoding="async"
-                          draggable={false}
-                        />
-                      ) : (
-                        <span
-                          className={`project-library-card-placeholder ${card.aspect >= PLACEHOLDER_WIDE_ASPECT ? 'is-wide' : 'is-tall'}`}
-                          style={{ aspectRatio: String(card.aspect) }}
-                        >
-                          <AspectRatioIcon />
-                          {card.format !== undefined && <span>{card.format}</span>}
-                        </span>
-                      )}
-                    </span>
-                    <span className="project-library-card-body">
-                      <span className="project-library-card-title">
-                        <strong dir="auto" title={entry.title}>
-                          {entry.title}
-                        </strong>
-                      </span>
-                      {card.meta.length > 0 && (
-                        <span className="project-library-card-meta">{card.meta}</span>
-                      )}
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    className="project-library-actions-trigger"
-                    aria-label={`Project actions for ${entry.title}`}
-                    title={`Project actions for ${entry.title}`}
-                    aria-haspopup="menu"
-                    aria-expanded={menuProjectId === entry.id}
-                    disabled={busy || pendingCreation}
-                    ref={(element) => {
-                      if (element === null) triggerRefs.current.delete(entry.id);
-                      else triggerRefs.current.set(entry.id, element);
-                    }}
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      if (menuProjectId === entry.id) closeMenu(true);
-                      else openMenu(entry, event.currentTarget);
-                    }}
-                    onKeyDown={(event) => {
-                      if (event.key !== 'ArrowDown' && event.key !== 'Enter' && event.key !== ' ')
-                        return;
-                      event.preventDefault();
-                      openMenu(entry, event.currentTarget);
-                    }}
-                  >
-                    {busy ? (
-                      <span className="project-library-spinner" aria-hidden="true" />
-                    ) : (
-                      <MoreVerticalIcon />
-                    )}
-                  </button>
-                  {menuEntry?.id === entry.id && (
-                    <div
-                      ref={(element) => {
-                        menuRef.current = element;
-                        registerProjectMenuRoot(element);
-                      }}
-                      className="project-library-action-menu"
-                      role="menu"
-                      aria-label={`Actions for ${entry.title}`}
-                      style={{ top: menuPosition.top, left: menuPosition.left }}
-                    >
-                      {showTrash ? (
-                        <>
-                          <button
-                            type="button"
-                            role="menuitem"
-                            onClick={() => {
-                              closeMenu(true);
-                              void runOperation(entry, 'restore', () => onRestore(entry));
-                            }}
-                          >
-                            <CheckIcon /> Restore
-                          </button>
-                          <button
-                            type="button"
-                            role="menuitem"
-                            className="is-destructive"
-                            onClick={() => {
-                              closeMenu(true);
-                              setDialog({ kind: 'purge', entry });
-                            }}
-                          >
-                            <TrashIcon /> Delete permanently
-                          </button>
-                        </>
-                      ) : (
-                        <>
-                          <button
-                            type="button"
-                            role="menuitem"
-                            onClick={() => {
-                              closeMenu(true);
-                              setDialog({ kind: 'rename', entry, title: entry.title });
-                            }}
-                          >
-                            <EditIcon /> Rename
-                          </button>
-                          <button
-                            type="button"
-                            role="menuitem"
-                            onClick={() => {
-                              closeMenu(true);
-                              setDialog({
-                                kind: 'duplicate',
-                                entry,
-                                title: uniqueCopyTitle(entry.title, listCatalogProjects(storage)),
-                              });
-                            }}
-                          >
-                            <DuplicateIcon /> Duplicate
-                          </button>
-                          <button
-                            type="button"
-                            role="menuitem"
-                            className="is-destructive"
-                            onClick={() => {
-                              closeMenu(true);
-                              setDialog({ kind: 'trash', entry });
-                            }}
-                          >
-                            <TrashIcon /> Move to Trash
-                          </button>
-                        </>
-                      )}
-                    </div>
-                  )}
-                </li>
-              );
-            })}
-          </ul>
-        )}
-      </main>
+        </div>
+      )}
 
       {dialog?.kind === 'rename' || dialog?.kind === 'duplicate' ? (
         <ProjectNameDialog
@@ -1057,7 +1175,12 @@ function ProjectNameDialog({
         aria-labelledby={titleId}
         onMouseDown={(event) => event.stopPropagation()}
       >
-        <h2 id={titleId}>{kind === 'rename' ? 'Rename project' : 'Duplicate project'}</h2>
+        <div className="project-library-modal-head">
+          <span className="project-library-modal-icon is-accent" aria-hidden="true">
+            {kind === 'rename' ? <EditIcon /> : <DuplicateIcon />}
+          </span>
+          <h2 id={titleId}>{kind === 'rename' ? 'Rename project' : 'Duplicate project'}</h2>
+        </div>
         <label>
           <span>Project name</span>
           <input
@@ -1131,7 +1254,19 @@ function ProjectConfirmDialog({
         aria-labelledby="project-confirm-title"
         onMouseDown={(event) => event.stopPropagation()}
       >
-        <h2 id="project-confirm-title">{title}</h2>
+        <div className="project-library-modal-head">
+          <span
+            className={
+              destructive
+                ? 'project-library-modal-icon is-destructive'
+                : 'project-library-modal-icon is-accent'
+            }
+            aria-hidden="true"
+          >
+            {destructive ? <TrashIcon /> : <WarningIcon />}
+          </span>
+          <h2 id="project-confirm-title">{title}</h2>
+        </div>
         <p>{body}</p>
         {requiredText !== undefined && (
           <label>

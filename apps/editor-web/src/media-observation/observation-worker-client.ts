@@ -115,10 +115,17 @@ export class ObservationWorkerClient {
     this.#closed = true;
     const pending = [...this.#jobs.values()];
     for (const job of pending) job.cancel();
-    await Promise.race([
-      Promise.all(pending.map((job) => job.finished)),
-      new Promise<void>((resolve) => setTimeout(resolve, 1_000)),
-    ]);
+    let closeTimer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        Promise.all(pending.map((job) => job.finished)),
+        new Promise<void>((resolve) => {
+          closeTimer = setTimeout(resolve, 1_000);
+        }),
+      ]);
+    } finally {
+      if (closeTimer !== undefined) clearTimeout(closeTimer);
+    }
     for (const job of this.#jobs.values()) job.fail('closed');
     this.#jobs.clear();
     this.#worker.removeEventListener('message', this.#onMessage);
@@ -163,6 +170,8 @@ class ObservationWorkerFrameStream implements AsyncIterable<ObservationWorkerDec
   #terminal: 'complete' | ObservationWorkerFailureCode | 'closed' | undefined;
   #deliveryClosed = false;
   #resolveFinished!: () => void;
+  readonly #signal: AbortSignal;
+  readonly #onAbort: () => void;
   readonly finished: Promise<void>;
 
   constructor(
@@ -170,17 +179,15 @@ class ObservationWorkerFrameStream implements AsyncIterable<ObservationWorkerDec
     private readonly worker: ObservationWorkerLike,
     signal: AbortSignal,
   ) {
+    this.#signal = signal;
+    this.#onAbort = () => {
+      this.cancel();
+      this.fail('cancelled');
+    };
     this.finished = new Promise<void>((resolve) => {
       this.#resolveFinished = resolve;
     });
-    signal.addEventListener(
-      'abort',
-      () => {
-        this.cancel();
-        this.fail('cancelled');
-      },
-      { once: true },
-    );
+    signal.addEventListener('abort', this.#onAbort, { once: true });
   }
 
   [Symbol.asyncIterator](): AsyncIterator<ObservationWorkerDecodedFrame> {
@@ -211,6 +218,7 @@ class ObservationWorkerFrameStream implements AsyncIterable<ObservationWorkerDec
 
   async return(): Promise<IteratorResult<ObservationWorkerDecodedFrame>> {
     this.#deliveryClosed = true;
+    this.#detachAbort();
     this.cancel();
     this.#settleWaitingDone();
     return { value: undefined, done: true };
@@ -239,6 +247,7 @@ class ObservationWorkerFrameStream implements AsyncIterable<ObservationWorkerDec
   complete(): void {
     if (this.#terminal !== undefined) return;
     this.#terminal = 'complete';
+    this.#detachAbort();
     this.#resolveFinished();
     this.#settleWaitingDone();
   }
@@ -246,6 +255,7 @@ class ObservationWorkerFrameStream implements AsyncIterable<ObservationWorkerDec
   fail(code: ObservationWorkerFailureCode | 'closed'): void {
     if (this.#terminal !== undefined) return;
     this.#terminal = code;
+    this.#detachAbort();
     this.#resolveFinished();
     const waiting = this.#waiting;
     this.#waiting = undefined;
@@ -255,6 +265,10 @@ class ObservationWorkerFrameStream implements AsyncIterable<ObservationWorkerDec
   cancel(): void {
     if (this.#terminal === 'complete') return;
     this.worker.postMessage({ type: 'cancel', jobId: this.jobId });
+  }
+
+  #detachAbort(): void {
+    this.#signal.removeEventListener('abort', this.#onAbort);
   }
 
   #settleWaitingDone(): void {

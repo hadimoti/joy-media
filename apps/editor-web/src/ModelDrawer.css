@@ -1,12 +1,18 @@
+/* Centered Models & Connections modal matching Joy Code Settings geometry,
+ * neutral obsidian surfaces, Black-Box Law inputs (#000000), warm subtle yellow
+ * (#ffd568) accents, and --joy-card-shadow elevation. */
+
 .model-drawer-backdrop {
   position: fixed;
   inset: 0;
-  background: rgba(0, 0, 0, 0.65);
-  backdrop-filter: blur(4px);
+  padding: 24px;
+  background: rgba(0, 0, 0, 0.72);
+  backdrop-filter: blur(8px);
   z-index: 10000;
   display: flex;
-  justify-content: flex-end;
-  animation: modelDrawerFadeIn 0.2s ease-out;
+  align-items: center;
+  justify-content: center;
+  animation: modelDrawerFadeIn 0.16s ease-out;
 }
 
 @keyframes modelDrawerFadeIn {
@@ -19,34 +25,40 @@
 }
 
 .model-drawer {
-  width: min(540px, 92vw);
-  height: 100%;
-  background: #18191d;
-  border-left: 1px solid rgba(255, 255, 255, 0.1);
+  width: min(820px, calc(100vw - 48px));
+  height: min(680px, calc(100vh - 48px));
+  max-height: calc(100vh - 48px);
+  background: var(--joy-bg-panel, #141416);
+  border: 1px solid var(--joy-border-strong, rgba(255, 255, 255, 0.12));
+  border-radius: 14px;
   display: flex;
   flex-direction: column;
-  color: #e5e7eb;
-  box-shadow: -8px 0 24px rgba(0, 0, 0, 0.5);
-  animation: modelDrawerSlideIn 0.25s cubic-bezier(0.16, 1, 0.3, 1);
+  color: var(--joy-text, #f4f4f5);
+  box-shadow:
+    0 24px 64px rgba(0, 0, 0, 0.78),
+    0 0 0 1px rgba(0, 0, 0, 0.45);
+  animation: modelDrawerPopIn 0.18s cubic-bezier(0.16, 1, 0.3, 1);
   overflow: hidden;
 }
 
-@keyframes modelDrawerSlideIn {
+@keyframes modelDrawerPopIn {
   from {
-    transform: translateX(100%);
+    opacity: 0;
+    transform: translateY(6px) scale(0.985);
   }
   to {
-    transform: translateX(0);
+    opacity: 1;
+    transform: translateY(0) scale(1);
   }
 }
 
 .model-drawer-header {
-  padding: 18px 22px;
+  padding: 16px 20px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
-  background: #141518;
+  border-bottom: 1px solid var(--joy-border, rgba(255, 255, 255, 0.08));
+  background: var(--joy-bg-raised, #18181b);
 }
 
 .model-drawer-title-group {
@@ -60,7 +72,7 @@
   font-size: 16px;
   font-weight: 600;
   letter-spacing: -0.01em;
-  color: #f3f4f6;
+  color: var(--joy-text, #f4f4f5);
   display: flex;
   align-items: center;
   gap: 8px;
@@ -73,43 +85,47 @@
   font-size: var(--joy-type-xs);
   padding: 2px 8px;
   border-radius: 9999px;
-  background: rgba(255, 176, 32, 0.12);
-  color: #ffb020;
-  border: 1px solid rgba(255, 176, 32, 0.3);
+  background: rgba(255, 213, 104, 0.12);
+  color: var(--joy-accent, #ffd568);
+  border: 1px solid rgba(255, 213, 104, 0.32);
   font-weight: 500;
 }
 
 .model-drawer-active-badge.is-disconnected {
-  background: rgba(156, 163, 175, 0.1);
-  color: #9ca3af;
-  border-color: rgba(156, 163, 175, 0.2);
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--joy-text-secondary, #a1a1aa);
+  border-color: rgba(255, 255, 255, 0.1);
 }
 
 .model-drawer-close-btn {
   background: transparent;
-  border: none;
-  color: #9ca3af;
+  border: 1px solid transparent;
+  color: var(--joy-text-secondary, #a1a1aa);
   cursor: pointer;
   padding: 6px;
-  border-radius: 6px;
+  border-radius: 8px;
   display: flex;
   align-items: center;
   justify-content: center;
-  transition: all 0.15s;
+  transition:
+    background-color 0.15s,
+    color 0.15s,
+    border-color 0.15s;
 }
 
 .model-drawer-close-btn:hover {
-  background: rgba(255, 255, 255, 0.08);
-  color: #f3f4f6;
+  background: rgba(255, 255, 255, 0.07);
+  border-color: rgba(255, 255, 255, 0.1);
+  color: var(--joy-text, #f4f4f5);
 }
 
 .model-drawer-body {
   flex: 1;
   overflow-y: auto;
-  padding: 20px 22px;
+  padding: 20px 22px 24px;
   display: flex;
   flex-direction: column;
-  gap: 20px;
+  gap: 18px;
 }
 
 .model-drawer-search-row {
@@ -120,19 +136,21 @@
 
 .model-drawer-search-input {
   flex: 1;
-  background: #1f2025;
-  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: #000000;
+  border: 1px solid var(--joy-border-strong, rgba(255, 255, 255, 0.12));
   border-radius: 8px;
   padding: 9px 14px;
   font-size: 13px;
-  color: #f3f4f6;
+  color: var(--joy-text, #f4f4f5);
   outline: none;
-  transition: border-color 0.15s;
+  transition:
+    border-color 0.15s,
+    box-shadow 0.15s;
 }
 
 .model-drawer-search-input:focus {
-  border-color: #ffb020;
-  box-shadow: 0 0 0 1px rgba(255, 176, 32, 0.3);
+  border-color: var(--joy-accent, #ffd568);
+  box-shadow: 0 0 0 1px rgba(255, 213, 104, 0.28);
 }
 
 .model-drawer-add-btn {
@@ -142,35 +160,38 @@
   padding: 9px 14px;
   border-radius: 8px;
   font-size: 13px;
-  font-weight: 500;
-  background: #ffb020;
-  color: #111;
-  border: none;
+  font-weight: 600;
+  background: var(--joy-accent, #ffd568);
+  color: #141416;
+  border: 1px solid rgba(255, 213, 104, 0.6);
   cursor: pointer;
   white-space: nowrap;
-  transition: opacity 0.15s;
+  transition:
+    filter 0.15s,
+    opacity 0.15s;
 }
 
 .model-drawer-add-btn:hover {
-  opacity: 0.9;
+  filter: brightness(1.04);
 }
 
 /* Add Connection Form Card */
 .model-drawer-add-card {
-  background: #1f2127;
-  border: 1px solid rgba(255, 176, 32, 0.3);
+  background: var(--joy-bg-raised, #18181b);
+  border: 1px solid rgba(255, 213, 104, 0.28);
   border-radius: 10px;
   padding: 16px;
   display: flex;
   flex-direction: column;
   gap: 14px;
+  box-shadow: var(--joy-card-shadow);
 }
 
 .model-drawer-add-card h3 {
   margin: 0;
   font-size: 14px;
   font-weight: 600;
-  color: #ffb020;
+  color: var(--joy-accent, #ffd568);
 }
 
 .model-drawer-form-group {
@@ -182,23 +203,23 @@
 .model-drawer-form-group label {
   font-size: 12px;
   font-weight: 500;
-  color: #9ca3af;
+  color: var(--joy-text-secondary, #a1a1aa);
 }
 
 .model-drawer-form-group input,
 .model-drawer-form-group select {
-  background: #141518;
-  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: #000000;
+  border: 1px solid var(--joy-border-strong, rgba(255, 255, 255, 0.12));
   border-radius: 6px;
   padding: 8px 12px;
   font-size: 13px;
-  color: #f3f4f6;
+  color: var(--joy-text, #f4f4f5);
   outline: none;
 }
 
 .model-drawer-form-group input:focus,
 .model-drawer-form-group select:focus {
-  border-color: #ffb020;
+  border-color: var(--joy-accent, #ffd568);
 }
 
 .model-drawer-form-row {
@@ -218,10 +239,10 @@
 }
 
 .model-drawer-btn-secondary {
-  background: rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.06);
   border: 1px solid rgba(255, 255, 255, 0.1);
   border-radius: 6px;
-  color: #d1d5db;
+  color: var(--joy-text, #e4e4e7);
   padding: 7px 12px;
   font-size: 12px;
   font-weight: 500;
@@ -229,14 +250,14 @@
 }
 
 .model-drawer-btn-secondary:hover {
-  background: rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.11);
 }
 
 .model-drawer-btn-primary {
-  background: #ffb020;
-  border: none;
+  background: var(--joy-accent, #ffd568);
+  border: 1px solid rgba(255, 213, 104, 0.6);
   border-radius: 6px;
-  color: #111;
+  color: #141416;
   padding: 7px 14px;
   font-size: 12px;
   font-weight: 600;
@@ -249,7 +270,7 @@
 }
 
 .model-drawer-discovered-box {
-  background: #141518;
+  background: #141416;
   border: 1px solid rgba(255, 255, 255, 0.08);
   border-radius: 8px;
   padding: 10px;
@@ -263,23 +284,26 @@
 .model-drawer-model-chip {
   font-size: var(--joy-type-xs);
   padding: 4px 8px;
-  border-radius: 4px;
-  background: rgba(255, 255, 255, 0.06);
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.05);
   border: 1px solid rgba(255, 255, 255, 0.1);
-  color: #d1d5db;
+  color: var(--joy-text, #d4d4d8);
   cursor: pointer;
-  transition: all 0.1s;
+  transition:
+    border-color 0.12s,
+    color 0.12s,
+    background-color 0.12s;
 }
 
 .model-drawer-model-chip:hover {
-  border-color: #ffb020;
-  color: #fff;
+  border-color: var(--joy-accent, #ffd568);
+  color: #ffffff;
 }
 
 .model-drawer-model-chip.is-selected {
-  background: rgba(255, 176, 32, 0.2);
-  border-color: #ffb020;
-  color: #ffb020;
+  background: rgba(255, 213, 104, 0.16);
+  border-color: var(--joy-accent, #ffd568);
+  color: var(--joy-accent, #ffd568);
   font-weight: 600;
 }
 
@@ -288,7 +312,7 @@
   font-size: 12px;
   text-transform: uppercase;
   letter-spacing: 0.05em;
-  color: #9ca3af;
+  color: var(--joy-text-secondary, #a1a1aa);
   font-weight: 600;
   margin: 0;
 }
@@ -300,25 +324,31 @@
 }
 
 .model-drawer-provider-card {
-  background: #1e2025;
-  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: var(--joy-bg-raised, #18181b);
+  border: 1px solid var(--joy-border, rgba(255, 255, 255, 0.08));
   border-radius: 10px;
   overflow: hidden;
-  transition: border-color 0.15s;
+  box-shadow: var(--joy-card-shadow);
+  transition:
+    border-color 0.15s,
+    box-shadow 0.15s;
+}
+
+.model-drawer-provider-card:hover {
+  box-shadow: var(--joy-card-shadow-hover);
 }
 
 .model-drawer-provider-card.is-active {
-  border-color: rgba(255, 176, 32, 0.5);
-  box-shadow: 0 0 12px rgba(255, 176, 32, 0.08);
+  border-color: rgba(255, 213, 104, 0.45);
 }
 
 .model-drawer-provider-header {
   padding: 12px 16px;
-  background: #17181c;
+  background: #141416;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
 }
 
 .model-drawer-provider-info {
@@ -329,7 +359,7 @@
 
 .model-drawer-provider-info strong {
   font-size: 13px;
-  color: #f3f4f6;
+  color: var(--joy-text, #f4f4f5);
 }
 
 .model-drawer-provider-tag {
@@ -337,8 +367,8 @@
   text-transform: uppercase;
   padding: 2px 6px;
   border-radius: 4px;
-  background: rgba(255, 255, 255, 0.08);
-  color: #9ca3af;
+  background: rgba(255, 255, 255, 0.07);
+  color: var(--joy-text-secondary, #a1a1aa);
   font-weight: 600;
 }
 
@@ -351,17 +381,19 @@
 .model-drawer-provider-btn {
   background: transparent;
   border: none;
-  color: #9ca3af;
+  color: var(--joy-text-secondary, #a1a1aa);
   font-size: var(--joy-type-xs);
   cursor: pointer;
   padding: 4px 8px;
-  border-radius: 4px;
-  transition: all 0.1s;
+  border-radius: 5px;
+  transition:
+    background-color 0.12s,
+    color 0.12s;
 }
 
 .model-drawer-provider-btn:hover {
-  background: rgba(255, 255, 255, 0.06);
-  color: #f3f4f6;
+  background: rgba(255, 255, 255, 0.07);
+  color: var(--joy-text, #f4f4f5);
 }
 
 .model-drawer-provider-btn.is-danger:hover {
@@ -383,7 +415,9 @@
   padding: 7px 10px;
   border-radius: 6px;
   cursor: pointer;
-  transition: all 0.12s;
+  transition:
+    background-color 0.12s,
+    border-color 0.12s;
   background: transparent;
   border: 1px solid transparent;
 }
@@ -393,8 +427,8 @@
 }
 
 .model-drawer-model-item.is-selected {
-  background: rgba(255, 176, 32, 0.08);
-  border-color: rgba(255, 176, 32, 0.3);
+  background: rgba(255, 213, 104, 0.08);
+  border-color: rgba(255, 213, 104, 0.32);
 }
 
 .model-drawer-model-left {
@@ -407,27 +441,27 @@
 .model-drawer-model-name {
   font-size: 12.5px;
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  color: #d1d5db;
+  color: var(--joy-text, #d4d4d8);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
 .model-drawer-model-item.is-selected .model-drawer-model-name {
-  color: #ffb020;
+  color: var(--joy-accent, #ffd568);
   font-weight: 600;
 }
 
 .model-drawer-model-status {
   font-size: var(--joy-type-xs);
-  color: #ffb020;
+  color: var(--joy-accent, #ffd568);
   font-weight: 500;
 }
 
 .model-drawer-empty-hint {
   font-size: 12px;
-  color: #6b7280;
-  padding: 12px;
+  color: var(--joy-text-secondary, #71717a);
+  padding: 14px;
   text-align: center;
   font-style: italic;
 }

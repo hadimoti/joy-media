@@ -3,7 +3,7 @@
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   DEFAULT_VISION_MODEL_CATALOG,
   type TrackerFrame,
@@ -30,6 +30,29 @@ import {
 } from './masking.js';
 import type { BrowserControlPlaneClient } from './control-plane-client.js';
 import { importMaskResult } from './mask-result-import.js';
+
+beforeEach(() => {
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      observe() {}
+      disconnect() {}
+    },
+  );
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
+  Object.defineProperty(HTMLDialogElement.prototype, 'close', {
+    configurable: true,
+    value(this: HTMLDialogElement) {
+      this.open = false;
+    },
+  });
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  Reflect.deleteProperty(HTMLDialogElement.prototype, 'close');
+});
 
 describe('MaskInspector', () => {
   it.each(['derivative', 'bytes', 'import'] as const)(
@@ -420,13 +443,14 @@ describe('MaskInspector', () => {
         output: 'matte',
       });
 
-      const feather = container.querySelector<HTMLInputElement>('label.mask-range input')!;
+      const feather = container.querySelector<HTMLInputElement>('[aria-label="Feather slider"]')!;
       act(() => {
         Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(
           feather,
           '30',
         );
         feather.dispatchEvent(new Event('input', { bubbles: true }));
+        feather.dispatchEvent(new Event('pointerup', { bubbles: true }));
       });
       act(render);
       const invert = [...container.querySelectorAll('label')]

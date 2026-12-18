@@ -7,9 +7,11 @@ import {
 import { joyCodeRunConversationId } from './joy-code-run-scope.js';
 import { appendJoyCodeSessionEvent } from './joy-code-session-contract.js';
 import {
+  appendJoyCodeSessionPublicEvents,
   createJoyCodeProjectSession,
   createJoyCodeSessionProject,
 } from './joy-code-session-project.js';
+import { parseJoyCodePublicEvent } from '@joy-media/joy-agent-engine/parts';
 
 describe('Joy Code support diagnostics projection', () => {
   it('exports only one validated session and its matching safe run metadata', () => {
@@ -374,5 +376,102 @@ describe('Joy Code support diagnostics projection', () => {
 
     expect(report.events).toHaveLength(40);
     expect(report.session).toMatchObject({ eventCount: 45, truncatedEventCount: 5 });
+  });
+
+  it('never leaks publicHistory text, private reasoning, tool args, or approvalId in support reports', () => {
+    const projectId = 'project-public-diag';
+    const sessionId = 'session-public-diag';
+    const at = '2026-12-15T00:00:00.000Z';
+    const base = createJoyCodeSessionProject(projectId, sessionId, at);
+    const scope = {
+      version: 1,
+      projectId,
+      sessionId,
+      runId: 'run-diag-1',
+      attemptId: 'attempt-diag-1',
+    };
+    const withPublicHistory = appendJoyCodeSessionPublicEvents(
+      base,
+      [
+        parseJoyCodePublicEvent(
+          JSON.stringify({
+            ...scope,
+            type: 'start',
+            sequence: 0,
+            messageId: 'reply-diag-1',
+            at,
+            userMessage: { id: 'prompt-diag-1', text: 'USER_PROMPT_SECRET_TEXT' },
+          }),
+        ),
+        parseJoyCodePublicEvent(
+          JSON.stringify({
+            ...scope,
+            type: 'part',
+            sequence: 1,
+            part: {
+              version: 1,
+              kind: 'approval',
+              approvalId: 'approval-secret-id-999',
+              callId: 'call-secret-id-888',
+              status: 'approved',
+            },
+          }),
+        ),
+        parseJoyCodePublicEvent(
+          JSON.stringify({
+            ...scope,
+            type: 'part',
+            sequence: 2,
+            part: {
+              version: 1,
+              kind: 'tool-status',
+              callId: 'call-secret-id-888',
+              toolId: 'trim-tool-secret',
+              status: 'completed',
+            },
+          }),
+        ),
+        parseJoyCodePublicEvent(
+          JSON.stringify({
+            ...scope,
+            type: 'part',
+            sequence: 3,
+            part: {
+              version: 1,
+              kind: 'text',
+              text: 'ASSISTANT_PUBLIC_ANSWER_TEXT',
+            },
+          }),
+        ),
+        parseJoyCodePublicEvent(
+          JSON.stringify({
+            ...scope,
+            type: 'terminal',
+            sequence: 4,
+            status: 'completed',
+          }),
+        ),
+      ],
+      at,
+    );
+    expect(withPublicHistory).toBeDefined();
+
+    const report = projectJoyCodeSessionSupportReport(withPublicHistory, sessionId);
+    const serialized = serializeJoyCodeSessionSupportReport(report);
+
+    expect(report.status).toBe('ready');
+    for (const forbidden of [
+      'USER_PROMPT_SECRET_TEXT',
+      'ASSISTANT_PUBLIC_ANSWER_TEXT',
+      'approval-secret-id-999',
+      'call-secret-id-888',
+      'trim-tool-secret',
+      'approvalId',
+      'publicHistory',
+      'rawArgs',
+      'privateReasoning',
+    ]) {
+      expect(serialized).not.toContain(forbidden);
+    }
   });
 });

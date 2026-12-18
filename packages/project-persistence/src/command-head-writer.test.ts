@@ -14,6 +14,7 @@ import {
   emptySpikeProject,
   makeVideoClip,
   SECOND_US,
+  withClips,
 } from '@joy-media/test-fixtures';
 import type { ProjectDocumentBundle } from './project-package.js';
 import {
@@ -235,6 +236,254 @@ function seed(store: SqliteProjectHeadStore): string {
 }
 
 describe('SQLite command head writer', () => {
+  it.each(['explicit zero', 'implicit zero', 'no document'] as const)(
+    'projects a revision-bound large Slip through exact saved Undo and Redo with %s',
+    (binding) => {
+      const database = new DatabaseSync(':memory:');
+      try {
+        const store = new SqliteProjectHeadStore({ database });
+        const base = bundle();
+        const clip = makeVideoClip('slipped', 1_000_000, 1_000_000, {
+          assetId: 'original',
+          sourceInUs: 0,
+        });
+        const actor = { type: 'human', id: 'slip-test' } as const;
+        const source = {
+          kind: 'video' as const,
+          sha256: 'a'.repeat(64),
+          bytes: 42,
+          durationUs: 6_000_000,
+        };
+        const timeline = withClips(base.timeline, 'track-0', [clip]);
+        const input = {
+          ...base,
+          timeline,
+          visual: {
+            ...base.visual,
+            assets: {
+              ...base.visual.assets,
+              original: {
+                id: clip.assetId,
+                kind: source.kind,
+                sha256: source.sha256,
+                bytes: source.bytes,
+                displayName: 'Original',
+                descriptor: { mimeType: 'video/mp4', durationUs: source.durationUs },
+              },
+            },
+            ...(binding === 'no document'
+              ? {}
+              : {
+                  universalTimeline: {
+                    schemaVersion: 1 as const,
+                    items: [
+                      {
+                        id: clip.id,
+                        compositionId: 'root',
+                        trackId: 'track-0',
+                        elementKind: 'video' as const,
+                        source: { kind: 'asset' as const, id: clip.assetId },
+                        ...(binding === 'explicit zero' ? { sourceInUs: clip.sourceInUs } : {}),
+                        startUs: clip.startUs,
+                        durationUs: clip.durationUs,
+                        withinTrackOrder: 0,
+                      },
+                    ],
+                  },
+                }),
+          },
+        };
+        const seeded = store.commit({
+          projectId: PROJECT_ID,
+          expectedRevision: null,
+          requestKey: 'seed',
+          policyDigest: 'fixture',
+          operationDigest: 'fixture',
+          bundle: input,
+        });
+        const command: Extract<CommandEnvelope['command'], { type: 'timeline.slipClip' }> = {
+          type: 'timeline.slipClip',
+          payload: {
+            compositionId: 'root',
+            trackId: 'track-0',
+            clipId: clip.id,
+            before: clip,
+            newSourceInUs: 4_000_000,
+            source,
+          },
+        };
+        const request = {
+          projectId: PROJECT_ID,
+          expectedRevision: seeded.resultingRevision,
+          requestId: 'slip',
+          actor,
+          command,
+        };
+        expect(() =>
+          executeSqliteProjectCommand(store, {
+            ...request,
+            requestId: 'wrong-source',
+            command: {
+              ...command,
+              payload: { ...command.payload, source: { ...source, bytes: 43 } },
+            },
+          }),
+        ).toThrow(expect.objectContaining({ code: 'COMMAND_VALIDATION_SOURCE_BOUNDARY' }));
+        expect(store.readReceipt(PROJECT_ID, 'wrong-source')).toBeUndefined();
+        const applied = executeSqliteProjectCommand(store, request);
+        expect(executeSqliteProjectCommand(store, request)).toEqual(applied);
+        const after = store.readHead(PROJECT_ID)!.bundle;
+        expect(after.timeline.compositions.root!.tracks[0]!.clips[0]).toEqual({
+          ...clip,
+          sourceInUs: 4_000_000,
+        });
+        if (binding === 'no document') {
+          expect(after.visual.universalTimeline).toBeUndefined();
+        } else {
+          expect(after.visual.universalTimeline?.items[0]).toMatchObject({
+            startUs: clip.startUs,
+            durationUs: clip.durationUs,
+            sourceInUs: 4_000_000,
+          });
+        }
+        const undone = undoSqliteProjectCommand(store, {
+          projectId: PROJECT_ID,
+          expectedRevision: applied.resultingRevision,
+          requestId: 'undo',
+          actor,
+        });
+        expect(store.readHead(PROJECT_ID)!.bundle).toEqual(input);
+        redoSqliteProjectCommand(store, {
+          projectId: PROJECT_ID,
+          expectedRevision: undone.resultingRevision,
+          requestId: 'redo',
+          actor,
+        });
+        expect(store.readHead(PROJECT_ID)!.bundle).toEqual(after);
+      } finally {
+        database.close();
+      }
+    },
+  );
+
+  it.each(['unbound', 'tag-only', 'bound-text'] as const)(
+    'limits other media in paired commands and preserves exact history with %s authority',
+    (kind) => {
+      const database = new DatabaseSync(':memory:');
+      try {
+        const store = new SqliteProjectHeadStore({ database });
+        const base = bundle();
+        const clip = makeVideoClip('range-clip', 2_000_000, 3_000_000, {
+          assetId: 'other-original',
+          sourceInUs: 0,
+        });
+        const input = {
+          ...base,
+          timeline: withClips(base.timeline, 'track-0', [clip]),
+          visual: {
+            ...base.visual,
+            assets: {
+              ...base.visual.assets,
+              [clip.assetId]: { id: clip.assetId, kind: 'other' as const, displayName: 'Non-file' },
+            },
+            pluginData: {
+              ...base.visual.pluginData,
+              ...(kind === 'unbound' ? {} : { 'joy.timelineElementKinds': { [clip.id]: 'text' } }),
+              ...(kind === 'bound-text'
+                ? { 'joy.clipObjects': { [clip.id]: 'legacy-title' } }
+                : {}),
+            },
+          },
+        };
+        const saved = store.commit({
+          projectId: PROJECT_ID,
+          expectedRevision: null,
+          requestKey: 'seed',
+          policyDigest: 'fixture',
+          operationDigest: 'fixture',
+          bundle: input,
+        });
+        const actor = { type: 'human', id: 'trim-test' } as const;
+        const baseHead = store.readHead(PROJECT_ID)!;
+        if (kind === 'bound-text') {
+          const before = database.prepare('SELECT total_changes() AS n').get();
+          expect(() =>
+            store.commit({
+              projectId: PROJECT_ID,
+              expectedRevision: saved.resultingRevision,
+              requestKey: 'detach-and-extend',
+              policyDigest: 'fixture',
+              operationDigest: 'detach-and-extend',
+              bundle: {
+                ...input,
+                timeline: withClips(input.timeline, 'track-0', [
+                  { ...clip, durationUs: 4_000_000 },
+                ]),
+                visual: {
+                  ...input.visual,
+                  pluginData: { ...input.visual.pluginData, 'joy.clipObjects': {} },
+                },
+              },
+            }),
+          ).toThrow();
+          expect(store.readHead(PROJECT_ID)).toEqual(baseHead);
+          expect(database.prepare('SELECT total_changes() AS n').get()).toEqual(before);
+        }
+        const extend = {
+          ...envelope(saved.resultingRevision, actor),
+          requestId: 'extend',
+          command: {
+            type: 'timeline.trimClipEnd' as const,
+            payload: {
+              compositionId: 'root',
+              trackId: 'track-0',
+              clipId: clip.id,
+              newEndUs: 6_000_000,
+            },
+          },
+        };
+        if (kind !== 'bound-text') {
+          expect(() => executeSqliteProjectCommand(store, extend)).toThrow(
+            expect.objectContaining({ code: 'COMMAND_VALIDATION_SOURCE_BOUNDARY' }),
+          );
+          expect(store.readHead(PROJECT_ID)).toEqual(baseHead);
+          expect(store.readReceipt(PROJECT_ID, extend.requestId)).toBeUndefined();
+          for (const table of ['project_head_undo', 'project_head_command_history'])
+            expect(database.prepare(`SELECT count(*) AS count FROM ${table}`).get()).toEqual({
+              count: 0,
+            });
+        }
+        const endUs = kind === 'bound-text' ? 6_000_000 : 4_000_000;
+        const applied = executeSqliteProjectCommand(store, {
+          ...extend,
+          requestId: 'edit',
+          command: { ...extend.command, payload: { ...extend.command.payload, newEndUs: endUs } },
+        });
+        const after = store.readHead(PROJECT_ID)!;
+        expect(after.bundle.timeline.compositions.root!.tracks[0]!.clips[0]).toMatchObject({
+          durationUs: endUs - clip.startUs,
+          sourceInUs: 0,
+        });
+        const undone = undoSqliteProjectCommand(store, {
+          projectId: PROJECT_ID,
+          expectedRevision: applied.resultingRevision,
+          requestId: 'undo',
+          actor,
+        });
+        expect(store.readHead(PROJECT_ID)!.bundle).toEqual(baseHead.bundle);
+        redoSqliteProjectCommand(store, {
+          projectId: PROJECT_ID,
+          expectedRevision: undone.resultingRevision,
+          requestId: 'redo',
+          actor,
+        });
+        expect(store.readHead(PROJECT_ID)!.bundle).toEqual(after.bundle);
+      } finally {
+        database.close();
+      }
+    },
+  );
+
   it('R4-04 clears reused attribution on failure and an ignoring fake commit', () => {
     withStores((first) => {
       const command = envelope(seed(first), { type: 'agent', id: 'Agent' });

@@ -46,8 +46,90 @@ export type {
 } from './analysis.js';
 export { measurePeak, detectClipping, measureLoudness, detectSilence } from './analysis.js';
 
-export type { AudioMeter } from './meter.js';
-export { computeMeter } from './meter.js';
+export type {
+  AudioMeter,
+  AudioPathPeakBlockSummary,
+  AudioPathStereoMeterSnapshot,
+  ChannelMeterReading,
+  SamplePeakMeasurementMethod,
+  StereoMeterBallisticsState,
+  StereoMeterSnapshot,
+  StereoMeterStatus,
+} from './meter.js';
+export {
+  AudioPathStereoMeter,
+  NEAR_FULL_SCALE_DB,
+  NEAR_FULL_SCALE_LINEAR,
+  STEREO_METER_BAR_DECAY_DB_PER_SEC,
+  STEREO_METER_FLOOR_DB,
+  STEREO_METER_HOLD_DECAY_DB_PER_SEC,
+  STEREO_METER_PEAK_HOLD_MS,
+  StereoMeterAccumulator,
+  computeMeter,
+  createStereoMeterBallisticsState,
+  formatSamplePeakReadout,
+  measureStereoBlock,
+  resetStereoMeterBallisticsLatch,
+  stepStereoMeterBallisticsInPlace,
+} from './meter.js';
+export type {
+  AudioAudibilityCandidate,
+  AudioAudibilityDecision,
+  AudioAudibilityMatrixResult,
+  AudioInaudibilityReason,
+  AudioSourceFamily,
+} from './audibility-eligibility.js';
+export { evaluateAudioAudibilityMatrix } from './audibility-eligibility.js';
+export type {
+  RetimeAudioBindingClass,
+  RetimeAudioCoverageState,
+  RetimeSourceBindingDecision,
+  RetimeSourceBindingPolicyEntry,
+  RetimeSourceBindingRequest,
+} from './retime-source-binding.js';
+export {
+  RETIME_AUDIO_SOURCE_BINDING_MATRIX,
+  RetimeSourceBindingError,
+  assertRetimeSourceBinding,
+  evaluateRetimeSourceBinding,
+} from './retime-source-binding.js';
+export type {
+  LongSourceBoundsBudget,
+  LongSourceBoundsMeasurement,
+} from './retime-bounds-measurement.js';
+export { measureLongSourceRetimeBounds } from './retime-bounds-measurement.js';
+export type {
+  CompositionAudioMapEntry,
+  CompositionAudioSampleLookup,
+  TransportDecodeRequest,
+  TransportPlaybackStep,
+} from './retime-preview-transport.js';
+export { RetimePreviewTransportController } from './retime-preview-transport.js';
+export type {
+  EncoderStageTransformDeclaration,
+  PreparedRetimeContract,
+  RetimeEncoderAdapterKind,
+  RetimePcmPipelineRequest,
+  RetimedEncoderPcmPayload,
+} from './retime-pcm-pipeline.js';
+export { assertSingleRetimeStage, produceRetimedPcmForEncoder } from './retime-pcm-pipeline.js';
+export type {
+  QualifiedRetimeAudioMode,
+  QualifiedRetimePcmRequest,
+  RetimeParityCheckResult,
+  RetimeSamplePoint,
+} from './retime-dsp.js';
+export {
+  PART08_RETIME_AUDIO_THRESHOLDS,
+  QUALIFIED_RETIME_AUDIO_POLICY,
+  assertQualifiedRetimePolicy,
+  constantRateSampleMapper,
+  isQualifiedRetimeRate,
+  renderQualifiedRetimePcm,
+  resampleBandLimitedFollowRate,
+  timeStretchPreservePitch,
+  verifyQualifiedRetimeParity,
+} from './retime-dsp.js';
 
 export type { DialogueNormalizationConfig, NormalizationResult } from './normalization.js';
 export { normalizeDialogue } from './normalization.js';
@@ -112,3 +194,40 @@ export {
   MAX_AUDIO_ENVELOPE_POINTS,
   MAX_AUDIO_ENVELOPE_SAMPLE_VISITS,
 } from './beat-envelope.js';
+export {
+  encodeWaveformPeakFile,
+  validateWaveformPeakFile,
+  decodeWaveformPeakFile,
+  WaveformPeakPyramidBuilder,
+  deriveWaveformCardPreview,
+  derivePackedWaveformCardPreview,
+  openPackedWaveformPeaks,
+  MAX_WAVEFORM_PEAK_CHUNK_FRAMES,
+  WAVEFORM_CARD_PREVIEW_BINS,
+} from './waveform-peak-file.js';
+export type {
+  PackedWaveformPeaks,
+  WaveformPeakIdentity,
+  WaveformPeakLevel,
+  WaveformPeakFile,
+} from './waveform-peak-file.js';
+export {
+  extractWavWaveformPeaks,
+  inspectWavWaveformSource,
+  WaveformWavError,
+  MAX_WAVEFORM_WAV_CHUNK_BYTES,
+} from './waveform-wav.js';
+export { readVerifiedWavWindow } from './waveform-wav-window.js';
+export type {
+  ExtractedWaveformPeaks,
+  VerifiedWaveformWavScan,
+  WaveformWavErrorCode,
+  WaveformWavWitness,
+  WaveformWavWorkerReply,
+} from './waveform-wav.js';
+export type {
+  WaveformPeakCancelResult,
+  WaveformPeakFailure,
+  WaveformPeakResult,
+  WaveformPeakSourceRequest,
+} from './waveform-peak-request.js';

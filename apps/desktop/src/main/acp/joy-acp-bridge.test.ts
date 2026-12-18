@@ -1,0 +1,571 @@
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { afterEach, describe, expect, it } from 'vitest';
+import type { JoyCodeStreamEvent } from '@joy-media/joy-agent-engine/desktop-stream';
+import {
+  createJoyAcpBridge,
+  mapAcpPlanToJoySteps,
+  type AcpBridgeUiEvent,
+  type JoyAcpBridge,
+} from './joy-acp-bridge.js';
+import {
+  evaluateProtectedProjectFileAccess,
+  isProtectedProjectStorageCommand,
+  isProtectedProjectStoragePath,
+  keyFileRules,
+} from './vendor/openfilm/agents.js';
+
+/**
+ * Writes a real Node ESM mock ACP stdio agent script using `@agentclientprotocol/sdk` into `dir`.
+ * Supports modes via prompt text:
+ * - normal: emits plan + thought + tool_call + tool_call_update + agent_message_chunk
+ * - `trigger-joyproj-fs`: attempts `fs/write_text_file` on `demo.joyproj`
+ * - `trigger-sqlite-perm`: requests permission to edit `project.sqlite-wal`
+ * - `trigger-interactive-perm`: requests permission for a safe `joy_edit` tool call
+ * - `trigger-long-turn`: waits for `_session/steering` or `session/cancel`
+ */
+const require = createRequire(import.meta.url);
+
+function writeMockAcpAgentScript(dir: string): string {
+  const sdkEntry = pathToFileURL(require.resolve('@agentclientprotocol/sdk')).href;
+  const scriptPath = join(dir, 'mock-acp-agent.mjs');
+  const source = `
+import { Readable, Writable } from 'node:stream';
+import * as acp from ${JSON.stringify(sdkEntry)};
+
+let activeCancel = null;
+let steeredTexts = [];
+let receivedMcpServers = [];
+
+const stream = acp.ndJsonStream(
+  Writable.toWeb(process.stdout),
+  Readable.toWeb(process.stdin),
+);
+
+acp
+  .agent({ name: 'mock-acp-agent' })
+  .onRequest(acp.methods.agent.initialize, async () => ({
+    protocolVersion: acp.PROTOCOL_VERSION,
+    agentInfo: { name: 'mock-acp-agent', version: '1.0.0' },
+    agentCapabilities: {
+      promptCapabilities: { image: true },
+      sessionCapabilities: { delete: true },
+    },
+    _meta: { steering: { supported: true } },
+  }))
+  .onRequest(acp.methods.agent.session.new, async (ctx) => {
+    receivedMcpServers = ctx.params.mcpServers ?? [];
+    return {
+      sessionId: 'mock-sess-1',
+      configOptions: [
+        {
+          id: 'model',
+          name: 'Model',
+          category: 'model',
+          type: 'select',
+          currentValue: 'mock-pro',
+          options: [
+            { value: 'mock-pro', name: 'Mock Pro' },
+            { value: 'mock-fast', name: 'Mock Fast' },
+          ],
+        },
+      ],
+    };
+  })
+  .onRequest('_session/steering', (p) => p, async (ctx) => {
+    const blocks = ctx.params?.prompt ?? [];
+    const text = blocks.map((b) => b.text ?? '').join(' ');
+    steeredTexts.push(text);
+    return { outcome: 'injected' };
+  })
+  .onNotification(acp.methods.agent.session.cancel, () => {
+    if (activeCancel) activeCancel();
+  })
+  .onRequest(acp.methods.agent.session.prompt, async (ctx) => {
+    const sessionId = ctx.params.sessionId;
+    const text = (ctx.params.prompt ?? [])
+      .filter((b) => b.type === 'text')
+      .map((b) => b.text)
+      .join('\\n');
+
+    if (text.includes('trigger-joyproj-fs')) {
+      let rejected = '';
+      try {
+        await ctx.client.request(acp.methods.client.fs.writeTextFile, {
+          sessionId,
+          path: 'C:/Projects/demo.joyproj/project.sqlite',
+          content: 'corrupt',
+        });
+      } catch (err) {
+        rejected = err?.message ?? String(err);
+      }
+      await ctx.client.notify(acp.methods.client.session.update, {
+        sessionId,
+        update: {
+          sessionUpdate: 'agent_message_chunk',
+          content: { type: 'text', text: 'FS_REJECTED:' + rejected },
+        },
+      });
+      return { stopReason: 'end_turn' };
+    }
+
+    if (text.includes('trigger-sqlite-perm')) {
+      const perm = await ctx.client.request(acp.methods.client.session.requestPermission, {
+        sessionId,
+        toolCall: {
+          toolCallId: 'tc-bad-sqlite',
+          title: 'Write project.sqlite-wal',
+          kind: 'edit',
+          locations: [{ path: 'C:/Projects/demo.joyproj/project.sqlite-wal' }],
+        },
+        options: [
+          { optionId: 'allow', name: 'Allow', kind: 'allow_once' },
+          { optionId: 'deny', name: 'Deny', kind: 'reject_once' },
+        ],
+      });
+      await ctx.client.notify(acp.methods.client.session.update, {
+        sessionId,
+        update: {
+          sessionUpdate: 'agent_message_chunk',
+          content: { type: 'text', text: 'PERM_OUTCOME:' + perm.outcome.outcome },
+        },
+      });
+      return { stopReason: 'end_turn' };
+    }
+
+    if (text.includes('trigger-interactive-perm')) {
+      const perm = await ctx.client.request(acp.methods.client.session.requestPermission, {
+        sessionId,
+        toolCall: {
+          toolCallId: 'tc-safe-edit',
+          title: 'joy_edit trim clip',
+          kind: 'edit',
+        },
+        options: [
+          { optionId: 'allow-1', name: 'Allow once', kind: 'allow_once' },
+          { optionId: 'reject-1', name: 'Reject once', kind: 'reject_once' },
+        ],
+      });
+      await ctx.client.notify(acp.methods.client.session.update, {
+        sessionId,
+        update: {
+          sessionUpdate: 'agent_message_chunk',
+          content: {
+            type: 'text',
+            text: 'INTERACTIVE:' + perm.outcome.outcome + ':' + (perm.outcome.optionId ?? ''),
+          },
+        },
+      });
+      return { stopReason: 'end_turn' };
+    }
+
+    if (text.includes('trigger-long-turn')) {
+      await ctx.client.notify(acp.methods.client.session.update, {
+        sessionId,
+        update: {
+          sessionUpdate: 'agent_thought_chunk',
+          content: { type: 'text', text: 'Working on long turn...' },
+        },
+      });
+      let cancelled = false;
+      await new Promise((resolve) => {
+        activeCancel = () => {
+          cancelled = true;
+          resolve();
+        };
+        setTimeout(resolve, 400);
+      });
+      activeCancel = null;
+      if (cancelled) {
+        return { stopReason: 'cancelled' };
+      }
+      await ctx.client.notify(acp.methods.client.session.update, {
+        sessionId,
+        update: {
+          sessionUpdate: 'agent_message_chunk',
+          content: { type: 'text', text: 'STEERED:' + steeredTexts.join('|') },
+        },
+      });
+      return { stopReason: 'end_turn' };
+    }
+
+    // Standard full turn: plan + thought + tool_call + tool_call_update + message chunk
+    await ctx.client.notify(acp.methods.client.session.update, {
+      sessionId,
+      update: {
+        sessionUpdate: 'plan',
+        entries: [
+          { content: 'Inspect live timeline', status: 'completed', priority: 'high' },
+          { content: 'Generate intro title scene', status: 'in_progress', priority: 'high' },
+          { content: 'Verify Persian RTL render', status: 'pending', priority: 'medium' },
+        ],
+      },
+    });
+    await ctx.client.notify(acp.methods.client.session.update, {
+      sessionId,
+      update: {
+        sessionUpdate: 'agent_thought_chunk',
+        content: { type: 'text', text: 'Inspecting project clips first.' },
+      },
+    });
+    await ctx.client.notify(acp.methods.client.session.update, {
+      sessionId,
+      update: {
+        sessionUpdate: 'tool_call',
+        toolCallId: 'call-inspect-1',
+        title: 'joy_project_inspect',
+        kind: 'read',
+        status: 'in_progress',
+        rawInput: { projectId: 'p1' },
+      },
+    });
+    await ctx.client.notify(acp.methods.client.session.update, {
+      sessionId,
+      update: {
+        sessionUpdate: 'tool_call_update',
+        toolCallId: 'call-inspect-1',
+        status: 'completed',
+        rawOutput: { clipsCount: 3, mcpCount: receivedMcpServers.length },
+      },
+    });
+    await ctx.client.notify(acp.methods.client.session.update, {
+      sessionId,
+      update: {
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text: 'Done! سلام دنیا — ready for review.' },
+      },
+    });
+    return { stopReason: 'end_turn' };
+  })
+  .connect(stream);
+`;
+  writeFileSync(scriptPath, source, 'utf8');
+  return scriptPath;
+}
+
+describe('JoyAcpBridge + vendored OpenFilm ACP harness (WP-1.2)', () => {
+  const tempDirs: string[] = [];
+  const bridges: JoyAcpBridge[] = [];
+
+  afterEach(() => {
+    while (bridges.length > 0) {
+      bridges.pop()!.dispose();
+    }
+    while (tempDirs.length > 0) {
+      try {
+        rmSync(tempDirs.pop()!, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+      } catch {
+        /* ignore transient Windows handle release delay */
+      }
+    }
+  });
+
+  function makeTempDir(): string {
+    const dir = mkdtempSync(join(tmpdir(), 'joy-acp-test-'));
+    tempDirs.push(dir);
+    return dir;
+  }
+
+  it('discovers installed CLIs via listAgents gracefully without bundled optional adapters', async () => {
+    const binDir = makeTempDir();
+    const fakeName = process.platform === 'win32' ? 'qwen.cmd' : 'qwen';
+    const fakeCli = join(binDir, fakeName);
+    writeFileSync(
+      fakeCli,
+      process.platform === 'win32' ? '@echo off\r\necho 1.0.0\r\n' : '#!/bin/sh\necho 1.0.0\n',
+      {
+        mode: 0o755,
+      },
+    );
+
+    const bridge = createJoyAcpBridge({
+      cwd: () => binDir,
+      listAgentsOptions: { pathDirs: [binDir], home: binDir, checkAuth: false },
+    });
+    bridges.push(bridge);
+
+    const agents = await bridge.listAgents();
+    expect(agents.length).toBeGreaterThanOrEqual(19);
+    const qwen = agents.find((a) => a.id === 'qwen');
+    expect(qwen?.installed).toBe(true);
+    const claude = agents.find((a) => a.id === 'claude');
+    expect(claude).toBeDefined();
+    // Must not crash even though @agentclientprotocol/claude-agent-acp is not bundled
+    expect(claude?.name).toBe('Claude Code');
+  });
+
+  it('enforces keyFileRules denying direct writes to .joyproj and .sqlite* files with MCP guidance', () => {
+    const rules = keyFileRules(['C:\\Users\\Test\\.joy-media'], ['C:\\Projects\\MyFilm'], 'win32');
+    expect(rules).toEqual(
+      expect.arrayContaining([
+        'Write(**/*.joyproj)',
+        'Edit(**/*.joyproj)',
+        'Write(**/*.sqlite*)',
+        'Edit(**/*.sqlite*)',
+        'Write(**/*.joy-lock)',
+      ]),
+    );
+
+    expect(isProtectedProjectStoragePath('C:\\Projects\\clip.joyproj\\project.sqlite')).toBe(true);
+    expect(isProtectedProjectStoragePath('/tmp/test.sqlite-wal')).toBe(true);
+    expect(isProtectedProjectStoragePath('/tmp/scene/index.html')).toBe(false);
+    expect(isProtectedProjectStorageCommand('sqlite3 project.sqlite "DELETE FROM clips"')).toBe(
+      true,
+    );
+    expect(isProtectedProjectStorageCommand('echo hi > demo.joyproj')).toBe(true);
+    expect(isProtectedProjectStorageCommand('ls -la')).toBe(false);
+
+    const verdict = evaluateProtectedProjectFileAccess('C:/Projects/demo.joyproj', 'write');
+    expect(verdict.blocked).toBe(true);
+    expect(verdict.code).toBe('KEY_FILE_RULE_BLOCKED');
+    expect(verdict.reason).toContain('joy_edit');
+    expect(verdict.reason).toContain('joy_scene_write_html');
+  });
+
+  it('streams prompt chunks, maps ACP plan -> update_plan_steps, and tracks tool_call + tool_call_update via mock ACP stdio process', async () => {
+    const dir = makeTempDir();
+    const mockScript = writeMockAcpAgentScript(dir);
+
+    const bridge = createJoyAcpBridge({
+      cwd: () => dir,
+      resolveSpawnOverride: () => ({ command: process.execPath, args: [mockScript] }),
+    });
+    bridges.push(bridge);
+
+    const streamEvents: JoyCodeStreamEvent[] = [];
+    const uiEvents: AcpBridgeUiEvent[] = [];
+
+    const result = await bridge.prompt(
+      {
+        requestId: 'req-1',
+        conversationId: 'conv-1',
+        agentId: 'codex',
+        promptText: 'Build an intro title scene',
+        pointedRefs: [
+          {
+            kind: 'clip',
+            ordinal: 1,
+            label: 'Clip: intro',
+            clipId: 'clip-1',
+            trackId: 'track-v1',
+            startUs: 0,
+            durationUs: 5_000_000,
+          },
+        ],
+      },
+      {
+        publishStreamEvent: (ev) => streamEvents.push(ev),
+        publishUiEvent: (ev) => uiEvents.push(ev),
+      },
+    );
+
+    expect(result).toEqual({ accepted: true, stopReason: 'end_turn' });
+
+    // Stream event sequence: accepted -> plan tool-ready -> thought summary -> tool-ready -> text part -> terminal completed
+    expect(streamEvents[0]?.type).toBe('accepted');
+    expect(streamEvents.at(-1)).toMatchObject({ type: 'terminal', status: 'completed' });
+
+    const textParts = streamEvents
+      .filter(
+        (e): e is Extract<JoyCodeStreamEvent, { type: 'part' }> =>
+          e.type === 'part' && e.kind === 'text',
+      )
+      .map((e) => e.text)
+      .join('');
+    expect(textParts).toContain('سلام دنیا');
+
+    const thoughtParts = streamEvents.filter(
+      (e): e is Extract<JoyCodeStreamEvent, { type: 'part' }> =>
+        e.type === 'part' && e.kind === 'summary',
+    );
+    expect(thoughtParts.length).toBeGreaterThanOrEqual(1);
+
+    // Plan mapping
+    const planEvent = uiEvents.find((e) => e.kind === 'update_plan_steps');
+    expect(planEvent).toBeDefined();
+    expect(planEvent?.kind === 'update_plan_steps' && planEvent.steps).toEqual([
+      { id: 'plan-step-1', title: 'Inspect live timeline', status: 'done' },
+      { id: 'plan-step-2', title: 'Generate intro title scene', status: 'in_progress' },
+      { id: 'plan-step-3', title: 'Verify Persian RTL render', status: 'pending' },
+    ]);
+
+    // Tool call + tool_call_update
+    const toolCallEvent = uiEvents.find((e) => e.kind === 'tool-call');
+    const toolUpdateEvent = uiEvents.find((e) => e.kind === 'tool-call-update');
+    expect(toolCallEvent?.kind === 'tool-call' && toolCallEvent.toolCall.title).toBe(
+      'joy_project_inspect',
+    );
+    expect(toolUpdateEvent?.kind === 'tool-call-update' && toolUpdateEvent.toolCall.status).toBe(
+      'completed',
+    );
+  });
+
+  it('blocks runtime fs/write_text_file and permission requests targeting .joyproj / .sqlite files', async () => {
+    const dir = makeTempDir();
+    const mockScript = writeMockAcpAgentScript(dir);
+
+    const bridge = createJoyAcpBridge({
+      cwd: () => dir,
+      resolveSpawnOverride: () => ({ command: process.execPath, args: [mockScript] }),
+    });
+    bridges.push(bridge);
+
+    // 1. Direct fs/write_text_file on .joyproj/project.sqlite
+    const fsStream: JoyCodeStreamEvent[] = [];
+    const fsUi: AcpBridgeUiEvent[] = [];
+    await bridge.prompt(
+      {
+        requestId: 'req-fs',
+        conversationId: 'conv-guard',
+        agentId: 'claude',
+        promptText: 'trigger-joyproj-fs',
+      },
+      {
+        publishStreamEvent: (ev) => fsStream.push(ev),
+        publishUiEvent: (ev) => fsUi.push(ev),
+      },
+    );
+    const fsReply = fsStream
+      .filter(
+        (e): e is Extract<JoyCodeStreamEvent, { type: 'part' }> =>
+          e.type === 'part' && e.kind === 'text',
+      )
+      .map((e) => e.text)
+      .join('');
+    expect(fsReply).toContain('FS_REJECTED:');
+    expect(fsReply).toContain('joy_edit');
+    expect(fsUi.some((e) => e.kind === 'protected-file-rejected')).toBe(true);
+
+    // 2. Permission request targeting project.sqlite-wal -> auto-cancelled without prompting user
+    const permStream: JoyCodeStreamEvent[] = [];
+    const permUi: AcpBridgeUiEvent[] = [];
+    await bridge.prompt(
+      {
+        requestId: 'req-perm-bad',
+        conversationId: 'conv-guard',
+        agentId: 'claude',
+        promptText: 'trigger-sqlite-perm',
+      },
+      {
+        publishStreamEvent: (ev) => permStream.push(ev),
+        publishUiEvent: (ev) => permUi.push(ev),
+      },
+    );
+    const permReply = permStream
+      .filter(
+        (e): e is Extract<JoyCodeStreamEvent, { type: 'part' }> =>
+          e.type === 'part' && e.kind === 'text',
+      )
+      .map((e) => e.text)
+      .join('');
+    expect(permReply).toContain('PERM_OUTCOME:cancelled');
+    expect(permUi.some((e) => e.kind === 'permission-request')).toBe(false);
+    expect(permUi.some((e) => e.kind === 'protected-file-rejected')).toBe(true);
+  });
+
+  it('supports interactive permission resolution, mid-turn steer, and cancel', async () => {
+    const dir = makeTempDir();
+    const mockScript = writeMockAcpAgentScript(dir);
+
+    const bridge = createJoyAcpBridge({
+      cwd: () => dir,
+      resolveSpawnOverride: () => ({ command: process.execPath, args: [mockScript] }),
+    });
+    bridges.push(bridge);
+
+    // 1. Interactive permission resolution (allow_once)
+    const permStream: JoyCodeStreamEvent[] = [];
+    const permPromise = bridge.prompt(
+      {
+        requestId: 'req-perm-ok',
+        conversationId: 'conv-ctrl',
+        agentId: 'codex',
+        promptText: 'trigger-interactive-perm',
+      },
+      {
+        publishStreamEvent: (ev) => permStream.push(ev),
+        publishUiEvent: (ev) => {
+          if (ev.kind === 'permission-request') {
+            void bridge.resolvePermission({
+              permissionId: ev.permissionId,
+              outcome: 'allow_once',
+            });
+          }
+        },
+      },
+    );
+    await permPromise;
+    const permText = permStream
+      .filter(
+        (e): e is Extract<JoyCodeStreamEvent, { type: 'part' }> =>
+          e.type === 'part' && e.kind === 'text',
+      )
+      .map((e) => e.text)
+      .join('');
+    expect(permText).toBe('INTERACTIVE:selected:allow-1');
+
+    // 2. Mid-turn steer
+    const steerStream: JoyCodeStreamEvent[] = [];
+    const steerTurn = bridge.prompt(
+      {
+        requestId: 'req-steer',
+        conversationId: 'conv-ctrl',
+        agentId: 'codex',
+        promptText: 'trigger-long-turn',
+      },
+      {
+        publishStreamEvent: (ev) => {
+          steerStream.push(ev);
+          if (ev.type === 'part' && ev.kind === 'summary') {
+            void bridge.steer({ conversationId: 'conv-ctrl', text: 'Switch to 9:16 vertical' });
+          }
+        },
+      },
+    );
+    const steerRes = await steerTurn;
+    expect(steerRes.stopReason).toBe('end_turn');
+    const steerReply = steerStream
+      .filter(
+        (e): e is Extract<JoyCodeStreamEvent, { type: 'part' }> =>
+          e.type === 'part' && e.kind === 'text',
+      )
+      .map((e) => e.text)
+      .join('');
+    expect(steerReply).toContain('STEERED:Switch to 9:16 vertical');
+
+    // 3. Cancel active turn cleanly
+    const cancelStream: JoyCodeStreamEvent[] = [];
+    const cancelTurn = bridge.prompt(
+      {
+        requestId: 'req-cancel',
+        conversationId: 'conv-ctrl',
+        agentId: 'codex',
+        promptText: 'trigger-long-turn',
+      },
+      {
+        publishStreamEvent: (ev) => {
+          cancelStream.push(ev);
+          if (ev.type === 'part' && ev.kind === 'summary') {
+            void bridge.cancel({ conversationId: 'conv-ctrl' });
+          }
+        },
+      },
+    );
+    const cancelRes = await cancelTurn;
+    expect(cancelRes.stopReason).toBe('cancelled');
+    expect(cancelStream.at(-1)).toMatchObject({ type: 'terminal', status: 'cancelled' });
+  });
+
+  it('maps plan statuses accurately including edge cases', () => {
+    const steps = mapAcpPlanToJoySteps([
+      { content: 'Step A', status: 'completed' },
+      { content: 'Step B', status: 'in_progress' },
+      { content: 'Step C', status: 'failed' },
+      { content: 'Step D', status: 'pending' },
+    ]);
+    expect(steps.map((s) => s.status)).toEqual(['done', 'in_progress', 'failed', 'pending']);
+  });
+});

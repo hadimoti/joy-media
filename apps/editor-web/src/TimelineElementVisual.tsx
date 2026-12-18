@@ -7,7 +7,14 @@ import {
   useSyncExternalStore,
   type RefObject,
 } from 'react';
-import type { WaveformBucket } from '@joy-media/audio-core';
+import type {
+  PackedWaveformPeaks,
+  WaveformBucket,
+  WaveformPeakIdentity,
+} from '@joy-media/audio-core';
+import type { VideoClip } from '@joy-media/project-schema';
+import { useDevicePixelRatio } from './monitor/MonitorViewport.js';
+import { WaveformPendingScheduler } from './waveform-pending-scheduler.js';
 import {
   AudioIcon,
   AutoCaptionIcon,
@@ -15,12 +22,13 @@ import {
   EffectsUiIcon,
   FilmIcon,
   FilterIcon,
+  ImageIcon,
   LayersIcon,
   SlidersIcon,
   TextTabIcon,
   WorkflowPathIcon,
 } from './icons.js';
-import type { TimelineElementKind } from './timeline-element-kind.js';
+import type { TimelineElementPresentationKind } from './timeline-element-kind.js';
 import {
   decodeTimelineFilmstripFrames,
   decodeTimelineWaveform,
@@ -29,25 +37,43 @@ import {
   getWaveformSourceDurationUs,
   loadTimelineAssetBlob,
   TimelineMediaCacheScope,
+  timelineSourcePeakCount,
 } from './timeline-media-cache.js';
 import {
-  scheduleFilmstripFrameTimes,
-  sliceWaveformPeaks,
-  visibleFilmstripTiles,
+  scheduleAspectAwareFilmstripTiles,
+  type ScheduledFilmstripTile,
   type TimelineElementMediaSource,
 } from './timeline-media.js';
+import {
+  aggregateTimelineWaveform,
+  MAX_TIMELINE_WAVEFORM_BARS,
+  projectPackedTimelineWaveform,
+} from './timeline-waveform.js';
+import {
+  requestWitnessedWaveform,
+  waveformBlobMatches,
+  type ProjectWaveformWitness,
+} from './witnessed-waveform.js';
+import { TimelineWaveformCanvas } from './TimelineWaveformCanvas.js';
 
-function filmstripCellCount(widthPx: number): number {
-  return Math.max(2, Math.min(24, Math.floor(widthPx / 28)));
+const MAX_WITNESSED_FINE_BLOB_BYTES = 64 * 1024 * 1024;
+
+const fineWaveformScheduler = new WaveformPendingScheduler<
+  readonly (WaveformBucket | undefined)[] | undefined
+>(2, 256);
+
+function waveformBarCount(widthPx: number, pixelRatio: number): number {
+  const gap = 1 / pixelRatio;
+  return Math.max(
+    1,
+    Math.min(MAX_TIMELINE_WAVEFORM_BARS, Math.floor((widthPx + gap) / (2.5 + gap))),
+  );
 }
 
-function waveformBarCount(widthPx: number, pixelsPerSecond: number): number {
-  const barPitchPx = Math.max(1.25, Math.min(8, 140 / Math.max(5, pixelsPerSecond)));
-  return Math.max(8, Math.min(512, Math.round(widthPx / barPitchPx)));
-}
-
-export function TimelineElementGlyph({ kind }: { readonly kind: TimelineElementKind }) {
+export function TimelineElementGlyph({ kind }: { readonly kind: TimelineElementPresentationKind }) {
   switch (kind) {
+    case 'image':
+      return <ImageIcon />;
     case 'text':
       return <TextTabIcon />;
     case 'caption':
@@ -72,36 +98,117 @@ export function TimelineElementGlyph({ kind }: { readonly kind: TimelineElementK
   }
 }
 
+export type FilmstripSourceDisplayStatus =
+  'ready' | 'pending' | 'offline' | 'unsupported' | 'error';
+
+export interface ResolvedFilmstripTileDisplay {
+  readonly state: 'ready' | 'pending' | 'pending-fallback' | 'offline' | 'unsupported' | 'error';
+  readonly frameUrl: string | undefined;
+  readonly isFallback: boolean;
+}
+
+/**
+ * Resolve one filmstrip tile's visual state truthfully (5B-08):
+ * - Exact cached frame in the verified generation -> `'ready'`.
+ * - Pending tile in the SAME verified generation -> nearest valid cached frame (`'pending-fallback'`)
+ *   within `maxFallbackDeltaUs` (or `'pending'` if none), NEVER borrowing across invalid generations.
+ * - Offline / unsupported / error -> NEVER invents a frame or borrows a stale image.
+ */
+export function resolveFilmstripTileFrame(
+  sourceTimeUs: number,
+  frames: ReadonlyMap<number, string> | undefined,
+  options: {
+    readonly sourceStatus?: FilmstripSourceDisplayStatus | undefined;
+    readonly generationMatches?: boolean | undefined;
+    readonly maxFallbackDeltaUs?: number | undefined;
+  } = {},
+): ResolvedFilmstripTileDisplay {
+  const status = options.sourceStatus ?? 'ready';
+  const generationMatches = options.generationMatches !== false;
+  if (status === 'offline' || status === 'unsupported' || status === 'error') {
+    return { state: status, frameUrl: undefined, isFallback: false };
+  }
+  if (!generationMatches || frames === undefined || frames.size === 0) {
+    return { state: 'pending', frameUrl: undefined, isFallback: false };
+  }
+  const exact = frames.get(sourceTimeUs);
+  if (exact !== undefined) {
+    return { state: 'ready', frameUrl: exact, isFallback: false };
+  }
+  const maxDelta = options.maxFallbackDeltaUs ?? 2_000_000;
+  let nearestUrl: string | undefined;
+  let nearestDelta = Infinity;
+  for (const [candidateTimeUs, url] of frames.entries()) {
+    const delta = Math.abs(candidateTimeUs - sourceTimeUs);
+    if (delta <= maxDelta && delta < nearestDelta) {
+      nearestDelta = delta;
+      nearestUrl = url;
+    }
+  }
+  if (nearestUrl !== undefined) {
+    return { state: 'pending-fallback', frameUrl: nearestUrl, isFallback: true };
+  }
+  return { state: 'pending', frameUrl: undefined, isFallback: false };
+}
+
 function Filmstrip({
-  widthPx,
-  frameTimesUs,
+  tiles,
   frames,
   hostRef,
+  mediaBand,
+  sourceStatus,
+  generationMatches,
 }: {
-  readonly widthPx: number;
-  readonly frameTimesUs: readonly number[];
+  readonly tiles: readonly ScheduledFilmstripTile[];
   readonly frames: ReadonlyMap<number, string> | undefined;
   readonly hostRef: RefObject<HTMLSpanElement | null>;
+  readonly mediaBand: 'motion-filmstrip' | 'still-image';
+  readonly sourceStatus?: FilmstripSourceDisplayStatus | undefined;
+  readonly generationMatches: boolean;
 }) {
-  const count = Math.min(
-    frameTimesUs.length || filmstripCellCount(widthPx),
-    visibleFilmstripTiles(widthPx),
-  );
   return (
-    <span className="timeline-clip-filmstrip" aria-hidden="true" ref={hostRef}>
-      {Array.from({ length: count }, (_, index) => {
-        const sourceTimeUs = frameTimesUs[index];
-        const frame = sourceTimeUs === undefined ? undefined : frames?.get(sourceTimeUs);
+    <span
+      className={
+        mediaBand === 'still-image'
+          ? 'timeline-clip-filmstrip timeline-clip-still-band'
+          : 'timeline-clip-filmstrip'
+      }
+      data-media-band={mediaBand}
+      data-filmstrip-fit="cover"
+      aria-hidden="true"
+      ref={hostRef}
+    >
+      {tiles.map((tile) => {
+        const { index, sourceTimeUs, leftPx, widthPx, ptsUs, cacheKey } = tile;
+        const resolved = resolveFilmstripTileFrame(sourceTimeUs, frames, {
+          sourceStatus,
+          generationMatches,
+        });
+        const frame = resolved.frameUrl;
         return (
           <span
-            key={index}
-            className={`timeline-clip-cell${frame === undefined ? ' is-placeholder' : ' has-frame'}`}
+            key={cacheKey ?? index}
+            className={`timeline-clip-cell${frame === undefined ? ' is-placeholder' : ' has-frame'}${resolved.isFallback ? ' is-nearest-fallback' : ''}`}
+            data-tile-index={index}
             data-source-time-us={sourceTimeUs}
-            style={
-              frame === undefined
-                ? undefined
-                : { backgroundImage: `url("${frame}")`, backgroundPosition: 'center' }
-            }
+            data-tile-state={resolved.state}
+            {...(ptsUs === undefined ? {} : { 'data-pts-us': ptsUs })}
+            {...(cacheKey === undefined ? {} : { 'data-cache-key': cacheKey })}
+            style={{
+              position: 'absolute',
+              top: 0,
+              bottom: 0,
+              left: leftPx ?? index * 28,
+              ...(widthPx === undefined ? {} : { width: widthPx }),
+              ...(frame === undefined
+                ? {}
+                : {
+                    backgroundImage: `url("${frame}")`,
+                    backgroundPosition: 'center',
+                    backgroundSize: 'cover',
+                    backgroundRepeat: 'no-repeat',
+                  }),
+            }}
           />
         );
       })}
@@ -111,36 +218,452 @@ function Filmstrip({
 
 function Waveform({
   widthPx,
-  pixelsPerSecond,
   peaks,
+  media,
+  frozen,
   hostRef,
+  isInView,
+  cacheScope,
+  assetKey,
+  loadAssetBlob,
+  projectWaveform,
+  waveformRenderer = 'bars',
+  compactRibbon = false,
+  muted = false,
+  sourceIdentity,
 }: {
   readonly widthPx: number;
-  readonly pixelsPerSecond: number;
   readonly peaks: readonly WaveformBucket[] | undefined;
+  readonly media: TimelineElementMediaSource | undefined;
+  readonly frozen: boolean;
   readonly hostRef: RefObject<HTMLSpanElement | null>;
+  readonly isInView: boolean;
+  readonly cacheScope: TimelineMediaCacheScope;
+  readonly assetKey: string;
+  readonly loadAssetBlob?:
+    ((assetId: string, signal?: AbortSignal) => Promise<Blob | undefined>) | undefined;
+  readonly projectWaveform?: ProjectWaveformWitness | undefined;
+  readonly waveformRenderer?: 'canvas' | 'bars' | undefined;
+  readonly compactRibbon?: boolean | undefined;
+  readonly muted?: boolean | undefined;
+  readonly sourceIdentity?: string | undefined;
 }) {
-  if (peaks === undefined || peaks.length === 0) {
+  const pixelRatio = useDevicePixelRatio();
+  const [visible, setVisible] = useState({ startPx: 0, endPx: widthPx });
+  useEffect(() => {
+    const node = hostRef.current;
+    if (!node) return;
+    if (widthPx <= 1024) {
+      setVisible((previous) =>
+        previous.startPx === 0 && previous.endPx === widthPx
+          ? previous
+          : { startPx: 0, endPx: widthPx },
+      );
+      return;
+    }
+    const measure = () => {
+      const rect = node.getBoundingClientRect();
+      let left = 0;
+      let right = widthPx;
+      if (widthPx > 1024 && rect.width > 0) {
+        let visibleLeft = 0;
+        let visibleRight = window.innerWidth;
+        for (let parent = node.parentElement; parent; parent = parent.parentElement) {
+          const overflow = getComputedStyle(parent).overflowX;
+          if (
+            overflow === 'hidden' ||
+            overflow === 'clip' ||
+            overflow === 'auto' ||
+            overflow === 'scroll'
+          ) {
+            const bounds = parent.getBoundingClientRect();
+            visibleLeft = Math.max(visibleLeft, bounds.left);
+            visibleRight = Math.min(visibleRight, bounds.right);
+          }
+        }
+        const scale = widthPx / rect.width;
+        left = Math.max(0, Math.min(widthPx, (visibleLeft - rect.left) * scale - 100));
+        right = Math.max(left, Math.min(widthPx, (visibleRight - rect.left) * scale + 100));
+      }
+      setVisible((previous) =>
+        previous.startPx === left && previous.endPx === right
+          ? previous
+          : { startPx: left, endPx: right },
+      );
+    };
+    measure();
+    window.addEventListener('scroll', measure, true);
+    window.addEventListener('resize', measure);
+    const resize = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(measure);
+    resize?.observe(node);
+    return () => {
+      window.removeEventListener('scroll', measure, true);
+      window.removeEventListener('resize', measure);
+      resize?.disconnect();
+    };
+  }, [hostRef, widthPx]);
+  const startPx = Math.max(0, Math.min(widthPx, visible.startPx));
+  const endPx = Math.max(startPx, Math.min(widthPx, visible.endPx));
+  const count = Math.min(
+    waveformBarCount(endPx - startPx, pixelRatio),
+    media?.durationUs ?? MAX_TIMELINE_WAVEFORM_BARS,
+  );
+  const interval = useMemo(() => {
+    if (!media || widthPx <= 0 || endPx <= startPx) return undefined;
+    const startUs = Math.max(
+      0,
+      Math.min(media.durationUs - 1, Math.floor((media.durationUs * startPx) / widthPx)),
+    );
+    const endUs = Math.min(
+      media.durationUs,
+      Math.max(startUs + 1, Math.ceil((media.durationUs * endPx) / widthPx)),
+    );
+    return { startUs, endUs };
+  }, [media, widthPx, startPx, endPx]);
+  const clip = useMemo<VideoClip | undefined>(() => {
+    if (
+      !media ||
+      media.timeRemap !== undefined ||
+      media.mappingClip?.timeRemap !== undefined ||
+      (media.mappingClip !== undefined && media.mappingClip.assetId !== media.assetId)
+    )
+      return undefined;
+    return (
+      media.mappingClip ?? {
+        id: media.assetId,
+        kind: 'video',
+        assetId: media.assetId,
+        startUs: 0,
+        durationUs: media.durationUs,
+        sourceInUs: media.sourceInUs,
+        ...(media.playbackRate === undefined ? {} : { playbackRate: media.playbackRate }),
+        ...(media.reversed === undefined ? {} : { reversed: media.reversed }),
+      }
+    );
+  }, [media]);
+  const projectId = projectWaveform?.source.projectId;
+  const revision = projectWaveform?.source.revision;
+  const hash = projectWaveform?.expectedHash;
+  const bytes = projectWaveform?.expectedBytes;
+  const assetId = media?.assetId;
+  // Separate immutable raw source acquisition (keyed by project, asset, hash, bytes, generation)
+  // from view-placement projection (curve, scroll interval, zoom count) so curve-only edits
+  // invalidate view placement synchronously without discarding or re-decoding raw source data.
+  const sourceKey = useMemo(() => {
+    if (!assetId || !projectId || !revision || !hash || bytes === undefined) return undefined;
+    return JSON.stringify([projectId, assetId, hash, bytes, assetKey]);
+  }, [assetId, projectId, revision, hash, bytes, assetKey]);
+  const revisionRef = useRef(revision);
+  revisionRef.current = revision;
+  const [projectSource, setProjectSource] = useState<
+    | {
+        readonly sourceKey: string;
+        readonly origin: 'packed';
+        readonly peaks: PackedWaveformPeaks;
+        readonly bucketUs: number;
+        readonly identity: WaveformPeakIdentity;
+      }
+    | {
+        readonly sourceKey: string;
+        readonly origin: 'decoded';
+        readonly decoded: readonly WaveformBucket[];
+        readonly durationUs: number;
+        readonly bucketUs: number;
+      }
+  >();
+  const hasProjectSource = sourceKey !== undefined && projectSource?.sourceKey === sourceKey;
+  // When a clip moves across tracks (unmount/remount) while autosave advances the
+  // project head revision, retry as soon as `revision` updates if peaks have not
+  // loaded yet — without re-fetching once `projectSource` already matches `sourceKey`.
+  const retryRevision = sourceKey !== undefined && !hasProjectSource ? revision : undefined;
+  useEffect(() => {
+    if (
+      !sourceKey ||
+      hasProjectSource ||
+      !assetId ||
+      !projectId ||
+      !hash ||
+      bytes === undefined ||
+      !isInView ||
+      frozen
+    )
+      return;
+    const currentRevision = retryRevision ?? revisionRef.current;
+    if (!currentRevision) return;
+    const controller = new AbortController();
+    const lifetime = cacheScope.assetSignal(assetId);
+    const signal = AbortSignal.any([controller.signal, lifetime]);
+    const source = {
+      kind: 'project',
+      projectId,
+      projectAssetId: assetId,
+      revision: currentRevision,
+    } as const;
+    const live = () => !signal.aborted && cacheScope.assetKey(assetId) === assetKey;
+    void (async () => {
+      const result = await requestWitnessedWaveform(
+        source,
+        signal,
+        hash,
+        bytes,
+        assetKey,
+        lifetime,
+      );
+      if (!live()) return;
+      if (result.kind === 'ready') {
+        const identity = result.peaks.identity;
+        const legacyBins = Math.min(
+          identity.sampleCount,
+          timelineSourcePeakCount(identity.sampleCount / identity.sampleRate),
+        );
+        setProjectSource({
+          sourceKey,
+          origin: 'packed',
+          peaks: result.peaks,
+          // Preserve fine reads at scales where the previous source preview needed them.
+          bucketUs: Math.max(result.peaks.finestBucketUs, identity.durationUs / legacyBins),
+          identity,
+        });
+        return;
+      }
+      // Preserve fail-closed semantics on 'stale', 'missing', 'invalid', and 'cancelled';
+      // only fall back to hash+bytes-verified local decode when packed IPC is unsupported/unavailable/busy.
+      if (
+        (result.kind !== 'unsupported' &&
+          result.kind !== 'unavailable' &&
+          result.kind !== 'busy') ||
+        !loadAssetBlob
+      )
+        return;
+      const decoded = await getCachedWaveformPeaks(
+        cacheScope,
+        assetId,
+        async (decodeSignal) => {
+          const blob = await loadTimelineAssetBlob(
+            cacheScope,
+            assetId,
+            loadAssetBlob,
+            decodeSignal,
+          );
+          if (!blob || !(await waveformBlobMatches(blob, hash, decodeSignal, bytes)))
+            return undefined;
+          return decodeTimelineWaveform(blob, decodeSignal);
+        },
+        signal,
+        JSON.stringify([projectId, hash, bytes]),
+      );
+      if (!live() || !decoded) return;
+      const durationUs = getWaveformSourceDurationUs(decoded);
+      if (durationUs)
+        setProjectSource({
+          sourceKey,
+          origin: 'decoded',
+          decoded,
+          durationUs,
+          bucketUs: durationUs / decoded.length,
+        });
+    })().catch(() => undefined);
+    return () => controller.abort();
+  }, [
+    sourceKey,
+    hasProjectSource,
+    retryRevision,
+    assetId,
+    projectId,
+    hash,
+    bytes,
+    assetKey,
+    isInView,
+    frozen,
+    cacheScope,
+    loadAssetBlob,
+  ]);
+
+  const projected = useMemo(() => {
+    if (!media || !interval || !sourceKey || projectSource?.sourceKey !== sourceKey)
+      return undefined;
+    if (projectSource.origin === 'packed') {
+      const bars = projectPackedTimelineWaveform(projectSource.peaks, media, count, interval);
+      return bars
+        ? {
+            origin: 'packed' as const,
+            bars,
+            bucketUs: projectSource.bucketUs,
+            identity: projectSource.identity,
+          }
+        : undefined;
+    }
+    const bars = aggregateTimelineWaveform(
+      projectSource.decoded,
+      projectSource.durationUs,
+      media,
+      count,
+      interval,
+    );
+    return bars
+      ? {
+          origin: 'decoded' as const,
+          bars,
+          bucketUs: projectSource.bucketUs,
+          identity: undefined,
+        }
+      : undefined;
+  }, [media, interval, count, sourceKey, projectSource]);
+  const fineKey = useMemo(() => {
+    if (
+      !clip ||
+      !interval ||
+      (!peaks && !projected) ||
+      !isInView ||
+      !loadAssetBlob ||
+      frozen ||
+      clip.speedCurve ||
+      (bytes !== undefined && bytes > MAX_WITNESSED_FINE_BLOB_BYTES) ||
+      interval.endUs - interval.startUs > 30_000_000 ||
+      (interval.endUs - interval.startUs) * (clip.playbackRate ?? 1) > 30_000_000
+    )
+      return undefined;
+    const bucketUs =
+      projected?.bucketUs ?? (peaks && (getWaveformSourceDurationUs(peaks) ?? 0) / peaks.length);
+    if (
+      !bucketUs ||
+      bucketUs <= ((interval.endUs - interval.startUs) * (clip.playbackRate ?? 1)) / count
+    )
+      return undefined;
+    return JSON.stringify([assetKey, projectId, revision, hash, bytes, clip, interval, count]);
+  }, [
+    assetKey,
+    projectId,
+    revision,
+    hash,
+    bytes,
+    clip,
+    interval,
+    count,
+    peaks,
+    projected,
+    isInView,
+    loadAssetBlob,
+    frozen,
+  ]);
+  const verifiedClock = projected?.identity;
+  const [fine, setFine] = useState<{
+    key: string;
+    bars: readonly (WaveformBucket | undefined)[];
+  }>();
+  useEffect(() => {
+    if (!fineKey || !clip || !interval || !loadAssetBlob) return;
+    let current = true;
+    let release: (() => void) | undefined;
+    const sourceSignal = cacheScope.assetSignal(clip.assetId);
+    const cancel = () => {
+      current = false;
+      release?.();
+    };
+    sourceSignal.addEventListener('abort', cancel, { once: true });
+    try {
+      release = fineWaveformScheduler.acquire(
+        fineKey,
+        assetKey,
+        true,
+        async (signal) => {
+          const blob = await loadTimelineAssetBlob(cacheScope, clip.assetId, loadAssetBlob, signal);
+          if (!blob || signal.aborted || cacheScope.assetKey(clip.assetId) !== assetKey)
+            return undefined;
+          if (hash && !(await waveformBlobMatches(blob, hash, signal, bytes))) return undefined;
+          const { decodeTimelineFineWaveform } = await import('./timeline-fine-waveform.js');
+          if (signal.aborted || cacheScope.assetKey(clip.assetId) !== assetKey) return undefined;
+          return decodeTimelineFineWaveform(blob, clip, interval, count, signal, verifiedClock);
+        },
+        (result) => {
+          if (current && result && cacheScope.assetKey(clip.assetId) === assetKey)
+            setFine({ key: fineKey, bars: result });
+        },
+        () => {},
+      );
+    } catch {
+      /* Queue saturation leaves the coarse waveform visible. */
+    }
+    if (sourceSignal.aborted) cancel();
+    return () => {
+      sourceSignal.removeEventListener('abort', cancel);
+      cancel();
+    };
+  }, [
+    fineKey,
+    clip,
+    interval,
+    count,
+    cacheScope,
+    assetKey,
+    loadAssetBlob,
+    hash,
+    bytes,
+    verifiedClock,
+  ]);
+  const bars = useMemo(() => {
+    if (fineKey && fine?.key === fineKey) return fine.bars;
+    if (frozen) return Array<WaveformBucket>(count).fill({ min: 0, max: 0 });
+    if (projected) return projected.bars;
+    if (peaks === undefined || peaks.length === 0) return undefined;
+    const sourceDurationUs = getWaveformSourceDurationUs(peaks);
+    return aggregateTimelineWaveform(peaks, sourceDurationUs, media, count, interval);
+  }, [count, frozen, media, peaks, interval, fineKey, fine, projected]);
+
+  if (bars === undefined) {
     return (
       <span className="timeline-clip-waveform is-placeholder" aria-hidden="true" ref={hostRef} />
     );
   }
 
-  const count = waveformBarCount(widthPx, pixelsPerSecond);
   return (
-    <span className="timeline-clip-waveform" aria-hidden="true" ref={hostRef}>
-      {Array.from({ length: count }, (_, index) => {
-        const peak = peaks[Math.min(peaks.length - 1, Math.floor((index * peaks.length) / count))]!;
-        const level = Math.max(Math.abs(peak.min), Math.abs(peak.max));
-        const tone = level > 0.78 ? 'is-peak' : level > 0.48 ? '' : 'is-mid';
-        return (
-          <span
-            key={index}
-            className={`timeline-clip-wave-bar ${tone}`.trim()}
-            style={{ height: `${Math.max(1, Math.round(level * 100))}%` }}
-          />
-        );
-      })}
+    <span
+      className="timeline-clip-waveform"
+      aria-hidden="true"
+      ref={hostRef}
+      data-waveform-origin={
+        frozen
+          ? undefined
+          : fineKey && fine?.key === fineKey
+            ? 'fine'
+            : (projected?.origin ?? 'decoded')
+      }
+    >
+      {waveformRenderer === 'canvas' ? (
+        <TimelineWaveformCanvas
+          buckets={bars}
+          clipWidthPx={widthPx}
+          visibleStartPx={startPx}
+          visibleEndPx={endPx}
+          dpr={pixelRatio}
+          sourceIdentity={sourceIdentity ?? `${media?.assetId ?? 'unknown'}:${assetKey}`}
+          muted={muted}
+          compactRibbon={compactRibbon}
+        />
+      ) : (
+        <span
+          className="timeline-clip-waveform-window"
+          style={{
+            gap: `${1 / pixelRatio}px`,
+            left: `${widthPx > 0 ? (startPx / widthPx) * 100 : 0}%`,
+            width: `${widthPx > 0 ? ((endPx - startPx) / widthPx) * 100 : 0}%`,
+          }}
+        >
+          {bars.map((peak, index) => {
+            if (peak === undefined) {
+              return <span key={index} className="timeline-clip-wave-bar" style={{ height: 0 }} />;
+            }
+            const level = Math.max(Math.abs(peak.min), Math.abs(peak.max));
+            return (
+              <span
+                key={index}
+                className="timeline-clip-wave-bar"
+                style={{ height: `${Math.min(100, level * 100)}%`, minHeight: level > 0 ? 1 : 0 }}
+              />
+            );
+          })}
+        </span>
+      )}
     </span>
   );
 }
@@ -153,15 +676,26 @@ export const TimelineElementMedia = memo(function TimelineElementMedia({
   media,
   loadAssetBlob,
   cacheScope,
+  projectWaveform,
+  waveformRenderer,
+  compactRibbon,
+  muted,
+  sourceIdentity,
 }: {
-  readonly kind: TimelineElementKind;
+  readonly kind: TimelineElementPresentationKind;
   readonly widthPx: number;
   readonly pixelsPerSecond: number;
   readonly media?: TimelineElementMediaSource;
-  readonly loadAssetBlob?: (assetId: string) => Promise<Blob | undefined>;
+  readonly loadAssetBlob?: (assetId: string, signal?: AbortSignal) => Promise<Blob | undefined>;
+  readonly projectWaveform?: ProjectWaveformWitness | undefined;
   readonly cacheScope?: TimelineMediaCacheScope;
+  readonly waveformRenderer?: 'canvas' | 'bars' | undefined;
+  readonly compactRibbon?: boolean | undefined;
+  readonly muted?: boolean | undefined;
+  readonly sourceIdentity?: string | undefined;
 }) {
   const mediaRef = useRef<HTMLSpanElement>(null);
+  const showsFilmstrip = kind === 'image' || kind === 'video' || kind === 'overlay';
   const [localCacheScope] = useState(() => new TimelineMediaCacheScope());
   const mediaCacheScope = cacheScope ?? localCacheScope;
   const [isInView, setIsInView] = useState(false);
@@ -183,18 +717,27 @@ export const TimelineElementMedia = memo(function TimelineElementMedia({
       }
     | undefined
   >(undefined);
-  const frameTimesUs = useMemo(
+  const [borderPx, setBorderPx] = useState(1);
+  const [filmstripViewport, setFilmstripViewport] = useState({
+    start: 0,
+    end: Math.min(widthPx, 768),
+  });
+  const filmstripTiles = useMemo(
     () =>
-      media === undefined
+      media === undefined || !showsFilmstrip
         ? []
-        : scheduleFilmstripFrameTimes({
-            sourceInUs: media.sourceInUs,
-            durationUs: media.durationUs,
-            pixelsPerSecond,
-            ...(media.playbackRate === undefined ? {} : { playbackRate: media.playbackRate }),
-            ...(media.reversed === undefined ? {} : { reversed: media.reversed }),
-          }),
-    [media, pixelsPerSecond],
+        : scheduleAspectAwareFilmstripTiles(
+            { ...media, pixelsPerSecond },
+            widthPx,
+            filmstripViewport.start,
+            filmstripViewport.end,
+            borderPx,
+          ),
+    [media, pixelsPerSecond, widthPx, filmstripViewport, borderPx, showsFilmstrip],
+  );
+  const frameTimesUs = useMemo(
+    () => filmstripTiles.map((tile) => tile.sourceTimeUs),
+    [filmstripTiles],
   );
   const assetId = media?.assetId;
   const assetKey = useSyncExternalStore(
@@ -207,20 +750,79 @@ export const TimelineElementMedia = memo(function TimelineElementMedia({
     const host = mediaRef.current;
     if (host === null || assetId === undefined || typeof IntersectionObserver === 'undefined')
       return;
+    // Chromium snaps a 1px border to physical pixels (0.571 CSS px at 175%).
+    // Read it before requesting frames and on display-scale changes.
+    const clip = showsFilmstrip ? host.closest('.timeline-clip') : null;
+    const measureBorder = () => {
+      if (!clip) return;
+      const border = parseFloat(getComputedStyle(clip).borderLeftWidth);
+      if (Number.isFinite(border)) setBorderPx(border);
+    };
+    const resize =
+      clip && typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measureBorder) : undefined;
     const observer = new IntersectionObserver(
-      (entries) => setIsInView(entries.some((entry) => entry.isIntersecting)),
+      (entries) => {
+        const visible = entries.some((entry) => entry.isIntersecting);
+        if (visible && clip) {
+          measureBorder();
+          resize?.observe(clip);
+        } else resize?.disconnect();
+        setIsInView(visible);
+      },
       { rootMargin: '0px' },
     );
     observer.observe(host);
-    return () => observer.disconnect();
-  }, [assetId, kind]);
+    return () => {
+      observer.disconnect();
+      resize?.disconnect();
+    };
+  }, [assetId, kind, showsFilmstrip]);
+
+  useEffect(() => {
+    const node = mediaRef.current;
+    if (!node || !showsFilmstrip || !isInView) return;
+    const measure = () => {
+      const rect = node.getBoundingClientRect();
+      if (rect.width <= 0) return;
+      let left = 0,
+        right = window.innerWidth;
+      for (let parent = node.parentElement; parent; parent = parent.parentElement) {
+        const overflow = getComputedStyle(parent).overflowX;
+        if (
+          overflow === 'hidden' ||
+          overflow === 'clip' ||
+          overflow === 'auto' ||
+          overflow === 'scroll'
+        ) {
+          const box = parent.getBoundingClientRect();
+          left = Math.max(left, box.left);
+          right = Math.min(right, box.right);
+        }
+      }
+      const start = Math.max(0, left - rect.left);
+      const end = Math.min(rect.width, right - rect.left);
+      setFilmstripViewport((previous) =>
+        previous.start === start && previous.end === end ? previous : { start, end },
+      );
+    };
+    measure();
+    window.addEventListener('scroll', measure, true);
+    window.addEventListener('resize', measure);
+    const resize = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(measure);
+    resize?.observe(node);
+    return () => {
+      window.removeEventListener('scroll', measure, true);
+      window.removeEventListener('resize', measure);
+      resize?.disconnect();
+    };
+  }, [showsFilmstrip, isInView, widthPx]);
 
   useEffect(() => {
     if (
       !isInView ||
       assetId === undefined ||
       loadAssetBlob === undefined ||
-      (kind !== 'video' && kind !== 'overlay')
+      frameTimesUs.length === 0
     )
       return;
     let current = true;
@@ -235,7 +837,8 @@ export const TimelineElementMedia = memo(function TimelineElementMedia({
               mediaCacheScope,
               assetId,
               frameTimesUs,
-              (missingTimes, signal) => decodeTimelineFilmstripFrames(blob, missingTimes, signal),
+              (missingTimes, signal) =>
+                decodeTimelineFilmstripFrames(blob, missingTimes, signal, cacheScope?.lifetime),
               controller.signal,
             ),
       )
@@ -247,10 +850,19 @@ export const TimelineElementMedia = memo(function TimelineElementMedia({
       current = false;
       controller.abort();
     };
-  }, [assetId, assetKey, frameTimesUs, isInView, kind, loadAssetBlob, mediaCacheScope]);
+  }, [assetId, assetKey, cacheScope, frameTimesUs, isInView, loadAssetBlob, mediaCacheScope]);
 
+  const frozenAudio =
+    kind === 'audio' && media?.timeRemap === undefined && media?.playbackRate === 0;
   useEffect(() => {
-    if (!isInView || assetId === undefined || loadAssetBlob === undefined || kind !== 'audio')
+    if (
+      !isInView ||
+      assetId === undefined ||
+      loadAssetBlob === undefined ||
+      kind !== 'audio' ||
+      projectWaveform !== undefined ||
+      frozenAudio
+    )
       return;
     let current = true;
     const controller = new AbortController();
@@ -275,45 +887,61 @@ export const TimelineElementMedia = memo(function TimelineElementMedia({
       current = false;
       controller.abort();
     };
-  }, [assetId, assetKey, isInView, kind, loadAssetBlob, mediaCacheScope]);
+  }, [
+    assetId,
+    assetKey,
+    frozenAudio,
+    isInView,
+    kind,
+    loadAssetBlob,
+    mediaCacheScope,
+    projectWaveform,
+  ]);
 
   if (kind === 'audio') {
     return (
       <Waveform
         widthPx={widthPx}
-        pixelsPerSecond={pixelsPerSecond}
+        media={media}
+        frozen={frozenAudio}
         peaks={
+          projectWaveform === undefined &&
           waveformState !== undefined &&
           waveformState.scope === mediaCacheScope &&
           waveformState.assetId === assetId &&
           waveformState.assetKey === assetKey
-            ? media === undefined
-              ? waveformState.peaks
-              : sliceWaveformPeaks(
-                  waveformState.peaks,
-                  getWaveformSourceDurationUs(waveformState.peaks),
-                  media,
-                )
+            ? waveformState.peaks
             : undefined
         }
         hostRef={mediaRef}
+        isInView={isInView}
+        cacheScope={mediaCacheScope}
+        assetKey={assetKey}
+        loadAssetBlob={loadAssetBlob}
+        projectWaveform={projectWaveform}
+        waveformRenderer={waveformRenderer}
+        compactRibbon={compactRibbon}
+        muted={muted}
+        sourceIdentity={sourceIdentity}
       />
     );
   }
-  if (kind === 'overlay' || kind === 'video') {
+  if (showsFilmstrip) {
+    const generationMatches =
+      frameState !== undefined &&
+      frameState.scope === mediaCacheScope &&
+      frameState.assetId === assetId &&
+      frameState.assetKey === assetKey;
     return (
       <Filmstrip
-        widthPx={widthPx}
-        frameTimesUs={frameTimesUs}
-        frames={
-          frameState !== undefined &&
-          frameState.scope === mediaCacheScope &&
-          frameState.assetId === assetId &&
-          frameState.assetKey === assetKey
-            ? frameState.frames
-            : undefined
-        }
+        tiles={filmstripTiles}
+        frames={generationMatches ? frameState.frames : undefined}
         hostRef={mediaRef}
+        mediaBand={kind === 'image' ? 'still-image' : 'motion-filmstrip'}
+        sourceStatus={
+          loadAssetBlob === undefined ? 'offline' : generationMatches ? 'ready' : 'pending'
+        }
+        generationMatches={generationMatches}
       />
     );
   }

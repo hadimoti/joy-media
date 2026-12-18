@@ -35,9 +35,9 @@ describe('Missing clip on the timeline (T-R03)', () => {
   });
 
   it('keeps the accent focus ring when the missing clip has keyboard focus', () => {
-    expect(declarationsOf('.timeline-clip.is-missing:focus-visible')).toContain(
-      'outline: 2px solid var(--joy-accent);',
-    );
+    expect(
+      declarationsOf('.timeline-clip.is-missing:focus-visible:not([data-joy-pointer-focus])'),
+    ).toContain('outline: 2px solid var(--joy-accent);');
   });
 });
 

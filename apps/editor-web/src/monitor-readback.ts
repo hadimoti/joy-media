@@ -1,13 +1,15 @@
 import type { ScopePixels } from './ColorPanel.js';
 import type { PixelWindow, UngradedPixelReader, WindowPixels } from './color-eyedropper.js';
 
-let reader: (() => ScopePixels | undefined) | undefined;
+export type MonitorPixelReader = () => ScopePixels | undefined | Promise<ScopePixels | undefined>;
 
-export function setMonitorPixelReader(next: (() => ScopePixels | undefined) | undefined): void {
+let reader: MonitorPixelReader | undefined;
+
+export function setMonitorPixelReader(next: MonitorPixelReader | undefined): void {
   reader = next;
 }
 
-export function readMonitorPixels(): ScopePixels | undefined {
+export function readMonitorPixels(): ReturnType<MonitorPixelReader> {
   return reader?.();
 }
 
@@ -30,7 +32,7 @@ export function readUngradedMonitorPixels(
   maxWidth: number,
   maxHeight: number,
   region?: PixelWindow,
-): WindowPixels | undefined {
+): WindowPixels | undefined | Promise<WindowPixels | undefined> {
   return region === undefined
     ? ungradedReader?.(maxWidth, maxHeight)
     : ungradedReader?.(maxWidth, maxHeight, region);

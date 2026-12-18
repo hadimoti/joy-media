@@ -1,34 +1,19 @@
 import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
-import type { ExportPresetId } from '@joy-media/project-schema';
+import { createPortal } from 'react-dom';
 import type { PopupControl } from '../popup-manager.js';
-import { POPUP_IDS } from '../popup-ids.js';
-import { canvasFormatReadout, canvasShapeLabel } from '../canvas-format.js';
-import { CANVAS_FORMAT_POPOVER_ID } from '../CanvasFormatMenu.js';
-import {
-  previewDimensions,
-  previewQualityLabel,
-  type FixedPreviewQuality,
-  type PreviewQuality,
-} from '../preview-quality.js';
-import {
-  AspectRatioIcon,
-  CloseIcon,
-  FullscreenIcon,
-  PauseIcon,
-  PlayIcon,
-  SkipBackIcon,
-  SkipForwardIcon,
-  ZoomInIcon,
-} from '../icons.js';
+import { previewQualityLabel, type PreviewQuality } from '../preview-quality.js';
+import { CropIcon, CloseIcon, FullscreenIcon, MonitorIcon, ZoomInIcon } from '../icons.js';
 import type { MonitorPerformanceStats } from './monitor-performance.js';
 import { MonitorViewMenu } from './MonitorViewMenu.js';
 import { MonitorTimeControls } from './MonitorTimeControls.js';
 import { MONITOR_FULLSCREEN_EVENT } from './monitor-transport-model.js';
 import type { MonitorViewOptions } from './monitor-view-options.js';
 import { MONITOR_ZOOM_PRESETS, formatZoomPercent, parseZoomPercent } from './monitor-view-state.js';
+import './monitor-chrome.css';
 
 /** Props are the monitor's own state and setters, passed through unchanged. */
 export interface MonitorTransportProps {
+  readonly zoomHeader?: HTMLElement | null;
   readonly zoomDrawer: PopupControl;
   /** True while the view follows the panel size. */
   readonly zoomFit: boolean;
@@ -39,34 +24,22 @@ export interface MonitorTransportProps {
   readonly zoomLabel: string;
   readonly fullscreen: boolean;
   readonly toggleFullscreen: () => void;
-  readonly playing: boolean;
-  readonly playheadUs: number;
-  readonly durationUs: number;
-  readonly hasTimelineContent: boolean;
-  readonly seek: (timeUs: number) => void;
-  readonly togglePlayback: () => void;
-  readonly proxyPlayback?: boolean;
-  readonly onProxyPlaybackChange?: (enabled: boolean) => void;
   readonly previewQuality: PreviewQuality;
-  readonly activePreviewQuality: FixedPreviewQuality;
   readonly setPreviewQuality: Dispatch<SetStateAction<PreviewQuality>>;
   readonly performanceStats: MonitorPerformanceStats;
-  /** The Format popup, owned by the App header, which also renders the popover. */
-  readonly formatMenu: PopupControl;
-  readonly width: number;
-  readonly height: number;
-  /** Export preset in effect for this canvas, for the read-out. */
-  readonly canvasPresetId: ExportPresetId;
   /** The Monitor View options (safe areas, guides, background, preview overlay). */
   readonly viewOptions: MonitorViewOptions;
   readonly onViewOptionsChange: (next: MonitorViewOptions) => void;
   readonly cropMode?: boolean;
   readonly cropAvailable?: boolean;
   readonly onCropToggle?: () => void;
+  readonly pointMode?: boolean;
+  readonly onPointToggle?: () => void;
 }
 
-/** The bar under the monitor: zoom drawer, play controls, preview quality and format. */
+/** Monitor-only tools; shared playback and editable timecode live in Timeline. */
 export function MonitorTransport({
+  zoomHeader,
   zoomDrawer,
   zoomFit,
   zoom,
@@ -75,30 +48,17 @@ export function MonitorTransport({
   zoomLabel,
   fullscreen,
   toggleFullscreen,
-  playing,
-  playheadUs,
-  durationUs,
-  hasTimelineContent,
-  seek,
-  togglePlayback,
-  proxyPlayback = false,
-  onProxyPlaybackChange = () => undefined,
   previewQuality,
-  activePreviewQuality,
   setPreviewQuality,
   performanceStats,
-  formatMenu,
-  width,
-  height,
-  canvasPresetId,
   viewOptions,
   onViewOptionsChange,
   cropMode = false,
   cropAvailable = false,
   onCropToggle = () => undefined,
+  pointMode = false,
+  onPointToggle,
 }: MonitorTransportProps) {
-  const formatReadout = canvasFormatReadout({ width, height }, canvasPresetId);
-  const formatShape = canvasShapeLabel(width, height);
   const zoomText = formatZoomPercent(zoom);
   const [typedZoom, setTypedZoom] = useState(zoomText);
   useEffect(() => setTypedZoom(zoomText), [zoomText]);
@@ -119,10 +79,117 @@ export function MonitorTransport({
     window.addEventListener(MONITOR_FULLSCREEN_EVENT, onRequest);
     return () => window.removeEventListener(MONITOR_FULLSCREEN_EVENT, onRequest);
   }, []);
+  const scaleButton = (
+    <button
+      type="button"
+      className="monitor-transport-btn"
+      data-testid="monitor-scale-trigger"
+      title={`Preview scale ${zoomLabel}: Ctrl+plus and Ctrl+minus zoom, Ctrl+0 fits`}
+      aria-label={`Preview scale (${zoomLabel})`}
+      aria-expanded={zoomDrawer.open}
+      aria-controls="monitor-zoom-drawer"
+      aria-pressed={zoomDrawer.open}
+      data-guide={zoomDrawer.open ? undefined : 'Scale'}
+      onClick={(event) => zoomDrawer.toggle(event.currentTarget)}
+    >
+      <ZoomInIcon />
+    </button>
+  );
+  const transportEnd = (
+    <div className="monitor-transport-end">
+      <label className="monitor-preview-control" title="Preview quality">
+        <MonitorIcon />
+        <select
+          aria-label="Preview quality"
+          title="Preview quality"
+          value={previewQuality}
+          onChange={(event) => setPreviewQuality(event.target.value as PreviewQuality)}
+        >
+          {(['auto', 'full', 'half', 'quarter'] as const).map((quality) => {
+            return (
+              <option
+                key={quality}
+                value={quality}
+                title={
+                  quality === 'quarter'
+                    ? 'Quarter uses fewer pixels for speed, so the picture looks softer.'
+                    : undefined
+                }
+              >
+                {previewQualityLabel(quality)}
+              </option>
+            );
+          })}
+        </select>
+      </label>
+      <button
+        type="button"
+        className="monitor-transport-btn monitor-crop-toggle"
+        aria-label="Crop"
+        aria-pressed={cropMode}
+        disabled={!cropAvailable && !cropMode}
+        title={cropMode ? 'Leave crop mode (Esc)' : 'Crop the selected picture'}
+        onClick={onCropToggle}
+      >
+        <CropIcon />
+      </button>
+      {onPointToggle !== undefined && (
+        <button
+          type="button"
+          className="monitor-transport-btn monitor-point-toggle"
+          data-testid="monitor-point-toggle"
+          aria-label="Point region to Joy Code"
+          aria-pressed={pointMode}
+          title={
+            pointMode
+              ? 'Cancel Point-to-Agent selection (Esc)'
+              : 'Point a Program Monitor region to Joy Code'
+          }
+          onClick={onPointToggle}
+        >
+          <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <rect
+              x="2.2"
+              y="2.2"
+              width="11.6"
+              height="11.6"
+              rx="2"
+              stroke="currentColor"
+              strokeWidth="1.35"
+              strokeDasharray="2.5 2"
+            />
+            <path
+              d="M8 5.2V10.8M5.2 8H10.8"
+              stroke="currentColor"
+              strokeWidth="1.35"
+              strokeLinecap="round"
+            />
+          </svg>
+        </button>
+      )}
+      <MonitorViewMenu
+        options={viewOptions}
+        onChange={onViewOptionsChange}
+        previewQuality={previewQuality}
+        onPreviewQualityChange={setPreviewQuality}
+      />
+      {viewOptions.showPerformanceStats && (
+        <span
+          className="monitor-performance-readout"
+          aria-label={`Preview performance: ${performanceStats.fps} frames per second; ${performanceStats.droppedFrames} dropped frames`}
+          title="Rendered frame rate and dropped frames during playback"
+        >
+          {performanceStats.fps} FPS · {performanceStats.droppedFrames} dropped
+        </span>
+      )}
+      {scaleButton}
+    </div>
+  );
   return (
-    <div className="monitor-transport" ref={zoomDrawer.rootRef}>
+    <>
       {zoomDrawer.open && (
         <div
+          ref={zoomDrawer.rootRef}
           className="monitor-zoom-drawer"
           id="monitor-zoom-drawer"
           role="dialog"
@@ -206,125 +273,10 @@ export function MonitorTransport({
           </div>
         </div>
       )}
-      <div className="monitor-transport-controls">
-        <button
-          type="button"
-          className="monitor-transport-btn"
-          aria-label="Seek back 1s"
-          title="Seek back 1s (←)"
-          onClick={() => seek(Math.max(0, playheadUs - 1_000_000))}
-        >
-          <SkipBackIcon />
-        </button>
-        <button
-          type="button"
-          className="monitor-transport-btn"
-          aria-label={playing ? 'Pause' : 'Play'}
-          title={playing ? 'Pause (Space)' : 'Play (Space)'}
-          onClick={togglePlayback}
-          disabled={!hasTimelineContent}
-        >
-          {playing ? <PauseIcon /> : <PlayIcon />}
-        </button>
-        <button
-          type="button"
-          className="monitor-transport-btn"
-          aria-label="Seek forward 1s"
-          title="Seek forward 1s (→)"
-          onClick={() => seek(Math.min(durationUs, playheadUs + 1_000_000))}
-        >
-          <SkipForwardIcon />
-        </button>
+      <div className="monitor-transport">
         <MonitorTimeControls />
+        {zoomHeader ? createPortal(transportEnd, zoomHeader) : transportEnd}
       </div>
-      <div className="monitor-transport-end">
-        <label className="monitor-proxy-toggle">
-          <input
-            type="checkbox"
-            aria-label="Use proxy playback"
-            checked={proxyPlayback}
-            onChange={(event) => onProxyPlaybackChange(event.target.checked)}
-          />
-          <span>Proxy</span>
-        </label>
-        <label className="monitor-preview-control">
-          <span>Preview quality</span>
-          <select
-            aria-label="Preview quality"
-            value={previewQuality}
-            onChange={(event) => setPreviewQuality(event.target.value as PreviewQuality)}
-          >
-            {(['auto', 'full', 'half', 'quarter'] as const).map((quality) => {
-              const resolvedQuality = quality === 'auto' ? activePreviewQuality : quality;
-              const dimensions = previewDimensions(width, height, resolvedQuality);
-              return (
-                <option
-                  key={quality}
-                  value={quality}
-                  title={
-                    quality === 'quarter'
-                      ? 'Quarter uses fewer pixels for speed, so the picture looks softer.'
-                      : undefined
-                  }
-                >
-                  {previewQualityLabel(quality)} ({dimensions.width} × {dimensions.height})
-                </option>
-              );
-            })}
-          </select>
-        </label>
-        <button
-          type="button"
-          className="monitor-transport-btn monitor-crop-toggle"
-          aria-pressed={cropMode}
-          disabled={!cropAvailable && !cropMode}
-          title={cropMode ? 'Leave crop mode (Esc)' : 'Crop the selected picture'}
-          onClick={onCropToggle}
-        >
-          Crop
-        </button>
-        <MonitorViewMenu options={viewOptions} onChange={onViewOptionsChange} />
-        {viewOptions.showPerformanceStats && (
-          <span
-            className="monitor-performance-readout"
-            aria-label={`Preview performance: ${performanceStats.fps} frames per second; ${performanceStats.droppedFrames} dropped frames`}
-            title="Rendered frame rate and dropped frames during playback"
-          >
-            {performanceStats.fps} FPS · {performanceStats.droppedFrames} dropped
-          </span>
-        )}
-        <button
-          type="button"
-          className="monitor-transport-btn"
-          title={`Preview scale ${zoomLabel}: Ctrl+plus and Ctrl+minus zoom, Ctrl+0 fits`}
-          aria-label={`Preview scale (${zoomLabel})`}
-          aria-expanded={zoomDrawer.open}
-          aria-controls="monitor-zoom-drawer"
-          aria-pressed={zoomDrawer.open}
-          data-guide="Scale"
-          onClick={(event) => zoomDrawer.toggle(event.currentTarget)}
-        >
-          <ZoomInIcon />
-        </button>
-        <button
-          type="button"
-          className="monitor-transport-btn monitor-format-readout"
-          aria-label={`Canvas format: ${formatReadout}`}
-          title={`Canvas format: ${formatReadout}. Click to change.`}
-          aria-haspopup="dialog"
-          aria-expanded={formatMenu.open}
-          aria-controls={CANVAS_FORMAT_POPOVER_ID}
-          aria-pressed={formatMenu.open}
-          data-guide="Format"
-          data-popup-trigger={POPUP_IDS.canvasFormat}
-          onClick={(event) => formatMenu.toggle(event.currentTarget)}
-        >
-          <AspectRatioIcon />
-          <span className="monitor-format-readout-shape" aria-hidden="true">
-            {formatShape}
-          </span>
-        </button>
-      </div>
-    </div>
+    </>
   );
 }

@@ -38,6 +38,14 @@ describe('operation discovery and terminal Studio', () => {
       prepare: expect.stringContaining('edit prepare timeline.setTrackLabelColor'),
     });
 
+    for (const id of ['timeline.setSpeedCurve', 'timeline.rateStretchClip']) {
+      expect(descriptor.nativeOnlyCli.find((entry) => entry.id === id)?.preparedCli).toMatchObject({
+        terminalStudio: 'not-listed',
+        prepare: expect.stringContaining(`edit prepare ${id} --clip <id> --track <id>`),
+      });
+      expect(descriptor.operations.some((entry) => entry.id === id)).toBe(false);
+    }
+
     expect(handleCapabilityCommand(['show', 'timeline.setTrackLabelColor'], flags)).toBe(0);
     const capability = JSON.parse(String(write.mock.calls[0]?.[0]));
     expect(capability.entry).toEqual(color);

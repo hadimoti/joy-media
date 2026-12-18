@@ -1,7 +1,27 @@
 import { useEffect, useRef, useState } from 'react';
 // Shared dialog chrome must be available before Joy Code settings is loaded.
 import './JoyAgentSettingsDialog.css';
-import { CheckIcon, CloseIcon, InfoIcon, RefreshIcon, WarningIcon } from './icons.js';
+import { useModalKeys } from './AppDialogs.js';
+import {
+  BoltIcon,
+  BrowseIcon,
+  CheckIcon,
+  CloseIcon,
+  CloudSearchIcon,
+  ExternalOpenIcon,
+  FilmIcon,
+  FolderIcon,
+  FolderPlusIcon,
+  ImageIcon,
+  InfoIcon,
+  PlusIcon,
+  RefreshIcon,
+  SpeakerOnIcon,
+  StorageFolderIcon,
+  TrashIcon,
+  UndoIcon,
+  WarningIcon,
+} from './icons.js';
 import {
   isDesktopHost,
   hasDesktopStockBridge,
@@ -60,6 +80,9 @@ export function AssetLibrarySettingsDialog({
   focusSection = 'folders',
   onStockKeysChanged,
 }: AssetLibrarySettingsDialogProps) {
+  const dialogRef = useRef<HTMLElement>(null);
+  const closeRef = useRef<HTMLButtonElement>(null);
+  useModalKeys({ active: open, dialogRef, initialFocusRef: closeRef, onCancel: onClose });
   const [settings, setSettings] = useState<DesktopAssetLibrarySettings | undefined>(undefined);
   const [customPath, setCustomPath] = useState('');
   const [loading, setLoading] = useState(false);
@@ -350,21 +373,33 @@ export function AssetLibrarySettingsDialog({
     }
   };
 
+  const additionalDirectories = settings?.additionalDirectories ?? [];
+  const pathModified = customPath.trim() !== '' && customPath !== settings?.directory;
+
   return (
     <div className="agent-settings-backdrop" role="presentation" onMouseDown={onClose}>
       <section
+        ref={dialogRef}
         className="agent-settings-dialog joy-agent-settings-dialog asset-library-storage-dialog"
         role="dialog"
         aria-modal="true"
         aria-labelledby="asset-library-settings-title"
         onMouseDown={(event) => event.stopPropagation()}
       >
-        <header className="agent-settings-header">
-          <div>
-            <span className="agent-settings-kicker">Application Settings</span>
-            <h2 id="asset-library-settings-title">Asset Library Storage</h2>
+        <header className="agent-settings-header asset-library-storage-header">
+          <div className="asset-library-storage-title-wrap">
+            <span className="asset-library-storage-title-badge" aria-hidden="true">
+              <StorageFolderIcon />
+            </span>
+            <div className="asset-library-storage-title-copy">
+              <h2 id="asset-library-settings-title">Asset Library Storage</h2>
+              <p className="asset-library-storage-subtitle">
+                Choose the folder where JOY Media keeps your imported media.
+              </p>
+            </div>
           </div>
           <button
+            ref={closeRef}
             type="button"
             className="agent-settings-close"
             onClick={onClose}
@@ -376,12 +411,11 @@ export function AssetLibrarySettingsDialog({
         </header>
 
         <div className="agent-settings-body">
-          <p className="agent-settings-hint asset-library-storage-hint">
-            Choose the folder where JOY Media keeps your imported media.
-          </p>
-
           {!isDesktopHost() ? (
             <div className="agent-settings-notice is-info">
+              <span className="agent-settings-notice-icon" aria-hidden="true">
+                <InfoIcon />
+              </span>
               <span>
                 Local asset storage configuration is available when running inside the JOY Media
                 Desktop application.
@@ -389,15 +423,42 @@ export function AssetLibrarySettingsDialog({
             </div>
           ) : (
             <>
-              <section className="agent-settings-section">
-                <div className="agent-settings-section-heading">
-                  <div>
-                    <span className="agent-settings-kicker">Storage Location</span>
+              <section className="agent-settings-section asset-library-storage-card">
+                <div className="agent-settings-section-heading asset-library-storage-card-head">
+                  <div className="asset-library-storage-section-title">
+                    <span className="asset-library-storage-section-icon" aria-hidden="true">
+                      <FolderIcon />
+                    </span>
                     <h3>Local Assets Folder</h3>
+                    {settings?.isDefault && (
+                      <span className="agent-settings-session-chip asset-library-storage-default-chip">
+                        Default Path
+                      </span>
+                    )}
                   </div>
-                  {settings?.isDefault && (
-                    <span className="agent-settings-session-chip">Default Path</span>
-                  )}
+                  <div className="asset-library-storage-head-actions">
+                    <button
+                      type="button"
+                      className="button-secondary asset-library-storage-icon-btn"
+                      onClick={() => void handleResetDefault()}
+                      disabled={saving || loading || settings?.isDefault}
+                      aria-label="Reset to Default"
+                      title="Reset to Default"
+                    >
+                      <UndoIcon />
+                      <span className="sr-only">Reset to Default</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="button-secondary asset-library-storage-icon-btn"
+                      onClick={() => void loadSettings()}
+                      disabled={saving || loading}
+                      aria-label="Refresh folder status"
+                      title="Refresh folder status"
+                    >
+                      <RefreshIcon />
+                    </button>
+                  </div>
                 </div>
 
                 <div className="asset-library-storage-path-row">
@@ -405,17 +466,37 @@ export function AssetLibrarySettingsDialog({
                     type="text"
                     value={customPath}
                     onChange={(e) => setCustomPath(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && pathModified && !saving && !loading) {
+                        e.preventDefault();
+                        void handleApplyCustomPath();
+                      }
+                    }}
                     placeholder="/path/to/asset/library"
+                    aria-label="Local assets folder path"
                     className="asset-library-storage-path-input"
                   />
                   <button
                     type="button"
-                    className="button-secondary asset-library-storage-open-btn"
+                    className={`button-secondary asset-library-storage-icon-btn asset-library-storage-apply-btn${pathModified ? ' is-ready' : ''}`}
+                    onClick={() => void handleApplyCustomPath()}
+                    disabled={saving || loading || customPath === settings?.directory}
+                    aria-label="Apply Path"
+                    title="Apply Path"
+                  >
+                    <CheckIcon />
+                    <span className="sr-only">Apply Path</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="button-secondary asset-library-storage-icon-btn asset-library-storage-open-btn"
                     onClick={() => void handleOpenFolder()}
                     disabled={saving || loading || !settings?.exists}
-                    title="Open the asset library folder"
+                    aria-label="Open folder"
+                    title="Open folder"
                   >
-                    Open folder
+                    <ExternalOpenIcon />
+                    <span className="sr-only">Open folder</span>
                   </button>
                   <button
                     type="button"
@@ -423,68 +504,72 @@ export function AssetLibrarySettingsDialog({
                     ref={pickerButtonRef}
                     onClick={() => void handleSelectFolder()}
                     disabled={saving || loading}
+                    title="Browse for a different asset library folder"
                   >
-                    Change Folder…
+                    <FolderIcon />
+                    <span>Change Folder…</span>
                   </button>
                 </div>
 
-                <section aria-label="Additional library folders">
-                  <h3>Additional library folders</h3>
-                  <p>
-                    Search these folders alongside the primary library. Removing a folder does not
-                    delete its files.
-                  </p>
-                  <ul>
-                    {(settings?.additionalDirectories ?? []).map((directory) => (
-                      <li key={directory}>
-                        <span>{directory}</span>{' '}
-                        <button
-                          type="button"
-                          aria-label={`Remove library folder ${directory}`}
-                          disabled={saving || loading}
-                          onClick={() => void handleRemoveLibrary(directory)}
-                        >
-                          Remove
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
-                  <button
-                    type="button"
-                    disabled={saving || loading}
-                    onClick={() => void handleAddLibrary()}
-                  >
-                    Add library folder…
-                  </button>
+                <section
+                  className="asset-library-storage-extra"
+                  aria-label="Additional library folders"
+                >
+                  <div className="asset-library-storage-extra-head">
+                    <div className="asset-library-storage-extra-title">
+                      <span className="asset-library-storage-extra-icon" aria-hidden="true">
+                        <FolderPlusIcon />
+                      </span>
+                      <h4>Additional folders</h4>
+                      {additionalDirectories.length > 0 && (
+                        <span className="asset-library-storage-count-pill">
+                          {additionalDirectories.length}
+                        </span>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      className="button-secondary asset-library-storage-add-btn"
+                      disabled={saving || loading}
+                      onClick={() => void handleAddLibrary()}
+                      title="Search another folder alongside the primary library"
+                    >
+                      <PlusIcon />
+                      <span>Add folder</span>
+                    </button>
+                  </div>
+                  {additionalDirectories.length > 0 ? (
+                    <ul className="asset-library-storage-extra-list">
+                      {additionalDirectories.map((directory) => (
+                        <li key={directory} className="asset-library-storage-extra-item">
+                          <span
+                            className="asset-library-storage-extra-item-icon"
+                            aria-hidden="true"
+                          >
+                            <FolderIcon />
+                          </span>
+                          <span className="asset-library-storage-extra-path" title={directory}>
+                            {directory}
+                          </span>
+                          <button
+                            type="button"
+                            className="asset-library-storage-remove-btn"
+                            aria-label={`Remove library folder ${directory}`}
+                            title="Remove folder (keeps files on disk)"
+                            disabled={saving || loading}
+                            onClick={() => void handleRemoveLibrary(directory)}
+                          >
+                            <TrashIcon />
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p className="asset-library-storage-extra-empty">
+                      No additional folders linked.
+                    </p>
+                  )}
                 </section>
-
-                <div className="asset-library-storage-actions">
-                  <button
-                    type="button"
-                    className="button-secondary"
-                    onClick={() => void handleApplyCustomPath()}
-                    disabled={saving || loading || customPath === settings?.directory}
-                  >
-                    Apply Path
-                  </button>
-                  <button
-                    type="button"
-                    className="button-secondary"
-                    onClick={() => void handleResetDefault()}
-                    disabled={saving || loading || settings?.isDefault}
-                  >
-                    Reset to Default
-                  </button>
-                  <button
-                    type="button"
-                    className="button-secondary"
-                    onClick={() => void loadSettings()}
-                    disabled={saving || loading}
-                    title="Refresh folder status"
-                  >
-                    <RefreshIcon />
-                  </button>
-                </div>
               </section>
 
               {notice && (
@@ -506,35 +591,50 @@ export function AssetLibrarySettingsDialog({
                 </div>
               )}
 
-              <section className="agent-settings-section asset-library-storage-inspection">
-                <div className="agent-settings-section-heading">
-                  <div>
-                    <span className="agent-settings-kicker">Current Status</span>
+              <section className="agent-settings-section asset-library-storage-card asset-library-storage-inspection">
+                <div className="agent-settings-section-heading asset-library-storage-card-head">
+                  <div className="asset-library-storage-section-title">
+                    <span className="asset-library-storage-section-icon" aria-hidden="true">
+                      <BrowseIcon />
+                    </span>
                     <h3>Library Inspection</h3>
                   </div>
                   {settings?.exists && settings?.hasCatalog ? (
                     <span className="asset-library-storage-chip is-ready">
-                      ● Connected &amp; Ready
+                      <CheckIcon />
+                      <span>Connected &amp; Ready</span>
                     </span>
                   ) : (
-                    <span className="asset-library-storage-chip is-incomplete">● Incomplete</span>
+                    <span className="asset-library-storage-chip is-incomplete">
+                      <WarningIcon />
+                      <span>Incomplete</span>
+                    </span>
                   )}
                 </div>
 
                 <div className="asset-library-storage-count-grid">
                   <div className="asset-library-storage-count-card">
+                    <span className="asset-library-storage-count-icon" aria-hidden="true">
+                      <FilmIcon />
+                    </span>
                     <div className="asset-library-storage-count-value">
                       {settings?.counts.video ?? 0}
                     </div>
                     <div className="asset-library-storage-count-label">Video</div>
                   </div>
                   <div className="asset-library-storage-count-card">
+                    <span className="asset-library-storage-count-icon" aria-hidden="true">
+                      <ImageIcon />
+                    </span>
                     <div className="asset-library-storage-count-value">
                       {settings?.counts.image ?? 0}
                     </div>
                     <div className="asset-library-storage-count-label">Images</div>
                   </div>
                   <div className="asset-library-storage-count-card">
+                    <span className="asset-library-storage-count-icon" aria-hidden="true">
+                      <SpeakerOnIcon />
+                    </span>
                     <div className="asset-library-storage-count-value">
                       {settings?.counts.audio ?? 0}
                     </div>
@@ -542,6 +642,9 @@ export function AssetLibrarySettingsDialog({
                   </div>
                   {(settings?.counts.other ?? 0) > 0 && (
                     <div className="asset-library-storage-count-card">
+                      <span className="asset-library-storage-count-icon" aria-hidden="true">
+                        <FolderIcon />
+                      </span>
                       <div className="asset-library-storage-count-value">
                         {settings?.counts.other ?? 0}
                       </div>
@@ -549,6 +652,9 @@ export function AssetLibrarySettingsDialog({
                     </div>
                   )}
                   <div className="asset-library-storage-count-card is-total">
+                    <span className="asset-library-storage-count-icon" aria-hidden="true">
+                      <BrowseIcon />
+                    </span>
                     <div className="asset-library-storage-count-value">
                       {settings?.counts.total ?? 0}
                     </div>
@@ -557,46 +663,61 @@ export function AssetLibrarySettingsDialog({
                 </div>
 
                 {isIntermittentAssetLibraryDrive(settings?.driveType) && (
-                  <p className="asset-library-storage-drive-notice" role="note">
-                    {INTERMITTENT_DRIVE_WARNING}
+                  <p className="asset-library-storage-callout is-accent" role="note">
+                    <span className="asset-library-storage-callout-icon" aria-hidden="true">
+                      <InfoIcon />
+                    </span>
+                    <span>{INTERMITTENT_DRIVE_WARNING}</span>
                   </p>
                 )}
 
                 {!settings?.exists && (
-                  <p className="asset-library-storage-warning">
-                    Directory not found on this system. Please check your path or connect the
-                    external drive.
+                  <p className="asset-library-storage-callout is-danger">
+                    <span className="asset-library-storage-callout-icon" aria-hidden="true">
+                      <WarningIcon />
+                    </span>
+                    <span>
+                      Directory not found on this system. Check your path or reconnect the drive.
+                    </span>
                   </p>
                 )}
                 {settings?.exists && !settings?.hasCatalog && (
-                  <p className="asset-library-storage-warning is-warning">
-                    Directory exists, but no catalog.json was found. Make sure catalog.json is
-                    present.
+                  <p className="asset-library-storage-callout is-accent">
+                    <span className="asset-library-storage-callout-icon" aria-hidden="true">
+                      <WarningIcon />
+                    </span>
+                    <span>
+                      Directory exists, but no catalog.json was found. Make sure catalog.json is
+                      present.
+                    </span>
                   </p>
                 )}
                 {settings?.isDefault && !settings.hasCatalog && (
-                  <p className="asset-library-storage-warning is-warning" role="note">
-                    If you upgraded and your previous Asset Library is missing, use Change Folder…
-                    to reconnect its existing folder. Changing this setting only points JOY Media to
-                    that folder; files are not moved or deleted.
+                  <p className="asset-library-storage-callout is-accent" role="note">
+                    <span className="asset-library-storage-callout-icon" aria-hidden="true">
+                      <InfoIcon />
+                    </span>
+                    <span>
+                      If you upgraded and your previous Asset Library is missing, use Change Folder…
+                      to reconnect it (files are not moved or deleted).
+                    </span>
                   </p>
                 )}
               </section>
 
               <section
                 ref={stockSectionRef}
-                className="agent-settings-section asset-library-stock-section"
+                className="agent-settings-section asset-library-storage-card asset-library-stock-section"
                 aria-label="Cloud Stock API Keys"
               >
-                <div className="agent-settings-section-heading">
-                  <div>
-                    <span className="agent-settings-kicker">Cloud Integrations</span>
+                <div className="agent-settings-section-heading asset-library-storage-card-head">
+                  <div className="asset-library-storage-section-title">
+                    <span className="asset-library-storage-section-icon" aria-hidden="true">
+                      <CloudSearchIcon />
+                    </span>
                     <h3>Cloud Stock API Keys</h3>
                   </div>
                 </div>
-                <p className="agent-settings-hint">
-                  Optional free API keys for searching and importing stock photos &amp; videos.
-                </p>
                 <div className="asset-library-stock-list">
                   {stockProviders.map((provider) => {
                     const busy = stockBusy[provider.id] === true;
@@ -626,7 +747,8 @@ export function AssetLibrarySettingsDialog({
                                   : 'asset-library-stock-status-chip'
                               }
                             >
-                              {statusLabel}
+                              {provider.configured && <CheckIcon />}
+                              <span>{statusLabel}</span>
                             </span>
                           </div>
                         </div>
@@ -654,31 +776,40 @@ export function AssetLibrarySettingsDialog({
                           />
                           <button
                             type="button"
-                            className="button-secondary button-sm"
+                            className="button-secondary asset-library-storage-icon-btn"
                             onClick={() => void handleSaveStockKey(provider.id)}
                             disabled={busy || !stockBridgeReady || draft.trim().length === 0}
+                            aria-label={`Save ${provider.label} key`}
+                            title="Save key"
                           >
-                            Save
+                            <CheckIcon />
+                            <span className="sr-only">Save</span>
                           </button>
                           <button
                             type="button"
-                            className="button-secondary button-sm"
+                            className="button-secondary asset-library-storage-icon-btn"
                             onClick={() => void handleTestStockKey(provider.id)}
                             disabled={
                               busy ||
                               !stockBridgeReady ||
                               (!provider.configured && draft.trim().length === 0)
                             }
+                            aria-label={`Test ${provider.label} connection`}
+                            title="Test connection"
                           >
-                            Test
+                            <BoltIcon />
+                            <span className="sr-only">Test</span>
                           </button>
                           <button
                             type="button"
-                            className="button-secondary button-sm"
+                            className="button-secondary asset-library-storage-icon-btn"
                             onClick={() => void handleClearStockKey(provider.id)}
                             disabled={busy || !stockBridgeReady || provider.source !== 'stored'}
+                            aria-label={`Clear ${provider.label} stored key`}
+                            title="Clear stored key"
                           >
-                            Clear
+                            <TrashIcon />
+                            <span className="sr-only">Clear</span>
                           </button>
                         </div>
                         {rowMsg !== undefined && (
@@ -695,9 +826,14 @@ export function AssetLibrarySettingsDialog({
           )}
         </div>
 
-        <footer className="agent-settings-footer">
-          <button type="button" className="button-primary" onClick={onClose}>
-            Done
+        <footer className="agent-settings-footer asset-library-storage-footer">
+          <button
+            type="button"
+            className="button-primary asset-library-storage-done-btn"
+            onClick={onClose}
+          >
+            <CheckIcon />
+            <span>Done</span>
           </button>
         </footer>
       </section>

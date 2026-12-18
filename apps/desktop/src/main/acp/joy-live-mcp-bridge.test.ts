@@ -1,0 +1,425 @@
+import { EventEmitter } from 'node:events';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  createDesktopSkillCoordinator,
+  DesktopSkillSessionError,
+  type DesktopBrowserWindowLike,
+} from '../agent-skill-session.js';
+import { computeGenerationApprovalDigest } from '../providers/generation/durable-job-queue.js';
+import type { GenerationCreditQuote } from '../providers/generation/adapter-contract.js';
+import {
+  evaluatePaQSpendGate,
+  isDestructiveTimelineEdit,
+  startJoyLiveMcpBridge,
+  type JoyLiveMcpBridge,
+  type LiveEditorRpcAdapter,
+} from './joy-live-mcp-bridge.js';
+
+function createMockWindow() {
+  const win = new EventEmitter() as EventEmitter & {
+    webContents: EventEmitter;
+    destroyed: boolean;
+    isDestroyed: () => boolean;
+  };
+  win.webContents = new EventEmitter();
+  win.destroyed = false;
+  win.isDestroyed = () => win.destroyed;
+  return win as DesktopBrowserWindowLike & typeof win;
+}
+
+async function rpcCall(
+  bridge: JoyLiveMcpBridge,
+  body: Record<string, unknown>,
+  tokenOverride?: string,
+): Promise<{ status: number; json: Record<string, unknown> }> {
+  const res = await fetch(bridge.url, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      ...(tokenOverride === '' ? {} : { authorization: `Bearer ${tokenOverride ?? bridge.token}` }),
+    },
+    body: JSON.stringify(body),
+  });
+  const json = (await res.json()) as Record<string, unknown>;
+  return { status: res.status, json };
+}
+
+function parseToolPayload(rpcJson: Record<string, unknown>): {
+  isError: boolean;
+  data: Record<string, unknown>;
+} {
+  const result = rpcJson['result'] as {
+    isError?: boolean;
+    content?: Array<{ text?: string }>;
+  };
+  return {
+    isError: result.isError === true,
+    data: JSON.parse(result.content?.[0]?.text ?? '{}') as Record<string, unknown>,
+  };
+}
+
+describe('JoyLiveMcpBridge (WP-1.1)', () => {
+  const bridges: JoyLiveMcpBridge[] = [];
+
+  afterEach(async () => {
+    while (bridges.length > 0) {
+      await bridges.pop()!.close();
+    }
+  });
+
+  function createHarness(options?: {
+    policy?: 'staged-proposal' | 'auto-apply-reversible';
+    approvedDigests?: Set<string>;
+    rpcOverrides?: Partial<LiveEditorRpcAdapter>;
+  }) {
+    const coordinator = createDesktopSkillCoordinator();
+    const win = createMockWindow();
+    coordinator.bindWindow({
+      windowId: 101,
+      title: 'JOY Media — Demo Edit',
+      projectId: 'proj-live-1',
+      workspaceState: 'Writable',
+      browserWindow: win,
+    });
+
+    const appliedEdits: Array<Record<string, unknown>> = [];
+    const submittedGen: Array<Record<string, unknown>> = [];
+    const spendBlocked: Array<{ providerId: string; code: string; reason: string }> = [];
+
+    const rpc: LiveEditorRpcAdapter = {
+      inspectProject: vi.fn(async () => ({
+        projectId: 'proj-live-1',
+        revision: 'rev-live-3',
+        unsaved: true,
+        clipsCount: 4,
+      })),
+      discoverTargets: vi.fn(async () => ({ projectId: 'proj-live-1', clips: [] })),
+      applyEdit: vi.fn(async (args) => {
+        appliedEdits.push(args);
+        return {
+          ok: true,
+          projectId: 'proj-live-1',
+          revision: `rev-live-${3 + appliedEdits.length}`,
+          undoableTransactions: 1,
+        };
+      }),
+      undoEdit: vi.fn(async () => ({ ok: true, revision: 'rev-live-3' })),
+      writeHtmlScene: vi.fn(async (args) => ({ ok: true, sceneId: args['sceneId'] ?? 'scene-1' })),
+      submitApprovedPersonalGeneration: vi.fn(async (req) => {
+        submittedGen.push(req as unknown as Record<string, unknown>);
+        return { ok: true, durableJobId: req.durableJobId, phase: 'queued' };
+      }),
+      ...options?.rpcOverrides,
+    };
+
+    return { coordinator, win, rpc, appliedEdits, submittedGen, spendBlocked };
+  }
+
+  it('binds on 127.0.0.1 with 256-bit bearer token auth and serves initialize + tools/list', async () => {
+    const { coordinator, rpc } = createHarness();
+    const bridge = await startJoyLiveMcpBridge({ coordinator, rpc });
+    bridges.push(bridge);
+
+    expect(bridge.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/mcp$/);
+    expect(bridge.token).toMatch(/^[0-9a-f]{64}$/);
+
+    // Reject missing or wrong bearer token
+    const unauth = await rpcCall(bridge, { jsonrpc: '2.0', id: 1, method: 'initialize' }, '');
+    expect(unauth.status).toBe(401);
+    const wrongToken = await rpcCall(
+      bridge,
+      { jsonrpc: '2.0', id: 1, method: 'initialize' },
+      '0'.repeat(64),
+    );
+    expect(wrongToken.status).toBe(401);
+
+    // Authorized handshake and tool discovery
+    const init = await rpcCall(bridge, { jsonrpc: '2.0', id: 2, method: 'initialize' });
+    expect(init.status).toBe(200);
+    expect((init.json['result'] as Record<string, unknown>)['serverInfo']).toEqual({
+      name: 'joy-media-live',
+      version: '1.2.0',
+    });
+
+    const list = await rpcCall(bridge, { jsonrpc: '2.0', id: 3, method: 'tools/list' });
+    const tools = (
+      (list.json['result'] as Record<string, unknown>)['tools'] as Array<{
+        name: string;
+      }>
+    ).map((t) => t.name);
+    expect(tools).toEqual(
+      expect.arrayContaining([
+        'joy_project_inspect',
+        'joy_edit',
+        'joy_scene_write_html',
+        'joy_personal_generation_quote',
+        'joy_personal_generation_submit',
+      ]),
+    );
+  });
+
+  it('stages timeline edits by default (staged-proposal), applies reversible edits under auto-apply-reversible, and always stages destructive edits', async () => {
+    const { coordinator, rpc, appliedEdits } = createHarness();
+    const bridge = await startJoyLiveMcpBridge({
+      coordinator,
+      rpc,
+      writeApprovalPolicy: 'staged-proposal',
+    });
+    bridges.push(bridge);
+
+    // 1. Default staged-proposal: reversible joy_edit is staged, NOT immediately applied
+    const stagedResp = await rpcCall(bridge, {
+      jsonrpc: '2.0',
+      id: 10,
+      method: 'tools/call',
+      params: {
+        name: 'joy_edit',
+        arguments: { operation: { kind: 'trim_clip', clipId: 'c1', durationUs: 2_000_000 } },
+      },
+    });
+    const staged = parseToolPayload(stagedResp.json);
+    expect(staged.isError).toBe(false);
+    expect(staged.data['staged']).toBe(true);
+    expect(staged.data['requiresApproval']).toBe(true);
+    expect(appliedEdits).toHaveLength(0);
+
+    // Approving the staged proposal allows applying it as 1 undoable transaction
+    const proposalId = String(staged.data['proposalId']);
+    expect(bridge.approveProposal(proposalId)).toBe(true);
+    const approvedResp = await rpcCall(bridge, {
+      jsonrpc: '2.0',
+      id: 11,
+      method: 'tools/call',
+      params: {
+        name: 'joy_edit',
+        arguments: {
+          approvedProposalId: proposalId,
+          operation: { kind: 'trim_clip', clipId: 'c1', durationUs: 2_000_000 },
+        },
+      },
+    });
+    const applied = parseToolPayload(approvedResp.json);
+    expect(applied.isError).toBe(false);
+    expect(applied.data['undoableTransactions']).toBe(1);
+    expect(appliedEdits).toHaveLength(1);
+
+    // 2. Switching to auto-apply-reversible applies reversible edits directly
+    bridge.setWriteApprovalPolicy('auto-apply-reversible');
+    const autoResp = await rpcCall(bridge, {
+      jsonrpc: '2.0',
+      id: 12,
+      method: 'tools/call',
+      params: {
+        name: 'joy_edit',
+        arguments: { operation: { kind: 'move_clip', clipId: 'c1', startUs: 500_000 } },
+      },
+    });
+    expect(parseToolPayload(autoResp.json).data['ok']).toBe(true);
+    expect(appliedEdits).toHaveLength(2);
+
+    // 3. Destructive timeline edits STILL stage even under auto-apply-reversible
+    expect(
+      isDestructiveTimelineEdit('joy_edit', { operation: { kind: 'delete_track', trackId: 't1' } }),
+    ).toBe(true);
+    const destructiveResp = await rpcCall(bridge, {
+      jsonrpc: '2.0',
+      id: 13,
+      method: 'tools/call',
+      params: {
+        name: 'joy_edit',
+        arguments: { operation: { kind: 'delete_track', trackId: 't1' } },
+      },
+    });
+    const destPayload = parseToolPayload(destructiveResp.json);
+    expect(destPayload.data['staged']).toBe(true);
+    expect(destPayload.data['destructive']).toBe(true);
+    expect(appliedEdits).toHaveLength(2);
+  });
+
+  it('enforces PA-Q spend block on unquoted/unapproved Runway and Kling submissions, and allows valid operator-approved quotes', async () => {
+    const approvedDigests = new Set<string>();
+    const { coordinator, rpc, submittedGen, spendBlocked } = createHarness();
+    const bridge = await startJoyLiveMcpBridge({
+      coordinator,
+      rpc,
+      isSpendDigestApproved: (digest) => approvedDigests.has(digest),
+      onSpendBlocked: (info) => spendBlocked.push(info),
+    });
+    bridges.push(bridge);
+
+    // Unquoted Runway submit -> blocked
+    const unquoted = await rpcCall(bridge, {
+      jsonrpc: '2.0',
+      id: 20,
+      method: 'tools/call',
+      params: {
+        name: 'joy_personal_generation_submit',
+        arguments: {
+          providerId: 'runway',
+          modelId: 'gen4_turbo',
+          mediaKind: 'video',
+          prompt: 'Aerial sunrise over mountains',
+        },
+      },
+    });
+    const unquotedPayload = parseToolPayload(unquoted.json);
+    expect(unquotedPayload.isError).toBe(true);
+    expect(unquotedPayload.data['code']).toBe('UNKNOWN_PRICE_BLOCKED');
+    expect(unquotedPayload.data['blocked']).toBe(true);
+    expect(submittedGen).toHaveLength(0);
+
+    // Unknown-price Kling quote -> blocked
+    const unknownQuote: GenerationCreditQuote = {
+      known: false,
+      accountRefId: 'acc-kling-1',
+      connectionGeneration: 2,
+      reason: 'Pricing endpoint unavailable',
+      blocksCharge: true,
+    };
+    const unknownRes = evaluatePaQSpendGate({
+      providerId: 'kling',
+      projectId: 'proj-live-1',
+      durableJobId: 'job-k1',
+      accountRefId: 'acc-kling-1',
+      connectionGeneration: 2,
+      modelId: 'kling-v2',
+      mediaKind: 'video',
+      prompt: 'Neon street rain',
+      quote: unknownQuote,
+    });
+    expect(unknownRes.allowed).toBe(false);
+    expect(unknownRes.code).toBe('UNKNOWN_PRICE_BLOCKED');
+
+    // Valid quote without operator approval -> blocked
+    const validQuote: GenerationCreditQuote = {
+      known: true,
+      quoteId: 'q-runway-42',
+      accountRefId: 'acc-rw-1',
+      connectionGeneration: 3,
+      estimatedCredits: 25,
+      unitLabel: 'credits',
+      quotedAt: '2026-12-18T00:00:00.000Z',
+      expiresAt: '2099-01-01T00:00:00.000Z',
+      blocksCharge: false,
+    };
+    const digest = computeGenerationApprovalDigest({
+      durableJobId: 'job-rw-1',
+      projectId: 'proj-live-1',
+      approvedRootId: 'default',
+      providerId: 'runway',
+      accountRefId: 'acc-rw-1',
+      connectionGeneration: 3,
+      modelId: 'gen4_turbo',
+      mediaKind: 'video',
+      prompt: 'Aerial sunrise over mountains',
+      opaqueInputAssetRefs: [],
+      quantity: 1,
+      quoteId: 'q-runway-42',
+      estimatedCredits: 25,
+    });
+
+    const unapprovedResp = await rpcCall(bridge, {
+      jsonrpc: '2.0',
+      id: 21,
+      method: 'tools/call',
+      params: {
+        name: 'joy_personal_generation_submit',
+        arguments: {
+          providerId: 'runway',
+          durableJobId: 'job-rw-1',
+          accountRefId: 'acc-rw-1',
+          connectionGeneration: 3,
+          modelId: 'gen4_turbo',
+          mediaKind: 'video',
+          prompt: 'Aerial sunrise over mountains',
+          quote: validQuote,
+          approvalDigest: digest,
+        },
+      },
+    });
+    expect(parseToolPayload(unapprovedResp.json).isError).toBe(true);
+    expect(parseToolPayload(unapprovedResp.json).data['code']).toBe('PA_Q_SPEND_APPROVAL_REQUIRED');
+    expect(submittedGen).toHaveLength(0);
+    expect(spendBlocked.length).toBeGreaterThanOrEqual(2);
+
+    // Operator approves exact digest -> succeeds
+    approvedDigests.add(digest);
+    const approvedResp = await rpcCall(bridge, {
+      jsonrpc: '2.0',
+      id: 22,
+      method: 'tools/call',
+      params: {
+        name: 'joy_personal_generation_submit',
+        arguments: {
+          providerId: 'runway',
+          durableJobId: 'job-rw-1',
+          accountRefId: 'acc-rw-1',
+          connectionGeneration: 3,
+          modelId: 'gen4_turbo',
+          mediaKind: 'video',
+          prompt: 'Aerial sunrise over mountains',
+          quote: validQuote,
+          approvalDigest: digest,
+        },
+      },
+    });
+    const okPayload = parseToolPayload(approvedResp.json);
+    expect(okPayload.isError).toBe(false);
+    expect(okPayload.data['durableJobId']).toBe('job-rw-1');
+    expect(submittedGen).toHaveLength(1);
+  });
+
+  it('returns PROJECT_SESSION_CLOSED when window closes mid-call and REVISION_CONFLICT on stale CAS revision', async () => {
+    const { coordinator, win, rpc } = createHarness({
+      rpcOverrides: {
+        inspectProject: vi.fn(
+          (_args, signal) =>
+            new Promise<Record<string, unknown>>((_resolve, reject) => {
+              signal.addEventListener('abort', () => reject(new Error('aborted')));
+            }),
+        ),
+        applyEdit: vi.fn(async () => {
+          throw new DesktopSkillSessionError('REVISION_CONFLICT', 'Stale revision', {
+            currentRevision: 'rev-99',
+          });
+        }),
+      },
+    });
+    const bridge = await startJoyLiveMcpBridge({
+      coordinator,
+      rpc,
+      writeApprovalPolicy: 'auto-apply-reversible',
+    });
+    bridges.push(bridge);
+
+    // CAS revision conflict transitions workspace to Conflict
+    const conflictResp = await rpcCall(bridge, {
+      jsonrpc: '2.0',
+      id: 30,
+      method: 'tools/call',
+      params: {
+        name: 'joy_edit',
+        arguments: { operation: { kind: 'trim_clip', clipId: 'c1' } },
+      },
+    });
+    const conflictPayload = parseToolPayload(conflictResp.json);
+    expect(conflictPayload.isError).toBe(true);
+    expect(conflictPayload.data['code']).toBe('REVISION_CONFLICT');
+    expect(coordinator.getWindowBinding(101)?.workspaceState).toBe('Conflict');
+
+    // Window closes mid-request -> deterministic PROJECT_SESSION_CLOSED
+    const inflight = rpcCall(bridge, {
+      jsonrpc: '2.0',
+      id: 31,
+      method: 'tools/call',
+      params: { name: 'joy_project_inspect', arguments: {} },
+    });
+    setTimeout(() => {
+      win.destroyed = true;
+      win.emit('closed');
+    }, 30);
+    const closedPayload = parseToolPayload((await inflight).json);
+    expect(closedPayload.isError).toBe(true);
+    expect(closedPayload.data['code']).toBe('PROJECT_SESSION_CLOSED');
+  });
+});

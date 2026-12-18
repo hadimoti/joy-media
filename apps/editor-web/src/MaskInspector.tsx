@@ -12,9 +12,14 @@ import {
 import type { BrowserJob, BrowserWorker } from './control-plane-client.js';
 import { BrowserControlPlaneClient } from './control-plane-client.js';
 import { BoundedPollingLoop } from './bounded-polling.js';
-import type { TransientControlAdapter } from './components/PropertyControlAdapters.js';
+import { InspectorSliderRow } from './components/InspectorSliderRow.js';
+import {
+  useTransientPropertyControl,
+  type TransientControlAdapter,
+} from './components/PropertyControlAdapters.js';
 import { useNumberScrub } from './components/useNumberScrub.js';
 import {
+  AiEffectIcon,
   CloseIcon,
   MaskIcon,
   PointAddIcon,
@@ -70,6 +75,9 @@ export interface MaskInspectorProps {
     request: LocalMotionTrackRequest,
     signal: AbortSignal,
   ) => Promise<LocalMotionTrackResult>;
+  /** 4B-06: Use concise runtime status + deep link to Settings -> Local Models & Runtimes inside contextual accordion. */
+  readonly compactRuntimeStatus?: boolean;
+  readonly onOpenRuntimeSettings?: (pendingTaskIntent: string) => void;
 }
 
 export type MaskRuntimeState = 'ready' | 'source-missing' | 'model-missing' | 'offline';
@@ -190,6 +198,8 @@ export function MaskInspector({
   trackFrames,
   frameRate,
   onTrackMotion,
+  compactRuntimeStatus = false,
+  onOpenRuntimeSettings,
 }: MaskInspectorProps) {
   const client = useMemo(() => suppliedClient ?? new BrowserControlPlaneClient(), [suppliedClient]);
   const [workers, setWorkers] = useState<readonly BrowserWorker[]>([]);
@@ -368,8 +378,10 @@ export function MaskInspector({
   const patch = (next: Partial<MaskSettings>) => onChange({ ...settings, ...next });
   const patchSelection = (next: Partial<MaskSettings['selection']>) =>
     patch({ selection: { ...settings.selection, ...next } });
-  const patchEdge = (next: Partial<MaskSettings['edge']>) =>
-    patch({ edge: { ...settings.edge, ...next } });
+  const patchEdge = (next: Partial<MaskSettings['edge']>) => {
+    const current = settingsRef.current;
+    callbacksRef.current.onChange({ ...current, edge: { ...current.edge, ...next } });
+  };
   const box = settings.selection.box ?? { x: 0.2, y: 0.2, width: 0.6, height: 0.6 };
   const motionTrack: LocalMotionTrackSettings = settings.motionTrack ?? {
     mode: 'point',
@@ -606,28 +618,48 @@ export function MaskInspector({
             BiRefNet · fine edges
           </option>
         </select>
-        {(modelInventoryStatus.hasWorkerInventory ||
-          modelInventoryStatus.models.some((m) => m.revoked)) && (
-          <div className="mask-model-inventory" role="region" aria-label="Local model status">
-            {modelInventoryStatus.models.map((model) => (
+        {compactRuntimeStatus
+          ? (runtimeState !== 'ready' || modelInventoryStatus.hasIssues) && (
               <div
-                key={model.modelId}
-                className={`mask-model-row mask-model-row--${model.state}`}
-                title={`${model.recoveryAction} Source: ${model.sourceUrl}`}
+                className="mask-compact-runtime"
+                role="status"
+                data-testid="mask-compact-runtime"
               >
-                <span className="mask-model-name">{model.displayName}</span>
-                <span className="mask-model-license">{model.license}</span>
-                <span className="mask-model-badge">{visionModelStateBadge(model.state)}</span>
+                <span>{runtime.label}</span>
+                {onOpenRuntimeSettings !== undefined && (
+                  <button
+                    type="button"
+                    className="button-secondary button-sm"
+                    onClick={() => onOpenRuntimeSettings(`Mask ${target.kind}`)}
+                  >
+                    Runtime setup
+                  </button>
+                )}
               </div>
-            ))}
-            {modelInventoryStatus.hasIssues && (
-              <p className="mask-model-recovery" role="status">
-                {modelInventoryStatus.features.find((f) => f.state !== 'ready')?.recoveryAction ??
-                  'Local model verification required; automatic downloads disabled.'}
-              </p>
+            )
+          : (modelInventoryStatus.hasWorkerInventory ||
+              modelInventoryStatus.models.some((m) => m.revoked)) && (
+              <div className="mask-model-inventory" role="region" aria-label="Local model status">
+                {modelInventoryStatus.models.map((model) => (
+                  <div
+                    key={model.modelId}
+                    className={`mask-model-row mask-model-row--${model.state}`}
+                    title={`${model.recoveryAction} Source: ${model.sourceUrl}`}
+                  >
+                    <span className="mask-model-name">{model.displayName}</span>
+                    <span className="mask-model-license">{model.license}</span>
+                    <span className="mask-model-badge">{visionModelStateBadge(model.state)}</span>
+                  </div>
+                ))}
+                {modelInventoryStatus.hasIssues && (
+                  <p className="mask-model-recovery" role="status">
+                    {modelInventoryStatus.features.find((f) => f.state !== 'ready')
+                      ?.recoveryAction ??
+                      'Local model verification required; automatic downloads disabled.'}
+                  </p>
+                )}
+              </div>
             )}
-          </div>
-        )}
       </section>
 
       <section className="inspector-section">
@@ -648,7 +680,7 @@ export function MaskInspector({
           <MaskChoice
             active={settings.selection.mode === 'prompt'}
             label="Prompt"
-            icon={<TrackMaskIcon />}
+            icon={<AiEffectIcon />}
             onClick={() => patchSelection({ mode: 'prompt' })}
           />
         </div>
@@ -751,30 +783,32 @@ export function MaskInspector({
 
       <section className="inspector-section">
         <h3>Edge</h3>
-        <MaskRange
-          label="Feather"
-          value={settings.edge.featherPx}
-          min={0}
-          max={100}
-          unit="px"
-          onChange={(featherPx) => patchEdge({ featherPx })}
-        />
-        <MaskRange
-          label="Expand"
-          value={settings.edge.expansionPx}
-          min={-100}
-          max={100}
-          unit="px"
-          onChange={(expansionPx) => patchEdge({ expansionPx })}
-        />
-        <MaskRange
-          label="Detail"
-          value={settings.edge.detail}
-          min={0}
-          max={1}
-          step={0.01}
-          onChange={(detail) => patchEdge({ detail })}
-        />
+        {(
+          [
+            ['featherPx', 'Feather', 0, 100, 1, 'px'],
+            ['expansionPx', 'Expand', -100, 100, 1, 'px'],
+            ['detail', 'Detail', 0, 1, 0.01, undefined],
+          ] as const
+        ).map(([field, label, min, max, step, unit]) => (
+          <MaskEdgeSliderRow
+            key={JSON.stringify([
+              projectId,
+              target.targetId,
+              target.assetId,
+              target.kind,
+              target.objectId,
+              target.clipId,
+              field,
+            ])}
+            label={label}
+            value={settings.edge[field]}
+            min={min}
+            max={max}
+            step={step}
+            {...(unit === undefined ? {} : { unit })}
+            onChange={(value) => patchEdge({ [field]: value })}
+          />
+        ))}
         <div className="mask-switch-row">
           <label>
             <input
@@ -1113,6 +1147,46 @@ function Coordinate({
       />
     </label>
   );
+}
+
+function MaskEdgeSliderRow({
+  value,
+  onChange,
+  ...field
+}: Pick<
+  React.ComponentProps<typeof InspectorSliderRow>,
+  'label' | 'value' | 'min' | 'max' | 'step' | 'unit'
+> & {
+  readonly onChange: (value: number) => void;
+}) {
+  const [draft, setDraft] = useState<number>();
+  const draftRef = useRef<number | undefined>(undefined);
+  const updateDraft = (next: number | undefined) => {
+    draftRef.current = next;
+    setDraft(next);
+  };
+  const interaction = useTransientPropertyControl<number>(
+    {
+      read: () => draftRef.current ?? value,
+      preview: (next) => updateDraft(next === value ? undefined : next),
+      restore: () => updateDraft(undefined),
+      commit: ({ previous, next }) => {
+        if (previous === value) onChange(next);
+      },
+    },
+    `Edit mask edge ${field.label.toLowerCase()}`,
+  );
+  const adapter: TransientControlAdapter<number> = {
+    ...interaction,
+    commit: () => {
+      try {
+        interaction.commit();
+      } finally {
+        updateDraft(undefined);
+      }
+    },
+  };
+  return <InspectorSliderRow {...field} value={draft ?? value} adapter={adapter} />;
 }
 
 function MaskRange({

@@ -26,6 +26,11 @@ export function isJoyCodeSessionStoreCorruption(error: unknown): boolean {
   );
 }
 
+/** True only when the project has reached its bounded replay-receipt cap. */
+export function isJoyCodeSessionReceiptLimit(error: unknown): boolean {
+  return error instanceof Error && error.message === 'JOY_CODE_SESSION_PROJECT_RECEIPT_LIMIT';
+}
+
 export interface JoyCodeSessionRecord {
   readonly schemaVersion: typeof JOY_CODE_SESSION_RECORD_VERSION;
   readonly projectId: string;

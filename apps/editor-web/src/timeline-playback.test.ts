@@ -17,14 +17,16 @@ function clip(id: string, kind = 'video', startUs = 0, durationUs = 1_000_000) {
   return { kind, id, startUs, durationUs };
 }
 
-function project(tracks: Array<{ id: string; clips: PlaybackClip[] }>): PlaybackProject {
+function project(
+  tracks: Array<{ id: string; enabled?: boolean; clips: PlaybackClip[] }>,
+): PlaybackProject {
   return {
     rootCompositionId: 'root',
     compositions: {
       root: {
         id: 'root',
         durationUs: 30_000_000,
-        tracks: tracks.map((t) => ({ id: t.id, clips: t.clips })),
+        tracks,
       },
     },
   };
@@ -92,6 +94,17 @@ describe('nextVideoClipAtOrAfter (gap-tolerant playback advance)', () => {
 });
 
 describe('activeVideoClipAt', () => {
+  it('does not use a disabled track as the active or next picture', () => {
+    const p = project([
+      { id: 'hidden', enabled: false, clips: [clip('top', 'video', 0, 9_000_000)] },
+      { id: 'bottom', enabled: true, clips: [clip('base', 'video', 3_000_000, 3_000_000)] },
+    ]);
+    expect(activeVideoClipAt(p, 0)).toBeUndefined();
+    expect(activeVideoClipAt(p, 4_000_000)?.id).toBe('base');
+    expect(nextVideoClipAtOrAfter(p, 0)?.id).toBe('base');
+    expect(playbackStartAtOrAfter(p, 0)).toBe(3_000_000);
+  });
+
   it('returns the clip covering the playhead', () => {
     const p = project([{ id: 'V1', clips: [clip('a', 'video', 0, 5_000_000)] }]);
     expect(activeVideoClipAt(p, 2_000_000)?.id).toBe('a');

@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import {
   JoyCodeInlineText,
+  JoyCodeMarkdown,
   parseJoyCodeInlineMarks,
+  parseJoyCodeMarkdownBlocks,
   type JoyCodeInlineNode,
 } from './joy-code-inline-marks.js';
 
@@ -97,5 +99,21 @@ describe('JoyCodeInlineText', () => {
   it('does not produce a node for an empty mark', () => {
     const nodes: JoyCodeInlineNode[] = parseJoyCodeInlineMarks('** ** and __');
     expect(nodes.every((node) => node.kind === 'text')).toBe(true);
+  });
+
+  it('keeps blank-line-separated ordered lists in one continuous <ol> and preserves explicit start numbers', () => {
+    const blocks = parseJoyCodeMarkdownBlocks(
+      '1. Polish the intro\n\n2. Tighten the open\n\n3. Add a lower-third\n\n4. Grade the cut',
+    );
+    expect(blocks).toEqual([
+      {
+        kind: 'ol',
+        items: ['Polish the intro', 'Tighten the open', 'Add a lower-third', 'Grade the cut'],
+      },
+    ]);
+    const resumed = parseJoyCodeMarkdownBlocks('3. Third step\n\n4. Fourth step');
+    expect(resumed).toEqual([{ kind: 'ol', start: 3, items: ['Third step', 'Fourth step'] }]);
+    const rendered = renderToStaticMarkup(<JoyCodeMarkdown text={'3. Third\n\n4. Fourth'} />);
+    expect(rendered).toContain('<ol class="joy-md-list joy-md-ol" start="3" dir="auto">');
   });
 });

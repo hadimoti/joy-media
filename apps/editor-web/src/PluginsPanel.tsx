@@ -10,6 +10,8 @@ import {
   type EditorPluginInspection,
 } from './plugin-host.js';
 import { PanelShell } from './PanelShell.js';
+import { SlidingTabFrame } from './SlidingTabFrame.js';
+import { ExtensionsCatalogModal } from './ExtensionsCatalogModal.js';
 import { panelTabIconUrl } from './panel-tab-icons.js';
 import './PluginsPanel.css';
 
@@ -25,6 +27,7 @@ export function PluginsPanel({ pluginHost, onChange, initialTab = 'plugins' }: P
   const [activeTab, setActiveTab] = useState<PluginsPanelTab>(initialTab);
   const [expandedPluginId, setExpandedPluginId] = useState<string | null>(null);
   const [installDrawerOpen, setInstallDrawerOpen] = useState(false);
+  const [catalogModalOpen, setCatalogModalOpen] = useState(false);
   const [manifestJsonInput, setManifestJsonInput] = useState('');
   const [installFeedback, setInstallFeedback] = useState<string | null>(null);
 
@@ -161,6 +164,7 @@ export function PluginsPanel({ pluginHost, onChange, initialTab = 'plugins' }: P
           role="tablist"
           aria-label="Plugins and personal library"
         >
+          <SlidingTabFrame activeKey={activeTab} />
           <button
             type="button"
             role="tab"
@@ -219,16 +223,33 @@ export function PluginsPanel({ pluginHost, onChange, initialTab = 'plugins' }: P
             <div className="plugins-card">
               <div className="plugins-card-header">
                 <h4 className="plugins-card-title">Installed Plugins (Offline &amp; Sandboxed)</h4>
-                <button
-                  type="button"
-                  className="plugins-btn"
-                  aria-expanded={installDrawerOpen}
-                  onClick={() => setInstallDrawerOpen((prev) => !prev)}
-                >
-                  <PlusIcon />
-                  <span>{installDrawerOpen ? 'Close installer' : 'Install local plugin'}</span>
-                </button>
+                <div style={{ display: 'inline-flex', gap: '6px', alignItems: 'center' }}>
+                  <button
+                    type="button"
+                    className="plugins-btn"
+                    data-testid="plugins-open-catalog-btn"
+                    onClick={() => setCatalogModalOpen(true)}
+                  >
+                    <LibraryIcon />
+                    <span>Browse Catalog</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="plugins-btn"
+                    aria-expanded={installDrawerOpen}
+                    onClick={() => setInstallDrawerOpen((prev) => !prev)}
+                  >
+                    <PlusIcon />
+                    <span>{installDrawerOpen ? 'Close installer' : 'Install local plugin'}</span>
+                  </button>
+                </div>
               </div>
+              <ExtensionsCatalogModal
+                open={catalogModalOpen}
+                pluginHost={pluginHost}
+                onClose={() => setCatalogModalOpen(false)}
+                onChange={onChange}
+              />
 
               {installDrawerOpen && (
                 <div className="plugins-row-details">

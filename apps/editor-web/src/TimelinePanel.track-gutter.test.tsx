@@ -10,7 +10,11 @@ import { TimelinePanel } from './TimelinePanel.js';
 import { TIMELINE_TRACK_GUTTER_STORAGE_KEY } from './TimelineTrackGutterHandle.js';
 import { readTimelineElementKindMap } from './timeline-element-kind.js';
 import { buildTimelineElementsShowcase } from './timeline-elements-showcase.js';
-import { TIMELINE_AUDIO_TRACK_MIN_HEIGHT_PX } from './timeline-layout.js';
+import {
+  TIMELINE_AUDIO_TRACK_MIN_HEIGHT_PX,
+  TIMELINE_TRACK_GUTTER_MIN_PX,
+  TIMELINE_TRACK_GUTTER_WIDTH_PX,
+} from './timeline-layout.js';
 
 (
   globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -38,16 +42,36 @@ interface Mounted {
   readonly onViewportChange: ReturnType<typeof vi.fn>;
 }
 
-async function mount(options: { autoFit?: boolean } = {}): Promise<Mounted> {
+async function mount(
+  options: { autoFit?: boolean; names?: readonly (string | undefined)[]; trackCount?: number } = {},
+): Promise<Mounted> {
   const container = document.createElement('div');
   document.body.appendChild(container);
   const root = createRoot(container);
   const onViewportChange = vi.fn();
   const noop = vi.fn();
+  const project = emptySpikeProject({
+    trackCount: options.trackCount ?? 2,
+    durationUs: DURATION_US,
+  });
+  const rootComposition = project.compositions[project.rootCompositionId]!;
+  const named = {
+    ...project,
+    compositions: {
+      ...project.compositions,
+      [rootComposition.id]: {
+        ...rootComposition,
+        tracks: rootComposition.tracks.map((track, index) => {
+          const name = options.names?.[index];
+          return name === undefined ? track : { ...track, name };
+        }),
+      },
+    },
+  };
   await act(async () => {
     root.render(
       <TimelinePanel
-        project={emptySpikeProject({ trackCount: 2, durationUs: DURATION_US })}
+        project={named}
         playheadUs={0}
         playing={false}
         selectedIds={[]}
@@ -95,7 +119,10 @@ describe('Timeline track titles resize', () => {
 
   beforeEach(() => {
     class ResizeObserverStub {
-      observe() {}
+      constructor(private readonly callback: (entries: unknown[], observer: unknown) => void) {}
+      observe() {
+        this.callback([], this);
+      }
       disconnect() {}
     }
     vi.stubGlobal('ResizeObserver', ResizeObserverStub);
@@ -120,12 +147,12 @@ describe('Timeline track titles resize', () => {
 
   it('writes the gutter width to the panel as the CSS variable and exposes the separator', async () => {
     const mounted = await mount();
-    expect(gutterOf(mounted.container)).toBe('168px');
+    expect(gutterOf(mounted.container)).toBe('192px');
     const handle = handleOf(mounted.container);
     expect(handle).not.toBeNull();
     expect(handle.getAttribute('aria-orientation')).toBe('vertical');
-    expect(handle.getAttribute('aria-valuenow')).toBe('168');
-    expect(handle.getAttribute('aria-valuemin')).toBe('120');
+    expect(handle.getAttribute('aria-valuenow')).toBe('192');
+    expect(handle.getAttribute('aria-valuemin')).toBe('176');
     expect(handle.getAttribute('aria-valuemax')).toBe('420');
     expect(handle.tabIndex).toBe(0);
     // Outside the scroll container, so it never scrolls away with the tracks.
@@ -140,20 +167,20 @@ describe('Timeline track titles resize', () => {
     const mounted = await mount();
     const handle = handleOf(mounted.container);
     await press(handle, 'ArrowRight');
-    expect(gutterOf(mounted.container)).toBe('176px');
-    await press(handle, 'ArrowRight', true);
-    expect(gutterOf(mounted.container)).toBe('208px');
-    await press(handle, 'ArrowLeft');
     expect(gutterOf(mounted.container)).toBe('200px');
+    await press(handle, 'ArrowRight', true);
+    expect(gutterOf(mounted.container)).toBe('232px');
+    await press(handle, 'ArrowLeft');
+    expect(gutterOf(mounted.container)).toBe('224px');
     await press(handle, 'ArrowLeft', true);
-    expect(gutterOf(mounted.container)).toBe('168px');
+    expect(gutterOf(mounted.container)).toBe('192px');
     for (let index = 0; index < 20; index += 1) await press(handle, 'ArrowLeft', true);
-    expect(gutterOf(mounted.container)).toBe('120px');
+    expect(gutterOf(mounted.container)).toBe('176px');
     for (let index = 0; index < 20; index += 1) await press(handle, 'ArrowRight', true);
     expect(gutterOf(mounted.container)).toBe('420px');
     expect(handle.getAttribute('aria-valuenow')).toBe('420');
     await press(handle, 'Home');
-    expect(gutterOf(mounted.container)).toBe('168px');
+    expect(gutterOf(mounted.container)).toBe('192px');
     await unmount(mounted);
   });
 
@@ -177,7 +204,7 @@ describe('Timeline track titles resize', () => {
     await act(async () => {
       handle.dispatchEvent(pointer('pointermove', 160));
     });
-    expect(gutterOf(mounted.container)).toBe('228px');
+    expect(gutterOf(mounted.container)).toBe('252px');
     expect(window.localStorage.getItem(TIMELINE_TRACK_GUTTER_STORAGE_KEY)).toBeNull();
     await act(async () => {
       handle.dispatchEvent(pointer('pointermove', 900));
@@ -188,14 +215,14 @@ describe('Timeline track titles resize', () => {
       handle.dispatchEvent(pointer('pointerup', 150));
     });
     expect(handle.classList.contains('is-dragging')).toBe(false);
-    expect(gutterOf(mounted.container)).toBe('218px');
-    expect(window.localStorage.getItem(TIMELINE_TRACK_GUTTER_STORAGE_KEY)).toBe('218');
+    expect(gutterOf(mounted.container)).toBe('242px');
+    expect(window.localStorage.getItem(TIMELINE_TRACK_GUTTER_STORAGE_KEY)).toBe('242');
 
     await act(async () => {
       handle.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true }));
     });
-    expect(gutterOf(mounted.container)).toBe('168px');
-    expect(window.localStorage.getItem(TIMELINE_TRACK_GUTTER_STORAGE_KEY)).toBe('168');
+    expect(gutterOf(mounted.container)).toBe('192px');
+    expect(window.localStorage.getItem(TIMELINE_TRACK_GUTTER_STORAGE_KEY)).toBe('192');
     await unmount(mounted);
   });
 
@@ -205,9 +232,17 @@ describe('Timeline track titles resize', () => {
     expect(gutterOf(restored.container)).toBe('260px');
     await unmount(restored);
 
+    window.localStorage.setItem(TIMELINE_TRACK_GUTTER_STORAGE_KEY, '120');
+    const legacy = await mount();
+    expect(gutterOf(legacy.container)).toBe(`${TIMELINE_TRACK_GUTTER_MIN_PX}px`);
+    expect(window.localStorage.getItem(TIMELINE_TRACK_GUTTER_STORAGE_KEY)).toBe(
+      String(TIMELINE_TRACK_GUTTER_MIN_PX),
+    );
+    await unmount(legacy);
+
     window.localStorage.setItem(TIMELINE_TRACK_GUTTER_STORAGE_KEY, 'wide');
     const garbage = await mount();
-    expect(gutterOf(garbage.container)).toBe('168px');
+    expect(gutterOf(garbage.container)).toBe('192px');
     await unmount(garbage);
 
     vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
@@ -217,9 +252,9 @@ describe('Timeline track titles resize', () => {
       throw new Error('blocked');
     });
     const blocked = await mount();
-    expect(gutterOf(blocked.container)).toBe('168px');
+    expect(gutterOf(blocked.container)).toBe('192px');
     await press(handleOf(blocked.container), 'ArrowRight');
-    expect(gutterOf(blocked.container)).toBe('176px');
+    expect(gutterOf(blocked.container)).toBe('200px');
     await unmount(blocked);
   });
 
@@ -229,9 +264,13 @@ describe('Timeline track titles resize', () => {
     const lastPps = () =>
       (mounted.onViewportChange.mock.calls.at(-1)?.[0] as { pixelsPerSecond: number })
         .pixelsPerSecond;
-    expect(lastPps()).toBeCloseTo(fitPixelsPerSecond(DURATION_US, 1_000 - 168));
+    expect(lastPps()).toBeCloseTo(
+      fitPixelsPerSecond(DURATION_US, 1_000 - TIMELINE_TRACK_GUTTER_WIDTH_PX),
+    );
     await press(handleOf(mounted.container), 'ArrowRight', true);
-    expect(lastPps()).toBeCloseTo(fitPixelsPerSecond(DURATION_US, 1_000 - 200));
+    expect(lastPps()).toBeCloseTo(
+      fitPixelsPerSecond(DURATION_US, 1_000 - TIMELINE_TRACK_GUTTER_WIDTH_PX - 32),
+    );
     await unmount(mounted);
   });
 });
@@ -291,38 +330,73 @@ describe('Timeline track rows and the bottom of the panel', () => {
     for (const row of audioRows) {
       if (row.classList.contains('timeline-runway')) continue;
       expect(row.style.height).toBe(`${TIMELINE_AUDIO_TRACK_MIN_HEIGHT_PX}px`);
-      expect(row.querySelector('.timeline-audio-dsp-pills')).not.toBeNull();
+      expect(row.querySelector('.timeline-audio-dsp-pills')).toBeNull();
+      expect(row.querySelectorAll('.timeline-track-controls button')).toHaveLength(5);
     }
-    for (const row of visualRows) expect(row.style.height).toBe('44px');
+    for (const row of visualRows) expect(row.style.height).toBe('62px');
     await act(async () => root.unmount());
     container.remove();
   });
 
-  it('keeps the audio row height above its header content measured from the CSS', () => {
-    const rem = 16;
-    const typeXs = parseFloat(/--joy-type-xs:\s*([\d.]+)rem/.exec(appCss)![1]!) * rem;
-    const labelLineHeight = parseFloat(
-      /line-height:\s*([\d.]+)/.exec(ruleBody('.timeline-track-label'))![1]!,
+  it('keeps the name and all five track controls in one unwrapped row', () => {
+    const header = ruleBody(
+      '.timeline-panel .timeline-track-header:has(> .timeline-track-controls)',
     );
-    const pills = ruleBody('.timeline-audio-dsp-pills');
-    const pill = ruleBody('.audio-dsp-pill');
-    const pillLineHeight = parseFloat(/line-height:\s*([\d.]+)/.exec(pill)![1]!);
-    const pillsHeightRule = /height:\s*calc\(var\(--joy-type-xs\) \* ([\d.]+) \+ (\d+)px\)/.exec(
-      pills,
-    )!;
-    const pillsHeight = typeXs * parseFloat(pillsHeightRule[1]!) + parseFloat(pillsHeightRule[2]!);
-    const pillOuter = typeXs * pillLineHeight + 2; // 1 px border top and bottom, no vertical padding
-    const pillsMarginTop = parseFloat(/margin-top:\s*(\d+)px/.exec(pills)![1]!);
-    // One chip line exactly: a wrapped second line is hidden in full, never cut.
-    expect(pillsHeight).toBeCloseTo(pillOuter);
-    expect(pills).toMatch(/flex-wrap:\s*wrap;/);
-    expect(pills).toMatch(/overflow:\s*hidden;/);
-    expect(pill).not.toMatch(/text-overflow:\s*ellipsis/);
-    expect(pill).toMatch(/flex:\s*none;/);
-    const content = typeXs * labelLineHeight * 2 + pillsMarginTop + pillsHeight;
-    const rowBorder = 1;
-    // 13.8 + 13.8 + 2 + 17 = 46.6 px; at least 3 px of air above and below.
-    expect(content + rowBorder + 6).toBeLessThanOrEqual(TIMELINE_AUDIO_TRACK_MIN_HEIGHT_PX);
+    expect(header).toMatch(/flex-flow:\s*row nowrap;/);
+    expect(header).not.toMatch(/grid/);
+    const controls = ruleBody('.timeline-track-controls');
+    expect(controls).toMatch(/flex:\s*none;/);
+    expect(controls).toMatch(/flex-wrap:\s*nowrap;/);
+    expect(controls).not.toMatch(/position:\s*absolute;|pointer-events:\s*none;/);
+  });
+
+  it('shows the default code once and preserves the full custom bidi name', async () => {
+    const custom = 'تدوین — A very long custom track name';
+    const mounted = await mount({ names: ['V1', custom] });
+    const automatic = mounted.container.querySelector('[aria-label="V1 track"]')!;
+    expect(automatic.querySelector('.timeline-track-label')?.textContent).toBe('V1');
+    expect(automatic.querySelector('.timeline-track-identity-icon')).toBeNull();
+    expect(automatic.querySelectorAll('.timeline-track-controls button')).toHaveLength(5);
+    const named = mounted.container.querySelector(`[aria-label="V2 ${custom} track"]`)!;
+    expect(named.querySelector('.track-name')?.textContent).toBe(custom);
+    expect(named.querySelector('.track-name')?.getAttribute('title')).toBe(custom);
+    expect(named.querySelector('.track-name')?.getAttribute('dir')).toBe('auto');
+    await unmount(mounted);
+  });
+
+  it('keeps V100 unshrunk and ellipsizes long Persian track names inside a center-aligned clipped label', async () => {
+    const persianName = 'لایه گرافیکی خیلی طولانی برای عنوان فارسی تدوین در تایم‌لاین';
+    const names = Array.from({ length: 100 }, (_, i) => (i === 99 ? persianName : undefined));
+    const mounted = await mount({ trackCount: 100, names });
+    const v100Row = mounted.container.querySelector<HTMLElement>(
+      `[aria-label="V100 ${persianName} track"]`,
+    );
+    expect(v100Row).not.toBeNull();
+    const code = v100Row!.querySelector<HTMLElement>('.track-code');
+    const name = v100Row!.querySelector<HTMLElement>('.track-name');
+    expect(code?.textContent).toBe('V100');
+    expect(code?.getAttribute('dir')).toBe('ltr');
+    expect(name?.textContent).toBe(persianName);
+    expect(name?.getAttribute('dir')).toBe('auto');
+    expect(name?.getAttribute('title')).toBe(persianName);
+    expect(v100Row!.querySelectorAll('.timeline-track-controls button')).toHaveLength(5);
+
+    const labelRule = ruleBody('.timeline-track-label');
+    expect(labelRule).toMatch(/align-items:\s*center;/);
+    expect(labelRule).toMatch(/min-width:\s*0;/);
+    expect(labelRule).toMatch(/overflow:\s*hidden;/);
+
+    const codeRule = ruleBody('.timeline-track-label .track-code');
+    expect(codeRule).toMatch(/flex:\s*none;/);
+    expect(codeRule).toMatch(/white-space:\s*nowrap;/);
+
+    const nameRule = ruleBody('.timeline-track-label .track-name');
+    expect(nameRule).toMatch(/min-width:\s*0;/);
+    expect(nameRule).toMatch(/overflow:\s*hidden;/);
+    expect(nameRule).toMatch(/text-overflow:\s*ellipsis;/);
+    expect(nameRule).toMatch(/white-space:\s*nowrap;/);
+
+    await unmount(mounted);
   });
 
   it('lets the lane area and the titles column run to the rounded bottom of the panel', () => {
@@ -360,7 +434,7 @@ describe('Timeline track rows and the bottom of the panel', () => {
     expect(handle).toMatch(/left:\s*calc\(var\(--timeline-track-gutter-width\) - 8px\);/);
     expect(ruleBody('.timeline-gutter-resizer::after')).toMatch(/width:\s*1px;/);
     expect(appCss).toMatch(
-      /\.timeline-gutter-resizer:hover::after,\s*\.timeline-gutter-resizer:focus-visible::after,\s*\.timeline-gutter-resizer\.is-dragging::after\s*\{\s*background:\s*var\(--joy-accent\);/,
+      /\.timeline-gutter-resizer:hover::after,\s*\.timeline-gutter-resizer:focus-visible:not\(\[data-joy-pointer-focus\]\)::after,\s*\.timeline-gutter-resizer\.is-dragging::after\s*\{\s*background:\s*var\(--joy-accent\);/,
     );
   });
 });

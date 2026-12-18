@@ -4,6 +4,9 @@ import {
   createMonoAudioBuffer,
   createExportAudioBuffer,
   exportAudioSourceWindow,
+  ordinaryAudioOutputFrames,
+  remappedAudioOutputFrames,
+  renderSyntheticRemappedAudio,
   prepareExportAudioChannels,
   selectExportAudioClips,
   silentExportAudioChannels,
@@ -273,5 +276,102 @@ describe('silent export audio', () => {
     expect(silent).toHaveLength(1);
     expect(silent[0]!.length).toBe(prepared[0]!.length);
     expect(silent[0]!.every((value) => value === 0)).toBe(true);
+  });
+});
+
+describe('absolute audio sample ownership', () => {
+  it('partitions a 1000us interval at 501us without duplicated samples for ordinary and remapped audio', () => {
+    const rate = 48_000;
+    const pcm = Float32Array.from({ length: 60 }, (_, i) => i);
+    const clip: VideoClip = {
+      id: 'grid',
+      kind: 'video',
+      assetId: 'v',
+      startUs: 0,
+      durationUs: 1000,
+      sourceInUs: 0,
+      timeRemap: {
+        version: 2,
+        direction: 'forward',
+        keyframes: [
+          { timeUs: 0, sourceTimeUs: 0, interpolation: 'linear' },
+          { timeUs: 1000, sourceTimeUs: 1000, interpolation: 'linear' },
+        ],
+      },
+    };
+    const left = { rootRange: { startUs: 0, endUs: 501 } };
+    const right = { rootRange: { startUs: 501, endUs: 1000 } };
+    expect(ordinaryAudioOutputFrames(clip, rate, left)).toEqual({ firstFrame: 0, endFrame: 25 });
+    expect(ordinaryAudioOutputFrames(clip, rate, right)).toEqual({ firstFrame: 25, endFrame: 48 });
+    expect(remappedAudioOutputFrames(clip, rate, right)).toEqual({ firstFrame: 25, endFrame: 48 });
+    const ordinary = (sel: typeof left) =>
+      prepareExportAudioChannels([pcm], rate, rate, clip, 0, sel)[0]!;
+    const remap = (sel: typeof left) =>
+      renderSyntheticRemappedAudio(
+        [pcm],
+        rate,
+        rate,
+        clip,
+        0,
+        new AbortController().signal,
+        sel,
+      )[0]!;
+    expect([...ordinary(left), ...ordinary(right)]).toEqual([
+      ...ordinary({ rootRange: { startUs: 0, endUs: 1000 } }),
+    ]);
+    expect([...remap(left), ...remap(right)]).toEqual([
+      ...remap({ rootRange: { startUs: 0, endUs: 1000 } }),
+    ]);
+    expect([...ordinary(right)]).toEqual([...remap(right)]);
+  });
+  it('uses the root grid and source offset for an occurrence and seek, including an empty range', () => {
+    const rate = 48_000;
+    const clip = { sourceInUs: 0, durationUs: 2000 };
+    const occurrence = { rootStartUs: 501, clipOffsetUs: 250, durationUs: 1000 };
+    const pcm = Float32Array.from({ length: 100 }, (_, i) => i);
+    const whole = { occurrence };
+    const seek = { occurrence, frames: { firstFrame: 30, endFrame: 40 } };
+    const all = prepareExportAudioChannels([pcm], rate, rate, clip, 0, whole)[0]!;
+    const part = prepareExportAudioChannels([pcm], rate, rate, clip, 0, seek)[0]!;
+    expect(ordinaryAudioOutputFrames(clip, rate, whole)).toEqual({ firstFrame: 25, endFrame: 73 });
+    expect([...part]).toEqual([...all.slice(5, 15)]);
+    expect(part[0]).toBeCloseTo(30 - (501 * rate) / 1e6 + (250 * rate) / 1e6);
+    const empty = { occurrence, rootRange: { startUs: 502, endUs: 503 } };
+    expect(prepareExportAudioChannels([pcm], rate, rate, clip, 0, empty)[0]).toHaveLength(0);
+    expect(exportAudioSourceWindow(clip, rate, rate, 2, empty)).toEqual({
+      startSample: 0,
+      endSample: 0,
+    });
+    expect(silentExportAudioChannels(clip, rate, empty)[0]).toHaveLength(0);
+  });
+});
+
+describe('ordinary unit-rate sample stepping', () => {
+  it('keeps stereo phases aligned across fractional starts, reverse and source-zero edges', () => {
+    const rate = 48_000;
+    const pcm = Float32Array.from({ length: 10 }, (_, i) => i + 1);
+    const selection = { occurrence: { rootStartUs: 1, clipOffsetUs: 0, durationUs: 200 } };
+    const forward = prepareExportAudioChannels(
+      [pcm, pcm.map((x) => -x)],
+      rate,
+      rate,
+      { sourceInUs: 0, durationUs: 200 },
+      0,
+      selection,
+    );
+    expect(forward[0]![0]).toBeCloseTo(1.952);
+    expect(forward[1]![0]).toBeCloseTo(-1.952);
+    const reverse = prepareExportAudioChannels(
+      [pcm, pcm.map((x) => -x)],
+      rate,
+      rate,
+      { sourceInUs: 50, durationUs: 200, reversed: true },
+      0,
+      selection,
+    );
+    expect(reverse[0]![0]).toBeCloseTo(2.448);
+    expect(reverse[0]![1]).toBeCloseTo(1.448);
+    expect(reverse[0]![2]).toBe(0);
+    expect(reverse[1]![0]).toBeCloseTo(-2.448);
   });
 });

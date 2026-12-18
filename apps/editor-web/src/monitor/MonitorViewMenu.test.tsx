@@ -23,6 +23,8 @@ afterEach(() => {
   container?.remove();
   root = undefined;
   container = undefined;
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 function storage(seed: Record<string, string> = {}) {
@@ -46,11 +48,11 @@ function openMenu() {
   const trigger = container?.querySelector<HTMLButtonElement>('[data-guide="View"]');
   expect(trigger).toBeTruthy();
   act(() => trigger?.click());
-  return container?.querySelector<HTMLElement>('[role="dialog"][aria-label="Monitor view"]');
+  return document.querySelector<HTMLElement>('[role="dialog"][aria-label="Monitor view"]');
 }
 
 function button(label: string): HTMLButtonElement {
-  const found = Array.from(container?.querySelectorAll<HTMLButtonElement>('button') ?? []).find(
+  const found = Array.from(document.querySelectorAll<HTMLButtonElement>('button')).find(
     (candidate) => candidate.textContent?.trim().startsWith(label),
   );
   if (found === undefined) throw new Error(`No button "${label}"`);
@@ -60,6 +62,10 @@ function button(label: string): HTMLButtonElement {
 describe('Monitor View menu', () => {
   it('opens as a named dialog with the switches, background and preview overlay', () => {
     mount(<MonitorViewMenu options={DEFAULT_MONITOR_VIEW_OPTIONS} onChange={() => undefined} />);
+    const trigger = container?.querySelector('[data-guide="View"]');
+    expect(trigger?.getAttribute('aria-label')).toBe('View options for Program Monitor');
+    expect(trigger?.textContent?.trim()).toBe('');
+    expect(trigger?.querySelector('svg[aria-hidden="true"][focusable="false"]')).not.toBeNull();
     expect(container?.querySelector('[role="dialog"]')).toBeNull();
     const dialog = openMenu();
     expect(dialog).not.toBeNull();
@@ -123,6 +129,167 @@ describe('Monitor View menu', () => {
       ...DEFAULT_MONITOR_VIEW_OPTIONS,
       previewAspect: '16:9',
     });
+  });
+
+  it('keeps portal controls inside the popup, cycles keyboard focus and restores its opener', () => {
+    const onChange = vi.fn<(next: MonitorViewOptions) => void>();
+    mount(<MonitorViewMenu options={DEFAULT_MONITOR_VIEW_OPTIONS} onChange={onChange} />);
+    const trigger = container!.querySelector<HTMLButtonElement>('[data-guide="View"]')!;
+    const dialog = openMenu()!;
+    expect(dialog.parentElement).toBe(document.body);
+    expect(document.activeElement).toBe(button('Title safe area'));
+    const grid = button('Grid');
+    act(() => {
+      grid.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+      grid.click();
+    });
+    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(dialog.isConnected).toBe(true);
+
+    const first = button('Title safe area');
+    const last = button('16:9');
+    act(() => {
+      first.focus();
+      first.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Tab',
+          shiftKey: true,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+    expect(document.activeElement).toBe(last);
+    act(() =>
+      last.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Tab',
+          bubbles: true,
+          cancelable: true,
+        }),
+      ),
+    );
+    expect(document.activeElement).toBe(first);
+    act(() =>
+      document.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Escape',
+          bubbles: true,
+        }),
+      ),
+    );
+    expect(dialog.isConnected).toBe(false);
+    expect(document.activeElement).toBe(trigger);
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+
+    const reopened = openMenu()!;
+    act(() => document.body.dispatchEvent(new Event('pointerdown', { bubbles: true })));
+    expect(reopened.isConnected).toBe(false);
+  });
+
+  it('bounds the drawer to a resized Monitor body and narrow viewport, then disconnects', () => {
+    let panelTop = 180;
+    let notifyResize: (() => void) | undefined;
+    const disconnect = vi.fn();
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(callback: () => void) {
+          notifyResize = callback;
+        }
+        observe = vi.fn();
+        disconnect = disconnect;
+      },
+    );
+    vi.stubGlobal('innerWidth', 1200);
+    vi.stubGlobal('innerHeight', 800);
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      if (this.classList.contains('monitor-panel'))
+        return new DOMRect(700, panelTop, 400, 600 - panelTop);
+      if (this.classList.contains('monitor-view-trigger')) return new DOMRect(950, 600, 28, 28);
+      return new DOMRect();
+    });
+    mount(
+      <div className="monitor-panel">
+        <MonitorViewMenu options={DEFAULT_MONITOR_VIEW_OPTIONS} onChange={() => undefined} />
+      </div>,
+    );
+    const dialog = openMenu()!;
+    expect(dialog.style.width).toBe('248px');
+    expect(dialog.style.left).toBe('730px');
+    expect(dialog.style.bottom).toBe('204px');
+    expect(dialog.style.maxHeight).toBe('min(20rem, 408px)');
+
+    act(() => button('Grid').focus());
+    panelTop = 500;
+    act(() => notifyResize?.());
+    expect(dialog.style.maxHeight).toBe('min(20rem, 88px)');
+    expect(document.activeElement).toBe(button('Grid'));
+    vi.stubGlobal('innerWidth', 220);
+    act(() => window.dispatchEvent(new Event('resize')));
+    expect(dialog.style.width).toBe('204px');
+    expect(dialog.style.left).toBe('8px');
+    act(() =>
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })),
+    );
+    expect(disconnect).toHaveBeenCalledTimes(1);
+  });
+
+  it('opens below the header tools and clamps to the narrow viewport without stealing focus', () => {
+    vi.stubGlobal('innerWidth', 220);
+    vi.stubGlobal('innerHeight', 168);
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      if (this.classList.contains('monitor-header-scale')) return new DOMRect(90, 34, 128, 28);
+      if (this.classList.contains('monitor-view-trigger')) return new DOMRect(196, 36, 22, 22);
+      return new DOMRect();
+    });
+    mount(
+      <div className="monitor-header-scale">
+        <MonitorViewMenu options={DEFAULT_MONITOR_VIEW_OPTIONS} onChange={() => undefined} />
+      </div>,
+    );
+    const dialog = openMenu()!;
+    expect(dialog.parentElement).toBe(document.body);
+    expect(dialog.style.top).toBe('66px');
+    expect(dialog.style.bottom).toBe('');
+    expect(dialog.style.width).toBe('204px');
+    expect(dialog.style.left).toBe('8px');
+    expect(dialog.style.maxHeight).toBe('min(20rem, 94px)');
+    expect(document.activeElement).toBe(button('Title safe area'));
+    act(() => button('Grid').focus());
+
+    vi.stubGlobal('innerHeight', 138);
+    act(() => window.dispatchEvent(new Event('resize')));
+    expect(dialog.style.maxHeight).toBe('min(20rem, 64px)');
+    expect(document.activeElement).toBe(button('Grid'));
+  });
+
+  it('keeps the fullscreen fallback popup inside the fullscreen panel', () => {
+    mount(
+      <div className="monitor-panel">
+        <MonitorViewMenu options={DEFAULT_MONITOR_VIEW_OPTIONS} onChange={() => undefined} />
+      </div>,
+    );
+    const panel = container!.querySelector('.monitor-panel')!;
+    const trigger = panel.querySelector('[data-guide="View"]');
+    Object.defineProperty(document, 'fullscreenElement', { configurable: true, value: panel });
+    try {
+      const dialog = openMenu()!;
+      expect(dialog.parentElement).toBe(panel);
+      expect(dialog.style.top).toBe('');
+      expect(dialog.style.bottom).not.toBe('');
+      act(() =>
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })),
+      );
+      expect(dialog.isConnected).toBe(false);
+      expect(document.activeElement).toBe(trigger);
+    } finally {
+      Reflect.deleteProperty(document, 'fullscreenElement');
+    }
   });
 
   it('disables Clear guides when there are none', () => {

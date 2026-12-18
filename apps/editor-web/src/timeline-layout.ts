@@ -3,20 +3,18 @@
  * many px; the Timeline panel lets the user resize it and passes its own width
  * to the helpers below, every other surface keeps this default.
  */
-export const TIMELINE_TRACK_GUTTER_WIDTH_PX = 168;
-export const TIMELINE_TRACK_GUTTER_MIN_PX = 120;
+export const TIMELINE_TRACK_GUTTER_WIDTH_PX = 192;
+/** Five 22px actions, the track code, custom name, and the splitter's 8px hit area. */
+export const TIMELINE_TRACK_GUTTER_MIN_PX = 176;
 export const TIMELINE_TRACK_GUTTER_MAX_PX = 420;
 /** The track titles never take more than this share of the panel width. */
 export const TIMELINE_TRACK_GUTTER_MAX_PANEL_FRACTION = 0.4;
 export const TIMELINE_END_PADDING_PX = 24;
-/**
- * An audio track header stacks its code, its name and one line of effect
- * chips: 13.8 + 13.8 + 2 + 17 px of content, a 1 px top border and breathing
- * room above and below. A shorter audio row clips the chips at its bottom edge.
- */
-export const TIMELINE_AUDIO_TRACK_MIN_HEIGHT_PX = 56;
+/** Uniform minimum row height so every visual and audio track aligns identically with zero clip overlap. */
+export const TIMELINE_TRACK_MIN_HEIGHT_PX = 62;
+export const TIMELINE_AUDIO_TRACK_MIN_HEIGHT_PX = TIMELINE_TRACK_MIN_HEIGHT_PX;
 
-/** The scoped CSS variable defaults to 168px on `.timeline-panel`/`.dual-time`. */
+/** The scoped CSS variable defaults to 192px on `.timeline-panel`/`.dual-time`. */
 export const TIMELINE_TRACK_GUTTER_CSS = 'var(--timeline-track-gutter-width)';
 
 /** The widest track titles column a panel of this width allows. */
@@ -33,7 +31,7 @@ export function timelineTrackGutterMaxPx(panelWidthPx?: number): number {
   );
 }
 
-/** A track titles width inside the 120 px floor and the 420 px / 40 % ceiling. */
+/** A track titles width that preserves the action row and the 420 px / 40 % ceiling. */
 export function clampTimelineTrackGutterWidthPx(widthPx: number, panelWidthPx?: number): number {
   if (!Number.isFinite(widthPx)) return TIMELINE_TRACK_GUTTER_WIDTH_PX;
   return Math.round(
@@ -44,14 +42,12 @@ export function clampTimelineTrackGutterWidthPx(widthPx: number, panelWidthPx?: 
   );
 }
 
-/** The drawn height of a track row: audio rows never shrink below their header content. */
+/** The drawn height of a track row: every visual and audio track shares the uniform minimum row height. */
 export function timelineTrackRowHeightPx(track: {
   readonly family: 'visual' | 'audio';
   readonly heightPx: number;
 }): number {
-  return track.family === 'audio'
-    ? Math.max(track.heightPx, TIMELINE_AUDIO_TRACK_MIN_HEIGHT_PX)
-    : track.heightPx;
+  return Math.max(track.heightPx, TIMELINE_TRACK_MIN_HEIGHT_PX);
 }
 
 export function timelineContentWidthPx(

@@ -59,9 +59,15 @@ function fixture(): SpikeProject {
     id: 'edit01-t4-ui',
   };
   const video = withClips(base, 'track-0', [
-    makeVideoClip('a', 0, frame(30)),
-    makeVideoClip('b', frame(30), frame(60) - frame(30), { sourceInUs: frame(100) }),
-    makeVideoClip('c', frame(60), frame(90) - frame(60), { sourceInUs: frame(200) }),
+    makeVideoClip('a', 0, frame(30), { assetId: 'asset-intro', sourceInUs: 0 }),
+    makeVideoClip('b', frame(30), frame(60) - frame(30), {
+      assetId: 'asset-product',
+      sourceInUs: frame(100),
+    }),
+    makeVideoClip('c', frame(60), frame(90) - frame(60), {
+      assetId: 'asset-outro',
+      sourceInUs: frame(200),
+    }),
   ]);
   const music = withClips(video, 'track-1', [makeVideoClip('music', 0, frame(90))]);
   const composition = music.compositions.root!;
@@ -94,10 +100,11 @@ async function mount() {
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
-  await act(async () => {
+  const render = (project = session.timelineProject) => {
     root?.render(
       <TimelinePanel
-        project={session.timelineProject}
+        project={project}
+        visualProject={session.visualProject}
         playheadUs={0}
         playing={false}
         selectedIds={[]}
@@ -117,8 +124,9 @@ async function mount() {
         showToast={toast}
       />,
     );
-  });
-  return { session, opened, toast, host: container };
+  };
+  await act(async () => render());
+  return { session, opened, toast, host: container, render };
 }
 
 function pointer(
@@ -153,6 +161,125 @@ const clips = (project: SpikeProject) =>
   Object.fromEntries(project.compositions.root!.tracks[0]!.clips.map((clip) => [clip.id, clip]));
 
 describe('EDIT-01-T4 rational edits from timeline pointer gestures', () => {
+  it.each([
+    { kind: 'slip', modifiers: { altKey: true }, change: 'revision' },
+    { kind: 'slide', modifiers: { altKey: true, shiftKey: true }, change: 'revision' },
+    { kind: 'slip', modifiers: { altKey: true }, change: 'lock' },
+    { kind: 'slip', modifiers: { altKey: true }, change: 'tool' },
+  ] as const)(
+    'refuses a $kind body drag after a $change change in the session',
+    async ({ modifiers, change }) => {
+      const { session, host, render, toast } = await mount();
+      const middle = host.querySelector<HTMLElement>('[data-clip-id="b"]')!;
+      const distance = PX_PER_SECOND / 4;
+      await act(async () => middle.dispatchEvent(pointer('pointerdown', 0, modifiers)));
+      await act(async () => middle.dispatchEvent(pointer('pointermove', distance, modifiers)));
+      if (change === 'tool') {
+        await act(async () =>
+          host.querySelector<HTMLButtonElement>('[aria-label="Split tool"]')!.click(),
+        );
+      } else {
+        const target = { compositionId: 'root', trackId: 'track-0' };
+        session.dispatchTimeline({
+          label: 'Newer track edit',
+          commands: [
+            change === 'lock'
+              ? { type: 'timeline.setTrackLocked', payload: { ...target, locked: true } }
+              : { type: 'timeline.setTrackMuted', payload: { ...target, muted: true } },
+          ],
+        });
+        await act(async () => render());
+      }
+      expect(host.querySelector('[data-clip-id="b"]')).toBe(middle);
+      const current = {
+        timeline: session.timelineProject,
+        visual: session.visualProject,
+        revision: session.projectRevisionId,
+        history: session.historyEntries,
+      };
+
+      await act(async () => middle.dispatchEvent(pointer('pointerup', distance, modifiers)));
+
+      expect(session.timelineProject).toBe(current.timeline);
+      expect(session.visualProject).toBe(current.visual);
+      expect(session.projectRevisionId).toBe(current.revision);
+      expect(session.historyEntries).toEqual(current.history);
+      expect(toast).not.toHaveBeenCalled();
+    },
+  );
+
+  it('refuses a pending slip when its rendered track locks without a revision change', async () => {
+    const { session, host, render, toast } = await mount();
+    const before = session.timelineProject;
+    const revision = session.projectRevisionId;
+    const history = session.historyEntries;
+    const middle = host.querySelector<HTMLElement>('[data-clip-id="b"]')!;
+    const modifiers = { altKey: true };
+    const distance = PX_PER_SECOND / 4;
+    await act(async () => middle.dispatchEvent(pointer('pointerdown', 0, modifiers)));
+    await act(async () => middle.dispatchEvent(pointer('pointermove', distance, modifiers)));
+    const rootComposition = before.compositions.root!;
+    const locked = {
+      ...before,
+      compositions: {
+        ...before.compositions,
+        root: {
+          ...rootComposition,
+          tracks: rootComposition.tracks.map((track) =>
+            track.id === 'track-0' ? { ...track, locked: true } : track,
+          ),
+        },
+      },
+    };
+    await act(async () => render(locked));
+    expect(session.projectRevisionId).toBe(revision);
+    expect(host.querySelector('[data-clip-id="b"]')).toBe(middle);
+    await act(async () => middle.dispatchEvent(pointer('pointerup', distance, modifiers)));
+    expect(session.timelineProject).toBe(before);
+    expect(session.projectRevisionId).toBe(revision);
+    expect(session.historyEntries).toEqual(history);
+    expect(toast).not.toHaveBeenCalled();
+  });
+
+  it('Alt+Shift drags the middle clip between adjacent clips as one undoable slide', async () => {
+    const { session, opened, toast, host } = await mount();
+    const beforeVisual = session.visualProject;
+    const clipB = host.querySelector<HTMLElement>('[data-clip-id="b"]')!;
+    await drag(clipB, clipB, PX_PER_SECOND / 4, { altKey: true, shiftKey: true });
+    expect(toast).not.toHaveBeenCalled();
+    expect(session.historyEntries.map(({ label }) => label)).toEqual(['Document', 'Slide edit']);
+    expect(clips(session.timelineProject)).toMatchObject({
+      a: { startUs: 0, durationUs: frame(36), sourceInUs: 0 },
+      b: { startUs: frame(36), durationUs: frame(66) - frame(36), sourceInUs: frame(100) },
+      c: {
+        startUs: frame(66),
+        durationUs: frame(90) - frame(66),
+        sourceInUs: frame(200) + frame(66) - frame(60),
+      },
+    });
+    const after = session.timelineProject;
+    const afterVisual = session.visualProject;
+    session.undo();
+    expect(session.timelineProject).toEqual(opened);
+    expect(session.visualProject).toEqual(beforeVisual);
+    session.redo();
+    expect(session.timelineProject).toEqual(after);
+    expect(session.visualProject).toEqual(afterVisual);
+  });
+
+  it('refuses a slip before the source start without changing the paired project or history', async () => {
+    const { session, opened, toast, host } = await mount();
+    const visual = session.visualProject;
+    const revision = session.projectRevisionId;
+    const history = session.historyEntries;
+    const clipA = host.querySelector<HTMLElement>('[data-clip-id="a"]')!;
+    await drag(clipA, clipA, -PX_PER_SECOND / 2, { altKey: true });
+    expect(toast).toHaveBeenCalled();
+    expect(session.timelineProject).toBe(opened);
+    expect(session.visualProject).toBe(visual);
+    expect(session.projectRevisionId).toBe(revision);
+    expect(session.historyEntries).toEqual(history);
+  });
   it('Shift-dragging a trim handle ripples on the 24000/1001 grid as one shared history step', async () => {
     const { session, opened, toast, host } = await mount();
     const clipB = host.querySelector<HTMLElement>('[data-clip-id="b"]')!;

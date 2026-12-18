@@ -1,7 +1,7 @@
 import { useContext } from 'react';
 import type { IDockviewHeaderActionsProps } from 'dockview';
 import { ActionOverflowMenu, type ActionOverflowMenuItem } from './ActionOverflowMenu.js';
-import { EditorPanelContext } from './editor-panel-context.js';
+import { EditorPanelContext, MonitorHeaderRefContext } from './editor-panel-context.js';
 
 export function PanelHeaderMenu({
   api,
@@ -68,6 +68,13 @@ export function PanelHeaderMenu({
 /** Stable Dockview component; its React portal inherits the editor context. */
 export function PanelHeaderActions(props: IDockviewHeaderActionsProps) {
   const context = useContext(EditorPanelContext);
+  const setMonitorHeader = useContext(MonitorHeaderRefContext);
   if (context === undefined) return null;
-  return <PanelHeaderMenu {...props} onResetLayout={context.resetWorkspace} />;
+  const active = props.activePanel ?? props.group.activePanel;
+  return (
+    <>
+      {active?.id === 'monitor' && <span className="monitor-header-scale" ref={setMonitorHeader} />}
+      <PanelHeaderMenu {...props} onResetLayout={context.resetWorkspace} />
+    </>
+  );
 }

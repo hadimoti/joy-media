@@ -5,7 +5,12 @@ import {
   makeVideoClip,
   withClips,
 } from '@joy-media/test-fixtures';
-import type { SpikeProject } from '@joy-media/project-schema';
+import {
+  readVideoMaskSourceMap,
+  VIDEO_MASK_SOURCE_PLUGIN_KEY,
+  type SpikeProject,
+} from '@joy-media/project-schema';
+import { buildRenderFrameIR } from '@joy-media/visual-object-renderer';
 import {
   exportOccurrenceKey,
   exportTransitionOccurrenceAt,
@@ -14,7 +19,10 @@ import {
   getExportOccurrenceValue,
   setExportOccurrenceValue,
 } from './export-occurrences.js';
+import { INITIAL_EDITOR_PROJECT } from './editor-project.js';
+import { renderFrameOptions, resolvePreviewTransition } from './preview-frame-helpers.js';
 import { flattenRootTimelineVideoClips } from './timeline-nested-playback.js';
+import { sourceTimeForTransitionSample } from './transition-source-time.js';
 
 const transition = {
   id: 'transition',
@@ -32,7 +40,11 @@ function fixture(): SpikeProject {
       ...base,
       rootCompositionId: 'child',
       compositions: {
-        child: { ...base.compositions.root!, id: 'child', durationUs: 10_000_000 },
+        child: {
+          ...base.compositions.root!,
+          id: 'child',
+          durationUs: 10_000_000,
+        },
       },
     },
     'track-0',
@@ -43,7 +55,11 @@ function fixture(): SpikeProject {
       ...base,
       rootCompositionId: 'middle',
       compositions: {
-        middle: { ...base.compositions.root!, id: 'middle', durationUs: 10_000_000 },
+        middle: {
+          ...base.compositions.root!,
+          id: 'middle',
+          durationUs: 10_000_000,
+        },
       },
     },
     'track-0',
@@ -213,7 +229,10 @@ describe('export transition occurrences', () => {
           ...child,
           tracks: child.tracks.map((item) =>
             item.id === track.id
-              ? { ...item, clips: [...item.clips, makeVideoClip('right', 6_000_000, 1_000_000)] }
+              ? {
+                  ...item,
+                  clips: [...item.clips, makeVideoClip('right', 6_000_000, 1_000_000)],
+                }
               : item,
           ),
         },
@@ -314,5 +333,198 @@ describe('export transition occurrences', () => {
     expect(
       exportTransitionOccurrenceAt(root, transition, [], index, undefined, 4_499_999),
     ).toBeUndefined();
+  });
+});
+
+describe('reverse transition into a masked child', () => {
+  const childDurationUs = 6_000_000;
+  const maskDurationUs = 3_000_000;
+  const maskId = 'short-mask';
+  const base = emptySpikeProject({
+    durationUs: 12_000_000,
+    frameRate: { num: 30, den: 1 },
+  });
+  const child = {
+    ...withClips(base, 'track-0', [
+      makeVideoClip('left', 0, 4_000_000, { sourceInUs: 0 }),
+      makeVideoClip('right', 4_000_000, 2_000_000, {
+        sourceInUs: 2_499_999,
+        reversed: true,
+      }),
+    ]).compositions.root!,
+    id: 'transition-child',
+    durationUs: childDurationUs,
+  };
+  const root = withClips(base, 'track-0', [
+    makeCompositionClip('clipped-first', 0, 2_250_000, child.id, 3_750_000),
+    makeCompositionClip('full-second', 6_000_000, childDurationUs, child.id),
+  ]);
+  const timeline = {
+    ...root,
+    compositions: { ...root.compositions, [child.id]: child },
+  };
+  const occurrences = indexExportOccurrences(flattenRootTimelineVideoClips(timeline), 'saved-a');
+  const project = {
+    ...INITIAL_EDITOR_PROJECT,
+    transitions: [transition],
+    pluginData: { [VIDEO_MASK_SOURCE_PLUGIN_KEY]: { right: maskId } },
+  };
+  const maskSource = readVideoMaskSourceMap(project);
+  const pairAt = (parent: string, timeUs: number) =>
+    exportTransitionOccurrenceAt(timeline, transition, [parent], occurrences, 'saved-a', timeUs);
+
+  const windows = [
+    {
+      parent: 'clipped-first',
+      first: 0,
+      cut: 250_000,
+      firstRight: 2_749_999,
+      progress: 0.5,
+    },
+    {
+      parent: 'full-second',
+      first: 9_500_000,
+      cut: 10_000_000,
+      firstRight: 2_999_999,
+      progress: 0,
+    },
+  ];
+  it.each(windows)(
+    'requests the correct mask sample and blend phase in $parent',
+    ({ parent, first, cut, firstRight, progress }) => {
+      expect(pairAt(parent, first - 1)).toBeUndefined();
+      const pair = pairAt(parent, first)!;
+      expect(pair.right.compositionPath).toEqual([parent, 'right']);
+      expect(pair.left.compositionPath).toEqual([parent, 'left']);
+      expect(pair.rightStartUs).toBe(cut);
+      expect(maskSource[pair.right.id]).toBe(maskId);
+      expect(sourceTimeForTransitionSample(pair.right, first, pair.transition)).toBe(firstRight);
+      expect(sourceTimeForTransitionSample(pair.right, cut - 1, pair.transition)).toBe(2_500_000);
+      expect(sourceTimeForTransitionSample(pair.right, cut, undefined)).toBe(2_499_999);
+      expect(sourceTimeForTransitionSample(pair.left, cut - 1, pair.transition)).toBe(3_999_999);
+      expect(firstRight).toBeLessThan(maskDurationUs);
+      expect(pairAt(parent, cut)).toBeUndefined();
+
+      const frame = buildRenderFrameIR(timeline.rootCompositionId, first, 1080, 1920, [], {
+        transitions: [pair.transition],
+        clipTimes: new Map([[pair.right.id, { startUs: pair.rightStartUs }]]),
+      });
+      expect(frame.nodes).toMatchObject([
+        {
+          kind: 'transition',
+          leftClipId: 'left',
+          rightClipId: 'right',
+          progress,
+        },
+      ]);
+    },
+  );
+
+  it.each(windows)(
+    'uses the same occurrence, samples and render timing in preview for $parent',
+    ({ parent, first, cut, firstRight, progress }) => {
+      expect(resolvePreviewTransition(project, timeline, first - 1)).toBeUndefined();
+      const resolved = resolvePreviewTransition(project, timeline, first);
+      expect(resolved).toMatchObject({
+        transition,
+        rightStartUs: cut,
+        left: { compositionPath: [parent, 'left'] },
+        right: { compositionPath: [parent, 'right'] },
+      });
+      if (resolved === undefined) throw new Error('Expected the projected preview transition');
+      expect(maskSource[resolved.right.id]).toBe(maskId);
+      expect(sourceTimeForTransitionSample(resolved.right, first, resolved.transition)).toBe(
+        firstRight,
+      );
+      const last = resolvePreviewTransition(project, timeline, cut - 1);
+      expect(last).toMatchObject({
+        rightStartUs: cut,
+        left: { compositionPath: [parent, 'left'] },
+        right: { compositionPath: [parent, 'right'] },
+      });
+      if (last === undefined) throw new Error('Expected the last pre-cut transition sample');
+      expect(sourceTimeForTransitionSample(last.right, cut - 1, last.transition)).toBe(2_500_000);
+      expect(sourceTimeForTransitionSample(last.left, cut - 1, last.transition)).toBe(3_999_999);
+      expect(sourceTimeForTransitionSample(last.right, cut, undefined)).toBe(2_499_999);
+
+      const options = renderFrameOptions(project, timeline, first);
+      expect(options.clipTimes?.get(transition.rightClipId)).toEqual({
+        startUs: cut,
+      });
+      const frame = buildRenderFrameIR(timeline.rootCompositionId, first, 1080, 1920, [], options);
+      expect(frame.nodes).toContainEqual(
+        expect.objectContaining({
+          kind: 'transition',
+          leftClipId: 'left',
+          rightClipId: 'right',
+          progress,
+        }),
+      );
+
+      expect(resolvePreviewTransition(project, timeline, cut)).toBeUndefined();
+      const postCut = buildRenderFrameIR(
+        timeline.rootCompositionId,
+        cut,
+        1080,
+        1920,
+        [],
+        renderFrameOptions(project, timeline, cut),
+      );
+      expect(postCut.nodes.some((node) => node.kind === 'transition')).toBe(false);
+    },
+  );
+
+  it('never pairs a clipped outgoing leaf with a partner in another parent occurrence', () => {
+    const [clipped, full] = timeline.compositions.root!.tracks[0]!.clips;
+    if (clipped?.kind !== 'composition' || full?.kind !== 'composition') {
+      throw new Error('Expected two placements of the child');
+    }
+    const cutOff = withClips(timeline, 'track-0', [{ ...clipped, durationUs: 200_000 }, full]);
+    expect(resolvePreviewTransition(project, cutOff, 0)).toBeUndefined();
+    expect(resolvePreviewTransition(project, cutOff, 9_500_000)?.right.compositionPath).toEqual([
+      'full-second',
+      'right',
+    ]);
+    const wrongTrack = {
+      ...project,
+      transitions: [{ ...transition, trackId: 'track-1' }],
+    };
+    expect(resolvePreviewTransition(wrongTrack, timeline, 9_500_000)).toBeUndefined();
+  });
+
+  it('suppresses missing partners, hidden occurrences and the gap between placements', () => {
+    expect(resolvePreviewTransition(project, timeline, 0, new Set(['left']))).toBeUndefined();
+    expect(
+      resolvePreviewTransition(project, timeline, 9_500_000, new Set(['right'])),
+    ).toBeUndefined();
+    expect(resolvePreviewTransition(project, timeline, 3_000_000)).toBeUndefined();
+
+    const [clipped, full] = timeline.compositions.root!.tracks[0]!.clips;
+    if (clipped === undefined || full === undefined) throw new Error('Expected two placements');
+    const splitTracks = withClips(withClips(timeline, 'track-0', [full]), 'track-1', [clipped]);
+    const splitRoot = splitTracks.compositions.root!;
+    const hidden = {
+      ...splitTracks,
+      compositions: {
+        ...splitTracks.compositions,
+        root: {
+          ...splitRoot,
+          tracks: splitRoot.tracks.map((track) =>
+            track.id === 'track-1' ? { ...track, enabled: false } : track,
+          ),
+        },
+      },
+    };
+    expect(resolvePreviewTransition(project, hidden, 0)).toBeUndefined();
+    expect(resolvePreviewTransition(project, hidden, 9_500_000)?.left.compositionPath).toEqual([
+      'full-second',
+      'left',
+    ]);
+  });
+
+  it('refuses this simultaneous saved graph at the legacy editor export admission check', () => {
+    expect(() => assertLegacyExportOccurrencesUnambiguous(occurrences)).toThrow(
+      /Reused nested clips cannot yet be exported/u,
+    );
   });
 });

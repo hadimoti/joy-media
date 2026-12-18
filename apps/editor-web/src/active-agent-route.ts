@@ -17,6 +17,11 @@ export function routeForDesktopProfile(
       (profile.provider === 'custom' || profile.provider === 'openai-compatible') &&
       isLoopbackOrLocalHost(endpoint.host);
     const region = findRegistryRegion(profile.provider, profile.baseUrl);
+    if (
+      profile.provider === 'chatgpt' &&
+      (profile.bound !== true || profile.authentication !== 'chatgpt-oauth' || region === undefined)
+    )
+      return undefined;
     const oauth =
       (profile.provider === 'xai' &&
         region !== undefined &&

@@ -1,5 +1,7 @@
 import {
   applyTransaction,
+  CommandError,
+  findSavedMediaOverrun,
   applyGraphTransaction,
   revertGraphTransaction,
   applyArtifactTransaction,
@@ -27,6 +29,7 @@ import {
 import type { BrowserKeyValueStore, PersistenceAdapter } from '@joy-media/project-persistence';
 import {
   validateJoyProjectV1,
+  validateAuthoredSpeedSources,
   validateSpikeProject,
   validateWorkflowGraph,
   validateCreativeArtifact,
@@ -53,6 +56,7 @@ import {
 } from './agent-idempotency-store.js';
 import { createExecutionReceipt, type ExecutionReceipt } from './execution-receipt.js';
 import { TimelineMediaCacheScope } from './timeline-media-cache-scope.js';
+import { trimSourceAuthority } from './timeline-trim-authority.js';
 
 export interface HistoryEntry {
   readonly id: string;
@@ -106,6 +110,8 @@ interface CompoundPersistencePlan {
   readonly storageKind?: CompoundPersistenceStorageKind;
   /** Lazy baseline + first transaction must roll back as one journaled write. */
   readonly requiresJournal?: boolean;
+  readonly timelineAfter?: SpikeProject;
+  readonly visualAfter?: JoyProjectV1;
   readonly persist: () => void;
   /** In-memory commits are deliberately deferred until every durable write succeeds. */
   readonly commit: () => void;
@@ -263,6 +269,11 @@ export {
 export class EditorSession {
   /** Timeline previews are shared within this session and isolated from other projects or opens. */
   readonly timelineMediaCacheScope = new TimelineMediaCacheScope();
+  #trimMissingAssets: ReadonlySet<string> | undefined;
+
+  setTrimMissingAssets(ids: ReadonlySet<string>): void {
+    this.#trimMissingAssets = ids;
+  }
   readonly #storage: BrowserKeyValueStore;
   readonly #writer: EditorSessionWriter | undefined;
   readonly #compoundJournalKey: string;
@@ -351,12 +362,18 @@ export class EditorSession {
       visualObjectAdapter,
     );
     // A missing log takes its canvas from the saved one, so the pair agrees.
+    const storedTimeline = storedProjectOrUndefined(this.#timelinePersistence, initialTimeline.id);
+    const storedVisual = storedProjectOrUndefined(
+      this.#visualObjectPersistence,
+      initialVisualProject.id,
+    );
     const seeds = alignMissingLogSeed(
       initialTimeline,
       initialVisualProject,
-      storedProjectOrUndefined(this.#timelinePersistence, initialTimeline.id),
-      storedProjectOrUndefined(this.#visualObjectPersistence, initialVisualProject.id),
+      storedTimeline,
+      storedVisual,
     );
+    assertAuthoredSpeedSourcePair(storedTimeline ?? seeds.timeline, storedVisual ?? seeds.visual);
     const timeline = recoverOrInitialize(this.#timelinePersistence, seeds.timeline);
     // Never normalize persisted canvas dimensions on open. A 1920×1080 canvas
     // may be an intentional user-selected 16:9 aspect ratio; rewriting it to
@@ -591,7 +608,16 @@ export class EditorSession {
     const before = this.#timeline.project;
     // Validate and persist before advancing the live history cursor. A failed
     // localStorage write must leave both the document and Undo stack intact.
-    applyTransaction(before, transaction);
+    const visual = this.#visualObjects.present;
+    const { project: next } = applyTransaction(
+      before,
+      transaction,
+      visual.assets,
+      trimSourceAuthority(visual, this.#trimMissingAssets, before),
+      { before: visual, after: visual },
+    );
+    if (next === before) return before;
+    assertAuthoredSpeedSourcePair(next, visual);
     this.#timelinePersistence.saveTransaction(before, transaction, false);
     const project = this.#timeline.dispatch(transaction);
     this.#timelineRevision += 1;
@@ -602,7 +628,8 @@ export class EditorSession {
   dispatchVisualObjects(transaction: VisualObjectTransaction): JoyProjectV1 {
     this.#assertPersistenceReady();
     const before = this.#visualObjects.present;
-    applyVisualObjectProjectTransaction(before, transaction);
+    const next = applyVisualObjectProjectTransaction(before, transaction);
+    assertAuthoredSpeedSourcePair(this.#timeline.project, next);
     this.#visualObjectPersistence.saveTransaction(before, transaction, false);
     const project = this.#visualObjects.apply(transaction);
     this.#visualObjectRevision += 1;
@@ -873,24 +900,58 @@ export class EditorSession {
       parts.artifacts === undefined
         ? undefined
         : applyArtifactTransaction(this.#artifactDocument.store, parts.artifacts);
+    const timelineBefore = this.#timeline.project;
+    const assetsBefore = this.#visualObjects.present.assets;
+    // Pure: throws on an invalid command without touching the live project.
+    const timelineAfter =
+      parts.timeline === undefined
+        ? timelineBefore
+        : applyTransaction(
+            timelineBefore,
+            parts.timeline,
+            assetsBefore,
+            trimSourceAuthority(
+              this.#visualObjects.present,
+              this.#trimMissingAssets,
+              timelineBefore,
+            ),
+            {
+              before: this.#visualObjects.present,
+              after: parts.document ?? this.#visualObjects.present,
+            },
+          ).project;
+    if (parts.document !== undefined || timelineAfter !== timelineBefore)
+      assertAuthoredSpeedSourcePair(timelineAfter, parts.document ?? this.#visualObjects.present);
+    if (
+      parts.document !== undefined &&
+      timelineAfter === timelineBefore &&
+      findSavedMediaOverrun(
+        { timeline: timelineBefore, assets: assetsBefore, visual: this.#visualObjects.present },
+        { timeline: timelineAfter, assets: parts.document.assets, visual: parts.document },
+      ) !== undefined
+    )
+      throw new CommandError(
+        'COMMAND_VALIDATION_SOURCE_BOUNDARY',
+        'The media edit would exceed its known source duration.',
+      );
     if (parts.timeline !== undefined) {
-      // Pure: throws on an invalid command without touching the live project.
-      applyTransaction(this.#timeline.project, parts.timeline);
-      const before = this.#timeline.project;
+      const before = timelineBefore;
       const transaction = parts.timeline;
-      persistencePlans.push({
-        storageKey: TIMELINE_PROJECT_LOG_KEY,
-        projectId: before.id,
-        persist: () => {
-          this.#timelinePersistence.saveTransaction(before, transaction, false);
-        },
-        commit: () => {
-          this.#timeline.dispatch(transaction);
-          this.#timelineRevision += 1;
-        },
-      });
-      operations.push('timeline');
-      commandCount += parts.timeline.commands.length;
+      if (timelineAfter !== before) {
+        persistencePlans.push({
+          storageKey: TIMELINE_PROJECT_LOG_KEY,
+          projectId: before.id,
+          persist: () => {
+            this.#timelinePersistence.saveTransaction(before, transaction, false);
+          },
+          commit: () => {
+            this.#timeline.dispatch(transaction);
+            this.#timelineRevision += 1;
+          },
+        });
+        operations.push('timeline');
+        commandCount += transaction.commands.length;
+      }
     }
 
     if (parts.document !== undefined) {
@@ -994,8 +1055,28 @@ export class EditorSession {
     return { operations, persistencePlans, commandCount };
   }
 
+  #assertSnapshotCoverage(next: JoyProjectV1): void {
+    const timeline = this.#timeline.project;
+    assertAuthoredSpeedSourcePair(timeline, next);
+    const assets = this.#visualObjects.present.assets;
+    if (
+      (assets !== next.assets ||
+        this.#visualObjects.present.pluginData !== next.pluginData ||
+        this.#visualObjects.present.transitions !== next.transitions) &&
+      findSavedMediaOverrun(
+        { timeline, assets, visual: this.#visualObjects.present },
+        { timeline, assets: next.assets, visual: next },
+      )
+    )
+      throw new CommandError(
+        'COMMAND_VALIDATION_SOURCE_BOUNDARY',
+        'The media edit would exceed its known source duration.',
+      );
+  }
+
   replaceVisualProject(next: JoyProjectV1): JoyProjectV1 {
     this.#assertPersistenceReady();
+    this.#assertSnapshotCoverage(next);
     const before = this.#visualObjects.present;
     // Was persisting an empty transaction, which the object adapter rejects and
     // which would have replayed to the previous document even if it did not.
@@ -1043,6 +1124,7 @@ export class EditorSession {
    */
   synchronizeVisualProject(next: JoyProjectV1): JoyProjectV1 {
     this.#assertPersistenceReady();
+    this.#assertSnapshotCoverage(next);
     // Persist and validate before swapping the live document. Quota or schema
     // failures must leave the in-memory session on the last durable revision.
     const project = this.#visualObjectPersistence.saveSnapshot(next, false);
@@ -1120,6 +1202,7 @@ export class EditorSession {
     if (nextVisual === undefined || nextLook === undefined) return;
 
     // Both change → one prepared-journal compound.
+    assertAuthoredSpeedSourcePair(this.#timeline.project, nextVisual);
     const initializeLog = !this.#lookInstancesLogInitialized;
     const lookBefore = this.#lookInstancesDocument;
     let persistedVisual: JoyProjectV1 | undefined;
@@ -1182,6 +1265,7 @@ export class EditorSession {
       return {
         storageKey: VISUAL_OBJECT_PROJECT_LOG_KEY,
         projectId: record.before.id,
+        visualAfter: record.before,
         persist: () => {
           this.#visualObjectPersistence.saveSnapshot(record.before, false);
         },
@@ -1218,6 +1302,7 @@ export class EditorSession {
       return {
         storageKey: TIMELINE_PROJECT_LOG_KEY,
         projectId: before.id,
+        timelineAfter: applyTransaction(before, transaction).project,
         persist: () => {
           this.#timelinePersistence.saveTransaction(before, transaction, false);
         },
@@ -1276,6 +1361,7 @@ export class EditorSession {
     return {
       storageKey: VISUAL_OBJECT_PROJECT_LOG_KEY,
       projectId: before.id,
+      visualAfter: applyVisualObjectProjectTransaction(before, record.inverses),
       persist: () => {
         this.#visualObjectPersistence.saveTransaction(before, record.inverses, false);
       },
@@ -1306,6 +1392,7 @@ export class EditorSession {
       return {
         storageKey: VISUAL_OBJECT_PROJECT_LOG_KEY,
         projectId: record.after.id,
+        visualAfter: record.after,
         persist: () => {
           this.#visualObjectPersistence.saveSnapshot(record.after, false);
         },
@@ -1342,6 +1429,7 @@ export class EditorSession {
       return {
         storageKey: TIMELINE_PROJECT_LOG_KEY,
         projectId: before.id,
+        timelineAfter: applyTransaction(before, transaction).project,
         persist: () => {
           this.#timelinePersistence.saveTransaction(before, transaction, false);
         },
@@ -1409,6 +1497,7 @@ export class EditorSession {
     return {
       storageKey: VISUAL_OBJECT_PROJECT_LOG_KEY,
       projectId: before.id,
+      visualAfter: applyVisualObjectProjectTransaction(before, record.transaction),
       persist: () => {
         this.#visualObjectPersistence.saveTransaction(before, record.transaction, false);
       },
@@ -1498,6 +1587,13 @@ export class EditorSession {
   #commitPersistencePlans(plans: readonly CompoundPersistencePlan[]): void {
     if (plans.length === 0) return;
     this.#assertPersistenceReady();
+    const timelineAfter = plans.find((plan) => plan.timelineAfter !== undefined)?.timelineAfter;
+    const visualAfter = plans.find((plan) => plan.visualAfter !== undefined)?.visualAfter;
+    if (timelineAfter !== undefined || visualAfter !== undefined)
+      assertAuthoredSpeedSourcePair(
+        timelineAfter ?? this.#timeline.project,
+        visualAfter ?? this.#visualObjects.present,
+      );
     if (plans.length === 1 && !plans[0]!.requiresJournal) {
       plans[0]!.persist();
       plans[0]!.commit();
@@ -1612,6 +1708,12 @@ export function editorSessionCompoundJournalKey(projectId: string): string {
   return compoundWriteJournalKey(projectId);
 }
 
+function assertAuthoredSpeedSourcePair(timeline: SpikeProject, visual: JoyProjectV1): void {
+  const [problem] = validateAuthoredSpeedSources(timeline, visual);
+  if (problem !== undefined)
+    throw new PersistenceError('PERSISTENCE_AUTHORED_SPEED_SOURCE_CHANGED', problem);
+}
+
 /** Recover a prepared journal for a transient hydration overlay before raw-log validation. */
 export function recoverEditorSessionCompoundWrite(
   storage: BrowserKeyValueStore,
@@ -1657,6 +1759,46 @@ function restoreCompoundWrite(
   // lazy parse halfway through it could otherwise leave a permanently mixed
   // project even though we correctly preserved the journal.
   const writes = prepareCompoundRollbackWrites(storage, journal, scope);
+  const timelineWrite = writes.find((write) => write.storageKey === TIMELINE_PROJECT_LOG_KEY);
+  const visualWrite = writes.find((write) => write.storageKey === VISUAL_OBJECT_PROJECT_LOG_KEY);
+  if (timelineWrite !== undefined || visualWrite !== undefined) {
+    const restoredStorage: BrowserKeyValueStore = {
+      getItem: (key) => {
+        if (key === TIMELINE_PROJECT_LOG_KEY && timelineWrite !== undefined)
+          return timelineWrite.serialized;
+        if (key === VISUAL_OBJECT_PROJECT_LOG_KEY && visualWrite !== undefined)
+          return visualWrite.serialized;
+        return storage.getItem(key);
+      },
+      setItem: () => {
+        throw new Error('rollback pair preflight must not write');
+      },
+    };
+    const timeline = storedProjectOrUndefined(
+      new LocalProjectPersistence(
+        new BrowserProjectStore<SpikeProject, CommandTransaction>(
+          restoredStorage,
+          TIMELINE_PROJECT_LOG_KEY,
+          true,
+        ),
+        timelineAdapter,
+      ),
+      scope.timelineProjectId,
+    );
+    const visual = storedProjectOrUndefined(
+      new LocalProjectPersistence(
+        new BrowserProjectStore<JoyProjectV1, VisualObjectTransaction>(
+          restoredStorage,
+          VISUAL_OBJECT_PROJECT_LOG_KEY,
+          true,
+        ),
+        visualObjectAdapter,
+      ),
+      scope.visualProjectId,
+    );
+    if (timeline !== undefined && visual !== undefined)
+      assertAuthoredSpeedSourcePair(timeline, visual);
+  }
   for (const write of writes) {
     if (write.raw) restoreRawPersistenceBytes(storage, write.storageKey, write.serialized);
     else storage.setItem(write.storageKey, write.serialized!);

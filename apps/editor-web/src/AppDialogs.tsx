@@ -7,26 +7,28 @@ import {
   type PromptDialogOptions,
 } from './app-dialogs.js';
 import { usePopupsClosedWhile } from './popup-manager.js';
+import { EditIcon, InfoIcon, WarningIcon } from './icons.js';
 import './AppDialogs.css';
 
 const FOCUSABLE_SELECTOR =
   'button:not([disabled]), input:not([disabled]), select, textarea, a[href]';
 
 export interface ModalKeyOptions {
+  readonly active?: boolean;
   readonly dialogRef: RefObject<HTMLElement | null>;
-  readonly primaryRef: RefObject<HTMLElement | null>;
+  readonly primaryRef?: RefObject<HTMLElement | null>;
   /** Element that takes focus when the dialog opens. */
   readonly initialFocusRef: RefObject<HTMLElement | null>;
-  readonly onConfirm: () => void;
+  readonly onConfirm?: () => void;
   readonly onCancel: () => void;
 }
 
 /**
- * Modal behaviour shared by both dialogs: focus moves in on open and back out on close, Tab stays inside the dialog,
- * Escape cancels, and Enter confirms. Enter on a focused Cancel button keeps the button's own action. The listener is
- * in the capture phase, so the editor's keyboard shortcuts never see keys pressed while a dialog is open.
+ * Focus moves in on open and returns on close. Tab stays inside the focused modal and Escape cancels.
+ * Dialogs with a confirm action also support Enter. Focused buttons keep their own activation.
  */
 export function useModalKeys({
+  active = true,
   dialogRef,
   primaryRef,
   initialFocusRef,
@@ -39,29 +41,31 @@ export function useModalKeys({
   });
 
   useEffect(() => {
+    if (!active || dialogRef.current === null) return;
     const returnFocusTo =
       document.activeElement instanceof HTMLElement ? document.activeElement : null;
     initialFocusRef.current?.focus();
 
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.isComposing) return;
+      const dialog = dialogRef.current;
+      const focusedDialog = document.activeElement?.closest('[aria-modal="true"]');
+      if (dialog === null || (focusedDialog && focusedDialog !== dialog)) return;
       if (event.key === 'Escape') {
         event.preventDefault();
         event.stopPropagation();
         handlers.current.onCancel();
         return;
       }
-      if (event.key === 'Enter') {
+      if (event.key === 'Enter' && handlers.current.onConfirm !== undefined) {
         const focused = document.activeElement;
-        if (focused instanceof HTMLButtonElement && focused !== primaryRef.current) return;
+        if (focused instanceof HTMLButtonElement && focused !== primaryRef?.current) return;
         event.preventDefault();
         event.stopPropagation();
         handlers.current.onConfirm();
         return;
       }
       if (event.key === 'Tab') {
-        const dialog = dialogRef.current;
-        if (dialog === null) return;
         const items = Array.from(dialog.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR));
         const first = items[0];
         const last = items[items.length - 1];
@@ -83,7 +87,7 @@ export function useModalKeys({
       window.removeEventListener('keydown', onKeyDown, true);
       if (returnFocusTo?.isConnected) returnFocusTo.focus();
     };
-  }, [dialogRef, primaryRef, initialFocusRef]);
+  }, [active, dialogRef, primaryRef, initialFocusRef]);
 }
 
 export type ConfirmDialogProps = ConfirmDialogOptions & {
@@ -126,9 +130,19 @@ export function ConfirmDialog({
         aria-describedby={messageId}
       >
         {title !== undefined && (
-          <h2 id={titleId} className="app-dialog-title">
-            {title}
-          </h2>
+          <div className="app-dialog-head">
+            <span
+              className={
+                tone === 'danger' ? 'app-dialog-icon is-danger' : 'app-dialog-icon is-accent'
+              }
+              aria-hidden="true"
+            >
+              {tone === 'danger' ? <WarningIcon /> : <InfoIcon />}
+            </span>
+            <h2 id={titleId} className="app-dialog-title">
+              {title}
+            </h2>
+          </div>
         )}
         <p id={messageId} className="app-dialog-message">
           {message}
@@ -209,9 +223,14 @@ export function PromptDialog({
         aria-label={title === undefined ? 'Enter a value' : undefined}
       >
         {title !== undefined && (
-          <h2 id={titleId} className="app-dialog-title">
-            {title}
-          </h2>
+          <div className="app-dialog-head">
+            <span className="app-dialog-icon is-accent" aria-hidden="true">
+              <EditIcon />
+            </span>
+            <h2 id={titleId} className="app-dialog-title">
+              {title}
+            </h2>
+          </div>
         )}
         <label id={messageId} htmlFor={inputId} className="app-dialog-message">
           {message}

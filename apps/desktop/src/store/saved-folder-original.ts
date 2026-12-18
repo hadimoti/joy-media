@@ -69,16 +69,13 @@ function savedAsset(db: DatabaseSync, projectId: string, request: SavedOriginalR
   } finally {
     db.exec('ROLLBACK');
   }
-  if (
-    state.kind !== 'found' ||
-    state.state !== 'active' ||
-    state.head.revision !== request.revision
-  )
-    return;
+  if (state.kind !== 'found' || state.state !== 'active') return { kind: 'unavailable' } as const;
+  if (state.head.revision !== request.revision) return { kind: 'stale' } as const;
   const assets = state.head.bundle.visual.assets;
   const asset = Object.hasOwn(assets, request.assetId) ? assets[request.assetId] : undefined;
+  if (asset === undefined) return { kind: 'missing' } as const;
   if (
-    asset?.id !== request.assetId ||
+    asset.id !== request.assetId ||
     asset.originalIdentity !== undefined ||
     isUnresolvedImportAssetId(asset.id) ||
     !['audio', 'video', 'image', 'lut'].includes(asset.kind) ||
@@ -88,7 +85,7 @@ function savedAsset(db: DatabaseSync, projectId: string, request: SavedOriginalR
     !Number.isSafeInteger(asset.bytes) ||
     asset.bytes < 1
   )
-    return;
+    return { kind: 'unavailable' } as const;
   const mime = asset.descriptor?.mimeType?.toLowerCase();
   const mimeType =
     typeof mime === 'string' &&
@@ -98,8 +95,9 @@ function savedAsset(db: DatabaseSync, projectId: string, request: SavedOriginalR
       ? mime
       : 'application/octet-stream';
   if (asset.kind === 'lut' && (mimeType !== 'application/x-cube' || asset.bytes > 32 * 1024 * 1024))
-    return;
+    return { kind: 'unavailable' } as const;
   return {
+    status: 'found' as const,
     ...request,
     kind: asset.kind,
     sha256: asset.sha256,
@@ -112,7 +110,7 @@ function savedAsset(db: DatabaseSync, projectId: string, request: SavedOriginalR
 interface Snapshot {
   readonly projectId: string;
   readonly binding: ProjectFolderBinding;
-  readonly asset: NonNullable<ReturnType<typeof savedAsset>>;
+  readonly asset: Extract<ReturnType<typeof savedAsset>, { status: 'found' }>;
   readonly copy: MaterializedFolderAsset;
   readonly file: FileHandle;
   readonly blockHashes: readonly string[];
@@ -152,7 +150,8 @@ export class SavedFolderOriginals {
     const projectId = handle.projectId;
     const asset = savedAsset(db, projectId, request);
     const binding = currentBinding();
-    if (asset === undefined || binding === undefined || this.signal.aborted) return unavailable;
+    if (binding === undefined || this.signal.aborted) return unavailable;
+    if (!('status' in asset)) return asset;
     if (asset.bytes > MAX_FOLDER_ORIGINAL_BYTES) return { kind: 'unsupported-size' } as const;
     if (this.handles >= MAX_HANDLES || this.bytes + asset.bytes > MAX_RESIDENT_BYTES)
       return { kind: 'busy' } as const;
@@ -240,7 +239,7 @@ export class SavedFolderOriginals {
     if (binding === undefined || !sameProjectFolderBinding(snapshot.binding, binding)) return false;
     const current = savedAsset(db, snapshot.projectId, snapshot.asset);
     return (
-      current !== undefined &&
+      'status' in current &&
       current.generation === snapshot.asset.generation &&
       current.kind === snapshot.asset.kind &&
       current.mimeType === snapshot.asset.mimeType &&

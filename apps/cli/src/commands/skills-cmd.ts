@@ -14,16 +14,69 @@ import {
   writeSync,
 } from 'node:fs';
 import { dirname, isAbsolute, join, parse, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 export const SHIPPED_SKILLS = ['joy-media-desktop', 'joy-media-cli', 'joy-film-craft'] as const;
 export type ShippedSkillName = (typeof SHIPPED_SKILLS)[number];
+
+export interface CliBundledSkillDocument {
+  readonly path: string;
+  readonly uid?: string | undefined;
+  readonly skillMd: string;
+  readonly requires?: readonly string[] | undefined;
+}
+
+export interface CliSkillPluginInput {
+  readonly id: string;
+  readonly enabled: boolean;
+  readonly publisher?: string | undefined;
+  readonly source?: 'project' | 'mine' | 'official' | undefined;
+  readonly contributes?:
+    | {
+        readonly agentSkills?:
+          | readonly {
+              readonly path: string;
+              readonly requires?: readonly string[] | undefined;
+            }[]
+          | undefined;
+        readonly agentAbout?: string | undefined;
+      }
+    | undefined;
+  readonly bundledSkills?:
+    readonly CliBundledSkillDocument[] | Readonly<Record<string, string>> | undefined;
+}
+
+export interface CliEnabledPluginSkillEntry {
+  readonly uid: string;
+  readonly as: string;
+  readonly pluginId: string;
+  readonly name: string;
+  readonly path: string;
+  readonly description: string;
+  readonly after: readonly string[];
+  readonly body: string;
+  readonly source: 'project' | 'mine' | 'official';
+}
+
+export interface CliEnabledPluginSkillCatalogue {
+  readonly safeMode: boolean;
+  readonly skills: readonly CliEnabledPluginSkillEntry[];
+  readonly catalogueLines: readonly string[];
+  readonly agentAboutLines: readonly string[];
+  readonly promptSection: string;
+}
 
 export interface SkillsCommandOptions {
   readonly local?: boolean | undefined;
   readonly dir?: string | undefined;
   readonly skill?: string | undefined;
   readonly json?: boolean | undefined;
+  /** Enabled plugin IDs or reviewed catalog slugs (defaults to JOY_ENABLED_PLUGINS env). */
+  readonly enabledPluginIds?: readonly string[] | undefined;
+  /** Safe Mode flag (defaults to JOY_PLUGIN_SAFE_MODE env); emits ZERO plugin skills and ZERO agentAbout lines when true. */
+  readonly safeMode?: boolean | undefined;
+  /** Optional explicit plugin records to evaluate instead of the default reviewed first-party catalog. */
+  readonly plugins?: readonly CliSkillPluginInput[] | undefined;
 }
 
 export interface InstalledSkillFileReceipt {
@@ -339,6 +392,213 @@ function collectSkillMarkdownFiles(sourceRoot: string, skill: ShippedSkillName):
   return entries;
 }
 
+interface LoadedPluginSdkSkillHelpers {
+  readonly FIRST_PARTY_SKILL_PLUGIN_CATALOG?: readonly {
+    readonly slug: string;
+    readonly manifest: {
+      readonly id: string;
+      readonly publisher: string;
+      readonly contributes: {
+        readonly agentSkills?: readonly {
+          readonly path: string;
+          readonly requires?: readonly string[];
+        }[];
+        readonly agentAbout?: string;
+      };
+    };
+    readonly bundledSkills: readonly CliBundledSkillDocument[];
+  }[];
+  readonly buildEnabledPluginSkillCatalogue?: (
+    plugins: readonly CliSkillPluginInput[],
+    options?: { readonly safeMode?: boolean | undefined },
+  ) => CliEnabledPluginSkillCatalogue;
+}
+
+let cachedSdkHelpersPromise: Promise<LoadedPluginSdkSkillHelpers | null> | undefined;
+
+async function loadPluginSdkSkillHelpers(): Promise<LoadedPluginSdkSkillHelpers | null> {
+  if (cachedSdkHelpersPromise !== undefined) return cachedSdkHelpersPromise;
+  cachedSdkHelpersPromise = (async () => {
+    let cursor = dirname(fileURLToPath(import.meta.url));
+    for (let depth = 0; depth < 7; depth += 1) {
+      const candidate = resolve(cursor, 'packages', 'plugin-sdk', 'dist', 'browser.js');
+      if (existsSync(candidate)) {
+        try {
+          const url = pathToFileURL(candidate).href;
+          const mod = (await import(url)) as LoadedPluginSdkSkillHelpers;
+          if (typeof mod.buildEnabledPluginSkillCatalogue === 'function') {
+            return mod;
+          }
+        } catch {
+          // Fall through to self-contained fallback when running from standalone bundle.
+        }
+      }
+      const parent = dirname(cursor);
+      if (parent === cursor) break;
+      cursor = parent;
+    }
+    return null;
+  })();
+  return cachedSdkHelpersPromise;
+}
+
+function fallbackParseFrontmatter(text: string): { fields: Record<string, string>; body: string } {
+  const m = /^\uFEFF?---\r?\n((?:[\s\S]*?\r?\n)?)---[ \t]*(?:\r?\n|$)/.exec(text);
+  if (!m) return { fields: {}, body: text.trim() };
+  const fields: Record<string, string> = {};
+  for (const line of (m[1] ?? '').split(/\r?\n/)) {
+    const kv = /^([A-Za-z][\w-]*):(.*)$/.exec(line);
+    if (!kv || kv[1] === undefined || kv[2] === undefined) continue;
+    let value = kv[2].trim();
+    if (/^"(?:[^"\\]|\\.)*"$/.test(value)) {
+      try {
+        const parsed: unknown = JSON.parse(value);
+        value = typeof parsed === 'string' ? parsed : value.slice(1, -1);
+      } catch {
+        value = value.slice(1, -1);
+      }
+    } else if (/^'.*'$/.test(value)) {
+      value = value.slice(1, -1).replace(/''/g, "'");
+    }
+    fields[kv[1]] = value;
+  }
+  return { fields, body: text.slice(m[0].length).trim() };
+}
+
+function fallbackBuildEnabledPluginSkillCatalogue(
+  plugins: readonly CliSkillPluginInput[],
+  options: { readonly safeMode?: boolean | undefined } = {},
+): CliEnabledPluginSkillCatalogue {
+  if (options.safeMode === true) {
+    return {
+      safeMode: true,
+      skills: [],
+      catalogueLines: [],
+      agentAboutLines: [],
+      promptSection: '',
+    };
+  }
+  const enabledPlugins = plugins.filter((p) => p.enabled === true);
+  const skills: CliEnabledPluginSkillEntry[] = [];
+  const catalogueLines: string[] = [];
+  const agentAboutLines: string[] = [];
+  for (const plugin of enabledPlugins) {
+    const about = plugin.contributes?.agentAbout?.trim();
+    if (about) agentAboutLines.push(`- \`${plugin.id}\`: ${about}`);
+    const owner = (plugin.publisher ?? plugin.id.split('.')[0] ?? 'local')
+      .toLowerCase()
+      .replace(/[^a-z0-9-]+/g, '-');
+    const docs: readonly CliBundledSkillDocument[] = Array.isArray(plugin.bundledSkills)
+      ? plugin.bundledSkills
+      : plugin.bundledSkills !== undefined
+        ? Object.entries(plugin.bundledSkills).map(([path, skillMd]) => ({ path, skillMd }))
+        : [];
+    const declared = plugin.contributes?.agentSkills;
+    const activeDocs: CliBundledSkillDocument[] = [];
+    if (declared !== undefined) {
+      for (const entry of declared) {
+        const doc = docs.find((d) => d.path === entry.path);
+        if (doc === undefined) continue;
+        const mergedRequires = entry.requires ?? doc.requires;
+        activeDocs.push({
+          ...doc,
+          ...(mergedRequires === undefined ? {} : { requires: mergedRequires }),
+        });
+      }
+    } else {
+      activeDocs.push(...docs);
+    }
+    for (const doc of activeDocs) {
+      const parsed = fallbackParseFrontmatter(doc.skillMd);
+      const name = (parsed.fields.name ?? doc.path.split('/').at(-1) ?? 'skill')
+        .trim()
+        .toLowerCase();
+      const uid = doc.uid ?? `${owner}/${name}`;
+      const description = (parsed.fields.description ?? '').replace(/\s+/g, ' ').trim();
+      const after = doc.requires ?? [];
+      const afterClause =
+        after.length > 0 ? ` (after ${after.map((n) => `\`${n}\``).join(', ')})` : '';
+      catalogueLines.push(`- \`${uid}\`${afterClause}${description ? `: ${description}` : ''}`);
+      skills.push({
+        uid,
+        as: uid.replace('/', '-').slice(0, 64),
+        pluginId: plugin.id,
+        name,
+        path: doc.path,
+        description,
+        after,
+        body: parsed.body,
+        source: plugin.source ?? 'official',
+      });
+    }
+  }
+  const promptParts: string[] = [];
+  if (catalogueLines.length > 0) {
+    promptParts.push('Skills (`joy-media skills list` prints enabled skills):', ...catalogueLines);
+  }
+  if (agentAboutLines.length > 0) {
+    promptParts.push('Enabled plugin notes:', ...agentAboutLines);
+  }
+  return {
+    safeMode: false,
+    skills,
+    catalogueLines,
+    agentAboutLines,
+    promptSection: promptParts.length > 0 ? `${promptParts.join('\n')}\n` : '',
+  };
+}
+
+function parseEnabledPluginIds(options: SkillsCommandOptions): ReadonlySet<string> {
+  if (options.enabledPluginIds !== undefined) {
+    return new Set(options.enabledPluginIds.map((id) => id.trim()).filter(Boolean));
+  }
+  const raw = process.env.JOY_ENABLED_PLUGINS;
+  if (!raw || raw.trim().length === 0) return new Set();
+  return new Set(
+    raw
+      .split(',')
+      .map((id) => id.trim())
+      .filter(Boolean),
+  );
+}
+
+function resolveSafeMode(options: SkillsCommandOptions): boolean {
+  if (options.safeMode !== undefined) return options.safeMode;
+  const raw = process.env.JOY_PLUGIN_SAFE_MODE?.trim().toLowerCase();
+  return raw === '1' || raw === 'true';
+}
+
+/**
+ * Resolves the active plugin skill catalogue for CLI commands using `@joy-media/plugin-sdk`'s
+ * `buildEnabledPluginSkillCatalogue` (strictly hiding disabled plugins and emitting zero skills
+ * or `agentAbout` lines in Safe Mode).
+ */
+export async function resolveEnabledPluginSkillCatalogue(
+  options: SkillsCommandOptions = {},
+): Promise<CliEnabledPluginSkillCatalogue> {
+  const safeMode = resolveSafeMode(options);
+  const helpers = await loadPluginSdkSkillHelpers();
+  const buildCatalogue =
+    helpers?.buildEnabledPluginSkillCatalogue ?? fallbackBuildEnabledPluginSkillCatalogue;
+
+  if (options.plugins !== undefined) {
+    return buildCatalogue(options.plugins, { safeMode });
+  }
+
+  const enabledIds = parseEnabledPluginIds(options);
+  const firstPartyCatalog = helpers?.FIRST_PARTY_SKILL_PLUGIN_CATALOG ?? [];
+  const defaultPlugins: CliSkillPluginInput[] = firstPartyCatalog.map((entry) => ({
+    id: entry.manifest.id,
+    publisher: entry.manifest.publisher,
+    enabled: enabledIds.has(entry.manifest.id) || enabledIds.has(entry.slug),
+    source: 'official',
+    contributes: entry.manifest.contributes,
+    bundledSkills: entry.bundledSkills,
+  }));
+
+  return buildCatalogue(defaultPlugins, { safeMode });
+}
+
 function emitOutput(
   json: boolean,
   payload: Record<string, unknown>,
@@ -384,15 +644,75 @@ export async function handleSkillsCommand(
         );
       }
       const sourceRoot = resolveSkillsSourceDir();
-      const selected = resolveSelectedSkills(options.skill);
-      const skills = selected.map((skill) => ({
-        name: skill,
-        files: collectSkillMarkdownFiles(sourceRoot, skill),
-      }));
+      const pluginCatalogue = await resolveEnabledPluginSkillCatalogue(options);
+
+      let skills: Array<{ readonly name: ShippedSkillName; readonly files: readonly string[] }> =
+        [];
+      let matchedPluginSkills = pluginCatalogue.skills;
+      let matchedCatalogueLines = pluginCatalogue.catalogueLines;
+      let matchedAboutLines = pluginCatalogue.agentAboutLines;
+
+      if (options.skill !== undefined) {
+        const requested = options.skill.trim();
+        if ((SHIPPED_SKILLS as readonly string[]).includes(requested)) {
+          const selected = resolveSelectedSkills(requested);
+          skills = selected.map((skill) => ({
+            name: skill,
+            files: collectSkillMarkdownFiles(sourceRoot, skill),
+          }));
+          matchedPluginSkills = [];
+          matchedCatalogueLines = [];
+          matchedAboutLines = [];
+        } else {
+          const enabledMatch = pluginCatalogue.skills.filter(
+            (item) => item.name === requested || item.uid === requested,
+          );
+          if (enabledMatch.length === 0) {
+            // Reject unknown or disabled / Safe-Mode plugin skills without disclosing hidden entries.
+            resolveSelectedSkills(options.skill);
+          }
+          matchedPluginSkills = enabledMatch;
+          matchedCatalogueLines = pluginCatalogue.catalogueLines.filter((line) =>
+            enabledMatch.some((item) => line.includes(`\`${item.uid}\``)),
+          );
+          matchedAboutLines = pluginCatalogue.agentAboutLines.filter((line) =>
+            enabledMatch.some((item) => line.includes(`\`${item.pluginId}\``)),
+          );
+        }
+      } else {
+        const selected = resolveSelectedSkills(undefined);
+        skills = selected.map((skill) => ({
+          name: skill,
+          files: collectSkillMarkdownFiles(sourceRoot, skill),
+        }));
+      }
+
+      const humanLines: string[] = [
+        ...skills.map((item) => `${item.name}: ${item.files.join(', ')}`),
+        ...matchedCatalogueLines,
+        ...matchedAboutLines,
+      ];
+
       emitOutput(
         json,
-        { ok: true, localOnly: true, sourceDir: sourceRoot, skills },
-        skills.map((item) => `${item.name}: ${item.files.join(', ')}`),
+        {
+          ok: true,
+          localOnly: true,
+          sourceDir: sourceRoot,
+          safeMode: pluginCatalogue.safeMode,
+          skills,
+          pluginSkills: matchedPluginSkills.map((item) => ({
+            uid: item.uid,
+            name: item.name,
+            pluginId: item.pluginId,
+            path: item.path,
+            description: item.description,
+            after: item.after,
+          })),
+          agentAbout: matchedAboutLines,
+          catalogueLines: matchedCatalogueLines,
+        },
+        humanLines,
       );
       return 0;
     }

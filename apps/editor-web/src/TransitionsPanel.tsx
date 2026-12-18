@@ -1,4 +1,4 @@
-import { useMemo, useState, useCallback, useEffect, useId } from 'react';
+import { useMemo, useState, useCallback, useEffect, useId, useRef } from 'react';
 import {
   canonicalBindingKey,
   type JoyProjectV1,
@@ -20,11 +20,11 @@ import {
 import type { VisualObjectTransaction } from '@joy-media/property-system';
 import { beginEditorPointerDrag } from './editor-pointer-dnd.js';
 import { LibraryCard } from './LibraryCard.js';
-import { LibraryRail, libraryTabPanelProps } from './LibraryRail.js';
+import { LibraryRail, libraryTabPanelProps, type LibraryRailItem } from './LibraryRail.js';
 import { TransitionStripPreview } from './TransitionStripPreview.js';
-import { LayersIcon, StarIcon } from './icons.js';
-import { PanelShell } from './PanelShell.js';
-import { panelTabIconUrl } from './panel-tab-icons.js';
+import { CloseIcon, EnhanceIcon, LibraryIcon, StarIcon } from './icons.js';
+import { AccessibleSelect, type AccessibleSelectOption } from './components/AccessibleSelect.js';
+import { PanelToolbar } from './components/PanelToolbar.js';
 import {
   readTransitionFavorites,
   toggleTransitionFavorite,
@@ -37,8 +37,21 @@ import {
 import { PropertyRow, type PropertyAnimationState } from './components/PropertyRow.js';
 import type { BrowserKeyValueStore } from '@joy-media/project-persistence';
 import './library-panels.css';
+import './TransitionsPanel.css';
 
 const SHADER_CATALOG = listTransitionShaders();
+
+export const TRANSITION_DURATION_OPTIONS: readonly AccessibleSelectOption<string>[] = Object.freeze(
+  [
+    Object.freeze({ value: '300000', label: '0.3s' }),
+    Object.freeze({ value: '500000', label: '0.5s' }),
+    Object.freeze({ value: '800000', label: '0.8s' }),
+    Object.freeze({ value: '1000000', label: '1.0s' }),
+    Object.freeze({ value: '1500000', label: '1.5s' }),
+  ],
+);
+
+export const DEFAULT_TRANSITION_DURATION_US = 500_000;
 
 interface TransitionsPanelProps {
   readonly project: JoyProjectV1;
@@ -52,6 +65,10 @@ interface TransitionsPanelProps {
   readonly showToast: (message: string, kind: 'info' | 'success' | 'error') => void;
   /** Root writer-gated adapter; omitted only for non-persistent isolated renders. */
   readonly storage?: BrowserKeyValueStore;
+  /** 2C-02: Suppress duplicate inline SelectedTransitionInspector when contextual Cut Inspector is active. */
+  readonly delegateInspectorEditing?: boolean;
+  /** 2C-02: Route active cut transition editing to the right-hand Inspector. */
+  readonly onOpenTransitionInspector?: (transitionId: string) => void;
 }
 
 function transitionBinding(transitionId: string, propertyId: string): PropertyBindingV2 {
@@ -243,6 +260,112 @@ function SelectedTransitionInspector({
   );
 }
 
+function transitionCategoryIcon(categoryId: TransitionCategoryId) {
+  switch (categoryId) {
+    case 'basic-fades':
+      return (
+        <svg
+          viewBox="0 0 16 16"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.4"
+          aria-hidden="true"
+        >
+          <rect x="2.2" y="3.5" width="7.2" height="9" rx="1.2" />
+          <rect x="6.6" y="3.5" width="7.2" height="9" rx="1.2" opacity="0.55" />
+        </svg>
+      );
+    case 'wipes':
+      return (
+        <svg
+          viewBox="0 0 16 16"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.4"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+        >
+          <rect x="2.2" y="3.2" width="11.6" height="9.6" rx="1.3" />
+          <path d="M8 3.2v9.6M10.2 8h2M11.3 6.8 12.5 8l-1.2 1.2" />
+        </svg>
+      );
+    case 'slides-pushes':
+      return (
+        <svg
+          viewBox="0 0 16 16"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.4"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+        >
+          <path d="M2.5 6h9.5m0 0-2.4-2.2M12 6l-2.4 2.2M13.5 10.5H4m0 0 2.4-2.2M4 10.5l2.4 2.2" />
+        </svg>
+      );
+    case 'zooms-spins':
+      return (
+        <svg
+          viewBox="0 0 16 16"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.4"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+        >
+          <path d="M12.8 8A4.8 4.8 0 1 1 11.4 4.6" />
+          <path d="M11.8 2.4v2.6H9.2" />
+          <circle cx="8" cy="8" r="1.4" />
+        </svg>
+      );
+    case 'shapes-masks':
+      return (
+        <svg
+          viewBox="0 0 16 16"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.4"
+          aria-hidden="true"
+        >
+          <circle cx="6.2" cy="7" r="3.4" />
+          <path d="M10 6.4 13.4 10 10 13.6 6.6 10Z" />
+        </svg>
+      );
+    case 'glitch-digital':
+      return (
+        <svg
+          viewBox="0 0 16 16"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.4"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+        >
+          <path d="M9.4 1.8 4.2 8.4h4l-1.6 5.8 5.2-6.6h-4l1.6-5.8Z" />
+        </svg>
+      );
+    case 'light-glow':
+      return (
+        <svg
+          viewBox="0 0 16 16"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.4"
+          strokeLinecap="round"
+          aria-hidden="true"
+        >
+          <circle cx="8" cy="8" r="2.6" />
+          <path d="M8 1.8v1.5M8 12.7v1.5M1.8 8h1.5M12.7 8h1.5M3.6 3.6l1.1 1.1M11.3 11.3l1.1 1.1M12.4 3.6l-1.1 1.1M4.7 11.3l-1.1 1.1" />
+        </svg>
+      );
+    case 'creative':
+      return <EnhanceIcon />;
+  }
+}
+
 function TransitionCard({
   entry,
   isActive,
@@ -256,6 +379,7 @@ function TransitionCard({
   readonly onAdd: () => void;
   readonly onToggleFavorite: () => void;
 }) {
+  const pointerOriginRef = useRef<{ readonly x: number; readonly y: number } | null>(null);
   return (
     <LibraryCard
       id={entry.id}
@@ -271,14 +395,30 @@ function TransitionCard({
       isFavorite={isFavorite}
       onToggleFavorite={onToggleFavorite}
       onAdd={onAdd}
+      hideActions={true}
       active={isActive}
       className="transition-card"
-      title={`${entry.description === undefined ? entry.label : `${entry.label}: ${entry.description}`}. Drag onto a cut between clips.`}
+      title={`${entry.description === undefined ? entry.label : `${entry.label}: ${entry.description}`} — Click to apply or drag onto a cut.`}
       onPointerDown={(event) => {
+        pointerOriginRef.current = { x: event.clientX, y: event.clientY };
         beginEditorPointerDrag(event.nativeEvent, event.currentTarget, {
           kind: 'transition',
           transitionId: entry.id,
         });
+      }}
+      onClick={(event) => {
+        const origin = pointerOriginRef.current;
+        pointerOriginRef.current = null;
+        if (origin !== null && Math.hypot(event.clientX - origin.x, event.clientY - origin.y) > 5) {
+          return;
+        }
+        onAdd();
+      }}
+      onKeyDown={(event) => {
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault();
+          onAdd();
+        }
       }}
     />
   );
@@ -295,10 +435,13 @@ export function TransitionsPanel({
   onDispatch,
   showToast,
   storage,
+  delegateInspectorEditing = false,
+  onOpenTransitionInspector,
 }: TransitionsPanelProps) {
   const rootComp = timelineProject.compositions[timelineProject.rootCompositionId];
-  const railPanelId = useId();
+  const viewportId = useId();
   const [pendingType, setPendingType] = useState('gl:fade');
+  const [defaultDurationUs, setDefaultDurationUs] = useState(DEFAULT_TRANSITION_DURATION_US);
   const [storedFavorites, setFavorites] = useState<Set<string>>(() =>
     storage === undefined ? new Set() : readTransitionFavorites(storage),
   );
@@ -403,6 +546,11 @@ export function TransitionsPanel({
         }
         return;
       }
+      const targetTrack = rootComp?.tracks.find((track) => track.id === selectedJunction.trackId);
+      if ((targetTrack as { readonly locked?: boolean } | undefined)?.locked === true) {
+        showToast('Unlock the track to add or replace a transition.', 'info');
+        return;
+      }
       const entry = SHADER_CATALOG.find((item) => item.id === type);
       const params: Record<string, number> = {};
       if (entry !== undefined) {
@@ -416,7 +564,7 @@ export function TransitionsPanel({
           leftClipId: selectedJunction.leftClipId,
           rightClipId: selectedJunction.rightClipId,
           type,
-          durationUs: 500_000,
+          durationUs: defaultDurationUs,
           ...(Object.keys(params).length > 0 ? { params } : {}),
         });
         showToast(`Added ${entry?.label ?? type}`, 'success');
@@ -428,13 +576,17 @@ export function TransitionsPanel({
         showToast(`Replaced with ${entry?.label ?? type}`, 'success');
       }
       setPendingType(type);
+      onOpenTransitionInspector?.(selectedTransition?.id ?? 'pending');
     },
     [
+      defaultDurationUs,
+      rootComp,
       selectedJunction,
       selectedTransition,
       selectedClipIds,
       onAddTransition,
       onUpdateTransition,
+      onOpenTransitionInspector,
       showToast,
     ],
   );
@@ -455,52 +607,82 @@ export function TransitionsPanel({
     entries: catalog.filter((entry) => entry.category === item.id),
   })).filter((group) => group.entries.length > 0);
 
+  const railItems = useMemo<readonly LibraryRailItem[]>(
+    () => [
+      { id: 'all', label: 'All', icon: <LibraryIcon />, count: SHADER_CATALOG.length },
+      { id: 'favorites', label: 'Favorites', icon: <StarIcon />, count: favorites.size },
+      ...TRANSITION_CATEGORIES.map((item) => ({
+        id: item.id,
+        label: item.label,
+        icon: transitionCategoryIcon(item.id),
+        count: SHADER_CATALOG.filter((entry) => entry.category === item.id).length,
+      })),
+    ],
+    [favorites.size],
+  );
+
   return (
-    <PanelShell
-      title="Transitions"
-      iconUrl={panelTabIconUrl('transitions')}
-      className="transitions-panel library-panel"
-      search={{ value: query, onChange: setQuery, placeholder: 'Search transitions…' }}
-      actions={
-        <>
-          {selectedTransition !== undefined && (
-            <button
-              type="button"
-              className="icon-button"
-              aria-label="Remove selected transition"
-              title="Remove transition"
-              data-transition-id={selectedTransition.id}
-              onClick={() => {
-                onRemoveTransition(selectedTransition.id);
-                showToast('Transition removed', 'info');
-              }}
-            >
-              ×
-            </button>
-          )}
-        </>
-      }
+    <div
+      className="joy-panel-root joy-single-scroll-host transitions-panel library-panel"
+      data-testid="enhance-transitions-panel"
+      data-delegate-inspector={delegateInspectorEditing ? 'true' : 'false'}
+      data-default-duration-us={defaultDurationUs}
     >
+      <div className="transitions-header">
+        <PanelToolbar
+          className="transitions-toolbar"
+          actions={
+            <>
+              <AccessibleSelect<string>
+                value={String(defaultDurationUs)}
+                options={TRANSITION_DURATION_OPTIONS}
+                ariaLabel="Default transition duration"
+                className="transitions-duration-select"
+                onChange={(value) => {
+                  const parsed = Number(value);
+                  if (Number.isSafeInteger(parsed) && parsed > 0) setDefaultDurationUs(parsed);
+                }}
+              />
+              {selectedTransition !== undefined && (
+                <button
+                  type="button"
+                  className="transitions-toolbar-btn"
+                  aria-label="Remove selected transition"
+                  title="Remove transition"
+                  data-transition-id={selectedTransition.id}
+                  onClick={() => {
+                    onRemoveTransition(selectedTransition.id);
+                    showToast('Transition removed', 'info');
+                  }}
+                >
+                  <CloseIcon />
+                </button>
+              )}
+            </>
+          }
+        >
+          <input
+            type="search"
+            role="searchbox"
+            className="transitions-search-input"
+            value={query}
+            placeholder="Search transitions…"
+            aria-label="Search transitions"
+            onChange={(event) => setQuery(event.currentTarget.value)}
+          />
+        </PanelToolbar>
+      </div>
       <div className="library-browser transitions-browser">
         <LibraryRail
           label="Transition categories"
-          panelId={railPanelId}
+          panelId={viewportId}
           selectedId={category}
           onSelect={(id) => setCategory(id as TransitionCategoryId | 'all' | 'favorites')}
-          items={[
-            { id: 'all', label: 'All', icon: <LayersIcon />, count: SHADER_CATALOG.length },
-            { id: 'favorites', label: 'Favorites', icon: <StarIcon />, count: favorites.size },
-            ...TRANSITION_CATEGORIES.map((item) => ({
-              id: item.id,
-              label: item.label,
-              icon: <LayersIcon />,
-              count: SHADER_CATALOG.filter((entry) => entry.category === item.id).length,
-            })),
-          ]}
+          items={railItems}
         />
         <div
-          className="library-browser-main transition-category-groups"
-          {...libraryTabPanelProps(railPanelId, category)}
+          className="joy-single-scroll-viewport library-browser-main transition-category-groups"
+          {...libraryTabPanelProps(viewportId, category)}
         >
           {catalogGroups.length === 0 && <p className="empty-hint">No transitions match.</p>}
           {catalogGroups.map((group) => (
@@ -528,7 +710,7 @@ export function TransitionsPanel({
               </div>
             </section>
           ))}
-          {selectedTransition !== undefined && (
+          {selectedTransition !== undefined && !delegateInspectorEditing && (
             <SelectedTransitionInspector
               transition={selectedTransition}
               project={project}
@@ -539,6 +721,6 @@ export function TransitionsPanel({
           )}
         </div>
       </div>
-    </PanelShell>
+    </div>
   );
 }

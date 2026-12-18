@@ -2,12 +2,24 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { isAcpAgentId, type AcpAgentId } from '@joy-media/joy-agent-engine';
+import {
+  parseJoyCodeStreamCommand,
+  parseJoyCodeStreamEvent,
+  type JoyCodeStreamCommand,
+  type JoyCodeStreamEvent,
+  type JoyCodeStreamIdentity,
+} from '@joy-media/joy-agent-engine/desktop-stream';
+import type { AcpBridgeUiEvent, JoyAcpBridge } from './acp/joy-acp-bridge.js';
+import type { AcpSessionPromptRequest } from '../ipc.js';
 import {
   isAllowedIpcRequest,
   isApprovedProjectHeadChannel,
   isJoyCodeSessionChannel,
   PAIRED_TITLE_CHANNEL,
   SAVED_FOLDER_ORIGINAL_CHANNEL,
+  WAVEFORM_PEAK_READ_CHANNEL,
+  WAVEFORM_PEAK_CANCEL_CHANNEL,
 } from '../ipc.js';
 import type { IpcChannel, IpcRequest } from '../ipc.js';
 import type { DerivativeKind, OpaqueFileRef } from '../file-boundary.js';
@@ -45,6 +57,8 @@ import {
 } from '../store/agent-slots.js';
 import { resolveSlotRequest } from './agent-slot-request.js';
 import { AgentRequestRegistry } from './agent-requests.js';
+import type { createWaveformPeakIpc, WaveformPeakPage } from './waveform-peak-ipc.js';
+import { isRecord } from './providers/request-body.js';
 import { OAuthFlowError } from './oauth/errors.js';
 import { decodeTokenRecord, type ChatGptTokenRecord } from './oauth/chatgpt.js';
 import { decodeXaiTokenRecord } from './oauth/xai.js';
@@ -56,6 +70,14 @@ import type {
 } from './oauth/sign-in.js';
 import type { SignInAttemptContext, SignInAttempts } from './oauth/sign-in-attempts.js';
 import type { GenerationJobs } from './generation-jobs.js';
+import {
+  isPersonalMcpProviderId,
+  type PersonalMcpService,
+} from './providers/generation/personal-mcp-service.js';
+import type {
+  PersonalGenerationOrchestrator,
+  PersonalGenerationSubmitPayload,
+} from './providers/generation/personal-generation-orchestrator.js';
 import type { GenerationJobRecord } from '../store/generation-job-store.js';
 import { validateJoyCodeProjectSessionRecord } from '@joy-media/project-persistence';
 import { MEDIA_CHANNELS, type MediaChannel, type MediaResult } from './media-channel.js';
@@ -154,12 +176,19 @@ export interface IpcHandlerDeps {
   readonly localDatabase: LocalDatabase;
   readonly folderWorker?: Pick<ProjectFolderWorkerClient, 'request'>;
   readonly assetLibraryWitnesses?: AssetLibraryCatalogWitnesses;
+  readonly waveformPeaks?: ReturnType<typeof createWaveformPeakIpc>;
   readonly probeMedia: ProbeMedia;
   readonly secretStore: SecretStore;
   /** Every provider call goes through the broker (providers/provider-broker.ts). */
   readonly providerBroker: ProviderBroker;
   /** The persisted picture/video job manager. Absent means generation is unavailable. */
   readonly generationJobs?: GenerationJobs;
+  /** Personal AI media-generation OAuth + MCP service (Runway & Kling). */
+  readonly personalMcpService?: PersonalMcpService;
+  /** Personal AI media-generation orchestrator (Runway & Kling adapters + durable jobs). */
+  readonly personalGenerationOrchestrator?: PersonalGenerationOrchestrator;
+  /** External ACP coding-agent harness bridge (WP-1.2). Absent means ACP harness is unavailable. */
+  readonly acpBridge?: JoyAcpBridge;
   /** Runs a sign-in (oauth/sign-in.ts). Absent means sign-in is refused. The result is saved as a profile. */
   readonly providerSignIn?: (
     provider: SignInProvider,
@@ -198,6 +227,17 @@ interface IpcHandlerContext {
   readonly stockSearchOwner?: string;
   readonly signal?: AbortSignal;
   readonly onProfileSaved?: () => void;
+  readonly agentPage?: object;
+  readonly waveformPage?: WaveformPeakPage;
+  readonly agentStream?: {
+    readonly page: object;
+    readonly publish: (event: JoyCodeStreamEvent) => void;
+  };
+  readonly acpStream?: {
+    readonly page: object;
+    readonly publish: (event: JoyCodeStreamEvent) => void;
+    readonly publishUiEvent?: (event: AcpBridgeUiEvent) => void;
+  };
 }
 
 export type IpcHandler = (
@@ -244,6 +284,24 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
   const now = deps.now ?? (() => new Date().toISOString());
   const newId = deps.newId ?? (() => crypto.randomUUID());
   const agentRequests = deps.agentRequests ?? new AgentRequestRegistry();
+  const activeAgentStreams = new Set<AbortController>();
+
+  function agentTarget(request: AgentRequestInput): TargetResult {
+    // A slot's stored profile, model, and instructions remain authoritative (D17).
+    return request.kind === 'slot'
+      ? slotTarget(deps.localDatabase, request.slot, request.body)
+      : request.slot !== undefined
+        ? slotBoundTarget(deps.localDatabase, request.slot, request)
+        : {
+            ok: true,
+            value: {
+              profileId: request.profileId,
+              baseUrl: request.baseUrl,
+              body: request.body,
+              ...(request.modelId === undefined ? {} : { modelId: request.modelId }),
+            },
+          };
+  }
   const workhorseProbe: { current?: AbortController | undefined } = {};
   const providerSpeechRequests = new Map<string, AbortController>();
   const activeStockDownloads = new Map<string, AbortController>();
@@ -283,6 +341,16 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
   };
 
   const handlers: Record<IpcChannel, IpcHandler> = {
+    [WAVEFORM_PEAK_READ_CHANNEL]: async (payload, context) => ({
+      ok: true,
+      data: (await deps.waveformPeaks?.read(payload, context?.waveformPage)) ?? {
+        kind: 'unavailable',
+      },
+    }),
+    [WAVEFORM_PEAK_CANCEL_CHANNEL]: (payload, context) => ({
+      ok: true,
+      data: deps.waveformPeaks?.cancel(payload, context?.waveformPage) ?? { kind: 'unknown' },
+    }),
     ...mediaChannelTable(deps.mediaChannel),
     [PAIRED_TITLE_CHANNEL]: () => ({
       ok: false,
@@ -688,6 +756,12 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
       // A key saved again makes the profile usable again, without waiting for a restart.
       clearElectronSecretRevocation(deps.localDatabase, secretHandleId);
       deps.localDatabase.clearProfileCredentialUnavailable(id);
+      if (
+        existing !== undefined &&
+        (rebinds || existing.baseUrl !== profile.baseUrl || existing.modelId !== profile.modelId)
+      ) {
+        agentRequests.retireAccount(id);
+      }
       const versionOf = (handleId: string): string => deps.localDatabase.secretVersion(handleId);
       return { ok: true, data: listedProfile(profile, isBound(profile, versionOf)) };
     },
@@ -701,6 +775,10 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
           // xAI's API key and OAuth use the same URL. Inspect the bound credential in main,
           // then expose only the access expiration to the renderer.
           let xaiAuthorizationExpiresAt: number | undefined;
+          const chatGptOAuth =
+            bound &&
+            (state?.state ?? 'active') === 'active' &&
+            (await hasBoundChatGptOAuth(deps, profile));
           if (profile.provider === 'xai' && bound && (state?.state ?? 'active') === 'active') {
             try {
               const stored = await deps.secretStore.get(profile.secretHandleId);
@@ -721,6 +799,7 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
             state: state?.state ?? 'active',
             ...(state?.decision === undefined ? {} : { decision: state.decision }),
             ...(xaiAuthorizationExpiresAt === undefined ? {} : { xaiAuthorizationExpiresAt }),
+            ...(chatGptOAuth ? { authentication: 'chatgpt-oauth' } : {}),
           };
         }),
       );
@@ -753,6 +832,7 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
       deps.localDatabase.deleteProviderProfile(id);
       // A slot that named the profile is left without one, so it cannot run until the owner picks another.
       clearAgentSlotsForProfile(deps.localDatabase, id);
+      agentRequests.retireAccount(id);
       return { ok: true };
     },
     'desktop.provider-profile.sign-in-cancel': async (payload): Promise<IpcResult> => {
@@ -820,6 +900,7 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
         deps.localDatabase.deleteProviderProfile(id);
         // A slot that named the profile is left without one, so it cannot run until the owner picks another.
         clearAgentSlotsForProfile(deps.localDatabase, id);
+        agentRequests.retireAccount(id);
         return { ok: true };
       }
 
@@ -914,37 +995,39 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
       controller.abort();
       return { ok: true, data: { cancelled: true } };
     },
-    'desktop.agent.request': async (payload): Promise<IpcResult> => {
+    'desktop.agent.request': async (payload, context): Promise<IpcResult> => {
       const request = asAgentRequest(payload);
-      if (request === undefined) return { ok: false, error: 'Invalid agent request' };
-      // A slot request takes its profile, model and instructions from the stored slot (D17), not from the renderer.
-      const target: TargetResult =
-        request.kind === 'slot'
-          ? slotTarget(deps.localDatabase, request.slot, request.body)
-          : request.slot !== undefined
-            ? slotBoundTarget(deps.localDatabase, request.slot, request)
-            : {
-                ok: true,
-                value: {
-                  profileId: request.profileId,
-                  baseUrl: request.baseUrl,
-                  body: request.body,
-                  ...(request.modelId === undefined ? {} : { modelId: request.modelId }),
-                },
-              };
+      if (
+        request === undefined ||
+        request.requestId.startsWith('joy-stream-') ||
+        context?.agentPage === undefined
+      )
+        return { ok: false, error: 'Invalid agent request' };
+      const target = agentTarget(request);
       if (!target.ok) return { ok: false, error: target.error };
       const { requestId } = request;
-      // Every call has an id the renderer can cancel. An id already in use is refused, not shared.
-      const controller = agentRequests.begin(requestId);
-      if (controller === undefined) {
+      // Register the main-owned attempt generation before any asynchronous work (6A-06).
+      const attempt = agentRequests.beginAttempt(requestId, {
+        page: context.agentPage,
+        profileId: target.value.profileId,
+      });
+      if (attempt === undefined) {
         return { ok: false, error: 'That agent request id is already in use' };
       }
+      const { controller } = attempt;
       try {
         // A refusal is data, not a handler error, so the renderer keeps the broker's code.
         const result = await deps.providerBroker.complete({
           ...target.value,
           signal: controller.signal,
+          isCurrentAttempt: attempt.isCurrent,
         });
+        if (!attempt.isCurrent()) {
+          return {
+            ok: true,
+            data: { ok: false, code: 'CANCELLED', message: 'The request was cancelled.' },
+          };
+        }
         return {
           ok: true,
           data: result.ok
@@ -953,6 +1036,255 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
         };
       } finally {
         agentRequests.finish(requestId, controller);
+      }
+    },
+    'desktop.agent.stream-v1.start': async (payload, context): Promise<IpcResult> => {
+      const delivery = context?.agentStream;
+      if (delivery === undefined || !isRecord(payload))
+        return { ok: false, error: 'Invalid agent stream request' };
+      const command = agentStreamCommand(payload.command, 'start');
+      const request = asAgentRequest(payload.request);
+      if (command === undefined || request?.requestId !== command.requestId)
+        return { ok: false, error: 'Invalid agent stream request' };
+      const target = agentTarget(request);
+      if (!target.ok) return { ok: false, error: target.error };
+      if (activeAgentStreams.size >= 8)
+        return { ok: false, error: 'Too many active agent streams' };
+      const { version, type: _type, seq: _seq, ...identity } = command;
+      const attempt = agentRequests.beginAttempt(command.requestId, {
+        page: delivery.page,
+        attempt: agentStreamAttemptKey(identity),
+        profileId: target.value.profileId,
+      });
+      if (attempt === undefined)
+        return { ok: false, error: 'That agent request id is already in use' };
+      const { controller } = attempt;
+      activeAgentStreams.add(controller);
+      let seq = 0;
+      let accepted = false;
+      const emit = (event: Record<string, unknown>): void => {
+        delivery.publish(parseJoyCodeStreamEvent({ ...event, ...identity, version, seq: seq++ }));
+      };
+      try {
+        const result = await deps.providerBroker.complete({
+          ...target.value,
+          signal: controller.signal,
+          isCurrentAttempt: attempt.isCurrent,
+          stream: {
+            identity,
+            accept(capability) {
+              if (accepted || !attempt.isCurrent()) return;
+              accepted = true;
+              emit({ type: 'accepted', capability });
+            },
+            part(event) {
+              if (accepted && attempt.isCurrent())
+                emit({ type: 'part', partId: event.partId, kind: event.kind, text: event.text });
+            },
+            usage(event) {
+              if (!accepted || !attempt.isCurrent()) return;
+              if (event.accuracy === 'unknown') {
+                emit({ type: 'usage', accuracy: 'unknown' });
+              } else {
+                emit({
+                  type: 'usage',
+                  accuracy: event.accuracy,
+                  ...(event.inputTokens === undefined ? {} : { inputTokens: event.inputTokens }),
+                  ...(event.outputTokens === undefined ? {} : { outputTokens: event.outputTokens }),
+                  ...(event.totalTokens === undefined ? {} : { totalTokens: event.totalTokens }),
+                });
+              }
+            },
+          },
+        });
+        if (!attempt.isCurrent()) {
+          emit({ type: 'terminal', status: 'cancelled' });
+          return {
+            ok: true,
+            data: { ok: false, code: 'CANCELLED', message: 'The request was cancelled.' },
+          };
+        }
+        emit(
+          result.ok
+            ? { type: 'terminal', status: 'completed' }
+            : { type: 'terminal', status: 'failed', code: 'JOY_AGENT_PROVIDER_INCOMPATIBLE' },
+        );
+        return {
+          ok: true,
+          data: result.ok
+            ? { ok: true, text: result.data.text }
+            : { ok: false, code: result.code, message: result.message },
+        };
+      } finally {
+        activeAgentStreams.delete(controller);
+        agentRequests.finish(command.requestId, controller);
+      }
+    },
+    'desktop.agent.stream-v1.cancel': (payload, context): IpcResult => {
+      const command = agentStreamCommand(payload, 'cancel');
+      const page = context?.agentStream?.page;
+      if (command === undefined || page === undefined)
+        return { ok: false, error: 'Invalid agent cancellation' };
+      const { version: _version, type: _type, seq: _seq, ...identity } = command;
+      return {
+        ok: true,
+        data: agentRequests.cancelAcknowledged(command.requestId, {
+          page,
+          attempt: agentStreamAttemptKey(identity),
+        }),
+      };
+    },
+    'desktop.acp.list-agents': async (): Promise<IpcResult> => {
+      if (deps.acpBridge === undefined) {
+        return { ok: false, error: 'ACP agent harness is unavailable in this build.' };
+      }
+      try {
+        return { ok: true, data: await deps.acpBridge.listAgents() };
+      } catch (error) {
+        return {
+          ok: false,
+          error: error instanceof Error ? error.message : 'Could not list ACP agents.',
+        };
+      }
+    },
+    'desktop.acp.sign-in': async (payload): Promise<IpcResult> => {
+      if (deps.acpBridge === undefined) {
+        return { ok: false, error: 'ACP agent harness is unavailable in this build.' };
+      }
+      const agentId =
+        typeof payload === 'string' ? payload : isRecord(payload) ? payload['agentId'] : undefined;
+      if (!isAcpAgentId(agentId)) {
+        return { ok: false, error: 'Invalid ACP agent id.' };
+      }
+      try {
+        return { ok: true, data: await deps.acpBridge.signIn(agentId as AcpAgentId) };
+      } catch (error) {
+        return {
+          ok: false,
+          error: error instanceof Error ? error.message : 'Could not launch ACP agent sign-in.',
+        };
+      }
+    },
+    'desktop.acp.prompt': async (payload, context): Promise<IpcResult> => {
+      if (deps.acpBridge === undefined) {
+        return { ok: false, error: 'ACP agent harness is unavailable in this build.' };
+      }
+      if (
+        !isRecord(payload) ||
+        typeof payload['requestId'] !== 'string' ||
+        payload['requestId'].trim().length === 0 ||
+        typeof payload['conversationId'] !== 'string' ||
+        payload['conversationId'].trim().length === 0 ||
+        !isAcpAgentId(payload['agentId']) ||
+        typeof payload['promptText'] !== 'string'
+      ) {
+        return { ok: false, error: 'Invalid ACP prompt request.' };
+      }
+      const promptReq: AcpSessionPromptRequest = {
+        requestId: payload['requestId'],
+        conversationId: payload['conversationId'],
+        agentId: payload['agentId'] as AcpAgentId,
+        promptText: payload['promptText'],
+        ...(Array.isArray(payload['pointedRefs'])
+          ? { pointedRefs: payload['pointedRefs'] as AcpSessionPromptRequest['pointedRefs'] }
+          : {}),
+        ...(Array.isArray(payload['attachments'])
+          ? { attachments: payload['attachments'] as AcpSessionPromptRequest['attachments'] }
+          : {}),
+        ...(isRecord(payload['configOverrides'])
+          ? { configOverrides: payload['configOverrides'] as Record<string, string> }
+          : {}),
+      };
+      try {
+        const result = await deps.acpBridge.prompt(promptReq, {
+          publishStreamEvent: (event) => context?.acpStream?.publish(event),
+          ...(context?.acpStream?.publishUiEvent
+            ? { publishUiEvent: context.acpStream.publishUiEvent }
+            : {}),
+        });
+        return { ok: true, data: result };
+      } catch (error) {
+        return {
+          ok: false,
+          error: error instanceof Error ? error.message : 'ACP prompt execution failed.',
+        };
+      }
+    },
+    'desktop.acp.steer': async (payload): Promise<IpcResult> => {
+      if (deps.acpBridge === undefined) {
+        return { ok: false, error: 'ACP agent harness is unavailable in this build.' };
+      }
+      if (
+        !isRecord(payload) ||
+        typeof payload['conversationId'] !== 'string' ||
+        payload['conversationId'].trim().length === 0 ||
+        typeof payload['text'] !== 'string' ||
+        payload['text'].trim().length === 0
+      ) {
+        return { ok: false, error: 'Invalid ACP steer request.' };
+      }
+      try {
+        return {
+          ok: true,
+          data: await deps.acpBridge.steer({
+            conversationId: payload['conversationId'],
+            text: payload['text'],
+          }),
+        };
+      } catch (error) {
+        return {
+          ok: false,
+          error: error instanceof Error ? error.message : 'ACP steer failed.',
+        };
+      }
+    },
+    'desktop.acp.cancel': async (payload): Promise<IpcResult> => {
+      if (deps.acpBridge === undefined) {
+        return { ok: false, error: 'ACP agent harness is unavailable in this build.' };
+      }
+      if (
+        !isRecord(payload) ||
+        typeof payload['conversationId'] !== 'string' ||
+        payload['conversationId'].trim().length === 0
+      ) {
+        return { ok: false, error: 'Invalid ACP cancel request.' };
+      }
+      try {
+        await deps.acpBridge.cancel({
+          conversationId: payload['conversationId'],
+          ...(typeof payload['forceStop'] === 'boolean' ? { forceStop: payload['forceStop'] } : {}),
+        });
+        return { ok: true, data: undefined };
+      } catch (error) {
+        return {
+          ok: false,
+          error: error instanceof Error ? error.message : 'ACP cancel failed.',
+        };
+      }
+    },
+    'desktop.acp.permission': async (payload): Promise<IpcResult> => {
+      if (deps.acpBridge === undefined) {
+        return { ok: false, error: 'ACP agent harness is unavailable in this build.' };
+      }
+      if (
+        !isRecord(payload) ||
+        typeof payload['permissionId'] !== 'string' ||
+        payload['permissionId'].trim().length === 0 ||
+        (payload['outcome'] !== 'allow_once' && payload['outcome'] !== 'reject_once')
+      ) {
+        return { ok: false, error: 'Invalid ACP permission resolution request.' };
+      }
+      try {
+        await deps.acpBridge.resolvePermission({
+          permissionId: payload['permissionId'],
+          outcome: payload['outcome'],
+        });
+        return { ok: true, data: undefined };
+      } catch (error) {
+        return {
+          ok: false,
+          error: error instanceof Error ? error.message : 'ACP permission resolution failed.',
+        };
       }
     },
     'desktop.agent-slots.list': (): IpcResult => ({
@@ -984,8 +1316,8 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
       }
       return { ok: true, data: describeSlot(deps.localDatabase, result.slot) };
     },
-    'desktop.agent-capability': (payload) =>
-      workhorseCapability(deps, agentRequests, workhorseProbe, payload),
+    'desktop.agent-capability': (payload, context) =>
+      workhorseCapability(deps, agentRequests, workhorseProbe, payload, context),
     'desktop.joy-code.session.read': (payload): IpcResult =>
       joyCodeSessionRead(deps.localDatabase, payload),
     'desktop.joy-code.session.commit': (payload): IpcResult =>
@@ -1001,9 +1333,26 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
           ? (payload as Record<string, unknown>)['requestId']
           : undefined,
       );
-      if (requestId === undefined) return { ok: false, error: 'Invalid agent request id' };
+      if (requestId === undefined || requestId.startsWith('joy-stream-'))
+        return { ok: false, error: 'Invalid agent request id' };
       agentRequests.cancel(requestId);
       return { ok: true, data: undefined };
+    },
+    'desktop.agent.cancel-v1': (payload, context): IpcResult => {
+      const requestId =
+        isRecord(payload) && payload.version === 1
+          ? asAgentRequestId(payload.requestId)
+          : undefined;
+      if (
+        requestId === undefined ||
+        requestId.startsWith('joy-stream-') ||
+        context?.agentPage === undefined
+      )
+        return { ok: false, error: 'Invalid agent cancellation' };
+      return {
+        ok: true,
+        data: agentRequests.cancelAcknowledged(requestId, { page: context.agentPage }),
+      };
     },
     'desktop.window-minimize': async () => {
       await deps.handleWindowControl?.('minimize');
@@ -1382,6 +1731,314 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
         return { ok: true, data: { opened: true } };
       } catch {
         return { ok: false, error: 'Could not open stock attribution link.' };
+      }
+    },
+    'desktop.personal-providers.list': (): IpcResult => {
+      if (deps.personalMcpService === undefined) {
+        return { ok: false, error: 'Personal AI providers are unavailable in this build.' };
+      }
+      return { ok: true, data: deps.personalMcpService.list() };
+    },
+    'desktop.personal-providers.connect': async (payload): Promise<IpcResult> => {
+      if (deps.personalMcpService === undefined) {
+        return { ok: false, error: 'Personal AI providers are unavailable in this build.' };
+      }
+      const providerId =
+        typeof payload === 'object' && payload !== null && 'providerId' in payload
+          ? (payload as { providerId?: unknown }).providerId
+          : undefined;
+      if (!isPersonalMcpProviderId(providerId)) {
+        return { ok: false, error: 'Invalid personal AI provider ID.' };
+      }
+      try {
+        const entry = await deps.personalMcpService.connect(providerId);
+        return { ok: true, data: entry };
+      } catch (error) {
+        return {
+          ok: false,
+          error: error instanceof Error ? error.message : 'Personal AI sign-in did not complete.',
+        };
+      }
+    },
+    'desktop.personal-providers.refresh': async (payload): Promise<IpcResult> => {
+      if (deps.personalMcpService === undefined) {
+        return { ok: false, error: 'Personal AI providers are unavailable in this build.' };
+      }
+      const req =
+        typeof payload === 'object' && payload !== null
+          ? (payload as { providerId?: unknown; accountRefId?: unknown })
+          : undefined;
+      if (!isPersonalMcpProviderId(req?.providerId) || typeof req?.accountRefId !== 'string') {
+        return { ok: false, error: 'Invalid refresh request.' };
+      }
+      try {
+        const entry = await deps.personalMcpService.refresh(req.providerId, req.accountRefId);
+        return { ok: true, data: entry };
+      } catch (error) {
+        return {
+          ok: false,
+          error: error instanceof Error ? error.message : 'Could not refresh personal AI account.',
+        };
+      }
+    },
+    'desktop.personal-providers.reconnect': async (payload): Promise<IpcResult> => {
+      if (deps.personalMcpService === undefined) {
+        return { ok: false, error: 'Personal AI providers are unavailable in this build.' };
+      }
+      const req =
+        typeof payload === 'object' && payload !== null
+          ? (payload as { providerId?: unknown; accountRefId?: unknown })
+          : undefined;
+      if (!isPersonalMcpProviderId(req?.providerId) || typeof req?.accountRefId !== 'string') {
+        return { ok: false, error: 'Invalid reconnect request.' };
+      }
+      try {
+        const entry = await deps.personalMcpService.reconnect(req.providerId, req.accountRefId);
+        return { ok: true, data: entry };
+      } catch (error) {
+        return {
+          ok: false,
+          error:
+            error instanceof Error ? error.message : 'Could not reconnect personal AI account.',
+        };
+      }
+    },
+    'desktop.personal-providers.switch': (payload): IpcResult => {
+      if (deps.personalMcpService === undefined) {
+        return { ok: false, error: 'Personal AI providers are unavailable in this build.' };
+      }
+      const req =
+        typeof payload === 'object' && payload !== null
+          ? (payload as { providerId?: unknown; accountRefId?: unknown })
+          : undefined;
+      if (!isPersonalMcpProviderId(req?.providerId) || typeof req?.accountRefId !== 'string') {
+        return { ok: false, error: 'Invalid account switch request.' };
+      }
+      try {
+        const entry = deps.personalMcpService.switchAccount(req.providerId, req.accountRefId);
+        return { ok: true, data: entry };
+      } catch (error) {
+        return {
+          ok: false,
+          error: error instanceof Error ? error.message : 'Could not switch personal AI account.',
+        };
+      }
+    },
+    'desktop.personal-providers.disconnect': async (payload): Promise<IpcResult> => {
+      if (deps.personalMcpService === undefined) {
+        return { ok: false, error: 'Personal AI providers are unavailable in this build.' };
+      }
+      const req =
+        typeof payload === 'object' && payload !== null
+          ? (payload as { providerId?: unknown; accountRefId?: unknown })
+          : undefined;
+      if (!isPersonalMcpProviderId(req?.providerId) || typeof req?.accountRefId !== 'string') {
+        return { ok: false, error: 'Invalid disconnect request.' };
+      }
+      try {
+        const entry = await deps.personalMcpService.disconnect(req.providerId, req.accountRefId);
+        return { ok: true, data: entry };
+      } catch (error) {
+        return {
+          ok: false,
+          error:
+            error instanceof Error ? error.message : 'Could not disconnect personal AI account.',
+        };
+      }
+    },
+    'desktop.personal-generation.discover': async (payload): Promise<IpcResult> => {
+      if (deps.personalGenerationOrchestrator === undefined) {
+        return { ok: false, error: 'Personal AI generation is unavailable in this build.' };
+      }
+      const providerId =
+        typeof payload === 'object' && payload !== null && 'providerId' in payload
+          ? (payload as { providerId?: unknown }).providerId
+          : undefined;
+      if (!isPersonalMcpProviderId(providerId)) {
+        return { ok: false, error: 'Unsupported personal generation provider.' };
+      }
+      try {
+        const snapshot = await deps.personalGenerationOrchestrator.discover(providerId);
+        return { ok: true, data: snapshot };
+      } catch (error) {
+        return {
+          ok: false,
+          error:
+            error instanceof Error
+              ? error.message
+              : 'Could not discover personal provider capabilities.',
+        };
+      }
+    },
+    'desktop.personal-generation.quote': async (payload): Promise<IpcResult> => {
+      if (deps.personalGenerationOrchestrator === undefined) {
+        return { ok: false, error: 'Personal AI generation is unavailable in this build.' };
+      }
+      const req =
+        typeof payload === 'object' && payload !== null
+          ? (payload as Record<string, unknown>)
+          : undefined;
+      if (
+        !req ||
+        !isPersonalMcpProviderId(req.providerId) ||
+        typeof req.projectId !== 'string' ||
+        typeof req.modelId !== 'string' ||
+        (req.mediaKind !== 'image' && req.mediaKind !== 'video') ||
+        typeof req.prompt !== 'string'
+      ) {
+        return { ok: false, error: 'Invalid personal generation quote request.' };
+      }
+      try {
+        const quoted = await deps.personalGenerationOrchestrator.quote({
+          projectId: req.projectId,
+          ...(typeof req.approvedRootId === 'string' ? { approvedRootId: req.approvedRootId } : {}),
+          providerId: req.providerId,
+          modelId: req.modelId,
+          mediaKind: req.mediaKind,
+          prompt: req.prompt,
+          ...(typeof req.durationSeconds === 'number'
+            ? { durationSeconds: req.durationSeconds }
+            : {}),
+          ...(typeof req.aspectRatio === 'string' ? { aspectRatio: req.aspectRatio } : {}),
+        });
+        return { ok: true, data: quoted };
+      } catch (error) {
+        return {
+          ok: false,
+          error:
+            error instanceof Error ? error.message : 'Could not quote personal generation cost.',
+        };
+      }
+    },
+    'desktop.personal-generation.submit': async (payload): Promise<IpcResult> => {
+      if (deps.personalGenerationOrchestrator === undefined) {
+        return { ok: false, error: 'Personal AI generation is unavailable in this build.' };
+      }
+      const req =
+        typeof payload === 'object' && payload !== null
+          ? (payload as Record<string, unknown>)
+          : undefined;
+      if (
+        !req ||
+        typeof req.durableJobId !== 'string' ||
+        typeof req.projectId !== 'string' ||
+        typeof req.approvedRootId !== 'string' ||
+        !isPersonalMcpProviderId(req.providerId) ||
+        typeof req.accountRefId !== 'string' ||
+        typeof req.connectionGeneration !== 'number' ||
+        typeof req.modelId !== 'string' ||
+        (req.mediaKind !== 'image' && req.mediaKind !== 'video') ||
+        typeof req.prompt !== 'string' ||
+        typeof req.approvalDigest !== 'string'
+      ) {
+        return { ok: false, error: 'Invalid approved personal generation submit request.' };
+      }
+      try {
+        const submitPayload: PersonalGenerationSubmitPayload = {
+          durableJobId: req.durableJobId,
+          projectId: req.projectId,
+          approvedRootId: req.approvedRootId,
+          providerId: req.providerId,
+          accountRefId: req.accountRefId,
+          connectionGeneration: req.connectionGeneration,
+          modelId: req.modelId,
+          mediaKind: req.mediaKind,
+          prompt: req.prompt,
+          ...(typeof req.durationSeconds === 'number'
+            ? { durationSeconds: req.durationSeconds }
+            : {}),
+          ...(typeof req.aspectRatio === 'string' ? { aspectRatio: req.aspectRatio } : {}),
+          ...(typeof req.quoteId === 'string' ? { quoteId: req.quoteId } : {}),
+          ...(typeof req.estimatedCredits === 'number'
+            ? { estimatedCredits: req.estimatedCredits }
+            : {}),
+          approvalDigest: req.approvalDigest,
+        };
+        const job = await deps.personalGenerationOrchestrator.submitApproved(submitPayload);
+        return { ok: true, data: job };
+      } catch (error) {
+        return {
+          ok: false,
+          error:
+            error instanceof Error ? error.message : 'Could not submit personal generation job.',
+        };
+      }
+    },
+    'desktop.personal-generation.list-jobs': (): IpcResult => {
+      if (deps.personalGenerationOrchestrator === undefined) {
+        return { ok: false, error: 'Personal AI generation is unavailable in this build.' };
+      }
+      return { ok: true, data: deps.personalGenerationOrchestrator.listJobs() };
+    },
+    'desktop.personal-generation.cancel-or-stop': async (payload): Promise<IpcResult> => {
+      if (deps.personalGenerationOrchestrator === undefined) {
+        return { ok: false, error: 'Personal AI generation is unavailable in this build.' };
+      }
+      const req =
+        typeof payload === 'object' && payload !== null
+          ? (payload as Record<string, unknown>)
+          : undefined;
+      if (
+        !req ||
+        typeof req.durableJobId !== 'string' ||
+        (req.mode !== 'cancel' && req.mode !== 'stop-tracking')
+      ) {
+        return { ok: false, error: 'Invalid cancel/stop request.' };
+      }
+      try {
+        const job = await deps.personalGenerationOrchestrator.cancelOrStop(
+          req.durableJobId,
+          req.mode,
+        );
+        return { ok: true, data: job };
+      } catch (error) {
+        return {
+          ok: false,
+          error:
+            error instanceof Error ? error.message : 'Could not update personal generation job.',
+        };
+      }
+    },
+    'desktop.personal-generation.retry-download': async (payload): Promise<IpcResult> => {
+      if (deps.personalGenerationOrchestrator === undefined) {
+        return { ok: false, error: 'Personal AI generation is unavailable in this build.' };
+      }
+      const durableJobId =
+        typeof payload === 'object' && payload !== null && 'durableJobId' in payload
+          ? (payload as { durableJobId?: unknown }).durableJobId
+          : undefined;
+      if (typeof durableJobId !== 'string') {
+        return { ok: false, error: 'Invalid retry-download request.' };
+      }
+      try {
+        const job = await deps.personalGenerationOrchestrator.retryDownload(durableJobId);
+        return { ok: true, data: job };
+      } catch (error) {
+        return {
+          ok: false,
+          error: error instanceof Error ? error.message : 'Could not retry download.',
+        };
+      }
+    },
+    'desktop.personal-generation.reconcile': async (payload): Promise<IpcResult> => {
+      if (deps.personalGenerationOrchestrator === undefined) {
+        return { ok: false, error: 'Personal AI generation is unavailable in this build.' };
+      }
+      const durableJobId =
+        typeof payload === 'object' && payload !== null && 'durableJobId' in payload
+          ? (payload as { durableJobId?: unknown }).durableJobId
+          : undefined;
+      if (typeof durableJobId !== 'string') {
+        return { ok: false, error: 'Invalid reconcile request.' };
+      }
+      try {
+        const job = await deps.personalGenerationOrchestrator.reconcileJob(durableJobId);
+        return { ok: true, data: job };
+      } catch (error) {
+        return {
+          ok: false,
+          error: error instanceof Error ? error.message : 'Could not reconcile job.',
+        };
       }
     },
   };
@@ -1866,6 +2523,35 @@ function isBound(profile: ProviderProfile, versionOf: (handleId: string) => stri
   );
 }
 
+/** Only main can distinguish a bound ChatGPT credential from renderer model and URL hints. */
+async function hasBoundChatGptOAuth(
+  deps: IpcHandlerDeps,
+  profile: ProviderProfile,
+): Promise<boolean> {
+  if (profile.provider !== 'chatgpt' || !findRegistryRegion(profile.provider, profile.baseUrl))
+    return false;
+  const store = deps.localDatabase;
+  const versionOf = (id: string) => store.secretVersion(id);
+  if (!isBound(profile, versionOf)) return false;
+  try {
+    const stored = await deps.secretStore.get(profile.secretHandleId);
+    const latest = store.getProviderProfile(profile.id);
+    return (
+      stored !== null &&
+      decodeTokenRecord(stored) !== undefined &&
+      latest?.provider === 'chatgpt' &&
+      latest.secretHandleId === profile.secretHandleId &&
+      latest.bindingSecretDigest === profile.bindingSecretDigest &&
+      normalizeBaseUrl(latest.baseUrl) === normalizeBaseUrl(profile.baseUrl) &&
+      isBound(latest, versionOf) &&
+      (store.listProfileStates().find((state) => state.profileId === profile.id)?.state ??
+        'active') === 'active'
+    );
+  } catch {
+    return false;
+  }
+}
+
 /** The profile as the renderer sees it: the binding digests stay in the main process. */
 function listedProfile(
   profile: ProviderProfile,
@@ -2010,6 +2696,14 @@ function slotBoundTarget(
   if (resolved.profileId !== request.profileId || resolved.modelId !== request.modelId) {
     return { ok: false, error: 'The request does not match its agent slot' };
   }
+  if (
+    resolved.reasoningEffort !== undefined &&
+    isRecord(request.body) &&
+    request.body.reasoning_effort !== undefined &&
+    request.body.reasoning_effort !== resolved.reasoningEffort
+  ) {
+    return { ok: false, error: 'The request does not match its agent slot' };
+  }
   return {
     ok: true,
     value: {
@@ -2050,6 +2744,7 @@ async function workhorseCapability(
   agentRequests: AgentRequestRegistry,
   activeProbe: { current?: AbortController | undefined },
   payload: unknown,
+  context?: IpcHandlerContext,
 ): Promise<IpcResult> {
   const store = deps.localDatabase;
   if (typeof payload !== 'object' || payload === null || Array.isArray(payload))
@@ -2106,10 +2801,35 @@ async function workhorseCapability(
   };
   const currentBinding = boundWorkhorse();
   if (currentBinding === undefined) return { ok: true, data: null };
+  const readAuthentication = async () => {
+    const profile = store.getProviderProfile(profileId);
+    const slot = readAgentSlot(store, 'workhorse');
+    const providerIdentity =
+      profile === undefined
+        ? {}
+        : {
+            providerId: profile.provider,
+            ...(profile.name !== undefined && profile.name.trim().length > 0
+              ? { profileName: profile.name.trim() }
+              : {}),
+            ...(slot.settings.reasoningEffort === undefined
+              ? {}
+              : { reasoningEffort: slot.settings.reasoningEffort }),
+          };
+    return {
+      ...providerIdentity,
+      ...(profile !== undefined && (await hasBoundChatGptOAuth(deps, profile))
+        ? { authentication: 'chatgpt-oauth' as const }
+        : {}),
+    };
+  };
   if (binding !== undefined) {
+    if (context?.agentPage === undefined) {
+      return { ok: false, error: 'Invalid capability request' };
+    }
     if (binding !== currentBinding || requestId === undefined)
       return { ok: false, error: 'The Workhorse configuration changed.' };
-    const controller = agentRequests.begin(requestId);
+    const controller = agentRequests.begin(requestId, { page: context.agentPage });
     if (controller === undefined) return { ok: false, error: 'That request is already in use.' };
     activeProbe.current?.abort();
     activeProbe.current = controller;
@@ -2124,6 +2844,7 @@ async function workhorseCapability(
           modelId,
           baseUrl,
           body,
+          purpose: 'probe',
           signal: AbortSignal.any([
             controller.signal,
             AbortSignal.timeout(JOY_CONNECTION_PROBE_CALL_TIMEOUT_MS),
@@ -2140,6 +2861,9 @@ async function workhorseCapability(
     }
     if (controller.signal.aborted || boundWorkhorse() !== binding)
       return { ok: false, error: 'The Workhorse configuration changed or test was cancelled.' };
+    const authentication = await readAuthentication();
+    if (controller.signal.aborted || boundWorkhorse() !== binding)
+      return { ok: false, error: 'The Workhorse configuration changed or test was cancelled.' };
     if (isVerifiedCapability(capability))
       store.setSetting(WORKHORSE_CAPABILITY_SETTING, JSON.stringify({ binding, capability }));
     else store.deleteSetting(WORKHORSE_CAPABILITY_SETTING);
@@ -2148,6 +2872,7 @@ async function workhorseCapability(
       data: {
         binding,
         capability,
+        ...authentication,
         ...(failure === 'RATE_LIMITED' ? { reason: 'rate-limited' } : {}),
         ...(failure === 'AUTH_FAILED' || failure === 'CREDENTIAL_UNAVAILABLE'
           ? { message: 'Provider authentication failed' }
@@ -2161,6 +2886,8 @@ async function workhorseCapability(
       },
     };
   }
+  const authentication = await readAuthentication();
+  if (boundWorkhorse() !== currentBinding) return { ok: true, data: null };
   const raw = store.getSetting(WORKHORSE_CAPABILITY_SETTING);
   if (raw !== undefined && raw.length <= 160) {
     try {
@@ -2170,12 +2897,15 @@ async function workhorseCapability(
         Object.keys(receipt).length === 2 &&
         isVerifiedCapability(receipt.capability)
       )
-        return { ok: true, data: { binding: currentBinding, capability: receipt.capability } };
+        return {
+          ok: true,
+          data: { binding: currentBinding, capability: receipt.capability, ...authentication },
+        };
     } catch {
       // Corrupt local metadata never grants a verified connection.
     }
   }
-  return { ok: true, data: { binding: currentBinding } };
+  return { ok: true, data: { binding: currentBinding, ...authentication } };
 }
 
 function asAgentSlotSave(value: unknown): { slot: AgentSlotId; draft: unknown } | undefined {
@@ -2201,6 +2931,30 @@ function slotIssueMessage(result: Extract<AgentSlotResult, { ok: false }>): stri
 /** A cancellable call's id: short, and only letters, digits, dashes and underscores. */
 function asAgentRequestId(value: unknown): string | undefined {
   return typeof value === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(value) ? value : undefined;
+}
+
+function agentStreamAttemptKey(identity: JoyCodeStreamIdentity): string {
+  const { pageId, windowGeneration, projectId, sessionId, runId, attemptId } = identity;
+  return JSON.stringify([pageId, windowGeneration, projectId, sessionId, runId, attemptId]);
+}
+
+function agentStreamCommand<T extends JoyCodeStreamCommand['type']>(
+  value: unknown,
+  type: T,
+): Extract<JoyCodeStreamCommand, { type: T }> | undefined {
+  try {
+    const command = parseJoyCodeStreamCommand(value);
+    if (
+      command.type === type &&
+      command.seq === (type === 'start' ? 0 : 1) &&
+      command.requestId.startsWith('joy-stream-') &&
+      asAgentRequestId(command.requestId) !== undefined
+    )
+      return command as Extract<JoyCodeStreamCommand, { type: T }>;
+  } catch {
+    return undefined;
+  }
+  return undefined;
 }
 
 interface SaveProviderProfileRequest {

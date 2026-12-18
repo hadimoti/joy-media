@@ -178,7 +178,22 @@ test('min, max, step and default values are carried through to the cases', () =>
     'Audio/volume': { min: 0, max: 2, step: 0.01, defaultValue: 1 },
     'Audio/pan': { min: -1, max: 1, step: 0.01, defaultValue: 0 },
     'Speed/rate': { min: 0.1, max: 8, step: 0.05, defaultValue: 1, reverseMin: -8 },
-    'Speed/remap-start': { min: 0, max: null, step: 1, defaultValue: null },
+    'Speed/remap-start': {
+      min: 0,
+      max: null,
+      step: 0.000001,
+      defaultValue: null,
+      label: 'Start source (seconds)',
+      unit: 'seconds',
+    },
+    'Speed/remap-end': {
+      min: 0,
+      max: null,
+      step: 0.000001,
+      defaultValue: null,
+      label: 'End source (seconds)',
+      unit: 'seconds',
+    },
     'Mask/box.width': { min: 0, max: 1, step: 0.01, defaultValue: 0.6 },
     'Mask/points.x': { min: 0, max: 1, step: 0.01, defaultValue: 0.5 },
   };

@@ -27,6 +27,10 @@ import {
   type InterchangeTransform,
   type XmlElement,
 } from './interchange-model.js';
+import {
+  applyBakedOverlayAssetsToDocument,
+  type BakedOverlayAssetRef,
+} from './nle-dynamic-baker.js';
 
 export type FcpxmlTimelineExportResult =
   | {
@@ -239,12 +243,20 @@ function validateTimelineDoc(doc: InterchangeTimelineDocument): InterchangeIssue
 
 /** Export a full rational multi-lane timeline (magnetic storyline, lanes, titles, roles/gain, transforms, markers) to FCPXML 1.10+. */
 export function exportFcpxmlTimeline(
-  doc: InterchangeTimelineDocument,
-  options: { readonly version?: '1.10' | '1.11' } = {},
+  rawDoc: InterchangeTimelineDocument,
+  options: {
+    readonly version?: '1.10' | '1.11';
+    readonly bakedOverlayAssets?: Readonly<Record<string, BakedOverlayAssetRef>>;
+    readonly includeDisabledSourcePlateTrack?: boolean;
+  } = {},
 ): FcpxmlTimelineExportResult {
-  const errors = validateTimelineDoc(doc);
+  const errors = validateTimelineDoc(rawDoc);
   if (errors.length > 0) return { ok: false, losses: errors };
 
+  const doc = applyBakedOverlayAssetsToDocument(rawDoc, {
+    bakedOverlayAssets: options.bakedOverlayAssets,
+    includeDisabledSourcePlateTrack: options.includeDisabledSourcePlateTrack,
+  });
   const version = options.version ?? '1.10';
   const losses: InterchangeIssue[] = [];
   const assetById = new Map<string, InterchangeMediaAsset>();
@@ -322,6 +334,9 @@ export function exportFcpxmlTimeline(
   // Partition tracks into primary storyline and connected lanes.
   const sortedTracks = [...doc.tracks].sort((a, b) => a.order - b.order);
   const primaryTrack =
+    sortedTracks.find(
+      (t) => t.kind === 'video' && t.enabled && (t.lane === undefined || t.lane === 0),
+    ) ??
     sortedTracks.find((t) => t.kind === 'video' && (t.lane === undefined || t.lane === 0)) ??
     sortedTracks.find((t) => t.kind === 'video');
 

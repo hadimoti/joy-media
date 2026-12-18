@@ -6,6 +6,7 @@
 
 import { PANEL_IDS, type PanelId } from './workspace.js';
 import { panelLabel } from './panel-tab-icons.js';
+import { TIMELINE_TRACK_GUTTER_MIN_PX } from './timeline-layout.js';
 
 /** F6 cycles editor groups; modal dialogs and modified or IME keys own their input. */
 export function dockFocusCycleDirection(
@@ -76,6 +77,12 @@ export const SUPERSEDED_DOCK_LAYOUT_KEYS: readonly string[] = [
  */
 export const DOCK_PANEL_MINIMUM_WIDTH = 64;
 export const DOCK_PANEL_MINIMUM_HEIGHT = 72;
+// Include the Timeline's side padding, scrollbar and a visible portion of the lanes.
+export const DOCK_TIMELINE_MINIMUM_WIDTH = TIMELINE_TRACK_GUTTER_MIN_PX + 40;
+
+export function dockPanelMinimumWidth(id: string): number {
+  return id === 'timeline' ? DOCK_TIMELINE_MINIMUM_WIDTH : DOCK_PANEL_MINIMUM_WIDTH;
+}
 
 const BROWSER_GROUP = ['media', 'effects'] as const;
 
@@ -170,7 +177,7 @@ export function defaultDockLayout(): unknown {
 }
 
 /** Dockview serialises every panel the same way; derive it so nothing drifts. */
-function panelEntries(): Record<string, unknown> {
+function panelEntries(timelineMinimumWidth = DOCK_TIMELINE_MINIMUM_WIDTH): Record<string, unknown> {
   const entries: Record<string, unknown> = {};
   for (const id of PANEL_IDS) {
     entries[id] = {
@@ -178,7 +185,7 @@ function panelEntries(): Record<string, unknown> {
       contentComponent: 'editor-panel',
       tabComponent: 'props.defaultTabComponent',
       title: panelLabel(id),
-      minimumWidth: DOCK_PANEL_MINIMUM_WIDTH,
+      minimumWidth: id === 'timeline' ? timelineMinimumWidth : DOCK_PANEL_MINIMUM_WIDTH,
       minimumHeight: DOCK_PANEL_MINIMUM_HEIGHT,
     };
   }
@@ -189,7 +196,10 @@ function panelEntries(): Record<string, unknown> {
  * Saved Dockview JSON predates compact panel constraints. Add them while
  * preserving the user's grid, tabs, and any unknown future panel state.
  */
-export function normalizeDockLayoutConstraints(layout: unknown): unknown {
+export function normalizeDockLayoutConstraints(
+  layout: unknown,
+  preserveLegacyTimelineWidth = false,
+): unknown {
   if (!isRecord(layout) || !isRecord(layout.panels)) return layout;
 
   let changed = false;
@@ -202,7 +212,10 @@ export function normalizeDockLayoutConstraints(layout: unknown): unknown {
 
     panels[id] = {
       ...panel,
-      minimumWidth: DOCK_PANEL_MINIMUM_WIDTH,
+      minimumWidth:
+        preserveLegacyTimelineWidth && panel.minimumWidth === DOCK_PANEL_MINIMUM_WIDTH
+          ? DOCK_PANEL_MINIMUM_WIDTH
+          : dockPanelMinimumWidth(id),
       minimumHeight: DOCK_PANEL_MINIMUM_HEIGHT,
     };
     changed = true;
@@ -250,9 +263,12 @@ export function migrateDockLayoutAliases(layout: unknown): unknown {
 }
 
 /** Applies aliases, compact constraints, and the explicit saved-layout marker. */
-export function migrateDockLayout(layout: unknown): unknown {
+export function migrateDockLayout(layout: unknown, preserveLegacyTimelineWidth = false): unknown {
   return ensureScene3DInContextGroup(
-    normalizeDockLayoutConstraints(removeRetiredMotionPanel(migrateDockLayoutAliases(layout))),
+    normalizeDockLayoutConstraints(
+      removeRetiredMotionPanel(migrateDockLayoutAliases(layout)),
+      preserveLegacyTimelineWidth,
+    ),
   );
 }
 
@@ -370,7 +386,7 @@ function legacyVerticalDockLayout(): unknown {
         ],
       },
     },
-    panels: panelEntries(),
+    panels: panelEntries(DOCK_PANEL_MINIMUM_WIDTH),
     activeGroup: 'monitor-col',
   };
 }
@@ -426,7 +442,7 @@ function legacyWidescreenDockLayout(): unknown {
         ],
       },
     },
-    panels: panelEntries(),
+    panels: panelEntries(DOCK_PANEL_MINIMUM_WIDTH),
     activeGroup: 'monitor-row',
   };
 }

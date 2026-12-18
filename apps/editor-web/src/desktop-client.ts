@@ -1,9 +1,23 @@
 import {
   evaluateEndpoint,
+  parseAgentReasoningEffort,
+  type AgentReasoningEffort,
   type AgentSlotId,
   type RegistryProviderId,
 } from '@joy-media/provider-sdk';
-import { ProviderCallError, type ProviderCallRequest } from './joy-agent/provider-call.js';
+import { isJoyAgentProviderId, type JoyAgentProviderId } from './joy-agent/protocol.js';
+import {
+  ProviderCallError,
+  type AgentCancelAcknowledgement,
+  type ProviderCallRequest,
+} from './joy-agent/provider-call.js';
+import {
+  beginScopedStream,
+  parseJoyCodeStreamCancelAck,
+  type JoyCodeStreamEvent,
+  type JoyCodeStreamIdentity,
+} from '@joy-media/joy-agent-engine';
+import type { WaveformPeakResult, WaveformPeakSourceRequest } from '@joy-media/audio-core';
 import type {
   ProfileSettingsBridgeRequest,
   ProfileSettingsSnapshot,
@@ -35,6 +49,7 @@ export interface DesktopJoyBridge {
   endVoiceoverMicrophoneAccess?(id: string): void;
   readonly channels: readonly string[];
   invoke(channel: string, payload?: unknown): Promise<unknown>;
+  onAgentStreamV1?(listener: (event: unknown) => void): () => void;
   importDroppedFiles?(files: readonly File[]): Promise<DesktopDroppedFileBatch>;
   onDroppedImportProgress?(listener: (progress: DesktopDroppedImportProgress) => void): () => void;
 }
@@ -79,6 +94,61 @@ declare global {
   interface Window {
     /** Present only inside the Electron desktop shell; undefined in the browser. */
     joyDesktop?: DesktopJoyBridge;
+  }
+}
+
+/** Fetches checked waveform bytes from an existing Desktop source owner. */
+export async function requestDesktopWaveformPeaks(
+  source: WaveformPeakSourceRequest,
+  signal?: AbortSignal,
+): Promise<WaveformPeakResult> {
+  const bridge = typeof window === 'undefined' ? undefined : window.joyDesktop;
+  const channel = 'desktop.media.get-waveform-peaks';
+  const cancelChannel = 'desktop.media.get-waveform-peaks.cancel';
+  if (signal?.aborted) return { kind: 'cancelled' };
+  if (!bridge?.channels.includes(channel) || !bridge.channels.includes(cancelChannel))
+    return { kind: 'unsupported' };
+  const requestId = `waveform-${crypto.randomUUID()}`;
+  let stop: (() => void) | undefined;
+  const cancelled = new Promise<WaveformPeakResult>((resolve) => {
+    stop = () => resolve({ kind: 'cancelled' });
+  });
+  const cancel = (): void => {
+    stop?.();
+    void bridge.invoke(cancelChannel, { version: 1, requestId }).catch(() => undefined);
+  };
+  signal?.addEventListener('abort', cancel, { once: true });
+  try {
+    const data = await Promise.race([
+      bridge.invoke(channel, { version: 1, requestId, source }),
+      cancelled,
+    ]);
+    if (signal?.aborted) return { kind: 'cancelled' };
+    if (!data || typeof data !== 'object' || !('kind' in data)) return { kind: 'unavailable' };
+    switch (data.kind) {
+      case 'ready':
+        return 'identity' in data &&
+          data.identity !== null &&
+          typeof data.identity === 'object' &&
+          'bytes' in data &&
+          data.bytes instanceof Uint8Array
+          ? (data as WaveformPeakResult)
+          : { kind: 'unavailable' };
+      case 'invalid':
+      case 'cancelled':
+      case 'stale':
+      case 'missing':
+      case 'unsupported':
+      case 'unavailable':
+      case 'busy':
+        return { kind: data.kind };
+      default:
+        return { kind: 'unavailable' };
+    }
+  } catch {
+    return { kind: signal?.aborted ? 'cancelled' : 'unavailable' };
+  } finally {
+    signal?.removeEventListener('abort', cancel);
   }
 }
 
@@ -180,6 +250,8 @@ export interface DesktopProviderProfile {
   readonly updatedAt: string;
   /** Current main-process eligibility state; omitted only for older profile responses. */
   readonly state?: 'active' | 'disabled-legacy' | 'credential-unavailable';
+  /** Current, bound ChatGPT credential verified in desktop main. */
+  readonly authentication?: 'chatgpt-oauth';
   /** False until the saved key is confirmed for this endpoint. Such a profile asks for its key again. */
   /** Main-process metadata for a bound xAI sign-in. API-key profiles have no expiration here. */
   readonly xaiAuthorizationExpiresAt?: number | undefined;
@@ -241,16 +313,29 @@ export async function desktopWorkhorseCapability(request: DesktopWorkhorseIdenti
   | {
       readonly binding: string;
       readonly capability?: DesktopVerifiedAgentCapability;
+      readonly authentication?: 'chatgpt-oauth';
+      readonly providerId?: JoyAgentProviderId;
+      readonly profileName?: string;
+      readonly reasoningEffort?: AgentReasoningEffort;
     }
   | undefined
 > {
   const raw = await requireBridge().invoke('desktop.agent-capability', request);
   if (typeof raw !== 'object' || raw === null) return undefined;
-  const { binding, capability } = raw as Record<string, unknown>;
+  const { binding, capability, authentication, providerId, profileName, reasoningEffort } =
+    raw as Record<string, unknown>;
   if (typeof binding !== 'string' || !/^[a-f0-9]{64}$/.test(binding)) return undefined;
-  return capability === 'tool-loop' || capability === 'plan-only'
-    ? { binding, capability }
-    : { binding };
+  const parsedEffort = parseAgentReasoningEffort(reasoningEffort);
+  return {
+    binding,
+    ...(capability === 'tool-loop' || capability === 'plan-only' ? { capability } : {}),
+    ...(authentication === 'chatgpt-oauth' ? { authentication } : {}),
+    ...(isJoyAgentProviderId(providerId) ? { providerId } : {}),
+    ...(typeof profileName === 'string' && profileName.length > 0 && profileName.length <= 128
+      ? { profileName }
+      : {}),
+    ...(parsedEffort === undefined ? {} : { reasoningEffort: parsedEffort }),
+  };
 }
 
 export async function testDesktopWorkhorseCapability(
@@ -260,11 +345,15 @@ export async function testDesktopWorkhorseCapability(
   capability: DesktopVerifiedAgentCapability | 'incompatible';
   message?: string;
   reason?: 'rate-limited';
+  authentication?: 'chatgpt-oauth';
 }> {
   const bridge = requireBridge();
   const requestId = `workhorse-probe-${crypto.randomUUID()}`;
   const cancel = () => {
-    void bridge.invoke('desktop.agent.cancel', { requestId }).catch(() => undefined);
+    const cancelInvoke = bridge.channels.includes('desktop.agent.cancel-v1')
+      ? bridge.invoke('desktop.agent.cancel-v1', { version: 1, requestId })
+      : bridge.invoke('desktop.agent.cancel', { requestId });
+    void cancelInvoke.catch(() => undefined);
   };
   signal.throwIfAborted();
   signal.addEventListener('abort', cancel, { once: true });
@@ -273,7 +362,7 @@ export async function testDesktopWorkhorseCapability(
     signal.throwIfAborted();
     if (typeof raw !== 'object' || raw === null)
       throw new Error('The Workhorse configuration changed.');
-    const { binding, capability, message, reason } = raw as Record<string, unknown>;
+    const { binding, capability, message, reason, authentication } = raw as Record<string, unknown>;
     if (
       binding !== request.binding ||
       (capability !== 'tool-loop' && capability !== 'plan-only' && capability !== 'incompatible')
@@ -283,6 +372,7 @@ export async function testDesktopWorkhorseCapability(
       capability,
       ...(typeof message === 'string' ? { message } : {}),
       ...(reason === 'rate-limited' ? { reason } : {}),
+      ...(authentication === 'chatgpt-oauth' ? { authentication } : {}),
     };
   } finally {
     signal.removeEventListener('abort', cancel);
@@ -361,38 +451,196 @@ export async function fetchDesktopProviderModels(request: {
   return (data as readonly DiscoveredModel[]) ?? [];
 }
 
+const UNKNOWN_CANCEL_ACK: AgentCancelAcknowledgement = Object.freeze({
+  version: 1,
+  match: 'unknown',
+  abortDispatched: false,
+});
+
+export function parseAgentCancelAcknowledgement(value: unknown): AgentCancelAcknowledgement {
+  return parseJoyCodeStreamCancelAck(value) ?? UNKNOWN_CANCEL_ACK;
+}
+
 /**
  * One model call through the desktop broker. The key never reaches this side (PLAN-v4 §6a). A call that
  * is aborted here is cancelled in the desktop as well, so the provider request it began is not left running.
  */
 export async function requestAgentCompletion(request: ProviderCallRequest): Promise<string> {
   const bridge = requireBridge();
-  const { signal, ...payload } = request;
-  if (signal?.aborted) throw new ProviderCallError('NETWORK_ERROR', 'The request was cancelled.');
+  const { signal, onCancelAck, ...payload } = request;
+  if (signal?.aborted) throw cancelledAgentRequest();
   // A random id per call: a counter restarts on every reload, and an old page's id could then match a new call.
   const requestId = `agent-${crypto.randomUUID()}`;
+  let interrupt: ((error: ProviderCallError) => void) | undefined;
+  const interrupted = new Promise<never>((_resolve, reject) => {
+    interrupt = reject;
+  });
+  let ackReported = false;
+  const reportAck = (raw: unknown): void => {
+    if (ackReported) return;
+    ackReported = true;
+    onCancelAck?.(parseAgentCancelAcknowledgement(raw));
+  };
   const cancel = (): void => {
-    void bridge.invoke('desktop.agent.cancel', { requestId }).catch(() => undefined);
+    const acknowledgement = bridge.channels.includes('desktop.agent.cancel-v1')
+      ? bridge.invoke('desktop.agent.cancel-v1', { version: 1, requestId })
+      : bridge.invoke('desktop.agent.cancel', { requestId }).then(() => UNKNOWN_CANCEL_ACK);
+    void acknowledgement.then(
+      (raw) => reportAck(raw),
+      () => reportAck(UNKNOWN_CANCEL_ACK),
+    );
+    interrupt?.(cancelledAgentRequest());
   };
   signal?.addEventListener('abort', cancel, { once: true });
   try {
-    const data = (await bridge.invoke('desktop.agent.request', { ...payload, requestId })) as
-      | {
-          readonly ok?: unknown;
-          readonly text?: unknown;
-          readonly code?: unknown;
-          readonly message?: unknown;
-        }
-      | undefined;
+    const data = await Promise.race([
+      bridge.invoke('desktop.agent.request', { ...payload, requestId }),
+      interrupted,
+    ]);
     // A reply that lands after the caller aborted is not returned: the caller has stopped waiting for it.
-    if (signal?.aborted) throw new ProviderCallError('NETWORK_ERROR', 'The request was cancelled.');
-    if (data?.ok === true && typeof data.text === 'string') return data.text;
-    throw new ProviderCallError(
-      typeof data?.code === 'string' ? data.code : 'NETWORK_ERROR',
-      typeof data?.message === 'string' ? data.message : 'The provider request failed',
-    );
+    if (signal?.aborted) throw cancelledAgentRequest();
+    return agentCompletionText(data);
   } finally {
     signal?.removeEventListener('abort', cancel);
+  }
+}
+
+function cancelledAgentRequest(): ProviderCallError {
+  return new ProviderCallError('CANCELLED', 'The request was cancelled.');
+}
+
+function agentCompletionText(value: unknown): string {
+  const data =
+    typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : undefined;
+  if (data?.ok === true && typeof data.text === 'string') return data.text;
+  throw new ProviderCallError(
+    typeof data?.code === 'string' ? data.code : 'NETWORK_ERROR',
+    typeof data?.message === 'string' ? data.message : 'The provider request failed',
+  );
+}
+
+export async function requestAgentCompletionStream(
+  request: ProviderCallRequest,
+  scope: Omit<JoyCodeStreamIdentity, 'requestId'>,
+  onBatch: (events: readonly JoyCodeStreamEvent[]) => void,
+): Promise<string> {
+  const bridge = requireBridge();
+  const subscribe = bridge.onAgentStreamV1?.bind(bridge);
+  if (
+    subscribe === undefined ||
+    !bridge.channels.includes('desktop.agent.stream-v1.start') ||
+    !bridge.channels.includes('desktop.agent.stream-v1.cancel')
+  )
+    return requestAgentCompletion(request);
+  const { signal, onCancelAck, ...payload } = request;
+  if (signal?.aborted) throw cancelledAgentRequest();
+  const identity = { ...scope, requestId: `joy-stream-${crypto.randomUUID()}` };
+  let reply: Promise<unknown> | undefined;
+  let accepted = false;
+  let terminal: Extract<JoyCodeStreamEvent, { type: 'terminal' }> | undefined;
+  let session: Awaited<ReturnType<typeof beginScopedStream>> | undefined;
+  let resolveTerminal: (() => void) | undefined;
+  let interrupt: ((error: Error) => void) | undefined;
+  const terminalReady = new Promise<void>((resolve) => {
+    resolveTerminal = resolve;
+  });
+  const interrupted = new Promise<never>((_resolve, reject) => {
+    interrupt = reject;
+  });
+  void interrupted.catch(() => undefined);
+  let cancelSent = false;
+  let ackReported = false;
+  const reportAck = (raw: unknown): void => {
+    if (ackReported) return;
+    ackReported = true;
+    onCancelAck?.(parseAgentCancelAcknowledgement(raw));
+  };
+  const stop = (reportToCaller: boolean): void => {
+    if (reply === undefined || terminal !== undefined || cancelSent) {
+      if (reportToCaller && !ackReported) {
+        reportAck(
+          terminal !== undefined
+            ? { version: 1, match: 'settled', abortDispatched: false }
+            : UNKNOWN_CANCEL_ACK,
+        );
+      }
+      return;
+    }
+    cancelSent = true;
+    const cancelOp =
+      session !== undefined
+        ? session.cancel()
+        : bridge.invoke('desktop.agent.stream-v1.cancel', {
+            ...identity,
+            version: 1,
+            seq: 1,
+            type: 'cancel',
+          });
+    void cancelOp.then(
+      (raw) => {
+        if (reportToCaller) reportAck(raw);
+      },
+      () => {
+        if (reportToCaller) reportAck(UNKNOWN_CANCEL_ACK);
+      },
+    );
+  };
+  const cancel = (): void => {
+    stop(true);
+    interrupt?.(cancelledAgentRequest());
+  };
+  signal?.addEventListener('abort', cancel, { once: true });
+  let deliveryDeadline: ReturnType<typeof setTimeout> | undefined;
+  try {
+    session = await beginScopedStream(
+      {
+        subscribe: (listener) => subscribe((event) => listener(event as JoyCodeStreamEvent)),
+        async start(command) {
+          reply = bridge.invoke('desktop.agent.stream-v1.start', {
+            command,
+            request: { ...payload, requestId: identity.requestId },
+          });
+          void reply.catch(() => undefined);
+        },
+        async cancel(command) {
+          const raw = await bridge.invoke('desktop.agent.stream-v1.cancel', command);
+          return parseAgentCancelAcknowledgement(raw);
+        },
+      },
+      identity,
+      (events) => {
+        if (signal?.aborted) return;
+        for (const event of events) {
+          if (event.type === 'accepted' && !accepted) accepted = true;
+          else if (event.type === 'terminal' && (accepted || event.status !== 'completed')) {
+            terminal = event;
+            resolveTerminal?.();
+          } else if (!accepted || event.type === 'accepted' || event.type === 'terminal') {
+            throw new ProviderCallError('PROVIDER_INCOMPATIBLE', 'Invalid agent stream lifecycle.');
+          }
+        }
+        onBatch(events);
+      },
+      (error) => {
+        stop(false);
+        interrupt?.(error);
+      },
+    );
+    const result = await Promise.race([reply, interrupted]);
+    // Stream delivery and invoke settlement travel independently across Electron.
+    // Keep the listener for an in-flight terminal, with a bound if the channel closed.
+    deliveryDeadline = setTimeout(() => resolveTerminal?.(), 500);
+    await Promise.race([terminalReady, interrupted]);
+    if (signal?.aborted) throw cancelledAgentRequest();
+    const text = agentCompletionText(result);
+    if (terminal?.status !== 'completed')
+      throw new ProviderCallError('PROVIDER_INCOMPATIBLE', 'The agent stream did not complete.');
+    return text;
+  } finally {
+    signal?.removeEventListener('abort', cancel);
+    if (deliveryDeadline !== undefined) clearTimeout(deliveryDeadline);
+    session?.dispose();
+    stop(false);
   }
 }
 
@@ -408,7 +656,11 @@ export interface DesktopAgentSlot {
   readonly profileProvider: string | null;
   readonly model: string | null;
   readonly instructions: string;
-  readonly settings: { readonly temperature?: number; readonly maxOutputTokens?: number };
+  readonly settings: {
+    readonly temperature?: number;
+    readonly maxOutputTokens?: number;
+    readonly reasoningEffort?: AgentReasoningEffort;
+  };
   /** True when the slot names a saved profile and a model, and that profile is not a retired one. */
   readonly ready: boolean;
 }
@@ -419,7 +671,11 @@ export interface DesktopAgentSlotDraft {
   readonly model?: string | undefined;
   readonly instructions?: string | undefined;
   readonly settings?:
-    | { readonly temperature?: number | undefined; readonly maxOutputTokens?: number | undefined }
+    | {
+        readonly temperature?: number | undefined;
+        readonly maxOutputTokens?: number | undefined;
+        readonly reasoningEffort?: AgentReasoningEffort | undefined;
+      }
     | undefined;
 }
 
@@ -878,4 +1134,247 @@ export async function openDesktopStockAttribution(
     provider,
     url,
   });
+}
+
+export interface DesktopPersonalProviderAccountOption {
+  readonly accountRefId: string;
+  readonly workspaceLabel: string;
+  readonly connectionGeneration: number;
+  readonly creditClass: 'personal-paid' | 'api-key' | 'ineligible' | 'unknown';
+  readonly discoveredTools?: readonly string[] | undefined;
+  readonly creditSummary?: string | undefined;
+}
+
+export interface DesktopPersonalProviderEntry {
+  readonly providerId: 'runway' | 'kling';
+  readonly displayName: string;
+  readonly status:
+    'connected' | 'disconnected' | 'reauth-required' | 'unsupported' | 'hold-disabled';
+  readonly activeAccountRefId?: string | undefined;
+  readonly accounts: readonly DesktopPersonalProviderAccountOption[];
+  readonly oauthDisclosure: string;
+  readonly creditDisclosure: string;
+  readonly reason?: string | undefined;
+}
+
+export async function listDesktopPersonalProviders(): Promise<
+  readonly DesktopPersonalProviderEntry[]
+> {
+  const data = await requireBridge().invoke('desktop.personal-providers.list');
+  return Array.isArray(data) ? (data as readonly DesktopPersonalProviderEntry[]) : [];
+}
+
+export async function connectDesktopPersonalProvider(
+  providerId: 'runway' | 'kling',
+): Promise<DesktopPersonalProviderEntry> {
+  return (await requireBridge().invoke('desktop.personal-providers.connect', {
+    providerId,
+  })) as DesktopPersonalProviderEntry;
+}
+
+export async function refreshDesktopPersonalProvider(
+  providerId: 'runway' | 'kling',
+  accountRefId: string,
+): Promise<DesktopPersonalProviderEntry> {
+  return (await requireBridge().invoke('desktop.personal-providers.refresh', {
+    providerId,
+    accountRefId,
+  })) as DesktopPersonalProviderEntry;
+}
+
+export async function reconnectDesktopPersonalProvider(
+  providerId: 'runway' | 'kling',
+  accountRefId: string,
+): Promise<DesktopPersonalProviderEntry> {
+  return (await requireBridge().invoke('desktop.personal-providers.reconnect', {
+    providerId,
+    accountRefId,
+  })) as DesktopPersonalProviderEntry;
+}
+
+export async function switchDesktopPersonalProviderAccount(
+  providerId: 'runway' | 'kling',
+  accountRefId: string,
+): Promise<DesktopPersonalProviderEntry> {
+  return (await requireBridge().invoke('desktop.personal-providers.switch', {
+    providerId,
+    accountRefId,
+  })) as DesktopPersonalProviderEntry;
+}
+
+export async function disconnectDesktopPersonalProvider(
+  providerId: 'runway' | 'kling',
+  accountRefId: string,
+): Promise<DesktopPersonalProviderEntry> {
+  return (await requireBridge().invoke('desktop.personal-providers.disconnect', {
+    providerId,
+    accountRefId,
+  })) as DesktopPersonalProviderEntry;
+}
+
+export interface DesktopPersonalGenerationModel {
+  readonly modelId: string;
+  readonly displayName: string;
+  readonly mediaKind: 'image' | 'video';
+  readonly supportsImageConditioning: boolean;
+  readonly aspectRatios?: readonly string[] | undefined;
+  readonly durationsSeconds?: readonly number[] | undefined;
+}
+
+export interface DesktopPersonalGenerationDiscovery {
+  readonly providerId: 'runway' | 'kling';
+  readonly accountRefId: string;
+  readonly connectionGeneration: number;
+  readonly discoveredAt: string;
+  readonly models: readonly DesktopPersonalGenerationModel[];
+  readonly eligibleBalanceKnown: boolean;
+  readonly eligibleBalanceUnits?: number | undefined;
+  readonly balanceUnitLabel?: string | undefined;
+}
+
+export interface DesktopPersonalGenerationQuote {
+  readonly durableJobId: string;
+  readonly providerId: 'runway' | 'kling';
+  readonly accountRefId: string;
+  readonly connectionGeneration: number;
+  readonly modelId: string;
+  readonly mediaKind: 'image' | 'video';
+  readonly prompt: string;
+  readonly durationSeconds?: number | undefined;
+  readonly aspectRatio?: string | undefined;
+  readonly quote:
+    | {
+        readonly known: true;
+        readonly quoteId: string;
+        readonly estimatedCredits: number;
+        readonly upperBoundCredits?: number | undefined;
+        readonly unitLabel: string;
+        readonly blocksCharge: false;
+      }
+    | {
+        readonly known: false;
+        readonly reason: string;
+        readonly blocksCharge: true;
+      };
+  readonly approvalDigest: string;
+}
+
+export interface DesktopPersonalGenerationJob {
+  readonly durableJobId: string;
+  readonly projectId: string;
+  readonly approvedRootId: string;
+  readonly providerId: 'runway' | 'kling';
+  readonly modelId: string;
+  readonly mediaKind: 'image' | 'video';
+  readonly prompt: string;
+  readonly originalAccountRefId: string;
+  readonly originalConnectionGeneration: number;
+  readonly approvalDigest: string;
+  readonly estimatedCredits?: number | undefined;
+  readonly unitLabel?: string | undefined;
+  readonly phase:
+    | 'queued'
+    | 'submitting'
+    | 'uncertain-send'
+    | 'polling'
+    | 'downloading'
+    | 'importing'
+    | 'completed'
+    | 'cancelled'
+    | 'failed';
+  readonly providerTaskRef?: string | undefined;
+  readonly progressPercent?: number | undefined;
+  readonly safeError?: string | undefined;
+  readonly importedOutputs: readonly {
+    readonly outputIndex: number;
+    readonly sha256: string;
+    readonly bytes: number;
+    readonly localPath: string;
+    readonly libraryAssetId: string;
+    readonly mediaKind: 'image' | 'video';
+    readonly width?: number | undefined;
+    readonly height?: number | undefined;
+    readonly durationSec?: number | undefined;
+  }[];
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export async function discoverDesktopPersonalGeneration(
+  providerId: 'runway' | 'kling',
+): Promise<DesktopPersonalGenerationDiscovery> {
+  return (await requireBridge().invoke('desktop.personal-generation.discover', {
+    providerId,
+  })) as DesktopPersonalGenerationDiscovery;
+}
+
+export async function quoteDesktopPersonalGeneration(input: {
+  readonly projectId: string;
+  readonly approvedRootId?: string | undefined;
+  readonly providerId: 'runway' | 'kling';
+  readonly modelId: string;
+  readonly mediaKind: 'image' | 'video';
+  readonly prompt: string;
+  readonly durationSeconds?: number | undefined;
+  readonly aspectRatio?: string | undefined;
+}): Promise<DesktopPersonalGenerationQuote> {
+  return (await requireBridge().invoke(
+    'desktop.personal-generation.quote',
+    input,
+  )) as DesktopPersonalGenerationQuote;
+}
+
+export async function submitDesktopPersonalGeneration(input: {
+  readonly durableJobId: string;
+  readonly projectId: string;
+  readonly approvedRootId: string;
+  readonly providerId: 'runway' | 'kling';
+  readonly accountRefId: string;
+  readonly connectionGeneration: number;
+  readonly modelId: string;
+  readonly mediaKind: 'image' | 'video';
+  readonly prompt: string;
+  readonly durationSeconds?: number | undefined;
+  readonly aspectRatio?: string | undefined;
+  readonly quoteId?: string | undefined;
+  readonly estimatedCredits?: number | undefined;
+  readonly approvalDigest: string;
+}): Promise<DesktopPersonalGenerationJob> {
+  return (await requireBridge().invoke(
+    'desktop.personal-generation.submit',
+    input,
+  )) as DesktopPersonalGenerationJob;
+}
+
+export async function listDesktopPersonalGenerationJobs(): Promise<
+  readonly DesktopPersonalGenerationJob[]
+> {
+  const data = await requireBridge().invoke('desktop.personal-generation.list-jobs');
+  return Array.isArray(data) ? (data as readonly DesktopPersonalGenerationJob[]) : [];
+}
+
+export async function cancelDesktopPersonalGenerationJob(
+  durableJobId: string,
+  mode: 'cancel' | 'stop-tracking',
+): Promise<DesktopPersonalGenerationJob> {
+  return (await requireBridge().invoke('desktop.personal-generation.cancel-or-stop', {
+    durableJobId,
+    mode,
+  })) as DesktopPersonalGenerationJob;
+}
+
+export async function retryDesktopPersonalGenerationDownload(
+  durableJobId: string,
+): Promise<DesktopPersonalGenerationJob> {
+  return (await requireBridge().invoke('desktop.personal-generation.retry-download', {
+    durableJobId,
+  })) as DesktopPersonalGenerationJob;
+}
+
+export async function reconcileDesktopPersonalGenerationJob(
+  durableJobId: string,
+): Promise<DesktopPersonalGenerationJob> {
+  return (await requireBridge().invoke('desktop.personal-generation.reconcile', {
+    durableJobId,
+  })) as DesktopPersonalGenerationJob;
 }

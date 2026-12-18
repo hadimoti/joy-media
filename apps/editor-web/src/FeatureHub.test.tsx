@@ -29,7 +29,11 @@ describe('FeatureHub narrow tabs', () => {
   });
 
   it('switches to icon tabs in a narrow nav and keeps the selected tab present', async () => {
+    let updateLayout: (() => void) | undefined;
     class ResizeObserverStub {
+      constructor(notify: () => void) {
+        updateLayout = notify;
+      }
       observe() {}
       disconnect() {}
     }
@@ -61,6 +65,8 @@ describe('FeatureHub narrow tabs', () => {
     });
 
     const nav = container.querySelector<HTMLElement>('.feature-hub-nav');
+    expect(nav?.classList.contains('is-compact')).toBe(false);
+    await act(async () => updateLayout?.());
     expect(nav?.classList.contains('is-compact')).toBe(true);
     const selected = nav?.querySelector<HTMLElement>(
       '[role="tab"][data-feature-tool="adjust"][aria-selected="true"]',
@@ -69,5 +75,42 @@ describe('FeatureHub narrow tabs', () => {
     expect(selected?.getAttribute('aria-label')).toBe('Adjustment Layers');
     expect(selected?.getAttribute('title')).toBe('Adjustment Layers');
     expect(nav?.querySelectorAll('[role="tab"][data-feature-tool]')).toHaveLength(6);
+  });
+
+  it('renders the canonical four-tool Create hub (Media, Templates, Text, Voices) with keyboard navigation and no obsolete standalone tabs (1A-01)', async () => {
+    class ResizeObserverStub {
+      observe() {}
+      disconnect() {}
+    }
+    vi.stubGlobal('ResizeObserver', ResizeObserverStub);
+    const onToolChange = vi.fn();
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    await act(async () => {
+      root!.render(
+        <FeatureHub hub="create" canonicalCreate activeTool="media" onToolChange={onToolChange}>
+          <div>Media content</div>
+        </FeatureHub>,
+      );
+    });
+
+    const tabs = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('[role="tab"][data-feature-tool]'),
+    );
+    expect(tabs.map((tab) => tab.dataset.featureTool)).toEqual([
+      'media',
+      'templates',
+      'text',
+      'voices',
+    ]);
+    expect(tabs[0]?.getAttribute('aria-selected')).toBe('true');
+    expect(tabs[3]?.querySelector('svg')).not.toBeNull();
+
+    await act(async () => {
+      tabs[3]?.click();
+    });
+    expect(onToolChange).toHaveBeenCalledWith('voices');
   });
 });

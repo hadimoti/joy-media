@@ -21,6 +21,7 @@ import {
   CommandIcon,
   ImageIcon,
   LockIcon,
+  UnlockIcon,
   SearchIcon,
   SoloIcon,
   TimelineMarkerIcon,
@@ -37,6 +38,7 @@ import { TimelineElementGlyph, TimelineElementMedia } from './TimelineElementVis
 import type { TimelineElementKind } from './timeline-element-kind.js';
 import type { TransitionV1 } from '@joy-media/project-schema';
 import { TimelineTransitionJunction } from './TimelineTransitionJunction.js';
+import type { ProjectWaveformWitness } from './witnessed-waveform.js';
 import { EditorPanelContext } from './editor-panel-context.js';
 import type { TimelineElementMediaSource } from './timeline-media.js';
 import type { TimelineMediaCacheScope } from './timeline-media-cache.js';
@@ -187,9 +189,11 @@ function TrackHeaderChrome({
         <span className="track-code" dir="ltr">
           {header.code}
         </span>
-        <span className="track-name" dir="ltr" title={header.name}>
-          {header.name}
-        </span>
+        {header.name !== header.code && (
+          <span className="track-name" dir="auto" title={header.name}>
+            {header.name}
+          </span>
+        )}
       </>
     );
 
@@ -219,11 +223,11 @@ function TrackHeaderChrome({
               type="button"
               className="icon-button"
               aria-pressed={controls.locked}
-              aria-label={`Lock ${trackId}`}
+              aria-label={`${controls.locked ? 'Unlock' : 'Lock'} ${trackId}`}
               title={controls.locked ? 'Unlock track' : 'Lock track'}
               onClick={() => controls.onToggle('locked')}
             >
-              <LockIcon />
+              {controls.locked ? <LockIcon /> : <UnlockIcon />}
             </button>
             <TimelineTrackVisibilityButton
               trackLabel={trackId}
@@ -234,11 +238,11 @@ function TrackHeaderChrome({
               type="button"
               className="icon-button"
               aria-pressed={controls.solo}
-              aria-label={`Solo ${trackId}`}
+              aria-label={`${controls.solo ? 'Unsolo' : 'Solo'} ${trackId}`}
               title={controls.solo ? 'Unsolo track' : 'Solo track'}
               onClick={() => controls.onToggle('solo')}
             >
-              <SoloIcon />
+              <SoloIcon active={controls.solo} />
             </button>
           </>
         </div>
@@ -254,6 +258,7 @@ function InspectClip({
   onSelect,
   onSeek,
   loadAssetBlob,
+  projectWaveform,
   cacheScope,
 }: {
   readonly item: TimelineCanvasItem;
@@ -262,6 +267,7 @@ function InspectClip({
   readonly onSelect: () => void;
   readonly onSeek: (timeUs: number) => void;
   readonly loadAssetBlob?: (assetId: string) => Promise<Blob | undefined>;
+  readonly projectWaveform?: ProjectWaveformWitness | undefined;
   readonly cacheScope?: TimelineMediaCacheScope;
 }) {
   const durationUs = Math.max(1, item.endUs - item.startUs);
@@ -302,6 +308,7 @@ function InspectClip({
         pixelsPerSecond={viewport.pixelsPerSecond}
         {...(item.media === undefined ? {} : { media: item.media })}
         {...(loadAssetBlob === undefined ? {} : { loadAssetBlob })}
+        projectWaveform={projectWaveform}
       />
       {showChrome && (
         <span className="timeline-clip-chrome">
@@ -348,6 +355,11 @@ export function TimelineCanvas({
     ...(onRemoveMarker === undefined ? {} : { onRemoveMarker }),
   });
   const safeDurationUs = Math.max(1, durationUs);
+  const [visiblePx, setVisiblePx] = useState({ left: 0, width: 1920 });
+  const activeRate =
+    panelContext?.timelineProject?.compositions[
+      panelContext.activeTimelineCompositionId ?? panelContext.timelineProject.rootCompositionId
+    ]?.frameRate;
 
   const laneWidthPx = Math.max(
     64,
@@ -357,18 +369,23 @@ export function TimelineCanvas({
     () =>
       buildRulerTicks({
         durationUs: safeDurationUs,
+        visiblePx,
+        minMajorPx: 96,
+        ...(activeRate ? { frameRate: activeRate } : {}),
         pixelsPerSecond: viewport.pixelsPerSecond,
         originUs: 0,
       }),
-    [safeDurationUs, viewport.pixelsPerSecond],
+    [safeDurationUs, viewport.pixelsPerSecond, visiblePx, activeRate],
   );
 
   useEffect(() => {
     const root = scrollRef.current;
-    if (root === null || !autoFit) return;
+    if (root === null || typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver((entries) => {
       const entry = entries[0];
       if (entry === undefined) return;
+      setVisiblePx({ left: root.scrollLeft, width: entry.contentRect.width });
+      if (!autoFit) return;
       const lane = laneMeasureRef.current;
       const width = timelineContentWidthPx(entry.contentRect.width) || (lane?.clientWidth ?? 0);
       if (width > 0) {
@@ -390,6 +407,12 @@ export function TimelineCanvas({
     <div
       className={['timeline-tracks', className].filter(Boolean).join(' ')}
       ref={scrollRef}
+      onScroll={(event) =>
+        setVisiblePx({
+          left: event.currentTarget.scrollLeft,
+          width: event.currentTarget.clientWidth,
+        })
+      }
       {...(onFilesDrop === undefined
         ? {}
         : {
@@ -451,6 +474,7 @@ export function TimelineCanvas({
           </output>
         </div>
         <TimelineRuler
+          {...(activeRate ? { frameRate: activeRate } : {})}
           durationUs={safeDurationUs}
           playheadUs={playheadUs}
           viewport={{ ...viewport, originUs: 0 }}
@@ -607,6 +631,9 @@ export function TimelineCanvas({
                         if (item.clipId !== undefined) onSelectClips([item.clipId]);
                       }}
                       onSeek={onSeek}
+                      projectWaveform={
+                        item.media && panelContext?.getProjectWaveformWitness?.(item.media.assetId)
+                      }
                       {...(panelContext?.session?.timelineMediaCacheScope === undefined
                         ? {}
                         : { cacheScope: panelContext.session.timelineMediaCacheScope })}

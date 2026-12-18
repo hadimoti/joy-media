@@ -1,6 +1,6 @@
 /** Wraps each decoded RGBA buffer directly, avoiding a second full-frame pixel allocation. */
 export function createImageDataWriter(): (
-  context: CanvasRenderingContext2D,
+  context: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D,
   width: number,
   height: number,
   pixels: Uint8ClampedArray<ArrayBufferLike>,

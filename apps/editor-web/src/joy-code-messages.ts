@@ -129,6 +129,26 @@ export const JOY_CODE_MESSAGES: Readonly<Record<JoyCodeMessageKey, JoyCodeMessag
     sentence: `The model did not answer in time. ${NOTHING_APPLIED}`,
     action: TRY_AGAIN,
   },
+  JOY_AGENT_IDLE_TIMEOUT: {
+    title: 'The model stopped responding',
+    sentence: `The model went idle without sending progress before the turn finished. ${NOTHING_APPLIED}`,
+    action: TRY_AGAIN,
+  },
+  JOY_AGENT_APPROVAL_EXPIRED: {
+    title: 'Approval timed out',
+    sentence: `This preview expired before it was approved. Request a fresh preview to continue. ${NOTHING_APPLIED}`,
+    action: TRY_AGAIN,
+  },
+  JOY_AGENT_PERMISSION_DENIED: {
+    title: 'Action blocked by permissions',
+    sentence: `Current Joy Code permissions do not allow this action. ${NOTHING_APPLIED}`,
+    action: { label: 'Open Agent Settings', kind: 'open-settings' },
+  },
+  JOY_AGENT_BUDGET_EXHAUSTED: {
+    title: 'Run budget reached',
+    sentence: `Joy Code reached its active run budget before finishing. ${NOTHING_APPLIED}`,
+    action: TRY_AGAIN,
+  },
   JOY_AGENT_CORS_OR_NETWORK: {
     title: 'The model could not be reached',
     sentence: `The model could not be reached, or sent a reply the app could not read. ${NOTHING_APPLIED}`,

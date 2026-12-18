@@ -52,3 +52,47 @@ export function canvasFormatPresetId(
 export function canvasFormatReadout(canvas: CanvasSize, presetId: ExportPresetId): string {
   return `${canvasShapeLabel(canvas.width, canvas.height)} · ${canvas.width}×${canvas.height} · ${EXPORT_PRESETS[presetId].label}`;
 }
+
+export interface CanvasResolutionTier {
+  readonly id: '720p' | '1080p' | '1440p' | '4k';
+  readonly label: string;
+  readonly shortSidePx: number;
+}
+
+/** Resolution scale tiers for the compact 3C-02 Canvas Format drawer (preserves aspect & even H.264 dims). */
+export const CANVAS_RESOLUTION_TIERS: readonly CanvasResolutionTier[] = Object.freeze([
+  { id: '720p', label: '720p', shortSidePx: 720 },
+  { id: '1080p', label: '1080p', shortSidePx: 1080 },
+  { id: '1440p', label: '1440p', shortSidePx: 1440 },
+  { id: '4k', label: '4K', shortSidePx: 2160 },
+]);
+
+function roundEven(value: number): number {
+  return Math.max(2, Math.round(value / 2) * 2);
+}
+
+/** Scales the current canvas aspect ratio to the target short-side resolution tier with even pixel dimensions. */
+export function scaleCanvasDimensionsForTier(
+  width: number,
+  height: number,
+  tier: CanvasResolutionTier,
+): CanvasSize {
+  const safeW = Math.max(2, width);
+  const safeH = Math.max(2, height);
+  if (safeW >= safeH) {
+    const nextH = roundEven(tier.shortSidePx);
+    const nextW = roundEven((safeW / safeH) * nextH);
+    return { width: nextW, height: nextH };
+  }
+  const nextW = roundEven(tier.shortSidePx);
+  const nextH = roundEven((safeH / safeW) * nextW);
+  return { width: nextW, height: nextH };
+}
+
+/** Canvas-only readout separating authored stage dimensions & sequence FPS from delivery/export presets (3C-01/3C-02). */
+export function canvasOnlyReadout(canvas: CanvasSize, sequenceFpsLabel?: string): string {
+  const base = `${canvasShapeLabel(canvas.width, canvas.height)} · ${canvas.width}×${canvas.height}`;
+  return sequenceFpsLabel !== undefined && sequenceFpsLabel.trim().length > 0
+    ? `${base} · ${sequenceFpsLabel.trim()}`
+    : base;
+}

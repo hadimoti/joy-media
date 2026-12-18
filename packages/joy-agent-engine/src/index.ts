@@ -6,6 +6,7 @@ export type {
   JoyAgentCapabilityEvent,
   JoyAgentCancelledEvent,
   JoyAgentCompletedEvent,
+  JoyAgentErrorCode,
   JoyAgentEventBase,
   JoyAgentFailedEvent,
   JoyAgentPhase,
@@ -17,6 +18,7 @@ export type {
   JoyAgentTaskKind,
   JoyAgentTextDeltaEvent,
   JoyAgentToolRequestEvent,
+  JoyAgentUsageAccuracy,
   JoyAgentUsageEvent,
 } from './contracts.js';
 export {
@@ -26,11 +28,55 @@ export {
   JOY_AGENT_PROTOCOL_VERSION,
   JOY_AGENT_SURFACES,
   JOY_AGENT_TASK_KINDS,
+  JOY_AGENT_USAGE_ACCURACIES,
   isJoyAgentSafeEvent,
   parseJoyAgentSafeEvent,
 } from './contracts.js';
 export type { JoyAgentLimits } from './limits.js';
-export { DEFAULT_JOY_AGENT_LIMITS, clampJoyAgentLimits } from './limits.js';
+export {
+  DEFAULT_JOY_AGENT_LIMITS,
+  clampJoyAgentLimits,
+  joyAgentLimitsFromPolicy,
+} from './limits.js';
+export type {
+  JoyAgentAdapterKind,
+  JoyAgentApprovalClockState,
+  JoyAgentApprovalResolution,
+  JoyAgentBudgetDelta,
+  JoyAgentBudgetLedgerOptions,
+  JoyAgentBudgetLedgerSnapshot,
+  JoyAgentBudgetPolicy,
+  JoyAgentBudgetPolicyInput,
+  JoyAgentBudgetUsageInput,
+  JoyAgentExecutionMode,
+  JoyAgentPermissionClass,
+  JoyAgentPermissionDecision,
+  JoyAgentPermissionPolicy,
+  JoyAgentPolicyErrorCode,
+  JoyAgentPublicUsage,
+  ResolveJoyAgentPolicyOptions,
+} from './policy.js';
+export {
+  CEILING_JOY_AGENT_POLICY,
+  DEFAULT_JOY_AGENT_POLICY,
+  DEFAULT_PREVIEW_PERMISSION_POLICY,
+  JOY_AGENT_ADAPTER_KINDS,
+  JOY_AGENT_ADAPTER_OUTPUT_TOKEN_CEILINGS,
+  JOY_AGENT_EXECUTION_MODES,
+  JOY_AGENT_PERMISSION_CLASSES,
+  JOY_AGENT_POLICY_VERSION,
+  SUGGEST_ONLY_PERMISSION_POLICY,
+  JoyAgentApprovalClock,
+  JoyAgentBudgetLedger,
+  JoyAgentPolicyError,
+  assertJoyAgentPermission,
+  clampOutputTokensForAdapter,
+  classifyPermissionClassByName,
+  createJoyAgentBudgetLedger,
+  createJoyAgentPermissionPolicy,
+  evaluateJoyAgentPermission,
+  resolveJoyAgentPolicy,
+} from './policy.js';
 export {
   createChatGptResponsesFetch,
   prepareChatGptModels,
@@ -49,14 +95,23 @@ export {
   toSafeJoyAgentError,
 } from './redaction.js';
 export type {
+  AcpAgentId,
+  AcpHarnessProviderConfig,
+  AcpHarnessProviderConfigInput,
+  AcpWriteApprovalPolicy,
   ByokBearerTokenAuth,
   ByokSessionConfig,
   ByokSessionConfigInput,
   ByokSessionStatus,
+  JoyProviderMode,
+  ProviderMode,
 } from './provider-config.js';
 export {
+  ACP_AGENT_IDS,
   OPENROUTER_BASE_URL,
   ProviderConfigError,
+  isAcpAgentId,
+  normalizeAcpHarnessProviderConfig,
   normalizeByokSessionConfig,
   normalizeCustomBaseUrl,
   safeByokSessionStatus,
@@ -79,6 +134,7 @@ export type {
 export {
   JOY_AGENT_TOOL_METADATA,
   JoyAgentBudgetError,
+  ReadConcurrencyGate,
   createJoyAgentRunBudgetGuard,
   createJoyAgentTools,
   parseJoyDocumentOperations,
@@ -95,3 +151,140 @@ export {
   type JoyAgentRunResult,
   type JoyAgentSlotSettings,
 } from './engine.js';
+
+export * from './joy-code-stream-contract.js';
+export { beginScopedStream } from './scoped-stream-client.js';
+export { ProviderSseDecoder, type ProviderSseEvent } from './provider-sse.js';
+export {
+  PrivateToolAssembly,
+  type PrivateProviderPart,
+  type AdmittedTool,
+} from './private-tool-assembly.js';
+export * from './pause-protocol.js';
+export type {
+  CompactClosedContextInput,
+  CompactClosedContextResult,
+  ContinuationExpiryRecoveryInput,
+  ContinuationExpiryRecoveryResult,
+  JoyCompactionBudgetContext,
+  JoyCompactionThresholdVerdict,
+  JoyContextMessage,
+  JoyPreservedApproval,
+  JoyPreservedAuthority,
+  JoyPreservedReceiptReference,
+  OpenToolChainAnalysis,
+} from './compaction.js';
+export {
+  DEFAULT_COMPACTION_MAX_SUMMARY_BYTES,
+  DEFAULT_PRESERVE_RECENT_CLOSED_MESSAGES,
+  JOY_COMPACTION_TRIGGER_RATIO,
+  JOY_COMPACTION_VERSION,
+  analyzeOpenToolCallChains,
+  compactClosedContextChains,
+  evaluateCompactionThreshold,
+  extractPreservedAuthorityFromPublicSession,
+  normalizePreservedAuthority,
+  recoverFromExpiredContinuation,
+} from './compaction.js';
+export type {
+  JoyHostRollbackPlan,
+  JoyParityCancellationOutcome,
+  JoyParityComparison,
+  JoyParityDomain,
+  JoyParityEnginePath,
+  JoyParityHost,
+  JoyParityMismatch,
+  JoyParityNormalizedOutcome,
+  JoyParityNormalizedProposal,
+  JoyParityNormalizedReceipt,
+  JoyParityReport,
+  JoyParityScriptedStep,
+  JoyParitySnapshot,
+  JoyParityTraceInput,
+  RunParitySuiteOptions,
+} from './parity.js';
+export {
+  CANONICAL_PARITY_TRACES,
+  JOY_PARITY_CONTRACT_VERSION,
+  JOY_PARITY_DOMAINS,
+  SnapshotReadWriteCoordinator,
+  compareParityOutcomes,
+  computeOperationDigest,
+  executeCommonEngineParityTrace,
+  runParitySuite,
+} from './parity.js';
+export type { HostSwitchEligibilityResult, JoyParityManifest } from './parity-manifest.js';
+export {
+  JOY_PARITY_MANIFEST_SCHEMA_VERSION,
+  joyParityManifestSchema,
+  parseJoyParityManifest,
+  validateHostSwitchEligibility,
+} from './parity-manifest.js';
+export type {
+  DeferredAgentCapability,
+  HostPortExecutionContext,
+  HostPortRunRequest,
+  HostPortRunResult,
+  HostPortSwitchVerdict,
+  JoyHostEnginePortOptions,
+  RetainedHostCapability,
+} from './host-port.js';
+export {
+  DEFERRED_AGENT_CAPABILITIES,
+  DeferredCapabilityError,
+  JoyHostEnginePort,
+  RETAINED_HOST_CAPABILITIES,
+  assertNonDeferredCapability,
+  isDeferredAgentCapability,
+} from './host-port.js';
+export type {
+  ApprovedChangeBinding,
+  CommitArbitrationOutcome,
+  CommitAuthorizedActionKind,
+  CommitExecutionAuthority,
+  DurableCommitReceipt,
+  RestrictedNonEditActionKind,
+} from './commit-arbitration.js';
+export { JoyHostCommitArbitrator } from './commit-arbitration.js';
+export type {
+  ConditionalReceiptUndoAuthority,
+  ConditionalReceiptUndoOutcome,
+  LiveHistoryHeadSnapshot,
+  ReceiptUndoBinding,
+  ReceiptUndoCardStatus,
+  ReceiptUndoEligibility,
+  ReceiptUndoPersistenceState,
+  ReceiptUndoRefusalCode,
+} from './receipt-undo.js';
+export { JoyReceiptUndoCoordinator, evaluateReceiptUndoEligibility } from './receipt-undo.js';
+export type {
+  HostRollbackPreservedState,
+  HostSwitchAcceptanceEvidence,
+  HostSwitchAcceptanceEvidenceInput,
+  HostSwitchPausePort,
+  LegacyExecutorRetirementGateInput,
+  LegacyExecutorRetirementGateVerdict,
+  ReversibleHostRollbackResult,
+  ReversibleHostSwitchQualification,
+} from './host-switch-qualification.js';
+export {
+  buildHostSwitchAcceptanceEvidence,
+  createDormantPauseProtocolPort,
+  evaluateLegacyExecutorRetirementGate,
+  evaluateReversibleHostSwitchQualification,
+  executeReversibleHostRollback,
+} from './host-switch-qualification.js';
+export type {
+  DesktopCliPauseParityReport,
+  HostPauseParityTraceSummary,
+  JoyCodePauseHostAdapter,
+  JoyCodePauseWorkerBarrier,
+  PauseDispatchAdmissionResult,
+  PauseHostKind,
+} from './pause-barrier.js';
+export {
+  createJoyCodePauseController,
+  createJoyCodePauseHostAdapter,
+  createJoyCodePauseWorkerBarrier,
+  runDesktopCliPauseParityQualification,
+} from './pause-barrier.js';

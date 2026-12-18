@@ -25,6 +25,8 @@ import type { ParsedCubeLut } from './lut.js';
 import {
   createBrightnessContrastFilter,
   normalizeBrightnessContrastParams,
+} from '@joy-media/visual-effects/pixi';
+import {
   rectangleMaskGeometry,
   bezierMaskGeometry,
   BEZIER_MASK_POINTS,

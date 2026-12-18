@@ -31,9 +31,17 @@ import { createLegacyAnimationFixture, emptySpikeProject } from '@joy-media/test
 import type { ProjectDocumentBundle } from '@joy-media/project-persistence';
 
 const syntheticStockDownload = vi.hoisted(() => vi.fn());
+const syntheticStockApi = vi.hoisted(() => ({
+  listStockProvidersStatus: vi.fn(),
+  setStockProviderKey: vi.fn(),
+  removeStockProviderKey: vi.fn(),
+  testStockProviderKey: vi.fn(),
+  searchStockAssets: vi.fn(),
+}));
 vi.mock('@joy-media/project-persistence/stock-providers', async (importOriginal) => ({
   ...(await importOriginal<typeof stockProviders>()),
   downloadStockAssetToLibrary: syntheticStockDownload,
+  ...syntheticStockApi,
 }));
 
 const selectedMediaPath = path.join(tmpdir(), 'joy-media-ipc-test', 'Media', 'clip.mp4');
@@ -121,6 +129,101 @@ async function storeChatGptProfile(
 }
 
 describe('IPC dispatch', () => {
+  it('routes stock settings and search through local test doubles without returning credentials', async () => {
+    const d = deps();
+    const openExternal = vi.fn(async () => undefined);
+    const ipc = createIpcHandlers({ ...d, openExternal });
+    const provider = 'unsplash';
+    const entry = { provider, configured: true };
+    const fixtureKey = 'synthetic-stock-fixture';
+    const context = { stockSearchOwner: 'test-frame' };
+    syntheticStockApi.listStockProvidersStatus.mockReturnValueOnce([entry]);
+    syntheticStockApi.setStockProviderKey.mockResolvedValueOnce(entry);
+    syntheticStockApi.testStockProviderKey.mockResolvedValueOnce({ ok: true });
+    syntheticStockApi.removeStockProviderKey.mockResolvedValueOnce({ ...entry, configured: false });
+    syntheticStockApi.searchStockAssets.mockResolvedValueOnce({ items: [], total: 0 });
+    try {
+      expect(ipc['desktop.stock.list-providers'](undefined)).toEqual({ ok: true, data: [entry] });
+      expect(await ipc['desktop.stock.set-key']({ provider, apiKey: fixtureKey })).toEqual({
+        ok: true,
+        data: entry,
+      });
+      expect(syntheticStockApi.setStockProviderKey).toHaveBeenCalledWith(provider, fixtureKey);
+      expect(await ipc['desktop.stock.test-key']({ provider })).toEqual({
+        ok: true,
+        data: { ok: true },
+      });
+      expect(await ipc['desktop.stock.remove-key']({ provider })).toEqual({
+        ok: true,
+        data: { ...entry, configured: false },
+      });
+      expect(
+        await ipc['desktop.stock.search']({ query: 'synthetic shoreline', kind: 'image' }),
+      ).toEqual({ ok: true, data: { items: [], total: 0 } });
+      expect(
+        ipc['desktop.stock.cancel-search']('48cdf173-70ae-42dd-8b78-43c841956a2e', context),
+      ).toEqual({ ok: true, data: false });
+      const attribution = 'https://unsplash.com/photos/fixture';
+      expect(await ipc['desktop.stock.open-attribution']({ provider, url: attribution })).toEqual({
+        ok: true,
+        data: { opened: true },
+      });
+      expect(openExternal).toHaveBeenCalledWith(attribution);
+    } finally {
+      for (const mock of Object.values(syntheticStockApi)) mock.mockReset();
+      d.localDatabase.close();
+    }
+  });
+
+  it('cancels the matching synthetic stock download and keeps another request unaffected', async () => {
+    const d = deps();
+    const ipc = createIpcHandlers(d);
+    const stage = new Promise<AbortSignal>((resolve) => {
+      syntheticStockDownload.mockImplementationOnce((_request, { signal }) => {
+        resolve(signal);
+        return new Promise((_, reject) => {
+          signal.addEventListener('abort', () => reject(new Error('Fixture cancelled')), {
+            once: true,
+          });
+        });
+      });
+    });
+    const requestId = 'local-stock-download';
+    try {
+      const running = ipc['desktop.stock.download']({ stockId: 'pexels:video:7', requestId });
+      const signal = await stage;
+      expect(ipc['desktop.stock.cancel-download']({ requestId: 'other' })).toEqual({
+        ok: true,
+        data: { cancelled: false },
+      });
+      expect(signal.aborted).toBe(false);
+      expect(ipc['desktop.stock.cancel-download']({ requestId })).toEqual({
+        ok: true,
+        data: { cancelled: true },
+      });
+      expect(signal.aborted).toBe(true);
+      expect(await running).toMatchObject({ ok: false });
+    } finally {
+      syntheticStockDownload.mockReset();
+      d.localDatabase.close();
+    }
+  });
+
+  it('requires the real desktop editor frame for the paired-title route', async () => {
+    const d = deps();
+    try {
+      await expect(
+        dispatchIpcRequest(createIpcHandlers(d), {
+          origin: 'joy-media-app://renderer',
+          channel: 'desktop.media.project.folder.paired-title',
+          payload: {},
+        }),
+      ).resolves.toEqual({ ok: false, error: 'Title action requires the Desktop editor frame' });
+    } finally {
+      d.localDatabase.close();
+    }
+  });
+
   it('rejects invalid stock cursor requests before consulting providers', async () => {
     const d = deps();
     const handlers = createIpcHandlers(d);
@@ -724,6 +827,124 @@ describe('IPC dispatch', () => {
       }
     } finally {
       if (!originalClosed) d.localDatabase.close();
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('returns explicit RECEIPT_LIMIT_REACHED at the 256-receipt project cap without dropping prior receipts', async () => {
+    const directory = fs.mkdtempSync(path.join(tmpdir(), 'joy-desktop-receipt-cap-'));
+    const d = deps(path.join(directory, 'desktop.sqlite'));
+    try {
+      const handlers = createIpcHandlers(d);
+      const projectId = 'catalog-receipt-cap';
+      const sessionId = 'session-cap';
+      const bundle: ProjectDocumentBundle = {
+        timeline: { ...emptySpikeProject(), id: 'timeline-cap' },
+        visual: { ...createLegacyAnimationFixture(), id: 'visual-cap' },
+        lookInstances: { id: 'looks-cap', schemaVersion: 1, instances: {} },
+      };
+      d.localDatabase.projectHeads.commit({
+        projectId,
+        requestKey: 'head-create-cap',
+        expectedRevision: null,
+        bundle,
+        policyDigest: 'policy-v1',
+        operationDigest: 'operation-v1',
+      });
+      const head = d.localDatabase.projectHeads.readHead(projectId)!;
+      const baseRecord = {
+        schemaVersion: 3,
+        projectId,
+        revision: 0,
+        activeSessionId: sessionId,
+        sessions: [
+          {
+            id: sessionId,
+            createdAt: '2026-11-24T10:00:00.000Z',
+            updatedAt: '2026-11-24T10:00:00.000Z',
+            draft: '',
+            conversation: {
+              version: 1,
+              id: sessionId,
+              status: 'draft',
+              messages: [],
+              updatedAt: '2026-11-24T10:00:00.000Z',
+            },
+          },
+        ],
+        events: [],
+      };
+      let expectedIndexRevision: string | null = null;
+      for (let index = 0; index < 256; index++) {
+        const indexRevision = `index-revision-${index + 1}`;
+        const committed = await dispatchIpcRequest(handlers, {
+          origin: 'joy-media-app://renderer',
+          channel: 'desktop.joy-code.project.commit',
+          payload: {
+            schemaVersion: 1,
+            projectId,
+            expectedProjectRevision: head.revision,
+            expectedIndexRevision,
+            indexRevision,
+            operationId: `operation-${index + 1}`,
+            record: { ...baseRecord, revision: index },
+          },
+        });
+        expect(committed).toEqual({
+          ok: true,
+          data: {
+            schemaVersion: 1,
+            status: 'committed',
+            projectRevision: head.revision,
+            indexRevision,
+          },
+        });
+        expectedIndexRevision = indexRevision;
+      }
+
+      const capped = await dispatchIpcRequest(handlers, {
+        origin: 'joy-media-app://renderer',
+        channel: 'desktop.joy-code.project.commit',
+        payload: {
+          schemaVersion: 1,
+          projectId,
+          expectedProjectRevision: head.revision,
+          expectedIndexRevision,
+          indexRevision: 'index-revision-257',
+          operationId: 'operation-257',
+          record: { ...baseRecord, revision: 256 },
+        },
+      });
+      expect(capped).toEqual({
+        ok: true,
+        data: {
+          schemaVersion: 1,
+          status: 'unavailable',
+          code: 'RECEIPT_LIMIT_REACHED',
+        },
+      });
+
+      // All 256 prior receipts and the last committed revision remain intact.
+      expect(
+        await dispatchIpcRequest(handlers, {
+          origin: 'joy-media-app://renderer',
+          channel: 'desktop.joy-code.project.read',
+          payload: {
+            schemaVersion: 1,
+            projectId,
+            expectedProjectRevision: head.revision,
+          },
+        }),
+      ).toMatchObject({
+        ok: true,
+        data: {
+          schemaVersion: 1,
+          status: 'ready',
+          indexRevision: 'index-revision-256',
+        },
+      });
+    } finally {
+      d.localDatabase.close();
       fs.rmSync(directory, { recursive: true, force: true });
     }
   });
@@ -2709,6 +2930,36 @@ describe('legacy provider profiles (v1.1.0)', () => {
       voice: 'alloy',
       response_format: 'wav',
     });
+    const started = new Promise<AbortSignal>((resolve) => {
+      d.providerFetch.mockImplementationOnce(async (_url, init) => {
+        const signal = init.signal!;
+        resolve(signal);
+        return new Promise((_, reject) => {
+          signal.addEventListener('abort', () => reject(new Error('Fixture cancelled')), {
+            once: true,
+          });
+        });
+      });
+    });
+    const requestId = 'speech-test-cancel';
+    const cancelled = handlers['desktop.provider.speech.synthesize']({
+      requestId,
+      profileId,
+      text: 'Disposable speech fixture.',
+      voice: 'alloy',
+    });
+    const signal = await started;
+    expect(handlers['desktop.provider.speech.cancel']({ requestId: 'unrelated' })).toEqual({
+      ok: true,
+      data: { cancelled: false },
+    });
+    expect(signal.aborted).toBe(false);
+    expect(handlers['desktop.provider.speech.cancel']({ requestId })).toEqual({
+      ok: true,
+      data: { cancelled: true },
+    });
+    expect(signal.aborted).toBe(true);
+    expect(await cancelled).toMatchObject({ ok: false });
   });
 
   it('keeps the stored key when only the model changes, and refuses an endpoint change without a key', async () => {
@@ -2945,16 +3196,21 @@ describe('legacy provider profiles (v1.1.0)', () => {
         }),
     );
 
-    const call = dispatchIpcRequest(handlers, {
-      origin: renderer,
-      channel: 'desktop.agent.request',
-      payload: {
-        profileId: id,
-        baseUrl: 'https://openrouter.ai/api/v1',
-        body: { messages: [{ role: 'user', content: 'hi' }] },
-        requestId: 'call-1',
+    const owner = { agentPage: {} };
+    const call = dispatchIpcRequest(
+      handlers,
+      {
+        origin: renderer,
+        channel: 'desktop.agent.request',
+        payload: {
+          profileId: id,
+          baseUrl: 'https://openrouter.ai/api/v1',
+          body: { messages: [{ role: 'user', content: 'hi' }] },
+          requestId: 'call-1',
+        },
       },
-    });
+      owner,
+    );
     await vi.waitFor(() => expect(providerSignal).toBeDefined());
     const cancelled = await dispatchIpcRequest(handlers, {
       origin: renderer,
@@ -2962,12 +3218,324 @@ describe('legacy provider profiles (v1.1.0)', () => {
       payload: { requestId: 'call-1' },
     });
 
-    expect(cancelled.ok).toBe(true);
+    expect(cancelled).toEqual({ ok: true, data: undefined });
     expect(providerSignal?.aborted).toBe(true);
     await expect(call).resolves.toMatchObject({
       ok: true,
-      data: { ok: false, code: 'NETWORK_ERROR' },
+      data: { ok: false, code: 'CANCELLED' },
     });
+  });
+
+  it('acknowledges local dispatch before late headers settle under concurrent buffered requests', async () => {
+    const d = deps();
+    const handlers = createIpcHandlers(d);
+    const owner = { agentPage: {} };
+    const baseUrl = 'http://127.0.0.1:1234/v1';
+    const saved = await dispatchIpcRequest(handlers, {
+      origin: renderer,
+      channel: 'desktop.provider-profile.save',
+      payload: { provider: 'openai-compatible', baseUrl, modelId: 'local' },
+    });
+    expect(saved.ok).toBe(true);
+    const httpAborts = new Map<string, number>();
+    const releaseResponse = new Map<string, (response: Response) => void>();
+    d.providerFetch.mockImplementation(async (_url, init) => {
+      const { messages } = JSON.parse(String(init.body)) as { messages: { content: string }[] };
+      const id = messages[0]!.content;
+      init.signal?.addEventListener('abort', () => httpAborts.set(id, performance.now()), {
+        once: true,
+      });
+      return new Promise((resolve) => releaseResponse.set(id, resolve));
+    });
+    const cancelRequest = (requestId: string, context = owner) =>
+      dispatchIpcRequest(
+        handlers,
+        {
+          origin: renderer,
+          channel: 'desktop.agent.cancel-v1',
+          payload: { version: 1, requestId },
+        },
+        context,
+      );
+    const calls = Array.from({ length: 16 }, (_, index) => {
+      const requestId = `buffered-${index}`;
+      return dispatchIpcRequest(
+        handlers,
+        {
+          origin: renderer,
+          channel: 'desktop.agent.request',
+          payload: {
+            profileId: (saved.data as { id: string }).id,
+            baseUrl,
+            requestId,
+            body: { messages: [{ role: 'user', content: requestId }] },
+          },
+        },
+        owner,
+      );
+    });
+    const target = 'buffered-3';
+    const settled = vi.fn();
+    void calls[3]!.then(settled);
+    const release = (id: string) =>
+      releaseResponse.get(id)?.(
+        new Response(JSON.stringify({ choices: [{ message: { content: 'late success' } }] })),
+      );
+    try {
+      await vi.waitFor(() => expect(releaseResponse.size).toBe(16));
+      await expect(cancelRequest(target, { agentPage: {} })).resolves.toMatchObject({
+        data: { version: 1, match: 'unknown', abortDispatched: false },
+      });
+      const requestedAt = performance.now();
+      const acknowledgement = await cancelRequest(target);
+      const acknowledgedAt = performance.now();
+      expect(acknowledgement).toMatchObject({
+        data: { version: 1, match: 'active', abortDispatched: true },
+      });
+      const abortAt = httpAborts.get(target);
+      expect(abortAt).toBeGreaterThanOrEqual(requestedAt);
+      expect(abortAt! - requestedAt).toBeLessThan(500);
+      expect(acknowledgedAt - requestedAt).toBeLessThan(500);
+      console.info('buffered cancellation timing ms', {
+        localAck: acknowledgedAt - requestedAt,
+        httpAbort: abortAt! - requestedAt,
+        concurrent: calls.length,
+      });
+      expect(httpAborts.size).toBe(1);
+      expect(settled).not.toHaveBeenCalled();
+      await expect(cancelRequest(target)).resolves.toMatchObject({
+        data: { version: 1, match: 'active', abortDispatched: false },
+      });
+      release(target);
+      await expect(calls[3]).resolves.toMatchObject({ data: { ok: false, code: 'CANCELLED' } });
+      await expect(cancelRequest(target)).resolves.toMatchObject({
+        data: { version: 1, match: 'settled', abortDispatched: false },
+      });
+      await expect(cancelRequest('missing')).resolves.toMatchObject({
+        data: { version: 1, match: 'unknown', abortDispatched: false },
+      });
+    } finally {
+      for (const id of releaseResponse.keys()) release(id);
+      const outcomes = await Promise.all(calls);
+      expect(outcomes.filter((result) => (result.data as { ok?: boolean }).ok)).toHaveLength(15);
+      d.localDatabase.close();
+    }
+  });
+
+  it('lets only the originating page and full attempt cancel a versioned agent stream', async () => {
+    const d = deps();
+    const handlers = createIpcHandlers(d);
+    const baseUrl = 'http://127.0.0.1:1234/v1';
+    const saved = await dispatchIpcRequest(handlers, {
+      origin: renderer,
+      channel: 'desktop.provider-profile.save',
+      payload: { provider: 'openai-compatible', baseUrl, modelId: 'local' },
+    });
+    expect(saved.ok).toBe(true);
+    let providerSignal: AbortSignal | undefined;
+    let httpAbortAt = -1;
+    d.providerFetch.mockImplementationOnce(async (_url, init) => {
+      providerSignal = init.signal ?? undefined;
+      providerSignal?.addEventListener(
+        'abort',
+        () => {
+          httpAbortAt = performance.now();
+        },
+        { once: true },
+      );
+      return new Response(new ReadableStream(), {
+        headers: { 'content-type': 'text/event-stream' },
+      });
+    });
+    const identity = {
+      pageId: 'page',
+      windowGeneration: 'gen-1',
+      projectId: 'project',
+      sessionId: 'session',
+      runId: 'run',
+      attemptId: 'attempt',
+      requestId: 'joy-stream-test',
+    };
+    const publish = vi.fn();
+    const owner = { agentStream: { page: {}, publish } };
+    const foreign = { agentStream: { page: {}, publish: vi.fn() } };
+    const start = {
+      origin: renderer,
+      channel: 'desktop.agent.stream-v1.start' as const,
+      payload: {
+        command: { ...identity, version: 1, type: 'start', seq: 0 },
+        request: {
+          requestId: identity.requestId,
+          baseUrl,
+          profileId: (saved.data as { id: string }).id,
+          body: { messages: [{ role: 'user', content: 'hi' }] },
+        },
+      },
+    };
+    await expect(dispatchIpcRequest(handlers, start)).resolves.toMatchObject({ ok: false });
+    const call = dispatchIpcRequest(handlers, start, owner);
+    await vi.waitFor(() =>
+      expect(publish).toHaveBeenCalledWith({
+        ...identity,
+        version: 1,
+        type: 'accepted',
+        seq: 0,
+        capability: 'streaming',
+      }),
+    );
+    const cancel = {
+      origin: renderer,
+      channel: 'desktop.agent.stream-v1.cancel' as const,
+      payload: { ...identity, version: 1, type: 'cancel', seq: 1 },
+    };
+    await expect(dispatchIpcRequest(handlers, cancel, foreign)).resolves.toMatchObject({
+      data: { version: 1, match: 'unknown', abortDispatched: false },
+    });
+    await expect(
+      dispatchIpcRequest(
+        handlers,
+        { ...cancel, payload: { ...cancel.payload, attemptId: 'old' } },
+        owner,
+      ),
+    ).resolves.toMatchObject({ data: { match: 'unknown' } });
+    await dispatchIpcRequest(handlers, {
+      ...cancel,
+      channel: 'desktop.agent.cancel',
+      payload: { requestId: identity.requestId },
+    });
+    expect(providerSignal?.aborted).toBe(false);
+    const requestedAt = performance.now();
+    await expect(dispatchIpcRequest(handlers, cancel, owner)).resolves.toMatchObject({
+      data: { version: 1, match: 'active', abortDispatched: true },
+    });
+    const acknowledgedAt = performance.now();
+    expect(httpAbortAt).toBeGreaterThanOrEqual(requestedAt);
+    expect(httpAbortAt - requestedAt).toBeLessThan(500);
+    expect(acknowledgedAt - requestedAt).toBeLessThan(500);
+    console.info('stream cancellation timing ms', {
+      localAck: acknowledgedAt - requestedAt,
+      httpAbort: httpAbortAt - requestedAt,
+    });
+    expect(providerSignal?.aborted).toBe(true);
+    await expect(call).resolves.toMatchObject({ ok: true, data: { ok: false, code: 'CANCELLED' } });
+    await expect(dispatchIpcRequest(handlers, cancel, owner)).resolves.toMatchObject({
+      data: { version: 1, match: 'settled', abortDispatched: false },
+    });
+    expect(publish).toHaveBeenLastCalledWith({
+      ...identity,
+      version: 1,
+      type: 'terminal',
+      seq: 1,
+      status: 'cancelled',
+    });
+    expect(publish).toHaveBeenCalledTimes(2);
+    expect(foreign.agentStream.publish).not.toHaveBeenCalled();
+    expect(d.providerFetch).toHaveBeenCalledTimes(1);
+    d.localDatabase.close();
+  });
+
+  it('publishes measured stream usage events and accuracy: unknown without fabricated zeros on desktop.agent.stream-v1.start', async () => {
+    const d = deps();
+    const handlers = createIpcHandlers(d);
+    const baseUrl = 'http://127.0.0.1:1234/v1';
+    const saved = await dispatchIpcRequest(handlers, {
+      origin: renderer,
+      channel: 'desktop.provider-profile.save',
+      payload: { provider: 'openai-compatible', baseUrl, modelId: 'local' },
+    });
+    const profileId = (saved.data as { id: string }).id;
+    const sseReply = (chunks: readonly unknown[]) =>
+      new Response(
+        `${chunks.map((c) => `data: ${JSON.stringify(c)}\n\n`).join('')}data: [DONE]\n\n`,
+        { headers: { 'content-type': 'text/event-stream; charset=utf-8' } },
+      );
+
+    d.providerFetch
+      .mockImplementationOnce(async () =>
+        sseReply([
+          { choices: [{ index: 0, delta: { content: 'hi' }, finish_reason: null }] },
+          { choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] },
+          { choices: [], usage: { prompt_tokens: 13, completion_tokens: 7, total_tokens: 20 } },
+        ]),
+      )
+      .mockImplementationOnce(async () =>
+        sseReply([
+          { choices: [{ index: 0, delta: { content: 'bye' }, finish_reason: null }] },
+          { choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] },
+        ]),
+      );
+
+    const baseIdentity = {
+      pageId: 'page',
+      windowGeneration: 'gen-1',
+      projectId: 'project',
+      sessionId: 'session',
+      runId: 'run',
+    };
+
+    const measuredEvents: unknown[] = [];
+    const id1 = { ...baseIdentity, attemptId: 'att-1', requestId: 'joy-stream-usage-1' };
+    const res1 = await dispatchIpcRequest(
+      handlers,
+      {
+        origin: renderer,
+        channel: 'desktop.agent.stream-v1.start',
+        payload: {
+          command: { ...id1, version: 1, type: 'start', seq: 0 },
+          request: {
+            requestId: id1.requestId,
+            baseUrl,
+            profileId,
+            body: { messages: [{ role: 'user', content: 'hi' }] },
+          },
+        },
+      },
+      { agentStream: { page: {}, publish: (event) => measuredEvents.push(event) } },
+    );
+    expect(res1.ok).toBe(true);
+    expect(measuredEvents).toEqual([
+      { ...id1, version: 1, seq: 0, type: 'accepted', capability: 'streaming' },
+      { ...id1, version: 1, seq: 1, type: 'part', partId: 'text', kind: 'text', text: 'hi' },
+      {
+        ...id1,
+        version: 1,
+        seq: 2,
+        type: 'usage',
+        accuracy: 'measured',
+        inputTokens: 13,
+        outputTokens: 7,
+        totalTokens: 20,
+      },
+      { ...id1, version: 1, seq: 3, type: 'terminal', status: 'completed' },
+    ]);
+
+    const unknownEvents: unknown[] = [];
+    const id2 = { ...baseIdentity, attemptId: 'att-2', requestId: 'joy-stream-usage-2' };
+    const res2 = await dispatchIpcRequest(
+      handlers,
+      {
+        origin: renderer,
+        channel: 'desktop.agent.stream-v1.start',
+        payload: {
+          command: { ...id2, version: 1, type: 'start', seq: 0 },
+          request: {
+            requestId: id2.requestId,
+            baseUrl,
+            profileId,
+            body: { messages: [{ role: 'user', content: 'bye' }] },
+          },
+        },
+      },
+      { agentStream: { page: {}, publish: (event) => unknownEvents.push(event) } },
+    );
+    expect(res2.ok).toBe(true);
+    expect(unknownEvents).toEqual([
+      { ...id2, version: 1, seq: 0, type: 'accepted', capability: 'streaming' },
+      { ...id2, version: 1, seq: 1, type: 'part', partId: 'text', kind: 'text', text: 'bye' },
+      { ...id2, version: 1, seq: 2, type: 'usage', accuracy: 'unknown' },
+      { ...id2, version: 1, seq: 3, type: 'terminal', status: 'completed' },
+    ]);
+    d.localDatabase.close();
   });
 
   it('refuses a cancel request whose id is not a plain call id', async () => {
@@ -3044,17 +3612,22 @@ describe('legacy provider profiles (v1.1.0)', () => {
     });
     const id = (saved.data as { id: string }).id;
     const handle = d.localDatabase.getProviderProfile(id)?.secretHandleId ?? '';
+    const owner = { agentPage: {} };
     const call = () =>
-      dispatchIpcRequest(handlers, {
-        origin: renderer,
-        channel: 'desktop.agent.request',
-        payload: {
-          profileId: id,
-          baseUrl: 'https://openrouter.ai/api/v1',
-          body: { messages: [{ role: 'user', content: 'hi' }] },
-          requestId: 'call-binding',
+      dispatchIpcRequest(
+        handlers,
+        {
+          origin: renderer,
+          channel: 'desktop.agent.request',
+          payload: {
+            profileId: id,
+            baseUrl: 'https://openrouter.ai/api/v1',
+            body: { messages: [{ role: 'user', content: 'hi' }] },
+            requestId: 'call-binding',
+          },
         },
-      });
+        owner,
+      );
     d.providerFetch.mockResolvedValue(
       new Response(
         JSON.stringify({ choices: [{ message: { role: 'assistant', content: 'ok' } }] }),
@@ -3098,16 +3671,20 @@ describe('legacy provider profiles (v1.1.0)', () => {
         },
       ),
     );
-    const result = await dispatchIpcRequest(handlers, {
-      origin: 'joy-media-app://renderer',
-      channel: 'desktop.agent.request',
-      payload: {
-        profileId: id,
-        baseUrl: 'https://openrouter.ai/api/v1',
-        body: { messages: [{ role: 'user', content: 'hi' }] },
-        requestId: 'call-reply',
+    const result = await dispatchIpcRequest(
+      handlers,
+      {
+        origin: 'joy-media-app://renderer',
+        channel: 'desktop.agent.request',
+        payload: {
+          profileId: id,
+          baseUrl: 'https://openrouter.ai/api/v1',
+          body: { messages: [{ role: 'user', content: 'hi' }] },
+          requestId: 'call-reply',
+        },
       },
-    });
+      { agentPage: {} },
+    );
     expect(result).toEqual({ ok: true, data: { ok: true, text: expect.any(String) } });
     const text = (result.data as { text: string }).text;
     expect(JSON.parse(text)).toMatchObject({ choices: [{ message: { content: 'hello' } }] });
@@ -3119,10 +3696,42 @@ describe('legacy provider profiles (v1.1.0)', () => {
 
   it('desktop.agent.request refuses a payload without a profile id before any request', async () => {
     const d = deps();
-    const result = await dispatchIpcRequest(createIpcHandlers(d), {
-      origin: 'joy-media-app://renderer',
+    const result = await dispatchIpcRequest(
+      createIpcHandlers(d),
+      {
+        origin: 'joy-media-app://renderer',
+        channel: 'desktop.agent.request',
+        payload: { body: { messages: [{ role: 'user', content: 'hi' }] } },
+      },
+      { agentPage: {} },
+    );
+    expect(result).toEqual({ ok: false, error: 'Invalid agent request' });
+    expect(d.providerFetch).not.toHaveBeenCalled();
+  });
+
+  it('desktop.agent.request refuses a request without agentPage scoping before any provider call (6A-05)', async () => {
+    const d = deps();
+    const handlers = createIpcHandlers(d);
+    const saved = await dispatchIpcRequest(handlers, {
+      origin: renderer,
+      channel: 'desktop.provider-profile.save',
+      payload: {
+        provider: 'openrouter',
+        baseUrl: 'https://openrouter.ai/api/v1',
+        modelId: 'openai/gpt-4o-mini',
+        apiKey: 'sk-scoped',
+      },
+    });
+    const id = (saved.data as { id: string }).id;
+    const result = await dispatchIpcRequest(handlers, {
+      origin: renderer,
       channel: 'desktop.agent.request',
-      payload: { body: { messages: [{ role: 'user', content: 'hi' }] } },
+      payload: {
+        profileId: id,
+        baseUrl: 'https://openrouter.ai/api/v1',
+        body: { messages: [{ role: 'user', content: 'hi' }] },
+        requestId: 'call-unscoped',
+      },
     });
     expect(result).toEqual({ ok: false, error: 'Invalid agent request' });
     expect(d.providerFetch).not.toHaveBeenCalled();
@@ -3178,17 +3787,26 @@ describe('legacy provider profiles (v1.1.0)', () => {
       requestId: 'call-shared',
     };
 
-    const first = dispatchIpcRequest(handlers, {
-      origin: renderer,
-      channel: 'desktop.agent.request',
-      payload: request,
-    });
+    const owner = { agentPage: {} };
+    const first = dispatchIpcRequest(
+      handlers,
+      {
+        origin: renderer,
+        channel: 'desktop.agent.request',
+        payload: request,
+      },
+      owner,
+    );
     await vi.waitFor(() => expect(providerSignal).toBeDefined());
-    const second = await dispatchIpcRequest(handlers, {
-      origin: renderer,
-      channel: 'desktop.agent.request',
-      payload: request,
-    });
+    const second = await dispatchIpcRequest(
+      handlers,
+      {
+        origin: renderer,
+        channel: 'desktop.agent.request',
+        payload: request,
+      },
+      owner,
+    );
 
     expect(second).toEqual({ ok: false, error: 'That agent request id is already in use' });
     expect(providerSignal?.aborted).toBe(false);
@@ -3199,7 +3817,7 @@ describe('legacy provider profiles (v1.1.0)', () => {
     });
     await expect(first).resolves.toMatchObject({
       ok: true,
-      data: { ok: false, code: 'NETWORK_ERROR' },
+      data: { ok: false, code: 'CANCELLED' },
     });
   });
 });
@@ -3265,8 +3883,13 @@ describe('agent slots over IPC (D17)', () => {
         baseUrl: 'https://openrouter.ai/api/v1',
         modelId: 'openai/gpt-4o-mini',
       };
-      const capability = (payload: unknown = config) =>
-        dispatchIpcRequest(handlers, { origin, channel: 'desktop.agent-capability', payload });
+      const owner = { agentPage: {} };
+      const capability = (payload: unknown = config, context: { agentPage?: object } = owner) =>
+        dispatchIpcRequest(
+          handlers,
+          { origin, channel: 'desktop.agent-capability', payload },
+          context,
+        );
       const selectModel = (model: string) =>
         dispatchIpcRequest(handlers, {
           origin,
@@ -3278,9 +3901,13 @@ describe('agent slots over IPC (D17)', () => {
       const untested = await capability();
       expect(untested).toEqual({
         ok: true,
-        data: { binding: expect.stringMatching(/^[a-f0-9]{64}$/) },
+        data: { binding: expect.stringMatching(/^[a-f0-9]{64}$/), providerId: 'openrouter' },
       });
       const { binding } = untested.data as { binding: string };
+      // Missing agentPage scoping is refused before starting a workhorse probe (6A-05).
+      await expect(
+        capability({ ...config, binding, requestId: 'workhorse-unscoped' }, {}),
+      ).resolves.toEqual({ ok: false, error: 'Invalid capability request' });
       await expect(
         capability({ ...config, binding, capability: 'tool-loop' }),
       ).resolves.toMatchObject({
@@ -3304,7 +3931,7 @@ describe('agent slots over IPC (D17)', () => {
         capability({ ...config, binding, requestId: 'workhorse-test-1' }),
       ).resolves.toEqual({
         ok: true,
-        data: { binding, capability: 'tool-loop' },
+        data: { binding, capability: 'tool-loop', providerId: 'openrouter' },
       });
       expect(d.providerFetch).toHaveBeenCalledTimes(3);
 
@@ -3313,7 +3940,7 @@ describe('agent slots over IPC (D17)', () => {
       handlers = createIpcHandlers(d);
       await expect(capability({ ...config, baseUrl: config.baseUrl + '/' })).resolves.toEqual({
         ok: true,
-        data: { binding, capability: 'tool-loop' },
+        data: { binding, capability: 'tool-loop', providerId: 'openrouter' },
       });
       expect(d.providerFetch).not.toHaveBeenCalled();
       for (const mismatch of [
@@ -3330,21 +3957,33 @@ describe('agent slots over IPC (D17)', () => {
       const profile = d.localDatabase.getProviderProfile(profileId)!;
       d.localDatabase.saveProviderProfile({ ...profile, secretHandleId: 'replacement-credential' });
       const rebound = await capability();
-      expect(rebound).toEqual({ ok: true, data: { binding: expect.not.stringMatching(binding) } });
+      expect(rebound).toEqual({
+        ok: true,
+        data: { binding: expect.not.stringMatching(binding), providerId: 'openrouter' },
+      });
       const reboundBinding = (rebound.data as { binding: string }).binding;
       await expect(
         capability({ ...config, binding, requestId: 'workhorse-stale-test' }),
       ).resolves.toMatchObject({ ok: false });
-      await expect(capability()).resolves.toEqual({ ok: true, data: { binding: reboundBinding } });
+      await expect(capability()).resolves.toEqual({
+        ok: true,
+        data: { binding: reboundBinding, providerId: 'openrouter' },
+      });
       d.localDatabase.setSetting('agent_slot.workhorse.capability', '{broken');
-      await expect(capability()).resolves.toEqual({ ok: true, data: { binding: reboundBinding } });
+      await expect(capability()).resolves.toEqual({
+        ok: true,
+        data: { binding: reboundBinding, providerId: 'openrouter' },
+      });
       d.localDatabase.setSetting(
         'agent_slot.workhorse.capability',
         JSON.stringify({ binding: reboundBinding, capability: 'plan-only' }),
       );
       await expect(selectModel('another-model')).resolves.toMatchObject({ ok: true });
       await expect(selectModel(config.modelId)).resolves.toMatchObject({ ok: true });
-      await expect(capability()).resolves.toEqual({ ok: true, data: { binding: reboundBinding } });
+      await expect(capability()).resolves.toEqual({
+        ok: true,
+        data: { binding: reboundBinding, providerId: 'openrouter' },
+      });
     } finally {
       d.localDatabase.close();
       fs.rmSync(root, { force: true, recursive: true });
@@ -3524,21 +4163,25 @@ describe('agent slots over IPC (D17)', () => {
       ),
     );
 
-    const result = await dispatchIpcRequest(handlers, {
-      origin,
-      channel: 'desktop.agent.request',
-      payload: {
-        slot: 'workhorse',
-        body: {
-          messages: [
-            { role: 'system', content: 'Rules.' },
-            { role: 'user', content: 'hi' },
-          ],
-          max_tokens: 4000,
+    const result = await dispatchIpcRequest(
+      handlers,
+      {
+        origin,
+        channel: 'desktop.agent.request',
+        payload: {
+          slot: 'workhorse',
+          body: {
+            messages: [
+              { role: 'system', content: 'Rules.' },
+              { role: 'user', content: 'hi' },
+            ],
+            max_tokens: 4000,
+          },
+          requestId: 'slot-call-1',
         },
-        requestId: 'slot-call-1',
       },
-    });
+      { agentPage: {} },
+    );
     expect(result).toEqual({ ok: true, data: { ok: true, text: expect.any(String) } });
 
     const [url, init] = d.providerFetch.mock.calls[0] ?? [];
@@ -3555,11 +4198,15 @@ describe('agent slots over IPC (D17)', () => {
 
   it('refuses a slot request for a slot that is not set, before any request is made', async () => {
     const d = deps();
-    const result = await dispatchIpcRequest(createIpcHandlers(d), {
-      origin,
-      channel: 'desktop.agent.request',
-      payload: { slot: 'creative', body: { messages: [] }, requestId: 'slot-call-2' },
-    });
+    const result = await dispatchIpcRequest(
+      createIpcHandlers(d),
+      {
+        origin,
+        channel: 'desktop.agent.request',
+        payload: { slot: 'creative', body: { messages: [] }, requestId: 'slot-call-2' },
+      },
+      { agentPage: {} },
+    );
     expect(result).toEqual({ ok: false, error: 'The Creative Brain slot is not set' });
     expect(d.providerFetch).not.toHaveBeenCalled();
   });
@@ -3626,41 +4273,50 @@ describe('a provider request that names its agent slot (D17)', () => {
       ),
     );
 
-    const bound = await dispatchIpcRequest(handlers, {
-      origin,
-      channel: 'desktop.agent.request',
-      payload: {
-        profileId,
-        baseUrl: 'https://openrouter.ai/api/v1',
-        modelId: 'openai/gpt-4o-mini',
-        slot: 'creative',
-        body: {
-          messages: [
-            { role: 'system', content: 'Rules.' },
-            { role: 'user', content: 'hi' },
-          ],
+    const owner = { agentPage: {} };
+    const bound = await dispatchIpcRequest(
+      handlers,
+      {
+        origin,
+        channel: 'desktop.agent.request',
+        payload: {
+          profileId,
+          baseUrl: 'https://openrouter.ai/api/v1',
+          modelId: 'openai/gpt-4o-mini',
+          slot: 'creative',
+          body: {
+            messages: [
+              { role: 'system', content: 'Rules.' },
+              { role: 'user', content: 'hi' },
+            ],
+          },
+          requestId: 'bound-call-1',
         },
-        requestId: 'bound-call-1',
       },
-    });
+      owner,
+    );
     expect(bound).toEqual({ ok: true, data: { ok: true, text: expect.any(String) } });
     const sent = JSON.parse(String(d.providerFetch.mock.calls[0]?.[1].body)) as {
       messages: Array<{ content: string }>;
     };
     expect(sent.messages[0]?.content).toBe('Rules.\n\nWrite warmly.');
 
-    const mismatch = await dispatchIpcRequest(handlers, {
-      origin,
-      channel: 'desktop.agent.request',
-      payload: {
-        profileId,
-        baseUrl: 'https://openrouter.ai/api/v1',
-        modelId: 'other/model',
-        slot: 'creative',
-        body: { messages: [{ role: 'user', content: 'hi' }] },
-        requestId: 'bound-call-2',
+    const mismatch = await dispatchIpcRequest(
+      handlers,
+      {
+        origin,
+        channel: 'desktop.agent.request',
+        payload: {
+          profileId,
+          baseUrl: 'https://openrouter.ai/api/v1',
+          modelId: 'other/model',
+          slot: 'creative',
+          body: { messages: [{ role: 'user', content: 'hi' }] },
+          requestId: 'bound-call-2',
+        },
       },
-    });
+      owner,
+    );
     expect(mismatch).toEqual({ ok: false, error: 'The request does not match its agent slot' });
     expect(d.providerFetch).toHaveBeenCalledTimes(1);
   });
@@ -3700,17 +4356,21 @@ describe('a public custom endpoint once the owner acknowledges it (S8)', () => {
     expect(d.localDatabase.getProviderProfile(id)?.bindingDigest).toMatch(/^[0-9a-f]{64}$/);
 
     // The test harness resolves every name to loopback, so the broker must refuse the call before any request.
-    const call = await dispatchIpcRequest(handlers, {
-      origin,
-      channel: 'desktop.agent.request',
-      payload: {
-        profileId: id,
-        baseUrl: 'https://api.example.com/v1',
-        modelId: 'm',
-        body: { messages: [{ role: 'user', content: 'hi' }] },
-        requestId: 'public-call-1',
+    const call = await dispatchIpcRequest(
+      handlers,
+      {
+        origin,
+        channel: 'desktop.agent.request',
+        payload: {
+          profileId: id,
+          baseUrl: 'https://api.example.com/v1',
+          modelId: 'm',
+          body: { messages: [{ role: 'user', content: 'hi' }] },
+          requestId: 'public-call-1',
+        },
       },
-    });
+      { agentPage: {} },
+    );
     expect(call).toMatchObject({ ok: true, data: { ok: false, code: 'ENDPOINT_REFUSED' } });
     expect(d.providerFetch).not.toHaveBeenCalled();
   });
@@ -3791,5 +4451,263 @@ describe('dropped media IPC handlers (AI-02-T1)', () => {
     });
     expect(revoked).toEqual({ ok: true, data: { revoked: true } });
     expect(revokeTickets).toHaveBeenCalledWith(['ticket-zwnj-1']);
+  });
+});
+
+describe('Phase 6A IPC page scoping, probe cancel acks, and effort identity (6A-05, 6A-08)', () => {
+  const origin = 'joy-media-app://renderer';
+
+  it('refuses desktop.agent.request and bound desktop.agent-capability when agentPage context is missing', async () => {
+    const d = deps();
+    const handlers = createIpcHandlers(d);
+    const saved = await dispatchIpcRequest(handlers, {
+      origin,
+      channel: 'desktop.provider-profile.save',
+      payload: {
+        provider: 'openrouter',
+        baseUrl: 'https://openrouter.ai/api/v1',
+        modelId: 'openai/gpt-4o-mini',
+        apiKey: 'sk-scope',
+      },
+    });
+    const profileId = (saved.data as { id: string }).id;
+
+    const reqWithoutPage = await dispatchIpcRequest(handlers, {
+      origin,
+      channel: 'desktop.agent.request',
+      payload: {
+        profileId,
+        baseUrl: 'https://openrouter.ai/api/v1',
+        modelId: 'openai/gpt-4o-mini',
+        body: { messages: [{ role: 'user', content: 'hi' }] },
+        requestId: 'missing-page-1',
+      },
+    });
+    expect(reqWithoutPage.ok).toBe(false);
+
+    const probeWithoutPage = await dispatchIpcRequest(handlers, {
+      origin,
+      channel: 'desktop.agent-capability',
+      payload: {
+        profileId,
+        baseUrl: 'https://openrouter.ai/api/v1',
+        modelId: 'openai/gpt-4o-mini',
+        requestId: 'probe-missing-page',
+      },
+    });
+    expect(probeWithoutPage.ok).toBe(false);
+    expect(d.providerFetch).not.toHaveBeenCalled();
+  });
+
+  it('scopes desktop.agent-capability probe cancellation to the originating agentPage under 500ms', async () => {
+    const d = deps();
+    const handlers = createIpcHandlers(d);
+    const saved = await dispatchIpcRequest(handlers, {
+      origin,
+      channel: 'desktop.provider-profile.save',
+      payload: {
+        provider: 'openrouter',
+        baseUrl: 'https://openrouter.ai/api/v1',
+        modelId: 'openai/gpt-4o-mini',
+        apiKey: 'sk-probe-cancel',
+      },
+    });
+    const profileId = (saved.data as { id: string }).id;
+    await dispatchIpcRequest(handlers, {
+      origin,
+      channel: 'desktop.agent-slots.save',
+      payload: {
+        id: 'workhorse',
+        draft: { profileId, model: 'openai/gpt-4o-mini' },
+      },
+    });
+    const bindingResp = await dispatchIpcRequest(handlers, {
+      origin,
+      channel: 'desktop.agent-capability',
+      payload: {
+        profileId,
+        baseUrl: 'https://openrouter.ai/api/v1',
+        modelId: 'openai/gpt-4o-mini',
+      },
+    });
+    const binding = (bindingResp.data as { binding: string }).binding;
+
+    let fetchStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      fetchStarted = resolve;
+    });
+    let abortedAt: number | undefined;
+    d.providerFetch.mockImplementationOnce(
+      (_url: string, init: RequestInit) =>
+        new Promise((_resolve, reject) => {
+          fetchStarted();
+          init.signal?.addEventListener(
+            'abort',
+            () => {
+              abortedAt = performance.now();
+              reject(new DOMException('aborted', 'AbortError'));
+            },
+            { once: true },
+          );
+        }),
+    );
+
+    const owner = { agentPage: {} };
+    const foreign = { agentPage: {} };
+    const probePromise = dispatchIpcRequest(
+      handlers,
+      {
+        origin,
+        channel: 'desktop.agent-capability',
+        payload: {
+          profileId,
+          baseUrl: 'https://openrouter.ai/api/v1',
+          modelId: 'openai/gpt-4o-mini',
+          binding,
+          requestId: 'probe-cancel-1',
+        },
+      },
+      owner,
+    );
+    await started;
+
+    const foreignAck = await dispatchIpcRequest(
+      handlers,
+      {
+        origin,
+        channel: 'desktop.agent.cancel-v1',
+        payload: { version: 1, requestId: 'probe-cancel-1' },
+      },
+      foreign,
+    );
+    expect(foreignAck).toEqual({
+      ok: true,
+      data: { version: 1, match: 'unknown', abortDispatched: false },
+    });
+    expect(abortedAt).toBeUndefined();
+
+    const t0 = performance.now();
+    const ownerAck = await dispatchIpcRequest(
+      handlers,
+      {
+        origin,
+        channel: 'desktop.agent.cancel-v1',
+        payload: { version: 1, requestId: 'probe-cancel-1' },
+      },
+      owner,
+    );
+    const ackElapsedMs = performance.now() - t0;
+    expect(ownerAck).toEqual({
+      ok: true,
+      data: { version: 1, match: 'active', abortDispatched: true },
+    });
+    expect(ackElapsedMs).toBeLessThan(500);
+    expect(abortedAt).toBeDefined();
+    expect(abortedAt! - t0).toBeLessThan(500);
+
+    await probePromise;
+  });
+
+  it('preserves providerId, profileName, and reasoningEffort through agent slot save and workhorse probe', async () => {
+    const d = deps();
+    const handlers = createIpcHandlers(d);
+    const saved = await dispatchIpcRequest(handlers, {
+      origin,
+      channel: 'desktop.provider-profile.save',
+      payload: {
+        provider: 'deepseek',
+        name: 'DeepSeek Work',
+        baseUrl: 'https://api.deepseek.com',
+        modelId: 'deepseek-reasoner',
+        apiKey: 'sk-deepseek-work',
+      },
+    });
+    const profileId = (saved.data as { id: string }).id;
+    const savedSlot = await dispatchIpcRequest(handlers, {
+      origin,
+      channel: 'desktop.agent-slots.save',
+      payload: {
+        id: 'workhorse',
+        draft: {
+          profileId,
+          model: 'deepseek-reasoner',
+          settings: { reasoningEffort: 'high' },
+        },
+      },
+    });
+    expect(savedSlot.ok).toBe(true);
+    expect(savedSlot.data).toMatchObject({
+      id: 'workhorse',
+      profileId,
+      model: 'deepseek-reasoner',
+      settings: expect.objectContaining({ reasoningEffort: 'high' }),
+    });
+
+    const bindingResp = await dispatchIpcRequest(handlers, {
+      origin,
+      channel: 'desktop.agent-capability',
+      payload: {
+        profileId,
+        baseUrl: 'https://api.deepseek.com',
+        modelId: 'deepseek-reasoner',
+      },
+    });
+    expect(bindingResp).toMatchObject({
+      ok: true,
+      data: {
+        binding: expect.stringMatching(/^[a-f0-9]{64}$/),
+        providerId: 'deepseek',
+        profileName: 'DeepSeek Work',
+        reasoningEffort: 'high',
+      },
+    });
+    const binding = (bindingResp.data as { binding: string }).binding;
+
+    const completion = (message: object) =>
+      new Response(JSON.stringify({ choices: [{ message: { role: 'assistant', ...message } }] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    d.providerFetch
+      .mockResolvedValueOnce(
+        completion({
+          content: null,
+          tool_calls: [
+            { id: 'probe-1', type: 'function', function: { name: 'joy_probe', arguments: '{}' } },
+          ],
+        }),
+      )
+      .mockResolvedValueOnce(completion({ content: 'JOY_PROVIDER_PROBE_CONTINUED_V1' }))
+      .mockResolvedValueOnce(completion({ content: 'Plan-only text works' }));
+
+    const probed = await dispatchIpcRequest(
+      handlers,
+      {
+        origin,
+        channel: 'desktop.agent-capability',
+        payload: {
+          profileId,
+          baseUrl: 'https://api.deepseek.com',
+          modelId: 'deepseek-reasoner',
+          binding,
+          requestId: 'probe-deepseek-effort',
+        },
+      },
+      { agentPage: {} },
+    );
+    expect(probed).toMatchObject({
+      ok: true,
+      data: {
+        capability: 'tool-loop',
+        providerId: 'deepseek',
+        profileName: 'DeepSeek Work',
+        reasoningEffort: 'high',
+      },
+    });
+    // Probe suppresses DeepSeek thinking regardless of slot reasoningEffort
+    const sentProbe = JSON.parse(String(d.providerFetch.mock.calls[0]?.[1].body)) as {
+      thinking?: { type: string };
+    };
+    expect(sentProbe.thinking).toEqual({ type: 'disabled' });
   });
 });

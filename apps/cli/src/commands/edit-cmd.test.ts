@@ -10147,6 +10147,25 @@ describe('native edit command', () => {
     expect(store.readHead(projectId)).toEqual(later);
   });
 
+  it('refuses a saved CLI trim that would extend past its known source before producing a plan', async () => {
+    const before = store.readHead(projectId);
+    expect(
+      await invoke([
+        'prepare',
+        'timeline.trimClip',
+        '--clip',
+        'movie',
+        '--track',
+        'movie-track',
+        '--start',
+        '2',
+        '--end',
+        '7',
+      ]),
+    ).toMatchObject({ code: 2, value: { code: 'EDIT_OPERATION_REJECTED' } });
+    expect(store.readHead(projectId)).toEqual(before);
+  });
+
   it('prepares clip trim and move operations against the shared timeline compiler', async () => {
     const ambiguous = await invoke([
       'prepare',
@@ -11574,7 +11593,7 @@ describe('native edit command', () => {
       value: { code: 'EDIT_REVERSE_SOURCE_RANGE' },
     });
     expect(store.readHead(projectId)).toEqual(fractional);
-    const outOfBounds = seed('reverse-guard-source-bounds', {
+    const outOfBoundsBundle: ProjectDocumentBundle = {
       ...tiny.bundle,
       timeline: {
         ...tiny.bundle.timeline,
@@ -11612,7 +11631,17 @@ describe('native edit command', () => {
           ),
         },
       },
-    });
+    };
+    const { DatabaseSync } = await import('node:sqlite');
+    const legacyWriter = new DatabaseSync(database);
+    try {
+      legacyWriter
+        .prepare('UPDATE project_heads SET revision = ?, bundle_json = ? WHERE project_id = ?')
+        .run('rev-legacy-overrun', JSON.stringify(outOfBoundsBundle), projectId);
+    } finally {
+      legacyWriter.close();
+    }
+    const outOfBounds = store.readHead(projectId)!;
     expect(await invoke(reverseCommand)).toMatchObject({
       code: 2,
       value: { code: 'EDIT_REVERSE_SOURCE_RANGE' },

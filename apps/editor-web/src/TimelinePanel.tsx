@@ -2,13 +2,20 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
   type CSSProperties,
+  type MouseEvent,
   type PointerEvent,
 } from 'react';
 import './designer-ui-polish.css';
+import type { TimelineSurfaceAnchors } from './timeline-surface-anchors.js';
+import { trimGestureKey } from './timeline-trim-gesture.js';
+import { trimSourceAuthority } from './timeline-trim-authority.js';
+import { readVideoMaskSourceMap } from './masking.js';
+import { canTrimStill, hasStaticTiming, staticTrimCommands } from './timeline-static-trim.js';
 import {
   buildRulerTicks,
   applyFrameTrim,
@@ -18,7 +25,7 @@ import {
   duplicateClipCommand,
   fitPixelsPerSecond,
   freezeFrameCommand,
-  MAX_PIXELS_PER_SECOND,
+  frameZoomLimit,
   MIN_PIXELS_PER_SECOND,
   pixelToTime,
   timeToPixel,
@@ -27,12 +34,21 @@ import {
   trimCommand,
   type TimelineViewport,
 } from '@joy-media/timeline-engine';
-import type { CommandTransaction } from '@joy-media/commands';
+import { CommandError, type CommandTransaction } from '@joy-media/commands';
+import {
+  atMediaLimit,
+  occurrenceTrimAsset,
+  resolveOrdinaryTrim,
+} from './timeline-feasible-trim.js';
+import { resolveRateStretch, type RateStretchResult } from './timeline-rate-stretch.js';
+import { editableSpeedPlacement } from './inspector-speed-curve.js';
+import { prepareSpeedCurvePlacement } from '@joy-media/project-schema';
 import type {
   Clip,
   JoyProjectV1,
   SpikeProject,
   TransitionV1,
+  VideoClip,
   VisualObjectV1,
 } from '@joy-media/project-schema';
 import { frameIndexAtUs, frameStartUs, normalizePlaybackRate } from '@joy-media/project-schema';
@@ -42,6 +58,7 @@ import {
   DuplicateIcon,
   FitWidthIcon,
   LockIcon,
+  UnlockIcon,
   MuteIcon,
   PauseIcon,
   PlayIcon,
@@ -59,7 +76,6 @@ import {
   PlusIcon,
   TimelineMarkerIcon,
   CloseIcon,
-  TimelineScriptTrackIcon,
   SelectIcon,
   LayersIcon,
   ChevronLeftIcon,
@@ -74,11 +90,11 @@ import { computeClipEffectFlags, type ClipEffectFlags } from './timeline-clip-ef
 import { clipChromeLayout } from './timeline-clip-chrome-layout.js';
 import {
   buildClipContextMenu,
-  buildEmptyCanvasContextMenu,
   buildTrackHeaderContextMenu,
   buildRulerContextMenu,
   MagnetIcon,
   compileTimelineEditGesture,
+  resolveCompoundPreviewEdge,
   type CommandContext,
   type ContextMenuItem,
   type TimelineEditGesture,
@@ -100,10 +116,6 @@ import {
   buildTimelineRippleDeletePlan,
 } from './delete-timeline-elements.js';
 import { ActionOverflowMenu, type ActionOverflowMenuItem } from './ActionOverflowMenu.js';
-import {
-  TimelineEmptyState,
-  type TimelineEmptyStateFileDropPosition,
-} from './TimelineEmptyState.js';
 import { DroppedImportProgress, type DroppedImportProgressState } from './DroppedImportProgress.js';
 import { TimelineTrackVisibilityButton } from './TimelineTrackVisibilityButton.js';
 import { TimelineRuler, TimelineTracksGrid } from './TimelineRuler.js';
@@ -111,6 +123,7 @@ import { type TimelineTrackKind } from './timeline-track-kind.js';
 import {
   canPlaceTimelineElement,
   buildTimelineTrackReorderTransaction,
+  effectiveTrackEnabled,
   nextProfessionalTrackId,
   professionalTrackCode,
   professionalTrackName,
@@ -135,7 +148,8 @@ import {
   readStoredTimelineTrackGutterWidthPx,
   writeStoredTimelineTrackGutterWidthPx,
 } from './TimelineTrackGutterHandle.js';
-import { formatTime } from './format-time.js';
+import { TimecodeField } from './TimecodeField.js';
+import { monitorFrameRate } from './monitor/monitor-timecode.js';
 import { useTimelineMarkerSelection } from './useTimelineMarkerSelection.js';
 import type { ArtifactStore, ArtifactTransaction } from '@joy-media/commands';
 import type { DataLane } from './data-lanes.js';
@@ -168,6 +182,7 @@ import {
 import {
   LIBRARY_CATALOG_ASSET_ID_PATTERN,
   registerEditorPointerDndRoot,
+  resolveSavedCurveReplacementId,
   type EditorPointerDropTarget,
   type EditorPointerDragPayload,
   type EditorPointerMediaAsset,
@@ -180,9 +195,26 @@ import type {
   WitnessedLibrarySource,
 } from './owned-library-import.js';
 import { TimelinePropertyLanes } from './TimelinePropertyLanes.js';
+import {
+  TimelineCurvesDrawer,
+  type TimelineCurvesChannel,
+  type TimelineCurvesDrawerMode,
+} from './TimelineCurvesDrawer.js';
+import { TimelineCaptionsDrawer } from './TimelineCaptionsDrawer.js';
+import { TimelineMasterMeter, type TimelineMasterMeterHandle } from './TimelineMasterMeter.js';
+import {
+  TimelineAudioMixerPopover,
+  type MixerTrackDescriptor,
+} from './TimelineAudioMixerPopover.js';
+import {
+  TimelineClipAudioOverlay,
+  type ClipAudioOverlayCommit,
+} from './TimelineClipAudioOverlay.js';
+import { measureStereoBlock } from '@joy-media/audio-core';
 import { TimelineElementGlyph, TimelineElementMedia } from './TimelineElementVisual.js';
 import { TimelineLinkedAudioStrips } from './TimelineLinkedAudio.js';
 import { collectLinkedAudioInputs } from './timeline-linked-audio-source.js';
+import type { ProjectWaveformWitness } from './witnessed-waveform.js';
 import { EditorPanelContext } from './editor-panel-context.js';
 import { buildAudioDetachPlan } from './audio-detach.js';
 import { audioStateFromProject } from './timeline-presentation.js';
@@ -195,9 +227,11 @@ import {
 import type { TimelineElementMediaSource } from './timeline-media.js';
 import {
   timelineElementKindForClip,
-  type TimelineElementKind,
+  timelinePresentationKindForClip,
   type TimelineElementKindMap,
+  type TimelineElementPresentationKind,
 } from './timeline-element-kind.js';
+import { readClipObjectMap } from './sticker-bindings.js';
 import { TimelineTransitionJunction } from './TimelineTransitionJunction.js';
 import { TimelineTrackColorMenu } from './TimelineTrackColorMenu.js';
 import { createTimelineEdgeAutoScrollLoop } from './timeline-edge-autoscroll.js';
@@ -211,7 +245,25 @@ import {
   type TimelinePoint,
   type TimelineRect,
 } from './timeline-marquee-selection.js';
-import { timelineGapsForClips, type TimelineGap } from './timeline-gaps.js';
+import {
+  buildRippleDeleteGapPlan,
+  gapSelectionKey,
+  timelineGapsForClips,
+  type TimelineGap,
+} from './timeline-gaps.js';
+import { TimelineGapSlot } from './TimelineGapSlot.js';
+import {
+  cleanTimelineClipDisplayName,
+  computeClipHeaderVisibility,
+  timelineClipGeometryForKind,
+} from './timeline-clip-chrome.js';
+import './timeline-clip-chrome.css';
+import {
+  buildStableTimelineTrackDisplay,
+  type TimelineTrackDisplayEntry,
+} from './timeline-track-display.js';
+import { shouldTrackControlActivateOnSpace } from './timeline-runway-state.js';
+import './timeline-track-chrome.css';
 import { isClipMissing } from './missing-media.js';
 import { nextTimelineMarkerLabel } from './timeline-marker-id.js';
 import { AgentTimelineOverlay, hasRenderableAgentTimelineOverlay } from './AgentTimelineOverlay.js';
@@ -289,7 +341,7 @@ export type TimelineClipEditRequest =
   | { readonly kind: 'slip' | 'slide'; readonly deltaUs: number };
 
 /** Toolbar edit tools that make a plain drag a rational edit (modifier drags work with any tool). */
-export type TimelineEditTool = 'ripple' | 'slip';
+export type TimelineEditTool = 'ripple' | 'slip' | 'rate-stretch';
 
 function trimGestureMode(
   event: { readonly altKey: boolean; readonly shiftKey: boolean },
@@ -328,15 +380,31 @@ function SlipToolIcon() {
   );
 }
 
+function RateStretchToolIcon() {
+  return (
+    <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false">
+      <path
+        d="M2 3v10M14 3v10M4 8h8M4 8l2-2M4 8l2 2M12 8l-2-2M12 8l-2 2"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.3"
+      />
+    </svg>
+  );
+}
+
 /** Snap time to composition frames; clamp strictly inside a clip for razor splits. */
 function snapSplitUs(
   rawUs: number,
   clipStartUs: number,
   clipDurationUs: number,
   frameUs: number,
+  frameRate?: TimelineFrameRate,
 ): number | undefined {
   const clipEndUs = clipStartUs + clipDurationUs;
-  const snapped = Math.round(rawUs / frameUs) * frameUs;
+  const snapped = frameRate
+    ? frameStartUs(nearestFrameIndex(rawUs, frameRate), frameRate)
+    : Math.round(rawUs / frameUs) * frameUs;
   const minUs = clipStartUs + frameUs;
   const maxUs = clipEndUs - frameUs;
   if (maxUs < minUs) return undefined;
@@ -344,48 +412,63 @@ function snapSplitUs(
   return snapped;
 }
 
-function TimelineTrackKindIcon({ kind }: { readonly kind: TimelineTrackKind }) {
-  if (kind === 'script') return <TimelineScriptTrackIcon />;
-  return <TimelineElementGlyph kind={kind} />;
-}
-
 function TimelineGapIndicator({
+  trackId,
   gap,
   trackLabel,
   viewport,
+  selected,
+  locked,
+  onSelect,
+  onRippleDeleteGap,
 }: {
+  readonly trackId: string;
   readonly gap: TimelineGap;
   readonly trackLabel: string;
   readonly viewport: TimelineViewport;
+  readonly selected: boolean;
+  readonly locked?: boolean;
+  readonly onSelect: (gapKey: string | undefined) => void;
+  readonly onRippleDeleteGap?: (trackId: string, gap: TimelineGap) => void;
 }) {
   const leftPx = timeToPixel(gap.startUs, viewport);
   const widthPx = Math.max(4, timeToPixel(gap.endUs, viewport) - leftPx - 2);
-  const durationLabel = `${(gap.durationUs / 1_000_000).toFixed(1)}s`;
-  const startLabel = `${(gap.startUs / 1_000_000).toFixed(1)}s`;
-  const endLabel = `${(gap.endUs / 1_000_000).toFixed(1)}s`;
   return (
-    <span
-      className="timeline-gap-indicator"
-      data-timeline-gap="true"
-      data-gap-start-us={gap.startUs}
-      data-gap-end-us={gap.endUs}
-      role="note"
-      tabIndex={0}
-      aria-roledescription="timeline gap"
-      aria-label={`Gap in ${trackLabel}, ${durationLabel}, ${startLabel}–${endLabel}; no media in this span`}
-      title={`Gap · ${startLabel}–${endLabel} · ${durationLabel}`}
-      style={{ left: `${leftPx}px`, width: `${widthPx}px` }}
-    >
-      <span aria-hidden="true">Gap</span>
-    </span>
+    <TimelineGapSlot
+      trackId={trackId}
+      trackLabel={trackLabel}
+      gap={gap}
+      leftPx={leftPx}
+      widthPx={widthPx}
+      selected={selected}
+      {...(locked === undefined ? {} : { locked })}
+      onSelect={onSelect}
+      {...(onRippleDeleteGap === undefined ? {} : { onRippleDeleteGap })}
+    />
   );
+}
+
+function stopTrimClick(event: MouseEvent<HTMLButtonElement>): void {
+  event.stopPropagation();
+}
+
+function formatTrimSeconds(timeUs: number): string {
+  const seconds = (timeUs / 1_000_000).toFixed(6).replace(/0+$/u, '').replace(/\.$/u, '');
+  return `${seconds}s`;
 }
 
 function TimelineClip({
   clip,
+  trimAsset,
+  childDurationUs,
   elementKind,
+  resolveTrim,
+  resolveCompoundTrim,
+  rateStretch,
+  readTrimKey,
   effectFlags,
   loadAssetBlob,
+  projectWaveform,
   cacheScope,
   displayName,
   selected,
@@ -415,12 +498,32 @@ function TimelineClip({
   onRestoreSelection,
   missingName,
   onRelinkMissing,
+  clipGainDb = 0,
+  clipFadeInUs = 0,
+  clipFadeOutUs = 0,
+  clipMuted = false,
+  onClipAudioOverlayCommit,
 }: {
   readonly clip: Clip;
-  readonly elementKind: TimelineElementKind;
+  readonly trimAsset?: JoyProjectV1['assets'][string] | undefined;
+  readonly childDurationUs?: number | undefined;
+  readonly elementKind: TimelineElementPresentationKind;
+  readonly resolveTrim: (clip: Clip, edge: 'start' | 'end', timeUs: number) => number;
+  readonly resolveCompoundTrim?:
+    | ((mode: 'ripple' | 'roll', clip: Clip, edge: 'start' | 'end', timeUs: number) => number)
+    | undefined;
+  readonly rateStretch?:
+    | {
+        readonly readKey: () => string | undefined;
+        readonly resolve: (edge: 'start' | 'end', timeUs: number) => RateStretchResult | undefined;
+        readonly apply: (result: RateStretchResult) => void;
+      }
+    | undefined;
+  readonly readTrimKey: (id: string) => string | undefined;
   /** Set when the clip has an effect, a filter or a transition: shows a small icon for each. */
   readonly effectFlags?: ClipEffectFlags | undefined;
   readonly loadAssetBlob?: (assetId: string) => Promise<Blob | undefined>;
+  readonly projectWaveform?: ProjectWaveformWitness | undefined;
   readonly cacheScope: TimelineMediaCacheScope;
   readonly displayName?: string;
   /** Set when this clip's file is missing: the file's name, shown in the badge and tooltip (T-R03). */
@@ -460,23 +563,36 @@ function TimelineClip({
     targetTrackId?: string,
   ) => void;
   readonly onRestoreSelection: () => void;
+  readonly clipGainDb?: number | undefined;
+  readonly clipFadeInUs?: number | undefined;
+  readonly clipFadeOutUs?: number | undefined;
+  readonly clipMuted?: boolean | undefined;
+  readonly onClipAudioOverlayCommit?: ((edit: ClipAudioOverlayCommit) => void) | undefined;
 }) {
-  const mediaSource = useMemo<TimelineElementMediaSource | undefined>(
-    () =>
-      clip.kind !== 'video'
-        ? undefined
-        : {
-            assetId: clip.assetId,
-            sourceInUs: clip.sourceInUs,
-            durationUs: clip.durationUs,
-            ...(clip.playbackRate === undefined ? {} : { playbackRate: clip.playbackRate }),
-            ...(clip.reversed === undefined ? {} : { reversed: clip.reversed }),
-          },
-    [clip],
-  );
+  const mediaSource = useMemo<TimelineElementMediaSource | undefined>(() => {
+    if (clip.kind !== 'video') return undefined;
+    const sourceDurationUs =
+      (trimAsset?.kind === 'video' || trimAsset?.kind === 'audio') &&
+      trimAsset.id === clip.assetId &&
+      trimAsset.descriptor?.durationUs !== undefined &&
+      Number.isSafeInteger(trimAsset.descriptor.durationUs) &&
+      trimAsset.descriptor.durationUs > 0
+        ? trimAsset.descriptor.durationUs
+        : undefined;
+    return {
+      assetId: clip.assetId,
+      mappingClip: clip,
+      sourceInUs: clip.sourceInUs,
+      durationUs: clip.durationUs,
+      ...(sourceDurationUs === undefined ? {} : { sourceDurationUs }),
+      ...(clip.playbackRate === undefined ? {} : { playbackRate: clip.playbackRate }),
+      ...(clip.reversed === undefined ? {} : { reversed: clip.reversed }),
+      ...(clip.timeRemap === undefined ? {} : { timeRemap: clip.timeRemap }),
+    };
+  }, [clip, trimAsset]);
   const [dragPx, setDragPx] = useState<number | undefined>(undefined);
   const [trimPreview, setTrimPreview] = useState<
-    { edge: 'start' | 'end'; timeUs: number } | undefined
+    { edge: 'start' | 'end'; timeUs: number; ordinary: boolean; stretchRate?: number } | undefined
   >(undefined);
   const dragRef = useRef<{
     originX: number;
@@ -488,18 +604,74 @@ function TimelineClip({
     scrollDeltaPx: number;
     cleanupEscape: () => void;
     /** Alt: slip the source; Alt+Shift: slide between neighbours. */
-    editMode: 'slip' | 'slide' | undefined;
+    edit:
+      | {
+          kind: 'slip' | 'slide';
+          authority: string | undefined;
+          tool: TimelineEditTool | undefined;
+        }
+      | undefined;
   } | null>(null);
   const autoScrollFrameRef = useRef<number | undefined>(undefined);
   const suppressClickRef = useRef(false);
   const trimRef = useRef<{
+    key: string;
+    pointerId: number;
+    cleanup: () => void;
     edge: 'start' | 'end';
     originX: number;
-    mode: 'trim' | 'ripple' | 'roll';
+    mode: 'trim' | 'ripple' | 'roll' | 'rate-stretch';
+    cancel: () => void;
   } | null>(null);
   const lastCompoundOpenAtRef = useRef(0);
+  const beginTrim = (event: PointerEvent<HTMLButtonElement>, edge: 'start' | 'end') => {
+    event.stopPropagation();
+    event.preventDefault();
+    if (event.button !== 0 || trimRef.current) return;
+    const mode = editTool === 'rate-stretch' ? editTool : trimGestureMode(event, editTool);
+    const key = mode === 'rate-stretch' ? rateStretch?.readKey() : readTrimKey(clip.id);
+    if (key === undefined) return;
+    const parent = event.currentTarget.parentElement!;
+    const pointerId = event.pointerId;
+    parent.setPointerCapture(pointerId);
+    const cancel = () => {
+      trimRef.current?.cleanup();
+      trimRef.current = null;
+      setTrimPreview(undefined);
+      if (parent.hasPointerCapture(pointerId)) parent.releasePointerCapture(pointerId);
+    };
+    const cancelOnEscape = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (mode !== 'rate-stretch') {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+      cancel();
+    };
+    const owner = parent.ownerDocument;
+    owner.addEventListener('keydown', cancelOnEscape, true);
+    trimRef.current = {
+      edge,
+      key,
+      pointerId,
+      originX: event.clientX,
+      mode,
+      cancel,
+      cleanup: () => owner.removeEventListener('keydown', cancelOnEscape, true),
+    };
+  };
+  useLayoutEffect(() => {
+    const trim = trimRef.current;
+    if (
+      trim?.mode === 'rate-stretch' &&
+      (editTool !== 'rate-stretch' || trim.key !== rateStretch?.readKey())
+    ) {
+      trim.cancel();
+    }
+  });
   useEffect(
     () => () => {
+      trimRef.current?.cleanup();
       dragRef.current?.cleanupEscape();
       if (autoScrollFrameRef.current !== undefined)
         cancelAnimationFrame(autoScrollFrameRef.current);
@@ -513,7 +685,7 @@ function TimelineClip({
     const rect = target.getBoundingClientRect();
     const localX = clientX - rect.left;
     const rawUs = clip.startUs + localX / pxPerUs;
-    return snapSplitUs(rawUs, clip.startUs, clip.durationUs, frameUs);
+    return snapSplitUs(rawUs, clip.startUs, clip.durationUs, frameUs, frameRate);
   };
 
   const trackIdAtPoint = (clientX: number, clientY: number): string | undefined => {
@@ -558,10 +730,15 @@ function TimelineClip({
     autoScrollFrameRef.current = requestAnimationFrame(tick);
   };
 
-  const trimTimeUs = (edge: 'start' | 'end', clientX: number, originX: number): number => {
+  const trimTimeUs = (
+    edge: 'start' | 'end',
+    clientX: number,
+    originX: number,
+    mode: 'trim' | 'ripple' | 'roll' | 'rate-stretch',
+  ): number => {
     const deltaUs = (clientX - originX) / pxPerUs;
     const toleranceUs = DEFAULT_SNAP_THRESHOLD_PX / pxPerUs;
-    const frameStep = frameUs > 0 ? frameUs : 33_333;
+    const frameStep = Math.min(clip.durationUs, frameUs > 0 ? frameUs : 33_333);
     if (edge === 'start') {
       const raw = clip.startUs + deltaUs;
       const snapped = snapTimelineTimeUs({
@@ -573,6 +750,10 @@ function TimelineClip({
         ...(frameRate === undefined ? {} : { frameRate }),
       });
       const maxStart = clip.startUs + clip.durationUs - frameStep;
+      if (mode === 'trim') return resolveTrim(clip, edge, snapped);
+      if ((mode === 'ripple' || mode === 'roll') && resolveCompoundTrim !== undefined) {
+        return resolveCompoundTrim(mode, clip, edge, snapped);
+      }
       return Math.min(maxStart, Math.max(0, snapped));
     }
     const raw = clip.startUs + clip.durationUs + deltaUs;
@@ -585,6 +766,10 @@ function TimelineClip({
       ...(frameRate === undefined ? {} : { frameRate }),
     });
     const minEnd = clip.startUs + frameStep;
+    if (mode === 'trim') return resolveTrim(clip, edge, snapped);
+    if ((mode === 'ripple' || mode === 'roll') && resolveCompoundTrim !== undefined) {
+      return resolveCompoundTrim(mode, clip, edge, snapped);
+    }
     return Math.max(minEnd, snapped);
   };
 
@@ -600,6 +785,12 @@ function TimelineClip({
     onOpenComposition?.(clip.compositionId, clip.id);
   };
 
+  const ordinaryTrimPreview = trimPreview?.ordinary === true ? trimPreview : undefined;
+  const stretchPreview = trimPreview?.stretchRate;
+  const trimAtCurrent =
+    ordinaryTrimPreview !== undefined &&
+    ordinaryTrimPreview.timeUs ===
+      (ordinaryTrimPreview.edge === 'start' ? clip.startUs : clip.startUs + clip.durationUs);
   const displayStartUs =
     trimPreview?.edge === 'start'
       ? trimPreview.timeUs
@@ -618,10 +809,25 @@ function TimelineClip({
   const gapPx = 1;
   const layoutWidthPx = Math.max(6, widthPx - gapPx);
   // The clip's name is its file name without the extension; ids are never shown.
-  const label = clipNameWithoutExtension(displayName ?? '') || 'Clip';
+  const label = cleanTimelineClipDisplayName(clipNameWithoutExtension(displayName ?? ''), 'Clip');
+  const clipGeometry = timelineClipGeometryForKind(
+    clip.kind === 'composition' ? 'composition' : elementKind,
+  );
+  const flagCount =
+    (effectFlags?.effects === true ? 1 : 0) + (effectFlags?.transition === true ? 1 : 0);
+  const headerVisibility = computeClipHeaderVisibility(layoutWidthPx, {
+    flagCount,
+    hasBadge: rateBadge !== undefined,
+  });
   const durationLabel = `${(displayDurationUs / 1_000_000).toFixed(1)}s`;
-  const startLabel = `${(clip.startUs / 1_000_000).toFixed(1)}s`;
-  const endLabel = `${((clip.startUs + clip.durationUs) / 1_000_000).toFixed(1)}s`;
+  const startLabel =
+    ordinaryTrimPreview || stretchPreview !== undefined
+      ? formatTrimSeconds(displayStartUs)
+      : `${(clip.startUs / 1_000_000).toFixed(1)}s`;
+  const endLabel =
+    ordinaryTrimPreview || stretchPreview !== undefined
+      ? formatTrimSeconds(displayStartUs + displayDurationUs)
+      : `${((clip.startUs + clip.durationUs) / 1_000_000).toFixed(1)}s`;
   // Parts drop in order as the clip shrinks (length, effect icons, speed badge): never cut in half.
   const chromeLayout = clipChromeLayout(layoutWidthPx, {
     flagCount: (effectFlags?.effects === true ? 1 : 0) + (effectFlags?.transition === true ? 1 : 0),
@@ -633,14 +839,42 @@ function TimelineClip({
     clip.kind === 'composition' ? 'timeline-clip--comp' : `timeline-clip--${elementKind}`;
   const laneClass = `timeline-clip--lane-${Math.min(laneIndex, 3)}`;
 
+  const atStartLimit =
+    !rateStretch &&
+    frameRate !== undefined &&
+    atMediaLimit(
+      clip,
+      trimAsset,
+      'start',
+      ordinaryTrimPreview?.edge === 'start' ? ordinaryTrimPreview.timeUs : clip.startUs,
+      frameRate,
+      snapping,
+      childDurationUs,
+    );
+  const atEndLimit =
+    !rateStretch &&
+    frameRate !== undefined &&
+    atMediaLimit(
+      clip,
+      trimAsset,
+      'end',
+      ordinaryTrimPreview?.edge === 'end'
+        ? ordinaryTrimPreview.timeUs
+        : clip.startUs + clip.durationUs,
+      frameRate,
+      snapping,
+      childDurationUs,
+    );
+
   const clipElement = (
     <div
       role="button"
       tabIndex={0}
-      className={`timeline-clip ${kindClass} ${laneClass}${dragPx !== undefined || trimPreview !== undefined ? ' dragging' : ''}${isDragOver ? ' is-drag-over' : ''}${missingName !== undefined ? ' is-missing' : ''}`}
+      className={`timeline-clip ${kindClass} ${laneClass}${dragPx !== undefined || (trimPreview !== undefined && !trimAtCurrent) ? ' dragging' : ''}${isDragOver ? ' is-drag-over' : ''}${missingName !== undefined ? ' is-missing' : ''}`}
       aria-pressed={selected}
       aria-label={`${label}, ${durationLabel}, ${startLabel}–${endLabel}${missingName !== undefined ? ', media missing' : ''}`}
       aria-roledescription="timeline clip"
+      data-rate-stretch={rateStretch === undefined ? undefined : true}
       // Defect 209: Chromium could start a native HTML5 drag (arrow with a small '+') when a
       // press-and-hold selected the clip text. That cancelled the pointer stream mid-gesture.
       draggable={false}
@@ -650,17 +884,24 @@ function TimelineClip({
       data-start-us={clip.startUs}
       data-editor-pointer-dnd-target="timeline-clip"
       data-element-kind={elementKind}
+      data-clip-chrome-v116="true"
+      data-clip-height-px={clipGeometry.heightPx}
+      data-preview-mode={clipGeometry.previewMode}
       title={
         missingName !== undefined
           ? `Media is missing: ${missingName}.`
-          : `${label} · ${(clip.startUs / 1_000_000).toFixed(1)}s–${((clip.startUs + clip.durationUs) / 1_000_000).toFixed(1)}s${clip.kind === 'composition' ? ' · Double-click to edit the merged timeline' : ''}`
+          : `${label} · ${startLabel}–${endLabel}${clip.kind === 'composition' ? ' · Double-click to edit the merged timeline' : ''}`
       }
       style={{
         left: `${timeToPixel(displayStartUs, viewport)}px`,
         width: `${layoutWidthPx}px`,
+        ['--joy-clip-height' as string]: `${clipGeometry.heightPx}px`,
+        ['--joy-clip-header-height' as string]: `${clipGeometry.headerHeightPx}px`,
       }}
       onClick={(event) => {
-        if (suppressClickRef.current) {
+        // A cancelled drag can emit a trailing physical click. Semantic activation
+        // has detail 0 and must not disarm that protection.
+        if (suppressClickRef.current && event.detail !== 0) {
           suppressClickRef.current = false;
           event.preventDefault();
           event.stopPropagation();
@@ -734,6 +975,14 @@ function TimelineClip({
           event.preventDefault();
           return;
         }
+        const edit =
+          onEditGesture !== undefined && (event.altKey || editTool === 'slip')
+            ? {
+                kind: event.altKey && event.shiftKey ? ('slide' as const) : ('slip' as const),
+                authority: readTrimKey(clip.id),
+                tool: editTool,
+              }
+            : undefined;
         // A drag starts before the browser emits click. Select an unselected
         // item now so the drag moves exactly the item the user grabbed rather
         // than the prior selection. Modifier-click remains additive/toggle on
@@ -778,12 +1027,7 @@ function TimelineClip({
           clientY: event.clientY,
           scrollDeltaPx: 0,
           cleanupEscape: () => document.removeEventListener('keydown', onEscape, true),
-          editMode:
-            onEditGesture !== undefined && (event.altKey || editTool === 'slip')
-              ? event.altKey && event.shiftKey
-                ? 'slide'
-                : 'slip'
-              : undefined,
+          edit,
         };
       }}
       onPointerMove={(event) => {
@@ -794,19 +1038,54 @@ function TimelineClip({
         }
         const trim = trimRef.current;
         if (trim !== null) {
-          setTrimPreview({
-            edge: trim.edge,
-            timeUs: trimTimeUs(trim.edge, event.clientX, trim.originX),
-          });
+          if (trim.pointerId !== event.pointerId) return;
+          if (trim.mode === 'rate-stretch') {
+            if (!rateStretch || trim.key !== rateStretch.readKey()) {
+              trim.cancel();
+              return;
+            }
+            const requestedUs = trimTimeUs(trim.edge, event.clientX, trim.originX, 'rate-stretch');
+            const next = rateStretch.resolve(trim.edge, requestedUs);
+            if (!next || event.clientX === trim.originX) {
+              setTrimPreview(undefined);
+              return;
+            }
+            const { startUs, placement } = next;
+            const timeUs = trim.edge === 'start' ? startUs : startUs + placement.durationUs;
+            setTrimPreview((previous) => {
+              if (
+                previous?.edge === trim.edge &&
+                previous.timeUs === timeUs &&
+                previous.stretchRate !== undefined
+              )
+                return previous;
+              const curve = prepareSpeedCurvePlacement(placement);
+              const stretchRate =
+                (curve.progressAtUs(placement.durationUs) - curve.progressAtUs(0)) /
+                placement.durationUs;
+              return { edge: trim.edge, timeUs, ordinary: false, stretchRate };
+            });
+            return;
+          }
+          const ordinary = trim.mode === 'trim';
+          const timeUs = trimTimeUs(trim.edge, event.clientX, trim.originX, trim.mode);
+          setTrimPreview((previous) =>
+            previous?.edge === trim.edge &&
+            previous.timeUs === timeUs &&
+            previous.ordinary === ordinary
+              ? previous
+              : { edge: trim.edge, timeUs, ordinary },
+          );
           return;
         }
         const drag = dragRef.current;
         if (drag === null) return;
+        if (drag.edit !== undefined && drag.pointerId !== event.pointerId) return;
         const deltaPx = event.clientX - drag.originX;
         if (hasExceededDragThreshold(deltaPx, event.clientY - drag.originY, DRAG_THRESHOLD_PX))
           drag.moved = true;
         // Slip and slide show no move ghost: the clip keeps its place until the edit lands.
-        if (drag.moved && drag.editMode !== undefined) return;
+        if (drag.moved && drag.edit !== undefined) return;
         if (drag.moved) {
           drag.clientX = event.clientX;
           drag.clientY = event.clientY;
@@ -834,24 +1113,51 @@ function TimelineClip({
         }
         const trim = trimRef.current;
         if (trim !== null) {
-          const timeUs = trimTimeUs(trim.edge, event.clientX, trim.originX);
+          if (trim.pointerId !== event.pointerId) return;
+          trim.cleanup();
           trimRef.current = null;
           setTrimPreview(undefined);
+          if (locked) return;
+          if (trim.mode === 'rate-stretch') {
+            if (
+              !rateStretch ||
+              editTool !== 'rate-stretch' ||
+              trim.key !== rateStretch.readKey() ||
+              event.clientX === trim.originX
+            )
+              return;
+            const requestedUs = trimTimeUs(trim.edge, event.clientX, trim.originX, 'rate-stretch');
+            const result = rateStretch.resolve(trim.edge, requestedUs);
+            if (result) rateStretch.apply(result);
+            return;
+          }
+          if (editTool === 'rate-stretch' || trim.key !== readTrimKey(clip.id)) return;
+          const timeUs = trimTimeUs(trim.edge, event.clientX, trim.originX, trim.mode);
           if (trim.mode !== 'trim' && onEditGesture !== undefined) {
             onEditGesture(clip.id, { kind: trim.mode, edge: trim.edge, timeUs });
           } else {
-            onTrim(clip.id, trim.edge, timeUs);
+            const current = trim.edge === 'start' ? clip.startUs : clip.startUs + clip.durationUs;
+            if (timeUs !== current) onTrim(clip.id, trim.edge, timeUs);
           }
           return;
         }
         const drag = dragRef.current;
+        if (drag?.edit !== undefined && drag.pointerId !== event.pointerId) return;
         drag?.cleanupEscape();
         stopAutoScroll();
         setDragPx(undefined);
         if (drag === null || !drag.moved) return;
-        if (drag.editMode !== undefined) {
+        if (drag.edit !== undefined) {
+          if (
+            locked ||
+            splitToolActive ||
+            drag.edit.tool !== editTool ||
+            drag.edit.authority === undefined ||
+            drag.edit.authority !== readTrimKey(clip.id)
+          )
+            return;
           onEditGesture?.(clip.id, {
-            kind: drag.editMode,
+            kind: drag.edit.kind,
             deltaUs: (event.clientX - drag.originX + drag.scrollDeltaPx) / pxPerUs,
           });
           return;
@@ -874,29 +1180,34 @@ function TimelineClip({
         setDragPx(undefined);
         setTrimPreview(undefined);
         dragRef.current = null;
+        trimRef.current?.cleanup();
         trimRef.current = null;
       }}
+      onLostPointerCapture={(event) => {
+        const trim = trimRef.current;
+        if (trim && trim.pointerId === event.pointerId) {
+          trim.cleanup();
+          trimRef.current = null;
+          setTrimPreview(undefined);
+        }
+      }}
     >
-      {!locked && (
+      {!locked && (editTool !== 'rate-stretch' || rateStretch !== undefined) && (
         <>
           <button
             type="button"
             className="timeline-clip-trim timeline-clip-trim-start"
             data-trim-edge="start"
-            aria-label={`Trim start of ${label}`}
+            data-source-limit={atStartLimit || undefined}
+            aria-label={`${rateStretch ? 'Stretch' : 'Trim'} start of ${label}`}
             aria-keyshortcuts="ArrowLeft ArrowRight Shift+ArrowLeft Shift+ArrowRight Alt+ArrowRight"
-            title="Trim start · Arrow keys nudge 0.1s; Shift nudges 1s; Alt+Right trims one frame inward"
-            onPointerDown={(event) => {
-              event.stopPropagation();
-              event.preventDefault();
-              (event.currentTarget.parentElement as HTMLElement).setPointerCapture(event.pointerId);
-              trimRef.current = {
-                edge: 'start',
-                originX: event.clientX,
-                mode: trimGestureMode(event, editTool),
-              };
-            }}
-            onClick={(event) => event.stopPropagation()}
+            title={
+              rateStretch
+                ? 'Rate Stretch · Arrow keys move the edge'
+                : `Trim start · Arrow keys nudge 0.1s; Shift nudges 1s; Alt+Right trims one frame inward${atStartLimit ? ' · Source limit reached' : ''}`
+            }
+            onPointerDown={(event) => beginTrim(event, 'start')}
+            onClick={stopTrimClick}
             onKeyDown={(event) => {
               if (event.altKey) {
                 if (
@@ -917,10 +1228,12 @@ function TimelineClip({
                 key: event.key,
                 shiftKey: event.shiftKey,
                 timelineDurationUs: maxStartUs + clip.durationUs,
+                minimumDurationUs: 0,
               });
               if (timeUs === undefined) return;
               event.preventDefault();
               event.stopPropagation();
+              if (!rateStretch && resolveTrim(clip, 'start', timeUs) === clip.startUs) return;
               onTrim(clip.id, 'start', timeUs);
             }}
           />
@@ -928,20 +1241,16 @@ function TimelineClip({
             type="button"
             className="timeline-clip-trim timeline-clip-trim-end"
             data-trim-edge="end"
-            aria-label={`Trim end of ${label}`}
+            data-source-limit={atEndLimit || undefined}
+            aria-label={`${rateStretch ? 'Stretch' : 'Trim'} end of ${label}`}
             aria-keyshortcuts="ArrowLeft ArrowRight Shift+ArrowLeft Shift+ArrowRight Alt+ArrowLeft"
-            title="Trim end · Arrow keys nudge 0.1s; Shift nudges 1s; Alt+Left trims one frame inward"
-            onPointerDown={(event) => {
-              event.stopPropagation();
-              event.preventDefault();
-              (event.currentTarget.parentElement as HTMLElement).setPointerCapture(event.pointerId);
-              trimRef.current = {
-                edge: 'end',
-                originX: event.clientX,
-                mode: trimGestureMode(event, editTool),
-              };
-            }}
-            onClick={(event) => event.stopPropagation()}
+            title={
+              rateStretch
+                ? 'Rate Stretch · Arrow keys move the edge'
+                : `Trim end · Arrow keys nudge 0.1s; Shift nudges 1s; Alt+Left trims one frame inward${atEndLimit ? ' · Source limit reached' : ''}`
+            }
+            onPointerDown={(event) => beginTrim(event, 'end')}
+            onClick={stopTrimClick}
             onKeyDown={(event) => {
               if (event.altKey) {
                 if (
@@ -962,10 +1271,16 @@ function TimelineClip({
                 key: event.key,
                 shiftKey: event.shiftKey,
                 timelineDurationUs: maxStartUs + clip.durationUs,
+                minimumDurationUs: 0,
               });
               if (timeUs === undefined) return;
               event.preventDefault();
               event.stopPropagation();
+              if (
+                !rateStretch &&
+                resolveTrim(clip, 'end', timeUs) === clip.startUs + clip.durationUs
+              )
+                return;
               onTrim(clip.id, 'end', timeUs);
             }}
           />
@@ -978,15 +1293,43 @@ function TimelineClip({
         pixelsPerSecond={viewport.pixelsPerSecond}
         {...(mediaSource === undefined ? {} : { media: mediaSource })}
         {...(loadAssetBlob === undefined ? {} : { loadAssetBlob })}
+        projectWaveform={projectWaveform}
+        {...(elementKind === 'audio'
+          ? { waveformRenderer: 'canvas' as const, muted: clipMuted }
+          : {})}
       />
+      {elementKind === 'audio' && onClipAudioOverlayCommit !== undefined && (
+        <TimelineClipAudioOverlay
+          clipId={clip.id}
+          clipDurationUs={displayDurationUs}
+          clipWidthPx={layoutWidthPx}
+          gainDb={clipGainDb}
+          fadeInUs={clipFadeInUs}
+          fadeOutUs={clipFadeOutUs}
+          locked={locked}
+          onCommit={onClipAudioOverlayCommit}
+        />
+      )}
       {showChrome && (
         <span className="timeline-clip-chrome">
           <span className="timeline-clip-icon" aria-hidden="true">
             <TimelineElementGlyph kind={elementKind} />
           </span>
-          <span className="timeline-clip-label">{label}</span>
-          {showDuration && <span className="timeline-clip-duration">{durationLabel}</span>}
-          {chromeLayout.flags && effectFlags?.effects === true && (
+          <span
+            className={
+              headerVisibility.showName
+                ? 'timeline-clip-label timeline-clip-name-sticky'
+                : 'timeline-clip-label'
+            }
+            data-clip-sticky-name={headerVisibility.showName ? 'true' : 'false'}
+            hidden={!headerVisibility.showName}
+          >
+            {label}
+          </span>
+          {showDuration && headerVisibility.showDuration && (
+            <span className="timeline-clip-duration">{durationLabel}</span>
+          )}
+          {chromeLayout.flags && headerVisibility.showFlags && effectFlags?.effects === true && (
             <span
               className="timeline-clip-flag timeline-clip-flag--effects"
               title="Has effects or filters"
@@ -995,7 +1338,7 @@ function TimelineClip({
               <EffectsUiIcon />
             </span>
           )}
-          {chromeLayout.flags && effectFlags?.transition === true && (
+          {chromeLayout.flags && headerVisibility.showFlags && effectFlags?.transition === true && (
             <span
               className="timeline-clip-flag timeline-clip-flag--transition"
               title="Has a transition"
@@ -1004,7 +1347,7 @@ function TimelineClip({
               <TransitionUiIcon />
             </span>
           )}
-          {chromeLayout.badge && rateBadge !== undefined && (
+          {chromeLayout.badge && headerVisibility.showBadge && rateBadge !== undefined && (
             <span className="timeline-clip-badge">{rateBadge}</span>
           )}
         </span>
@@ -1014,7 +1357,7 @@ function TimelineClip({
           <TimelineElementGlyph kind={elementKind} />
         </span>
       )}
-      {missingName !== undefined && (
+      {missingName !== undefined && (onRelinkMissing === undefined || !('assetId' in clip)) && (
         <span className="timeline-clip-missing-badge" aria-hidden="true">
           !
         </span>
@@ -1024,6 +1367,28 @@ function TimelineClip({
   return (
     <>
       {clipElement}
+      {ordinaryTrimPreview && (
+        <span
+          className="timeline-clip-trim-tooltip"
+          role="tooltip"
+          dir="ltr"
+          data-trim-preview-edge={ordinaryTrimPreview.edge}
+          style={{ left: `${timeToPixel(ordinaryTrimPreview.timeUs, viewport)}px` }}
+        >
+          {`Trim ${ordinaryTrimPreview.edge} at ${formatTrimSeconds(ordinaryTrimPreview.timeUs)}${trimAtCurrent ? ' · No change' : ''}`}
+        </span>
+      )}
+      {stretchPreview !== undefined && trimPreview && (
+        <span
+          className="timeline-clip-trim-tooltip timeline-clip-stretch-tooltip"
+          role="tooltip"
+          dir="ltr"
+          data-trim-preview-edge={trimPreview.edge}
+          style={{ left: `${timeToPixel(trimPreview.timeUs, viewport)}px` }}
+        >
+          {`${stretchPreview.toFixed(2)}× · ${(displayDurationUs / 1_000_000).toFixed(2)}s`}
+        </span>
+      )}
       {missingName !== undefined && onRelinkMissing !== undefined && 'assetId' in clip && (
         <button
           type="button"
@@ -1033,6 +1398,8 @@ function TimelineClip({
           title={`Relink ${missingName}`}
           style={{
             left: `${timeToPixel(displayStartUs, viewport) + Math.max(0, layoutWidthPx - 52)}px`,
+            // Reserve the trim edge when space permits. Center the action on tighter clips.
+            translate: `max(-${Math.max(0, (layoutWidthPx - 52) / 2)}px, calc(-0.45rem - 1px))`,
             width: `${Math.min(layoutWidthPx, 52)}px`,
           }}
           onPointerDown={(event) => event.stopPropagation()}
@@ -1074,32 +1441,57 @@ function TimelineRunway({
   readonly onFilesDrop: (files: readonly File[], clientX: number, rect: DOMRect) => void;
   readonly onActivate: () => void;
 }) {
+  const [dragActive, setDragActive] = useState(false);
   return (
     <div
       className={`timeline-track timeline-runway timeline-runway--${family}`}
       data-track-family={family}
+      data-runway-quiet="true"
+      data-runway-drag-active={dragActive ? 'true' : 'false'}
       role="button"
       tabIndex={0}
       aria-label={`${family === 'audio' ? 'Audio' : 'Visual'} runway. Open media library to add a layer.`}
       aria-keyshortcuts="Enter Space"
       onClick={onActivate}
       onKeyDown={(event) => {
-        if (event.key !== 'Enter' && event.key !== ' ') return;
+        if (event.key === ' ') {
+          if (!shouldTrackControlActivateOnSpace(event.currentTarget, event.nativeEvent)) return;
+          event.preventDefault();
+          onActivate();
+          return;
+        }
+        if (event.key !== 'Enter') return;
         event.preventDefault();
         onActivate();
+      }}
+      onDragEnter={(event) => {
+        if (
+          event.dataTransfer.types.includes('Files') ||
+          event.dataTransfer.types.includes(JOY_MEDIA_ASSET_DND)
+        ) {
+          setDragActive(true);
+        }
+      }}
+      onDragLeave={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+          setDragActive(false);
+        }
       }}
       onDragOver={(event) => {
         if (event.dataTransfer.types.includes('Files')) {
           event.preventDefault();
           event.stopPropagation();
           event.dataTransfer.dropEffect = 'copy';
+          if (!dragActive) setDragActive(true);
           return;
         }
         if (!event.dataTransfer.types.includes(JOY_MEDIA_ASSET_DND)) return;
         event.preventDefault();
         event.dataTransfer.dropEffect = 'copy';
+        if (!dragActive) setDragActive(true);
       }}
       onDrop={(event) => {
+        setDragActive(false);
         if (event.dataTransfer.types.includes('Files') || event.dataTransfer.files.length > 0) {
           event.preventDefault();
           event.stopPropagation();
@@ -1128,17 +1520,13 @@ function TimelineRunway({
         }
       }}
     >
-      <div className="timeline-track-header timeline-runway-header">
-        <span className="timeline-runway-label">
-          {family === 'audio' ? 'Audio runway' : 'Visual runway'}
-        </span>
-      </div>
+      <div className="timeline-track-header timeline-runway-header" aria-hidden="true" />
       <span
         className="timeline-lane timeline-runway-canvas"
         data-editor-pointer-dnd-target="timeline-runway"
         style={{ minWidth: `${laneWidthPx}px` }}
       >
-        Drop compatible media here to create a new layer
+        {dragActive ? `Drop to create a new ${family} layer` : null}
       </span>
     </div>
   );
@@ -1212,6 +1600,7 @@ export function TimelinePanel({
   onMediaPlacement,
   folderProjectBound = false,
   onResolveLibraryAssetForPlacement,
+  onReplaceAuthoredCurveSource,
   onResolveHtmlDraggedAssetForPlacement,
   onPasteClips,
   visualProject,
@@ -1230,13 +1619,18 @@ export function TimelinePanel({
   selectedObject,
   onPropertyDispatch,
   trackLabelColors,
+  editTool: editToolProp,
+  onEditToolChange,
   snapping: snappingProp = true,
   onSnappingChange,
   agentPreview,
   agentPreviewSurfaceVisible = true,
+  surfaceAnchors,
   onAgentPreviewRendered,
 }: {
   readonly project: SpikeProject;
+  readonly editTool?: TimelineEditTool | undefined;
+  readonly onEditToolChange?: (tool: TimelineEditTool | undefined) => void;
   readonly snapping?: boolean;
   readonly onSnappingChange?: (snapping: boolean) => void;
   /** Durable clip presentation kinds from the paired creative project. */
@@ -1291,6 +1685,13 @@ export function TimelinePanel({
   ) => void;
   /** True when the active Desktop project is bound to a native `.joyproj` folder. */
   readonly folderProjectBound?: boolean;
+  readonly onReplaceAuthoredCurveSource?: (
+    trackId: string,
+    clip: VideoClip,
+    assetId: string,
+    signal: AbortSignal,
+    isCurrent: () => boolean,
+  ) => Promise<void>;
   /** Imports or reuses a witnessed library original inside the active `.joyproj` folder before placement. */
   readonly onResolveLibraryAssetForPlacement?: (
     source: WitnessedLibrarySource,
@@ -1358,6 +1759,7 @@ export function TimelinePanel({
     | undefined;
   /** Dockview confirms this mounted panel is actually visible to the owner. */
   readonly agentPreviewSurfaceVisible?: boolean;
+  readonly surfaceAnchors?: TimelineSurfaceAnchors;
   /** Called after this mounted timeline surface has committed an immutable preview bundle. */
   readonly onAgentPreviewRendered?: (runId: string, bundleVersion: number) => void;
 }) {
@@ -1371,6 +1773,15 @@ export function TimelinePanel({
       : undefined) ?? standaloneMediaCacheScope;
   const liveConfirmedMissingAssetIds =
     panelContext?.confirmedMissingAssetIds ?? confirmedMissingAssetIds;
+  const trimMasks = useMemo(
+    () => visualProject && readVideoMaskSourceMap(visualProject),
+    [visualProject],
+  );
+  const trimAuthority = useMemo(
+    () =>
+      visualProject && trimSourceAuthority(visualProject, liveConfirmedMissingAssetIds, project),
+    [visualProject, liveConfirmedMissingAssetIds, project],
+  );
   const [localTrackFlags, setLocalTrackFlags] = useState<readonly TimelineTrackView[]>([]);
   const [localActiveCompositionId, setLocalActiveCompositionId] = useState(
     project.rootCompositionId,
@@ -1379,9 +1790,46 @@ export function TimelinePanel({
   const instancePath = activeInstancePathProp ?? localInstancePath;
   const trackFlags = trackFlagsProp ?? localTrackFlags;
   const setTrackFlags = onTrackFlagsChange ?? setLocalTrackFlags;
-  const [selectToolActive, setSelectToolActive] = useState(true);
-  const [splitToolActive, setSplitToolActive] = useState(false);
-  const [editTool, setEditTool] = useState<TimelineEditTool | undefined>(undefined);
+  const [selectToolRequested, setSelectToolActive] = useState(true);
+  const [splitToolRequested, setSplitToolActive] = useState(false);
+  const [curvesDrawerOpen, setCurvesDrawerOpen] = useState(false);
+  const [curvesDrawerMode, setCurvesDrawerMode] = useState<TimelineCurvesDrawerMode>('dopesheet');
+  const [curvesChannel, setCurvesChannel] = useState<TimelineCurvesChannel>('x');
+  const [ccDrawerOpen, setCcDrawerOpen] = useState(false);
+  const [ccLanguage, setCcLanguage] = useState('en');
+  const [ccModel, setCcModel] = useState('whisper-small');
+  const [mixerOpen, setMixerOpen] = useState(false);
+  const mixerAnchorRef = useRef<HTMLButtonElement | null>(null);
+  const meterHandleRef = useRef<TimelineMasterMeterHandle | null>(null);
+  const [localEditTool, setLocalEditTool] = useState<TimelineEditTool | undefined>(undefined);
+  const editTool = onEditToolChange ? editToolProp : localEditTool;
+  const setEditTool = onEditToolChange ?? setLocalEditTool;
+  const selectToolActive = editTool === undefined && selectToolRequested;
+  const splitToolActive = editTool === undefined && splitToolRequested;
+  const handleSelectToolClick = useCallback(() => {
+    setEditTool(undefined);
+    setSelectToolActive((active) => {
+      if (editTool !== undefined) {
+        setSplitToolActive(false);
+        return true;
+      }
+      if (active) return false;
+      setSplitToolActive(false);
+      return true;
+    });
+  }, [editTool, setEditTool]);
+  const handleSplitToolClick = useCallback(() => {
+    setEditTool(undefined);
+    setSplitToolActive((active) => {
+      if (editTool !== undefined) {
+        setSelectToolActive(false);
+        return true;
+      }
+      if (active) return false;
+      setSelectToolActive(false);
+      return true;
+    });
+  }, [editTool, setEditTool]);
   const toggleEditTool = (tool: TimelineEditTool) => {
     const next = editTool === tool ? undefined : tool;
     setEditTool(next);
@@ -1412,8 +1860,6 @@ export function TimelinePanel({
     panelWidthPx > 0 ? panelWidthPx : undefined,
   );
   const trackGutterMaxPx = timelineTrackGutterMaxPx(panelWidthPx > 0 ? panelWidthPx : undefined);
-  const trackGutterWidthRef = useRef(trackGutterWidthPx);
-  trackGutterWidthRef.current = trackGutterWidthPx;
   const panelWidthRef = useRef(panelWidthPx);
   panelWidthRef.current = panelWidthPx;
   const resizeTrackGutter = useCallback((widthPx: number, commit: boolean) => {
@@ -1440,12 +1886,24 @@ export function TimelinePanel({
     clipSelected: selectedIds.length > 0,
     ...(onRemoveMarker === undefined ? {} : { onRemoveMarker }),
   });
+  const [selectedGapKey, setSelectedGapKey] = useState<string | undefined>(undefined);
+  useEffect(() => {
+    if (selectedIds.length > 0) setSelectedGapKey(undefined);
+  }, [selectedIds.length]);
   const [menu, setMenu] = useState<
     | { x: number; y: number; items: readonly ContextMenuItem[]; trackId?: string; clipId?: string }
     | undefined
   >(undefined);
   const [colorMenuTrackId, setColorMenuTrackId] = useState<string | undefined>();
-  const [colorMenuAnchor, setColorMenuAnchor] = useState({ left: 0, bottom: 0 });
+  const colorMenuTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const handleTrackColorClick = useCallback((event: MouseEvent<HTMLButtonElement>) => {
+    event.stopPropagation();
+    const trigger = event.currentTarget;
+    const trackId = trigger.closest<HTMLElement>('.timeline-track-header')?.dataset.trackId;
+    if (trackId === undefined) return;
+    colorMenuTriggerRef.current = trigger;
+    setColorMenuTrackId((current) => (current === trackId ? undefined : trackId));
+  }, []);
   const [marqueeRect, setMarqueeRect] = useState<TimelineRect | undefined>(undefined);
   const marqueeRef = useRef<{
     origin: TimelinePoint;
@@ -1467,9 +1925,26 @@ export function TimelinePanel({
       ? project.rootCompositionId
       : requestedCompositionId;
   const composition = project.compositions[activeCompositionId];
+  useLayoutEffect(() => {
+    const panel = pointerDndRootRef.current;
+    if (!panel || !agentPreviewSurfaceVisible) return;
+    return surfaceAnchors?.register(panel, {
+      compositionId: activeCompositionId,
+      occurrencePath: instancePath,
+    });
+  }, [surfaceAnchors, agentPreviewSurfaceVisible, activeCompositionId, instancePath]);
   if (composition === undefined) throw new Error('timeline root composition is unavailable');
   const isCompoundView = activeCompositionId !== project.rootCompositionId;
   const canPlayTimeline = composition.tracks.some((track) => track.clips.length > 0);
+  // Keep the moved Monitor field on its shared root-composition transport,
+  // including when the Timeline is showing a nested composition.
+  const rootComposition = project.compositions[project.rootCompositionId] ?? composition;
+  const timecodeControls = panelContext?.monitorTransport ?? {
+    playheadUs,
+    frameRate: monitorFrameRate(rootComposition.frameRate),
+    seekTo: (timeUs: number) =>
+      onSeek(Math.min(Math.max(0, rootComposition.durationUs), Math.max(0, timeUs))),
+  };
 
   useEffect(() => {
     if (activeCompositionIdProp !== undefined) return;
@@ -1505,6 +1980,25 @@ export function TimelinePanel({
     project.rootCompositionId,
     setActiveComposition,
   ]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const bridge = {
+      runFullMatrix: async () => {
+        const mod = await import('./timeline/c127-monitor-inspector-timeline-qualification.js');
+        return mod.runC127MonitorInspectorTimelineMatrix();
+      },
+    };
+    (
+      window as Window & { __joyTimelineInspectorQualification?: typeof bridge }
+    ).__joyTimelineInspectorQualification = bridge;
+    return () => {
+      const host = window as Window & { __joyTimelineInspectorQualification?: typeof bridge };
+      if (host.__joyTimelineInspectorQualification === bridge) {
+        delete host.__joyTimelineInspectorQualification;
+      }
+    };
+  }, []);
 
   const openCompoundComposition = useCallback(
     (compositionId: string, clipId: string) => {
@@ -1550,10 +2044,26 @@ export function TimelinePanel({
     composition,
     markers.map((marker) => marker.timeUs),
   );
+  const fitContentDurationUs = useMemo(() => {
+    let maxClipEndUs = 0;
+    for (const track of composition.tracks) {
+      for (const clip of track.clips) {
+        const endUs = clip.startUs + clip.durationUs;
+        if (endUs > maxClipEndUs) maxClipEndUs = endUs;
+      }
+    }
+    return maxClipEndUs > 0
+      ? Math.min(timelineDurationUs, Math.max(1_000_000, Math.round(maxClipEndUs * 1.04)))
+      : timelineDurationUs;
+  }, [composition.tracks, timelineDurationUs]);
 
   const linkedAudioInputs = useMemo(
     () => collectLinkedAudioInputs(composition.tracks, elementKinds),
     [composition.tracks, elementKinds],
+  );
+  const presentationBindings = useMemo(
+    () => (visualProject === undefined ? undefined : readClipObjectMap(visualProject)),
+    [visualProject],
   );
   // The span on screen, so only the clips in or near it are probed for audio (nothing is known before the first measure).
   const linkedAudioVisibleRange = useMemo(
@@ -1594,11 +2104,49 @@ export function TimelinePanel({
         solo: effectiveTrackSolo({ deck: deckTrack, creative: creativeTrack, classic: track }),
         // The schema command is the output source of truth; visibility in this
         // presentation model must follow it after undo/redo or another surface.
-        visible: track.enabled ?? true,
+        visible: effectiveTrackEnabled({
+          classic: track,
+          creative: creativeTrack,
+          deck: deckTrack,
+        }),
         family,
         familyIndex: familyIndexes[family],
       };
     },
+  );
+  // 5C-02: Compute stable bottom-up visual (Vn..V1) and top-down audio (A1..An) codes
+  // across the full displayed stack BEFORE virtualization without altering track IDs or order.
+  const stableTrackDisplayById = new Map<string, TimelineTrackDisplayEntry>(
+    buildStableTimelineTrackDisplay(
+      tracks.map((track) => {
+        const source = composition.tracks.find((item) => item.id === track.id);
+        const kind: TimelineTrackKind = track.family === 'audio' ? 'audio' : 'video';
+        const dspEffects =
+          source !== undefined &&
+          'effects' in source &&
+          Array.isArray((source as { readonly effects?: readonly unknown[] }).effects)
+            ? (
+                source as {
+                  readonly effects: readonly {
+                    readonly enabled?: boolean;
+                    readonly bypassed?: boolean;
+                    readonly active?: boolean;
+                  }[];
+                }
+              ).effects
+            : undefined;
+        return {
+          id: track.id,
+          kind,
+          ...(source?.name === undefined ? {} : { name: source.name }),
+          visible: track.visible,
+          locked: track.locked,
+          muted: track.muted,
+          solo: track.solo,
+          ...(dspEffects === undefined ? {} : { dspEffects }),
+        };
+      }),
+    ).map((entry) => [entry.id, entry] as const),
   );
   /**
    * Selection must be committed in one render.  The fallback keeps standalone
@@ -1639,6 +2187,21 @@ export function TimelinePanel({
     [composition.tracks, onToggleSelection, openCompoundComposition, replaceSelection],
   );
   const compositionRef = useRef(composition);
+  const selectionKey = JSON.stringify(selectedIds);
+  const replacementOwner = useRef({
+    mediaCacheScope,
+    selectionKey,
+    selectionRevision: 0,
+  });
+  useLayoutEffect(() => {
+    const previous = replacementOwner.current;
+    replacementOwner.current = {
+      mediaCacheScope,
+      selectionKey,
+      selectionRevision:
+        previous.selectionRevision + Number(previous.selectionKey !== selectionKey),
+    };
+  }, [mediaCacheScope, selectionKey]);
   const visualProjectRef = useRef(visualProject);
   const instancePathRef = useRef(instancePath);
   const tracksRef = useRef(tracks);
@@ -1677,58 +2240,55 @@ export function TimelinePanel({
   // authored layers remain discoverable, selectable, and keyboard accessible.
   const visible = tracks;
 
-  // Virtual (not-yet-created) empty lanes that fill the track viewport below the
-  // real tracks, so the grid reaches the bottom of the panel and media can be
-  // dropped to create new tracks. Computed from the observed container height
-  // minus the space the real tracks occupy.
+  // Measure after browser layout, including the first size. Reading during the
+  // dock's commit synchronously lays out the whole workspace.
   useEffect(() => {
     const root = scrollRef.current;
     if (root === null) return;
-    const observer = new ResizeObserver((entries) => {
-      const entry = entries[0];
-      if (entry === undefined) return;
-      setTracksViewportWidthPx(entry.contentRect.width);
-      const scrollW = scrollRef.current?.clientWidth ?? entry.contentRect.width;
-      const width = timelineContentWidthPx(scrollW, trackGutterWidthRef.current);
-      if (autoFit && width > 0) {
-        onViewportChange({
-          ...viewport,
-          pixelsPerSecond: fitPixelsPerSecond(timelineDurationUs, width),
-        });
-      }
-    });
+    const measure = () => setTracksViewportWidthPx(root.clientWidth);
+    if (typeof ResizeObserver === 'undefined') {
+      measure();
+      window.addEventListener('resize', measure);
+      return () => window.removeEventListener('resize', measure);
+    }
+    const observer = new ResizeObserver(measure);
     observer.observe(root);
     return () => observer.disconnect();
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- fit writer; viewport is output
-  }, [autoFit, timelineDurationUs, onViewportChange]);
+  }, []);
 
   useEffect(() => {
     if (!autoFit) return;
-    const scrollW = scrollRef.current?.clientWidth ?? 0;
-    const width =
-      timelineContentWidthPx(scrollW, trackGutterWidthPx) ||
-      (laneMeasureRef.current?.clientWidth ?? 0);
+    const width = timelineContentWidthPx(tracksViewportWidthPx, trackGutterWidthPx);
     if (width <= 0) return;
     onViewportChange({
       ...viewport,
-      pixelsPerSecond: fitPixelsPerSecond(timelineDurationUs, width),
+      pixelsPerSecond: fitPixelsPerSecond(fitContentDurationUs, width),
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps -- fit writer
-  }, [autoFit, timelineDurationUs, onViewportChange, trackGutterWidthPx]);
+  }, [autoFit, fitContentDurationUs, onViewportChange, tracksViewportWidthPx, trackGutterWidthPx]);
 
   // The 40 % ceiling of the track titles follows the panel width.
   useEffect(() => {
     const panel = pointerDndRootRef.current;
     if (panel === null) return;
-    if (panel.clientWidth > 0) setPanelWidthPx(panel.clientWidth);
-    if (typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver((entries) => {
-      const width = entries[0]?.contentRect.width ?? panel.clientWidth;
+    const measure = () => {
+      const width = panel.clientWidth;
       if (width > 0) setPanelWidthPx(width);
-    });
+      surfaceAnchors?.invalidate();
+    };
+    if (typeof ResizeObserver === 'undefined') {
+      measure();
+      window.addEventListener('resize', measure);
+      return () => window.removeEventListener('resize', measure);
+    }
+    const observer = new ResizeObserver(measure);
     observer.observe(panel);
     return () => observer.disconnect();
-  }, []);
+  }, [surfaceAnchors]);
+
+  useLayoutEffect(() => {
+    surfaceAnchors?.invalidate();
+  }, [surfaceAnchors, composition, viewport.pixelsPerSecond, trackGutterWidthPx]);
 
   useEffect(() => {
     if (!playing || autoFit) return;
@@ -1758,6 +2318,8 @@ export function TimelinePanel({
 
   // Undo labels and menus name a track by its code (V1, A1), never by its id.
   const trackCodeFor = (id: string): string => {
+    const stable = stableTrackDisplayById.get(id);
+    if (stable !== undefined) return stable.code;
     const shown = tracks.find((track) => track.id === id);
     return shown === undefined ? 'track' : professionalTrackCode(shown.family, shown.familyIndex);
   };
@@ -2181,6 +2743,30 @@ export function TimelinePanel({
     [assetDisplayNames, composition.id, composition.tracks, onDispatch],
   );
 
+  const dispatchRippleDeleteGap = useCallback(
+    (trackId: string, gap: TimelineGap) => {
+      const track = composition.tracks.find((item) => item.id === trackId);
+      if (track === undefined) return;
+      const plan = buildRippleDeleteGapPlan(trackId, track.clips, gap, {
+        locked: track.locked === true,
+      });
+      if (plan === undefined) return;
+      onDispatch({
+        label: 'Ripple Delete Gap',
+        commands: plan.moves.map((move) => ({
+          type: 'timeline.moveClip' as const,
+          payload: {
+            compositionId: composition.id,
+            trackId,
+            clipId: move.clipId,
+            newStartUs: move.toStartUs,
+          },
+        })),
+      });
+    },
+    [composition.id, composition.tracks, onDispatch],
+  );
+
   /**
    * One rule for a clip or group move, shared by the drop and by the ghost shown while dragging: the clips land
    * together at the nearest free spot. Only a locked track or the wrong track family refuses, and says why.
@@ -2349,7 +2935,16 @@ export function TimelinePanel({
   const runEditGesture = (gesture: TimelineEditGesture): boolean => {
     try {
       if (onEditGesture !== undefined) onEditGesture(composition.id, gesture, projectRevisionId);
-      else onDispatch(compileTimelineEditGesture(project, composition.id, gesture));
+      else
+        onDispatch(
+          compileTimelineEditGesture(
+            project,
+            composition.id,
+            gesture,
+            visualProject?.assets,
+            visualProject,
+          ),
+        );
       return true;
     } catch (error) {
       showToast?.(errorMessage(error), 'info');
@@ -2399,14 +2994,173 @@ export function TimelinePanel({
       });
     };
 
+  const hasStandaloneTiming = (trackId: string, clip: VideoClip) =>
+    visualProject !== undefined &&
+    composition.id === project.rootCompositionId &&
+    instancePath.length === 0 &&
+    !trackFlags.some((flag) => flag.id === trackId && flag.locked) &&
+    !project.linkGroups?.some(
+      (group) => group.compositionId === composition.id && group.clipIds.includes(clip.id),
+    ) &&
+    !trimMasks?.[clip.id] &&
+    !visualProject.transitions?.some(
+      (transition) => transition.leftClipId === clip.id || transition.rightClipId === clip.id,
+    ) &&
+    (panelContext?.audioState.clips[clip.id]?.sourceAssetId ??
+      visualProject.audio?.clips[clip.id]?.sourceAssetId) === undefined;
+
+  const canTrimAuthoredCurve = (trackId: string, clip: Clip) =>
+    clip.kind === 'video' && clip.speedCurve !== undefined && hasStandaloneTiming(trackId, clip);
+
+  const trimAssetFor = (trackId: string, clip: Clip) => {
+    if (clip.kind !== 'video') return;
+    if (clip.speedCurve !== undefined && !canTrimAuthoredCurve(trackId, clip)) return;
+    const asset = occurrenceTrimAsset(clip, visualProject?.assets, trimMasks);
+    if (asset?.kind !== 'video' && asset?.kind !== 'audio') return;
+    if (
+      trimAuthority?.({ compositionId: composition.id, trackId, clipId: clip.id }, clip) !==
+      'unverified'
+    )
+      return asset;
+  };
+  const readTrimKey = (clipId: string) => {
+    const live = panelContext?.session?.projectRevisionId;
+    if (projectRevisionId !== undefined && live !== undefined && live !== projectRevisionId) return;
+    return trimGestureKey(
+      {
+        project,
+        compositionId: composition.id,
+        instancePath,
+        revision: live ?? projectRevisionId,
+        assets: visualProject?.assets,
+        masks: trimMasks,
+        offline: liveConfirmedMissingAssetIds,
+        scope: mediaCacheScope,
+      },
+      clipId,
+    );
+  };
+  const liveTrimKey = useRef(readTrimKey);
+  useLayoutEffect(() => {
+    liveTrimKey.current = readTrimKey;
+  });
+  const rateStretchFor = (trackId: string, clipId: string) => {
+    const track = composition.tracks.find((item) => item.id === trackId);
+    const clip = track?.clips.find((item) => item.id === clipId);
+    const apply = panelContext?.editSpeedCurve;
+    if (
+      editTool !== 'rate-stretch' ||
+      !apply ||
+      !track ||
+      track.locked ||
+      clip?.kind !== 'video' ||
+      selectedIds.length !== 1 ||
+      selectedIds[0] !== clipId ||
+      timelineElementKindForClip(clip, elementKinds) !== 'video' ||
+      !hasStandaloneTiming(trackId, clip) ||
+      liveConfirmedMissingAssetIds?.has(clip.assetId)
+    )
+      return;
+    const asset = visualProject?.assets[clip.assetId];
+    if (!editableSpeedPlacement(clip, asset)) return;
+    const readKey = () => {
+      const current = readTrimKey(clipId);
+      return current === undefined
+        ? undefined
+        : JSON.stringify([current, replacementOwner.current.selectionRevision]);
+    };
+    return {
+      readKey,
+      resolve: (edge: 'start' | 'end', requestedUs: number) =>
+        resolveRateStretch(composition, track, clip, asset, edge, requestedUs),
+      apply: (result: RateStretchResult) => apply(trackId, clip, result.placement, result.startUs),
+    };
+  };
+
+  const resolveTrackTrim =
+    (trackId: string) =>
+    (clip: Clip, edge: 'start' | 'end', requestedUs: number): number => {
+      const current = edge === 'start' ? clip.startUs : clip.startUs + clip.durationUs;
+      const track = composition.tracks.find((item) => item.id === trackId);
+      if (!track || track.locked) return current;
+      const allowAuthoredCurve = canTrimAuthoredCurve(trackId, clip);
+      // Use the entire track, including clips outside the virtualized viewport.
+      let previousEndUs = 0;
+      let nextStartUs: number | undefined;
+      for (const other of track.clips) {
+        if (other.id === clip.id) continue;
+        const end = other.startUs + other.durationUs;
+        if (end <= clip.startUs) previousEndUs = Math.max(previousEndUs, end);
+        else if (other.startUs >= clip.startUs + clip.durationUs)
+          nextStartUs = Math.min(nextStartUs ?? other.startUs, other.startUs);
+        else return current;
+      }
+      const child =
+        clip.kind === 'composition' ? project.compositions[clip.compositionId] : undefined;
+      const incomingTransitionLeadUs = visualProject?.transitions?.reduce(
+        (maxLead, transition) =>
+          transition.trackId === trackId && transition.rightClipId === clip.id
+            ? Math.max(maxLead, transition.durationUs)
+            : maxLead,
+        0,
+      );
+      return resolveOrdinaryTrim({
+        source:
+          clip.kind === 'video' && trimAuthority
+            ? (trimAuthority({ compositionId: composition.id, trackId, clipId: clip.id }, clip) ??
+              'paired')
+            : undefined,
+        clip,
+        edge,
+        requestedUs,
+        snapping,
+        previousEndUs,
+        frameRate: composition.frameRate,
+        asset: occurrenceTrimAsset(clip, visualProject?.assets, trimMasks),
+        allowAuthoredCurve,
+        nextStartUs: allowAuthoredCurve
+          ? Math.min(nextStartUs ?? composition.durationUs, composition.durationUs)
+          : nextStartUs,
+        ...(child === undefined ? {} : { childDurationUs: child.durationUs }),
+        ...(incomingTransitionLeadUs ? { incomingTransitionLeadUs } : {}),
+      });
+    };
+
   const trimClip =
     (trackId: string) =>
     (clipId: string, edge: 'start' | 'end', timeUs: number): boolean => {
       try {
-        if (composition.tracks.find((track) => track.id === trackId)?.locked === true) return false;
+        const track = composition.tracks.find((item) => item.id === trackId);
+        const clip = track?.clips.find((item) => item.id === clipId);
+        if (!clip || track?.locked || readTrimKey(clipId) === undefined) return false;
+        if (editTool === 'rate-stretch') {
+          const stretch = rateStretchFor(trackId, clipId);
+          const result = stretch?.resolve(edge, timeUs);
+          if (!stretch || !result) return false;
+          stretch.apply(result);
+          return true;
+        }
+        const asset = clip.kind === 'video' ? visualProject?.assets[clip.assetId] : undefined;
+        const boundaryUs = resolveTrackTrim(trackId)(clip, edge, timeUs);
+        const currentUs = edge === 'start' ? clip.startUs : clip.startUs + clip.durationUs;
+        if (boundaryUs === currentUs) return false;
+        const authority =
+          clip.kind === 'video'
+            ? trimAuthority?.({ compositionId: composition.id, trackId, clipId }, clip)
+            : undefined;
+        const authored = authority === 'authored';
+        const staticSource =
+          clip.kind === 'video' &&
+          visualProject !== undefined &&
+          (authored
+            ? hasStaticTiming(project, clip)
+            : asset?.kind === 'image' && canTrimStill(project, visualProject, clip));
+        if (authored && !staticSource) return false;
         onDispatch({
           label: `Trim ${edge} ${clipHistoryName(composition.tracks, clipId, assetDisplayNames)}`,
-          commands: [trimCommand(composition.id, trackId, clipId, edge, timeUs)],
+          commands: staticSource
+            ? staticTrimCommands(composition.id, trackId, clip, edge, boundaryUs)
+            : [trimCommand(composition.id, trackId, clipId, edge, boundaryUs)],
         });
         return true;
       } catch {
@@ -2428,6 +3182,18 @@ export function TimelinePanel({
           timelineElementKindForClip(clip, elementKinds) !== 'video'
         )
           return false;
+        if (editTool === 'rate-stretch') {
+          const boundary = edge === 'start' ? clip.startUs : clip.startUs + clip.durationUs;
+          const index = frameIndexAtUs(boundary, composition.frameRate);
+          const inward =
+            edge === 'start'
+              ? index + 1
+              : index - Number(frameStartUs(index, composition.frameRate) === boundary);
+          return (
+            inward >= 0 &&
+            trimClip(trackId)(clipId, edge, frameStartUs(inward, composition.frameRate))
+          );
+        }
         // No durable link ownership exists yet, including for different assets.
         // A locked empty audio row can also display this clip's linked audio.
         if (
@@ -2444,6 +3210,14 @@ export function TimelinePanel({
           edge === 'start'
             ? index + 1
             : index - (frameStartUs(index, composition.frameRate) === boundary ? 1 : 0);
+        if (frameIndex < 0 || readTrimKey(clipId) === undefined) return false;
+        const target = frameStartUs(frameIndex, composition.frameRate);
+        if (resolveTrackTrim(trackId)(clip, edge, target) !== target) return false;
+        if (clip.speedCurve !== undefined) return trimClip(trackId)(clipId, edge, target);
+        if (visualProject?.assets[clip.assetId]?.kind === 'image') {
+          if (!canTrimStill(project, visualProject, clip)) return false;
+          return trimClip(trackId)(clipId, edge, target);
+        }
         const result = applyFrameTrim(project, composition.id, trackId, clipId, edge, frameIndex);
         onDispatch({
           label: `Trim ${edge} ${clipHistoryName(composition.tracks, clipId, assetDisplayNames)}`,
@@ -3194,14 +3968,27 @@ export function TimelinePanel({
   // rather than drawn across the titles.
   const playheadUnderTitles = playheadLanePx < tracksScrollLeft;
 
+  const maxZoom = frameZoomLimit(composition.frameRate, timelineDurationUs);
+  useEffect(() => {
+    if (viewport.pixelsPerSecond > maxZoom)
+      onViewportChange({ ...viewport, pixelsPerSecond: maxZoom });
+  }, [maxZoom, viewport, onViewportChange]);
   const rulerTicks = useMemo(
     () =>
       buildRulerTicks({
         durationUs: timelineDurationUs,
         pixelsPerSecond: viewport.pixelsPerSecond,
-        originUs: 0,
+        frameRate: composition.frameRate,
+        minMajorPx: 96,
+        visiblePx: { left: tracksScrollLeft, width: tracksViewportWidthPx || 1920 },
       }),
-    [timelineDurationUs, viewport.pixelsPerSecond],
+    [
+      timelineDurationUs,
+      viewport.pixelsPerSecond,
+      composition.frameRate,
+      tracksScrollLeft,
+      tracksViewportWidthPx,
+    ],
   );
 
   const seekFromLane = (event: React.PointerEvent<HTMLElement>) => {
@@ -3230,17 +4017,27 @@ export function TimelinePanel({
       fitWidth > 0
         ? fitPixelsPerSecond(timelineDurationUs, fitWidth)
         : Math.min(MIN_PIXELS_PER_SECOND, viewport.pixelsPerSecond);
-    const clamped = Math.min(MAX_PIXELS_PER_SECOND, Math.max(fitFloor, nextPps));
-    const lane = laneMeasureRef.current;
-    if (lane !== null && anchorClientX !== undefined) {
-      const rect = lane.getBoundingClientRect();
-      const localX = anchorClientX - rect.left + (scrollRef.current?.scrollLeft ?? 0);
-      const timeUnder = pixelToTime(localX, {
-        originUs: 0,
-        pixelsPerSecond: viewport.pixelsPerSecond,
-      });
-      const newLocalX = timeToPixel(timeUnder, { originUs: 0, pixelsPerSecond: clamped });
-      const scrollLeft = Math.max(0, newLocalX - (anchorClientX - rect.left));
+    const clamped = Math.min(maxZoom, Math.max(fitFloor, nextPps));
+    const scroller = scrollRef.current;
+    if (scroller !== null && scroller.clientWidth > trackGutterWidthPx) {
+      const laneWidth = scroller.clientWidth - trackGutterWidthPx;
+      const playheadX = playheadLanePx - scroller.scrollLeft;
+      const anchor =
+        anchorClientX === undefined
+          ? playheadX >= 0 && playheadX <= laneWidth
+            ? playheadX
+            : laneWidth / 2
+          : Math.max(
+              0,
+              Math.min(
+                laneWidth,
+                anchorClientX - scroller.getBoundingClientRect().left - trackGutterWidthPx,
+              ),
+            );
+      const scrollLeft = Math.max(
+        0,
+        ((scroller.scrollLeft + anchor) * clamped) / viewport.pixelsPerSecond - anchor,
+      );
       requestAnimationFrame(() => {
         if (scrollRef.current) scrollRef.current.scrollLeft = scrollLeft;
       });
@@ -3257,7 +4054,7 @@ export function TimelinePanel({
     if (width > 0) {
       onViewportChange({
         ...viewport,
-        pixelsPerSecond: fitPixelsPerSecond(timelineDurationUs, width),
+        pixelsPerSecond: fitPixelsPerSecond(fitContentDurationUs, width),
       });
     }
     if (scrollRef.current !== null) scrollRef.current.scrollLeft = 0;
@@ -3616,22 +4413,6 @@ export function TimelinePanel({
     showToast,
   ]);
 
-  const handleFilesDrop = useCallback(
-    (files: readonly File[], position: TimelineEmptyStateFileDropPosition) => {
-      if (files.length === 0) return;
-      if (onImportFiles !== undefined) {
-        onImportFiles(files, {
-          surface: 'timeline',
-          timeUs: timelineDropTimeAt(position.clientX, position.rect),
-          newTrack: true,
-        });
-        return;
-      }
-      showToast?.('File import is unavailable in this workspace.', 'error');
-    },
-    [onImportFiles, showToast, timelineDropTimeAt],
-  );
-
   const handleRunwayFilesDrop = useCallback(
     (files: readonly File[], clientX: number, rect: DOMRect) => {
       if (files.length === 0) return;
@@ -3761,18 +4542,6 @@ export function TimelinePanel({
   const handleAssetDropRef = useRef(handleAssetDrop);
   handleAssetDropRef.current = handleAssetDrop;
 
-  const handleEmptyStateAssetDrop = useCallback(
-    (asset: {
-      readonly assetId: string;
-      readonly kind: string;
-      readonly displayName?: string;
-      readonly descriptor?: { readonly durationUs?: number; readonly mimeType?: string };
-    }) => {
-      deliverHtmlDraggedAssetDrop(asset, (resolved) => handleAssetDropRef.current(resolved));
-    },
-    [deliverHtmlDraggedAssetDrop],
-  );
-
   const handleEditorPointerDndMove = useCallback(
     (
       payload: EditorPointerDragPayload,
@@ -3831,13 +4600,9 @@ export function TimelinePanel({
               readonly mode: 'replace';
               readonly trackId: string;
               readonly clipId: string;
-              readonly clipKind: Clip['kind'];
-              readonly assetId: string | undefined;
-              readonly sourceInUs: number | undefined;
-              readonly playbackRate: number | undefined;
-              readonly reversed: boolean | undefined;
-              readonly startUs: number;
-              readonly durationUs: number;
+              readonly occurrenceKey: string;
+              readonly selectionRevision: number;
+              readonly replacementKey: string;
             }
           | {
               readonly mode: 'insert-before-clip';
@@ -3870,6 +4635,7 @@ export function TimelinePanel({
 
         let dropUs = 0;
         let capturedTrackIntent: CapturedPointerTrackIntent | undefined;
+        let authoredReplacement: VideoClip | undefined;
         if (target.kind === 'timeline-empty') {
           // Valid empty-timeline target.
         } else if (target.kind === 'timeline-runway') {
@@ -3906,17 +4672,28 @@ export function TimelinePanel({
               showToast?.('Drop onto a clip while holding Alt to replace it.', 'info');
               return;
             }
+            if (existingClip.kind === 'video' && existingClip.speedCurve !== undefined) {
+              if (!folderProjectBound || !onReplaceAuthoredCurveSource || instancePath.length > 0) {
+                showToast?.(
+                  'Speed curve replacement requires verified saved folder originals.',
+                  'info',
+                );
+                return;
+              }
+              authoredReplacement = existingClip;
+            }
+            const occurrenceKey = liveTrimKey.current(existingClip.id);
+            if (occurrenceKey === undefined) {
+              showToast?.('This clip cannot be replaced in its current state.', 'info');
+              return;
+            }
             capturedTrackIntent = {
               mode: 'replace',
               trackId: track.id,
               clipId: existingClip.id,
-              clipKind: existingClip.kind,
-              assetId: 'assetId' in existingClip ? existingClip.assetId : undefined,
-              sourceInUs: 'sourceInUs' in existingClip ? existingClip.sourceInUs : undefined,
-              playbackRate: 'playbackRate' in existingClip ? existingClip.playbackRate : undefined,
-              reversed: 'reversed' in existingClip ? existingClip.reversed : undefined,
-              startUs: existingClip.startUs,
-              durationUs: existingClip.durationUs,
+              occurrenceKey,
+              selectionRevision: replacementOwner.current.selectionRevision,
+              replacementKey: mediaCacheScope.assetKey(asset.assetId),
             };
           } else if (insertMode) {
             let insertStartUs = dropUs;
@@ -3982,6 +4759,7 @@ export function TimelinePanel({
         }
 
         if (
+          authoredReplacement === undefined &&
           LIBRARY_CATALOG_ASSET_ID_PATTERN.test(asset.assetId) &&
           ((folderProjectBound &&
             (payload.librarySource === undefined ||
@@ -4008,6 +4786,54 @@ export function TimelinePanel({
             'error',
           );
         };
+
+        const currentReplacementClip = () => {
+          if (capturedTrackIntent?.mode !== 'replace') return;
+          const intent = capturedTrackIntent;
+          const live = compositionRef.current;
+          const track = live.tracks.find((candidate) => candidate.id === intent.trackId);
+          const clip = track?.clips.find((candidate) => candidate.id === intent.clipId);
+          const owner = replacementOwner.current;
+          if (
+            !mountedRef.current ||
+            live.id !== compositionIdAtDrop ||
+            JSON.stringify(instancePathRef.current) !== instancePathKeyAtDrop ||
+            track?.locked === true ||
+            clip === undefined ||
+            owner.selectionRevision !== intent.selectionRevision ||
+            owner.mediaCacheScope !== mediaCacheScope ||
+            liveTrimKey.current(clip.id) !== intent.occurrenceKey ||
+            owner.mediaCacheScope.assetKey(asset.assetId) !== intent.replacementKey
+          )
+            return;
+          return clip;
+        };
+
+        if (authoredReplacement !== undefined && capturedTrackIntent?.mode === 'replace') {
+          const before = authoredReplacement;
+          const replacementId = resolveSavedCurveReplacementId(
+            visualProjectRef.current?.assets ?? {},
+            asset,
+          );
+          if (replacementId === undefined) {
+            reportDropError(new Error('Choose a video with one matching saved project original.'));
+            return;
+          }
+          const signal = AbortSignal.any([
+            surfaceAbortRef.current.signal,
+            mediaCacheScope.assetSignal(asset.assetId),
+            mediaCacheScope.assetSignal(before.assetId),
+            mediaCacheScope.assetSignal(replacementId),
+          ]);
+          void onReplaceAuthoredCurveSource?.(
+            capturedTrackIntent.trackId,
+            before,
+            replacementId,
+            signal,
+            () => !signal.aborted && currentReplacementClip() === before,
+          ).catch(reportDropError);
+          return;
+        }
 
         const applyMediaDrop = (
           rawResolvedAsset: EditorPointerMediaAsset,
@@ -4055,29 +4881,8 @@ export function TimelinePanel({
             return false;
 
           if (capturedTrackIntent.mode === 'replace') {
-            const liveClip = liveTrack.clips.find(
-              (candidate) => candidate.id === capturedTrackIntent.clipId,
-            );
-            const liveAssetId =
-              liveClip !== undefined && 'assetId' in liveClip ? liveClip.assetId : undefined;
-            const liveSourceInUs =
-              liveClip !== undefined && 'sourceInUs' in liveClip ? liveClip.sourceInUs : undefined;
-            const livePlaybackRate =
-              liveClip !== undefined && 'playbackRate' in liveClip
-                ? liveClip.playbackRate
-                : undefined;
-            const liveReversed =
-              liveClip !== undefined && 'reversed' in liveClip ? liveClip.reversed : undefined;
-            if (
-              liveClip === undefined ||
-              liveClip.kind !== capturedTrackIntent.clipKind ||
-              liveAssetId !== capturedTrackIntent.assetId ||
-              liveSourceInUs !== capturedTrackIntent.sourceInUs ||
-              livePlaybackRate !== capturedTrackIntent.playbackRate ||
-              liveReversed !== capturedTrackIntent.reversed ||
-              liveClip.startUs !== capturedTrackIntent.startUs ||
-              liveClip.durationUs !== capturedTrackIntent.durationUs
-            ) {
+            const liveClip = currentReplacementClip();
+            if (liveClip === undefined) {
               showToastRef.current?.(
                 'The target clip changed before media replacement could finish.',
                 'info',
@@ -4092,10 +4897,23 @@ export function TimelinePanel({
               displayName: timelineAsset.displayName,
             });
             if (transaction === undefined) return false;
-            dispatchMediaPlacementsRef.current(
-              [{ asset: timelineAsset, clipId: liveClip.id }],
-              transaction,
-            );
+            try {
+              dispatchMediaPlacementsRef.current(
+                [{ asset: timelineAsset, clipId: liveClip.id }],
+                transaction,
+              );
+            } catch (error) {
+              if (
+                !(error instanceof CommandError) ||
+                error.code !== 'COMMAND_VALIDATION_SOURCE_BOUNDARY'
+              )
+                throw error;
+              showToastRef.current?.(
+                'The replacement cannot cover this clip’s source range. The original clip is unchanged.',
+                'error',
+              );
+              return false;
+            }
             return true;
           }
 
@@ -4190,8 +5008,19 @@ export function TimelinePanel({
             resolution: Extract<LibraryPlacementResolution, { kind: 'resolved' | 'passthrough' }>,
           ) => {
             committedInQueue = true;
+            // Folder imports can resolve a catalog ID to a different project
+            // asset. Guard that generation too while its attachment is prepared.
+            const resolvedId =
+              resolution.kind === 'resolved'
+                ? resolution.asset.id
+                : (resolution.verifiedAsset?.id ?? asset.assetId);
+            const generation =
+              capturedTrackIntent?.mode === 'replace'
+                ? mediaCacheScope.assetSignal(resolvedId)
+                : undefined;
             const isCancelled = () =>
               !mountedRef.current ||
+              generation?.aborted === true ||
               surfaceAbortRef.current.signal.aborted ||
               resolution.fence?.signal?.aborted === true;
             if (
@@ -4201,6 +5030,14 @@ export function TimelinePanel({
               if (resolution.kind === 'resolved') {
                 await resolution.rollbackAttachment?.();
               }
+              return;
+            }
+            if (capturedTrackIntent?.mode === 'replace' && currentReplacementClip() === undefined) {
+              showToastRef.current?.(
+                'The target clip changed before media replacement could finish.',
+                'info',
+              );
+              if (resolution.kind === 'resolved') await resolution.rollbackAttachment?.();
               return;
             }
             if (resolution.kind === 'passthrough') {
@@ -4319,7 +5156,9 @@ export function TimelinePanel({
       folderProjectBound,
       instancePath,
       onEffectDrop,
+      mediaCacheScope,
       onResolveLibraryAssetForPlacement,
+      onReplaceAuthoredCurveSource,
       onTransitionDrop,
       libraryDragAutoScroll,
       resolveAuthoritativeDropAsset,
@@ -4351,6 +5190,8 @@ export function TimelinePanel({
   const toolKeyActions = useRef<Record<TimelineToolKeyAction, () => void>>(
     {} as Record<TimelineToolKeyAction, () => void>,
   );
+  const rateStretchActiveRef = useRef(false);
+  rateStretchActiveRef.current = editTool === 'rate-stretch';
   toolKeyActions.current = {
     'tool.select': () => {
       setEditTool(undefined);
@@ -4363,6 +5204,12 @@ export function TimelinePanel({
         setSelectToolActive(active);
         return !active;
       });
+    },
+    'tool.rateStretch': () => {
+      const next = editTool === 'rate-stretch' ? undefined : 'rate-stretch';
+      setEditTool(next);
+      setSelectToolActive(next === undefined);
+      setSplitToolActive(false);
     },
     'marker.add': () => onAddMarker?.(playheadUs, nextTimelineMarkerLabel(markers)),
     'track.addVisual': () => addTrack('visual'),
@@ -4413,10 +5260,19 @@ export function TimelinePanel({
     });
     const removeKeys = scopedKeyTable.register({
       scope: TIMELINE_KEY_SCOPE,
-      match: (event) => timelineToolKey(event) !== undefined,
+      match: (event) =>
+        timelineToolKey(event) !== undefined ||
+        (rateStretchActiveRef.current &&
+          event.key === 'Escape' &&
+          !event.ctrlKey &&
+          !event.metaKey &&
+          !event.altKey &&
+          !event.shiftKey),
       run: (event) => {
         const action = timelineToolKey(event);
+        if (action === 'tool.rateStretch' && event.repeat) return;
         if (action !== undefined) toolKeyActions.current[action]();
+        else if (event.key === 'Escape') toolKeyActions.current['tool.select']();
       },
     });
     return () => {
@@ -4592,14 +5448,7 @@ export function TimelinePanel({
             aria-label="Select tool"
             title="Select tool (V)"
             aria-pressed={selectToolActive}
-            onClick={() => {
-              setEditTool(undefined);
-              setSelectToolActive((active) => {
-                if (active) return false;
-                setSplitToolActive(false);
-                return true;
-              });
-            }}
+            onClick={handleSelectToolClick}
           >
             <SelectIcon />
           </button>
@@ -4610,14 +5459,7 @@ export function TimelinePanel({
             aria-label="Split tool"
             title="Split tool (B)"
             aria-pressed={splitToolActive}
-            onClick={() => {
-              setEditTool(undefined);
-              setSplitToolActive((active) => {
-                if (active) return false;
-                setSelectToolActive(false);
-                return true;
-              });
-            }}
+            onClick={handleSplitToolClick}
           >
             <ScissorsIcon />
           </button>
@@ -4642,6 +5484,17 @@ export function TimelinePanel({
             onClick={() => toggleEditTool('slip')}
           >
             <SlipToolIcon />
+          </button>
+          <button
+            type="button"
+            className="icon-button"
+            data-guide="Rate Stretch"
+            aria-label="Rate Stretch tool"
+            title="Rate Stretch tool (R)"
+            aria-pressed={editTool === 'rate-stretch'}
+            onClick={() => toggleEditTool('rate-stretch')}
+          >
+            <RateStretchToolIcon />
           </button>
           <button
             type="button"
@@ -4746,7 +5599,7 @@ export function TimelinePanel({
             className="timeline-zoom-slider"
             type="range"
             min={Math.min(MIN_PIXELS_PER_SECOND, viewport.pixelsPerSecond)}
-            max={MAX_PIXELS_PER_SECOND}
+            max={maxZoom}
             step={viewport.pixelsPerSecond < MIN_PIXELS_PER_SECOND ? 0.01 : 1}
             value={viewport.pixelsPerSecond}
             onChange={(event) => applyZoom(event.currentTarget.valueAsNumber)}
@@ -4770,11 +5623,36 @@ export function TimelinePanel({
           >
             <FitWidthIcon />
           </button>
-          <span className="timeline-zoom-state" aria-label={autoFit ? 'Fit mode' : 'Follow mode'}>
-            {autoFit ? 'Fit' : 'Follow'}
-          </span>
+          {!autoFit && (
+            <span className="timeline-zoom-state" aria-label="Follow mode">
+              Follow
+            </span>
+          )}
         </div>
 
+        <span className="timeline-toolbar-sep" aria-hidden="true" />
+        <div className="timeline-toolbar-group timeline-toolbar-secondary">
+          <button
+            type="button"
+            className="timeline-data-lanes-toggle"
+            data-testid="timeline-toggle-curves"
+            aria-expanded={curvesDrawerOpen}
+            title="Toggle Properties and Curves drawer"
+            onClick={() => setCurvesDrawerOpen((open) => !open)}
+          >
+            Curves
+          </button>
+          <button
+            type="button"
+            className="timeline-data-lanes-toggle"
+            data-testid="timeline-toggle-cc"
+            aria-expanded={ccDrawerOpen}
+            title="Toggle Captions drawer"
+            onClick={() => setCcDrawerOpen((open) => !open)}
+          >
+            CC
+          </button>
+        </div>
         {dataLanes !== undefined && (
           <>
             <span className="timeline-toolbar-sep" aria-hidden="true" />
@@ -4801,932 +5679,1246 @@ export function TimelinePanel({
         <DroppedImportProgress progress={droppedImportProgress} onCancel={onCancelDroppedImport} />
       )}
 
-      <TimelineEmptyState
-        project={project}
-        _playheadUs={playheadUs}
-        compositionDurationUs={timelineDurationUs}
-        viewportPixelsPerSecond={viewport.pixelsPerSecond}
-        onSeek={onSeek}
-        onImportClick={handleImportClick}
-        onAddFromLibrary={handleAddFromLibrary}
-        onFilesDrop={handleFilesDrop}
-        onAssetDrop={handleEmptyStateAssetDrop}
-        onContextMenu={(x, y) => {
-          const items = buildEmptyCanvasContextMenu(
-            handleImportClick,
-            handleAddFromLibrary,
-            handlePaste,
-          );
-          setMenu({ x, y, items });
-        }}
-        onToast={(message) => showToast?.(message, 'info')}
-      />
-
       <AgentPreviewBadge surface="Timeline" />
 
-      <div className="timeline-tracks-frame">
-        <div
-          className="timeline-tracks"
-          ref={scrollRef}
-          style={{ '--timeline-scroll-left': `${tracksScrollLeft}px` } as CSSProperties}
-          onDragOver={handleBlankTimelineFilesDragOver}
-          onDragLeave={(event) => {
-            if (!event.currentTarget.contains(event.relatedTarget as Node)) {
-              setFileDropIndicator(undefined);
-            }
-          }}
-          onDrop={handleBlankTimelineFilesDrop}
-          onScroll={(event) => setTracksScrollLeft(event.currentTarget.scrollLeft)}
-          onWheel={(event) => {
-            if (!(event.ctrlKey || event.metaKey)) return;
-            event.preventDefault();
-            const factor = event.deltaY < 0 ? 1.1 : 1 / 1.1;
-            applyZoom(viewport.pixelsPerSecond * factor, event.clientX);
-          }}
-        >
+      <div className="timeline-body-row">
+        <div className="timeline-tracks-frame">
           <div
-            className="timeline-scrub-row"
-            style={{ minWidth: timelineMinWidthStyle(laneWidthPx) }}
+            className="timeline-tracks"
+            ref={scrollRef}
+            style={{ '--timeline-scroll-left': `${tracksScrollLeft}px` } as CSSProperties}
+            onDragOver={handleBlankTimelineFilesDragOver}
+            onDragLeave={(event) => {
+              if (!event.currentTarget.contains(event.relatedTarget as Node)) {
+                setFileDropIndicator(undefined);
+              }
+            }}
+            onDrop={handleBlankTimelineFilesDrop}
+            onScroll={(event) => setTracksScrollLeft(event.currentTarget.scrollLeft)}
+            onWheel={(event) => {
+              if (!(event.ctrlKey || event.metaKey)) return;
+              event.preventDefault();
+              const factor = event.deltaY < 0 ? 1.1 : 1 / 1.1;
+              applyZoom(viewport.pixelsPerSecond * factor, event.clientX);
+            }}
           >
-            <div className="timeline-scrub-gutter">
-              <output className="timeline-timecode" aria-live="polite">
-                {formatTime(playheadUs)}
-              </output>
-            </div>
-            <TimelineRuler
-              durationUs={timelineDurationUs}
-              playheadUs={playheadUs}
-              viewport={{ ...viewport, originUs: 0 }}
-              widthPx={laneWidthPx}
-              ticks={rulerTicks}
-              onSeek={onSeek}
-              onContextMenu={(timeUs, clientX, clientY) => {
-                const items = buildRulerContextMenu((t) => {
-                  onAddMarker?.(t, nextTimelineMarkerLabel(markers));
-                }, timeUs);
-                setMenu({ x: clientX, y: clientY, items });
-              }}
-            />
-            <span
-              className="timeline-playhead timeline-playhead--scrub"
-              style={{
-                left: timelineOriginStyle(playheadLanePx),
-                ...(playheadUnderTitles ? { visibility: 'hidden' as const } : {}),
-              }}
-              aria-hidden="true"
-            />
-          </div>
-          <div className="timeline-tracks-inner" ref={laneMeasureRef}>
-            <TimelineTracksGrid ticks={rulerTicks} widthPx={laneWidthPx} />
-            {agentPreviewDiffs.length > 0 && (
-              <AgentTimelineOverlay
-                diffs={agentPreviewDiffs}
+            <div
+              className="timeline-scrub-row"
+              style={{ minWidth: timelineMinWidthStyle(laneWidthPx) }}
+            >
+              <div className="timeline-scrub-gutter">
+                <TimecodeField controls={timecodeControls} />
+              </div>
+              <TimelineRuler
+                frameRate={composition.frameRate}
+                durationUs={timelineDurationUs}
+                playheadUs={playheadUs}
                 viewport={{ ...viewport, originUs: 0 }}
-                tracks={agentTrackLayouts}
+                widthPx={laneWidthPx}
+                ticks={rulerTicks}
+                onSeek={onSeek}
+                onContextMenu={(timeUs, clientX, clientY) => {
+                  const items = buildRulerContextMenu((t) => {
+                    onAddMarker?.(t, nextTimelineMarkerLabel(markers));
+                  }, timeUs);
+                  setMenu({ x: clientX, y: clientY, items });
+                }}
               />
-            )}
-            {marqueeRect !== undefined &&
-              laneMeasureRef.current !== null &&
-              (() => {
-                const inner = laneMeasureRef.current!.getBoundingClientRect();
-                return (
-                  <span
-                    className="timeline-marquee-selection"
-                    aria-hidden="true"
-                    style={{
-                      left: `${marqueeRect.left - inner.left}px`,
-                      top: `${marqueeRect.top - inner.top}px`,
-                      width: `${Math.max(0, marqueeRect.right - marqueeRect.left)}px`,
-                      height: `${Math.max(0, marqueeRect.bottom - marqueeRect.top)}px`,
-                    }}
-                  />
-                );
-              })()}
-            <span
-              className="timeline-playhead"
-              style={{
-                left: timelineOriginStyle(playheadLanePx),
-                ...(playheadUnderTitles ? { visibility: 'hidden' as const } : {}),
-              }}
-              aria-hidden="true"
-            />
-            {splitToolActive && splitGuideUs !== undefined && (
               <span
-                className="timeline-split-guide"
+                className="timeline-playhead timeline-playhead--scrub"
                 style={{
-                  left: timelineOriginStyle(
-                    timeToPixel(splitGuideUs, { ...viewport, originUs: 0 }),
-                  ),
+                  left: timelineOriginStyle(playheadLanePx),
+                  ...(playheadUnderTitles ? { visibility: 'hidden' as const } : {}),
                 }}
                 aria-hidden="true"
               />
-            )}
-            {visualRunwayNeeded && (
-              <TimelineRunway
-                family="visual"
-                laneWidthPx={laneWidthPx}
-                onDrop={handleRunwayDrop}
-                onFilesDrop={handleRunwayFilesDrop}
-                onActivate={handleAddFromLibrary}
+            </div>
+            <div className="timeline-tracks-inner" ref={laneMeasureRef}>
+              <TimelineTracksGrid ticks={rulerTicks} widthPx={laneWidthPx} />
+              {agentPreviewDiffs.length > 0 && (
+                <AgentTimelineOverlay
+                  diffs={agentPreviewDiffs}
+                  viewport={{ ...viewport, originUs: 0 }}
+                  tracks={agentTrackLayouts}
+                />
+              )}
+              {marqueeRect !== undefined &&
+                laneMeasureRef.current !== null &&
+                (() => {
+                  const inner = laneMeasureRef.current!.getBoundingClientRect();
+                  return (
+                    <span
+                      className="timeline-marquee-selection"
+                      aria-hidden="true"
+                      style={{
+                        left: `${marqueeRect.left - inner.left}px`,
+                        top: `${marqueeRect.top - inner.top}px`,
+                        width: `${Math.max(0, marqueeRect.right - marqueeRect.left)}px`,
+                        height: `${Math.max(0, marqueeRect.bottom - marqueeRect.top)}px`,
+                      }}
+                    />
+                  );
+                })()}
+              <span
+                className="timeline-playhead"
+                style={{
+                  left: timelineOriginStyle(playheadLanePx),
+                  ...(playheadUnderTitles ? { visibility: 'hidden' as const } : {}),
+                }}
+                aria-hidden="true"
               />
-            )}
-            {visible.map((track, index) => {
-              const source = composition.tracks.find((item) => item.id === track.id);
-              if (source === undefined) return null;
-              // The deck row follows every colour change and Undo; a local override here kept the old colour after Undo.
-              const trackLabelColor = trackLabelColors?.[track.id] ?? source.labelColor;
-              const kind: TimelineTrackKind = track.family === 'audio' ? 'audio' : 'video';
-              const trackCode = professionalTrackCode(track.family, track.familyIndex);
-              // An unnamed track shows its track code (V1, A1), never its id.
-              const trackName = source.name?.trim() ? source.name.trim() : trackCode;
-              const startsAudioStack =
-                track.family === 'audio' && (index === 0 || visible[index - 1]?.family !== 'audio');
-              return (
-                <div
-                  className={
-                    source.clips.some((clip) => selectedIds.includes(clip.id))
-                      ? `timeline-track is-selected timeline-track--${track.family}${startsAudioStack ? ' timeline-track--audio-first' : ''}`
-                      : `timeline-track timeline-track--${track.family}${startsAudioStack ? ' timeline-track--audio-first' : ''}`
-                  }
-                  key={track.id}
-                  data-track-id={track.id}
-                  data-track-family={track.family}
-                  data-track-label-color={trackLabelColor ?? 'default'}
-                  role="group"
-                  aria-roledescription="timeline track"
-                  aria-label={`${trackCode} ${trackName} track`}
-                  style={{ height: timelineTrackRowHeightPx(track) }}
-                >
+              {splitToolActive && splitGuideUs !== undefined && (
+                <span
+                  className="timeline-split-guide"
+                  style={{
+                    left: timelineOriginStyle(
+                      timeToPixel(splitGuideUs, { ...viewport, originUs: 0 }),
+                    ),
+                  }}
+                  aria-hidden="true"
+                />
+              )}
+              {visualRunwayNeeded && (
+                <TimelineRunway
+                  family="visual"
+                  laneWidthPx={laneWidthPx}
+                  onDrop={handleRunwayDrop}
+                  onFilesDrop={handleRunwayFilesDrop}
+                  onActivate={handleAddFromLibrary}
+                />
+              )}
+              {visible.map((track, index) => {
+                const source = composition.tracks.find((item) => item.id === track.id);
+                if (source === undefined) return null;
+                // The deck row follows every colour change and Undo; a local override here kept the old colour after Undo.
+                const trackLabelColor = trackLabelColors?.[track.id] ?? source.labelColor;
+                const trackDisplay = stableTrackDisplayById.get(track.id);
+                const trackCode =
+                  trackDisplay?.code ?? professionalTrackCode(track.family, track.familyIndex);
+                // 5C-02: Default codes display once; custom names survive cleanly.
+                const customTrackName = trackDisplay?.customName;
+                const trackName = customTrackName ?? trackCode;
+                const trackLabel =
+                  trackName === trackCode ? trackCode : `${trackCode} ${trackName}`;
+                const startsAudioStack =
+                  track.family === 'audio' &&
+                  (index === 0 || visible[index - 1]?.family !== 'audio');
+                return (
                   <div
-                    className={`timeline-track-header${colorMenuTrackId === track.id ? ' is-controls-visible' : ''}`}
+                    className={
+                      source.clips.some((clip) => selectedIds.includes(clip.id))
+                        ? `timeline-track is-selected timeline-track--${track.family}${startsAudioStack ? ' timeline-track--audio-first' : ''}`
+                        : `timeline-track timeline-track--${track.family}${startsAudioStack ? ' timeline-track--audio-first' : ''}`
+                    }
+                    key={track.id}
                     data-track-id={track.id}
-                    draggable={colorMenuTrackId !== track.id}
-                    aria-roledescription="draggable timeline track"
-                    onDragStart={(event) => {
-                      if ((event.target as HTMLElement).closest('button') !== null) {
-                        event.preventDefault();
-                        return;
-                      }
-                      activeTrackDragRef.current = { trackId: track.id, family: track.family };
-                      event.dataTransfer.effectAllowed = 'move';
-                      event.dataTransfer.setData(
-                        'application/x-joy-timeline-track',
-                        JSON.stringify({ trackId: track.id, family: track.family }),
-                      );
-                    }}
-                    onDragEnd={() => {
-                      activeTrackDragRef.current = undefined;
-                    }}
-                    onDragOver={(event) => {
-                      if (!event.dataTransfer.types.includes('application/x-joy-timeline-track'))
-                        return;
-                      if (activeTrackDragRef.current?.family !== track.family) {
-                        event.dataTransfer.dropEffect = 'none';
-                        return;
-                      }
-                      event.preventDefault();
-                      event.dataTransfer.dropEffect = 'move';
-                    }}
-                    onDrop={(event) => {
-                      if (activeTrackDragRef.current?.family !== track.family) return;
-                      const raw = event.dataTransfer.getData('application/x-joy-timeline-track');
-                      if (!raw) return;
-                      event.preventDefault();
-                      try {
-                        const payload = JSON.parse(raw) as { trackId?: string; family?: string };
-                        if (payload.family !== track.family || payload.trackId === undefined) {
-                          showToast?.('Visual and audio rows cannot be interleaved.', 'info');
+                    data-track-family={track.family}
+                    data-track-label-color={trackLabelColor ?? 'default'}
+                    role="group"
+                    aria-roledescription="timeline track"
+                    aria-label={`${trackLabel} track`}
+                    style={{ height: timelineTrackRowHeightPx(track) }}
+                  >
+                    <div
+                      className="timeline-track-header"
+                      data-track-id={track.id}
+                      draggable={colorMenuTrackId !== track.id}
+                      aria-roledescription="draggable timeline track"
+                      onDragStart={(event) => {
+                        if ((event.target as HTMLElement).closest('button') !== null) {
+                          event.preventDefault();
                           return;
                         }
-                        reorderTrack(payload.trackId, track.id);
-                      } catch {
-                        // Ignore malformed native drag payloads.
-                      }
-                    }}
-                    onContextMenu={(event) => {
-                      event.preventDefault();
-                      event.stopPropagation();
-                      const items = buildTrackHeaderContextMenu(
-                        () => {},
-                        () =>
-                          onDispatch({
-                            label: `Remove ${trackName}`,
-                            commands: [
-                              {
-                                type: 'timeline.removeTrack',
-                                payload: {
-                                  compositionId: composition.id,
-                                  trackId: source.id,
-                                },
-                              },
-                            ],
-                          }),
-                        (visible: boolean) => setVisibility(track.id, visible),
-                        source.enabled ?? true,
-                        source.clips.length === 0 && composition.tracks.length > 1 && !track.locked,
-                      );
-                      setMenu({ x: event.clientX, y: event.clientY, items });
-                    }}
-                  >
-                    <span
-                      className="timeline-track-kind-icon timeline-track-identity-icon"
-                      title={`${trackName} track`}
-                      aria-hidden="true"
-                    >
-                      <TimelineTrackKindIcon kind={kind} />
-                    </span>
-                    <div className="timeline-track-label">
-                      <span className="track-code" dir="ltr">
-                        {professionalTrackCode(track.family, track.familyIndex)}
-                      </span>
-                      <span className="track-name" dir="ltr" title={trackCode}>
-                        {trackName}
-                      </span>
-                      {track.family === 'audio' && (
-                        <div
-                          className="timeline-audio-dsp-pills"
-                          title="Real-time Audio DSP: DeepFilterNet & Normalization"
-                        >
-                          <span
-                            className={`audio-dsp-pill dsp-dfn ${source.clips.length > 0 ? 'is-active' : 'is-ready'}`}
-                            title="Noise reduction (DeepFilterNet) active"
-                            aria-label="Noise reduction (DeepFilterNet) active"
-                          >
-                            Noise reduction
-                          </span>
-                          <span
-                            className={`audio-dsp-pill dsp-norm ${source.clips.length > 0 ? 'is-active' : 'is-ready'}`}
-                            title="Loudness normalization (EBU R128) active"
-                            aria-label="Loudness normalization (EBU R128) active"
-                          >
-                            Loudness
-                          </span>
-                        </div>
-                      )}
-                    </div>
-                    <div
-                      className="timeline-track-controls"
-                      aria-label={`${trackCode} track controls`}
-                    >
-                      <button
-                        type="button"
-                        className="timeline-track-kind-icon timeline-track-kind-button"
-                        title="Change track color"
-                        aria-label={`Change label color for ${trackName}`}
-                        aria-haspopup="menu"
-                        aria-expanded={colorMenuTrackId === track.id}
-                        onClick={(event) => {
-                          event.stopPropagation();
-                          const rect = event.currentTarget.getBoundingClientRect();
-                          setColorMenuAnchor({ left: rect.left, bottom: rect.bottom });
-                          setColorMenuTrackId((current) =>
-                            current === track.id ? undefined : track.id,
-                          );
-                        }}
-                      >
-                        <TimelineTrackKindIcon kind={kind} />
-                      </button>
-                      <button
-                        type="button"
-                        className="icon-button"
-                        aria-pressed={track.locked}
-                        aria-label={`Lock ${trackCode}`}
-                        title={track.locked ? 'Unlock track' : 'Lock track'}
-                        onClick={() => toggle(track.id, 'locked')}
-                      >
-                        <LockIcon />
-                      </button>
-                      <TimelineTrackVisibilityButton
-                        trackLabel={trackCode}
-                        visible={track.visible}
-                        onToggle={(visible) => setVisibility(track.id, visible)}
-                      />
-                      <button
-                        type="button"
-                        className="icon-button"
-                        aria-pressed={track.muted === true}
-                        aria-label={`${track.muted ? 'Unmute' : 'Mute'} ${trackCode}`}
-                        title={track.muted ? 'Unmute track' : 'Mute track'}
-                        onClick={() => toggle(track.id, 'muted')}
-                      >
-                        <MuteIcon />
-                      </button>
-                      <button
-                        type="button"
-                        className="icon-button"
-                        aria-pressed={track.solo}
-                        aria-label={`Solo ${trackCode}`}
-                        title={track.solo ? 'Unsolo track' : 'Solo track'}
-                        onClick={() => toggle(track.id, 'solo')}
-                      >
-                        <SoloIcon />
-                      </button>
-                      {colorMenuTrackId === track.id && (
-                        <TimelineTrackColorMenu
-                          current={trackLabelColor}
-                          anchor={colorMenuAnchor}
-                          onSelect={(labelColor?: TimelineTrackLabelColor) => {
+                        activeTrackDragRef.current = { trackId: track.id, family: track.family };
+                        event.dataTransfer.effectAllowed = 'move';
+                        event.dataTransfer.setData(
+                          'application/x-joy-timeline-track',
+                          JSON.stringify({ trackId: track.id, family: track.family }),
+                        );
+                      }}
+                      onDragEnd={() => {
+                        activeTrackDragRef.current = undefined;
+                      }}
+                      onDragOver={(event) => {
+                        if (!event.dataTransfer.types.includes('application/x-joy-timeline-track'))
+                          return;
+                        if (activeTrackDragRef.current?.family !== track.family) {
+                          event.dataTransfer.dropEffect = 'none';
+                          return;
+                        }
+                        event.preventDefault();
+                        event.dataTransfer.dropEffect = 'move';
+                      }}
+                      onDrop={(event) => {
+                        if (activeTrackDragRef.current?.family !== track.family) return;
+                        const raw = event.dataTransfer.getData('application/x-joy-timeline-track');
+                        if (!raw) return;
+                        event.preventDefault();
+                        try {
+                          const payload = JSON.parse(raw) as { trackId?: string; family?: string };
+                          if (payload.family !== track.family || payload.trackId === undefined) {
+                            showToast?.('Visual and audio rows cannot be interleaved.', 'info');
+                            return;
+                          }
+                          reorderTrack(payload.trackId, track.id);
+                        } catch {
+                          // Ignore malformed native drag payloads.
+                        }
+                      }}
+                      onContextMenu={(event) => {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        const items = buildTrackHeaderContextMenu(
+                          () => {},
+                          () =>
                             onDispatch({
-                              label: `Color ${trackName}`,
+                              label: `Remove ${trackName}`,
                               commands: [
                                 {
-                                  type: 'timeline.setTrackLabelColor',
+                                  type: 'timeline.removeTrack',
                                   payload: {
                                     compositionId: composition.id,
-                                    trackId: track.id,
-                                    ...(labelColor === undefined ? {} : { labelColor }),
+                                    trackId: source.id,
                                   },
                                 },
                               ],
-                            });
-                          }}
-                          onClose={() => setColorMenuTrackId(undefined)}
-                        />
-                      )}
-                    </div>
-                  </div>
-                  <span
-                    className="timeline-lane"
-                    data-track-id={track.id}
-                    data-editor-pointer-dnd-target="timeline-track"
-                    role={
-                      onRelinkMissing !== undefined &&
-                      liveConfirmedMissingAssetIds !== undefined &&
-                      source.clips.some((clip) => isClipMissing(clip, liveConfirmedMissingAssetIds))
-                        ? 'group'
-                        : 'button'
-                    }
-                    tabIndex={0}
-                    aria-label={`Insert media on ${trackCode} track`}
-                    aria-keyshortcuts="Enter Space"
-                    title={`Insert media on ${trackCode} track (Enter or Space)`}
-                    style={{ minWidth: `${laneWidthPx}px` }}
-                    onKeyDown={(event) => {
-                      if (event.key !== 'Enter' && event.key !== ' ') return;
-                      // Only the lane itself is the "Insert media" button. A key from a clip, a trim handle or any
-                      // other control inside the lane bubbles up here: it is theirs (or the editor transport's, for
-                      // Space), so it must not be marked as handled and must not open the library.
-                      if (event.target !== event.currentTarget) return;
-                      event.preventDefault();
-                      handleAddFromLibrary();
-                    }}
-                    onClick={(event) => {
-                      // Empty tracks need a visible activation path; populated
-                      // lanes keep click-to-seek behavior in the timeline.
-                      if (event.target === event.currentTarget && source.clips.length === 0) {
-                        handleAddFromLibrary();
-                      }
-                    }}
-                    onPointerDown={(event) => {
-                      if (event.target !== event.currentTarget) return;
-                      if (splitToolActive) {
-                        setSplitGuideUs(undefined);
-                        return;
-                      }
-                      if (selectToolActive) {
-                        beginMarquee(event);
-                        return;
-                      }
-                      seekFromLane(event);
-                    }}
-                    onPointerMove={(event) => {
-                      updateMarquee(event);
-                      if (marqueeRef.current !== null) return;
-                      if (!splitToolActive) return;
-                      const rect = event.currentTarget.getBoundingClientRect();
-                      const localX = event.clientX - rect.left;
-                      const rawUs = pixelToTime(localX, {
-                        originUs: 0,
-                        pixelsPerSecond: viewport.pixelsPerSecond,
-                      });
-                      const snapped = Math.round(rawUs / frameUs) * frameUs;
-                      const source = composition.tracks.find((t) => t.id === track.id);
-                      if (source === undefined) return;
-                      const clip = source.clips.find((c) => {
-                        const end = c.startUs + c.durationUs;
-                        return snapped > c.startUs + frameUs && snapped < end - frameUs;
-                      });
-                      if (clip) {
-                        setSplitGuideUs(snapped);
-                      } else {
-                        setSplitGuideUs(undefined);
-                      }
-                    }}
-                    onPointerLeave={() => {
-                      if (splitToolActive) setSplitGuideUs(undefined);
-                    }}
-                    onPointerUp={(event) => endMarquee(event)}
-                    onPointerCancel={(event) => endMarquee(event, true)}
-                    onDragOver={(event) => {
-                      if (event.dataTransfer.types.includes('Files')) {
-                        event.preventDefault();
-                        event.stopPropagation();
-                        event.dataTransfer.dropEffect = track.locked ? 'none' : 'copy';
-                        const rect = event.currentTarget.getBoundingClientRect();
-                        setFileDropIndicator({
-                          trackId: track.id,
-                          timeUs: timelineDropTimeAt(event.clientX, rect),
-                          newTrack: false,
-                        });
-                        return;
-                      }
-                      if (
-                        !event.dataTransfer.types.includes(JOY_MEDIA_ASSET_DND) &&
-                        !event.dataTransfer.types.includes('application/x-joy-effect') &&
-                        !event.dataTransfer.types.includes('application/x-joy-transition')
-                      )
-                        return;
-                      event.preventDefault();
-                      event.dataTransfer.dropEffect = track.locked ? 'none' : 'copy';
-
-                      const rect = event.currentTarget.getBoundingClientRect();
-                      const dropUs = pixelToTime(event.clientX - rect.left, {
-                        originUs: 0,
-                        pixelsPerSecond: viewport.pixelsPerSecond,
-                      });
-                      const hitClip = source.clips.find(
-                        (c: Clip) => dropUs >= c.startUs && dropUs <= c.startUs + c.durationUs,
-                      );
-                      setDragEffectOverClipId(hitClip?.id ?? null);
-                    }}
-                    onDragLeave={(event) => {
-                      setDragEffectOverClipId(null);
-                      if (!event.currentTarget.contains(event.relatedTarget as Node)) {
-                        setFileDropIndicator((current) =>
-                          current?.trackId === track.id ? undefined : current,
+                            }),
+                          (visible: boolean) => setVisibility(track.id, visible),
+                          source.enabled ?? true,
+                          source.clips.length === 0 &&
+                            composition.tracks.length > 1 &&
+                            !track.locked,
                         );
+                        setMenu({ x: event.clientX, y: event.clientY, items });
+                      }}
+                    >
+                      <div className="timeline-track-label">
+                        <span className="track-code" dir="ltr">
+                          {trackCode}
+                        </span>
+                        {customTrackName !== undefined && (
+                          <span className="track-name" dir="auto" title={customTrackName}>
+                            {customTrackName}
+                          </span>
+                        )}
+                        {trackDisplay?.hasActiveDsp === true && (
+                          <span
+                            className="timeline-track-dsp-dot"
+                            data-track-dsp-active="true"
+                            title={`Active DSP (${trackDisplay.activeDspCount})`}
+                            aria-label={`${trackCode} has active DSP`}
+                          />
+                        )}
+                      </div>
+                      <div
+                        className="timeline-track-controls"
+                        aria-label={`${trackCode} track controls`}
+                      >
+                        <button
+                          type="button"
+                          className="timeline-track-kind-icon timeline-track-kind-button"
+                          title="Change track color"
+                          aria-label={`Change label color for ${trackName}`}
+                          aria-description={`Current color: ${trackLabelColor ?? 'default'}`}
+                          aria-haspopup="menu"
+                          aria-expanded={colorMenuTrackId === track.id}
+                          onClick={handleTrackColorClick}
+                        >
+                          <span
+                            className="timeline-track-color-swatch timeline-track-color-trigger-dot"
+                            data-color={trackLabelColor ?? 'default'}
+                            aria-hidden="true"
+                          />
+                        </button>
+                        <button
+                          type="button"
+                          className="icon-button"
+                          aria-pressed={track.locked}
+                          aria-label={`${track.locked ? 'Unlock' : 'Lock'} ${trackCode}`}
+                          title={track.locked ? 'Unlock track' : 'Lock track'}
+                          onClick={() => toggle(track.id, 'locked')}
+                        >
+                          {track.locked ? <LockIcon /> : <UnlockIcon />}
+                        </button>
+                        <TimelineTrackVisibilityButton
+                          trackLabel={trackCode}
+                          visible={track.visible}
+                          onToggle={(visible) => setVisibility(track.id, visible)}
+                        />
+                        <button
+                          type="button"
+                          className="icon-button"
+                          aria-pressed={track.muted === true}
+                          aria-label={`${track.muted ? 'Unmute' : 'Mute'} ${trackCode}`}
+                          title={track.muted ? 'Unmute track' : 'Mute track'}
+                          onClick={() => toggle(track.id, 'muted')}
+                        >
+                          {track.muted ? <MuteIcon /> : <SpeakerOnIcon />}
+                        </button>
+                        <button
+                          type="button"
+                          className="icon-button"
+                          aria-pressed={track.solo}
+                          aria-label={`${track.solo ? 'Unsolo' : 'Solo'} ${trackCode}`}
+                          title={track.solo ? 'Unsolo track' : 'Solo track'}
+                          onClick={() => toggle(track.id, 'solo')}
+                        >
+                          <SoloIcon active={track.solo} />
+                        </button>
+                        {colorMenuTrackId === track.id && (
+                          <TimelineTrackColorMenu
+                            current={trackLabelColor}
+                            trigger={colorMenuTriggerRef.current}
+                            onSelect={(labelColor?: TimelineTrackLabelColor) => {
+                              onDispatch({
+                                label: `Color ${trackName}`,
+                                commands: [
+                                  {
+                                    type: 'timeline.setTrackLabelColor',
+                                    payload: {
+                                      compositionId: composition.id,
+                                      trackId: track.id,
+                                      ...(labelColor === undefined ? {} : { labelColor }),
+                                    },
+                                  },
+                                ],
+                              });
+                            }}
+                            onClose={() => setColorMenuTrackId(undefined)}
+                          />
+                        )}
+                      </div>
+                    </div>
+                    <span
+                      className="timeline-lane"
+                      data-track-id={track.id}
+                      data-editor-pointer-dnd-target="timeline-track"
+                      role={
+                        onRelinkMissing !== undefined &&
+                        liveConfirmedMissingAssetIds !== undefined &&
+                        source.clips.some((clip) =>
+                          isClipMissing(clip, liveConfirmedMissingAssetIds),
+                        )
+                          ? 'group'
+                          : 'button'
                       }
-                    }}
-                    onDrop={(event) => {
-                      if (
-                        event.dataTransfer.types.includes('Files') ||
-                        event.dataTransfer.files.length > 0
-                      ) {
+                      tabIndex={0}
+                      aria-label={`Insert media on ${trackCode} track`}
+                      aria-keyshortcuts="Enter Space"
+                      title={`Insert media on ${trackCode} track (Enter or Space)`}
+                      style={{ minWidth: `${laneWidthPx}px` }}
+                      onKeyDown={(event) => {
+                        if (event.key !== 'Enter' && event.key !== ' ') return;
+                        // Only the lane itself is the "Insert media" button. A key from a clip, a trim handle or any
+                        // other control inside the lane bubbles up here: it is theirs (or the editor transport's, for
+                        // Space), so it must not be marked as handled and must not open the library.
+                        if (event.target !== event.currentTarget) return;
                         event.preventDefault();
-                        event.stopPropagation();
-                        setFileDropIndicator(undefined);
-                        if (track.locked) {
-                          showToast?.(
-                            'This track is locked. Unlock it before dropping files.',
-                            'info',
-                          );
+                        handleAddFromLibrary();
+                      }}
+                      onClick={(event) => {
+                        // Empty tracks need a visible activation path; populated
+                        // lanes keep click-to-seek behavior in the timeline.
+                        if (event.target === event.currentTarget && source.clips.length === 0) {
+                          handleAddFromLibrary();
+                        }
+                      }}
+                      onPointerDown={(event) => {
+                        if (event.target !== event.currentTarget) return;
+                        if (splitToolActive) {
+                          setSplitGuideUs(undefined);
                           return;
                         }
+                        if (selectToolActive) {
+                          beginMarquee(event);
+                          return;
+                        }
+                        seekFromLane(event);
+                      }}
+                      onPointerMove={(event) => {
+                        updateMarquee(event);
+                        if (marqueeRef.current !== null) return;
+                        if (!splitToolActive) return;
                         const rect = event.currentTarget.getBoundingClientRect();
-                        deliverFilesDrop(Array.from(event.dataTransfer.files), {
-                          surface: 'timeline',
-                          timeUs: timelineDropTimeAt(event.clientX, rect),
-                          trackId: track.id,
-                          newTrack: false,
+                        const localX = event.clientX - rect.left;
+                        const rawUs = pixelToTime(localX, {
+                          originUs: 0,
+                          pixelsPerSecond: viewport.pixelsPerSecond,
                         });
-                        return;
-                      }
-                      event.preventDefault();
-                      if (track.locked) return;
-                      setDragEffectOverClipId(null);
-
-                      // Effect drop
-                      const effectRaw = event.dataTransfer.getData('application/x-joy-effect');
-                      if (effectRaw) {
-                        try {
-                          const payload = JSON.parse(effectRaw) as {
-                            kind: string;
-                            effectId: string;
-                            source: string;
-                          };
+                        const snapped = frameStartUs(
+                          nearestFrameIndex(rawUs, composition.frameRate),
+                          composition.frameRate,
+                        );
+                        const source = composition.tracks.find((t) => t.id === track.id);
+                        if (source === undefined) return;
+                        const clip = source.clips.find((c) => {
+                          const end = c.startUs + c.durationUs;
+                          return snapped > c.startUs + frameUs && snapped < end - frameUs;
+                        });
+                        if (clip) {
+                          setSplitGuideUs(snapped);
+                        } else {
+                          setSplitGuideUs(undefined);
+                        }
+                      }}
+                      onPointerLeave={() => {
+                        if (splitToolActive) setSplitGuideUs(undefined);
+                      }}
+                      onPointerUp={(event) => endMarquee(event)}
+                      onPointerCancel={(event) => endMarquee(event, true)}
+                      onDragOver={(event) => {
+                        if (event.dataTransfer.types.includes('Files')) {
+                          event.preventDefault();
+                          event.stopPropagation();
+                          event.dataTransfer.dropEffect = track.locked ? 'none' : 'copy';
                           const rect = event.currentTarget.getBoundingClientRect();
-                          const dropUs = pixelToTime(event.clientX - rect.left, {
-                            originUs: 0,
-                            pixelsPerSecond: viewport.pixelsPerSecond,
+                          setFileDropIndicator({
+                            trackId: track.id,
+                            timeUs: timelineDropTimeAt(event.clientX, rect),
+                            newTrack: false,
                           });
-                          const source = composition.tracks.find((t) => t.id === track.id);
-                          if (source === undefined) return;
-                          const clip = source.clips.find((c) => {
-                            const end = c.startUs + c.durationUs;
-                            return dropUs >= c.startUs && dropUs <= end;
-                          });
-                          if (clip) {
-                            onEffectDrop?.(payload.effectId, clip.id, track.id);
-                          }
                           return;
-                        } catch {
-                          /* ignore malformed */
                         }
-                      }
+                        if (
+                          !event.dataTransfer.types.includes(JOY_MEDIA_ASSET_DND) &&
+                          !event.dataTransfer.types.includes('application/x-joy-effect') &&
+                          !event.dataTransfer.types.includes('application/x-joy-transition')
+                        )
+                          return;
+                        event.preventDefault();
+                        event.dataTransfer.dropEffect = track.locked ? 'none' : 'copy';
 
-                      // Transition drop
-                      const transitionRaw = event.dataTransfer.getData(
-                        'application/x-joy-transition',
-                      );
-                      if (transitionRaw) {
-                        try {
-                          const payload = JSON.parse(transitionRaw) as {
-                            kind: string;
-                            transitionId: string;
-                            source: string;
-                          };
-                          const rect = event.currentTarget.getBoundingClientRect();
-                          const dropUs = pixelToTime(event.clientX - rect.left, {
-                            originUs: 0,
-                            pixelsPerSecond: viewport.pixelsPerSecond,
-                          });
-                          const source = composition.tracks.find((t) => t.id === track.id);
-                          if (source === undefined) return;
-                          const sorted = [...source.clips].sort((a, b) => a.startUs - b.startUs);
-                          // Find the clip boundary nearest the drop point. Accept the drop
-                          // (a) within a small tolerance of the boundary for contiguous clips,
-                          // or (b) anywhere inside a real gap between two clips. The old code
-                          // required the drop time to land exactly on a gap, which made it
-                          // impossible to drop onto two contiguous clips (their shared
-                          // boundary is a single instant).
-                          const usPerPx =
-                            viewport.pixelsPerSecond > 0
-                              ? 1_000_000 / viewport.pixelsPerSecond
-                              : 1_000_000;
-                          const toleranceUs = 6 * usPerPx;
-                          for (let i = 0; i < sorted.length - 1; i++) {
-                            const left = sorted[i]!;
-                            const right = sorted[i + 1]!;
-                            const leftEnd = left.startUs + left.durationUs;
-                            if (right.startUs < leftEnd) continue; // overlap — not a clean boundary
-                            const inGap = dropUs >= leftEnd && dropUs <= right.startUs;
-                            const nearBoundary =
-                              Math.abs(dropUs - leftEnd) <= toleranceUs ||
-                              Math.abs(dropUs - right.startUs) <= toleranceUs;
-                            if (inGap || (right.startUs === leftEnd && nearBoundary)) {
-                              onTransitionDrop?.(payload.transitionId, left.id, right.id, track.id);
-                              return;
-                            }
-                          }
-                        } catch {
-                          /* ignore malformed */
-                        }
-                      }
-
-                      // Existing media asset drop
-                      const raw = event.dataTransfer.getData(JOY_MEDIA_ASSET_DND);
-                      if (!raw) return;
-                      try {
-                        const asset = JSON.parse(raw) as {
-                          assetId: string;
-                          kind: string;
-                          displayName?: string;
-                          descriptor?: { readonly durationUs?: number };
-                        };
                         const rect = event.currentTarget.getBoundingClientRect();
                         const dropUs = pixelToTime(event.clientX - rect.left, {
                           originUs: 0,
                           pixelsPerSecond: viewport.pixelsPerSecond,
                         });
-                        deliverHtmlDraggedAssetDrop(asset, (resolved) =>
-                          insertAssetOnTrackRef.current(track.id, resolved, dropUs),
+                        const hitClip = source.clips.find(
+                          (c: Clip) => dropUs >= c.startUs && dropUs <= c.startUs + c.durationUs,
                         );
-                      } catch {
-                        /* ignore malformed payload */
-                      }
-                    }}
-                  >
-                    {timelineGapsForClips(source.clips, frameUs).map((gap) => (
-                      <TimelineGapIndicator
-                        key={`${gap.startUs}-${gap.endUs}`}
-                        gap={gap}
-                        trackLabel={`${trackCode} ${trackName}`}
-                        viewport={{ ...viewport, originUs: 0 }}
-                      />
-                    ))}
-                    {fileDropIndicator?.trackId === track.id && (
-                      <span
-                        className="timeline-file-drop-indicator"
-                        style={{
-                          left: `${timeToPixel(fileDropIndicator.timeUs, { ...viewport, originUs: 0 })}px`,
-                        }}
-                        aria-hidden="true"
-                      />
-                    )}
-                    {index === 0 &&
-                      markers.map((marker) => {
-                        const selected = selectedMarkerId === marker.id;
+                        setDragEffectOverClipId(hitClip?.id ?? null);
+                      }}
+                      onDragLeave={(event) => {
+                        setDragEffectOverClipId(null);
+                        if (!event.currentTarget.contains(event.relatedTarget as Node)) {
+                          setFileDropIndicator((current) =>
+                            current?.trackId === track.id ? undefined : current,
+                          );
+                        }
+                      }}
+                      onDrop={(event) => {
+                        if (
+                          event.dataTransfer.types.includes('Files') ||
+                          event.dataTransfer.files.length > 0
+                        ) {
+                          event.preventDefault();
+                          event.stopPropagation();
+                          setFileDropIndicator(undefined);
+                          if (track.locked) {
+                            showToast?.(
+                              'This track is locked. Unlock it before dropping files.',
+                              'info',
+                            );
+                            return;
+                          }
+                          const rect = event.currentTarget.getBoundingClientRect();
+                          deliverFilesDrop(Array.from(event.dataTransfer.files), {
+                            surface: 'timeline',
+                            timeUs: timelineDropTimeAt(event.clientX, rect),
+                            trackId: track.id,
+                            newTrack: false,
+                          });
+                          return;
+                        }
+                        event.preventDefault();
+                        if (track.locked) return;
+                        setDragEffectOverClipId(null);
+
+                        // Effect drop
+                        const effectRaw = event.dataTransfer.getData('application/x-joy-effect');
+                        if (effectRaw) {
+                          try {
+                            const payload = JSON.parse(effectRaw) as {
+                              kind: string;
+                              effectId: string;
+                              source: string;
+                            };
+                            const rect = event.currentTarget.getBoundingClientRect();
+                            const dropUs = pixelToTime(event.clientX - rect.left, {
+                              originUs: 0,
+                              pixelsPerSecond: viewport.pixelsPerSecond,
+                            });
+                            const source = composition.tracks.find((t) => t.id === track.id);
+                            if (source === undefined) return;
+                            const clip = source.clips.find((c) => {
+                              const end = c.startUs + c.durationUs;
+                              return dropUs >= c.startUs && dropUs <= end;
+                            });
+                            if (clip) {
+                              onEffectDrop?.(payload.effectId, clip.id, track.id);
+                            }
+                            return;
+                          } catch {
+                            /* ignore malformed */
+                          }
+                        }
+
+                        // Transition drop
+                        const transitionRaw = event.dataTransfer.getData(
+                          'application/x-joy-transition',
+                        );
+                        if (transitionRaw) {
+                          try {
+                            const payload = JSON.parse(transitionRaw) as {
+                              kind: string;
+                              transitionId: string;
+                              source: string;
+                            };
+                            const rect = event.currentTarget.getBoundingClientRect();
+                            const dropUs = pixelToTime(event.clientX - rect.left, {
+                              originUs: 0,
+                              pixelsPerSecond: viewport.pixelsPerSecond,
+                            });
+                            const source = composition.tracks.find((t) => t.id === track.id);
+                            if (source === undefined) return;
+                            const sorted = [...source.clips].sort((a, b) => a.startUs - b.startUs);
+                            // Find the clip boundary nearest the drop point. Accept the drop
+                            // (a) within a small tolerance of the boundary for contiguous clips,
+                            // or (b) anywhere inside a real gap between two clips. The old code
+                            // required the drop time to land exactly on a gap, which made it
+                            // impossible to drop onto two contiguous clips (their shared
+                            // boundary is a single instant).
+                            const usPerPx =
+                              viewport.pixelsPerSecond > 0
+                                ? 1_000_000 / viewport.pixelsPerSecond
+                                : 1_000_000;
+                            const toleranceUs = 6 * usPerPx;
+                            for (let i = 0; i < sorted.length - 1; i++) {
+                              const left = sorted[i]!;
+                              const right = sorted[i + 1]!;
+                              const leftEnd = left.startUs + left.durationUs;
+                              if (right.startUs < leftEnd) continue; // overlap — not a clean boundary
+                              const inGap = dropUs >= leftEnd && dropUs <= right.startUs;
+                              const nearBoundary =
+                                Math.abs(dropUs - leftEnd) <= toleranceUs ||
+                                Math.abs(dropUs - right.startUs) <= toleranceUs;
+                              if (inGap || (right.startUs === leftEnd && nearBoundary)) {
+                                onTransitionDrop?.(
+                                  payload.transitionId,
+                                  left.id,
+                                  right.id,
+                                  track.id,
+                                );
+                                return;
+                              }
+                            }
+                          } catch {
+                            /* ignore malformed */
+                          }
+                        }
+
+                        // Existing media asset drop
+                        const raw = event.dataTransfer.getData(JOY_MEDIA_ASSET_DND);
+                        if (!raw) return;
+                        try {
+                          const asset = JSON.parse(raw) as {
+                            assetId: string;
+                            kind: string;
+                            displayName?: string;
+                            descriptor?: { readonly durationUs?: number };
+                          };
+                          const rect = event.currentTarget.getBoundingClientRect();
+                          const dropUs = pixelToTime(event.clientX - rect.left, {
+                            originUs: 0,
+                            pixelsPerSecond: viewport.pixelsPerSecond,
+                          });
+                          deliverHtmlDraggedAssetDrop(asset, (resolved) =>
+                            insertAssetOnTrackRef.current(track.id, resolved, dropUs),
+                          );
+                        } catch {
+                          /* ignore malformed payload */
+                        }
+                      }}
+                    >
+                      {timelineGapsForClips(source.clips, frameUs).map((gap) => {
+                        const gapKey = gapSelectionKey(track.id, gap);
                         return (
-                          <div
-                            key={marker.id}
-                            className={selected ? 'timeline-marker is-selected' : 'timeline-marker'}
-                            style={{
-                              left: `${timeToPixel(marker.timeUs, { ...viewport, originUs: 0 })}px`,
+                          <TimelineGapIndicator
+                            key={gapKey}
+                            trackId={track.id}
+                            gap={gap}
+                            trackLabel={`${trackCode} ${trackName}`}
+                            viewport={{ ...viewport, originUs: 0 }}
+                            selected={selectedGapKey === gapKey}
+                            locked={track.locked === true}
+                            onSelect={(nextKey) => {
+                              if (nextKey !== undefined) onClearSelection();
+                              setSelectedGapKey(nextKey);
                             }}
-                          >
-                            <button
-                              type="button"
-                              className="timeline-marker-hit"
-                              aria-pressed={selected}
-                              title={`${marker.label} — Delete to remove`}
-                              aria-label={`${marker.label}. Delete to remove.`}
-                              onClick={() => {
-                                onClearSelection();
-                                selectMarker(marker.id);
-                                onSeek(marker.timeUs);
-                              }}
-                              onContextMenu={(event) => {
-                                event.preventDefault();
-                                removeMarker(marker.id);
-                              }}
-                            >
-                              <TimelineMarkerIcon />
-                            </button>
-                            <button
-                              type="button"
-                              className="timeline-marker-remove"
-                              aria-label={`Remove ${marker.label}`}
-                              title="Remove marker"
-                              onClick={(event) => {
-                                event.preventDefault();
-                                event.stopPropagation();
-                                removeMarker(marker.id);
-                              }}
-                            >
-                              <CloseIcon />
-                            </button>
-                          </div>
+                            onRippleDeleteGap={dispatchRippleDeleteGap}
+                          />
                         );
                       })}
-                    {movePreview?.landings
-                      .filter((landing) => landing.targetTrackId === track.id)
-                      .map((landing) => (
-                        <div
-                          key={`ghost-${landing.clipId}`}
-                          className={`timeline-move-ghost${movePreview.refusal === undefined ? '' : ' is-refused'}`}
-                          data-move-ghost={landing.clipId}
-                          data-start-us={landing.startUs}
-                          role="presentation"
+                      {fileDropIndicator?.trackId === track.id && (
+                        <span
+                          className="timeline-file-drop-indicator"
                           style={{
-                            left: `${timeToPixel(landing.startUs, { ...viewport, originUs: 0 })}px`,
-                            width: `${Math.max(6, (landing.durationUs * viewport.pixelsPerSecond) / 1_000_000 - 1)}px`,
+                            left: `${timeToPixel(fileDropIndicator.timeUs, { ...viewport, originUs: 0 })}px`,
                           }}
+                          aria-hidden="true"
+                        />
+                      )}
+                      {index === 0 &&
+                        markers.map((marker) => {
+                          const selected = selectedMarkerId === marker.id;
+                          return (
+                            <div
+                              key={marker.id}
+                              className={
+                                selected ? 'timeline-marker is-selected' : 'timeline-marker'
+                              }
+                              style={{
+                                left: `${timeToPixel(marker.timeUs, { ...viewport, originUs: 0 })}px`,
+                              }}
+                            >
+                              <button
+                                type="button"
+                                className="timeline-marker-hit"
+                                aria-pressed={selected}
+                                title={`${marker.label} — Delete to remove`}
+                                aria-label={`${marker.label}. Delete to remove.`}
+                                onClick={() => {
+                                  onClearSelection();
+                                  selectMarker(marker.id);
+                                  onSeek(marker.timeUs);
+                                }}
+                                onContextMenu={(event) => {
+                                  event.preventDefault();
+                                  removeMarker(marker.id);
+                                }}
+                              >
+                                <TimelineMarkerIcon />
+                              </button>
+                              <button
+                                type="button"
+                                className="timeline-marker-remove"
+                                aria-label={`Remove ${marker.label}`}
+                                title="Remove marker"
+                                onClick={(event) => {
+                                  event.preventDefault();
+                                  event.stopPropagation();
+                                  removeMarker(marker.id);
+                                }}
+                              >
+                                <CloseIcon />
+                              </button>
+                            </div>
+                          );
+                        })}
+                      {movePreview?.landings
+                        .filter((landing) => landing.targetTrackId === track.id)
+                        .map((landing) => (
+                          <div
+                            key={`ghost-${landing.clipId}`}
+                            className={`timeline-move-ghost${movePreview.refusal === undefined ? '' : ' is-refused'}`}
+                            data-move-ghost={landing.clipId}
+                            data-start-us={landing.startUs}
+                            role="presentation"
+                            style={{
+                              left: `${timeToPixel(landing.startUs, { ...viewport, originUs: 0 })}px`,
+                              width: `${Math.max(6, (landing.durationUs * viewport.pixelsPerSecond) / 1_000_000 - 1)}px`,
+                            }}
+                          />
+                        ))}
+                      {track.id === linkedAudioInputs.a1TrackId && (
+                        <TimelineLinkedAudioStrips
+                          cacheScope={mediaCacheScope}
+                          inputs={linkedAudioInputs}
+                          viewport={viewport}
+                          muted={track.muted === true}
+                          isClipMuted={(clipId) =>
+                            Boolean(panelContext?.audioState?.clips[clipId]?.mute)
+                          }
+                          loadAssetBlob={panelContext?.loadProjectAssetBlob}
+                          getProjectWaveformWitness={
+                            mediaCacheScope === panelContext?.session?.timelineMediaCacheScope
+                              ? panelContext?.getProjectWaveformWitness
+                              : undefined
+                          }
+                          visibleRangeUs={linkedAudioVisibleRange}
+                        />
+                      )}
+                      {source.clips.map((clip) => (
+                        <TimelineClip
+                          key={clip.id}
+                          cacheScope={mediaCacheScope}
+                          clip={clip}
+                          projectWaveform={
+                            clip.kind === 'video' &&
+                            mediaCacheScope === panelContext?.session?.timelineMediaCacheScope
+                              ? panelContext?.getProjectWaveformWitness?.(clip.assetId)
+                              : undefined
+                          }
+                          elementKind={timelinePresentationKindForClip(
+                            clip,
+                            elementKinds,
+                            visualProject,
+                            presentationBindings?.[clip.id],
+                          )}
+                          readTrimKey={readTrimKey}
+                          trimAsset={trimAssetFor(track.id, clip)}
+                          childDurationUs={
+                            clip.kind === 'composition'
+                              ? project.compositions[clip.compositionId]?.durationUs
+                              : undefined
+                          }
+                          resolveTrim={resolveTrackTrim(track.id)}
+                          resolveCompoundTrim={(mode, targetClip, edge, requestedUs) =>
+                            resolveCompoundPreviewEdge({
+                              mode,
+                              project,
+                              compositionId: composition.id,
+                              trackId: track.id,
+                              clip: targetClip,
+                              edge,
+                              requestedUs,
+                              snapping,
+                              assets: visualProject?.assets,
+                              visual: visualProject,
+                              offlineAssets: missingAssetIds,
+                            })
+                          }
+                          rateStretch={rateStretchFor(track.id, clip.id)}
+                          {...(clipEffectFlags[clip.id] === undefined
+                            ? {}
+                            : { effectFlags: clipEffectFlags[clip.id] })}
+                          {...(panelContext?.loadProjectAssetBlob === undefined
+                            ? {}
+                            : { loadAssetBlob: panelContext.loadProjectAssetBlob })}
+                          {...(clip.kind !== 'composition' &&
+                          assetDisplayNames?.[clip.assetId] !== undefined
+                            ? { displayName: assetDisplayNames[clip.assetId] }
+                            : {})}
+                          {...(clip.kind !== 'composition' &&
+                          missingAssetIds !== undefined &&
+                          isClipMissing(clip, missingAssetIds)
+                            ? {
+                                missingName: assetDisplayNames?.[clip.assetId] ?? 'this file',
+                                ...(onRelinkMissing === undefined ||
+                                liveConfirmedMissingAssetIds === undefined ||
+                                !isClipMissing(clip, liveConfirmedMissingAssetIds)
+                                  ? {}
+                                  : { onRelinkMissing: () => onRelinkMissing(clip.assetId) }),
+                              }
+                            : {})}
+                          selected={selectedIds.includes(clip.id)}
+                          isDragOver={dragEffectOverClipId === clip.id}
+                          maxStartUs={timelineDurationUs - clip.durationUs}
+                          viewport={{ ...viewport, originUs: 0 }}
+                          locked={track.locked}
+                          laneIndex={index}
+                          splitToolActive={splitToolActive}
+                          frameUs={frameUs}
+                          frameRate={composition.frameRate}
+                          editTool={editTool}
+                          snapping={snapping}
+                          snapAnchors={snapAnchors}
+                          onSelect={selectClip}
+                          onMove={track.locked ? () => false : moveClip(track.id)}
+                          onTrim={track.locked ? () => false : trimClip(track.id)}
+                          onFrameTrim={track.locked ? () => false : trimClipFrame(track.id)}
+                          onEditGesture={track.locked ? () => false : editClip(track.id)}
+                          onContextMenu={(clipId, x, y) => {
+                            const target = source.clips.find((c) => c.id === clipId);
+                            if (target === undefined) return;
+                            openClipMenu(track.id, target, x, y);
+                          }}
+                          onOpenComposition={openCompoundComposition}
+                          onSplitHover={(atUs) => {
+                            if (splitToolActive) setSplitGuideUs(atUs);
+                          }}
+                          onSplitAt={(atUs) => {
+                            if (splitToolActive) {
+                              dispatchSplitAt(track.id, clip.id, atUs);
+                            }
+                          }}
+                          snapClipStartUs={snapClipStartUs}
+                          onDragMove={scrollTimelineNearPointer}
+                          onMovePreview={(clipId, startUs, targetId) =>
+                            previewMove(track.id, clipId, startUs, targetId)
+                          }
+                          onRestoreSelection={() => {
+                            if (onSelectClips !== undefined) {
+                              onSelectClips(selectedIds);
+                            } else {
+                              onClearSelection();
+                              for (const selectedId of selectedIds) onToggleSelection(selectedId);
+                            }
+                          }}
+                          {...(() => {
+                            const clipAudio = panelContext?.audioState?.clips[clip.id];
+                            const gainLinear = clipAudio?.gain ?? 1;
+                            const clipGainDb =
+                              gainLinear > 0
+                                ? Math.max(-60, Math.min(12, 20 * Math.log10(gainLinear)))
+                                : -60;
+                            return {
+                              clipGainDb,
+                              clipFadeInUs: clipAudio?.fadeInUs ?? 0,
+                              clipFadeOutUs: clipAudio?.fadeOutUs ?? 0,
+                              clipMuted: track.muted === true || clipAudio?.mute === true,
+                              onClipAudioOverlayCommit:
+                                panelContext?.setAudioState === undefined
+                                  ? undefined
+                                  : (edit: ClipAudioOverlayCommit) => {
+                                      const currentAudio =
+                                        panelContext.audioState ??
+                                        audioStateFromProject(visualProject ?? {});
+                                      const prev = currentAudio.clips[edit.clipId] ?? {
+                                        gain: 1,
+                                        pan: 0,
+                                        mute: false,
+                                        solo: false,
+                                      };
+                                      const nextClip =
+                                        edit.kind === 'gain'
+                                          ? {
+                                              ...prev,
+                                              gain:
+                                                edit.value <= -60
+                                                  ? 0
+                                                  : Math.pow(10, edit.value / 20),
+                                            }
+                                          : edit.kind === 'fadeIn'
+                                            ? {
+                                                ...prev,
+                                                fadeInUs: Math.max(0, Math.round(edit.value)),
+                                              }
+                                            : {
+                                                ...prev,
+                                                fadeOutUs: Math.max(0, Math.round(edit.value)),
+                                              };
+                                      panelContext.setAudioState({
+                                        ...currentAudio,
+                                        clips: {
+                                          ...currentAudio.clips,
+                                          [edit.clipId]: nextClip,
+                                        },
+                                      });
+                                    },
+                            };
+                          })()}
                         />
                       ))}
-                    {track.id === linkedAudioInputs.a1TrackId && (
-                      <TimelineLinkedAudioStrips
-                        cacheScope={mediaCacheScope}
-                        inputs={linkedAudioInputs}
-                        viewport={viewport}
-                        loadAssetBlob={panelContext?.loadProjectAssetBlob}
-                        visibleRangeUs={linkedAudioVisibleRange}
-                      />
-                    )}
-                    {source.clips.map((clip) => (
-                      <TimelineClip
-                        key={clip.id}
-                        cacheScope={mediaCacheScope}
-                        clip={clip}
-                        elementKind={timelineElementKindForClip(clip, elementKinds)}
-                        {...(clipEffectFlags[clip.id] === undefined
-                          ? {}
-                          : { effectFlags: clipEffectFlags[clip.id] })}
-                        {...(panelContext?.loadProjectAssetBlob === undefined
-                          ? {}
-                          : { loadAssetBlob: panelContext.loadProjectAssetBlob })}
-                        {...(clip.kind !== 'composition' &&
-                        assetDisplayNames?.[clip.assetId] !== undefined
-                          ? { displayName: assetDisplayNames[clip.assetId] }
-                          : {})}
-                        {...(clip.kind !== 'composition' &&
-                        missingAssetIds !== undefined &&
-                        isClipMissing(clip, missingAssetIds)
-                          ? {
-                              missingName: assetDisplayNames?.[clip.assetId] ?? 'this file',
-                              ...(onRelinkMissing === undefined ||
-                              liveConfirmedMissingAssetIds === undefined ||
-                              !isClipMissing(clip, liveConfirmedMissingAssetIds)
-                                ? {}
-                                : { onRelinkMissing: () => onRelinkMissing(clip.assetId) }),
-                            }
-                          : {})}
-                        selected={selectedIds.includes(clip.id)}
-                        isDragOver={dragEffectOverClipId === clip.id}
-                        maxStartUs={timelineDurationUs - clip.durationUs}
-                        viewport={{ ...viewport, originUs: 0 }}
-                        locked={track.locked}
-                        laneIndex={index}
-                        splitToolActive={splitToolActive}
-                        frameUs={frameUs}
-                        frameRate={composition.frameRate}
-                        editTool={editTool}
-                        snapping={snapping}
-                        snapAnchors={snapAnchors}
-                        onSelect={selectClip}
-                        onMove={track.locked ? () => false : moveClip(track.id)}
-                        onTrim={track.locked ? () => false : trimClip(track.id)}
-                        onFrameTrim={track.locked ? () => false : trimClipFrame(track.id)}
-                        onEditGesture={track.locked ? () => false : editClip(track.id)}
-                        onContextMenu={(clipId, x, y) => {
-                          const target = source.clips.find((c) => c.id === clipId);
-                          if (target === undefined) return;
-                          openClipMenu(track.id, target, x, y);
-                        }}
-                        onOpenComposition={openCompoundComposition}
-                        onSplitHover={(atUs) => {
-                          if (splitToolActive) setSplitGuideUs(atUs);
-                        }}
-                        onSplitAt={(atUs) => {
-                          if (splitToolActive) {
-                            dispatchSplitAt(track.id, clip.id, atUs);
-                          }
-                        }}
-                        snapClipStartUs={snapClipStartUs}
-                        onDragMove={scrollTimelineNearPointer}
-                        onMovePreview={(clipId, startUs, targetId) =>
-                          previewMove(track.id, clipId, startUs, targetId)
-                        }
-                        onRestoreSelection={() => {
-                          if (onSelectClips !== undefined) {
-                            onSelectClips(selectedIds);
-                          } else {
-                            onClearSelection();
-                            for (const selectedId of selectedIds) onToggleSelection(selectedId);
-                          }
-                        }}
-                      />
-                    ))}
-                    {source.clips
-                      .slice()
-                      .sort((left, right) => left.startUs - right.startUs)
-                      .map((right, index, ordered) => {
-                        if (index === 0) return null;
-                        const left = ordered[index - 1];
-                        if (
-                          left === undefined ||
-                          left.startUs + left.durationUs !== right.startUs ||
-                          transitions.some(
-                            (transition) =>
-                              transition.trackId === source.id &&
-                              transition.leftClipId === left.id &&
-                              transition.rightClipId === right.id,
+                      {source.clips
+                        .slice()
+                        .sort((left, right) => left.startUs - right.startUs)
+                        .map((right, index, ordered) => {
+                          if (index === 0) return null;
+                          const left = ordered[index - 1];
+                          if (
+                            left === undefined ||
+                            left.startUs + left.durationUs !== right.startUs ||
+                            transitions.some(
+                              (transition) =>
+                                transition.trackId === source.id &&
+                                transition.leftClipId === left.id &&
+                                transition.rightClipId === right.id,
+                            )
                           )
+                            return null;
+                          return (
+                            <TimelineTransitionJunction
+                              key={`cut-${left.id}-${right.id}`}
+                              trackId={source.id}
+                              leftClipId={left.id}
+                              rightClipId={right.id}
+                              boundaryUs={right.startUs}
+                              viewport={{ ...viewport, originUs: 0 }}
+                              onSeek={onSeek}
+                            />
+                          );
+                        })}
+                      {transitions
+                        .filter(
+                          (transition) =>
+                            transition.trackId === source.id &&
+                            source.clips.some((clip) => clip.id === transition.leftClipId) &&
+                            source.clips.some((clip) => clip.id === transition.rightClipId),
                         )
-                          return null;
-                        return (
-                          <TimelineTransitionJunction
-                            key={`cut-${left.id}-${right.id}`}
-                            trackId={source.id}
-                            leftClipId={left.id}
-                            rightClipId={right.id}
-                            boundaryUs={right.startUs}
-                            viewport={{ ...viewport, originUs: 0 }}
-                            onSeek={onSeek}
-                          />
-                        );
-                      })}
-                    {transitions
-                      .filter(
-                        (transition) =>
-                          transition.trackId === source.id &&
-                          source.clips.some((clip) => clip.id === transition.leftClipId) &&
-                          source.clips.some((clip) => clip.id === transition.rightClipId),
-                      )
-                      .map((transition) => {
-                        const right = source.clips.find(
-                          (clip) => clip.id === transition.rightClipId,
-                        );
-                        if (right === undefined) return null;
-                        return (
-                          <TimelineTransitionJunction
-                            key={transition.id}
-                            transition={transition}
-                            trackId={transition.trackId}
-                            leftClipId={transition.leftClipId}
-                            rightClipId={transition.rightClipId}
-                            boundaryUs={right.startUs}
-                            viewport={{ ...viewport, originUs: 0 }}
-                            onSeek={onSeek}
-                          />
-                        );
-                      })}
-                  </span>
-                </div>
-              );
-            })}
+                        .map((transition) => {
+                          const right = source.clips.find(
+                            (clip) => clip.id === transition.rightClipId,
+                          );
+                          if (right === undefined) return null;
+                          return (
+                            <TimelineTransitionJunction
+                              key={transition.id}
+                              transition={transition}
+                              trackId={transition.trackId}
+                              leftClipId={transition.leftClipId}
+                              rightClipId={transition.rightClipId}
+                              boundaryUs={right.startUs}
+                              viewport={{ ...viewport, originUs: 0 }}
+                              onSeek={onSeek}
+                            />
+                          );
+                        })}
+                    </span>
+                  </div>
+                );
+              })}
 
-            {audioRunwayNeeded && (
-              <TimelineRunway
-                family="audio"
-                laneWidthPx={laneWidthPx}
-                onDrop={handleRunwayDrop}
-                onFilesDrop={handleRunwayFilesDrop}
-                onActivate={handleAddFromLibrary}
-              />
-            )}
-
-            <div className="timeline-add-track-row" role="group" aria-label="Add an empty track">
-              <button
-                type="button"
-                className="icon-button timeline-add-track-button"
-                aria-label="Add track"
-                data-guide="Add empty visual track"
-                title="Add an empty track for pictures, overlays and clips: drag assets into it"
-                onClick={() => addTrack('visual')}
-              >
-                <TrackAddIcon />
-              </button>
-              <button
-                type="button"
-                className="icon-button timeline-add-track-button"
-                aria-label="Add audio track"
-                data-guide="Add empty audio track"
-                title="Add an empty audio track: drag sounds into it"
-                onClick={() => addTrack('audio')}
-              >
-                <AudioTrackAddIcon />
-              </button>
-            </div>
-
-            {fileDropIndicator?.newTrack && (
-              <div
-                className="timeline-file-new-track-drop"
-                onDragOver={(event) => {
-                  if (!event.dataTransfer.types.includes('Files')) return;
-                  event.preventDefault();
-                  event.stopPropagation();
-                  event.dataTransfer.dropEffect = 'copy';
-                  const axis = event.currentTarget
-                    .closest('.timeline-tracks-inner')
-                    ?.querySelector('.timeline-tracks-grid');
-                  const rect =
-                    axis?.getBoundingClientRect() ?? event.currentTarget.getBoundingClientRect();
-                  setFileDropIndicator({
-                    timeUs: timelineDropTimeAt(event.clientX, rect),
-                    newTrack: true,
-                  });
-                }}
-                onDrop={(event) => {
-                  if (
-                    !event.dataTransfer.types.includes('Files') &&
-                    event.dataTransfer.files.length === 0
-                  )
-                    return;
-                  event.preventDefault();
-                  event.stopPropagation();
-                  const axis = event.currentTarget
-                    .closest('.timeline-tracks-inner')
-                    ?.querySelector('.timeline-tracks-grid');
-                  const rect =
-                    axis?.getBoundingClientRect() ?? event.currentTarget.getBoundingClientRect();
-                  const timeUs = timelineDropTimeAt(event.clientX, rect);
-                  setFileDropIndicator(undefined);
-                  deliverFilesDrop(Array.from(event.dataTransfer.files), {
-                    surface: 'timeline',
-                    timeUs,
-                    newTrack: true,
-                  });
-                }}
-              >
-                Drop files to create a new track
-                <span
-                  className="timeline-file-drop-indicator"
-                  style={{
-                    left: `${timeToPixel(fileDropIndicator.timeUs, { ...viewport, originUs: 0 })}px`,
-                  }}
-                  aria-hidden="true"
-                />
-              </div>
-            )}
-
-            {selectedObject !== undefined && onPropertyDispatch !== undefined && (
-              <TimelinePropertyLanes
-                object={selectedObject}
-                playheadUs={playheadUs}
-                frameUs={frameUs}
-                pixelsPerSecond={viewport.pixelsPerSecond}
-                laneWidthPx={laneWidthPx}
-                scrollLeft={tracksScrollLeft}
-                viewportWidthPx={Math.max(1, tracksViewportWidthPx)}
-                showAnimatedOnly={showAnimatedProperties}
-                onShowAnimatedOnlyChange={setShowAnimatedProperties}
-                onSeek={onSeek}
-                onDispatch={onPropertyDispatch}
-              />
-            )}
-
-            {dataLanesOpen &&
-              dataLanes !== undefined &&
-              artifacts !== undefined &&
-              onDispatchArtifacts !== undefined && (
-                <DataLaneDrawer
-                  lanes={dataLanes}
-                  artifacts={artifacts}
+              {audioRunwayNeeded && (
+                <TimelineRunway
+                  family="audio"
                   laneWidthPx={laneWidthPx}
-                  playheadUs={playheadUs}
-                  timeToPixel={(timeUs) => timeToPixel(timeUs, { ...viewport, originUs: 0 })}
-                  onDispatchArtifacts={onDispatchArtifacts}
-                  onSeek={onSeek}
+                  onDrop={handleRunwayDrop}
+                  onFilesDrop={handleRunwayFilesDrop}
+                  onActivate={handleAddFromLibrary}
                 />
               )}
+
+              <div className="timeline-add-track-row" role="group" aria-label="Add an empty track">
+                <button
+                  type="button"
+                  className="icon-button timeline-add-track-button timeline-add-track-compact"
+                  aria-label="Add track"
+                  data-guide="Add empty visual track"
+                  title="Add an empty track for pictures, overlays and clips: drag assets into it"
+                  onClick={() => addTrack('visual')}
+                >
+                  <TrackAddIcon />
+                </button>
+                <button
+                  type="button"
+                  className="icon-button timeline-add-track-button timeline-add-track-compact"
+                  aria-label="Add audio track"
+                  data-guide="Add empty audio track"
+                  title="Add an empty audio track: drag sounds into it"
+                  onClick={() => addTrack('audio')}
+                >
+                  <AudioTrackAddIcon />
+                </button>
+              </div>
+
+              {fileDropIndicator?.newTrack && (
+                <div
+                  className="timeline-file-new-track-drop"
+                  onDragOver={(event) => {
+                    if (!event.dataTransfer.types.includes('Files')) return;
+                    event.preventDefault();
+                    event.stopPropagation();
+                    event.dataTransfer.dropEffect = 'copy';
+                    const axis = event.currentTarget
+                      .closest('.timeline-tracks-inner')
+                      ?.querySelector('.timeline-tracks-grid');
+                    const rect =
+                      axis?.getBoundingClientRect() ?? event.currentTarget.getBoundingClientRect();
+                    setFileDropIndicator({
+                      timeUs: timelineDropTimeAt(event.clientX, rect),
+                      newTrack: true,
+                    });
+                  }}
+                  onDrop={(event) => {
+                    if (
+                      !event.dataTransfer.types.includes('Files') &&
+                      event.dataTransfer.files.length === 0
+                    )
+                      return;
+                    event.preventDefault();
+                    event.stopPropagation();
+                    const axis = event.currentTarget
+                      .closest('.timeline-tracks-inner')
+                      ?.querySelector('.timeline-tracks-grid');
+                    const rect =
+                      axis?.getBoundingClientRect() ?? event.currentTarget.getBoundingClientRect();
+                    const timeUs = timelineDropTimeAt(event.clientX, rect);
+                    setFileDropIndicator(undefined);
+                    deliverFilesDrop(Array.from(event.dataTransfer.files), {
+                      surface: 'timeline',
+                      timeUs,
+                      newTrack: true,
+                    });
+                  }}
+                >
+                  Drop files to create a new track
+                  <span
+                    className="timeline-file-drop-indicator"
+                    style={{
+                      left: `${timeToPixel(fileDropIndicator.timeUs, { ...viewport, originUs: 0 })}px`,
+                    }}
+                    aria-hidden="true"
+                  />
+                </div>
+              )}
+
+              {selectedObject !== undefined && onPropertyDispatch !== undefined && (
+                <TimelinePropertyLanes
+                  object={selectedObject}
+                  project={visualProject}
+                  playheadUs={playheadUs}
+                  frameUs={frameUs}
+                  frameRate={composition.frameRate}
+                  pixelsPerSecond={viewport.pixelsPerSecond}
+                  laneWidthPx={laneWidthPx}
+                  scrollLeft={tracksScrollLeft}
+                  viewportWidthPx={Math.max(1, tracksViewportWidthPx)}
+                  showAnimatedOnly={showAnimatedProperties}
+                  onShowAnimatedOnlyChange={setShowAnimatedProperties}
+                  onSeek={onSeek}
+                  onDispatch={onPropertyDispatch}
+                />
+              )}
+
+              {dataLanesOpen &&
+                dataLanes !== undefined &&
+                artifacts !== undefined &&
+                onDispatchArtifacts !== undefined && (
+                  <DataLaneDrawer
+                    lanes={dataLanes}
+                    artifacts={artifacts}
+                    laneWidthPx={laneWidthPx}
+                    playheadUs={playheadUs}
+                    timeToPixel={(timeUs) => timeToPixel(timeUs, { ...viewport, originUs: 0 })}
+                    onDispatchArtifacts={onDispatchArtifacts}
+                    onSeek={onSeek}
+                  />
+                )}
+            </div>
           </div>
+          <TimelineTrackGutterHandle
+            widthPx={trackGutterWidthPx}
+            maxPx={trackGutterMaxPx}
+            onResize={resizeTrackGutter}
+          />
         </div>
-        <TimelineTrackGutterHandle
-          widthPx={trackGutterWidthPx}
-          maxPx={trackGutterMaxPx}
-          onResize={resizeTrackGutter}
+        <TimelineMasterMeter
+          readSnapshot={() =>
+            panelContext?.readMasterMeterSnapshot?.() ??
+            measureStereoBlock(new Float32Array(0), new Float32Array(0))
+          }
+          active={panelContext?.state?.playing ?? false}
+          mixerOpen={mixerOpen}
+          meterHandleRef={meterHandleRef}
+          onResetOverload={() => {
+            panelContext?.resetMasterMeterOverload?.();
+            meterHandleRef.current?.clearLatchVisuals();
+          }}
+          onToggleMixer={(anchor) => {
+            mixerAnchorRef.current = anchor;
+            setMixerOpen((open) => !open);
+          }}
         />
       </div>
+
+      {mixerOpen && (
+        <TimelineAudioMixerPopover
+          open={mixerOpen}
+          projectId={project.id}
+          audioState={panelContext?.audioState ?? audioStateFromProject(visualProject ?? {})}
+          tracks={(() => {
+            let videoRank = 0;
+            let audioRank = 0;
+            const activeAudio =
+              panelContext?.audioState ?? audioStateFromProject(visualProject ?? {});
+            return composition.tracks.map<MixerTrackDescriptor>((track) => {
+              const flags = trackFlags.find((item) => item.id === track.id);
+              const family = timelineTrackFamily(track, elementKinds);
+              const badge = family === 'audio' ? `A${++audioRank}` : `V${++videoRank}`;
+              const audioBus = activeAudio.buses.find((bus) => bus.track?.trackId === track.id);
+              return {
+                trackId: track.id,
+                badge,
+                name: track.name ?? badge,
+                kind: family === 'audio' ? 'audio' : 'embedded-video',
+                muted: flags?.muted ?? track.muted === true,
+                solo: flags?.solo ?? track.solo === true,
+                gain: audioBus?.gain ?? 1,
+                pan: audioBus?.pan ?? 0,
+              };
+            });
+          })()}
+          anchorEl={mixerAnchorRef.current}
+          onAudioStateChange={(next) => {
+            panelContext?.setAudioState(next);
+          }}
+          onTrackPatch={(trackId, patch) => {
+            if (patch.muted !== undefined || patch.solo !== undefined) {
+              const exists = trackFlags.some((item) => item.id === trackId);
+              const nextTrackFlags = exists
+                ? trackFlags.map((item) =>
+                    item.id === trackId
+                      ? {
+                          ...item,
+                          ...(patch.muted === undefined ? {} : { muted: patch.muted }),
+                          ...(patch.solo === undefined ? {} : { solo: patch.solo }),
+                        }
+                      : item,
+                  )
+                : [
+                    ...trackFlags,
+                    {
+                      id: trackId,
+                      muted: patch.muted === true,
+                      solo: patch.solo === true,
+                      locked: false,
+                      visible: true,
+                      heightPx: 56,
+                    },
+                  ];
+              setTrackFlags(nextTrackFlags);
+            }
+            if (patch.gain !== undefined || patch.pan !== undefined) {
+              const currentAudio =
+                panelContext?.audioState ?? audioStateFromProject(visualProject ?? {});
+              const hasBus = currentAudio.buses.some((bus) => bus.track?.trackId === trackId);
+              const nextBuses = hasBus
+                ? currentAudio.buses.map((bus) =>
+                    bus.track?.trackId === trackId
+                      ? {
+                          ...bus,
+                          ...(patch.gain === undefined ? {} : { gain: patch.gain }),
+                          ...(patch.pan === undefined ? {} : { pan: patch.pan }),
+                        }
+                      : bus,
+                  )
+                : [
+                    ...currentAudio.buses,
+                    {
+                      id: `track-${trackId}`,
+                      name: trackId,
+                      gain: patch.gain ?? 1,
+                      pan: patch.pan ?? 0,
+                      mute: false,
+                      solo: false,
+                      inputs: [],
+                      track: { compositionId: composition.id, trackId },
+                    },
+                  ];
+              panelContext?.setAudioState({ ...currentAudio, buses: nextBuses });
+            }
+          }}
+          onClose={() => setMixerOpen(false)}
+        />
+      )}
+
+      {curvesDrawerOpen && (
+        <TimelineCurvesDrawer
+          open={curvesDrawerOpen}
+          mode={curvesDrawerMode}
+          onModeChange={setCurvesDrawerMode}
+          onClose={() => setCurvesDrawerOpen(false)}
+          object={selectedObject}
+          project={visualProject}
+          selectedChannel={curvesChannel}
+          onSelectedChannelChange={setCurvesChannel}
+          durationUs={timelineDurationUs}
+          playheadUs={playheadUs}
+          frameUs={frameUs}
+          frameRate={composition.frameRate}
+          pixelsPerSecond={viewport.pixelsPerSecond}
+          laneWidthPx={laneWidthPx}
+          scrollLeft={tracksScrollLeft}
+          viewportWidthPx={Math.max(1, tracksViewportWidthPx)}
+          showAnimatedOnly={showAnimatedProperties}
+          onShowAnimatedOnlyChange={setShowAnimatedProperties}
+          onSeek={onSeek}
+          onDispatch={onPropertyDispatch ?? (() => undefined)}
+        />
+      )}
+
+      {ccDrawerOpen && (
+        <TimelineCaptionsDrawer
+          open={ccDrawerOpen}
+          onClose={() => setCcDrawerOpen(false)}
+          document={Object.values(visualProject?.captionDocuments ?? {})[0]}
+          playheadUs={playheadUs}
+          language={ccLanguage}
+          onLanguageChange={setCcLanguage}
+          asrModel={ccModel}
+          onAsrModelChange={setCcModel}
+          onSelectSegment={(_, seekTimeUs) => onSeek(seekTimeUs)}
+          onAddCue={(atUs) => {
+            if (visualProject === undefined || panelContext === undefined) return;
+            const existingDocs = visualProject.captionDocuments ?? {};
+            const existingDoc = Object.values(existingDocs)[0];
+            const docId = existingDoc?.id ?? 'captions-default';
+            const nextSegId = `cue-${Date.now().toString(36)}`;
+            const baseDoc = existingDoc ?? {
+              id: docId,
+              language: ccLanguage,
+              direction: ccLanguage === 'fa' ? ('rtl' as const) : ('ltr' as const),
+              speakers: [],
+              segments: [],
+              words: {},
+            };
+            const nextDoc = {
+              ...baseDoc,
+              segments: [
+                ...baseDoc.segments,
+                {
+                  id: nextSegId,
+                  startUs: Math.max(0, Math.round(atUs)),
+                  endUs: Math.max(0, Math.round(atUs)) + 2_000_000,
+                  wordIds: [],
+                  text: 'New caption',
+                },
+              ],
+            };
+            panelContext.replaceVisualProject({
+              ...visualProject,
+              captionDocuments: { ...existingDocs, [docId]: nextDoc },
+            });
+          }}
+          onUpdateCue={(segmentId, patch) => {
+            if (visualProject === undefined || panelContext === undefined) return;
+            const existingDocs = visualProject.captionDocuments ?? {};
+            const existingDoc = Object.values(existingDocs)[0];
+            if (existingDoc === undefined) return;
+            const nextDoc = {
+              ...existingDoc,
+              segments: existingDoc.segments.map((seg) =>
+                seg.id === segmentId
+                  ? {
+                      ...seg,
+                      ...(patch.startUs === undefined ? {} : { startUs: patch.startUs }),
+                      ...(patch.endUs === undefined ? {} : { endUs: patch.endUs }),
+                      ...(patch.text === undefined ? {} : { text: patch.text }),
+                    }
+                  : seg,
+              ),
+            };
+            panelContext.replaceVisualProject({
+              ...visualProject,
+              captionDocuments: { ...existingDocs, [existingDoc.id]: nextDoc },
+            });
+          }}
+          onDeleteCue={(segmentId) => {
+            if (visualProject === undefined || panelContext === undefined) return;
+            const existingDocs = visualProject.captionDocuments ?? {};
+            const existingDoc = Object.values(existingDocs)[0];
+            if (existingDoc === undefined) return;
+            const nextDoc = {
+              ...existingDoc,
+              segments: existingDoc.segments.filter((seg) => seg.id !== segmentId),
+            };
+            panelContext.replaceVisualProject({
+              ...visualProject,
+              captionDocuments: { ...existingDocs, [existingDoc.id]: nextDoc },
+            });
+          }}
+          onExportSubtitles={(format, content) => {
+            panelContext?.showToast?.(
+              `Exported ${format.toUpperCase()} (${content.length} chars)`,
+              'success',
+            );
+          }}
+          onOpenInspectorStyling={() => {
+            panelContext?.activatePanel?.('inspector');
+          }}
+        />
+      )}
 
       {menu !== undefined && <TimelineContextMenu menu={menu} onClose={() => setMenu(undefined)} />}
     </article>

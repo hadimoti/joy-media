@@ -91,12 +91,18 @@ export async function importThroughLeftPanel(page, filePath) {
     }
     await mediaTab.click();
   }
-  await page.getByRole('button', { name: 'Import media', exact: true }).first().click();
-  const dialog = page.getByRole('dialog', { name: 'Import media', exact: true });
-  await setMediaFileInput(page, dialog.locator(MEDIA_FILE_INPUT), resolve(filePath));
-  const filename = resolve(filePath).split(/[\\/]/u).at(-1);
-  await dialog.getByText(filename, { exact: true }).waitFor();
-  await dialog.getByRole('button', { name: 'Confirm import', exact: true }).click();
+  const resolved = resolve(filePath);
+  const filename = resolved.split(/[\\/]/u).at(-1);
+  const directInput = page.locator(MEDIA_FILE_INPUT).first();
+  if ((await directInput.count()) > 0) {
+    await setMediaFileInput(page, directInput, resolved);
+  } else {
+    await page.getByRole('button', { name: 'Import media', exact: true }).first().click();
+    const dialog = page.getByRole('dialog', { name: 'Import media', exact: true });
+    await setMediaFileInput(page, dialog.locator(MEDIA_FILE_INPUT), resolved);
+    await dialog.getByText(filename, { exact: true }).waitFor();
+    await dialog.getByRole('button', { name: 'Confirm import', exact: true }).click();
+  }
   await page.locator('.asset-card', { hasText: filename }).first().waitFor();
 }
 

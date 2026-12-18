@@ -172,6 +172,7 @@ export function hasKeyModifier(
 export function createSpaceKeyHandlers(
   gesture: SpaceGesture,
   onTap: () => void,
+  permitsTarget: (target: EventTarget | null) => boolean = canUseEditorSpaceTarget,
 ): {
   readonly keyDown: (event: SpaceKeyEvent) => SpaceIntent | undefined;
   readonly keyUp: (event: SpaceKeyEvent) => SpaceIntent | undefined;
@@ -180,7 +181,7 @@ export function createSpaceKeyHandlers(
     keyDown(event) {
       if (event.key !== ' ' || event.defaultPrevented) return undefined;
       if (event.isComposing || hasKeyModifier(event)) return undefined;
-      if (!canUseEditorSpaceTarget(event.target)) return undefined;
+      if (!permitsTarget(event.target)) return undefined;
       event.preventDefault();
       if (event.repeat) return undefined;
       gesture.press();
@@ -192,7 +193,7 @@ export function createSpaceKeyHandlers(
         event.defaultPrevented ||
         event.isComposing ||
         hasKeyModifier(event) ||
-        !canUseEditorSpaceTarget(event.target)
+        !permitsTarget(event.target)
       ) {
         gesture.cancel();
         return undefined;

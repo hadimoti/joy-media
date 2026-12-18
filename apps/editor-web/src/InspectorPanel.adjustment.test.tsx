@@ -35,7 +35,8 @@ describe('Inspector Adjust layer', () => {
     expect(markup).toContain('aria-label="Adjustment parent media"');
     expect(markup).toContain('Product · video');
     expect(markup).toContain('Overlay · picture');
-    expect(markup).toContain('Adjust → showcase-product');
+    expect(markup).toContain('Adjust → Product · video');
+    expect(markup).not.toContain('Adjust → showcase-product');
     expect(markup).toContain('data-property-row="Brightness"');
     expect(markup).toContain('data-property-row="Contrast"');
     expect(markup).toContain('data-property-row="Amount"');

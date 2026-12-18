@@ -18,7 +18,8 @@ const RISK_NOTICE =
 
 describe('ProviderSignInPanel', () => {
   const global = globalThis as { window?: unknown };
-  const originalWindow = global.window;
+  const originalWindow = window;
+  const originalDesktopBridge = originalWindow.joyDesktop;
   let root: Root | undefined;
   let container: HTMLDivElement;
 
@@ -31,11 +32,13 @@ describe('ProviderSignInPanel', () => {
     if (root !== undefined) act(() => root?.unmount());
     root = undefined;
     container.remove();
+    if (originalDesktopBridge === undefined) delete originalWindow.joyDesktop;
+    else originalWindow.joyDesktop = originalDesktopBridge;
     global.window = originalWindow;
     vi.restoreAllMocks();
   });
 
-  function installDesktopBridge() {
+  function installDesktopBridge(host?: Window) {
     const invoke = vi
       .fn()
       .mockImplementation(async (channel: string, request?: { provider?: string }) => {
@@ -47,6 +50,16 @@ describe('ProviderSignInPanel', () => {
             modelId: 'grok-model',
           };
         }
+        if (channel === 'desktop.provider.models') {
+          const draft = (request as { draft?: { provider?: string } } | undefined)?.draft;
+          if (draft?.provider === 'kimi') {
+            return [{ id: 'moonshot-v1-8k', name: 'moonshot-v1-8k' }];
+          }
+          if (draft?.provider === 'xai') {
+            return [{ id: 'grok-model', name: 'grok-model' }];
+          }
+          return [];
+        }
         if (channel === 'desktop.provider-profile.save') {
           return {
             id: 'profile-saved',
@@ -57,12 +70,15 @@ describe('ProviderSignInPanel', () => {
         }
         return undefined;
       });
-    global.window = {
-      joyDesktop: {
-        channels: ['desktop.provider-profile.sign-in', 'desktop.provider-profile.save'],
-        invoke,
-      },
+    const joyDesktop = {
+      channels: [
+        'desktop.provider-profile.sign-in',
+        'desktop.provider-profile.save',
+        'desktop.provider.models',
+      ],
+      invoke,
     };
+    global.window = host === undefined ? { joyDesktop } : Object.assign(host, { joyDesktop });
     return invoke;
   }
 
@@ -112,7 +128,7 @@ describe('ProviderSignInPanel', () => {
     global.window = undefined;
     const markup = renderToStaticMarkup(<ProviderSignInPanel onSignedIn={() => undefined} />);
     expect(markup).toContain('Connections Hub');
-    expect(markup).toContain('Local loopback model runtime');
+    expect(markup).toContain('1 endpoint');
     expect(markup).not.toContain('Toggle ChatGPT connection routes');
     expect(markup).not.toContain('Toggle Kimi connection routes');
 
@@ -125,6 +141,12 @@ describe('ProviderSignInPanel', () => {
     await act(async () => {
       root?.render(<ProviderSignInPanel onSignedIn={() => undefined} />);
     });
+    const hubTrigger = container.querySelector<HTMLButtonElement>(
+      '.joy-connections-hub-accordion > .joy-accordion-trigger',
+    );
+    expect(hubTrigger).not.toBeNull();
+    await act(async () => hubTrigger?.click());
+    expect(container.textContent).toContain('Local loopback model runtime');
     const localFilterBtn = [
       ...container.querySelectorAll<HTMLButtonElement>('.joy-connections-category-filters button'),
     ].find((b) => b.textContent?.trim() === 'Local endpoints');
@@ -155,7 +177,11 @@ describe('ProviderSignInPanel', () => {
     global.window = { joyDesktop: {} };
     await mount();
 
-    const triggers = [...container.querySelectorAll<HTMLButtonElement>('.joy-accordion-trigger')];
+    const triggers = [
+      ...container.querySelectorAll<HTMLButtonElement>(
+        '.joy-accordion-trigger[aria-controls^="joy-provider-routes-"]',
+      ),
+    ];
     expect(triggers).toHaveLength(3);
 
     for (const trigger of triggers) await act(async () => trigger.click());
@@ -453,7 +479,8 @@ describe('ProviderSignInPanel', () => {
 
     const xaiKeyRoute = route('xAI', 'API-key');
     expect(xaiKeyRoute.textContent).not.toContain('https://cli-chat-proxy.grok.com/v1');
-    expect(xaiKeyRoute.querySelector('select')).toBeNull();
+    expect(xaiKeyRoute.querySelector('select[aria-label="xAI API key region"]')).toBeNull();
+    expect(xaiKeyRoute.querySelector('select[aria-label="xAI Model ID"]')).not.toBeNull();
     expect(xaiKeyRoute.querySelectorAll('input[readonly]')).toHaveLength(1);
   });
 
@@ -498,27 +525,35 @@ describe('ProviderSignInPanel', () => {
       const key = route(item.provider, 'API-key').querySelector<HTMLInputElement>(
         'input[aria-label="' + item.provider + ' API key"]',
       );
-      const model = route(item.provider, 'API-key').querySelector<HTMLInputElement>(
-        'input[aria-label="' + item.provider + ' Model ID"]',
+      const model = route(item.provider, 'API-key').querySelector<HTMLSelectElement>(
+        'select[aria-label="' + item.provider + ' Model ID"]',
+      );
+      const fetchBtn = route(item.provider, 'API-key').querySelector<HTMLButtonElement>(
+        'button[aria-label="Fetch ' + item.provider + ' models"]',
       );
       const save = [...route(item.provider, 'API-key').querySelectorAll('button')].find(
         (button) => button.textContent?.trim() === 'Save API key',
       );
-      if (key === null || model === null || save === undefined)
+      if (key === null || model === null || fetchBtn === null || save === undefined)
         throw new Error('Expected ' + item.provider + ' API key form');
       await act(async () => {
         setInputValue(key, 'secret-test-key');
-        setInputValue(model, item.modelId);
       });
+      await act(async () => {
+        fetchBtn.click();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+      expect(model.value).toBe(item.modelId);
       await act(async () => {
         save.click();
         await new Promise((resolve) => setTimeout(resolve, 0));
       });
 
-      expect(invoke).toHaveBeenNthCalledWith(index + 1, 'desktop.provider-profile.save', {
+      expect(invoke).toHaveBeenCalledWith('desktop.provider-profile.save', {
         provider: item.id,
         baseUrl: item.baseUrl,
         modelId: item.modelId,
+        cachedModels: [item.modelId],
         apiKey: 'secret-test-key',
       });
       expect(key.value).toBe('');
@@ -687,6 +722,12 @@ describe('ProviderSignInPanel', () => {
       );
     });
 
+    const hubTrigger = container.querySelector<HTMLButtonElement>(
+      '.joy-connections-hub-accordion > .joy-accordion-trigger',
+    );
+    expect(hubTrigger).not.toBeNull();
+    await act(async () => hubTrigger?.click());
+
     const hub = container.querySelector<HTMLElement>('.joy-connections-hub');
     expect(hub).not.toBeNull();
     expect(hub?.getAttribute('dir')).toBe('ltr');
@@ -801,8 +842,7 @@ describe('ProviderSignInPanel', () => {
     } as unknown as JoyAgentEngineClient;
 
     // 1. Desktop host inside JoyAgentSettingsDialog
-    global.window = originalWindow;
-    installDesktopBridge();
+    installDesktopBridge(originalWindow);
     root = createRoot(container);
     await act(async () => {
       root?.render(
@@ -823,6 +863,12 @@ describe('ProviderSignInPanel', () => {
       );
       await Promise.resolve();
     });
+
+    const desktopHubTrigger = container.querySelector<HTMLButtonElement>(
+      '.joy-connections-hub-accordion > .joy-accordion-trigger',
+    );
+    expect(desktopHubTrigger).not.toBeNull();
+    await act(async () => desktopHubTrigger?.click());
 
     const desktopHub = container.querySelector<HTMLElement>('.joy-connections-hub');
     expect(desktopHub).not.toBeNull();
@@ -873,6 +919,12 @@ describe('ProviderSignInPanel', () => {
       );
       await Promise.resolve();
     });
+
+    const webHubTrigger = container.querySelector<HTMLButtonElement>(
+      '.joy-connections-hub-accordion > .joy-accordion-trigger',
+    );
+    expect(webHubTrigger).not.toBeNull();
+    await act(async () => webHubTrigger?.click());
 
     const webHub = container.querySelector<HTMLElement>('.joy-connections-hub');
     expect(webHub).not.toBeNull();

@@ -24,6 +24,10 @@ export interface EditorUiPreferencesV2 {
   };
   readonly assetLibrary: {
     readonly source: 'user' | 'cloud';
+    /** Additive fields: legacy source/category keep their original meanings. */
+    readonly location?: 'project' | 'library' | 'stock';
+    readonly contentOrigin?: 'all' | 'user' | 'cloud';
+    readonly mediaKind?: 'all' | 'video' | 'audio' | 'image' | '3d';
     readonly category: 'all' | 'video' | 'audio' | 'image';
     readonly view: 'large' | 'medium' | 'list';
     readonly sort: string;
@@ -66,9 +70,15 @@ export function loadEditorUiPreferences(storage: UiPreferenceStorage): EditorUiP
       const parsed: unknown = JSON.parse(raw);
       if (isEditorUiPreferencesV2(parsed)) {
         const savedQuality = parsed.monitorPreview?.quality;
+        // Only the retired renderer preference identifies the old Quarter default.
+        // A current explicit Quarter choice must survive reopening and other edits.
+        const legacyQuarter =
+          savedQuality === 'quarter' &&
+          parsed.monitorPreview !== undefined &&
+          'renderer' in parsed.monitorPreview;
         const monitorPreview: Record<string, unknown> & { quality: PreviewQuality } = {
           ...parsed.monitorPreview,
-          quality: savedQuality === undefined || savedQuality === 'quarter' ? 'auto' : savedQuality,
+          quality: savedQuality === undefined || legacyQuarter ? 'auto' : savedQuality,
         };
         // This known retired setting keeps its established migration; opaque
         // extension fields remain intact when another preference is changed.

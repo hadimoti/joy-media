@@ -132,6 +132,10 @@ function mount(
       />,
     ),
   );
+  const transformToggle = container.querySelector<HTMLButtonElement>('.inspector-section-toggle');
+  if (transformToggle?.getAttribute('aria-expanded') === 'false') {
+    act(() => transformToggle.click());
+  }
   return container;
 }
 

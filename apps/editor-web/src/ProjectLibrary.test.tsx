@@ -388,9 +388,7 @@ describe('ProjectLibrary New project asks for the format first', () => {
     const onCreate = vi.fn();
     await renderCreate(onCreate);
     await openNewProjectForm();
-    const browse = Array.from(container!.querySelectorAll('button')).find(
-      (button) => button.textContent?.trim() === 'Browse…',
-    )!;
+    const browse = query<HTMLButtonElement>('button[aria-label="Browse…"]')!;
     const location = Array.from(container!.querySelectorAll('input')).find(
       (input) => input.readOnly,
     )!;
@@ -409,9 +407,13 @@ describe('ProjectLibrary New project asks for the format first', () => {
     );
   });
 
-  it('shows the five formats, with 16:9 selected, before the name field', async () => {
+  it('shows the name and location row above the five formats with 16:9 selected in a modal dialog', async () => {
     await renderCreate(vi.fn());
     await openNewProjectForm();
+
+    const dialog = query<HTMLFormElement>('form.project-library-create[role="dialog"]');
+    expect(dialog).not.toBeNull();
+    expect(dialog?.getAttribute('aria-modal')).toBe('true');
 
     const radios = Array.from(
       container?.querySelectorAll<HTMLInputElement>('input[name="new-project-format"]') ?? [],
@@ -427,8 +429,8 @@ describe('ProjectLibrary New project asks for the format first', () => {
 
     const nameInput = query<HTMLInputElement>('input[placeholder="Project name"]');
     if (nameInput === null) throw new Error('missing project name input');
-    const lastFormat = formatRadio('custom');
-    expect(lastFormat.compareDocumentPosition(nameInput) & Node.DOCUMENT_POSITION_FOLLOWING).toBe(
+    const firstFormat = formatRadio('youtube-16-9');
+    expect(nameInput.compareDocumentPosition(firstFormat) & Node.DOCUMENT_POSITION_FOLLOWING).toBe(
       Node.DOCUMENT_POSITION_FOLLOWING,
     );
   });

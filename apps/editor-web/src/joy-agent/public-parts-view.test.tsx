@@ -1,0 +1,212 @@
+// @vitest-environment jsdom
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, describe, expect, it } from 'vitest';
+import {
+  PublicPartsConversationView,
+  redactPublicToolDetail,
+  shouldAutoScrollConversation,
+  type PublicConversationTurn,
+} from './public-parts-view.js';
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const activeRoots: Array<{ root: Root; host: HTMLElement }> = [];
+
+afterEach(async () => {
+  while (activeRoots.length > 0) {
+    const entry = activeRoots.pop()!;
+    await act(async () => {
+      entry.root.unmount();
+    });
+    entry.host.remove();
+  }
+});
+
+describe('6D-04: inline live public parts with clean collapsible conversation rhythm', () => {
+  it('renders right user bubbles, left assistant prose with dir=auto, inline Working without fabricated reasoning, and zero speaker headers', async () => {
+    const host = document.createElement('div');
+    document.body.append(host);
+    const root = createRoot(host);
+    activeRoots.push({ root, host });
+
+    const turns: PublicConversationTurn[] = [
+      { id: 'u1', role: 'user', text: 'سلام، اول کلیپ را کوتاه کن' },
+      {
+        id: 'a1',
+        role: 'assistant',
+        isLive: true,
+        workingElapsedSeconds: 4,
+        // Empty reasoning must be omitted rather than fabricated!
+        reasoning: { id: 'r1', summary: '   ' },
+      },
+    ];
+
+    await act(async () => {
+      root.render(<PublicPartsConversationView turns={turns} />);
+    });
+
+    const userBubble = host.querySelector('.joy-public-user-bubble');
+    expect(userBubble?.getAttribute('dir')).toBe('auto');
+    expect(userBubble?.textContent).toContain('سلام');
+
+    // No repeated speaker headers or sticky footer status.
+    expect(host.textContent).not.toContain('You');
+    expect(host.textContent).not.toContain('Joy Code');
+    expect(host.querySelector('.joy-code-activity-status')).toBeNull();
+
+    // Empty reasoning omitted; inline Working + elapsed time rendered as last left-aligned turn.
+    expect(host.querySelector('[data-part-kind="reasoning"]')).toBeNull();
+    const liveTurn = host.querySelector('[data-joy-live-turn="true"]');
+    expect(liveTurn).not.toBeNull();
+    expect(liveTurn?.textContent).toContain('Working');
+    expect(liveTurn?.textContent).toContain('0:04');
+  });
+
+  it('groups completed tools, redacts secrets/paths, preserves explicit expansion across updates, and surfaces actionable errors', async () => {
+    const host = document.createElement('div');
+    document.body.append(host);
+    const root = createRoot(host);
+    activeRoots.push({ root, host });
+
+    const baseTurns: PublicConversationTurn[] = [
+      {
+        id: 'a2',
+        role: 'assistant',
+        completedTools: [
+          {
+            id: 't1',
+            label: 'Trimmed Intro clip',
+            status: 'completed',
+            argsSummary: 'source=C:\\Users\\Private\\raw.mp4 Bearer secretToken123456',
+            resultSummary: 'Saved local-revision:v1:abc123',
+          },
+          {
+            id: 't2',
+            label: 'Checked audio levels',
+            status: 'completed',
+            resultSummary: 'Peak -2.4 dBFS',
+          },
+        ],
+        text: 'Trimmed the intro cleanly.',
+        errorMessage:
+          'Network timeout while checking stock API (sk-1234567890abcdef1234). Retry when online.',
+      },
+    ];
+
+    await act(async () => {
+      root.render(<PublicPartsConversationView turns={baseTurns} />);
+    });
+
+    // Collapsed by default.
+    const trigger = host.querySelector<HTMLButtonElement>(
+      '[data-part-kind="completed-tools"] .joy-public-accordion-trigger',
+    )!;
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+    expect(trigger.textContent).toContain('Completed 2 actions');
+
+    // Explicitly expand -> survives subsequent live update!
+    await act(async () => {
+      trigger.click();
+    });
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
+
+    await act(async () => {
+      root.render(
+        <PublicPartsConversationView
+          turns={[baseTurns[0]!, { id: 'u2', role: 'user', text: 'Next step' }]}
+        />,
+      );
+    });
+    expect(
+      host
+        .querySelector('[data-part-kind="completed-tools"] .joy-public-accordion-trigger')
+        ?.getAttribute('aria-expanded'),
+    ).toBe('true');
+
+    // Redaction verified across args, results, and actionable errors.
+    const content = host.textContent ?? '';
+    expect(content).not.toContain('C:\\Users\\Private');
+    expect(content).not.toContain('secretToken123456');
+    expect(content).not.toContain('local-revision:v1:abc123');
+    expect(content).not.toContain('sk-1234567890abcdef1234');
+    expect(content).toContain('[local-path]');
+    expect(content).toContain('Bearer [redacted]');
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain('Retry when online.');
+  });
+
+  it('auto-scrolls only while near the bottom and redacts standalone strings', () => {
+    expect(
+      shouldAutoScrollConversation({ scrollTop: 460, scrollHeight: 800, clientHeight: 300 }),
+    ).toBe(true);
+    expect(
+      shouldAutoScrollConversation({ scrollTop: 100, scrollHeight: 800, clientHeight: 300 }),
+    ).toBe(false);
+    expect(redactPublicToolDetail('/Users/alice/video.mp4')).toBe('[local-path]');
+  });
+
+  it('renders nested collapsible code-box sub-accordions and live multi-step checklist card', async () => {
+    const host = document.createElement('div');
+    document.body.append(host);
+    const root = createRoot(host);
+    activeRoots.push({ root, host });
+
+    const turns: PublicConversationTurn[] = [
+      {
+        id: 'a-harness',
+        role: 'assistant',
+        isLive: true,
+        workingElapsedSeconds: 7,
+        completedTools: [
+          {
+            id: 't-overview',
+            label: 'Reading project context in Joy Code',
+            status: 'completed',
+            argsSummary: '{"domain":"overview","cursor":0,"pageSize":32}',
+            resultSummary: '{"projectId":"local-editor-project"}',
+          },
+          {
+            id: 't-presets',
+            label: 'Reading project context in Joy Code',
+            status: 'completed',
+            argsSummary: '{"domain":"presets","query":"title"}',
+            resultSummary: '{"items":[]}',
+          },
+        ],
+        activeTool: {
+          id: 't-active',
+          label: 'Reading project context in Joy Code',
+          status: 'running',
+        },
+      },
+    ];
+
+    await act(async () => {
+      root.render(<PublicPartsConversationView turns={turns} />);
+    });
+
+    // Live multi-step checklist card renders with done + in_progress rows.
+    const stepsCard = host.querySelector('[data-part-kind="task-steps"]');
+    expect(stepsCard).not.toBeNull();
+    expect(stepsCard?.querySelectorAll('[data-step-status="done"]')).toHaveLength(2);
+    expect(stepsCard?.querySelectorAll('[data-step-status="in_progress"]')).toHaveLength(1);
+
+    // Expanding the outer actions accordion shows nested <details> sub-accordions with formatted code boxes.
+    const trigger = host.querySelector<HTMLButtonElement>(
+      '[data-part-kind="completed-tools"] .joy-public-accordion-trigger',
+    )!;
+    await act(async () => {
+      trigger.click();
+    });
+    const subAccordions = host.querySelectorAll('details.joy-public-tool-details');
+    expect(subAccordions).toHaveLength(2);
+    expect(subAccordions[0]?.hasAttribute('open')).toBe(false);
+    expect(subAccordions[0]?.querySelector('summary')?.textContent).toContain('Analyzed');
+    expect(subAccordions[0]?.querySelector('summary')?.textContent).toContain('overview');
+    expect(subAccordions[1]?.querySelector('summary')?.textContent).toContain('Searched');
+    expect(subAccordions[1]?.querySelector('summary')?.textContent).toContain('presets · "title"');
+    expect(subAccordions[0]?.querySelector('pre.joy-public-tool-pre')?.textContent).toContain(
+      '"domain": "overview"',
+    );
+  });
+});

@@ -17,15 +17,16 @@ import {
   useState,
   type ReactNode,
 } from 'react';
-import { DockviewReact } from 'dockview';
 import type { DockviewApi, DockviewReadyEvent, IDockviewPanelProps } from 'dockview';
 import { PanelTab } from './PanelTab.js';
 import { PanelHeaderActions } from './PanelHeaderMenu.js';
+import { WorkspaceDock } from './WorkspaceDock.js';
 import {
   EditorPanelContext,
   currentMissingMediaReviewRequested,
   type AnimationGraphFocusRequest,
   type DecodedPreviewFrame,
+  type EditorPanelContextValue,
   type EditorRuntimeState,
   type GuardedBrowserStorage,
   type ToastAction,
@@ -46,15 +47,10 @@ import {
   type HtmlMediaDecoder,
   type ImageDataLike,
   type MediaClock,
+  type PlaybackDiagnosticsSnapshot,
   type VideoFramePresentationMetadata,
-  type VideoClipSpec,
 } from '@joy-media/playback-engine';
-import type {
-  ColorGradeIR,
-  EffectInstanceIR,
-  Transform2D,
-  VideoFrameNode,
-} from '@joy-media/render-ir';
+import type { VideoFrameNode } from '@joy-media/render-ir';
 import { toggleSelection } from '@joy-media/timeline-engine';
 import { buildDuplicateSelectionTransaction } from './timeline-clip-interaction.js';
 import { inspectorClipTitle } from './inspector-title.js';
@@ -89,14 +85,11 @@ import type {
   ExportPresetId,
   JoyProjectV1,
   SpikeProject,
+  SpeedCurvePlacement,
   VideoClip,
   VisualObjectV1,
 } from '@joy-media/project-schema';
-import {
-  emptyLookInstancesDocument,
-  normalizePlaybackRate,
-  sourceTimeAtVideoClipTime,
-} from '@joy-media/project-schema';
+import { emptyLookInstancesDocument, normalizePlaybackRate } from '@joy-media/project-schema';
 import { BUILT_IN_LOOK_PACKS } from '@joy-media/motion-core';
 import { sessionProviderFor } from './joy-agent/provider-call.js';
 import { sourceTimeForTransitionSample } from './transition-source-time.js';
@@ -117,12 +110,7 @@ import {
   evaluateAudioClipAtTime,
   evaluateProjectAudioAtTime,
 } from '@joy-media/evaluator';
-import {
-  buildRenderFrameIR,
-  evaluateEffectInstances,
-  transformToRenderTransform,
-  type ResolvedObject,
-} from '@joy-media/visual-object-renderer';
+import { buildRenderFrameIR, type ResolvedObject } from '@joy-media/visual-object-renderer';
 import { registerBuiltins, effectRegistry } from '@joy-media/visual-effects';
 import {
   createAnimatedImageFrameSource,
@@ -148,6 +136,8 @@ import {
   type ExportTransitionOccurrence,
 } from './export-occurrences.js';
 import { assertSavedProjectExportCurrent, awaitExportSave } from './export-saved-project-guard.js';
+import { CompositionFrameRate } from './CompositionFrameRate.js';
+import { applyCompositionFrameRate } from './composition-frame-rate.js';
 import { applyCanvasDimensions, applyExportPresetSelection } from './export-format-actions.js';
 import { CANVAS_FORMAT_POPOVER_ID, CanvasFormatPopover } from './CanvasFormatMenu.js';
 import { CanvasReframeDialog } from './CanvasReframeDialog.js';
@@ -234,6 +224,12 @@ const SEEDED_TAB_NEIGHBOURS: Readonly<Record<string, readonly string[]>> = {
   monitor: ['shot-board'],
 };
 const SEEDED_FIRST_TABS: ReadonlySet<string> = new Set(['media', 'inspector', 'timeline']);
+const WINDOW_MENU_PANEL_CONTENT: Partial<Record<string, string>> = {
+  media: '.feature-hub--create',
+  monitor: '.monitor-panel',
+  timeline: '.timeline-panel',
+  inspector: '.inspector-panel',
+};
 
 function seededTabPosition(
   api: DockviewApi,
@@ -277,12 +273,6 @@ const LOOK_DEFINITIONS_BY_ID = new Map(BUILT_IN_LOOK_PACKS.map((pack) => [pack.i
 const ShortcutEditor = lazy(() =>
   import('./ShortcutEditor.js').then((module) => ({ default: module.ShortcutEditor })),
 );
-const MotionStudioShell = lazy(() =>
-  import('./motion-studio/index.js').then((module) => ({ default: module.MotionStudioShell })),
-);
-const EffectStudioShell = lazy(() =>
-  import('./effect-studio/index.js').then((module) => ({ default: module.EffectStudioShell })),
-);
 const AssetLibrarySettingsDialog = lazy(() =>
   import('./AssetLibrarySettingsDialog.js').then((module) => ({
     default: module.AssetLibrarySettingsDialog,
@@ -291,6 +281,11 @@ const AssetLibrarySettingsDialog = lazy(() =>
 const JoyAgentSettingsDialog = lazy(() =>
   import('./JoyAgentSettingsDialog.js').then((module) => ({
     default: module.JoyAgentSettingsDialog,
+  })),
+);
+const UnifiedSettingsDialog = lazy(() =>
+  import('./UnifiedSettingsDialog.js').then((module) => ({
+    default: module.UnifiedSettingsDialog,
   })),
 );
 
@@ -338,10 +333,7 @@ function loadFinalEncodedExportVerifier(): Promise<LoadedFinalEncodedExportVerif
   return loading;
 }
 
-import {
-  createBrowserPixiRenderer,
-  type BrowserPixiRenderer,
-} from '@joy-media/renderer-pixi/browser';
+import type { BrowserPixiRenderer } from '@joy-media/renderer-pixi/browser';
 import {
   BROWSER_DOWNLOAD_URL_RETENTION_MS,
   downloadBrowserMp4,
@@ -354,6 +346,8 @@ import type { OfflineMp4Capability } from './offline-mp4-export.js';
 import { HtmlSceneSurfaceCache } from './html-scene-surfaces.js';
 import { EMPTY_EDITOR_STATE, searchActions, selectedClipSupportsSpeed } from './editor-state.js';
 import { EditorSession } from './editor-session.js';
+import { loadTimelineAssetBlob, mountTimelineMediaCache } from './timeline-media-cache.js';
+import type { ProjectWaveformWitness } from './witnessed-waveform.js';
 import { createMissingMediaHost, type MissingMediaHost } from './missing-media-host.js';
 import { usePublishedValue } from './published-resolver.js';
 import { missingAssetIdSet, type MissingMediaEntry } from './missing-media.js';
@@ -361,9 +355,12 @@ import type { ReplacementVerdict } from './media-relink.js';
 import { restoreDesktopOriginal } from './desktop-exact-relink.js';
 import type { ProjectWriterHandle } from './project-writer.js';
 import { runReleaseObserverTimelineProbe } from './release-observer-timeline.js';
-import { prepareTimelinePresentation } from './timeline-presentation.js';
+import {
+  prepareTimelinePresentation,
+  pruneOrphanedTextPresentations,
+} from './timeline-presentation.js';
 import type { TimelineClipCopy, TimelineMediaPlacement } from './timeline-media-placement.js';
-import { TimelinePanel, type TimelinePickerBatch } from './TimelinePanel.js';
+import { TimelinePanel, type TimelinePickerBatch, type TimelineEditTool } from './TimelinePanel.js';
 import { dispatchTimelineEditGesture } from './commands/timeline-commands.js';
 import type { DroppedImportProgressState } from './DroppedImportProgress.js';
 import {
@@ -408,6 +405,7 @@ import type { NewProjectSpec } from './new-project-format.js';
 import {
   duplicateProject as duplicateProjectLifecycle,
   purgeProject as purgeProjectLifecycle,
+  renameLocalProject,
   renameProject as renameProjectLifecycle,
   restoreProject as restoreProjectLifecycle,
   trashProject as trashProjectLifecycle,
@@ -434,7 +432,11 @@ import {
   withCaptionBurnIn,
   withCaptionBurnInNodes,
 } from './caption-burn-in.js';
-import { CaptionsPanel } from './CaptionsPanel.js';
+import { SpeechCaptionsPanel } from './SpeechCaptionsPanel.js';
+import { ProjectTitleEditor } from './components/ProjectTitleEditor.js';
+import { libraryAudioAudition } from './library-audio-audition.js';
+
+const VOICES_AUDITION_OWNER = Symbol('voices audition');
 import { TextPanel, textObjectWithDraftText } from './TextPanel.js';
 import {
   MonitorTextDraftControls,
@@ -449,6 +451,7 @@ import {
   type InspectorSpeedChange,
   type InspectorTabRequest,
 } from './InspectorPanel.js';
+import { ProjectWaveform } from './LibraryWaveform.js';
 import { MotionPanel } from './MotionPanel.js';
 import { CameraPanel } from './CameraPanel.js';
 import { JobsPanel } from './JobsPanel.js';
@@ -479,13 +482,13 @@ import {
   type FolderDroppedReceipt,
   type FolderMediaImportTarget,
 } from './media-import.js';
-import { inspectFolderMediaImport } from './folder-media-preview.js';
 import {
   applyLiveTimelineMediaPlacement,
   commitLiveProjectAudioState,
   createFolderPublicationPersister,
   createImportProgressCoordinator,
   createLibraryFolderPlacementController,
+  createLibraryPlacementFolderAuthority,
   createPendingImportCleanupRegistry,
   importLibraryFolderAssetToProject,
   importOwnedLibraryFiles as runOwnedLibraryImport,
@@ -503,15 +506,23 @@ import {
 } from './owned-library-import.js';
 import { AudioPanel, type AudioEnhanceScopeOption } from './AudioPanel.js';
 import { EffectsPanel } from './EffectsPanel.js';
-import { FiltersPanel } from './FiltersPanel.js';
 import { ColorPanel } from './ColorPanel.js';
+import type { LookGradeAssignment, LookTargetScope } from './look-lut-controller.js';
 import { TransitionsPanel } from './TransitionsPanel.js';
+
+const LazyLooksPanel = lazy(() =>
+  import('./LooksPanel.js').then((module) => ({ default: module.LooksPanel })),
+);
+const LazyAudioEnhancementPanel = lazy(() =>
+  import('./AudioEnhancementPanel.js').then((module) => ({
+    default: module.AudioEnhancementPanel,
+  })),
+);
 import {
   clearImageMatte,
   readClipMediaKindMap,
   readImageMatteMap,
   resolveObjectIdForSelection,
-  resolveVideoClipObjectId,
   writeImageMatte,
 } from './sticker-bindings.js';
 import {
@@ -549,18 +560,34 @@ import {
   AudioLaneMonitor,
   type AudioLaneMonitorInput,
 } from './audio-lane-monitor.js';
-import { audioOnlyPlacements, audioOnlySegment } from './audio-only-playback.js';
+import {
+  audioOnlyPlacements,
+  audioOnlySegment,
+  silentTrackPlaybackEnd,
+} from './audio-only-playback.js';
 import {
   connectPreviewMixSource,
-  createPreviewMeteredOutput,
   createPreviewMixBus,
+  createPreviewStereoMeteredOutput,
+  type PreviewStereoMeterTap,
 } from './preview-mix-bus.js';
+import { normalizeCreateToolId } from './create-routing.js';
 import { PreviewMasterLimiter, type PreviewLimiterStatus } from './preview-master-limiter.js';
 import masterLimiterWorkletUrl from '../../../packages/audio-core/src/master-limiter-worklet.ts?worker&url';
-import { clipAudioAudibleBySolo, hasEligibleAudioClipSolo } from './audio-solo-eligibility.js';
+import {
+  clipAudioAudibleBySolo,
+  hasEligibleAudioClipSolo,
+  isAuthoredVideoCurveAudioCandidate,
+} from './audio-solo-eligibility.js';
 import { createExportOccurrenceAudioBindings } from './export-occurrence-audio.js';
 import type { AudioState } from '@joy-media/commands';
 import { renderOfflineAudio } from '@joy-media/audio-core/offline';
+import {
+  exportAudioMixStartUs,
+  exportBusEffects,
+  sliceExportAudioRange,
+} from './export-audio-range.js';
+import { preflightExportPcm } from './export-pcm-budget.js';
 import {
   AgentPanel,
   type ActiveAgentConnectionRoute,
@@ -580,18 +607,21 @@ import { Scene3DWorkspaceProvider } from './scene3d-workspace.js';
 import type { JoyAgentSettingsTab } from './JoyAgentSettingsDialog.js';
 import { SettingsLoadBoundary } from './SettingsLoadBoundary.js';
 import { ModelDrawer } from './ModelDrawer.js';
+import type { AgentReasoningEffort } from '@joy-media/provider-sdk';
 import {
   isDesktopHost,
   hasDesktopStockBridge,
   getDesktopAssetLibraryCatalog,
   storeDesktopSpeechReference,
   listDesktopAgentSlots,
+  saveDesktopAgentSlot,
   listDesktopProviderProfiles,
   isDesktopWindowMaximized,
   minimizeDesktopWindow,
   toggleMaximizeDesktopWindow,
   toggleFullscreenDesktopWindow,
   closeDesktopWindow,
+  type DesktopAgentSlot,
 } from './desktop-client.js';
 import { DesktopProjectOpenGate, type DesktopProjectSaveStatus } from './desktop-project-open.js';
 import { EditPlanStatus, runApplyCliEditPlan } from './apply-cli-edit-plan.js';
@@ -641,7 +671,7 @@ import {
 import { HistoryPanel } from './HistoryPanel.js';
 import { WorkflowsPanel } from './WorkflowsPanel.js';
 import { PluginsPanel } from './PluginsPanel.js';
-import { LibraryPanel } from './LibraryPanel.js';
+import { TemplatesPanel } from './TemplatesPanel.js';
 import { buildContentTemplateTransaction } from './content-template-transaction.js';
 import { createEditorPluginHost } from './plugin-host.js';
 import { guardBrowserStorage } from './app-storage-boundary.js';
@@ -668,7 +698,6 @@ import {
   withSpeechCaptionClipPlacement,
 } from './speech-voice-placement.js';
 import type { SpeechGenerationRequest } from './SpeechGenerationPanel.js';
-import { useSpeechModelStatus } from './use-speech-model-status.js';
 import { ProjectMediaResolver } from './project-media-resolver.js';
 import { createProjectColorLutResolver } from './project-color-luts.js';
 import { createObservationCache } from './media-observation/observation-cache.js';
@@ -708,20 +737,23 @@ import {
   planWorkspaceLayout,
   persistWorkspacePresetLayout,
   resetWorkspaceStorage,
+  retireUnreadableWorkspaceLayout,
   restoreWorkspaceResetSnapshot,
 } from './workspace-presets.js';
 import {
   dockFocusCycleDirection,
   dockLayoutForReuse,
+  dockPanelMinimumWidth,
   DOCK_LAYOUT_KEY,
   DOCK_PANEL_MINIMUM_HEIGHT,
-  DOCK_PANEL_MINIMUM_WIDTH,
   SUPERSEDED_DOCK_LAYOUT_KEYS,
   type EditorViewMode,
   migrateLegacyDockLayout,
   nextVisibleDockPanel,
+  normalizeDockLayoutConstraints,
   saveViewMode,
 } from './dock-layout.js';
+import { migrateAllSavedWorkspaces } from './workspace-layout-migration.js';
 import {
   SHORTCUT_STORAGE_KEY,
   parseShortcutOverrides,
@@ -729,9 +761,11 @@ import {
   type ShortcutOverrides,
 } from './custom-shortcuts.js';
 import { panelLabel, panelTabIconUrl } from './panel-tab-icons.js';
+import { focusPanelEntry } from './panel-tab-keyboard.js';
 import { PanelShell } from './PanelShell.js';
 import {
   canUseEditorSpaceTarget,
+  editorPointerSpaceButton,
   isEditableTarget,
   actionYieldsToSelectedText,
   interactiveTargetOwnsAction,
@@ -739,6 +773,7 @@ import {
   pageTextIsSelected,
   scopedKeyTable,
 } from './keyboard-shortcuts.js';
+import { pointerClickedFocusTarget } from './focus-modality.js';
 import {
   createSpaceKeyHandlers,
   hasKeyModifier,
@@ -750,10 +785,12 @@ import {
   CloseIcon,
   CommandIcon,
   DownloadIcon,
+  HistoryIcon,
   ExportIcon,
   ImageIcon,
   PngMaskIcon,
   RedoIcon,
+  SettingsGearIcon,
   UndoIcon,
   VerticalViewIcon,
   WideViewIcon,
@@ -802,12 +839,14 @@ import {
   prepareExportAudioChannels,
   selectExportAudioClips,
   silentExportAudioChannels,
+  remappedAudioOutputFrames,
 } from './export-audio.js';
 import {
   PlaybackOperationGate,
   playMediaWhenCurrent,
   shouldAdvanceReadyMediaAtEof,
   type LivePlaybackMode,
+  livePlaybackMode,
 } from './playback-operation.js';
 import { resolveOptionalPlaybackSource } from './optional-playback-source.js';
 import { PreviewOriginalLeases } from './preview-original-leases.js';
@@ -817,12 +856,16 @@ import {
   seekPreviewMedia as seekDetachedVideo,
 } from './preview-media-seek.js';
 import { timelineEffectiveDurationUs } from './timeline-layout.js';
-import { buildSpeedRampPresentation, buildSpeedRampTransaction } from './speed-ramp.js';
+import { prepareInspectorCurve, restoreInspectorConstant } from './inspector-speed-curve.js';
+import { savedWaveformSourceTime } from './saved-waveform-progress.js';
+import { replaceSavedCurveSource } from './replace-saved-curve-source.js';
 import {
+  continuousNonVideoSegment,
   flattenRootTimelineVideoClips,
   isPlayablePreviewVideo,
   playbackNextForProject,
   playbackStartForProject,
+  programPlaybackEndUs,
   rootTimelineVideoClipById,
   UNSUPPORTED_PLAYBACK_MESSAGE,
   UnsupportedClippedTimeRemapError,
@@ -841,7 +884,7 @@ import './app.css';
 import 'dockview/dist/styles/dockview.css';
 import { JOY_COLORS } from './theme.js';
 import { JOY_MEDIA_NAME } from './product-identity.js';
-import { effectInstancesForTimelineClip } from './adjustment-render.js';
+import { videoClipSpecAt } from './video-clip-spec.js';
 import {
   buildTreatmentLayerInsertion,
   type TreatmentLayerEffectSeed,
@@ -866,8 +909,16 @@ const LazyAgentPresenceOverlay = lazy(() =>
   })),
 );
 import { AgentPreviewProvider, useAgentPreviewSnapshot } from './agent-preview-store.js';
-import { featureActivationRoute, type FeatureToolId } from './feature-architecture.js';
-import { AdjustmentLayersPanel } from './AdjustmentLayersPanel.js';
+import { normalizeEnhanceToolId, type FeatureToolId } from './feature-architecture.js';
+import {
+  captureDestinationRequest,
+  destinationEntryForTarget,
+  destinationInputOwnsFocus,
+  resolveDestination,
+  type DestinationContext,
+  type DestinationRequest,
+} from './destination-routing.js';
+import { TimelineSurfaceAnchors } from './timeline-surface-anchors.js';
 import {
   isAdjustmentTargetKind,
   isControlTimelineElement,
@@ -884,10 +935,10 @@ import {
 import {
   activeTransitionAt,
   applyClipGradesToTransitionBitmaps,
-  colorGradeForClipAtTime,
   findVideoClipById,
   renderFrameOptions,
   transitionClipTimes,
+  resolvePreviewTransition,
 } from './preview-frame-helpers.js';
 import {
   appAgentPreviewStore,
@@ -897,7 +948,7 @@ import {
 import { prepareExportStickerImageCache, type StickerImageCache } from './sticker-image-cache.js';
 import { MonitorPanel } from './monitor/index.js';
 import { useMonitorTransportControls } from './monitor/useMonitorTransportControls.js';
-import { monitorFps } from './monitor/monitor-timecode.js';
+import { monitorFps, monitorFrameRate } from './monitor/monitor-timecode.js';
 import { MONITOR_FULLSCREEN_EVENT } from './monitor/monitor-transport-model.js';
 import {
   exportHasVisibleOverlays,
@@ -910,6 +961,7 @@ import {
   transitionsWithoutMissingClips,
   type MissingExportClip,
 } from './export-missing-media.js';
+import { ExportDialog } from './ExportDialog.js';
 import { MissingExportDialog } from './MissingExportDialog.js';
 import { createDesktopGenerationHost } from './joy-agent/desktop-generation-host.js';
 import { createDesktopStockHost, type VerifiedStockAsset } from './joy-agent/desktop-stock-host.js';
@@ -981,7 +1033,7 @@ function activeVideoClipAt(
   instancePath: readonly string[] = [],
 ) {
   const elementKinds = creative === undefined ? {} : readTimelineElementKindMap(creative);
-  const active = flattenRootTimelineVideoClips(project, undefined, creative)
+  const active = flattenRootTimelineVideoClips(project, 'visual', creative)
     .filter(
       (clip) =>
         isPlayablePreviewVideo(clip, elementKinds, creative?.assets) &&
@@ -1000,72 +1052,6 @@ function activeVideoClipAt(
 
 function playbackAssetId(project: JoyProjectV1, clip: VideoClip): string {
   return readVideoMaskSourceMap(project)[clip.id] ?? clip.assetId;
-}
-
-/** Resolve the currently playing timeline clip from the live media URL. */
-function videoClipSpec(
-  clip: VideoClip,
-  transform: Transform2D = {
-    translateX: 0,
-    translateY: 0,
-    scaleX: 1,
-    scaleY: 1,
-  },
-  opacity = 1,
-  colorGrade?: ColorGradeIR,
-  effects?: readonly EffectInstanceIR[],
-): VideoClipSpec {
-  return {
-    // IR / bitmap map key — must match TransitionV1 left/right clip ids.
-    id: clip.id,
-    originalToken: clip.assetId,
-    startUs: clip.startUs,
-    durationUs: clip.durationUs,
-    sourceInUs: clip.sourceInUs,
-    transform,
-    opacity,
-    zIndex: 0,
-    ...(colorGrade === undefined ? {} : { colorGrade }),
-    ...(effects === undefined ? {} : { effects }),
-  };
-}
-
-function videoClipSpecAt(
-  project: JoyProjectV1,
-  timeline: SpikeProject,
-  clip: VideoClip,
-  timeUs: number,
-  height: number,
-): VideoClipSpec {
-  const colorGrade = colorGradeForClipAtTime(project, clip, timeUs);
-  const objectId = resolveVideoClipObjectId(project, timeline, clip.id);
-  const object = objectId === undefined ? undefined : project.visualObjects[objectId];
-  const effectInstances = effectInstancesForTimelineClip(project, timeline, clip.id, timeUs);
-  const effects = evaluateEffectInstances(effectInstances, timeUs, project.propertyAnimations);
-  if (object === undefined) return videoClipSpec(clip, undefined, 1, colorGrade, effects);
-  const composition = project.compositions[project.rootCompositionId];
-  const evaluated = evaluateCameraExpressionTransform(
-    object.id,
-    composition?.activeCameraId,
-    project.visualObjects,
-    timeUs,
-    height,
-    project.propertyAnimations,
-  ).transform;
-  // The same conversion as every other element (T-M05a): a saved rotation is
-  // drawn in the Monitor and the export; rotation 0 adds nothing.
-  return videoClipSpec(
-    clip,
-    transformToRenderTransform(evaluated),
-    evaluated.opacity,
-    colorGrade,
-    effects,
-  );
-}
-
-/** Composition playhead → source media time, honoring clip.playbackRate (0 = freeze). */
-function sourceTimeForPlayhead(clip: VideoClip, playheadUs: number): number {
-  return sourceTimeAtVideoClipTime(clip, playheadUs);
 }
 
 /** Source media time → composition playhead (freeze holds last mapped start). */
@@ -1285,7 +1271,12 @@ function NativePackageApprovalDialog({
       }}
       className="native-package-dialog"
     >
-      <h2>{recovery ? 'Recover project package import' : 'Import project package'}</h2>
+      <div className="native-package-dialog-head">
+        <span className="native-package-dialog-icon" aria-hidden="true">
+          {recovery ? <HistoryIcon /> : <DownloadIcon />}
+        </span>
+        <h2>{recovery ? 'Recover project package import' : 'Import project package'}</h2>
+      </div>
       <p dir="auto">{summary.title}</p>
       <p>
         {summary.media.embedded} embedded media, {summary.media.missing} missing media;{' '}
@@ -3051,6 +3042,56 @@ type ImportDestination = {
   readonly instancePath: readonly string[];
 };
 
+export function retainAttachmentOwner(
+  previous: JoyCodeAttachmentOwner | undefined,
+  next: JoyCodeAttachmentOwner | undefined,
+): JoyCodeAttachmentOwner | undefined {
+  return previous?.projectId === next?.projectId && previous?.sessionId === next?.sessionId
+    ? previous
+    : next;
+}
+
+export function retainCodecVerifierAvailability(
+  previous: { readonly hevc: boolean; readonly vp9: boolean },
+  next: { readonly hevc: boolean; readonly vp9: boolean },
+): { readonly hevc: boolean; readonly vp9: boolean } {
+  return previous.hevc === next.hevc && previous.vp9 === next.vp9 ? previous : next;
+}
+
+export function retainPlaybackSnapshot(
+  previous: PlaybackDiagnosticsSnapshot | undefined,
+  next: PlaybackDiagnosticsSnapshot,
+): PlaybackDiagnosticsSnapshot {
+  if (
+    previous !== undefined &&
+    previous.sessionId === next.sessionId &&
+    previous.clipId === next.clipId &&
+    previous.sourceQuality === next.sourceQuality &&
+    previous.decodedFrames === next.decodedFrames &&
+    previous.droppedFrames === next.droppedFrames &&
+    previous.presentationFrames === next.presentationFrames &&
+    previous.presentationDrops === next.presentationDrops &&
+    previous.decodeMisses === next.decodeMisses &&
+    previous.callbackLatenessUs === next.callbackLatenessUs &&
+    previous.p50DriftUs === next.p50DriftUs &&
+    previous.p95DriftUs === next.p95DriftUs &&
+    previous.maxDriftUs === next.maxDriftUs &&
+    previous.stalls === next.stalls &&
+    previous.maxStallUs === next.maxStallUs &&
+    previous.quality === next.quality
+  ) {
+    return previous;
+  }
+  return next;
+}
+
+export function retainEmptyMissingMedia(
+  previous: readonly MissingMediaEntry[],
+  next: readonly MissingMediaEntry[],
+): readonly MissingMediaEntry[] {
+  return previous.length === 0 && next.length === 0 ? previous : next;
+}
+
 /** Identity is independent of current selection, playback and async renderer closure identity. */
 export function sameImportDestination(a: ImportDestination, b: ImportDestination): boolean {
   return (
@@ -3182,6 +3223,7 @@ function EditorWorkspace({
     appAgentPresenceStore.resetForProjectSwitch(projectId);
     return () => {
       appAgentPresenceStore.resetForProjectSwitch(undefined);
+      libraryAudioAudition.stopAll();
     };
   }, [projectId]);
   const [state, setState] = useState<EditorRuntimeState>({ ...EMPTY_EDITOR_STATE, playing: false });
@@ -3211,14 +3253,37 @@ function EditorWorkspace({
           readonly playheadUs: number;
           readonly endUs: number;
         }
+      | {
+          readonly mode: 'silent';
+          readonly startMs: number;
+          readonly playheadUs: number;
+          readonly endUs: number;
+        }
+      | {
+          readonly mode: 'gap';
+          readonly startMs: number;
+          readonly playheadUs: number;
+          readonly endUs: number;
+          readonly handoff: 'next-video' | 'program-end';
+        }
     >(),
   );
+  const monitorLoopRef = useRef(false);
+  const scheduledCurveAudio = useRef<{ epoch: number; clipId: string } | undefined>(undefined);
+  const canPlayAuthoredRemap = useCallback((clip: RootTimelineVideoClip) => {
+    const scheduled = scheduledCurveAudio.current;
+    return (
+      scheduled?.clipId === clip.id &&
+      playbackOperationRef.current.liveMediaEpoch === scheduled.epoch
+    );
+  }, []);
   /** Shared by Timeline + Dual Lens Time View so clip widths stay one layout. */
   const [timelineViewport, setTimelineViewport] = useState<TimelineViewport>({
     originUs: 0,
     pixelsPerSecond: 20,
   });
   const [timelineTrackFlags, setTimelineTrackFlags] = useState<readonly TimelineTrackView[]>([]);
+  const [editTool, setEditTool] = useState<TimelineEditTool>();
   const [timelineAutoFit, setTimelineAutoFit] = useState(true);
   // Header popups and the command palette share one open slot (OB-18): opening one closes the rest.
   const {
@@ -3236,7 +3301,6 @@ function EditorWorkspace({
   }, [paletteOpen]);
   const [transcriptionError, setTranscriptionError] = useState<string>();
   const [wordTrimError, setWordTrimError] = useState<string>();
-  const speechModelStatus = useSpeechModelStatus(mediaControlPlaneClient, projectId);
   const transcriptionControllerRef = useRef<AbortController | undefined>(undefined);
   const transcriptAuthorityRef = useRef(
     new Map<string, { session: typeof session; projectId: string; associations: Set<string> }>(),
@@ -3248,6 +3312,7 @@ function EditorWorkspace({
     return () => transcriptionControllerRef.current?.abort();
   }, [projectId]);
   const [exporting, setExporting] = useState(false);
+  const [exportDialogOpen, setExportDialogOpen] = useState(false);
   const [normalizeExportLoudness, setNormalizeExportLoudness] = useState(false);
   const [exportVideoFormat, setExportVideoFormat] = useState<'h264' | 'hevc' | 'vp9'>('h264');
   const [exportFrameRateChoice, setExportFrameRateChoice] = useState<'preset' | 'project' | 'ntsc'>(
@@ -3346,8 +3411,9 @@ function EditorWorkspace({
   audioStateRef.current = audioState;
   const [audioHydrated, setAudioHydrated] = useState(false);
   const processesMenu = usePopup(POPUP_IDS.recentProcesses);
+  const [initialUiPreferences] = useState(() => loadEditorUiPreferences(storage));
   const [processFilter, setProcessFilter] = useState<EditorUiPreferencesV2['processFilter']>(
-    () => loadEditorUiPreferences(storage).processFilter,
+    initialUiPreferences.processFilter,
   );
   const projectPackageInputRef = useRef<HTMLInputElement | null>(null);
   const formatMenu = usePopup(POPUP_IDS.canvasFormat);
@@ -3358,8 +3424,89 @@ function EditorWorkspace({
   useEffect(() => {
     saveAgentPolicy(storage, agentPolicy);
   }, [agentPolicy, storage]);
+  const [workhorseEffort, setWorkhorseEffort] = useState<AgentReasoningEffort>(() => {
+    try {
+      const saved = storage.getItem('joy-media.workhorse-effort.v1');
+      if (saved === 'off' || saved === 'low' || saved === 'medium' || saved === 'high') {
+        return saved;
+      }
+    } catch {
+      /* ignore unavailable storage */
+    }
+    return 'medium';
+  });
+  useEffect(() => {
+    try {
+      storage.setItem('joy-media.workhorse-effort.v1', workhorseEffort);
+    } catch {
+      /* ignore unavailable storage */
+    }
+  }, [workhorseEffort, storage]);
+  const unifiedWorkhorseSlot = useMemo<DesktopAgentSlot>(
+    () => ({
+      id: 'workhorse',
+      label: 'Workhorse',
+      profileId: null,
+      profileName: agentConnectionStatus?.provider ?? null,
+      profileProvider: agentConnectionStatus?.provider ?? null,
+      model: agentConnectionStatus?.modelId ?? null,
+      instructions: '',
+      settings: { reasoningEffort: workhorseEffort },
+      ready: Boolean(agentConnectionStatus?.modelId),
+    }),
+    [agentConnectionStatus, workhorseEffort],
+  );
+  const handleWorkhorseEffortCommit = useCallback((next: AgentReasoningEffort): void => {
+    setWorkhorseEffort(next);
+    if (isDesktopHost()) {
+      void saveDesktopAgentSlot('workhorse', { settings: { reasoningEffort: next } }).catch(
+        () => undefined,
+      );
+    }
+  }, []);
   const [agentSettingsOpen, setAgentSettingsOpen] = useState(false);
   const [agentSettingsTab, setAgentSettingsTab] = useState<JoyAgentSettingsTab>('models');
+  const [unifiedSettingsEntry, setUnifiedSettingsEntry] = useState<
+    | 'header-settings'
+    | 'file-settings'
+    | 'keyboard-shortcut'
+    | 'agent-settings'
+    | 'agent-execution'
+    | 'library-gear'
+    | null
+  >(null);
+  const unifiedSettingsReturnFocusRef = useRef<HTMLElement | null>(null);
+  const openUnifiedSettings = useCallback(
+    (
+      entry:
+        | 'header-settings'
+        | 'file-settings'
+        | 'keyboard-shortcut'
+        | 'agent-settings'
+        | 'agent-execution'
+        | 'library-gear',
+    ) => {
+      unifiedSettingsReturnFocusRef.current =
+        document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      setUnifiedSettingsEntry(entry);
+    },
+    [],
+  );
+  useEffect(() => {
+    const onSettingsShortcut = (event: KeyboardEvent) => {
+      if (
+        (event.ctrlKey || event.metaKey) &&
+        !event.altKey &&
+        !event.shiftKey &&
+        event.key === ','
+      ) {
+        event.preventDefault();
+        openUnifiedSettings('keyboard-shortcut');
+      }
+    };
+    window.addEventListener('keydown', onSettingsShortcut);
+    return () => window.removeEventListener('keydown', onSettingsShortcut);
+  }, [openUnifiedSettings]);
   // Clip > Speed asks the Inspector to show its Speed tab (a serial makes each request new).
   const [inspectorTabRequest, setInspectorTabRequest] = useState<InspectorTabRequest | null>(null);
   const onInspectorTabRequestApplied = useCallback(
@@ -3411,9 +3558,9 @@ function EditorWorkspace({
   const [followedAgentRunId, setFollowedAgentRunId] = useState<string>();
   const followedAgentRunIdRef = useRef(followedAgentRunId);
   followedAgentRunIdRef.current = followedAgentRunId;
-  const pendingWorkbenchFollow = useRef<{ target: JoyAgentTarget; runId: string } | undefined>(
-    undefined,
-  );
+  const pendingWorkbenchFollow = useRef<
+    { target: JoyAgentTarget; runId: string; request: DestinationRequest } | undefined
+  >(undefined);
   const [followRetryVersion, setFollowRetryVersion] = useState(0);
   const workbenchFocusRequest = useRef(0);
   const workbenchHandoffUntil = useRef(0);
@@ -3478,36 +3625,35 @@ function EditorWorkspace({
     };
   }, [shellDirection]);
   // The timeline snapping switch is a per-profile view preference (see ui-preferences.ts).
-  const [snapping, setSnapping] = useState(
-    () => loadEditorUiPreferences(storage).timelineSnapping !== false,
-  );
+  const [snapping, setSnapping] = useState(initialUiPreferences.timelineSnapping !== false);
   const snappingRef = useRef(snapping);
   snappingRef.current = snapping;
   // A dialog that opens closes every header popup and the palette (OB-18).
   const dockFocusDialogOpen =
-    keyboardShortcutsOpen || agentSettingsOpen || modelDrawerOpen || assetLibrarySettingsOpen;
+    keyboardShortcutsOpen ||
+    agentSettingsOpen ||
+    modelDrawerOpen ||
+    assetLibrarySettingsOpen ||
+    exportDialogOpen ||
+    unifiedSettingsEntry !== null;
   const dockFocusDialogRef = useRef(dockFocusDialogOpen);
   dockFocusDialogRef.current = dockFocusDialogOpen;
   useLayoutEffect(() => {
     if (dockFocusDialogOpen) workbenchFocusRequest.current += 1;
   }, [dockFocusDialogOpen]);
   usePopupsClosedWhile(dockFocusDialogOpen);
-  const [viewMode, setViewMode] = useState<EditorViewMode>(
-    () => loadEditorUiPreferences(storage).viewMode,
-  );
+  const [viewMode, setViewMode] = useState<EditorViewMode>(initialUiPreferences.viewMode);
   const viewModeRef = useRef(viewMode);
   viewModeRef.current = viewMode;
   const [workspacePreset, setWorkspacePreset] = useState<WorkspacePresetId>(
-    () => loadEditorUiPreferences(storage).workspacePreset,
+    initialUiPreferences.workspacePreset,
   );
   const workspacePresetRef = useRef(workspacePreset);
   workspacePresetRef.current = workspacePreset;
   const [createTool, setCreateTool] = useState<FeatureToolId>('media');
-  const [enhanceTool, setEnhanceTool] = useState<FeatureToolId>('effects');
-  const [motionStudioSceneId, setMotionStudioSceneId] = useState<string | undefined>(undefined);
-  const [effectStudioSession, setEffectStudioSession] = useState<
-    { readonly recipeId: string; readonly objectId?: string } | undefined
-  >(undefined);
+  const [enhanceTool, setEnhanceTool] = useState<FeatureToolId>(
+    initialUiPreferences.workspacePreset === 'enhance' ? 'motion' : 'effects',
+  );
   useEffect(() => {
     return () => {
       stickerImageCache.clear();
@@ -3652,6 +3798,8 @@ function EditorWorkspace({
     };
   }, [storage, showToast]);
   const dockviewApiRef = useRef<DockviewApi | null>(null);
+  const dockviewDisposablesRef = useRef<Array<{ dispose(): void }>>([]);
+  const playbackSnapshotRef = useRef<PlaybackDiagnosticsSnapshot | undefined>(undefined);
   const [compactWorkspaceActive, setCompactWorkspaceActive] = useState(false);
   const [joyCodeVisible, setJoyCodeVisible] = useState(false);
   const joyCodeLauncherRef = useRef<HTMLElement | null>(null);
@@ -3687,6 +3835,7 @@ function EditorWorkspace({
   const partnerDecoderRef = useRef<HtmlMediaDecoder | null>(null);
   const partnerCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const audioContextRef = useRef<AudioContext | null>(null);
+  const [previewAudioGraphReady, setPreviewAudioGraphReady] = useState(false);
   const previewMixBusRef = useRef<GainNode | null>(null);
   const previewOutputRef = useRef<GainNode | null>(null);
   const previewMasterLimiterRef = useRef<PreviewMasterLimiter | null>(null);
@@ -3699,9 +3848,18 @@ function EditorWorkspace({
   const replacementAudioSourceRef = useRef<MediaElementAudioSourceNode | null>(null);
   const previewGainNodeRef = useRef<GainNode | null>(null);
   const previewPanNodeRef = useRef<StereoPannerNode | null>(null);
-  // Tap for the Monitor's level meter (T-M10); it only reads, never changes the output.
+  // Tap for the Monitor's level meter (T-M10) and post-master stereo meter (5D-01/5D-02).
   const previewMeterAnalyserRef = useRef<AnalyserNode | null>(null);
+  const previewStereoMeterTapRef = useRef<PreviewStereoMeterTap | null>(null);
   const readPreviewMeterAnalyser = useCallback(() => previewMeterAnalyserRef.current, []);
+  const readMasterMeterSnapshot = useCallback(
+    () => previewStereoMeterTapRef.current?.sample() ?? null,
+    [],
+  );
+  const resetMasterMeterOverload = useCallback(() => {
+    previewStereoMeterTapRef.current?.resetOverload();
+    previewMasterLimiterRef.current?.resetMeter();
+  }, []);
   const readAudioTrackAnalyser = useCallback(
     (compositionId: string, trackId: string) =>
       audioLaneMonitorRef.current?.readTrackAnalyser(compositionId, trackId),
@@ -3722,16 +3880,18 @@ function EditorWorkspace({
     const video = videoRef.current;
     const replacementAudio = replacementAudioRef.current;
     if (!video || !replacementAudio) return;
-    if (audioContextRef.current === null) {
-      audioContextRef.current = new AudioContext();
+    let audioContext = audioContextRef.current;
+    const initialize = audioContext === null;
+    if (audioContext === null) {
+      audioContext = new AudioContext();
+      audioContextRef.current = audioContext;
       recordPreviewResourceCreated('audio-context', `${previewResourcePrefixRef.current}:audio`);
     }
-    const audioContext = audioContextRef.current;
     if (previewOutputRef.current === null) {
-      const meter = audioContext.createAnalyser();
-      meter.fftSize = 2048;
-      previewMeterAnalyserRef.current = meter;
-      previewOutputRef.current = createPreviewMeteredOutput(audioContext, meter);
+      const tap = createPreviewStereoMeteredOutput(audioContext);
+      previewStereoMeterTapRef.current = tap;
+      previewMeterAnalyserRef.current = tap.leftAnalyser;
+      previewOutputRef.current = tap.output;
     }
     if (previewMixBusRef.current === null)
       previewMixBusRef.current = createPreviewMixBus(audioContext, previewOutputRef.current);
@@ -3746,6 +3906,10 @@ function EditorWorkspace({
         previewOutputRef.current,
       );
       previewMasterLimiterRef.current.set(previewLimiterSettingRef.current);
+      previewMasterLimiterRef.current.setMeterReportListener(
+        (report) => previewStereoMeterTapRef.current?.ingestWorkletReport(report),
+        4,
+      );
     }
     if (previewAudioSourceRef.current === null) {
       previewAudioSourceRef.current = audioContext.createMediaElementSource(video);
@@ -3765,6 +3929,7 @@ function EditorWorkspace({
         .connect(replacementPanNodeRef.current);
       connectPreviewMixSource(replacementPanNodeRef.current, mixBus);
     }
+    if (initialize) setPreviewAudioGraphReady(true);
   }, []);
   const disposePreviewAudioGraph = useCallback(() => {
     audioLaneMonitorRef.current?.dispose();
@@ -3780,6 +3945,8 @@ function EditorWorkspace({
     previewMixBusRef.current = null;
     previewOutputRef.current?.disconnect();
     previewOutputRef.current = null;
+    previewStereoMeterTapRef.current?.dispose();
+    previewStereoMeterTapRef.current = null;
     previewMeterAnalyserRef.current?.disconnect();
     previewMeterAnalyserRef.current = null;
     const audioContext = audioContextRef.current;
@@ -3812,6 +3979,13 @@ function EditorWorkspace({
     };
   }, [disposePreviewAudioGraph]);
 
+  useEffect(() => {
+    // Native audio-device setup can block. Start it in its own task after the
+    // workspace commit; playback can still initialize the same graph on demand.
+    const warmup = window.setTimeout(ensurePreviewAudioGraph, 0);
+    return () => window.clearTimeout(warmup);
+  }, [ensurePreviewAudioGraph]);
+
   const masterLimiter = (audioState.buses.find((bus) => bus.id === 'master') ?? audioState.buses[0])
     ?.masterLimiter;
   const limiterEnabled = masterLimiter?.enabled === true;
@@ -3822,19 +3996,14 @@ function EditorWorkspace({
       ? { enabled: true, ceiling: limiterCeiling ?? NaN, releaseUs: limiterReleaseUs ?? NaN }
       : undefined;
     previewLimiterSettingRef.current = setting;
-    ensurePreviewAudioGraph();
     const limiter = previewMasterLimiterRef.current;
-    if (limiter === null) {
-      if (limiterEnabled) setPreviewLimiterStatus('error');
-      return;
-    }
+    if (limiter === null) return;
     limiter.set(setting);
     return () => limiter.cancel();
-  }, [projectId, limiterEnabled, limiterCeiling, limiterReleaseUs, ensurePreviewAudioGraph]);
+  }, [projectId, limiterEnabled, limiterCeiling, limiterReleaseUs]);
 
   // Sync live preview mixer to audioState (mute/solo/gain/pan) — P14.1
   useEffect(() => {
-    ensurePreviewAudioGraph();
     const gainNode = previewGainNodeRef.current;
     const panNode = previewPanNodeRef.current;
     const replacementGainNode = replacementGainNodeRef.current;
@@ -3849,7 +4018,7 @@ function EditorWorkspace({
       replacementGainNode.gain.value = masterBus.mute ? 0 : masterBus.gain;
       replacementPanNode.pan.value = masterBus.pan;
     }
-  }, [audioState, ensurePreviewAudioGraph]);
+  }, [audioState, previewAudioGraphReady]);
 
   if (sessionRef.current === null) {
     const entry = getCatalogProject(storage, projectId);
@@ -3871,6 +4040,7 @@ function EditorWorkspace({
     );
   }
   const session = sessionRef.current;
+  useLayoutEffect(() => mountTimelineMediaCache(session.timelineMediaCacheScope), [session]);
   const [initialJoyCodeAttachmentOwner] = useState<JoyCodeAttachmentOwner>(() => {
     const loaded = loadJoyCodeLocalSessionProject(storage, session.timelineProject.id);
     const record =
@@ -3888,9 +4058,12 @@ function EditorWorkspace({
         `session-${Date.now()}`,
     };
   });
-  const [joyCodeAttachmentOwner, setJoyCodeAttachmentOwner] = useState<
+  const [joyCodeAttachmentOwner, setJoyCodeAttachmentOwnerState] = useState<
     JoyCodeAttachmentOwner | undefined
   >(initialJoyCodeAttachmentOwner);
+  const setJoyCodeAttachmentOwner = useCallback((next: JoyCodeAttachmentOwner | undefined) => {
+    setJoyCodeAttachmentOwnerState((previous) => retainAttachmentOwner(previous, next));
+  }, []);
   useLayoutEffect(() => {
     if (joyCodeAttachmentOwner !== undefined)
       joyCodeLastSessionByProject.current.set(
@@ -4005,6 +4178,140 @@ function EditorWorkspace({
   useEffect(() => {
     requestNativeSave?.();
   }, [requestNativeSave, session.projectRevisionId]);
+  const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
+  const [savingProjectTitle, setSavingProjectTitle] = useState(false);
+  const activeProjectTitleIdRef = useRef(projectId);
+  activeProjectTitleIdRef.current = projectId;
+  const initialRevisionSnapshotRef = useRef({
+    confirmedRevision: nativeSave?.confirmedRevision,
+    projectRevisionId: session.projectRevisionId,
+  });
+  initialRevisionSnapshotRef.current = {
+    confirmedRevision: nativeSave?.confirmedRevision,
+    projectRevisionId: session.projectRevisionId,
+  };
+  const lastConfirmedRevisionByProjectRef = useRef<{
+    projectId: string;
+    confirmedRevision: string | undefined;
+    projectRevisionId: string;
+  }>({
+    projectId,
+    confirmedRevision: nativeSave?.confirmedRevision,
+    projectRevisionId: session.projectRevisionId,
+  });
+  useEffect(() => {
+    setHasUnsavedChanges(false);
+    setSavingProjectTitle(false);
+    lastConfirmedRevisionByProjectRef.current = {
+      projectId,
+      confirmedRevision: initialRevisionSnapshotRef.current.confirmedRevision,
+      projectRevisionId: initialRevisionSnapshotRef.current.projectRevisionId,
+    };
+  }, [projectId]);
+  const nativeConfirmedRevision = nativeSave?.confirmedRevision;
+  const nativeMatchesSavedDraft = nativeSave?.matchesSavedDraft;
+  const nativeSaveHasNotice =
+    nativeSave?.notice !== undefined || nativeSave?.recoveryHint !== undefined;
+  const currentProjectRevisionId = session.projectRevisionId;
+  useEffect(() => {
+    if (nativeSave === undefined) {
+      setHasUnsavedChanges(false);
+      return;
+    }
+    if (nativeSaveHasNotice) {
+      setHasUnsavedChanges(true);
+      return;
+    }
+    const previous = lastConfirmedRevisionByProjectRef.current;
+    if (nativeMatchesSavedDraft !== undefined && nativeConfirmedRevision !== undefined) {
+      let cancelled = false;
+      if (
+        previous.projectId === projectId &&
+        previous.projectRevisionId !== currentProjectRevisionId
+      ) {
+        setHasUnsavedChanges(true);
+      }
+      void nativeMatchesSavedDraft(nativeConfirmedRevision, () =>
+        readCompleteEditorSessionBundle(session),
+      )
+        .then((matches) => {
+          if (cancelled || activeProjectTitleIdRef.current !== projectId) return;
+          if (matches) {
+            lastConfirmedRevisionByProjectRef.current = {
+              projectId,
+              confirmedRevision: nativeConfirmedRevision,
+              projectRevisionId: currentProjectRevisionId,
+            };
+          }
+          setHasUnsavedChanges(!matches);
+        })
+        .catch(() => {
+          if (!cancelled && activeProjectTitleIdRef.current === projectId) {
+            setHasUnsavedChanges(true);
+          }
+        });
+      return () => {
+        cancelled = true;
+      };
+    }
+    if (
+      previous.projectId !== projectId ||
+      previous.confirmedRevision !== nativeConfirmedRevision
+    ) {
+      lastConfirmedRevisionByProjectRef.current = {
+        projectId,
+        confirmedRevision: nativeConfirmedRevision,
+        projectRevisionId: currentProjectRevisionId,
+      };
+      setHasUnsavedChanges(false);
+      return;
+    }
+    setHasUnsavedChanges(previous.projectRevisionId !== currentProjectRevisionId);
+  }, [
+    currentProjectRevisionId,
+    nativeConfirmedRevision,
+    nativeMatchesSavedDraft,
+    nativeSave,
+    nativeSaveHasNotice,
+    projectId,
+    session,
+  ]);
+  const handleInlineProjectRename = useCallback(
+    async (nextTitle: string) => {
+      const ownerProjectId = projectId;
+      setSavingProjectTitle(true);
+      try {
+        writer.assertActive();
+        const entry = getCatalogProject(storage, ownerProjectId);
+        if (entry !== undefined) {
+          renameLocalProject(storage, entry, nextTitle, session);
+        } else {
+          const cleanTitle = nextTitle.trim();
+          if (cleanTitle.length === 0) return;
+          session.renameProjectTitle(cleanTitle);
+        }
+        if (activeProjectTitleIdRef.current !== ownerProjectId) return;
+        setRevision((current) => current + 1);
+        nativeSave?.requestSave();
+        if (nativeSave?.flushSave !== undefined) {
+          await nativeSave.flushSave();
+        }
+      } catch (error) {
+        if (activeProjectTitleIdRef.current === ownerProjectId) {
+          showToast(
+            error instanceof Error ? error.message : 'Unable to rename the project.',
+            'error',
+          );
+        }
+        throw error;
+      } finally {
+        if (activeProjectTitleIdRef.current === ownerProjectId) {
+          setSavingProjectTitle(false);
+        }
+      }
+    },
+    [nativeSave, projectId, session, showToast, storage, writer],
+  );
   const nativeApprovalRequired = nativeSave !== undefined;
   const [nativeApprovalHost, setNativeApprovalHost] = useState<AgentPanelNativeApproval['host']>();
   useEffect(() => {
@@ -4046,7 +4353,7 @@ function EditorWorkspace({
             writer,
             native: {
               get: (id) => heads.get(id),
-              submit: (request, canDispatch) => approved.submit(request, canDispatch),
+              submit: (request, canDispatch, stop) => approved.submit(request, canDispatch, stop),
               reconcile: (id, canRead) => approved.reconcile(id, canRead),
             },
           }),
@@ -4180,7 +4487,8 @@ function EditorWorkspace({
       .list()
       .then(
         (next) => {
-          if (current) setMissingMediaEntries(next);
+          if (current)
+            setMissingMediaEntries((previous) => retainEmptyMissingMedia(previous, next));
         },
         () => undefined,
       );
@@ -4213,11 +4521,16 @@ function EditorWorkspace({
       ),
     [missingMediaEntries],
   );
+  useLayoutEffect(() => {
+    session.setTrimMissingAssets(confirmedMissingAssetIds);
+  }, [session, confirmedMissingAssetIds]);
   const { exportPreset, exportCanvas, exportPresetMismatch, setExportPresetMismatch } =
     useExportPresetSelection(session, showToast);
   useEffect(() => {
     let current = true;
-    setCodecVerifierAvailable({ hevc: false, vp9: false });
+    setCodecVerifierAvailable((previous) =>
+      retainCodecVerifierAvailability(previous, { hevc: false, vp9: false }),
+    );
     const size = resolveExportSettings(exportPreset, {
       width: exportCanvas.width,
       height: exportCanvas.height,
@@ -4226,7 +4539,10 @@ function EditorWorkspace({
       canVerifyDeliveryCodec('hevc', size.width, size.height),
       canVerifyDeliveryCodec('vp9', size.width, size.height),
     ]).then(([hevc, vp9]) => {
-      if (current) setCodecVerifierAvailable({ hevc, vp9 });
+      if (current)
+        setCodecVerifierAvailable((previous) =>
+          retainCodecVerifierAvailability(previous, { hevc, vp9 }),
+        );
     });
     return () => {
       current = false;
@@ -4312,7 +4628,6 @@ function EditorWorkspace({
       activeVideoClip: RootTimelineVideoClip | undefined,
       mix: Pick<AudioState, 'clips' | 'buses'>,
     ) => {
-      ensurePreviewAudioGraph();
       const videoGain = previewGainNodeRef.current;
       const videoPan = previewPanNodeRef.current;
       const replacementGain = replacementGainNodeRef.current;
@@ -4325,6 +4640,7 @@ function EditorWorkspace({
         flattenRootTimelineVideoClips(session.timelineProject, undefined, session.visualProject),
         session.visualProject.assets,
         mix.clips,
+        canPlayAuthoredRemap,
       );
       const clipAudible =
         !activeTrackMuted &&
@@ -4343,7 +4659,7 @@ function EditorWorkspace({
       videoPan.pan.value = pan;
       replacementPan.pan.value = pan;
     },
-    [ensurePreviewAudioGraph, session],
+    [session, canPlayAuthoredRemap],
   );
   // Sync's async continuation reads the latest mixer and samples automation at
   // its exact requested time before native playback starts.
@@ -4366,7 +4682,7 @@ function EditorWorkspace({
     // media, even while its play promise is pending.
     try {
       const owner = state.playing ? playbackOperationRef.current.mediaOwner : undefined;
-      const ownerClip = owner?.mode === 'audio-only' ? undefined : owner?.clip;
+      const ownerClip = owner !== undefined && 'clip' in owner ? owner.clip : undefined;
       const activeClip =
         ownerClip ??
         activeVideoClipAt(
@@ -4393,6 +4709,7 @@ function EditorWorkspace({
     }
   }, [
     applyPreviewAudioMix,
+    previewAudioGraphReady,
     previewAudioState,
     session,
     state.playheadUs,
@@ -4401,17 +4718,21 @@ function EditorWorkspace({
     activeTimelineInstancePath,
     showToast,
   ]);
-  const audioMigrationRef = useRef(false);
+  const audioMigrationRef = useRef<EditorSession | undefined>(undefined);
   useEffect(() => {
-    if (audioMigrationRef.current) return;
-    audioMigrationRef.current = true;
+    if (audioMigrationRef.current === session) return;
+    audioMigrationRef.current = session;
+    let nextVisual = pruneOrphanedTextPresentations(session.timelineProject, session.visualProject);
     const canonical = readProjectAudio();
-    if (allowLegacyAudio && session.visualProject.audio === undefined) {
-      session.synchronizeVisualProject(withProjectAudio(session.visualProject, canonical));
+    if (allowLegacyAudio && nextVisual.audio === undefined) {
+      nextVisual = withProjectAudio(nextVisual, canonical);
+    }
+    if (nextVisual !== session.visualProject) {
+      session.synchronizeVisualProject(nextVisual);
       setRevision((revision) => revision + 1);
     }
     audioStateRef.current = canonical;
-    setAudioStateRaw(canonical);
+    setAudioStateRaw((previous) => (previous === canonical ? previous : canonical));
     setAudioHydrated(true);
   }, [allowLegacyAudio, readProjectAudio, session]);
   const controlPlaneOwnerKey = 'local';
@@ -4835,12 +5156,12 @@ function EditorWorkspace({
     [loadProjectAssetBlob],
   );
   useEffect(() => {
-    ensurePreviewAudioGraph();
     const context = audioContextRef.current;
     const output = previewMixBusRef.current;
     const monitor = audioLaneMonitorRef.current;
     if (context === null || output === null || monitor === null) return;
     monitor.sync({
+      canPlayAuthoredRemap,
       projectId,
       timeline: session.timelineProject,
       visual: session.visualProject,
@@ -4853,7 +5174,8 @@ function EditorWorkspace({
       decode: decodeAudioLane,
     });
   }, [
-    ensurePreviewAudioGraph,
+    previewAudioGraphReady,
+    canPlayAuthoredRemap,
     decodeAudioLane,
     mediaReadyRevision,
     previewAudioState,
@@ -5025,20 +5347,34 @@ function EditorWorkspace({
   );
 
   const captureTransitionPartnerFrames = useCallback(
-    async (playheadUs: number): Promise<void> => {
-      const transition = activeTransitionAt(
+    async (playheadUs: number, epoch: number): Promise<void> => {
+      const hidden = hiddenClipIds(session.timelineProject, session.visualProject);
+      const pair = resolvePreviewTransition(
         session.visualProject,
+        session.timelineProject,
         playheadUs,
-        transitionClipTimes(session.timelineProject),
-        hiddenClipIds(session.timelineProject, session.visualProject),
+        hidden,
       );
+      const transition =
+        pair?.transition ??
+        activeTransitionAt(
+          session.visualProject,
+          playheadUs,
+          transitionClipTimes(session.timelineProject),
+          hidden,
+        );
       if (transition === undefined) return;
       for (const clipId of [transition.leftClipId, transition.rightClipId]) {
-        const clip = findVideoClipById(session.timelineProject, clipId);
+        const clip = pair
+          ? clipId === pair.left.id
+            ? pair.left
+            : pair.right
+          : findVideoClipById(session.timelineProject, clipId);
         if (clip === undefined) continue;
         const resolvedAssetId = playbackAssetId(session.visualProject, clip);
         const assetKind = session.visualProject.assets[resolvedAssetId]?.kind ?? clip.kind;
         const source = await mediaResolver.resolvePreview(resolvedAssetId);
+        if (!playbackOperationRef.current.isCurrent(epoch)) return;
         const sourceUrl = new URL(source.url, window.location.href).href;
         if (assetKind === 'image') {
           if (
@@ -5048,6 +5384,7 @@ function EditorWorkspace({
             continue;
           }
           const bitmap = await decodeStillFrame(sourceUrl);
+          if (!playbackOperationRef.current.isCurrent(epoch)) return;
           rememberClipFrame(clip.id, bitmap);
           partnerStillSourceUrlRef.current.set(clip.id, sourceUrl);
           continue;
@@ -5075,8 +5412,10 @@ function EditorWorkspace({
             video.addEventListener('error', onError, { once: true });
           });
         }
+        if (!playbackOperationRef.current.isCurrent(epoch)) return;
         const sourceUs = sourceTimeForTransitionSample(clip, playheadUs, transition);
         await seekDetachedVideo(video, sourceUs);
+        if (!playbackOperationRef.current.isCurrent(epoch)) return;
         const token = scheduler.current.requestToken();
         const frame = decoder.captureCurrentFrame(token);
         if (frame.bitmap !== undefined) rememberClipFrame(clip.id, frame.bitmap);
@@ -5088,12 +5427,22 @@ function EditorWorkspace({
   const proxyInterruptedRef = useRef(false);
   const proxyOwnerRef = useRef({ projectId, session, revision: nativeSave?.confirmedRevision });
   proxyOwnerRef.current = { projectId, session, revision: nativeSave?.confirmedRevision };
-  const changedOriginalsRef = useRef({ projectId, session, assets: new Set<string>() });
+  const changedOriginalsRef = useRef({
+    projectId,
+    session,
+    assets: new Set<string>(),
+    witnessedFolder: false,
+  });
   if (
     changedOriginalsRef.current.projectId !== projectId ||
     changedOriginalsRef.current.session !== session
   )
-    changedOriginalsRef.current = { projectId, session, assets: new Set<string>() };
+    changedOriginalsRef.current = {
+      projectId,
+      session,
+      assets: new Set<string>(),
+      witnessedFolder: false,
+    };
   const previewOriginalLeasesRef = useRef(new PreviewOriginalLeases());
   const activePreviewOriginalRef = useRef<
     { assetId: string; key: string; check(): Promise<void> } | undefined
@@ -5175,23 +5524,32 @@ function EditorWorkspace({
       const clock = clockRef.current;
       const decoder = decoderRef.current;
       const operation = playbackOperationRef.current;
-      if (operation.isCurrent(epoch)) releaseMonitorProxy();
+      if (!operation.isCurrent(epoch)) return false;
+      releaseMonitorProxy();
       abortPausedPreviewFrameWait();
       audioOnlyPrepareRef.current?.abort();
       audioOnlyPrepareRef.current = null;
-      if (!operation.isCurrent(epoch)) return false;
       if (play) {
         video?.pause();
         replacementAudio?.pause();
       }
       const composition =
         session.timelineProject.compositions[session.timelineProject.rootCompositionId];
-      const transition = activeTransitionAt(
+      const hidden = hiddenClipIds(session.timelineProject, session.visualProject);
+      const pair = resolvePreviewTransition(
         session.visualProject,
+        session.timelineProject,
         playheadUs,
-        transitionClipTimes(session.timelineProject),
-        hiddenClipIds(session.timelineProject, session.visualProject),
+        hidden,
       );
+      const transition =
+        pair?.transition ??
+        activeTransitionAt(
+          session.visualProject,
+          playheadUs,
+          transitionClipTimes(session.timelineProject),
+          hidden,
+        );
       const clip =
         activeVideoClipAt(
           session.timelineProject,
@@ -5201,7 +5559,8 @@ function EditorWorkspace({
           activeTimelineInstancePathRef.current,
         ) ??
         (transition !== undefined
-          ? rootTimelineVideoClipById(session.timelineProject, transition.leftClipId)
+          ? (pair?.left ??
+            rootTimelineVideoClipById(session.timelineProject, transition.leftClipId))
           : undefined);
       const clipAssetId =
         clip === undefined ? undefined : playbackAssetId(session.visualProject, clip);
@@ -5228,8 +5587,28 @@ function EditorWorkspace({
             );
           return false;
         }
+        const silentEndUs = silentTrackPlaybackEnd(session.timelineProject, placements);
+        if (play && silentEndUs !== undefined) {
+          if (playheadUs >= silentEndUs) return false;
+          if (
+            !operation.prepareMedia(epoch, {
+              mode: 'silent',
+              startMs: performance.now(),
+              playheadUs,
+              endUs: silentEndUs,
+            }) ||
+            !operation.markMediaReady(epoch)
+          )
+            return false;
+          stateRef.current = { ...stateRef.current, playing: true, playheadUs };
+          setState((current) => ({ ...current, playing: true, playheadUs }));
+          window.requestAnimationFrame(() => {
+            if (operation.liveMediaEpoch === epoch) playbackTickRef.current?.();
+          });
+          return true;
+        }
         const segment = audioOnlySegment(placements, playheadUs);
-        if (play && segment !== undefined) {
+        if (play && segment !== undefined && playheadUs < segment.endUs) {
           stateRef.current = { ...stateRef.current, playing: false, playheadUs: segment.startUs };
           setState((current) => ({ ...current, playing: false, playheadUs: segment.startUs }));
           const controller = new AbortController();
@@ -5290,8 +5669,51 @@ function EditorWorkspace({
             if (audioOnlyPrepareRef.current === controller) audioOnlyPrepareRef.current = null;
           }
         }
+        if (play) {
+          let gapSegment: ReturnType<typeof continuousNonVideoSegment>;
+          try {
+            gapSegment = continuousNonVideoSegment(
+              session.timelineProject,
+              session.visualProject,
+              playheadUs,
+            );
+          } catch (error) {
+            if (error instanceof UnsupportedClippedTimeRemapError) {
+              if (operation.isCurrent(epoch)) showToast(UNSUPPORTED_PLAYBACK_MESSAGE, 'error');
+              return false;
+            }
+            throw error;
+          }
+          if (gapSegment !== undefined) {
+            ensurePreviewAudioGraph();
+            if (audioContextRef.current?.state === 'suspended') {
+              void audioContextRef.current.resume();
+            }
+            if (
+              !operation.prepareMedia(epoch, {
+                mode: 'gap',
+                startMs: performance.now(),
+                playheadUs: gapSegment.startUs,
+                endUs: gapSegment.endUs,
+                handoff: gapSegment.handoff,
+              }) ||
+              !operation.markMediaReady(epoch)
+            )
+              return false;
+            stateRef.current = {
+              ...stateRef.current,
+              playing: true,
+              playheadUs: gapSegment.startUs,
+            };
+            setState((current) => ({ ...current, playing: true, playheadUs: gapSegment.startUs }));
+            window.requestAnimationFrame(() => {
+              if (operation.liveMediaEpoch === epoch) playbackTickRef.current?.();
+            });
+            return true;
+          }
+        }
         if (transition !== undefined && clip !== undefined && !play) {
-          await captureTransitionPartnerFrames(playheadUs).catch(() => undefined);
+          await captureTransitionPartnerFrames(playheadUs, epoch).catch(() => undefined);
         }
         return false;
       }
@@ -5315,6 +5737,8 @@ function EditorWorkspace({
         proxyOwnerRef.current.session === session &&
         proxyOwnerRef.current.revision === savedRevision;
       let activeOriginal: { assetId: string; key: string; check(): Promise<void> } | undefined;
+      let verifiedLocalPreview:
+        Awaited<ReturnType<typeof mediaResolver.resolvePreview>> | undefined;
       if (
         savedRevision !== undefined &&
         matchesSavedDraft !== undefined &&
@@ -5322,9 +5746,12 @@ function EditorWorkspace({
         typeof asset.bytes === 'number' &&
         window.joyDesktop?.channels.includes('desktop.media.project.folder.export-original')
       ) {
+        // A track edit can precede its autosave acknowledgement. Never reuse
+        // a lease from the previous draft and skip the saved-draft check.
         const key = JSON.stringify([
           projectId,
           savedRevision,
+          ownerRevision,
           activeAssetId,
           asset.sha256,
           asset.bytes,
@@ -5342,10 +5769,25 @@ function EditorWorkspace({
             if (!originalOwnerCurrent()) return undefined;
             const { openMonitorOriginal } = await import('./monitor-proxy-playback.js');
             if (!originalOwnerCurrent()) return undefined;
-            return openMonitorOriginal(projectId, savedRevision, activeAssetId, asset);
+            return openMonitorOriginal(
+              projectId,
+              savedRevision,
+              activeAssetId,
+              asset,
+              async (packagedSample) => {
+                if (!originalOwnerCurrent()) throw new Error('Playback owner changed');
+                const originals = changedOriginalsRef.current;
+                if (originals.witnessedFolder || originals.assets.has(activeAssetId))
+                  throw new Error('The saved folder original is unavailable.');
+                if (!packagedSample)
+                  verifiedLocalPreview =
+                    await mediaResolver.resolveVerifiedLocalPreview(activeAssetId);
+              },
+            );
           });
           if (!originalOwnerCurrent()) return false;
           if (lease !== undefined) {
+            changedOriginalsRef.current.witnessedFolder = true;
             activeOriginal = { assetId: activeAssetId, key, check: lease.check };
             activePreviewOriginalRef.current = activeOriginal;
             await activeOriginal.check();
@@ -5367,7 +5809,8 @@ function EditorWorkspace({
           throw new Error('Playback owner changed');
       };
       let source: Awaited<ReturnType<typeof mediaResolver.resolvePreview>>;
-      if (changedOriginalsRef.current.assets.has(activeAssetId)) {
+      if (verifiedLocalPreview !== undefined) source = verifiedLocalPreview;
+      else if (changedOriginalsRef.current.assets.has(activeAssetId)) {
         try {
           const revision = nativeSave?.confirmedRevision;
           if (revision === undefined) throw new Error('The saved original is unavailable.');
@@ -5410,9 +5853,13 @@ function EditorWorkspace({
       let verifyProxy: (() => Promise<void>) | undefined;
       let invalidateProxy: (() => void) | undefined;
       let proxySignal: AbortSignal | undefined;
+      // Folder proxies require a verified saved original. Unbound packaged
+      // samples keep their existing reference preview when Proxy is enabled.
       if (
         play &&
         proxyPlaybackRef.current &&
+        activeOriginal !== undefined &&
+        clip.timeRemap === undefined &&
         clip.reversed !== true &&
         clip.playbackRate !== 0 &&
         transition === undefined &&
@@ -5498,6 +5945,7 @@ function EditorWorkspace({
         if (originalOwnerCurrent()) stopChangedMonitorOriginal(activeAssetId);
         return false;
       }
+      if (!operation.isCurrent(epoch) || videoRef.current !== video) return false;
       let replacementSource =
         configuredReplacement ?? (proxyUrl === undefined ? undefined : { url: originalUrl! });
       proxyAudioActiveRef.current = proxyUrl !== undefined && configuredReplacement === undefined;
@@ -5635,12 +6083,12 @@ function EditorWorkspace({
           }
           if (!operation.isCurrent(epoch)) return false;
         }
-        const mode: LivePlaybackMode =
-          rate === 0 ? 'freeze' : clip.reversed === true ? 'reverse' : 'forward';
+        const mode = livePlaybackMode(clip);
+        const manual = mode === 'reverse' || mode === 'curve';
         if (!operation.prepareMedia(epoch, { clip, mode, video, sourceUrl })) return false;
         applyPreparedAudioMixRef.current(clip, playheadUs);
-        video.muted = replacementSource !== undefined || clip.reversed === true;
-        replacementAudio.muted = clip.reversed === true;
+        video.muted = replacementSource !== undefined || manual;
+        replacementAudio.muted = manual;
         if (rate === 0) {
           video.pause();
           replacementAudio.pause();
@@ -5649,13 +6097,93 @@ function EditorWorkspace({
             playheadUs,
           };
           reverseWallStartRef.current = undefined;
-        } else if (clip.reversed === true) {
-          // Browsers do not support negative HTMLMediaElement playback rates.
-          // Keep decode paused and advance the root playhead on rAF while
-          // seeking each visual frame to the canonical reverse source time.
+        } else if (manual) {
+          // A constant media clock cannot follow reverse or curved source time.
           video.pause();
           replacementAudio.pause();
           freezeWallStartRef.current = undefined;
+          if (
+            mode === 'curve' &&
+            isAuthoredVideoCurveAudioCandidate(
+              clip,
+              asset,
+              previewAudioStateRef.current.clips[clip.id],
+            ) &&
+            activeAssetId === clip.assetId &&
+            replacementSource === undefined &&
+            transition === undefined
+          ) {
+            const signal = operation.signalFor(epoch);
+            const context = audioContextRef.current;
+            const destination = previewGainNodeRef.current;
+            if (
+              !savedRevision ||
+              !matchesSavedDraft ||
+              !context ||
+              !destination ||
+              !activeOriginal
+            ) {
+              showToast(
+                'Save the project with its original video to hear the speed curve.',
+                'info',
+              );
+            } else {
+              const resolver = mediaResolver.forkForProject(
+                session.visualProject,
+                undefined,
+                savedRevision,
+              );
+              let streaming = false;
+              const reportPreviewFailure = () => {
+                if (!signal.aborted && operation.isCurrent(epoch) && originalOwnerCurrent())
+                  showToast('Could not verify or decode curve audio. Preview is silent.', 'info');
+              };
+              try {
+                const { startRemappedPreviewAudio } = await import('./remapped-preview-audio.js');
+                signal.throwIfAborted();
+                const original = await resolver.resolveForExport(activeAssetId);
+                signal.throwIfAborted();
+                const playback = await startRemappedPreviewAudio({
+                  clip,
+                  playheadUs,
+                  context,
+                  destination,
+                  source: original,
+                  revision: savedRevision,
+                  signal,
+                  assertCurrent: async (current) => {
+                    current.throwIfAborted();
+                    await verifyMonitorOriginal();
+                    await resolver.assertLiveOriginalsCurrent(current);
+                    if (
+                      !originalOwnerCurrent() ||
+                      nativeSave?.readConfirmedRevision() !== savedRevision
+                    )
+                      throw new Error('The saved project changed during playback preparation.');
+                  },
+                });
+                if (playback) {
+                  const scheduled = { epoch, clipId: clip.id };
+                  if (!signal.aborted) scheduledCurveAudio.current = scheduled;
+                  streaming = true;
+                  void playback.finished.catch(reportPreviewFailure).finally(() => {
+                    if (scheduledCurveAudio.current === scheduled)
+                      scheduledCurveAudio.current = undefined;
+                    resolver.clear();
+                  });
+                }
+              } catch {
+                reportPreviewFailure();
+              } finally {
+                if (!streaming) resolver.clear();
+              }
+              if (!operation.isCurrent(epoch)) return false;
+              if (!originalOwnerCurrent()) {
+                operation.begin(false);
+                return false;
+              }
+            }
+          }
           reverseWallStartRef.current = { wallMs: performance.now(), playheadUs, epoch };
         } else {
           freezeWallStartRef.current = undefined;
@@ -5722,6 +6250,13 @@ function EditorWorkspace({
           if (originalOwnerCurrent()) stopChangedMonitorOriginal(activeAssetId);
           return false;
         }
+        if (
+          !operation.isCurrent(epoch) ||
+          videoRef.current !== video ||
+          decoderRef.current !== decoder ||
+          video.src !== sourceUrl
+        )
+          return false;
         if (decoder !== null) {
           const token = scheduler.current.requestToken();
           const frame = decoder.captureCurrentFrame(token);
@@ -5735,6 +6270,7 @@ function EditorWorkspace({
                 clip,
                 playheadUs,
                 visualComposition?.height ?? 1920,
+                video.dataset.previewMediaKind === 'proxy',
               ),
               frame,
               {
@@ -5746,7 +6282,7 @@ function EditorWorkspace({
             setPreviewVideoFrame({ node, bitmap: frame.bitmap });
           }
         }
-        await captureTransitionPartnerFrames(playheadUs).catch(() => undefined);
+        await captureTransitionPartnerFrames(playheadUs, epoch).catch(() => undefined);
       }
       return true;
     },
@@ -5884,7 +6420,7 @@ function EditorWorkspace({
       const live = playbackOperationRef.current.liveMedia;
       if (
         live === undefined ||
-        live.owner.mode === 'audio-only' ||
+        !('clip' in live.owner) ||
         (epoch !== undefined && live.epoch !== epoch) ||
         live.owner.video !== video ||
         video.src !== live.owner.sourceUrl
@@ -5897,13 +6433,11 @@ function EditorWorkspace({
       const live = currentLiveMedia(ownerEpoch);
       if (cancelled || live === undefined) return;
       const clipEndUs = live.owner.clip.startUs + live.owner.clip.durationUs;
-      const rootComposition =
-        session.timelineProject.compositions[session.timelineProject.rootCompositionId];
-      const durationUs =
-        rootComposition === undefined ? clipEndUs : timelineEffectiveDurationUs(rootComposition);
-      // Advance across gaps and wrap the final playable clip back to the
-      // first. Move the authoritative playhead before loading the next media
-      // so the next frame cannot resolve the clip that just finished.
+      // Continue smoothly across empty gaps and non-video/audio clips up to
+      // the true program end, and only stop (or wrap when Loop is on) at the
+      // end of the entire timeline. Move the authoritative playhead before
+      // loading the next media so the next frame cannot resolve the clip that
+      // just finished.
       let unsupported = false;
       const nextPlayheadUs = playbackNextForProject(
         session.timelineProject,
@@ -5914,6 +6448,7 @@ function EditorWorkspace({
           stopPlaybackForEpoch(ownerEpoch);
           showToast(UNSUPPORTED_PLAYBACK_MESSAGE, 'error');
         },
+        { loop: monitorLoopRef.current },
       );
       if (unsupported) return;
       if (nextPlayheadUs === undefined) {
@@ -5924,12 +6459,15 @@ function EditorWorkspace({
         reverseWallStartRef.current = undefined;
         stateRef.current = {
           ...stateRef.current,
-          playheadUs: durationUs,
+          playheadUs: clipEndUs,
           playing: false,
         };
-        setState((active) => ({ ...active, playheadUs: durationUs, playing: false }));
+        setState((active) => ({ ...active, playheadUs: clipEndUs, playing: false }));
         setRevision((revision) => revision + 1);
         return;
+      }
+      if (nextPlayheadUs < clipEndUs) {
+        audioMonitorSeekRevisionRef.current += 1;
       }
       const epoch = operation.begin(true);
       stateRef.current = {
@@ -5951,7 +6489,7 @@ function EditorWorkspace({
           stopPlaybackForEpoch(epoch);
         });
     };
-    const captureReverseFrame = (
+    const captureMappedFrame = (
       clip: VideoClip,
       reverse: { readonly wallMs: number; readonly playheadUs: number; readonly epoch: number },
     ): void => {
@@ -5969,7 +6507,7 @@ function EditorWorkspace({
         advancePlaybackAfterClip(reverse.epoch);
         return;
       }
-      const sourceTimeUs = sourceTimeForPlayhead(clip, compositionTimeUs);
+      const sourceTimeUs = sourceTimeForTransitionSample(clip, compositionTimeUs, undefined);
       reverseFrameInFlightRef.current = reverse.epoch;
       void seekDetachedVideo(video, sourceTimeUs)
         .then(() => {
@@ -5992,6 +6530,7 @@ function EditorWorkspace({
               clip,
               compositionTimeUs,
               visualComposition?.height ?? 1920,
+              video.dataset.previewMediaKind === 'proxy',
             ),
             frame,
             { width: video.videoWidth, height: video.videoHeight },
@@ -6004,7 +6543,9 @@ function EditorWorkspace({
             setPreviewVideoFrame({ node, bitmap: frame.bitmap });
             scheduler.current.recordDecodedFrame(token, true, true);
             playbackDiagnostics.current.recordFrame(undefined, sourceTimeUs, performance.now());
-            void captureTransitionPartnerFrames(compositionTimeUs).catch(() => undefined);
+            void captureTransitionPartnerFrames(compositionTimeUs, reverse.epoch).catch(
+              () => undefined,
+            );
           }
           lastMediaTimeUsRef.current = sourceTimeUs;
           stateRef.current = { ...stateRef.current, playheadUs: compositionTimeUs };
@@ -6029,7 +6570,7 @@ function EditorWorkspace({
       // Selection and timeline navigation may change while transport continues.
       // The source clock belongs to the exact clip resolved for this ready epoch.
       const { clip, mode } = live.owner;
-      if (mode === 'reverse') {
+      if (mode === 'reverse' || mode === 'curve') {
         const reverse = reverseWallStartRef.current;
         // A cold OPFS/cloud source can still be loading when the first rAF
         // arrives. Keep the manual decoder cadence alive until sync installs
@@ -6039,7 +6580,7 @@ function EditorWorkspace({
           requestFrame();
           return;
         }
-        captureReverseFrame(clip, reverse);
+        captureMappedFrame(clip, reverse);
         return;
       }
       let compositionTimeUs: number;
@@ -6082,6 +6623,7 @@ function EditorWorkspace({
         clip,
         compositionTimeUs,
         visualComposition?.height ?? 1920,
+        video.dataset.previewMediaKind === 'proxy',
       );
       const node = videoFrameNodeFromDecoded(clipSpec, frame, {
         width: video.videoWidth,
@@ -6101,7 +6643,7 @@ function EditorWorkspace({
           sourceTimeUs,
           frameInfo?.observedAtMs,
         );
-        void captureTransitionPartnerFrames(compositionTimeUs).catch(() => undefined);
+        void captureTransitionPartnerFrames(compositionTimeUs, epoch).catch(() => undefined);
       }
       lastMediaTimeUsRef.current = sourceTimeUs;
       stateRef.current = { ...stateRef.current, playheadUs: compositionTimeUs };
@@ -6120,11 +6662,11 @@ function EditorWorkspace({
       else window.cancelAnimationFrame(old.id);
     };
     const requestFrame = (): void => {
-      const audioLive = playbackOperationRef.current.liveMedia;
-      if (audioLive?.owner.mode === 'audio-only') {
-        if (cancelled || pendingFrame?.epoch === audioLive.epoch) return;
+      const nonVideoLive = playbackOperationRef.current.liveMedia;
+      if (nonVideoLive !== undefined && !('clip' in nonVideoLive.owner)) {
+        if (cancelled || pendingFrame?.epoch === nonVideoLive.epoch) return;
         cancelPendingFrame();
-        const { epoch, owner } = audioLive;
+        const { epoch, owner } = nonVideoLive;
         const id = window.requestAnimationFrame(() => {
           if (pendingFrame?.epoch !== epoch) return;
           pendingFrame = undefined;
@@ -6134,25 +6676,79 @@ function EditorWorkspace({
             !playbackOperationRef.current.intendsToPlay
           )
             return;
-          if (owner.context.state !== 'running') {
+          if (owner.mode === 'audio-only' && owner.context.state !== 'running') {
             stopPlaybackForEpoch(epoch);
             showToast('Audio playback stopped because the audio device is unavailable.', 'error');
             return;
           }
+          const elapsedUs =
+            owner.mode === 'silent' || owner.mode === 'gap'
+              ? (performance.now() - owner.startMs) * 1_000
+              : (owner.context.currentTime - owner.contextStart) * 1_000_000;
           const nextUs = Math.min(
             owner.endUs,
-            owner.playheadUs +
-              Math.floor(Math.max(0, owner.context.currentTime - owner.contextStart) * 1_000_000),
+            owner.playheadUs + Math.floor(Math.max(0, elapsedUs)),
           );
           stateRef.current = { ...stateRef.current, playheadUs: nextUs };
           setState((active) => ({ ...active, playheadUs: nextUs }));
           if (nextUs >= owner.endUs) {
-            const nextEpoch = playbackOperationRef.current.begin(true);
-            void syncMediaToPlayhead(nextUs, true, nextEpoch)
-              .then((ready) => {
-                if (!ready) stopPlaybackForEpoch(nextEpoch);
-              })
-              .catch(() => stopPlaybackForEpoch(nextEpoch));
+            const handoffTo = (targetUs: number, wrapped: boolean) => {
+              if (wrapped) audioMonitorSeekRevisionRef.current += 1;
+              const nextEpoch = playbackOperationRef.current.begin(true);
+              stateRef.current = { ...stateRef.current, playheadUs: targetUs, playing: true };
+              setState((active) => ({ ...active, playheadUs: targetUs, playing: true }));
+              void syncMediaToPlayhead(targetUs, true, nextEpoch)
+                .then((ready) => {
+                  if (!ready && playbackOperationRef.current.isCurrent(nextEpoch))
+                    stopPlaybackForEpoch(nextEpoch);
+                })
+                .catch(() => stopPlaybackForEpoch(nextEpoch));
+            };
+            if (owner.mode === 'silent') {
+              if (monitorLoopRef.current) {
+                handoffTo(0, true);
+                return;
+              }
+              stopPlaybackForEpoch(epoch);
+              return;
+            }
+            if (owner.mode === 'gap') {
+              if (owner.handoff === 'next-video') {
+                handoffTo(nextUs, false);
+                return;
+              }
+              if (monitorLoopRef.current) {
+                handoffTo(0, true);
+                return;
+              }
+              stopPlaybackForEpoch(epoch);
+              return;
+            }
+            let programEndUs = nextUs;
+            try {
+              programEndUs = programPlaybackEndUs(session.timelineProject, session.visualProject);
+            } catch (error) {
+              if (error instanceof UnsupportedClippedTimeRemapError) {
+                stopPlaybackForEpoch(epoch);
+                showToast(UNSUPPORTED_PLAYBACK_MESSAGE, 'error');
+                return;
+              }
+              throw error;
+            }
+            if (nextUs < programEndUs) {
+              handoffTo(nextUs, false);
+              return;
+            }
+            if (!monitorLoopRef.current) {
+              stopPlaybackForEpoch(epoch);
+              return;
+            }
+            const wrapTarget =
+              audioOnlySegment(
+                audioOnlyPlacements(session.timelineProject, session.visualProject),
+                nextUs,
+              )?.startUs ?? 0;
+            handoffTo(wrapTarget, true);
           } else requestFrame();
         });
         pendingFrame = { epoch, id, kind: 'animation' };
@@ -6242,7 +6838,9 @@ function EditorWorkspace({
     const video = videoRef.current;
     const replacementAudio = replacementAudioRef.current;
     const playbackOperation = playbackOperationRef.current;
-    if (video === null) return;
+    // Migrating the saved mixer can replace both the project and the media resolver.
+    // Avoid starting a decoder against the provisional graph on the first render.
+    if (!audioHydrated || video === null) return;
     const captureCanvas = document.createElement('canvas');
     // A zero-sized canvas asks the decoder to size it to the decoded media on
     // first use; this avoids treating the DOM default 300×150 as a proxy size.
@@ -6258,7 +6856,9 @@ function EditorWorkspace({
     // placed library asset can stay selected on the timeline while the monitor
     // keeps the prior frame indefinitely.
     const current = stateRef.current;
-    const shouldPlay = current.playing;
+    // Audio preparation may transiently clear the UI's playing flag. Replacing
+    // the decoder invalidates its epoch without turning that wait into Pause.
+    const shouldPlay = playbackOperation.intendsToPlay;
     const epoch = playbackOperation.begin(shouldPlay);
     setPreviewVideoFrame(undefined);
     void syncMediaToPlayhead(current.playheadUs, shouldPlay, epoch)
@@ -6277,7 +6877,7 @@ function EditorWorkspace({
     return () => {
       abortPausedPreviewFrameWait();
       audioOnlyPrepareRef.current?.abort();
-      playbackOperation.begin(false);
+      playbackOperation.begin(playbackOperation.intendsToPlay);
       video.pause();
       replacementAudio?.pause();
       decoderRef.current = null;
@@ -6291,7 +6891,28 @@ function EditorWorkspace({
       captureCanvas.height = 0;
       recordPreviewResourceReleased('primary-decoder', decoderResourceToken);
     };
-  }, [abortPausedPreviewFrameWait, handleMediaReady, mediaResolver, session, syncMediaToPlayhead]);
+  }, [
+    abortPausedPreviewFrameWait,
+    audioHydrated,
+    handleMediaReady,
+    mediaResolver,
+    session,
+    syncMediaToPlayhead,
+  ]);
+  const handleProxyPlaybackChange = useCallback(
+    (enabled: boolean) => {
+      const epoch = playbackOperationRef.current.begin(false);
+      releaseMonitorProxy();
+      videoRef.current?.pause();
+      replacementAudioRef.current?.pause();
+      stateRef.current = { ...stateRef.current, playing: false };
+      setState((active) => ({ ...active, playing: false }));
+      proxyPlaybackRef.current = enabled;
+      setProxyPlayback(enabled);
+      void syncMediaToPlayhead(stateRef.current.playheadUs, false, epoch).catch(() => undefined);
+    },
+    [releaseMonitorProxy, syncMediaToPlayhead],
+  );
   const togglePlayback = useCallback(() => {
     abortPausedPreviewFrameWait();
     const current = stateRef.current;
@@ -6312,11 +6933,36 @@ function EditorWorkspace({
     }
     let audioStart: number | undefined;
     try {
-      audioStart = audioOnlySegment(
-        audioOnlyPlacements(session.timelineProject, session.visualProject),
-        current.playheadUs,
-      )?.startUs;
+      const placements = audioOnlyPlacements(session.timelineProject, session.visualProject);
+      const silentEndUs = silentTrackPlaybackEnd(session.timelineProject, placements);
+      if (silentEndUs !== undefined) {
+        audioStart = current.playheadUs >= silentEndUs ? 0 : current.playheadUs;
+      } else {
+        const segment = audioOnlySegment(placements, current.playheadUs);
+        if (segment !== undefined) {
+          if (current.playheadUs < segment.endUs) {
+            audioStart = segment.startUs;
+          } else {
+            const programEndUs = programPlaybackEndUs(
+              session.timelineProject,
+              session.visualProject,
+            );
+            audioStart = current.playheadUs < programEndUs ? current.playheadUs : segment.startUs;
+          }
+        }
+      }
     } catch (error) {
+      if (error instanceof UnsupportedClippedTimeRemapError) {
+        operation.begin(false);
+        videoRef.current?.pause();
+        replacementAudioRef.current?.pause();
+        freezeWallStartRef.current = undefined;
+        reverseWallStartRef.current = undefined;
+        stateRef.current = { ...stateRef.current, playing: false };
+        setState((active) => ({ ...active, playing: false }));
+        showToast(UNSUPPORTED_PLAYBACK_MESSAGE, 'error');
+        return;
+      }
       showToast(
         `Audio playback failed: ${error instanceof Error ? error.message : String(error)}`,
         'error',
@@ -6387,13 +7033,14 @@ function EditorWorkspace({
       monitorRootComposition === undefined
         ? 0
         : timelineEffectiveDurationUs(monitorRootComposition),
-    fps: monitorFps(monitorRootComposition?.frameRate),
+    frameRate: monitorFrameRate(monitorRootComposition?.frameRate),
     seek,
     togglePlayback,
   });
   // Key and palette handlers read the latest controls without re-subscribing.
   const monitorTransportRef = useRef(monitorTransport);
   monitorTransportRef.current = monitorTransport;
+  monitorLoopRef.current = monitorTransport.loop;
   const currentExportOwner = useCallback((): MarkedExportOwner => {
     const current = trimOwnerRef.current;
     return {
@@ -6545,6 +7192,59 @@ function EditorWorkspace({
     persistFolderPublication,
     retainImportFailure,
   };
+  const libraryPlacementFolder = useMemo(
+    () => createLibraryPlacementFolderAuthority(projectId),
+    [projectId],
+  );
+  const [waveformFolderBound, setWaveformFolderBound] = useState<typeof libraryPlacementFolder>();
+  useEffect(() => {
+    if (!isDesktopHost()) return;
+    let active = true;
+    void libraryPlacementFolder.inspectFolderImport(projectId).then(() => {
+      if (active && libraryPlacementFolder.isFolderBound())
+        setWaveformFolderBound((previous) =>
+          previous === libraryPlacementFolder ? previous : libraryPlacementFolder,
+        );
+    });
+    return () => {
+      active = false;
+    };
+  }, [libraryPlacementFolder, projectId]);
+  const folderBoundForTimeline =
+    (waveformFolderBound === libraryPlacementFolder || libraryPlacementFolder.isFolderBound()) &&
+    libraryPlacementFolder.isFolderBound();
+  const getProjectWaveformWitness = useCallback(
+    (assetId: string): ProjectWaveformWitness | undefined => {
+      if (!nativeSave || !folderBoundForTimeline) return undefined;
+      const saved = nativeSave.confirmedAssets?.[assetId];
+      const current = session.visualProject.assets[assetId];
+      if (
+        saved?.id !== assetId ||
+        current?.id !== assetId ||
+        current.originalIdentity !== undefined ||
+        saved.originalIdentity !== undefined ||
+        current.kind !== saved.kind ||
+        (current.kind !== 'audio' && current.kind !== 'video') ||
+        !current.sha256 ||
+        !/^[a-f0-9]{64}$/.test(current.sha256) ||
+        current.sha256 !== saved.sha256 ||
+        current.bytes === undefined ||
+        current.bytes !== saved.bytes
+      )
+        return undefined;
+      return {
+        source: {
+          kind: 'project',
+          projectId,
+          projectAssetId: assetId,
+          revision: nativeSave.confirmedRevision,
+        },
+        expectedHash: current.sha256,
+        expectedBytes: current.bytes,
+      };
+    },
+    [folderBoundForTimeline, nativeSave, projectId, session.visualProject.assets],
+  );
   const libraryPlacementController = useMemo(
     () =>
       createLibraryFolderPlacementController(
@@ -6552,9 +7252,8 @@ function EditorWorkspace({
           isDesktopHost: () => isDesktopHost(),
           getDesktopBridge: () => window.joyDesktop,
           isOwnerCurrent: () => libraryPlacementHostRef.current.importOwnerIsCurrent(),
-          isFolderBound: () =>
-            nativeApprovalPanelPropsRef.current.nativeSave !== undefined ||
-            nativeApprovalPanelPropsRef.current.nativeApprovalRequired === true,
+          isFolderBound: libraryPlacementFolder.isFolderBound,
+          inspectFolderImport: libraryPlacementFolder.inspectFolderImport,
           getProjectId: () => projectId,
           getControlPlaneProject: () => libraryPlacementHostRef.current.controlPlaneProject,
           getClient: () => mediaControlPlaneClient,
@@ -6591,7 +7290,13 @@ function EditorWorkspace({
         },
         { cleanupRegistry: pendingImportCleanupRegistry },
       ),
-    [importProgressCoordinator, pendingImportCleanupRegistry, projectId, session],
+    [
+      importProgressCoordinator,
+      libraryPlacementFolder,
+      pendingImportCleanupRegistry,
+      projectId,
+      session,
+    ],
   );
   libraryPlacementControllerRef.current = libraryPlacementController;
   useEffect(() => {
@@ -6646,6 +7351,117 @@ function EditorWorkspace({
       setRevision((revision) => revision + 1);
     },
     [session],
+  );
+
+  const pendingCurve = useRef<AbortController | null>(null);
+  const curveSelection = state.selectedIds.length === 1 ? state.selectedIds[0] : undefined;
+  const curveAtRoot = activeTimelineInstancePath.length === 0;
+  useLayoutEffect(
+    () => () => pendingCurve.current?.abort(),
+    [session, projectId, curveSelection, curveAtRoot, editTool],
+  );
+  const editSpeedCurve = useCallback(
+    async (trackId: string, clip: VideoClip, placement: SpeedCurvePlacement, startUs?: number) => {
+      pendingCurve.current?.abort();
+      const visual = session.visualProject;
+      const timeline = session.timelineProject;
+      const history = session.historyCursorSequence;
+      const revision = nativeSave?.readConfirmedRevision();
+      const asset = visual.assets[clip.assetId];
+      if (!revision || !asset || !nativeSave?.matchesSavedDraft) {
+        showToast('Save the project with its original video before editing speed.', 'info');
+        return;
+      }
+      const controller = new AbortController();
+      pendingCurve.current = controller;
+      const { signal } = controller;
+      const resolver = mediaResolver.forkForProject(visual, undefined, revision);
+      try {
+        const { probeSpeedSourceClocks } = await import('./speed-source-clocks.js');
+        const blob = await resolver.loadExportOriginalBlob(clip.assetId, signal);
+        const clocks = await probeSpeedSourceClocks(blob, signal);
+        const transaction = prepareInspectorCurve(
+          timeline.rootCompositionId,
+          trackId,
+          clip,
+          asset,
+          placement,
+          clocks,
+          startUs,
+        );
+        if (!transaction) return;
+        if (
+          !(await nativeSave.matchesSavedDraft(revision, () =>
+            readCompleteEditorSessionBundle(session),
+          ))
+        )
+          throw new Error('Wait for the project to finish saving.');
+        await resolver.assertExportOriginalsCurrent(signal);
+        signal.throwIfAborted();
+        const owner = trimOwnerRef.current;
+        if (
+          owner.session !== session ||
+          owner.projectId !== projectId ||
+          owner.revision !== revision ||
+          session.visualProject !== visual ||
+          session.timelineProject !== timeline ||
+          session.historyCursorSequence !== history ||
+          activeTimelineInstancePathRef.current.length !== 0 ||
+          latestImportPlacementRef.current.timelineTrackFlags.some(
+            (row) => row.id === trackId && row.locked,
+          ) ||
+          stateRef.current.selectedIds.length !== 1 ||
+          stateRef.current.selectedIds[0] !== clip.id
+        )
+          throw new Error('The project or selection changed.');
+        dispatchTimeline(transaction);
+      } catch (error) {
+        if (!signal.aborted)
+          showToast(
+            `Could not change speed: ${error instanceof Error ? error.message : String(error)}`,
+            'error',
+          );
+      } finally {
+        resolver.clear();
+        if (pendingCurve.current === controller) pendingCurve.current = null;
+      }
+    },
+    [dispatchTimeline, mediaResolver, nativeSave, projectId, session, showToast],
+  );
+
+  const replaceAuthoredCurveSource = useCallback(
+    async (
+      trackId: string,
+      clip: VideoClip,
+      assetId: string,
+      signal: AbortSignal,
+      isCurrent: () => boolean,
+    ) => {
+      if (!nativeSave?.matchesSavedDraft)
+        throw new Error('Save the project in its folder before replacing a speed curve source.');
+      await replaceSavedCurveSource({
+        session,
+        projectId,
+        trackId,
+        clip,
+        assetId,
+        signal,
+        isCurrent,
+        readRevision: () => nativeSave.readConfirmedRevision(),
+        matchesSavedDraft: (revision) =>
+          nativeSave.matchesSavedDraft!(revision, () => readCompleteEditorSessionBundle(session)),
+        owner: () => trimOwnerRef.current,
+        instancePath: () => activeTimelineInstancePathRef.current,
+        trackLocked: (id) =>
+          latestImportPlacementRef.current.timelineTrackFlags.some(
+            (row) => row.id === id && row.locked,
+          ),
+        forkResolver: (visual, revision) =>
+          mediaResolver.forkForProject(visual, undefined, revision),
+        dispatch: dispatchTimeline,
+      });
+    },
+    [dispatchTimeline, mediaResolver, nativeSave, projectId, session],
   );
 
   const applyOriginalImageFit = useCallback(
@@ -7687,16 +8503,54 @@ function EditorWorkspace({
     },
     [readProjectAudio, reconcileSelection, reconcileWorkerResultOperations, session],
   );
+  const [destinationGeneration] = useState(() => globalThis.crypto.randomUUID());
+  const [timelineAnchors] = useState(
+    () => new TimelineSurfaceAnchors(projectId, destinationGeneration),
+  );
+  const [timelineVisits] = useState(
+    () => new WeakMap<ReturnType<typeof appAgentPresenceStore.getState>, DestinationRequest>(),
+  );
+  const readDestinationContext = useCallback(
+    (): DestinationContext => ({
+      active: importOwnerRef.current.active,
+      projectId,
+      generationId: destinationGeneration,
+      revisionId: session.projectRevisionId,
+      compositionId: activeImportDestinationRef.current.compositionId,
+      occurrencePath: activeImportDestinationRef.current.instancePath,
+      selectedIds: stateRef.current.selectedIds,
+    }),
+    [destinationGeneration, projectId, session],
+  );
+  const resolveTimelineAnchor = useCallback(
+    (root: ParentNode | null) => {
+      const visible = dockviewApiRef.current?.getPanel('timeline')?.api.isVisible;
+      return timelineAnchors.resolve(
+        visible ? root : null,
+        readDestinationContext(),
+        timelineVisits.get(appAgentPresenceStore.getState()),
+      );
+    },
+    [readDestinationContext, timelineAnchors, timelineVisits],
+  );
+  const resolvePanelDestination = useCallback(
+    (input: string | DestinationRequest) => {
+      const current = readDestinationContext();
+      const request = typeof input === 'string' ? captureDestinationRequest(input, current) : input;
+      return resolveDestination(request, current);
+    },
+    [readDestinationContext],
+  );
   const activatePanel = useCallback(
-    (panelId: string) => {
-      // An activation after an owner workbench switch invalidates its deferred focus.
-      workbenchFocusRequest.current += 1;
-      const route = featureActivationRoute(panelId);
-      if (route?.hub === 'create') setCreateTool(route.toolId);
-      if (route?.hub === 'enhance') setEnhanceTool(route.toolId);
-      const dockPanelId = route?.dockPanelId ?? panelId;
+    (input: string | DestinationRequest) => {
+      const resolved = resolvePanelDestination(input);
+      if (resolved.status !== 'ready') return;
+      const route = resolved.destination;
+      const { dockPanelId } = route;
       const api = dockviewApiRef.current;
       if (api === null) return;
+      // Only a known, current destination can invalidate a pending focus handoff.
+      workbenchFocusRequest.current += 1;
       let panel = api.getPanel(dockPanelId);
       if (panel === undefined) {
         if (
@@ -7710,7 +8564,7 @@ function EditorWorkspace({
           id: dockPanelId,
           component: 'editor-panel',
           title: panelLabel(dockPanelId),
-          minimumWidth: DOCK_PANEL_MINIMUM_WIDTH,
+          minimumWidth: dockPanelMinimumWidth(dockPanelId),
           minimumHeight: DOCK_PANEL_MINIMUM_HEIGHT,
           ...(dockPanelId === 'agent'
             ? {
@@ -7734,9 +8588,13 @@ function EditorWorkspace({
         });
         panel = api.getPanel(dockPanelId);
       }
-      panel?.api.setActive();
+      if (panel === undefined) return;
+      if (route.hub === 'create' && route.toolId !== undefined) setCreateTool(route.toolId);
+      if (route.hub === 'enhance' && route.toolId !== undefined) setEnhanceTool(route.toolId);
+      panel.api.setActive();
+      return route;
     },
-    [storage],
+    [resolvePanelDestination, storage],
   );
 
   const dualLensProjection = useMemo(
@@ -7962,7 +8820,7 @@ function EditorWorkspace({
         component: 'editor-panel',
         title: panelLabel(id),
         inactive: options.inactive ?? true,
-        minimumWidth: DOCK_PANEL_MINIMUM_WIDTH,
+        minimumWidth: dockPanelMinimumWidth(id),
         minimumHeight: DOCK_PANEL_MINIMUM_HEIGHT,
         ...(options.position !== undefined ? { position: options.position } : {}),
       });
@@ -8009,18 +8867,13 @@ function EditorWorkspace({
       try {
         let restoredSavedLayout = plan.restored;
         try {
-          const destination = dockLayoutForReuse(plan.layout);
+          const destination = dockLayoutForReuse(normalizeDockLayoutConstraints(plan.layout));
           if (destination === undefined) throw new Error('Invalid saved dock layout');
-          api.fromJSON(destination as never, { reuseExistingPanels: true });
+          api.fromJSON(destination as never, { reuseExistingPanels: api.panels.length > 0 });
         } catch (error) {
           if (plan.restored) {
             // Preserve the original bytes before using a fresh layout.
-            const original = storage.getItem(plan.key);
-            const recoveryKey = `${plan.key}.unreadable`;
-            if (original !== null && storage.getItem(recoveryKey) === null) {
-              storage.setItem(recoveryKey, original);
-            }
-            storage.removeItem(plan.key);
+            retireUnreadableWorkspaceLayout(storage, plan.key);
             restoredSavedLayout = false;
             try {
               api.fromJSON(firstRunWorkspaceLayout(preset, mode) as never, {
@@ -8408,7 +9261,16 @@ function EditorWorkspace({
     // Space (ADR-0046 section 3): a tap under 250 ms with no pointer down plays
     // or pauses on key-up; a hold lends the Monitor the Hand and does not play;
     // in a text field Space types a space.
-    const space = createSpaceKeyHandlers(monitorSpaceGesture, togglePlayback);
+    const permitsTransportSpace = (target: EventTarget | null) =>
+      canUseEditorSpaceTarget(
+        target,
+        editorPointerSpaceButton(pointerClickedFocusTarget(document) ?? null),
+      );
+    const space = createSpaceKeyHandlers(
+      monitorSpaceGesture,
+      togglePlayback,
+      permitsTransportSpace,
+    );
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing || keyboardShortcutsOpen) return;
       // A part of the editor that has the pointer or focus (the Monitor) wins;
@@ -8425,7 +9287,7 @@ function EditorWorkspace({
         action !== 'palette.close' &&
         (isEditableTarget(event.target) ||
           (action === 'playback.toggle'
-            ? !canUseEditorSpaceTarget(event.target)
+            ? !permitsTransportSpace(event.target)
             : isInteractiveTarget(event.target) && interactiveTargetOwnsAction(action)))
       )
         return;
@@ -8585,7 +9447,9 @@ function EditorWorkspace({
     };
     // Any pointer going down while Space is held makes it a hold, not a tap.
     const onPointerDown = () => monitorSpaceGesture.pointerDown();
-    const onBlur = () => monitorSpaceGesture.cancel();
+    const onBlur = () => {
+      monitorSpaceGesture.cancel();
+    };
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
     window.addEventListener('pointerdown', onPointerDown, true);
@@ -8842,6 +9706,7 @@ function EditorWorkspace({
       // A let: the missing-clip check below may replace the transitions on this private copy.
       let exportVisualProject = structuredClone(session.visualProject);
       const exportAudioState = structuredClone(audioState);
+      const busEffects = exportBusEffects(exportAudioState.buses, exportAudioState.effects);
       const exportArtifacts = structuredClone(session.artifacts);
       const exportWorkflowGraph = structuredClone(session.workflowGraph);
       const compositionV1 = exportVisualProject.compositions[exportVisualProject.rootCompositionId];
@@ -9055,6 +9920,11 @@ function EditorWorkspace({
             hidden: hiddenClipIds(exportTimelineProject, exportVisualProject),
             ...(savedExportRevision === undefined ? {} : { revision: savedExportRevision }),
             plan: markedPlan,
+            audioStartUs: exportAudioMixStartUs(
+              markedPlan.sourceRange.startUs,
+              exportAudioState.buses,
+              busEffects,
+            ),
             legacyPreset: frameRateRational === undefined,
             signal: abortController.signal,
             isCurrent: isOwnerCurrent,
@@ -9387,18 +10257,9 @@ function EditorWorkspace({
                 timeUs,
                 exportImageSizes,
                 exportHiddenClipIds,
+                false,
+                nestedTransition ?? null,
               ),
-              ...(nestedTransition === undefined
-                ? {}
-                : {
-                    transitions: [nestedTransition.transition],
-                    clipTimes: new Map([
-                      [
-                        nestedTransition.transition.rightClipId,
-                        { startUs: nestedTransition.rightStartUs },
-                      ],
-                    ]),
-                  }),
             }),
             exportVisualProject,
             exportHiddenClipIds,
@@ -9469,6 +10330,13 @@ function EditorWorkspace({
           savedExportRevision,
           exportAudioState,
           exportTimelineProject,
+          (clip) =>
+            savedExportRevision !== undefined &&
+            isAuthoredVideoCurveAudioCandidate(
+              clip,
+              exportVisualProject.assets[clip.assetId],
+              exportAudioState.clips[clip.id],
+            ),
         );
         const audioMixClips = selectExportAudioClips(
           filterMissingExportOccurrences(
@@ -9559,6 +10427,24 @@ function EditorWorkspace({
         setExportProgress(0.05);
         const audioContext = new AudioContext({ sampleRate: audio.sampleRate });
         activeAudioContext = audioContext;
+        const mixInterval = {
+          sampleRate: audioContext.sampleRate,
+          channels: 2,
+          outputInterval: 'absolute-frame',
+          startUs: exportAudioMixStartUs(
+            markedPlan?.sourceRange.startUs ?? 0,
+            occurrenceAudio.buses,
+            busEffects,
+          ),
+          ...(busEffects.size === 0 ? {} : { busEffects }),
+          endUs: markedPlan?.sourceRange.endUs ?? durationUs,
+        } as const;
+        const maxSourceBytes = preflightExportPcm(
+          mixInterval,
+          audioMixClips.filter((clip) => clip.isTrackMuted !== true),
+          occurrenceAudio.buses.some((bus) => bus.track !== undefined),
+          (clip) => occurrenceAudio.get(occurrenceAudio.key(clip)),
+        );
         const audioDestination = audioContext.createMediaStreamDestination();
         // Video elements opened late, for a clip whose forward-only source had to give up because
         // its source times went backwards. Keyed by occurrence and saved revision.
@@ -9685,6 +10571,14 @@ function EditorWorkspace({
           // Only the window the clip plays is decoded (export-audio-window.ts). A muted clip is left
           // out of the mix, so it is silent without fetching or decoding anything.
           const clipTiming = { ...clip, playbackRate: normalizePlaybackRate(clip.playbackRate) };
+          const selection = {
+            occurrence: {
+              rootStartUs: clip.startUs,
+              clipOffsetUs: 0,
+              durationUs: clip.durationUs,
+            },
+          };
+          const { firstFrame, endFrame } = remappedAudioOutputFrames(clip, audioContext.sampleRate);
           let channelData: readonly Float32Array[];
           if (
             audioClips.has(clip) &&
@@ -9703,11 +10597,14 @@ function EditorWorkspace({
                       revision: savedExportRevision,
                       replacementAssetId: clipAudioConfig.sourceAssetId,
                       outputSampleRate: audioContext.sampleRate,
+                      muted: clip.isTrackMuted === true,
                       signal,
                       assertCurrent: assertExportCurrent,
                     }),
                   EXPORT_AUDIO_DECODE_TIMEOUT_MS,
                 );
+              } else if (firstFrame === endFrame) {
+                channelData = [new Float32Array(0)];
               } else {
                 // A Blob points at the file on disk; arrayBuffer() would copy all of it into memory.
                 const authoredAudioBlob = await preloadStage(
@@ -9728,7 +10625,9 @@ function EditorWorkspace({
                     const { decodeExportAudioWindow } = await import('./export-audio-window.js');
                     return decodeExportAudioWindow({
                       blob: authoredAudioBlob,
+                      maxSourceBytes,
                       clip: clipTiming,
+                      selection,
                       outputSampleRate: audioContext.sampleRate,
                       label:
                         clipPreflight.audioAssetLabel ?? clipPreflight.audioAssetId ?? clip.assetId,
@@ -9740,13 +10639,14 @@ function EditorWorkspace({
                 // A source with no audio track is silent for its clip.
                 channelData =
                   decodedAudio === undefined
-                    ? silentExportAudioChannels(clipTiming, audioContext.sampleRate)
+                    ? silentExportAudioChannels(clipTiming, audioContext.sampleRate, selection)
                     : prepareExportAudioChannels(
                         decodedAudio.channels,
                         decodedAudio.sampleRate,
                         audioContext.sampleRate,
                         clipTiming,
                         decodedAudio.firstSample,
+                        selection,
                       );
               }
             } catch (error) {
@@ -9758,7 +10658,7 @@ function EditorWorkspace({
               );
             }
           } else {
-            channelData = silentExportAudioChannels(clipTiming, audioContext.sampleRate);
+            channelData = [new Float32Array(0)];
           }
           exportMedia.push({
             clip,
@@ -9808,12 +10708,21 @@ function EditorWorkspace({
         const audioSampleRate = audioContext.sampleRate;
         const offlineAudio = renderOfflineAudio(
           exportMedia
-            .filter((media) => audioClips.has(media.clip))
+            .filter(
+              (media) =>
+                audioClips.has(media.clip) &&
+                media.clip.isTrackMuted !== true &&
+                media.audio.channelData[0]!.length > 0,
+            )
             .map((media) => ({
               clipId: occurrenceAudio.key(media.clip),
               samples: media.audio.channelData[0]!,
               channelData: media.audio.channelData,
               startUs: media.clip.startUs,
+              rootFrame: {
+                firstFrame: remappedAudioOutputFrames(media.clip, audioSampleRate).firstFrame,
+                sampleRate: audioSampleRate,
+              },
               config: occurrenceAudio.get(occurrenceAudio.key(media.clip)).config,
               effects: occurrenceAudio
                 .get(occurrenceAudio.key(media.clip))
@@ -9821,10 +10730,7 @@ function EditorWorkspace({
             })),
           occurrenceAudio.buses,
           {
-            sampleRate: audioSampleRate,
-            channels: 2,
-            startUs: markedPlan?.sourceRange.startUs ?? 0,
-            endUs: markedPlan?.sourceRange.endUs ?? durationUs,
+            ...mixInterval,
             automation: {
               clipAt: (occurrenceKey, timeUs, fallback) => {
                 const binding = occurrenceAudio.get(occurrenceKey);
@@ -9859,9 +10765,14 @@ function EditorWorkspace({
             },
           },
         );
-        // Hardware H.264 and AAC through WebCodecs, encoded as fast as the encoder runs, when this
-        // browser can do it for this frame size and sample rate. Otherwise the real-time recorder
-        // below runs, exactly as before. The choice is made once, here.
+        const exportAudioChannels = sliceExportAudioRange(
+          offlineAudio.channelData,
+          audioSampleRate,
+          mixInterval,
+          markedPlan?.sourceRange ?? mixInterval,
+        );
+        // Prefer hardware WebCodecs encoding. The browser route can select software after a
+        // color check. Use the real-time recorder when offline encoding is unavailable.
         let offlineCapability: OfflineMp4Capability;
         const forceRecorderFallback =
           typeof window !== 'undefined' &&
@@ -9886,6 +10797,7 @@ function EditorWorkspace({
               audioChannels: audio.channels,
               audioBitrate: audio.bitrate,
               bitrate: videoBitrate,
+              browserColorParity: { signal: abortController.signal },
             });
           } catch (error) {
             offlineCapability = {
@@ -9894,6 +10806,11 @@ function EditorWorkspace({
             };
           }
         }
+        abortController.signal.throwIfAborted();
+        const colorFallbackStatus =
+          offlineCapability.ok && offlineCapability.softwareFallbackReason === 'browser-color'
+            ? ' (software encoding for color parity)'
+            : '';
         if ((frameRateRational !== undefined || markedPlan !== undefined) && !offlineCapability.ok)
           throw new Error(
             `Exact frame-rate export requires offline encoding: ${offlineCapability.reason}`,
@@ -9916,7 +10833,7 @@ function EditorWorkspace({
         if (!offlineCapability.ok) {
           const mixedAudioBuffer = createExportAudioBuffer(
             audioContext,
-            offlineAudio.channelData,
+            exportAudioChannels,
             audioSampleRate,
           );
           const mixedAudioSource = audioContext.createBufferSource();
@@ -9930,6 +10847,8 @@ function EditorWorkspace({
           recorderAudio = { source: mixedAudioSource, track: exportAudioTrack };
         }
         await exportColorLutResolver.prepareProjectColorLuts();
+        const { createBrowserPixiRenderer } = await import('@joy-media/renderer-pixi/browser');
+        abortController.signal.throwIfAborted();
         const renderer = await createBrowserPixiRenderer({
           width,
           height,
@@ -9950,7 +10869,9 @@ function EditorWorkspace({
         // frame and is released before the next frame is painted.
         exportSceneCache = hasHtmlScenes ? new HtmlSceneSurfaceCache() : undefined;
         await audioContext.resume();
-        setExportStatus(`Encoding ${totalFrames} preview-equivalent H.264/AAC frames…`);
+        setExportStatus(
+          `Encoding ${totalFrames} preview-equivalent H.264/AAC frames${colorFallbackStatus}…`,
+        );
         const requiredFontFamilies = [
           ...new Set(
             Object.values(exportVisualProject.visualObjects)
@@ -10218,7 +11139,7 @@ function EditorWorkspace({
               setExportProgress(0.05 + 0.93 * (completed / total));
             if (completed === total || completed % Math.max(1, Math.round(frameRate)) === 0)
               setExportStatus(
-                `Encoding preview-equivalent H.264/AAC… ${completed}/${total} frames`,
+                `Encoding preview-equivalent H.264/AAC${colorFallbackStatus}… ${completed}/${total} frames`,
               );
           },
           filename: exportFilename,
@@ -10238,8 +11159,9 @@ function EditorWorkspace({
             ...encodeSource,
             capability: offlineCapability,
             audio: createOfflineAacTrack({
-              channelData: offlineAudio.channelData,
+              channelData: exportAudioChannels,
               sampleRate: audioSampleRate,
+              rootStartUs: markedPlan?.sourceRange.startUs ?? 0,
               durationUs,
               bitrate: audio.bitrate,
             }),
@@ -10920,25 +11842,47 @@ function EditorWorkspace({
   }, []);
   /** Moves keyboard focus into a dock panel once its tab is showing (Window > Focus <panel>). */
   const focusPanelContent = useCallback(
-    (panelId: string, restoreLast = false, guard?: () => boolean) => {
-      const dockPanelId = featureActivationRoute(panelId)?.dockPanelId ?? panelId;
+    (
+      panelId: string | DestinationRequest,
+      restoreLast = false,
+      guard?: () => boolean,
+      dockContent?: () => HTMLElement | null,
+    ) => {
+      const routeRequest =
+        typeof panelId === 'string'
+          ? captureDestinationRequest(panelId, readDestinationContext(), {
+              focus: restoreLast ? 'restore-last' : 'first-control',
+            })
+          : panelId;
+      const resolved = resolvePanelDestination(routeRequest);
+      if (resolved.status !== 'ready' || resolved.destination.focus === 'preserve') return;
+      const { dockPanelId, focus } = resolved.destination;
+      const shouldRestoreLast = focus === 'restore-last';
+      const routeIsCurrent = () =>
+        resolvePanelDestination(routeRequest).status === 'ready' &&
+        (guard === undefined || guard());
       const label = panelLabel(dockPanelId);
       // A moment later, so a closing palette or menu has given focus back before this takes it.
       window.setTimeout(() => {
-        if (guard !== undefined && !guard()) return;
-        const preferred = restoreLast ? WORKBENCH_CONTENT_ROOTS[dockPanelId] : undefined;
+        if (!routeIsCurrent()) return;
+        const content = dockContent?.();
+        if (content === null) return;
+        const preferred = shouldRestoreLast
+          ? WORKBENCH_CONTENT_ROOTS[dockPanelId]
+          : WINDOW_MENU_PANEL_CONTENT[dockPanelId];
         const direct =
           preferred === undefined
             ? undefined
-            : Array.from(document.querySelectorAll<HTMLElement>(preferred)).find(
+            : Array.from((content ?? document).querySelectorAll<HTMLElement>(preferred)).find(
                 (element) =>
                   element.getClientRects().length > 0 &&
                   element.closest('[hidden],[inert]') === null &&
                   element.closest('.workspace') !== null,
               );
-        if (restoreLast && preferred !== undefined && direct === undefined) return;
+        if (preferred !== undefined && direct === undefined && content === undefined) return;
         const root =
           direct ??
+          content ??
           Array.from(document.querySelectorAll<HTMLElement>('[aria-label]')).find(
             (element) =>
               element.getAttribute('aria-label') === label &&
@@ -10947,10 +11891,10 @@ function EditorWorkspace({
                 null,
           );
         if (root === undefined) return;
-        const saved = restoreLast ? workbenchFocus.current.get(dockPanelId) : undefined;
+        const saved = shouldRestoreLast ? workbenchFocus.current.get(dockPanelId) : undefined;
         if (saved !== undefined) {
           const restore = () => {
-            if (guard !== undefined && !guard()) return false;
+            if (!routeIsCurrent()) return false;
             const previous =
               saved.element.isConnected && root.contains(saved.element)
                 ? saved.element
@@ -10997,44 +11941,33 @@ function EditorWorkspace({
               // may remount on the next render; never override a newer owner action.
               tab.click();
               window.requestAnimationFrame(() => {
-                if (guard !== undefined && !guard()) return;
+                if (!routeIsCurrent()) return;
                 if (!restore() && tab.isConnected) tab.focus({ preventScroll: true });
               });
               return;
             }
           }
         }
-        const candidates = Array.from(
-          root.querySelectorAll<HTMLElement>('button, input, select, textarea, [tabindex="0"]'),
-        );
-        const selectedTab = root.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
-        for (const target of [...(selectedTab === null ? [] : [selectedTab]), ...candidates]) {
-          if (
-            target.matches(':disabled,[aria-disabled="true"]') ||
-            target.getClientRects().length === 0 ||
-            target.closest('[hidden],[inert],[aria-hidden="true"]') !== null
-          )
-            continue;
-          target.focus({ preventScroll: true });
-          if (document.activeElement === target) return;
-        }
-        root.tabIndex = -1;
-        root.focus({ preventScroll: true });
+        focusPanelEntry(root);
       }, 80);
     },
-    [],
+    [readDestinationContext, resolvePanelDestination],
   );
   const openWorkbench = useCallback(
     (id: EditorWorkbench) => {
       const route = EDITOR_WORKBENCHES.find((entry) => entry.id === id);
       if (route === undefined) return;
       const invokingFocus = document.activeElement;
+      const routeRequest = captureDestinationRequest(route.panel, readDestinationContext(), {
+        focus: 'restore-last',
+      });
+      const destination = activatePanel(routeRequest);
+      if (destination === undefined) return;
       workbenchHandoffUntil.current = performance.now() + 110;
-      activatePanel(route.panel);
       const request = ++workbenchFocusRequest.current;
-      const target = featureActivationRoute(route.panel)?.dockPanelId ?? route.panel;
+      const target = destination.dockPanelId;
       focusPanelContent(
-        route.panel,
+        routeRequest,
         true,
         () =>
           workbenchFocusRequest.current === request &&
@@ -11043,7 +11976,7 @@ function EditorWorkspace({
           (document.activeElement === invokingFocus || document.activeElement === document.body),
       );
     },
-    [activatePanel, focusPanelContent],
+    [activatePanel, focusPanelContent, readDestinationContext],
   );
   const dockFocusInputOwned = useCallback(
     () =>
@@ -11079,9 +12012,17 @@ function EditorWorkspace({
       if (api === null) return false;
       const visible = api.groups.flatMap((group) => {
         const panel = group.activePanel;
-        return group.api.getWindow() === window && panel?.api.isVisible ? [panel.id] : [];
+        return group.api.getWindow() === window && panel?.api.isVisible
+          ? [{ element: group.element, id: panel.id }]
+          : [];
       });
-      const next = nextVisibleDockPanel(visible, api.activePanel?.id, reverse);
+      // Tab can reach a group header without activating that group in Dockview.
+      const focusedPanel = visible.find(({ element }) => element.contains(active));
+      const next = nextVisibleDockPanel(
+        visible.map(({ id }) => id),
+        focusedPanel?.id ?? api.activePanel?.id,
+        reverse,
+      );
       if (next === undefined) return false;
       const panel = api.getPanel(next);
       if (panel === undefined || !panel.api.isVisible) return false;
@@ -11104,6 +12045,7 @@ function EditorWorkspace({
             (focusAfterActivation !== null &&
               !focusAfterActivation.isConnected &&
               document.activeElement === document.body)),
+        () => panel.group.element.querySelector<HTMLElement>(':scope > .dv-content-container'),
       );
       return true;
     },
@@ -11128,11 +12070,28 @@ function EditorWorkspace({
 
   const showAgentTarget = useCallback(
     (target: JoyAgentTarget, automatic = false) => {
-      const routed =
-        target.sectionId === undefined ? undefined : featureActivationRoute(target.sectionId);
-      const requested = routed?.toolId ?? target.panelId;
-      const route = featureActivationRoute(requested);
-      const dockId = route?.dockPanelId ?? requested;
+      const previous = pendingWorkbenchFollow.current;
+      const reusingPending =
+        automatic &&
+        previous?.runId === followedAgentRunIdRef.current &&
+        agentTargetIdentity(previous?.target) === agentTargetIdentity(target);
+      const targetEntry = destinationEntryForTarget(target);
+      const request =
+        reusingPending && previous !== undefined
+          ? previous.request
+          : captureDestinationRequest(targetEntry, readDestinationContext(), {
+              ...(target.sectionId === undefined ? {} : { sectionId: target.sectionId }),
+              ...(targetEntry === 'timeline' && target.entity !== undefined
+                ? { target: target.entity }
+                : {}),
+            });
+      const resolved = resolvePanelDestination(request);
+      if (resolved.status !== 'ready') {
+        if (reusingPending) pendingWorkbenchFollow.current = undefined;
+        return false;
+      }
+      const route = resolved.destination;
+      const dockId = route.dockPanelId;
       const api = dockviewApiRef.current;
       const active = document.activeElement;
       const focused = workbenchOwnerPanel(active);
@@ -11150,7 +12109,7 @@ function EditorWorkspace({
           dockId,
           focusedPanel.group,
           destinationGroup,
-          route?.toolId,
+          route.toolId,
         );
       const monitorDraft = document.querySelector('[data-monitor-draft-active]');
       const draftPanel = monitorDraft === null ? undefined : api?.getPanel('monitor');
@@ -11161,9 +12120,13 @@ function EditorWorkspace({
           dockId,
           draftPanel.group,
           destinationGroup,
-          route?.toolId,
+          route.toolId,
         );
+      const activeInJoyCodeComposer =
+        active instanceof HTMLElement &&
+        active.closest('.joy-code-composer, .joy-code-footer, .joy-composer-shell') !== null;
       const protectedInteraction =
+        (!activeInJoyCodeComposer && destinationInputOwnsFocus(active)) ||
         workbenchPopupRef.current !== null ||
         performance.now() < workbenchHandoffUntil.current ||
         (active instanceof HTMLElement &&
@@ -11180,43 +12143,67 @@ function EditorWorkspace({
             prior?.runId !== runId ||
             agentTargetIdentity(prior.target) !== agentTargetIdentity(target)
           ) {
-            pendingWorkbenchFollow.current = { target, runId };
+            pendingWorkbenchFollow.current = { target, runId, request };
             // Schedule an initial retry even if no focus/popup event follows
             // this first deferral. Repeated deferrals of the same target do not spin.
             setFollowRetryVersion((version) => version + 1);
           }
         }
-        return;
+        return false;
       }
       if (
         automatic ||
         agentTargetIdentity(pendingWorkbenchFollow.current?.target) === agentTargetIdentity(target)
       )
         pendingWorkbenchFollow.current = undefined;
-      activatePanel(requested);
+      if (activatePanel(request) === undefined) return false;
+      // Automatic events carry no occurrence path. Only an explicit Show Target
+      // can bind an entity to the owner's current occurrence and presence state.
+      if (!automatic && route.dockPanelId === 'timeline') {
+        const state = appAgentPresenceStore.getState();
+        if (
+          state.status === 'active' &&
+          state.targetSurface === 'timeline' &&
+          agentTargetIdentity(state.targets[0]) === agentTargetIdentity(target)
+        )
+          timelineVisits.set(state, request);
+        else timelineVisits.delete(state);
+        timelineAnchors.invalidate();
+      }
+      if (route.dockPanelId === 'inspector' && route.sectionId !== undefined) {
+        const tab = route.sectionId;
+        setInspectorTabRequest((current) => ({ tab, serial: (current?.serial ?? 0) + 1 }));
+      }
       if (target.panelId === 'agent' && target.capability !== undefined) {
         issueAgentPanelCommand('select-capability', target.capability);
       }
+      return true;
     },
-    [activatePanel, issueAgentPanelCommand],
+    [
+      activatePanel,
+      issueAgentPanelCommand,
+      readDestinationContext,
+      resolvePanelDestination,
+      timelineAnchors,
+      timelineVisits,
+    ],
   );
   const revealAgentPresenceSurface = useCallback(
     (surface: JoyAgentRunTargetSurface, target?: JoyAgentTarget) => {
       if (surface === 'composer') return;
       const spec = semanticSurfaceSpec(surface);
-      const sectionRoute =
-        target?.sectionId === undefined ? undefined : featureActivationRoute(target.sectionId);
-      const requested = sectionRoute?.toolId ?? spec.featureTool ?? spec.panelId;
-      activatePanel(requested);
-      if (surface === 'inspector' && target?.sectionId) {
-        const inspectorTab = target.sectionId;
-        setInspectorTabRequest((current) => ({
-          tab: inspectorTab,
-          serial: (current?.serial ?? 0) + 1,
-        }));
-      }
+      // Presence is automatic navigation. It shares Follow's draft, pinned
+      // workbench and focus protection instead of bypassing those guards.
+      showAgentTarget(
+        {
+          panelId: spec.panelId,
+          sectionId: target?.sectionId ?? spec.featureTool ?? spec.sectionId,
+          ...(target?.entity === undefined ? {} : { entity: target.entity }),
+        },
+        true,
+      );
     },
-    [activatePanel],
+    [showAgentTarget],
   );
   useEffect(() => {
     let timer: number | undefined;
@@ -11299,7 +12286,7 @@ function EditorWorkspace({
           void exportEditableProject();
           break;
         case 'file.export':
-          startRequestedExport();
+          if (!exporting) setExportDialogOpen(true);
           break;
         case 'edit.undo':
           undo();
@@ -11342,11 +12329,10 @@ function EditorWorkspace({
           activatePanel('agent');
           break;
         case 'edit.assetLibrarySettings':
-          setAssetLibrarySettingsOpen(true);
+          openUnifiedSettings('library-gear');
           break;
         case 'agent.executionMode':
-          setAgentSettingsTab('execution');
-          setAgentSettingsOpen(true);
+          openUnifiedSettings('agent-execution');
           break;
         case 'agent.settings':
           setAgentSettingsTab('models');
@@ -11387,6 +12373,15 @@ function EditorWorkspace({
             void document.exitFullscreen();
           }
           break;
+        case 'view.keyboardShortcuts':
+          toggleKeyboardShortcuts();
+          break;
+        case 'window.focusNextPanel':
+          cyclePanelFocus(false);
+          break;
+        case 'window.resetWorkspace':
+          resetWorkspace();
+          break;
         case 'window.minimize':
           void minimizeDesktopWindow();
           break;
@@ -11408,19 +12403,23 @@ function EditorWorkspace({
       copySelectedClips,
       cutSelectedClips,
       exportEditableProject,
-      startRequestedExport,
+      exporting,
       issueAgentPanelCommand,
       nativeSave,
       onBackToLibrary,
       onImportNativePackage,
       protectMonitorDraftNavigation,
       openPopup,
+      openUnifiedSettings,
       pasteClipsAtPlayhead,
       redo,
       runSelectedClipAction,
       session,
       toggleFollowAgentTarget,
+      toggleKeyboardShortcuts,
       toggleSnapping,
+      cyclePanelFocus,
+      resetWorkspace,
       undo,
       showAgentTarget,
     ],
@@ -11435,6 +12434,7 @@ function EditorWorkspace({
   const onReady = useCallback(
     (event: DockviewReadyEvent) => {
       dockviewApiRef.current = event.api;
+      migrateAllSavedWorkspaces(storage);
       migrateLegacyDockLayout(storage);
       for (const stale of SUPERSEDED_DOCK_LAYOUT_KEYS) {
         storage.removeItem(stale);
@@ -11471,27 +12471,37 @@ function EditorWorkspace({
           event.api.toJSON(),
         );
       };
-      event.api.onDidLayoutChange(persistDockLayout);
-      event.api.onDidAddPanel((panel) => {
-        if (panel.id === 'agent') setJoyCodeVisible(true);
-      });
-      event.api.onDidRemovePanel((panel) => {
-        if (panel.id !== 'agent' || applyingDockLayoutRef.current) return;
-        setJoyCodeVisible(false);
-        const launcher = joyCodeLauncherRef.current?.isConnected
-          ? joyCodeLauncherRef.current
-          : joyCodeToggleRef.current;
-        requestAnimationFrame(() => {
-          if (
-            launcher?.isConnected &&
-            (document.activeElement === document.body || document.activeElement === null)
-          ) {
-            launcher.focus();
-          }
-        });
-      });
+      for (const disposable of dockviewDisposablesRef.current.splice(0)) disposable.dispose();
+      dockviewDisposablesRef.current.push(
+        event.api.onDidLayoutChange(persistDockLayout),
+        event.api.onDidAddPanel((panel) => {
+          if (panel.id === 'agent') setJoyCodeVisible(true);
+        }),
+        event.api.onDidRemovePanel((panel) => {
+          if (panel.id !== 'agent' || applyingDockLayoutRef.current) return;
+          setJoyCodeVisible(false);
+          const launcher = joyCodeLauncherRef.current?.isConnected
+            ? joyCodeLauncherRef.current
+            : joyCodeToggleRef.current;
+          requestAnimationFrame(() => {
+            if (
+              launcher?.isConnected &&
+              (document.activeElement === document.body || document.activeElement === null)
+            ) {
+              launcher.focus();
+            }
+          });
+        }),
+      );
     },
     [applyDockLayout, storage],
+  );
+  useEffect(
+    () => () => {
+      for (const disposable of dockviewDisposablesRef.current.splice(0)) disposable.dispose();
+      dockviewApiRef.current = null;
+    },
+    [],
   );
 
   function Panel({ api }: IDockviewPanelProps) {
@@ -11528,7 +12538,8 @@ function EditorWorkspace({
         return (
           <FeatureHub
             hub="create"
-            activeTool={context.createTool}
+            canonicalCreate
+            activeTool={normalizeCreateToolId(context.createTool)}
             onToolChange={context.onCreateToolChange}
           >
             {content}
@@ -11538,7 +12549,8 @@ function EditorWorkspace({
         return (
           <FeatureHub
             hub="enhance"
-            activeTool={context.enhanceTool}
+            canonicalEnhance
+            activeTool={normalizeEnhanceToolId(context.enhanceTool)}
             onToolChange={context.onEnhanceToolChange}
           >
             {content}
@@ -12003,6 +13015,15 @@ function EditorWorkspace({
       if (selectedTimelineVideo === undefined) return;
       const { composition, track, clip } = selectedTimelineVideo;
       try {
+        if (change.restoreConstant) {
+          pendingCurve.current?.abort();
+          context.dispatchTimeline(restoreInspectorConstant(composition.id, track.id, clip));
+          return;
+        }
+        if (change.placement) {
+          context.editSpeedCurve?.(track.id, clip, change.placement);
+          return;
+        }
         if (Object.hasOwn(change, 'timeRemap')) {
           context.dispatchTimeline({
             label,
@@ -12021,40 +13042,7 @@ function EditorWorkspace({
           context.showToast(label, 'success');
           return;
         }
-        if (Object.hasOwn(change, 'ramp')) {
-          if (change.ramp === undefined) {
-            context.showToast('Undo the ramp to restore the original constant-speed clip.', 'info');
-            return;
-          }
-          if (composition.id !== context.timelineProject.rootCompositionId) {
-            context.showToast(
-              'Speed ramps are unavailable inside a merged timeline because its parent timing is fixed.',
-              'info',
-            );
-            return;
-          }
-          const result = buildSpeedRampTransaction({
-            compositionId: composition.id,
-            track,
-            clip,
-            preset: change.ramp,
-          });
-          const presentation = buildSpeedRampPresentation(
-            context.visualProject,
-            context.audioState,
-            clip.id,
-            result.segmentIds,
-          );
-          context.dispatchTimelineAndProjectAudio(
-            result.transaction.label,
-            result.transaction,
-            presentation.project,
-            presentation.audio,
-          );
-          context.selectClips([result.segmentIds[0]]);
-          context.showToast(`${label}. The clip is now three editable speed segments.`, 'success');
-          return;
-        }
+
         if (change.rate === undefined) return;
         const requestedRate = Math.abs(change.rate);
         const currentRate = normalizePlaybackRate(clip.playbackRate);
@@ -12104,6 +13092,27 @@ function EditorWorkspace({
       }
     };
     if (api.id === 'inspector') {
+      const curveTarget = selectedTimelineVideo?.clip;
+      const curveAsset =
+        curveTarget &&
+        context.editSpeedCurve &&
+        state.selectedIds.length === 1 &&
+        selectedTimelineVideo.composition.id === context.timelineProject.rootCompositionId &&
+        !selectedTimelineVideo.track.locked &&
+        !context.timelineTrackFlags.some(
+          (flag) => flag.id === selectedTimelineVideo.track.id && flag.locked,
+        ) &&
+        !context.timelineProject.linkGroups?.some((group) =>
+          group.clipIds.includes(curveTarget.id),
+        ) &&
+        !visualProject.transitions?.some(
+          (t) => t.leftClipId === curveTarget.id || t.rightClipId === curveTarget.id,
+        ) &&
+        !readVideoMaskSourceMap(visualProject)[curveTarget.id] &&
+        !context.missingAssetIds.has(curveTarget.assetId) &&
+        context.audioState.clips[curveTarget.id]?.sourceAssetId === undefined
+          ? visualProject.assets[curveTarget.assetId]
+          : undefined;
       const objectId = resolveObjectIdForSelection(visualProject, state.selectedIds);
       const object =
         objectId === undefined ? undefined : previewVisualProject.visualObjects[objectId];
@@ -12210,8 +13219,73 @@ function EditorWorkspace({
         ) ?? [];
       const adjustmentTargetId =
         objectId === undefined ? undefined : readEffectLayerTargetMap(visualProject)[objectId];
+      const sourceClip = selectedTimelineVideo?.clip;
+      const original = sourceClip && visualProject.assets[sourceClip.assetId];
+      const waveformWitness = sourceClip && context.getProjectWaveformWitness?.(sourceClip.assetId);
+      const waveformSourceTime =
+        sourceClip && selectedTimelineVideo
+          ? savedWaveformSourceTime(
+              sourceClip,
+              selectedTimelineVideo.composition.id,
+              activeTimelineView,
+              state.playheadUs,
+              state.playing,
+            )
+          : undefined;
       return (
         <InspectorPanel
+          savedAudioWaveform={
+            sourceClip &&
+            sourceClip.id === state.selectedIds[0] &&
+            original?.kind === 'audio' &&
+            waveformWitness ? (
+              <div aria-label="Saved audio source" role="group">
+                <span>Source waveform</span>
+                <div style={{ height: 48 }}>
+                  <ProjectWaveform
+                    projectId={waveformWitness.source.projectId}
+                    projectAssetId={sourceClip.assetId}
+                    revision={waveformWitness.source.revision}
+                    expectedHash={waveformWitness.expectedHash}
+                    expectedBytes={waveformWitness.expectedBytes}
+                    cacheScope={context.session.timelineMediaCacheScope}
+                    readOriginal={(signal) =>
+                      loadTimelineAssetBlob(
+                        context.session.timelineMediaCacheScope,
+                        sourceClip.assetId,
+                        context.loadProjectAssetBlob,
+                        signal,
+                      )
+                    }
+                    playing={waveformSourceTime !== undefined}
+                    sourceTimeUs={waveformSourceTime}
+                  />
+                </div>
+              </div>
+            ) : null
+          }
+          compositionTiming={
+            <CompositionFrameRate
+              rate={activeTimelineView.composition.frameRate}
+              onChange={(rate) => {
+                try {
+                  if (
+                    applyCompositionFrameRate(
+                      context.session,
+                      activeTimelineView.composition.id,
+                      rate,
+                    )
+                  )
+                    context.bumpProjectRevision();
+                } catch (reason) {
+                  context.showToast(
+                    reason instanceof Error ? reason.message : 'Could not change frame rate',
+                    'error',
+                  );
+                }
+              }}
+            />
+          }
           object={object}
           onMakeSampleTitleEditable={
             state.selectedIds.length === 1 &&
@@ -12277,11 +13351,11 @@ function EditorWorkspace({
                     normalizePlaybackRate(selectedTimelineVideo.clip.playbackRate),
                   supportsReverse:
                     normalizePlaybackRate(selectedTimelineVideo.clip.playbackRate) !== 0,
-                  supportsRamps:
-                    selectedTimelineVideo.clip.reversed !== true &&
-                    normalizePlaybackRate(selectedTimelineVideo.clip.playbackRate) * 0.75 >= 0.1 &&
-                    normalizePlaybackRate(selectedTimelineVideo.clip.playbackRate) * 2 <= 8,
                   timeRemap: selectedTimelineVideo.clip.timeRemap,
+                  curveAsset,
+                  curveClip: curveTarget,
+                  authored: selectedTimelineVideo.clip.speedCurve !== undefined,
+                  playheadUs: state.playheadUs - selectedTimelineVideo.clip.startUs,
                   durationUs: selectedTimelineVideo.clip.durationUs,
                   sourceInUs: selectedTimelineVideo.clip.sourceInUs,
                 },
@@ -12401,7 +13475,7 @@ function EditorWorkspace({
         />
       );
     }
-    if (effectivePanelId === 'audio') {
+    if (!enhanceHub && effectivePanelId === 'audio') {
       const audioComposition =
         context.timelineProject.compositions[context.timelineProject.rootCompositionId];
       const audioTracks = audioComposition?.tracks ?? [];
@@ -12573,19 +13647,87 @@ function EditorWorkspace({
         />,
       );
     }
-    if (effectivePanelId === 'effects') {
+    if (enhanceHub && effectivePanelId === 'audio') {
+      const rootAudioComp =
+        context.timelineProject.compositions[context.timelineProject.rootCompositionId];
+      const selectedSet = new Set(state.selectedIds);
+      const audioCandidates = (rootAudioComp?.tracks ?? []).flatMap((track) =>
+        track.clips.map((clip) => ({
+          clipId: clip.id,
+          label:
+            clip.kind === 'video'
+              ? (visualProject.assets[clip.assetId]?.displayName ?? clip.id)
+              : clip.id,
+          selected: selectedSet.has(clip.id),
+          isDialogue: track.family === 'audio' || clip.kind === 'video',
+          hasAudio: track.family === 'audio' || clip.kind === 'video',
+          trackLocked: (track as { readonly locked?: boolean }).locked === true,
+        })),
+      );
+      return withFeatureHub(
+        <Suspense fallback={null}>
+          <LazyAudioEnhancementPanel
+            clips={audioCandidates}
+            localWorkerReady={false}
+            onApplyBrowserDsp={(presetId, eligibleClipIds) => {
+              if (eligibleClipIds.length === 0) return;
+              const effectKinds = [
+                {
+                  kind: 'eq' as const,
+                  bands: [
+                    { frequency: 120, gain: -2, q: 0.7, type: 'highpass' as const },
+                    { frequency: 3_000, gain: 2, q: 0.8, type: 'peaking' as const },
+                  ],
+                },
+                { kind: 'limiter' as const, ceiling: -1, releaseUs: 80_000 },
+              ];
+              const nextEffects = [
+                ...context.audioState.effects,
+                ...eligibleClipIds.flatMap((clipId) =>
+                  effectKinds.map((effect, index) => ({
+                    id: `enhance-dsp-${presetId}-${clipId}-${index}`,
+                    targetId: clipId,
+                    effect,
+                  })),
+                ),
+              ];
+              context.setAudioState(
+                { ...context.audioState, effects: nextEffects },
+                `Apply ${presetId} (Browser DSP)`,
+              );
+              context.showToast(
+                `Applied ${presetId} to ${eligibleClipIds.length} clip${eligibleClipIds.length === 1 ? '' : 's'}.`,
+                'success',
+              );
+            }}
+            onStartLocalAiJob={(presetId) => {
+              context.showToast(`${presetId} requires local AI runtime setup in Settings.`, 'info');
+            }}
+            onOpenRuntimeSettings={() => openUnifiedSettings('header-settings')}
+          />
+        </Suspense>,
+      );
+    }
+    if (
+      effectivePanelId === 'effects' ||
+      (enhanceHub && (effectivePanelId === 'filters' || effectivePanelId === 'adjust'))
+    ) {
       const objectId = resolveObjectIdForSelection(visualProject, state.selectedIds);
       const canApplyEffects =
         objectId !== undefined &&
         isSingleVideoClipSelected(context.timelineProject, state.selectedIds);
       return withFeatureHub(
         <EffectsPanel
+          unified
           project={visualProject}
           objectId={objectId}
           canApplyEffects={canApplyEffects}
+          onOpenInspectorEffect={() => context.activatePanel('inspector')}
           {...(treatmentTarget === undefined
             ? {}
             : {
+                onCreateAdjustmentLayer: () =>
+                  context.addTreatmentLayer('adjust', treatmentTarget.clip!.id),
                 onCreateEffectLayer: () =>
                   context.addTreatmentLayer('effect', treatmentTarget.clip!.id),
               })}
@@ -12602,6 +13744,8 @@ function EditorWorkspace({
     if (effectivePanelId === 'transitions') {
       return withFeatureHub(
         <TransitionsPanel
+          delegateInspectorEditing
+          onOpenTransitionInspector={() => context.activatePanel('inspector')}
           project={visualProject}
           timelineProject={context.timelineProject}
           selectedClipIds={state.selectedIds}
@@ -12635,46 +13779,28 @@ function EditorWorkspace({
         />,
       );
     }
-    if (effectivePanelId === 'filters')
+    if (effectivePanelId === 'looks' || (enhanceHub && effectivePanelId === 'color')) {
+      const targetClipId = selectedTimelineVideo?.clip.id;
+      const targetClipLabel =
+        selectedTimelineVideo === undefined
+          ? undefined
+          : (visualProject.assets[selectedTimelineVideo.clip.assetId]?.displayName ??
+            selectedTimelineVideo.clip.id);
       return withFeatureHub(
-        <FiltersPanel
-          canCreate={treatmentTarget?.clip !== undefined}
-          {...(treatmentTarget?.clip === undefined
-            ? {}
-            : {
-                targetLabel:
-                  treatmentTarget.clip.kind === 'video'
-                    ? (visualProject.assets[treatmentTarget.clip.assetId]?.displayName ??
-                      treatmentTarget.clip.id)
-                    : treatmentTarget.clip.id,
-                onCreateFilterLayer: () =>
-                  context.addTreatmentLayer('filter', treatmentTarget.clip!.id),
-              })}
-          onAddFilter={(effectId, params) => {
-            if (treatmentTarget?.clip === undefined) return;
-            context.addTreatmentLayer('filter', treatmentTarget.clip.id, { effectId, params });
+        <EnhanceLooksHost
+          revisionId={context.session.projectRevisionId}
+          {...(targetClipId === undefined ? {} : { selectedClipId: targetClipId })}
+          {...(targetClipLabel === undefined ? {} : { selectedClipLabel: targetClipLabel })}
+          onApplied={(assignment) => {
+            context.showToast(
+              `Applied look ${assignment.lookId} to ${assignment.targetScope === 'clip' ? 'clip' : 'Output'}.`,
+              'success',
+            );
           }}
+          onOpenColorInspector={() => context.activatePanel('inspector')}
         />,
       );
-    if (effectivePanelId === 'adjust')
-      return withFeatureHub(
-        <AdjustmentLayersPanel
-          canCreate={treatmentTarget?.clip !== undefined}
-          {...(treatmentTarget?.clip === undefined
-            ? {}
-            : {
-                targetLabel:
-                  treatmentTarget.clip.kind === 'video'
-                    ? (visualProject.assets[treatmentTarget.clip.assetId]?.displayName ??
-                      treatmentTarget.clip.id)
-                    : treatmentTarget.clip.id,
-              })}
-          onCreate={() => {
-            if (treatmentTarget?.clip !== undefined)
-              context.addTreatmentLayer('adjust', treatmentTarget.clip.id);
-          }}
-        />,
-      );
+    }
     if (effectivePanelId === 'color')
       return withFeatureHub(
         <ColorPanel
@@ -12694,9 +13820,9 @@ function EditorWorkspace({
           playheadUs={state.playheadUs}
         />,
       );
-    if (effectivePanelId === 'captions')
+    if (effectivePanelId === 'captions' || effectivePanelId === 'voices')
       return withFeatureHub(
-        <CaptionsPanel
+        <SpeechCaptionsPanel
           project={visualProject}
           getImportProject={() =>
             importOwnerIsCurrent() ? context.session.visualProject : undefined
@@ -12711,7 +13837,8 @@ function EditorWorkspace({
           transcriptionError={context.transcriptionError}
           onProjectChange={(next) => context.replaceVisualProject(next)}
           onCreateCaptionTrack={context.addCaptionLayer}
-          speechModelStatus={context.speechModelStatus}
+          speechStatusSource={mediaControlPlaneClient}
+          speechStatusResetKey={context.joyAgentRunProjectId}
           onGenerateSpeech={context.generateSpeech}
           {...(!isDesktopHost()
             ? {}
@@ -12830,6 +13957,34 @@ function EditorWorkspace({
             resyncTimelineMedia();
             setRevision((revision) => revision + 1);
           }}
+          onAuditionSpeechReference={(assetId) => {
+            const asset = visualProject.assets[assetId];
+            if (asset === undefined || asset.kind !== 'audio') return undefined;
+            const witness = context.getProjectWaveformWitness?.(assetId);
+            const durationUs = asset.descriptor?.durationUs;
+            const duration =
+              durationUs !== undefined && durationUs > 0 ? durationUs / 1_000_000 : undefined;
+            return {
+              source: {
+                key: `project:${context.joyAgentRunProjectId}:asset:${assetId}`,
+                owner: VOICES_AUDITION_OWNER,
+                ...(duration === undefined ? {} : { duration }),
+                readOriginal: async (signal) => {
+                  const blob = await context.loadProjectAssetBlob(assetId, signal);
+                  if (blob === undefined) throw new Error('Audio source is not available yet.');
+                  return blob;
+                },
+                resolve: async (signal) => {
+                  const blob = await context.loadProjectAssetBlob(assetId, signal);
+                  if (blob === undefined) throw new Error('Audio source is not available yet.');
+                  const url = URL.createObjectURL(blob);
+                  return { url, revoke: () => revokeDetachedObjectUrl(url) };
+                },
+              },
+              ...(witness === undefined ? {} : { projectWitness: witness }),
+              ...(asset.sha256 === undefined ? {} : { streamVersion: asset.sha256 }),
+            };
+          }}
           onOpenLocalAssets={() => context.activatePanel('media')}
         />,
       );
@@ -12844,6 +13999,7 @@ function EditorWorkspace({
           onProjectChange={context.replaceVisualProject}
           onProjectRevision={context.bumpProjectRevision}
           onImportProjectFont={context.importProjectFont}
+          onRequestInspectorEdit={() => context.activatePanel('inspector')}
         />,
       );
     const cancelDroppedImport = () => {
@@ -13292,9 +14448,7 @@ function EditorWorkspace({
         beginPickerBatch(selected, true, librarySource),
       );
     };
-    const isFolderProjectBound = () =>
-      nativeApprovalPanelPropsRef.current.nativeSave !== undefined ||
-      nativeApprovalPanelPropsRef.current.nativeApprovalRequired === true;
+    const isFolderProjectBound = libraryPlacementFolder.isFolderBound;
     const resolveHtmlDraggedAssetForPlacement = async (
       assetId: string,
       surfaceGuard?: LibraryPlacementSurfaceGuard,
@@ -13368,9 +14522,7 @@ function EditorWorkspace({
           }
           return { kind: 'aborted' };
         }
-        const disposition = await inspectFolderMediaImport(projectId).catch(() => ({
-          kind: 'unavailable' as const,
-        }));
+        const disposition = await libraryPlacementFolder.inspectFolderImport(projectId);
         if (!fence.isCurrent()) return { kind: 'aborted' };
         if (disposition.kind !== 'unbound') {
           if (importOwnerIsCurrent()) {
@@ -13403,6 +14555,9 @@ function EditorWorkspace({
         selectedObjectId === undefined ? undefined : visualProject.visualObjects[selectedObjectId];
       return (
         <TimelinePanel
+          editTool={context.editTool}
+          {...(context.setEditTool ? { onEditToolChange: context.setEditTool } : {})}
+          surfaceAnchors={timelineAnchors}
           project={context.timelineProject}
           elementKinds={timelineElementKinds}
           transitions={visualProject.transitions ?? []}
@@ -13463,6 +14618,9 @@ function EditorWorkspace({
           onImportFiles={handleDroppedFiles}
           onMediaPlacement={context.dispatchMediaPlacement}
           folderProjectBound={isFolderProjectBound()}
+          {...(context.replaceAuthoredCurveSource === undefined
+            ? {}
+            : { onReplaceAuthoredCurveSource: context.replaceAuthoredCurveSource })}
           onResolveLibraryAssetForPlacement={(source, surfaceGuard, commitInQueue) =>
             libraryPlacementController.resolve(source, {
               toastOnError: true,
@@ -13484,6 +14642,7 @@ function EditorWorkspace({
             dispatchTimelineEditGesture(
               {
                 timelineProject: context.session.timelineProject,
+                visualProject: context.session.visualProject,
                 projectRevisionId: context.session.projectRevisionId,
                 dispatchTimeline: (transaction) => {
                   context.dispatchTimeline(transaction);
@@ -13719,6 +14878,7 @@ function EditorWorkspace({
           projectId={controlPlaneProject.controlPlaneProjectId}
           projectTitle={controlPlaneProject.title}
           storage={context.storage}
+          getProjectWaveformWitness={context.getProjectWaveformWitness}
           onAddSticker={(asset) => {
             if (isFolderProjectBound() && LIBRARY_CATALOG_ASSET_ID_PATTERN.test(asset.assetId)) {
               context.showToast(
@@ -13826,6 +14986,8 @@ function EditorWorkspace({
             reviewTargetAssetId: context.missingReviewTargetAssetId,
             onReviewRequestHandled: context.onMissingReviewRequestHandled,
           }}
+          projectAssets={visualProject.assets}
+          loadProjectAssetBlob={context.loadProjectAssetBlob}
         />,
       );
     if (api.id === 'agent') {
@@ -14110,7 +15272,6 @@ function EditorWorkspace({
             ? {}
             : { droppedImportProgress: context.droppedImportProgress })}
           onCancelDroppedImport={cancelDroppedImport}
-          formatMenu={formatMenu}
           missingAssetIds={missingAssetIds}
           onRelinkMissing={() => {
             setMissingReviewTargetAssetId(undefined);
@@ -14174,8 +15335,9 @@ function EditorWorkspace({
     }
     if (effectivePanelId === 'templates') {
       return withFeatureHub(
-        <LibraryPanel
+        <TemplatesPanel
           storage={context.storage}
+          directInsert
           onApplyTemplate={(seeded) => {
             buildContentTemplateTransaction(seeded, {
               session: context.session,
@@ -14185,7 +15347,6 @@ function EditorWorkspace({
             setRevision((r) => r + 1);
           }}
           showToast={context.showToast}
-          openMotionStudio={(sceneId) => context.openMotionStudio(sceneId)}
         />,
       );
     }
@@ -14203,6 +15364,252 @@ function EditorWorkspace({
     dockviewComponentsRef.current = { 'editor-panel': Panel };
   }
   const dockviewComponents = dockviewComponentsRef.current;
+  const handleMissingReviewRequestHandled = useCallback(() => setMissingReviewRequested(false), []);
+  const handleToggleSelection = useCallback(
+    (id: string) =>
+      setState((current) => ({
+        ...current,
+        selectedIds: toggleSelection({ clipIds: current.selectedIds }, id).clipIds,
+      })),
+    [],
+  );
+  const handleClearSelection = useCallback(
+    () => setState((current) => ({ ...current, selectedIds: [] })),
+    [],
+  );
+  const playbackSnapshot = retainPlaybackSnapshot(
+    playbackSnapshotRef.current,
+    playbackDiagnostics.current.snapshot(),
+  );
+  playbackSnapshotRef.current = playbackSnapshot;
+  const speedCurvesEditable = nativeSave?.confirmedRevision !== undefined && folderBoundForTimeline;
+  const importProjectFontAction = nativeSave === undefined ? undefined : importTextProjectFont;
+  const workflowGraphForPanel = session.graphEnabled ? session.workflowGraph : undefined;
+  const artifactsForPanel = session.graphEnabled ? session.artifacts : undefined;
+  const editorPanelContextValue = useMemo<EditorPanelContextValue>(
+    () => ({
+      storage,
+      state,
+      monitorTextDraft,
+      // Read by the panels through the context, not from a closure: the dock panels keep the
+      // closure of their first render, so a workspace state value would never update there (defect 208).
+      droppedImportProgress,
+      missingAssetIds,
+      confirmedMissingAssetIds,
+      missingReviewRequested,
+      missingReviewTargetAssetId,
+      onMissingReviewRequestHandled: handleMissingReviewRequestHandled,
+      previewVideoFrame,
+      clipFrameCache: clipFrameCacheRef.current,
+      clipFrameTick,
+      timelineProject: session.timelineProject,
+      visualProject: session.visualProject,
+      controlPlaneProject,
+      controlPlaneReady: controlPlaneProjectReady,
+      loadProjectAssetBlob,
+      getProjectWaveformWitness,
+      applyOriginalImageFit,
+      editTool,
+      setEditTool,
+      ...(speedCurvesEditable ? { editSpeedCurve, replaceAuthoredCurveSource } : {}),
+      playback: playbackSnapshot,
+      canUndo: session.canUndo,
+      canRedo: session.canRedo,
+      historyEntries: session.historyEntries,
+      dualLensProjection,
+      lensReveal,
+      revealInFlow,
+      revealOnTimeline,
+      workflowGraph: workflowGraphForPanel,
+      dispatchGraph,
+      dataLanes,
+      artifacts: artifactsForPanel,
+      dispatchArtifacts,
+      togglePlayback,
+      proxyPlayback,
+      onProxyPlaybackChange: handleProxyPlaybackChange,
+      seek,
+      toggleSelection: handleToggleSelection,
+      selectClips,
+      clearSelection: handleClearSelection,
+      resetWorkspace,
+      dispatchTimeline,
+      dispatchMediaPlacement,
+      dispatchTimelineAndProjectAudio,
+      updateVisualProperty,
+      dispatchProject,
+      replaceVisualProject,
+      importProjectFont: importProjectFontAction,
+      replaceVisualProjectAndAudio,
+      addStickerFromAsset,
+      addAdjustmentLayer,
+      addTreatmentLayer,
+      addCaptionLayer,
+      addHtmlSceneToSelectedClip,
+      makeSeedTitleEditable,
+      addJoyCode3DRender,
+      stickerTick,
+      audioState,
+      setAudioState,
+      transcribe,
+      trimTranscriptWord,
+      canTrimTranscriptWords,
+      wordTrimError,
+      transcriptionError,
+      generateSpeech,
+      undo,
+      redo,
+      jumpToHistory,
+      session,
+      createTool,
+      enhanceTool,
+      onCreateToolChange: setCreateTool,
+      onEnhanceToolChange: setEnhanceTool,
+      activatePanel,
+      animationGraphFocus,
+      openAnimationGraph,
+      agentContext,
+      joyAgentRunController,
+      joyAgentRunProjectId: projectId,
+      agentPolicy,
+      agentPanelCommand,
+      inspectorTabRequest,
+      onInspectorTabRequestApplied,
+      creativeBriefOptedIn,
+      creativeBriefRunner,
+      onCreativeBriefOptIn,
+      joyCodeAttachmentChips,
+      joyCodeAttachmentOwner,
+      initialJoyCodeAttachmentOwner,
+      setJoyCodeAttachmentOwner,
+      pluginHost,
+      bumpProjectRevision,
+      bumpPluginRevision,
+      showToast,
+      timelineViewport,
+      onTimelineViewportChange: setTimelineViewport,
+      timelineTrackFlags,
+      onTimelineTrackFlagsChange: setTimelineTrackFlags,
+      timelineAutoFit,
+      onTimelineAutoFitChange: setTimelineAutoFit,
+      timelineSnapping: snapping,
+      onTimelineSnappingChange: setSnappingPersisted,
+      activeTimelineCompositionId,
+      activeTimelineInstancePath,
+      onActiveTimelineCompositionChange: setActiveTimelineCompositionId,
+      monitorTransport,
+      readPreviewMeterAnalyser,
+      readMasterMeterSnapshot,
+      resetMasterMeterOverload,
+      readAudioLaneAnalyser,
+      readAudioTrackAnalyser,
+    }),
+    [
+      storage,
+      state,
+      monitorTextDraft,
+      droppedImportProgress,
+      missingAssetIds,
+      confirmedMissingAssetIds,
+      missingReviewRequested,
+      missingReviewTargetAssetId,
+      handleMissingReviewRequestHandled,
+      previewVideoFrame,
+      clipFrameTick,
+      session,
+      controlPlaneProject,
+      controlPlaneProjectReady,
+      loadProjectAssetBlob,
+      getProjectWaveformWitness,
+      applyOriginalImageFit,
+      editTool,
+      speedCurvesEditable,
+      editSpeedCurve,
+      replaceAuthoredCurveSource,
+      playbackSnapshot,
+      dualLensProjection,
+      lensReveal,
+      revealInFlow,
+      revealOnTimeline,
+      workflowGraphForPanel,
+      dispatchGraph,
+      dataLanes,
+      artifactsForPanel,
+      dispatchArtifacts,
+      togglePlayback,
+      proxyPlayback,
+      handleProxyPlaybackChange,
+      seek,
+      handleToggleSelection,
+      selectClips,
+      handleClearSelection,
+      resetWorkspace,
+      dispatchTimeline,
+      dispatchMediaPlacement,
+      dispatchTimelineAndProjectAudio,
+      updateVisualProperty,
+      dispatchProject,
+      replaceVisualProject,
+      importProjectFontAction,
+      replaceVisualProjectAndAudio,
+      addStickerFromAsset,
+      addAdjustmentLayer,
+      addTreatmentLayer,
+      addCaptionLayer,
+      addHtmlSceneToSelectedClip,
+      makeSeedTitleEditable,
+      addJoyCode3DRender,
+      stickerTick,
+      audioState,
+      setAudioState,
+      transcribe,
+      trimTranscriptWord,
+      canTrimTranscriptWords,
+      wordTrimError,
+      transcriptionError,
+      generateSpeech,
+      undo,
+      redo,
+      jumpToHistory,
+      createTool,
+      enhanceTool,
+      activatePanel,
+      animationGraphFocus,
+      openAnimationGraph,
+      agentContext,
+      joyAgentRunController,
+      projectId,
+      agentPolicy,
+      agentPanelCommand,
+      inspectorTabRequest,
+      onInspectorTabRequestApplied,
+      creativeBriefOptedIn,
+      creativeBriefRunner,
+      onCreativeBriefOptIn,
+      joyCodeAttachmentChips,
+      joyCodeAttachmentOwner,
+      initialJoyCodeAttachmentOwner,
+      setJoyCodeAttachmentOwner,
+      pluginHost,
+      bumpProjectRevision,
+      bumpPluginRevision,
+      showToast,
+      timelineViewport,
+      timelineTrackFlags,
+      timelineAutoFit,
+      snapping,
+      setSnappingPersisted,
+      activeTimelineCompositionId,
+      activeTimelineInstancePath,
+      setActiveTimelineCompositionId,
+      monitorTransport,
+      readPreviewMeterAnalyser,
+      readMasterMeterSnapshot,
+      resetMasterMeterOverload,
+      readAudioLaneAnalyser,
+      readAudioTrackAnalyser,
+    ],
+  );
   const processCounts = {
     active: exportHistory.filter((entry) => entry.status === 'running').length,
     attention: exportHistory.filter(
@@ -14324,6 +15731,14 @@ function EditorWorkspace({
             )}
             <EditPlanStatus status={editPlanStatus} />
             <div className="header-spacer" aria-hidden="true" />
+            <ProjectTitleEditor
+              projectId={projectId}
+              title={session.visualProject.title}
+              unsaved={hasUnsavedChanges}
+              disabled={savingProjectTitle}
+              onRename={handleInlineProjectRename}
+            />
+            <div className="header-title-spacer-trailing" aria-hidden="true" />
             <div className="header-group" role="group" aria-label="Edit">
               <button
                 className="icon-button"
@@ -14377,15 +15792,6 @@ function EditorWorkspace({
                 onReset={resetWorkspace}
                 onOpenWorkbench={openWorkbench}
               />
-              <button
-                type="button"
-                className="icon-button"
-                aria-label="Focus next panel"
-                title="Focus next panel (F6; Shift+F6 for previous)"
-                onClick={() => cyclePanelFocus(false)}
-              >
-                <span aria-hidden="true">⇥</span>
-              </button>
               <button
                 type="button"
                 className="icon-button"
@@ -14460,8 +15866,23 @@ function EditorWorkspace({
                     width={exportCanvas.width}
                     height={exportCanvas.height}
                     presetId={exportPreset}
+                    canvasOnly
+                    sequenceFpsLabel={`${Number(
+                      (
+                        (session.timelineProject.compositions[
+                          session.timelineProject.rootCompositionId
+                        ]?.frameRate.num ?? 30) /
+                        (session.timelineProject.compositions[
+                          session.timelineProject.rootCompositionId
+                        ]?.frameRate.den ?? 1)
+                      ).toFixed(2),
+                    )} fps`}
                     onApplyCanvas={requestFormatCanvas}
                     onApplyPreset={requestFormatPreset}
+                    previewOptions={{
+                      proxyPlayback,
+                      onProxyPlaybackChange: handleProxyPlaybackChange,
+                    }}
                     exportOptions={{
                       exporting,
                       normalizeAudio: normalizeExportLoudness,
@@ -14500,7 +15921,7 @@ function EditorWorkspace({
                 type="button"
                 className="header-export-btn"
                 onClick={() => {
-                  if (!exporting) startRequestedExport();
+                  if (!exporting) setExportDialogOpen(true);
                 }}
                 aria-disabled={exporting}
                 aria-label={
@@ -14551,6 +15972,15 @@ function EditorWorkspace({
                   <CloseIcon />
                 </button>
               )}
+              <button
+                type="button"
+                className="icon-button"
+                aria-label="Settings"
+                title="Settings (Ctrl+,)"
+                onClick={() => openUnifiedSettings('header-settings')}
+              >
+                <SettingsGearIcon size={14} />
+              </button>
               <div className="header-menu" ref={processesMenu.rootRef}>
                 <button
                   className="icon-button header-processes-trigger"
@@ -14800,7 +16230,7 @@ function EditorWorkspace({
           {paletteOpen && (
             <section
               ref={paletteMenu.rootRef}
-              className="palette"
+              className="palette command-palette"
               role="dialog"
               aria-label="Command palette"
             >
@@ -14808,6 +16238,23 @@ function EditorWorkspace({
                 autoFocus
                 value={query}
                 onChange={(event) => setQuery(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key !== 'Enter') return;
+                  const firstEnabled = searchActions(query).find(
+                    (action) =>
+                      !itemDisabled(action.item, {
+                        canUndo: session.canUndo,
+                        canRedo: session.canRedo,
+                        hasSelection: state.selectedIds.length > 0,
+                        supportsSpeed,
+                        exporting,
+                      }),
+                  );
+                  if (firstEnabled !== undefined) {
+                    event.preventDefault();
+                    runPaletteAction(firstEnabled.id);
+                  }
+                }}
                 placeholder="Search commands"
               />
               {searchActions(query).map((action) => {
@@ -14822,6 +16269,8 @@ function EditorWorkspace({
                   <button
                     key={action.id}
                     type="button"
+                    role="option"
+                    aria-selected={false}
                     disabled={disabled}
                     onClick={() => runPaletteAction(action.id)}
                   >
@@ -14851,206 +16300,16 @@ function EditorWorkspace({
             aria-hidden="true"
             preload="auto"
           />
-          <EditorPanelContext.Provider
-            value={{
-              storage,
-              state,
-              monitorTextDraft,
-              // Read by the panels through the context, not from a closure: the dock panels keep the
-              // closure of their first render, so a workspace state value would never update there (defect 208).
-              droppedImportProgress,
-              missingAssetIds,
-              confirmedMissingAssetIds,
-              missingReviewRequested,
-              missingReviewTargetAssetId,
-              onMissingReviewRequestHandled: () => setMissingReviewRequested(false),
-              previewVideoFrame,
-              clipFrameCache: clipFrameCacheRef.current,
-              clipFrameTick,
-              timelineProject: session.timelineProject,
-              visualProject: session.visualProject,
-              controlPlaneProject,
-              controlPlaneReady: controlPlaneProjectReady,
-              loadProjectAssetBlob,
-              applyOriginalImageFit,
-              playback: playbackDiagnostics.current.snapshot(),
-              canUndo: session.canUndo,
-              canRedo: session.canRedo,
-              historyEntries: session.historyEntries,
-              dualLensProjection,
-              lensReveal,
-              revealInFlow,
-              revealOnTimeline,
-              workflowGraph: session.graphEnabled ? session.workflowGraph : undefined,
-              dispatchGraph,
-              dataLanes,
-              artifacts: session.graphEnabled ? session.artifacts : undefined,
-              dispatchArtifacts,
-              togglePlayback,
-              proxyPlayback,
-              onProxyPlaybackChange: (enabled) => {
-                const epoch = playbackOperationRef.current.begin(false);
-                releaseMonitorProxy();
-                videoRef.current?.pause();
-                replacementAudioRef.current?.pause();
-                stateRef.current = { ...stateRef.current, playing: false };
-                setState((active) => ({ ...active, playing: false }));
-                proxyPlaybackRef.current = enabled;
-                setProxyPlayback(enabled);
-                void syncMediaToPlayhead(stateRef.current.playheadUs, false, epoch).catch(
-                  () => undefined,
-                );
-              },
-              seek,
-              toggleSelection: (id) =>
-                setState((current) => ({
-                  ...current,
-                  selectedIds: toggleSelection({ clipIds: current.selectedIds }, id).clipIds,
-                })),
-              selectClips,
-              clearSelection: () => setState((current) => ({ ...current, selectedIds: [] })),
-              resetWorkspace,
-              dispatchTimeline,
-              dispatchMediaPlacement,
-              dispatchTimelineAndProjectAudio,
-              updateVisualProperty,
-              dispatchProject,
-              replaceVisualProject,
-              importProjectFont: nativeSave === undefined ? undefined : importTextProjectFont,
-              replaceVisualProjectAndAudio,
-              addStickerFromAsset,
-              addAdjustmentLayer,
-              addTreatmentLayer,
-              addCaptionLayer,
-              addHtmlSceneToSelectedClip,
-              makeSeedTitleEditable,
-              addJoyCode3DRender,
-              stickerTick,
-              audioState,
-              setAudioState,
-              transcribe,
-              trimTranscriptWord,
-              canTrimTranscriptWords,
-              wordTrimError,
-              transcriptionError,
-              speechModelStatus,
-              generateSpeech,
-              undo,
-              redo,
-              jumpToHistory,
-              session,
-              createTool,
-              enhanceTool,
-              onCreateToolChange: setCreateTool,
-              onEnhanceToolChange: setEnhanceTool,
-              activatePanel,
-              animationGraphFocus,
-              openAnimationGraph,
-              agentContext,
-              joyAgentRunController,
-              joyAgentRunProjectId: projectId,
-              agentPolicy,
-              agentPanelCommand,
-              inspectorTabRequest,
-              onInspectorTabRequestApplied,
-              creativeBriefOptedIn,
-              creativeBriefRunner,
-              onCreativeBriefOptIn,
-              joyCodeAttachmentChips,
-              joyCodeAttachmentOwner,
-              initialJoyCodeAttachmentOwner,
-              setJoyCodeAttachmentOwner,
-              pluginHost,
-              bumpProjectRevision,
-              bumpPluginRevision,
-              showToast,
-              motionStudioOpen: motionStudioSceneId !== undefined,
-              openMotionStudio: (sceneId: string) => setMotionStudioSceneId(sceneId),
-              closeMotionStudio: () => setMotionStudioSceneId(undefined),
-              effectStudioOpen: effectStudioSession !== undefined,
-              openEffectStudio: (recipeId: string, objectId?: string) =>
-                setEffectStudioSession({
-                  recipeId,
-                  ...(objectId !== undefined ? { objectId } : {}),
-                }),
-              closeEffectStudio: () => setEffectStudioSession(undefined),
-              timelineViewport,
-              onTimelineViewportChange: setTimelineViewport,
-              timelineTrackFlags,
-              onTimelineTrackFlagsChange: setTimelineTrackFlags,
-              timelineAutoFit,
-              onTimelineAutoFitChange: setTimelineAutoFit,
-              timelineSnapping: snapping,
-              onTimelineSnappingChange: setSnappingPersisted,
-              activeTimelineCompositionId,
-              activeTimelineInstancePath,
-              onActiveTimelineCompositionChange: setActiveTimelineCompositionId,
-              monitorTransport,
-              readPreviewMeterAnalyser,
-              readAudioLaneAnalyser,
-              readAudioTrackAnalyser,
-            }}
-          >
+          <EditorPanelContext.Provider value={editorPanelContextValue}>
             <Scene3DWorkspaceProvider>
-              <DockviewReact
-                className="workspace"
-                components={dockviewComponents}
-                defaultTabComponent={PanelTab}
-                rightHeaderActionsComponent={PanelHeaderActions}
+              <WorkspaceDock
+                panel={dockviewComponents['editor-panel']}
+                tab={PanelTab}
+                actions={PanelHeaderActions}
                 onReady={onReady}
               />
             </Scene3DWorkspaceProvider>
           </EditorPanelContext.Provider>
-          {motionStudioSceneId !== undefined && (
-            <Suspense fallback={null}>
-              <MotionStudioShell
-                key={motionStudioSceneId}
-                sceneId={motionStudioSceneId}
-                storage={storage}
-                onClose={() => setMotionStudioSceneId(undefined)}
-              />
-            </Suspense>
-          )}
-          {effectStudioSession !== undefined && (
-            <Suspense fallback={null}>
-              <EffectStudioShell
-                key={effectStudioSession.recipeId}
-                recipeId={effectStudioSession.recipeId}
-                storage={storage}
-                canApply={
-                  effectStudioSession.objectId !== undefined ||
-                  resolveObjectIdForSelection(session.visualProject, state.selectedIds) !==
-                    undefined
-                }
-                onApply={(effects) => {
-                  const objectId =
-                    effectStudioSession.objectId ??
-                    resolveObjectIdForSelection(session.visualProject, state.selectedIds);
-                  if (objectId === undefined) {
-                    showToast('Select a clip to apply the recipe.', 'info');
-                    return;
-                  }
-                  const activeEffects = effects.filter((effect) => effect.enabled);
-                  if (activeEffects.length === 0) {
-                    showToast('This recipe has no active effects to apply.', 'info');
-                    return;
-                  }
-                  dispatchProject({
-                    label: 'Apply Effect Recipe',
-                    commands: [
-                      {
-                        type: 'effect.replaceAll',
-                        payload: { objectId, effects: activeEffects },
-                      },
-                    ],
-                  } as unknown as VisualObjectTransaction);
-                  showToast('Effect recipe applied to the clip.', 'success');
-                  setEffectStudioSession(undefined);
-                }}
-                onClose={() => setEffectStudioSession(undefined)}
-              />
-            </Suspense>
-          )}
           {agentSettingsOpen && (
             <SettingsLoadBoundary onClose={() => setAgentSettingsOpen(false)}>
               <Suspense
@@ -15109,6 +16368,83 @@ function EditorWorkspace({
               onNotice={showToast}
             />
           )}
+          {exportDialogOpen && (
+            <ExportDialog
+              open={exportDialogOpen}
+              busy={exporting}
+              stage={(() => {
+                const rootComp =
+                  session.timelineProject.compositions[session.timelineProject.rootCompositionId];
+                const clipEnds = (rootComp?.tracks ?? []).flatMap((track) =>
+                  track.clips.map((clip) => clip.startUs + clip.durationUs),
+                );
+                const owner = monitorMarksOwnerRef.current;
+                const liveMarks = monitorTransportRef.current.marks;
+                const currentMarkedRange =
+                  owner.projectId === projectId &&
+                  owner.session === session &&
+                  owner.rootId === session.timelineProject.rootCompositionId &&
+                  liveMarks.inUs !== undefined &&
+                  liveMarks.outUs !== undefined
+                    ? { startUs: liveMarks.inUs, endUs: liveMarks.outUs }
+                    : undefined;
+                const currentSelectedRanges = (() => {
+                  try {
+                    return selectedRootExportRanges(
+                      session.timelineProject,
+                      session.visualProject,
+                      state.selectedIds,
+                    );
+                  } catch {
+                    return [];
+                  }
+                })();
+                return {
+                  projectId: session.visualProject.id,
+                  projectTitle: session.visualProject.title,
+                  rootCompositionId: session.timelineProject.rootCompositionId,
+                  projectRevision: session.projectRevisionId,
+                  historyCursorSequence: session.historyCursorSequence,
+                  canvas: exportCanvas,
+                  sequenceFrameRate: rootComp?.frameRate ?? { num: 30, den: 1 },
+                  sequenceDurationUs: Math.max(1_000_000, ...clipEnds),
+                  defaultPresetId: exportPreset,
+                  ...(currentMarkedRange === undefined ? {} : { markedRange: currentMarkedRange }),
+                  ...(currentSelectedRanges.length === 0
+                    ? {}
+                    : { selectedRanges: currentSelectedRanges }),
+                  playheadTimeUs: Math.max(0, Math.round(state.playheadUs)),
+                };
+              })()}
+              capabilities={{ codecVerifierAvailable }}
+              defaults={{
+                targetKind: 'mp4',
+                presetId: exportPreset,
+                videoCodec: exportVideoFormat,
+                frameRateChoice: exportFrameRateChoice,
+                rangeMode: exportSelectedRanges
+                  ? 'selected'
+                  : exportMarkedRange
+                    ? 'in-out'
+                    : 'full',
+                audioNormalization: normalizeExportLoudness ? 'ebu-r128' : 'off',
+              }}
+              onCancel={() => setExportDialogOpen(false)}
+              onApprove={async (approval) => {
+                setExportVideoFormat(approval.manifest.videoCodec ?? 'h264');
+                setNormalizeExportLoudness(approval.manifest.audioNormalization === 'ebu-r128');
+                setExportMarkedRange(approval.rangeMode === 'in-out');
+                setExportSelectedRanges(approval.rangeMode === 'selected');
+                setExportDialogOpen(false);
+                if (approval.targetKind === 'still-png') {
+                  void handleStillExport();
+                } else {
+                  void startRequestedExport();
+                }
+                return { ok: true };
+              }}
+            />
+          )}
           {missingExportPrompt !== undefined && (
             <MissingExportDialog
               clips={missingExportPrompt.clips}
@@ -15140,6 +16476,54 @@ function EditorWorkspace({
                 setMissingExportPrompt(undefined);
               }}
             />
+          )}
+          {unifiedSettingsEntry !== null && (
+            <SettingsLoadBoundary label="Settings" onClose={() => setUnifiedSettingsEntry(null)}>
+              <Suspense
+                fallback={
+                  <div className="settings-loading-state">
+                    <span role="status">Loading settings…</span>
+                    <button type="button" onClick={() => setUnifiedSettingsEntry(null)}>
+                      Cancel
+                    </button>
+                  </div>
+                }
+              >
+                <UnifiedSettingsDialog
+                  open={unifiedSettingsEntry !== null}
+                  entry={unifiedSettingsEntry}
+                  returnFocusTo={unifiedSettingsReturnFocusRef.current}
+                  projectId={projectId}
+                  policy={agentPolicy}
+                  onPolicyCommit={setAgentPolicy}
+                  workhorseSlot={unifiedWorkhorseSlot}
+                  onWorkhorseEffortCommit={handleWorkhorseEffortCommit}
+                  onOpenProviderVault={() => {
+                    setUnifiedSettingsEntry(null);
+                    setAgentSettingsOpen(true);
+                  }}
+                  onOpenLibraryStorage={(focus) => {
+                    setUnifiedSettingsEntry(null);
+                    if (focus) setAssetLibrarySettingsFocus(focus);
+                    setAssetLibrarySettingsOpen(true);
+                  }}
+                  onRevealLibraryAsset={(assetId) => {
+                    setUnifiedSettingsEntry(null);
+                    notifyAssetLibraryChanged();
+                    showToast(`Generated asset ${assetId} saved in Media Library.`, 'info');
+                  }}
+                  onPlaceOnTimeline={(assetId) => {
+                    setUnifiedSettingsEntry(null);
+                    notifyAssetLibraryChanged();
+                    showToast(
+                      `Generated asset ${assetId} is ready in Media Library to place on the timeline (Undoable).`,
+                      'info',
+                    );
+                  }}
+                  onClose={() => setUnifiedSettingsEntry(null)}
+                />
+              </Suspense>
+            </SettingsLoadBoundary>
           )}
           {assetLibrarySettingsOpen && (
             <SettingsLoadBoundary
@@ -15246,6 +16630,8 @@ function EditorWorkspace({
           <Suspense fallback={null}>
             <LazyAgentPresenceOverlay
               store={appAgentPresenceStore}
+              resolveTimeline={resolveTimelineAnchor}
+              subscribeTimeline={timelineAnchors.subscribe}
               onRevealSurface={revealAgentPresenceSurface}
             />
           </Suspense>
@@ -15342,4 +16728,50 @@ function fallbackSha256Hex(bytes: Uint8Array): string {
 
 function rotr(x: number, n: number): number {
   return (x >>> n) | (x << (32 - n));
+}
+
+function EnhanceLooksHost({
+  revisionId,
+  selectedClipId,
+  selectedClipLabel,
+  onApplied,
+  onOpenColorInspector,
+}: {
+  readonly revisionId: string;
+  readonly selectedClipId?: string;
+  readonly selectedClipLabel?: string;
+  readonly onApplied: (assignment: LookGradeAssignment) => void;
+  readonly onOpenColorInspector: () => void;
+}) {
+  const [targetScope, setTargetScope] = useState<LookTargetScope>(
+    selectedClipId !== undefined ? 'clip' : 'output',
+  );
+  const [activeLookId, setActiveLookId] = useState('none');
+  const [intensity, setIntensity] = useState(1);
+  const [bypassed, setBypassed] = useState(false);
+  const [comparing, setComparing] = useState(false);
+
+  return (
+    <Suspense fallback={null}>
+      <LazyLooksPanel
+        targetScope={targetScope}
+        {...(selectedClipId === undefined ? {} : { selectedClipId })}
+        {...(selectedClipLabel === undefined ? {} : { selectedClipLabel })}
+        revisionId={revisionId}
+        activeLookId={activeLookId}
+        intensity={intensity}
+        bypassed={bypassed}
+        comparing={comparing}
+        onChangeTargetScope={setTargetScope}
+        onApplyLook={(assignment) => {
+          setActiveLookId(assignment.lookId);
+          setIntensity(assignment.intensity);
+          onApplied(assignment);
+        }}
+        onToggleBypass={() => setBypassed((prev) => !prev)}
+        onToggleCompare={() => setComparing((prev) => !prev)}
+        onOpenColorInspector={onOpenColorInspector}
+      />
+    </Suspense>
+  );
 }

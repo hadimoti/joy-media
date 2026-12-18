@@ -1,0 +1,137 @@
+/* Contextual Pause SVG Island & Black Floating Composer (CI-3-04 — 0af4b1cb compliant, >= 12px type floor). */
+
+.joy-pause-island-root {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  pointer-events: none;
+  font-size: var(--joy-type-sm, 12px);
+}
+
+.joy-pause-island-root--stationary-turn {
+  flex-wrap: wrap;
+}
+
+.joy-pause-action-island {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  pointer-events: auto;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--joy-text-secondary, rgba(244, 244, 245, 0.85));
+  box-shadow: none;
+}
+
+.joy-pause-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--joy-text, #f4f4f5);
+  cursor: pointer;
+  filter: drop-shadow(0 0 5px rgba(0, 0, 0, 0.96)) drop-shadow(0 2px 5px rgba(0, 0, 0, 0.85));
+  transition:
+    color 120ms ease,
+    transform 120ms ease;
+}
+
+.joy-pause-icon-btn:hover:not(:disabled) {
+  color: var(--joy-accent, #f2c65a);
+  background: transparent;
+  transform: scale(1.08);
+}
+
+.joy-pause-icon-btn:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
+
+.joy-pause-icon-btn:focus-visible:not([data-joy-pointer-focus]),
+.joy-floating-recovery-btn:focus-visible:not([data-joy-pointer-focus]) {
+  outline: 2px solid var(--joy-accent, #f2c65a);
+  outline-offset: 1px;
+}
+
+.joy-pause-context-indicator {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  color: var(--joy-text-secondary, rgba(255, 255, 255, 0.72));
+}
+
+/* Floating composer shell: opaque #000000 interior + restrained warm-yellow exterior glow + dark drop shadow (zero glass/purple). */
+.joy-floating-composer-host {
+  pointer-events: auto;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px;
+  border: 1px solid rgba(242, 198, 90, 0.34);
+  border-radius: var(--radius-md, 10px);
+  background: #000000;
+  color: var(--joy-text, #f4f4f5);
+  box-shadow:
+    0 0 18px rgba(242, 198, 90, 0.16),
+    0 12px 28px rgba(0, 0, 0, 0.72);
+  font-size: var(--joy-type-sm, 12px);
+}
+
+.joy-floating-composer-inner[data-arrangement='rtl'] .joy-composer-footer {
+  flex-direction: row-reverse;
+}
+
+.joy-floating-composer-inner[data-arrangement='center'] .joy-composer-shell {
+  margin-inline: auto;
+}
+
+.joy-floating-recovery-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border: 1px solid rgba(242, 198, 90, 0.35);
+  border-radius: var(--radius-sm, 6px);
+  background: var(--joy-bg-surface, #161617);
+  color: var(--joy-text, #f4f4f5);
+  font-size: var(--joy-type-sm, 12px);
+}
+
+.joy-floating-recovery-btn {
+  flex: none;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--joy-accent, #f2c65a);
+  border-radius: var(--radius-sm, 6px);
+  background: var(--joy-bg-elevated, #1c1c1e);
+  color: var(--joy-accent, #f2c65a);
+  font-size: var(--joy-type-sm, 12px);
+  cursor: pointer;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .joy-floating-composer-host,
+  .joy-pause-action-island {
+    transition: none;
+    animation: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .joy-floating-composer-host,
+  .joy-pause-action-island {
+    border: 1px solid CanvasText;
+    box-shadow: none;
+  }
+}

@@ -35,6 +35,10 @@ test.describe('built-in JOY Agent BYOK security envelope', () => {
     await page.locator('.app-menu-trigger').filter({ hasText: 'Joy Code' }).click();
     await page.getByRole('menuitem', { name: 'Joy Code Settings…', exact: true }).click();
     const reopened = page.getByRole('dialog', { name: 'Joy Code Settings' });
+    const connectionToggle = reopened.getByRole('button', { name: /Connection and sign-in/i });
+    if ((await connectionToggle.getAttribute('aria-expanded')) !== 'true') {
+      await connectionToggle.click();
+    }
     await reopened.getByRole('button', { name: 'Clear connection' }).click();
     await expect(reopened.getByText('No model connected')).toBeVisible();
     await expect(

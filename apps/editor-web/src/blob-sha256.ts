@@ -73,6 +73,9 @@ export async function sha256OfBlob(blob: Blob, options: Sha256OfBlobOptions = {}
   return new Promise<string>((resolve, reject) => {
     const finish = (): void => {
       options.signal?.removeEventListener('abort', onAbort);
+      worker.onmessage = null;
+      worker.onerror = null;
+      worker.onmessageerror = null;
       worker.terminate();
     };
     const onAbort = (): void => {

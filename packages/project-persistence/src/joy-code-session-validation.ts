@@ -1,8 +1,14 @@
+import {
+  readJoyCodePublicHistory,
+  type JoyCodePublicHistory,
+} from '@joy-media/joy-agent-engine/parts';
+
 /** Browser-safe strict shape validation for the v3 Joy Code session contract. */
 export const JOY_CODE_SESSION_CONTRACT_VERSION = 3 as const;
 export const JOY_CODE_SESSION_VALIDATION_MAX_BYTES = 512 * 1024;
 export const JOY_CODE_SESSION_VALIDATION_MAX_SESSIONS = 20;
 export const JOY_CODE_SESSION_VALIDATION_MAX_EVENTS = 200;
+const MAX_MESSAGES = 120;
 
 export type JoyCodeSessionEventKind =
   | 'session.created'
@@ -146,6 +152,8 @@ export interface JoyCodeProjectSession {
   /** Unsent, user-authored composer text; bounded and stored only with this session. */
   readonly draft?: string;
   readonly conversation: JoyCodeSessionConversation;
+  /** Public Worker answers and admitted host attempt transitions in the same CAS row. */
+  readonly publicHistory?: JoyCodePublicHistory;
 }
 
 export interface JoyCodeProjectSessionContract {
@@ -396,6 +404,7 @@ function isJoyCodeProjectSession(
       'archivedAt',
       'draft',
       'conversation',
+      'publicHistory',
     ]) ||
     !isBoundedId(value.id) ||
     (value.legacyThreadId !== undefined && !isBoundedId(value.legacyThreadId)) ||
@@ -408,7 +417,11 @@ function isJoyCodeProjectSession(
     !isJoyCodeSessionConversation(value.conversation, expectedProjectId)
   )
     return false;
-  return value.conversation.id === value.id;
+  return (
+    value.conversation.id === value.id &&
+    (value.publicHistory === undefined ||
+      readJoyCodePublicHistory(value.publicHistory, expectedProjectId, value.id) !== undefined)
+  );
 }
 
 function isJoyCodeSessionConversation(
@@ -430,7 +443,7 @@ function isJoyCodeSessionConversation(
     ['draft', 'planning', 'completed', 'failed'].includes(String(value.status)) &&
     isTimestamp(value.updatedAt) &&
     Array.isArray(value.messages) &&
-    value.messages.length <= 120 &&
+    value.messages.length <= MAX_MESSAGES &&
     value.messages.every(isJoyCodeSessionMessage) &&
     (value.recentEntityReferences === undefined ||
       (Array.isArray(value.recentEntityReferences) &&
@@ -439,6 +452,21 @@ function isJoyCodeSessionConversation(
           isJoyCodeSessionEntityReference(reference, expectedProjectId),
         )))
   );
+}
+
+/** Retain the newest valid legacy rows in display order for read-only projection. */
+export function recoverJoyCodeSessionMessages(
+  messages: readonly unknown[],
+): readonly JoyCodeSessionMessage[] {
+  const recovered: JoyCodeSessionMessage[] = [];
+  const seen = new Set<string>();
+  for (let index = messages.length - 1; index >= 0 && recovered.length < MAX_MESSAGES; index--) {
+    const message = messages[index];
+    if (!isJoyCodeSessionMessage(message) || seen.has(message.id)) continue;
+    seen.add(message.id);
+    recovered.push(message);
+  }
+  return recovered.reverse();
 }
 
 function isJoyCodeSessionMessage(value: unknown): value is JoyCodeSessionMessage {

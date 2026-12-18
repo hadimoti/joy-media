@@ -6,6 +6,13 @@ import {
   isValidSemverRange,
 } from './compatibility.js';
 import type { CompatibilityResult, EngineCompatibilityResult } from './compatibility.js';
+import {
+  DESCRIPTION_KEPT,
+  parseSkillFile,
+  skillFileProblems,
+} from './vendor/openfilm/skill-file.js';
+import type { SkillFileProblems } from './vendor/openfilm/skill-file.js';
+import type { BundledPluginSkillDocument } from './vendor/openfilm/plugin-skills.js';
 
 export const PLUGIN_ENTRYPOINTS = ['ui', 'render', 'worker', 'server'] as const;
 export type PluginEntrypoint = (typeof PLUGIN_ENTRYPOINTS)[number];
@@ -51,6 +58,13 @@ export interface PluginEntrypointMap {
   readonly server?: string;
 }
 
+export interface PluginSkillContributionV1 {
+  /** Relative folder under plugin root containing SKILL.md (e.g. 'skills/kinetic-typography-rtl'). */
+  readonly path: string;
+  /** Dependent skill UIDs loaded before this skill (OpenFilm `requires` parity). */
+  readonly requires?: readonly string[] | undefined;
+}
+
 export interface PluginContributionsV1 {
   readonly panels?: readonly string[];
   readonly workbenches?: readonly string[];
@@ -60,6 +74,10 @@ export interface PluginContributionsV1 {
   readonly providerAdapters?: readonly string[];
   readonly commands?: readonly string[];
   readonly workflowNodes?: readonly string[];
+  /** Agent Skills (SKILL.md) taught to Joy Code & ACP harnesses ONLY while this plugin is enabled. */
+  readonly agentSkills?: readonly PluginSkillContributionV1[] | undefined;
+  /** One-line capability note injected into active agent system catalogue when enabled. */
+  readonly agentAbout?: string | undefined;
 }
 
 export interface PluginDependencySpec {
@@ -114,6 +132,16 @@ const CONTRIBUTION_KEYS = [
   'commands',
   'workflowNodes',
 ] as const;
+
+const ALL_CONTRIBUTION_KEYS: readonly string[] = [
+  ...CONTRIBUTION_KEYS,
+  'agentSkills',
+  'agentAbout',
+];
+
+const SKILL_REQUIREMENT_ID = /^[a-z0-9][a-z0-9._-]*(?:\/[a-z0-9][a-z0-9._-]*)?$/;
+const AGENT_ABOUT_MAX = 200;
+const HTML_TAG_RE = /<\/?[A-Za-z][\w:-]*(?:\s[^<>]*)?\/?>/;
 
 const STATIC_PERMISSIONS: readonly string[] = [
   'project.read.metadata',
@@ -461,7 +489,10 @@ function validateContributions(
     return null;
   }
   const result: {
-    -readonly [K in keyof PluginContributionsV1]?: readonly string[];
+    -readonly [K in (typeof CONTRIBUTION_KEYS)[number]]?: readonly string[];
+  } & {
+    agentSkills?: readonly PluginSkillContributionV1[];
+    agentAbout?: string;
   } = {};
   for (const key of CONTRIBUTION_KEYS) {
     const contribution = value[key];
@@ -500,8 +531,16 @@ function validateContributions(
       result[key] = contribution;
     }
   }
+  const agentSkills = validateAgentSkills(value.agentSkills, issues);
+  if (agentSkills !== undefined) {
+    result.agentSkills = agentSkills;
+  }
+  const agentAbout = validateAgentAbout(value.agentAbout, issues);
+  if (agentAbout !== undefined) {
+    result.agentAbout = agentAbout;
+  }
   for (const key of Object.keys(value)) {
-    if (!(CONTRIBUTION_KEYS as readonly string[]).includes(key)) {
+    if (!ALL_CONTRIBUTION_KEYS.includes(key)) {
       issues.push(
         issue('plugin/contribution-unknown', `unknown contribution "${key}"`, `contributes.${key}`),
       );
@@ -616,6 +655,139 @@ function isPackagePath(value: unknown): value is string {
   return !value.split('/').some((part) => part === '' || part === '.' || part === '..');
 }
 
+function isPackageRelativeDirPath(value: unknown): value is string {
+  if (
+    typeof value !== 'string' ||
+    value.length === 0 ||
+    value.length > 200 ||
+    value.startsWith('/') ||
+    value.endsWith('/') ||
+    /^[a-z]:/i.test(value) ||
+    value.includes('\\') ||
+    /[\u200e\u200f\u202a-\u202e\u2066-\u2069]/u.test(value) ||
+    /[\uD800-\uDFFF]/u.test(value)
+  ) {
+    return false;
+  }
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code < 32 || code === 127) return false;
+  }
+  return !value.split('/').some((part) => part === '' || part === '.' || part === '..');
+}
+
+function validateAgentSkills(
+  value: unknown,
+  issues: PluginManifestIssue[],
+): readonly PluginSkillContributionV1[] | undefined {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value)) {
+    issues.push(
+      issue(
+        'plugin/contribution-invalid',
+        'agentSkills must be an array of skill contribution objects',
+        'contributes.agentSkills',
+      ),
+    );
+    return undefined;
+  }
+  const seenPaths = new Set<string>();
+  const skills: PluginSkillContributionV1[] = [];
+  for (const [index, raw] of value.entries()) {
+    if (!isRecord(raw)) {
+      issues.push(
+        issue(
+          'plugin/contribution-invalid',
+          'agentSkills entry must be an object with a package-relative path',
+          `contributes.agentSkills.${index}`,
+        ),
+      );
+      continue;
+    }
+    const skillPath = raw.path;
+    if (!isPackageRelativeDirPath(skillPath)) {
+      issues.push(
+        issue(
+          'plugin/contribution-invalid',
+          'agentSkills path must be a safe package-relative folder path',
+          `contributes.agentSkills.${index}.path`,
+        ),
+      );
+      continue;
+    }
+    if (seenPaths.has(skillPath)) {
+      issues.push(
+        issue(
+          'plugin/contribution-duplicate',
+          `duplicate agentSkills path "${skillPath}"`,
+          `contributes.agentSkills.${index}.path`,
+        ),
+      );
+      continue;
+    }
+    let validatedRequires: readonly string[] | undefined;
+    if (raw.requires !== undefined) {
+      if (
+        !Array.isArray(raw.requires) ||
+        raw.requires.some(
+          (req) =>
+            typeof req !== 'string' ||
+            req.length === 0 ||
+            req.length > 128 ||
+            !SKILL_REQUIREMENT_ID.test(req),
+        )
+      ) {
+        issues.push(
+          issue(
+            'plugin/contribution-invalid',
+            'agentSkills requires must be an array of valid skill identifiers or UIDs',
+            `contributes.agentSkills.${index}.requires`,
+          ),
+        );
+        continue;
+      }
+      validatedRequires = [...new Set(raw.requires as string[])];
+    }
+    seenPaths.add(skillPath);
+    skills.push({
+      path: skillPath,
+      ...(validatedRequires === undefined ? {} : { requires: validatedRequires }),
+    });
+  }
+  return skills;
+}
+
+function validateAgentAbout(value: unknown, issues: PluginManifestIssue[]): string | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== 'string') {
+    issues.push(
+      issue(
+        'plugin/contribution-invalid',
+        'agentAbout must be a non-empty single-line string',
+        'contributes.agentAbout',
+      ),
+    );
+    return undefined;
+  }
+  const trimmed = value.trim();
+  if (
+    trimmed.length === 0 ||
+    trimmed.length > AGENT_ABOUT_MAX ||
+    /[\r\n]/.test(trimmed) ||
+    HTML_TAG_RE.test(trimmed)
+  ) {
+    issues.push(
+      issue(
+        'plugin/contribution-invalid',
+        `agentAbout must be a single-line plain-text note of 1..${AGENT_ABOUT_MAX} characters without markup tags`,
+        'contributes.agentAbout',
+      ),
+    );
+    return undefined;
+  }
+  return trimmed;
+}
+
 function issue(code: string, message: string, path: string): PluginManifestIssue {
   return { code, message, path };
 }
@@ -623,3 +795,210 @@ function issue(code: string, message: string, path: string): PluginManifestIssue
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
+
+/** Reviewed first-party skill-bundled plugin catalog entry (browser-safe). */
+export interface ReviewedSkillPluginCatalogEntry {
+  readonly slug: string;
+  readonly category: 'picture' | 'material' | 'edit' | 'sound' | 'recipe' | 'tool';
+  readonly summary: string;
+  readonly verifiedFirstParty: true;
+  readonly manifest: PluginManifestV1;
+  readonly bundledSkills: readonly BundledPluginSkillDocument[];
+}
+
+export interface ReviewedSkillPluginValidationResult {
+  readonly valid: boolean;
+  readonly manifestIssues: readonly PluginManifestIssue[];
+  readonly skillProblems: Readonly<Record<string, SkillFileProblems>>;
+  readonly errors: readonly string[];
+}
+
+/**
+ * Validates a reviewed skill-bundled plugin catalog entry against both `validatePluginManifest`
+ * and the vendored Agent Skills standard (`parseSkillFile` + `skillFileProblems` + `<= 500` char budget).
+ */
+export function validateReviewedSkillPluginEntry(
+  entry: ReviewedSkillPluginCatalogEntry,
+): ReviewedSkillPluginValidationResult {
+  const manifestResult = validatePluginManifest(entry.manifest);
+  const skillProblems: Record<string, SkillFileProblems> = {};
+  const errors: string[] = manifestResult.issues.map((i) => `${i.path}: ${i.message}`);
+
+  const declaredPaths = new Set((entry.manifest.contributes.agentSkills ?? []).map((s) => s.path));
+  for (const declaredPath of declaredPaths) {
+    if (!entry.bundledSkills.some((doc) => doc.path === declaredPath)) {
+      errors.push(`missing bundled SKILL.md for declared path "${declaredPath}"`);
+    }
+  }
+
+  for (const doc of entry.bundledSkills) {
+    const parsed = parseSkillFile(doc.skillMd);
+    const problems = skillFileProblems(doc.skillMd);
+    skillProblems[doc.path] = problems;
+    if (!parsed.fields.name || parsed.fields.name.trim().length === 0) {
+      errors.push(`${doc.path}: SKILL.md frontmatter is missing name`);
+    }
+    const description = (parsed.fields.description ?? '').replace(/\s+/g, ' ').trim();
+    if (description.length === 0) {
+      errors.push(`${doc.path}: SKILL.md frontmatter is missing description`);
+    } else if (description.length > DESCRIPTION_KEPT) {
+      errors.push(
+        `${doc.path}: SKILL.md description (${description.length} chars) exceeds reviewed budget of ${DESCRIPTION_KEPT} chars`,
+      );
+    }
+    for (const warning of problems.warnings) {
+      errors.push(`${doc.path}: ${warning}`);
+    }
+  }
+
+  return {
+    valid: errors.length === 0,
+    manifestIssues: manifestResult.issues,
+    skillProblems,
+    errors,
+  };
+}
+
+/**
+ * Three reviewed first-party skill-bundled plugin catalog entries shipped with JOY Media.
+ * Each bundles a validated Agent Skills `SKILL.md` (description <= 500 chars, zero YAML warnings)
+ * and `agentAbout` capability note that stay strictly hidden while disabled or in Safe Mode.
+ */
+export const FIRST_PARTY_SKILL_PLUGIN_CATALOG: readonly ReviewedSkillPluginCatalogEntry[] =
+  Object.freeze([
+    {
+      slug: 'kinetic-typography-rtl',
+      category: 'picture',
+      summary:
+        'Bilingual Persian RTL and Latin kinetic typography templates powered by bundled Vazirmatn and Inter fonts.',
+      verifiedFirstParty: true,
+      manifest: {
+        manifestVersion: 1,
+        id: 'joy.skill.kinetic-typography-rtl',
+        name: 'Kinetic Typography RTL',
+        version: '1.0.0',
+        publisher: 'joy-media',
+        joyApi: '>=1.0.0 <2.0.0',
+        contributes: {
+          agentSkills: [{ path: 'skills/kinetic-typography-rtl' }],
+          agentAbout:
+            'Kinetic Persian RTL and bilingual Latin typography recipes for deterministic HTML scenes using bundled Vazirmatn and Inter fonts.',
+        },
+        permissions: ['project.read.metadata', 'project.command.timeline'],
+      },
+      bundledSkills: [
+        {
+          path: 'skills/kinetic-typography-rtl',
+          uid: 'joy-media/kinetic-typography-rtl',
+          skillMd: [
+            '---',
+            'name: kinetic-typography-rtl',
+            'description: "Build deterministic Persian RTL and bilingual Latin kinetic typography HTML scenes in JOY Media using bundled Vazirmatn and Inter fonts. Use when authoring animated titles, lyric reels, lower thirds, or word-by-word reveals with strict offline font loading and U+200C ZWNJ shaping preservation."',
+            '---',
+            '',
+            '# Kinetic Typography RTL',
+            '',
+            'Use this skill when building animated Persian (`dir="rtl"`) or bilingual motion typography scenes.',
+            '',
+            '## Rules',
+            '',
+            '1. Load typography exclusively from `/__joy/fonts/vazirmatn` and `/__joy/fonts/inter` with zero external CDN requests.',
+            '2. Preserve `U+200C` (zero-width non-joiner) characters inside Persian compounds when splitting lines or spans.',
+            '3. Drive every keyframe strictly from `window.film.frame(t)` so scrubbing and export produce byte-identical frames.',
+            '4. Keep text inside 5 percent title-safe margins and verify legibility over alpha backgrounds.',
+          ].join('\n'),
+        },
+      ],
+    },
+    {
+      slug: 'data-charts-html',
+      category: 'picture',
+      summary:
+        'Offline animated SVG and Canvas charts, KPI counters, and timeline-synced data storytelling overlays.',
+      verifiedFirstParty: true,
+      manifest: {
+        manifestVersion: 1,
+        id: 'joy.skill.data-charts-html',
+        name: 'Data Charts HTML',
+        version: '1.0.0',
+        publisher: 'joy-media',
+        joyApi: '>=1.0.0 <2.0.0',
+        contributes: {
+          agentSkills: [{ path: 'skills/data-charts-html' }],
+          agentAbout:
+            'Offline SVG and Canvas animated data visualizations (bar, line, radial, KPI callouts) driven deterministically by timeline seconds.',
+        },
+        permissions: ['project.read.metadata', 'project.command.timeline'],
+      },
+      bundledSkills: [
+        {
+          path: 'skills/data-charts-html',
+          uid: 'joy-media/data-charts-html',
+          skillMd: [
+            '---',
+            'name: data-charts-html',
+            'description: "Create deterministic offline animated SVG and Canvas 2D charts, KPI counters, and callout graphics synced to timeline time in JOY Media. Use when visualizing metrics, rankings, financial curves, or comparisons without external charting CDNs."',
+            '---',
+            '',
+            '# Data Charts HTML',
+            '',
+            'Use this skill to author crisp, self-contained animated charts that scrub smoothly and export cleanly.',
+            '',
+            '## Rules',
+            '',
+            '1. Render geometry with inline SVG or Canvas 2D; never fetch remote scripts, fonts, or datasets.',
+            '2. Compute interpolation progress directly from `t` inside `window.film.frame(t)` using monotonic easing curves.',
+            '3. Format numeric counters with tabular numerals (`font-variant-numeric: tabular-nums`) to prevent horizontal jitter.',
+            '4. Expose semantic CSS selectors on titles, series bars, and callouts so non-destructive DOM overrides stay stable.',
+          ].join('\n'),
+        },
+      ],
+    },
+    {
+      slug: 'product-3d-reveal',
+      category: 'material',
+      summary:
+        'Offline Three.js 3D product turntables, studio lighting sweeps, and transparent alpha reveal scenes.',
+      verifiedFirstParty: true,
+      manifest: {
+        manifestVersion: 1,
+        id: 'joy.skill.product-3d-reveal',
+        name: 'Product 3D Reveal',
+        version: '1.0.0',
+        publisher: 'joy-media',
+        joyApi: '>=1.0.0 <2.0.0',
+        contributes: {
+          agentSkills: [{ path: 'skills/product-3d-reveal' }],
+          agentAbout:
+            'Offline Three.js 3D product turntable, studio lighting, and callout reveal choreography with straight-alpha export support.',
+        },
+        permissions: ['project.read.metadata', 'project.command.timeline'],
+      },
+      bundledSkills: [
+        {
+          path: 'skills/product-3d-reveal',
+          uid: 'joy-media/product-3d-reveal',
+          skillMd: [
+            '---',
+            'name: product-3d-reveal',
+            'description: "Choreograph offline Three.js 3D product turntables, studio rim-light sweeps, and transparent alpha reveals in JOY Media. Use when showcasing hardware, packaging, or 3D logos driven deterministically by timeline seconds."',
+            '---',
+            '',
+            '# Product 3D Reveal',
+            '',
+            'Use this skill when creating deterministic 3D product shots and transparent overlay reveals.',
+            '',
+            '## Rules',
+            '',
+            '1. Import Three.js strictly from the bundled local `/__joy/libs/three` mount with zero network requests.',
+            '2. Initialize `WebGLRenderer({ alpha: true, antialias: true, preserveDrawingBuffer: true })` for clean alpha compositing.',
+            '3. Set camera orbit angles, light intensity, and object transforms purely as a function of `t` inside `window.film.frame(t)`.',
+            '4. Dispose temporary geometries and render targets cleanly to stay within WebGL context limits.',
+          ].join('\n'),
+        },
+      ],
+    },
+  ]);
+
+/** Alias for the reviewed first-party skill-bundled plugin catalog. */
+export const REVIEWED_SKILL_PLUGIN_CATALOG = FIRST_PARTY_SKILL_PLUGIN_CATALOG;

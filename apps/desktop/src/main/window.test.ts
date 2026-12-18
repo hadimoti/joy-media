@@ -113,6 +113,28 @@ describe('createPackagedLoadingGate', () => {
   });
 });
 
+describe('createPackagedSplashGate', () => {
+  afterEach(() => vi.useRealTimers());
+
+  it('shows the splash immediately and waits for both the bar and renderer before showing the app', () => {
+    vi.useFakeTimers();
+    const showLoading = vi.fn();
+    const showRenderer = vi.fn();
+    const gate = windowModule.createPackagedSplashGate(showLoading, showRenderer, 1800);
+
+    expect(showLoading).toHaveBeenCalledOnce();
+    expect(showRenderer).not.toHaveBeenCalled();
+
+    gate.splashShown();
+    gate.rendererReady();
+    vi.advanceTimersByTime(1799);
+    expect(showRenderer).not.toHaveBeenCalled();
+
+    vi.advanceTimersByTime(1);
+    expect(showRenderer).toHaveBeenCalledOnce();
+  });
+});
+
 describe('buildSecureWebPreferences', () => {
   it('never allows nodeIntegration, always sandboxes and isolates the context', () => {
     const prefs = buildSecureWebPreferences('/path/to/preload.cjs');

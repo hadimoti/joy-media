@@ -2,6 +2,7 @@ import type { ProjectDocumentBundle } from '@joy-media/project-persistence';
 import {
   validateArtifactContentRef,
   validateArtifactProvenance,
+  validateAuthoredSpeedSources,
   validateCreativeArtifact,
   validateJoyProjectV1,
   validateLookInstancesDocument,
@@ -771,7 +772,8 @@ export function isProjectHeadBundle(value: unknown): value is ProjectDocumentBun
     if (
       validateSpikeProject(timeline as never).length > 0 ||
       validateJoyProjectV1(visual).length > 0 ||
-      validateLookInstancesDocument(looks).length > 0
+      validateLookInstancesDocument(looks).length > 0 ||
+      validateAuthoredSpeedSources(timeline as never, visual as never).length > 0
     )
       return false;
     if (value.graph !== undefined && validateWorkflowGraph(value.graph, 'graph').length > 0)

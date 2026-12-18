@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { JOY_AGENT_ADAPTER_OUTPUT_TOKEN_CEILINGS } from '@joy-media/joy-agent-engine';
 import type { CompletionBody } from '../request-body.js';
 import {
   CHATGPT_RESPONSES_BASE_URL,
@@ -16,7 +17,6 @@ const TOKEN = 'access-token-test';
 const OMITTED_FIELDS = [
   'background',
   'conversation',
-  'max_output_tokens',
   'max_tool_calls',
   'metadata',
   'moderation',
@@ -65,13 +65,27 @@ describe('ChatGPT request', () => {
     expect(payload).not.toHaveProperty('previous_response_id');
   });
 
-  it('leaves out every field the sign-in does not send, even when the caller sets it', () => {
+  it('leaves out every field the sign-in does not send and clamps max_output_tokens to the adapter ceiling', () => {
     const payload = requestOf({
       messages: [{ role: 'user', content: 'hi' }],
       temperature: 0.2,
       max_tokens: 64,
     });
     for (const field of OMITTED_FIELDS) expect(payload).not.toHaveProperty(field);
+    expect(payload.max_output_tokens).toBe(64);
+
+    const defaulted = requestOf({ messages: [{ role: 'user', content: 'hi' }] });
+    expect(defaulted.max_output_tokens).toBe(
+      JOY_AGENT_ADAPTER_OUTPUT_TOKEN_CEILINGS['chatgpt-responses'],
+    );
+
+    const clamped = requestOf({
+      messages: [{ role: 'user', content: 'hi' }],
+      max_tokens: 32_000,
+    });
+    expect(clamped.max_output_tokens).toBe(
+      JOY_AGENT_ADAPTER_OUTPUT_TOKEN_CEILINGS['chatgpt-responses'],
+    );
   });
 
   it('moves system guidance into instructions and never sends a system-role item', () => {
@@ -340,13 +354,16 @@ describe('ChatGPT stream', () => {
 });
 
 describe('ChatGPT token usage', () => {
-  it('reads the count of the finished reply into the outcome', () => {
+  it('reads the count of the finished reply into the outcome and completion JSON', () => {
     const outcome = readChatGptStream(
       sseOf(completedWithUsage({ input_tokens: 9, output_tokens: 2, total_tokens: 11 })),
     );
     expect(outcome.kind).toBe('completed');
     if (outcome.kind !== 'completed') return;
     expect(outcome.usage).toEqual({ promptTokens: 9, completionTokens: 2, totalTokens: 11 });
+    expect(JSON.parse(outcome.completion)).toMatchObject({
+      usage: { prompt_tokens: 9, completion_tokens: 2, total_tokens: 11 },
+    });
   });
 
   it('computes the total when the reply reports no total', () => {

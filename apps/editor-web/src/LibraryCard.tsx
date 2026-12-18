@@ -30,10 +30,12 @@ export function LibraryCard({
   badges,
   status,
   extraActions,
+  hideActions = false,
   className,
   title,
   ariaDescribedBy,
   ariaKeyShortcuts,
+  onClick,
   onPointerDown,
   onDoubleClick,
   onKeyDown,
@@ -53,10 +55,12 @@ export function LibraryCard({
   readonly badges?: ReactNode;
   readonly status?: ReactNode;
   readonly extraActions?: ReactNode;
+  readonly hideActions?: boolean;
   readonly className?: string;
   readonly title?: string;
   readonly ariaDescribedBy?: string;
   readonly ariaKeyShortcuts?: string;
+  readonly onClick?: React.MouseEventHandler<HTMLElement>;
   readonly onPointerDown?: PointerEventHandler<HTMLElement>;
   readonly onDoubleClick?: React.MouseEventHandler<HTMLElement>;
   readonly onKeyDown?: KeyboardEventHandler<HTMLElement>;
@@ -87,8 +91,10 @@ export function LibraryCard({
       aria-labelledby={nameId}
       aria-describedby={ariaDescribedBy}
       aria-keyshortcuts={ariaKeyShortcuts}
-      tabIndex={onKeyDown === undefined ? undefined : 0}
+      role={onClick !== undefined ? 'button' : undefined}
+      tabIndex={onKeyDown !== undefined || onClick !== undefined ? 0 : undefined}
       title={title}
+      onClick={onClick}
       onPointerDown={onPointerDown}
       // The card is dragged with the editor's own pointer drag. The browser's native image drag
       // would start first on the preview picture and drop it as a "skipped file".
@@ -106,39 +112,41 @@ export function LibraryCard({
     >
       <div className="library-card-media">
         <div className="library-card-preview">{previewContent}</div>
-        <div className="library-card-actions">
-          <button
-            type="button"
-            className="icon-button library-card-favorite"
-            data-release-observer-favorite="true"
-            aria-label={isFavorite ? `Remove ${name} from favorites` : `Add ${name} to favorites`}
-            aria-pressed={isFavorite}
-            title={isFavorite ? 'Remove favorite' : 'Add favorite'}
-            onPointerDown={(event) => event.stopPropagation()}
-            onClick={(event) => {
-              event.stopPropagation();
-              onToggleFavorite();
-            }}
-          >
-            {isFavorite ? <StarFilledIcon /> : <StarIcon />}
-          </button>
-          <button
-            type="button"
-            className="library-card-add"
-            aria-label={addAriaLabel ?? `Add ${name}`}
-            title={disabledTitle ?? `Add ${name}`}
-            aria-describedby={ariaDescribedBy}
-            disabled={disabled}
-            onPointerDown={(event) => event.stopPropagation()}
-            onClick={(event) => {
-              event.stopPropagation();
-              onAdd();
-            }}
-          >
-            <PlusIcon />
-          </button>
-          {extraActions}
-        </div>
+        {!hideActions && (
+          <div className="library-card-actions">
+            <button
+              type="button"
+              className="icon-button library-card-favorite"
+              data-release-observer-favorite="true"
+              aria-label={isFavorite ? `Remove ${name} from favorites` : `Add ${name} to favorites`}
+              aria-pressed={isFavorite}
+              title={isFavorite ? 'Remove favorite' : 'Add favorite'}
+              onPointerDown={(event) => event.stopPropagation()}
+              onClick={(event) => {
+                event.stopPropagation();
+                onToggleFavorite();
+              }}
+            >
+              {isFavorite ? <StarFilledIcon /> : <StarIcon />}
+            </button>
+            <button
+              type="button"
+              className="library-card-add"
+              aria-label={addAriaLabel ?? `Add ${name}`}
+              title={disabledTitle ?? `Add ${name}`}
+              aria-describedby={ariaDescribedBy}
+              disabled={disabled}
+              onPointerDown={(event) => event.stopPropagation()}
+              onClick={(event) => {
+                event.stopPropagation();
+                onAdd();
+              }}
+            >
+              <PlusIcon />
+            </button>
+            {extraActions}
+          </div>
+        )}
       </div>
       <div className="library-card-content">
         <div className="library-card-copy">

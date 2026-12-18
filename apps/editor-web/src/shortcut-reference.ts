@@ -41,7 +41,7 @@ export const SHORTCUT_REFERENCE: readonly ShortcutReferenceGroup[] = [
       { keys: 'Delete / Backspace', action: 'Delete selected clip or marker' },
       { keys: 'S', action: 'Split clip at playhead' },
       { keys: 'N', action: 'Toggle timeline snapping' },
-      { keys: 'V / B', action: 'Select tool / Split tool (Timeline)' },
+      { keys: 'V / B / R', action: 'Select / Split / Rate Stretch tool (Timeline)' },
       { keys: 'M', action: 'Add a marker at the playhead (Timeline)' },
       { keys: 'T / A', action: 'Add a visual / audio track (Timeline)' },
       { keys: '= / -', action: 'Zoom the Timeline in / out' },

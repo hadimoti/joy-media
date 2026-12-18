@@ -1,6 +1,7 @@
 import { CommandError } from '@joy-media/commands';
 import type { CommandDispatchResult, CommandDispatcher } from '@joy-media/agent-tools';
 import type { EditorSession } from './editor-session.js';
+import { audioStateFromProject, prepareTimelinePresentation } from './timeline-presentation.js';
 import { updateUniversalTimelineForTransaction } from './universal-placement.js';
 
 /**
@@ -27,7 +28,21 @@ export function createAgentCommandBus(
     dispatchTimeline(commands, label): CommandDispatchResult {
       try {
         const timeline = { label, commands };
-        const document = updateUniversalTimelineForTransaction(session.visualProject, timeline);
+        const needsPresentationSync = commands.some(
+          (command) =>
+            command.type === 'timeline.removeClip' ||
+            command.type === 'timeline.splitClip' ||
+            command.type === 'timeline.duplicateClip' ||
+            command.type === 'timeline.freezeFrame',
+        );
+        const document = needsPresentationSync
+          ? prepareTimelinePresentation(
+              session.visualProject,
+              audioStateFromProject(session.visualProject),
+              session.timelineProject,
+              timeline,
+            ).project
+          : updateUniversalTimelineForTransaction(session.visualProject, timeline);
         if (document === session.visualProject) session.dispatchTimeline(timeline);
         else session.dispatchCompound(label, { timeline, document });
         return { success: true };

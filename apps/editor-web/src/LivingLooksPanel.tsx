@@ -10,6 +10,7 @@
 
 import { useMemo, useState, type ReactElement } from 'react';
 import { BoltIcon, ChevronLeftIcon, PlayIcon } from './icons.js';
+import { SlidingTabFrame } from './SlidingTabFrame.js';
 import type { LookCatalogEntry } from './joy-agent/look-operations.js';
 import type { LivingLookIntent, LookControl } from '@joy-media/motion-core';
 
@@ -315,31 +316,33 @@ export function LivingLooksPanel(props: LivingLooksPanelProps): ReactElement {
           }}
         >
           <label htmlFor="living-looks-agent-prompt">Ask JOY to work with a Look</label>
-          <div className="joy-code-input living-looks-agent-input">
-            <textarea
-              id="living-looks-agent-prompt"
-              className="living-looks-agent-prompt"
-              rows={2}
-              placeholder="e.g. apply Editorial Clean to the headline, then soften the entrance"
-              value={agentPrompt}
-              disabled={props.agentBusy === true || props.busy}
-              onChange={(event) => setAgentPrompt(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === 'Enter' && !event.shiftKey) {
-                  event.preventDefault();
-                  event.currentTarget.form?.requestSubmit();
-                }
-              }}
-            />
-            <button
-              type="submit"
-              className="joy-code-send living-looks-agent-run"
-              disabled={agentPrompt.trim().length === 0 || props.agentBusy === true || props.busy}
-              aria-label={props.agentBusy === true ? 'JOY is working' : 'Ask JOY'}
-              title={props.agentBusy === true ? 'JOY is working…' : 'Ask JOY'}
-            >
-              <PlayIcon />
-            </button>
+          <div className="joy-composer-shell">
+            <div className="joy-composer-input-row joy-code-input living-looks-agent-input">
+              <textarea
+                id="living-looks-agent-prompt"
+                className="joy-composer-textarea living-looks-agent-prompt"
+                rows={1}
+                placeholder="e.g. apply Editorial Clean to the headline, then soften the entrance"
+                value={agentPrompt}
+                disabled={props.agentBusy === true || props.busy}
+                onChange={(event) => setAgentPrompt(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter' && !event.shiftKey) {
+                    event.preventDefault();
+                    event.currentTarget.form?.requestSubmit();
+                  }
+                }}
+              />
+              <button
+                type="submit"
+                className="joy-composer-submit-btn joy-code-send living-looks-agent-run"
+                disabled={agentPrompt.trim().length === 0 || props.agentBusy === true || props.busy}
+                aria-label={props.agentBusy === true ? 'JOY is working' : 'Ask JOY'}
+                title={props.agentBusy === true ? 'JOY is working…' : 'Ask JOY'}
+              >
+                <PlayIcon />
+              </button>
+            </div>
           </div>
         </form>
       )}
@@ -623,6 +626,7 @@ export function LivingLooksPanel(props: LivingLooksPanelProps): ReactElement {
           )}
         </div>
         <div className="living-looks-tabs" role="tablist" aria-label="Living Looks sections">
+          <SlidingTabFrame activeKey={activeTab} />
           {(['browse', 'configure', 'applied'] as const).map((tab, index, tabs) => (
             <button
               key={tab}

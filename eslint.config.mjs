@@ -126,6 +126,7 @@ export default tseslint.config(
       'tooling/**/*.{mjs,cjs}',
       'docs/qa/**/*.cjs',
       'scripts/*.cjs',
+      'scripts/*.mjs',
       'apps/*/scripts/*.mjs',
       'tests/**/*.mjs',
     ],

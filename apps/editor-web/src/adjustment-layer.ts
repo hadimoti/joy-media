@@ -87,6 +87,9 @@ export function buildAdjustmentLayerInsertion({
   return buildTreatmentLayerInsertion({ timeline, project, targetClipId, token, kind: 'adjust' });
 }
 
+/** Default adjustment-layer duration when inserted at the playhead without an explicit range (2B-06). */
+export const DEFAULT_ADJUSTMENT_LAYER_DURATION_US = 5_000_000;
+
 /** Build one undoable, parented Effects / Filters / Adjust controller layer. */
 export function buildTreatmentLayerInsertion({
   timeline,
@@ -95,6 +98,10 @@ export function buildTreatmentLayerInsertion({
   token,
   kind,
   effect,
+  playheadUs,
+  rangeDurationUs,
+  expectedRevisionId,
+  liveRevisionId,
 }: {
   readonly timeline: SpikeProject;
   readonly project: JoyProjectV1;
@@ -103,14 +110,31 @@ export function buildTreatmentLayerInsertion({
   readonly kind: TreatmentLayerKind;
   /** Optional catalog choice used to seed a new Effects / Filters layer. */
   readonly effect?: TreatmentLayerEffectSeed;
+  /** Optional playhead start when inserting via the shared Effects/Timeline adjustment command (2B-06). */
+  readonly playheadUs?: number;
+  /** Optional range/default duration override (clamped >= 100ms). */
+  readonly rangeDurationUs?: number;
+  readonly expectedRevisionId?: string;
+  readonly liveRevisionId?: string;
 }): AdjustmentLayerInsertion {
+  if (
+    expectedRevisionId !== undefined &&
+    liveRevisionId !== undefined &&
+    expectedRevisionId !== liveRevisionId
+  ) {
+    throw new Error('The project changed before the adjustment layer could be inserted.');
+  }
   const composition = timeline.compositions[timeline.rootCompositionId];
   if (composition === undefined) throw new Error('The main timeline is unavailable.');
-  const target = composition.tracks
-    .flatMap((track) => track.clips)
-    .find((clip) => clip.id === targetClipId);
-  if (target === undefined) {
+  const targetTrack = composition.tracks.find((track) =>
+    track.clips.some((clip) => clip.id === targetClipId),
+  );
+  const target = targetTrack?.clips.find((clip) => clip.id === targetClipId);
+  if (target === undefined || targetTrack === undefined) {
     throw new Error('Adjust layers can currently target media in the main timeline.');
+  }
+  if ((targetTrack as { readonly locked?: boolean }).locked === true) {
+    throw new Error('Target track is locked; unlock it before adding an adjustment layer.');
   }
   const targetKind = timelineElementKindForClip(target, readTimelineElementKindMap(project));
   if (!isAdjustmentTargetKind(targetKind)) {
@@ -118,6 +142,16 @@ export function buildTreatmentLayerInsertion({
       `Select a video or picture element before adding ${TREATMENT_LAYER_SPEC[kind].name}.`,
     );
   }
+  const clipStartUs =
+    playheadUs !== undefined && Number.isFinite(playheadUs) && playheadUs >= 0
+      ? Math.round(playheadUs)
+      : target.startUs;
+  const clipDurationUs =
+    rangeDurationUs !== undefined && Number.isFinite(rangeDurationUs) && rangeDurationUs > 0
+      ? Math.max(100_000, Math.round(rangeDurationUs))
+      : playheadUs !== undefined
+        ? DEFAULT_ADJUSTMENT_LAYER_DURATION_US
+        : target.durationUs;
 
   const spec = TREATMENT_LAYER_SPEC[kind];
   const clipId = `${kind}-${token}`;
@@ -206,8 +240,8 @@ export function buildTreatmentLayerInsertion({
               id: clipId,
               kind: 'video',
               assetId,
-              startUs: target.startUs,
-              durationUs: target.durationUs,
+              startUs: clipStartUs,
+              durationUs: clipDurationUs,
               sourceInUs: 0,
             },
           },

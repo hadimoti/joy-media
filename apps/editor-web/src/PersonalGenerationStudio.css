@@ -1,0 +1,142 @@
+/* Personal AI Generation Studio (PA-U-02 / PA-U-03 / PA-V-03).
+ * Neutral obsidian card chrome (#141416/#18181b), pure black strictly on form inputs/selects/textarea,
+ * subtle warm yellow (#ffd568) accents, >= 12px type floor, guarded focus-visible rings. */
+
+.pa-gen-studio {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: #141416;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  color: #e4e4e7;
+  font-size: 12px;
+}
+
+.pa-gen-studio-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.pa-gen-provider-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.pa-gen-provider-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 7px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: #1a1a1e;
+  color: #d4d4d8;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.pa-gen-provider-pill.is-active {
+  border-color: rgba(255, 213, 104, 0.45);
+  background: rgba(255, 213, 104, 0.1);
+  color: var(--joy-accent, #ffd568);
+}
+
+.pa-gen-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 8px;
+}
+
+.pa-gen-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: #a1a1aa;
+}
+
+.pa-gen-field select,
+.pa-gen-field input,
+.pa-gen-prompt-row textarea {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: #000000;
+  color: #f4f4f6;
+  font-family: inherit;
+  font-size: 12px;
+}
+
+.pa-gen-prompt-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+.pa-gen-prompt-row textarea {
+  flex: 1 1 auto;
+  resize: vertical;
+  min-height: 44px;
+}
+
+.pa-gen-secondary-btn,
+.pa-gen-primary-btn {
+  padding: 7px 12px;
+  border-radius: 7px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.pa-gen-secondary-btn {
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: #1c1c20;
+  color: #e4e4e7;
+}
+
+.pa-gen-primary-btn {
+  border: 1px solid rgba(255, 213, 104, 0.45);
+  background: rgba(255, 213, 104, 0.14);
+  color: var(--joy-accent, #ffd568);
+}
+
+.pa-gen-primary-btn:disabled,
+.pa-gen-secondary-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.pa-gen-error {
+  padding: 6px 9px;
+  border-radius: 6px;
+  background: rgba(239, 68, 68, 0.1);
+  border: 1px solid rgba(239, 68, 68, 0.3);
+  color: #fca5a5;
+  font-size: 12px;
+}
+
+.pa-gen-jobs-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pa-gen-provider-pill:focus-visible:not([data-joy-pointer-focus]),
+.pa-gen-secondary-btn:focus-visible:not([data-joy-pointer-focus]),
+.pa-gen-primary-btn:focus-visible:not([data-joy-pointer-focus]),
+.pa-gen-field select:focus-visible:not([data-joy-pointer-focus]),
+.pa-gen-field input:focus-visible:not([data-joy-pointer-focus]),
+.pa-gen-prompt-row textarea:focus-visible:not([data-joy-pointer-focus]) {
+  outline: 1.5px solid var(--joy-accent, #ffd568);
+  outline-offset: 1px;
+}

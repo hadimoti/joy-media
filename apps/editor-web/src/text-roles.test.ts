@@ -143,9 +143,9 @@ describe('the three text roles (T-D09)', () => {
     // with room to spare, and they are pinned here so a change to a token
     // cannot quietly change them.
     const measured: readonly { role: string; token: string; ratio: number }[] = [
-      { role: 'primary', token: '--joy-text', ratio: 12.37 },
-      { role: 'secondary', token: '--joy-text-secondary', ratio: 7.85 },
-      { role: 'faint', token: '--joy-text-faint', ratio: 5.81 },
+      { role: 'primary', token: '--joy-text', ratio: 14.36 },
+      { role: 'secondary', token: '--joy-text-secondary', ratio: 9.12 },
+      { role: 'faint', token: '--joy-text-faint', ratio: 6.75 },
     ];
 
     for (const { role, token, ratio } of measured) {

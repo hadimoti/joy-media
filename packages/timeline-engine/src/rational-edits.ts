@@ -1,7 +1,17 @@
-import { applyTransaction } from '@joy-media/commands';
-import type { SpikeCommand, TransactionResult } from '@joy-media/commands';
+import {
+  applyTransaction,
+  fitsUnknownRateWindow,
+  hasUnknownTimedMediaDuration,
+} from '@joy-media/commands';
+import type { SpikeCommand, TransactionResult, TrimSourceAuthority } from '@joy-media/commands';
 import { frameIndexAtUs, frameStartUs, rational } from '@joy-media/project-schema';
-import type { Clip, Composition, SpikeProject, VideoClip } from '@joy-media/project-schema';
+import type {
+  AssetRecordV1,
+  Clip,
+  Composition,
+  SpikeProject,
+  VideoClip,
+} from '@joy-media/project-schema';
 
 /**
  * EDIT-01-T1: frame-exact ripple, roll, slip and slide on the composition's
@@ -184,13 +194,156 @@ function shiftByFrames(
   );
 }
 
+type FramePhaseBound = {
+  readonly kind: 'shift' | 'ripple-head';
+  readonly startFrame: number;
+  readonly endFrame: number;
+};
+
+function bigModulo(value: bigint, modulus: bigint): bigint {
+  const residue = value % modulus;
+  return residue < 0n ? residue + modulus : residue;
+}
+
+function phaseFloorSum(count: bigint, period: bigint, step: bigint, offset: bigint): bigint {
+  let sum = 0n;
+  for (;;) {
+    sum += ((count * (count - 1n)) / 2n) * (step / period) + count * (offset / period);
+    step %= period;
+    offset %= period;
+    const top = count * step + offset;
+    if (top < period) return sum;
+    count = top / period;
+    offset = top % period;
+    [period, step] = [step, period];
+  }
+}
+
+function nearestPhaseShift(
+  rate: Rate,
+  requestedDelta: number,
+  bounds: readonly FramePhaseBound[],
+): number | undefined {
+  if (!requestedDelta) return undefined;
+  if (bounds.length === 0) return requestedDelta;
+  const period = BigInt(rate.num);
+  const step = BigInt(rate.den) * 1_000_000n;
+  let allowed: Array<readonly [bigint, bigint]> = [[0n, period]];
+  for (const bound of bounds) {
+    const start = BigInt(bound.startFrame);
+    const end = BigInt(bound.endFrame);
+    let first: bigint;
+    let width: bigint;
+    if (bound.kind === 'shift') {
+      first = bigModulo(1n - start * step, period);
+      width = period - bigModulo((end - start) * step, period);
+    } else {
+      const remainder = bigModulo((start + end) * step, period);
+      first = bigModulo(remainder - end * step, period);
+      width = remainder === 0n ? 1n : period - remainder + 1n;
+    }
+    const last = first + width;
+    const parts: Array<readonly [bigint, bigint]> =
+      last <= period
+        ? [[first, last]]
+        : [
+            [first, period],
+            [0n, last - period],
+          ];
+    allowed = allowed.flatMap(([low, high]) =>
+      parts.flatMap(([left, right]) => {
+        const from = low > left ? low : left;
+        const to = high < right ? high : right;
+        return from < to ? [[from, to] as const] : [];
+      }),
+    );
+    if (allowed.length === 0) return undefined;
+  }
+  const direction = Math.sign(requestedDelta);
+  const stride = bigModulo(BigInt(direction) * step, period);
+  const countBefore = (count: bigint) =>
+    allowed.reduce(
+      (sum, [from, to]) =>
+        sum +
+        phaseFloorSum(count, period, stride, period - from) -
+        phaseFloorSum(count, period, stride, period - to),
+      0n,
+    );
+  let low = 1n;
+  let high = BigInt(Math.abs(requestedDelta));
+  const rank = countBefore(high + 1n);
+  if (rank === countBefore(low)) return undefined;
+  while (low < high) {
+    const middle = (low + high + 1n) / 2n;
+    if (countBefore(middle) < rank) low = middle;
+    else high = middle - 1n;
+  }
+  return Number(low) * direction;
+}
+
+function measuredMediaDuration(
+  clip: Clip,
+  assets: Readonly<Record<string, AssetRecordV1>> | undefined,
+): number | undefined {
+  if (
+    assets === undefined ||
+    clip.kind !== 'video' ||
+    clip.timeRemap !== undefined ||
+    clip.reversed === true ||
+    (clip.playbackRate !== undefined && clip.playbackRate !== 1)
+  ) {
+    return undefined;
+  }
+  const asset = assets[clip.assetId];
+  if (
+    asset === undefined ||
+    asset.id !== clip.assetId ||
+    asset.originalIdentity !== undefined ||
+    (asset.kind !== 'video' && asset.kind !== 'audio')
+  ) {
+    return undefined;
+  }
+  const durationUs = asset.descriptor?.durationUs;
+  return durationUs !== undefined && Number.isSafeInteger(durationUs) && durationUs > 0
+    ? durationUs
+    : undefined;
+}
+
+function collectShiftPhaseBounds(
+  context: EditContext,
+  clips: readonly Clip[],
+  deltaFrames: number,
+  assets: Readonly<Record<string, AssetRecordV1>> | undefined,
+): FramePhaseBound[] {
+  if (assets === undefined || deltaFrames === 0) return [];
+  const bounds: FramePhaseBound[] = [];
+  for (const item of clips) {
+    const mediaUs = measuredMediaDuration(item, assets);
+    if (mediaUs === undefined || item.kind !== 'video') continue;
+    const startFrame = context.frameOf(item.startUs);
+    const endFrame = context.frameOf(item.startUs + item.durationUs);
+    if (startFrame + deltaFrames < 0) continue;
+    const shiftedDurationUs =
+      context.frame(endFrame + deltaFrames) - context.frame(startFrame + deltaFrames);
+    if (
+      shiftedDurationUs === item.durationUs + 1 &&
+      item.sourceInUs + shiftedDurationUs > mediaUs
+    ) {
+      bounds.push({ kind: 'shift', startFrame, endFrame });
+    }
+  }
+  return bounds;
+}
+
 function commit(
   project: SpikeProject,
   label: string,
   commands: readonly SpikeCommand[],
+  assets?: Readonly<Record<string, AssetRecordV1>>,
+  authority?: TrimSourceAuthority,
 ): TransactionResult {
   if (commands.length === 0) throw new RangeError(`${label} would not change the timeline`);
-  return applyTransaction(project, { label, commands });
+  return applyTransaction(project, { label, commands }, assets, authority);
 }
 
 /**
@@ -204,6 +357,8 @@ export function applyRippleTrim(
   clipId: string,
   edge: RationalTrimEdge,
   frameIndex: number,
+  assets?: Readonly<Record<string, AssetRecordV1>>,
+  authority?: TrimSourceAuthority,
 ): TransactionResult {
   const context = editContext(project, target);
   const clip = clipOnTrack(context, clipId);
@@ -214,30 +369,67 @@ export function applyRippleTrim(
   const endFrame = context.frameOf(endUs);
   if (edge === 'end') {
     if (frameIndex <= startFrame) throw new RangeError('ripple trim must leave at least one frame');
-    const delta = frameIndex - endFrame;
-    const own = reframeCommands(target, clip, clip.startUs, context.frame(frameIndex), 0);
+    let delta = frameIndex - endFrame;
+    const phaseBounds = collectShiftPhaseBounds(context, later, delta, assets);
+    if (phaseBounds.length > 0) {
+      const resolved = nearestPhaseShift(context.rate, delta, phaseBounds);
+      if (resolved !== undefined && endFrame + resolved > startFrame) {
+        delta = resolved;
+      }
+    }
+    const targetEndFrame = endFrame + delta;
+    const own = reframeCommands(target, clip, clip.startUs, context.frame(targetEndFrame), 0);
     const downstream = shiftByFrames(context, later, delta);
     return commit(
       project,
       'Ripple trim',
       delta < 0 ? [...own, ...downstream] : [...downstream, ...own],
+      assets,
+      authority,
     );
   }
   assertSourceEditable(clip);
   if (frameIndex >= endFrame) throw new RangeError('ripple trim must leave at least one frame');
-  const delta = startFrame - frameIndex;
+  let delta = startFrame - frameIndex;
+  const phaseBounds = collectShiftPhaseBounds(context, later, delta, assets);
+  const headMediaUs = measuredMediaDuration(clip, assets);
+  if (
+    headMediaUs !== undefined &&
+    clip.kind === 'video' &&
+    delta !== 0 &&
+    endFrame + delta > startFrame
+  ) {
+    const headSourceInUs = clip.sourceInUs + (context.frame(frameIndex) - clip.startUs);
+    const headDurationUs = context.frame(endFrame + delta) - clip.startUs;
+    if (
+      headSourceInUs >= 0 &&
+      headSourceInUs + headDurationUs === clip.sourceInUs + clip.durationUs + 1 &&
+      headSourceInUs + headDurationUs > headMediaUs
+    ) {
+      phaseBounds.push({ kind: 'ripple-head', startFrame, endFrame });
+    }
+  }
+  if (phaseBounds.length > 0) {
+    const resolved = nearestPhaseShift(context.rate, delta, phaseBounds);
+    if (resolved !== undefined && startFrame - resolved < endFrame) {
+      delta = resolved;
+    }
+  }
+  const targetStartFrame = startFrame - delta;
   const own = reframeCommands(
     target,
     clip,
     clip.startUs,
     context.frame(endFrame + delta),
-    context.frame(frameIndex) - clip.startUs,
+    context.frame(targetStartFrame) - clip.startUs,
   );
   const downstream = shiftByFrames(context, later, delta);
   return commit(
     project,
     'Ripple trim',
     delta < 0 ? [...own, ...downstream] : [...downstream, ...own],
+    assets,
+    authority,
   );
 }
 
@@ -248,6 +440,8 @@ export function applyRollEdit(
   leftClipId: string,
   rightClipId: string,
   frameIndex: number,
+  assets?: Readonly<Record<string, AssetRecordV1>>,
+  authority?: TrimSourceAuthority,
 ): TransactionResult {
   const context = editContext(project, target);
   const left = clipOnTrack(context, leftClipId);
@@ -270,6 +464,8 @@ export function applyRollEdit(
     cutUs > right.startUs
       ? [...rightCommands, ...leftCommands]
       : [...leftCommands, ...rightCommands],
+    assets,
+    authority,
   );
 }
 
@@ -279,6 +475,8 @@ export function applySlipEdit(
   target: RationalEditTarget,
   clipId: string,
   deltaFrames: number,
+  assets?: Readonly<Record<string, AssetRecordV1>>,
+  authority?: TrimSourceAuthority,
 ): TransactionResult {
   const context = editContext(project, target);
   const clip = clipOnTrack(context, clipId);
@@ -289,10 +487,46 @@ export function applySlipEdit(
   const sourceFrame = frameIndexAtUs(sourceUs, context.rate);
   const headShiftUs = context.frame(sourceFrame + deltaFrames) - context.frame(sourceFrame);
   const endUs = clip.startUs + clip.durationUs;
+  if (Math.abs(headShiftUs) >= clip.durationUs) {
+    // Neither edge can be trimmed by a whole clip length as an intermediate step.
+    const asset = clip.kind === 'video' ? assets?.[clip.assetId] : undefined;
+    const durationUs = asset?.descriptor?.durationUs;
+    const source =
+      (asset?.kind === 'video' || asset?.kind === 'audio') && durationUs !== undefined
+        ? {
+            kind: asset.kind,
+            durationUs,
+            ...(asset.sha256 === undefined ? {} : { sha256: asset.sha256 }),
+            ...(asset.bytes === undefined ? {} : { bytes: asset.bytes }),
+          }
+        : undefined;
+    return applyTransaction(
+      project,
+      {
+        label: 'Slip edit',
+        commands: [
+          {
+            type: 'timeline.slipClip',
+            payload: {
+              ...target,
+              clipId,
+              before: clip,
+              newSourceInUs: sourceUs + headShiftUs,
+              ...(source === undefined ? {} : { source }),
+            },
+          },
+        ],
+      },
+      assets,
+      authority,
+    );
+  }
   return commit(
     project,
     'Slip edit',
     headShiftUs === 0 ? [] : reframeCommands(target, clip, clip.startUs, endUs, headShiftUs),
+    assets,
+    authority,
   );
 }
 
@@ -302,6 +536,8 @@ export function applySlideEdit(
   target: RationalEditTarget,
   clipId: string,
   deltaFrames: number,
+  assets?: Readonly<Record<string, AssetRecordV1>>,
+  authority?: TrimSourceAuthority,
 ): TransactionResult {
   const context = editContext(project, target);
   const clip = clipOnTrack(context, clipId);
@@ -316,8 +552,14 @@ export function applySlideEdit(
   if (!Number.isSafeInteger(deltaFrames) || deltaFrames === 0) {
     throw new RangeError('slide needs a nonzero whole frame count');
   }
-  const newStartUs = context.frame(context.frameOf(clip.startUs) + deltaFrames);
-  const newEndUs = context.frame(context.frameOf(endUs) + deltaFrames);
+  let resolvedDelta = deltaFrames;
+  const slideBounds = collectShiftPhaseBounds(context, [clip], resolvedDelta, assets);
+  if (slideBounds.length > 0) {
+    const backedOff = nearestPhaseShift(context.rate, resolvedDelta, slideBounds);
+    if (backedOff !== undefined) resolvedDelta = backedOff;
+  }
+  const newStartUs = context.frame(context.frameOf(clip.startUs) + resolvedDelta);
+  const newEndUs = context.frame(context.frameOf(endUs) + resolvedDelta);
   const rightEndUs = right.startUs + right.durationUs;
   if (newStartUs <= left.startUs || newEndUs >= rightEndUs) {
     throw new RangeError('slide must leave at least one frame in each neighbour');
@@ -328,9 +570,11 @@ export function applySlideEdit(
   return commit(
     project,
     'Slide edit',
-    deltaFrames > 0
+    resolvedDelta > 0
       ? [...rightCommands, ...ownCommands, ...leftCommands]
       : [...leftCommands, ...ownCommands, ...rightCommands],
+    assets,
+    authority,
   );
 }
 
@@ -368,6 +612,7 @@ export function applyRationalClipRate(
   target: RationalEditTarget,
   clipId: string,
   playbackRate: number,
+  assets?: Readonly<Record<string, AssetRecordV1>>,
 ): TransactionResult {
   const context = editContext(project, target);
   const clip = retimableVideo(clipOnTrack(context, clipId));
@@ -381,7 +626,23 @@ export function applyRationalClipRate(
   // duration and an explicit end trim sets it. Both inverses are exact, so Undo
   // restores the original microseconds instead of re-deriving them from the rate.
   const rescaledUs = Math.max(1, Math.floor(clip.durationUs * (oldRate / playbackRate) + 1e-6));
-  const endFrame = frameIndexAtUs(clip.startUs + rescaledUs, context.rate);
+  let endFrame = frameIndexAtUs(clip.startUs + rescaledUs, context.rate);
+  const asset = assets?.[clip.assetId];
+  if (assets && !asset && playbackRate < oldRate)
+    throw new RangeError('Cannot extend a clip with no source record');
+  if (asset && asset.id !== clip.assetId) throw new RangeError('Mismatched rate source');
+  if (hasUnknownTimedMediaDuration(asset)) {
+    // At half speed the final rounded sample can be the exclusive old end.
+    // Find the last safe whole frame without inventing a source duration.
+    let low = context.frameOf(clip.startUs);
+    let high = endFrame;
+    while (low < high) {
+      const mid = low + Math.ceil((high - low) / 2);
+      if (fitsUnknownRateWindow(clip, playbackRate, context.frame(mid))) low = mid;
+      else high = mid - 1;
+    }
+    endFrame = low;
+  }
   if (endFrame <= context.frameOf(clip.startUs)) {
     throw new RangeError('speed change must leave at least one frame');
   }

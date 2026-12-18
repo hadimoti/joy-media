@@ -95,14 +95,14 @@
 }
 
 .agent-evidence-filmstrip__marker:hover,
-.agent-evidence-filmstrip__marker:focus-visible,
+.agent-evidence-filmstrip__marker:focus-visible:not([data-joy-pointer-focus]),
 .agent-evidence-filmstrip__marker[aria-current='true'] {
   border-color: var(--joy-accent);
   background: color-mix(in srgb, var(--joy-accent) 12%, var(--joy-bg));
   outline: none;
 }
 
-.agent-evidence-filmstrip__marker:focus-visible {
+.agent-evidence-filmstrip__marker:focus-visible:not([data-joy-pointer-focus]) {
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--joy-accent) 42%, transparent);
 }
 

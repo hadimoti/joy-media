@@ -16,6 +16,7 @@ test('offline and recorder MP4 exports keep stable real pixels on repeated expor
       frameRate: 30,
       needsAudio: false,
       bitrate: 2_000_000,
+      browserColorParity: {},
     });
     return capability.ok;
   });
@@ -52,6 +53,7 @@ test('offline and recorder MP4 exports keep stable real pixels on repeated expor
         frameRate,
         needsAudio: false,
         bitrate: 2_000_000,
+        browserColorParity: {},
       });
       if (!capability.ok) throw new Error(`Offline MP4 export unavailable: ${capability.reason}`);
 

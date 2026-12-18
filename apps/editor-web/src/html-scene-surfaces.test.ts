@@ -148,6 +148,22 @@ describe('Monitor scene capture density', () => {
     cache.destroy();
   });
 
+  it('distinguishes Full, Half and Quarter density at a small fitted zoom', async () => {
+    const cache = new HtmlSceneSurfaceCache();
+    try {
+      for (const [pixelScale, width, height] of [
+        [0.2, 216, 384],
+        [0.1, 108, 192],
+        [0.05, 54, 96],
+      ]) {
+        const frames = await cache.sync({ scene: scene() }, 0, { pixelScale });
+        expect(frames.get('scene')).toMatchObject({ width, height });
+      }
+    } finally {
+      cache.destroy();
+    }
+  });
+
   it('retains quarter-size capture by default and bounds multi-scene memory', async () => {
     const cache = new HtmlSceneSurfaceCache();
     expect((await cache.sync({ scene: scene() }, 0)).get('scene')).toMatchObject({

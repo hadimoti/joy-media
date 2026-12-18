@@ -17,6 +17,9 @@ test.describe('WP-29 authenticated project lifecycle', () => {
     const exportButton = page.getByRole('button', { name: 'Export MP4', exact: true });
     await exportButton.focus();
     await page.keyboard.press('Enter');
+    const exportDialog = page.locator('.export-dialog[role="dialog"]');
+    await expect(exportDialog).toBeVisible();
+    await exportDialog.getByRole('button', { name: 'Export MP4', exact: true }).click();
     // Unconfirmed browser-mode drafts fail closed at the saved-revision export gate.
     await expect(
       page.getByText(/Export failed: The project is not the confirmed saved revision/),

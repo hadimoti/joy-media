@@ -1,0 +1,192 @@
+/* Default-collapsed Properties & Curves drawer (5E.1-05 / 5E.2-04).
+ * 0af4b1cb Black-Box Law: #000000 strictly on inputs/selects/checkboxes; neutral obsidian chrome. */
+
+.timeline-curves-drawer {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  background: var(--joy-bg-panel, #101012);
+  color: var(--joy-text, #f4f4f5);
+  padding: 6px 10px 8px;
+  box-sizing: border-box;
+}
+
+.timeline-curves-drawer-header {
+  display: flex;
+  flex-flow: row nowrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 28px;
+}
+
+.timeline-curves-drawer-left,
+.timeline-curves-drawer-right {
+  display: flex;
+  flex-flow: row nowrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.timeline-curves-drawer-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--joy-text, #f4f4f5);
+  white-space: nowrap;
+}
+
+.timeline-curves-mode-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: var(--joy-bg-elevated, #141416);
+}
+
+.timeline-curves-mode-btn {
+  height: 22px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--joy-text-secondary, #a1a1aa);
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.timeline-curves-mode-btn.is-active {
+  background: var(--joy-bg-control, #1c1c1e);
+  color: var(--joy-accent, #ffd568);
+}
+
+.timeline-curves-mode-btn:focus-visible:not([data-joy-pointer-focus]) {
+  outline: 2px solid var(--joy-accent, #ffd568);
+  outline-offset: -1px;
+}
+
+.timeline-curves-channel-select {
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 5px;
+  background: #000000;
+  color: var(--joy-text, #f4f4f5);
+  font-size: 12px;
+}
+
+.timeline-curves-channel-select:focus-visible:not([data-joy-pointer-focus]) {
+  outline: 2px solid var(--joy-accent, #ffd568);
+  outline-offset: -1px;
+}
+
+.timeline-curves-checkbox-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--joy-text-secondary, #a1a1aa);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.timeline-curves-checkbox {
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  accent-color: var(--joy-accent, #ffd568);
+  background: #000000;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  border-radius: 3px;
+}
+
+.timeline-curves-checkbox:focus-visible:not([data-joy-pointer-focus]) {
+  outline: 2px solid var(--joy-accent, #ffd568);
+  outline-offset: 1px;
+}
+
+.timeline-curves-action-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 5px;
+  background: var(--joy-bg-control, #18181a);
+  color: var(--joy-text, #f4f4f5);
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.timeline-curves-action-btn:hover:not(:disabled) {
+  border-color: rgba(255, 213, 104, 0.5);
+  color: var(--joy-accent, #ffd568);
+}
+
+.timeline-curves-action-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.timeline-curves-action-btn:focus-visible:not([data-joy-pointer-focus]) {
+  outline: 2px solid var(--joy-accent, #ffd568);
+  outline-offset: -1px;
+}
+
+.timeline-curves-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--joy-text-secondary, #a1a1aa);
+  cursor: pointer;
+}
+
+.timeline-curves-icon-btn:hover {
+  background: var(--joy-bg-control, #1c1c1e);
+  color: var(--joy-text, #f4f4f5);
+}
+
+.timeline-curves-icon-btn:focus-visible:not([data-joy-pointer-focus]) {
+  outline: 2px solid var(--joy-accent, #ffd568);
+  outline-offset: -1px;
+}
+
+.timeline-curves-body {
+  width: 100%;
+  min-height: 0;
+  overflow-x: auto;
+  overflow-y: auto;
+  background: var(--joy-bg-elevated, #141416);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 6px;
+  padding: 6px 8px;
+  box-sizing: border-box;
+}
+
+.timeline-curves-nokey {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 4px;
+  font-size: 12px;
+  color: var(--joy-text-secondary, #a1a1aa);
+}
+
+.timeline-curves-status {
+  margin: 0;
+  font-size: 12px;
+  color: var(--joy-text-secondary, #a1a1aa);
+}

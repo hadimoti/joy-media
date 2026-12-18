@@ -1,11 +1,11 @@
-import type { VideoClip } from '@joy-media/project-schema';
+import { absoluteAudioFrames, type VideoClip } from '@joy-media/project-schema';
 import {
   hasProjectedTimeRemap,
   sourceTimeAtRootTimelineRemap,
 } from './timeline-nested-playback.js';
 
 const MICROSECONDS = 1_000_000n;
-const MAX_SAFE = BigInt(Number.MAX_SAFE_INTEGER);
+export { absoluteAudioFrames, type AbsoluteAudioFrames } from '@joy-media/project-schema';
 
 /**
  * Experimental sample positions for a clipped frame projection. This does not
@@ -24,25 +24,14 @@ export function projectedRemapAudioGrid(
   if (
     !hasProjectedTimeRemap(clip) ||
     clip.timeRemap === undefined ||
-    !Number.isSafeInteger(clip.startUs) ||
-    clip.startUs < 0 ||
     !Number.isSafeInteger(clip.durationUs) ||
-    clip.durationUs <= 0 ||
-    !Number.isSafeInteger(endUs) ||
-    !Number.isSafeInteger(sampleRate) ||
-    sampleRate <= 0
+    clip.durationUs <= 0
   ) {
     throw new RangeError('Invalid projected remap audio grid');
   }
 
+  const { firstFrame, endFrame } = absoluteAudioFrames(clip.startUs, endUs, sampleRate);
   const rate = BigInt(sampleRate);
-  const frameAtOrAfter = (timeUs: number): bigint =>
-    (BigInt(timeUs) * rate + MICROSECONDS - 1n) / MICROSECONDS;
-  const first = frameAtOrAfter(clip.startUs);
-  const end = frameAtOrAfter(endUs);
-  if (end > MAX_SAFE) throw new RangeError('Projected remap audio grid exceeds safe frame range');
-  const firstFrame = Number(first);
-  const endFrame = Number(end);
   return {
     firstFrame,
     endFrame,

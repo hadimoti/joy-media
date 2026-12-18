@@ -81,6 +81,7 @@ export class ProjectMediaResolver {
   readonly #options: ProjectMediaResolverOptions;
   readonly #sources = new Map<string, ProjectMediaSource>();
   readonly #previewSources = new Map<string, ProjectMediaSource>();
+  readonly #verifiedLocalPreviews = new Map<string, ProjectMediaSource>();
   readonly #previewReleases = new Map<string, () => void>();
   readonly #previewPending = new Map<string, Promise<ProjectMediaSource>>();
   readonly #exportRequests = new Map<string, Promise<VerifiedExportMediaSource>>();
@@ -193,6 +194,7 @@ export class ProjectMediaResolver {
     source: ProjectMediaSource,
     epoch: number,
     release?: () => void,
+    sources = this.#previewSources,
   ): ProjectMediaSource {
     const dispose = () => {
       if (release) release();
@@ -205,14 +207,49 @@ export class ProjectMediaResolver {
       dispose();
       throw error;
     }
-    const existing = this.#previewSources.get(assetId);
+    const existing = sources.get(assetId);
     if (existing !== undefined) {
       dispose();
       return existing;
     }
-    this.#previewSources.set(assetId, source);
+    sources.set(assetId, source);
     if (release) this.#previewReleases.set(source.url, release);
     return source;
+  }
+
+  /** After Desktop confirms no folder binding, play only pinned bytes named by the saved record. */
+  async resolveVerifiedLocalPreview(assetId: string): Promise<ProjectMediaSource> {
+    const epoch = this.#epoch;
+    this.#assertResolvedIdentity(assetId);
+    const own = this.#options.project?.assets[assetId];
+    if (
+      own?.id !== assetId ||
+      typeof own.sha256 !== 'string' ||
+      !/^[a-f0-9]{64}$/u.test(own.sha256) ||
+      typeof own.bytes !== 'number' ||
+      !Number.isSafeInteger(own.bytes) ||
+      own.bytes <= 0
+    )
+      throw new MediaUnavailableError('The saved project record cannot verify this original.');
+    const existing = this.#verifiedLocalPreviews.get(assetId);
+    if (existing !== undefined) return existing;
+    const descriptor = await this.#descriptor(assetId);
+    this.#assertEpoch(epoch);
+    const local = await this.#options.originalCache.get(assetId);
+    this.#assertEpoch(epoch);
+    if (local === undefined || !(await provenByClaims(local, integrityClaims(own, descriptor))))
+      throw new MediaUnavailableError('The saved original bytes are unavailable or changed.');
+    return this.#rememberPreview(
+      assetId,
+      {
+        url: URL.createObjectURL(local),
+        mimeType: mediaMimeType(descriptor, local),
+        source: 'opfs',
+      },
+      epoch,
+      undefined,
+      this.#verifiedLocalPreviews,
+    );
   }
 
   async resolve(assetId: string): Promise<ProjectMediaSource> {
@@ -321,6 +358,9 @@ export class ProjectMediaResolver {
 
   ownsUrl(url: string | null | undefined): boolean {
     if (url === null || url === undefined || url === '') return false;
+    for (const source of this.#verifiedLocalPreviews.values()) {
+      if (source.url === url) return true;
+    }
     for (const source of this.#previewSources.values()) {
       if (source.url === url || (source.url.startsWith('/') && url.endsWith(source.url)))
         return true;
@@ -373,6 +413,8 @@ export class ProjectMediaResolver {
       else if (source.url.startsWith('blob:')) revokeDetachedObjectUrl(source.url);
     }
     this.#previewSources.clear();
+    for (const source of this.#verifiedLocalPreviews.values()) revokeDetachedObjectUrl(source.url);
+    this.#verifiedLocalPreviews.clear();
     this.#previewReleases.clear();
     this.#previewPending.clear();
     this.#observationSources.clear();

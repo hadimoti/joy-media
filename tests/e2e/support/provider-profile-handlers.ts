@@ -445,6 +445,9 @@ export function createDesktopHostReadHandler(): ChannelHandler {
   return (channel) => {
     if (channel === 'desktop.window-is-maximized') return false;
     if (channel === 'desktop.agent-slots.list') return [];
+    if (channel === 'desktop.provider.models') {
+      return [{ id: 'fixture/joy-agent', name: 'fixture/joy-agent' }];
+    }
     return UNHANDLED;
   };
 }
@@ -472,6 +475,7 @@ export async function installJoyProviderHost(
         'desktop.provider-profile.save',
         'desktop.provider-profile.list',
         'desktop.provider-profile.delete',
+        'desktop.provider.models',
         'desktop.agent.request',
         'desktop.agent.cancel',
         'desktop.agent-slots.list',

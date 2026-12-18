@@ -1,3 +1,11 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import {
+  ProjectHeadRequestRetiredError,
+  SqliteProjectHeadStore,
+} from '@joy-media/project-persistence/desktop';
 import { describe, expect, it, vi } from 'vitest';
 import type { PendingProjectHeadStore, ProjectHeadWriteRequest } from './project-head-client.js';
 import { NativeApprovedProjectHeadClient } from './native-approved-project-head-client.js';
@@ -170,4 +178,195 @@ describe('native approved project-head client', () => {
     expect(commit).not.toHaveBeenCalled();
     expect(await store.read(projectId)).toBe(JSON.stringify(request()));
   });
+});
+
+function signalPoint() {
+  let resolve!: () => void;
+  const promise = new Promise<void>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
+it('returns pending when Stop delivery fails and the commit acknowledgement is still missing', async () => {
+  const store = new MemoryPending();
+  const entered = signalPoint();
+  const release = signalPoint();
+  const commit = vi.fn(async () => {
+    entered.resolve();
+    await release.promise;
+    return saved;
+  });
+  const retire = vi.fn(async () => {
+    throw new Error('test dropped Stop acknowledgement');
+  });
+  const receipt = vi.fn(async () => found);
+  const client = new NativeApprovedProjectHeadClient(store, { commit, retire, receipt });
+  const stop = new AbortController();
+  const pending = client.submit(request(), () => !stop.signal.aborted, stop.signal);
+  await entered.promise;
+  stop.abort();
+  expect(await pending).toEqual({ kind: 'pending', reason: 'transport' });
+  expect(await store.read(projectId)).toBe(JSON.stringify(request()));
+  release.resolve();
+  const reopened = new NativeApprovedProjectHeadClient(store, { commit, receipt });
+  expect(await reopened.reconcile(projectId, () => true)).toEqual({
+    kind: 'committed',
+    receipt: nativeReceipt,
+  });
+  expect(commit).toHaveBeenCalledTimes(1);
+});
+
+it('settles locally as unresolved when both IPC replies are missing', async () => {
+  vi.useFakeTimers();
+  try {
+    const store = new MemoryPending();
+    const entered = signalPoint();
+    const release = signalPoint();
+    const stopped = signalPoint();
+    const commit = vi.fn(async () => {
+      entered.resolve();
+      await release.promise;
+      return saved;
+    });
+    const retire = vi.fn(async () => {
+      await stopped.promise;
+      return saved;
+    });
+    const client = new NativeApprovedProjectHeadClient(store, {
+      commit,
+      retire,
+      receipt: async () => found,
+    });
+    const stop = new AbortController();
+    const result = client.submit(request(), () => !stop.signal.aborted, stop.signal);
+    await entered.promise;
+    stop.abort();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(await result).toEqual({ kind: 'pending', reason: 'unresolved-request' });
+    release.resolve();
+    stopped.resolve();
+    expect(await client.reconcile(projectId, () => true)).toEqual({
+      kind: 'committed',
+      receipt: nativeReceipt,
+    });
+    expect(commit).toHaveBeenCalledTimes(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+describe('Stop versus the SQLite approved head transaction', () => {
+  it.each(['stop-before-cas', 'commit-before-stop'] as const)(
+    'settles %s exactly once across reopen',
+    async (order) => {
+      const directory = mkdtempSync(join(tmpdir(), 'joy-code-stop-'));
+      const path = join(directory, 'project.sqlite');
+      const database = new DatabaseSync(path);
+      let reopened: DatabaseSync | undefined;
+      try {
+        const heads = new SqliteProjectHeadStore({ database });
+        const base = request('seed');
+        const seedReceipt = heads.commit({ ...base, expectedRevision: null });
+        const approval = {
+          ...request(),
+          expectedRevision: seedReceipt.resultingRevision,
+          bundle: { ...base.bundle, visual: { ...base.bundle.visual, title: 'Reviewed change' } },
+        };
+        const entered = signalPoint();
+        const release = signalPoint();
+        const retirementQueued = signalPoint();
+        const allowRetirement = signalPoint();
+        let authoritative: ReturnType<typeof heads.commitWithUndo> | undefined;
+        const commit = vi.fn(async (input: ProjectHeadWriteRequest) => {
+          if (order === 'commit-before-stop') authoritative = heads.commitWithUndo(input);
+          entered.resolve();
+          await release.promise;
+          // A lost IPC acknowledgement does not imply the CAS missed.
+          if (order === 'commit-before-stop') throw new Error('test dropped acknowledgement');
+          try {
+            authoritative = heads.commitWithUndo(input);
+            return { version: 1, kind: 'saved', receipt: authoritative };
+          } catch (error) {
+            if (!(error instanceof ProjectHeadRequestRetiredError)) throw error;
+            return { version: 1, kind: 'request-conflict' };
+          }
+        });
+        const retire = vi.fn(async (input: ProjectHeadWriteRequest) => {
+          retirementQueued.resolve();
+          await allowRetirement.promise;
+          return { version: 1, ...heads.retireApproved(input) };
+        });
+        const receipt = vi.fn(async (input: ProjectHeadWriteRequest) => ({
+          version: 1,
+          ...heads.readReceiptForRequest(input),
+        }));
+        const store = new MemoryPending();
+        const client = new NativeApprovedProjectHeadClient(store, { commit, retire, receipt });
+        const stop = new AbortController();
+        const result = client.submit(approval, () => !stop.signal.aborted, stop.signal);
+        await entered.promise;
+        stop.abort();
+        stop.abort();
+        await retirementQueued.promise;
+        expect(await client.submit(approval, () => true)).toEqual({
+          kind: 'pending',
+          reason: 'unresolved-request',
+        });
+        expect(commit).toHaveBeenCalledTimes(1);
+        allowRetirement.resolve();
+        // Let the retirement's native transaction run independently of the
+        // earlier delivery, then release the obsolete commit acknowledgement.
+        await allowRetirement.promise;
+        release.resolve();
+        const settled = await result;
+        expect(retire).toHaveBeenCalledExactlyOnceWith(approval);
+        const applied = order === 'commit-before-stop';
+        if (applied) {
+          expect(settled).toMatchObject({ kind: 'saved', receipt: authoritative });
+        } else {
+          expect(settled).toEqual({ kind: 'cancelled' });
+          expect(authoritative).toBeUndefined();
+        }
+        const saved = heads.readHead(projectId);
+        expect(saved?.revision).toBe(
+          applied ? authoritative?.resultingRevision : seedReceipt.resultingRevision,
+        );
+        expect(saved?.bundle.visual.title).toBe(
+          applied ? 'Reviewed change' : base.bundle.visual.title,
+        );
+        expect(
+          database.prepare('SELECT count(*) AS count FROM project_head_receipts').get()?.count,
+        ).toBe(applied ? 2 : 1);
+        expect(
+          database.prepare('SELECT count(*) AS count FROM project_head_undo').get()?.count,
+        ).toBe(applied ? 1 : 0);
+
+        reopened = new DatabaseSync(path);
+        const reopenedHeads = new SqliteProjectHeadStore({ database: reopened });
+        const afterRestart = new NativeApprovedProjectHeadClient(store, {
+          commit,
+          receipt: async (input) => ({ version: 1, ...reopenedHeads.readReceiptForRequest(input) }),
+        });
+        expect(await afterRestart.reconcile(projectId, () => true)).toEqual(
+          applied ? { kind: 'committed', receipt: authoritative } : { kind: 'retired' },
+        );
+        if (applied)
+          expect(await afterRestart.submit(approval, () => true)).toMatchObject({
+            kind: 'saved',
+            receipt: authoritative,
+          });
+        else
+          expect(() => reopenedHeads.commitWithUndo(approval)).toThrow(
+            ProjectHeadRequestRetiredError,
+          );
+        expect(commit).toHaveBeenCalledTimes(1);
+        expect(reopenedHeads.readHead(projectId)).toEqual(saved);
+      } finally {
+        reopened?.close();
+        database.close();
+        rmSync(directory, { recursive: true, force: true });
+      }
+    },
+  );
 });

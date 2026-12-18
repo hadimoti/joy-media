@@ -19,6 +19,8 @@ import {
   type AgentSlotEffort,
 } from './agent-slot-effort.js';
 import { SETTINGS_AGENT_SLOTS } from './settings-wording.js';
+import { ChevronDownIcon, RefreshIcon } from './icons.js';
+import { ProviderLogo } from './joy-agent/ui/ProviderLogo.js';
 
 /** Providers that JOY Media no longer runs (PLAN-v4 §9a). A slot cannot name them. */
 const RETIRED_PROVIDERS: ReadonlySet<string> = new Set(['kilo', 'joy-hosted']);
@@ -59,6 +61,7 @@ export function AgentSlotsSection({
   const [accountStatus, setAccountStatus] = useState<string>();
   const [signingIn, setSigningIn] = useState(false);
   const [accountBusy, setAccountBusy] = useState(false);
+  const [chatGptOpen, setChatGptOpen] = useState(false);
 
   // The slots are read again whenever the saved profiles change: a sign-in can fill Workhorse, and a log out empties it.
   useEffect(() => {
@@ -142,63 +145,90 @@ export function AgentSlotsSection({
   };
 
   const accountElement = (
-    <section className="agent-slot-account" aria-label={SETTINGS_AGENT_SLOTS.accountLabel}>
-      <div className="agent-slot-account-name">
-        <h4>{SETTINGS_AGENT_SLOTS.accountLabel}</h4>
-        <p className="agent-slots-note">
-          {chatGpt === undefined
-            ? SETTINGS_AGENT_SLOTS.accountDisconnected
-            : SETTINGS_AGENT_SLOTS.accountConnected}
-        </p>
-      </div>
-      <div className="agent-slot-actions">
-        {chatGpt === undefined ? (
-          <button
-            type="button"
-            className="button-primary"
-            disabled={accountBusy}
-            onClick={() => void signInChatGpt()}
-          >
-            {SETTINGS_AGENT_SLOTS.connectChatGpt}
-          </button>
-        ) : (
-          <>
-            <button
-              type="button"
-              className="button-secondary"
-              disabled={accountBusy}
-              onClick={() => void signInChatGpt(chatGpt.id)}
-            >
-              {SETTINGS_AGENT_SLOTS.logInAgain}
-            </button>
-            <button
-              type="button"
-              className="button-secondary"
-              disabled={accountBusy}
-              onClick={() => void logOutChatGpt(chatGpt)}
-            >
-              {SETTINGS_AGENT_SLOTS.logOut}
-            </button>
-          </>
-        )}
-        {signingIn && <CopyChatGptLink />}
-      </div>
-      {window.joyDesktop?.signInChatGptChrome && !accountBusy && (
-        <div className="agent-slot-actions agent-slot-account-status">
-          <button
-            type="button"
-            className="button-secondary"
-            data-joy-chatgpt-chrome="true"
-            onClick={() => void signInChatGpt(chatGpt?.id, true)}
-          >
-            {SETTINGS_AGENT_SLOTS.signInWithChrome}
-          </button>
+    <section
+      className={`joy-accordion-item agent-slot-account-accordion ${chatGptOpen ? 'is-open' : ''}`}
+      aria-label={SETTINGS_AGENT_SLOTS.accountLabel}
+    >
+      <button
+        type="button"
+        className="button-secondary joy-accordion-trigger"
+        onClick={() => setChatGptOpen((open) => !open)}
+        aria-expanded={chatGptOpen}
+      >
+        <div className="joy-accordion-trigger-title">
+          <span className="joy-accordion-icon">
+            <ProviderLogo providerId="chatgpt" size={18} />
+          </span>
+          <span>{SETTINGS_AGENT_SLOTS.accountLabel}</span>
         </div>
-      )}
-      {accountStatus !== undefined && (
-        <p role="status" className="agent-slot-account-status">
-          {accountStatus}
-        </p>
+        <div className="joy-accordion-trigger-meta">
+          <span className={`joy-accordion-tag ${chatGpt !== undefined ? 'is-success' : ''}`}>
+            {chatGpt === undefined
+              ? SETTINGS_AGENT_SLOTS.accountDisconnected
+              : SETTINGS_AGENT_SLOTS.accountConnected}
+          </span>
+          <span className="joy-accordion-chevron">
+            <ChevronDownIcon />
+          </span>
+        </div>
+      </button>
+      {chatGptOpen && (
+        <div className="joy-accordion-content agent-slot-account-body">
+          <div className="agent-slot-account-row">
+            <p className="agent-slots-note">
+              {chatGpt === undefined
+                ? SETTINGS_AGENT_SLOTS.accountDisconnected
+                : SETTINGS_AGENT_SLOTS.accountConnected}
+            </p>
+            <div className="agent-slot-actions">
+              {chatGpt === undefined ? (
+                <button
+                  type="button"
+                  className="button-primary"
+                  disabled={accountBusy}
+                  onClick={() => void signInChatGpt()}
+                >
+                  {SETTINGS_AGENT_SLOTS.connectChatGpt}
+                </button>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    className="button-secondary"
+                    disabled={accountBusy}
+                    onClick={() => void signInChatGpt(chatGpt.id)}
+                  >
+                    {SETTINGS_AGENT_SLOTS.logInAgain}
+                  </button>
+                  <button
+                    type="button"
+                    className="button-secondary"
+                    disabled={accountBusy}
+                    onClick={() => void logOutChatGpt(chatGpt)}
+                  >
+                    {SETTINGS_AGENT_SLOTS.logOut}
+                  </button>
+                </>
+              )}
+              {window.joyDesktop?.signInChatGptChrome && !accountBusy && (
+                <button
+                  type="button"
+                  className="button-secondary"
+                  data-joy-chatgpt-chrome="true"
+                  onClick={() => void signInChatGpt(chatGpt?.id, true)}
+                >
+                  {SETTINGS_AGENT_SLOTS.signInWithChrome}
+                </button>
+              )}
+              {signingIn && <CopyChatGptLink />}
+            </div>
+          </div>
+          {accountStatus !== undefined && (
+            <p role="status" className="agent-slot-account-status">
+              {accountStatus}
+            </p>
+          )}
+        </div>
       )}
     </section>
   );
@@ -236,15 +266,17 @@ function renderConnections(
 ): ReactNode {
   if (title === undefined && account === undefined && children === undefined) return null;
   return (
-    <section className="agent-settings-card joy-connections-card" aria-label={title}>
+    <section className="joy-connections-section" aria-label={title}>
       {title !== undefined && (
-        <header className="joy-card-head">
+        <header className="joy-connections-section-head">
           <h4>{title}</h4>
           {action}
         </header>
       )}
-      {account}
-      {children}
+      <div className="joy-connections-accordion-stack">
+        {account}
+        {children}
+      </div>
     </section>
   );
 }
@@ -276,7 +308,8 @@ function AgentSlotCard({
   }>();
   const [listingNote, setListingNote] = useState<string>();
   const [listingBusy, setListingBusy] = useState(false);
-  const [typingModel, setTypingModel] = useState(false);
+  const [isOpen, setIsOpen] = useState(false);
+  const autoFetchedProfileRef = useRef<string>('');
 
   // A saved slot shows what the desktop stored, so the fields follow it after each save. The slots are read
   // again whenever the profiles are (reading a profile's models does that), and that must not wipe a choice
@@ -303,7 +336,6 @@ function AgentSlotCard({
     listing !== undefined && listing.profileId === profileId
       ? listing.ids
       : (chosenProfile?.cachedModels ?? []);
-  const showPicker = offered.length > 0 && !typingModel;
   const hint = listingNote;
 
   const refreshModels = async (forProfileId: string = profileId): Promise<void> => {
@@ -326,6 +358,18 @@ function AgentSlotCard({
       setListingBusy(false);
     }
   };
+
+  const refreshModelsRef = useRef(refreshModels);
+  refreshModelsRef.current = refreshModels;
+
+  // When a slot already names a profile (for example right after first OAuth sign-in) whose cached model list
+  // is empty, fetch its live models automatically so the Model dropdown is populated immediately.
+  useEffect(() => {
+    if (profileId === '' || offered.length > 0 || listingBusy) return;
+    if (autoFetchedProfileRef.current === profileId) return;
+    autoFetchedProfileRef.current = profileId;
+    void refreshModelsRef.current(profileId);
+  }, [profileId, offered.length, listingBusy]);
 
   const save = async (): Promise<void> => {
     setBusy(true);
@@ -368,150 +412,172 @@ function AgentSlotCard({
     }
   };
 
+  const summaryLabel =
+    chosenProfile !== undefined && model.trim() !== ''
+      ? `${profileLabel(chosenProfile)} · ${model.trim()}`
+      : chosenProfile !== undefined
+        ? profileLabel(chosenProfile)
+        : SETTINGS_AGENT_SLOTS.notSet;
+
   return (
     <article
-      className="agent-settings-card agent-slot-card"
+      className={`joy-accordion-item agent-slot-card ${isOpen ? 'is-open' : ''}`}
       aria-label={SETTINGS_AGENT_SLOTS.slotLabel.replace('{label}', () => label)}
     >
-      <header className="joy-card-head">
-        <h4 className="agent-slot-title">
-          <SlotIcon id={slot.id} />
-          {label}
-        </h4>
-      </header>
-      <div className="joy-card-grid">
-        <label className="agent-slot-field agent-slot-field-full">
-          <span>{SETTINGS_AGENT_SLOTS.profileLabel}</span>
-          <select
-            aria-label={SETTINGS_AGENT_SLOTS.profileAriaLabel.replace('{label}', () => label)}
-            value={profileId}
-            onChange={(event) => {
-              const chosen = event.target.value;
-              setProfileId(chosen);
-              setModel('');
-              setListingNote(undefined);
-              setTypingModel(false);
-              // Choosing a provider reads its models at once; they are offered in the model list.
-              if (chosen !== '') void refreshModels(chosen);
-            }}
-          >
-            <option value="">{SETTINGS_AGENT_SLOTS.notSet}</option>
-            {profiles.map((profile) => (
-              <option key={profile.id} value={profile.id}>
-                {profileLabel(profile)}
-              </option>
-            ))}
-          </select>
-        </label>
-        <div className="agent-slot-field agent-slot-field-full">
-          <span>{SETTINGS_AGENT_SLOTS.modelLabel}</span>
-          <div className="agent-slot-model-row">
-            {showPicker ? (
+      <button
+        type="button"
+        className="button-secondary joy-accordion-trigger"
+        onClick={() => setIsOpen((open) => !open)}
+        aria-expanded={isOpen}
+      >
+        <div className="joy-accordion-trigger-title">
+          <span className="joy-accordion-icon">
+            <SlotIcon id={slot.id} />
+          </span>
+          <span>{label}</span>
+        </div>
+        <div className="joy-accordion-trigger-meta">
+          <span className={`joy-accordion-tag ${slot.ready ? 'is-success' : ''}`}>
+            {chosenProfile !== undefined && (
+              <ProviderLogo providerId={chosenProfile.provider} modelId={model} size={13} />
+            )}
+            <span>{summaryLabel}</span>
+          </span>
+          <span className="joy-accordion-chevron">
+            <ChevronDownIcon />
+          </span>
+        </div>
+      </button>
+      {isOpen && (
+        <div className="joy-accordion-content agent-slot-card-body">
+          <div className="joy-card-grid agent-slot-compact-grid">
+            <label className="agent-slot-field">
+              <span>{SETTINGS_AGENT_SLOTS.profileLabel}</span>
               <select
-                aria-label={SETTINGS_AGENT_SLOTS.modelAriaLabel.replace('{label}', () => label)}
-                value={model}
-                onChange={(event) => setModel(event.target.value)}
+                aria-label={SETTINGS_AGENT_SLOTS.profileAriaLabel.replace('{label}', () => label)}
+                value={profileId}
+                onChange={(event) => {
+                  const chosen = event.target.value;
+                  setProfileId(chosen);
+                  setModel('');
+                  setListingNote(undefined);
+                  autoFetchedProfileRef.current = chosen;
+                  // Choosing a provider reads its models at once; they are offered in the model dropdown.
+                  if (chosen !== '') void refreshModels(chosen);
+                }}
               >
-                <option value="">{SETTINGS_AGENT_SLOTS.chooseModel}</option>
-                {model !== '' && !offered.includes(model) && (
-                  <option value={model}>
-                    {SETTINGS_AGENT_SLOTS.savedModel.replace('{model}', () => model)}
-                  </option>
-                )}
-                {offered.map((id) => (
-                  <option key={id} value={id}>
-                    {id}
+                <option value="">{SETTINGS_AGENT_SLOTS.notSet}</option>
+                {profiles.map((profile) => (
+                  <option key={profile.id} value={profile.id}>
+                    {profileLabel(profile)}
                   </option>
                 ))}
               </select>
-            ) : (
-              <input
-                aria-label={SETTINGS_AGENT_SLOTS.modelAriaLabel.replace('{label}', () => label)}
-                value={model}
-                disabled={profileId === ''}
-                maxLength={256}
-                onChange={(event) => setModel(event.target.value)}
+            </label>
+            <div className="agent-slot-field">
+              <span>{SETTINGS_AGENT_SLOTS.modelLabel}</span>
+              <div className="agent-slot-model-row">
+                <select
+                  aria-label={SETTINGS_AGENT_SLOTS.modelAriaLabel.replace('{label}', () => label)}
+                  value={model}
+                  disabled={
+                    profileId === '' || (listingBusy && offered.length === 0 && model === '')
+                  }
+                  onChange={(event) => setModel(event.target.value)}
+                >
+                  <option value="">
+                    {profileId === ''
+                      ? SETTINGS_AGENT_SLOTS.notSet
+                      : listingBusy && offered.length === 0
+                        ? SETTINGS_AGENT_SLOTS.readingModels
+                        : SETTINGS_AGENT_SLOTS.chooseModel}
+                  </option>
+                  {model !== '' && !offered.includes(model) && (
+                    <option value={model}>
+                      {SETTINGS_AGENT_SLOTS.savedModel.replace('{model}', () => model)}
+                    </option>
+                  )}
+                  {offered.map((id) => (
+                    <option key={id} value={id}>
+                      {id}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              {hint !== undefined && <p className="agent-slot-note">{hint}</p>}
+            </div>
+            <div className="agent-slot-effort-row agent-slot-field-full">
+              <label className="agent-slot-field">
+                <span>{SETTINGS_AGENT_SLOTS.effortLabel}</span>
+                <select
+                  aria-label={SETTINGS_AGENT_SLOTS.effortAriaLabel.replace('{label}', () => label)}
+                  value={effort}
+                  onChange={(event) => setEffort(event.target.value as AgentSlotEffort)}
+                >
+                  <option value="auto">{SETTINGS_AGENT_SLOTS.effortAuto}</option>
+                  <option value="low">{SETTINGS_AGENT_SLOTS.effortLow}</option>
+                  <option value="medium">{SETTINGS_AGENT_SLOTS.effortMedium}</option>
+                  <option value="high">{SETTINGS_AGENT_SLOTS.effortHigh}</option>
+                  {effort === 'custom' && (
+                    <option value="custom">{SETTINGS_AGENT_SLOTS.effortCustom}</option>
+                  )}
+                </select>
+              </label>
+              <button
+                type="button"
+                className="button-secondary agent-slot-refresh-btn"
+                disabled={busy || listingBusy || profileId === ''}
+                onClick={() => void refreshModels()}
+                aria-label={SETTINGS_AGENT_SLOTS.refreshModels}
+                title={SETTINGS_AGENT_SLOTS.refreshModels}
+              >
+                <RefreshIcon />
+              </button>
+            </div>
+            <label className="agent-slot-field agent-slot-field-full">
+              <span>{SETTINGS_AGENT_SLOTS.instructionsLabel}</span>
+              <textarea
+                aria-label={SETTINGS_AGENT_SLOTS.instructionsAriaLabel.replace(
+                  '{label}',
+                  () => label,
+                )}
+                value={instructions}
+                maxLength={4000}
+                rows={3}
+                onChange={(event) => setInstructions(event.target.value)}
               />
+            </label>
+          </div>
+          {/* The footer row: the state at the left, the actions at the right, the primary action right-most. */}
+          <div className="joy-card-footer joy-card-footer-split">
+            {status !== undefined ? (
+              <p role="status" className="agent-slot-status">
+                {status}
+              </p>
+            ) : (
+              <span />
             )}
-            {offered.length > 0 && (
+            <div className="agent-slot-actions">
               <button
                 type="button"
                 className="button-secondary"
-                onClick={() => setTypingModel((current) => !current)}
+                disabled={busy}
+                onClick={() => void save()}
               >
-                {typingModel
-                  ? SETTINGS_AGENT_SLOTS.chooseFromList
-                  : SETTINGS_AGENT_SLOTS.typeModelId}
+                {SETTINGS_AGENT_SLOTS.saveSlot.replace('{label}', () => label)}
               </button>
-            )}
+              <button
+                type="button"
+                className="button-primary"
+                disabled={busy || !slot.ready}
+                onClick={() => void use()}
+              >
+                {SETTINGS_AGENT_SLOTS.useForAgent}
+              </button>
+            </div>
           </div>
-          {hint !== undefined && <p className="agent-slot-note">{hint}</p>}
         </div>
-        <div className="agent-slot-effort-row agent-slot-field-full">
-          <label className="agent-slot-field">
-            <span>{SETTINGS_AGENT_SLOTS.effortLabel}</span>
-            <select
-              aria-label={SETTINGS_AGENT_SLOTS.effortAriaLabel.replace('{label}', () => label)}
-              value={effort}
-              onChange={(event) => setEffort(event.target.value as AgentSlotEffort)}
-            >
-              <option value="auto">{SETTINGS_AGENT_SLOTS.effortAuto}</option>
-              <option value="low">{SETTINGS_AGENT_SLOTS.effortLow}</option>
-              <option value="medium">{SETTINGS_AGENT_SLOTS.effortMedium}</option>
-              <option value="high">{SETTINGS_AGENT_SLOTS.effortHigh}</option>
-              {effort === 'custom' && (
-                <option value="custom">{SETTINGS_AGENT_SLOTS.effortCustom}</option>
-              )}
-            </select>
-          </label>
-          <button
-            type="button"
-            className="button-secondary"
-            disabled={busy || listingBusy || profileId === ''}
-            onClick={() => void refreshModels()}
-          >
-            {SETTINGS_AGENT_SLOTS.refreshModels}
-          </button>
-        </div>
-        <label className="agent-slot-field agent-slot-field-full">
-          <span>{SETTINGS_AGENT_SLOTS.instructionsLabel}</span>
-          <textarea
-            aria-label={SETTINGS_AGENT_SLOTS.instructionsAriaLabel.replace('{label}', () => label)}
-            value={instructions}
-            maxLength={4000}
-            rows={4}
-            onChange={(event) => setInstructions(event.target.value)}
-          />
-        </label>
-      </div>
-      {/* The footer row: the state at the left, the actions at the right, the primary action right-most. */}
-      <div className="joy-card-footer joy-card-footer-split">
-        {status !== undefined ? (
-          <p role="status" className="agent-slot-status">
-            {status}
-          </p>
-        ) : (
-          <span />
-        )}
-        <div className="agent-slot-actions">
-          <button
-            type="button"
-            className="button-secondary"
-            disabled={busy}
-            onClick={() => void save()}
-          >
-            {SETTINGS_AGENT_SLOTS.saveSlot.replace('{label}', () => label)}
-          </button>
-          <button
-            type="button"
-            className="button-primary"
-            disabled={busy || !slot.ready}
-            onClick={() => void use()}
-          >
-            {SETTINGS_AGENT_SLOTS.useForAgent}
-          </button>
-        </div>
-      </div>
+      )}
     </article>
   );
 }

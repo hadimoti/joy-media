@@ -6,12 +6,13 @@
  */
 export const PACKAGE_NAME = '@joy-media/project-schema' as const;
 
-export type { TimeUs, Rational, TimeRange } from './time.js';
+export type { AbsoluteAudioFrames, TimeUs, Rational, TimeRange } from './time.js';
 export {
   rational,
   normalizeRational,
   rationalsEqual,
   compareRationals,
+  absoluteAudioFrames,
   frameStartUs,
   frameIndexAtUs,
   snapUsToFrame,
@@ -30,6 +31,7 @@ export type {
   AssetId,
   TimelineTrackFamily,
   TimelineTrackLabelColor,
+  TimelineLinkGroup,
   SpikeProject,
   Composition,
   Track,
@@ -45,12 +47,58 @@ export {
   normalizePlaybackRate,
   isValidPlaybackRate,
   sourceTimeAtVideoClipTime,
+  sourceTimeAtTransitionLead,
+  sampleTimeRemap,
+  createTimeRemapCursor,
   validateTimeRemap,
   MIN_PLAYBACK_RATE,
   MAX_PLAYBACK_RATE,
   TIMELINE_TRACK_LABEL_COLORS,
   isTimelineTrackLabelColor,
 } from './model.js';
+
+export type {
+  SpeedCurveV1,
+  SpeedCurvePointV1,
+  SpeedCurveSource,
+  SpeedCurveDomain,
+  SpeedCurvePlacement,
+  SpeedCurveLimits,
+  SpeedCurveGridRequest,
+} from './speed-curve.js';
+export {
+  MAX_SPEED_CURVE_POINTS,
+  MIN_SPEED_CURVE_POINT_SPACING,
+  validateSpeedCurveV1,
+  validateSpeedCurvePlacement,
+  editSpeedCurvePoints,
+  integrateSpeedCurveV1,
+  createSpeedCurvePlacement,
+  prepareSpeedCurvePlacement,
+  createSpeedCurveSampler,
+  trimSpeedCurve,
+  splitSpeedCurve,
+  stretchSpeedCurve,
+  speedCurveDurationBounds,
+  resolveSpeedCurveGrid,
+} from './speed-curve.js';
+export {
+  SPEED_CURVE_PRESETS,
+  applySpeedCurvePreset,
+  makeSpeedCurveCustom,
+  type SpeedCurvePresetId,
+} from './speed-curve-presets.js';
+export {
+  MAX_SPEED_CURVE_ORIGINAL_DURATION_US,
+  validateSpeedCurveRequest,
+  speedCurveOutputLimitUs,
+  type SpeedCurveRequest,
+  type SpeedCurveRequestValidation,
+} from './speed-curve-request.js';
+export type { SpeedCurveCompileOptions, CompiledSpeedCurve } from './speed-curve-remap.js';
+export { compileSpeedCurveRemap, MAX_SPEED_CURVE_REMAP_KEYS } from './speed-curve-remap.js';
+export { previewLegacySpeedCurve, resolveSpeedCurveEdit } from './speed-curve-edit.js';
+export { validateAuthoredSpeedSources, type AuthoredSpeedCurveV1 } from './authored-speed.js';
 
 export type { TimelineTrackDeckRow, TimelineTrackDeckDocument } from './timeline-track-deck.js';
 export { validateTimelineTrackDeckDocument } from './timeline-track-deck.js';
@@ -102,6 +150,9 @@ export type {
   ExportPresetId,
   VisualObjectV1,
   VisualObjectTransformV1,
+  HtmlSceneTextRunOverrideV1,
+  HtmlSceneDomOverrideV1,
+  AgentHtmlSceneRecordV1,
   CameraParamsV1,
   AnimatablePropertyV1,
   KeyframeInterpolationV1,
@@ -357,7 +408,10 @@ export {
   audioEffectPropertyBinding,
 } from './audio.js';
 export {
+  readVideoMaskSourceMap,
+  VIDEO_MASK_SOURCE_PLUGIN_KEY,
   validateJoyProjectV1,
+  validateHtmlSceneDomOverrides,
   validateAnimationCurve,
   ANIMATABLE_PROPERTIES,
   DEFAULT_TRANSFORM_ANCHOR,
@@ -426,7 +480,12 @@ export type { JoyProjectV2, AnyJoyProject } from './v2.js';
 export { isJoyProjectV2, validateJoyProjectV2 } from './v2.js';
 
 export type { JoyProjectV3, AnyJoyProjectV3 } from './v3.js';
-export { LATEST_PROJECT_SCHEMA_VERSION, isJoyProjectV3, validateJoyProjectV3 } from './v3.js';
+export {
+  LATEST_PROJECT_SCHEMA_VERSION,
+  isJoyProjectV3,
+  validateJoyProjectV3,
+  validateAgentHtmlScenes,
+} from './v3.js';
 
 export type { LookInstance, LookInstancesV3 } from './living-look.js';
 export {
@@ -459,6 +518,7 @@ export {
   normalizeUniversalTimeline,
   universalTimelineForProject,
 } from './universal-timeline.js';
+export { projectUniversalRetime } from './universal-timeline-retime.js';
 export { mixedElementTimelineFixture } from './universal-timeline-fixture.js';
 export {
   addClassicCaptionTimelinePlacement,

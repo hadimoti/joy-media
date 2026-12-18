@@ -261,6 +261,45 @@ export interface CameraParamsV1 {
   readonly fieldOfViewDeg: number;
 }
 
+export interface HtmlSceneTextRunOverrideV1 {
+  readonly from: number;
+  readonly to: number;
+  readonly style: Readonly<Record<string, string>>;
+}
+
+/** Non-destructive DOM override for a layer inside an `openfilm-0.1` HTML scene. */
+export interface HtmlSceneDomOverrideV1 {
+  /** CSS selector identifying target element(s) inside the scene document. */
+  readonly at: string;
+  /** Optional 0-based index when `at` matches multiple elements. */
+  readonly n?: number | undefined;
+  readonly translatePx?: readonly [number, number] | undefined;
+  readonly scale?: number | readonly [number, number] | undefined;
+  readonly rotateDeg?: number | undefined;
+  readonly style?: Readonly<Record<string, string>> | undefined;
+  readonly text?: string | undefined;
+  readonly runs?: readonly HtmlSceneTextRunOverrideV1[] | undefined;
+  readonly hidden?: boolean | undefined;
+  readonly locked?: boolean | undefined;
+}
+
+/** Agent-authored freeform HTML scene (`openfilm-0.1`, driven by `window.film.frame(t)`). */
+export interface AgentHtmlSceneRecordV1 {
+  readonly id: string;
+  readonly title: string;
+  readonly runtime: 'openfilm-0.1';
+  /** Relative entry path inside `<project>/scenes/<sceneId>/` (default `'index.html'`), or inline snapshot for single-file `.joyproj` portability. */
+  readonly entryPath: string;
+  readonly inlineFiles?: Readonly<Record<string, string>> | undefined;
+  readonly width: number;
+  readonly height: number;
+  readonly fps: number;
+  readonly durationUs: number;
+  readonly transparentBackground: boolean;
+  readonly contentRevision: number;
+  readonly updatedAtIso: string;
+}
+
 /**
  * A visual object. `kind: 'null'` is a controller ("null object"): it renders
  * nothing but contributes a transform that its children inherit (§20.3
@@ -304,6 +343,10 @@ export interface VisualObjectV1 {
   readonly camera?: CameraParamsV1;
   /** Present iff `kind === 'html-scene'` — first-party or package scene id (P04). */
   readonly scenePackageId?: string;
+  /** Optional agent-authored freeform HTML scene id (`openfilm-0.1`, referencing `JoyProjectV3.agentHtmlScenes`). */
+  readonly agentSceneId?: string | undefined;
+  /** Optional non-destructive DOM overrides applied post-frame inside `openfilm-0.1` HTML scenes. */
+  readonly domOverrides?: readonly HtmlSceneDomOverrideV1[] | undefined;
   /** Applied visual effects (P16). Stable per-instance IDs; order = application order. */
   readonly effects?: readonly EffectInstanceV1[];
 }
@@ -1859,22 +1902,59 @@ function validateVisualObject(
     );
   }
   if (value.kind === 'html-scene') {
-    if (!isNonEmptyString(value.scenePackageId))
+    const hasPackageId = isNonEmptyString(value.scenePackageId);
+    const hasAgentSceneId = isNonEmptyString(value.agentSceneId);
+    if (!hasPackageId && !hasAgentSceneId)
       diagnostics.push(
         diagnostic(
           'PROJECT_SCHEMA_V1_HTML_SCENE',
-          'html-scene objects require a non-empty scenePackageId',
+          'html-scene objects require a non-empty scenePackageId or agentSceneId',
           path,
         ),
       );
-  } else if (value.scenePackageId !== undefined) {
-    diagnostics.push(
-      diagnostic(
-        'PROJECT_SCHEMA_V1_HTML_SCENE',
-        'only html-scene objects may carry scenePackageId',
-        path,
-      ),
-    );
+    if (value.scenePackageId !== undefined && !hasPackageId)
+      diagnostics.push(
+        diagnostic(
+          'PROJECT_SCHEMA_V1_HTML_SCENE',
+          'scenePackageId must be a non-empty string when present',
+          `${path}.scenePackageId`,
+        ),
+      );
+    if (value.agentSceneId !== undefined && !hasAgentSceneId)
+      diagnostics.push(
+        diagnostic(
+          'PROJECT_SCHEMA_V1_HTML_SCENE',
+          'agentSceneId must be a non-empty string when present',
+          `${path}.agentSceneId`,
+        ),
+      );
+    if (value.domOverrides !== undefined)
+      validateHtmlSceneDomOverrides(value.domOverrides, `${path}.domOverrides`, diagnostics);
+  } else {
+    if (value.scenePackageId !== undefined)
+      diagnostics.push(
+        diagnostic(
+          'PROJECT_SCHEMA_V1_HTML_SCENE',
+          'only html-scene objects may carry scenePackageId',
+          path,
+        ),
+      );
+    if (value.agentSceneId !== undefined)
+      diagnostics.push(
+        diagnostic(
+          'PROJECT_SCHEMA_V1_HTML_SCENE',
+          'only html-scene objects may carry agentSceneId',
+          path,
+        ),
+      );
+    if (value.domOverrides !== undefined)
+      diagnostics.push(
+        diagnostic(
+          'PROJECT_SCHEMA_V1_HTML_SCENE',
+          'only html-scene objects may carry domOverrides',
+          path,
+        ),
+      );
   }
   if (value.parentId !== undefined && !isNonEmptyString(value.parentId))
     diagnostics.push(
@@ -2531,8 +2611,129 @@ function validateTransitions(
   }
 }
 
+export function validateHtmlSceneDomOverrides(
+  value: unknown,
+  path: string,
+  diagnostics: ProjectDiagnostic[],
+): void {
+  const code = 'PROJECT_SCHEMA_V1_HTML_SCENE_OVERRIDE';
+  if (!Array.isArray(value)) {
+    diagnostics.push(diagnostic(code, 'domOverrides must be an array', path));
+    return;
+  }
+  const isPair = (pair: unknown): boolean =>
+    Array.isArray(pair) &&
+    pair.length === 2 &&
+    typeof pair[0] === 'number' &&
+    Number.isFinite(pair[0]) &&
+    typeof pair[1] === 'number' &&
+    Number.isFinite(pair[1]);
+  const isStringRecord = (record: unknown): boolean =>
+    isRecord(record) && Object.values(record).every((entry) => typeof entry === 'string');
+
+  for (const [index, entry] of value.entries()) {
+    const entryPath = `${path}[${index}]`;
+    if (!isRecord(entry) || !isNonEmptyString(entry.at)) {
+      diagnostics.push(
+        diagnostic(code, 'override must be an object with non-empty selector "at"', entryPath),
+      );
+      continue;
+    }
+    if (entry.n !== undefined && !isNonNegativeSafeInteger(entry.n)) {
+      diagnostics.push(
+        diagnostic(code, 'override index "n" must be a non-negative integer', `${entryPath}.n`),
+      );
+    }
+    if (entry.translatePx !== undefined && !isPair(entry.translatePx)) {
+      diagnostics.push(
+        diagnostic(
+          code,
+          'override translatePx must be a pair of finite numbers',
+          `${entryPath}.translatePx`,
+        ),
+      );
+    }
+    if (
+      entry.scale !== undefined &&
+      !((typeof entry.scale === 'number' && Number.isFinite(entry.scale)) || isPair(entry.scale))
+    ) {
+      diagnostics.push(
+        diagnostic(
+          code,
+          'override scale must be a finite number or pair of finite numbers',
+          `${entryPath}.scale`,
+        ),
+      );
+    }
+    if (
+      entry.rotateDeg !== undefined &&
+      (typeof entry.rotateDeg !== 'number' || !Number.isFinite(entry.rotateDeg))
+    ) {
+      diagnostics.push(
+        diagnostic(code, 'override rotateDeg must be a finite number', `${entryPath}.rotateDeg`),
+      );
+    }
+    if (entry.style !== undefined && !isStringRecord(entry.style)) {
+      diagnostics.push(
+        diagnostic(code, 'override style must be a string record', `${entryPath}.style`),
+      );
+    }
+    if (entry.text !== undefined && typeof entry.text !== 'string') {
+      diagnostics.push(diagnostic(code, 'override text must be a string', `${entryPath}.text`));
+    }
+    if (entry.hidden !== undefined && typeof entry.hidden !== 'boolean') {
+      diagnostics.push(
+        diagnostic(code, 'override hidden must be a boolean', `${entryPath}.hidden`),
+      );
+    }
+    if (entry.locked !== undefined && typeof entry.locked !== 'boolean') {
+      diagnostics.push(
+        diagnostic(code, 'override locked must be a boolean', `${entryPath}.locked`),
+      );
+    }
+    if (entry.runs !== undefined) {
+      if (!Array.isArray(entry.runs)) {
+        diagnostics.push(diagnostic(code, 'override runs must be an array', `${entryPath}.runs`));
+      } else {
+        for (const [runIndex, run] of entry.runs.entries()) {
+          const runPath = `${entryPath}.runs[${runIndex}]`;
+          if (
+            !isRecord(run) ||
+            !isNonNegativeSafeInteger(run.from) ||
+            !isNonNegativeSafeInteger(run.to) ||
+            run.to < run.from ||
+            !isStringRecord(run.style)
+          ) {
+            diagnostics.push(
+              diagnostic(
+                code,
+                'text run override requires 0 <= from <= to and string style map',
+                runPath,
+              ),
+            );
+          }
+        }
+      }
+    }
+  }
+}
+
 function diagnostic(code: string, message: string, path: string): ProjectDiagnostic {
   return { code, message, path };
+}
+
+export const VIDEO_MASK_SOURCE_PLUGIN_KEY = 'joy.videoMaskSource';
+export function readVideoMaskSourceMap(
+  project: Pick<JoyProjectV1, 'pluginData'>,
+): Readonly<Record<string, string>> {
+  const raw = project.pluginData[VIDEO_MASK_SOURCE_PLUGIN_KEY];
+  if (!isRecord(raw)) return {};
+  return Object.fromEntries(
+    Object.entries(raw).filter(
+      (entry): entry is [string, string] =>
+        entry[0].length > 0 && typeof entry[1] === 'string' && entry[1].length > 0,
+    ),
+  );
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

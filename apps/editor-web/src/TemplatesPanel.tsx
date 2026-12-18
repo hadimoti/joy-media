@@ -7,7 +7,7 @@ import {
   useId,
   type ComponentType,
 } from 'react';
-import { confirmDialog, confirmDialogRemember, promptDialog } from './app-dialogs.js';
+import { confirmDialogRemember } from './app-dialogs.js';
 import { loadEditorUiPreferences, updateEditorUiPreferences } from './ui-preferences.js';
 import { PanelShell } from './PanelShell.js';
 import { panelTabIconUrl } from './panel-tab-icons.js';
@@ -16,7 +16,6 @@ import {
   LibraryIcon,
   LowerThirdIcon,
   SocialIcon,
-  StarIcon,
   TextTabIcon,
   ToolsIcon,
   UserIcon,
@@ -24,17 +23,20 @@ import {
 import { CONTENT_TEMPLATES, contentTemplateById } from './content-template-catalog.js';
 import { listTemplates, type TemplateCatalogEntry } from './template-catalog.js';
 import type { BrowserKeyValueStore } from '@joy-media/project-persistence';
-import { authorTemplateCopy, deleteTemplateWithConfirmation } from './template-catalog-ui.js';
-import { TemplateCatalogCardActions } from './TemplateCatalogCardActions.js';
 import { LibraryCard } from './LibraryCard.js';
 import { LibraryRail, libraryTabPanelProps, type LibraryRailItem } from './LibraryRail.js';
-import { readTemplateFavorites, toggleTemplateFavorite } from './template-favorites.js';
 import type {
   SeededContentTemplate,
   ContentTemplateV1,
   FirstPartySceneId,
 } from './content-template-types.js';
-import { getFirstPartySceneThumbUrl } from './html-scene-thumbs.js';
+import {
+  TEMPLATE_THUMB_CACHE_VERSION,
+  TEMPLATE_THUMB_HEIGHT,
+  TEMPLATE_THUMB_WIDTH,
+  focusCardTransform,
+  getFirstPartySceneThumbUrl,
+} from './html-scene-thumbs.js';
 import {
   createScenePreviewHost,
   defaultVariablesForScene,
@@ -49,12 +51,14 @@ import './library-panels.css';
 interface TemplatesPanelProps {
   readonly onApplyTemplate: (seeded: SeededContentTemplate) => void;
   readonly showToast: (message: string, kind: 'info' | 'success' | 'error') => void;
-  /** Supplied by LibraryPanel from the root project-writer gate. */
+  /** Supplied from the root project-writer gate. */
   readonly storage: BrowserKeyValueStore;
+  /** 1B-08: Direct one-click insertion without blocking confirmation dialog. */
+  readonly directInsert?: boolean;
 }
 
 type TemplateView =
-  'library' | 'mine' | 'favorites' | 'Titles' | 'Lower Thirds' | 'Utility' | 'Effects' | 'Social';
+  'library' | 'mine' | 'Titles' | 'Lower Thirds' | 'Utility' | 'Effects' | 'Social';
 
 const SIDEBAR_VIEWS: readonly {
   readonly id: TemplateView;
@@ -63,7 +67,6 @@ const SIDEBAR_VIEWS: readonly {
 }[] = [
   { id: 'library', label: 'Library', icon: LibraryIcon },
   { id: 'mine', label: 'My Templates', icon: UserIcon },
-  { id: 'favorites', label: 'Favorites', icon: StarIcon },
   { id: 'Titles', label: 'Titles', icon: TextTabIcon },
   { id: 'Lower Thirds', label: 'Lower Thirds', icon: LowerThirdIcon },
   { id: 'Social', label: 'Social', icon: SocialIcon },
@@ -74,22 +77,23 @@ const SIDEBAR_VIEWS: readonly {
 /** The preference key (in `disclosures`) that skips the "add this template?" question. */
 export const SKIP_TEMPLATE_APPLY_CONFIRM_KEY = 'templates.skipApplyConfirm';
 
-export function TemplatesPanel({ onApplyTemplate, showToast, storage }: TemplatesPanelProps) {
+export function TemplatesPanel({
+  onApplyTemplate,
+  showToast,
+  storage,
+  directInsert = false,
+}: TemplatesPanelProps) {
   const railPanelId = useId();
   const [view, setView] = useState<TemplateView>('library');
-  const [catalogRevision, setCatalogRevision] = useState(0);
-  const [query, setQuery] = useState('');
-  const [favorites, setFavorites] = useState<Set<string>>(() => readTemplateFavorites(storage));
   const catalogStorage = storage;
 
-  useEffect(() => {
-    setFavorites(readTemplateFavorites(catalogStorage));
-  }, [catalogStorage]);
-
-  // Adding a template puts new elements on the timeline: ask first, unless the owner ticked "Don't ask next time".
+  // Adding a template puts new elements on the timeline: ask first unless directInsert or "Don't ask next time".
   const confirmApply = useCallback(
     async (label: string): Promise<boolean> => {
-      if (loadEditorUiPreferences(storage).disclosures[SKIP_TEMPLATE_APPLY_CONFIRM_KEY] === true) {
+      if (
+        directInsert ||
+        loadEditorUiPreferences(storage).disclosures[SKIP_TEMPLATE_APPLY_CONFIRM_KEY] === true
+      ) {
         return true;
       }
       const answer = await confirmDialogRemember({
@@ -105,7 +109,7 @@ export function TemplatesPanel({ onApplyTemplate, showToast, storage }: Template
       }
       return answer.confirmed;
     },
-    [storage],
+    [directInsert, storage],
   );
 
   const handleApplyLibraryTemplate = useCallback(
@@ -139,72 +143,21 @@ export function TemplatesPanel({ onApplyTemplate, showToast, storage }: Template
     [confirmApply, onApplyTemplate, showToast],
   );
 
-  const handleDeleteTemplate = useCallback(
-    async (entry: TemplateCatalogEntry) => {
-      const confirmed = await deleteTemplateWithConfirmation(catalogStorage, entry, (message) =>
-        confirmDialog({ message, confirmLabel: 'Delete', tone: 'danger' }),
-      );
-      if (!confirmed) return;
-      setCatalogRevision((revision) => revision + 1);
-      showToast('Template deleted', 'info');
-    },
-    [catalogStorage, showToast],
-  );
-
-  const handleAuthorTemplate = useCallback(
-    async (template: ContentTemplateV1) => {
-      const requestedName = await promptDialog({
-        message: `Save “${template.label}” to My Templates`,
-        defaultValue: `${template.label} Copy`,
-        confirmLabel: 'Save',
-      });
-      if (requestedName === null) return;
-      try {
-        const entry = authorTemplateCopy(catalogStorage, template, requestedName);
-        setCatalogRevision((revision) => revision + 1);
-        setView('mine');
-        showToast(`Template "${entry.label}" saved`, 'success');
-      } catch (error) {
-        showToast(error instanceof Error ? error.message : 'Could not save template', 'error');
-      }
-    },
-    [catalogStorage, showToast],
-  );
-
-  void catalogRevision;
   const builtInTemplates = CONTENT_TEMPLATES.map((template) => ({ template, isMine: false }));
   const savedTemplates = listTemplates(catalogStorage).map((template) => ({
     template,
     isMine: true,
   }));
-  const allTemplates = [...builtInTemplates, ...savedTemplates];
-  const needle = query.trim().toLowerCase();
-  const inView =
-    view === 'favorites'
-      ? allTemplates.filter(({ template }) => favorites.has(template.id))
-      : needle.length > 0
-        ? allTemplates
-        : view === 'library'
-          ? builtInTemplates
-          : view === 'mine'
-            ? savedTemplates
-            : builtInTemplates.filter(({ template }) => template.category === view);
-  const filteredTemplates = inView.filter(({ template }) =>
-    needle.length === 0
-      ? true
-      : [template.id, template.label, template.description, template.category].some((value) =>
-          value.toLowerCase().includes(needle),
-        ),
-  );
+  const filteredTemplates =
+    view === 'library'
+      ? builtInTemplates
+      : view === 'mine'
+        ? savedTemplates
+        : builtInTemplates.filter(({ template }) => template.category === view);
 
-  const toggleFavorite = useCallback(
-    (templateId: string) => {
-      setFavorites((current) => toggleTemplateFavorite(catalogStorage, current, templateId));
-    },
-    [catalogStorage],
-  );
-
-  const railItems: readonly LibraryRailItem[] = SIDEBAR_VIEWS.map((item) => {
+  const railItems: readonly LibraryRailItem[] = SIDEBAR_VIEWS.filter(
+    (item) => item.id !== 'mine' || savedTemplates.length > 0,
+  ).map((item) => {
     const ViewIcon = item.icon;
     return { id: item.id, label: item.label, icon: <ViewIcon /> };
   });
@@ -219,60 +172,45 @@ export function TemplatesPanel({ onApplyTemplate, showToast, storage }: Template
     }
     return (
       <div className="templates-grid library-card-grid">
-        {filteredTemplates.map(({ template, isMine }) => (
-          <LibraryCard
-            key={template.id}
-            id={template.id}
-            name={template.label}
-            description={template.description ?? template.category}
-            preview={<TemplatePreviewThumb template={template} />}
-            isFavorite={favorites.has(template.id)}
-            onToggleFavorite={() => toggleFavorite(template.id)}
-            onAdd={() => {
-              if (isMine) void handleApplyCatalogTemplate(template as TemplateCatalogEntry);
-              else void handleApplyLibraryTemplate(template.id);
-            }}
-            addAriaLabel={`Add ${template.label}`}
-            className="template-card"
-            title={template.description}
-            badges={
-              <span className="library-card-badge library-card-category-badge">
-                {template.category}
-              </span>
-            }
-            extraActions={
-              <TemplateCatalogCardActions
-                label={template.label}
-                isMine={isMine}
-                hideApply={true}
-                onApply={() => undefined}
-                onSave={() => handleAuthorTemplate(template as ContentTemplateV1)}
-                onDelete={() => handleDeleteTemplate(template as TemplateCatalogEntry)}
-              />
-            }
-          />
-        ))}
+        {filteredTemplates.map(({ template, isMine }) => {
+          const apply = () => {
+            if (isMine) void handleApplyCatalogTemplate(template as TemplateCatalogEntry);
+            else void handleApplyLibraryTemplate(template.id);
+          };
+          return (
+            <LibraryCard
+              key={template.id}
+              id={template.id}
+              name={template.label}
+              description={template.description ?? template.category}
+              preview={<TemplatePreviewThumb template={template} />}
+              isFavorite={false}
+              onToggleFavorite={() => undefined}
+              onAdd={apply}
+              hideActions={true}
+              onClick={apply}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' || event.key === ' ') {
+                  event.preventDefault();
+                  apply();
+                }
+              }}
+              className="template-card"
+              title={`${template.label} — Click to add to timeline`}
+            />
+          );
+        })}
       </div>
     );
-  }, [
-    filteredTemplates,
-    view,
-    favorites,
-    toggleFavorite,
-    handleApplyLibraryTemplate,
-    handleApplyCatalogTemplate,
-    handleDeleteTemplate,
-    handleAuthorTemplate,
-  ]);
+  }, [filteredTemplates, view, handleApplyLibraryTemplate, handleApplyCatalogTemplate]);
 
   return (
     <PanelShell
       title="Templates"
       iconUrl={panelTabIconUrl('templates')}
       className="templates-panel library-panel"
-      search={{ value: query, onChange: setQuery, placeholder: 'Search templates…' }}
     >
-      <div className="templates-content library-browser">
+      <div className="templates-content library-browser" data-templates-panel="true">
         <LibraryRail
           label="Template categories"
           panelId={railPanelId}
@@ -292,12 +230,11 @@ export function TemplatesPanel({ onApplyTemplate, showToast, storage }: Template
 }
 
 /**
- * The thumbnail is requested 240 px high so it stays sharp on dense screens;
- * it was 120 px before (T-D15).
+ * Canonical 16:9 template card thumbnail height (`320×180`, versioned 16:9 capture).
  */
-export const TEMPLATE_THUMB_PX = 240;
+export const TEMPLATE_THUMB_PX = TEMPLATE_THUMB_HEIGHT;
 
-function TemplatePreviewThumb({
+export function TemplatePreviewThumb({
   template,
 }: {
   readonly template: ContentTemplateV1 | TemplateCatalogEntry;
@@ -312,17 +249,26 @@ function TemplatePreviewThumb({
   const scene: FirstPartyScenePackage | undefined = firstSceneId
     ? findFirstPartyScene(firstSceneId)
     : undefined;
-  const [url, setUrl] = useState<string | undefined>(undefined);
+  const [thumb, setThumb] = useState<
+    { readonly sceneId: FirstPartySceneId; readonly url: string } | undefined
+  >(undefined);
+  const requestSeqRef = useRef(0);
   const [hovering, setHovering] = useState(false);
   const mountRef = useRef<HTMLDivElement | null>(null);
   const hostRef = useRef<ScenePreviewHost | undefined>(undefined);
   const rafRef = useRef<number | undefined>(undefined);
 
   useEffect(() => {
-    if (!firstSceneId) return;
+    const requestSeq = ++requestSeqRef.current;
+    if (!firstSceneId) {
+      setThumb(undefined);
+      return;
+    }
+    setThumb((current) => (current?.sceneId === firstSceneId ? current : undefined));
     let cancelled = false;
     void getFirstPartySceneThumbUrl(firstSceneId, TEMPLATE_THUMB_PX).then((next) => {
-      if (!cancelled) setUrl(next);
+      if (cancelled || requestSeqRef.current !== requestSeq) return;
+      setThumb(next === undefined ? undefined : { sceneId: firstSceneId, url: next });
     });
     return () => {
       cancelled = true;
@@ -335,6 +281,7 @@ function TemplatePreviewThumb({
     let cancelled = false;
     const variables = defaultVariablesForScene(scene.id);
     const durationUs = scene.manifest.durationUs;
+    const viewport = scene.manifest.viewport;
 
     const host = createScenePreviewHost({
       instanceId: `template-live-${scene.id}-${Date.now()}`,
@@ -342,12 +289,32 @@ function TemplatePreviewThumb({
       parent: mount,
       placement: 'inline',
     });
-    host.iframe.style.width = '100%';
-    host.iframe.style.height = '100%';
+    host.iframe.style.width = `${viewport.width}px`;
+    host.iframe.style.height = `${viewport.height}px`;
+    host.iframe.style.transformOrigin = '0 0';
     host.iframe.style.border = 'none';
     host.iframe.style.pointerEvents = 'none';
     host.iframe.setAttribute('tabindex', '-1');
     host.iframe.setAttribute('aria-hidden', 'true');
+
+    const applyHoverFraming = () => {
+      const rect = mount.getBoundingClientRect();
+      const tileW = rect.width > 1 ? rect.width : TEMPLATE_THUMB_WIDTH;
+      const tileH = rect.height > 1 ? rect.height : TEMPLATE_THUMB_HEIGHT;
+      const { scale, tx, ty } = focusCardTransform(
+        viewport.width,
+        viewport.height,
+        tileW,
+        tileH,
+        scene.previewFocus,
+      );
+      host.iframe.style.transform = `translate(${tx}px, ${ty}px) scale(${scale})`;
+    };
+    applyHoverFraming();
+
+    const resizeObserver =
+      typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(applyHoverFraming);
+    resizeObserver?.observe(mount);
 
     let start = performance.now();
     const loop = () => {
@@ -378,6 +345,7 @@ function TemplatePreviewThumb({
 
     return () => {
       cancelled = true;
+      resizeObserver?.disconnect();
       if (rafRef.current !== undefined) cancelAnimationFrame(rafRef.current);
       host.destroy();
       hostRef.current = undefined;
@@ -385,17 +353,38 @@ function TemplatePreviewThumb({
   }, [hovering, scene]);
 
   const showLive = hovering && scene !== undefined;
+  const activeUrl =
+    firstSceneId !== undefined && thumb?.sceneId === firstSceneId ? thumb.url : undefined;
 
   return (
     <div
       className="template-card-preview"
+      data-thumb-version={TEMPLATE_THUMB_CACHE_VERSION}
+      data-thumb-scene-id={firstSceneId}
       onMouseEnter={() => setHovering(true)}
       onMouseLeave={() => setHovering(false)}
     >
       {showLive ? (
-        <div ref={mountRef} style={{ width: '100%', height: '100%' }} />
-      ) : url !== undefined ? (
-        <img src={url} alt="" draggable={false} className="template-card-preview-img" />
+        <div
+          ref={mountRef}
+          className="template-card-preview-live"
+          style={{
+            position: 'relative',
+            width: '100%',
+            height: '100%',
+            overflow: 'hidden',
+            background: '#141416',
+          }}
+        />
+      ) : activeUrl !== undefined ? (
+        <img
+          src={activeUrl}
+          alt=""
+          draggable={false}
+          width={TEMPLATE_THUMB_WIDTH}
+          height={TEMPLATE_THUMB_HEIGHT}
+          className="template-card-preview-img"
+        />
       ) : null}
     </div>
   );

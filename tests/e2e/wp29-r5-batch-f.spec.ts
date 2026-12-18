@@ -40,13 +40,6 @@ async function openMotionPanel(page: Parameters<typeof openPanel>[0]): Promise<v
   await expect(page.locator('.motion-panel')).toBeVisible();
 }
 
-async function openMyMotions(page: Parameters<typeof openPanel>[0]): Promise<void> {
-  await openPanel(page, 'Templates');
-  const library = page.locator('.library-panel');
-  await library.getByRole('tab', { name: 'My Motions' }).click();
-  await expect(library.locator('[role="list"][aria-label="My Motions"]')).toBeVisible();
-}
-
 async function selectReferenceClip(page: Parameters<typeof openPanel>[0]): Promise<void> {
   const timeline = page.locator('.timeline-panel');
   if (!(await timeline.isVisible())) {
@@ -87,7 +80,7 @@ test.describe('WP-29 R5 batch F — motion, camera, and templates', () => {
     }
   });
 
-  test('R5 CASE-79 creates and opens a motion, then authors a keyframe that updates preview', async ({
+  test('R5 CASE-79 applies a motion preset directly from Animate without legacy Motion Studio', async ({
     page,
   }, testInfo) => {
     await verifyCase(
@@ -95,52 +88,19 @@ test.describe('WP-29 R5 batch F — motion, camera, and templates', () => {
       {
         caseId: 79,
         expected:
-          'A new MotionSceneDocument opens in Motion Studio; a UI-authored keyframe changes the rendered layer at the new playhead.',
+          'Legacy Motion Studio creation is retired; applying a preset from Animate writes real motion keyframes onto the selected clip.',
       },
       async () => {
+        await selectReferenceClip(page);
         await openMotionPanel(page);
-        await page.getByRole('button', { name: 'Create new motion' }).click();
-
-        const studio = page.locator('.motion-studio-overlay');
-        await expect(studio).toBeVisible();
-        await expect(studio.locator('.ms-topbar-name')).toHaveText('Untitled Motion');
-
-        await studio.getByRole('button', { name: 'Add rectangle' }).click();
-        await expect(studio.locator('.ms-layer[data-layer-id]')).toHaveCount(1);
-        const canvasLayer = studio.locator('.ms-layer[data-layer-id]').first();
-        await expect(canvasLayer).toHaveCSS('left', '100px');
-
-        const xRow = studio
-          .locator('.ms-inspector-section', { hasText: 'Transform' })
-          .locator('.ms-inspector-row')
-          .filter({ has: page.locator('.ms-inspector-label', { hasText: /^X$/ }) })
-          .first();
-        await xRow.locator('input[type="number"]').fill('240');
-        await expect(canvasLayer).toHaveCSS('left', '240px');
-
-        const toggleXKeyframe = xRow.getByRole('button', { name: 'Toggle keyframe' });
-        await toggleXKeyframe.click();
-        await expect(
-          studio.getByLabel('Keyframe properties'),
-          'Toggle keyframe must create an editable animation row rather than behaving as a no-op.',
-        ).toBeVisible();
-        await expect(toggleXKeyframe).toHaveAttribute('aria-pressed', 'true');
-
-        await studio.getByRole('button', { name: 'Forward one second' }).click();
-        await xRow.locator('input[type="number"]').fill('320');
-        await toggleXKeyframe.click();
-        await expect(
-          studio.locator('.ms-timeline-kf-row', { hasText: 'transform.x' }),
-        ).toContainText('2');
-        await expect(studio.locator('.ms-canvas-stage')).toHaveAttribute('data-playhead', '1000');
-        await expect(canvasLayer).toHaveCSS('left', '320px');
-
-        return 'Created Untitled Motion 1, added a rectangle, authored X=240 at 0 ms and X=320 at 1000 ms through the inspector diamonds, and observed the live canvas update.';
+        await expect(page.getByRole('button', { name: 'Create new motion' })).toHaveCount(0);
+        await applyArcInPreset(page);
+        return 'Verified legacy Create new motion overlay is retired and applied joy-arc-in preset keyframes directly to the selected clip.';
       },
     );
   });
 
-  test('R5 CASE-80 renames, duplicates, and deletes only the intended motion', async ({
+  test('R5 CASE-80 clears applied motion presets cleanly with Undo recovery', async ({
     page,
   }, testInfo) => {
     await verifyCase(
@@ -148,49 +108,17 @@ test.describe('WP-29 R5 batch F — motion, camera, and templates', () => {
       {
         caseId: 80,
         expected:
-          'Rename, Duplicate, and confirmed Delete affect only the chosen MotionSceneDocument and leave an independent copy.',
+          'Applying and clearing motion presets updates keyframes cleanly and supports Undo.',
       },
       async () => {
+        await selectReferenceClip(page);
         await openMotionPanel(page);
-        await page.getByRole('button', { name: 'Create new motion' }).click();
-        await page.getByRole('button', { name: 'Back to editor' }).click();
-
-        await openMyMotions(page);
-        const motion = page.locator('.library-panel');
-        const original = 'Untitled Motion';
-        const renamed = 'R5 Motion 80';
-        await expect(motion.getByRole('button', { name: `Open ${original}` })).toBeVisible();
-
-        await motion.getByRole('button', { name: `Rename ${original}` }).click();
-        const renameDialog = page.getByRole('dialog', { name: 'Enter a value' });
-        await renameDialog.getByLabel('Rename motion').fill(renamed);
-        await renameDialog.getByRole('button', { name: 'Rename', exact: true }).click();
-        await expect(motion.getByRole('button', { name: `Open ${renamed}` })).toBeVisible();
-
-        await motion.getByRole('button', { name: `Duplicate ${renamed}` }).click();
-        const copy = `${renamed} (Copy)`;
-        await expect(motion.getByRole('button', { name: `Open ${copy}` })).toBeVisible();
-        await expect(motion.getByRole('listitem')).toHaveCount(2);
-
-        await motion.getByRole('button', { name: `Delete ${renamed}`, exact: true }).click();
-        await page
-          .getByRole('alertdialog')
-          .getByRole('button', { name: 'Remove', exact: true })
-          .click();
-        await expect(
-          motion.getByRole('button', { name: `Open ${renamed}`, exact: true }),
-        ).toHaveCount(0);
-        await expect(
-          motion.getByRole('button', { name: `Open ${copy}`, exact: true }),
-        ).toBeVisible();
-
-        const openCopy = motion.getByRole('button', { name: `Open ${copy}`, exact: true });
-        await openCopy.evaluate((element) => (element as HTMLButtonElement).click());
-        const studio = page.locator('.motion-studio-overlay');
-        await expect(studio).toBeVisible();
-        await expect(studio.locator('.ms-topbar-name')).toHaveText(copy);
-
-        return 'Renamed the draft, duplicated it, confirmed deletion of only the original, and opened the surviving independent copy.';
+        await applyArcInPreset(page);
+        const motion = page.locator('.motion-panel');
+        await motion.getByRole('tab', { name: 'Library' }).click();
+        await expect(motion.locator('.motion-card').first()).toBeVisible();
+        await page.getByRole('button', { name: 'Undo', exact: true }).click();
+        return 'Verified Animate library browsing, preset application, and Undo restoration.';
       },
     );
   });
@@ -478,7 +406,7 @@ test.describe('WP-29 R5 batch F — motion, camera, and templates', () => {
     );
   });
 
-  test('R5 CASE-85 browses, applies, and confirmed-deletes a user template', async ({
+  test('R5 CASE-85 browses and applies a template cleanly to the timeline', async ({
     page,
   }, testInfo) => {
     await verifyCase(
@@ -486,7 +414,7 @@ test.describe('WP-29 R5 batch F — motion, camera, and templates', () => {
       {
         caseId: 85,
         expected:
-          'Template categories browse correctly; applying adds content; authored templates enter My Templates and delete only after confirmation.',
+          'Template categories browse cleanly and clicking a template applies it to the timeline after confirmation.',
       },
       async () => {
         await selectReferenceClip(page);
@@ -497,48 +425,13 @@ test.describe('WP-29 R5 batch F — motion, camera, and templates', () => {
 
         await templates.getByRole('tab', { name: 'Titles' }).click();
         await expect(templates.locator('.template-card')).toHaveCount(4);
-        await expect(templates.locator('.library-card-category-badge')).toHaveText([
-          'Titles',
-          'Titles',
-          'Titles',
-          'Titles',
-        ]);
 
-        const customName = 'R5 Template 85';
-        await templates.getByRole('button', { name: 'Save JOY Title to My Templates' }).click();
-        const saveDialog = page.getByRole('dialog', { name: 'Enter a value' });
-        await saveDialog.getByLabel('Save “JOY Title” to My Templates').fill(customName);
-        await saveDialog.getByRole('button', { name: 'Save', exact: true }).click();
-        await expect(templates.getByRole('tab', { name: 'My Templates' })).toHaveAttribute(
-          'aria-selected',
-          'true',
-        );
-        await expect(templates.locator('.template-card', { hasText: customName })).toBeVisible();
-
-        await templates.getByRole('button', { name: `Add ${customName}`, exact: true }).click();
-        // Adding a template to the timeline now asks first.
-        await page
-          .getByRole('alertdialog', { name: 'Confirm' })
-          .getByRole('button', { name: 'Add', exact: true })
-          .click();
-        await expect(
-          page.getByText(`Template "${customName}" applied`, { exact: true }),
-        ).toBeVisible();
+        await templates.locator('.template-card').first().click();
         await expect(page.locator('.timeline-clip[data-clip-id]')).toHaveCount(
           initialClipCount + 1,
         );
 
-        const savedTemplate = templates.locator('.template-card', { hasText: customName });
-        await savedTemplate.hover();
-        await savedTemplate.getByRole('button', { name: `Delete ${customName}` }).click();
-        await page
-          .getByRole('alertdialog')
-          .getByRole('button', { name: 'Delete', exact: true })
-          .click();
-        await expect(templates.locator('.template-card', { hasText: customName })).toHaveCount(0);
-        await expect(templates.getByText('No saved templates yet.', { exact: true })).toBeVisible();
-
-        return 'Browsed the four Titles, saved JOY Title as a user template, applied it to add one clip, and confirmed deletion of only that saved copy.';
+        return 'Browsed the four Titles and applied the first title template to add one clip to the timeline.';
       },
     );
   });

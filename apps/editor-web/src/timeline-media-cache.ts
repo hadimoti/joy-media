@@ -1,13 +1,14 @@
+import { clearWitnessedWaveforms } from './witnessed-waveform.js';
+import { WaveformPendingScheduler } from './waveform-pending-scheduler.js';
 import { type WaveformBucket, WaveformPeakAccumulator } from '@joy-media/audio-core';
 import { BoundedFrameStore } from './timeline-frame-store.js';
+export { decodeTimelineFilmstripFrames } from './timeline-filmstrip-client.js';
 import type { TimelineMediaCacheScope } from './timeline-media-cache-scope.js';
 
 export { TimelineMediaCacheScope } from './timeline-media-cache-scope.js';
 
-const VIDEO_THUMBNAIL_WIDTH = 160;
-const VIDEO_THUMBNAIL_HEIGHT = 90;
 const MAX_SOURCE_CACHE_BYTES = 8 * 1024 * 1024;
-const WAVEFORM_BUCKETS = 512;
+const MAX_SOURCE_PEAKS = 8192;
 
 const assetBlobs = new BoundedFrameStore<string, Blob>({
   maxEntries: 8,
@@ -40,6 +41,36 @@ export function getWaveformSourceDurationUs(peaks: readonly WaveformBucket[]): n
 }
 
 const pendingWaveforms = new Map<string, DecodeTask<readonly WaveformBucket[]>>();
+let waveformScheduler = new WaveformPendingScheduler<readonly WaveformBucket[] | undefined>();
+function scheduleWaveform(
+  key: string,
+  signal: AbortSignal,
+  load: (signal: AbortSignal) => Promise<readonly WaveformBucket[] | undefined>,
+): Promise<readonly WaveformBucket[] | undefined> {
+  return new Promise((resolve) => {
+    if (signal.aborted) {
+      resolve(undefined);
+      return;
+    }
+    let release: (() => void) | undefined;
+    const abort = () => {
+      release?.();
+      resolve(undefined);
+    };
+    signal.addEventListener('abort', abort, { once: true });
+    const finish = (value: readonly WaveformBucket[] | undefined) => {
+      signal.removeEventListener('abort', abort);
+      resolve(signal.aborted ? undefined : value);
+    };
+    try {
+      release = waveformScheduler.acquire(key, key, true, load, finish, () => finish(undefined));
+    } catch {
+      finish(undefined);
+    }
+    if (signal.aborted) abort();
+  });
+}
+const workspaceOwners = new WeakMap<TimelineMediaCacheScope, { count: number }>();
 let cacheEpoch = 0;
 
 export type FilmstripFrameLoader = (
@@ -64,7 +95,7 @@ function bindTaskToAsset(
 export async function loadTimelineAssetBlob(
   scope: TimelineMediaCacheScope,
   assetId: string,
-  loadBlob: (assetId: string) => Promise<Blob | undefined>,
+  loadBlob: (assetId: string, signal?: AbortSignal) => Promise<Blob | undefined>,
   signal?: AbortSignal,
 ): Promise<Blob | undefined> {
   if (signal?.aborted) return undefined;
@@ -88,7 +119,7 @@ export async function loadTimelineAssetBlob(
     task = created;
     pendingBlobs.set(key, task);
     task.promise = Promise.resolve()
-      .then(() => (controller.signal.aborted ? undefined : loadBlob(assetId)))
+      .then(() => (controller.signal.aborted ? undefined : loadBlob(assetId, controller.signal)))
       .catch(() => undefined)
       .then((blob) => {
         if (controller.signal.aborted || epoch !== cacheEpoch || scope.assetKey(assetId) !== key)
@@ -215,9 +246,11 @@ export function getCachedWaveformPeaks(
   assetId: string,
   loadPeaks: (signal: AbortSignal) => Promise<readonly WaveformBucket[] | undefined>,
   signal?: AbortSignal,
+  verifiedRevision?: string,
 ): Promise<readonly WaveformBucket[] | undefined> {
   if (signal?.aborted) return Promise.resolve(undefined);
-  const key = scope.assetKey(assetId);
+  const assetKey = scope.assetKey(assetId);
+  const key = verifiedRevision === undefined ? assetKey : assetKey + '\0' + verifiedRevision;
   const cached = waveforms.get(key);
   if (cached !== undefined) return Promise.resolve(cached);
   let task = pendingWaveforms.get(key);
@@ -236,11 +269,14 @@ export function getCachedWaveformPeaks(
     };
     task = created;
     pendingWaveforms.set(key, task);
-    task.promise = Promise.resolve()
-      .then(() => (controller.signal.aborted ? undefined : loadPeaks(controller.signal)))
+    task.promise = scheduleWaveform(key, controller.signal, loadPeaks)
       .catch(() => undefined)
       .then((peaks) => {
-        if (controller.signal.aborted || epoch !== cacheEpoch || scope.assetKey(assetId) !== key)
+        if (
+          controller.signal.aborted ||
+          epoch !== cacheEpoch ||
+          scope.assetKey(assetId) !== assetKey
+        )
           return undefined;
         if (peaks !== undefined) waveforms.put(key, peaks);
         return peaks;
@@ -254,126 +290,125 @@ export function getCachedWaveformPeaks(
   return subscribe(task, signal);
 }
 
-/** Decode a small set of source frames using Mediabunny without touching playback. */
-export async function decodeTimelineFilmstripFrames(
-  blob: Blob,
-  sourceTimesUs: readonly number[],
-  signal?: AbortSignal,
-): Promise<ReadonlyMap<number, string>> {
-  if (signal?.aborted || sourceTimesUs.length === 0 || typeof document === 'undefined')
-    return new Map();
-  if (!blob.type.startsWith('video/') && !blob.type.startsWith('audio/')) {
-    // A still picture (or a file with no type): try it as an image first, then as a video.
-    try {
-      const still = await decodeStillImageFrames(blob, sourceTimesUs, signal);
-      if (still.size > 0) return still;
-    } catch {
-      // not an image: fall through to the video decoder
-    }
-  }
-  if (signal?.aborted) return new Map();
-  const { ALL_FORMATS, BlobSource, Input, VideoSampleSink } = await import('mediabunny');
-  const input = new Input({
-    formats: ALL_FORMATS,
-    source: new BlobSource(blob, { maxCacheSize: MAX_SOURCE_CACHE_BYTES }),
-  });
-  const abort = () => input.dispose();
-  signal?.addEventListener('abort', abort, { once: true });
-  try {
-    if (signal?.aborted) return new Map();
-    const track = await input.getPrimaryVideoTrack();
-    if (track === null || !(await track.canDecode())) return new Map();
-    const sink = new VideoSampleSink(track);
-    const canvas = document.createElement('canvas');
-    canvas.width = VIDEO_THUMBNAIL_WIDTH;
-    canvas.height = VIDEO_THUMBNAIL_HEIGHT;
-    const context = canvas.getContext('2d');
-    if (context === null) return new Map();
-
-    const times = [...new Set(sourceTimesUs)].sort((left, right) => left - right);
-    const frames = new Map<number, string>();
-    const samples = sink.samplesAtTimestamps(times.map((timeUs) => timeUs / 1_000_000));
-    let index = 0;
-    for await (const sample of samples) {
-      if (signal?.aborted) {
-        sample?.close();
-        break;
-      }
-      const sourceTimeUs = times[index++];
-      if (sourceTimeUs === undefined) {
-        sample?.close();
-        continue;
-      }
-      if (sample === null) continue;
-      try {
-        context.clearRect(0, 0, VIDEO_THUMBNAIL_WIDTH, VIDEO_THUMBNAIL_HEIGHT);
-        const scale = Math.min(
-          VIDEO_THUMBNAIL_WIDTH / Math.max(1, sample.displayWidth),
-          VIDEO_THUMBNAIL_HEIGHT / Math.max(1, sample.displayHeight),
-        );
-        const width = Math.max(1, Math.round(sample.displayWidth * scale));
-        const height = Math.max(1, Math.round(sample.displayHeight * scale));
-        sample.draw(
-          context,
-          Math.round((VIDEO_THUMBNAIL_WIDTH - width) / 2),
-          Math.round((VIDEO_THUMBNAIL_HEIGHT - height) / 2),
-          width,
-          height,
-        );
-        const dataUrl = await encodeCanvasFrame(canvas);
-        if (dataUrl !== undefined) frames.set(sourceTimeUs, dataUrl);
-      } finally {
-        sample.close();
-      }
-    }
-    return frames;
-  } finally {
-    signal?.removeEventListener('abort', abort);
-    input.dispose();
-  }
-}
-
-/** A still picture has one frame: every requested time shares one small fitted thumbnail. */
-async function decodeStillImageFrames(
-  blob: Blob,
-  sourceTimesUs: readonly number[],
-  signal?: AbortSignal,
-): Promise<ReadonlyMap<number, string>> {
-  const bitmap = await createImageBitmap(blob);
-  try {
-    if (signal?.aborted) return new Map();
-    const canvas = document.createElement('canvas');
-    canvas.width = VIDEO_THUMBNAIL_WIDTH;
-    canvas.height = VIDEO_THUMBNAIL_HEIGHT;
-    const context = canvas.getContext('2d');
-    if (context === null) return new Map();
-    const scale = Math.min(
-      VIDEO_THUMBNAIL_WIDTH / Math.max(1, bitmap.width),
-      VIDEO_THUMBNAIL_HEIGHT / Math.max(1, bitmap.height),
-    );
-    const width = Math.max(1, Math.round(bitmap.width * scale));
-    const height = Math.max(1, Math.round(bitmap.height * scale));
-    context.drawImage(
-      bitmap,
-      Math.round((VIDEO_THUMBNAIL_WIDTH - width) / 2),
-      Math.round((VIDEO_THUMBNAIL_HEIGHT - height) / 2),
-      width,
-      height,
-    );
-    const dataUrl = await encodeCanvasFrame(canvas);
-    if (dataUrl === undefined) return new Map();
-    return new Map([...new Set(sourceTimesUs)].map((timeUs) => [timeUs, dataUrl] as const));
-  } finally {
-    bitmap.close();
-  }
-}
-
-/** Decode source audio in chunks and retain only 512 real min/max peaks. */
 export async function decodeTimelineWaveform(
   blob: Blob,
   signal?: AbortSignal,
 ): Promise<readonly WaveformBucket[] | undefined> {
+  return (await decodeSourcePeaks(blob, false, signal))?.[0];
+}
+
+const MAX_FLAC_BYTES = 32 * 1024 * 1024;
+function sourcePeakCount(
+  frames: number,
+  durationSeconds: number,
+  separateChannels: boolean,
+): number {
+  return Math.min(frames, separateChannels ? 80 : timelineSourcePeakCount(durationSeconds));
+}
+
+export function timelineSourcePeakCount(durationSeconds: number): number {
+  return Math.min(MAX_SOURCE_PEAKS, Math.max(512, Math.ceil(durationSeconds * 128)));
+}
+/** FLAC fallback is limited by the verified STREAMINFO sample clock before decodeAudioData. */
+async function decodeBoundedFlacPeaks(
+  blob: Blob,
+  separateChannels: boolean,
+  signal?: AbortSignal,
+): Promise<readonly (readonly WaveformBucket[])[] | undefined> {
+  if (signal?.aborted || blob.size < 42 || blob.size > MAX_FLAC_BYTES) return undefined;
+  const header = new Uint8Array(await blob.slice(0, 42).arrayBuffer());
+  if (
+    signal?.aborted ||
+    header.length !== 42 ||
+    header[0] !== 0x66 ||
+    header[1] !== 0x4c ||
+    header[2] !== 0x61 ||
+    header[3] !== 0x43 ||
+    (header[4]! & 0x7f) !== 0 ||
+    header[5] !== 0 ||
+    header[6] !== 0 ||
+    header[7] !== 34
+  )
+    return undefined;
+  const clock = new DataView(header.buffer, header.byteOffset, header.byteLength).getBigUint64(
+    18,
+    false,
+  );
+  const rate = Number(clock >> 44n),
+    channels = Number((clock >> 41n) & 7n) + 1,
+    bits = Number((clock >> 36n) & 31n) + 1,
+    frames = Number(clock & ((1n << 36n) - 1n));
+  if (
+    rate < 8000 ||
+    rate > 192000 ||
+    channels < 1 ||
+    channels > 8 ||
+    bits < 4 ||
+    bits > 32 ||
+    !Number.isSafeInteger(frames) ||
+    frames < 1 ||
+    frames * channels * 4 > MAX_FLAC_BYTES ||
+    typeof OfflineAudioContext === 'undefined'
+  )
+    return undefined;
+  const bytes = await blob.arrayBuffer();
+  if (signal?.aborted || bytes.byteLength !== blob.size) return undefined;
+  const context = new OfflineAudioContext(channels, 1, rate);
+  // Web Audio cannot interrupt this decode. Keep its scheduler slot until it settles.
+  const decoded = await context.decodeAudioData(bytes);
+  if (
+    signal?.aborted ||
+    !decoded ||
+    decoded.sampleRate !== rate ||
+    decoded.numberOfChannels !== channels ||
+    decoded.length !== frames
+  )
+    return undefined;
+  const durationSeconds = frames / rate;
+  const buckets = sourcePeakCount(frames, durationSeconds, separateChannels);
+  const peaks = Array.from(
+    { length: separateChannels ? channels : 1 },
+    () => new WaveformPeakAccumulator(frames, buckets),
+  );
+  for (let channel = 0; channel < channels; channel++) {
+    const samples = decoded.getChannelData(channel);
+    if (
+      samples.length !== frames ||
+      samples.some((value) => !Number.isFinite(value) || value < -1 || value > 1)
+    )
+      return undefined;
+    peaks[separateChannels ? channel : 0]!.add(samples, 0);
+  }
   if (signal?.aborted) return undefined;
+  const result = peaks.map((peak) => peak.finish());
+  waveformSourceDurationUs.set(result[0]!, Math.round(durationSeconds * 1_000_000));
+  return result;
+}
+
+/** Cards retain independent channel extrema. Timeline bars combine extrema without summing PCM. */
+export async function decodeSourcePeaks(
+  blob: Blob,
+  separateChannels: boolean,
+  signal?: AbortSignal,
+): Promise<readonly (readonly WaveformBucket[])[] | undefined> {
+  if (signal?.aborted) return undefined;
+  const signature = new Uint8Array(await blob.slice(0, 4).arrayBuffer());
+  if (signal?.aborted) return undefined;
+  if (
+    signature.length === 4 &&
+    signature[0] === 0x66 &&
+    signature[1] === 0x4c &&
+    signature[2] === 0x61 &&
+    signature[3] === 0x43
+  ) {
+    try {
+      const decoded = await decodeBoundedFlacPeaks(blob, separateChannels, signal);
+      if (decoded || signal?.aborted) return decoded;
+    } catch {
+      if (signal?.aborted) return undefined;
+      // A native decoder rejection can still be handled by the streaming decoder.
+    }
+  }
   const { ALL_FORMATS, AudioBufferSink, BlobSource, Input } = await import('mediabunny');
   const input = new Input({
     formats: ALL_FORMATS,
@@ -390,20 +425,38 @@ export async function decodeTimelineWaveform(
     const metadataEnd = await input.getDurationFromMetadata([track]);
     const endTime = metadataEnd ?? (await input.computeDuration([track]));
     const durationSeconds = Math.max(0, endTime - startTime);
-    const sampleCount = Math.ceil(durationSeconds * sampleRate);
+    // Container time bases can place an exact frame boundary a few ulps above
+    // its integer value (e.g. 46,080 AAC samples at 44.1 kHz).
+    const frames = durationSeconds * sampleRate;
+    const nearest = Math.round(frames);
+    const sampleCount =
+      Math.abs(frames - nearest) <= 4 * Number.EPSILON * frames ? nearest : Math.ceil(frames);
     if (!Number.isSafeInteger(sampleCount) || sampleCount < 1) return undefined;
 
-    const peaks = new WaveformPeakAccumulator(sampleCount, WAVEFORM_BUCKETS);
+    const peaks: WaveformPeakAccumulator[] = [];
     const sink = new AudioBufferSink(track);
+    let covered = 0;
     for await (const wrapped of sink.buffers(startTime, endTime)) {
       if (signal?.aborted) return undefined;
       const offset = Math.max(0, Math.round((wrapped.timestamp - startTime) * sampleRate));
+      const channels = wrapped.buffer.numberOfChannels;
+      if (channels < 1 || channels > 32 || offset > covered) return undefined;
+      const lanes = separateChannels ? channels : 1;
+      if (!peaks.length) {
+        const buckets = sourcePeakCount(sampleCount, durationSeconds, separateChannels);
+        for (let lane = 0; lane < lanes; lane++)
+          peaks.push(new WaveformPeakAccumulator(sampleCount, buckets));
+      }
+      if (peaks.length !== lanes) return undefined;
+      const length = wrapped.buffer.length;
+      if (!Number.isSafeInteger(length) || length < 1) return undefined;
       for (let channel = 0; channel < wrapped.buffer.numberOfChannels; channel += 1)
-        peaks.add(wrapped.buffer.getChannelData(channel), offset);
+        peaks[separateChannels ? channel : 0]!.add(wrapped.buffer.getChannelData(channel), offset);
+      covered = Math.max(covered, offset + length);
     }
-    if (signal?.aborted) return undefined;
-    const finished = peaks.finish();
-    waveformSourceDurationUs.set(finished, Math.round(durationSeconds * 1_000_000));
+    if (signal?.aborted || covered < sampleCount) return undefined;
+    const finished = peaks.map((lane) => lane.finish());
+    waveformSourceDurationUs.set(finished[0]!, Math.round(durationSeconds * 1_000_000));
     return finished;
   } finally {
     signal?.removeEventListener('abort', abort);
@@ -411,9 +464,35 @@ export async function decodeTimelineWaveform(
   }
 }
 
+/** Bind one mounted workspace to this cache until its last owner unmounts. */
+export function mountTimelineMediaCache(scope: TimelineMediaCacheScope): () => void {
+  const owners = workspaceOwners.get(scope) ?? { count: 0 };
+  workspaceOwners.set(scope, owners);
+  owners.count += 1;
+  return () => {
+    owners.count -= 1;
+    if (owners.count !== 0) return;
+    // StrictMode's matching setup happens within this commit. Keep its cache
+    // and worker, but retire a genuinely closed workspace before the next task.
+    queueMicrotask(() => {
+      if (owners.count !== 0 || workspaceOwners.get(scope) !== owners) return;
+      workspaceOwners.delete(scope);
+      const prefix = scope.releaseCache();
+      for (const store of [assetBlobs, filmstripFrames, waveforms]) {
+        for (const key of store.keys()) {
+          if (key.startsWith(prefix)) store.delete(key);
+        }
+      }
+    });
+  };
+}
+
 /** Clear all bounded stores; used by deterministic cache tests. */
 export function clearTimelineMediaCaches(): void {
   cacheEpoch += 1;
+  clearWitnessedWaveforms();
+  waveformScheduler.dispose();
+  waveformScheduler = new WaveformPendingScheduler<readonly WaveformBucket[] | undefined>();
   assetBlobs.clear();
   filmstripFrames.clear();
   waveforms.clear();
@@ -427,17 +506,4 @@ export function clearTimelineMediaCaches(): void {
 
 function frameKey(assetId: string, sourceTimeUs: number): string {
   return `${assetId}\0${sourceTimeUs}`;
-}
-
-async function encodeCanvasFrame(canvas: HTMLCanvasElement): Promise<string | undefined> {
-  const blob = await new Promise<Blob | null>((resolve) =>
-    canvas.toBlob(resolve, 'image/webp', 0.72),
-  );
-  if (blob === null) return undefined;
-  return new Promise((resolve) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : undefined);
-    reader.onerror = () => resolve(undefined);
-    reader.readAsDataURL(blob);
-  });
 }

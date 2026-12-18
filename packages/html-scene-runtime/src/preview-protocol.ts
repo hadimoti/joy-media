@@ -4,16 +4,21 @@
  * host object, DOM handle, or arbitrary command channel.
  */
 
-import { generateSceneCsp } from './csp.js';
+import type { HtmlSceneDomOverrideV1 } from '@joy-media/project-schema';
+import { generateSceneCsp, OPENFILM_SANDBOX_PREVIEW_CSP } from './csp.js';
 import { isRecord, sceneDiagnostic } from './diagnostics.js';
 import type { SceneDiagnostic } from './diagnostics.js';
-import type { SceneManifestV1 } from './manifest.js';
+import type { AnySceneManifestV1 } from './manifest.js';
+import { OVERRIDES_PAGE_SCRIPT } from './vendor/openfilm/overrides.js';
+import { HOST_FLAG, injectFirst } from './vendor/openfilm/prelude.js';
 
 export interface ScenePreviewUpdate {
   readonly type: 'joy.scene.update.v1';
   readonly instanceId: string;
   readonly timeUs: number;
   readonly variables: Readonly<Record<string, string | number | boolean>>;
+  readonly domOverrides?: readonly HtmlSceneDomOverrideV1[] | undefined;
+  readonly mode?: 'render' | 'scrub' | undefined;
 }
 
 export interface ScenePreviewLifecycle {
@@ -51,9 +56,18 @@ export interface ScenePreviewSurface {
   readonly width: number;
   readonly height: number;
   readonly rgba: ArrayBuffer;
+  readonly orphanedOverrideSelectors?: readonly string[] | undefined;
 }
 
-export type ScenePreviewEvent = ScenePreviewReady | ScenePreviewFailure | ScenePreviewSurface;
+/** Scene → host: orphaned `domOverrides` selectors reported after an `openfilm-0.1` frame. */
+export interface ScenePreviewOrphans {
+  readonly type: 'joy.scene.orphans.v1';
+  readonly instanceId: string;
+  readonly selectors: readonly string[];
+}
+
+export type ScenePreviewEvent =
+  ScenePreviewReady | ScenePreviewFailure | ScenePreviewSurface | ScenePreviewOrphans;
 
 export interface SandboxedIframeDescriptor {
   readonly sandbox: 'allow-scripts';
@@ -238,11 +252,263 @@ export interface ScenePreviewEndpoint {
 }
 
 /**
+ * Sandboxed iframe host bridge for `openfilm-0.1` (`window.film.frame(t)`) scenes.
+ * Runs after `HOST_FLAG` (FILM_CLOCK + FONT_GRID + SEEK_INSIDE_FRAME) and `OVERRIDES_PAGE_SCRIPT`.
+ * Browser-safe: zero Node dependencies.
+ */
+const OPENFILM_PREVIEW_BRIDGE = `(function () {
+  'use strict';
+  var instanceId = '';
+  var suspended = false;
+  var lastOrphaned = [];
+  var lastUpdate = null;
+  var readySent = false;
+  var frameChain = Promise.resolve();
+
+  function isTransparent(color) {
+    return !color || color === 'transparent' || color === 'rgba(0, 0, 0, 0)';
+  }
+
+  function paintScene(ctx, width, height) {
+    var root = document.body || document.documentElement;
+    var rootRect = root.getBoundingClientRect();
+    var rw = Math.max(1, rootRect.width || window.innerWidth || width);
+    var rh = Math.max(1, rootRect.height || window.innerHeight || height);
+    var sx = width / rw;
+    var sy = height / rh;
+    ctx.clearRect(0, 0, width, height);
+
+    function walk(node) {
+      if (!node) return;
+      if (node.nodeType === 3) {
+        var text = String(node.textContent || '').replace(/\\s+/g, ' ').trim();
+        if (!text) return;
+        var parent = node.parentElement;
+        if (!parent) return;
+        var ps = window.getComputedStyle(parent);
+        if (ps.display === 'none' || ps.visibility === 'hidden') return;
+        var opacity = parseFloat(ps.opacity);
+        if (!(opacity > 0)) return;
+        var pr = parent.getBoundingClientRect();
+        ctx.save();
+        ctx.globalAlpha = opacity;
+        ctx.fillStyle = ps.color || '#fff';
+        ctx.font = ps.font || '16px sans-serif';
+        ctx.textBaseline = 'alphabetic';
+        ctx.scale(sx, sy);
+        var textY = (pr.top - rootRect.top) + Math.max(parseFloat(ps.fontSize) || 16, 12) * 0.85;
+        ctx.fillText(text, pr.left - rootRect.left, textY, Math.max(1 / sx, pr.width));
+        ctx.restore();
+        return;
+      }
+      if (node.nodeType !== 1) return;
+      var el = node;
+      var style = window.getComputedStyle(el);
+      if (style.display === 'none' || style.visibility === 'hidden') return;
+      var alpha = parseFloat(style.opacity);
+      if (!(alpha > 0)) return;
+      var rect = el.getBoundingClientRect();
+      var x = (rect.left - rootRect.left) * sx;
+      var y = (rect.top - rootRect.top) * sy;
+      var w = rect.width * sx;
+      var h = rect.height * sy;
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      if (el.tagName === 'CANVAS' && rect.width > 0 && rect.height > 0) {
+        try { ctx.drawImage(el, x, y, w, h); } catch (e) { /* tainted or empty canvas */ }
+      } else if (rect.width > 0 && rect.height > 0 && !isTransparent(style.backgroundColor)) {
+        ctx.fillStyle = style.backgroundColor;
+        ctx.fillRect(x, y, w, h);
+      }
+      for (var child = el.firstChild; child; child = child.nextSibling) walk(child);
+      ctx.restore();
+    }
+    walk(root);
+  }
+
+  function applyFrame(message) {
+    lastUpdate = message;
+    frameChain = frameChain.then(async function () {
+      if (!window.film || typeof window.film.frame !== 'function') return;
+      var t = message.timeUs / 1000000;
+      if (window.film.frameReadsOverrides !== true && window.__joyOverrides) {
+        window.__joyOverrides.restoreAll();
+      }
+      if (window.filmHost && typeof window.filmHost.time === 'function') {
+        window.filmHost.time(t, 0);
+      }
+      await window.film.frame(t, message.mode || 'scrub');
+      if (window.filmHost && typeof window.filmHost.settle === 'function') {
+        window.filmHost.settle(t);
+      }
+      if (window.__joyOverrides) {
+        lastOrphaned = Array.isArray(message.domOverrides) && message.domOverrides.length > 0
+          ? window.__joyOverrides.applyDomOverrides(message.domOverrides)
+          : [];
+        window.parent.postMessage({
+          type: 'joy.scene.orphans.v1',
+          instanceId: instanceId,
+          selectors: lastOrphaned.slice()
+        }, '*');
+      }
+    }).catch(function (error) {
+      window.parent.postMessage({
+        type: 'joy.scene.failure.v1',
+        instanceId: instanceId,
+        diagnostic: {
+          code: 'SCENE_FRAME_ERROR',
+          message: error && error.message ? String(error.message) : 'openfilm frame failed',
+          path: 'frame'
+        }
+      }, '*');
+    });
+    return frameChain;
+  }
+
+  function captureSurface(requestId, width, height) {
+    frameChain.then(function () {
+      var canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      var ctx = canvas.getContext('2d', { willReadFrequently: true });
+      if (!ctx) {
+        window.parent.postMessage({
+          type: 'joy.scene.failure.v1',
+          instanceId: instanceId,
+          diagnostic: { code: 'SCENE_CAPTURE', message: '2d context unavailable', path: 'canvas' }
+        }, '*');
+        return;
+      }
+      try {
+        paintScene(ctx, width, height);
+        var imageData = ctx.getImageData(0, 0, width, height);
+        var buffer = imageData.data.buffer;
+        window.parent.postMessage({
+          type: 'joy.scene.surface.v1',
+          instanceId: instanceId,
+          requestId: requestId,
+          width: width,
+          height: height,
+          rgba: buffer,
+          orphanedOverrideSelectors: lastOrphaned.slice()
+        }, '*', [buffer]);
+      } catch (error) {
+        window.parent.postMessage({
+          type: 'joy.scene.failure.v1',
+          instanceId: instanceId,
+          diagnostic: {
+            code: 'SCENE_CAPTURE',
+            message: error && error.message ? String(error.message) : 'capture failed',
+            path: 'surface'
+          }
+        }, '*');
+      } finally {
+        canvas.width = 0;
+        canvas.height = 0;
+      }
+    });
+  }
+
+  function receive(event) {
+    if (event.source !== window.parent) return;
+    var message = event.data;
+    if (!message || typeof message !== 'object' || typeof message.type !== 'string' ||
+        typeof message.instanceId !== 'string') return;
+    if (instanceId && message.instanceId !== instanceId) return;
+    instanceId = message.instanceId;
+    if (message.type === 'joy.scene.suspend.v1') { suspended = true; return; }
+    if (message.type === 'joy.scene.resume.v1') { suspended = false; return; }
+    if (message.type === 'joy.scene.capture.v1') {
+      if (typeof message.requestId !== 'string' ||
+          !Number.isSafeInteger(message.width) || message.width < 1 ||
+          !Number.isSafeInteger(message.height) || message.height < 1) return;
+      captureSurface(message.requestId, message.width, message.height);
+      return;
+    }
+    if (message.type !== 'joy.scene.update.v1' || suspended ||
+        !Number.isSafeInteger(message.timeUs) || message.timeUs < 0) return;
+    applyFrame(message);
+  }
+  window.addEventListener('message', receive);
+
+  async function waitReady() {
+    var deadline = Date.now() + 8000;
+    while (!(window.film && typeof window.film.frame === 'function')) {
+      if (Date.now() > deadline) {
+        window.parent.postMessage({
+          type: 'joy.scene.failure.v1',
+          instanceId: instanceId,
+          diagnostic: {
+            code: 'SCENE_CONTRACT_MISSING',
+            message: 'window.film.frame(t) was not registered',
+            path: 'film'
+          }
+        }, '*');
+        return;
+      }
+      await new Promise(function (r) { setTimeout(r, 20); });
+    }
+    try {
+      await (typeof window.film.ready === 'function' ? window.film.ready() : window.film.ready);
+      if (document.fonts && document.fonts.ready) await document.fonts.ready;
+    } catch (error) {
+      window.parent.postMessage({
+        type: 'joy.scene.failure.v1',
+        instanceId: instanceId,
+        diagnostic: {
+          code: 'SCENE_READY_ERROR',
+          message: error && error.message ? String(error.message) : 'window.film.ready failed',
+          path: 'ready'
+        }
+      }, '*');
+      return;
+    }
+    if (lastUpdate) await applyFrame(lastUpdate);
+    if (!readySent) {
+      readySent = true;
+      window.parent.postMessage({ type: 'joy.scene.ready.v1', instanceId: instanceId }, '*');
+    }
+  }
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', function () { void waitReady(); }, { once: true });
+  } else {
+    void waitReady();
+  }
+}());`;
+
+/**
+ * Builds an offline sandboxed iframe document for an `openfilm-0.1` (`window.film.frame(t)`)
+ * HTML scene with injected `FILM_CLOCK`, `FONT_GRID`, `SEEK_INSIDE_FRAME`, and `overrides` engine.
+ */
+export function createOpenFilmIframeDescriptor(
+  sceneHtml: string,
+  options?: {
+    readonly csp?: string | undefined;
+    readonly transparentBackground?: boolean | undefined;
+  },
+): SandboxedIframeDescriptor {
+  const csp = options?.csp ?? OPENFILM_SANDBOX_PREVIEW_CSP;
+  const escapedCsp = csp.replaceAll('&', '&amp;').replaceAll('"', '&quot;');
+  const bgStyle =
+    options?.transparentBackground === false ? 'background:#000;' : 'background:transparent;';
+  const prelude = [
+    `<meta http-equiv="Content-Security-Policy" content="${escapedCsp}">`,
+    `<style data-joy-openfilm-base>html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;${bgStyle}}</style>`,
+    `<script>${HOST_FLAG}${OVERRIDES_PAGE_SCRIPT}${OPENFILM_PREVIEW_BRIDGE}</script>`,
+  ].join('');
+  return {
+    sandbox: 'allow-scripts',
+    csp,
+    srcDoc: injectFirst(sceneHtml, prelude),
+  };
+}
+
+/**
  * Builds the strict iframe document. The bundle must be provided by a
  * controlled blob/data URL; no same-origin or storage capability is granted.
  */
 export function createSandboxedIframeDescriptor(
-  manifest: SceneManifestV1,
+  manifest: AnySceneManifestV1,
   bundleUrl: string,
 ): SandboxedIframeDescriptor {
   if (!SAFE_BUNDLE_URL.test(bundleUrl)) {
@@ -282,13 +548,27 @@ export class ScenePreviewSession {
     return this.#suspended;
   }
 
-  update(timeUs: number, variables: ScenePreviewUpdate['variables']): boolean {
+  update(
+    timeUs: number,
+    variables: ScenePreviewUpdate['variables'],
+    options?: {
+      readonly domOverrides?: readonly HtmlSceneDomOverrideV1[] | undefined;
+      readonly mode?: 'render' | 'scrub' | undefined;
+    },
+  ): boolean {
     if (!Number.isSafeInteger(timeUs) || timeUs < 0) {
       throw new RangeError('scene preview timeUs must be a non-negative safe integer');
     }
     if (this.#suspended) return false;
     this.endpoint.postMessage(
-      { type: 'joy.scene.update.v1', instanceId: this.instanceId, timeUs, variables },
+      {
+        type: 'joy.scene.update.v1',
+        instanceId: this.instanceId,
+        timeUs,
+        variables,
+        ...(options?.domOverrides !== undefined ? { domOverrides: options.domOverrides } : {}),
+        ...(options?.mode !== undefined ? { mode: options.mode } : {}),
+      },
       '*',
     );
     return true;
@@ -353,13 +633,17 @@ export function validateScenePreviewMessage(value: unknown): ScenePreviewMessage
     typeof value.timeUs === 'number' &&
     Number.isSafeInteger(value.timeUs) &&
     value.timeUs >= 0 &&
-    isVariablesRecord(value.variables)
+    isVariablesRecord(value.variables) &&
+    (value.domOverrides === undefined || isDomOverrideList(value.domOverrides)) &&
+    (value.mode === undefined || value.mode === 'render' || value.mode === 'scrub')
   )
     return {
       type: value.type,
       instanceId: value.instanceId,
       timeUs: value.timeUs,
       variables: value.variables,
+      ...(value.domOverrides !== undefined ? { domOverrides: value.domOverrides } : {}),
+      ...(value.mode !== undefined ? { mode: value.mode } : {}),
     };
   return undefined;
 }
@@ -372,6 +656,16 @@ export function validateScenePreviewEvent(value: unknown): ScenePreviewEvent | u
   if (value.type === 'joy.scene.failure.v1' && isDiagnostic(value.diagnostic))
     return { type: value.type, instanceId: value.instanceId, diagnostic: value.diagnostic };
   if (
+    value.type === 'joy.scene.orphans.v1' &&
+    Array.isArray(value.selectors) &&
+    value.selectors.every((item) => typeof item === 'string')
+  )
+    return {
+      type: value.type,
+      instanceId: value.instanceId,
+      selectors: value.selectors,
+    };
+  if (
     value.type === 'joy.scene.surface.v1' &&
     typeof value.requestId === 'string' &&
     typeof value.width === 'number' &&
@@ -380,7 +674,10 @@ export function validateScenePreviewEvent(value: unknown): ScenePreviewEvent | u
     typeof value.height === 'number' &&
     Number.isSafeInteger(value.height) &&
     value.height > 0 &&
-    value.rgba instanceof ArrayBuffer
+    value.rgba instanceof ArrayBuffer &&
+    (value.orphanedOverrideSelectors === undefined ||
+      (Array.isArray(value.orphanedOverrideSelectors) &&
+        value.orphanedOverrideSelectors.every((item) => typeof item === 'string')))
   )
     return {
       type: value.type,
@@ -389,8 +686,18 @@ export function validateScenePreviewEvent(value: unknown): ScenePreviewEvent | u
       width: value.width,
       height: value.height,
       rgba: value.rgba,
+      ...(value.orphanedOverrideSelectors !== undefined
+        ? { orphanedOverrideSelectors: value.orphanedOverrideSelectors }
+        : {}),
     };
   return undefined;
+}
+
+function isDomOverrideList(value: unknown): value is readonly HtmlSceneDomOverrideV1[] {
+  return (
+    Array.isArray(value) &&
+    value.every((entry) => isRecord(entry) && typeof entry.at === 'string' && entry.at.length > 0)
+  );
 }
 
 function isVariablesRecord(

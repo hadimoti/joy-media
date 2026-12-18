@@ -3,11 +3,29 @@ import {
   listModelVisibleJoyCodeOperationKinds,
   validateJoyCodeModelPlan,
 } from '@joy-media/agent-tools';
+import {
+  CEILING_JOY_AGENT_POLICY,
+  JoyAgentPolicyError,
+  ReadConcurrencyGate,
+  assertJoyAgentPermission,
+  compactClosedContextChains,
+  createJoyAgentBudgetLedger,
+  evaluateJoyAgentPermission,
+  resolveJoyAgentPolicy,
+  type CompactClosedContextResult,
+  type JoyAgentBudgetLedger,
+  type JoyAgentBudgetPolicy,
+  type JoyAgentBudgetPolicyInput,
+  type JoyAgentBudgetUsageInput,
+  type JoyAgentPermissionClass,
+  type JoyAgentPermissionPolicy,
+  type JoyContextMessage,
+  type JoyPreservedAuthority,
+} from '@joy-media/joy-agent-engine';
 import { JOY_CAPTION_TEMPLATES } from '@joy-media/captions-core';
 import { TEXT_TEMPLATES } from '../text-template-catalog.js';
 import { HostRpcError, type HostRpcJson } from './host-rpc.js';
 import { QC_DEFAULT_RUN_FRAME_BUDGET } from './qc-request-intent.js';
-import { budgetForHostTools, DEFAULT_JOY_AGENT_RUN_BUDGET } from './run-budget.js';
 import { isSafeJoyAgentRunOpaqueId } from './run-events.js';
 import {
   GENERATION_ASPECTS,
@@ -70,16 +88,80 @@ export type BrowserAgentHostCall = (
 ) => Promise<HostRpcJson>;
 
 /**
- * This only bounds malformed provider transcript iteration. Four tool-bearing
- * exchanges are needed by an observation-backed edit (overview, assets,
- * bounded observation, then canonical validation); the fifth exchange is
- * reserved for a non-tool response and therefore rejects tool calls. It is
- * deliberately separate from the execution budget: each actual tool call is
- * charged to the versioned run budget supplied by the Worker below.
+ * Explicit 5-class permission mapping for every browser host tool (`local-read`,
+ * `upload`, `network`, `generation`, `edit`). Only independent `local-read`
+ * snapshot reads may share bounded concurrency via `ReadConcurrencyGate`.
  */
-const MAX_PARSER_MODEL_EXCHANGES = 5;
-// More parallel reads must not increase the number of paid provider turns.
-const MAX_STOCK_MODEL_EXCHANGES = 11;
+const HOST_TOOL_PERMISSION_CLASSES: Readonly<
+  Record<JoyAgentHostToolName, JoyAgentPermissionClass>
+> = Object.freeze({
+  read_project_context: 'local-read',
+  update_plan_steps: 'local-read',
+  media_describe: 'local-read',
+  media_observe: 'local-read',
+  media_frames: 'local-read',
+  media_transcript: 'local-read',
+  evidence_read: 'local-read',
+  evidence_coverage: 'local-read',
+  qc_report_read: 'local-read',
+  media_frames_view: 'upload',
+  media_contact_sheet: 'upload',
+  stock_search: 'network',
+  stock_import: 'network',
+  generate_media: 'generation',
+  validate_proposal: 'edit',
+  qc_repair_run: 'edit',
+  attach_generated_media: 'edit',
+  look_apply: 'edit',
+  look_update: 'edit',
+  look_reset_overrides: 'edit',
+  look_detach: 'edit',
+});
+
+export function permissionClassForHostTool(name: JoyAgentHostToolName): JoyAgentPermissionClass {
+  return HOST_TOOL_PERMISSION_CLASSES[name];
+}
+
+export function isIndependentLocalReadHostTool(name: JoyAgentHostToolName): boolean {
+  return HOST_TOOL_PERMISSION_CLASSES[name] === 'local-read';
+}
+
+/**
+ * Extracts honest token usage from a provider response envelope. Never fabricates
+ * zero token counts when the provider omits usage counters.
+ */
+export function extractProviderUsage(envelope: unknown): JoyAgentBudgetUsageInput {
+  if (!isRecord(envelope) || !isRecord(envelope.usage)) {
+    return { accuracy: 'unknown' };
+  }
+  const usage = envelope.usage;
+  const readCount = (keys: readonly string[]): number | undefined => {
+    for (const key of keys) {
+      const candidate = usage[key];
+      if (typeof candidate === 'number' && Number.isSafeInteger(candidate) && candidate >= 0) {
+        return candidate;
+      }
+    }
+    return undefined;
+  };
+  const inputTokens = readCount(['prompt_tokens', 'input_tokens', 'inputTokens']);
+  const outputTokens = readCount(['completion_tokens', 'output_tokens', 'outputTokens']);
+  const totalTokens = readCount(['total_tokens', 'totalTokens']);
+  if (inputTokens === undefined || outputTokens === undefined) {
+    return { accuracy: 'unknown' };
+  }
+  const resolvedTotal = totalTokens ?? inputTokens + outputTokens;
+  if (resolvedTotal > 1_000_000_000) {
+    return { accuracy: 'unknown' };
+  }
+  return {
+    accuracy: 'measured',
+    inputTokens,
+    outputTokens,
+    totalTokens: resolvedTotal,
+  };
+}
+
 export class ToolLimitError extends Error {
   constructor() {
     super('Provider tool limit reached before a valid result');
@@ -185,6 +267,40 @@ const READ_PROJECT_CONTEXT_TOOL: BrowserAgentToolDefinition = {
         pageSize: { type: 'integer', minimum: 1, maximum: 32 },
         query: { type: 'string', maxLength: 120 },
       },
+      additionalProperties: false,
+    },
+  },
+};
+
+const UPDATE_PLAN_STEPS_TOOL: BrowserAgentToolDefinition = {
+  type: 'function' as const,
+  function: {
+    name: 'update_plan_steps',
+    strict: true,
+    description:
+      'Publish or update a live ordered checklist of 2 to 8 concise steps in the Joy Code panel for multi-step work (planning, multi-part edits, or multi-domain inspection). Call this BEFORE starting step 1 with step 1 marked "in_progress" and upcoming steps marked "pending", then update statuses as steps finish.',
+    parameters: {
+      type: 'object',
+      properties: {
+        steps: {
+          type: 'array',
+          minItems: 2,
+          maxItems: 8,
+          items: {
+            type: 'object',
+            properties: {
+              title: { type: 'string', minLength: 2, maxLength: 90 },
+              status: {
+                type: 'string',
+                enum: ['pending', 'in_progress', 'done', 'failed'],
+              },
+            },
+            required: ['title', 'status'],
+            additionalProperties: false,
+          },
+        },
+      },
+      required: ['steps'],
       additionalProperties: false,
     },
   },
@@ -743,6 +859,7 @@ function toolDefinitionFor(
   proposalParameters: ReturnType<typeof createModelVisibleJoyCodeProposalParameters>,
 ): BrowserAgentToolDefinition {
   if (name === 'read_project_context') return READ_PROJECT_CONTEXT_TOOL;
+  if (name === 'update_plan_steps') return UPDATE_PLAN_STEPS_TOOL;
   if (name === 'validate_proposal') {
     if (proposalParameters === undefined)
       throw new Error('JOY_AGENT_VALIDATE_PROPOSAL_REQUIRES_SCHEMA');
@@ -967,8 +1084,23 @@ export async function runBoundedToolExchange(
   callHost: BrowserAgentHostCall,
   options: {
     readonly signal?: AbortSignal;
-    /** The Worker passes its parsed V1 run budget; callers cannot expand it. */
+    /** Shared cumulative ledger (exchanges, tool calls, retries, compactions, subtasks, bytes, active/idle time). */
+    readonly ledger?: JoyAgentBudgetLedger;
+    /** Unified engine budget policy overrides (clamped to `CEILING_JOY_AGENT_POLICY`). */
+    readonly policy?: JoyAgentBudgetPolicy | JoyAgentBudgetPolicyInput;
+    /** Maximum model exchanges (default 32, ceiling 64). */
+    readonly maxExchanges?: number;
+    /** Maximum total tool calls (default 64, ceiling 128). */
     readonly maxToolCalls?: number;
+    /** Bounded concurrency for independent `local-read` snapshot calls (default 2, ceiling 4). */
+    readonly maxConcurrentReads?: number;
+    /** Explicit 5-class permission policy enforced before any tool dispatch. */
+    readonly permissionPolicy?: JoyAgentPermissionPolicy;
+    /** Optional per-call approval predicate when a permission class requires explicit approval. */
+    readonly isPermissionApproved?: (info: {
+      readonly toolName: JoyAgentHostToolName;
+      readonly permissionClass: JoyAgentPermissionClass;
+    }) => boolean;
     /** Per-run QC frame budget; it never exceeds the ADR's hard ceiling. */
     readonly maxObservationFrames?: number;
     /** Per-run generated picture cap (default 4, ceiling 8). Charged when a cost card is raised. */
@@ -983,12 +1115,35 @@ export async function runBoundedToolExchange(
     readonly onToolCall?: (name: JoyAgentHostToolName) => void;
     readonly reserveToolSlots?: (count: number) => void;
     readonly onRepairAttempt?: () => void;
+    /**
+     * Optional 6B.1-04 bounded public compaction hook. When `knownContextTokens` is
+     * provided, closed context chains at >=75% of usable context are compacted
+     * into an outbound projection without mutating accepted provider history.
+     */
+    readonly compaction?: {
+      readonly knownContextTokens: number | undefined;
+      readonly reservedResponseTokens?: number | undefined;
+      readonly authority?: Partial<JoyPreservedAuthority> | undefined;
+      readonly onCompacted?: (result: CompactClosedContextResult) => void;
+    };
   } = {},
 ): Promise<BrowserToolExchangeOutcome> {
-  const ceiling = budgetForHostTools(options.allowedToolNames).maxToolSteps;
-  const maxToolCalls = options.maxToolCalls ?? ceiling;
+  const basePolicy = options.ledger?.policy ?? resolveJoyAgentPolicy(options.policy);
+  const maxExchanges = options.maxExchanges ?? basePolicy.maxExchanges;
+  const maxToolCalls = options.maxToolCalls ?? basePolicy.maxToolCalls;
+  const maxConcurrentReads = options.maxConcurrentReads ?? basePolicy.maxConcurrentReads;
   const maxObservationFrames = options.maxObservationFrames ?? DEFAULT_MAX_QC_FRAMES_PER_RUN;
-  if (!Number.isSafeInteger(maxToolCalls) || maxToolCalls < 0 || maxToolCalls > ceiling)
+  if (
+    !Number.isSafeInteger(maxExchanges) ||
+    maxExchanges < 1 ||
+    maxExchanges > CEILING_JOY_AGENT_POLICY.maxExchanges ||
+    !Number.isSafeInteger(maxToolCalls) ||
+    maxToolCalls < 0 ||
+    maxToolCalls > CEILING_JOY_AGENT_POLICY.maxToolCalls ||
+    !Number.isSafeInteger(maxConcurrentReads) ||
+    maxConcurrentReads < 1 ||
+    maxConcurrentReads > CEILING_JOY_AGENT_POLICY.maxConcurrentReads
+  )
     throw new Error('JOY_AGENT_INVALID_RUN_BUDGET');
   if (
     !Number.isSafeInteger(maxObservationFrames) ||
@@ -1012,59 +1167,142 @@ export async function runBoundedToolExchange(
     maxGeneratedVideos > MAX_GENERATED_VIDEOS_PER_RUN
   )
     throw new Error('JOY_AGENT_INVALID_GENERATION_BUDGET');
+  const ledger =
+    options.ledger ??
+    createJoyAgentBudgetLedger({
+      policy: {
+        ...basePolicy,
+        maxExchanges,
+        maxToolCalls: Math.max(1, maxToolCalls),
+        maxConcurrentReads,
+      },
+    });
+  const readGate = new ReadConcurrencyGate(maxConcurrentReads);
   const allowedToolNameSet = new Set(allowedToolNames);
   const messages = [...initialMessages];
+  // Active outbound projection preserves compacted spans across exchanges without
+  // mutating `initialMessages` or the accepted provider history in `messages`.
+  let outboundProjection: unknown[] = [...initialMessages];
+  const appendMessage = (entry: unknown): void => {
+    messages.push(entry);
+    outboundProjection.push(entry);
+  };
   let toolCount = 0;
   let contextRead = false;
   let contextReadStep = -1;
   let qcFramesUsed = 0;
   const generationCardsRaised = { image: 0, video: 0 };
   const callIds = new Set<string>();
-  // A stock run may need separate provider turns for each search and download.
-  // A grouped first search may itself cross the ordinary limit after several
-  // context reads. Only a host-approved search batch can open that path.
-  let stockRun = false;
-  const exchanges = Math.min(
-    MAX_STOCK_MODEL_EXCHANGES,
-    Math.max(MAX_PARSER_MODEL_EXCHANGES, maxToolCalls + 1),
-  );
-  for (let step = 0; step < exchanges; step += 1) {
+  const utf8Encoder = new TextEncoder();
+
+  const enforceToolPermission = (name: JoyAgentHostToolName): void => {
+    if (options.permissionPolicy === undefined) return;
+    const permissionClass = permissionClassForHostTool(name);
+    const decision = evaluateJoyAgentPermission(options.permissionPolicy, permissionClass);
+    if (decision.decision === 'deny') {
+      throw new JoyAgentPolicyError('JOY_AGENT_PERMISSION_DENIED', decision.reason);
+    }
+    if (decision.decision === 'require-approval' && options.isPermissionApproved !== undefined) {
+      assertJoyAgentPermission(options.permissionPolicy, permissionClass, {
+        approved: options.isPermissionApproved({ toolName: name, permissionClass }),
+      });
+    }
+  };
+
+  interface ValidatedToolCall {
+    readonly id: string;
+    readonly type: 'function';
+    readonly function: { readonly name: JoyAgentHostToolName; readonly arguments: string };
+  }
+
+  const toCompactionMessages = (items: readonly unknown[]): readonly JoyContextMessage[] =>
+    items.map((raw, index) => {
+      const rec = isRecord(raw) ? raw : {};
+      const role =
+        rec.role === 'system' ||
+        rec.role === 'user' ||
+        rec.role === 'assistant' ||
+        rec.role === 'tool'
+          ? rec.role
+          : 'user';
+      const content =
+        typeof rec.content === 'string' ? rec.content : JSON.stringify(rec.content ?? '');
+      const toolCalls = Array.isArray(rec.tool_calls)
+        ? rec.tool_calls
+            .map((tc) => (isRecord(tc) && typeof tc.id === 'string' ? tc.id : undefined))
+            .filter((id): id is string => id !== undefined)
+        : undefined;
+      const toolCallId = typeof rec.tool_call_id === 'string' ? rec.tool_call_id : undefined;
+      const isPriorCompactionSummary =
+        role === 'system' && content.startsWith('[JOY Public Compaction v');
+      return Object.freeze({
+        id: `msg-${index}`,
+        role,
+        content,
+        ...(toolCalls !== undefined && toolCalls.length > 0 ? { toolCallIds: toolCalls } : {}),
+        ...(toolCallId === undefined ? {} : { toolCallId }),
+        pinned: isPriorCompactionSummary ? false : role === 'system' && index === 0,
+      });
+    });
+
+  for (let step = 0; step < maxExchanges; step += 1) {
     options.signal?.throwIfAborted();
-    const raw = await request(messages);
+    ledger.checkTimers();
+    if (options.compaction !== undefined) {
+      const currentProjectionTokens = Math.ceil(
+        utf8Encoder.encode(JSON.stringify(outboundProjection)).byteLength / 4,
+      );
+      const compacted = await compactClosedContextChains({
+        messages: toCompactionMessages(outboundProjection),
+        authority: options.compaction.authority,
+        budgetContext: {
+          knownContextTokens: options.compaction.knownContextTokens,
+          reservedResponseTokens:
+            options.compaction.reservedResponseTokens ?? basePolicy.maxOutputTokensPerResponse,
+          currentUsedTokens: currentProjectionTokens,
+        },
+        ledger,
+      });
+      options.compaction.onCompacted?.(compacted);
+      if (compacted.compacted) {
+        const compactedIds = new Set(compacted.compactedMessageIds);
+        const nextProjection: unknown[] = [];
+        let insertedSummary = false;
+        for (let idx = 0; idx < outboundProjection.length; idx += 1) {
+          if (compactedIds.has(`msg-${idx}`)) {
+            if (!insertedSummary) {
+              nextProjection.push({ role: 'system', content: compacted.summaryMessage.content });
+              insertedSummary = true;
+            }
+            continue;
+          }
+          nextProjection.push(outboundProjection[idx]!);
+        }
+        outboundProjection = nextProjection;
+      }
+    }
+    const raw = await request(outboundProjection);
     options.signal?.throwIfAborted();
     const envelope = JSON.parse(raw) as {
       choices?: { message?: { content?: unknown; tool_calls?: unknown } }[];
+      usage?: unknown;
     };
+    ledger.recordExchange({
+      bytes: utf8Encoder.encode(raw).byteLength,
+      usage: extractProviderUsage(envelope),
+    });
     const message = envelope.choices?.[0]?.message;
     if (message === undefined) throw new Error('Provider returned invalid response');
     if (!Array.isArray(message.tool_calls) || message.tool_calls.length === 0)
       return parseNonMutatingAnswer(message.content);
-    const firstSearchBatch =
-      !stockRun &&
-      contextRead &&
-      allowedToolNameSet.has('stock_search') &&
-      allowedToolNameSet.has('stock_import') &&
-      message.tool_calls.every((call) => call?.function?.name === 'stock_search');
-    const terminalValidation =
-      stockRun &&
-      message.tool_calls.length === 1 &&
-      message.tool_calls[0]?.function?.name === 'validate_proposal';
-    if (
-      (step >= MAX_STOCK_MODEL_EXCHANGES - 1 && !terminalValidation) ||
-      (!stockRun &&
-        !firstSearchBatch &&
-        (step >= MAX_PARSER_MODEL_EXCHANGES - 1 ||
-          toolCount + message.tool_calls.length > DEFAULT_JOY_AGENT_RUN_BUDGET.maxToolSteps)) ||
-      toolCount + message.tool_calls.length > maxToolCalls
-    )
-      throw new ToolLimitError();
-    const calls = message.tool_calls as {
+    if (toolCount + message.tool_calls.length > maxToolCalls) throw new ToolLimitError();
+    const rawCalls = message.tool_calls as {
       id?: unknown;
       type?: unknown;
       function?: { name?: unknown; arguments?: unknown };
     }[];
-    options.reserveToolSlots?.(calls.length);
-    for (const call of calls) {
+    const calls: ValidatedToolCall[] = [];
+    for (const call of rawCalls) {
       if (
         !call ||
         typeof call.id !== 'string' ||
@@ -1079,8 +1317,14 @@ export async function runBoundedToolExchange(
       )
         throw new Error('Provider returned invalid proposal tool');
       callIds.add(call.id);
+      calls.push({
+        id: call.id,
+        type: 'function',
+        function: { name: call.function.name, arguments: call.function.arguments },
+      });
     }
-    messages.push({ role: 'assistant', content: null, tool_calls: calls });
+    options.reserveToolSlots?.(calls.length);
+    appendMessage({ role: 'assistant', content: null, tool_calls: calls });
     // The model receives all argument diagnostics together. It can correct
     // this stock batch only on the next turn. Every call still costs a slot.
     const stockBatch =
@@ -1088,11 +1332,99 @@ export async function runBoundedToolExchange(
       allowedToolNameSet.has('stock_search') &&
       allowedToolNameSet.has('stock_import') &&
       calls.every(
-        (call) => call.function?.name === 'stock_search' || call.function?.name === 'stock_import',
+        (call) => call.function.name === 'stock_search' || call.function.name === 'stock_import',
       );
     let chargedStockArguments = false;
+    const hadContextReadBeforeTurn = contextRead;
+
+    // Partition contiguous independent `local-read` calls into bounded-concurrency
+    // read segments while keeping all edit/upload/network/generation calls strictly serial.
+    const segments: Array<
+      | { readonly kind: 'parallel-reads'; readonly calls: readonly ValidatedToolCall[] }
+      | { readonly kind: 'serial'; readonly call: ValidatedToolCall }
+    > = [];
     for (const call of calls) {
-      const name = call.function!.name as JoyAgentHostToolName;
+      if (isIndependentLocalReadHostTool(call.function.name)) {
+        const last = segments.at(-1);
+        if (last !== undefined && last.kind === 'parallel-reads') {
+          (last.calls as ValidatedToolCall[]).push(call);
+        } else {
+          segments.push({ kind: 'parallel-reads', calls: [call] });
+        }
+      } else {
+        segments.push({ kind: 'serial', call });
+      }
+    }
+
+    for (const segment of segments) {
+      if (segment.kind === 'parallel-reads') {
+        const outcomes = await Promise.all(
+          segment.calls.map(async (call) => {
+            const name = call.function.name;
+            toolCount += 1;
+            options.onToolCall?.(name);
+            try {
+              options.signal?.throwIfAborted();
+              enforceToolPermission(name);
+              const args = JSON.parse(call.function.arguments) as HostRpcJson;
+              if (
+                name !== 'read_project_context' &&
+                name !== 'update_plan_steps' &&
+                !hadContextReadBeforeTurn
+              )
+                throw new Error('JOY_AGENT_CONTEXT_REQUIRED');
+              const hostResult = await readGate.run(async () => {
+                options.signal?.throwIfAborted();
+                return callHost(name, args);
+              });
+              options.signal?.throwIfAborted();
+              const result: HostRpcJson =
+                name === 'read_project_context'
+                  ? { ok: true, context: hostResult, applied: false }
+                  : name === 'qc_report_read' || name === 'update_plan_steps'
+                    ? hostResult
+                    : { ok: true, evidence: hostResult, applied: false };
+              const content = boundedJson(result);
+              ledger.recordToolCall({ bytes: utf8Encoder.encode(content).byteLength });
+              return {
+                ok: true as const,
+                callId: call.id,
+                content,
+                didReadContext: name === 'read_project_context',
+              };
+            } catch (error) {
+              if (options.signal?.aborted === true || error instanceof JoyAgentPolicyError) {
+                return { ok: false as const, fatalError: error };
+              }
+              const repair = repairResult(error);
+              if (!repair.repairable) return { ok: false as const, fatalError: error };
+              return {
+                ok: true as const,
+                callId: call.id,
+                content: boundedJson(repair as unknown as HostRpcJson),
+                didReadContext: false,
+                repaired: true as const,
+              };
+            }
+          }),
+        );
+        // Apply outcomes in deterministic original tool-call order.
+        for (const item of outcomes) {
+          if (!item.ok) throw item.fatalError;
+          if (item.didReadContext) {
+            contextRead = true;
+            if (contextReadStep < 0) contextReadStep = step;
+          }
+          if ('repaired' in item && item.repaired) {
+            options.onRepairAttempt?.();
+          }
+          appendMessage({ role: 'tool', tool_call_id: item.callId, content: item.content });
+        }
+        continue;
+      }
+
+      const call = segment.call;
+      const name = call.function.name;
       toolCount += 1;
       options.onToolCall?.(name);
       let result: HostRpcJson;
@@ -1100,8 +1432,13 @@ export async function runBoundedToolExchange(
         // Stop the batch immediately on cancellation rather than issuing more
         // host RPC calls the caller no longer wants.
         options.signal?.throwIfAborted();
-        const args = JSON.parse(call.function!.arguments as string) as HostRpcJson;
-        if (name !== 'read_project_context' && (!contextRead || contextReadStep === step))
+        enforceToolPermission(name);
+        const args = JSON.parse(call.function.arguments) as HostRpcJson;
+        if (
+          name !== 'read_project_context' &&
+          name !== 'update_plan_steps' &&
+          (!contextRead || contextReadStep === step)
+        )
           throw new Error('JOY_AGENT_CONTEXT_REQUIRED');
         const requestedFrames = isQcImageToolName(name) ? requestedQcFrameCount(args) : undefined;
         if (isQcImageToolName(name) && requestedFrames === undefined) {
@@ -1109,7 +1446,9 @@ export async function runBoundedToolExchange(
             'JOY_AGENT_INVALID_QC_FRAME_REQUEST',
             'JOY could not use that frame selection. Choose 1 to 16 unique frames listed by the QC report.',
           );
-          messages.push({ role: 'tool', tool_call_id: call.id, content: boundedJson(result) });
+          const content = boundedJson(result);
+          ledger.recordToolCall({ bytes: utf8Encoder.encode(content).byteLength });
+          appendMessage({ role: 'tool', tool_call_id: call.id, content });
           continue;
         }
         if (
@@ -1120,7 +1459,9 @@ export async function runBoundedToolExchange(
             'JOY_AGENT_QC_FRAME_BUDGET_EXCEEDED',
             `JOY did not send those frames because the ${maxObservationFrames}-frame run budget is full.`,
           );
-          messages.push({ role: 'tool', tool_call_id: call.id, content: boundedJson(result) });
+          const content = boundedJson(result);
+          ledger.recordToolCall({ bytes: utf8Encoder.encode(content).byteLength });
+          appendMessage({ role: 'tool', tool_call_id: call.id, content });
           continue;
         }
         if (name === 'generate_media') {
@@ -1134,7 +1475,9 @@ export async function runBoundedToolExchange(
               'JOY_AGENT_INVALID_GENERATION_REQUEST',
               'JOY could not use those generation settings. Choose picture or video, one aspect, and a prompt of up to 2,000 characters.',
             );
-            messages.push({ role: 'tool', tool_call_id: call.id, content: boundedJson(result) });
+            const content = boundedJson(result);
+            ledger.recordToolCall({ bytes: utf8Encoder.encode(content).byteLength });
+            appendMessage({ role: 'tool', tool_call_id: call.id, content });
             continue;
           }
           const cap = kind === 'image' ? maxGeneratedPictures : maxGeneratedVideos;
@@ -1143,13 +1486,14 @@ export async function runBoundedToolExchange(
               'JOY_AGENT_GENERATION_BUDGET_EXCEEDED',
               `JOY did not ask for that ${kind} because this run already used its ${cap} ${kind} ${cap === 1 ? 'allowance' : 'allowances'}. No cost card was shown and nothing was sent.`,
             );
-            messages.push({ role: 'tool', tool_call_id: call.id, content: boundedJson(result) });
+            const content = boundedJson(result);
+            ledger.recordToolCall({ bytes: utf8Encoder.encode(content).byteLength });
+            appendMessage({ role: 'tool', tool_call_id: call.id, content });
             continue;
           }
           generationCardsRaised[kind] += 1;
         }
         const hostResult = await callHost(name, args);
-        if (name === 'stock_search' || name === 'stock_import') stockRun = true;
         options.signal?.throwIfAborted();
         if (
           name === 'generate_media' &&
@@ -1160,22 +1504,27 @@ export async function runBoundedToolExchange(
           hostResult.requestId.length <= 128 &&
           isSafeJoyAgentRunOpaqueId(hostResult.requestId) &&
           (hostResult.kind === 'image' || hostResult.kind === 'video')
-        )
+        ) {
+          ledger.recordToolCall({ bytes: utf8Encoder.encode(boundedJson(hostResult)).byteLength });
           return {
             kind: 'generation',
             requestId: hostResult.requestId,
             mediaKind: hostResult.kind,
           };
-        if (name === 'read_project_context') {
-          contextRead = true;
-          if (contextReadStep < 0) contextReadStep = step;
-          result = { ok: true, context: hostResult, applied: false };
-        } else if (name === 'validate_proposal' || LOOK_TOOL_NAME_SET.has(name)) {
+        }
+        if (name === 'validate_proposal' || LOOK_TOOL_NAME_SET.has(name)) {
           // A Look intent tool is deterministic and terminal, exactly like
           // `validate_proposal`: the host has staged a reversible preview and
           // returned only opaque identities. A later provider message cannot
           // replace it.
-          return { kind: 'prepared', proposal: parsePreparedProposal(hostResult) };
+          const parsedProposal = parsePreparedProposal(hostResult);
+          ledger.recordToolCall({
+            bytes: utf8Encoder.encode(boundedJson(parsedProposal)).byteLength,
+          });
+          return {
+            kind: 'prepared',
+            proposal: parsedProposal,
+          };
         } else {
           if (requestedFrames !== undefined && isRecord(hostResult)) {
             // QC review results are already a deliberately small host contract.
@@ -1191,7 +1540,7 @@ export async function runBoundedToolExchange(
                   ? requestedFrames
                   : 0;
             qcFramesUsed += Math.min(requestedFrames, framesSent);
-          } else if (name === 'qc_report_read' || name === 'qc_repair_run') {
+          } else if (name === 'qc_repair_run') {
             result = hostResult;
           } else if (name === 'generate_media' || name === 'attach_generated_media') {
             // The host already returns `ok` plus a readable refusal code; wrapping
@@ -1203,10 +1552,13 @@ export async function runBoundedToolExchange(
             result = { ok: true, evidence: hostResult, applied: false };
           }
         }
+        const content = boundedJson(result);
+        ledger.recordToolCall({ bytes: utf8Encoder.encode(content).byteLength });
+        appendMessage({ role: 'tool', tool_call_id: call.id, content });
       } catch (error) {
-        // A cancellation is terminal: never convert it into a repairable
-        // diagnostic that would charge a repair attempt and keep the loop going.
-        if (options.signal?.aborted === true) throw error;
+        // Cancellation and policy errors are terminal: never convert them into
+        // a repairable diagnostic that would charge a repair attempt and keep going.
+        if (options.signal?.aborted === true || error instanceof JoyAgentPolicyError) throw error;
         const repair = repairResult(error);
         result = repair as unknown as HostRpcJson;
         if (!repair.repairable) throw error;
@@ -1219,9 +1571,9 @@ export async function runBoundedToolExchange(
           if (!chargedStockArguments) options.onRepairAttempt?.();
           chargedStockArguments = true;
         } else options.onRepairAttempt?.();
+        appendMessage({ role: 'tool', tool_call_id: call.id, content: boundedJson(result) });
       }
-      messages.push({ role: 'tool', tool_call_id: call.id, content: boundedJson(result) });
     }
   }
-  throw new ToolLimitError();
+  throw new JoyAgentPolicyError('JOY_AGENT_BUDGET_EXHAUSTED', 'exchange-limit-exceeded');
 }

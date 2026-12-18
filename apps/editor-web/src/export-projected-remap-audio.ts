@@ -1,5 +1,9 @@
 import type { VideoClip } from '@joy-media/project-schema';
 import { decodeStrictExportAudioWindow } from './export-audio-window.js';
+import {
+  assertSavedRetimeBinding,
+  type SavedRemappedBindingMetadata,
+} from './export-saved-remapped-audio.js';
 import type { ExportMediaSource } from './project-media-resolver.js';
 import { projectedRemapAudioGrid } from './timeline-remap-audio-grid.js';
 
@@ -10,34 +14,25 @@ const MICROSECONDS = 1_000_000;
  * Private prerequisite: prepare a clipped projection on the root audio grid.
  * Export remains guarded pending ownership and end-to-end verification.
  */
-export async function prepareProjectedSavedRemapAudio(options: {
-  readonly clip: VideoClip;
-  readonly source: ExportMediaSource;
-  readonly revision: string | undefined;
-  readonly replacementAssetId: string | undefined;
-  readonly outputSampleRate: number;
-  readonly signal: AbortSignal;
-  readonly assertCurrent: (signal: AbortSignal) => Promise<void>;
-}): Promise<{
+export async function prepareProjectedSavedRemapAudio(
+  options: {
+    readonly clip: VideoClip;
+    readonly source: ExportMediaSource;
+    readonly revision: string | undefined;
+    readonly replacementAssetId: string | undefined;
+    readonly outputSampleRate: number;
+    readonly signal: AbortSignal;
+    readonly assertCurrent: (signal: AbortSignal) => Promise<void>;
+  } & SavedRemappedBindingMetadata,
+): Promise<{
   readonly firstFrame: number;
   readonly endFrame: number;
   readonly sampleRate: number;
   readonly channels: readonly Float32Array[];
 }> {
-  const { clip, source, revision, replacementAssetId, outputSampleRate, signal, assertCurrent } =
-    options;
+  const { clip, source, outputSampleRate, signal, assertCurrent } = options;
   signal.throwIfAborted();
-  if (
-    clip.timeRemap === undefined ||
-    replacementAssetId !== undefined ||
-    revision === undefined ||
-    source.provenance !== 'project-folder-original' ||
-    source.savedRevision !== revision ||
-    source.source !== 'desktop'
-  )
-    throw new Error(
-      'Time-remapped audio requires a saved folder original without replacement audio',
-    );
+  assertSavedRetimeBinding(options, 'complete');
 
   const grid = projectedRemapAudioGrid(clip, outputSampleRate);
   const frameCount = grid.endFrame - grid.firstFrame;

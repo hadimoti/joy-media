@@ -222,6 +222,7 @@ export { SIGN_IN_WAIT_MS } from './sign-in-wait.js';
 
 // Re-export the two general-purpose agent slots (D17, PLAN-v4 §6d-1)
 export type {
+  AgentReasoningEffort,
   AgentSlot,
   AgentSlotDraft,
   AgentSlotId,
@@ -230,12 +231,14 @@ export type {
   AgentSlotSettings,
 } from './agent-slots.js';
 export {
+  AGENT_REASONING_EFFORTS,
   AGENT_SLOT_IDS,
   AGENT_SLOT_LABELS,
   AGENT_SLOT_LIMITS,
   agentSlotDraft,
   emptyAgentSlot,
   isAgentSlotConfigured,
+  parseAgentReasoningEffort,
   parseAgentSlotId,
   validateAgentSlot,
 } from './agent-slots.js';
@@ -260,7 +263,11 @@ export {
   CHATGPT_JWKS_URL,
   CHATGPT_RESPONSES_BASE_URL,
   CHATGPT_TOKEN_URL,
+  KLING_DEFAULT_ISSUER,
+  KLING_MCP_URL,
   OPENROUTER_BASE_URL,
+  RUNWAY_DEFAULT_ISSUER,
+  RUNWAY_MCP_URL,
 } from './sign-in-endpoints.js';
 
 // Re-export EXT-03 direct user-credential / OAuth / MCP connector consent & allowlist contract.

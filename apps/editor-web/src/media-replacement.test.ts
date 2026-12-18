@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import type { AssetRecordV1 } from '@joy-media/project-schema';
+import { describeMedia } from './media-import.js';
 import { validateSpikeProject } from '@joy-media/project-schema';
 import { applyTransaction } from '@joy-media/commands';
 import { emptySpikeProject, makeVideoClip, SECOND_US, withClips } from '@joy-media/test-fixtures';
@@ -9,6 +10,8 @@ import {
   repointClipsTransaction,
   sha256OfBlob,
 } from './media-replacement.js';
+
+vi.mock('./media-import.js', () => ({ describeMedia: vi.fn() }));
 
 const originalRecord: AssetRecordV1 = {
   id: 'asset-clip-a',
@@ -30,9 +33,41 @@ describe('buildReplacementAsset', () => {
       bytes: 9,
       sha256: await sha256OfBlob(file),
     });
+    expect(replacement.descriptor).toEqual({ mimeType: 'video/mp4' });
     expect(replacement.sha256).not.toBe(originalRecord.sha256);
     expect(replacement.displayName).toBe('clip-a.mp4 (replacement)');
     expect(originalRecord).toEqual(before);
+  });
+
+  it('describes a different real File and preserves matching original metadata without probing', async () => {
+    const file = new File(['new clip!'], 'replacement.mp4', { type: 'video/mp4' });
+    const describe = vi.mocked(describeMedia);
+    describe.mockClear();
+    describe.mockResolvedValueOnce({
+      mimeType: 'video/mp4',
+      durationUs: SECOND_US,
+      width: 640,
+      height: 360,
+    });
+    const different = await buildReplacementAsset(originalRecord, 'different', file);
+    expect(different.descriptor).toEqual({
+      mimeType: 'video/mp4',
+      durationUs: SECOND_US,
+      width: 640,
+      height: 360,
+    });
+    expect(describe).toHaveBeenCalledExactlyOnceWith(file, 'video', 'video/mp4');
+
+    const exact = {
+      ...originalRecord,
+      sha256: await sha256OfBlob(file),
+      bytes: file.size,
+      descriptor: { ...originalRecord.descriptor!, width: 800, height: 600 },
+    };
+    describe.mockClear();
+    const same = await buildReplacementAsset(exact, 'same', file);
+    expect(same.descriptor).toEqual(exact.descriptor);
+    expect(describe).not.toHaveBeenCalled();
   });
 
   it('hashes the replacement without reading the whole Blob into one buffer', async () => {

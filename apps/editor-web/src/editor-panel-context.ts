@@ -1,5 +1,6 @@
+import type { ProjectWaveformWitness } from './witnessed-waveform.js';
 import type { JoyAgentRunController } from './joy-agent/run-controller.js';
-import { createContext } from 'react';
+import { createContext, type RefCallback } from 'react';
 import type { CreativeBriefV1, EditorContext } from '@joy-media/agent-tools';
 import type { DroppedImportProgressState } from './DroppedImportProgress.js';
 import type {
@@ -9,11 +10,14 @@ import type {
   GraphTransaction,
 } from '@joy-media/commands';
 import type { AudioState } from '@joy-media/commands';
+import type { AudioPathStereoMeterSnapshot } from '@joy-media/audio-core';
 import type { PlaybackDiagnosticsSnapshot, ImageDataLike } from '@joy-media/playback-engine';
 import type {
   AnimatablePropertyV1,
   JoyProjectV1,
   SpikeProject,
+  SpeedCurvePlacement,
+  VideoClip,
   WorkflowGraphV2,
 } from '@joy-media/project-schema';
 import type { TimelineTrackView, TimelineViewport } from '@joy-media/timeline-engine';
@@ -25,6 +29,7 @@ import type {
   JoyCodeAttachmentOwner,
 } from './joy-code-attachment-chips.js';
 import type { InspectorTabRequest } from './InspectorPanel.js';
+import type { TimelineEditTool } from './TimelinePanel.js';
 import type { AgentPolicyPreferences } from './agent-policy-settings.js';
 import type { TreatmentLayerEffectSeed, TreatmentLayerKind } from './adjustment-layer.js';
 import type { DataLane } from './data-lanes.js';
@@ -36,7 +41,7 @@ import type { createEditorPluginHost } from './plugin-host.js';
 import type { ControlPlaneProjectBinding } from './project-control-plane.js';
 import type { ProjectWriterStorage } from './project-writer.js';
 import type { JoyCode3DRenderAsset } from './JoyCode3DViewer.js';
-import type { SpeechGenerationRequest, SpeechModelStatus } from './SpeechGenerationPanel.js';
+import type { SpeechGenerationRequest } from './SpeechGenerationPanel.js';
 import type { SpeechSynthesisTiming } from './local-media-client.js';
 import type { TimelineMediaPlacement } from './timeline-media-placement.js';
 import type { MonitorTransportControls } from './monitor/useMonitorTransportControls.js';
@@ -100,8 +105,28 @@ export interface EditorPanelContextValue {
   readonly visualProject: JoyProjectV1;
   readonly controlPlaneProject: ControlPlaneProjectBinding;
   readonly controlPlaneReady: boolean;
-  readonly loadProjectAssetBlob: (assetId: string) => Promise<Blob | undefined>;
+  readonly loadProjectAssetBlob: (
+    assetId: string,
+    signal?: AbortSignal,
+  ) => Promise<Blob | undefined>;
+  readonly getProjectWaveformWitness?:
+    ((assetId: string) => ProjectWaveformWitness | undefined) | undefined;
   readonly applyOriginalImageFit?: (clipId: string, objectId: string, mode: 'fit' | 'fill') => void;
+  readonly editSpeedCurve?: (
+    trackId: string,
+    clip: VideoClip,
+    placement: SpeedCurvePlacement,
+    startUs?: number,
+  ) => void;
+  readonly replaceAuthoredCurveSource?: (
+    trackId: string,
+    clip: VideoClip,
+    assetId: string,
+    signal: AbortSignal,
+    isCurrent: () => boolean,
+  ) => Promise<void>;
+  readonly editTool?: TimelineEditTool | undefined;
+  readonly setEditTool?: (tool: TimelineEditTool | undefined) => void;
   readonly playback: PlaybackDiagnosticsSnapshot;
   readonly canUndo: boolean;
   readonly canRedo: boolean;
@@ -168,8 +193,6 @@ export interface EditorPanelContextValue {
   readonly canTrimTranscriptWords: (documentId: string) => boolean;
   readonly wordTrimError: string | undefined;
   readonly transcriptionError: string | undefined;
-  /** Which local speech engines are ready. Read from here: a dock panel keeps its first render's closure. */
-  readonly speechModelStatus: readonly SpeechModelStatus[];
   /** Makes a voice at the CURRENT playhead (a closure would use the playhead of the panel's first render). */
   readonly generateSpeech: (request: SpeechGenerationRequest) => Promise<{
     readonly availability: 'ready' | 'setup-required';
@@ -210,12 +233,6 @@ export interface EditorPanelContextValue {
     kind?: 'info' | 'success' | 'error',
     action?: ToastAction,
   ) => void;
-  readonly motionStudioOpen: boolean;
-  readonly openMotionStudio: (sceneId: string) => void;
-  readonly closeMotionStudio: () => void;
-  readonly effectStudioOpen: boolean;
-  readonly openEffectStudio: (recipeId: string, objectId?: string) => void;
-  readonly closeEffectStudio: () => void;
   readonly timelineViewport: TimelineViewport;
   readonly onTimelineViewportChange: (next: TimelineViewport) => void;
   readonly timelineTrackFlags: readonly TimelineTrackView[];
@@ -235,6 +252,10 @@ export interface EditorPanelContextValue {
   readonly monitorTransport?: MonitorTransportControls;
   /** Reads the preview audio tap for the Monitor level meter; null until audio starts. */
   readonly readPreviewMeterAnalyser?: () => AnalyserNode | null;
+  /** Reads the post-master stereo L/R meter tap (5D-01/5D-02). */
+  readonly readMasterMeterSnapshot?: () => AudioPathStereoMeterSnapshot | null;
+  /** Resets the post-master stereo meter overload latch only (5D-04). */
+  readonly resetMasterMeterOverload?: () => void;
   /** Null is silent; undefined means a currently active lane cannot be measured. */
   readonly readAudioTrackAnalyser?: (
     compositionId: string,
@@ -250,6 +271,11 @@ export interface EditorPanelContextValue {
     | undefined;
 }
 
+// Only the Monitor needs to render again when its header slot moves.
+export const MonitorHeaderContext = createContext<HTMLSpanElement | null>(null);
+export const MonitorHeaderRefContext = createContext<RefCallback<HTMLSpanElement> | undefined>(
+  undefined,
+);
 export const EditorPanelContext = createContext<EditorPanelContextValue | undefined>(undefined);
 
 /** Prefer the live context value when a dock panel still holds first-render props. */

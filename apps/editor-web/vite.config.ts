@@ -31,7 +31,11 @@ function editorChunk(id: string): string | undefined {
   if (moduleId.includes('/node_modules/react') || moduleId.includes('/node_modules/scheduler/')) {
     return 'react';
   }
-  if (moduleId.includes('/node_modules/dockview/')) return 'dockview';
+  if (
+    moduleId.includes('/node_modules/dockview/') ||
+    moduleId.endsWith('/apps/editor-web/src/WorkspaceDock.tsx')
+  )
+    return 'dockview';
   if (
     moduleId.includes('/node_modules/pixi.js/') ||
     moduleId.includes('/node_modules/earcut/') ||
@@ -44,12 +48,42 @@ function editorChunk(id: string): string | undefined {
   // and editing-command surface. Keeping it independently cacheable avoids
   // making every editor-shell release invalidate the main entry chunk.
   if (moduleId.includes('/apps/editor-web/src/TimelinePanel')) return 'joy-timeline';
-  // Original and preview media resolution is shared by the shell and monitor.
+  // The shell and lazy overlay share presence state and geometry. Keep this
+  // dependency one-way so the registry never pulls panel code into the entry.
+  if (
+    /\/apps\/editor-web\/src\/(agent-presence(-flight)?|agent-surface-specs|timeline-surface-anchors)\.ts$/.test(
+      moduleId,
+    ) ||
+    moduleId.endsWith('/apps/editor-web/src/joy-agent/run-events.ts')
+  )
+    return 'joy-presence';
+  // Keep the worker bridge and shared geometry independent of panel modules
+  // that consume Monitor utilities (Color, Audio and Inspector).
+  if (
+    /\/apps\/editor-web\/src\/monitor\/(monitor-pixi-[^/]+|monitor-transform-maths|monitor-view-state)\.ts$/.test(
+      moduleId,
+    )
+  )
+    return 'joy-monitor';
+  if (moduleId.endsWith('/apps/editor-web/src/playback-operation.ts')) return 'joy-monitor';
+  // Recovery imports panel code. The timeline's resolver must stay independent.
+  if (moduleId.endsWith('/apps/editor-web/src/missing-media-host.ts')) return 'joy-media-recovery';
   if (moduleId.endsWith('/apps/editor-web/src/project-media-resolver.ts'))
     return 'joy-media-resolver';
   // Font readiness and icon-assets are pure static leaves; keep them out of panel chunks to prevent circular chunk TDZ.
   if (moduleId.endsWith('/apps/editor-web/src/font-readiness.ts')) return 'joy-font-readiness';
-  if (moduleId.endsWith('/apps/editor-web/src/icon-assets.ts')) return 'joy-platform';
+  // These shell helpers import no panels or shell code. Destination routing
+  // depends only on static feature/workspace data; its DOM checks are deferred.
+  // Keep that data in the same chunk even when Timeline imports workspace first.
+  // The focus owner installs listeners only when main.tsx calls it.
+  if (
+    moduleId.endsWith('/apps/editor-web/src/icon-assets.ts') ||
+    moduleId.endsWith('/apps/editor-web/src/focus-modality.ts') ||
+    moduleId.endsWith('/apps/editor-web/src/destination-routing.ts') ||
+    moduleId.endsWith('/apps/editor-web/src/feature-architecture.ts') ||
+    moduleId.endsWith('/apps/editor-web/src/workspace.ts')
+  )
+    return 'joy-platform';
 
   // The observation bridge and its static dependencies are used by the shell
   // without importing it back. Keep them eager in a separate chunk.
@@ -62,12 +96,37 @@ function editorChunk(id: string): string | undefined {
   if (/\/apps\/editor-web\/src\/export-(history|final-verification)\.ts$/.test(moduleId)) {
     return 'joy-export-history';
   }
+  if (
+    moduleId.endsWith('/apps/editor-web/src/icons.tsx') ||
+    moduleId.endsWith('/apps/editor-web/src/AppDialogs.tsx') ||
+    moduleId.endsWith('/apps/editor-web/src/components/AccessibleSelect.tsx') ||
+    moduleId.endsWith('/apps/editor-web/src/SlidingTabFrame.tsx')
+  ) {
+    return 'joy-ui-primitives';
+  }
+  if (moduleId.endsWith('/apps/editor-web/src/ExportDialog.tsx')) {
+    return 'joy-export-dialog';
+  }
 
   // Keep the large Dockview panel implementations out of the application
   // bootstrap. They are still eagerly available to the shell, but their code
   // is fetched as one independently cacheable panel bundle instead of pushing
   // the entry chunk over the release budget whenever a panel grows.
   // Joy Code grew past the shared budget on its own (T-B06, T-B07, T-C05), so it has its own chunk.
+  if (moduleId.endsWith('/apps/editor-web/src/workspace-layout-migration.ts')) {
+    return 'joy-workspace-migration';
+  }
+  if (
+    moduleId.includes('/apps/editor-web/src/joy-agent/ui/') ||
+    moduleId.endsWith('/apps/editor-web/src/joy-agent/public-parts-view.tsx') ||
+    moduleId.endsWith('/apps/editor-web/src/joy-agent/session-history-store.ts') ||
+    moduleId.endsWith('/apps/editor-web/src/joy-agent/attachment-intake.ts')
+  ) {
+    return 'joy-agent-ui';
+  }
+  if (/\/apps\/editor-web\/src\/joy-agent\/(look-|living-look-)/.test(moduleId)) {
+    return 'joy-agent-looks';
+  }
   if (moduleId.includes('/apps/editor-web/src/AgentPanel')) return 'joy-panels-agent';
   if (moduleId.includes('/apps/editor-web/src/WorkflowsPanel')) return 'joy-panels-workflows';
   if (
@@ -103,6 +162,16 @@ function editorChunk(id: string): string | undefined {
   const packageMatch = moduleId.match(/\/packages\/([^/]+)\//);
   const packageName = packageMatch?.[1];
   if (packageName === undefined) return undefined;
+  // The software effects and metadata are used before a project opens.
+  // Keep the browser renderer and its filters out of that shared chunk.
+  if (
+    (packageName === 'renderer-pixi' &&
+      /\/(browser|creative-effects|effects-pixi|gl-transition-filter|pixi-text-direction)\.[jt]s$/.test(
+        moduleId,
+      )) ||
+    (packageName === 'visual-effects' && moduleId.includes('/factories/pixi/'))
+  )
+    return 'joy-pixi-runtime';
   // This shared leaf calls timeline commands. Keep it with editing so the
   // platform/schema chunk does not acquire a cycle back into command code.
   if (
@@ -141,6 +210,7 @@ function editorChunk(id: string): string | undefined {
     return 'joy-editing';
   }
   if (packageName === 'html-scene-runtime') return 'joy-scenes';
+  if (packageName === 'joy-agent-engine') return 'joy-agent-runtime';
   if (packageName === 'agent-tools' || packageName === 'workflow-engine') {
     return 'joy-automation';
   }
@@ -155,6 +225,26 @@ function bundlePolicy(): Plugin {
       // after renderChunk minification. Check the finished code after it.
       order: 'post',
       handler(_options, bundle) {
+        const editor = Object.values(bundle).find(
+          (output) => output.type === 'chunk' && output.isEntry && output.name === 'editor',
+        );
+        if (editor?.type === 'chunk') {
+          const seen = new Set<string>();
+          const pending = [editor.fileName];
+          for (const file of pending) {
+            if (seen.has(file)) continue;
+            seen.add(file);
+            const chunk = bundle[file];
+            if (chunk?.type !== 'chunk') continue;
+            if (
+              chunk.moduleIds.some((id) =>
+                id.replaceAll('\\', '/').includes('/node_modules/pixi.js/'),
+              )
+            )
+              this.error(`Editor startup eagerly imports Pixi through ${file}`);
+            pending.push(...chunk.imports);
+          }
+        }
         const oversized: string[] = [];
         for (const output of Object.values(bundle)) {
           if (output.type !== 'chunk') continue;
@@ -208,6 +298,11 @@ function preserveEditorOutput(): Plugin {
 
 export default defineConfig({
   plugins: [react(), bundlePolicy(), preserveEditorOutput()],
+  worker: {
+    format: 'es',
+    plugins: () => [bundlePolicy()],
+    rollupOptions: { output: { manualChunks: editorChunk } },
+  },
   server: { proxy: apiProxy },
   // `vite preview` serves the production `dist/` for the prod-build smoke lane;
   // it needs the same `/api` proxy the dev server has so the shipped bundle can

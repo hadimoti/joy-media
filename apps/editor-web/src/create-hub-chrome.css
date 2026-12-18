@@ -1,0 +1,114 @@
+/* Minimal Create hub chrome (1A-03 / Rules 1-6). Scoped outside app.css. */
+
+.create-hub-shell {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+  background: #151517;
+}
+
+.create-hub-header {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.create-hub-strip {
+  display: flex;
+  align-items: center;
+  height: 32px;
+  min-height: 32px;
+  max-height: 32px;
+  padding: 0 6px;
+  gap: 2px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  background: #151517;
+  box-sizing: border-box;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.create-hub-tab {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  flex: 1 1 0;
+  min-width: 0;
+  height: 26px;
+  padding: 0 6px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: rgba(244, 244, 245, 0.64);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.create-hub-tab-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  color: currentColor;
+}
+
+.create-hub-tab-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.create-hub-tab:hover {
+  color: #f4f4f5;
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.create-hub-tab.is-active,
+.create-hub-tab[aria-selected='true'] {
+  color: #ffffff;
+  background: #000000;
+  border-color: rgba(255, 255, 255, 0.14);
+}
+
+.create-hub-tab:focus-visible:not([data-joy-pointer-focus]) {
+  outline: 2px solid var(--joy-accent, #e9b949);
+  outline-offset: -1px;
+}
+
+.create-hub-toolbar {
+  height: 34px;
+  min-height: 34px;
+  max-height: 34px;
+  padding: 0 8px;
+  box-sizing: border-box;
+}
+
+.create-hub-scope-strip {
+  height: 28px;
+  min-height: 28px;
+  max-height: 28px;
+  padding: 0 8px;
+  box-sizing: border-box;
+}
+
+.create-hub-viewport {
+  flex: 1 1 0;
+  min-height: 0;
+  min-width: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 8px;
+  box-sizing: border-box;
+}
+
+@media (forced-colors: active) {
+  .create-hub-tab[aria-selected='true'] {
+    border-color: Highlight;
+  }
+}

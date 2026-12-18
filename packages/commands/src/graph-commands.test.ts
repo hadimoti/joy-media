@@ -111,6 +111,49 @@ describe('graph commands', () => {
       expect(reverted.graph).toEqual(before);
     });
 
+    it('assigns a specialist capability and restores the previous assignment exactly', () => {
+      const previous = {
+        roleId: 'editor',
+        capability: 'timeline.write',
+        permissionProfileId: 'limited',
+        approvalPolicyId: 'review',
+        contextPolicyId: 'project',
+      };
+      const assignment = {
+        roleId: 'reviewer',
+        capability: 'timeline.read',
+        permissionProfileId: 'read-only',
+        approvalPolicyId: 'review',
+        contextPolicyId: 'project',
+      };
+      const before = graphOf([node('a', { agentAssignment: previous }), node('b')]);
+      const command: WorkflowGraphCommand = {
+        type: 'graph.node.assignAgent',
+        payload: { nodeId: 'a', assignment },
+      };
+      const { applied, reverted } = roundTrip(before, command);
+      expect(applied.graph.nodes[0]!.agentAssignment).toEqual(assignment);
+      expect(applied.graph.nodes[1]).toEqual(before.nodes[1]);
+      expect(applied.inverse).toEqual({
+        type: 'graph.node.assignAgent',
+        payload: { nodeId: 'a', assignment: previous },
+      });
+      expect(reverted.graph).toStrictEqual(before);
+      expect(applyGraphCommand(reverted.graph, reverted.inverse).graph).toStrictEqual(
+        applied.graph,
+      );
+
+      const fresh = graphOf([node('a')]);
+      const newlyAssigned = roundTrip(fresh, command);
+      expect(newlyAssigned.applied.graph.nodes[0]!.agentAssignment).toEqual(assignment);
+      expect(newlyAssigned.applied.inverse).toEqual({
+        type: 'graph.node.assignAgent',
+        payload: { nodeId: 'a' },
+      });
+      expect('agentAssignment' in newlyAssigned.reverted.graph.nodes[0]!).toBe(false);
+      expect(newlyAssigned.reverted.graph).toStrictEqual(fresh);
+    });
+
     it('inverts connect and disconnect', () => {
       const connected = applyGraphCommand(graphOf([node('a'), node('b')]), {
         type: 'graph.edge.connect',

@@ -6,6 +6,7 @@ import {
   createMediaImportHandler,
   MEDIA_FIXTURE_DIR,
   openDisposableWorkspace,
+  openJoyCodeCapability,
   openPanel,
 } from './wp29-r5-harness.js';
 import { configureJoyAgent, installFakeOpenAIProvider } from './fixtures/fake-openai-provider.js';
@@ -29,7 +30,7 @@ const ROUGH_CUT_PROPOSAL = {
 
 async function openRecipes(page: Page): Promise<void> {
   await openPanel(page, 'Joy Code');
-  await page.getByRole('button', { name: 'Recipes', exact: true }).click();
+  await openJoyCodeCapability(page, 'Recipes');
   await expect(page.locator('.joy-code-recipes-list')).toBeVisible();
 }
 
@@ -37,15 +38,16 @@ async function openImportedVideoWorkspace(page: Page, title: string): Promise<st
   const uniqueTitle = `${title} ${Date.now()}`;
   await openDisposableWorkspace(page, uniqueTitle);
   await openPanel(page, 'Assets');
-  await page.getByRole('button', { name: 'Import media' }).first().click();
-  const drawer = page.getByRole('dialog', { name: 'Import media' });
   const mediaName = `${uniqueTitle}.mp4`;
-  await drawer.locator('input[type="file"][aria-label="Media file"]').setInputFiles({
+  const [fileChooser] = await Promise.all([
+    page.waitForEvent('filechooser'),
+    page.getByRole('button', { name: 'Import media' }).first().click(),
+  ]);
+  await fileChooser.setFiles({
     name: mediaName,
     mimeType: 'video/mp4',
     buffer: readFileSync(join(MEDIA_FIXTURE_DIR, 'video.mp4')),
   });
-  await drawer.getByRole('button', { name: 'Confirm import' }).click();
   const card = page.locator('.asset-card', { hasText: mediaName });
   await expect(card).toHaveCount(1);
   await card.getByRole('button', { name: `Add ${mediaName} to timeline` }).click();
@@ -262,7 +264,7 @@ test.describe('JOY Live Director creative recipes', () => {
     await authenticate(page);
     await openDisposableWorkspace(page, `JOY-E2E-PICKER-${test.info().parallelIndex}`);
     await openPanel(page, 'Joy Code');
-    await page.getByRole('button', { name: 'Recipes', exact: true }).click();
+    await openJoyCodeCapability(page, 'Recipes');
 
     const rows = page.locator('.joy-code-recipes-list .joy-code-recipe');
     await expect(rows).toHaveCount(9);
@@ -299,6 +301,12 @@ test.describe('JOY Live Director creative recipes', () => {
       },
     });
     const dialog = await configureJoyAgent(page, 'JOY_E2E_RECIPE_KEY');
+    const mediaCheckToggle = dialog.locator('button.joy-accordion-trigger', {
+      hasText: /Media support check/i,
+    });
+    if ((await mediaCheckToggle.getAttribute('aria-expanded')) !== 'true') {
+      await mediaCheckToggle.click();
+    }
     await dialog.getByRole('button', { name: 'Check media support', exact: true }).click();
     await expect(
       dialog.locator('.agent-media-capability-result').getByText('Supported').first(),
@@ -346,7 +354,7 @@ test.describe('JOY Live Director creative recipes', () => {
     await preview.getByRole('button', { name: /Approve & apply/ }).click();
     await expect(introClip).toHaveAttribute('title', /0\.0s–1\.5s/, { timeout: 20_000 });
 
-    const undo = page.getByRole('button', { name: 'Undo', exact: true });
+    const undo = page.locator('.app-header').getByRole('button', { name: 'Undo', exact: true });
     await expect(undo).toBeEnabled();
     await undo.click();
     await expect(introClip).toHaveAttribute('title', /0\.0s–3\.0s/, { timeout: 20_000 });
@@ -369,6 +377,12 @@ test.describe('JOY Live Director creative recipes', () => {
       },
     });
     const dialog = await configureJoyAgent(page, 'JOY_E2E_POST_ANSWER_KEY');
+    const mediaCheckToggle = dialog.locator('button.joy-accordion-trigger', {
+      hasText: /Media support check/i,
+    });
+    if ((await mediaCheckToggle.getAttribute('aria-expanded')) !== 'true') {
+      await mediaCheckToggle.click();
+    }
     await dialog.getByRole('button', { name: 'Check media support', exact: true }).click();
     await expect(
       dialog.locator('.agent-media-capability-result').getByText('Supported').first(),
@@ -410,6 +424,12 @@ test.describe('JOY Live Director creative recipes', () => {
     await openPanel(page, 'Joy Code');
     await installFakeOpenAIProvider(page, { proposal: ROUGH_CUT_PROPOSAL });
     const dialog = await configureJoyAgent(page, 'JOY_E2E_RECIPE_CANCEL_KEY');
+    const mediaCheckToggle = dialog.locator('button.joy-accordion-trigger', {
+      hasText: /Media support check/i,
+    });
+    if ((await mediaCheckToggle.getAttribute('aria-expanded')) !== 'true') {
+      await mediaCheckToggle.click();
+    }
     await dialog.getByRole('button', { name: 'Check media support', exact: true }).click();
     await expect(
       dialog.locator('.agent-media-capability-result').getByText('Supported').first(),

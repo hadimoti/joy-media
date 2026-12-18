@@ -626,4 +626,44 @@ describe('createJoyAgentProposalStagingHandler', () => {
     expect(staged).toEqual([]);
     void preparedChanges;
   });
+
+  it('denies staging in suggest-only mode with JOY_AGENT_PERMISSION_DENIED and zero staged changes', async () => {
+    const liveSession = session();
+    const preparedChanges = new PreparedChangeStore();
+    const agentPreviewStore = createAgentPreviewStore();
+    const proposalTargetsRef = { current: new Map<string, readonly JoyAgentTarget[]>() };
+    const staged: string[] = [];
+    const handler = createJoyAgentProposalStagingHandler({
+      runId: RUN_ID,
+      baseRevision: liveSession.projectRevisionId,
+      contextProjectId: liveSession.visualProject.id,
+      capturedSession: liveSession,
+      latestSessionRef: { current: liveSession },
+      hasHostAuthority: () => true,
+      isRunCurrent: () => true,
+      selectedEntityReference: undefined,
+      preparedChanges,
+      currentPreparedAuthority: (hostRunId) => ({
+        projectId: liveSession.timelineProject.id,
+        hostRunId,
+        sessionIdentity: liveSession,
+        sessionEpoch: 1,
+        revision: liveSession.projectRevisionId,
+        policy: { ...DEFAULT_AGENT_POLICY, executionMode: 'suggest-only' },
+      }),
+      agentPreviewStore,
+      proposalTargetsRef,
+      onStaged: (id) => staged.push(id),
+    });
+
+    await expect(handler(proposal(), rpcContext())).rejects.toMatchObject({
+      diagnostic: {
+        code: 'JOY_AGENT_RPC_CANONICAL_REJECTED',
+        retryable: false,
+        facts: { compilerCode: 'JOY_AGENT_PERMISSION_DENIED' },
+      },
+    });
+    expect(staged).toEqual([]);
+    expect(agentPreviewStore.getBundle()).toBeUndefined();
+  });
 });

@@ -1,4 +1,9 @@
 import { canonicalJson, sha256Hex } from '@joy-media/workflow-engine';
+import {
+  DEFAULT_JOY_AGENT_POLICY,
+  JoyAgentApprovalClock,
+  JoyAgentPolicyError,
+} from '@joy-media/joy-agent-engine';
 import type { AgentPolicyPreferences } from '../agent-policy-settings.js';
 import type { JoyCodeCompoundDraft, JoyCodeCompoundGroup } from '../joy-code-compound-compiler.js';
 
@@ -64,6 +69,10 @@ interface ApprovalRecord {
 export interface PreparedChangeStoreOptions {
   /** Deterministic injection is used by tests; production uses opaque local IDs. */
   readonly idFactory?: (kind: 'change-set' | 'approval') => string;
+  /** Independent wall-clock approval timeout (defaults to `DEFAULT_JOY_AGENT_POLICY.approvalTimeoutMs`). */
+  readonly approvalTimeoutMs?: number;
+  /** Injectable wall clock for deterministic expiry tests (defaults to `Date.now`). */
+  readonly now?: () => number;
 }
 
 /**
@@ -79,10 +88,21 @@ export class PreparedChangeStore {
   readonly #attachments = new Map<string, (committed: boolean) => void>();
   readonly #approvals = new Map<string, ApprovalRecord>();
   readonly #publications = new Map<string, readonly (() => Promise<void>)[]>();
+  readonly #approvalClocks = new Map<string, JoyAgentApprovalClock>();
   readonly #publishing = new Set<string>();
+  readonly #now: () => number;
+  readonly #approvalTimeoutMs: number;
   #nextId = 0;
 
-  constructor(private readonly options: PreparedChangeStoreOptions = {}) {}
+  constructor(private readonly options: PreparedChangeStoreOptions = {}) {
+    this.#now = options.now ?? (() => Date.now());
+    this.#approvalTimeoutMs =
+      typeof options.approvalTimeoutMs === 'number' &&
+      Number.isSafeInteger(options.approvalTimeoutMs) &&
+      options.approvalTimeoutMs > 0
+        ? options.approvalTimeoutMs
+        : DEFAULT_JOY_AGENT_POLICY.approvalTimeoutMs;
+  }
 
   prepare(
     draft: JoyCodeCompoundDraft,
@@ -123,10 +143,20 @@ export class PreparedChangeStore {
         consentScopes: LOCAL_CONSENT_SCOPES,
       }),
     );
-    if (expiresAt !== undefined && (!Number.isSafeInteger(expiresAt) || expiresAt <= Date.now()))
-      throw new Error('JOY_CODE_PREPARED_CHANGE_EXPIRED');
+    const nowMs = this.#now();
+    if (expiresAt !== undefined && (!Number.isSafeInteger(expiresAt) || expiresAt <= nowMs))
+      throw new JoyAgentPolicyError('JOY_AGENT_APPROVAL_EXPIRED', 'approval-expired');
+    const defaultExpiresAt = nowMs + this.#approvalTimeoutMs;
+    const effectiveExpiresAt =
+      expiresAt === undefined ? defaultExpiresAt : Math.min(expiresAt, defaultExpiresAt);
+    const timeoutMs = Math.max(1, effectiveExpiresAt - nowMs);
+    const approvalClock = new JoyAgentApprovalClock({
+      defaultTimeoutMs: timeoutMs,
+      now: this.#now,
+    });
+    approvalClock.begin(changeSetId, { timeoutMs, atMs: nowMs });
     const view = freezeView({
-      ...(expiresAt === undefined ? {} : { expiresAt }),
+      expiresAt: effectiveExpiresAt,
       changeSetId,
       executionId,
       hostRunId: authority.hostRunId,
@@ -152,6 +182,7 @@ export class PreparedChangeStore {
       compiledDigest,
       policyDigest,
     });
+    this.#approvalClocks.set(changeSetId, approvalClock);
     if (settleAttachments) this.#attachments.set(changeSetId, settleAttachments);
     if (publications.length) this.#publications.set(changeSetId, [...publications]);
     return cloneView(view);
@@ -160,6 +191,18 @@ export class PreparedChangeStore {
   getView(changeSetId: string): PreparedChangeView | undefined {
     const record = this.#changes.get(changeSetId);
     return record === undefined ? undefined : cloneView(record.view);
+  }
+
+  /** Reports whether this staged change's independent approval wall clock has expired. */
+  isExpired(changeSetId: string, atMs?: number): boolean {
+    const record = this.#changes.get(changeSetId);
+    if (record === undefined) return true;
+    const nowMs = atMs ?? this.#now();
+    const clock = this.#approvalClocks.get(changeSetId);
+    return (
+      (clock !== undefined && clock.check(nowMs).expired) ||
+      (record.view.expiresAt !== undefined && nowMs >= record.view.expiresAt)
+    );
   }
 
   /** Compares only the captured policy; never issues approval or exposes its private binding. */
@@ -207,14 +250,7 @@ export class PreparedChangeStore {
       );
     if (record.view.hostRunId !== authority.hostRunId)
       throw new Error('JOY_CODE_PREPARED_CHANGE_STALE_RUN: change belongs to a different host run');
-    if (
-      record.view.expiresAt !== undefined &&
-      this.#publications.has(changeSetId) &&
-      Date.now() >= record.view.expiresAt
-    ) {
-      this.revoke(changeSetId);
-      throw new Error('JOY_CODE_PREPARED_CHANGE_EXPIRED: request a new preview');
-    }
+    this.#assertNotExpired(changeSetId, record);
     if (
       record.view.projectId !== authority.projectId ||
       record.view.sessionEpoch !== authority.sessionEpoch ||
@@ -293,6 +329,8 @@ export class PreparedChangeStore {
   }
 
   revoke(changeSetId: string): void {
+    this.#approvalClocks.get(changeSetId)?.cancel();
+    this.#approvalClocks.delete(changeSetId);
     this.#publications.delete(changeSetId);
     this.takeAttachments(changeSetId)?.(false);
     this.#changes.delete(changeSetId);
@@ -310,9 +348,22 @@ export class PreparedChangeStore {
 
   clear(): void {
     for (const id of this.#attachments.keys()) this.takeAttachments(id)?.(false);
+    for (const clock of this.#approvalClocks.values()) clock.cancel();
+    this.#approvalClocks.clear();
     this.#publications.clear();
     this.#changes.clear();
     this.#approvals.clear();
+  }
+
+  #assertNotExpired(changeSetId: string, record: PreparedChangeRecord): void {
+    const nowMs = this.#now();
+    const clock = this.#approvalClocks.get(changeSetId);
+    const clockExpired = clock !== undefined && clock.check(nowMs).expired;
+    const viewExpired = record.view.expiresAt !== undefined && nowMs >= record.view.expiresAt;
+    if (clockExpired || viewExpired) {
+      this.revoke(changeSetId);
+      throw new JoyAgentPolicyError('JOY_AGENT_APPROVAL_EXPIRED', 'approval-expired');
+    }
   }
 
   #resolveCurrent(changeSetId: string, authority: PreparedChangeAuthority): PreparedChangeRecord {
@@ -320,14 +371,7 @@ export class PreparedChangeStore {
     const record = this.#changes.get(changeSetId);
     if (record === undefined)
       throw new Error('JOY_CODE_PREPARED_CHANGE_MISSING: prepare the change again before approval');
-    if (
-      record.view.expiresAt !== undefined &&
-      this.#publications.has(changeSetId) &&
-      Date.now() >= record.view.expiresAt
-    ) {
-      this.revoke(changeSetId);
-      throw new Error('JOY_CODE_PREPARED_CHANGE_EXPIRED: request a new preview');
-    }
+    this.#assertNotExpired(changeSetId, record);
     if (
       record.view.projectId !== authority.projectId ||
       record.view.hostRunId !== authority.hostRunId ||

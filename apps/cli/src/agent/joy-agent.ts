@@ -1,7 +1,17 @@
 /* global process, setTimeout, clearTimeout */
 import { randomBytes } from 'node:crypto';
 import {
+  CEILING_JOY_AGENT_POLICY,
+  DEFAULT_JOY_AGENT_POLICY,
   JoyAgentEngine,
+  JoyHostEnginePort,
+  assertNonDeferredCapability,
+  createJoyAgentPermissionPolicy,
+  resolveJoyAgentPolicy,
+  type HostPortExecutionContext,
+  type JoyAgentBudgetPolicyInput,
+  type JoyAgentExecutionMode,
+  type JoyAgentPermissionPolicy,
   type JoyAgentSafeEvent,
   type JoyAgentSlotSettings,
   type JoyAgentTaskKind,
@@ -36,6 +46,10 @@ export interface RunAgentOptions {
   readonly onEvent?: ((event: JoyAgentSafeEvent) => void) | undefined;
   readonly onStagedChange?: ((summary: StagedOperationsSummary) => void) | undefined;
   readonly output?: AgentOutput | undefined;
+  readonly executionMode?: JoyAgentExecutionMode | undefined;
+  readonly budgetPolicy?: JoyAgentBudgetPolicyInput | undefined;
+  readonly permissionPolicy?: JoyAgentPermissionPolicy | undefined;
+  readonly requestedCapabilities?: readonly string[] | undefined;
 }
 
 export interface ApplyOutcome {
@@ -74,16 +88,41 @@ export class AgentRunError extends Error {
   }
 }
 
-const DEFAULT_TIMEOUT_MS = 180_000;
+const DEFAULT_TIMEOUT_MS = DEFAULT_JOY_AGENT_POLICY.activeTimeMs;
 
-/** `JOY_AGENT_TIMEOUT_MS` bounds one agent run (the engine caps it at 180 s). */
+/** `JOY_AGENT_TIMEOUT_MS` bounds one agent run within the unified engine ceiling (300 s default, 600 s ceiling). */
 export function agentTimeoutMs(): number {
   const raw = process.env.JOY_AGENT_TIMEOUT_MS;
   if (raw === undefined || raw.trim() === '') return DEFAULT_TIMEOUT_MS;
   const value = Number(raw);
   return Number.isInteger(value) && value > 0
-    ? Math.min(value, DEFAULT_TIMEOUT_MS)
+    ? Math.min(value, CEILING_JOY_AGENT_POLICY.activeTimeMs)
     : DEFAULT_TIMEOUT_MS;
+}
+
+/**
+ * Creates a reversible single-loop CLI host port (`6B.2-01`) sharing the exact
+ * unified budget/permission policy and deferred-capability guards with Desktop.
+ */
+export function createCliHostEnginePort<
+  TInput = RunAgentOptions,
+  TOutput = RunAgentOutput,
+>(runners?: {
+  readonly runCurrentHost?: (input: TInput, context: HostPortExecutionContext) => Promise<TOutput>;
+  readonly runCommonEngine?: (input: TInput, context: HostPortExecutionContext) => Promise<TOutput>;
+}): JoyHostEnginePort<TInput, TOutput> {
+  const defaultRun = (async (input: TInput, context: HostPortExecutionContext) =>
+    runJoyAgent({
+      ...(input as unknown as RunAgentOptions),
+      budgetPolicy: context.policy,
+      permissionPolicy: context.permissionPolicy,
+    })) as (input: TInput, context: HostPortExecutionContext) => Promise<TOutput>;
+
+  return new JoyHostEnginePort<TInput, TOutput>({
+    host: 'cli',
+    runCurrentHost: runners?.runCurrentHost ?? defaultRun,
+    runCommonEngine: runners?.runCommonEngine ?? defaultRun,
+  });
 }
 
 function explainFailure(
@@ -235,6 +274,9 @@ function applyAllOrNothing(bridge: CliJoyAgentToolBridge, original: JoyProjectV1
 }
 
 export async function runJoyAgent(options: RunAgentOptions): Promise<RunAgentOutput> {
+  for (const cap of options.requestedCapabilities ?? []) {
+    assertNonDeferredCapability(cap);
+  }
   const out = options.output ?? createAgentOutput(false);
   const providerOptions = resolveAgentRouteOptions(options.providerOptions);
   const config = await resolveAgentConfig(providerOptions);
@@ -286,9 +328,26 @@ export async function runJoyAgent(options: RunAgentOptions): Promise<RunAgentOut
       }),
     );
   }
+  const unifiedPolicy = resolveJoyAgentPolicy(options.budgetPolicy);
+  const unifiedPermissionPolicy =
+    options.permissionPolicy ??
+    createJoyAgentPermissionPolicy({
+      executionMode:
+        options.executionMode ?? (options.apply ? 'auto-apply-low-risk' : 'preview-and-approve'),
+    });
   const engine = new JoyAgentEngine({
     model,
     bridge,
+    policy: unifiedPolicy,
+    permissionPolicy: unifiedPermissionPolicy,
+    // CLI proposal tools only stage operations in memory; stock tools save only into the local
+    // Asset Library (and remain denied in local-only mode by policy). Disk project writes are
+    // gated explicitly by --apply after full schema & project validation.
+    isApproved: ({ toolId }) =>
+      toolId === 'propose_timeline_operations' ||
+      toolId === 'propose_document_operations' ||
+      toolId === 'submit_plan' ||
+      (options.timeline !== undefined && (toolId === 'stock_search' || toolId === 'stock_import')),
     onEvent: eventLogger,
     ...(slotSettings === undefined ? {} : { slot: slotSettings }),
   });

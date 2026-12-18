@@ -42,7 +42,7 @@ describe('Monitor transport reverse', () => {
         playheadUs: 2_000_000,
         playing: false,
         durationUs: 3_000_000,
-        fps: 30,
+        frameRate: { num: 30, den: 1 },
         seek,
         togglePlayback: () => undefined,
       });

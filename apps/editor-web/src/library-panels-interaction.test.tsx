@@ -8,7 +8,6 @@ import { AppDialogHost } from './AppDialogs.js';
 import { SKIP_TEMPLATE_APPLY_CONFIRM_KEY, TemplatesPanel } from './TemplatesPanel.js';
 import { EDITOR_UI_PREFERENCES_KEY } from './ui-preferences.js';
 import { TransitionsPanel } from './TransitionsPanel.js';
-import { TEMPLATE_FAVORITES_KEY } from './template-favorites.js';
 import { TRANSITION_FAVORITES_KEY } from './transition-panel-state.js';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -89,20 +88,15 @@ describe('Transitions and Templates library interactions', () => {
     expect(panel.querySelectorAll('.transition-card')).toHaveLength(1);
   });
 
-  it('filters transition cards to favorites and saves the selected id', async () => {
+  it('applies a transition on whole-card click with no + add overlay button', async () => {
     const panel = await mount(renderTransitions());
+    const fadeCard = panel.querySelector<HTMLElement>('[data-library-id="gl:fade"]');
+    expect(fadeCard).not.toBeNull();
+    expect(fadeCard?.querySelector('.library-card-add')).toBeNull();
     await act(async () => {
-      panel
-        .querySelector<HTMLButtonElement>('[data-library-id="gl:fade"] .library-card-favorite')
-        ?.click();
+      fadeCard?.click();
     });
-    await act(async () => {
-      panel.querySelector<HTMLButtonElement>('[data-library-category="favorites"]')?.click();
-    });
-
-    expect(panel.querySelectorAll('.transition-card')).toHaveLength(1);
-    expect(panel.querySelector('[data-library-id="gl:fade"]')).not.toBeNull();
-    expect(storageMap.get(TRANSITION_FAVORITES_KEY)).toBe('["gl:fade"]');
+    expect(panel.querySelector('[data-library-category="basic-fades"]')).not.toBeNull();
   });
 
   it("asks before a template is added, and the don't-ask tick skips the question after that", async () => {
@@ -117,12 +111,16 @@ describe('Transitions and Templates library interactions', () => {
         <AppDialogHost />
       </>,
     );
-    const addButton = () =>
-      panel.querySelector<HTMLButtonElement>('[data-library-id="joy.title"] .library-card-add');
+    const templateCard = () => panel.querySelector<HTMLElement>('[data-library-id="joy.title"]');
     const dialog = () => document.querySelector<HTMLElement>('[role="alertdialog"]');
 
-    // The first Add asks; Cancel adds nothing.
-    await act(async () => addButton()?.click());
+    // No +, favorite, or save buttons sit on template cards; clicking the card adds it.
+    expect(panel.querySelector('[data-library-id="joy.title"] .library-card-add')).toBeNull();
+    expect(panel.querySelector('[data-library-id="joy.title"] .library-card-favorite')).toBeNull();
+    expect(panel.querySelector('[data-library-id="joy.title"] .template-card-save')).toBeNull();
+
+    // The first click asks; Cancel adds nothing.
+    await act(async () => templateCard()?.click());
     expect(dialog()).not.toBeNull();
     await act(async () => {
       Array.from(dialog()?.querySelectorAll('button') ?? [])
@@ -131,8 +129,8 @@ describe('Transitions and Templates library interactions', () => {
     });
     expect(applied).toHaveLength(0);
 
-    // Add with the tick box ticked: the template is added and the choice is stored.
-    await act(async () => addButton()?.click());
+    // Click with the tick box ticked: the template is added and the choice is stored.
+    await act(async () => templateCard()?.click());
     await act(async () =>
       dialog()?.querySelector<HTMLInputElement>('input[type="checkbox"]')?.click(),
     );
@@ -144,33 +142,22 @@ describe('Transitions and Templates library interactions', () => {
     expect(applied).toHaveLength(1);
     expect(storageMap.get(EDITOR_UI_PREFERENCES_KEY)).toContain(SKIP_TEMPLATE_APPLY_CONFIRM_KEY);
 
-    // From now on the template is added at once, with no question.
-    await act(async () => addButton()?.click());
+    // From now on clicking the card adds the template at once, with no question.
+    await act(async () => templateCard()?.click());
     expect(dialog()).toBeNull();
     expect(applied).toHaveLength(2);
   });
 
-  it('searches templates by name across categories', async () => {
+  it('filters templates by category from the icon-only rail with no search or favorites chrome', async () => {
     const panel = await mount(renderTemplates());
-    await setSearch(panel, 'spotlight');
+    expect(panel.querySelector('button[aria-label^="Search "]')).toBeNull();
+    expect(panel.querySelector('[data-library-category="favorites"]')).toBeNull();
 
-    expect(panel.querySelector('[data-library-id="joy.spotlight-quote"]')).not.toBeNull();
-    expect(panel.querySelectorAll('.template-card')).toHaveLength(1);
-  });
-
-  it('filters template cards to favorites and persists them', async () => {
-    const panel = await mount(renderTemplates());
     await act(async () => {
-      panel
-        .querySelector<HTMLButtonElement>('[data-library-id="joy.title"] .library-card-favorite')
-        ?.click();
-    });
-    await act(async () => {
-      panel.querySelector<HTMLButtonElement>('[data-library-category="favorites"]')?.click();
+      panel.querySelector<HTMLButtonElement>('[data-library-category="Titles"]')?.click();
     });
 
-    expect(panel.querySelectorAll('.template-card')).toHaveLength(1);
     expect(panel.querySelector('[data-library-id="joy.title"]')).not.toBeNull();
-    expect(storageMap.get(TEMPLATE_FAVORITES_KEY)).toBe('["joy.title"]');
+    expect(panel.querySelector('[data-library-id="joy.neon-sign"]')).toBeNull();
   });
 });

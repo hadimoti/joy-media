@@ -3,7 +3,7 @@ import type { SpikeProject } from '@joy-media/project-schema';
 import { projectTrackBusInputs, type AudioClipConfig } from '@joy-media/audio-core';
 import type { RootTimelineVideoClip } from './timeline-nested-playback.js';
 import { exportOccurrenceKey } from './export-occurrences.js';
-import { audioConfigForOccurrence } from './audio-solo-eligibility.js';
+import { createExportOccurrenceAudioConfigs } from './audio-solo-eligibility.js';
 
 /** Project audio is authored by leaf ID. Bind it once to this saved snapshot's occurrences. */
 export function createExportOccurrenceAudioBindings(
@@ -11,7 +11,9 @@ export function createExportOccurrenceAudioBindings(
   revision: string | undefined,
   state: AudioState,
   timeline?: Pick<SpikeProject, 'compositions'>,
+  canPlayAuthoredRemap?: (clip: RootTimelineVideoClip) => boolean,
 ) {
+  const configs = createExportOccurrenceAudioConfigs();
   const bindings = new Map<
     string,
     {
@@ -27,7 +29,7 @@ export function createExportOccurrenceAudioBindings(
     const authored = state.clips[clip.id] ?? { gain: 1, pan: 0, mute: false, solo: false };
     bindings.set(key, {
       clip,
-      config: audioConfigForOccurrence(clip, { ...authored }),
+      config: configs.forOccurrence(clip, { ...authored }, canPlayAuthoredRemap?.(clip) === true),
       effects: state.effects.filter((effect) => effect.targetId === clip.id),
     });
   }
@@ -98,6 +100,6 @@ export function createExportOccurrenceAudioBindings(
     buses,
     key: (clip: RootTimelineVideoClip) => exportOccurrenceKey(clip.compositionPath, revision),
     applyAutomation: (key: string, evaluated: AudioClipConfig): AudioClipConfig =>
-      get(key).clip.isTrackMuted === true ? { ...evaluated, mute: true, solo: false } : evaluated,
+      configs.applyAutomation(get(key).config, evaluated),
   };
 }

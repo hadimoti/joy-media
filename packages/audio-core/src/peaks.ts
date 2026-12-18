@@ -3,8 +3,8 @@ export function encodeWaveformPeaks(peaks: readonly WaveformBucket[]): Uint8Arra
   const bytes = new Uint8Array(peaks.length * 4);
   const view = new DataView(bytes.buffer);
   peaks.forEach((peak, index) => {
-    view.setInt16(index * 4, quantize(peak.min), true);
-    view.setInt16(index * 4 + 2, quantize(peak.max), true);
+    view.setInt16(index * 4, quantizeWaveformPeak(peak.min), true);
+    view.setInt16(index * 4 + 2, quantizeWaveformPeak(peak.max), true);
   });
   return bytes;
 }
@@ -20,6 +20,6 @@ export function decodeWaveformPeaks(bytes: Uint8Array): readonly WaveformBucket[
     });
   return peaks;
 }
-function quantize(value: number): number {
+export function quantizeWaveformPeak(value: number): number {
   return Math.round(Math.max(-1, Math.min(1, value)) * (value < 0 ? 32768 : 32767));
 }

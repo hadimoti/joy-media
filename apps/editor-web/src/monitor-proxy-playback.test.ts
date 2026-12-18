@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import ts from 'typescript';
 import { afterEach, expect, it, vi } from 'vitest';
 import {
   openMonitorOriginal,
@@ -7,6 +9,7 @@ import {
 import type { ProjectMediaResolver } from './project-media-resolver.js';
 import type { AssetRecordV1 } from '@joy-media/project-schema';
 import { SavedOriginalTransientError } from './saved-folder-export-original.js';
+import { SHIPPED_SAMPLES } from './shipped-samples.js';
 
 const request = vi.hoisted(() => vi.fn());
 const openOriginal = vi.hoisted(() => vi.fn());
@@ -17,9 +20,43 @@ vi.mock('./saved-folder-export-original.js', () => ({
 }));
 afterEach(() => {
   vi.useRealTimers();
+  vi.unstubAllGlobals();
   request.mockReset();
   openOriginal.mockReset();
 });
+
+/** Execute the actual App decision with all non-authority prerequisites satisfied. */
+const appProxyEligible = (() => {
+  const source = ts.createSourceFile(
+    'App.tsx',
+    readFileSync(new URL('./App.tsx', import.meta.url), 'utf8'),
+    ts.ScriptTarget.Latest,
+    true,
+    ts.ScriptKind.TSX,
+  );
+  const conditions: string[] = [];
+  const visit = (node: ts.Node): void => {
+    if (
+      ts.isCallExpression(node) &&
+      ts.isIdentifier(node.expression) &&
+      node.expression.text === 'prepareMonitorProxy'
+    ) {
+      let owner: ts.Node | undefined = node.parent;
+      while (owner !== undefined && !ts.isIfStatement(owner)) owner = owner.parent;
+      if (owner !== undefined) conditions.push(owner.expression.getText(source));
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  if (conditions.length !== 1) throw new Error('Expected one App proxy preparation boundary');
+  return new Function(
+    'activeOriginal',
+    `const play = true, proxyPlaybackRef = { current: true };
+     const clip = { reversed: false, playbackRate: 1 }, transition = undefined;
+     const revision = 'r', matchesSavedDraft = () => true, sha256 = 'a'.repeat(64);
+     return Boolean(${conditions[0]});`,
+  ) as (original: Awaited<ReturnType<typeof openMonitorOriginal>>) => boolean;
+})();
 
 function setup() {
   const fork = { resolveForExport: vi.fn(async () => ({ url: 'original' })), clear: vi.fn() };
@@ -134,6 +171,7 @@ it('retains a verified direct-original lease and fails closed on unavailable liv
   const asset = { id: 'a', kind: 'video' } as AssetRecordV1;
   openOriginal.mockResolvedValueOnce(original);
   const lease = await openMonitorOriginal('p', 'r', 'a', asset);
+  expect(appProxyEligible(lease)).toBe(true);
   await lease?.check();
   expect(original.assertLive).toHaveBeenCalledTimes(2);
   lease?.dispose();
@@ -152,6 +190,103 @@ it('retains a verified direct-original lease and fails closed on unavailable liv
   );
   openOriginal.mockResolvedValueOnce(undefined);
   await expect(openMonitorOriginal('p', 'r', 'a', asset)).rejects.toThrow(/unavailable/i);
+});
+
+it('allows preview resolution for an unbound sample named by the packaged manifest', async () => {
+  const { bytes, sha256 } = SHIPPED_SAMPLES.get('asset-intro')!;
+  const sample: AssetRecordV1 = {
+    id: 'asset-intro',
+    kind: 'video',
+    displayName: 'Intro',
+    bytes,
+    sha256,
+  };
+  openOriginal.mockResolvedValue(undefined);
+  await expect(openMonitorOriginal('p', 'r', sample.id, sample)).resolves.toBeUndefined();
+  const nonReferenceRecords: AssetRecordV1[] = [
+    { ...sample, id: 'folder-import-d4f20d79bf39c6d44cf004a7e7061765' },
+    { ...sample, sha256: 'a'.repeat(64) },
+    { ...sample, bytes: bytes - 1 },
+    { ...sample, originalIdentity: { state: 'unresolved-import' } },
+  ];
+  for (const asset of nonReferenceRecords)
+    await expect(openMonitorOriginal('p', 'r', asset.id, asset)).rejects.toThrow(/unavailable/i);
+  await expect(openMonitorOriginal('p', 'r', 'another-asset', sample)).rejects.toThrow(
+    /unavailable/i,
+  );
+  openOriginal.mockRejectedValueOnce(new SavedOriginalTransientError());
+  await expect(openMonitorOriginal('p', 'r', sample.id, sample)).rejects.toBeInstanceOf(
+    SavedOriginalTransientError,
+  );
+});
+
+it('keeps an unbound sharp sample outside the folder-proxy preparation boundary', async () => {
+  const { bytes, sha256, mimeType } = SHIPPED_SAMPLES.get('asset-product-sharp')!;
+  const sample: AssetRecordV1 = {
+    id: 'asset-product-sharp',
+    kind: 'video',
+    displayName: 'Product',
+    bytes,
+    sha256,
+    descriptor: { mimeType },
+  };
+  openOriginal.mockResolvedValueOnce(undefined);
+  const original = await openMonitorOriginal(
+    'timeline-elements-showcase-v3',
+    'r',
+    sample.id,
+    sample,
+  );
+  expect(original).toBeUndefined();
+  expect(appProxyEligible(original)).toBe(false);
+  expect(request).not.toHaveBeenCalled();
+});
+
+it('allows pinned local playback only when an explicitly unbound project remains unbound', async () => {
+  const projectId = 'legacy-native-project';
+  const asset: AssetRecordV1 = {
+    id: 'joylib-' + 'b'.repeat(64),
+    kind: 'video',
+    displayName: 'Imported',
+    bytes: 42,
+    sha256: 'b'.repeat(64),
+  };
+  const inspect = vi.fn().mockResolvedValueOnce({ kind: 'unbound' }).mockResolvedValueOnce({
+    kind: 'ready',
+    revision: 'new-folder-revision',
+  });
+  vi.stubGlobal('window', {
+    location: { origin: 'joy-media-app://renderer' },
+    joyDesktop: {
+      channels: [
+        'desktop.media.project.folder.preview',
+        'desktop.media.project.folder.preview.release',
+        'desktop.media.project.folder.import-stream',
+      ],
+      invoke: inspect,
+    },
+  });
+  const pinned = vi.fn(async () => {});
+  openOriginal.mockResolvedValueOnce(undefined);
+  const lease = await openMonitorOriginal(projectId, 'r', asset.id, asset, pinned);
+  expect(pinned).toHaveBeenCalledWith(false);
+  expect(inspect).toHaveBeenCalledWith('desktop.media.project.folder.import-stream', {
+    version: 1,
+    projectId,
+    request: { action: 'inspect' },
+  });
+  expect(appProxyEligible(lease)).toBe(false);
+
+  openOriginal.mockResolvedValueOnce(undefined);
+  await expect(openMonitorOriginal(projectId, 'r', asset.id, asset, pinned)).rejects.toThrow(
+    'The saved project folder binding changed or is unavailable.',
+  );
+  openOriginal.mockRejectedValueOnce(new SavedOriginalTransientError());
+  await expect(openMonitorOriginal(projectId, 'r', asset.id, asset, pinned)).rejects.toBeInstanceOf(
+    SavedOriginalTransientError,
+  );
+  expect(pinned).toHaveBeenCalledTimes(2);
+  expect(request).not.toHaveBeenCalled();
 });
 
 it('times out a hung native open and releases a late successful handle', async () => {

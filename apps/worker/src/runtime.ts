@@ -27,7 +27,12 @@ import {
   runImageComfyJob,
   type LocalGpuReceipt,
 } from './local-gpu.js';
-import { runBrokerTextJob, type BrokerCompletion, type LocalAiReceipt } from './local-ai.js';
+import {
+  runBrokerTextJob,
+  WorkerAiCancelledError,
+  type BrokerCompletion,
+  type LocalAiReceipt,
+} from './local-ai.js';
 import {
   maskingAvailabilityFromEnvironment,
   readMaskDerivative,
@@ -688,16 +693,22 @@ export class WorkerRuntime {
         throw new Error('AI text jobs need the desktop app broker on this Worker');
       if (options.cancelled()) return { state: 'canceled' };
       this.log.write(`job ${job.id} started (${job.type})`);
-      const result = await runBrokerTextJob({
-        jobId: job.id,
-        leaseToken: job.leaseToken,
-        prompt: job.payload?.prompt ?? '',
-        ...(job.payload?.params === undefined ? {} : { params: job.payload.params }),
-        complete,
-        progress: options.progress,
-      });
-      this.log.write(`job ${job.id} completed`);
-      return { state: 'completed', result };
+      try {
+        const result = await runBrokerTextJob({
+          jobId: job.id,
+          leaseToken: job.leaseToken,
+          prompt: job.payload?.prompt ?? '',
+          ...(job.payload?.params === undefined ? {} : { params: job.payload.params }),
+          complete,
+          progress: options.progress,
+        });
+        if (options.cancelled()) return { state: 'canceled' };
+        this.log.write(`job ${job.id} completed`);
+        return { state: 'completed', result };
+      } catch (error) {
+        if (error instanceof WorkerAiCancelledError) return { state: 'canceled' };
+        throw error;
+      }
     }
     if (job.type !== 'asset.thumbnail' || job.assetId === undefined)
       throw new Error(`unsupported Worker job ${job.type}`);

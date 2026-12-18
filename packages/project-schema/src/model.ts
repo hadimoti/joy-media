@@ -9,6 +9,27 @@
 
 import type { Rational, TimeUs } from './time.js';
 import { clipTimeRange, rational } from './time.js';
+import { authoredSpeedProblem, type AuthoredSpeedCurveV1 } from './authored-speed.js';
+import {
+  MIN_PLAYBACK_RATE,
+  MAX_PLAYBACK_RATE,
+  normalizePlaybackRate,
+  isValidPlaybackRate,
+  sampleTimeRemap,
+  validateTimeRemap,
+  type TimeRemapV2,
+} from './time-remap.js';
+export {
+  MIN_PLAYBACK_RATE,
+  MAX_PLAYBACK_RATE,
+  normalizePlaybackRate,
+  isValidPlaybackRate,
+  sampleTimeRemap,
+  createTimeRemapCursor,
+  validateTimeRemap,
+  type TimeRemapV2,
+  type TimeRemapKeyframe,
+} from './time-remap.js';
 
 export type ProjectId = string;
 export type CompositionId = string;
@@ -100,86 +121,6 @@ interface ClipBase {
   readonly durationUs: number;
 }
 
-/**
- * Legal video playback rates: `0` = freeze/hold (source frame locked at
- * `sourceInUs`); otherwise `0.1…8`. Missing/`undefined` means `1`.
- *
- * Timeline duration stays `durationUs`. Source advance over the clip is
- * `durationUs * playbackRate` (freeze advances 0). Direction is deliberately
- * represented separately by {@link VideoClip.reversed}: a positive rate keeps
- * the audio/video scheduler APIs simple while the source-time mapper applies
- * the sign in one typed place.
- */
-export const MIN_PLAYBACK_RATE = 0.1;
-export const MAX_PLAYBACK_RATE = 8;
-
-export function normalizePlaybackRate(rate: number | undefined): number {
-  return rate === undefined ? 1 : rate;
-}
-
-export function isValidPlaybackRate(rate: number): boolean {
-  if (!Number.isFinite(rate)) return false;
-  if (rate === 0) return true;
-  return rate >= MIN_PLAYBACK_RATE && rate <= MAX_PLAYBACK_RATE;
-}
-
-export type TimeRemapKeyframe = {
-  readonly timeUs: TimeUs;
-  readonly sourceTimeUs: TimeUs;
-  readonly interpolation: 'hold' | 'linear';
-};
-
-/** Explicit monotonic output-local to absolute source-time mapping. */
-export type TimeRemapV2 = {
-  readonly version: 2;
-  readonly direction: 'forward' | 'reverse';
-  readonly keyframes: readonly TimeRemapKeyframe[];
-};
-
-export function validateTimeRemap(remap: TimeRemapV2, clipDurationUs: TimeUs): readonly string[] {
-  const errors: string[] = [];
-  if (remap.version !== 2) errors.push('version must be 2');
-  if (remap.keyframes.length === 0) errors.push('keyframes must not be empty');
-  let previousTime = -1;
-  let previousSource: number | undefined;
-  remap.keyframes.forEach((keyframe, index) => {
-    if (!Number.isSafeInteger(keyframe.timeUs) || keyframe.timeUs < 0)
-      errors.push(`keyframe ${index} timeUs must be a non-negative safe integer`);
-    if (keyframe.timeUs > clipDurationUs)
-      errors.push(`keyframe ${index} timeUs exceeds clip duration`);
-    if (keyframe.timeUs <= previousTime) errors.push('keyframe times must be strictly increasing');
-    previousTime = keyframe.timeUs;
-    if (!Number.isSafeInteger(keyframe.sourceTimeUs) || keyframe.sourceTimeUs < 0)
-      errors.push(`keyframe ${index} sourceTimeUs must be a non-negative safe integer`);
-    if (previousSource !== undefined) {
-      const monotonic =
-        remap.direction === 'forward'
-          ? keyframe.sourceTimeUs >= previousSource
-          : keyframe.sourceTimeUs <= previousSource;
-      if (!monotonic) errors.push(`source times must be monotonic for ${remap.direction} remap`);
-    }
-    previousSource = keyframe.sourceTimeUs;
-  });
-  if (remap.keyframes[0]?.timeUs !== 0)
-    errors.push('first keyframe must start at clip-local time 0');
-  return errors;
-}
-
-function sampleTimeRemap(remap: TimeRemapV2, clipLocalUs: TimeUs): TimeUs {
-  const first = remap.keyframes[0];
-  if (first === undefined) return 0;
-  if (clipLocalUs <= first.timeUs) return first.sourceTimeUs;
-  for (let index = 1; index < remap.keyframes.length; index += 1) {
-    const right = remap.keyframes[index]!;
-    const left = remap.keyframes[index - 1]!;
-    if (clipLocalUs > right.timeUs) continue;
-    if (left.interpolation === 'hold') return left.sourceTimeUs;
-    const progress = (clipLocalUs - left.timeUs) / (right.timeUs - left.timeUs);
-    return Math.round(left.sourceTimeUs + (right.sourceTimeUs - left.sourceTimeUs) * progress);
-  }
-  return remap.keyframes[remap.keyframes.length - 1]!.sourceTimeUs;
-}
-
 export interface VideoClip extends ClipBase {
   readonly kind: 'video';
   readonly assetId: AssetId;
@@ -199,6 +140,8 @@ export interface VideoClip extends ClipBase {
   readonly reversed?: boolean;
   /** Optional explicit monotonic output-local to source-time mapping. */
   readonly timeRemap?: TimeRemapV2;
+  /** Optional editing data. The matching timeRemap stays authoritative for playback. */
+  readonly speedCurve?: AuthoredSpeedCurveV1;
 }
 
 /**
@@ -207,13 +150,25 @@ export interface VideoClip extends ClipBase {
  * pass a time inside the clip; values outside are still useful for deterministic
  * boundary calculations.
  */
-export function sourceTimeAtVideoClipTime(clip: VideoClip, compositionTimeUs: TimeUs): TimeUs {
+export function sourceTimeAtVideoClipTime(
+  clip: Pick<VideoClip, 'startUs' | 'sourceInUs' | 'playbackRate' | 'reversed' | 'timeRemap'>,
+  compositionTimeUs: TimeUs,
+): TimeUs {
   if (clip.timeRemap !== undefined)
     return sampleTimeRemap(clip.timeRemap, compositionTimeUs - clip.startUs);
   const rate = normalizePlaybackRate(clip.playbackRate);
   if (rate === 0) return clip.sourceInUs;
   const deltaUs = Math.round((compositionTimeUs - clip.startUs) * rate);
   return clip.reversed === true ? clip.sourceInUs - deltaUs : clip.sourceInUs + deltaUs;
+}
+
+/** Incoming transition samples run toward the cut. Reverse handles start above the in-point. */
+export function sourceTimeAtTransitionLead(clip: VideoClip, leadUs: TimeUs): TimeUs {
+  if (clip.timeRemap !== undefined) return sourceTimeAtVideoClipTime(clip, clip.startUs);
+  const delta = leadUs * normalizePlaybackRate(clip.playbackRate);
+  return clip.reversed === true
+    ? clip.sourceInUs + Math.round(delta)
+    : Math.max(0, clip.sourceInUs - delta);
 }
 
 export interface CompositionClip extends ClipBase {
@@ -342,7 +297,19 @@ export function validateSpikeProject(project: SpikeProject): ProjectDiagnostic[]
             path,
           });
         }
-        if (clip.kind === 'video' && clip.timeRemap !== undefined) {
+        if ('speedCurve' in clip && clip.speedCurve !== undefined) {
+          const message =
+            clip.kind === 'video'
+              ? authoredSpeedProblem(clip)
+              : 'Only media clips support authored speed';
+          if (message !== undefined) {
+            diagnostics.push({
+              code: 'PROJECT_SCHEMA_BAD_TIME_REMAP',
+              message,
+              path: `${path}.speedCurve`,
+            });
+          }
+        } else if (clip.kind === 'video' && clip.timeRemap !== undefined) {
           for (const message of validateTimeRemap(clip.timeRemap, clip.durationUs)) {
             diagnostics.push({
               code: 'PROJECT_SCHEMA_BAD_TIME_REMAP',
@@ -371,6 +338,7 @@ function validateTimelineLinkGroups(value: unknown, diagnostics: ProjectDiagnost
   }
   const idsByComposition = new Map<string, Set<string>>();
   const membersByComposition = new Map<string, Set<string>>();
+  const identitiesByComposition = new Map<string, Set<string>>();
   const nonEmpty = (item: unknown): item is string =>
     typeof item === 'string' && item.trim().length > 0;
   value.forEach((group: unknown, index: number) => {
@@ -383,7 +351,10 @@ function validateTimelineLinkGroups(value: unknown, diagnostics: ProjectDiagnost
       });
       return;
     }
-    const { id, compositionId, clipIds } = group as Record<string, unknown>;
+    const { id, compositionId, clipIds, identityVersion, memberIdentities } = group as Record<
+      string,
+      unknown
+    >;
     if (
       !nonEmpty(id) ||
       !nonEmpty(compositionId) ||
@@ -399,6 +370,53 @@ function validateTimelineLinkGroups(value: unknown, diagnostics: ProjectDiagnost
         path,
       });
       return;
+    }
+    if (identityVersion !== undefined || memberIdentities !== undefined) {
+      const clipIdSet = new Set(clipIds as string[]);
+      const seenEntryClips = new Set<string>();
+      const seenEntryIdentities = new Set<string>();
+      const validBindings =
+        identityVersion === 1 &&
+        Array.isArray(memberIdentities) &&
+        memberIdentities.length === clipIds.length &&
+        memberIdentities.every((entry: unknown) => {
+          if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) return false;
+          const { clipId, identity } = entry as Record<string, unknown>;
+          if (
+            !nonEmpty(clipId) ||
+            !nonEmpty(identity) ||
+            !clipIdSet.has(clipId) ||
+            seenEntryClips.has(clipId) ||
+            seenEntryIdentities.has(identity)
+          ) {
+            return false;
+          }
+          seenEntryClips.add(clipId);
+          seenEntryIdentities.add(identity);
+          return true;
+        });
+      if (!validBindings) {
+        diagnostics.push({
+          code: 'PROJECT_SCHEMA_BAD_LINK_GROUP',
+          message:
+            'link group identity bindings require identityVersion 1 and distinct non-empty identities for every clipId',
+          path: `${path}.memberIdentities`,
+        });
+      } else {
+        const compositionIdentities =
+          identitiesByComposition.get(compositionId) ?? new Set<string>();
+        for (const identity of seenEntryIdentities) {
+          if (compositionIdentities.has(identity)) {
+            diagnostics.push({
+              code: 'PROJECT_SCHEMA_LINK_MEMBER_CONFLICT',
+              message: 'link identity belongs to multiple link groups in composition',
+              path: `${path}.memberIdentities`,
+            });
+          }
+          compositionIdentities.add(identity);
+        }
+        identitiesByComposition.set(compositionId, compositionIdentities);
+      }
     }
     const ids = idsByComposition.get(compositionId) ?? new Set<string>();
     if (ids.has(id)) {

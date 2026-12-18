@@ -60,8 +60,8 @@ test.describe('JOY Agent timeline.splitClip parity', () => {
     await expect(canonicalClips).toHaveCount(4);
     await expect(committedSplit).toHaveCount(1);
 
-    const undo = page.getByRole('button', { name: 'Undo', exact: true });
-    const redo = page.getByRole('button', { name: 'Redo', exact: true });
+    const undo = page.locator('.app-header').getByRole('button', { name: 'Undo', exact: true });
+    const redo = page.locator('.app-header').getByRole('button', { name: 'Redo', exact: true });
     await expect(undo).toBeEnabled();
     await undo.click();
     await expect(canonicalClips).toHaveCount(3);

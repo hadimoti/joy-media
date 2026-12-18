@@ -3,6 +3,7 @@
  * Chat Completions shape to the rest of the app, so this module converts the request out and the
  * reply back. It performs no I/O.
  */
+import { clampOutputTokensForAdapter } from '@joy-media/joy-agent-engine';
 import { endpointUrl } from '@joy-media/provider-sdk';
 import { isRecord, type CompletionBody } from '../request-body.js';
 import {
@@ -14,7 +15,6 @@ import {
 } from './types.js';
 
 export const ANTHROPIC_VERSION = '2023-06-01';
-const DEFAULT_MAX_TOKENS = 4096;
 const INLINE_IMAGE = /^data:(image\/(?:jpeg|png|gif|webp));base64,([A-Za-z0-9+/]+={0,2})$/;
 
 type Block = Record<string, unknown> & { readonly type: string };
@@ -28,26 +28,51 @@ export function prepareAnthropicMessages(input: {
   readonly apiKey: string;
   readonly modelId: string;
   readonly body: CompletionBody;
+  readonly stream?: boolean;
+  readonly purpose?: 'turn' | 'probe';
   /** The content of the turn a tool use came in, by the call and its message index (see ContinuationState). */
   readonly turnFor?: (call: Record<string, unknown>, messageIndex: number) => unknown;
 }): PreparedCall {
   const { system, messages } = toAnthropicMessages(input.body.messages, input.turnFor);
   const tools = (input.body.tools ?? []).map(toAnthropicTool);
+  const maxTokens = clampOutputTokensForAdapter(input.body.max_tokens, 'anthropic-messages');
+  const effort = input.purpose === 'probe' ? undefined : input.body.reasoning_effort;
+  const thinkingFields = anthropicReasoningFields(effort, maxTokens);
+  const thinkingEnabled =
+    isRecord(thinkingFields.thinking) && thinkingFields.thinking.type === 'enabled';
   const payload: Record<string, unknown> = {
     model: input.modelId,
-    max_tokens: input.body.max_tokens ?? DEFAULT_MAX_TOKENS,
+    max_tokens: maxTokens,
     messages,
     ...(system === undefined ? {} : { system }),
-    ...(input.body.temperature === undefined
+    ...(input.body.temperature === undefined || thinkingEnabled
       ? {}
       : { temperature: Math.min(input.body.temperature, 1) }),
+    ...thinkingFields,
     ...(tools.length === 0 ? {} : { tools, tool_choice: toToolChoice(input.body.tool_choice) }),
+    ...(input.stream === true ? { stream: true } : {}),
   };
   return {
     method: 'POST',
     url: endpointUrl(input.baseUrl, 'messages'),
-    headers: headersFor(input.apiKey),
+    headers: headersFor(input.apiKey, input.stream === true),
     body: JSON.stringify(payload),
+  };
+}
+
+function anthropicReasoningFields(
+  effort: CompletionBody['reasoning_effort'],
+  maxTokens: number,
+): Record<string, unknown> {
+  if (effort === undefined) return {};
+  if (effort === 'off') return { thinking: { type: 'disabled' } };
+  const targetBudget = effort === 'low' ? 1024 : effort === 'medium' ? 2048 : 4096;
+  const maxBudget = maxTokens - 256;
+  return {
+    ...(maxBudget >= 1024
+      ? { thinking: { type: 'enabled', budget_tokens: Math.min(targetBudget, maxBudget) } }
+      : {}),
+    output_config: { effort },
   };
 }
 
@@ -118,9 +143,10 @@ export function anthropicReplyToChatCompletion(text: string, modelId: string): s
   });
 }
 
-function headersFor(apiKey: string): Readonly<Record<string, string>> {
+function headersFor(apiKey: string, stream = false): Readonly<Record<string, string>> {
   return {
     'content-type': 'application/json',
+    ...(stream ? { accept: 'text/event-stream' } : {}),
     'x-api-key': apiKey,
     'anthropic-version': ANTHROPIC_VERSION,
     [JOY_TITLE_HEADER]: JOY_TITLE,
@@ -313,8 +339,20 @@ function finishReason(stop: unknown): string {
   return 'stop';
 }
 
-function usageOf(usage: Record<string, unknown>): Record<string, number> {
-  const input = typeof usage.input_tokens === 'number' ? usage.input_tokens : 0;
-  const output = typeof usage.output_tokens === 'number' ? usage.output_tokens : 0;
-  return { prompt_tokens: input, completion_tokens: output, total_tokens: input + output };
+function safeTokenCount(value: unknown): number | undefined {
+  return typeof value === 'number' &&
+    Number.isSafeInteger(value) &&
+    value >= 0 &&
+    value <= 1_000_000_000
+    ? value
+    : undefined;
+}
+
+function usageOf(usage: Record<string, unknown>): Record<string, number> | undefined {
+  const input = safeTokenCount(usage.input_tokens);
+  const output = safeTokenCount(usage.output_tokens);
+  if (input === undefined || output === undefined) return undefined;
+  const total = input + output;
+  if (total > 1_000_000_000) return undefined;
+  return { prompt_tokens: input, completion_tokens: output, total_tokens: total };
 }

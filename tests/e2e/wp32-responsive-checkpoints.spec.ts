@@ -1,8 +1,64 @@
 import { expect, test } from '@playwright/test';
-import { authenticate, openDisposableWorkspace, openPanel } from './wp29-r5-harness.js';
+import {
+  authenticate,
+  openDisposableWorkspace,
+  openJoyCodeCapability,
+  openPanel,
+} from './wp29-r5-harness.js';
 
 test.describe('WP-32 responsive workflow checkpoints', () => {
   test.beforeEach(async ({ page }) => authenticate(page));
+
+  test('moves Window menu focus into each destination panel', async ({ page }, testInfo) => {
+    await openDisposableWorkspace(page, `WP32 focus ${testInfo.project.name}-${Date.now()}`);
+
+    for (const [label, content] of [
+      ['Create', '.feature-hub--create'],
+      ['Program Monitor', '.monitor-panel'],
+      ['Timeline', '.timeline-panel'],
+      ['Inspector', '.inspector-panel'],
+    ]) {
+      await page.getByRole('button', { name: 'Window', exact: true }).click();
+      await page.getByRole('menuitem', { name: `Focus ${label}`, exact: true }).click();
+      await expect(page.locator(`${content}:focus, ${content} :focus`), label).toHaveCount(1);
+    }
+  });
+
+  test('keeps focus in settings dialogs and returns it to the menu on Escape', async ({
+    page,
+  }, testInfo) => {
+    await openDisposableWorkspace(page, `WP32 modals ${testInfo.project.name}-${Date.now()}`);
+
+    const menubar = page.locator('.app-menubar');
+    for (const [opener, item, name, closeName] of [
+      [
+        menubar.getByRole('button', { name: 'Edit', exact: true }),
+        'Asset Library Folder…',
+        'Settings',
+        'Close settings',
+      ],
+      [
+        menubar.locator('.app-menu-trigger').filter({ hasText: 'Joy Code' }),
+        'Joy Code Settings…',
+        'Joy Code Settings',
+        'Close settings',
+      ],
+    ] as const) {
+      await opener.click();
+      await page.getByRole('menuitem', { name: item, exact: true }).click();
+      const dialog = page.getByRole('dialog', { name, exact: true });
+      const close = dialog.getByRole('button', { name: closeName, exact: true });
+      await expect(close).toBeFocused();
+      await page.keyboard.press('Shift+Tab');
+      await expect(dialog.locator(':focus')).toHaveCount(1);
+      await expect(close).not.toBeFocused();
+      await page.keyboard.press('Tab');
+      await expect(close).toBeFocused();
+      await page.keyboard.press('Escape');
+      await expect(dialog).toBeHidden();
+      await expect(opener).toBeFocused();
+    }
+  });
 
   test('keeps project controls, workspace navigation, and keyboard menus reachable', async ({
     page,
@@ -60,7 +116,7 @@ test.describe('WP-32 responsive workflow checkpoints', () => {
     // Creative Brief is a composer capability inside the Joy Code panel, not a
     // dock tab — reveal it the way the app does, then re-check overflow.
     await openPanel(page, 'Joy Code');
-    await page.getByRole('button', { name: 'Creative Brief', exact: true }).click();
+    await openJoyCodeCapability(page, 'Creative Brief');
     await expect(page.locator('.creative-brief-panel')).toBeVisible();
     await noHorizontalOverflow('after opening Creative Brief');
 

@@ -22,6 +22,7 @@ type HeadlessRequest =
       readonly range?: { readonly startSeconds: number; readonly endSeconds: number };
       readonly busId?: string;
       readonly ownerRevision?: string;
+      readonly verifiedFolderMedia?: boolean;
     }
   | {
       readonly kind: 'sample-frame';
@@ -133,6 +134,7 @@ async function run(transport: HeadlessRenderBridge): Promise<void> {
         busId: request.busId,
         range: request.range,
         ownerRevision: request.ownerRevision,
+        ...(request.verifiedFolderMedia === true ? { verifiedFolderMedia: true } : {}),
         loadAsset: async (id, signal) => {
           const response = await fetch('/headless-asset/' + encodeURIComponent(id), { signal });
           return response.ok ? response.blob() : undefined;
@@ -165,11 +167,12 @@ async function run(transport: HeadlessRenderBridge): Promise<void> {
               frameCount: number;
               rate: { num: number; den: number };
               durationUs: number;
+              audioFrames: number;
               channels: readonly Float32Array[];
               frame: (index: number) => Promise<Blob>;
             }) => {
               nativeUsed = true;
-              const frames = Math.round((input.durationUs * 48000) / 1_000_000);
+              const frames = input.audioFrames;
               await transport.beginNativeProres({
                 width: input.width,
                 height: input.height,
@@ -213,10 +216,9 @@ async function run(transport: HeadlessRenderBridge): Promise<void> {
         ? {
             prepareNativeAac: async (
               audio: { sampleRate: number; bitrate: number },
-              durationUs: number,
+              frames: number,
             ) => {
               nativeUsed = true;
-              const frames = Math.round((durationUs * audio.sampleRate) / 1_000_000);
               await transport.beginNativeAac({
                 sampleRate: audio.sampleRate,
                 bitrate: audio.bitrate,
@@ -226,10 +228,9 @@ async function run(transport: HeadlessRenderBridge): Promise<void> {
             nativeAacMux: async (
               video: Blob,
               channels: readonly Float32Array[],
-              audio: { sampleRate: number; bitrate: number },
-              durationUs: number,
+              _audio: { sampleRate: number; bitrate: number },
+              frames: number,
             ) => {
-              const frames = Math.round((durationUs * audio.sampleRate) / 1_000_000);
               await appendBlobInChunks(video, transport.append);
               await appendInterleavedPcm(channels, transport.appendNativeAudio, frames);
               await transport.finishNativeAac();

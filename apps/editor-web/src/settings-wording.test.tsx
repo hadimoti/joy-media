@@ -627,6 +627,7 @@ describe('the words on the five pages (T-P07)', () => {
       { id: 'openai/gpt-4o' },
     ]);
     const rendered = await render(engineClient(), connectedStatus);
+    await openEveryAccordion(rendered);
     await chooseProvider(rendered, 'openrouter');
     await clickButton(rendered, SETTINGS_MODELS.findModels);
     await act(async () => {
@@ -671,6 +672,7 @@ describe('the words on the five pages (T-P07)', () => {
       probeMediaCapabilities: vi.fn().mockResolvedValue(mediaReport),
     });
     const rendered = await render(client, connectedStatus);
+    await openEveryAccordion(rendered);
     await clickButton(rendered, SETTINGS_MEDIA_CHECK.check);
     await act(async () => {
       await Promise.resolve();
@@ -695,6 +697,7 @@ describe('the words on the five pages (T-P07)', () => {
   it('shows the refusals the dialog can answer with', async () => {
     desktopBridge();
     const rendered = await render(engineClient());
+    await openEveryAccordion(rendered);
     // No provider is chosen, so the dialog refuses to look for models.
     await clickButton(rendered, SETTINGS_MODELS.findModels);
     await act(async () => {

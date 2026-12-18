@@ -299,4 +299,31 @@ describe('LocalDatabase provider profiles', () => {
       readFileSync.mockRestore();
     }
   });
+
+  it('preserves joy.pa.oauth.v1:* personal provider OAuth secrets across database restarts while sweeping orphaned BYOK keys', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'joy-pa-secret-persist-'));
+    const filePath = path.join(dir, 'joy-media.sqlite3');
+    try {
+      const first = new LocalDatabase({ filePath });
+      first.setSecretCiphertext(
+        'joy.pa.oauth.v1:runway:pa_runway_test1',
+        'ZW5jcnlwdGVkLXJ1bndheQ==',
+      );
+      first.setSecretCiphertext('joy.pa.oauth.v1:kling:pa_kling_test1', 'ZW5jcnlwdGVkLWtsaW5n');
+      first.setSecretCiphertext('orphaned-byok-handle', 'b3JwaGFuZWQ=');
+      first.close();
+
+      const reopened = new LocalDatabase({ filePath });
+      expect(reopened.getSecretCiphertext('joy.pa.oauth.v1:runway:pa_runway_test1')).toBe(
+        'ZW5jcnlwdGVkLXJ1bndheQ==',
+      );
+      expect(reopened.getSecretCiphertext('joy.pa.oauth.v1:kling:pa_kling_test1')).toBe(
+        'ZW5jcnlwdGVkLWtsaW5n',
+      );
+      expect(reopened.getSecretCiphertext('orphaned-byok-handle')).toBeUndefined();
+      reopened.close();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

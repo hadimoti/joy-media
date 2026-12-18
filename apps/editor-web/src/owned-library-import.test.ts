@@ -6,10 +6,12 @@ import { sha256OfBlob } from './blob-sha256.js';
 import type { BrowserAsset } from './control-plane-client.js';
 import { INITIAL_EDITOR_PROJECT } from './editor-project.js';
 import { EditorSession } from './editor-session.js';
+import type { inspectFolderMediaImport } from './folder-media-preview.js';
 import {
   createFolderPublicationPersister,
   createImportProgressCoordinator,
   createLibraryFolderPlacementController,
+  createLibraryPlacementFolderAuthority,
   createPendingImportCleanupRegistry,
   findReusableFolderImportedLibraryAsset,
   findReusableUnboundImportedLibraryAsset,
@@ -820,6 +822,73 @@ describe('createLibraryFolderPlacementController (Findings #4, #7, #8, #9, #12)'
       asset: sourceAsset,
     });
     expect(webPrimary).toMatchObject({ kind: 'passthrough' });
+  });
+
+  it.each(['unbound', 'ready', 'unavailable'] as const)(
+    'attaches a catalog asset to an unbound native head only when the final disposition is still unbound (%s)',
+    async (finalDisposition) => {
+      const harness = createControllerTestHarness();
+      const sourceAsset = makeLibraryBadgeAsset();
+      const inspect = vi
+        .fn<typeof inspectFolderMediaImport>()
+        .mockResolvedValueOnce({ kind: 'unbound' })
+        .mockResolvedValueOnce(
+          finalDisposition === 'ready'
+            ? { kind: 'ready', revision: 'folder-revision' }
+            : { kind: finalDisposition },
+        );
+      const authority = createLibraryPlacementFolderAuthority('proj-folder', inspect);
+      const importFolder = vi.fn();
+      const place = vi.fn();
+      const controller = createLibraryFolderPlacementController({
+        ...harness.baseHost,
+        ...authority,
+        importFolderAsset: importFolder,
+      });
+      const result = await controller.resolve({
+        witness: 'primary-witness',
+        asset: sourceAsset,
+      });
+      expect(result.kind).toBe('passthrough');
+      if (result.kind !== 'passthrough') return;
+      const attach = async () => {
+        await result.prepareAttachment!();
+        place(result.verifiedAsset);
+      };
+      if (finalDisposition === 'unbound') {
+        await attach();
+        expect(place).toHaveBeenCalledWith(sourceAsset);
+      } else {
+        await expect(attach()).rejects.toThrow(
+          'The project folder binding changed or is unavailable',
+        );
+        expect(place).not.toHaveBeenCalled();
+      }
+      expect(inspect.mock.calls).toEqual([['proj-folder'], ['proj-folder']]);
+      expect(importFolder).not.toHaveBeenCalled();
+      expect(harness.publications).toHaveLength(0);
+    },
+  );
+
+  it('retains a verified folder as required and refuses an inspection for another project', async () => {
+    const inspect = vi
+      .fn<typeof inspectFolderMediaImport>()
+      .mockResolvedValueOnce({ kind: 'ready', revision: 'folder-revision' })
+      .mockResolvedValueOnce({ kind: 'unbound' });
+    const authority = createLibraryPlacementFolderAuthority('proj-folder', inspect);
+    await expect(authority.inspectFolderImport('another-project')).resolves.toEqual({
+      kind: 'unavailable',
+    });
+    expect(inspect).not.toHaveBeenCalled();
+    await expect(authority.inspectFolderImport('proj-folder')).resolves.toEqual({
+      kind: 'ready',
+      revision: 'folder-revision',
+    });
+    expect(authority.isFolderBound()).toBe(true);
+    await expect(authority.inspectFolderImport('proj-folder')).resolves.toEqual({
+      kind: 'unavailable',
+    });
+    expect(authority.isFolderBound()).toBe(true);
   });
 
   it('imports Additional Library originals into control-plane + OPFS in an explicitly unbound Desktop project and aborts on surface unmount (Round 2 #5) + persists real ledger receipts', async () => {

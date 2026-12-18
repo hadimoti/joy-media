@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { IDockviewPanelHeaderProps } from 'dockview';
 import { LABELLED_TAB_STRIP_WIDTH, PanelTab, stripHasRoomForLabels } from './PanelTab.js';
 import { panelLabel, panelTabIconUrl } from './panel-tab-icons.js';
@@ -79,6 +79,94 @@ describe('PanelTab', () => {
     expect(markup).toContain(cubeUrl as string);
     expect(cubeUrl).not.toBe(panelTabIconUrl('motion'));
   });
+});
+
+it('keeps native close pointerdown independent from Dockview tab activation', async () => {
+  const wrapper = document.createElement('div');
+  const host = document.createElement('div');
+  wrapper.className = 'dv-tab';
+  wrapper.append(host);
+  document.body.append(wrapper);
+  const dockPointerDown = vi.fn();
+  wrapper.addEventListener('pointerdown', dockPointerDown);
+  const close = vi.fn();
+  const setActive = vi.fn();
+  const props = {
+    api: { id: 'media', group: { activePanel: { id: 'other' } }, close, setActive },
+  } as unknown as IDockviewPanelHeaderProps;
+  const root = createRoot(host);
+  await act(async () => root.render(<PanelTab {...props} />));
+  const activate = host.querySelector<HTMLButtonElement>('.panel-tab-activate')!;
+  const closeButton = host.querySelector<HTMLButtonElement>('.panel-tab-close')!;
+  expect(activate.contains(closeButton)).toBe(false);
+  await act(async () => {
+    closeButton.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 0 }));
+    closeButton.click();
+  });
+  expect(dockPointerDown).not.toHaveBeenCalled();
+  expect(setActive).not.toHaveBeenCalled();
+  expect(close).toHaveBeenCalledOnce();
+  await act(async () => {
+    activate.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 0 }));
+    activate.click();
+  });
+  expect(dockPointerDown).toHaveBeenCalledOnce();
+  expect(setActive).toHaveBeenCalledOnce();
+  expect(close).toHaveBeenCalledOnce();
+
+  // Middle-click on tab never closes or triggers Dockview auxclick.
+  const dockAuxClick = vi.fn();
+  wrapper.addEventListener('auxclick', dockAuxClick);
+  await act(async () => {
+    activate.dispatchEvent(
+      new MouseEvent('auxclick', { bubbles: true, cancelable: true, button: 1 }),
+    );
+  });
+  expect(dockAuxClick).not.toHaveBeenCalled();
+  expect(close).toHaveBeenCalledOnce();
+
+  await act(async () => root.unmount());
+  wrapper.remove();
+});
+
+it('preserves an active same-group monitor draft on outer tab activation (7A-04)', async () => {
+  const groupEl = document.createElement('div');
+  const draft = document.createElement('div');
+  draft.setAttribute('data-monitor-draft-active', '');
+  const saveBtn = document.createElement('button');
+  saveBtn.setAttribute('data-monitor-draft-save', '');
+  draft.append(saveBtn);
+  const host = document.createElement('div');
+  groupEl.append(draft, host);
+  document.body.append(groupEl);
+  const setActive = vi.fn();
+  const props = {
+    api: {
+      id: 'effects',
+      isGroupActive: true,
+      group: {
+        activePanel: { id: 'monitor' },
+        element: groupEl,
+        api: { onDidActivePanelChange: () => ({ dispose: () => undefined }) },
+      },
+      onDidGroupChange: () => ({ dispose: () => undefined }),
+      setActive,
+      close: vi.fn(),
+    },
+  } as unknown as IDockviewPanelHeaderProps;
+  const root = createRoot(host);
+  await act(async () => root.render(<PanelTab {...props} />));
+  const activate = host.querySelector<HTMLButtonElement>('.panel-tab-activate')!;
+  await act(async () => activate.click());
+  expect(setActive).not.toHaveBeenCalled();
+  expect(document.activeElement).toBe(saveBtn);
+
+  draft.remove();
+  await act(async () => activate.click());
+  expect(setActive).toHaveBeenCalledOnce();
+
+  await act(async () => root.unmount());
+  groupEl.remove();
 });
 
 describe('the Joy Code tab close guard (T-A03)', () => {
@@ -223,7 +311,7 @@ describe('the name on a dock tab (T-D09 review)', () => {
   };
 
   /** Mirror Dockview 4.13.1: the content-sized scrollable is inside a fixed-width header. */
-  async function renderTab(headerWidthPx: number): Promise<HTMLDivElement> {
+  async function renderTab(headerWidthPx: number, deliverInitial = true): Promise<HTMLDivElement> {
     header = document.createElement('div');
     header.className = 'dv-tabs-and-actions-container';
     setClientWidth(header, headerWidthPx);
@@ -257,17 +345,55 @@ describe('the name on a dock tab (T-D09 review)', () => {
     await act(async () => {
       root?.render(<PanelTab {...props} />);
     });
+    if (deliverInitial) await act(async () => StubResizeObserver.notify());
     return host;
   }
 
   const tabOf = (host: HTMLElement): HTMLElement | null =>
     host.querySelector<HTMLElement>('.panel-tab');
 
+  it('can attach the tab semantics after Dockview mounts the group wrapper', async () => {
+    header = document.createElement('div');
+    document.body.append(header);
+    const list = document.createElement('div');
+    list.className = 'dv-tabs-container';
+    const wrapper = document.createElement('div');
+    wrapper.className = 'dv-tab';
+    wrapper.tabIndex = 0;
+    host = document.createElement('div');
+    root = createRoot(host);
+    const subscribe = () => ({ dispose: () => undefined });
+    const props = {
+      api: {
+        id: 'media',
+        group: {
+          activePanel: { id: 'media' },
+          element: header,
+          api: { onDidActivePanelChange: subscribe },
+        },
+        onDidGroupChange: subscribe,
+      },
+    } as unknown as IDockviewPanelHeaderProps;
+    await act(async () => root?.render(<PanelTab {...props} />));
+    await act(async () => {
+      wrapper.append(host!);
+      list.append(wrapper);
+      header!.append(list);
+    });
+    const tab = list.querySelector('[role=tab]');
+    expect(list.getAttribute('role')).toBe('tablist');
+    expect(wrapper.tabIndex).toBe(-1);
+    expect(tab?.getAttribute('aria-selected')).toBe('true');
+    expect(tab?.getAttribute('tabindex')).toBe('0');
+  });
+
   it('measures available header space, not the content-sized scrollable child', async () => {
-    const host = await renderTab(LABELLED_TAB_STRIP_WIDTH + 80);
+    const host = await renderTab(LABELLED_TAB_STRIP_WIDTH + 80, false);
     const tab = tabOf(host);
 
     expect(tab, 'the tab must be rendered').toBeTruthy();
+    expect(tab?.hasAttribute('data-labelled')).toBe(false);
+    await act(async () => StubResizeObserver.notify());
     expect(tab?.getAttribute('data-labelled'), 'the wide tab is labelled').toBe('true');
     expect(StubResizeObserver.observed).toContain(header);
     expect(StubResizeObserver.observed).not.toContain(header?.querySelector('.dv-tabs-container'));

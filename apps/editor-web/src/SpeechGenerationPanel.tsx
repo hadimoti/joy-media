@@ -8,6 +8,18 @@ import type {
 import { parseSpeechSynthesisTiming } from '@joy-media/job-protocol';
 import type { SpeechLibraryReference } from './speech-library-reference.js';
 import type { DesktopProviderProfile } from './desktop-client.js';
+import { AssetCardAudition } from './AssetCardAudition.js';
+import type { AuditionSource } from './library-audio-audition.js';
+import type { ProjectWaveformWitness } from './witnessed-waveform.js';
+import {
+  CheckIcon,
+  FolderIcon,
+  InfoIcon,
+  MicIcon,
+  ShieldIcon,
+  SpeakerOnIcon,
+  WarningIcon,
+} from './icons.js';
 import './SpeechGenerationPanel.css';
 
 export type SpeechModelId = SpeechSynthesizeV1['modelId'] | 'faster-whisper-large-v3-turbo';
@@ -68,7 +80,19 @@ export interface SpeechGenerationPanelProps {
   ) => Promise<SpeechReferenceAsset>;
   readonly onOpenLocalAssets: () => void;
   readonly onOpenSavedSetup?: () => void;
+  /** 1C.2-05 / 1C.2-08: Concise Ready/Setup status linked to Settings -> Local Runtimes without embedded install prose. */
+  readonly compactRuntimeStatus?: boolean;
+  readonly onOpenRuntimeSettings?: () => void;
   readonly progress?: number;
+  /** Optional shared singleton inline audition binding for selected Voices reference audio. */
+  readonly onAuditionReference?: (assetId: string) =>
+    | {
+        readonly source: AuditionSource;
+        readonly projectWitness?: ProjectWaveformWitness | undefined;
+        readonly streamVersion?: string | undefined;
+        readonly channelCount?: number | undefined;
+      }
+    | undefined;
 }
 
 const ENGINE_LABEL: Readonly<Record<SpeechModelId, string>> = {
@@ -135,7 +159,10 @@ export function SpeechGenerationPanel({
   onImportLibraryReference,
   onOpenLocalAssets,
   onOpenSavedSetup,
+  compactRuntimeStatus = false,
+  onOpenRuntimeSettings,
   progress,
+  onAuditionReference,
 }: SpeechGenerationPanelProps): ReactElement {
   const statusId = useId();
   const textId = useId();
@@ -145,6 +172,7 @@ export function SpeechGenerationPanel({
   const routeId = useId();
   const providerId = useId();
   const voiceId = useId();
+  const consentHeadingId = useId();
   const currentJob = useRef<AbortController | undefined>(undefined);
   const composing = useRef(false);
   const [language, setLanguage] = useState<SpeechLanguage>('en-US');
@@ -347,7 +375,12 @@ export function SpeechGenerationPanel({
   return (
     <section className="speech-generation-panel" aria-labelledby={`${statusId}-heading`}>
       <header className="speech-generation-header">
-        <h2 id={`${statusId}-heading`}>Generate speech</h2>
+        <div className="speech-generation-title-wrap">
+          <span className="speech-generation-title-icon" aria-hidden="true">
+            <MicIcon />
+          </span>
+          <h2 id={`${statusId}-heading`}>Generate speech</h2>
+        </div>
         <span className="speech-local-badge">
           {route === 'configured-provider'
             ? 'Configured provider'
@@ -359,74 +392,125 @@ export function SpeechGenerationPanel({
         </span>
       </header>
 
-      <section className="speech-model-status" aria-label="Local speech model status">
-        <h3>Local model status</h3>
-        {modelStatus.map((model) => (
-          <div className="speech-model-status-row" key={model.modelId}>
-            <span>{ENGINE_LABEL[model.modelId]}</span>
-            <span className={`speech-state speech-state-${model.state}`}>
-              {statusText(model.state)}
-            </span>
-            {model.reasonCode !== undefined && <small>{model.reasonCode}</small>}
-            {model.state === 'last-observed' && (
-              <small>
-                Previously{' '}
-                {model.lastObservedState === undefined
-                  ? 'unknown'
-                  : statusText(model.lastObservedState)}{' '}
-                at {model.lastObservedAt ?? 'unknown time'}
-              </small>
-            )}
-          </div>
-        ))}
-        {modelStatus.some((model) => model.state === 'setup-required') && (
-          <p className="speech-setup-hint">
-            Install speech models from Local assets, then restart JOY Media to refresh their status.
-          </p>
-        )}
-        {modelStatus.some((model) => model.state === 'unavailable') && (
-          <p className="speech-setup-hint">
-            The local Worker is unavailable. Start it to check speech engines.
-          </p>
-        )}
-        {modelStatus.some((model) => model.state === 'last-observed') && (
-          <p className="speech-setup-hint">
-            Saved capabilities are from the last Worker hello and are not current readiness.
-          </p>
-        )}
-        <p className="speech-setup-hint">
-          Model license terms are not checked automatically; review them before use.
-        </p>
-        <div className="speech-setup-actions">
-          <button type="button" onClick={onOpenLocalAssets}>
-            Open Local assets
+      {compactRuntimeStatus ? (
+        <section
+          className="speech-model-status speech-model-status--compact"
+          aria-label="Local speech runtime status"
+          data-testid="speech-compact-runtime"
+        >
+          <span role="status">
+            {modelStatus.some((m) => m.state === 'preflight-ready')
+              ? 'Local Voices Ready'
+              : 'Local Voices · Setup required'}
+          </span>
+          <button
+            type="button"
+            className="speech-action-subtle-accent"
+            data-testid="speech-open-runtime-settings"
+            onClick={onOpenRuntimeSettings ?? onOpenLocalAssets}
+          >
+            Runtime setup
           </button>
-          {onOpenSavedSetup !== undefined && (
-            <button type="button" onClick={onOpenSavedSetup}>
-              Open saved custom setup
-            </button>
-          )}
-        </div>
-      </section>
+        </section>
+      ) : (
+        <>
+          <section className="speech-model-status" aria-label="Local speech model status">
+            <div className="speech-card-head">
+              <span className="speech-card-icon" aria-hidden="true">
+                <SpeakerOnIcon />
+              </span>
+              <h3>Local model status</h3>
+            </div>
+            <div className="speech-model-list">
+              {modelStatus.map((model) => (
+                <div
+                  className="speech-model-status-row"
+                  key={model.modelId}
+                  data-reason-code={model.reasonCode}
+                >
+                  <div className="speech-model-name-col">
+                    <span className="speech-model-name">{ENGINE_LABEL[model.modelId]}</span>
+                    {model.state === 'last-observed' && (
+                      <small className="speech-model-sub">
+                        Previously{' '}
+                        {model.lastObservedState === undefined
+                          ? 'unknown'
+                          : statusText(model.lastObservedState)}{' '}
+                        at {model.lastObservedAt ?? 'unknown time'}
+                      </small>
+                    )}
+                  </div>
+                  <span
+                    className={`speech-state speech-state-${model.state}`}
+                    title={model.reasonCode}
+                  >
+                    {statusText(model.state)}
+                  </span>
+                </div>
+              ))}
+            </div>
+            {modelStatus.some((model) => model.state === 'setup-required') && (
+              <p className="speech-setup-hint">
+                Install speech models from Local assets, then restart JOY Media to refresh their
+                status.
+              </p>
+            )}
+            {modelStatus.some((model) => model.state === 'unavailable') && (
+              <p className="speech-setup-hint">
+                The local Worker is unavailable. Start it to check speech engines.
+              </p>
+            )}
+            {modelStatus.some((model) => model.state === 'last-observed') && (
+              <p className="speech-setup-hint">
+                Saved capabilities are from the last Worker hello and are not current readiness.
+              </p>
+            )}
+            <p className="speech-setup-hint">
+              Model license terms are not checked automatically; review them before use.
+            </p>
+            <div className="speech-setup-actions">
+              <button
+                type="button"
+                className="speech-action-subtle-accent"
+                onClick={onOpenLocalAssets}
+              >
+                <FolderIcon />
+                <span>Open Local assets</span>
+              </button>
+              {onOpenSavedSetup !== undefined && (
+                <button type="button" onClick={onOpenSavedSetup}>
+                  Open saved custom setup
+                </button>
+              )}
+            </div>
+          </section>
 
-      <section className="speech-transcription-setup" aria-label="Speech-to-text setup">
-        <h3>Speech-to-text setup</h3>
-        {transcriberStatus?.state === 'preflight-ready' ? (
-          <p>Faster Whisper local preflight passed; inference has not been run.</p>
-        ) : transcriberStatus?.state === 'unavailable' ? (
-          <p>Local Worker unavailable. Start it to check Faster Whisper availability.</p>
-        ) : transcriberStatus?.state === 'last-observed' ? (
-          <p>
-            Last observed {transcriberStatus.lastObservedState} at{' '}
-            {transcriberStatus.lastObservedAt}; current Worker readiness is unconfirmed.
-          </p>
-        ) : (
-          <p>
-            Speech-to-text setup required. Find Faster Whisper in Local assets. You can also use an
-            optional saved custom setup. Install it and restart JOY Media before transcribing.
-          </p>
-        )}
-      </section>
+          <section className="speech-transcription-setup" aria-label="Speech-to-text setup">
+            <div className="speech-card-head">
+              <span className="speech-card-icon" aria-hidden="true">
+                {transcriberStatus?.state === 'preflight-ready' ? <CheckIcon /> : <InfoIcon />}
+              </span>
+              <h3>Speech-to-text setup</h3>
+            </div>
+            {transcriberStatus?.state === 'preflight-ready' ? (
+              <p>Faster Whisper local preflight passed; inference has not been run.</p>
+            ) : transcriberStatus?.state === 'unavailable' ? (
+              <p>Local Worker unavailable. Start it to check Faster Whisper availability.</p>
+            ) : transcriberStatus?.state === 'last-observed' ? (
+              <p>
+                Last observed {transcriberStatus.lastObservedState} at{' '}
+                {transcriberStatus.lastObservedAt}; current Worker readiness is unconfirmed.
+              </p>
+            ) : (
+              <p>
+                Speech-to-text setup required. Find Faster Whisper in Local assets. You can also use
+                an optional saved custom setup. Install it and restart JOY Media before
+                transcribing.
+              </p>
+            )}
+          </section>
+        </>
+      )}
 
       <form onSubmit={(event) => void generate(event)}>
         <div className="speech-field-row">
@@ -570,7 +654,9 @@ export function SpeechGenerationPanel({
                   ? 'The local Worker is unavailable. Start it to check this engine.'
                   : selectedEngineStatus?.state === 'last-observed'
                     ? `Last observed ${selectedEngineStatus.lastObservedState} at ${selectedEngineStatus.lastObservedAt}; current Worker readiness is unconfirmed.`
-                    : 'This engine needs local setup. Install it from Local assets and restart JOY Media.'}
+                    : compactRuntimeStatus
+                      ? 'Setup required in Settings -> Local Runtimes.'
+                      : 'This engine needs local setup. Install it from Local assets and restart JOY Media.'}
               </p>
             )}
 
@@ -599,6 +685,25 @@ export function SpeechGenerationPanel({
                 ))}
               </select>
             </div>
+            {selectedEngine !== 'kokoro-82m' &&
+              referenceAssetId !== '' &&
+              (() => {
+                const refAudition = onAuditionReference?.(referenceAssetId);
+                const refAsset = referenceAssets.find((item) => item.id === referenceAssetId);
+                if (!refAudition || !refAsset) return null;
+                return (
+                  <div className="speech-reference-audition" data-speech-reference-audition="">
+                    <AssetCardAudition
+                      source={refAudition.source}
+                      name={refAsset.label}
+                      assetId={refAsset.id}
+                      projectWitness={refAudition.projectWitness}
+                      streamVersion={refAudition.streamVersion}
+                      channelCount={refAudition.channelCount}
+                    />
+                  </div>
+                );
+              })()}
             {selectedEngine !== 'kokoro-82m' &&
               onImportLibraryReference !== undefined &&
               onLoadLibraryReferences !== undefined && (
@@ -683,70 +788,91 @@ export function SpeechGenerationPanel({
           </>
         )}
 
-        <label className="speech-text-label" htmlFor={textId}>
-          Text to speak
-        </label>
-        <textarea
-          id={textId}
-          name="text"
-          value={text}
-          dir={language === 'fa-IR' ? 'rtl' : 'auto'}
-          lang={language}
-          rows={5}
-          disabled={busy}
-          onCompositionStart={() => {
-            composing.current = true;
-          }}
-          onCompositionEnd={(event) => {
-            composing.current = false;
-            updateText(event.currentTarget.value);
-          }}
-          onChange={(event) => updateText(event.currentTarget.value)}
-        />
+        <div className="speech-text-block">
+          <label className="speech-text-label" htmlFor={textId}>
+            Text to speak
+          </label>
+          <textarea
+            id={textId}
+            name="text"
+            value={text}
+            placeholder="Type or paste the narration text to generate…"
+            dir={language === 'fa-IR' ? 'rtl' : 'auto'}
+            lang={language}
+            rows={5}
+            disabled={busy}
+            onCompositionStart={() => {
+              composing.current = true;
+            }}
+            onCompositionEnd={(event) => {
+              composing.current = false;
+              updateText(event.currentTarget.value);
+            }}
+            onChange={(event) => updateText(event.currentTarget.value)}
+          />
+        </div>
 
-        <fieldset className="speech-consent-group" disabled={busy}>
-          <legend>Purpose and consent</legend>
-          <label>
+        <div className="speech-consent-group" role="group" aria-labelledby={consentHeadingId}>
+          <div className="speech-card-head">
+            <span className="speech-card-icon" aria-hidden="true">
+              <ShieldIcon />
+            </span>
+            <span id={consentHeadingId} className="speech-consent-title">
+              Purpose and consent
+            </span>
+          </div>
+          <label className="speech-consent-checkbox">
             <input
               type="checkbox"
               checked={consent}
+              disabled={busy}
               onChange={(event) => setConsent(event.currentTarget.checked)}
             />
-            {route === 'configured-provider'
-              ? 'I authorize sending this text to the selected provider for speech generation. No reference audio is sent.'
-              : `I have permission to use this reference voice and consent to generating this text${purpose === 'personal-noncommercial' ? ' for personal, non-commercial use only.' : '.'}`}
+            <span>
+              {route === 'configured-provider'
+                ? 'I authorize sending this text to the selected provider for speech generation. No reference audio is sent.'
+                : `I have permission to use this reference voice and consent to generating this text${purpose === 'personal-noncommercial' ? ' for personal, non-commercial use only.' : '.'}`}
+            </span>
           </label>
-        </fieldset>
+        </div>
 
         {error !== undefined && (
           <p className="speech-error" role="alert">
-            {error}
+            <WarningIcon />
+            <span>{error}</span>
           </p>
         )}
-        <p id={statusId} className="speech-live-status" role="status" aria-live="polite">
-          {status}
-        </p>
         {pending && route === 'local' && (
           <div className="speech-progress" aria-label="Speech generation progress">
             <progress max={100} value={safeProgress} />
             <span>{Math.round(safeProgress)}%</span>
           </div>
         )}
-        <div className="speech-action-row">
-          {pending ? (
-            <button type="button" onClick={cancel} aria-label="Cancel generation">
-              Cancel generation
-            </button>
-          ) : (
-            <button type="submit" disabled={!canGenerate}>
-              Generate
-            </button>
-          )}
-          {captionTiming !== undefined && onAddCaptions !== undefined && (
-            <button type="button" onClick={() => onAddCaptions(captionTiming)}>
-              Add captions
-            </button>
-          )}
+        <div className="speech-footer-row">
+          <p id={statusId} className="speech-live-status" role="status" aria-live="polite">
+            {status}
+          </p>
+          <div className="speech-action-row">
+            {pending ? (
+              <button type="button" onClick={cancel} aria-label="Cancel generation">
+                Cancel generation
+              </button>
+            ) : (
+              <button type="submit" className="speech-generate-btn" disabled={!canGenerate}>
+                <MicIcon />
+                <span>Generate</span>
+              </button>
+            )}
+            {captionTiming !== undefined && onAddCaptions !== undefined && (
+              <button
+                type="button"
+                className="speech-action-subtle-accent"
+                onClick={() => onAddCaptions(captionTiming)}
+              >
+                Add captions
+              </button>
+            )}
+          </div>
         </div>
       </form>
     </section>

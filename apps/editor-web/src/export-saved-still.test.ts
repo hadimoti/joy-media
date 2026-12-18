@@ -5,7 +5,14 @@ const mocks = vi.hoisted(() => ({ create: vi.fn() }));
 vi.mock('./media-observation/isolated-composition-capture.js', () => ({
   createIsolatedCompositionCapture: mocks.create,
 }));
-import { exportSavedStillPng } from './export-saved-still.js';
+import { exportSavedStillPng, exportSavedStillPngWithOutcome } from './export-saved-still.js';
+import {
+  approveExportDraft,
+  createExportDraft,
+  formatDeterministicExportFilename,
+  updateExportDraft,
+  verifyDecodedStillPngArtifact,
+} from './export-draft.js';
 
 describe('saved still export handoff', () => {
   const signal = new AbortController().signal;
@@ -88,5 +95,106 @@ describe('saved still export handoff', () => {
     await expect(run()).rejects.toThrow('PNG encoding failed');
     expect(download).not.toHaveBeenCalled();
     expect(release).toHaveBeenCalledOnce();
+  });
+
+  it('preserves deterministic naming, picker cancellation, failure retryability, and PNG IHDR verification (7B.1-04)', async () => {
+    const stage = {
+      projectId: 'proj-still',
+      projectTitle: 'Launch Film',
+      rootCompositionId: 'root',
+      projectRevision: 'rev-9',
+      historyCursorSequence: 4,
+      canvas: { width: 1920, height: 1080 },
+      sequenceFrameRate: { num: 30, den: 1 },
+      sequenceDurationUs: 10_000_000,
+      playheadTimeUs: 2_500_000,
+    };
+    const draft = updateExportDraft(createExportDraft(stage), { targetKind: 'still-png' });
+    const approved = approveExportDraft(draft, stage, {
+      codecVerifierAvailable: { hevc: false, vp9: false },
+    });
+    expect(approved.ok).toBe(true);
+    if (!approved.ok) return;
+
+    expect(formatDeterministicExportFilename(approved.approval)).toBe('Launch Film.png');
+    expect(
+      formatDeterministicExportFilename(
+        { filenameStem: 'launch-film', targetKind: 'mp4' },
+        { batchIndex: 1, batchTotal: 3 },
+      ),
+    ).toBe('launch-film-part-02.mp4');
+
+    // Picker cancellation produces truthful terminal state and writes zero files.
+    const cancelled = await exportSavedStillPngWithOutcome({
+      approval: approved.approval,
+      visualProject: { visualObjects: {} } as IsolatedCompositionCaptureInput['visualProject'],
+      timelineProject: {} as IsolatedCompositionCaptureInput['timelineProject'],
+      loadProjectAssetBlob: async () => undefined,
+      signal,
+      assertCurrent,
+      pickOutputFilename: async () => null,
+      download,
+    });
+    expect(cancelled).toMatchObject({
+      status: 'picker-cancelled',
+      wroteOutput: false,
+      duplicateArtifact: false,
+      originalsUntouched: true,
+      preservesDraft: true,
+    });
+    expect(download).not.toHaveBeenCalled();
+
+    // Worker/capture failure returns truthful retryable worker-failed outcome without writing.
+    paintFrame.mockRejectedValueOnce(new Error('GPU readback failed'));
+    const failed = await exportSavedStillPngWithOutcome({
+      approval: approved.approval,
+      visualProject: { visualObjects: {} } as IsolatedCompositionCaptureInput['visualProject'],
+      timelineProject: {} as IsolatedCompositionCaptureInput['timelineProject'],
+      loadProjectAssetBlob: async () => undefined,
+      signal,
+      assertCurrent,
+      download,
+    });
+    expect(failed).toMatchObject({
+      status: 'worker-failed',
+      wroteOutput: false,
+      retryable: true,
+      originalsUntouched: true,
+    });
+    expect(download).not.toHaveBeenCalled();
+
+    // Retry succeeds cleanly with single write and verified PNG IHDR header matching authored 1920x1080.
+    const validPngBytes = new Uint8Array(24);
+    validPngBytes.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0);
+    const hdrView = new DataView(validPngBytes.buffer);
+    hdrView.setUint32(16, 1920, false);
+    hdrView.setUint32(20, 1080, false);
+    const validPngBlob = new Blob([validPngBytes], { type: 'image/png' });
+    paintFrame.mockResolvedValueOnce({
+      toBlob: (cb: (blob: Blob | null) => void) => cb(validPngBlob),
+    });
+    const completed = await exportSavedStillPngWithOutcome({
+      approval: approved.approval,
+      visualProject: { visualObjects: {} } as IsolatedCompositionCaptureInput['visualProject'],
+      timelineProject: {} as IsolatedCompositionCaptureInput['timelineProject'],
+      loadProjectAssetBlob: async () => undefined,
+      signal,
+      assertCurrent,
+      download,
+    });
+    expect(completed).toMatchObject({
+      status: 'completed',
+      wroteOutput: true,
+      filename: 'Launch Film.png',
+      fingerprint: approved.approval.fingerprint,
+      originalsUntouched: true,
+    });
+    expect(download).toHaveBeenCalledTimes(1);
+    expect(
+      await verifyDecodedStillPngArtifact(validPngBlob, { width: 1920, height: 1080 }),
+    ).toEqual({ ok: true, width: 1920, height: 1080, bytes: 24 });
+    expect(
+      await verifyDecodedStillPngArtifact(validPngBlob, { width: 1280, height: 720 }),
+    ).toMatchObject({ ok: false });
   });
 });

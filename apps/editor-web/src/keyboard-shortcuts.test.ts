@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { SHORTCUT_REFERENCE } from './shortcut-reference.js';
 import {
   canUseEditorSpaceTarget,
+  editorPointerSpaceButton,
   interactiveTargetOwnsAction,
   isEditableTarget,
   isInteractiveTarget,
@@ -172,6 +173,32 @@ describe('canUseEditorSpaceTarget', () => {
     dialog.append(dialogBody);
     expect(canUseEditorSpaceTarget(dialogBody)).toBe(false);
     expect(canUseEditorSpaceTarget(null)).toBe(false);
+  });
+
+  it('hands off Space only from the same pointer-activated ordinary button', () => {
+    const button = document.createElement('button');
+    const icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    button.append(icon);
+    expect(editorPointerSpaceButton(icon)).toBe(button);
+    expect(canUseEditorSpaceTarget(button, button)).toBe(true);
+    expect(canUseEditorSpaceTarget(button)).toBe(false);
+    expect(canUseEditorSpaceTarget(document.createElement('button'), button)).toBe(false);
+    button.setAttribute('aria-haspopup', 'menu');
+    button.setAttribute('aria-expanded', 'true');
+    expect(canUseEditorSpaceTarget(button, button)).toBe(false);
+    button.setAttribute('aria-expanded', 'false');
+    expect(canUseEditorSpaceTarget(button, button)).toBe(true);
+
+    const popup = document.createElement('div');
+    for (const role of ['menu', 'menubar', 'dialog', 'listbox']) {
+      popup.setAttribute('role', role);
+      const item = document.createElement('button');
+      popup.append(item);
+      expect(editorPointerSpaceButton(item)).toBeUndefined();
+      expect(canUseEditorSpaceTarget(item, item)).toBe(false);
+    }
+    button.setAttribute('aria-keyshortcuts', 'Enter Space');
+    expect(canUseEditorSpaceTarget(button, button)).toBe(false);
   });
 
   it('lets the focused playhead ruler (a slider) play and pause, but nothing nested inside it', () => {

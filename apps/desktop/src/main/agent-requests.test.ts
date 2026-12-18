@@ -63,6 +63,34 @@ describe('AgentRequestRegistry', () => {
     expect(calls.cancel('b')).toBe(false);
   });
 
+  it('bounds local settlement records and clears them with the retiring page', () => {
+    const calls = new AgentRequestRegistry();
+    const scope = { page: {}, attempt: 'old-attempt' };
+    for (let index = 0; index < 257; index += 1) {
+      const requestId = `attempt-${index}`;
+      calls.finish(requestId, calls.begin(requestId, scope)!);
+    }
+    expect(calls.cancelAcknowledged('attempt-0', scope)).toEqual({
+      version: 1,
+      match: 'unknown',
+      abortDispatched: false,
+    });
+    expect(calls.cancelAcknowledged('attempt-256', scope)).toEqual({
+      version: 1,
+      match: 'settled',
+      abortDispatched: false,
+    });
+    const newer = { ...scope, attempt: 'new-attempt' };
+    const controller = calls.begin('attempt-256', newer)!;
+    expect(calls.cancelAcknowledged('attempt-256', scope).match).toBe('unknown');
+    expect(controller.signal.aborted).toBe(false);
+    calls.cancelAll();
+    expect(controller.signal.aborted).toBe(true);
+    calls.finish('attempt-256', controller);
+    expect(calls.cancelAcknowledged('attempt-256', newer).match).toBe('unknown');
+    expect(calls.cancelAcknowledged('attempt-255', scope).match).toBe('unknown');
+  });
+
   it.each(['did-start-loading', 'render-process-gone'])(
     'ends every call in progress when the page emits %s',
     (pageEvent) => {
@@ -90,6 +118,39 @@ describe('AgentRequestRegistry', () => {
     browserWindow.emit('closed');
 
     expect(call.signal.aborted).toBe(true);
+  });
+
+  it('fences attempts with monotonic generations and retires active attempts on cancel, reload, or account switch (6A-06)', () => {
+    const calls = new AgentRequestRegistry();
+    const page = {};
+    const first = calls.beginAttempt('req-gen-1', { page, profileId: 'prof-a' })!;
+    expect(first.generation).toBe(1);
+    expect(first.isCurrent()).toBe(true);
+
+    // Account switch immediately retires attempts bound to prof-a without touching prof-b.
+    const other = calls.beginAttempt('req-gen-other', { page, profileId: 'prof-b' })!;
+    expect(other.generation).toBe(2);
+    expect(calls.retireAccount('prof-a')).toBe(1);
+    expect(first.isCurrent()).toBe(false);
+    expect(first.controller.signal.aborted).toBe(true);
+    expect(other.isCurrent()).toBe(true);
+
+    // A fresh attempt reusing req-gen-1 after finish receives a strictly higher generation;
+    // the retired first attempt's callbacks/finish cannot affect the new attempt.
+    calls.finish('req-gen-1', first.controller);
+    const second = calls.beginAttempt('req-gen-1', { page, profileId: 'prof-a' })!;
+    expect(second.generation).toBe(3);
+    expect(first.isCurrent()).toBe(false);
+    expect(second.isCurrent()).toBe(true);
+
+    first.retire('superseded');
+    calls.finish('req-gen-1', first.controller);
+    expect(second.isCurrent()).toBe(true);
+
+    // Reload retires all active attempts.
+    calls.cancelAll();
+    expect(second.isCurrent()).toBe(false);
+    expect(other.isCurrent()).toBe(false);
   });
 });
 
@@ -483,7 +544,7 @@ describe('KIT-02-T2 Desktop MCP/IPC skill session coordinator & bilingual smoke 
       const init = await client.initialize({ name: 'joy-desktop-smoke', version: '1.1.4' });
       expect(init).toMatchObject({
         protocolVersion: '2025-03-26',
-        serverInfo: { name: 'joy-media', version: '1.1.5' },
+        serverInfo: { name: 'joy-media', version: '1.2.0' },
       });
       const tools = await client.listTools();
       expect(tools.map((t) => t.name)).toContain('joy_edit');

@@ -3,6 +3,13 @@ import { closeSync, existsSync, fstatSync, lstatSync, openSync, renameSync, rmSy
 import { basename, dirname, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { exportFrameRate, validateH264ExportDimensions } from '@joy-media/job-protocol';
+import {
+  encoderWait,
+  isEncoderStallError,
+  parseFfmpegProgressFrame,
+  RepeatedEncoderStall,
+} from './vendor/openfilm/encoder-wait.js';
+import { nvencBusy, resolveNvencFallbackChain } from './vendor/openfilm/prores-encoders.js';
 
 /** CRF 16 with slow is near-transparent for 1080p delivery; yuv420p keeps broad H.264 compatibility. */
 export const EXPORT_FINAL_ENCODE = Object.freeze({
@@ -12,13 +19,27 @@ export const EXPORT_FINAL_ENCODE = Object.freeze({
 });
 
 export type DeliveryVideoCodec = 'h264' | 'hevc' | 'vp9';
+export type H264EncoderBackend = 'software' | 'nvenc' | 'qsv' | 'amf';
 // Conservative VP9 constant-quality setting; this is not equivalent to x264 CRF.
 const VP9_CONSTANT_QUALITY_CRF = 16;
+
+function h264EncoderFfmpegName(backend: H264EncoderBackend): string {
+  switch (backend) {
+    case 'nvenc':
+      return 'h264_nvenc';
+    case 'qsv':
+      return 'h264_qsv';
+    case 'amf':
+      return 'h264_amf';
+    default:
+      return 'libx264';
+  }
+}
 
 function finalEncodeArgs(
   videoBitrate?: number,
   videoCodec: DeliveryVideoCodec = 'h264',
-  h264Encoder: 'software' | 'nvenc' = 'software',
+  h264Encoder: H264EncoderBackend = 'software',
 ): string[] {
   const bitrateIsValid =
     typeof videoBitrate === 'number' &&
@@ -34,6 +55,36 @@ function finalEncodeArgs(
       '-rc',
       'vbr',
       ...(bitrateIsValid ? ['-b:v', String(videoBitrate)] : ['-b:v', '0', '-cq', '16']),
+      '-pix_fmt',
+      'yuv420p',
+      '-c:a',
+      'aac',
+      '-b:a',
+      EXPORT_FINAL_ENCODE.audioBitrate,
+    ];
+  if (videoCodec === 'h264' && h264Encoder === 'qsv')
+    return [
+      '-c:v',
+      'h264_qsv',
+      '-preset',
+      'medium',
+      ...(bitrateIsValid ? ['-b:v', String(videoBitrate)] : ['-global_quality', '18']),
+      '-pix_fmt',
+      'yuv420p',
+      '-c:a',
+      'aac',
+      '-b:a',
+      EXPORT_FINAL_ENCODE.audioBitrate,
+    ];
+  if (videoCodec === 'h264' && h264Encoder === 'amf')
+    return [
+      '-c:v',
+      'h264_amf',
+      '-quality',
+      'quality',
+      '-rc',
+      'qvbr',
+      ...(bitrateIsValid ? ['-b:v', String(videoBitrate)] : ['-qvbr_quality_level', '18']),
       '-pix_fmt',
       'yuv420p',
       '-c:a',
@@ -84,7 +135,7 @@ export function browserRemuxArgs(
   audioNormalization?: 'ebu-r128',
   audioSampleRate = 48_000,
   videoCodec: DeliveryVideoCodec = 'h264',
-  h264Encoder: 'software' | 'nvenc' = 'software',
+  h264Encoder: H264EncoderBackend = 'software',
   frameRateRational?: { readonly num: number; readonly den: number },
 ): readonly string[] {
   const rate =
@@ -565,16 +616,112 @@ export function remuxBrowserMp4(
 }
 
 /** Async Worker path: keep the event loop available for lease heartbeats while FFmpeg runs. */
+function isNonRetryableEncodeStderr(stderr: string): boolean {
+  return /no space left on device|permission denied|input\/output error|error writing|invalid data found/iu.test(
+    stderr,
+  );
+}
+
 function isNvencStartupFailure(stderr: string): boolean {
-  if (
-    /no space left on device|permission denied|input\/output error|error writing|invalid data found/iu.test(
-      stderr,
-    )
-  )
-    return false;
+  if (isNonRetryableEncodeStderr(stderr)) return false;
   return /(?:^|\n)(?:(?:\[[^\]\r\n]+ @ [^\]\r\n]+\]\s*)?Unknown encoder ['"]h264_nvenc['"]\s*$|\[h264_nvenc @ [^\]]+\] (?:Cannot load (?:nvcuda|libcuda|nvEncodeAPI|libnvidia-encode)[^\r\n]*|No (?:NVENC capable|capable) devices found[^\r\n]*|Driver does not support the required nvenc API version[^\r\n]*|Cannot init CUDA[^\r\n]*|dl_fn->cuda_dl->cuInit\(0\) failed -> CUDA_ERROR_NO_DEVICE[^\r\n]*))/imu.test(
     stderr,
   );
+}
+
+function isHardwareFallbackFailure(
+  backend: H264EncoderBackend,
+  stderr: string,
+  stalled: boolean,
+): boolean {
+  if (backend === 'software') return false;
+  if (isNonRetryableEncodeStderr(stderr)) return false;
+  if (stalled) return true;
+  const encoderName = h264EncoderFfmpegName(backend);
+  if (nvencBusy(encoderName, stderr)) return true;
+  if (backend === 'nvenc') return isNvencStartupFailure(stderr);
+  return /(?:Unknown encoder|Error creating a MFX session|CreateComponent|Cannot init|No capable devices|hw_device)/iu.test(
+    stderr,
+  );
+}
+
+export interface HardwareEncoderFallbackRecord {
+  readonly from: string;
+  readonly to: string;
+  readonly reason: 'nvenc-busy' | 'encoder-stalled' | 'hardware-startup';
+  readonly detail: string;
+}
+
+/**
+ * Run an async encoding attempt across a deterministic hardware encoder fallback chain
+ * (`h264_nvenc` -> `h264_qsv` -> `h264_amf` -> `libx264`), guarding each attempt with OpenFilm's
+ * progress-tied `encoderWait` watchdog and recording every fallback transition for job receipts.
+ */
+export async function runWithHardwareEncoderFallback<T>(
+  run: (encoder: string, alive: { at: number }, signal?: AbortSignal) => Promise<T>,
+  options: {
+    readonly codec?: 'h264' | 'hevc' | undefined;
+    readonly platform?: NodeJS.Platform | undefined;
+    readonly candidates?: readonly string[] | undefined;
+    readonly availableEncoders?: ReadonlySet<string> | undefined;
+    readonly stallMs?: number | undefined;
+    readonly signal?: AbortSignal | undefined;
+    readonly onFallback?: ((record: HardwareEncoderFallbackRecord) => void) | undefined;
+  } = {},
+): Promise<{
+  readonly result: T;
+  readonly encoderUsed: string;
+  readonly fallbacks: readonly HardwareEncoderFallbackRecord[];
+}> {
+  const chain =
+    options.candidates && options.candidates.length > 0
+      ? options.candidates
+      : resolveNvencFallbackChain(
+          options.codec ?? 'h264',
+          options.platform ?? process.platform,
+          options.availableEncoders,
+        );
+  const fallbacks: HardwareEncoderFallbackRecord[] = [];
+  for (let i = 0; i < chain.length; i++) {
+    const encoder = chain[i]!;
+    if (options.signal?.aborted) throw new Error('cancelled');
+    const alive = { at: Date.now() };
+    try {
+      const result = await encoderWait(run(encoder, alive, options.signal), {
+        signal: options.signal,
+        stallMs: options.stallMs ?? 45_000,
+        alive,
+      });
+      return { result, encoderUsed: encoder, fallbacks };
+    } catch (error) {
+      if (options.signal?.aborted || i === chain.length - 1) throw error;
+      const msg = error instanceof Error ? error.message : String(error ?? '');
+      if (isNonRetryableEncodeStderr(msg)) throw error;
+      let reason: HardwareEncoderFallbackRecord['reason'] | undefined;
+      if (isEncoderStallError(error) || error instanceof RepeatedEncoderStall) {
+        reason = 'encoder-stalled';
+      } else if (nvencBusy(encoder, error)) {
+        reason = 'nvenc-busy';
+      } else if (
+        /(?:Unknown encoder|Cannot load (?:nvcuda|libcuda|nvEncodeAPI|libnvidia-encode)|No (?:NVENC capable|capable) devices|Error creating a MFX session|CreateComponent|Cannot init CUDA|CUDA_ERROR_NO_DEVICE)/iu.test(
+          msg,
+        )
+      ) {
+        reason = 'hardware-startup';
+      }
+      if (reason === undefined) throw error;
+      const next = chain[i + 1]!;
+      const record: HardwareEncoderFallbackRecord = {
+        from: encoder,
+        to: next,
+        reason,
+        detail: msg,
+      };
+      fallbacks.push(record);
+      options.onFallback?.(record);
+    }
+  }
+  throw new Error('No encoder candidates available.');
 }
 
 export async function remuxBrowserMp4Async(
@@ -591,7 +738,10 @@ export async function remuxBrowserMp4Async(
     readonly audioNormalization?: 'ebu-r128';
     readonly audioSampleRate?: number;
     readonly videoCodec?: DeliveryVideoCodec;
-    readonly h264Encoder?: 'software' | 'nvenc';
+    readonly h264Encoder?: H264EncoderBackend;
+    readonly hardwareFallbackEncoders?: readonly ('qsv' | 'amf')[];
+    readonly encoderStallTimeoutMs?: number;
+    readonly onEncoderFallback?: (record: HardwareEncoderFallbackRecord) => void;
     readonly frameRateRational?: { readonly num: number; readonly den: number };
   } = {},
 ): Promise<ExportProbe> {
@@ -606,9 +756,20 @@ export async function remuxBrowserMp4Async(
     dirname(outputPath),
     `.${basename(outputPath)}.${randomUUID()}.partial.mp4`,
   );
-  const useNvenc =
-    options.h264Encoder === 'nvenc' &&
-    (options.videoCodec === undefined || options.videoCodec === 'h264');
+  const initialBackend: H264EncoderBackend =
+    options.h264Encoder !== undefined &&
+    options.h264Encoder !== 'software' &&
+    (options.videoCodec === undefined || options.videoCodec === 'h264')
+      ? options.h264Encoder
+      : 'software';
+  const useHardware = initialBackend !== 'software';
+  const backendChain: H264EncoderBackend[] = useHardware
+    ? [
+        initialBackend,
+        ...(options.hardwareFallbackEncoders ?? []).filter((b) => b !== initialBackend),
+        'software',
+      ]
+    : ['software'];
   let ownedFile: { dev: number; ino: number } | undefined;
   const reserveTemporary = () => {
     const descriptor = openSync(temporaryPath, 'wx');
@@ -648,8 +809,8 @@ export async function remuxBrowserMp4Async(
   try {
     if (options.signal?.aborted || options.cancelled?.()) throw new Error('canceled');
     const tagged = probeBrowserVideoColor(inputPath);
-    if (useNvenc) reserveTemporary();
-    const runAttempt = async (encoder: 'software' | 'nvenc') => {
+    if (useHardware) reserveTemporary();
+    const runAttempt = async (encoder: H264EncoderBackend) => {
       if (options.signal?.aborted || options.cancelled?.()) throw new Error('canceled');
       const args = browserRemuxArgs(
         inputPath,
@@ -670,8 +831,15 @@ export async function remuxBrowserMp4Async(
         { shell: false, stdio: ['ignore', 'ignore', 'pipe'] },
       );
       let stderr = '';
+      const alive = { at: Date.now() };
+      let lastFrame = -1;
       child.stderr?.setEncoding('utf8');
       child.stderr?.on('data', (chunk: string) => {
+        const frame = parseFfmpegProgressFrame(chunk);
+        if (frame !== undefined && frame > lastFrame) {
+          lastFrame = frame;
+          alive.at = Date.now();
+        }
         stderr += chunk;
       });
       const closed = new Promise<{ readonly code: number | null; readonly error?: Error }>(
@@ -689,22 +857,49 @@ export async function remuxBrowserMp4Async(
       const cancellationTimer = setInterval(() => {
         if (options.cancelled?.()) terminate();
       }, 20);
+      const stallMs =
+        options.encoderStallTimeoutMs ?? (encoder !== 'software' ? 45_000 : undefined);
       try {
-        const outcome = await closed;
+        let outcome: { readonly code: number | null; readonly error?: Error };
+        if (stallMs !== undefined) {
+          try {
+            outcome = await encoderWait(closed, { stallMs, alive });
+          } catch (waitError) {
+            if (isEncoderStallError(waitError)) {
+              child.kill();
+              await closed;
+              if (abort || options.signal?.aborted || options.cancelled?.()) {
+                throw new Error('canceled');
+              }
+              return {
+                code: null as number | null,
+                stderr: stderr || waitError.message,
+                stalled: true,
+              };
+            }
+            throw waitError;
+          }
+        } else {
+          outcome = await closed;
+        }
         if (abort || options.signal?.aborted || options.cancelled?.()) throw new Error('canceled');
         // A child that never started has no useful encoder failure evidence.
         if (outcome.error !== undefined)
           throw new Error(`ffmpeg remux failed: ${outcome.error.message}`, {
             cause: outcome.error,
           });
-        return { code: outcome.code, stderr };
+        return { code: outcome.code, stderr, stalled: false };
       } finally {
         clearInterval(cancellationTimer);
         options.signal?.removeEventListener('abort', terminate);
       }
     };
-    let attempt = await runAttempt(useNvenc ? 'nvenc' : 'software');
-    if (attempt.code !== 0 && useNvenc && isNvencStartupFailure(attempt.stderr)) {
+    let attempt = await runAttempt(backendChain[0]!);
+    for (let idx = 0; idx < backendChain.length - 1; idx++) {
+      const currentBackend = backendChain[idx]!;
+      const nextBackend = backendChain[idx + 1]!;
+      if (attempt.code === 0 && !attempt.stalled) break;
+      if (!isHardwareFallbackFailure(currentBackend, attempt.stderr, attempt.stalled)) break;
       if (options.signal?.aborted || options.cancelled?.()) throw new Error('canceled');
       try {
         removeOwnedTemporary();
@@ -714,11 +909,25 @@ export async function remuxBrowserMp4Async(
         throw failure;
       }
       if (options.signal?.aborted || options.cancelled?.()) throw new Error('canceled');
+      const encoderName = h264EncoderFfmpegName(currentBackend);
+      options.onEncoderFallback?.({
+        from: encoderName,
+        to: h264EncoderFfmpegName(nextBackend),
+        reason: attempt.stalled
+          ? 'encoder-stalled'
+          : nvencBusy(encoderName, attempt.stderr)
+            ? 'nvenc-busy'
+            : 'hardware-startup',
+        detail: attempt.stderr,
+      });
       reserveTemporary();
-      attempt = await runAttempt('software');
+      attempt = await runAttempt(nextBackend);
+    }
+    if (attempt.stalled) {
+      throw new RepeatedEncoderStall(`ffmpeg remux stalled: ${attempt.stderr}`);
     }
     if (attempt.code !== 0) throw new Error(`ffmpeg remux failed: ${attempt.stderr}`);
-    if (useNvenc) {
+    if (useHardware) {
       const stat = lstatSync(temporaryPath);
       if (
         ownedFile === undefined ||
@@ -733,7 +942,7 @@ export async function remuxBrowserMp4Async(
     renameSync(temporaryPath, outputPath);
     return probe;
   } catch (error) {
-    if (useNvenc) {
+    if (useHardware) {
       try {
         removeOwnedTemporary();
       } catch (cleanup) {
@@ -797,3 +1006,93 @@ export {
   xmemlRateToRational,
 } from './xmeml.js';
 export type { XmemlExportResult, XmemlImportResult } from './xmeml.js';
+export {
+  decodeFailure,
+  encoderWait,
+  FootageDecodeError,
+  graphFailure,
+  isEncoderStallError,
+  parseFfmpegProgressFrame,
+  RepeatedEncoderStall,
+} from './vendor/openfilm/encoder-wait.js';
+export type {
+  EncoderAliveState,
+  EncoderStallError,
+  EncoderWaitOptions,
+} from './vendor/openfilm/encoder-wait.js';
+export {
+  acquireNvencSlot,
+  alphaCompositeFilter,
+  FRAMES_709,
+  HARDWARE_ENCODERS,
+  NVENC_LIMIT,
+  nvencBusy,
+  nvencDevice,
+  prores709,
+  proresOptions,
+  resolveNvencFallbackChain,
+  TRANSIENT_NVENC_ENCODE,
+  withNvencSlot,
+} from './vendor/openfilm/prores-encoders.js';
+export type {
+  ChipCodec,
+  ProresEncoderArgs,
+  ProresOptionsInput,
+} from './vendor/openfilm/prores-encoders.js';
+export {
+  allocateLanes,
+  containMotion,
+  exportNameKey,
+  exportStem,
+  frameSpan,
+  NLE_FPS,
+  nleFps,
+  nleRate,
+  pageMotion,
+  pictureRect,
+  toFrame,
+} from './vendor/openfilm/nle-bake-plan.js';
+export type {
+  BasicMotion,
+  FilmBox,
+  MotionPlanResult,
+  NleRate,
+  NleStage,
+} from './vendor/openfilm/nle-bake-plan.js';
+export {
+  assertProresAlphaDiskHeadroom,
+  buildProRes4444EncodeArgs,
+  encodeProRes4444AlphaFromPngStream,
+  encodeProRes4444AlphaFromRgbaFrames,
+  PRORES_CLEANUP_UNCONFIRMED,
+  PRORES_DISK_RESERVE_BYTES,
+  PRORES_FILE_LIMIT_BYTES,
+  PRORES_MAX_HEIGHT,
+  PRORES_MAX_PIXELS,
+  PRORES_MAX_WIDTH,
+  validateProRes4444Plan,
+  verifyProRes4444Alpha,
+} from './prores-alpha.js';
+export type {
+  ProRes4444AlphaBakeRequest,
+  ProRes4444Artifact,
+  ProRes4444EncodeOptions,
+  ProRes4444Plan,
+  ProRes4444Verification,
+} from './prores-alpha.js';
+export {
+  applyBakedOverlayAssetsToDocument,
+  bakeDynamicOverlays,
+  planDynamicOverlayBakes,
+} from './nle-dynamic-baker.js';
+export type {
+  BakedOverlayAssetRef,
+  DisabledSourcePlateClip,
+  DisabledSourcePlateTrackPlan,
+  DynamicClipBakeDescriptor,
+  DynamicClipFrameRenderer,
+  DynamicOverlayBakePlan,
+  DynamicOverlayBakeResult,
+  NleInterchangeBakeOptions,
+  PlannedDynamicBakeJob,
+} from './nle-dynamic-baker.js';

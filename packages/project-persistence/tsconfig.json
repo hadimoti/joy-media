@@ -4,6 +4,7 @@
   "include": ["src"],
   "references": [
     { "path": "../plugin-sdk" },
+    { "path": "../joy-agent-engine" },
     { "path": "../project-schema" },
     { "path": "../commands" },
     { "path": "../test-fixtures" }

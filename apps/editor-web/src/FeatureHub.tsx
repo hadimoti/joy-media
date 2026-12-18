@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { SlidingTabFrame } from './SlidingTabFrame.js';
 import {
   AudioIcon,
   AutoCaptionIcon,
@@ -11,9 +12,16 @@ import {
   TextTabIcon,
   TransitionUiIcon,
   VideoIcon,
+  VoiceIcon,
   WorkflowPathIcon,
 } from './icons.js';
-import { FEATURE_HUBS, type FeatureHubId, type FeatureToolId } from './feature-architecture.js';
+import {
+  CANONICAL_CREATE_TOOLS,
+  CANONICAL_ENHANCE_TOOLS,
+  FEATURE_HUBS,
+  type FeatureHubId,
+  type FeatureToolId,
+} from './feature-architecture.js';
 import { useAgentPanelPresence, useAgentSectionPresence } from './agent-presence.js';
 
 function FeatureGlyph({ id }: { readonly id: FeatureToolId }) {
@@ -28,6 +36,8 @@ function FeatureGlyph({ id }: { readonly id: FeatureToolId }) {
       return <AudioIcon />;
     case 'templates':
       return <LibraryIcon />;
+    case 'voices':
+      return <VoiceIcon />;
     case 'motion':
       return <WorkflowPathIcon />;
     case 'transitions':
@@ -37,6 +47,7 @@ function FeatureGlyph({ id }: { readonly id: FeatureToolId }) {
     case 'filters':
       return <FilterIcon />;
     case 'color':
+    case 'looks':
       return <ColorWheelIcon />;
     case 'adjust':
       return <SlidersIcon />;
@@ -53,7 +64,12 @@ function FeatureToolPresence({
   readonly toolId: FeatureToolId;
 }) {
   const panelId = hub === 'create' ? 'media' : 'effects';
-  const presence = useAgentSectionPresence(panelId, toolId);
+  const direct = useAgentSectionPresence(panelId, toolId);
+  const legacyCaptions = useAgentSectionPresence('media', 'captions');
+  const presence =
+    hub === 'create' && toolId === 'voices' && !direct.active && legacyCaptions.active
+      ? legacyCaptions
+      : direct;
   if (!presence.active) return null;
   return (
     <span
@@ -71,14 +87,24 @@ export function FeatureHub({
   hub,
   activeTool,
   onToolChange,
+  canonicalCreate = false,
+  canonicalEnhance = false,
   children,
 }: {
   readonly hub: FeatureHubId;
   readonly activeTool: FeatureToolId;
   readonly onToolChange: (id: FeatureToolId) => void;
+  readonly canonicalCreate?: boolean;
+  readonly canonicalEnhance?: boolean;
   readonly children: ReactNode;
 }) {
-  const definition = FEATURE_HUBS[hub];
+  const baseDefinition = FEATURE_HUBS[hub];
+  const definition =
+    hub === 'create' && canonicalCreate
+      ? { ...baseDefinition, tools: CANONICAL_CREATE_TOOLS }
+      : hub === 'enhance' && canonicalEnhance
+        ? { ...baseDefinition, tools: CANONICAL_ENHANCE_TOOLS }
+        : baseDefinition;
   const contentId = `feature-hub-${hub}-content`;
   const hasActiveTool = definition.tools.some((tool) => tool.id === activeTool);
   const panelPresence = useAgentPanelPresence(hub === 'create' ? 'media' : 'effects');
@@ -102,7 +128,8 @@ export function FeatureHub({
       if (availableWidth > 0) setCompactTabs(availableWidth < expandedWidth);
     };
 
-    updateTabLayout();
+    // The initial observation arrives after layout. Measuring here also forces
+    // a synchronous layout while the full editor workspace is mounting.
     const observer = new ResizeObserver(updateTabLayout);
     observer.observe(nav);
     return () => observer.disconnect();
@@ -121,6 +148,7 @@ export function FeatureHub({
         role="tablist"
         aria-label={`${definition.label} tools`}
       >
+        <SlidingTabFrame activeKey={`${activeTool}:${compactTabs ? 'c' : 'f'}`} />
         {definition.tools.map((tool, index) => (
           <button
             key={tool.id}

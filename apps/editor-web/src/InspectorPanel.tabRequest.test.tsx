@@ -23,6 +23,7 @@ function Host({ open, initialRequest, applied }: HostProps) {
     <InspectorPanel
       object={undefined}
       selectedClipId="clip-video-1"
+      audioState={{ clips: {}, buses: [], effects: [] }}
       clipSpeed={{ rate: 1, supportsReverse: true }}
       onSpeedChange={() => undefined}
       allObjects={{}}
@@ -92,6 +93,13 @@ describe('Inspector tabRequest (Clip > Speed)', () => {
     if (found === undefined) throw new Error(`missing tab ${label}`);
     return found;
   }
+
+  it('names the Audio tab for the selected clip while retaining its visible label', async () => {
+    await render({ open: true, initialRequest: null, applied: [] });
+    const audio = tabButton('Audio');
+    expect(audio.getAttribute('aria-label')).toBe('Clip audio');
+    expect(audio.textContent?.trim()).toBe('Audio');
+  });
 
   it('shows the Speed tab for the request and reports it applied exactly once', async () => {
     const applied: number[] = [];

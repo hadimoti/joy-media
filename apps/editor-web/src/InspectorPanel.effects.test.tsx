@@ -56,6 +56,10 @@ describe('Inspector effects ordering controls', () => {
 
     expect(markup).toContain('data-effect-instance-id="effect-1"');
     expect(markup).toContain('data-drag-handle="true"');
+    expect(markup).toMatch(
+      /aria-label="Reorder unknown-one"[^>]*data-drag-handle="true"[^>]*draggable="true"[^>]*><svg[^>]*aria-hidden="true"[^>]*focusable="false"/,
+    );
+    expect(markup).not.toContain('⠿');
     expect(markup).toContain('aria-label="Move unknown-one up"');
     expect(markup).toContain('aria-label="Move unknown-one down"');
     expect(markup).toContain('aria-label="Move unknown-two up"');
@@ -86,4 +90,31 @@ describe('Inspector effects ordering controls', () => {
     expect(markup).toContain('Add Brightness keyframe at playhead');
     expect(markup).toContain('type="range"');
   });
+});
+
+it('uses the shared accordion while keeping closed effect controls unmounted', () => {
+  const closed = renderToStaticMarkup(
+    <EffectsSection
+      object={OBJECT}
+      open={false}
+      onToggle={() => undefined}
+      playheadUs={0}
+      onDispatch={() => undefined}
+    />,
+  );
+  expect(closed).toContain('class="section-accordion-trigger"');
+  expect(closed).toContain('aria-expanded="false"');
+  expect(closed).toContain('hidden=""');
+  expect(closed).not.toContain('data-effect-instance-id=');
+  const open = renderToStaticMarkup(
+    <EffectsSection
+      object={OBJECT}
+      open={true}
+      onToggle={() => undefined}
+      playheadUs={0}
+      onDispatch={() => undefined}
+    />,
+  );
+  expect(open).toContain('aria-expanded="true"');
+  expect(open).toContain('data-effect-instance-id="effect-1"');
 });

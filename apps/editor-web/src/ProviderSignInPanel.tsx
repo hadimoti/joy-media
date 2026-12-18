@@ -12,6 +12,7 @@ import {
 } from '@joy-media/provider-sdk';
 import {
   cancelDesktopSignIn,
+  fetchDesktopProviderModels,
   isDesktopHost,
   reopenDesktopSignIn,
   saveDesktopProviderProfile,
@@ -19,7 +20,8 @@ import {
   type DesktopProviderProfile,
 } from './desktop-client.js';
 import { providerLabel } from './provider-labels.js';
-import { ChevronDownIcon } from './icons.js';
+import { ChevronDownIcon, RefreshIcon } from './icons.js';
+import { ProviderLogo } from './joy-agent/ui/ProviderLogo.js';
 import { SETTINGS_PROVIDER_SIGN_IN } from './settings-wording.js';
 import {
   ConnectionsHubView,
@@ -63,6 +65,8 @@ export function ProviderSignInPanel({
   signedInProviderIds,
   xaiSignIn,
   connectionsHub,
+  excludeProviderIds,
+  renderHub = true,
 }: {
   readonly onSignedIn: (profile: DesktopProviderProfile) => void;
   readonly onSaved?: (profile: DesktopProviderProfile) => void;
@@ -70,6 +74,8 @@ export function ProviderSignInPanel({
   readonly signedInProviderIds?: readonly string[] | undefined;
   readonly xaiSignIn?: { readonly profileId: string; readonly expiresAt: number } | undefined;
   readonly connectionsHub?: ConnectionsHubPanelProps | undefined;
+  readonly excludeProviderIds?: readonly string[] | undefined;
+  readonly renderHub?: boolean | undefined;
 }) {
   const [busy, setBusy] = useState<RegistryProviderId | undefined>(undefined);
   const [signInStatus, setSignInStatus] = useState<
@@ -157,11 +163,14 @@ export function ProviderSignInPanel({
     void reopenDesktopSignIn(target).catch(() => undefined);
   };
 
+  const visibleProviders = excludeProviderIds
+    ? providers.filter((p) => !excludeProviderIds.includes(p.id))
+    : providers;
+
   return (
     <div className="joy-provider-route-accordions">
-      <ConnectionsHubView {...(connectionsHub ?? DEFAULT_CONNECTIONS_HUB_PANEL_PROPS)} />
       {isDesktopHost() &&
-        providers.map((provider) => (
+        visibleProviders.map((provider) => (
           <ProviderRouteAccordion
             key={provider.id}
             provider={provider}
@@ -186,6 +195,9 @@ export function ProviderSignInPanel({
             onSaved={onSaved}
           />
         ))}
+      {renderHub && (
+        <ConnectionsHubView {...(connectionsHub ?? DEFAULT_CONNECTIONS_HUB_PANEL_PROPS)} />
+      )}
     </div>
   );
 }
@@ -238,6 +250,8 @@ function ProviderRouteAccordion({
     regions[0]?.id,
   );
   const [modelId, setModelId] = useState('');
+  const [availableModels, setAvailableModels] = useState<readonly string[]>([]);
+  const [loadingModels, setLoadingModels] = useState(false);
   const [saving, setSaving] = useState(false);
   const [apiKeyMessage, setApiKeyMessage] = useState<string | undefined>(undefined);
   const apiKeyRef = useRef<HTMLInputElement>(null);
@@ -248,6 +262,36 @@ function ProviderRouteAccordion({
   // The ChatGPT card has no key form of its own: its key links point to the OpenAI provider (T-F09).
   const openAiKeyRegion =
     provider.id === 'chatgpt' ? findRegistryProvider('openai')?.regions[0] : undefined;
+
+  const loadApiKeyModels = async (): Promise<void> => {
+    if (selectedRegion === undefined) return;
+    const apiKey = apiKeyRef.current?.value ?? '';
+    if (apiKey.length === 0) {
+      setApiKeyMessage(SETTINGS_PROVIDER_SIGN_IN.apiKeyRequired);
+      return;
+    }
+    setLoadingModels(true);
+    setApiKeyMessage(undefined);
+    try {
+      const listed = await fetchDesktopProviderModels({
+        provider: provider.id,
+        baseUrl: selectedRegion.baseUrl,
+        apiKey,
+      });
+      const ids = listed.map((item) => item.id).filter(Boolean);
+      setAvailableModels(ids);
+      if (ids.length > 0 && !ids.includes(modelId)) {
+        setModelId(ids[0] ?? '');
+      }
+      if (ids.length === 0) {
+        setApiKeyMessage(SETTINGS_PROVIDER_SIGN_IN.noModelsListed);
+      }
+    } catch {
+      setApiKeyMessage(SETTINGS_PROVIDER_SIGN_IN.couldNotLoadModels);
+    } finally {
+      setLoadingModels(false);
+    }
+  };
 
   const toggle = (): void => {
     if (open && apiKeyRef.current !== null) apiKeyRef.current.value = '';
@@ -274,6 +318,7 @@ function ProviderRouteAccordion({
         provider: provider.id,
         baseUrl: selectedRegion.baseUrl,
         modelId: normalizedModelId,
+        ...(availableModels.length > 0 ? { cachedModels: availableModels } : {}),
         apiKey,
       });
       if (apiKeyRef.current !== null) apiKeyRef.current.value = '';
@@ -296,7 +341,10 @@ function ProviderRouteAccordion({
         aria-controls={'joy-provider-routes-' + provider.id}
         onClick={toggle}
       >
-        <span className="joy-accordion-trigger-title">{label}</span>
+        <span className="joy-accordion-trigger-title">
+          <ProviderLogo providerId={provider.id} size={18} />
+          <span>{label}</span>
+        </span>
         <span className="joy-accordion-trigger-meta">
           <span className="joy-accordion-tag">
             {regions.length > 0
@@ -362,6 +410,8 @@ function ProviderRouteAccordion({
                           if (next === undefined) return;
                           if (apiKeyRef.current !== null) apiKeyRef.current.value = '';
                           setApiKeyRegionId(next.id);
+                          setAvailableModels([]);
+                          setModelId('');
                           setApiKeyMessage(undefined);
                         }}
                       >
@@ -404,6 +454,15 @@ function ProviderRouteAccordion({
                       autoComplete="off"
                       spellCheck={false}
                       onChange={() => setApiKeyMessage(undefined)}
+                      onBlur={() => {
+                        if (
+                          (apiKeyRef.current?.value.trim().length ?? 0) > 0 &&
+                          availableModels.length === 0 &&
+                          !loadingModels
+                        ) {
+                          void loadApiKeyModels();
+                        }
+                      }}
                     />
                   </label>
                 </div>
@@ -411,19 +470,50 @@ function ProviderRouteAccordion({
                 <div className="joy-settings-field">
                   <label>
                     <span>{SETTINGS_PROVIDER_SIGN_IN.modelIdLabel}</span>
-                    <input
-                      aria-label={SETTINGS_PROVIDER_SIGN_IN.modelIdAriaLabel.replace(
-                        '{provider}',
-                        () => label,
-                      )}
-                      type="text"
-                      value={modelId}
-                      required
-                      onChange={(event) => {
-                        setModelId(event.currentTarget.value);
-                        setApiKeyMessage(undefined);
-                      }}
-                    />
+                    <div className="joy-provider-model-select-row">
+                      <select
+                        aria-label={SETTINGS_PROVIDER_SIGN_IN.modelIdAriaLabel.replace(
+                          '{provider}',
+                          () => label,
+                        )}
+                        value={modelId}
+                        required
+                        disabled={loadingModels && availableModels.length === 0 && modelId === ''}
+                        onChange={(event) => {
+                          setModelId(event.currentTarget.value);
+                          setApiKeyMessage(undefined);
+                        }}
+                      >
+                        <option value="">
+                          {loadingModels
+                            ? SETTINGS_PROVIDER_SIGN_IN.loadingModelsOption
+                            : availableModels.length > 0
+                              ? SETTINGS_PROVIDER_SIGN_IN.chooseModelOption
+                              : SETTINGS_PROVIDER_SIGN_IN.fetchModelsWithKeyOption}
+                        </option>
+                        {modelId !== '' && !availableModels.includes(modelId) && (
+                          <option value={modelId}>{modelId}</option>
+                        )}
+                        {availableModels.map((id) => (
+                          <option key={id} value={id}>
+                            {id}
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        className="button-secondary agent-slot-refresh-btn"
+                        disabled={loadingModels || saving}
+                        onClick={() => void loadApiKeyModels()}
+                        aria-label={SETTINGS_PROVIDER_SIGN_IN.fetchModelsAriaLabel.replace(
+                          '{provider}',
+                          label,
+                        )}
+                        title={SETTINGS_PROVIDER_SIGN_IN.fetchModelsTooltip}
+                      >
+                        <RefreshIcon />
+                      </button>
+                    </div>
                   </label>
                 </div>
 
@@ -464,7 +554,7 @@ function ProviderRouteAccordion({
             {signInExpired && <p role="status">{SETTINGS_PROVIDER_SIGN_IN.signInExpiredLine}</p>}
             <button
               type="button"
-              className="button-secondary"
+              className="button-secondary button-sm joy-provider-sign-in-btn"
               disabled={signInDisabled || saving}
               onClick={onSignIn}
             >

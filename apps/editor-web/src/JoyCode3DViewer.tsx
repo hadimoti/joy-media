@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { upsertSceneCameraKeyframe } from '@joy-media/camera-core';
 import {
@@ -7,14 +7,24 @@ import {
   SCENE_PRESET_IDS,
   type ScenePresetId,
 } from '@joy-media/commands';
-import type { SceneDocumentV1, SceneVector3 } from '@joy-media/project-schema';
+import type {
+  SceneDocumentV1,
+  ScenePrimitiveSpecV1,
+  SceneVector3,
+} from '@joy-media/project-schema';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { AgentPreviewBadge } from './AgentPreviewBadge.js';
+import { CompactField, CompactFieldGroup } from './components/CompactField.js';
+import { SectionAccordion } from './components/SectionAccordion.js';
+import { ScenePrimitiveFields } from './ScenePrimitiveFields.js';
+import { SceneTransformFields } from './SceneTransformFields.js';
 import { CubeIcon, UploadIcon } from './icons.js';
 import { revokeDetachedObjectUrl } from './media-object-url.js';
+import { captureAuthored3DFrame, type Authored3DOutputSize } from './scene3d-capture.js';
+import './scene3d-accordions.css';
 import {
   addPointLightToScene,
   addPrimitiveNodeToScene,
@@ -50,6 +60,8 @@ export interface JoyCode3DRenderAsset {
   readonly assetId: string;
   readonly displayName: string;
   readonly blob: Blob;
+  readonly width?: number;
+  readonly height?: number;
   readonly scene: ThreeDSceneStateV1;
   readonly sceneDocument?: SceneDocumentV1;
   readonly sourceClipId?: string;
@@ -155,18 +167,36 @@ function firstEditableMeshNodeId(scene: SceneDocumentV1): string | undefined {
   );
 }
 
-function clampPositive(value: number, fallback: number): number {
-  return Number.isFinite(value) && value > 0 ? value : fallback;
+const FRAMING_PRESET_LABELS: Readonly<
+  Record<'full-body-three-quarter' | 'medium-reaction' | 'fit', string>
+> = {
+  'full-body-three-quarter': 'Full Body 3/4',
+  'medium-reaction': 'Medium Reaction',
+  fit: 'Fit',
+};
+
+function formatPresetLabel(id: string): string {
+  return id
+    .split('-')
+    .filter((part) => part.length > 0)
+    .map((part) => `${part[0]!.toUpperCase()}${part.slice(1)}`)
+    .join(' ');
 }
+
+type Scene3DSectionId =
+  'outliner' | 'transform' | 'presets' | 'primitives' | 'material' | 'camera' | 'lighting';
 
 export function JoyCode3DViewer({
   onAddToTimeline,
   sourceClipId,
   prepareCaptureGuard,
+  outputSize,
   savedScene,
   editableScene,
   initialDocumentId,
   onCommitSceneDocument,
+  onUndoScene,
+  onRedoScene,
   onExportScene,
   sourceStore,
   viewportPortal,
@@ -175,15 +205,36 @@ export function JoyCode3DViewer({
   readonly onAddToTimeline?: (asset: JoyCode3DRenderAsset) => Promise<void>;
   readonly sourceClipId?: string;
   readonly prepareCaptureGuard?: () => () => boolean;
+  readonly outputSize?: Authored3DOutputSize;
   readonly savedScene?: ThreeDSceneStateV1;
   readonly editableScene?: SceneDocumentV1;
   readonly initialDocumentId?: string;
   readonly onCommitSceneDocument?: (scene: SceneDocumentV1, label: string) => void;
+  readonly onUndoScene?: () => void;
+  readonly onRedoScene?: () => void;
   readonly onExportScene?: (artifact: JoyCode3DExportArtifact) => void;
   readonly sourceStore?: ThreeDSourceStore;
   readonly viewportPortal?: HTMLElement;
   readonly viewportVisible?: boolean;
 }) {
+  const cameraFieldId = useId();
+  const fieldIdPrefix = useId();
+  const captureGenRef = useRef(0);
+  const contextLostRef = useRef(false);
+  const [openSections, setOpenSections] = useState<Readonly<Record<Scene3DSectionId, boolean>>>(
+    () => ({
+      outliner: true,
+      transform: true,
+      presets: false,
+      primitives: false,
+      material: false,
+      camera: false,
+      lighting: savedScene !== undefined,
+    }),
+  );
+  const setSectionOpen = useCallback((section: Scene3DSectionId, open: boolean) => {
+    setOpenSections((prev) => (prev[section] === open ? prev : { ...prev, [section]: open }));
+  }, []);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
   const sceneRef = useRef<THREE.Scene | null>(null);
@@ -244,15 +295,8 @@ export function JoyCode3DViewer({
       '',
   );
   const [cameraKeyTimeSec, setCameraKeyTimeSec] = useState(1.5);
-  const [cubeWidth, setCubeWidth] = useState(1);
-  const [cubeHeight, setCubeHeight] = useState(1);
-  const [cubeDepth, setCubeDepth] = useState(1);
-  const [cylRadiusTop, setCylRadiusTop] = useState(0.5);
-  const [cylRadiusBottom, setCylRadiusBottom] = useState(0.5);
-  const [cylHeight, setCylHeight] = useState(1.5);
-  const [cylSegments, setCylSegments] = useState(24);
 
-  const [status, setStatus] = useState('Ready — drag to orbit, scroll to zoom');
+  const [status, setStatus] = useState('');
   const [fileList, setFileList] = useState<readonly string[]>([]);
   const [sourceRefs, setSourceRefs] = useState<readonly string[]>([]);
   const [currentModelName, setCurrentModelName] = useState<string | undefined>(undefined);
@@ -271,7 +315,10 @@ export function JoyCode3DViewer({
   const commitAuthoringScene = useCallback((nextScene: SceneDocumentV1, label: string) => {
     setAuthoringScene(nextScene);
     authoringSceneRef.current = nextScene;
-    onCommitRef.current?.(nextScene, label);
+    if (onCommitRef.current !== undefined) {
+      hadEditableSceneRef.current = true;
+      onCommitRef.current(nextScene, label);
+    }
   }, []);
 
   const hadEditableSceneRef = useRef(editableScene !== undefined);
@@ -301,6 +348,11 @@ export function JoyCode3DViewer({
         : firstEditableMeshNodeId(cloned),
     );
   }, [editableScene]);
+
+  // 3C-04: Any draft/scene switch invalidates in-flight captures so stale renders cannot publish.
+  useEffect(() => {
+    captureGenRef.current += 1;
+  }, [savedScene, editableScene, sourceClipId, authoringScene]);
 
   const disposeModel = useCallback(disposeThreeDModel, []);
 
@@ -426,9 +478,8 @@ export function JoyCode3DViewer({
     scene.add(grid);
     editorHelpersRef.current.push(grid);
 
-    setStatus('Scene ready — add primitives or load a GLB/GLTF file');
-
     let contextLost = false;
+    contextLostRef.current = false;
     const stopRender = () => {
       if (animFrameRef.current === undefined) return;
       cancelAnimationFrame(animFrameRef.current);
@@ -483,11 +534,14 @@ export function JoyCode3DViewer({
     const handleContextLost = (event: Event) => {
       event.preventDefault();
       contextLost = true;
+      contextLostRef.current = true;
+      captureGenRef.current += 1;
       updateVisibility();
       setStatus('WebGL context lost. Attempting recovery…');
     };
     const handleContextRestored = () => {
       contextLost = false;
+      contextLostRef.current = false;
       setStatus('WebGL context restored');
       updateVisibility();
     };
@@ -504,6 +558,7 @@ export function JoyCode3DViewer({
       animFrameRef.current = undefined;
       visibilityChangedRef.current = undefined;
       loadSeqRef.current += 1;
+      captureGenRef.current += 1;
       resourceResolverRef.current?.revokeAll();
       resourceResolverRef.current = null;
       resizeObserverRef.current?.disconnect();
@@ -815,8 +870,13 @@ export function JoyCode3DViewer({
 
     addingRef.current = true;
     setAdding(true);
+    const captureGeneration = ++captureGenRef.current;
     try {
       const captureCurrent = prepareCaptureGuard?.();
+      const isStillCurrent = () =>
+        !contextLostRef.current &&
+        captureGenRef.current === captureGeneration &&
+        captureCurrent?.() !== false;
       const sceneDocument =
         currentModelName === undefined ? structuredClone(authoringSceneRef.current) : undefined;
       const sceneSnapshot =
@@ -836,26 +896,15 @@ export function JoyCode3DViewer({
               controlsRef.current,
               lightRef.current,
             );
-      const blob = await new Promise<Blob>((resolve, reject) => {
-        const helpers = editorHelpersRef.current.map((object) => ({
-          object,
-          visible: object.visible,
-        }));
-        try {
-          for (const { object } of helpers) object.visible = false;
-          renderer.render(scene, camera);
-          // toBlob snapshots synchronously. Restore the viewer before encoding finishes.
-          renderer.domElement.toBlob((value) => {
-            if (value === null) reject(new Error('The 3D render could not be captured.'));
-            else resolve(value);
-          }, 'image/png');
-        } finally {
-          for (const { object, visible } of helpers) object.visible = visible;
-          renderer.render(scene, camera);
-        }
+      const { blob, width, height } = await captureAuthored3DFrame({
+        renderer,
+        scene,
+        camera,
+        editorHelpers: editorHelpersRef.current,
+        ...(outputSize === undefined ? {} : { outputSize }),
+        isCaptureCurrent: isStillCurrent,
       });
-      if (captureCurrent?.() === false)
-        throw new Error('The project changed while capturing the 3D render.');
+      if (!isStillCurrent()) throw new Error('The project changed while capturing the 3D render.');
       const baseName =
         currentModelName !== undefined
           ? currentModelName.replace(/\.(?:glb|gltf)$/i, '')
@@ -864,11 +913,13 @@ export function JoyCode3DViewer({
         assetId: renderAssetId(),
         displayName: `${baseName} · 3D Render`,
         blob,
+        width,
+        height,
         scene: sceneSnapshot,
         ...(sceneDocument === undefined ? {} : { sceneDocument }),
         ...(sceneDocument === undefined || sourceClipId === undefined ? {} : { sourceClipId }),
       });
-      setStatus(`Added ${baseName} to the timeline`);
+      if (isStillCurrent()) setStatus(`Added ${baseName} to the timeline`);
     } catch (reason) {
       setStatus(reason instanceof Error ? reason.message : String(reason));
     } finally {
@@ -879,6 +930,7 @@ export function JoyCode3DViewer({
     currentModelName,
     hasAuthoredMeshes,
     onAddToTimeline,
+    outputSize,
     persistingSources,
     prepareCaptureGuard,
     savedScene,
@@ -887,53 +939,17 @@ export function JoyCode3DViewer({
   ]);
 
   const addPrimitive = useCallback(
-    (kind: 'cube' | 'cylinder' | 'plane' | 'sphere') => {
+    (spec: ScenePrimitiveSpecV1) => {
       try {
-        const spec =
-          kind === 'cube'
-            ? {
-                kind: 'cube' as const,
-                width: clampPositive(cubeWidth, 1),
-                height: clampPositive(cubeHeight, 1),
-                depth: clampPositive(cubeDepth, 1),
-              }
-            : kind === 'cylinder'
-              ? {
-                  kind: 'cylinder' as const,
-                  radiusTop: Math.max(0, Number.isFinite(cylRadiusTop) ? cylRadiusTop : 0.5),
-                  radiusBottom: Math.max(
-                    0,
-                    Number.isFinite(cylRadiusBottom) ? cylRadiusBottom : 0.5,
-                  ),
-                  height: clampPositive(cylHeight, 1.5),
-                  radialSegments: Math.max(
-                    3,
-                    Math.min(128, Math.round(Number.isFinite(cylSegments) ? cylSegments : 24)),
-                  ),
-                }
-              : kind === 'plane'
-                ? { kind: 'plane' as const, width: 2, height: 2 }
-                : { kind: 'sphere' as const, radius: 0.75, widthSegments: 16, heightSegments: 12 };
-
-        const result = addPrimitiveNodeToScene(authoringScene, { spec });
-        commitAuthoringScene(result.scene, `Add ${kind}`);
+        const result = addPrimitiveNodeToScene(authoringSceneRef.current, { spec });
+        commitAuthoringScene(result.scene, `Add ${spec.kind}`);
         setSelectedNodeId(result.nodeId);
-        setStatus(`Added ${result.scene.nodes[result.nodeId]?.name ?? kind}`);
+        setStatus(`Added ${result.scene.nodes[result.nodeId]?.name ?? spec.kind}`);
       } catch (err) {
         setStatus(err instanceof Error ? err.message : String(err));
       }
     },
-    [
-      authoringScene,
-      commitAuthoringScene,
-      cubeDepth,
-      cubeHeight,
-      cubeWidth,
-      cylHeight,
-      cylRadiusBottom,
-      cylRadiusTop,
-      cylSegments,
-    ],
+    [commitAuthoringScene],
   );
 
   const exportScene = useCallback(
@@ -1165,14 +1181,10 @@ export function JoyCode3DViewer({
           tabIndex={-1}
           onChange={handleFileSelect}
         />
-        <span className="joy-code-3d-status" role="status" aria-live="polite">
+        <span className="joy-code-3d-status" role="status" aria-live="polite" dir="auto">
           {adding ? 'Adding 3D render…' : status}
         </span>
       </div>
-      <p className="joy-code-3d-cue-note" data-testid="scene3d-camera-cue-distinction">
-        Prompt camera/lens cues are advisory for image generation only; controls below edit real 3D
-        camera keyframes and lights saved in SceneDocumentV1.
-      </p>
       <div
         className={
           viewportPortal === undefined
@@ -1184,231 +1196,20 @@ export function JoyCode3DViewer({
         <aside className="joy-code-3d-sidebar" aria-label="3D Scene Authoring">
           {savedScene === undefined && (
             <>
-              <fieldset className="joy-code-3d-section">
-                <legend>Characters & Presets</legend>
-                <div className="joy-code-3d-row">
-                  <label>
-                    Preset
-                    <select
-                      aria-label="Scene preset"
-                      value={selectedPresetId}
-                      onChange={(e) => setSelectedPresetId(e.currentTarget.value as ScenePresetId)}
-                    >
-                      {SCENE_PRESET_IDS.map((id) => (
-                        <option key={id} value={id}>
-                          {id}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <button
-                    type="button"
-                    className="joy-code-3d-btn"
-                    aria-label="Load scene preset"
-                    onClick={() => {
-                      const nextDoc = buildPresetSceneDocument(selectedPresetId, {
-                        sceneId: authoringScene.id,
-                        camera: framingPreset,
-                      });
-                      const preferredTake =
-                        nextDoc.animations?.find((a) => a.id === 'idle')?.id ??
-                        nextDoc.animations?.[0]?.id ??
-                        '';
-                      setSelectedTakeId(preferredTake);
-                      commitAuthoringScene(nextDoc, `Load preset ${selectedPresetId}`);
-                      setSelectedNodeId(firstEditableMeshNodeId(nextDoc));
-                      setStatus(`Loaded ${selectedPresetId}`);
-                    }}
-                  >
-                    Load Preset
-                  </button>
-                </div>
-                <div className="joy-code-3d-row">
-                  <label>
-                    Shot
-                    <select
-                      aria-label="Camera framing preset"
-                      value={framingPreset}
-                      onChange={(e) =>
-                        setFramingPreset(
-                          e.currentTarget.value as
-                            'full-body-three-quarter' | 'medium-reaction' | 'fit',
-                        )
-                      }
-                    >
-                      <option value="full-body-three-quarter">full-body-three-quarter</option>
-                      <option value="medium-reaction">medium-reaction</option>
-                      <option value="fit">fit</option>
-                    </select>
-                  </label>
-                  <button
-                    type="button"
-                    className="joy-code-3d-btn"
-                    aria-label="Apply camera framing"
-                    onClick={() => {
-                      const staged = applyScenePlacementStaging(authoringScene, {
-                        camera: framingPreset,
-                      });
-                      commitAuthoringScene(staged, `Frame ${framingPreset}`);
-                      setStatus(`Framed ${framingPreset}`);
-                    }}
-                  >
-                    Frame Shot
-                  </button>
-                </div>
-                {(authoringScene.animations?.length ?? 0) > 0 && (
-                  <div className="joy-code-3d-row">
-                    <label>
-                      Take
-                      <select
-                        aria-label="Scene animation take"
-                        value={
-                          authoringScene.animations!.some((a) => a.id === selectedTakeId)
-                            ? selectedTakeId
-                            : (authoringScene.animations!.find((a) => a.id === 'idle')?.id ??
-                              authoringScene.animations![0]!.id)
-                        }
-                        onChange={(e) => setSelectedTakeId(e.currentTarget.value)}
-                      >
-                        {authoringScene.animations!.map((clip) => (
-                          <option key={clip.id} value={clip.id}>
-                            {clip.id}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                  </div>
-                )}
-              </fieldset>
-
-              <fieldset className="joy-code-3d-section">
-                <legend>Primitives</legend>
-                <div className="joy-code-3d-row">
-                  <label>
-                    W
-                    <input
-                      aria-label="Cube width"
-                      type="number"
-                      min="0.05"
-                      step="0.1"
-                      value={cubeWidth}
-                      onChange={(e) => setCubeWidth(Number(e.currentTarget.value))}
-                    />
-                  </label>
-                  <label>
-                    H
-                    <input
-                      aria-label="Cube height"
-                      type="number"
-                      min="0.05"
-                      step="0.1"
-                      value={cubeHeight}
-                      onChange={(e) => setCubeHeight(Number(e.currentTarget.value))}
-                    />
-                  </label>
-                  <label>
-                    D
-                    <input
-                      aria-label="Cube depth"
-                      type="number"
-                      min="0.05"
-                      step="0.1"
-                      value={cubeDepth}
-                      onChange={(e) => setCubeDepth(Number(e.currentTarget.value))}
-                    />
-                  </label>
-                  <button
-                    type="button"
-                    className="joy-code-3d-btn"
-                    aria-label="Add cube"
-                    onClick={() => addPrimitive('cube')}
-                  >
-                    + Cube
-                  </button>
-                </div>
-                <div className="joy-code-3d-row">
-                  <label>
-                    R1
-                    <input
-                      aria-label="Cylinder radius top"
-                      type="number"
-                      min="0"
-                      step="0.1"
-                      value={cylRadiusTop}
-                      onChange={(e) => setCylRadiusTop(Number(e.currentTarget.value))}
-                    />
-                  </label>
-                  <label>
-                    R2
-                    <input
-                      aria-label="Cylinder radius bottom"
-                      type="number"
-                      min="0"
-                      step="0.1"
-                      value={cylRadiusBottom}
-                      onChange={(e) => setCylRadiusBottom(Number(e.currentTarget.value))}
-                    />
-                  </label>
-                  <label>
-                    H
-                    <input
-                      aria-label="Cylinder height"
-                      type="number"
-                      min="0.05"
-                      step="0.1"
-                      value={cylHeight}
-                      onChange={(e) => setCylHeight(Number(e.currentTarget.value))}
-                    />
-                  </label>
-                  <label>
-                    Seg
-                    <input
-                      aria-label="Cylinder radial segments"
-                      type="number"
-                      min="3"
-                      max="128"
-                      step="1"
-                      value={cylSegments}
-                      onChange={(e) => setCylSegments(Number(e.currentTarget.value))}
-                    />
-                  </label>
-                  <button
-                    type="button"
-                    className="joy-code-3d-btn"
-                    aria-label="Add cylinder"
-                    onClick={() => addPrimitive('cylinder')}
-                  >
-                    + Cylinder
-                  </button>
-                </div>
-                <div className="joy-code-3d-row">
-                  <button
-                    type="button"
-                    className="joy-code-3d-btn"
-                    aria-label="Add plane"
-                    onClick={() => addPrimitive('plane')}
-                  >
-                    + Plane
-                  </button>
-                  <button
-                    type="button"
-                    className="joy-code-3d-btn"
-                    aria-label="Add sphere"
-                    onClick={() => addPrimitive('sphere')}
-                  >
-                    + Sphere
-                  </button>
-                </div>
-              </fieldset>
-
-              <fieldset className="joy-code-3d-section">
-                <legend>Outliner</legend>
+              <SectionAccordion
+                title="Outliner"
+                summary={`${outlinerEntries.length}`}
+                anchorId="scene3d-outliner"
+                open={openSections.outliner}
+                onOpenChange={(open) => setSectionOpen('outliner', open)}
+              >
                 <ul className="joy-code-3d-outliner" role="tree" aria-label="Scene outliner">
                   {outlinerEntries.map(({ node, depth, kindLabel }) => (
                     <li key={node.id} role="none" style={{ paddingLeft: `${depth * 12}px` }}>
                       <button
                         type="button"
                         role="treeitem"
+                        data-scene-node-id={node.id}
                         aria-selected={node.id === selectedNodeId}
                         className={
                           node.id === selectedNodeId
@@ -1425,115 +1226,211 @@ export function JoyCode3DViewer({
                 </ul>
                 {selectedNode !== undefined && (
                   <div className="joy-code-3d-node-props">
-                    <label>
-                      Name
-                      <input
-                        aria-label="Selected node name"
-                        type="text"
-                        dir="auto"
-                        value={selectedNode.name}
-                        onChange={(e) => {
-                          try {
-                            const next = renameSceneNode(
-                              authoringScene,
-                              selectedNode.id,
-                              e.currentTarget.value,
-                            );
-                            commitAuthoringScene(next, `Rename ${selectedNode.id}`);
-                          } catch (err) {
-                            setStatus(err instanceof Error ? err.message : String(err));
-                          }
-                        }}
-                      />
-                    </label>
-                    <label>
-                      Parent
-                      <select
-                        aria-label="Selected node parent"
-                        value={selectedNode.parentId ?? ''}
-                        onChange={(e) => {
-                          try {
-                            const nextParent =
-                              e.currentTarget.value === '' ? null : e.currentTarget.value;
-                            const next = reparentSceneNode(
-                              authoringScene,
-                              selectedNode.id,
-                              nextParent,
-                            );
-                            commitAuthoringScene(next, `Reparent ${selectedNode.id}`);
-                          } catch (err) {
-                            setStatus(err instanceof Error ? err.message : String(err));
-                          }
-                        }}
-                      >
-                        <option value="">None (Root)</option>
-                        {validParents.map((candidate) => (
-                          <option key={candidate.id} value={candidate.id}>
-                            {candidate.name}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
+                    <CompactFieldGroup label="Selected node">
+                      <CompactField label="Name" controlId={`${fieldIdPrefix}-node-name`}>
+                        <input
+                          id={`${fieldIdPrefix}-node-name`}
+                          aria-label="Selected node name"
+                          type="text"
+                          dir="auto"
+                          value={selectedNode.name}
+                          onChange={(e) => {
+                            try {
+                              const next = renameSceneNode(
+                                authoringScene,
+                                selectedNode.id,
+                                e.currentTarget.value,
+                              );
+                              commitAuthoringScene(next, `Rename ${selectedNode.id}`);
+                            } catch (err) {
+                              setStatus(err instanceof Error ? err.message : String(err));
+                            }
+                          }}
+                        />
+                      </CompactField>
+                      <CompactField label="Parent" controlId={`${fieldIdPrefix}-node-parent`}>
+                        <select
+                          id={`${fieldIdPrefix}-node-parent`}
+                          aria-label="Selected node parent"
+                          value={selectedNode.parentId ?? ''}
+                          onChange={(e) => {
+                            try {
+                              const nextParent =
+                                e.currentTarget.value === '' ? null : e.currentTarget.value;
+                              const next = reparentSceneNode(
+                                authoringScene,
+                                selectedNode.id,
+                                nextParent,
+                              );
+                              commitAuthoringScene(next, `Reparent ${selectedNode.id}`);
+                            } catch (err) {
+                              setStatus(err instanceof Error ? err.message : String(err));
+                            }
+                          }}
+                        >
+                          <option value="">None (Root)</option>
+                          {validParents.map((candidate) => (
+                            <option key={candidate.id} value={candidate.id}>
+                              {candidate.name}
+                            </option>
+                          ))}
+                        </select>
+                      </CompactField>
+                    </CompactFieldGroup>
                     {selectedMesh?.primitive !== undefined && (
                       <div className="joy-code-3d-spec" data-testid="selected-primitive-spec">
-                        {buildPrimitiveSpecSummary(selectedMesh.primitive)}
+                        <bdi>{buildPrimitiveSpecSummary(selectedMesh.primitive)}</bdi>
                       </div>
                     )}
                   </div>
                 )}
-              </fieldset>
+              </SectionAccordion>
 
               {selectedNode !== undefined && (
-                <fieldset className="joy-code-3d-section">
-                  <legend>Transform</legend>
-                  {(
-                    [
-                      ['Position', 'translation', 0.1],
-                      ['Rotation', 'rotation', 0.05],
-                      ['Scale', 'scale', 0.1],
-                    ] as const
-                  ).map(([label, prop, step]) => (
-                    <div key={prop} className="joy-code-3d-row">
-                      <span>{label}</span>
-                      {(['X', 'Y', 'Z'] as const).map((axis, idx) => (
-                        <label key={axis}>
-                          {axis}
-                          <input
-                            aria-label={`${label} ${axis}`}
-                            type="number"
-                            step={step}
-                            value={selectedNode[prop][idx]!}
-                            onChange={(e) => {
-                              const parsed = Number(e.currentTarget.value);
-                              if (!Number.isFinite(parsed)) return;
-                              const nextVec: [number, number, number] = [
-                                selectedNode[prop][0],
-                                selectedNode[prop][1],
-                                selectedNode[prop][2],
-                              ];
-                              nextVec[idx] = parsed;
-                              const next = updateSceneNodeTransform(
-                                authoringScene,
-                                selectedNode.id,
-                                { [prop]: nextVec },
-                              );
-                              commitAuthoringScene(next, `Edit ${selectedNode.id} ${prop}`);
-                            }}
-                          />
-                        </label>
-                      ))}
-                    </div>
-                  ))}
-                </fieldset>
+                <SectionAccordion
+                  title="Transform"
+                  anchorId="scene3d-transform"
+                  open={openSections.transform}
+                  onOpenChange={(open) => setSectionOpen('transform', open)}
+                >
+                  <SceneTransformFields
+                    bare
+                    sceneId={authoringScene.id}
+                    node={selectedNode}
+                    readCurrent={() => ({
+                      scene: authoringSceneRef.current,
+                      selectedNodeId: selectedNodeIdRef.current,
+                    })}
+                    onCommitScene={commitAuthoringScene}
+                    {...(onUndoScene === undefined ? {} : { onUndo: onUndoScene })}
+                    {...(onRedoScene === undefined ? {} : { onRedo: onRedoScene })}
+                  />
+                </SectionAccordion>
               )}
 
+              <SectionAccordion
+                title="Presets & Framing"
+                anchorId="scene3d-presets"
+                open={openSections.presets}
+                onOpenChange={(open) => setSectionOpen('presets', open)}
+              >
+                <div className="joy-code-3d-action-row">
+                  <CompactField label="Preset" controlId={`${fieldIdPrefix}-preset`}>
+                    <select
+                      id={`${fieldIdPrefix}-preset`}
+                      aria-label="Scene preset"
+                      value={selectedPresetId}
+                      onChange={(e) => setSelectedPresetId(e.currentTarget.value as ScenePresetId)}
+                    >
+                      {SCENE_PRESET_IDS.map((id) => (
+                        <option key={id} value={id}>
+                          {formatPresetLabel(id)}
+                        </option>
+                      ))}
+                    </select>
+                  </CompactField>
+                  <button
+                    type="button"
+                    className="joy-code-3d-btn"
+                    aria-label="Load scene preset"
+                    onClick={() => {
+                      const nextDoc = buildPresetSceneDocument(selectedPresetId, {
+                        sceneId: authoringScene.id,
+                        camera: framingPreset,
+                      });
+                      const preferredTake =
+                        nextDoc.animations?.find((a) => a.id === 'idle')?.id ??
+                        nextDoc.animations?.[0]?.id ??
+                        '';
+                      setSelectedTakeId(preferredTake);
+                      commitAuthoringScene(nextDoc, `Load preset ${selectedPresetId}`);
+                      setSelectedNodeId(firstEditableMeshNodeId(nextDoc));
+                      setStatus(`Loaded ${formatPresetLabel(selectedPresetId)}`);
+                    }}
+                  >
+                    Load Preset
+                  </button>
+                </div>
+                <div className="joy-code-3d-action-row">
+                  <CompactField label="Shot" controlId={`${fieldIdPrefix}-shot`}>
+                    <select
+                      id={`${fieldIdPrefix}-shot`}
+                      aria-label="Camera framing preset"
+                      value={framingPreset}
+                      onChange={(e) =>
+                        setFramingPreset(
+                          e.currentTarget.value as
+                            'full-body-three-quarter' | 'medium-reaction' | 'fit',
+                        )
+                      }
+                    >
+                      <option value="full-body-three-quarter">
+                        {FRAMING_PRESET_LABELS['full-body-three-quarter']}
+                      </option>
+                      <option value="medium-reaction">
+                        {FRAMING_PRESET_LABELS['medium-reaction']}
+                      </option>
+                      <option value="fit">{FRAMING_PRESET_LABELS.fit}</option>
+                    </select>
+                  </CompactField>
+                  <button
+                    type="button"
+                    className="joy-code-3d-btn"
+                    aria-label="Apply camera framing"
+                    onClick={() => {
+                      const staged = applyScenePlacementStaging(authoringScene, {
+                        camera: framingPreset,
+                      });
+                      commitAuthoringScene(staged, `Frame ${framingPreset}`);
+                      setStatus(`Framed ${FRAMING_PRESET_LABELS[framingPreset]}`);
+                    }}
+                  >
+                    Frame Shot
+                  </button>
+                </div>
+                {(authoringScene.animations?.length ?? 0) > 0 && (
+                  <CompactField label="Take" controlId={`${fieldIdPrefix}-take`}>
+                    <select
+                      id={`${fieldIdPrefix}-take`}
+                      aria-label="Scene animation take"
+                      value={
+                        authoringScene.animations!.some((a) => a.id === selectedTakeId)
+                          ? selectedTakeId
+                          : (authoringScene.animations!.find((a) => a.id === 'idle')?.id ??
+                            authoringScene.animations![0]!.id)
+                      }
+                      onChange={(e) => setSelectedTakeId(e.currentTarget.value)}
+                    >
+                      {authoringScene.animations!.map((clip) => (
+                        <option key={clip.id} value={clip.id}>
+                          {formatPresetLabel(clip.id)}
+                        </option>
+                      ))}
+                    </select>
+                  </CompactField>
+                )}
+              </SectionAccordion>
+
+              <SectionAccordion
+                title="Primitives"
+                anchorId="scene3d-primitives"
+                open={openSections.primitives}
+                onOpenChange={(open) => setSectionOpen('primitives', open)}
+              >
+                <ScenePrimitiveFields bare onAdd={addPrimitive} />
+              </SectionAccordion>
+
               {selectedNode?.materialId !== undefined && selectedMaterial !== undefined && (
-                <fieldset className="joy-code-3d-section">
-                  <legend>PBR Material</legend>
-                  <div className="joy-code-3d-row">
-                    <label>
-                      Base
+                <SectionAccordion
+                  title="Material"
+                  anchorId="scene3d-material"
+                  open={openSections.material}
+                  onOpenChange={(open) => setSectionOpen('material', open)}
+                >
+                  <CompactFieldGroup label="Material colors">
+                    <CompactField label="Base" controlId={`${fieldIdPrefix}-mat-base`}>
                       <input
+                        id={`${fieldIdPrefix}-mat-base`}
                         aria-label="Material base color"
                         type="color"
                         value={unitRgbToHex(selectedMaterial.color)}
@@ -1546,10 +1443,10 @@ export function JoyCode3DViewer({
                           commitAuthoringScene(next, 'Update PBR base color');
                         }}
                       />
-                    </label>
-                    <label>
-                      Emissive
+                    </CompactField>
+                    <CompactField label="Emissive" controlId={`${fieldIdPrefix}-mat-emissive`}>
                       <input
+                        id={`${fieldIdPrefix}-mat-emissive`}
                         aria-label="Material emissive color"
                         type="color"
                         value={unitRgbToHex(selectedMaterial.emissiveFactor ?? [0, 0, 0])}
@@ -1562,12 +1459,20 @@ export function JoyCode3DViewer({
                           commitAuthoringScene(next, 'Update PBR emissive');
                         }}
                       />
-                    </label>
-                  </div>
-                  <div className="joy-code-3d-row">
-                    <label>
-                      Metallic
+                    </CompactField>
+                  </CompactFieldGroup>
+                  <CompactFieldGroup label="Material surface">
+                    <CompactField
+                      label="Metallic"
+                      controlId={`${fieldIdPrefix}-mat-metallic`}
+                      actions={
+                        <span className="joy-code-3d-slider-readout">
+                          <bdi>{(selectedMaterial.metallicFactor ?? 0).toFixed(2)}</bdi>
+                        </span>
+                      }
+                    >
                       <input
+                        id={`${fieldIdPrefix}-mat-metallic`}
                         aria-label="Material metallic"
                         type="range"
                         min="0"
@@ -1585,10 +1490,18 @@ export function JoyCode3DViewer({
                           commitAuthoringScene(next, 'Update PBR metallic');
                         }}
                       />
-                    </label>
-                    <label>
-                      Roughness
+                    </CompactField>
+                    <CompactField
+                      label="Roughness"
+                      controlId={`${fieldIdPrefix}-mat-roughness`}
+                      actions={
+                        <span className="joy-code-3d-slider-readout">
+                          <bdi>{(selectedMaterial.roughnessFactor ?? 0.5).toFixed(2)}</bdi>
+                        </span>
+                      }
+                    >
                       <input
+                        id={`${fieldIdPrefix}-mat-roughness`}
                         aria-label="Material roughness"
                         type="range"
                         min="0"
@@ -1606,17 +1519,26 @@ export function JoyCode3DViewer({
                           commitAuthoringScene(next, 'Update PBR roughness');
                         }}
                       />
-                    </label>
-                  </div>
-                </fieldset>
+                    </CompactField>
+                  </CompactFieldGroup>
+                </SectionAccordion>
               )}
 
-              <fieldset className="joy-code-3d-section">
-                <legend>Camera & Path ({cameraKeyframeCount} keys)</legend>
-                <div className="joy-code-3d-row">
-                  <label>
-                    Projection
+              <SectionAccordion
+                title="Camera & Path"
+                summary={`${cameraKeyframeCount} keys`}
+                anchorId="scene3d-camera"
+                open={openSections.camera}
+                onOpenChange={(open) => setSectionOpen('camera', open)}
+              >
+                <CompactFieldGroup label="Camera optics">
+                  <CompactField
+                    label="Projection"
+                    controlId={`${cameraFieldId}-projection`}
+                    readableValues={['Perspective', 'Orthographic']}
+                  >
                     <select
+                      id={`${cameraFieldId}-projection`}
                       aria-label="Camera projection"
                       value={cameraProjection}
                       onChange={(e) =>
@@ -1628,10 +1550,14 @@ export function JoyCode3DViewer({
                       <option value="perspective">Perspective</option>
                       <option value="orthographic">Orthographic</option>
                     </select>
-                  </label>
-                  <label>
-                    FOV°
+                  </CompactField>
+                  <CompactField
+                    label="FOV°"
+                    controlId={`${cameraFieldId}-fov`}
+                    readableValues={['160.0']}
+                  >
                     <input
+                      id={`${cameraFieldId}-fov`}
                       aria-label="Camera vertical FOV"
                       type="number"
                       min="5"
@@ -1645,10 +1571,14 @@ export function JoyCode3DViewer({
                         }
                       }}
                     />
-                  </label>
-                  <label>
-                    Lens mm
+                  </CompactField>
+                  <CompactField
+                    label="Lens mm"
+                    controlId={`${cameraFieldId}-lens`}
+                    readableValues={['300.0']}
+                  >
                     <input
+                      id={`${cameraFieldId}-lens`}
                       aria-label="Camera focal length mm"
                       type="number"
                       min="8"
@@ -1662,37 +1592,57 @@ export function JoyCode3DViewer({
                         }
                       }}
                     />
-                  </label>
+                  </CompactField>
+                </CompactFieldGroup>
+                <div className="joy-code-3d-transform-row">
+                  <span className="joy-code-3d-transform-label">Target</span>
+                  <CompactFieldGroup label="Camera target">
+                    {(['X', 'Y', 'Z'] as const).map((axis, idx) => (
+                      <CompactField
+                        key={axis}
+                        label={axis}
+                        controlId={`${cameraFieldId}-target-${axis.toLowerCase()}`}
+                        inlineLabel
+                      >
+                        <input
+                          id={`${cameraFieldId}-target-${axis.toLowerCase()}`}
+                          aria-label={`Camera target ${axis}`}
+                          type="number"
+                          step="0.25"
+                          value={cameraTarget[idx]!}
+                          onChange={(e) => {
+                            const parsed = Number(e.currentTarget.value);
+                            if (!Number.isFinite(parsed)) return;
+                            const nextTarget: [number, number, number] = [
+                              cameraTarget[0],
+                              cameraTarget[1],
+                              cameraTarget[2],
+                            ];
+                            nextTarget[idx] = parsed;
+                            updateCameraSettings({ target: nextTarget });
+                          }}
+                        />
+                      </CompactField>
+                    ))}
+                  </CompactFieldGroup>
                 </div>
-                <div className="joy-code-3d-row">
-                  <span>Target</span>
-                  {(['X', 'Y', 'Z'] as const).map((axis, idx) => (
-                    <label key={axis}>
-                      {axis}
-                      <input
-                        aria-label={`Camera target ${axis}`}
-                        type="number"
-                        step="0.25"
-                        value={cameraTarget[idx]!}
-                        onChange={(e) => {
-                          const parsed = Number(e.currentTarget.value);
-                          if (!Number.isFinite(parsed)) return;
-                          const nextTarget: [number, number, number] = [
-                            cameraTarget[0],
-                            cameraTarget[1],
-                            cameraTarget[2],
-                          ];
-                          nextTarget[idx] = parsed;
-                          updateCameraSettings({ target: nextTarget });
-                        }}
-                      />
-                    </label>
-                  ))}
-                </div>
-                <div className="joy-code-3d-row">
-                  <label>
-                    Key (s)
+                <CompactFieldGroup label="Camera keyframe and scrub">
+                  <CompactField
+                    label="Key (s)"
+                    controlId={`${cameraFieldId}-key-time`}
+                    actions={
+                      <button
+                        type="button"
+                        className="joy-code-3d-btn"
+                        aria-label="Set camera keyframe"
+                        onClick={keyframeActiveCamera}
+                      >
+                        Set Key
+                      </button>
+                    }
+                  >
                     <input
+                      id={`${cameraFieldId}-key-time`}
                       aria-label="Camera keyframe time"
                       type="number"
                       min="0"
@@ -1700,18 +1650,10 @@ export function JoyCode3DViewer({
                       value={cameraKeyTimeSec}
                       onChange={(e) => setCameraKeyTimeSec(Number(e.currentTarget.value))}
                     />
-                  </label>
-                  <button
-                    type="button"
-                    className="joy-code-3d-btn"
-                    aria-label="Set camera keyframe"
-                    onClick={keyframeActiveCamera}
-                  >
-                    Set Key
-                  </button>
-                  <label>
-                    Scrub (s)
+                  </CompactField>
+                  <CompactField label="Scrub (s)" controlId={`${cameraFieldId}-scrub-time`}>
                     <input
+                      id={`${cameraFieldId}-scrub-time`}
                       aria-label="Scene scrub time"
                       type="number"
                       min="0"
@@ -1722,130 +1664,153 @@ export function JoyCode3DViewer({
                         if (Number.isFinite(v) && v >= 0) setScrubTimeSec(v);
                       }}
                     />
-                  </label>
-                </div>
-              </fieldset>
+                  </CompactField>
+                </CompactFieldGroup>
+              </SectionAccordion>
             </>
           )}
 
-          <fieldset className="joy-code-3d-section">
-            <legend>Directional light</legend>
-            <label>
-              Intensity
-              <input
-                aria-label="Directional light intensity"
-                type="range"
-                min="0"
-                max="4"
-                step="0.1"
-                value={lightIntensity}
-                onChange={(event) => {
-                  const value = Number(event.currentTarget.value);
-                  if (lightRef.current === null || !Number.isFinite(value)) return;
-                  lightRef.current.intensity = value;
-                  setLightIntensity(value);
-                  if (savedScene === undefined) {
-                    const dirId = findPrimaryLightId(authoringScene, 'directional');
-                    if (dirId !== undefined) {
-                      commitAuthoringScene(
-                        updateSceneLight(authoringScene, dirId, { intensity: value }),
-                        'Update directional light intensity',
-                      );
-                    }
-                  }
-                }}
-              />
-            </label>
-            <label>
-              Color
-              <input
-                aria-label="Directional light color"
-                type="color"
-                value={lightColor}
-                onChange={(event) => {
-                  if (lightRef.current === null) return;
-                  const hex = event.currentTarget.value;
-                  lightRef.current.color.set(hex);
-                  setLightColor(hex);
-                  if (savedScene === undefined) {
-                    const dirId = findPrimaryLightId(authoringScene, 'directional');
-                    if (dirId !== undefined) {
-                      commitAuthoringScene(
-                        updateSceneLight(authoringScene, dirId, { color: hexToUnitRgb(hex) }),
-                        'Update directional light color',
-                      );
-                    }
-                  }
-                }}
-              />
-            </label>
-          </fieldset>
-
-          {savedScene === undefined && (
-            <fieldset className="joy-code-3d-section">
-              <legend>Ambient & Point Lights</legend>
-              <label>
-                Ambient
+          <SectionAccordion
+            title="Lighting"
+            anchorId="scene3d-lighting"
+            open={openSections.lighting}
+            onOpenChange={(open) => setSectionOpen('lighting', open)}
+          >
+            <CompactFieldGroup label="Directional light">
+              <CompactField
+                label="Directional"
+                controlId={`${fieldIdPrefix}-dir-intensity`}
+                actions={
+                  <span className="joy-code-3d-slider-readout">
+                    <bdi>{lightIntensity.toFixed(1)}</bdi>
+                  </span>
+                }
+              >
                 <input
-                  aria-label="Ambient light intensity"
+                  id={`${fieldIdPrefix}-dir-intensity`}
+                  aria-label="Directional light intensity"
                   type="range"
                   min="0"
-                  max="3"
+                  max="4"
                   step="0.1"
-                  value={ambientIntensity}
+                  value={lightIntensity}
                   onChange={(event) => {
                     const value = Number(event.currentTarget.value);
-                    if (!Number.isFinite(value)) return;
-                    if (ambientLightRef.current !== null) {
-                      ambientLightRef.current.intensity = value;
-                    }
-                    setAmbientIntensity(value);
-                    const ambId = findPrimaryLightId(authoringScene, 'ambient');
-                    if (ambId !== undefined) {
-                      commitAuthoringScene(
-                        updateSceneLight(authoringScene, ambId, { intensity: value }),
-                        'Update ambient light intensity',
-                      );
+                    if (lightRef.current === null || !Number.isFinite(value)) return;
+                    lightRef.current.intensity = value;
+                    setLightIntensity(value);
+                    if (savedScene === undefined) {
+                      const dirId = findPrimaryLightId(authoringScene, 'directional');
+                      if (dirId !== undefined) {
+                        commitAuthoringScene(
+                          updateSceneLight(authoringScene, dirId, { intensity: value }),
+                          'Update directional light intensity',
+                        );
+                      }
                     }
                   }}
                 />
-              </label>
-              <label>
-                Ambient color
+              </CompactField>
+              <CompactField label="Color" controlId={`${fieldIdPrefix}-dir-color`}>
                 <input
-                  aria-label="Ambient light color"
+                  id={`${fieldIdPrefix}-dir-color`}
+                  aria-label="Directional light color"
                   type="color"
-                  value={ambientColor}
+                  value={lightColor}
                   onChange={(event) => {
+                    if (lightRef.current === null) return;
                     const hex = event.currentTarget.value;
-                    if (ambientLightRef.current !== null) {
-                      ambientLightRef.current.color.set(hex);
-                    }
-                    setAmbientColor(hex);
-                    const ambId = findPrimaryLightId(authoringScene, 'ambient');
-                    if (ambId !== undefined) {
-                      commitAuthoringScene(
-                        updateSceneLight(authoringScene, ambId, { color: hexToUnitRgb(hex) }),
-                        'Update ambient light color',
-                      );
+                    lightRef.current.color.set(hex);
+                    setLightColor(hex);
+                    if (savedScene === undefined) {
+                      const dirId = findPrimaryLightId(authoringScene, 'directional');
+                      if (dirId !== undefined) {
+                        commitAuthoringScene(
+                          updateSceneLight(authoringScene, dirId, { color: hexToUnitRgb(hex) }),
+                          'Update directional light color',
+                        );
+                      }
                     }
                   }}
                 />
-              </label>
-              <button
-                type="button"
-                className="joy-code-3d-btn"
-                aria-label="Add point light"
-                onClick={() => {
-                  const res = addPointLightToScene(authoringScene);
-                  commitAuthoringScene(res.scene, 'Add point light');
-                  setSelectedNodeId(res.nodeId);
-                }}
-              >
-                + Point Light
-              </button>
-            </fieldset>
-          )}
+              </CompactField>
+            </CompactFieldGroup>
+
+            {savedScene === undefined && (
+              <>
+                <CompactFieldGroup label="Ambient light">
+                  <CompactField
+                    label="Ambient"
+                    controlId={`${fieldIdPrefix}-amb-intensity`}
+                    actions={
+                      <span className="joy-code-3d-slider-readout">
+                        <bdi>{ambientIntensity.toFixed(1)}</bdi>
+                      </span>
+                    }
+                  >
+                    <input
+                      id={`${fieldIdPrefix}-amb-intensity`}
+                      aria-label="Ambient light intensity"
+                      type="range"
+                      min="0"
+                      max="3"
+                      step="0.1"
+                      value={ambientIntensity}
+                      onChange={(event) => {
+                        const value = Number(event.currentTarget.value);
+                        if (!Number.isFinite(value)) return;
+                        if (ambientLightRef.current !== null) {
+                          ambientLightRef.current.intensity = value;
+                        }
+                        setAmbientIntensity(value);
+                        const ambId = findPrimaryLightId(authoringScene, 'ambient');
+                        if (ambId !== undefined) {
+                          commitAuthoringScene(
+                            updateSceneLight(authoringScene, ambId, { intensity: value }),
+                            'Update ambient light intensity',
+                          );
+                        }
+                      }}
+                    />
+                  </CompactField>
+                  <CompactField label="Color" controlId={`${fieldIdPrefix}-amb-color`}>
+                    <input
+                      id={`${fieldIdPrefix}-amb-color`}
+                      aria-label="Ambient light color"
+                      type="color"
+                      value={ambientColor}
+                      onChange={(event) => {
+                        const hex = event.currentTarget.value;
+                        if (ambientLightRef.current !== null) {
+                          ambientLightRef.current.color.set(hex);
+                        }
+                        setAmbientColor(hex);
+                        const ambId = findPrimaryLightId(authoringScene, 'ambient');
+                        if (ambId !== undefined) {
+                          commitAuthoringScene(
+                            updateSceneLight(authoringScene, ambId, { color: hexToUnitRgb(hex) }),
+                            'Update ambient light color',
+                          );
+                        }
+                      }}
+                    />
+                  </CompactField>
+                </CompactFieldGroup>
+                <button
+                  type="button"
+                  className="joy-code-3d-btn joy-code-3d-full-btn"
+                  aria-label="Add point light"
+                  onClick={() => {
+                    const res = addPointLightToScene(authoringScene);
+                    commitAuthoringScene(res.scene, 'Add point light');
+                    setSelectedNodeId(res.nodeId);
+                  }}
+                >
+                  + Point Light
+                </button>
+              </>
+            )}
+          </SectionAccordion>
         </aside>
       </div>
       {fileList.length > 0 && (

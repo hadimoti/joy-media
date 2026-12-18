@@ -110,6 +110,8 @@ export interface RegistryProvider {
   readonly requestSettings?: {
     readonly thinkingMode?: {
       readonly value: ProviderThinkingMode;
+      /** Probe-only suppression keeps capability probes deterministic while allowing real-turn thinking. */
+      readonly scope?: 'probe-only' | 'all';
       readonly source: string;
       readonly sourceDate: string;
     };
@@ -405,9 +407,11 @@ export const PROVIDER_REGISTRY: readonly RegistryProvider[] = [
     },
     requestSettings: {
       // DeepSeek enables thinking by default, and JOY's capability probes use named and follow-up tool choices.
+      // Scope suppression to probes only so real agent turns may use DeepSeek thinking mode (6A-04).
       // Source: DeepSeek thinking-mode guide https://api-docs.deepseek.com/guides/thinking_mode (2026-10-31).
       thinkingMode: {
         value: 'disabled',
+        scope: 'probe-only',
         source: 'DeepSeek thinking-mode guide https://api-docs.deepseek.com/guides/thinking_mode',
         sourceDate: '2026-10-31',
       },
@@ -428,9 +432,19 @@ export function findRegistryProvider(id: string): RegistryProvider | undefined {
   return PROVIDER_REGISTRY.find((provider) => provider.id === id);
 }
 
-/** The thinking mode a registry provider requires for chat completions, if its documented row specifies one. */
-export function getProviderThinkingMode(provider: string): ProviderThinkingMode | undefined {
-  return findRegistryProvider(provider)?.requestSettings?.thinkingMode?.value;
+/**
+ * The thinking mode a registry provider requires for chat completions, if its documented row specifies one.
+ * Probe-only thinking suppression applies only to capability probes (`purpose: 'probe'`), never blocking
+ * real agent turns (`purpose: 'turn'`).
+ */
+export function getProviderThinkingMode(
+  provider: string,
+  purpose: 'probe' | 'turn' = 'probe',
+): ProviderThinkingMode | undefined {
+  const setting = findRegistryProvider(provider)?.requestSettings?.thinkingMode;
+  if (setting === undefined) return undefined;
+  if (purpose === 'turn' && setting.scope === 'probe-only') return undefined;
+  return setting.value;
 }
 
 /**

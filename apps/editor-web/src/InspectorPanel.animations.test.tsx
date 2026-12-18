@@ -83,6 +83,10 @@ async function mount(
       />,
     );
   });
+  const transformToggle = container.querySelector<HTMLButtonElement>('.inspector-section-toggle');
+  if (transformToggle?.getAttribute('aria-expanded') === 'false') {
+    await act(async () => transformToggle.click());
+  }
   return container;
 }
 

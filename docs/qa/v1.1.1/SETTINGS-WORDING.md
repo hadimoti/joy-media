@@ -508,3 +508,15 @@ The existing global policy is now reachable under Safety and limits. It is separ
 | **Local-only on**                                                                                                                              | Accordion status when enabled.                                                                                       |
 | **Local-only off**                                                                                                                             | Accordion status when disabled.                                                                                      |
 | **Block new model-assisted requests and remote media reviews from Joy Code. Requests already sent may finish. Local editing stays available.** | Explains the project-content boundary without claiming account setup or synthetic capability tests make no requests. |
+
+## v1.2.0 model selector dropdown wording
+
+| Added wording                                 | Location and behavior                                                                  |
+| --------------------------------------------- | -------------------------------------------------------------------------------------- |
+| **Click Find models to load list**            | Default empty option in the custom/API-key model selector before discovery runs.       |
+| **Loading models…**                           | Disabled placeholder option while provider sign-in API-key model discovery is running. |
+| **Fetch models with API key**                 | Default empty option in the provider API-key model selector before models are fetched. |
+| **Fetch {provider} models**                   | Accessible label on the refresh-models icon button in the provider API-key form.       |
+| **Fetch models**                              | Tooltip on the refresh-models icon button in the provider API-key form.                |
+| **No models were listed for this API key.**   | Status notice when model discovery returns an empty list.                              |
+| **Could not load models from this endpoint.** | Status notice when model discovery fails.                                              |

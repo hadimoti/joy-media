@@ -91,7 +91,9 @@ function observeColdPreviewPresentation(
     callback = undefined;
     if (video.src !== sourceUrl) {
       forgetPreviewMediaPresentation(video);
-    } else if (video.currentSrc === sourceUrl && video.readyState >= 2) {
+    } else if (video.currentSrc === sourceUrl) {
+      // A paused seek can present its only frame before seeked/loadeddata.
+      // Remember presentation now. hasExpectedFrame still gates capture.
       presentation.presented = true;
       stop();
       for (const listener of presentation.listeners) listener();

@@ -565,6 +565,20 @@ const NATIVE_ONLY_CLI = [
     // Terminal Studio opens the legacy profile directly, without a folder lease.
     terminalStudio: 'not-listed' as const,
   },
+  {
+    id: 'timeline.setSpeedCurve',
+    args: '--clip <id> --track <id> (--preset <id> | --points <json>) [--target-duration <seconds>] [--keep-pitch false]',
+    description:
+      'Prepare a shape edit for one authored video speed curve in a catalog-bound project folder.',
+    terminalStudio: 'not-listed' as const,
+  },
+  {
+    id: 'timeline.rateStretchClip',
+    args: '--clip <id> --track <id> (--target-duration <seconds> | --edge <start|end> --target-time <seconds>) [--keep-pitch false]',
+    description:
+      'Prepare a duration change that retains the saved shape of one authored video speed curve.',
+    terminalStudio: 'not-listed' as const,
+  },
 ] as const;
 
 function descriptorFor(definition: JoyEditorOperationDefinition): JoyEditorOperationDescriptor {

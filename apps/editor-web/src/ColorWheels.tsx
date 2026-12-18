@@ -364,11 +364,6 @@ export function ColorWheels({
     setWheel(id, resetWheelColor(), wheels[id].master, true);
   };
 
-  /** The whole wheel goes back to the neutral wheel. */
-  const resetWheel = (id: ColorWheelId) => {
-    setWheel(id, resetWheelColor(), 0, true);
-  };
-
   return (
     <section className="color-section cw-section">
       <h3>Wheels</h3>
@@ -454,14 +449,6 @@ export function ColorWheels({
                   <output data-color-wheel-value="master">{wheel.master.toFixed(2)}</output>
                 </span>
               </div>
-              <button
-                type="button"
-                className="section-reset cw-reset"
-                onClick={() => resetWheel(meta.id)}
-                title={`Reset the ${meta.label} wheel`}
-              >
-                Reset {meta.label}
-              </button>
             </div>
           );
         })}

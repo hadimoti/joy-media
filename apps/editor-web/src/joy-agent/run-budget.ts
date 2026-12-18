@@ -1,15 +1,38 @@
+import {
+  CEILING_JOY_AGENT_POLICY,
+  DEFAULT_JOY_AGENT_POLICY,
+  createJoyAgentBudgetLedger,
+  resolveJoyAgentPolicy,
+  type JoyAgentAdapterKind,
+  type JoyAgentBudgetLedger,
+  type JoyAgentBudgetLedgerOptions,
+  type JoyAgentBudgetPolicy,
+  type JoyAgentBudgetPolicyInput,
+} from '@joy-media/joy-agent-engine';
+
+export {
+  CEILING_JOY_AGENT_POLICY,
+  DEFAULT_JOY_AGENT_POLICY,
+  createJoyAgentBudgetLedger,
+  resolveJoyAgentPolicy,
+  type JoyAgentAdapterKind,
+  type JoyAgentBudgetLedger,
+  type JoyAgentBudgetLedgerOptions,
+  type JoyAgentBudgetPolicy,
+  type JoyAgentBudgetPolicyInput,
+};
+
 export const JOY_AGENT_RUN_BUDGET_VERSION = 1 as const;
 
-// The stock profile allows three downloads plus model and search time.
-// This is an absolute cap from start, even for multiple stock batches.
-export const STOCK_RUN_WALL_MS = 180_000;
+/** Unified active-time wall budget (300 s default from `DEFAULT_JOY_AGENT_POLICY`). */
+export const STOCK_RUN_WALL_MS = DEFAULT_JOY_AGENT_POLICY.activeTimeMs;
 
-/** Base V1 caps before the first authorized stock request. */
+/** Hard safety ceilings derived from `CEILING_JOY_AGENT_POLICY`. */
 export const MAX_JOY_AGENT_RUN_BUDGET_V1 = Object.freeze({
-  maxToolSteps: 16,
-  maxOutputBytes: 2 * 1024 * 1024,
-  maxWallTimeMs: 60_000,
-  maxRepairAttempts: 2,
+  maxToolSteps: CEILING_JOY_AGENT_POLICY.maxToolCalls,
+  maxOutputBytes: CEILING_JOY_AGENT_POLICY.maxCumulativeBytes,
+  maxWallTimeMs: CEILING_JOY_AGENT_POLICY.activeTimeMs,
+  maxRepairAttempts: CEILING_JOY_AGENT_POLICY.maxRetries,
 });
 
 export interface JoyAgentRunBudgetV1 {
@@ -20,22 +43,33 @@ export interface JoyAgentRunBudgetV1 {
   readonly maxRepairAttempts: number;
 }
 
+/** Unified default run budget derived from `DEFAULT_JOY_AGENT_POLICY`. */
 export const DEFAULT_JOY_AGENT_RUN_BUDGET: JoyAgentRunBudgetV1 = Object.freeze({
   version: JOY_AGENT_RUN_BUDGET_VERSION,
-  ...MAX_JOY_AGENT_RUN_BUDGET_V1,
-  maxToolSteps: 8,
+  maxToolSteps: DEFAULT_JOY_AGENT_POLICY.maxToolCalls,
+  maxOutputBytes: DEFAULT_JOY_AGENT_POLICY.maxCumulativeBytes,
+  maxWallTimeMs: DEFAULT_JOY_AGENT_POLICY.activeTimeMs,
+  maxRepairAttempts: DEFAULT_JOY_AGENT_POLICY.maxRetries,
 });
 
 export function hasStockTools(tools: readonly string[] = []): boolean {
   return tools.includes('stock_search') && tools.includes('stock_import');
 }
 
-// Stock edits can require overview, tracks, clips and titles, six search calls,
-// three imports, validation and two repairs. Each call in a batch costs a slot.
-export function budgetForHostTools(tools: readonly string[] = []): JoyAgentRunBudgetV1 {
-  return hasStockTools(tools)
-    ? { ...DEFAULT_JOY_AGENT_RUN_BUDGET, maxToolSteps: MAX_JOY_AGENT_RUN_BUDGET_V1.maxToolSteps }
-    : DEFAULT_JOY_AGENT_RUN_BUDGET;
+/** Projects a resolved v2 policy into the compatibility run-budget view. */
+export function joyAgentRunBudgetFromPolicy(policy: JoyAgentBudgetPolicy): JoyAgentRunBudgetV1 {
+  return Object.freeze({
+    version: JOY_AGENT_RUN_BUDGET_VERSION,
+    maxToolSteps: policy.maxToolCalls,
+    maxOutputBytes: policy.maxCumulativeBytes,
+    maxWallTimeMs: policy.activeTimeMs,
+    maxRepairAttempts: policy.maxRetries,
+  });
+}
+
+/** All host tool profiles share the unified engine policy budget (no stale 8/16 split). */
+export function budgetForHostTools(_tools: readonly string[] = []): JoyAgentRunBudgetV1 {
+  return DEFAULT_JOY_AGENT_RUN_BUDGET;
 }
 
 export interface JoyAgentRunBudgetStateV1 {
@@ -95,11 +129,7 @@ export function parseJoyAgentRunBudget(value: unknown): JoyAgentRunBudgetV1 {
     !isSafePositiveInteger(value.maxOutputBytes) ||
     value.maxOutputBytes > MAX_JOY_AGENT_RUN_BUDGET_V1.maxOutputBytes ||
     !isSafePositiveInteger(value.maxWallTimeMs) ||
-    (value.maxWallTimeMs > MAX_JOY_AGENT_RUN_BUDGET_V1.maxWallTimeMs &&
-      !(
-        value.maxToolSteps === MAX_JOY_AGENT_RUN_BUDGET_V1.maxToolSteps &&
-        value.maxWallTimeMs === STOCK_RUN_WALL_MS
-      )) ||
+    value.maxWallTimeMs > MAX_JOY_AGENT_RUN_BUDGET_V1.maxWallTimeMs ||
     !isSafeNonNegativeInteger(value.maxRepairAttempts) ||
     value.maxRepairAttempts > MAX_JOY_AGENT_RUN_BUDGET_V1.maxRepairAttempts
   ) {

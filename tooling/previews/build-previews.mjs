@@ -399,10 +399,17 @@ async function main() {
     root: REPO_ROOT,
     configFile: false,
     logLevel: 'silent',
-    server: { host: '127.0.0.1', port: 0, strictPort: false },
-    optimizeDeps: { include: ['pixi.js'] },
+    // This one-shot harness serves an explicit entry. Avoid scanning or
+    // watching unrelated staged renderer trees in the worktree.
+    server: { host: '127.0.0.1', port: 0, strictPort: false, watch: null },
+    optimizeDeps: { include: ['pixi.js'], noDiscovery: true },
     resolve: {
       alias: {
+        'pixi.js/unsafe-eval': resolve(
+          REPO_ROOT,
+          'packages/renderer-pixi/node_modules/pixi.js/lib/unsafe-eval/init.mjs',
+        ),
+        'pixi.js': resolve(REPO_ROOT, 'packages/renderer-pixi/node_modules/pixi.js/lib/index.mjs'),
         '@joy-media/renderer-pixi/browser': resolve(
           REPO_ROOT,
           'packages/renderer-pixi/src/browser.ts',
@@ -412,6 +419,10 @@ async function main() {
         '@joy-media/visual-effects/blur-contract': resolve(
           REPO_ROOT,
           'packages/visual-effects/src/blur-contract.ts',
+        ),
+        '@joy-media/visual-effects/pixi': resolve(
+          REPO_ROOT,
+          'packages/visual-effects/src/factories/pixi/BrightnessContrastFilter.ts',
         ),
         '@joy-media/visual-effects': resolve(REPO_ROOT, 'packages/visual-effects/src/index.ts'),
         '@joy-media/transition-shaders': resolve(

@@ -45,10 +45,6 @@
   --notice-border: var(--joy-warning);
 }
 
-.joy-code-billing-notice {
-  flex-basis: 100%;
-}
-
 .joy-code-billing-notice > button {
   min-block-size: var(--control-sm);
   padding-inline: var(--space-2);

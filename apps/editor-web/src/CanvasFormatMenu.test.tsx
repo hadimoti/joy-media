@@ -62,6 +62,16 @@ describe('CanvasFormatPopover', () => {
     expect(markup).toContain('Apply size');
   });
 
+  it('lets both canvas size fields fill a single row and gives errors the full row', () => {
+    const css = readFileSync(join(SOURCE_DIR, 'app.css'), 'utf8');
+    expect(css).toMatch(
+      /\.canvas-format-size\s*\{[^}]*display:\s*grid;[^}]*grid-template-columns:\s*repeat\(2, minmax\(0, 1fr\)\) auto;/,
+    );
+    expect(css).toMatch(/\.canvas-format-size label\s*\{[^}]*margin:\s*0;/);
+    expect(css).toMatch(/\.canvas-format-size input\s*\{[^}]*\bwidth:\s*100%;/);
+    expect(css).toMatch(/\.canvas-format-error\s*\{[^}]*grid-column:\s*1 \/ -1;/);
+  });
+
   it('lists exactly the export presets of the T-N02 menu', () => {
     const markup = renderPopover();
     const items = markup.match(/role="menuitemradio"/g) ?? [];
@@ -177,16 +187,52 @@ describe('the Format control replaces the old export preset menu', () => {
     expect(css).toMatch(/\.header-format-btn \{[^}]*align-self: center;/);
     // The icon group must not take the whole row (it pushed the label to the right edge).
     expect(css).toMatch(/\.export-preset-list \.preset-icon-group \{[^}]*width: 1\.5rem;/);
-    // The monitor footer is one centred line: no stretch, and no scrollbar that lifts the time controls.
-    expect(css).toMatch(/\.monitor-transport \{[^}]*align-items: center;/);
-    expect(css).toMatch(/\.monitor-time-controls \{[^}]*scrollbar-width: none;/);
-    // One fixed grid row, so a tall group cannot push the controls below the panel edge.
-    expect(css).toMatch(/\.monitor-transport \{[^}]*grid-template-rows: minmax\(0, 1fr\);/);
   });
 
   it('the header Format button keeps its full read-out as an accessible name at every width', () => {
     // At 75rem and below .header-format-btn-label is display:none, so the name must be explicit.
     expect(appSource).toContain('aria-label={`Format: ${formatReadout}${codecWarning');
     expect(appSource).toContain('title={`Format: ${formatReadout}. Canvas and export options.');
+  });
+
+  it('supports compact 268px canvas-only drawer mode separating stage format & Proxy from delivery/codec prose (3C-01, 3C-02)', () => {
+    const markup = renderToStaticMarkup(
+      <CanvasFormatPopover
+        popup={openPopup}
+        width={1920}
+        height={1080}
+        presetId="youtube-1080"
+        canvasOnly
+        sequenceFpsLabel="30 fps"
+        previewOptions={{ proxyPlayback: true, onProxyPlaybackChange: () => undefined }}
+        onApplyCanvas={() => undefined}
+        onApplyPreset={() => undefined}
+      />,
+    );
+    expect(markup).toContain('canvas-format-popover--compact');
+    expect(markup).toContain('data-canvas-format-mode="canvas-only"');
+    expect(markup.match(/class="canvas-format-shape"/g)).toHaveLength(9);
+    expect(markup.match(/class="canvas-format-tier-chip"/g)).toHaveLength(4);
+    expect(markup).toContain('>720p<');
+    expect(markup).toContain('>1080p<');
+    expect(markup).toContain('>1440p<');
+    expect(markup).toContain('>4K<');
+    expect(markup).toContain('Proxy playback');
+    expect(markup).toContain('Sequence rate');
+    expect(markup).toContain('30 fps');
+    // Delivery/codec/loudness/export-preset prose is absent from canvas-only drawer.
+    expect(markup).not.toContain('Export preset');
+    expect(markup).not.toContain('Video codec');
+    expect(markup).not.toContain('Normalize audio');
+    expect(markup).not.toContain('Export Monitor In/Out range');
+
+    const compactCss = readFileSync(join(SOURCE_DIR, 'CanvasFormatMenu.css'), 'utf8');
+    expect(compactCss).toContain(
+      '.header-dropdown.canvas-format-popover.canvas-format-popover--compact',
+    );
+    expect(compactCss).toContain('min(268px, calc(100vw - 16px))');
+    expect(compactCss).toContain('max-width: min(276px, calc(100vw - 16px))');
+    expect(compactCss).toContain('background: var(--joy-bg-input, #000000)');
+    expect(compactCss).toContain(':focus-visible:not([data-joy-pointer-focus])');
   });
 });

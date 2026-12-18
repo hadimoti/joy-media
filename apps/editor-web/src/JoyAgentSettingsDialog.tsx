@@ -1,4 +1,5 @@
 import { CopyChatGptLink } from './CopyChatGptLink.js';
+import { useModalKeys } from './AppDialogs.js';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { AgentExecutionMode, ToolCapability } from '@joy-media/agent-tools';
 import { ALL_TOOL_CAPABILITIES } from '@joy-media/agent-tools';
@@ -13,10 +14,12 @@ import {
   qualityCheckPrivacyNoticeInput,
 } from './QualityCheckPrivacyNotice.js';
 import { isUsageLimitRejection, type JoyAgentEngineClient } from './joy-agent/engine-client.js';
-import type {
-  ByokSessionStatus,
-  JoyAgentMediaCapabilityReport,
-  JoyAgentMediaCapabilityState,
+import {
+  isJoyAgentProviderId,
+  type ByokSessionStatus,
+  type JoyAgentMediaCapabilityReport,
+  type JoyAgentMediaCapabilityState,
+  type JoyAgentProviderId,
 } from './joy-agent/protocol.js';
 import {
   BoltIcon,
@@ -38,6 +41,8 @@ import {
 } from './icons.js';
 import { confirmDialog } from './app-dialogs.js';
 import { AgentSlotsSection } from './AgentSlotsSection.js';
+import { AcpHarnessesAccordion } from './joy-agent/ui/AcpHarnessesAccordion.js';
+import { acpSelectionStore, useAcpSelection } from './joy-agent/acp-selection-store.js';
 import type { DesktopAgentSlot } from './desktop-client.js';
 import { profileLabel } from './provider-labels.js';
 import { sessionProviderFor } from './joy-agent/provider-call.js';
@@ -72,7 +77,8 @@ import {
   requiresCustomEndpointConsent,
   requireCustomEndpointAcknowledgement,
 } from './custom-endpoint-acknowledgement.js';
-import { ProviderSignInPanel } from './ProviderSignInPanel.js';
+import { ConnectionsHubView, ProviderSignInPanel } from './ProviderSignInPanel.js';
+import { ProviderLogo } from './joy-agent/ui/ProviderLogo.js';
 import { useDialogConnectionsHub } from './ProviderSignInPanel.hub.js';
 import {
   allowedToolsTag,
@@ -135,14 +141,21 @@ function statusProviderFor(provider: DialogProvider): 'openrouter' | 'openai-com
 }
 
 /**
- * The provider a connected session keeps in the form. A session runs on OpenRouter or the openai-compatible
- * transport, and a custom endpoint is the openai-compatible choice. Any other status names no provider here,
- * so OpenRouter is never shown for it.
+ * The provider a connected session keeps in the form. Prefers the preserved real `providerId` (6A-08)
+ * before falling back to the legacy transport field.
  */
 function formProviderForStatus(status: ByokSessionStatus | undefined): DialogProvider | '' {
+  if (status?.providerId !== undefined) {
+    return dialogProviderFor(status.providerId) ?? '';
+  }
   if (status?.provider === 'openrouter') return 'openrouter';
   if (status !== undefined && isCustomEndpointProvider(status.provider)) return 'openai-compatible';
   return '';
+}
+
+function realProviderIdFor(provider: string): JoyAgentProviderId {
+  if (isJoyAgentProviderId(provider)) return provider;
+  return 'openai-compatible';
 }
 
 /** A local endpoint with no key: the one case in which a profile is saved without a key (PLAN-v4 D8). */
@@ -276,15 +289,17 @@ export function JoyAgentSettingsDialog({
   const profileReadRef = useRef(0);
 
   const [activeTab, setActiveTab] = useState<JoyAgentSettingsTab>(initialTab);
+  const activeAcpSelection = useAcpSelection();
   const [qualityCheckBudgetDrafts, setQualityCheckBudgetDrafts] = useState<
     Partial<Record<QualityCheckBudgetKey, string>>
   >({});
 
-  // Accordion state (keys: section IDs)
+  // Accordion state (keys: section IDs) — AI Models cards closed by default for a clean scannable stack
   const [openAccordions, setOpenAccordions] = useState<Record<string, boolean>>({
-    'models-endpoint': true,
+    'models-saved': false,
+    'models-endpoint': false,
     'models-drawer': false,
-    'models-probe': true,
+    'models-probe': false,
     'exec-mode': true,
     'exec-budget': false,
     'exec-quality': false,
@@ -310,9 +325,14 @@ export function JoyAgentSettingsDialog({
     try {
       await engineClient.configure({
         provider: sessionProvider,
+        providerId: realProviderIdFor(profile.provider),
+        ...(profile.name?.trim() ? { profileName: profile.name.trim() } : {}),
         baseUrl: profile.baseUrl,
         modelId: slot.model,
         profileId: profile.id,
+        ...(slot.settings.reasoningEffort === undefined
+          ? {}
+          : { reasoningEffort: slot.settings.reasoningEffort }),
         slot: slot.id,
       });
       const next = await engineClient.testConnection();
@@ -527,6 +547,9 @@ export function JoyAgentSettingsDialog({
     invalidateMediaProbe();
     onClose();
   };
+  const dialogRef = useRef<HTMLElement>(null);
+  const closeRef = useRef<HTMLButtonElement>(null);
+  useModalKeys({ dialogRef, initialFocusRef: closeRef, onCancel: close });
 
   const [region, setRegion] = useState<ProviderRegionId>('international');
   const handleProviderChange = (next: DialogProvider) => {
@@ -657,6 +680,9 @@ export function JoyAgentSettingsDialog({
     }
     setBaseUrl(profile.baseUrl);
     setModelId(profile.modelId);
+    if (profile.cachedModels !== undefined && profile.cachedModels.length > 0) {
+      setDiscoveredModels([...profile.cachedModels]);
+    }
     setConnectionName(profile.name ?? '');
     clearTypedKey();
   };
@@ -708,6 +734,8 @@ export function JoyAgentSettingsDialog({
       assertCustomEndpointConsentHolds(profile.provider, profile.baseUrl, profile.id);
       await engineClient.configure({
         provider: sessionProvider,
+        providerId: realProviderIdFor(profile.provider),
+        ...(profile.name?.trim() ? { profileName: profile.name.trim() } : {}),
         baseUrl: profile.baseUrl,
         modelId: profile.modelId,
         profileId: profile.id,
@@ -849,6 +877,7 @@ export function JoyAgentSettingsDialog({
           name: connectionName.trim() || undefined,
           baseUrl: normalizedBaseUrl,
           modelId: normalizedModelId,
+          ...(discoveredModels.length > 0 ? { cachedModels: discoveredModels } : {}),
           ...(requiresCustomEndpointConsent(provider, normalizedBaseUrl)
             ? {
                 // The owner's acknowledgement of this public custom endpoint (S8).
@@ -885,8 +914,15 @@ export function JoyAgentSettingsDialog({
       if (sessionProvider === undefined || profileId === undefined) {
         throw new Error(SETTINGS_MESSAGES.connectionNotSaved);
       }
+      const resolvedProviderId = realProviderIdFor(
+        provider === 'openai-compatible' ? 'custom' : provider,
+      );
+      const resolvedProfileName =
+        connectionName.trim() || matchingSavedProfile?.name?.trim() || undefined;
       await engineClient.configure({
         provider: sessionProvider,
+        providerId: resolvedProviderId,
+        ...(resolvedProfileName === undefined ? {} : { profileName: resolvedProfileName }),
         baseUrl: normalizedBaseUrl,
         modelId: normalizedModelId,
         profileId,
@@ -925,6 +961,7 @@ export function JoyAgentSettingsDialog({
       const message = rateLimited ? USAGE_LIMIT_MESSAGE : connectionFailedMessage(safeMessage);
       const failedStatus: ByokSessionStatus = {
         provider: statusProviderFor(provider),
+        providerId: realProviderIdFor(provider),
         modelId: normalizedModelId,
         capability: 'incompatible',
         message: safeMessage,
@@ -1138,6 +1175,7 @@ export function JoyAgentSettingsDialog({
   return (
     <div className="agent-settings-backdrop" role="presentation" onMouseDown={close}>
       <section
+        ref={dialogRef}
         className="agent-settings-dialog joy-agent-settings-dialog"
         role="dialog"
         aria-modal="true"
@@ -1156,6 +1194,7 @@ export function JoyAgentSettingsDialog({
             </div>
           </div>
           <button
+            ref={closeRef}
             className="joy-agent-settings-close-btn icon-button"
             type="button"
             aria-label={SETTINGS_DIALOG.closeLabel}
@@ -1255,119 +1294,170 @@ export function JoyAgentSettingsDialog({
                     ) : undefined
                   }
                 >
-                  {/* The saved connections: one row each, name at the left, actions at the right. */}
+                  {/* The saved connections: framed closed-by-default accordion, one row each inside. */}
                   {profiles.length > 0 && (
-                    <div className="joy-settings-vault-profiles">
-                      <div className="joy-settings-vault-profiles-header">
-                        <span>
-                          {SETTINGS_MODELS.savedConnections} ({profiles.length})
-                        </span>
-                      </div>
-                      <div className="joy-settings-vault-profiles-grid">
-                        {profiles.map((prof) => {
-                          const disabledLegacy = prof.state === 'disabled-legacy';
-                          // What this row's provider can make in JOY Media; nothing when it can make neither (T-C07).
-                          const canMake = canMakeLabel(
-                            generationSupport(prof.provider, 'image').supported,
-                            generationSupport(prof.provider, 'video').supported,
-                          );
-                          return (
-                            <div
-                              key={prof.id}
-                              data-profile-state={prof.state ?? 'active'}
-                              className={`joy-settings-provider-card ${savedProfile?.id === prof.id ? 'is-active' : ''} ${disabledLegacy ? 'is-disabled-legacy' : ''}`}
-                            >
-                              <div className="joy-settings-provider-meta">
-                                <strong>{profileLabel(prof)}</strong>
-                                <span>{displayModelId(prof.modelId)}</span>
-                                {canMake !== undefined && (
-                                  <span className="joy-settings-can-make">{canMake}</span>
-                                )}
-                                {disabledLegacy && (
-                                  <span className="joy-settings-legacy-status">
-                                    {SETTINGS_MODELS.legacyProfile}
-                                  </span>
-                                )}
-                                {prof.state === 'credential-unavailable' && (
-                                  <span className="joy-settings-legacy-status">
-                                    {SETTINGS_MODELS.keyUnreadable}
-                                  </span>
-                                )}
-                                {prof.bound === false &&
-                                  !disabledLegacy &&
-                                  prof.state !== 'credential-unavailable' && (
-                                    <span className="joy-settings-legacy-status">
-                                      {SETTINGS_MODELS.keyConfirmAgain}
-                                    </span>
-                                  )}
-                              </div>
-                              <div className="joy-settings-provider-actions">
-                                {disabledLegacy ? (
-                                  <button
-                                    type="button"
-                                    className="button-secondary button-sm"
-                                    onClick={() => void deferLegacyProfile(prof)}
-                                    disabled={working || prof.decision === 'later'}
-                                  >
-                                    {SETTINGS_MODELS.laterButton}
-                                  </button>
-                                ) : (
-                                  <>
-                                    {prof.provider === 'chatgpt' && (
+                    <div
+                      className={`joy-accordion-item joy-settings-vault-profiles ${openAccordions['models-saved'] ? 'is-open' : ''}`}
+                    >
+                      <button
+                        type="button"
+                        className="button-secondary joy-accordion-trigger"
+                        onClick={() => toggleAccordion('models-saved')}
+                        aria-expanded={openAccordions['models-saved']}
+                      >
+                        <div className="joy-accordion-trigger-title">
+                          <span className="joy-accordion-icon">
+                            <LockIcon />
+                          </span>
+                          <span>{SETTINGS_MODELS.savedConnections}</span>
+                        </div>
+                        <div className="joy-accordion-trigger-meta">
+                          <span className="joy-accordion-tag is-success">{profiles.length}</span>
+                          <span className="joy-accordion-chevron">
+                            <ChevronDownIcon />
+                          </span>
+                        </div>
+                      </button>
+                      {openAccordions['models-saved'] && (
+                        <div className="joy-accordion-content">
+                          <div className="joy-settings-vault-profiles-grid">
+                            {profiles.map((prof) => {
+                              const disabledLegacy = prof.state === 'disabled-legacy';
+                              // What this row's provider can make in JOY Media; nothing when it can make neither (T-C07).
+                              const canMake = canMakeLabel(
+                                generationSupport(prof.provider, 'image').supported,
+                                generationSupport(prof.provider, 'video').supported,
+                              );
+                              return (
+                                <div
+                                  key={prof.id}
+                                  data-profile-state={prof.state ?? 'active'}
+                                  className={`joy-settings-provider-card ${savedProfile?.id === prof.id ? 'is-active' : ''} ${disabledLegacy ? 'is-disabled-legacy' : ''}`}
+                                >
+                                  <div className="joy-settings-provider-meta">
+                                    <strong
+                                      style={{
+                                        display: 'inline-flex',
+                                        alignItems: 'center',
+                                        gap: '7px',
+                                      }}
+                                    >
+                                      <ProviderLogo
+                                        providerId={prof.provider}
+                                        modelId={prof.modelId}
+                                        size={16}
+                                      />
+                                      <span>{profileLabel(prof)}</span>
+                                    </strong>
+                                    <span>{displayModelId(prof.modelId)}</span>
+                                    {canMake !== undefined && (
+                                      <span className="joy-settings-can-make">{canMake}</span>
+                                    )}
+                                    {disabledLegacy && (
+                                      <span className="joy-settings-legacy-status">
+                                        {SETTINGS_MODELS.legacyProfile}
+                                      </span>
+                                    )}
+                                    {prof.state === 'credential-unavailable' && (
+                                      <span className="joy-settings-legacy-status">
+                                        {SETTINGS_MODELS.keyUnreadable}
+                                      </span>
+                                    )}
+                                    {prof.bound === false &&
+                                      !disabledLegacy &&
+                                      prof.state !== 'credential-unavailable' && (
+                                        <span className="joy-settings-legacy-status">
+                                          {SETTINGS_MODELS.keyConfirmAgain}
+                                        </span>
+                                      )}
+                                  </div>
+                                  <div className="joy-settings-provider-actions">
+                                    {disabledLegacy ? (
+                                      <button
+                                        type="button"
+                                        className="button-secondary button-sm"
+                                        onClick={() => void deferLegacyProfile(prof)}
+                                        disabled={working || prof.decision === 'later'}
+                                      >
+                                        {SETTINGS_MODELS.laterButton}
+                                      </button>
+                                    ) : (
                                       <>
+                                        {prof.provider === 'chatgpt' && (
+                                          <>
+                                            <button
+                                              type="button"
+                                              className="button-secondary button-sm"
+                                              disabled={working || profileActionId !== undefined}
+                                              onClick={() => void reauthorizeChatGptProfile(prof)}
+                                            >
+                                              {profileActionId === prof.id
+                                                ? SETTINGS_MODELS.working
+                                                : SETTINGS_MODELS.signInAgain}
+                                            </button>
+                                            {signingInId === prof.id && <CopyChatGptLink />}
+                                            <button
+                                              type="button"
+                                              className="button-danger button-sm"
+                                              disabled={working || profileActionId !== undefined}
+                                              onClick={() => void signOutChatGptProfile(prof)}
+                                            >
+                                              {SETTINGS_MODELS.signOutAndRevoke}
+                                            </button>
+                                          </>
+                                        )}
                                         <button
                                           type="button"
                                           className="button-secondary button-sm"
                                           disabled={working || profileActionId !== undefined}
-                                          onClick={() => void reauthorizeChatGptProfile(prof)}
+                                          onClick={() => void connectSavedProfile(prof)}
                                         >
-                                          {profileActionId === prof.id
-                                            ? SETTINGS_MODELS.working
-                                            : SETTINGS_MODELS.signInAgain}
+                                          {SETTINGS_MODELS.useButton}
                                         </button>
-                                        {signingInId === prof.id && <CopyChatGptLink />}
                                         <button
                                           type="button"
-                                          className="button-danger button-sm"
-                                          disabled={working || profileActionId !== undefined}
-                                          onClick={() => void signOutChatGptProfile(prof)}
+                                          className="icon-button joy-settings-remove-btn"
+                                          disabled={profileActionId !== undefined}
+                                          onClick={() => void removeProfile(prof)}
+                                          aria-label={
+                                            prof.provider === 'chatgpt'
+                                              ? SETTINGS_MODELS.removeChatGptLabel
+                                              : removeProfileLabel(profileLabel(prof))
+                                          }
                                         >
-                                          {SETTINGS_MODELS.signOutAndRevoke}
+                                          ✕
                                         </button>
                                       </>
                                     )}
-                                    <button
-                                      type="button"
-                                      className="button-secondary button-sm"
-                                      disabled={working || profileActionId !== undefined}
-                                      onClick={() => void connectSavedProfile(prof)}
-                                    >
-                                      {SETTINGS_MODELS.useButton}
-                                    </button>
-                                    <button
-                                      type="button"
-                                      className="icon-button joy-settings-remove-btn"
-                                      disabled={profileActionId !== undefined}
-                                      onClick={() => void removeProfile(prof)}
-                                      aria-label={
-                                        prof.provider === 'chatgpt'
-                                          ? SETTINGS_MODELS.removeChatGptLabel
-                                          : removeProfileLabel(profileLabel(prof))
-                                      }
-                                    >
-                                      ✕
-                                    </button>
-                                  </>
-                                )}
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
                     </div>
                   )}
 
-                  {/* Connection and sign-in: the ChatGPT, Kimi and xAI rows, then your own API key. */}
+                  {/* Direct OAuth & sign-in provider accordions (Kimi, xAI / Grok; ChatGPT is above) */}
+                  <ProviderSignInPanel
+                    onSignedIn={() => void loadProfiles()}
+                    onSaved={() => void loadProfiles()}
+                    xaiSignIn={xaiSignIn}
+                    connectionsHub={connectionsHub}
+                    excludeProviderIds={['chatgpt']}
+                    renderHub={false}
+                    signedInProviderIds={profiles
+                      .filter(
+                        (p) =>
+                          p.provider !== 'xai' &&
+                          (p.state ?? 'active') === 'active' &&
+                          isSignInProfile(p),
+                      )
+                      .map((p) => p.provider)}
+                  />
+
+                  {/* Connection and sign-in: your own API key / custom endpoint. */}
                   <div
                     className={`joy-accordion-item ${openAccordions['models-endpoint'] ? 'is-open' : ''}`}
                   >
@@ -1417,7 +1507,18 @@ export function JoyAgentSettingsDialog({
                           <div className="joy-settings-form-grid">
                             <div className="joy-settings-field">
                               <label>
-                                <span>{SETTINGS_MODELS.providerLabel}</span>
+                                <span
+                                  style={{
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: '6px',
+                                  }}
+                                >
+                                  {provider !== '' && (
+                                    <ProviderLogo providerId={provider} size={14} />
+                                  )}
+                                  <span>{SETTINGS_MODELS.providerLabel}</span>
+                                </span>
                                 <select
                                   value={provider}
                                   onChange={(e) =>
@@ -1609,13 +1710,32 @@ export function JoyAgentSettingsDialog({
                                   </button>
                                 </div>
                                 <div className="joy-settings-input-with-action">
-                                  <input
-                                    type="text"
+                                  <select
                                     aria-label={SETTINGS_MODELS.modelIdName}
-                                    placeholder={SETTINGS_MODELS.modelIdPlaceholder}
                                     value={modelId}
+                                    disabled={
+                                      isDiscovering &&
+                                      discoveredModels.length === 0 &&
+                                      modelId === ''
+                                    }
                                     onChange={(e) => setModelId(e.target.value)}
-                                  />
+                                  >
+                                    <option value="">
+                                      {isDiscovering
+                                        ? SETTINGS_MODELS.findingModels
+                                        : discoveredModels.length > 0
+                                          ? SETTINGS_MODELS.chooseModelOption
+                                          : SETTINGS_MODELS.clickFindModelsOption}
+                                    </option>
+                                    {modelId !== '' && !discoveredModels.includes(modelId) && (
+                                      <option value={modelId}>{modelId}</option>
+                                    )}
+                                    {discoveredModels.map((id) => (
+                                      <option key={id} value={id}>
+                                        {id}
+                                      </option>
+                                    ))}
+                                  </select>
                                   <button
                                     type="button"
                                     className="button-secondary"
@@ -1664,21 +1784,6 @@ export function JoyAgentSettingsDialog({
                             </button>
                           </div>
                         </section>
-
-                        <ProviderSignInPanel
-                          onSignedIn={() => void loadProfiles()}
-                          onSaved={() => void loadProfiles()}
-                          xaiSignIn={xaiSignIn}
-                          connectionsHub={connectionsHub}
-                          signedInProviderIds={profiles
-                            .filter(
-                              (p) =>
-                                p.provider !== 'xai' &&
-                                (p.state ?? 'active') === 'active' &&
-                                isSignInProfile(p),
-                            )
-                            .map((p) => p.provider)}
-                        />
                       </div>
                     )}
                   </div>
@@ -1802,6 +1907,19 @@ export function JoyAgentSettingsDialog({
                       </div>
                     )}
                   </div>
+
+                  {/* Connections Hub: closed-by-default obsidian accordion for BYOK/OAuth/Local endpoints, transfer controls & run usage */}
+                  <ConnectionsHubView {...connectionsHub} />
+
+                  {/* Local Coding Harnesses (ACP): closed-by-default obsidian accordion */}
+                  <AcpHarnessesAccordion
+                    activeAcpAgentId={activeAcpSelection?.agentId}
+                    onSelectAcpAgent={(sel) =>
+                      acpSelectionStore.select(
+                        activeAcpSelection?.agentId === sel.agentId ? null : sel,
+                      )
+                    }
+                  />
                 </AgentSlotsSection>
 
                 {/* (d) The media support check, last. */}

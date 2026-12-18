@@ -33,7 +33,8 @@ function sameIdentity(
 
 /** An editor session owns one scope; callers in that session share its media work. */
 export class TimelineMediaCacheScope {
-  readonly #id = nextScopeId++;
+  #id = nextScopeId++;
+  #lifetime = new AbortController();
   readonly #states = new Map<
     string,
     { readonly version: number; readonly controller: AbortController }
@@ -63,6 +64,23 @@ export class TimelineMediaCacheScope {
 
   assetSignal(assetId: string): AbortSignal {
     return this.#state(assetId).controller.signal;
+  }
+
+  get lifetime(): AbortSignal {
+    return this.#lifetime.signal;
+  }
+
+  /** Rotate the namespace before cancelling work from a closing workspace. */
+  releaseCache(): string {
+    const prefix = `[${this.#id},`;
+    const lifetime = this.#lifetime;
+    const assets = [...this.#states.values()];
+    this.#id = nextScopeId++;
+    this.#lifetime = new AbortController();
+    this.#states.clear();
+    for (const asset of assets) asset.controller.abort();
+    lifetime.abort();
+    return prefix;
   }
 
   /** Called after a project document is committed, including Undo and Redo. */

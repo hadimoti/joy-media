@@ -3,6 +3,7 @@ import type { IDockviewPanelHeaderProps } from 'dockview';
 import { panelLabel, panelTabIconUrl, panelTabSvgIcon } from './panel-tab-icons.js';
 import { useAgentPanelPresence } from './agent-presence.js';
 import { JoyCodeProcessingIcon } from './JoyCodeProcessingIcon.js';
+import { navigatePanelTabs } from './panel-tab-keyboard.js';
 import type { PanelId } from './workspace.js';
 
 /**
@@ -56,7 +57,55 @@ export function PanelTab({ api }: IDockviewPanelHeaderProps) {
   const iconUrl = panelTabIconUrl(api.id);
   const presence = useAgentPanelPresence(api.id as PanelId);
   const tabRef = useRef<HTMLDivElement>(null);
+  const closeRef = useRef<HTMLButtonElement>(null);
   const [namesItsTab, setNamesItsTab] = useState(false);
+  const [selected, setSelected] = useState(() => api.group?.activePanel?.id === api.id);
+
+  useEffect(() => {
+    const close = closeRef.current;
+    if (!close) return;
+    // Dockview listens on the native tab wrapper before React's delegated handler.
+    const stopPointerDown = (event: PointerEvent): void => event.stopPropagation();
+    close.addEventListener('pointerdown', stopPointerDown);
+    return () => close.removeEventListener('pointerdown', stopPointerDown);
+  }, []);
+
+  useEffect(() => {
+    if (!api.group?.element) return;
+    let disposeActive: (() => void) | undefined;
+    let observer: MutationObserver | undefined;
+    const attach = (): boolean => {
+      const { group } = api;
+      const tab = tabRef.current?.closest<HTMLElement>('.dv-tab');
+      const list = tab?.closest('.dv-tabs-container');
+      if (!tab || !list || !group.element.contains(list)) return false;
+      observer?.disconnect();
+      tab.tabIndex = -1;
+      list.setAttribute('role', 'tablist');
+      list.setAttribute('aria-orientation', 'horizontal');
+      const readSelected = (): void => setSelected(group.activePanel?.id === api.id);
+      const active = group.api.onDidActivePanelChange(readSelected);
+      disposeActive = () => active.dispose();
+      readSelected();
+      return true;
+    };
+    const bindGroup = (): void => {
+      disposeActive?.();
+      disposeActive = undefined;
+      observer?.disconnect();
+      if (attach()) return;
+      // Preset switches can render the custom tab before Dockview attaches its wrapper.
+      observer ??= new MutationObserver(attach);
+      observer.observe(api.group.element, { childList: true, subtree: true });
+    };
+    bindGroup();
+    const group = api.onDidGroupChange(bindGroup);
+    return () => {
+      observer?.disconnect();
+      disposeActive?.();
+      group.dispose();
+    };
+  }, [api]);
 
   useEffect(() => {
     const header = tabRef.current?.closest<HTMLElement>('.dv-tabs-and-actions-container');
@@ -65,8 +114,11 @@ export function PanelTab({ api }: IDockviewPanelHeaderProps) {
       const availableWidth = availableHeaderTabWidth(header);
       setNamesItsTab((alreadyLabelled) => stripHasRoomForLabels(availableWidth, alreadyLabelled));
     };
-    measure();
-    if (typeof ResizeObserver === 'undefined') return;
+    if (typeof ResizeObserver === 'undefined') {
+      measure();
+      return;
+    }
+    // Let the first observation measure all tabs after the header is laid out.
     const observer = new ResizeObserver(measure);
     observer.observe(header);
     header
@@ -85,34 +137,65 @@ export function PanelTab({ api }: IDockviewPanelHeaderProps) {
       data-panel-id={api.id}
       data-agent-active={presence.active ? 'true' : undefined}
       data-agent-phase={presence.active ? presence.phase : undefined}
+      onAuxClick={(event) => {
+        if (event.button === 1) {
+          event.preventDefault();
+          event.stopPropagation();
+        }
+      }}
     >
-      {api.id === 'agent' && (
-        <span className="joy-code-processing-slot" aria-hidden="true">
-          <JoyCodeProcessingIcon />
-        </span>
-      )}
-      {api.id !== 'agent' &&
-        (SvgIcon !== undefined ? (
-          <span className="panel-tab-svg" aria-hidden>
-            <SvgIcon />
+      <button
+        type="button"
+        role="tab"
+        className="panel-tab-activate"
+        aria-label={label}
+        aria-selected={selected}
+        tabIndex={selected ? 0 : -1}
+        onKeyDown={navigatePanelTabs}
+        onClick={() => {
+          const activeId = api.group?.activePanel?.id;
+          const groupElement = api.group?.element;
+          if (
+            activeId !== undefined &&
+            activeId !== api.id &&
+            groupElement !== undefined &&
+            groupElement.querySelector('[data-monitor-draft-active]') !== null
+          ) {
+            groupElement.querySelector<HTMLButtonElement>('[data-monitor-draft-save]')?.focus();
+            return;
+          }
+          if (activeId !== api.id || !api.isGroupActive) api.setActive();
+        }}
+      >
+        {api.id === 'agent' && (
+          <span className="joy-code-processing-slot" aria-hidden="true">
+            <JoyCodeProcessingIcon />
           </span>
-        ) : iconUrl !== undefined ? (
-          <span
-            className="panel-tab-icon"
-            style={{
-              WebkitMaskImage: `url(${iconUrl})`,
-              maskImage: `url(${iconUrl})`,
-            }}
-            aria-hidden
-          />
-        ) : (
-          <span className="panel-tab-fallback">{label}</span>
-        ))}
-      <span className="panel-tab-label">{label}</span>
+        )}
+        {api.id !== 'agent' &&
+          (SvgIcon !== undefined ? (
+            <span className="panel-tab-svg" aria-hidden>
+              <SvgIcon />
+            </span>
+          ) : iconUrl !== undefined ? (
+            <span
+              className="panel-tab-icon"
+              style={{
+                WebkitMaskImage: `url(${iconUrl})`,
+                maskImage: `url(${iconUrl})`,
+              }}
+              aria-hidden
+            />
+          ) : (
+            <span className="panel-tab-fallback">{label}</span>
+          ))}
+        <span className="panel-tab-label">{label}</span>
+      </button>
       {/* The close button is the only way to close a tab (it is not in the group menu, and a click or a middle-click on the tab never closes it). */}
       {
         <button
           type="button"
+          ref={closeRef}
           className="panel-tab-close"
           aria-label={api.id === 'agent' ? 'Close Joy Code panel' : `Close ${label} panel`}
           title={

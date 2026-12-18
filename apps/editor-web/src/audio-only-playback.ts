@@ -10,8 +10,21 @@ export function audioOnlyPlacements(timeline: SpikeProject, visual: JoyProjectV1
   const leaves = flattenRootTimelineVideoClips(timeline, 'visual', visual);
   const kinds = readTimelineElementKindMap(visual);
   if (leaves.some((clip) => isPlayablePreviewVideo(clip, kinds, visual.assets))) return undefined;
-  const audio = flattenRootTimelineVideoClips(timeline, 'audio', visual);
-  return audio.length === 0 ? undefined : audio;
+  return flattenRootTimelineVideoClips(timeline, 'audio', visual);
+}
+
+/** Hidden or track-muted media still occupies time without needing an audio device. */
+export function silentTrackPlaybackEnd(
+  timeline: SpikeProject,
+  clips: ReturnType<typeof audioOnlyPlacements>,
+): number | undefined {
+  if (clips === undefined || clips.some((clip) => clip.isTrackMuted !== true)) return undefined;
+  const composition = timeline.compositions[timeline.rootCompositionId];
+  let endUs = 0;
+  for (const track of composition?.tracks ?? []) {
+    for (const clip of track.clips) endUs = Math.max(endUs, clip.startUs + clip.durationUs);
+  }
+  return endUs > 0 ? endUs : undefined;
 }
 
 /** Keep gaps in the program; wrap after its last placement like video playback. */

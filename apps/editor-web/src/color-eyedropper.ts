@@ -84,7 +84,7 @@ export type UngradedPixelReader = (
   maxWidth: number,
   maxHeight: number,
   region?: PixelWindow,
-) => WindowPixels | undefined;
+) => WindowPixels | undefined | Promise<WindowPixels | undefined>;
 
 /** The eyedropper never reads more than this many frame pixels on a side. */
 export const EYEDROPPER_READ_WINDOW = 512;

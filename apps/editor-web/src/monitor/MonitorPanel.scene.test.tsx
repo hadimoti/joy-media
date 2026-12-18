@@ -11,7 +11,12 @@ import {
 } from '@joy-media/commands';
 import { createEmptyEditorProject, emptyLookInstancesDocument } from '@joy-media/project-schema';
 import type { RenderFrameIR } from '@joy-media/render-ir';
-import type { BrowserVideoFrameBitmap } from '@joy-media/renderer-pixi/browser';
+import type {
+  BrowserPixiRenderer,
+  BrowserVideoFrameBitmap,
+} from '@joy-media/renderer-pixi/browser';
+import { HtmlSceneSurfaceCache } from '../html-scene-surfaces.js';
+import { EDITOR_UI_PREFERENCES_KEY, updateEditorUiPreferences } from '../ui-preferences.js';
 import { Scene3dFrameSurfaceRenderer } from '../scene-frame-surface.js';
 import {
   emptySpikeProject,
@@ -31,6 +36,10 @@ import type { EditorSession } from '../editor-session.js';
 import { bindClipToObject } from '../sticker-bindings.js';
 import { compileJoyCodeCompoundDraft } from '../joy-code-compound-compiler.js';
 import { stageJoyAgentPreview } from '../joy-agent/stage-preview.js';
+import { buildTimelineElementsShowcase } from '../timeline-elements-showcase.js';
+import { INITIAL_EDITOR_PROJECT } from '../editor-project.js';
+import { seedsForCatalogEntry } from '../project-factory.js';
+import { REFERENCE_PROJECT } from '@joy-media/test-fixtures';
 
 vi.mock('../JoyCode3DViewer.js', async () => {
   const { createPortal } = await import('react-dom');
@@ -45,14 +54,20 @@ vi.hoisted(() => vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnV
 const paint = vi.hoisted(() =>
   vi.fn<(frame: RenderFrameIR, bitmaps: Map<string, BrowserVideoFrameBitmap>) => void>(),
 );
+const rendererState = vi.hoisted(() => ({
+  resolution: 1,
+  setView: vi.fn<BrowserPixiRenderer['setView']>(),
+}));
 vi.mock('@joy-media/renderer-pixi/browser', () => ({
   createBrowserPixiRenderer: async () => ({
     nodeBounds: vi.fn(),
     render: paint,
-    setView: vi.fn(),
+    setView: rendererState.setView,
     setPixelScale: vi.fn(),
     destroy: vi.fn(),
-    resolution: 1,
+    get resolution() {
+      return rendererState.resolution;
+    },
   }),
 }));
 
@@ -60,6 +75,8 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   paint.mockClear();
+  rendererState.setView.mockClear();
+  rendererState.resolution = 1;
   appAgentPreviewStore.clear();
 });
 
@@ -141,7 +158,6 @@ async function mountScene(withEditor = false, opaqueV2 = false) {
   document.body.append(container);
   const root = createRoot(container);
   const noop = () => undefined;
-  const formatMenu = { open: false, show: noop, close: noop, toggle: noop, rootRef: noop };
   async function seek(
     playheadUs: number,
     visualProject = applied.visual,
@@ -178,7 +194,7 @@ async function mountScene(withEditor = false, opaqueV2 = false) {
           {withEditor ? (
             <AgentPreviewProvider store={appAgentPreviewStore}>
               <Scene3DWorkspaceProvider>
-                <MonitorPanel formatMenu={formatMenu} agentPreviewSurfaceVisible={visible} />
+                <MonitorPanel agentPreviewSurfaceVisible={visible} />
                 <Scene3DPanel
                   session={session as unknown as EditorSession}
                   onAdd3DRender={async () => undefined}
@@ -186,7 +202,7 @@ async function mountScene(withEditor = false, opaqueV2 = false) {
               </Scene3DWorkspaceProvider>
             </AgentPreviewProvider>
           ) : (
-            <MonitorPanel formatMenu={formatMenu} />
+            <MonitorPanel />
           )}
         </EditorPanelContext.Provider>,
       );
@@ -203,6 +219,108 @@ async function mountScene(withEditor = false, opaqueV2 = false) {
   }
   return { seek, close, placement, session, visual, timeline, applied, cache, get, container };
 }
+
+it('hosts a sandboxed HTML scene only during its visible timeline occurrence', async () => {
+  const { seek, close } = await mountScene();
+  const { timeline, visual } = buildTimelineElementsShowcase();
+  const frame = () => document.querySelector('iframe[title="joy-scene:showcase-scene3d-object"]');
+  try {
+    await seek(0, visual, false, timeline);
+    expect(frame()).toBeNull();
+    await seek(2_000_000, visual, false, timeline);
+    const activeFrame = frame();
+    expect(activeFrame?.getAttribute('sandbox')).toBe('allow-scripts');
+    await seek(2_500_000, visual, false, timeline);
+    expect(frame()).toBe(activeFrame);
+    await seek(12_000_000, visual, false, timeline);
+    expect(frame()).toBeNull();
+  } finally {
+    await close();
+  }
+});
+
+it.each([
+  ['full', 1.75],
+  ['half', 0.875],
+  ['quarter', 0.4375],
+] as const)(
+  'requests %s HTML scene density in play and pause without a stale worker resolution',
+  async (mode, expectedPixelScale) => {
+    const saved = localStorage.getItem(EDITOR_UI_PREFERENCES_KEY);
+    updateEditorUiPreferences(localStorage, (current) => ({
+      ...current,
+      monitorPreview: { quality: mode },
+    }));
+    vi.stubGlobal('devicePixelRatio', 1.75);
+    rendererState.resolution = 0.25;
+    const sync = vi.spyOn(HtmlSceneSurfaceCache.prototype, 'sync').mockResolvedValue(new Map());
+    const { seek, close } = await mountScene();
+    const { timeline, visual } = buildTimelineElementsShowcase();
+    try {
+      await seek(2_000_000, visual, true, timeline);
+      const requestedView = rendererState.setView.mock.calls.at(-1)!;
+      expect(requestedView[2]).toBe(expectedPixelScale);
+      const density = requestedView[2]! * requestedView[0]!.zoom;
+      expect(sync.mock.calls.at(-1)?.[0]).toHaveProperty('showcase-scene3d-object');
+      expect(sync.mock.calls.at(-1)?.[2]?.pixelScale).toBe(density);
+
+      await seek(2_000_000, visual, false, timeline);
+      expect(sync.mock.calls.at(-1)?.[2]?.pixelScale).toBe(density);
+      expect(rendererState.resolution).toBe(0.25);
+    } finally {
+      await close();
+      if (saved === null) localStorage.removeItem(EDITOR_UI_PREFERENCES_KEY);
+      else localStorage.setItem(EDITOR_UI_PREFERENCES_KEY, saved);
+    }
+  },
+);
+
+it('keeps Auto adaptive while playing and requests current full density on pause', async () => {
+  const saved = localStorage.getItem(EDITOR_UI_PREFERENCES_KEY);
+  updateEditorUiPreferences(localStorage, (current) => ({
+    ...current,
+    monitorPreview: { quality: 'auto' },
+  }));
+  vi.stubGlobal('devicePixelRatio', 1.75);
+  rendererState.resolution = 0.4375;
+  const choose = vi
+    .spyOn(quality, 'chooseAutoPreviewQuality')
+    .mockImplementation((_measured, _duration, _rate, state) => ({ quality: 'quarter', state }));
+  const sync = vi.spyOn(HtmlSceneSurfaceCache.prototype, 'sync').mockResolvedValue(new Map());
+  const { seek, close } = await mountScene();
+  const { timeline, visual } = buildTimelineElementsShowcase();
+  try {
+    await seek(2_000_000, visual, true, timeline);
+    expect(choose).toHaveBeenCalled();
+    const reducedView = rendererState.setView.mock.calls.at(-1)!;
+    expect(reducedView[2]).toBe(0.4375);
+    expect(sync.mock.calls.at(-1)?.[2]?.pixelScale).toBe(reducedView[2]! * reducedView[0]!.zoom);
+
+    await seek(2_000_000, visual, false, timeline);
+    const requestedView = rendererState.setView.mock.calls.at(-1)!;
+    expect(requestedView[2]).toBe(1.75);
+    expect(sync.mock.calls.at(-1)?.[2]?.pixelScale).toBe(
+      requestedView[2]! * requestedView[0]!.zoom,
+    );
+    expect(rendererState.resolution).toBe(0.4375);
+
+    choose.mockImplementation((_measured, _duration, _rate, state) => ({ quality: 'half', state }));
+    await seek(2_000_000, visual, true, timeline);
+    const halfView = rendererState.setView.mock.calls.at(-1)!;
+    expect(halfView[2]).toBe(0.875);
+    expect(sync.mock.calls.at(-1)?.[2]?.pixelScale).toBe(halfView[2]! * halfView[0]!.zoom);
+
+    choose.mockImplementation((_measured, _duration, _rate, state) => ({ quality: 'full', state }));
+    await seek(2_033_334, visual, true, timeline);
+    const fullView = rendererState.setView.mock.calls.at(-1)!;
+    expect(fullView[2]).toBe(1.75);
+    expect(sync.mock.calls.at(-1)?.[2]?.pixelScale).toBe(fullView[2]! * fullView[0]!.zoom);
+  } finally {
+    await close();
+    if (saved === null) localStorage.removeItem(EDITOR_UI_PREFERENCES_KEY);
+    else localStorage.setItem(EDITOR_UI_PREFERENCES_KEY, saved);
+  }
+});
 
 it('applies a character preset without a file, paints the idle take on seek and reports broken scenes separately from missing PNGs', async () => {
   const { seek, close, placement, session, applied, cache, get, container } = await mountScene();
@@ -569,6 +687,89 @@ it('reports the active staged scene failure and clears it after a successful rep
       expect(appAgentPreviewStore.getBundle()?.readiness.document).toBe('acknowledged'),
     );
     expect(appAgentPreviewStore.getBundle()?.failure).toBeUndefined();
+  } finally {
+    await close();
+  }
+});
+
+it('never renders unmaterialized local-sample overlays or deleted/orphaned text objects on Program Monitor', async () => {
+  const { seek, close } = await mountScene();
+  const { timeline: localTimeline, visual: localVisual } = seedsForCatalogEntry({
+    id: INITIAL_EDITOR_PROJECT.id,
+    title: 'Local editor project',
+    createdAt: '1970-01-01T00:00:00.000Z',
+    updatedAt: '1970-01-01T00:00:00.000Z',
+    timelineProjectId: REFERENCE_PROJECT.id,
+    visualProjectId: INITIAL_EDITOR_PROJECT.id,
+  });
+  try {
+    // Playhead inside Sample intro (2s), Sample product (12s), and Sample outro (25s):
+    // none of the hidden non-timeline seed overlays (intro-title, scene-title,
+    // product-image, scene-lower-third, outro-shape) may draw on the Program Monitor.
+    for (const timeUs of [2_000_000, 12_000_000, 25_000_000]) {
+      const [frame] = await seek(timeUs, localVisual, false, localTimeline);
+      const nodeIds = frame.nodes.map((node) => node.id);
+      for (const phantom of [
+        'intro-title',
+        'scene-title',
+        'product-image',
+        'scene-lower-third',
+        'outro-shape',
+      ]) {
+        expect(nodeIds).not.toContain(phantom);
+      }
+    }
+
+    // Even when a deleted text clip leaves a stale mirror clip in visual.compositions
+    // and an orphaned visualObject, an empty timeline must render zero text nodes.
+    const emptyTimeline = emptySpikeProject({ durationUs: 10_000_000 });
+    const staleTextVisual = {
+      ...localVisual,
+      id: 'hadi-test',
+      pluginData: { 'joy.clipObjects': { 'deleted-text-clip': 'orphaned-text-obj' } },
+      compositions: {
+        ...localVisual.compositions,
+        root: {
+          ...localVisual.compositions.root!,
+          tracks: [
+            {
+              id: 'V1',
+              kind: 'video' as const,
+              name: 'Text',
+              order: 0,
+              enabled: true,
+              locked: false,
+              clips: [
+                {
+                  id: 'deleted-text-clip',
+                  kind: 'video' as const,
+                  assetId: 'joy.text:clean-title',
+                  startUs: 0,
+                  durationUs: 5_000_000,
+                  sourceInUs: 0,
+                },
+              ],
+            },
+          ],
+        },
+      },
+      visualObjects: {
+        'orphaned-text-obj': {
+          id: 'orphaned-text-obj',
+          kind: 'text' as const,
+          text: 'A Better Story',
+          transform: INITIAL_EDITOR_PROJECT.visualObjects['intro-title']!.transform,
+        },
+        'unbound-text-obj': {
+          id: 'unbound-text-obj',
+          kind: 'text' as const,
+          text: 'Unbound Ghost',
+          transform: INITIAL_EDITOR_PROJECT.visualObjects['intro-title']!.transform,
+        },
+      },
+    };
+    const [emptyFrame] = await seek(1_000_000, staleTextVisual, false, emptyTimeline);
+    expect(emptyFrame.nodes.filter((node) => node.kind === 'text')).toEqual([]);
   } finally {
     await close();
   }

@@ -22,6 +22,20 @@ function Svg({ children, size = 14 }: { readonly children: ReactNode; readonly s
   );
 }
 
+/** Grip for a draggable item. */
+export function GripIcon() {
+  return (
+    <Svg>
+      <circle cx="5" cy="4" r="0.7" fill="currentColor" stroke="none" />
+      <circle cx="11" cy="4" r="0.7" fill="currentColor" stroke="none" />
+      <circle cx="5" cy="8" r="0.7" fill="currentColor" stroke="none" />
+      <circle cx="11" cy="8" r="0.7" fill="currentColor" stroke="none" />
+      <circle cx="5" cy="12" r="0.7" fill="currentColor" stroke="none" />
+      <circle cx="11" cy="12" r="0.7" fill="currentColor" stroke="none" />
+    </Svg>
+  );
+}
+
 /** 24×24 PNG masked to currentColor (matches dockview panel tabs). */
 export function PngMaskIcon({ src, size = 14 }: { readonly src: string; readonly size?: number }) {
   return (
@@ -120,6 +134,38 @@ export function FolderIcon() {
   );
 }
 
+export function FolderPlusIcon() {
+  return (
+    <Svg>
+      <path d="M2 3.5a1 1 0 0 1 1-1h3.5l1.5 2H13a1 1 0 0 1 1 1v7a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1v-9Z" />
+      <path d="M8 7.25v3.5M6.25 9h3.5" />
+    </Svg>
+  );
+}
+
+/** Local media import: media frame with a + badge (distinct from web upload/export arrows). */
+export function ImportMediaIcon() {
+  return (
+    <Svg>
+      <path d="M8.5 13H3.5a1.5 1.5 0 0 1-1.5-1.5v-7A1.5 1.5 0 0 1 3.5 3h9A1.5 1.5 0 0 1 14 4.5V8" />
+      <path d="m2.3 10.7 2.8-2.8a1 1 0 0 1 1.4 0l1.7 1.7" />
+      <circle cx="5.75" cy="5.75" r="0.9" fill="currentColor" stroke="none" />
+      <path d="M12.25 9.75v4.5M10 12h4.5" />
+    </Svg>
+  );
+}
+
+/** Open a local folder in the operating system's file explorer. */
+export function ExternalOpenIcon() {
+  return (
+    <Svg>
+      <path d="M9.5 2.5h4v4" />
+      <path d="M13.5 2.5 8 8" />
+      <path d="M12.5 9v3a1.5 1.5 0 0 1-1.5 1.5H4A1.5 1.5 0 0 1 2.5 12V5A1.5 1.5 0 0 1 4 3.5h3" />
+    </Svg>
+  );
+}
+
 export function TrimIcon() {
   return (
     <Svg>
@@ -205,12 +251,16 @@ export function TextTabIcon() {
   );
 }
 
-export function SoloIcon() {
+export function SoloIcon({ active = false }: { readonly active?: boolean } = {}) {
   return (
     <Svg>
-      <path d="M3 9.5V8a5 5 0 0 1 10 0v1.5" />
-      <rect x="2" y="9.5" width="3" height="4" rx="1" />
-      <rect x="11" y="9.5" width="3" height="4" rx="1" />
+      {active && (
+        <rect x="1" y="1" width="14" height="14" rx="3" fill="currentColor" stroke="none" />
+      )}
+      <path
+        d="M10.8 4.7C10.2 4.2 9.2 4 8.2 4c-1.6 0-2.7.7-2.7 1.9C5.5 9 11 6.7 11 10c0 1.3-1.3 2-3 2-1.2 0-2.3-.4-3-1"
+        stroke={active ? 'var(--joy-bg, #161619)' : 'currentColor'}
+      />
     </Svg>
   );
 }
@@ -284,7 +334,13 @@ export function UploadIcon() {
 }
 
 export function MicIcon() {
-  return <PngMaskIcon src={UI_ICONS.mic} />;
+  return (
+    <Svg>
+      <rect x="5.75" y="2" width="4.5" height="7" rx="2.25" />
+      <path d="M3.5 7.5a4.5 4.5 0 0 0 9 0" />
+      <path d="M8 12v2.25M5.5 14.25h5" />
+    </Svg>
+  );
 }
 
 export function VoiceIcon() {
@@ -748,7 +804,11 @@ export function BlendIcon() {
 }
 
 export function CropIcon() {
-  return <PngMaskIcon src={UI_ICONS.crop} />;
+  return (
+    <Svg>
+      <path d="M4 1.5v9a1.5 1.5 0 0 0 1.5 1.5h9M1.5 4h9A1.5 1.5 0 0 1 12 5.5v9" />
+    </Svg>
+  );
 }
 
 export function FullscreenIcon() {
@@ -1109,6 +1169,16 @@ export function WideViewIcon() {
 
 export function SlidersIcon() {
   return <PngMaskIcon src={UI_ICONS.inspect} size={16} />;
+}
+
+/** Program Monitor view options; a true SVG, independent of the dock-tab mask. */
+export function MonitorViewIcon() {
+  return (
+    <Svg>
+      <path d="M2 4h3m3 0h6M2 8h7m3 0h2M2 12h2m3 0h7" />
+      <path d="M5 2.5h3v3H5zM9 6.5h3v3H9zM4 10.5h3v3H4z" />
+    </Svg>
+  );
 }
 
 export function CanvasIcon() {

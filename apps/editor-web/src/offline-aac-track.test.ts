@@ -330,3 +330,32 @@ describe('createOfflineAacTrack', () => {
     );
   });
 });
+
+describe('absolute AAC interval', () => {
+  it.each([
+    [0, 501, 25],
+    [501, 499, 23],
+    [502, 1, 0],
+  ])('encodes exact root interval %i + %i', async (rootStartUs, durationUs, expected) => {
+    const harness = makeHarness();
+    const track = createOfflineAacTrack(
+      { rootStartUs, durationUs, sampleRate: 48_000, channelData: [new Float32Array(expected)] },
+      harness.deps,
+    );
+    await track.finish();
+    expect(harness.samples.reduce((sum, sample) => sum + sample.init.data.length / 2, 0)).toBe(
+      expected,
+    );
+    expect(() =>
+      createOfflineAacTrack(
+        {
+          rootStartUs,
+          durationUs,
+          sampleRate: 48_000,
+          channelData: [new Float32Array(expected + 1)],
+        },
+        harness.deps,
+      ),
+    ).toThrow(/length/);
+  });
+});

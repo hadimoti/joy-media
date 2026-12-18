@@ -23,7 +23,7 @@ import {
   shell,
 } from 'electron';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import path, { dirname, join } from 'node:path';
+import path, { dirname, extname, join } from 'node:path';
 import {
   createReadStream,
   existsSync,
@@ -54,6 +54,9 @@ import {
   profileSettingsBridgeFailure,
 } from './profile-settings-bridge.js';
 import { AgentRequestRegistry, cancelWhenPageGoes } from './agent-requests.js';
+import { WaveformPeakCache } from './waveform-peak-cache.js';
+import { createWaveformPeakIpc } from './waveform-peak-ipc.js';
+import { createProjectWaveformResolver } from './project-waveform-source.js';
 import {
   createPairedTitleBridge,
   isPairedTitleMainFrame,
@@ -64,12 +67,20 @@ import { resolvePackagedPairedTitleCli } from './paired-title-action.js';
 import { registerJoyProtocol } from './protocol-registration.js';
 import type { IpcRequest } from '../ipc.js';
 import {
+  ACP_STREAM_EVENT_CHANNEL,
+  AGENT_STREAM_EVENT_CHANNEL,
+  isAcpChannel,
   isApprovedProjectHeadChannel,
   isJoyCodeSessionChannel,
   isStockChannel,
   PAIRED_TITLE_CHANNEL,
   SAVED_FOLDER_ORIGINAL_CHANNEL,
+  WAVEFORM_PEAK_READ_CHANNEL,
+  WAVEFORM_PEAK_CANCEL_CHANNEL,
 } from '../ipc.js';
+import { createJoyAcpBridge } from './acp/joy-acp-bridge.js';
+import { startJoyLiveMcpBridge, type JoyLiveMcpBridge } from './acp/joy-live-mcp-bridge.js';
+import { createDesktopSkillCoordinator } from './agent-skill-session.js';
 import { isAllowedEditorOrigin, originOfPageUrl } from '../origin-policy.js';
 import { writeSupportReport } from './support-report.js';
 import { createVoiceoverPermission, installVoiceoverPermission } from './voiceover-permission.js';
@@ -79,7 +90,9 @@ import {
   DEV_RENDERER_URL,
   PACKAGED_RENDERER_SCHEME,
   buildMainWindowOptions,
+  PACKAGED_SPLASH_BAR_MS,
   createPackagedLoadingGate,
+  createPackagedSplashGate,
   devLoadingPageHtml,
   presentMainWindow,
   resolveRendererTarget,
@@ -117,7 +130,11 @@ import { createElectronSecretStore } from './secrets/electron-secret-store.js';
 import { createProviderBroker } from './providers/provider-broker.js';
 import { pinnedFetch } from './providers/pinned-transport.js';
 import { createProviderSignIn, loadOrCreateInstallId } from './oauth/sign-in.js';
-import { openChatGptInChrome } from './oauth/chrome-sign-in.js';
+import { openChatGptInChrome, openPersonalProviderInChrome } from './oauth/chrome-sign-in.js';
+import { createPersonalMcpService } from './providers/generation/personal-mcp-service.js';
+import { createRunwayPersonalAdapter } from './providers/generation/runway-adapter.js';
+import { createKlingPersonalAdapter } from './providers/generation/kling-adapter.js';
+import { createPersonalGenerationOrchestrator } from './providers/generation/personal-generation-orchestrator.js';
 import { createSignInAttempts } from './oauth/sign-in-attempts.js';
 import { CALLBACK_TIMEOUT_MS } from '@joy-media/provider-oauth';
 import { revokeChatGptRefreshToken } from './oauth/chatgpt.js';
@@ -174,12 +191,15 @@ function windowIconOption(): { icon?: string } {
 }
 
 /**
- * A packaged window stays hidden until its renderer has loaded. A small JOY Media loading window (a data: page, so no
- * network) appears after PACKAGED_LOADING_DELAY_MS only when the renderer is still loading.
+ * A packaged window stays hidden until its renderer has loaded. For normal user launches, the JOY Media splash
+ * loading window appears immediately and lets its golden progress bar complete before presenting the editor.
+ * Under `--joy-media-test-mode`, the short grace-period gate is used so automated tests stay fast.
  */
 function showPackagedWindowWhenLoaded(win: BrowserWindow): void {
+  const isTestLaunch = process.argv.includes(DESKTOP_TEST_MODE_FLAG);
   let splash: BrowserWindow | undefined;
   let loaded = false;
+  let onSplashShown: (() => void) | undefined;
   const closeSplash = (): void => {
     if (splash !== undefined && !splash.isDestroyed()) splash.destroy();
     splash = undefined;
@@ -187,12 +207,13 @@ function showPackagedWindowWhenLoaded(win: BrowserWindow): void {
   const openSplash = (): void => {
     if (loaded || win.isDestroyed() || splash !== undefined) return;
     const loadingWindow = new BrowserWindow({
-      width: 360,
-      height: 240,
+      width: 380,
+      height: 256,
       frame: false,
       resizable: false,
       show: false,
       center: true,
+      alwaysOnTop: true,
       backgroundColor: '#000000',
       ...windowIconOption(),
       // No preload: the loading page is static and must not get the IPC bridge.
@@ -206,9 +227,15 @@ function showPackagedWindowWhenLoaded(win: BrowserWindow): void {
     });
     splash = loadingWindow;
     loadingWindow.once('ready-to-show', () => {
-      if (!loadingWindow.isDestroyed() && !loaded) loadingWindow.show();
+      if (!loadingWindow.isDestroyed() && !loaded) {
+        loadingWindow.show();
+        onSplashShown?.();
+      }
     });
-    const page = devLoadingPageHtml(readLoadingLogoDataUrl());
+    const page = devLoadingPageHtml(
+      readLoadingLogoDataUrl(),
+      isTestLaunch ? DEV_LOADING_BAR_MS : PACKAGED_SPLASH_BAR_MS,
+    );
     void loadingWindow.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(page)}`);
   };
   const showEditor = (): void => {
@@ -216,7 +243,13 @@ function showPackagedWindowWhenLoaded(win: BrowserWindow): void {
     closeSplash();
     if (!win.isDestroyed()) presentMainWindow(win);
   };
-  const gate = createPackagedLoadingGate(openSplash, showEditor);
+  const gate = isTestLaunch
+    ? createPackagedLoadingGate(openSplash, showEditor)
+    : (() => {
+        const splashGate = createPackagedSplashGate(openSplash, showEditor, PACKAGED_SPLASH_BAR_MS);
+        onSplashShown = splashGate.splashShown;
+        return splashGate;
+      })();
   win.webContents.once('did-finish-load', gate.rendererReady);
   win.webContents.on(
     'did-fail-load',
@@ -380,8 +413,81 @@ if (invalidManagedProfile) {
     download: createPinnedGenerationDownloader(),
     probe: probeGeneratedMedia,
   });
+  const personalMcpService = createPersonalMcpService({
+    database: localDatabase,
+    secretStore,
+    isSecureStorageAvailable: () => safeStorage.isEncryptionAvailable(),
+    openAuthorizationUrl: async (authorizationUrl, expectedAuthorizationEndpoint) => {
+      if (process.platform === 'win32') {
+        await openPersonalProviderInChrome(authorizationUrl, expectedAuthorizationEndpoint);
+        return;
+      }
+      await shell.openExternal(authorizationUrl);
+    },
+    onCallbackReceived: () => {
+      const win = mainWindow ?? BrowserWindow.getAllWindows()[0];
+      if (win && !win.isDestroyed()) {
+        if (win.isMinimized()) win.restore();
+        win.show();
+        win.setAlwaysOnTop(true);
+        win.focus();
+        win.setAlwaysOnTop(false);
+      }
+    },
+    fetch: (url, init) => fetch(url, init),
+  });
+  const personalGenerationOrchestrator = createPersonalGenerationOrchestrator({
+    database: localDatabase,
+    mcpService: personalMcpService,
+    adapters: {
+      runway: createRunwayPersonalAdapter({ mcpService: personalMcpService }),
+      kling: createKlingPersonalAdapter({ mcpService: personalMcpService }),
+    },
+    probeMedia: async (filePath, expectedKind) => {
+      try {
+        const probed = await probeGeneratedMedia(filePath);
+        if (probed.kind !== expectedKind) {
+          return {
+            ok: false,
+            reason: `Expected ${expectedKind} output, but decoded ${probed.kind}.`,
+          };
+        }
+        return { ok: true };
+      } catch (err) {
+        return {
+          ok: false,
+          reason: err instanceof Error ? err.message : 'Media probe failed.',
+        };
+      }
+    },
+    defaultLibraryRoot: () =>
+      localDatabase.getAssetLibraryDirectory() ?? join(app.getPath('userData'), 'generated'),
+    registerImportedAsset: async (input) => {
+      const libraryAssetId = `pa_lib_${input.providerId}_${input.sha256.slice(0, 16)}`;
+      const sizeBytes = existsSync(input.filePath) ? statSync(input.filePath).size : 0;
+      localDatabase.localAssets.registerStored(
+        {
+          id: libraryAssetId,
+          kind: input.mediaKind,
+          displayName: path.basename(input.filePath),
+          sha256: input.sha256,
+          bytes: sizeBytes,
+          descriptor: {
+            source: 'personal-ai-generation',
+            providerId: input.providerId,
+            modelId: input.modelId,
+            durableJobId: input.durableJobId,
+            rootDir: input.rootDir,
+          },
+        },
+        input.filePath,
+      );
+      return { libraryAssetId };
+    },
+  });
   // The provider calls in progress. A reload of the page ends them, since nothing will read their replies.
   const agentRequests = new AgentRequestRegistry();
+  let agentStreamPage = {};
   const originals = createLocalOriginalWriter({
     directory: join(paths.mediaRoot, 'originals'),
     assets: localDatabase.localAssets,
@@ -585,6 +691,16 @@ if (invalidManagedProfile) {
     localDatabase.projectDocuments,
   );
   const folderControl = createProjectFolderControl(folderWorker);
+  const waveformPeaks = createWaveformPeakIpc({
+    cache: new WaveformPeakCache(
+      join(paths.mediaRoot, 'waveform-peaks'),
+      64 * 1024 * 1024,
+      512 * 1024 * 1024,
+    ),
+    libraryWitnesses: assetLibraryWitnesses,
+    resolveProject: createProjectWaveformResolver(folderControl, app.getPath('temp')),
+  });
+  let waveformPage = {};
   const projectDirectoryPicker = createProjectDirectoryPicker({
     choose: async (kind) => {
       const win = mainWindow;
@@ -666,7 +782,59 @@ if (invalidManagedProfile) {
       },
     },
   });
+  const acpSkillCoordinator = createDesktopSkillCoordinator();
+  let liveMcpBridge: JoyLiveMcpBridge | undefined;
+  void startJoyLiveMcpBridge({
+    coordinator: acpSkillCoordinator,
+    writeApprovalPolicy: 'staged-proposal',
+    // PA-Q fail-closed spend gate: chargeable Runway/Kling jobs require explicit operator approval.
+    isSpendDigestApproved: () => false,
+    rpc: {
+      inspectProject: async () => {
+        const active = acpSkillCoordinator.getActiveWindowBinding();
+        return {
+          projectId: active?.projectId ?? 'local-editor-project',
+          title: active?.title ?? 'JOY Media',
+          workspaceState: active?.workspaceState ?? 'Writable',
+          projectsRoot: configuredProjectsRoot ?? null,
+        };
+      },
+      discoverTargets: async () => {
+        const active = acpSkillCoordinator.getActiveWindowBinding();
+        return {
+          projectId: active?.projectId ?? 'local-editor-project',
+          title: active?.title ?? 'JOY Media',
+          workspaceState: active?.workspaceState ?? 'Writable',
+          projectsRoot: configuredProjectsRoot ?? null,
+        };
+      },
+      applyEdit: async () => ({
+        ok: false,
+        code: 'STAGED_APPROVAL_REQUIRED',
+        message: 'Live edits from external ACP harnesses require operator approval in Joy Code.',
+      }),
+      undoEdit: async () => ({
+        ok: false,
+        code: 'STAGED_APPROVAL_REQUIRED',
+        message: 'Undo from external ACP harnesses requires operator approval in Joy Code.',
+      }),
+    },
+  })
+    .then((bridge) => {
+      liveMcpBridge = bridge;
+    })
+    .catch(() => {
+      liveMcpBridge = undefined;
+    });
+  const acpBridge = createJoyAcpBridge({
+    cwd: () => process.cwd(),
+    appHomes: [app.getPath('userData')],
+    projectDirs: () => (configuredProjectsRoot ? [configuredProjectsRoot] : []),
+    liveMcpBridge: () => liveMcpBridge,
+  });
   const ipcHandlers = createIpcHandlers({
+    acpBridge,
+    waveformPeaks,
     agentRequests,
     folderWorker,
     fileRegistry,
@@ -704,6 +872,8 @@ if (invalidManagedProfile) {
     classifyDrive: async (directory) => classifyDriveOfDirectory(directory),
     secretStore,
     providerBroker,
+    personalMcpService,
+    personalGenerationOrchestrator,
     providerSignIn: (provider, context, call) => signInRunner(provider, context, call),
     openExternal: (url) => shell.openExternal(url),
     signInAttempts,
@@ -875,6 +1045,10 @@ if (invalidManagedProfile) {
     const pickerChannel = request?.channel === 'desktop.media.project.folder.pick';
     const nativeExportSave = request?.channel === 'desktop.media.render.save-verified';
     const agentCapability = request?.channel === 'desktop.agent-capability';
+    const agentStream =
+      request?.channel === 'desktop.agent.stream-v1.start' ||
+      request?.channel === 'desktop.agent.stream-v1.cancel';
+    const agentCancelV1 = request?.channel === 'desktop.agent.cancel-v1';
     if (agentCapability && (shuttingDown || !isProfileSettingsMainFrame(event, mainWindow)))
       return { ok: false, error: 'Blocked IPC request' };
     if (nativeExportSave && (shuttingDown || !isProfileSettingsMainFrame(event, mainWindow)))
@@ -911,11 +1085,107 @@ if (invalidManagedProfile) {
     )
       return { ok: false, error: 'Blocked IPC request' };
     const senderOrigin = originOfPageUrl(event.senderFrame?.url ?? '');
+    if (
+      request?.channel === WAVEFORM_PEAK_READ_CHANNEL ||
+      request?.channel === WAVEFORM_PEAK_CANCEL_CHANNEL
+    ) {
+      const page = waveformPage;
+      const isCurrent = () =>
+        !shuttingDown &&
+        page === waveformPage &&
+        senderOrigin !== undefined &&
+        senderOrigin === request.origin &&
+        originOfPageUrl(event.senderFrame?.url ?? '') === senderOrigin &&
+        isAllowedEditorOrigin(senderOrigin, !isDev) &&
+        isProfileSettingsMainFrame(event, mainWindow);
+      if (!isCurrent()) return { ok: false, error: 'Blocked IPC request' };
+      return dispatchIpcRequest(ipcHandlers, request, { waveformPage: { page, isCurrent } });
+    }
+    if (agentCancelV1 || request?.channel === 'desktop.agent.request' || agentCapability) {
+      const owner =
+        !shuttingDown &&
+        senderOrigin !== undefined &&
+        senderOrigin === request.origin &&
+        isAllowedEditorOrigin(senderOrigin, !isDev) &&
+        isProfileSettingsMainFrame(event, mainWindow);
+      if (owner) return dispatchIpcRequest(ipcHandlers, request, { agentPage: agentStreamPage });
+      return { ok: false, error: 'Blocked IPC request' };
+    }
+    if (agentStream) {
+      const frame = event.senderFrame;
+      if (
+        frame === null ||
+        senderOrigin === undefined ||
+        senderOrigin !== request.origin ||
+        !isAllowedEditorOrigin(senderOrigin, !isDev) ||
+        !isProfileSettingsMainFrame(event, mainWindow)
+      )
+        return { ok: false, error: 'Blocked IPC request' };
+      const page = agentStreamPage;
+      return dispatchIpcRequest(ipcHandlers, request, {
+        agentStream: {
+          page,
+          publish(message) {
+            if (
+              page === agentStreamPage &&
+              !shuttingDown &&
+              originOfPageUrl(frame.url) === senderOrigin &&
+              isProfileSettingsMainFrame(event, mainWindow)
+            )
+              frame.send(AGENT_STREAM_EVENT_CHANNEL, message);
+          },
+        },
+      });
+    }
+    if (isAcpChannel(request?.channel ?? '')) {
+      const frame = event.senderFrame;
+      if (
+        frame === null ||
+        senderOrigin === undefined ||
+        senderOrigin !== request.origin ||
+        !isAllowedEditorOrigin(senderOrigin, !isDev) ||
+        !isProfileSettingsMainFrame(event, mainWindow)
+      ) {
+        return { ok: false, error: 'Blocked IPC request' };
+      }
+      const page = agentStreamPage;
+      const canPublish = () =>
+        page === agentStreamPage &&
+        !shuttingDown &&
+        originOfPageUrl(frame.url) === senderOrigin &&
+        isProfileSettingsMainFrame(event, mainWindow);
+      return dispatchIpcRequest(ipcHandlers, request, {
+        acpStream: {
+          page,
+          publish(message) {
+            if (canPublish()) frame.send(AGENT_STREAM_EVENT_CHANNEL, message);
+          },
+          publishUiEvent(uiEvent) {
+            if (canPublish()) frame.send(ACP_STREAM_EVENT_CHANNEL, uiEvent);
+          },
+        },
+      });
+    }
+    const isPersonalProviderChannel =
+      typeof request?.channel === 'string' &&
+      (request.channel.startsWith('desktop.personal-providers.') ||
+        request.channel.startsWith('desktop.personal-generation.'));
+    if (
+      isPersonalProviderChannel &&
+      (shuttingDown ||
+        senderOrigin === undefined ||
+        senderOrigin !== request.origin ||
+        !isAllowedEditorOrigin(senderOrigin, !isDev) ||
+        !isProfileSettingsMainFrame(event, mainWindow))
+    ) {
+      return { ok: false, error: 'Blocked IPC request' };
+    }
     const packagedScopedChannel =
       packageImportChannel ||
       pickerChannel ||
       (!isDev && nativeExportSave) ||
       (!isDev && agentCapability) ||
+      (!isDev && isPersonalProviderChannel) ||
       savedOriginalChannel ||
       folderSpeech ||
       request?.channel === 'desktop.media.project.folder.prores-preview' ||
@@ -992,6 +1262,13 @@ if (invalidManagedProfile) {
     onProcessSignal: (signalName, listener) => process.on(signalName, listener),
     beforeShutdown: async () => {
       shuttingDown = true;
+      acpBridge.dispose();
+      if (liveMcpBridge) {
+        const bridgeToClose = liveMcpBridge;
+        liveMcpBridge = undefined;
+        await bridgeToClose.close().catch(() => {});
+      }
+      waveformPeaks.revoke();
       pairedTitle.cancel();
       storageFlush.flushNow();
       droppedMediaImports.cancelFolderImports();
@@ -1162,22 +1439,49 @@ if (invalidManagedProfile) {
             headers: { 'Access-Control-Allow-Origin': '*' },
           });
         }
-        const response = await net.fetch(pathToFileURL(resolvedPath).toString(), {
-          headers: request.headers,
-        });
+        const ext = extname(resolvedPath).toLowerCase();
+        const extMime: Record<string, string> = {
+          '.mp4': 'video/mp4',
+          '.m4v': 'video/mp4',
+          '.mov': 'video/quicktime',
+          '.webm': 'video/webm',
+          '.mkv': 'video/x-matroska',
+          '.avi': 'video/x-msvideo',
+          '.ogv': 'video/ogg',
+          '.wav': 'audio/wav',
+          '.mp3': 'audio/mpeg',
+          '.m4a': 'audio/mp4',
+          '.aac': 'audio/aac',
+          '.flac': 'audio/flac',
+          '.ogg': 'audio/ogg',
+          '.opus': 'audio/opus',
+          '.png': 'image/png',
+          '.jpg': 'image/jpeg',
+          '.jpeg': 'image/jpeg',
+          '.webp': 'image/webp',
+          '.gif': 'image/gif',
+          '.svg': 'image/svg+xml',
+          '.avif': 'image/avif',
+        };
+        const mimeType =
+          extMime[ext] ??
+          sniffMediaMime(readFileHead(resolvedPath, 32)) ??
+          'application/octet-stream';
+        const response = localMediaResponse(
+          resolvedPath,
+          mimeType,
+          request.method,
+          request.headers.get('range'),
+        );
         const headers = new Headers(response.headers);
         headers.set('Access-Control-Allow-Origin', '*');
         headers.set('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
-        // Library files have no extension, so the response can lack a media type. A video element may refuse
-        // to play without one, so the type is guessed from the first bytes of the file when it is missing or generic.
-        const declaredType = (headers.get('Content-Type') ?? '')
-          .split(';')[0]
-          ?.trim()
-          .toLowerCase();
-        if (declaredType === '' || declaredType === 'application/octet-stream') {
-          const sniffedType = sniffMediaMime(readFileHead(resolvedPath, 32));
-          if (sniffedType !== undefined) headers.set('Content-Type', sniffedType);
-        }
+        headers.set(
+          'Access-Control-Expose-Headers',
+          'Content-Range, Accept-Ranges, Content-Length',
+        );
+        headers.set('X-Content-Type-Options', 'nosniff');
+        headers.set('Content-Security-Policy', "default-src 'none'; sandbox");
         return new Response(response.body, {
           status: response.status,
           statusText: response.statusText,
@@ -1327,6 +1631,21 @@ if (invalidManagedProfile) {
       });
     });
     cancelWhenPageGoes(agentRequests, win);
+    acpSkillCoordinator.bindWindow({
+      windowId: win.id,
+      title: win.getTitle() || 'JOY Media',
+      projectId: 'local-editor-project',
+      workspaceState: 'Writable',
+      browserWindow: win,
+    });
+    const replaceAgentStreamPage = (): void => {
+      agentStreamPage = {};
+      waveformPeaks.revoke(waveformPage);
+      waveformPage = {};
+    };
+    win.webContents.on('did-start-loading', replaceAgentStreamPage);
+    win.webContents.on('render-process-gone', replaceAgentStreamPage);
+    win.on('closed', replaceAgentStreamPage);
     const cancelPairedTitle = () => {
       if (mainWindow === win) pairedTitle.cancel();
     };

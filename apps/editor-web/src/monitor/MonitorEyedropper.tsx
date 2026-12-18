@@ -7,6 +7,7 @@ import {
   readBackCovers,
   readWindowAround,
   useColorEyedropperActive,
+  type ColorEyedropperSession,
   type ColorEyedropperStore,
   type UngradedPixelReader,
   type WindowPixels,
@@ -86,26 +87,59 @@ export function MonitorEyedropper({
   const lastReadMsRef = useRef(Number.NEGATIVE_INFINITY);
   const timerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const pointerRef = useRef<PointerAt | undefined>(undefined);
+  const pendingHoverRef = useRef<ColorEyedropperSession | undefined>(undefined);
+  const pendingClickRef = useRef<ColorEyedropperSession | undefined>(undefined);
+  const requestIdRef = useRef(0);
+  const aliveRef = useRef(false);
   /** One cell array (and one set of colour objects) for every magnifier update. */
   const cellsRef = useRef(createMagnifierCells());
   const [hover, setHover] = useState<Hover | undefined>(undefined);
   /** The latest render's handlers, for the effects and the throttle timer. */
-  const syncRef = useRef<{ readonly changed: () => void; readonly reread: () => void }>({
+  const syncRef = useRef<{
+    readonly changed: () => void;
+    readonly reread: () => void;
+    readonly updated: () => void;
+  }>({
     changed: () => undefined,
     reread: () => undefined,
+    updated: () => undefined,
   });
 
-  const read = (around: { readonly x: number; readonly y: number } | undefined) => {
+  const read = (
+    around: { readonly x: number; readonly y: number } | undefined,
+    exactPick = false,
+  ) => {
+    const session = store.get();
+    if (session === undefined || (!exactPick && pendingHoverRef.current === session)) return;
     const maxWidth = Math.min(frame.width, MAX_READ_SIZE);
     const maxHeight = Math.min(frame.height, MAX_READ_SIZE);
     const region = readWindowAround(frame, around);
-    pixelsRef.current =
+    const result =
       region === undefined
         ? readPixels(maxWidth, maxHeight)
         : readPixels(maxWidth, maxHeight, region);
-    readAtRef.current = { playheadUs, width: frame.width, height: frame.height };
+    const readAt = { playheadUs, width: frame.width, height: frame.height };
     lastReadMsRef.current = Date.now();
-    return pixelsRef.current;
+    const requestId = ++requestIdRef.current;
+    if (!(result instanceof Promise)) {
+      pixelsRef.current = result;
+      readAtRef.current = readAt;
+      return result;
+    }
+
+    if (!exactPick) pendingHoverRef.current = session;
+    return result
+      .catch(() => undefined)
+      .then((pixels) => {
+        if (!exactPick && pendingHoverRef.current === session) pendingHoverRef.current = undefined;
+        if (!aliveRef.current || store.get() !== session) return undefined;
+        if (requestId === requestIdRef.current) {
+          pixelsRef.current = pixels;
+          readAtRef.current = readAt;
+          syncRef.current.updated();
+        }
+        return pixels;
+      });
   };
 
   const isStale = () => {
@@ -126,7 +160,7 @@ export function MonitorEyedropper({
       (fresh && isStale()) ||
       !readBackCovers(pixels, frame, canvas, MAGNIFIER_RADIUS)
     )
-      return read(canvas);
+      return read(canvas, fresh);
     return pixels;
   };
 
@@ -188,6 +222,12 @@ export function MonitorEyedropper({
       read(pointer.canvas);
       showHover(pointer);
     },
+    updated() {
+      const pointer = pointerRef.current;
+      if (!active || pointer === undefined) return;
+      showHover(pointer);
+      if (isStale()) scheduleReread();
+    },
   };
   syncRef.current = sync;
 
@@ -195,13 +235,17 @@ export function MonitorEyedropper({
     syncRef.current.changed();
   }, [active, playheadUs, frame.width, frame.height]);
 
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    aliveRef.current = true;
+    return () => {
+      aliveRef.current = false;
+      requestIdRef.current += 1;
+      pendingHoverRef.current = undefined;
+      pendingClickRef.current = undefined;
       if (timerRef.current !== undefined) clearTimeout(timerRef.current);
       timerRef.current = undefined;
-    },
-    [],
-  );
+    };
+  }, []);
 
   useEffect(() => {
     if (!active) return;
@@ -240,12 +284,23 @@ export function MonitorEyedropper({
     event.stopPropagation();
     const { canvas } = canvasPoint(event);
     // A click always picks from the frame shown now.
+    const session = store.get();
+    if (session === undefined || pendingClickRef.current === session) return;
+    const pick = (pixels: WindowPixels | undefined) => {
+      if (pixels === undefined || store.get() !== session) return;
+      const colour = pixelAt(pixels, frame, canvas);
+      // A click beside the picture picks nothing; the pick stays on.
+      if (colour !== undefined) store.pick(colour);
+    };
     const pixels = pixelsFor(canvas, true);
-    if (pixels === undefined) return;
-    const colour = pixelAt(pixels, frame, canvas);
-    // A click beside the picture picks nothing; the pick stays on.
-    if (colour === undefined) return;
-    store.pick(colour);
+    if (pixels instanceof Promise) {
+      pendingClickRef.current = session;
+      void pixels.then(pick).finally(() => {
+        if (pendingClickRef.current === session) pendingClickRef.current = undefined;
+      });
+    } else {
+      pick(pixels);
+    }
   };
 
   const stop = (event: React.SyntheticEvent) => {

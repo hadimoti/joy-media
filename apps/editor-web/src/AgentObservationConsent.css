@@ -148,8 +148,8 @@
   border-color: var(--joy-accent);
 }
 
-.agent-observation-consent__button:focus-visible,
-.agent-observation-consent__policy:focus-visible {
+.agent-observation-consent__button:focus-visible:not([data-joy-pointer-focus]),
+.agent-observation-consent__policy:focus-visible:not([data-joy-pointer-focus]) {
   outline: 2px solid var(--joy-accent);
   outline-offset: 2px;
 }

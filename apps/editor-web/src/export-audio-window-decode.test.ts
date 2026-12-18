@@ -6,7 +6,11 @@ import {
   renderRemappedAudio,
 } from './export-audio.js';
 import type { VideoClip } from '@joy-media/project-schema';
-import { decodeExportAudioWindow, decodeStrictExportAudioWindow } from './export-audio-window.js';
+import {
+  decodeExportAudioWindow,
+  decodeStrictExportAudioWindow,
+  openStrictExportAudioWindowSession,
+} from './export-audio-window.js';
 
 // Real decoding, no mocks: mediabunny decodes this PCM file in plain JavaScript, so it runs in Node.
 
@@ -178,5 +182,67 @@ it('decodes exact remap coverage from synthetic PCM and detects the EOF boundary
   expect(pastEnd).toMatchObject({
     status: 'incomplete',
     missing: [{ startSample: FRAMES, endSample: FRAMES + 1, reason: 'eof' }],
+  });
+});
+
+describe('strict window sessions on a real PCM file', () => {
+  it('reads consecutive windows in reverse order and preserves the exact EOF sample', async () => {
+    const blob = toneWav();
+    const reference = await decodeWhole(blob);
+    const session = await openStrictExportAudioWindowSession({
+      blob,
+      label: 'tone.wav',
+      signal: new AbortController().signal,
+    });
+    if (session.status !== 'ready') throw new Error('expected PCM');
+    try {
+      expect(session.sampleRate).toBe(RATE);
+      const late = await session.read({ startSample: FRAMES - 13, endSample: FRAMES + 3 });
+      expect(late).toMatchObject({
+        status: 'incomplete',
+        firstSample: FRAMES - 13,
+        missing: [{ startSample: FRAMES, endSample: FRAMES + 3, reason: 'eof' }],
+      });
+      const early = await session.read({ startSample: 123, endSample: 456 });
+      expect(early).toMatchObject({ status: 'complete', firstSample: 123 });
+      for (let channel = 0; channel < reference.length; channel++) {
+        expect(late.channels[channel]!.subarray(0, 13)).toEqual(
+          reference[channel]!.subarray(FRAMES - 13),
+        );
+        expect(early.channels[channel]).toEqual(reference[channel]!.subarray(123, 456));
+      }
+      const beyond = await session.read({ startSample: FRAMES + 5, endSample: FRAMES + 8 });
+      expect(beyond).toMatchObject({
+        status: 'incomplete',
+        missing: [{ startSample: FRAMES + 5, endSample: FRAMES + 8, reason: 'eof' }],
+      });
+    } finally {
+      session.dispose();
+    }
+    await expect(session.read({ startSample: 0, endSample: 1 })).rejects.toThrow(/closed/);
+  });
+
+  it('cancels a real in-flight reuse and surfaces AbortError on subsequent calls', async () => {
+    const blob = toneWav();
+    const controller = new AbortController();
+    const session = await openStrictExportAudioWindowSession({
+      blob,
+      label: 'tone.wav',
+      signal: controller.signal,
+    });
+    if (session.status !== 'ready') throw new Error('expected PCM');
+    try {
+      expect(await session.read({ startSample: 0, endSample: 17 })).toMatchObject({
+        status: 'complete',
+      });
+      const pending = session.read({ startSample: FRAMES - 500_000, endSample: FRAMES });
+      controller.abort();
+      await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+      await expect(session.read({ startSample: 0, endSample: 1 })).rejects.toMatchObject({
+        name: 'AbortError',
+      });
+    } finally {
+      session.dispose();
+    }
   });
 });

@@ -138,3 +138,287 @@ function renderNodes(nodes: readonly JoyCodeInlineNode[]): ReactNode[] {
 export function JoyCodeInlineText({ text }: { readonly text: string }): ReactNode {
   return <>{renderNodes(parseJoyCodeInlineMarks(text))}</>;
 }
+
+export type JoyCodeMarkdownBlock =
+  | { readonly kind: 'heading'; readonly level: 1 | 2 | 3 | 4; readonly text: string }
+  | { readonly kind: 'code'; readonly language?: string; readonly code: string }
+  | {
+      readonly kind: 'table';
+      readonly headers: readonly string[];
+      readonly rows: readonly (readonly string[])[];
+    }
+  | { readonly kind: 'ul'; readonly items: readonly string[] }
+  | { readonly kind: 'ol'; readonly start?: number; readonly items: readonly string[] }
+  | { readonly kind: 'blockquote'; readonly lines: readonly string[] }
+  | { readonly kind: 'hr' }
+  | { readonly kind: 'paragraph'; readonly lines: readonly string[] };
+
+const TABLE_SEPARATOR_RE = /^\s*\|?(?:\s*:?-{2,}:?\s*\|)+\s*:?-{2,}:?\s*\|?\s*$/;
+
+function splitTableRow(line: string): string[] {
+  const trimmed = line.trim().replace(/^\|/, '').replace(/\|$/, '');
+  return trimmed.split('|').map((cell) => cell.trim());
+}
+
+function isTableStart(lines: readonly string[], index: number): boolean {
+  const header = lines[index];
+  const sep = lines[index + 1];
+  if (header === undefined || sep === undefined) return false;
+  return header.includes('|') && TABLE_SEPARATOR_RE.test(sep);
+}
+
+/** Pure, XSS-safe Markdown block parser for Joy Code assistant replies. Zero raw HTML parsing. */
+export function parseJoyCodeMarkdownBlocks(text: string): JoyCodeMarkdownBlock[] {
+  const normalized = text.replace(/\r\n?/g, '\n');
+  const lines = normalized.split('\n');
+  const blocks: JoyCodeMarkdownBlock[] = [];
+  let i = 0;
+
+  while (i < lines.length) {
+    const rawLine = lines[i] ?? '';
+    const trimmed = rawLine.trim();
+
+    if (trimmed.length === 0) {
+      i += 1;
+      continue;
+    }
+
+    // Fenced code block: ```lang ... ```
+    const fenceMatch = /^```([A-Za-z0-9_+-]*)\s*$/.exec(trimmed);
+    if (fenceMatch !== null) {
+      const language = fenceMatch[1] || undefined;
+      const codeLines: string[] = [];
+      i += 1;
+      while (i < lines.length && !(lines[i] ?? '').trim().startsWith('```')) {
+        codeLines.push(lines[i] ?? '');
+        i += 1;
+      }
+      if (i < lines.length) i += 1; // skip closing fence
+      blocks.push({
+        kind: 'code',
+        ...(language === undefined ? {} : { language }),
+        code: codeLines.join('\n'),
+      });
+      continue;
+    }
+
+    // Horizontal rule: --- / *** / ___
+    if (/^(?:[-*_]\s*){3,}$/.test(trimmed)) {
+      blocks.push({ kind: 'hr' });
+      i += 1;
+      continue;
+    }
+
+    // ATX heading: # .. ####
+    const headingMatch = /^(#{1,4})\s+(.+?)\s*#*$/.exec(trimmed);
+    if (headingMatch !== null) {
+      const level = Math.min(4, headingMatch[1]!.length) as 1 | 2 | 3 | 4;
+      blocks.push({ kind: 'heading', level, text: headingMatch[2] ?? '' });
+      i += 1;
+      continue;
+    }
+
+    // Pipe table
+    if (isTableStart(lines, i)) {
+      const headers = splitTableRow(rawLine);
+      i += 2; // skip header + separator
+      const rows: string[][] = [];
+      while (i < lines.length) {
+        const rowLine = lines[i] ?? '';
+        if (rowLine.trim().length === 0 || !rowLine.includes('|')) break;
+        rows.push(splitTableRow(rowLine));
+        i += 1;
+      }
+      blocks.push({ kind: 'table', headers, rows });
+      continue;
+    }
+
+    // Blockquote: > ...
+    if (trimmed.startsWith('>')) {
+      const quoteLines: string[] = [];
+      while (i < lines.length && (lines[i] ?? '').trim().startsWith('>')) {
+        quoteLines.push((lines[i] ?? '').trim().replace(/^>\s?/, ''));
+        i += 1;
+      }
+      blocks.push({ kind: 'blockquote', lines: quoteLines });
+      continue;
+    }
+
+    // Unordered list: - item / * item / • item
+    if (/^[-*•]\s+/.test(trimmed)) {
+      const items: string[] = [];
+      while (i < lines.length && /^\s*[-*•]\s+/.test(lines[i] ?? '')) {
+        items.push((lines[i] ?? '').trim().replace(/^[-*•]\s+/, ''));
+        i += 1;
+      }
+      blocks.push({ kind: 'ul', items });
+      continue;
+    }
+
+    // Ordered list: 1. item (coalesces items separated by blank lines and preserves start number)
+    const olFirst = /^(\d+)[.)]\s+/.exec(trimmed);
+    if (olFirst !== null) {
+      const start = Number.parseInt(olFirst[1] ?? '1', 10);
+      const items: string[] = [];
+      while (i < lines.length) {
+        const cur = (lines[i] ?? '').trim();
+        if (/^\d+[.)]\s+/.test(cur)) {
+          items.push(cur.replace(/^\d+[.)]\s+/, ''));
+          i += 1;
+          continue;
+        }
+        if (cur.length === 0) {
+          let lookahead = i + 1;
+          while (lookahead < lines.length && (lines[lookahead] ?? '').trim().length === 0) {
+            lookahead += 1;
+          }
+          if (lookahead < lines.length && /^\d+[.)]\s+/.test((lines[lookahead] ?? '').trim())) {
+            i = lookahead;
+            continue;
+          }
+        }
+        break;
+      }
+      blocks.push({
+        kind: 'ol',
+        ...(Number.isFinite(start) && start > 1 ? { start } : {}),
+        items,
+      });
+      continue;
+    }
+
+    // Paragraph (coalesces consecutive plain lines until next block boundary)
+    const paraLines: string[] = [];
+    while (i < lines.length) {
+      const line = lines[i] ?? '';
+      const t = line.trim();
+      if (
+        t.length === 0 ||
+        t.startsWith('```') ||
+        /^(?:[-*_]\s*){3,}$/.test(t) ||
+        /^#{1,4}\s+/.test(t) ||
+        t.startsWith('>') ||
+        /^[-*•]\s+/.test(t) ||
+        /^\d+[.)]\s+/.test(t) ||
+        isTableStart(lines, i)
+      ) {
+        break;
+      }
+      paraLines.push(line);
+      i += 1;
+    }
+    if (paraLines.length > 0) {
+      blocks.push({ kind: 'paragraph', lines: paraLines });
+    }
+  }
+
+  return blocks;
+}
+
+/** Renders Joy Code assistant Markdown safely as styled React blocks with bilingual `dir="auto"`. */
+export function JoyCodeMarkdown({
+  text,
+  lang,
+}: {
+  readonly text: string;
+  readonly lang?: string | undefined;
+}): ReactNode {
+  const blocks = parseJoyCodeMarkdownBlocks(text);
+  if (blocks.length === 0) return null;
+
+  return (
+    <div className="joy-md" lang={lang}>
+      {blocks.map((block, index) => {
+        switch (block.kind) {
+          case 'heading': {
+            const Tag = `h${block.level}` as 'h1' | 'h2' | 'h3' | 'h4';
+            return (
+              <Tag key={index} className={`joy-md-h joy-md-h${block.level}`} dir="auto">
+                <JoyCodeInlineText text={block.text} />
+              </Tag>
+            );
+          }
+          case 'code':
+            return (
+              <div key={index} className="joy-md-codeblock" dir="ltr">
+                {block.language && <div className="joy-md-code-lang">{block.language}</div>}
+                <pre>
+                  <code>{block.code}</code>
+                </pre>
+              </div>
+            );
+          case 'table':
+            return (
+              <div key={index} className="joy-md-table-wrap">
+                <table className="joy-md-table">
+                  <thead>
+                    <tr>
+                      {block.headers.map((header, ci) => (
+                        <th key={ci} dir="auto">
+                          <JoyCodeInlineText text={header} />
+                        </th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {block.rows.map((row, ri) => (
+                      <tr key={ri}>
+                        {block.headers.map((_, ci) => (
+                          <td key={ci} dir="auto">
+                            <JoyCodeInlineText text={row[ci] ?? ''} />
+                          </td>
+                        ))}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            );
+          case 'ul':
+            return (
+              <ul key={index} className="joy-md-list joy-md-ul" dir="auto">
+                {block.items.map((item, ii) => (
+                  <li key={ii} dir="auto">
+                    <JoyCodeInlineText text={item} />
+                  </li>
+                ))}
+              </ul>
+            );
+          case 'ol':
+            return (
+              <ol key={index} className="joy-md-list joy-md-ol" start={block.start} dir="auto">
+                {block.items.map((item, ii) => (
+                  <li key={ii} dir="auto">
+                    <JoyCodeInlineText text={item} />
+                  </li>
+                ))}
+              </ol>
+            );
+          case 'blockquote':
+            return (
+              <blockquote key={index} className="joy-md-quote" dir="auto">
+                {block.lines.map((line, li) => (
+                  <p key={li} dir="auto">
+                    <JoyCodeInlineText text={line} />
+                  </p>
+                ))}
+              </blockquote>
+            );
+          case 'hr':
+            return <hr key={index} className="joy-md-hr" />;
+          case 'paragraph':
+            return (
+              <p key={index} className="joy-md-p" dir="auto">
+                {block.lines.map((line, li) => (
+                  <span key={li}>
+                    {li > 0 && <br />}
+                    <JoyCodeInlineText text={line} />
+                  </span>
+                ))}
+              </p>
+            );
+        }
+      })}
+    </div>
+  );
+}

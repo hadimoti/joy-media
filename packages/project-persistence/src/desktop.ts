@@ -100,6 +100,7 @@ export type {
 } from './project-head-store.js';
 export {
   deleteJoyCodeSessionProjectRowsInTransaction,
+  isJoyCodeSessionReceiptLimit,
   SqliteJoyCodeSessionStore,
 } from './joy-code-session-store.js';
 export type {

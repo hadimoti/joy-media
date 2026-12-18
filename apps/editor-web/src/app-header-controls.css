@@ -1,0 +1,67 @@
+/* Daily Header Controls & Truthful Process Status (7B.2-06) */
+
+.daily-header-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  height: 36px;
+  -webkit-app-region: no-drag;
+}
+
+.daily-header-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.9rem;
+  height: 1.9rem;
+  min-width: 1.9rem;
+  min-height: 1.9rem;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--joy-text-secondary, #a1a1aa);
+  cursor: pointer;
+}
+
+.daily-header-btn:hover:not(:disabled) {
+  color: var(--joy-text, #f4f4f6);
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.daily-header-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.daily-header-btn[data-active='true'] {
+  color: var(--joy-accent, #ffd568);
+}
+
+.daily-header-btn:focus-visible:not([data-joy-pointer-focus]) {
+  outline: 1.5px solid var(--joy-accent, #ffd568);
+  outline-offset: 1px;
+}
+
+.daily-header-process-badge {
+  position: absolute;
+  top: -2px;
+  right: -2px;
+  min-width: 14px;
+  height: 14px;
+  padding: 0 3px;
+  border-radius: 999px;
+  background: var(--joy-bg-elevated, #141416);
+  border: 1px solid var(--joy-accent, #ffd568);
+  color: var(--joy-text, #f4f4f6);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  line-height: 12px;
+  text-align: center;
+}
+
+.daily-header-process-badge.is-error {
+  border-color: #ef4444;
+  background: #b42318;
+}

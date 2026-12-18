@@ -13,10 +13,15 @@ import {
   type AssetViewMode,
 } from './asset-library-state.js';
 
-const OVERSCAN_ROWS = 2;
+const OVERSCAN_ROWS = 1;
 const INITIAL_LAYOUT = { viewportHeight: 480, columns: 1, rowHeight: 128, gap: 0 };
 const CARD_SELECTOR = '[data-asset-index]';
 const FOCUSABLE = 'button:not([disabled]), input:not([disabled]), a[href], [tabindex="0"]';
+
+function cardFocusables(card: HTMLElement): HTMLElement[] {
+  const descendants = Array.from(card.querySelectorAll<HTMLElement>(FOCUSABLE));
+  return card.matches(FOCUSABLE) ? [card, ...descendants] : descendants;
+}
 
 export function VirtualAssetGrid({
   items,
@@ -110,8 +115,8 @@ export function VirtualAssetGrid({
     const card = listRef.current?.querySelector<HTMLElement>(`[data-asset-index="${next.index}"]`);
     if (!card) return;
     pendingFocus.current = null;
-    const controls = card.querySelectorAll<HTMLElement>(FOCUSABLE);
-    (controls[next.backwards ? controls.length - 1 : 0] ?? card).focus();
+    const focusables = cardFocusables(card);
+    (focusables[next.backwards ? focusables.length - 1 : 0] ?? card).focus();
   });
 
   function handleFocus(event: FocusEvent<HTMLUListElement>) {
@@ -125,9 +130,9 @@ export function VirtualAssetGrid({
     const active = event.target as HTMLElement;
     const card = active.closest<HTMLElement>(CARD_SELECTOR);
     if (!card) return;
-    const controls = card.querySelectorAll<HTMLElement>(FOCUSABLE);
+    const focusables = cardFocusables(card);
     const backwards = event.shiftKey;
-    const edge = controls[backwards ? 0 : controls.length - 1] ?? card;
+    const edge = focusables[backwards ? 0 : focusables.length - 1] ?? card;
     if (active !== edge) return;
     const index = Number(card.dataset.assetIndex) + (backwards ? -1 : 1);
     if (index < 0 || index >= items.length) return;

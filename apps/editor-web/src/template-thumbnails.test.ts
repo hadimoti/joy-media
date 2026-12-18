@@ -38,9 +38,9 @@ describe('outline text templates (T-D15)', () => {
   });
 });
 
-describe('template thumbnails (T-D15)', () => {
-  it('requests the thumbnail at 240 px, not the old 120 px', () => {
-    expect(templatesPanel).toContain('export const TEMPLATE_THUMB_PX = 240;');
+describe('template thumbnails (1B-07 16:9)', () => {
+  it('requests the versioned 16:9 card thumbnail at 180 px height (320×180)', () => {
+    expect(templatesPanel).toContain('export const TEMPLATE_THUMB_PX = TEMPLATE_THUMB_HEIGHT;');
     expect(templatesPanel).toContain('getFirstPartySceneThumbUrl(firstSceneId, TEMPLATE_THUMB_PX)');
     expect(templatesPanel).not.toContain('getFirstPartySceneThumbUrl(firstSceneId, 120)');
   });

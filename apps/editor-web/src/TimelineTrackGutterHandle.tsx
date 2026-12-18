@@ -11,15 +11,18 @@ export const TIMELINE_TRACK_GUTTER_STORAGE_KEY = 'joy-media.timeline.track-gutte
 export const TIMELINE_TRACK_GUTTER_KEY_STEP_PX = 8;
 export const TIMELINE_TRACK_GUTTER_KEY_STEP_LARGE_PX = 32;
 
-/** The remembered width, or the 168 px default when storage is empty, broken or blocked. */
+/** The remembered width, clamped to the current gutter bounds, or the default. */
 export function readStoredTimelineTrackGutterWidthPx(): number {
   try {
     const raw = globalThis.localStorage?.getItem(TIMELINE_TRACK_GUTTER_STORAGE_KEY);
     if (raw === null || raw === undefined) return TIMELINE_TRACK_GUTTER_WIDTH_PX;
     const parsed = Number(raw);
-    return Number.isFinite(parsed)
-      ? clampTimelineTrackGutterWidthPx(parsed)
-      : TIMELINE_TRACK_GUTTER_WIDTH_PX;
+    if (!Number.isFinite(parsed)) return TIMELINE_TRACK_GUTTER_WIDTH_PX;
+    const clamped = clampTimelineTrackGutterWidthPx(parsed);
+    if (clamped !== parsed) {
+      writeStoredTimelineTrackGutterWidthPx(clamped);
+    }
+    return clamped;
   } catch {
     return TIMELINE_TRACK_GUTTER_WIDTH_PX;
   }

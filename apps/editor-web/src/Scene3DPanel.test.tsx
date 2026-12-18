@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
-import { act, useEffect } from 'react';
+import { act, useEffect, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as THREE from 'three';
 import { buildPresetSceneDocument } from '@joy-media/commands';
 import { EditorPanelContext, type EditorPanelContextValue } from './editor-panel-context.js';
@@ -124,6 +124,16 @@ vi.mock('./JoyCode3DViewer.js', async (importOriginal) => {
 
 let root: Root | undefined;
 let container: HTMLDivElement | undefined;
+
+beforeEach(() => {
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
+  Object.defineProperty(HTMLDialogElement.prototype, 'close', {
+    configurable: true,
+    value: function (this: HTMLDialogElement) {
+      this.open = false;
+    },
+  });
+});
 
 afterEach(async () => {
   await act(async () => root?.unmount());
@@ -406,7 +416,8 @@ describe('Scene3DPanel', () => {
     await act(async () => {
       add.click();
     });
-    expect(failedSnapshot).toHaveBeenCalledWith(backdrop, false, false);
+    // 3C-04: Capture clears scene.background to null for transparent matte and restores backdrop on failure.
+    expect(failedSnapshot).toHaveBeenCalledWith(null, false, false);
     expect(fixture.scene!.background).toBe(backdrop);
     expect(grid.visible).toBe(false);
     expect(gizmo.visible).toBe(true);
@@ -517,12 +528,11 @@ describe('Scene3DPanel', () => {
 
     await renderPanel(session);
 
-    // Strictly LTR shell & OF-072 prompt-cue distinction banner
+    // Strictly LTR shell & retired SceneDocumentV1 developer disclaimer (7A-11 / 3C-05)
     const shell = container.querySelector('.joy-code-3d');
     expect(shell?.getAttribute('dir')).toBe('ltr');
-    const cueBanner = container.querySelector('[data-testid="scene3d-camera-cue-distinction"]');
-    expect(cueBanner?.textContent).toMatch(/image generation/i);
-    expect(cueBanner?.textContent).toMatch(/SceneDocumentV1/);
+    expect(container.querySelector('[data-testid="scene3d-camera-cue-distinction"]')).toBeNull();
+    expect(container.textContent).not.toContain('SceneDocumentV1');
 
     const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
     const setSelect = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!;
@@ -530,10 +540,12 @@ describe('Scene3DPanel', () => {
       const input = container!.querySelector<HTMLInputElement>(`[aria-label="${label}"]`)!;
       expect(input).not.toBeNull();
       await act(async () => {
+        input.focus();
         setValue.call(input, val);
         input.dispatchEvent(new Event('input', { bubbles: true }));
         input.dispatchEvent(new Event('change', { bubbles: true }));
       });
+      await act(async () => input.blur());
     };
 
     // BL1: Create numeric cube (2 x 3 x 4)
@@ -827,5 +839,127 @@ describe('Scene3DPanel', () => {
       }
       stepper.dispose();
     }
+  });
+
+  it('3C-05: Ctrl+Z reverts 3D Position X after clicking Presets & Framing accordion button', async () => {
+    await import('./JoyCode3DViewer.js');
+    vi.stubGlobal(
+      'requestAnimationFrame',
+      vi.fn(() => 1),
+    );
+    vi.stubGlobal('cancelAnimationFrame', vi.fn());
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      },
+    );
+    const seed = buildTimelineElementsShowcase();
+    const kv = new Map<string, string>();
+    const session = new EditorSession(
+      {
+        getItem: (k) => kv.get(k) ?? null,
+        setItem: (k, v) => {
+          kv.set(k, v);
+        },
+        removeItem: (k) => {
+          kv.delete(k);
+        },
+      },
+      seed.timeline,
+      seed.visual,
+    );
+
+    container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+
+    const TestHost = () => {
+      const [, setRev] = useState(0);
+      const bump = () => setRev((r) => r + 1);
+      const ctx = {
+        visualProject: session.visualProject,
+        undo: () => {
+          session.undo();
+          bump();
+        },
+        redo: () => {
+          session.redo();
+          bump();
+        },
+      } as unknown as EditorPanelContextValue;
+      return (
+        <EditorPanelContext.Provider value={ctx}>
+          <Scene3DPanel
+            session={session}
+            onAdd3DRender={vi.fn(async () => undefined)}
+            onSceneCommit={bump}
+          />
+        </EditorPanelContext.Provider>
+      );
+    };
+
+    await act(async () => {
+      root?.render(<TestHost />);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    const posX = container.querySelector<HTMLInputElement>('[aria-label="Position X"]')!;
+    expect(posX).not.toBeNull();
+    const beforeVal = posX.value;
+    const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+    await act(async () => {
+      posX.focus();
+      setValue.call(posX, '7');
+      posX.dispatchEvent(new Event('input', { bubbles: true }));
+      posX.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+      );
+    });
+    expect(container.querySelector<HTMLInputElement>('[aria-label="Position X"]')!.value).toBe('7');
+
+    // Click Presets & Framing accordion header button to move focus out of Transform input, then press Ctrl+Z.
+    const presetsBtn = [...container.querySelectorAll<HTMLButtonElement>('button')].find((b) =>
+      b.textContent?.includes('Presets & Framing'),
+    )!;
+    expect(presetsBtn).toBeDefined();
+    await act(async () => {
+      presetsBtn.focus();
+      presetsBtn.click();
+    });
+    await act(async () => {
+      presetsBtn.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true, cancelable: true }),
+      );
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    expect(container.querySelector<HTMLInputElement>('[aria-label="Position X"]')!.value).toBe(
+      beforeVal,
+    );
+
+    // Also verify native DOM input+change commit without Enter/blur followed by immediate Ctrl+Z on the input!
+    const posX2 = container.querySelector<HTMLInputElement>('[aria-label="Position X"]')!;
+    await act(async () => {
+      posX2.focus();
+      setValue.call(posX2, '7');
+      posX2.dispatchEvent(new Event('input', { bubbles: true }));
+      posX2.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    expect(container.querySelector<HTMLInputElement>('[aria-label="Position X"]')!.value).toBe('7');
+    await act(async () => {
+      posX2.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true, cancelable: true }),
+      );
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(container.querySelector<HTMLInputElement>('[aria-label="Position X"]')!.value).toBe(
+      beforeVal,
+    );
   });
 });

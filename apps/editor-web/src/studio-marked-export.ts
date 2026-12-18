@@ -78,6 +78,7 @@ export async function markedExportDependencies(input: {
   readonly revision?: string;
   readonly plan: ReturnType<typeof planStudioMarkedExport>;
   readonly legacyPreset: boolean;
+  readonly audioStartUs?: number;
   readonly signal?: AbortSignal;
   readonly isCurrent?: () => boolean;
   readonly yieldControl?: () => Promise<void>;
@@ -97,7 +98,7 @@ export async function markedExportDependencies(input: {
       .filter(
         (clip) =>
           clip.startUs < plan.sourceRange.endUs &&
-          clip.startUs + clip.durationUs > plan.sourceRange.startUs,
+          clip.startUs + clip.durationUs > (input.audioStartUs ?? plan.sourceRange.startUs),
       )
       .map(key),
   );

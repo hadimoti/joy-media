@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
+import { sliceExportAudioRange } from './export-audio-range.js';
 import {
   appendArrayBufferInChunks,
   appendBlobInChunks,
@@ -33,6 +34,33 @@ describe('appendArrayBufferInChunks', () => {
     await expect(
       appendInterleavedPcm([new Float32Array(1), new Float32Array(2)], async () => {}),
     ).rejects.toThrow();
+    const append = vi.fn(async () => {});
+    await expect(
+      appendInterleavedPcm([new Float32Array(2), new Float32Array(2)], append, 3),
+    ).rejects.toThrow(/invalid stereo pcm/i);
+    await expect(
+      appendInterleavedPcm([new Float32Array(2), new Float32Array(2)], append, 1),
+    ).rejects.toThrow(/invalid stereo pcm/i);
+    expect(append).not.toHaveBeenCalled();
+  });
+  it('partitions adjacent sub-sample tails without dropping or adding a PCM frame', async () => {
+    const mixed = { startUs: 0, endUs: 44 };
+    const full = [Float32Array.of(1, 2, 3), Float32Array.of(-1, -2, -3)];
+    const first = sliceExportAudioRange(full, 48_000, mixed, { startUs: 0, endUs: 21 });
+    const empty = sliceExportAudioRange(full, 48_000, mixed, { startUs: 21, endUs: 22 });
+    const last = sliceExportAudioRange(full, 48_000, mixed, { startUs: 22, endUs: 44 });
+    expect(first.map((channel) => channel.length)).toEqual([2, 2]);
+    expect(empty.map((channel) => channel.length)).toEqual([0, 0]);
+    expect(last.map((channel) => channel.length)).toEqual([1, 1]);
+    const chunks: Buffer[] = [];
+    for (const channels of [first, last])
+      await appendInterleavedPcm(channels, async (chunk) => {
+        chunks.push(Buffer.from(chunk));
+      });
+    const wire = Buffer.concat(chunks);
+    expect([0, 4, 8, 12, 16, 20].map((offset) => wire.readFloatLE(offset))).toEqual([
+      1, -1, 2, -2, 3, -3,
+    ]);
   });
   it('shares the bounded ordered protocol with Blob exports', async () => {
     const bytes = Uint8Array.from({ length: 1024 * 1024 + 13 }, (_, index) => index % 239);

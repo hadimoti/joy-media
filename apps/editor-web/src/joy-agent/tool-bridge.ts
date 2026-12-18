@@ -532,9 +532,17 @@ export interface JoyAgentStockToolAdapter {
   ): HostRpcJson | Promise<HostRpcJson>;
 }
 
+export interface JoyAgentPlanStep {
+  readonly id: string;
+  readonly title: string;
+  readonly status: 'pending' | 'in_progress' | 'done' | 'failed';
+}
+
 export interface JoyAgentHostToolBridgeOptions {
   /** Frozen, sanitized project facts retained only on the trusted main thread. */
   readonly context: JoyAgentPagedContext;
+  /** Optional live checklist callback invoked when the model calls `update_plan_steps`. */
+  readonly onPlanSteps?: (steps: readonly JoyAgentPlanStep[]) => void;
   /** Read-only catalog supplied by the trusted desktop host. */
   readonly readLibraryCatalog?: () => Promise<readonly JoyAgentLibraryEntry[]>;
   /**
@@ -2165,8 +2173,41 @@ export function createJoyAgentHostRpcMethods(
     execute: executeQcFrameReview,
     parseResult: (value) => parseQcFrameReviewResult(value) as unknown as HostRpcJson,
   };
+  const updatePlanSteps: HostRpcMethod<readonly JoyAgentPlanStep[], HostRpcJson> = {
+    parseArgs: (value) => {
+      if (!isRecord(value) || !Array.isArray(value.steps)) {
+        throw new Error('JOY_AGENT_INVALID_PLAN_STEPS');
+      }
+      const allowedStatuses = new Set(['pending', 'in_progress', 'done', 'failed']);
+      const parsed: JoyAgentPlanStep[] = [];
+      for (let idx = 0; idx < value.steps.length && parsed.length < 8; idx += 1) {
+        const raw = value.steps[idx];
+        if (!isRecord(raw) || typeof raw.title !== 'string' || typeof raw.status !== 'string') {
+          throw new Error('JOY_AGENT_INVALID_PLAN_STEPS');
+        }
+        const title = raw.title.trim().slice(0, 90);
+        if (title.length < 2 || !allowedStatuses.has(raw.status)) {
+          throw new Error('JOY_AGENT_INVALID_PLAN_STEPS');
+        }
+        parsed.push({
+          id: `plan-step-${idx + 1}`,
+          title,
+          status: raw.status as JoyAgentPlanStep['status'],
+        });
+      }
+      if (parsed.length < 2) throw new Error('JOY_AGENT_INVALID_PLAN_STEPS');
+      return parsed;
+    },
+    execute: async (steps, context) => {
+      context.signal.throwIfAborted();
+      options.onPlanSteps?.(steps);
+      return { ok: true, stepCount: steps.length };
+    },
+    parseResult: (value) => value as HostRpcJson,
+  };
   const baseMethods = {
     read_project_context: readProjectContext as HostRpcMethod<unknown, unknown>,
+    update_plan_steps: updatePlanSteps as HostRpcMethod<unknown, unknown>,
     validate_proposal: validateProposal as HostRpcMethod<unknown, unknown>,
     ...(options.qc === undefined
       ? {}
@@ -2317,6 +2358,7 @@ export function createJoyAgentHostRpcMethodsForSnapshot(
   qc?: JoyAgentHostToolBridgeOptions['qc'],
   generation?: JoyAgentHostToolBridgeOptions['generation'],
   stock?: JoyAgentHostToolBridgeOptions['stock'],
+  onPlanSteps?: JoyAgentHostToolBridgeOptions['onPlanSteps'],
 ): HostRpcMethods {
   return createJoyAgentHostRpcMethods({
     context: createJoyAgentPagedContext(input),
@@ -2327,5 +2369,6 @@ export function createJoyAgentHostRpcMethodsForSnapshot(
     ...(qc === undefined ? {} : { qc }),
     ...(generation === undefined ? {} : { generation }),
     ...(stock === undefined ? {} : { stock }),
+    ...(onPlanSteps === undefined ? {} : { onPlanSteps }),
   });
 }

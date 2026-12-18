@@ -349,7 +349,7 @@ describe('AdjustSection patches and commits', () => {
     },
   );
 
-  it('Reset section commits the identity adjustments as one grade', () => {
+  it('omits redundant inline Reset section button and returns edited slider to identity cleanly (0af4b1cb)', () => {
     const patched = vi.fn();
     const committed = vi.fn();
     container = document.createElement('div');
@@ -357,9 +357,9 @@ describe('AdjustSection patches and commits', () => {
     root = createRoot(container);
     act(() => root!.render(<AdjustHarness patched={patched} committed={committed} />));
     dragInput('Contrast', 0.3);
-    act(() => el<HTMLButtonElement>('button.section-reset').click());
+    expect(container.querySelector('button.section-reset')).toBeNull();
+    dragInput('Contrast', IDENTITY_COLOR_ADJUSTMENTS.contrast);
 
-    expect(committed).toHaveBeenCalledTimes(1);
-    expect(committed.mock.calls[0]![0]).toMatchObject({ adjust: IDENTITY_COLOR_ADJUSTMENTS });
+    expect(patched).toHaveBeenLastCalledWith('contrast', IDENTITY_COLOR_ADJUSTMENTS.contrast, true);
   });
 });

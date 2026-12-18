@@ -1,5 +1,6 @@
 import {
   decodeColorLutReference,
+  type AssetRecordV1,
   type JoyProjectV1,
   type SpikeProject,
   type WorkflowGraphV2,
@@ -7,22 +8,38 @@ import {
 import type { CommandTransaction } from './history.js';
 import type { SpikeCommand } from './commands.js';
 import type { ArtifactStore } from './artifact-commands.js';
+import { planCurveAssetReplacement } from './speed-curve-lifecycle.js';
 
 /**
  * Every video clip, in every composition and track, that references `fromAssetId`,
  * repointed at `toAssetId`. The transaction is one undo step.
+ * When `assets` is supplied and a clip carries authored `speedCurve` metadata,
+ * `planCurveAssetReplacement` recompiles compatible replacements or explicitly
+ * invalidates stale curve metadata (4C.2-05).
  */
 export function repointClipsTransaction(
   project: SpikeProject,
   fromAssetId: string,
   toAssetId: string,
   label: string,
+  assets?: Readonly<Record<string, AssetRecordV1>>,
 ): CommandTransaction {
   const commands: SpikeCommand[] = [];
+  const nextAsset = assets?.[toAssetId];
   for (const composition of Object.values(project.compositions)) {
     for (const track of composition.tracks) {
       for (const clip of track.clips) {
         if (clip.kind !== 'video' || clip.assetId !== fromAssetId) continue;
+        if (clip.speedCurve !== undefined && assets !== undefined) {
+          const target = { compositionId: composition.id, trackId: track.id, clipId: clip.id };
+          const plan = planCurveAssetReplacement(
+            target,
+            clip,
+            nextAsset ?? { id: toAssetId, kind: 'video', displayName: toAssetId },
+          );
+          commands.push(plan.command);
+          continue;
+        }
         commands.push({
           type: 'timeline.setClipAsset',
           payload: {

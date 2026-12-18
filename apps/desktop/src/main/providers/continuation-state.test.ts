@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
+  buildPublicContinuationRecoveryNotice,
   callFingerprint,
+  CONTINUATION_LIFETIME_MS,
+  CONTINUATION_MAX_ENTRIES,
+  CONTINUATION_MAX_RETAINED_BYTES,
   ContinuationState,
   historyDigests,
   type CallScope,
@@ -97,6 +101,53 @@ describe('ContinuationState', () => {
 
     expect(state.recall(scope('p1', 'call-1'))?.bytes).toBe(Buffer.byteLength('{"sig":"é"}'));
   });
+
+  it('tracks explicit invalidation reasons across expiry, eviction, account replacement, and restart while staying in-memory only (6A-07)', () => {
+    let now = 1_000;
+    const state = new ContinuationState(() => now);
+    const s1 = { ...scope('p1', 'call-1'), credentialGeneration: 'acct-gen-1' };
+    state.remember(s1, { thoughtSignature: 'opaque-sig-1' });
+    expect(state.stats()).toMatchObject({
+      inMemoryOnly: true,
+      entryCount: 1,
+      maxEntries: 512,
+      maxRetainedBytes: 32 * 1024 * 1024,
+      lifetimeMs: HOUR_MS,
+    });
+
+    // 1. Account generation mismatch invalidates explicitly.
+    expect(state.recallWithStatus({ ...s1, credentialGeneration: 'acct-gen-2' })).toEqual({
+      found: false,
+      reason: 'account-replaced',
+      recoveryAction: 'start-clean-public-continuation',
+    });
+
+    // 2. Expiry invalidates explicitly after 1 hour.
+    now += HOUR_MS + 1;
+    expect(state.recallWithStatus(s1)).toEqual({
+      found: false,
+      reason: 'expired',
+      recoveryAction: 'start-clean-public-continuation',
+    });
+
+    // 3. Explicit account replacement drops only that profile.
+    const a1 = { ...scope('p1', 'call-a'), credentialGeneration: 'gen-2' };
+    const b1 = { ...scope('p2', 'call-b'), credentialGeneration: 'gen-b' };
+    state.remember(a1, 'a');
+    state.remember(b1, 'b');
+    expect(state.invalidateAccount('p1')).toBe(1);
+    expect(state.recallWithStatus(a1)).toMatchObject({ found: false, reason: 'account-replaced' });
+    expect(state.recallWithStatus(b1)).toMatchObject({ found: true, state: { value: 'b' } });
+
+    // 4. Restart clears all entries and reports 'restarted'.
+    state.resetOnRestart();
+    expect(state.stats().entryCount).toBe(0);
+    expect(state.recallWithStatus(b1)).toEqual({
+      found: false,
+      reason: 'restarted',
+      recoveryAction: 'start-clean-public-continuation',
+    });
+  });
 });
 
 describe('callFingerprint', () => {
@@ -145,5 +196,60 @@ describe('historyDigests', () => {
   it('gives the empty conversation a digest, and one digest per prefix', () => {
     expect(historyDigests([])).toHaveLength(1);
     expect(historyDigests([{ role: 'user', content: 'a' }])).toHaveLength(2);
+  });
+});
+
+describe('6A-07 public continuation recovery without private state leakage or side-effect replay', () => {
+  it('produces sanitized recovery notices for expired, account-replaced, and restarted continuations while preserving durable receipts', () => {
+    let clock = 1_000_000;
+    const state = new ContinuationState(() => clock);
+    const s = { ...scope('prof-1', 'call-1', 'hist-a', 'fp-1'), credentialGeneration: 'gen-1' };
+    state.remember(s, { thoughtSignature: 'secret-private-sig-999' });
+
+    // 1. Account switch invalidates explicitly.
+    state.invalidateAccount('prof-1');
+    const switchedOutcome = state.recallWithStatus(s);
+    expect(switchedOutcome.found).toBe(false);
+    if (!switchedOutcome.found) {
+      const recovery = buildPublicContinuationRecoveryNotice({
+        outcome: switchedOutcome,
+        preservedReceiptIds: ['rcpt-1', 'rcpt-2'],
+      });
+      expect(recovery.invalidatedReason).toBe('account-replaced');
+      expect(recovery.recoveryState).toBe('recovered-from-public-state');
+      expect(recovery.replayedSideEffects).toBe(0);
+      expect(recovery.containsPrivateContinuation).toBe(false);
+      expect(recovery.preservedReceiptIds).toEqual(['rcpt-1', 'rcpt-2']);
+      expect(recovery.notice).not.toContain('secret-private-sig-999');
+      expect(recovery.notice).toContain('2 saved edit receipts preserved; no edits replayed');
+    }
+
+    // 2. Expiry past 1 hour invalidates explicitly.
+    const s2 = { ...scope('prof-1', 'call-2', 'hist-b', 'fp-2'), credentialGeneration: 'gen-2' };
+    state.remember(s2, { opaque: 'sig-2' });
+    clock += CONTINUATION_LIFETIME_MS + 1;
+    const expiredOutcome = state.recallWithStatus(s2);
+    expect(expiredOutcome.found).toBe(false);
+    if (!expiredOutcome.found) {
+      expect(expiredOutcome.reason).toBe('expired');
+      const recovery = buildPublicContinuationRecoveryNotice({
+        outcome: expiredOutcome,
+        preservedReceiptIds: ['rcpt-3'],
+      });
+      expect(recovery.invalidatedReason).toBe('expired');
+      expect(recovery.replayedSideEffects).toBe(0);
+      expect(recovery.containsPrivateContinuation).toBe(false);
+    }
+
+    // 3. Restart invalidates explicitly & retains documented bounds in stats.
+    state.resetOnRestart();
+    expect(state.stats()).toEqual({
+      inMemoryOnly: true,
+      entryCount: 0,
+      retainedBytes: 0,
+      maxEntries: CONTINUATION_MAX_ENTRIES,
+      maxRetainedBytes: CONTINUATION_MAX_RETAINED_BYTES,
+      lifetimeMs: CONTINUATION_LIFETIME_MS,
+    });
   });
 });

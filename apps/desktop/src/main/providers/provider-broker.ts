@@ -5,6 +5,15 @@
  * never contains a credential, a base URL or a header.
  */
 import { lookup } from 'node:dns/promises';
+import type { JoyAgentAdapterKind } from '@joy-media/joy-agent-engine';
+import {
+  readDesktopAnthropicStream,
+  readDesktopChatGptStream,
+  readDesktopChatStreamWithContinuation,
+  type ChatCompletionPrivateContinuation,
+  type JoyCodeStreamEvent,
+  type JoyCodeStreamIdentity,
+} from '@joy-media/joy-agent-engine/desktop-stream';
 import {
   type DirectProviderErrorCode,
   type DirectProviderProbeReport,
@@ -32,7 +41,11 @@ import { isRecord, parseCompletionBody, type CompletionBody } from './request-bo
 import { isPrivateOrInternalHost } from '@joy-media/provider-sdk';
 import { endpointBindingDigest } from '../../store/profile-binding.js';
 import { callFingerprint, ContinuationState, historyDigests } from './continuation-state.js';
-import { holdsCredential } from './credential-screen.js';
+import {
+  CredentialLeakError,
+  createStreamingCredentialScreener,
+  holdsCredential,
+} from './credential-screen.js';
 import {
   createChatGptCatalog,
   isUsableModelId,
@@ -135,6 +148,7 @@ export type BrokerErrorCode =
   | 'RESPONSE_TOO_LARGE'
   | 'TIMEOUT'
   | 'NETWORK_ERROR'
+  | 'CANCELLED'
   | 'SIGN_IN_REQUIRED'
   | 'PLAN_LIMIT_REACHED'
   | 'RATE_LIMITED'
@@ -267,6 +281,19 @@ export interface ProviderBroker {
     readonly maxRequestBytes?: number;
     /** Ends the provider call when the caller has gone, so a request nobody reads is not paid for. */
     readonly signal?: AbortSignal | undefined;
+    readonly stream?: BrokerCompletionStream;
+    /** Separates capability probes from real agent turns (6A-04). Defaults to `'turn'`. */
+    readonly purpose?: 'turn' | 'probe';
+    /** Main-owned attempt generation fence re-checked before publication, usage, and continuation admission (6A-06). */
+    readonly isCurrentAttempt?: () => boolean;
+    /** Independent billing reconciliation observer that stays separate from UI publication and edit receipts (6A-06). */
+    readonly onBillingReconciled?: (record: {
+      readonly accuracy: 'measured' | 'unknown';
+      readonly inputTokens?: number | undefined;
+      readonly outputTokens?: number | undefined;
+      readonly totalTokens?: number | undefined;
+      readonly retiredBeforePublish: boolean;
+    }) => void;
   }): Promise<BrokerResult<{ readonly text: string }>>;
   /** One OpenAI-compatible TTS request. The saved profile supplies the model, endpoint and credential. */
   synthesizeSpeech(request: {
@@ -301,6 +328,19 @@ export interface ProviderBroker {
     readonly fileId: string;
     readonly baseUrl?: string | undefined;
   }): Promise<BrokerResult<{ readonly downloadUrl: string }>>;
+  /** Explicitly invalidates private in-memory continuation for a replaced/revoked account (`6A-07`). */
+  invalidateAccountContinuation?(profileId: string): number;
+  /** Resets in-memory continuation state on restart (`6A-07`). */
+  resetContinuationOnRestart?(): void;
+  /** Bounded in-memory telemetry for continuation state without exposing private payloads (`6A-07`). */
+  continuationStats?(): ReturnType<ContinuationState['stats']>;
+}
+
+export interface BrokerCompletionStream {
+  readonly identity: JoyCodeStreamIdentity;
+  readonly accept: (capability: 'buffered' | 'streaming') => void;
+  readonly part: (event: Extract<JoyCodeStreamEvent, { type: 'part' }>) => void;
+  readonly usage?: (event: Extract<JoyCodeStreamEvent, { type: 'usage' }>) => void;
 }
 
 /** A generation reply as the transport returns it: its status and its text, whatever the status. */
@@ -313,6 +353,7 @@ interface Endpoint {
   /** The saved profile this call is for; empty for an unsaved draft. Keys the provider state of a tool call. */
   readonly profileId: string;
   readonly api: 'chat-completions' | 'anthropic-messages' | 'chatgpt-responses';
+  readonly adapterKind: JoyAgentAdapterKind;
   readonly provider: string;
   readonly baseUrl: string;
   readonly modelId: string;
@@ -321,6 +362,8 @@ interface Endpoint {
   readonly chatGpt?: { readonly accountId: string; readonly handleId: string };
   /** Secrets a reply must never carry besides the key, including OAuth refresh and replaced access tokens. */
   readonly screened?: readonly string[];
+  /** Account/credential generation scope for ContinuationState invalidation on account or key switches (6A-08). */
+  readonly credentialGeneration?: string;
 }
 
 /** Thrown inside the broker, turned into a BrokerFailure at each public method. */
@@ -337,9 +380,9 @@ export function createProviderBroker(deps: ProviderBrokerDeps): ProviderBroker {
   const resolveHost = deps.resolveHost ?? defaultResolveHost;
   const completeMs = deps.timeoutMs?.complete ?? COMPLETE_TIMEOUT_MS;
   const controlMs = deps.timeoutMs?.control ?? CONTROL_TIMEOUT_MS;
-  // The provider state each tool call of a reply carries back. Kept here, never sent on in a reply.
-  const continuation = new ContinuationState();
   const nowMs = deps.now ?? Date.now;
+  // The provider state each tool call of a reply carries back. Kept here, never sent on in a reply.
+  const continuation = new ContinuationState(nowMs);
   // A ChatGPT record is refreshed here, only just before a request. The refreshed record is written in one call, and
   // the binding is then recorded against that write (PLAN-v4 §6d).
   const tokens: ChatGptTokenKeeper = createChatGptTokenKeeper({
@@ -579,7 +622,11 @@ export function createProviderBroker(deps: ProviderBrokerDeps): ProviderBroker {
     }
   }
 
-  async function resolveProfile(profileId: string, expectedBaseUrl?: string): Promise<Endpoint> {
+  async function resolveProfile(
+    profileId: string,
+    expectedBaseUrl?: string,
+    signal?: AbortSignal,
+  ): Promise<Endpoint> {
     const profile = deps.store.getProfile(profileId);
     if (profile === undefined)
       throw new BrokerError('PROFILE_NOT_FOUND', 'Unknown provider profile');
@@ -621,6 +668,7 @@ export function createProviderBroker(deps: ProviderBrokerDeps): ProviderBroker {
       const addresses = await assertPublicHost(hostname, resolveHost);
       deps.pinPublicHost?.(hostname, addresses);
     }
+    signal?.throwIfAborted();
 
     let stored: string | null;
     try {
@@ -632,6 +680,7 @@ export function createProviderBroker(deps: ProviderBrokerDeps): ProviderBroker {
         'The saved key could not be read. Enter it again.',
       );
     }
+    signal?.throwIfAborted();
     if (findRegistryProvider(profile.provider)?.api === 'chatgpt-responses') {
       const record = await chatGptRecord(profile.id, profile.secretHandleId, stored);
       return {
@@ -641,9 +690,11 @@ export function createProviderBroker(deps: ProviderBrokerDeps): ProviderBroker {
           profile.baseUrl,
           profile.modelId,
           record.accessToken,
+          verdict.kind,
         ),
         chatGpt: { accountId: record.accountId, handleId: profile.secretHandleId },
         screened: [record.refreshToken],
+        credentialGeneration: `${profile.secretHandleId}:${record.accountId}`,
       };
     }
     if (profile.provider === 'xai' && stored !== null) {
@@ -657,6 +708,7 @@ export function createProviderBroker(deps: ProviderBrokerDeps): ProviderBroker {
             profile.baseUrl,
             profile.modelId,
             record.accessToken,
+            verdict.kind,
           ),
           screened: [
             savedRecord.accessToken,
@@ -664,6 +716,7 @@ export function createProviderBroker(deps: ProviderBrokerDeps): ProviderBroker {
             record.accessToken,
             record.refreshToken,
           ],
+          credentialGeneration: profile.secretHandleId,
         };
       }
     }
@@ -678,6 +731,7 @@ export function createProviderBroker(deps: ProviderBrokerDeps): ProviderBroker {
             profile.baseUrl,
             profile.modelId,
             record.accessToken,
+            verdict.kind,
           ),
           screened: [
             savedRecord.accessToken,
@@ -685,6 +739,7 @@ export function createProviderBroker(deps: ProviderBrokerDeps): ProviderBroker {
             record.accessToken,
             record.refreshToken,
           ],
+          credentialGeneration: profile.secretHandleId,
         };
       }
     }
@@ -692,7 +747,17 @@ export function createProviderBroker(deps: ProviderBrokerDeps): ProviderBroker {
     if (apiKey === undefined && verdict.kind === 'registry') {
       throw new BrokerError('CREDENTIAL_UNAVAILABLE', 'The provider key is no longer available');
     }
-    return makeEndpoint(profile.id, profile.provider, profile.baseUrl, profile.modelId, apiKey);
+    return {
+      ...makeEndpoint(
+        profile.id,
+        profile.provider,
+        profile.baseUrl,
+        profile.modelId,
+        apiKey,
+        verdict.kind,
+      ),
+      credentialGeneration: `${profile.secretHandleId}:${profile.bindingSecretDigest ?? ''}`,
+    };
   }
 
   async function resolveDraft(draft: ProviderDraft): Promise<Endpoint> {
@@ -712,6 +777,7 @@ export function createProviderBroker(deps: ProviderBrokerDeps): ProviderBroker {
       draft.baseUrl,
       '',
       usableKey(draft.apiKey, draft.provider),
+      verdict.kind,
     );
   }
 
@@ -721,11 +787,41 @@ export function createProviderBroker(deps: ProviderBrokerDeps): ProviderBroker {
     timeoutMs: number,
     maxBytes: number,
     signal?: AbortSignal,
+    stream?: BrokerCompletionStream,
+    purpose: 'turn' | 'probe' = 'turn',
+    isCurrentAttempt?: () => boolean,
+    onBillingReconciled?: (record: {
+      readonly accuracy: 'measured' | 'unknown';
+      readonly inputTokens?: number | undefined;
+      readonly outputTokens?: number | undefined;
+      readonly totalTokens?: number | undefined;
+      readonly retiredBeforePublish: boolean;
+    }) => void,
   ): Promise<string> {
+    const attemptStillCurrent = (): boolean =>
+      signal?.aborted !== true && (isCurrentAttempt === undefined || isCurrentAttempt());
+    const assertAttemptCurrent = (): void => {
+      if (!attemptStillCurrent()) throw cancelledRequest();
+    };
+    assertAttemptCurrent();
     const history = historyDigests(body.messages);
-    const call = prepareCompletion(endpoint, body, continuation, history, maxBytes);
+    const requestStream = stream !== undefined;
+    const call = prepareCompletion(
+      endpoint,
+      body,
+      continuation,
+      history,
+      maxBytes,
+      requestStream,
+      purpose,
+    );
     // The state a call carries back is part of the body, so the limit holds for the body that is sent.
     if (Buffer.byteLength(call.body ?? '') > maxBytes) throw requestTooLarge(maxBytes);
+    let streamedUsage: Extract<JoyCodeStreamEvent, { type: 'usage' }> | undefined;
+    let streamedNormalized = false;
+    let streamedChatContinuation: ChatCompletionPrivateContinuation | undefined;
+    let streamedAnthropicBlocks: readonly Record<string, unknown>[] | undefined;
+    const requested = requestedToolNames(body);
     const reply = assertNoCredential(
       await send(
         deps.fetch,
@@ -734,18 +830,207 @@ export function createProviderBroker(deps: ProviderBrokerDeps): ProviderBroker {
         screenedOf(endpoint),
         signal,
         endpoint.api === 'chatgpt-responses',
+        stream === undefined
+          ? undefined
+          : async (response, responseSignal) => {
+              const mime = response.headers
+                .get('content-type')
+                ?.split(';')[0]
+                ?.trim()
+                .toLowerCase();
+              if (mime !== 'text/event-stream') {
+                stream.accept('buffered');
+                return readBounded(response, MAX_RESPONSE_BYTES);
+              }
+              if (response.body === null) return notUnderstood();
+              const screener = createStreamingCredentialScreener(screenedOf(endpoint));
+              const publishEvent = (
+                event: Extract<JoyCodeStreamEvent, { type: 'accepted' | 'part' }>,
+              ): void => {
+                if (responseSignal.aborted || !attemptStillCurrent()) return;
+                if (event.type === 'accepted') stream.accept(event.capability);
+                else stream.part(event);
+              };
+              const onUsage = (event: Extract<JoyCodeStreamEvent, { type: 'usage' }>): void => {
+                streamedUsage = event;
+              };
+              try {
+                if (endpoint.api === 'anthropic-messages') {
+                  const anthropicResult = await readDesktopAnthropicStream(
+                    response.body,
+                    stream.identity,
+                    endpoint.modelId,
+                    requested,
+                    responseSignal,
+                    publishEvent,
+                    onUsage,
+                    screener,
+                  );
+                  streamedNormalized = true;
+                  streamedAnthropicBlocks = anthropicResult.anthropicBlocks;
+                  return anthropicResult.text;
+                }
+                if (endpoint.api === 'chatgpt-responses') {
+                  const chatGptResult = await readDesktopChatGptStream(
+                    response.body,
+                    stream.identity,
+                    requested,
+                    responseSignal,
+                    publishEvent,
+                    onUsage,
+                    screener,
+                  );
+                  switch (chatGptResult.kind) {
+                    case 'completed':
+                      streamedNormalized = true;
+                      return chatGptResult.text;
+                    case 'plan-limit':
+                      throw new BrokerError('PLAN_LIMIT_REACHED', PLAN_LIMIT_MESSAGE);
+                    case 'incomplete':
+                      throw new BrokerError(
+                        'RESPONSE_INCOMPLETE',
+                        'The ChatGPT reply stopped before it finished.',
+                      );
+                    case 'interrupted':
+                      throw new BrokerError(
+                        'RESPONSE_INTERRUPTED',
+                        'The ChatGPT reply was cut off before it finished.',
+                      );
+                    case 'failed':
+                      throw new BrokerError(
+                        'PROVIDER_HTTP_ERROR',
+                        `ChatGPT reported an error (${chatGptResult.code}).`,
+                      );
+                  }
+                }
+                const chatResult = await readDesktopChatStreamWithContinuation(
+                  response.body,
+                  stream.identity,
+                  requested,
+                  responseSignal,
+                  publishEvent,
+                  onUsage,
+                  screener,
+                );
+                streamedNormalized = true;
+                streamedChatContinuation = chatResult.continuation;
+                return chatResult.text;
+              } catch (error) {
+                if (responseSignal.aborted) throw error;
+                if (error instanceof BrokerError) throw error;
+                if (error instanceof CredentialLeakError) {
+                  throw new BrokerError(
+                    'PROVIDER_INCOMPATIBLE',
+                    'The provider reply was refused: it contained a credential.',
+                  );
+                }
+                if (error instanceof Error && error.message === 'ANTHROPIC_PAUSE_TURN') {
+                  throw new BrokerError(
+                    'PROVIDER_INCOMPATIBLE',
+                    'The model paused its turn. This build cannot continue it.',
+                  );
+                }
+                if (
+                  error instanceof Error &&
+                  (error.message === 'ANTHROPIC_REFUSAL' || error.message === 'CHATGPT_REFUSAL')
+                ) {
+                  throw new BrokerError('PROVIDER_INCOMPATIBLE', 'The model refused this request.');
+                }
+                return notUnderstood();
+              }
+            },
       ),
       endpoint,
     );
-    const text = checkedReply(completionText(reply, endpoint, requestedToolNames(body)), endpoint);
-    // Kept only once the reply is accepted, so a refused reply leaves nothing behind for a later request.
-    rememberContinuation(continuation, endpoint, history.at(-1) ?? '', reply);
+    const normalized = streamedNormalized
+      ? completionEnvelope(reply, requested)
+      : completionText(reply, endpoint, requested);
+    const text = checkedReply(normalized, endpoint);
+    const reconciledUsage =
+      streamedUsage !== undefined
+        ? streamedUsage.accuracy === 'unknown'
+          ? { accuracy: 'unknown' as const }
+          : {
+              accuracy: 'measured' as const,
+              inputTokens: streamedUsage.inputTokens,
+              outputTokens: streamedUsage.outputTokens,
+              totalTokens: streamedUsage.totalTokens,
+            }
+        : (() => {
+            const measured = completionUsage(parseObject(text)?.usage);
+            return measured !== undefined
+              ? {
+                  accuracy: 'measured' as const,
+                  inputTokens: measured.prompt_tokens,
+                  outputTokens: measured.completion_tokens,
+                  totalTokens: measured.total_tokens,
+                }
+              : { accuracy: 'unknown' as const };
+          })();
+    const retiredBeforePublish = !attemptStillCurrent();
+    // Final billing reconciliation stays independent even when a late provider response lands after cancellation (6A-06).
+    onBillingReconciled?.({ ...reconciledUsage, retiredBeforePublish });
+    // Fence UI usage attribution, reply publication, and continuation admission strictly to the current attempt generation.
+    assertAttemptCurrent();
+    if (stream !== undefined) {
+      if (streamedUsage !== undefined) {
+        stream.usage?.(streamedUsage);
+      } else {
+        stream.usage?.(
+          reconciledUsage.accuracy === 'measured'
+            ? {
+                ...stream.identity,
+                version: 1,
+                seq: 0,
+                type: 'usage',
+                accuracy: 'measured',
+                ...(reconciledUsage.inputTokens === undefined
+                  ? {}
+                  : { inputTokens: reconciledUsage.inputTokens }),
+                ...(reconciledUsage.outputTokens === undefined
+                  ? {}
+                  : { outputTokens: reconciledUsage.outputTokens }),
+                ...(reconciledUsage.totalTokens === undefined
+                  ? {}
+                  : { totalTokens: reconciledUsage.totalTokens }),
+              }
+            : {
+                ...stream.identity,
+                version: 1,
+                seq: 0,
+                type: 'usage',
+                accuracy: 'unknown',
+              },
+        );
+      }
+    }
+    // Re-check immediately before rememberContinuation so retired/stale attempts leave zero continuation state behind (6A-06).
+    assertAttemptCurrent();
+    if (streamedAnthropicBlocks !== undefined) {
+      rememberAnthropicBlocks(
+        continuation,
+        endpoint,
+        history.at(-1) ?? '',
+        streamedAnthropicBlocks,
+      );
+    } else if (streamedChatContinuation !== undefined) {
+      rememberStreamedChatContinuation(
+        continuation,
+        endpoint,
+        history.at(-1) ?? '',
+        text,
+        streamedChatContinuation,
+      );
+    } else {
+      rememberContinuation(continuation, endpoint, history.at(-1) ?? '', reply);
+    }
     return text;
   }
 
   return {
     async complete(request) {
       try {
+        request.signal?.throwIfAborted();
         const parsed = parseCompletionBody(request.body);
         if (!parsed.ok) throw new BrokerError('REQUEST_INVALID', parsed.message);
         const limit = request.maxRequestBytes ?? MAX_AGENT_REQUEST_BYTES;
@@ -761,15 +1046,32 @@ export function createProviderBroker(deps: ProviderBrokerDeps): ProviderBroker {
             'This request cannot be sent with ChatGPT sign-in.',
           );
         }
-        const resolved = await resolveProfile(request.profileId, request.baseUrl);
+        const resolved = await resolveProfile(request.profileId, request.baseUrl, request.signal);
+        request.signal?.throwIfAborted();
         const endpoint =
           request.modelId === undefined
             ? resolved
             : { ...resolved, modelId: safeModelId(request.modelId) };
         await assertChatGptModelListed(endpoint);
-        const text = await run(endpoint, parsed.body, completeMs, limit, request.signal);
+        const text = await run(
+          endpoint,
+          parsed.body,
+          completeMs,
+          limit,
+          request.signal,
+          request.stream,
+          request.purpose ?? 'turn',
+          request.isCurrentAttempt,
+          request.onBillingReconciled,
+        );
+        if (request.signal?.aborted || request.isCurrentAttempt?.() === false) {
+          return failureOf(cancelledRequest());
+        }
         return { ok: true, data: { text } };
       } catch (error) {
+        if (request.signal?.aborted || request.isCurrentAttempt?.() === false) {
+          return failureOf(cancelledRequest());
+        }
         return failureOf(error);
       }
     },
@@ -879,6 +1181,9 @@ export function createProviderBroker(deps: ProviderBrokerDeps): ProviderBroker {
           { messages: [{ role: 'user', content: 'ping' }], max_tokens: 1 },
           controlMs,
           MAX_AGENT_REQUEST_BYTES,
+          undefined,
+          undefined,
+          'probe',
         );
         return { ok: true, modelId };
       } catch (error) {
@@ -1059,6 +1364,18 @@ export function createProviderBroker(deps: ProviderBrokerDeps): ProviderBroker {
         return failureOf(error);
       }
     },
+
+    invalidateAccountContinuation(profileId: string): number {
+      return continuation.invalidateAccount(profileId);
+    },
+
+    resetContinuationOnRestart(): void {
+      continuation.resetOnRestart();
+    },
+
+    continuationStats() {
+      return continuation.stats();
+    },
   };
 }
 
@@ -1111,9 +1428,26 @@ function makeEndpoint(
   baseUrl: string,
   modelId: string,
   apiKey: string | undefined,
+  verdictKind: 'registry' | 'loopback' | 'public',
 ): Endpoint {
   const api = findRegistryProvider(provider)?.api ?? 'chat-completions';
-  return { profileId, api, provider, baseUrl: normalizeBaseUrl(baseUrl), modelId, apiKey };
+  const adapterKind: JoyAgentAdapterKind =
+    api === 'anthropic-messages'
+      ? 'anthropic-messages'
+      : api === 'chatgpt-responses'
+        ? 'chatgpt-responses'
+        : verdictKind === 'loopback'
+          ? 'local-loopback'
+          : 'chat-completions';
+  return {
+    profileId,
+    api,
+    adapterKind,
+    provider,
+    baseUrl: normalizeBaseUrl(baseUrl),
+    modelId,
+    apiKey,
+  };
 }
 
 /**
@@ -1210,13 +1544,49 @@ function completionText(reply: string, endpoint: Endpoint, requested: ReadonlySe
   return completionEnvelope(converted, requested);
 }
 
+interface NormalizedUsage {
+  readonly prompt_tokens: number;
+  readonly completion_tokens: number;
+  readonly total_tokens: number;
+}
+
+function safeTokenCount(value: unknown): number | undefined {
+  return typeof value === 'number' &&
+    Number.isSafeInteger(value) &&
+    value >= 0 &&
+    value <= 1_000_000_000
+    ? value
+    : undefined;
+}
+
+/**
+ * Extracts genuinely measured token usage without forwarding arbitrary provider metadata or
+ * fabricating zero counts when either side is absent (6B.1-03 C02).
+ */
+function completionUsage(raw: unknown): NormalizedUsage | undefined {
+  if (!isRecord(raw)) return undefined;
+  const promptTokens = safeTokenCount(raw.prompt_tokens) ?? safeTokenCount(raw.input_tokens);
+  const completionTokens =
+    safeTokenCount(raw.completion_tokens) ?? safeTokenCount(raw.output_tokens);
+  if (promptTokens === undefined || completionTokens === undefined) return undefined;
+  const totalTokens = safeTokenCount(raw.total_tokens) ?? promptTokens + completionTokens;
+  if (totalTokens > 1_000_000_000) return undefined;
+  return {
+    prompt_tokens: promptTokens,
+    completion_tokens: completionTokens,
+    total_tokens: totalTokens,
+  };
+}
+
 /**
  * The completion the engine reads, rebuilt from the fields it needs and nothing else. The engine reads
- * `choices[0].message` and the tool calls in it, so the provider's envelope (`id`, `object`, `created`, `model`
- * and `usage`) is dropped, and none of its metadata reaches the Worker. A tool call may name only a tool the request
- * offered. Each field the engine or the checks read is type-checked: a wrong type is refused, not dropped.
- * Model-authored strings are kept exactly as written (PLAN-v4 §6b). Both paths pass through here; the Anthropic
- * reply is converted to this shape first.
+ * `choices[0].message`, the tool calls in it, and genuinely measured `usage` token counts (`prompt_tokens`,
+ * `completion_tokens`, `total_tokens`), so provider envelope metadata (`id`, `object`, `created`, `model`,
+ * and any extra fields nested inside `usage`) is dropped and never reaches the Worker. When a provider omits
+ * usage, `usage` is omitted rather than fabricating zeros (6B.1-03 C02). A tool call may name only a tool
+ * the request offered. Each field the engine or the checks read is type-checked: a wrong type is refused,
+ * not dropped. Model-authored strings are kept exactly as written (PLAN-v4 §6b). Both paths pass through
+ * here; the Anthropic and ChatGPT Responses replies are converted to this shape first.
  */
 function completionEnvelope(reply: string, requested: ReadonlySet<string>): string {
   let parsed: unknown;
@@ -1226,8 +1596,10 @@ function completionEnvelope(reply: string, requested: ReadonlySet<string>): stri
     throw new BrokerError('PROVIDER_INCOMPATIBLE', 'The provider reply was not valid JSON.');
   }
   if (!isRecord(parsed) || !Array.isArray(parsed.choices)) notUnderstood();
+  const usage = completionUsage(parsed.usage);
   return JSON.stringify({
     choices: parsed.choices.map((choice) => completionChoice(choice, requested)),
+    ...(usage === undefined ? {} : { usage }),
   });
 }
 
@@ -1319,25 +1691,125 @@ function rememberContinuation(
   const parsed = parseObject(reply);
   if (parsed === undefined) return;
   if (endpoint.api === 'anthropic-messages') {
-    rememberTurn(state, endpoint.profileId, history, parsed);
+    rememberTurn(state, endpoint, history, parsed);
     return;
   }
   const first: unknown = Array.isArray(parsed.choices) ? parsed.choices[0] : undefined;
   if (!isRecord(first) || !isRecord(first.message) || !Array.isArray(first.message.tool_calls)) {
     return;
   }
+  const reasoningContent =
+    typeof first.message.reasoning_content === 'string' &&
+    first.message.reasoning_content.length > 0
+      ? first.message.reasoning_content
+      : undefined;
+  let storedReasoning = false;
   for (const call of first.message.tool_calls) {
     const carried = carriedCall(call);
-    if (carried === undefined || !isRecord(call) || call.extra_content === undefined) continue;
+    if (carried === undefined || !isRecord(call)) continue;
+    const callDigest = callFingerprint(carried.name, carried.arguments);
+    if (!storedReasoning && reasoningContent !== undefined) {
+      storedReasoning = true;
+      state.remember(
+        {
+          profileId: endpoint.profileId,
+          callId: carried.id,
+          history,
+          call: callDigest,
+          credentialGeneration: endpoint.credentialGeneration,
+          kind: 'reasoning_content',
+        },
+        reasoningContent,
+      );
+    }
+    if (call.extra_content === undefined) continue;
     state.remember(
       {
         profileId: endpoint.profileId,
         callId: carried.id,
         history,
-        call: callFingerprint(carried.name, carried.arguments),
+        call: callDigest,
+        credentialGeneration: endpoint.credentialGeneration,
       },
       call.extra_content,
     );
+  }
+}
+
+function rememberStreamedChatContinuation(
+  state: ContinuationState,
+  endpoint: Endpoint,
+  history: string,
+  normalizedReply: string,
+  privateContinuation: ChatCompletionPrivateContinuation,
+): void {
+  if (endpoint.profileId === '') return;
+  const parsed = parseObject(normalizedReply);
+  const first: unknown = Array.isArray(parsed?.choices) ? parsed.choices[0] : undefined;
+  if (!isRecord(first) || !isRecord(first.message) || !Array.isArray(first.message.tool_calls)) {
+    return;
+  }
+  let storedReasoning = false;
+  for (const call of first.message.tool_calls) {
+    const carried = carriedCall(call);
+    if (carried === undefined) continue;
+    const callDigest = callFingerprint(carried.name, carried.arguments);
+    if (!storedReasoning && privateContinuation.reasoningContent !== undefined) {
+      storedReasoning = true;
+      state.remember(
+        {
+          profileId: endpoint.profileId,
+          callId: carried.id,
+          history,
+          call: callDigest,
+          credentialGeneration: endpoint.credentialGeneration,
+          kind: 'reasoning_content',
+        },
+        privateContinuation.reasoningContent,
+      );
+    }
+    const extra = privateContinuation.extraContentByCallId[carried.id];
+    if (extra !== undefined) {
+      state.remember(
+        {
+          profileId: endpoint.profileId,
+          callId: carried.id,
+          history,
+          call: callDigest,
+          credentialGeneration: endpoint.credentialGeneration,
+        },
+        extra,
+      );
+    }
+  }
+}
+
+function rememberAnthropicBlocks(
+  state: ContinuationState,
+  endpoint: Endpoint,
+  history: string,
+  blocks: readonly Record<string, unknown>[],
+): void {
+  if (endpoint.profileId === '') return;
+  for (const block of blocks) {
+    if (
+      block.type === 'tool_use' &&
+      typeof block.id === 'string' &&
+      typeof block.name === 'string'
+    ) {
+      const call = callFingerprint(block.name, JSON.stringify(block.input ?? {}));
+      state.remember(
+        {
+          profileId: endpoint.profileId,
+          callId: block.id,
+          history,
+          call,
+          credentialGeneration: endpoint.credentialGeneration,
+        },
+        blocks,
+      );
+      return;
+    }
   }
 }
 
@@ -1348,25 +1820,14 @@ function rememberContinuation(
  */
 function rememberTurn(
   state: ContinuationState,
-  profileId: string,
+  endpoint: Endpoint,
   history: string,
   reply: Record<string, unknown>,
 ): void {
   const blocks: unknown = reply.content;
   if (!Array.isArray(blocks)) return;
   if (!blocks.every((block) => isRecord(block) && typeof block.type === 'string')) return;
-  for (const block of blocks) {
-    if (
-      isRecord(block) &&
-      block.type === 'tool_use' &&
-      typeof block.id === 'string' &&
-      typeof block.name === 'string'
-    ) {
-      const call = callFingerprint(block.name, JSON.stringify(block.input ?? {}));
-      state.remember({ profileId, callId: block.id, history, call }, blocks);
-      return;
-    }
-  }
+  rememberAnthropicBlocks(state, endpoint, history, blocks as Record<string, unknown>[]);
 }
 
 /** The id, tool name and arguments text of a call, or undefined when it is not a call the broker can key. */
@@ -1508,6 +1969,8 @@ function prepareCompletion(
   continuation: ContinuationState,
   history: readonly string[],
   maxBytes: number,
+  stream = false,
+  purpose: 'turn' | 'probe' = 'turn',
 ): PreparedCall {
   // The state a call carries back is counted as it is attached. When the engine continues a conversation as it was, every
   // counted state is sent, and the sent body is at most the limit, so state above twice the limit could never be sent.
@@ -1523,8 +1986,25 @@ function prepareCompletion(
       callId: carried.id,
       history: history[messageIndex] ?? '',
       call: callFingerprint(carried.name, carried.arguments),
+      credentialGeneration: endpoint.credentialGeneration,
     });
     if (kept === undefined) return undefined;
+    attached += kept.bytes;
+    if (attached > 2 * maxBytes) throw requestTooLarge(maxBytes);
+    return kept.value;
+  };
+  const reasoningContentFor = (call: unknown, messageIndex: number): string | undefined => {
+    const carried = carriedCall(call);
+    if (carried === undefined) return undefined;
+    const kept = continuation.recall({
+      profileId: endpoint.profileId,
+      callId: carried.id,
+      history: history[messageIndex] ?? '',
+      call: callFingerprint(carried.name, carried.arguments),
+      credentialGeneration: endpoint.credentialGeneration,
+      kind: 'reasoning_content',
+    });
+    if (kept === undefined || typeof kept.value !== 'string') return undefined;
     attached += kept.bytes;
     if (attached > 2 * maxBytes) throw requestTooLarge(maxBytes);
     return kept.value;
@@ -1535,6 +2015,7 @@ function prepareCompletion(
         accessToken: requireKey(endpoint),
         modelId: endpoint.modelId,
         body,
+        purpose,
       });
     }
     if (endpoint.api === 'anthropic-messages') {
@@ -1543,6 +2024,8 @@ function prepareCompletion(
         apiKey: requireKey(endpoint),
         modelId: endpoint.modelId,
         body,
+        stream,
+        purpose,
         turnFor: stateFor,
       });
     }
@@ -1552,9 +2035,13 @@ function prepareCompletion(
       apiKey: endpoint.apiKey,
       modelId: endpoint.modelId,
       body,
+      stream,
+      purpose,
+      adapter: endpoint.adapterKind === 'local-loopback' ? 'local-loopback' : 'chat-completions',
       // OpenAI's newer models take the completion limit under this name.
       tokenLimitKey: endpoint.provider === 'openai' ? 'max_completion_tokens' : 'max_tokens',
       extraContentFor: stateFor,
+      reasoningContentFor,
     });
   } catch (error) {
     if (error instanceof AdapterRequestError)
@@ -1588,7 +2075,7 @@ async function exchange<T>(
   timeoutMs: number,
   secrets: readonly string[],
   signal: AbortSignal | undefined,
-  handle: (response: Response) => Promise<T>,
+  handle: (response: Response, signal: AbortSignal) => Promise<T>,
 ): Promise<T> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -1596,6 +2083,7 @@ async function exchange<T>(
   if (signal?.aborted) controller.abort();
   signal?.addEventListener('abort', abortFromCaller, { once: true });
   try {
+    controller.signal.throwIfAborted();
     const response = await fetchImpl(call.url, {
       method: call.method,
       headers: call.headers,
@@ -1610,10 +2098,11 @@ async function exchange<T>(
         `The provider redirected${named === '' ? '' : ` to ${named}`}. Redirects are not followed.`,
       );
     }
-    return await handle(response);
+    controller.signal.throwIfAborted();
+    return await handle(response, controller.signal);
   } catch (error) {
+    if (signal?.aborted) throw cancelledRequest();
     if (error instanceof BrokerError) throw error;
-    if (signal?.aborted) throw new BrokerError('NETWORK_ERROR', 'The request was cancelled.');
     if (isAbortError(error))
       throw new BrokerError('TIMEOUT', 'The provider did not answer in time.');
     throw new BrokerError('NETWORK_ERROR', 'The provider could not be reached.');
@@ -1621,6 +2110,10 @@ async function exchange<T>(
     clearTimeout(timer);
     signal?.removeEventListener('abort', abortFromCaller);
   }
+}
+
+function cancelledRequest(): BrokerError {
+  return new BrokerError('CANCELLED', 'The request was cancelled.');
 }
 
 /**
@@ -1634,8 +2127,10 @@ async function send(
   secrets: readonly string[],
   signal?: AbortSignal,
   planLimits = false,
+  read: (response: Response, signal: AbortSignal) => Promise<string> = (response) =>
+    readBounded(response, MAX_RESPONSE_BYTES),
 ): Promise<string> {
-  return exchange(fetchImpl, call, timeoutMs, secrets, signal, async (response) => {
+  return exchange(fetchImpl, call, timeoutMs, secrets, signal, async (response, responseSignal) => {
     if (planLimits && !response.ok && (await isPlanLimitReply(response))) {
       throw new BrokerError('PLAN_LIMIT_REACHED', PLAN_LIMIT_MESSAGE);
     }
@@ -1658,7 +2153,7 @@ async function send(
         `The provider returned HTTP ${response.status}.`,
       );
     }
-    return await readBounded(response, MAX_RESPONSE_BYTES);
+    return await read(response, responseSignal);
   });
 }
 

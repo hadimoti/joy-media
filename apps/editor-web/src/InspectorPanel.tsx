@@ -7,17 +7,36 @@
  */
 
 import './InspectorPanel.css';
+import { SpeedCurveEditor } from './SpeedCurveEditor.js';
+import {
+  SpeedTimeAccordion,
+  type SpeedTimeAccordionValue,
+} from './inspector/SpeedTimeAccordion.js';
+import type {
+  RetimeCurvePresetId,
+  RetimePitchPolicy,
+  SpeedCurveControlPoint,
+} from './retime/speed-curve-lifecycle.js';
+import { canRestoreConstant, editableSpeedPlacement } from './inspector-speed-curve.js';
+import { SectionAccordion } from './components/SectionAccordion.js';
+import { SlidingTabFrame } from './SlidingTabFrame.js';
 import './designer-ui-polish.css';
 import { useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   audioClipPropertyBinding,
   canonicalBindingKey,
   type AnimatablePropertyV1,
+  type CaptionClipStyleV2,
   type JoyProjectV1,
   type PropertyBindingV2,
+  type SpeedCurvePlacement,
+  type TextDirectionV1,
+  type TransitionV1,
+  type VideoClip,
   type TimeRemapV2,
   type VisualObjectV1,
 } from '@joy-media/project-schema';
+import { SceneOverridesSection } from './inspector/SceneOverridesSection.js';
 import type { AudioCommand, AudioState } from '@joy-media/commands';
 import { applyAudioCommand } from '@joy-media/commands';
 import type {
@@ -47,6 +66,7 @@ import {
   InterpBezierIcon,
   InterpEasedIcon,
   InterpHoldIcon,
+  GripIcon,
   InterpLinearIcon,
   SlidersIcon,
   TrashIcon,
@@ -60,7 +80,7 @@ import {
 import { PanelShell, type PanelTabSpec } from './PanelShell.js';
 import { panelTabIconUrl } from './panel-tab-icons.js';
 import { AgentPreviewBadge } from './AgentPreviewBadge.js';
-import { useAgentEntityPresence } from './agent-presence.js';
+import { useAgentEntityPresence, useAgentPresenceSnapshot } from './agent-presence.js';
 import { effectReorderTransaction } from './effect-reorder.js';
 import { PropertyRow } from './components/PropertyRow.js';
 import { EditorPanelContext } from './editor-panel-context.js';
@@ -97,6 +117,43 @@ import {
   type ScaleAxis,
   type ScalePair,
 } from './inspector-visual-rows.js';
+import {
+  DEFAULT_INSPECTOR_ACCORDION_OPEN,
+  extractInspectorSequenceSummary,
+  resolveAgentInspectorAccordionTargets,
+  resolveInspectorContextualSelection,
+  type InspectorAccordionSectionId,
+  type InspectorShellMode,
+} from './inspector-contextual-shell.js';
+import { resolveContextualLockStrip } from './inspector-lock-strip.js';
+import {
+  InspectorColorReceiver,
+  type InspectorColorGradeState,
+  type InspectorColorReceiverProps,
+} from './inspector-color-receiver.js';
+import {
+  buildClipAudioReceiverSummary,
+  createMixerRouteIntent,
+  type ClipAudioDspDescriptor,
+  type MixerRouteIntent,
+} from './inspector-audio-receiver.js';
+import {
+  collectAuthoritativeKeyframedProperties,
+  resolveInspectorGraphNavigation,
+  type InspectorGraphNavigationRequest,
+} from './inspector-animation-receiver.js';
+import { InspectorTextReceiver } from './inspector/InspectorTextReceiver.js';
+import {
+  InspectorCaptionReceiver,
+  type CaptionStyleHandoffState,
+} from './inspector/InspectorCaptionReceiver.js';
+import {
+  InspectorTransitionReceiver,
+  type InspectorTransitionReceiverProps,
+  type TransitionCutAlignment,
+  type TransitionHandleBounds,
+} from './inspector/InspectorTransitionReceiver.js';
+import { resolveLegacyInspectorRoute } from './inspector/inspector-route-migration.js';
 
 const TABS: readonly PanelTabSpec[] = [
   { id: 'visual', label: 'Visual', ariaLabel: 'Visual (Transform)' },
@@ -104,28 +161,20 @@ const TABS: readonly PanelTabSpec[] = [
   { id: 'mask', label: 'Mask', ariaLabel: 'Mask and background removal' },
   { id: 'adjust', label: 'Adjust', ariaLabel: 'Adjustment layer' },
   { id: 'effects', label: 'Effects' },
-  { id: 'audio', label: 'Audio' },
+  { id: 'audio', label: 'Audio', ariaLabel: 'Clip audio' },
   { id: 'speed', label: 'Speed' },
 ];
 
-/**
- * The curve is intentionally a compact UI contract. The timeline/controller
- * owns how a supported clip stores or renders the ramp; keeping that concern
- * out of the Inspector lets audio, still, and video selections share the
- * same panel without pretending every format supports ramps.
- */
-export type SpeedRampPreset = 'ease-in' | 'ease-out' | 'ease-in-out';
-
 /** The playback capabilities and current value of the selected timeline clip. */
 export interface InspectorClipSpeed {
+  readonly curveClip?: VideoClip | undefined;
+  readonly curveAsset?: JoyProjectV1['assets'][string] | undefined;
+  readonly authored?: boolean;
+  readonly playheadUs?: number;
   /** A signed multiplier. Negative values represent reverse playback. */
   readonly rate: number;
   /** Reverse is exposed only when the timeline/media pipeline supports it. */
   readonly supportsReverse?: boolean | undefined;
-  /** Ramps are exposed only when the timeline/media pipeline supports them. */
-  readonly supportsRamps?: boolean | undefined;
-  /** Omit to use a constant rate. */
-  readonly ramp?: SpeedRampPreset | undefined;
   readonly timeRemap?: TimeRemapV2 | undefined;
   readonly durationUs?: number | undefined;
   readonly sourceInUs?: number | undefined;
@@ -154,10 +203,10 @@ export function consumeInspectorTabRequest(
 
 /** A small, controller-facing change request emitted by the Speed tab. */
 export interface InspectorSpeedChange {
+  readonly restoreConstant?: boolean;
+  readonly placement?: SpeedCurvePlacement;
   /** When set, replace the selected clip's constant playback multiplier. */
   readonly rate?: number | undefined;
-  /** Apply the selected source-continuous three-segment ramp. */
-  readonly ramp?: SpeedRampPreset | undefined;
   readonly timeRemap?: TimeRemapV2 | undefined;
 }
 
@@ -172,7 +221,7 @@ export interface InspectorAdjustmentLayer {
   readonly targets: readonly InspectorAdjustmentTarget[];
 }
 
-export const SPEED_RATE_PRESETS = [0.25, 0.5, 1, 1.25, 1.5, 2] as const;
+export const SPEED_RATE_PRESETS = [0.25, 0.5, 1, 1.5, 2, 4] as const;
 export const MIN_INSPECTOR_SPEED_RATE = 0.1;
 export const MAX_INSPECTOR_SPEED_RATE = 8;
 
@@ -213,6 +262,8 @@ const IDLE_OBJECT: VisualObjectV1 = {
 interface InspectorPanelProps {
   readonly object: VisualObjectV1 | undefined;
   readonly selectedClipId?: string;
+  readonly savedAudioWaveform?: React.ReactNode;
+  readonly compositionTiming?: React.ReactNode;
   readonly onMakeSampleTitleEditable?: (() => void) | undefined;
   /** Human-readable selection metadata supplied by the timeline controller. */
   readonly selectedKind?: string | undefined;
@@ -268,6 +319,48 @@ interface InspectorPanelProps {
   readonly tabRequest?: InspectorTabRequest | null | undefined;
   /** Called once with the serial of a request the Inspector has applied; the owner clears it. */
   readonly onTabRequestApplied?: ((serial: number) => void) | undefined;
+  /** Enables the receiving contextual Edit/Color shell (4B-01) instead of legacy 7 subtabs. */
+  readonly useContextualShell?: boolean;
+  /** Controlled Edit/Color mode for the contextual shell. */
+  readonly contextualMode?: InspectorShellMode;
+  readonly onContextualModeChange?: (mode: InspectorShellMode) => void;
+  /** Optional Output Color grading surface rendered in Color mode when idle or audio-only. */
+  readonly outputColorControls?: ReactNode;
+  /** Optional Clip Color grading surface rendered in Color mode for a selected visual clip. */
+  readonly clipColorControls?: ReactNode;
+  /** Owning track id when the selected clip's track is locked (4B-11). */
+  readonly lockedTrackId?: string;
+  /** Unlocks the owning track once and updates all dependent controls (4B-11). */
+  readonly onUnlockTrack?: (trackId: string) => void;
+  /** Shared Monitor crop mode state and toggle (4B-04). */
+  readonly monitorCropActive?: boolean;
+  readonly onToggleMonitorCrop?: () => void;
+  /** Qualified Timeline/Enhance route for creating an Adjustment layer (4B-04). */
+  readonly onNavigateCreateAdjustment?: () => void;
+  /** Truthful clip audio DSP descriptors (4B-09). */
+  readonly clipAudioDsp?: readonly ClipAudioDspDescriptor[];
+  /** Routes track/master mixer requests without mutating clip state (4B-09). */
+  readonly onOpenMixerRoute?: (intent: MixerRouteIntent) => void;
+  /** Controlled color grade & utility callbacks for 4B-07. */
+  readonly colorGrade?: InspectorColorGradeState;
+  readonly onColorGradeChange?: InspectorColorReceiverProps['onChange'];
+  readonly colorCompareActive?: boolean;
+  readonly colorScopesActive?: boolean;
+  readonly onToggleColorCompare?: () => void;
+  readonly onToggleColorScopes?: () => void;
+  /** Project-scoped font import callback for contextual Text receiver (4D-02). */
+  readonly onImportProjectFont?: ((file: File, objectId: string) => Promise<void>) | undefined;
+  /** Contextual Caption styling handoff (4D-05, 4D-06). */
+  readonly captionStyleHandoff?: CaptionStyleHandoffState | undefined;
+  readonly onCaptionStyleChange?: ((next: CaptionClipStyleV2, label: string) => void) | undefined;
+  readonly onCaptionDirectionChange?: ((direction: TextDirectionV1) => void) | undefined;
+  /** Contextual Transition cut receiver (4D-07). */
+  readonly selectedTransition?: TransitionV1 | undefined;
+  readonly transitionAlignment?: TransitionCutAlignment | undefined;
+  readonly transitionHandleBounds?: TransitionHandleBounds | undefined;
+  readonly onUpdateTransition?: InspectorTransitionReceiverProps['onUpdateTransition'] | undefined;
+  /** Binding-aware Graph Editor navigation for V2/effect-instance bindings (4B-08). */
+  readonly onOpenBindingGraph?: ((request: InspectorGraphNavigationRequest) => void) | undefined;
 }
 
 const NUMERIC_PROPERTIES = VISUAL_INSPECTOR.filter((property) => property.kind === 'number');
@@ -650,7 +743,9 @@ function CropPropertyControl({
 
 export function InspectorPanel({
   object,
+  savedAudioWaveform,
   selectedClipId,
+  compositionTiming,
   onMakeSampleTitleEditable,
   selectedKind,
   selectedName,
@@ -687,6 +782,33 @@ export function InspectorPanel({
   onOpenAnimationGraph,
   tabRequest,
   onTabRequestApplied,
+  useContextualShell,
+  contextualMode,
+  onContextualModeChange,
+  outputColorControls,
+  clipColorControls,
+  lockedTrackId,
+  onUnlockTrack,
+  monitorCropActive = false,
+  onToggleMonitorCrop,
+  onNavigateCreateAdjustment,
+  clipAudioDsp,
+  onOpenMixerRoute,
+  colorGrade,
+  onColorGradeChange,
+  colorCompareActive = false,
+  colorScopesActive = false,
+  onToggleColorCompare,
+  onToggleColorScopes,
+  onImportProjectFont,
+  captionStyleHandoff,
+  onCaptionStyleChange,
+  onCaptionDirectionChange,
+  selectedTransition,
+  transitionAlignment,
+  transitionHandleBounds,
+  onUpdateTransition,
+  onOpenBindingGraph,
 }: InspectorPanelProps) {
   const editorContext = useContext(EditorPanelContext);
   const [, refreshOwnerLocks] = useState(0);
@@ -711,6 +833,18 @@ export function InspectorPanel({
   const [audioOpen, setAudioOpen] = useState(true);
   const [speedOpen, setSpeedOpen] = useState(true);
   const [tab, setTab] = useState(adjustmentLayer === undefined ? 'visual' : 'adjust');
+  const [internalShellMode, setInternalShellMode] = useState<InspectorShellMode>('edit');
+  const [contextualOpen, setContextualOpen] = useState<
+    Readonly<Record<InspectorAccordionSectionId, boolean>>
+  >(() => ({ ...DEFAULT_INSPECTOR_ACCORDION_OPEN }));
+  const shellMode = contextualMode ?? internalShellMode;
+  const setShellMode = (next: InspectorShellMode) => {
+    setInternalShellMode(next);
+    onContextualModeChange?.(next);
+  };
+  const setContextualSectionOpen = (section: InspectorAccordionSectionId, open: boolean) => {
+    setContextualOpen((prev) => (prev[section] === open ? prev : { ...prev, [section]: open }));
+  };
 
   // §3c — no early returns. `target` is the real selection or a neutral
   // stand-in; `idle` drives the disabled state, not the presence of markup.
@@ -719,6 +853,16 @@ export function InspectorPanel({
   const ownerLockReason = idle
     ? undefined
     : visualObjectEditBlockReason(editorContext, project, target.id);
+  const lockStrip = useMemo(
+    () =>
+      resolveContextualLockStrip({
+        ...(ownerLockReason === undefined ? {} : { ownerLockReason }),
+        ...(selectedTrackName === undefined ? {} : { selectedTrackName }),
+        ...(lockedTrackId === undefined ? {} : { lockedTrackId }),
+        ...(project === undefined ? {} : { project }),
+      }),
+    [lockedTrackId, ownerLockReason, project, selectedTrackName],
+  );
   const canEdit = (objectId = target.id): boolean => {
     try {
       currentVisualObjectEditProject(editorContext, project, objectId);
@@ -737,9 +881,13 @@ export function InspectorPanel({
   const onSetStatic: InspectorPanelProps['onSetStatic'] = (objectId, key, value) => {
     if (canEdit(objectId)) dispatchStatic(objectId, key, value);
   };
-  // A timeline controller may supply speed for a selected video before it has
+  // A timeline controller may supply speed, caption style, or a transition cut before it has
   // a visual-object counterpart. Transform remains disabled through `idle`.
-  const inspectorInactive = idle && clipSpeed === undefined;
+  const inspectorInactive =
+    idle &&
+    clipSpeed === undefined &&
+    captionStyleHandoff === undefined &&
+    selectedTransition === undefined;
   const isAdjustmentLayer = adjustmentLayer !== undefined;
 
   const timeUs = Math.max(0, Math.round(playheadUs));
@@ -864,11 +1012,35 @@ export function InspectorPanel({
     setTab(isAdjustmentLayer ? 'adjust' : 'visual');
   }, [isAdjustmentLayer, target.id]);
 
+  const tabRequestContextRef = useRef({
+    inspectorInactive,
+    useContextualShell,
+    project,
+    compositionTiming,
+    setShellMode,
+  });
+  tabRequestContextRef.current = {
+    inspectorInactive,
+    useContextualShell,
+    project,
+    compositionTiming,
+    setShellMode,
+  };
+
   useEffect(() => {
     // A tab the selection does not offer is ignored by the visibility effect above.
     // The owner clears the request on the callback, so a remount does not replay it.
     if (tabRequest === undefined || tabRequest === null) return;
+    const ctx = tabRequestContextRef.current;
     setTab(tabRequest.tab);
+    const resolvedRoute = resolveLegacyInspectorRoute(tabRequest.tab, {
+      isSequenceIdle:
+        ctx.inspectorInactive &&
+        (ctx.useContextualShell ??
+          (ctx.project !== undefined || ctx.compositionTiming !== undefined)),
+    });
+    ctx.setShellMode(resolvedRoute.mode);
+    setContextualSectionOpen(resolvedRoute.section, true);
     onTabRequestApplied?.(tabRequest.serial);
   }, [tabRequest, onTabRequestApplied]);
 
@@ -1112,12 +1284,7 @@ export function InspectorPanel({
         idle={idle}
         hasExpression={hasExpression}
         monitorLive={monitorDragValues !== undefined && key in monitorDragValues}
-        diagnostic={
-          ownerLockReason ??
-          transformReadOnly.get(key) ??
-          editDiagnostic ??
-          channelDiagnostic?.message
-        }
+        diagnostic={transformReadOnly.get(key) ?? editDiagnostic ?? channelDiagnostic?.message}
         onSetStatic={onSetStatic}
         onSetKeyframe={setChannelKeyframe}
         onKeyframePayload={keyframePayload}
@@ -1201,25 +1368,363 @@ export function InspectorPanel({
     </div>
   );
 
+  const effectiveContextualShell =
+    useContextualShell ?? (project !== undefined || compositionTiming !== undefined);
+  const contextualSequenceIdle = inspectorInactive && effectiveContextualShell;
+  const showContextualModeBar = effectiveContextualShell || contextualSequenceIdle;
+  const agentPresence = useAgentPresenceSnapshot();
+  const agentTargets = useMemo(
+    () => resolveAgentInspectorAccordionTargets(agentPresence, contextualSequenceIdle),
+    [agentPresence, contextualSequenceIdle],
+  );
+  const activeShellMode: InspectorShellMode = contextualMode ?? agentTargets.mode ?? shellMode;
+  const isContextualOpen = (section: InspectorAccordionSectionId): boolean =>
+    contextualOpen[section] || agentTargets.sections.includes(section);
+  const effectiveTransformOpen = effectiveContextualShell
+    ? isContextualOpen('transform')
+    : transformOpen;
+  const effectiveEffectsOpen = effectiveContextualShell ? isContextualOpen('effects') : effectsOpen;
+  const effectiveAudioOpen = effectiveContextualShell ? isContextualOpen('audio') : audioOpen;
+  const effectiveSpeedOpen = effectiveContextualShell ? isContextualOpen('speed') : speedOpen;
+  const toggleTransformOpen = () => {
+    if (effectiveContextualShell) setContextualSectionOpen('transform', !effectiveTransformOpen);
+    else setTransformOpen((v) => !v);
+  };
+  const toggleEffectsOpen = () => {
+    if (effectiveContextualShell) setContextualSectionOpen('effects', !effectiveEffectsOpen);
+    else setEffectsOpen((v) => !v);
+  };
+  const toggleAudioOpen = () => {
+    if (effectiveContextualShell) setContextualSectionOpen('audio', !effectiveAudioOpen);
+    else setAudioOpen((v) => !v);
+  };
+  const toggleSpeedOpen = () => {
+    if (effectiveContextualShell) setContextualSectionOpen('speed', !effectiveSpeedOpen);
+    else setSpeedOpen((v) => !v);
+  };
+  const sequenceSummary = useMemo(() => extractInspectorSequenceSummary(project), [project]);
+  const contextualSelection = useMemo(
+    () =>
+      resolveInspectorContextualSelection({
+        ...(project === undefined ? {} : { project }),
+        ...(object === undefined ? {} : { object }),
+        ...(selectedClipId === undefined ? {} : { selectedClipId }),
+        ...(selectedKind === undefined ? {} : { selectedKind }),
+        ...(selectedName === undefined ? {} : { selectedName }),
+        hasAdjustmentLayer: isAdjustmentLayer,
+        hasAudioClip:
+          selectedClipId !== undefined && audioState?.clips[selectedClipId] !== undefined,
+        hasSpeed: clipSpeed !== undefined,
+        hasMask: maskTarget !== undefined,
+        hasEnhance: upscaleTarget !== undefined,
+      }),
+    [
+      audioState,
+      clipSpeed,
+      isAdjustmentLayer,
+      maskTarget,
+      object,
+      project,
+      selectedClipId,
+      selectedKind,
+      selectedName,
+      upscaleTarget,
+    ],
+  );
+
+  const contextualModeSwitch = showContextualModeBar ? (
+    <div
+      className="inspector-contextual-mode-bar"
+      role="tablist"
+      aria-label="Inspector mode"
+      data-inspector-target={contextualSelection.targetId}
+    >
+      <SlidingTabFrame activeKey={activeShellMode} />
+      <button
+        type="button"
+        role="tab"
+        className="inspector-mode-pill"
+        aria-selected={activeShellMode === 'edit'}
+        onClick={() => setShellMode('edit')}
+      >
+        Edit
+      </button>
+      <button
+        type="button"
+        role="tab"
+        className="inspector-mode-pill"
+        aria-selected={activeShellMode === 'color'}
+        onClick={() => setShellMode('color')}
+      >
+        Color
+      </button>
+    </div>
+  ) : undefined;
+
+  const accordionChevron = (
+    <svg
+      className="section-accordion-chevron"
+      viewBox="0 0 16 16"
+      width="12"
+      height="12"
+      aria-hidden="true"
+      focusable="false"
+    >
+      <path d="m5 3 5 5-5 5" fill="none" stroke="currentColor" strokeWidth="1.5" />
+    </svg>
+  );
+
+  const selectionKindIcon = (() => {
+    const kind = (selectedKind ?? target.kind ?? '').toLowerCase();
+    if (kind === 'audio') {
+      return (
+        <svg
+          className="inspector-kind-icon"
+          viewBox="0 0 16 16"
+          width="15"
+          height="15"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.5"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+        >
+          <path d="M2.5 9.5v-3M5.5 12V4M8.5 13.5v-11M11.5 11V5M14 9.5v-3" />
+        </svg>
+      );
+    }
+    if (kind === 'image') {
+      return (
+        <svg
+          className="inspector-kind-icon"
+          viewBox="0 0 16 16"
+          width="15"
+          height="15"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.5"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+        >
+          <rect x="2" y="3" width="12" height="10" rx="1.8" />
+          <circle cx="5.75" cy="6.25" r="1" />
+          <path d="m3.5 11.5 3.1-3.1a.9.9 0 0 1 1.3 0L10 10.5l1.3-1.3a.9.9 0 0 1 1.3 0l.9.9" />
+        </svg>
+      );
+    }
+    if (kind === 'text' || kind === 'caption') {
+      return (
+        <svg
+          className="inspector-kind-icon"
+          viewBox="0 0 16 16"
+          width="15"
+          height="15"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.5"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+        >
+          <path d="M3 4h10M8 4v9M5.5 13h5" />
+        </svg>
+      );
+    }
+    if (kind === 'shape') {
+      return (
+        <svg
+          className="inspector-kind-icon"
+          viewBox="0 0 16 16"
+          width="15"
+          height="15"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.5"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+        >
+          <rect x="2.5" y="2.5" width="7" height="7" rx="1.5" />
+          <circle cx="10.5" cy="10.5" r="3" />
+        </svg>
+      );
+    }
+    return (
+      <svg
+        className="inspector-kind-icon"
+        viewBox="0 0 16 16"
+        width="15"
+        height="15"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.5"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        aria-hidden="true"
+      >
+        <rect x="2" y="3" width="12" height="10" rx="1.8" />
+        <path d="M5 3v10M11 3v10M2 6.5h3M11 6.5h3M2 9.5h3M11 9.5h3" />
+      </svg>
+    );
+  })();
+
+  const sequenceIcon = (
+    <svg
+      className="inspector-kind-icon"
+      viewBox="0 0 16 16"
+      width="15"
+      height="15"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <rect x="2" y="3.5" width="12" height="9" rx="1.8" />
+      <path d="M2 6.5h12M6 3.5l1.5 3M10 3.5l1.5 3" />
+    </svg>
+  );
+
   return (
     <PanelShell
       title="Inspector"
       iconUrl={panelTabIconUrl('inspector')}
-      className="inspector-panel"
-      tabs={visibleTabs}
-      activeTab={tab}
-      onTabChange={setTab}
-      inactive={inspectorInactive}
-      note={inspectorInactive ? 'Select a clip' : undefined}
-      noteMode={inspectorInactive ? 'hint' : undefined}
+      className={`inspector-panel${showContextualModeBar ? ' is-contextual-shell' : ''}`}
+      aboveBody={showContextualModeBar ? contextualModeSwitch : compositionTiming}
+      tabs={showContextualModeBar ? undefined : visibleTabs}
+      activeTab={showContextualModeBar ? undefined : tab}
+      onTabChange={showContextualModeBar ? undefined : setTab}
+      inactive={contextualSequenceIdle ? false : inspectorInactive}
+      note={inspectorInactive && !contextualSequenceIdle ? 'Select a clip' : undefined}
+      noteMode={inspectorInactive && !contextualSequenceIdle ? 'hint' : undefined}
     >
       <AgentPreviewBadge surface="Inspector" />
+      {contextualSequenceIdle && (
+        <div
+          className="inspector-idle-sequence inspector-scroll-stack"
+          data-testid="inspector-sequence-idle"
+          data-inspector-mode={activeShellMode}
+        >
+          <div className="inspector-clip-header inspector-clip-header-compact">
+            <div className="inspector-selection-row">
+              <div className="inspector-selection-title-group">
+                {sequenceIcon}
+                <h2 className="inspector-selected-name" dir="auto">
+                  {sequenceSummary.compositionName}
+                </h2>
+              </div>
+              <p className="inspector-playhead-meta" dir="ltr">
+                <bdi>
+                  {sequenceSummary.width}×{sequenceSummary.height} ·{' '}
+                  {sequenceSummary.frameRateLabel}
+                </bdi>
+              </p>
+            </div>
+          </div>
+          {activeShellMode === 'edit' ? (
+            <>
+              <SectionAccordion
+                title="Stage & Frame Rate"
+                summary={`${sequenceSummary.width}×${sequenceSummary.height}`}
+                anchorId="inspector-sequence-stage"
+                open={isContextualOpen('stage')}
+                onOpenChange={(open) => setContextualSectionOpen('stage', open)}
+              >
+                <div className="inspector-triplet-row" role="group" aria-label="Sequence stage">
+                  <div className="inspector-black-stat">
+                    <span>Width</span>
+                    <strong dir="ltr">
+                      <bdi>{sequenceSummary.width}px</bdi>
+                    </strong>
+                  </div>
+                  <div className="inspector-black-stat">
+                    <span>Height</span>
+                    <strong dir="ltr">
+                      <bdi>{sequenceSummary.height}px</bdi>
+                    </strong>
+                  </div>
+                  <div className="inspector-black-stat">
+                    <span>FPS</span>
+                    <strong dir="ltr">
+                      <bdi>{sequenceSummary.frameRateLabel}</bdi>
+                    </strong>
+                  </div>
+                </div>
+                {compositionTiming !== undefined && (
+                  <div className="inspector-sequence-timing">{compositionTiming}</div>
+                )}
+              </SectionAccordion>
+              <SectionAccordion
+                title="Contents"
+                summary={`${sequenceSummary.clipCount} clips`}
+                anchorId="inspector-sequence-contents"
+                open={isContextualOpen('contents')}
+                onOpenChange={(open) => setContextualSectionOpen('contents', open)}
+              >
+                <div className="inspector-triplet-row" role="group" aria-label="Sequence contents">
+                  <div className="inspector-black-stat">
+                    <span>Tracks</span>
+                    <strong dir="ltr">
+                      <bdi>{sequenceSummary.trackCount}</bdi>
+                    </strong>
+                  </div>
+                  <div className="inspector-black-stat">
+                    <span>Clips</span>
+                    <strong dir="ltr">
+                      <bdi>{sequenceSummary.clipCount}</bdi>
+                    </strong>
+                  </div>
+                  <div className="inspector-black-stat">
+                    <span>Duration</span>
+                    <strong dir="ltr">
+                      <bdi>{formatDuration(sequenceSummary.durationUs)}</bdi>
+                    </strong>
+                  </div>
+                </div>
+              </SectionAccordion>
+            </>
+          ) : (
+            <SectionAccordion
+              title="Output Color"
+              summary={sequenceSummary.compositionName}
+              anchorId="inspector-output-color"
+              open={isContextualOpen('output-color')}
+              onOpenChange={(open) => setContextualSectionOpen('output-color', open)}
+            >
+              {outputColorControls ?? (
+                <InspectorColorReceiver
+                  targetKind="output"
+                  targetId={project?.rootCompositionId ?? 'output'}
+                  targetLabel={sequenceSummary.compositionName}
+                  agentOpenSections={agentTargets.colorSubSections}
+                  {...(colorGrade === undefined ? {} : { value: colorGrade })}
+                  compareActive={colorCompareActive}
+                  scopesActive={colorScopesActive}
+                  {...(onToggleColorCompare === undefined
+                    ? {}
+                    : { onToggleCompare: onToggleColorCompare })}
+                  {...(onToggleColorScopes === undefined
+                    ? {}
+                    : { onToggleScopes: onToggleColorScopes })}
+                  {...(onColorGradeChange === undefined ? {} : { onChange: onColorGradeChange })}
+                />
+              )}
+            </SectionAccordion>
+          )}
+        </div>
+      )}
       {!inspectorInactive && (
         <div className="inspector-clip-header">
           <div className="inspector-selection-row">
-            <h2 className="inspector-selected-name" dir="ltr">
-              {title}
-            </h2>
+            <div className="inspector-selection-title-group">
+              {selectionKindIcon}
+              <h2 className="inspector-selected-name" dir="auto">
+                {title}
+              </h2>
+            </div>
             <p className="inspector-playhead-meta" dir="ltr" title="Playhead">
               {(timeUs / 1_000_000).toFixed(2)}s
             </p>
@@ -1242,6 +1747,60 @@ export function InspectorPanel({
               <strong>{formatDuration(selectedTimelineDurationUs)}</strong>
             </div>
           </div>
+        </div>
+      )}
+      {!inspectorInactive && effectiveContextualShell && activeShellMode === 'color' && (
+        <SectionAccordion
+          title={contextualSelection.targetKind === 'audio' ? 'Output Color' : 'Clip Color'}
+          summary={title}
+          anchorId="inspector-clip-color"
+          open={isContextualOpen('clip-color')}
+          onOpenChange={(open) => setContextualSectionOpen('clip-color', open)}
+        >
+          {clipColorControls ?? outputColorControls ?? (
+            <InspectorColorReceiver
+              targetKind={contextualSelection.targetKind === 'audio' ? 'output' : 'clip'}
+              targetId={
+                contextualSelection.targetKind === 'audio'
+                  ? (project?.rootCompositionId ?? 'output')
+                  : contextualSelection.targetId
+              }
+              targetLabel={title}
+              agentOpenSections={agentTargets.colorSubSections}
+              {...(colorGrade === undefined ? {} : { value: colorGrade })}
+              compareActive={colorCompareActive}
+              scopesActive={colorScopesActive}
+              {...(onToggleColorCompare === undefined
+                ? {}
+                : { onToggleCompare: onToggleColorCompare })}
+              {...(onToggleColorScopes === undefined
+                ? {}
+                : { onToggleScopes: onToggleColorScopes })}
+              {...(onColorGradeChange === undefined ? {} : { onChange: onColorGradeChange })}
+            />
+          )}
+        </SectionAccordion>
+      )}
+      {!inspectorInactive && lockStrip.locked && (
+        <div
+          className="inspector-lock-strip"
+          role="status"
+          aria-live="polite"
+          data-testid="inspector-lock-strip"
+        >
+          <span className="inspector-lock-strip-message" dir="auto">
+            {lockStrip.message}
+          </span>
+          {onUnlockTrack !== undefined && lockStrip.trackId !== undefined && (
+            <button
+              type="button"
+              className="inspector-lock-unlock-btn"
+              aria-label={lockStrip.unlockLabel}
+              onClick={() => onUnlockTrack(lockStrip.trackId!)}
+            >
+              Unlock
+            </button>
+          )}
         </div>
       )}
       {onMakeSampleTitleEditable !== undefined && (
@@ -1271,202 +1830,485 @@ export function InspectorPanel({
         </div>
       )}
 
-      {!inspectorInactive && tab === 'visual' && (
-        <section className="inspector-section">
-          <div className="inspector-section-head">
-            <button
-              type="button"
-              className="inspector-section-toggle"
-              aria-expanded={transformOpen}
-              onClick={() => setTransformOpen((v) => !v)}
-            >
-              <h3>Transform</h3>
-            </button>
-            {transformOpen && interpolationGroup}
-          </div>
-          {transformOpen && (
-            <>
-              {mediaFit !== undefined && (
-                <div
-                  className="inspector-media-fit-actions"
-                  role="group"
-                  aria-label="Media framing"
-                >
-                  <button
-                    type="button"
-                    className="inspector-animation-action"
-                    aria-label="Fit clip to frame"
-                    title={mediaFit.disabledReason}
-                    disabled={
-                      mediaFit.disabledReason !== undefined ||
-                      (mediaFit.requiresOriginalDimensions === true &&
-                        editorContext?.applyOriginalImageFit === undefined)
-                    }
-                    onClick={() => applyMediaFit('fit')}
-                  >
-                    Fit
-                  </button>
-                  <button
-                    type="button"
-                    className="inspector-animation-action"
-                    aria-label="Fill frame with clip"
-                    title={mediaFit.disabledReason}
-                    disabled={
-                      mediaFit.disabledReason !== undefined ||
-                      (mediaFit.requiresOriginalDimensions === true &&
-                        editorContext?.applyOriginalImageFit === undefined)
-                    }
-                    onClick={() => applyMediaFit('fill')}
-                  >
-                    Fill
-                  </button>
-                </div>
-              )}
-              <div className="inspector-grid-group" role="group" aria-label="Position">
-                {renderTransformRow('x')}
-                {renderTransformRow('y')}
-              </div>
-              <div className="inspector-grid-group" role="group" aria-label="Scale">
-                {renderTransformRow('scaleX')}
-                <button
-                  type="button"
-                  className={`inspector-link-toggle${scaleLinked ? ' is-on' : ''}`}
-                  aria-pressed={scaleLinked}
-                  aria-label="Link Scale X and Scale Y"
-                  title={
-                    !scaleLinkAvailable
-                      ? 'Scale is keyframed or has an expression; it cannot be linked'
-                      : scaleLinked
-                        ? 'Unlink Scale X and Scale Y'
-                        : 'Link Scale X and Scale Y to keep their proportions'
-                  }
-                  disabled={idle || !scaleLinkAvailable}
-                  onClick={() => setScaleLinkOn((on) => !on)}
-                >
-                  <LinkChainIcon />
-                </button>
-                {renderTransformRow('scaleY')}
-              </div>
-              {renderTransformRow('rotationDeg')}
-              {renderTransformRow('opacity')}
-            </>
-          )}
-        </section>
-      )}
-
-      {!inspectorInactive && tab === 'visual' && !idle && (
-        <section className="inspector-section" aria-label="Animations">
-          <h3>Animations</h3>
-          {animatedProperties.length > 0 && (
-            <div className="inspector-animations-list">
-              {animatedProperties.map(({ property, label, keyframeCount }) => (
-                <div
-                  className="inspector-animation-entry"
-                  data-animation-property={property}
-                  key={property}
-                >
-                  <div className="inspector-animation-property">
-                    <strong>{label}</strong>
-                    <span>
-                      {keyframeCount} {keyframeCount === 1 ? 'keyframe' : 'keyframes'}
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    className="inspector-animation-action"
-                    aria-label={`Edit ${label} animation`}
-                    title={`Edit ${label} animation`}
-                    disabled={onOpenAnimationGraph === undefined}
-                    onClick={() => onOpenAnimationGraph?.(target.id, property)}
-                  >
-                    Edit
-                  </button>
-                  <button
-                    type="button"
-                    className="inspector-animation-action"
-                    aria-label={`Remove ${label} animation`}
-                    title={`Remove ${label} animation`}
-                    disabled={
-                      idle || ownerLockReason !== undefined || transformReadOnly.has(property)
-                    }
-                    onClick={() => removeAnimation(property, label)}
-                  >
-                    Remove
-                  </button>
-                </div>
-              ))}
-            </div>
-          )}
-        </section>
-      )}
-
-      {!inspectorInactive && tab === 'visual' && target.kind === 'image' && (
-        <section className="inspector-section" aria-label="Crop">
-          <h3>Crop</h3>
-          {(['left', 'top', 'right', 'bottom'] as const).map((edge) => (
-            <div key={edge} className="inspector-grid-row-plain">
-              <label htmlFor={`crop-${edge}`}>{edge}</label>
-              <CropPropertyControl
-                objectId={target.id}
-                edge={edge}
-                value={target.transform.crop[edge]}
-                crop={target.transform.crop}
-                onDispatch={onDispatch}
-              />
-            </div>
-          ))}
-        </section>
-      )}
-
-      {!inspectorInactive && tab === 'visual' && onCreateAdjustmentLayer !== undefined && (
-        <section className="inspector-section" aria-label="Adjustment layer">
-          <h3>Adjustment layer</h3>
-          <button
-            type="button"
-            className="icon-button icon-button-labeled inspector-create-adjustment"
-            aria-label="Create Adjust layer for selected media"
-            title="Create a separate Adjust layer targeting this media"
-            onClick={onCreateAdjustmentLayer}
-          >
-            <SlidersIcon />
-            Add Adjust
-          </button>
-        </section>
-      )}
-
-      {!inspectorInactive && tab === 'adjust' && adjustmentLayer !== undefined && (
-        <AdjustmentLayerSection
-          object={target}
-          adjustment={adjustmentLayer}
-          playheadUs={timeUs}
-          {...(project === undefined ? {} : { project })}
-          {...(onAdjustmentTargetChange === undefined
-            ? {}
-            : { onTargetChange: onAdjustmentTargetChange })}
-          onDispatch={onDispatch}
-        />
-      )}
-
-      {!inspectorInactive && tab === 'effects' && (
-        <EffectsSection
-          object={target}
-          {...(project === undefined ? {} : { project })}
-          open={effectsOpen}
-          onToggle={() => setEffectsOpen((v) => !v)}
-          playheadUs={timeUs}
-          onDispatch={onDispatch}
-        />
-      )}
+      {!inspectorInactive &&
+        effectiveContextualShell &&
+        activeShellMode === 'edit' &&
+        !idle &&
+        target.kind === 'text' && (
+          <InspectorTextReceiver
+            object={target}
+            {...(project === undefined ? {} : { project })}
+            disabled={ownerLockReason !== undefined}
+            isOpen={isContextualOpen}
+            onToggleOpen={setContextualSectionOpen}
+            onCommitObject={(next) => {
+              if (project === undefined || editorContext?.replaceVisualProject === undefined)
+                return;
+              editorContext.replaceVisualProject({
+                ...project,
+                visualObjects: { ...project.visualObjects, [next.id]: next },
+              });
+            }}
+            {...(onImportProjectFont === undefined ? {} : { onImportProjectFont })}
+          />
+        )}
 
       {!inspectorInactive &&
-        tab === 'mask' &&
+        effectiveContextualShell &&
+        activeShellMode === 'edit' &&
+        !idle &&
+        target.kind === 'html-scene' &&
+        (target.agentSceneId !== undefined || (target.domOverrides?.length ?? 0) > 0) && (
+          <SceneOverridesSection
+            sceneId={target.agentSceneId ?? target.scenePackageId ?? target.id}
+            overrides={target.domOverrides ?? []}
+            onChange={(nextOverrides) => {
+              if (project === undefined || editorContext?.replaceVisualProject === undefined)
+                return;
+              const nextObject: VisualObjectV1 = {
+                ...target,
+                domOverrides: nextOverrides,
+              };
+              editorContext.replaceVisualProject({
+                ...project,
+                visualObjects: { ...project.visualObjects, [target.id]: nextObject },
+              });
+            }}
+          />
+        )}
+
+      {!inspectorInactive &&
+        effectiveContextualShell &&
+        activeShellMode === 'edit' &&
+        captionStyleHandoff !== undefined &&
+        onCaptionStyleChange !== undefined && (
+          <InspectorCaptionReceiver
+            handoff={captionStyleHandoff}
+            disabled={ownerLockReason !== undefined}
+            isOpen={isContextualOpen}
+            onToggleOpen={setContextualSectionOpen}
+            onStyleChange={onCaptionStyleChange}
+            {...(onCaptionDirectionChange === undefined
+              ? {}
+              : { onDirectionChange: onCaptionDirectionChange })}
+          />
+        )}
+
+      {!inspectorInactive &&
+        effectiveContextualShell &&
+        activeShellMode === 'edit' &&
+        selectedTransition !== undefined &&
+        onUpdateTransition !== undefined && (
+          <InspectorTransitionReceiver
+            transition={selectedTransition}
+            {...(transitionAlignment === undefined ? {} : { alignment: transitionAlignment })}
+            {...(transitionHandleBounds === undefined
+              ? {}
+              : { handleBounds: transitionHandleBounds })}
+            disabled={ownerLockReason !== undefined}
+            isOpen={isContextualOpen}
+            onToggleOpen={setContextualSectionOpen}
+            onUpdateTransition={onUpdateTransition}
+          />
+        )}
+
+      {!inspectorInactive &&
+        (effectiveContextualShell ? activeShellMode === 'edit' : tab === 'visual') && (
+          <section className="inspector-section">
+            <div className="inspector-section-head">
+              <button
+                type="button"
+                className="inspector-section-toggle"
+                aria-expanded={effectiveTransformOpen}
+                onClick={toggleTransformOpen}
+              >
+                {accordionChevron}
+                <h3>Transform</h3>
+              </button>
+              {effectiveTransformOpen && interpolationGroup}
+            </div>
+            {effectiveTransformOpen && (
+              <>
+                {mediaFit !== undefined && (
+                  <div
+                    className="inspector-media-fit-actions"
+                    role="group"
+                    aria-label="Media framing"
+                  >
+                    <button
+                      type="button"
+                      className="inspector-animation-action"
+                      aria-label="Fit clip to frame"
+                      title={mediaFit.disabledReason}
+                      disabled={
+                        mediaFit.disabledReason !== undefined ||
+                        (mediaFit.requiresOriginalDimensions === true &&
+                          editorContext?.applyOriginalImageFit === undefined)
+                      }
+                      onClick={() => applyMediaFit('fit')}
+                    >
+                      Fit
+                    </button>
+                    <button
+                      type="button"
+                      className="inspector-animation-action"
+                      aria-label="Fill frame with clip"
+                      title={mediaFit.disabledReason}
+                      disabled={
+                        mediaFit.disabledReason !== undefined ||
+                        (mediaFit.requiresOriginalDimensions === true &&
+                          editorContext?.applyOriginalImageFit === undefined)
+                      }
+                      onClick={() => applyMediaFit('fill')}
+                    >
+                      Fill
+                    </button>
+                  </div>
+                )}
+                <div className="inspector-grid-group" role="group" aria-label="Position">
+                  {renderTransformRow('x')}
+                  {renderTransformRow('y')}
+                </div>
+                <div
+                  className="inspector-grid-group inspector-scale-group"
+                  role="group"
+                  aria-label="Scale"
+                >
+                  {renderTransformRow('scaleX')}
+                  <button
+                    type="button"
+                    className={`inspector-link-toggle${scaleLinked ? ' is-on' : ''}`}
+                    aria-pressed={scaleLinked}
+                    aria-label="Link Scale X and Scale Y"
+                    title={
+                      !scaleLinkAvailable
+                        ? 'Scale is keyframed or has an expression; it cannot be linked'
+                        : scaleLinked
+                          ? 'Unlink Scale X and Scale Y'
+                          : 'Link Scale X and Scale Y to keep their proportions'
+                    }
+                    disabled={idle || !scaleLinkAvailable}
+                    onClick={() => setScaleLinkOn((on) => !on)}
+                  >
+                    <LinkChainIcon />
+                  </button>
+                  {renderTransformRow('scaleY')}
+                </div>
+                {renderTransformRow('rotationDeg')}
+                {renderTransformRow('opacity')}
+              </>
+            )}
+          </section>
+        )}
+
+      {!inspectorInactive &&
+        (effectiveContextualShell ? activeShellMode === 'edit' : tab === 'visual') &&
+        !idle &&
+        (() => {
+          const authoritativeBindings = collectAuthoritativeKeyframedProperties(target, project);
+          const effectBindings = authoritativeBindings.filter(
+            (entry) => entry.effectInstanceId !== undefined,
+          );
+          const parentCandidates = Object.values(allObjects).filter(
+            (candidate) => candidate.id !== target.id,
+          );
+          if (
+            animatedProperties.length === 0 &&
+            effectBindings.length === 0 &&
+            !effectiveContextualShell
+          ) {
+            return null;
+          }
+          if (
+            animatedProperties.length === 0 &&
+            effectBindings.length === 0 &&
+            parentCandidates.length === 0
+          ) {
+            return null;
+          }
+          const body = (
+            <>
+              {animatedProperties.length > 0 && (
+                <div className="inspector-animations-list">
+                  {animatedProperties.map(({ property, label, keyframeCount }) => (
+                    <div
+                      className="inspector-animation-entry"
+                      data-animation-property={property}
+                      key={property}
+                    >
+                      <div className="inspector-animation-property">
+                        <strong>{label}</strong>
+                        <span>
+                          {keyframeCount} {keyframeCount === 1 ? 'keyframe' : 'keyframes'}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        className="inspector-animation-action"
+                        aria-label={`Edit ${label} animation`}
+                        title={`Edit ${label} animation`}
+                        disabled={onOpenAnimationGraph === undefined}
+                        onClick={() => onOpenAnimationGraph?.(target.id, property)}
+                      >
+                        Edit
+                      </button>
+                      <button
+                        type="button"
+                        className="inspector-animation-action"
+                        aria-label={`Remove ${label} animation`}
+                        title={`Remove ${label} animation`}
+                        disabled={
+                          idle || ownerLockReason !== undefined || transformReadOnly.has(property)
+                        }
+                        onClick={() => removeAnimation(property, label)}
+                      >
+                        Remove
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+              {effectBindings.length > 0 && (
+                <div
+                  className="inspector-animations-list"
+                  data-testid="inspector-v2-effect-bindings"
+                >
+                  {effectBindings.map((entry) => {
+                    const nav = resolveInspectorGraphNavigation(entry, {
+                      selectedObjectId: target.id,
+                      timeCursorUs: timeUs,
+                      undoOwnerId: project?.id ?? 'session',
+                    });
+                    return (
+                      <div
+                        className="inspector-animation-entry"
+                        data-binding-key={entry.bindingKey}
+                        key={entry.bindingKey}
+                      >
+                        <div className="inspector-animation-property">
+                          <strong>{entry.label}</strong>
+                          <span>
+                            {entry.keyframeCount}{' '}
+                            {entry.keyframeCount === 1 ? 'keyframe' : 'keyframes'}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          className="inspector-animation-action"
+                          aria-label={`Graph ${entry.label}`}
+                          disabled={!nav.ok || onOpenBindingGraph === undefined}
+                          onClick={() => {
+                            if (nav.ok) onOpenBindingGraph?.(nav.target);
+                          }}
+                        >
+                          Graph
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+              {effectiveContextualShell && parentCandidates.length > 0 && (
+                <div className="inspector-grid-row-plain" data-testid="inspector-parent-row">
+                  <label htmlFor={`insp-parent-${target.id}`}>Parent</label>
+                  <select
+                    id={`insp-parent-${target.id}`}
+                    aria-label="Parent layer"
+                    value={target.parentId ?? ''}
+                    disabled={ownerLockReason !== undefined}
+                    onChange={(event) => {
+                      const nextParentId = event.currentTarget.value || undefined;
+                      onDispatch({
+                        label:
+                          nextParentId === undefined ? 'Clear parent layer' : 'Set parent layer',
+                        commands: [
+                          {
+                            type: 'object.setParent',
+                            payload: {
+                              objectId: target.id,
+                              ...(nextParentId === undefined ? {} : { parentId: nextParentId }),
+                            },
+                          },
+                        ],
+                      });
+                    }}
+                  >
+                    <option value="">None</option>
+                    {parentCandidates.map((candidate) => (
+                      <option key={candidate.id} value={candidate.id}>
+                        {candidate.text?.trim() || candidate.id}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+            </>
+          );
+          if (effectiveContextualShell) {
+            return (
+              <SectionAccordion
+                title="Animation & Parent"
+                anchorId="inspector-animation"
+                open={isContextualOpen('animation')}
+                onOpenChange={(open) => setContextualSectionOpen('animation', open)}
+              >
+                {body}
+              </SectionAccordion>
+            );
+          }
+          return (
+            <section className="inspector-section" aria-label="Animations">
+              <h3>Animations</h3>
+              {body}
+            </section>
+          );
+        })()}
+
+      {!inspectorInactive &&
+        (effectiveContextualShell ? activeShellMode === 'edit' : tab === 'visual') &&
+        (target.kind === 'image' ||
+          (effectiveContextualShell && onToggleMonitorCrop !== undefined)) && (
+          <SectionAccordion
+            title="Crop & fill"
+            anchorId="inspector-crop-fill"
+            open={effectiveContextualShell ? isContextualOpen('crop-fill') : true}
+            onOpenChange={(open) => setContextualSectionOpen('crop-fill', open)}
+          >
+            {onToggleMonitorCrop !== undefined && (
+              <div className="inspector-media-fit-actions">
+                <button
+                  type="button"
+                  className="inspector-animation-action"
+                  aria-pressed={monitorCropActive}
+                  aria-label="Toggle Monitor crop mode"
+                  onClick={onToggleMonitorCrop}
+                >
+                  {monitorCropActive ? 'Done Cropping' : 'Crop in Monitor'}
+                </button>
+              </div>
+            )}
+            {(['left', 'top', 'right', 'bottom'] as const).map((edge) => (
+              <div key={edge} className="inspector-grid-row-plain">
+                <label htmlFor={`crop-${edge}`}>{edge}</label>
+                <CropPropertyControl
+                  objectId={target.id}
+                  edge={edge}
+                  value={target.transform.crop[edge]}
+                  crop={target.transform.crop}
+                  onDispatch={onDispatch}
+                />
+              </div>
+            ))}
+          </SectionAccordion>
+        )}
+
+      {!inspectorInactive &&
+        (effectiveContextualShell ? activeShellMode === 'edit' : tab === 'visual') &&
+        (onNavigateCreateAdjustment !== undefined ||
+          (!effectiveContextualShell && onCreateAdjustmentLayer !== undefined)) && (
+          <section className="inspector-section" aria-label="Adjustment layer">
+            <h3>Adjustment layer</h3>
+            <button
+              type="button"
+              className="icon-button icon-button-labeled inspector-create-adjustment"
+              aria-label={
+                onNavigateCreateAdjustment !== undefined
+                  ? 'Open Adjustment layer destination'
+                  : 'Create Adjust layer for selected media'
+              }
+              title={
+                onNavigateCreateAdjustment !== undefined
+                  ? 'Navigate to Timeline/Enhance to create an Adjustment layer'
+                  : 'Create a separate Adjust layer targeting this media'
+              }
+              onClick={onNavigateCreateAdjustment ?? onCreateAdjustmentLayer}
+            >
+              <SlidersIcon />
+              {onNavigateCreateAdjustment !== undefined ? 'Add Adjust in Enhance' : 'Add Adjust'}
+            </button>
+          </section>
+        )}
+
+      {!inspectorInactive &&
+        (effectiveContextualShell ? activeShellMode === 'edit' : tab === 'adjust') &&
+        adjustmentLayer !== undefined &&
+        (effectiveContextualShell ? (
+          <SectionAccordion
+            title="Adjustment Target"
+            anchorId="inspector-adjustment"
+            open={isContextualOpen('adjustment')}
+            onOpenChange={(open) => setContextualSectionOpen('adjustment', open)}
+          >
+            <AdjustmentLayerSection
+              object={target}
+              adjustment={adjustmentLayer}
+              playheadUs={timeUs}
+              humanReadableTarget
+              {...(project === undefined ? {} : { project })}
+              {...(onAdjustmentTargetChange === undefined
+                ? {}
+                : { onTargetChange: onAdjustmentTargetChange })}
+              onDispatch={onDispatch}
+            />
+          </SectionAccordion>
+        ) : (
+          <AdjustmentLayerSection
+            object={target}
+            adjustment={adjustmentLayer}
+            playheadUs={timeUs}
+            {...(project === undefined ? {} : { project })}
+            {...(onAdjustmentTargetChange === undefined
+              ? {}
+              : { onTargetChange: onAdjustmentTargetChange })}
+            onDispatch={onDispatch}
+          />
+        ))}
+
+      {!inspectorInactive &&
+        (effectiveContextualShell ? activeShellMode === 'edit' && !idle : tab === 'effects') && (
+          <EffectsSection
+            object={target}
+            {...(project === undefined ? {} : { project })}
+            open={effectiveEffectsOpen}
+            onToggle={toggleEffectsOpen}
+            playheadUs={timeUs}
+            onDispatch={onDispatch}
+          />
+        )}
+
+      {!inspectorInactive &&
+        (effectiveContextualShell ? activeShellMode === 'edit' : tab === 'mask') &&
         maskTarget !== undefined &&
         project !== undefined &&
         maskProjectId !== undefined &&
         maskProjectTitle !== undefined &&
         onMaskSettingsChange !== undefined &&
         onApplyMaskResult !== undefined &&
-        onClearMask !== undefined && (
+        onClearMask !== undefined &&
+        (effectiveContextualShell ? (
+          <SectionAccordion
+            title="Mask & Tracking"
+            anchorId="inspector-mask"
+            open={isContextualOpen('mask')}
+            onOpenChange={(open) => setContextualSectionOpen('mask', open)}
+          >
+            <MaskInspector
+              projectId={maskProjectId}
+              projectTitle={maskProjectTitle}
+              target={maskTarget}
+              settings={readMaskSettings(project, maskTarget.targetId, maskTarget.kind)}
+              onChange={onMaskSettingsChange}
+              onApplyResult={onApplyMaskResult}
+              onClear={onClearMask}
+              frameRate={maskFrameRate}
+              compactRuntimeStatus
+              {...(maskTrackFrames === undefined ? {} : { trackFrames: maskTrackFrames })}
+              {...(resolvedMaskTrackMotion === undefined
+                ? {}
+                : { onTrackMotion: resolvedMaskTrackMotion })}
+            />
+          </SectionAccordion>
+        ) : (
           <MaskInspector
             projectId={maskProjectId}
             projectTitle={maskProjectTitle}
@@ -1481,16 +2323,33 @@ export function InspectorPanel({
               ? {}
               : { onTrackMotion: resolvedMaskTrackMotion })}
           />
-        )}
+        ))}
 
       {!inspectorInactive &&
-        tab === 'enhance' &&
+        (effectiveContextualShell ? activeShellMode === 'edit' : tab === 'enhance') &&
         upscaleTarget !== undefined &&
         project !== undefined &&
         upscaleProjectId !== undefined &&
         upscaleProjectTitle !== undefined &&
         onUpscaleSettingsChange !== undefined &&
-        onApplyUpscaleResult !== undefined && (
+        onApplyUpscaleResult !== undefined &&
+        (effectiveContextualShell ? (
+          <SectionAccordion
+            title="AI Upscale"
+            anchorId="inspector-enhance"
+            open={isContextualOpen('enhance')}
+            onOpenChange={(open) => setContextualSectionOpen('enhance', open)}
+          >
+            <EnhanceInspector
+              projectId={upscaleProjectId}
+              projectTitle={upscaleProjectTitle}
+              target={upscaleTarget}
+              settings={readUpscaleSettings(project, upscaleTarget.targetId)}
+              onChange={onUpscaleSettingsChange}
+              onApplyResult={onApplyUpscaleResult}
+            />
+          </SectionAccordion>
+        ) : (
           <EnhanceInspector
             projectId={upscaleProjectId}
             projectTitle={upscaleProjectTitle}
@@ -1499,35 +2358,45 @@ export function InspectorPanel({
             onChange={onUpscaleSettingsChange}
             onApplyResult={onApplyUpscaleResult}
           />
-        )}
+        ))}
 
       {!inspectorInactive &&
-        tab === 'audio' &&
+        (effectiveContextualShell
+          ? activeShellMode === 'edit' && clipAudio !== undefined
+          : tab === 'audio') &&
         (clipAudio !== undefined && selectedClipId !== undefined ? (
           <AudioSection
-            open={audioOpen}
-            onToggle={() => setAudioOpen((v) => !v)}
+            savedAudioWaveform={savedAudioWaveform}
+            open={effectiveAudioOpen}
+            onToggle={toggleAudioOpen}
             clipId={selectedClipId}
             clip={clipAudio}
             dispatch={dispatchAudio}
             playheadUs={timeUs}
+            {...(selectedTrackName === undefined ? {} : { trackId: selectedTrackName })}
+            {...(clipAudioDsp === undefined ? {} : { dspItems: clipAudioDsp })}
+            {...(onOpenMixerRoute === undefined ? {} : { onOpenMixerRoute })}
             {...(project === undefined ? {} : { project, onProjectDispatch: onDispatch })}
           />
         ) : (
           <p className="empty-hint">Select a clip</p>
         ))}
 
-      {!inspectorInactive && tab === 'speed' && (
-        <SpeedSection
-          open={speedOpen}
-          onToggle={() => setSpeedOpen((value) => !value)}
-          clipId={selectedClipId ?? 'none'}
-          speed={clipSpeed ?? { rate: 1, supportsReverse: false, supportsRamps: false }}
-          {...(clipSpeed === undefined || selectedClipId === undefined
-            ? {}
-            : { onChange: onSpeedChange })}
-        />
-      )}
+      {!inspectorInactive &&
+        (effectiveContextualShell
+          ? activeShellMode === 'edit' && clipSpeed !== undefined
+          : tab === 'speed') && (
+          <SpeedSection
+            key={selectedClipId}
+            open={effectiveSpeedOpen}
+            onToggle={toggleSpeedOpen}
+            clipId={selectedClipId ?? 'none'}
+            speed={clipSpeed ?? { rate: 1, supportsReverse: false }}
+            {...(clipSpeed === undefined || selectedClipId === undefined
+              ? {}
+              : { onChange: onSpeedChange })}
+          />
+        )}
     </PanelShell>
   );
 }
@@ -1537,6 +2406,7 @@ function AdjustmentLayerSection({
   adjustment,
   project,
   playheadUs,
+  humanReadableTarget = false,
   onTargetChange,
   onDispatch,
 }: {
@@ -1544,9 +2414,13 @@ function AdjustmentLayerSection({
   readonly adjustment: InspectorAdjustmentLayer;
   readonly project?: Pick<JoyProjectV1, 'propertyAnimations'>;
   readonly playheadUs: number;
+  readonly humanReadableTarget?: boolean;
   readonly onTargetChange?: (targetClipId: string) => void;
   readonly onDispatch: (transaction: VisualObjectTransaction) => void;
 }) {
+  const matchedAdjustmentTarget = adjustment.targets.find(
+    (candidate) => candidate.clipId === adjustment.targetClipId,
+  );
   const adjustmentEffects = (object.effects ?? []).filter(
     (effect) =>
       effect.effectId === 'brightness-contrast' ||
@@ -1576,7 +2450,12 @@ function AdjustmentLayerSection({
           </select>
         </label>
         <span className="inspector-adjustment-routing" role="status">
-          Adjust → {adjustment.targetClipId ?? 'No parent selected'}
+          Adjust →{' '}
+          {humanReadableTarget
+            ? matchedAdjustmentTarget !== undefined
+              ? `${matchedAdjustmentTarget.label} · ${matchedAdjustmentTarget.kind}`
+              : 'No parent selected'
+            : (adjustment.targetClipId ?? 'No parent selected')}
         </span>
       </section>
       <section className="inspector-section" aria-label="Adjustments">
@@ -1636,36 +2515,14 @@ export function EffectsSection({
   const effects = object.effects ?? [];
   const [draggedEffectId, setDraggedEffectId] = useState<string | null>(null);
 
-  if (effects.length === 0)
-    return (
-      <section className="inspector-section" aria-label="Effects">
-        <button
-          type="button"
-          className="inspector-section-toggle"
-          aria-expanded={open}
-          onClick={onToggle}
-        >
-          <h3>Effects</h3>
-        </button>
-        {open && (
-          <div className="inspector-empty-state" role="status">
-            <strong>No effects applied</strong>
-          </div>
-        )}
-      </section>
-    );
-
   return (
-    <section className="inspector-section">
-      <button
-        type="button"
-        className="inspector-section-toggle"
-        aria-expanded={open}
-        onClick={onToggle}
-      >
-        <h3>Effects</h3>
-      </button>
-      {open && (
+    <SectionAccordion title="Effects" open={open} onOpenChange={onToggle}>
+      {open && effects.length === 0 && (
+        <div className="inspector-empty-state" role="status">
+          <strong>No effects applied</strong>
+        </div>
+      )}
+      {open && effects.length > 0 && (
         <ul className="inspector-effects-list">
           {effects.map((effect, index) => {
             const descriptor = effectRegistry.getEffect(effect.effectId);
@@ -1713,7 +2570,7 @@ export function EffectsSection({
                     }}
                     onDragEnd={() => setDraggedEffectId(null)}
                   >
-                    ⠿
+                    <GripIcon />
                   </button>
                   <span className="inspector-effect-label" title={effect.effectId}>
                     {label}
@@ -1815,7 +2672,7 @@ export function EffectsSection({
           })}
         </ul>
       )}
-    </section>
+    </SectionAccordion>
   );
 }
 
@@ -2088,16 +2945,6 @@ function EffectNumericParamControl({
   );
 }
 
-export const SPEED_RAMP_PRESETS: readonly {
-  readonly id: SpeedRampPreset;
-  readonly label: string;
-  readonly description: string;
-}[] = [
-  { id: 'ease-in', label: 'Ease In', description: 'Gradually accelerate' },
-  { id: 'ease-out', label: 'Ease Out', description: 'Gradually decelerate' },
-  { id: 'ease-in-out', label: 'Ease In/Out', description: 'Ease at both ends' },
-];
-
 export function formatInspectorSpeedRate(rate: number): string {
   const magnitude = Math.abs(rate);
   const rounded = Math.round(magnitude * 100) / 100;
@@ -2106,8 +2953,7 @@ export function formatInspectorSpeedRate(rate: number): string {
 
 /**
  * Selected-clip speed controls. The Inspector deliberately requests semantic
- * changes through `onChange`; the timeline integration decides how a rate or
- * ramp becomes an undoable command for the current clip kind.
+ * changes through `onChange`; the timeline integration owns undoable edits.
  */
 export function SpeedSection({
   open,
@@ -2123,35 +2969,110 @@ export function SpeedSection({
   readonly onChange?: ((change: InspectorSpeedChange, label: string) => void) | undefined;
 }) {
   const frozen = speed.rate === 0;
+  const toolContext = useContext(EditorPanelContext);
+  const stretching = toolContext?.editTool === 'rate-stretch';
+  const [curveMode, setCurveMode] = useState(false);
+  const placement = useMemo(
+    () => speed.curveClip && editableSpeedPlacement(speed.curveClip, speed.curveAsset),
+    [speed.curveClip, speed.curveAsset],
+  );
+  const showCurve = speed.authored || (curveMode && placement !== undefined);
   const canChange = onChange !== undefined && !frozen;
   const supportsReverse = speed.supportsReverse === true;
-  const supportsRamps = speed.supportsRamps === true;
   const rate = frozen ? 0 : (validInspectorSpeedRate(speed.rate, supportsReverse) ?? 1);
   const remapDurationUs = Math.max(1, speed.durationUs ?? 1_000_000);
   const remapStartUs = speed.timeRemap?.keyframes[0]?.sourceTimeUs ?? speed.sourceInUs ?? 0;
   const remapEndUs =
     speed.timeRemap?.keyframes.at(-1)?.sourceTimeUs ??
-    remapStartUs + Math.round(remapDurationUs * rate);
-  const [draftRemapStartUs, setDraftRemapStartUs] = useState(String(remapStartUs));
-  const [draftRemapEndUs, setDraftRemapEndUs] = useState(String(remapEndUs));
+    Math.max(0, remapStartUs + Math.round(remapDurationUs * rate));
+  const formatSeconds = (microseconds: number) => {
+    const whole = Math.floor(microseconds / 1_000_000);
+    const fraction = String(microseconds % 1_000_000)
+      .padStart(6, '0')
+      .replace(/0+$/, '');
+    return fraction ? `${whole}.${fraction}` : String(whole);
+  };
+  const parseSeconds = (value: string): number | undefined => {
+    if (!/^(?:\d{1,10}(?:\.\d{0,6})?|\.\d{1,6})$/.test(value)) return;
+    const [whole, fraction = ''] = value.split('.');
+    const microseconds = BigInt(whole!) * 1_000_000n + BigInt(fraction.padEnd(6, '0'));
+    return microseconds <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(microseconds) : undefined;
+  };
+  const [draftRemapStartUs, setDraftRemapStartUs] = useState(formatSeconds(remapStartUs));
+  const [draftRemapEndUs, setDraftRemapEndUs] = useState(formatSeconds(remapEndUs));
   const [remapError, setRemapError] = useState<string | undefined>();
   const rateInputMin = supportsReverse ? -MAX_INSPECTOR_SPEED_RATE : MIN_INSPECTOR_SPEED_RATE;
   const rateInputMax = MAX_INSPECTOR_SPEED_RATE;
   const rateControlId = `insp-speed-rate-${clipId}`;
   const rateOutputId = `${rateControlId}-value`;
-  const rampHintId = `insp-speed-ramp-support-${clipId}`;
   const [draftRate, setDraftRate] = useState(String(rate));
+  const [sliderRate, setSliderRate] = useState<number>();
   const [rateError, setRateError] = useState<string | undefined>();
   const rateCommittedRef = useRef(false);
   const rateEscapeRef = useRef(false);
   const scrubDirectionRef = useRef(1);
+  const [accordionPitchPolicy, setAccordionPitchPolicy] =
+    useState<RetimePitchPolicy>('preserve-pitch');
+  const [accordionPresetId, setAccordionPresetId] = useState<RetimeCurvePresetId>('constant');
+  const [accordionPoints, setAccordionPoints] = useState<readonly SpeedCurveControlPoint[]>([
+    { normalizedTime: 0, speedMultiplier: 1, easing: 'linear' },
+    { normalizedTime: 1, speedMultiplier: 1, easing: 'linear' },
+  ]);
+
+  useEffect(() => {
+    setAccordionPitchPolicy('preserve-pitch');
+    setAccordionPresetId('constant');
+    setAccordionPoints([
+      { normalizedTime: 0, speedMultiplier: 1, easing: 'linear' },
+      { normalizedTime: 1, speedMultiplier: 1, easing: 'linear' },
+    ]);
+  }, [clipId]);
+
+  const sourceSpanUs = Math.max(1, Math.round(remapDurationUs * Math.max(0.1, Math.abs(rate))));
+  const speedAccordionValue: SpeedTimeAccordionValue = {
+    clipId,
+    sourceSpanUs,
+    mode: showCurve || curveMode ? 'curve' : 'constant',
+    direction: rate < 0 ? 'reverse' : 'forward',
+    speedMultiplier: Math.abs(rate),
+    targetDurationUs: remapDurationUs,
+    pitchPolicy: accordionPitchPolicy,
+    presetId: accordionPresetId,
+    points: accordionPoints,
+    audioPitchQualified: true,
+    rateStretchActive: stretching,
+  };
+
+  const handleSpeedAccordionCommit = (next: SpeedTimeAccordionValue, label: string) => {
+    setAccordionPitchPolicy(next.pitchPolicy);
+    setAccordionPresetId(next.presetId);
+    setAccordionPoints(next.points);
+    if (next.mode !== speedAccordionValue.mode) {
+      if (next.mode === 'curve') {
+        setCurveMode(true);
+      } else {
+        if (speed.authored) onChange?.({ restoreConstant: true }, 'Restore constant speed');
+        setCurveMode(false);
+      }
+      return;
+    }
+    const nextDirectionSign = next.direction === 'reverse' ? -1 : 1;
+    const nextSignedRate = nextDirectionSign * Math.abs(next.speedMultiplier);
+    if (Math.abs(nextSignedRate - rate) > 1e-6) {
+      const valid = validInspectorSpeedRate(nextSignedRate, supportsReverse);
+      if (valid !== undefined) {
+        onChange?.({ rate: valid }, label);
+      }
+    }
+  };
 
   useEffect(() => {
     rateCommittedRef.current = false;
+    setSliderRate(undefined);
     setDraftRate(String(rate));
     setRateError(undefined);
-    setDraftRemapStartUs(String(remapStartUs));
-    setDraftRemapEndUs(String(remapEndUs));
+    setDraftRemapStartUs(formatSeconds(remapStartUs));
+    setDraftRemapEndUs(formatSeconds(remapEndUs));
     setRemapError(undefined);
   }, [clipId, rate, remapStartUs, remapEndUs]);
 
@@ -2216,19 +3137,11 @@ export function SpeedSection({
     },
   });
 
-  const requestRamp = (ramp: SpeedRampPreset) => {
-    // The Inspector always shows the selected clip, so the history names it that way.
-    const label = `Speed ramp on selected clip → ${
-      SPEED_RAMP_PRESETS.find((preset) => preset.id === ramp)?.label ?? ramp
-    }`;
-    onChange?.({ ramp }, label);
-  };
-
   const requestTimeRemap = () => {
-    const start = Number(draftRemapStartUs);
-    const end = Number(draftRemapEndUs);
-    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end < 0) {
-      setRemapError('Source times must be non-negative whole microseconds.');
+    const start = parseSeconds(draftRemapStartUs);
+    const end = parseSeconds(draftRemapEndUs);
+    if (start === undefined || end === undefined) {
+      setRemapError('Enter non-negative seconds with up to six decimal places.');
       return;
     }
     setRemapError(undefined);
@@ -2252,7 +3165,9 @@ export function SpeedSection({
       read: () => Number(draftRemapStartUs),
       preview: (next) =>
         setDraftRemapStartUs(
-          String(Math.max(0, Math.min(Number.MAX_SAFE_INTEGER, Math.round(next)))),
+          formatSeconds(
+            Math.max(0, Math.min(Number.MAX_SAFE_INTEGER, Math.round(next * 1_000_000))),
+          ),
         ),
       restore: (previous) => setDraftRemapStartUs(String(previous)),
       commit: () => undefined,
@@ -2264,7 +3179,9 @@ export function SpeedSection({
       read: () => Number(draftRemapEndUs),
       preview: (next) =>
         setDraftRemapEndUs(
-          String(Math.max(0, Math.min(Number.MAX_SAFE_INTEGER, Math.round(next)))),
+          formatSeconds(
+            Math.max(0, Math.min(Number.MAX_SAFE_INTEGER, Math.round(next * 1_000_000))),
+          ),
         ),
       restore: (previous) => setDraftRemapEndUs(String(previous)),
       commit: () => undefined,
@@ -2275,19 +3192,21 @@ export function SpeedSection({
     value: Number(draftRemapStartUs),
     adapter: remapStartAdapter,
     min: 0,
-    max: Number.MAX_SAFE_INTEGER,
-    step: 1,
+    max: Number.MAX_SAFE_INTEGER / 1_000_000,
+    step: 0.000001,
     disabled: !canChange,
-    normalize: (next) => Math.max(0, Math.min(Number.MAX_SAFE_INTEGER, Math.round(next))),
+    normalize: (next) =>
+      Math.max(0, Math.min(Number.MAX_SAFE_INTEGER, Math.round(next * 1_000_000))) / 1_000_000,
   });
   const remapEndScrub = useNumberScrub({
     value: Number(draftRemapEndUs),
     adapter: remapEndAdapter,
     min: 0,
-    max: Number.MAX_SAFE_INTEGER,
-    step: 1,
+    max: Number.MAX_SAFE_INTEGER / 1_000_000,
+    step: 0.000001,
     disabled: !canChange,
-    normalize: (next) => Math.max(0, Math.min(Number.MAX_SAFE_INTEGER, Math.round(next))),
+    normalize: (next) =>
+      Math.max(0, Math.min(Number.MAX_SAFE_INTEGER, Math.round(next * 1_000_000))) / 1_000_000,
   });
 
   return (
@@ -2298,9 +3217,81 @@ export function SpeedSection({
         aria-expanded={open}
         onClick={onToggle}
       >
-        <h3>Speed</h3>
+        <svg
+          className="section-accordion-chevron"
+          viewBox="0 0 16 16"
+          width="12"
+          height="12"
+          aria-hidden="true"
+          focusable="false"
+        >
+          <path d="m5 3 5 5-5 5" fill="none" stroke="currentColor" strokeWidth="1.5" />
+        </svg>
+        <h3>Speed &amp; Time</h3>
+        {speed.durationUs !== undefined && (
+          <span className="inspector-speed-value">
+            {speed.timeRemap ? '' : formatInspectorSpeedRate(rate) + ' · '}
+            {formatSeconds(speed.durationUs)} s
+          </span>
+        )}
       </button>
-      {open && (
+      {open && (placement || speed.authored) && (
+        <div className="inspector-speed-presets" role="group" aria-label="Speed mode">
+          <button
+            type="button"
+            className="inspector-speed-preset"
+            disabled={
+              speed.authored && (!canChange || !placement || !canRestoreConstant(placement))
+            }
+            aria-pressed={!showCurve}
+            onClick={() => {
+              if (speed.authored) onChange?.({ restoreConstant: true }, 'Restore constant speed');
+              setCurveMode(false);
+            }}
+          >
+            Constant
+          </button>
+          <button
+            type="button"
+            className="inspector-speed-preset"
+            aria-pressed={!!showCurve}
+            onClick={() => setCurveMode(true)}
+          >
+            Curve
+          </button>
+        </div>
+      )}
+      {open && !placement && !speed.authored && (
+        <p className="inspector-speed-support-note">
+          Speed curves require a supported video with verified source timing.
+        </p>
+      )}
+      {open &&
+        showCurve &&
+        (placement ? (
+          <SpeedCurveEditor
+            placement={placement}
+            disabled={!canChange}
+            {...(speed.playheadUs === undefined ? {} : { playheadUs: speed.playheadUs })}
+            onCommit={(placement) => onChange?.({ placement }, 'Edit speed curve')}
+          />
+        ) : (
+          <p className="inspector-speed-support-note">
+            This curve is read-only for the current selection.
+          </p>
+        ))}
+      {open && placement && toolContext?.setEditTool && (
+        <button
+          type="button"
+          className="inspector-speed-preset"
+          aria-pressed={stretching}
+          aria-keyshortcuts="R"
+          onClick={() => toolContext.setEditTool?.(stretching ? undefined : 'rate-stretch')}
+        >
+          Stretch on timeline (R)
+        </button>
+      )}
+      {open && !showCurve && (
         <>
           {frozen && (
             <p className="inspector-speed-support-note" role="status">
@@ -2316,7 +3307,7 @@ export function SpeedSection({
                 className="inspector-speed-preset"
                 aria-pressed={rate >= 0}
                 disabled={!canChange}
-                onClick={() => requestRate(Math.max(Math.abs(rate), 1))}
+                onClick={() => requestRate(Math.abs(rate))}
               >
                 Forward
               </button>
@@ -2332,16 +3323,66 @@ export function SpeedSection({
                 }
                 disabled={!canChange || !supportsReverse}
                 title={supportsReverse ? 'Play backwards' : 'Reverse is unavailable for this clip'}
-                onClick={() => requestRate(-Math.max(Math.abs(rate), 1))}
+                onClick={() => requestRate(-Math.abs(rate))}
               >
                 Reverse
               </button>
             </div>
           </div>
 
-          {!frozen && (
+          {!frozen && !speed.timeRemap && (
             <div className="inspector-speed-control">
               <span className="inspector-speed-label">Constant speed</span>
+              <input
+                aria-label="Speed multiplier"
+                type="range"
+                min={Math.log(MIN_INSPECTOR_SPEED_RATE)}
+                max={Math.log(MAX_INSPECTOR_SPEED_RATE)}
+                step="any"
+                disabled={!canChange}
+                value={Math.log(Math.abs(sliderRate ?? rate))}
+                aria-valuetext={formatInspectorSpeedRate(sliderRate ?? rate)}
+                onPointerDown={(event) => event.currentTarget.setPointerCapture(event.pointerId)}
+                onChange={(event) => {
+                  const magnitude = Number(Math.exp(event.currentTarget.valueAsNumber).toFixed(3));
+                  setSliderRate(rate < 0 ? -magnitude : magnitude);
+                }}
+                onPointerCancel={() => setSliderRate(undefined)}
+                onPointerUp={() => {
+                  if (sliderRate !== undefined && sliderRate !== rate) requestRate(sliderRate);
+                  setSliderRate(undefined);
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === 'Escape') {
+                    event.stopPropagation();
+                    setSliderRate(undefined);
+                    return;
+                  }
+                  const step = {
+                    ArrowLeft: -1,
+                    ArrowDown: -1,
+                    ArrowRight: 1,
+                    ArrowUp: 1,
+                    PageUp: 10,
+                    PageDown: -10,
+                    Home: -200,
+                    End: 200,
+                  }[event.key];
+                  if (!step) return;
+                  event.preventDefault();
+                  event.stopPropagation();
+                  requestRate(
+                    Math.sign(rate) *
+                      Math.max(
+                        MIN_INSPECTOR_SPEED_RATE,
+                        Math.min(
+                          MAX_INSPECTOR_SPEED_RATE,
+                          Number((Math.abs(rate) + step * 0.05).toFixed(3)),
+                        ),
+                      ),
+                  );
+                }}
+              />
               <div className="inspector-grid-row-plain inspector-speed-rate">
                 <label htmlFor={rateControlId}>Rate</label>
                 <input
@@ -2390,10 +3431,10 @@ export function SpeedSection({
                   disabled={!canChange}
                   onClick={commitDraftRate}
                 >
-                  Apply
+                  Set rate
                 </button>
                 <output id={rateOutputId} className="inspector-speed-value" aria-live="polite">
-                  {formatInspectorSpeedRate(rate)}
+                  {formatInspectorSpeedRate(sliderRate ?? rate)}
                 </output>
               </div>
               {rateError !== undefined && (
@@ -2404,34 +3445,64 @@ export function SpeedSection({
             </div>
           )}
 
-          <div className="inspector-speed-control">
-            <span className="inspector-speed-label">Speed presets</span>
-            <div className="inspector-speed-presets" role="group" aria-label="Speed presets">
-              {SPEED_RATE_PRESETS.map((preset) => (
-                <button
-                  key={preset}
-                  type="button"
-                  className="inspector-speed-preset"
-                  aria-label={`Set speed to ${formatInspectorSpeedRate(preset)}`}
-                  aria-pressed={rate === preset}
-                  disabled={!canChange}
-                  onClick={() => requestRate(preset)}
-                >
-                  {formatInspectorSpeedRate(preset)}
-                </button>
-              ))}
+          {speed.durationUs !== undefined && !speed.timeRemap && !frozen && (
+            <label className="inspector-speed-duration">
+              Duration (s)
+              <input
+                key={speed.durationUs}
+                type="number"
+                min="0.000001"
+                step="0.000001"
+                defaultValue={formatSeconds(speed.durationUs)}
+                disabled={!canChange}
+                onKeyDown={(event) => {
+                  if (event.key === 'Escape')
+                    event.currentTarget.value = formatSeconds(remapDurationUs);
+                  if (event.key === 'Escape' || event.key === 'Enter') {
+                    event.stopPropagation();
+                    event.currentTarget.blur();
+                  }
+                }}
+                onBlur={(event) => {
+                  const duration = parseSeconds(event.currentTarget.value);
+                  event.currentTarget.value = formatSeconds(remapDurationUs);
+                  if (!duration) setRateError('Enter a positive duration in seconds.');
+                  else if (duration !== remapDurationUs)
+                    requestRate((rate * remapDurationUs) / duration);
+                }}
+              />
+            </label>
+          )}
+          {!speed.timeRemap && (
+            <div className="inspector-speed-control">
+              <span className="inspector-speed-label">Speed presets</span>
+              <div className="inspector-speed-presets" role="group" aria-label="Speed presets">
+                {SPEED_RATE_PRESETS.map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    className="inspector-speed-preset"
+                    aria-label={`Set speed to ${formatInspectorSpeedRate(preset)}`}
+                    aria-pressed={Math.abs(rate) === preset}
+                    disabled={!canChange}
+                    onClick={() => requestRate(rate < 0 ? -preset : preset)}
+                  >
+                    {formatInspectorSpeedRate(preset)}
+                  </button>
+                ))}
+              </div>
             </div>
-          </div>
+          )}
 
           <div className="inspector-speed-control" aria-label="Time remap">
             <span className="inspector-speed-label">Time remap</span>
             <div className="inspector-grid-row-plain">
-              <label htmlFor={`insp-remap-start-${clipId}`}>Start source µs</label>
+              <label htmlFor={`insp-remap-start-${clipId}`}>Start source (seconds)</label>
               <input
                 id={`insp-remap-start-${clipId}`}
                 type="number"
                 min={0}
-                step={1}
+                step={0.000001}
                 value={draftRemapStartUs}
                 disabled={!canChange}
                 style={{ cursor: remapStartScrub.cursorStyle }}
@@ -2446,12 +3517,12 @@ export function SpeedSection({
               />
             </div>
             <div className="inspector-grid-row-plain">
-              <label htmlFor={`insp-remap-end-${clipId}`}>End source µs</label>
+              <label htmlFor={`insp-remap-end-${clipId}`}>End source (seconds)</label>
               <input
                 id={`insp-remap-end-${clipId}`}
                 type="number"
                 min={0}
-                step={1}
+                step={0.000001}
                 value={draftRemapEndUs}
                 disabled={!canChange}
                 style={{ cursor: remapEndScrub.cursorStyle }}
@@ -2472,7 +3543,7 @@ export function SpeedSection({
                 disabled={!canChange}
                 onClick={requestTimeRemap}
               >
-                {speed.timeRemap === undefined ? 'Enable' : 'Apply'}
+                {speed.timeRemap === undefined ? 'Set source range' : 'Update source range'}
               </button>
               {speed.timeRemap !== undefined && (
                 <button
@@ -2483,7 +3554,7 @@ export function SpeedSection({
                     onChange?.({ timeRemap: undefined }, `Clear time remap for ${clipId}`)
                   }
                 >
-                  Clear
+                  Clear source range
                 </button>
               )}
             </div>
@@ -2493,37 +3564,19 @@ export function SpeedSection({
               </p>
             )}
           </div>
-
-          <div className="inspector-speed-control">
-            <span className="inspector-speed-label">Speed ramp</span>
-            <div
-              className="inspector-speed-presets"
-              role="group"
-              aria-label="Speed ramp presets"
-              aria-describedby={supportsRamps ? undefined : rampHintId}
-            >
-              {SPEED_RAMP_PRESETS.map((preset) => (
-                <button
-                  key={preset.id}
-                  type="button"
-                  className="inspector-speed-preset"
-                  aria-label={preset.label}
-                  aria-description={preset.description}
-                  aria-pressed={speed.ramp === preset.id}
-                  disabled={!canChange || !supportsRamps}
-                  onClick={() => requestRamp(preset.id)}
-                >
-                  {preset.label}
-                </button>
-              ))}
-            </div>
-            {!supportsRamps && (
-              <p id={rampHintId} className="inspector-speed-support-note">
-                Speed ramps are unavailable for this clip.
-              </p>
-            )}
-          </div>
         </>
+      )}
+      {open && !frozen && (
+        <SpeedTimeAccordion
+          value={speedAccordionValue}
+          onCommit={handleSpeedAccordionCommit}
+          {...(toolContext?.setEditTool === undefined
+            ? {}
+            : {
+                onToggleRateStretch: (active: boolean) =>
+                  toolContext.setEditTool?.(active ? 'rate-stretch' : undefined),
+              })}
+        />
       )}
     </section>
   );
@@ -2601,6 +3654,7 @@ function AudioNumericControl({
 }
 
 function AudioSection({
+  savedAudioWaveform,
   open,
   onToggle,
   clipId,
@@ -2609,7 +3663,11 @@ function AudioSection({
   playheadUs,
   project,
   onProjectDispatch,
+  trackId,
+  dspItems,
+  onOpenMixerRoute,
 }: {
+  readonly savedAudioWaveform?: React.ReactNode;
   readonly open: boolean;
   readonly onToggle: () => void;
   readonly clipId: string;
@@ -2625,7 +3683,17 @@ function AudioSection({
   readonly playheadUs: number;
   readonly project?: Pick<JoyProjectV1, 'propertyAnimations'>;
   readonly onProjectDispatch?: (transaction: VisualObjectTransaction) => void;
+  readonly trackId?: string;
+  readonly dspItems?: readonly ClipAudioDspDescriptor[];
+  readonly onOpenMixerRoute?: (intent: MixerRouteIntent) => void;
 }) {
+  const audioSummary = buildClipAudioReceiverSummary({
+    clipId,
+    ...(trackId === undefined ? {} : { trackId }),
+    ...(clip.fadeInUs === undefined ? {} : { fadeInUs: clip.fadeInUs }),
+    ...(clip.fadeOutUs === undefined ? {} : { fadeOutUs: clip.fadeOutUs }),
+    ...(dspItems === undefined ? {} : { dspItems }),
+  });
   const keyframe = (propertyId: 'gain' | 'pan' | 'mute', value: number | boolean) => {
     if (project === undefined || onProjectDispatch === undefined) return {};
     const binding = audioClipPropertyBinding(clipId, propertyId);
@@ -2645,10 +3713,24 @@ function AudioSection({
         aria-expanded={open}
         onClick={onToggle}
       >
+        <svg
+          className="section-accordion-chevron"
+          viewBox="0 0 16 16"
+          width="12"
+          height="12"
+          aria-hidden="true"
+          focusable="false"
+        >
+          <path d="m5 3 5 5-5 5" fill="none" stroke="currentColor" strokeWidth="1.5" />
+        </svg>
         <h3>Audio</h3>
+        <span className="section-accordion-summary">
+          {clip.mute ? 'Muted' : `${Math.round(clip.gain * 100)}%`}
+        </span>
       </button>
       {open && (
         <>
+          {savedAudioWaveform}
           <PropertyRow
             layout="grid"
             label="Volume"
@@ -2692,6 +3774,77 @@ function AudioSection({
               {clip.mute ? 'Muted' : 'On'}
             </button>
           </PropertyRow>
+          <PropertyRow layout="grid" label="Solo">
+            <button
+              type="button"
+              className="icon-button icon-button-labeled"
+              aria-pressed={clip.solo}
+              onClick={() =>
+                dispatch(
+                  { type: 'audioClip.setSolo', payload: { clipId, solo: !clip.solo } },
+                  `Solo ${clipId}`,
+                )
+              }
+            >
+              {clip.solo ? 'Soloed' : 'Off'}
+            </button>
+          </PropertyRow>
+          <div className="inspector-triplet-row" role="group" aria-label="Clip fades and DSP">
+            <div className="inspector-black-stat">
+              <span>Fade In</span>
+              <strong dir="ltr">
+                <bdi>{audioSummary.fadeInSec.toFixed(2)}s</bdi>
+              </strong>
+            </div>
+            <div className="inspector-black-stat">
+              <span>Fade Out</span>
+              <strong dir="ltr">
+                <bdi>{audioSummary.fadeOutSec.toFixed(2)}s</bdi>
+              </strong>
+            </div>
+            <div className="inspector-black-stat">
+              <span>Clip DSP</span>
+              <strong
+                dir="ltr"
+                data-active-dsp={audioSummary.activeDspCount > 0 ? 'true' : 'false'}
+              >
+                {audioSummary.activeDspCount > 0 ? `${audioSummary.activeDspCount} Active` : 'Off'}
+              </strong>
+            </div>
+          </div>
+          {audioSummary.dspItems.length > 0 && (
+            <ul className="inspector-audio-dsp-list" aria-label="Clip audio DSP">
+              {audioSummary.dspItems.map((item) => (
+                <li
+                  key={item.id}
+                  data-dsp-id={item.id}
+                  data-dsp-available={item.available ? 'true' : 'false'}
+                  data-dsp-active={item.isActiveProcessing ? 'true' : 'false'}
+                >
+                  <span>{item.label}</span>
+                  <span>{item.statusText}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+          {onOpenMixerRoute !== undefined && (
+            <div className="inspector-mixer-routes" role="group" aria-label="Mixer routes">
+              <button
+                type="button"
+                className="inspector-animation-action"
+                onClick={() => onOpenMixerRoute(createMixerRouteIntent('track-mixer', trackId))}
+              >
+                Track Mixer
+              </button>
+              <button
+                type="button"
+                className="inspector-animation-action"
+                onClick={() => onOpenMixerRoute(createMixerRouteIntent('master-mixer'))}
+              >
+                Master Mixer
+              </button>
+            </div>
+          )}
         </>
       )}
     </section>

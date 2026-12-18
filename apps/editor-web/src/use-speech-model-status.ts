@@ -38,7 +38,22 @@ export function useSpeechModelStatus(
           // A slow earlier read must not overwrite what a later read already showed.
           if (!active || request < latestApplied) return;
           latestApplied = request;
-          setModels(result.models);
+          setModels((previous) =>
+            previous.length === result.models.length &&
+            previous.every((model, index) => {
+              const next = result.models[index];
+              return (
+                next !== undefined &&
+                model.modelId === next.modelId &&
+                model.state === next.state &&
+                model.reasonCode === next.reasonCode &&
+                model.lastObservedState === next.lastObservedState &&
+                model.lastObservedAt === next.lastObservedAt
+              );
+            })
+              ? previous
+              : result.models,
+          );
         },
         (error: unknown) => {
           // Keep what is shown; the next tick tries again. Say so once, so a status that never arrives is findable.

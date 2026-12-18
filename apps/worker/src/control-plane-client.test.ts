@@ -6,6 +6,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { createControlPlaneHttpServer, LocalControlPlane } from '@joy-media/test-control-plane';
+import { AI_JOB_CANCELLED } from '@joy-media/job-protocol';
+import { WorkerAiCancelledError } from './local-ai.js';
 import {
   requestFailure,
   WorkerControlPlaneClient,
@@ -23,6 +25,13 @@ const stubMediaAuth = {
 };
 
 describe('requestFailure', () => {
+  it('distinguishes an explicitly cancelled AI job from an ordinary lease conflict', () => {
+    const body = { error: { code: AI_JOB_CANCELLED, message: 'the job was cancelled' } };
+    expect(requestFailure({ status: 409, body })).toBeInstanceOf(WorkerAiCancelledError);
+    expect(
+      requestFailure({ status: 409, body: { error: { message: 'lease expired' } } }),
+    ).not.toBeInstanceOf(WorkerAiCancelledError);
+  });
   const failure = (message: unknown) =>
     requestFailure({ status: 422, body: { error: { message } } }).message;
 
@@ -281,6 +290,52 @@ describe('WorkerControlPlaneClient', () => {
     expect(new Uint8Array(readFileSync(destination))).toEqual(new Uint8Array([1, 2, 3]));
     expect(seenAuthorization).toBe('Bearer worker-session');
     expect(seenLeaseToken).toBe('lease-1');
+  });
+
+  it('forwards AbortSignal into completeAi, aborts in-flight HTTP under 500ms, and throws WorkerAiCancelledError (6A-05)', async () => {
+    let fetchAbortedAt: number | undefined;
+    let fetchStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      fetchStarted = resolve;
+    });
+    const client = new WorkerControlPlaneClient({
+      apiUrl: 'http://127.0.0.1:4000',
+      identity: { workerId: 'worker-1', createdAt: '2026-10-28T00:00:00.000Z' },
+      sessionStore: {
+        loadWorkerSession: () => 'local-token',
+        clearWorkerSession: () => undefined,
+      },
+      fetch: (_input, init) =>
+        new Promise<Response>((_resolve, reject) => {
+          fetchStarted();
+          init?.signal?.addEventListener(
+            'abort',
+            () => {
+              fetchAbortedAt = performance.now();
+              reject(new DOMException('Aborted', 'AbortError'));
+            },
+            { once: true },
+          );
+        }),
+    });
+
+    const controller = new AbortController();
+    const pending = client.completeAi(
+      'job-1',
+      'lease-1',
+      { messages: [{ role: 'user', content: 'hi' }] },
+      controller.signal,
+    );
+    await started;
+    const cancelledAt = performance.now();
+    controller.abort();
+    await expect(pending).rejects.toBeInstanceOf(WorkerAiCancelledError);
+    expect(fetchAbortedAt).toBeDefined();
+    expect(fetchAbortedAt! - cancelledAt).toBeLessThan(500);
+
+    await expect(
+      client.completeAi('job-1', 'lease-1', { messages: [], signal: controller.signal }),
+    ).rejects.toBeInstanceOf(WorkerAiCancelledError);
   });
 });
 

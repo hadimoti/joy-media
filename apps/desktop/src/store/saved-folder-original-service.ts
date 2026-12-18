@@ -64,7 +64,7 @@ export function createSavedFolderOriginalControl(
       if (projectId === undefined || handle.projectId === projectId)
         void release(handle.projectId, handle.token);
   };
-  const open = async (projectId: string, request: SavedOriginalRequest) => {
+  const open = async (projectId: string, request: SavedOriginalRequest, detailed = false) => {
     if (pending.size >= 16) return { kind: 'busy' } as const;
     const attempt = { projectId, cancelled: false };
     pending.add(attempt);
@@ -72,9 +72,13 @@ export function createSavedFolderOriginalControl(
       const reply = await client.request(projectId, 'media.export.original', request);
       if (!reply.ok || !object(reply.value)) return unavailable;
       if (reply.value.kind === 'unbound')
-        return attempt.cancelled ? unavailable : ({ kind: 'unbound' } as const);
+        return attempt.cancelled
+          ? unavailable
+          : ({ kind: detailed ? 'missing' : 'unbound' } as const);
       const value = reply.value.kind === 'bound' ? reply.value.value : undefined;
       if (!object(value)) return unavailable;
+      if (detailed && (value.kind === 'stale' || value.kind === 'missing'))
+        return attempt.cancelled ? unavailable : { kind: value.kind };
       if (value.kind === 'busy' || value.kind === 'unsupported-size')
         return attempt.cancelled ? unavailable : { kind: value.kind };
       if (

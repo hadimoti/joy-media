@@ -29,6 +29,7 @@
   },
   "dependencies": {
     "@joy-media/project-schema": "workspace:*",
+    "playwright-core": "1.62.1",
     "react": "^19.2.8",
     "react-dom": "^19.2.8"
   }

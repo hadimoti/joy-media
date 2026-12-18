@@ -17,6 +17,7 @@ export interface AudioLaneDecodedClip {
 }
 
 export interface AudioLaneMonitorInput {
+  readonly canPlayAuthoredRemap?: (clip: RootTimelineVideoClip) => boolean;
   readonly projectId: string;
   readonly timeline: SpikeProject;
   readonly visual?: JoyProjectV1;
@@ -738,6 +739,7 @@ export class AudioLaneMonitor {
       this.#soloLeaves,
       input.visual?.assets ?? {},
       input.audio.clips,
+      input.canPlayAuthoredRemap,
     );
   }
 

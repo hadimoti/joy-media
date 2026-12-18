@@ -12,7 +12,9 @@ const profile = (provider: string, baseUrl: string): DesktopProviderProfile => (
   bound: true,
 });
 it('derives OAuth and API-key routes from the configured desktop profile without exposing URL secrets', () => {
-  expect(routeForDesktopProfile(profile('chatgpt', 'https://api.openai.com/v1'))).toMatchObject({
+  const chatgpt = profile('chatgpt', 'https://api.openai.com/v1');
+  expect(routeForDesktopProfile(chatgpt)).toBeUndefined();
+  expect(routeForDesktopProfile({ ...chatgpt, authentication: 'chatgpt-oauth' })).toMatchObject({
     category: 'subscription-oauth',
     routeKind: 'oauth',
   });
@@ -26,7 +28,15 @@ it('derives OAuth and API-key routes from the configured desktop profile without
   expect(
     routeForDesktopProfile({
       ...profile('chatgpt', 'https://api.openai.com/v1'),
+      authentication: 'chatgpt-oauth',
       bound: false,
+    }),
+  ).toBeUndefined();
+  expect(
+    routeForDesktopProfile({
+      ...chatgpt,
+      authentication: 'chatgpt-oauth',
+      state: 'credential-unavailable',
     }),
   ).toBeUndefined();
 });

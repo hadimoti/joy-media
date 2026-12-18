@@ -1,4 +1,9 @@
-import { isAgentSlotConfigured, type AgentSlot, type AgentSlotId } from '@joy-media/provider-sdk';
+import {
+  isAgentSlotConfigured,
+  type AgentReasoningEffort,
+  type AgentSlot,
+  type AgentSlotId,
+} from '@joy-media/provider-sdk';
 import { readAgentSlot, type AgentSlotStore } from '../store/agent-slots.js';
 
 export type SlotRequestResult =
@@ -6,6 +11,7 @@ export type SlotRequestResult =
       readonly ok: true;
       readonly profileId: string;
       readonly modelId: string;
+      readonly reasoningEffort?: AgentReasoningEffort;
       readonly body: unknown;
     }
   | { readonly ok: false; readonly error: string };
@@ -27,6 +33,9 @@ export function resolveSlotRequest(
     ok: true,
     profileId: slot.profileId,
     modelId: slot.model,
+    ...(slot.settings.reasoningEffort === undefined
+      ? {}
+      : { reasoningEffort: slot.settings.reasoningEffort }),
     body: applySlotToBody(body, slot),
   };
 }
@@ -48,6 +57,9 @@ export function applySlotToBody(body: unknown, slot: AgentSlot): unknown {
     const requested =
       typeof body.max_tokens === 'number' ? body.max_tokens : Number.POSITIVE_INFINITY;
     next.max_tokens = Math.min(requested, slot.settings.maxOutputTokens);
+  }
+  if (slot.settings.reasoningEffort !== undefined && body.reasoning_effort === undefined) {
+    next.reasoning_effort = slot.settings.reasoningEffort;
   }
   return next;
 }

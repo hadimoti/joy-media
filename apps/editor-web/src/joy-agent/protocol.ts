@@ -1,4 +1,20 @@
-import type { AgentSlotId } from '@joy-media/provider-sdk';
+import {
+  REGISTRY_PROVIDER_IDS,
+  parseAgentReasoningEffort,
+  type AgentReasoningEffort,
+  type AgentSlotId,
+  type RegistryProviderId,
+} from '@joy-media/provider-sdk';
+import {
+  JOY_AGENT_EXECUTION_MODES,
+  JOY_AGENT_PERMISSION_CLASSES,
+  JOY_AGENT_POLICY_VERSION,
+  type JoyAgentBudgetPolicyInput,
+  type JoyAgentExecutionMode,
+  type JoyAgentPermissionClass,
+  type JoyAgentPermissionPolicy,
+  type JoyAgentPublicUsage,
+} from '@joy-media/joy-agent-engine';
 import type { HostRpcWireMessage } from './host-rpc.js';
 import {
   isJoyAgentHostToolName,
@@ -54,6 +70,10 @@ export type JoyAgentPhase =
 export type JoyAgentErrorCode =
   | 'JOY_AGENT_ABORTED'
   | 'JOY_AGENT_TIMEOUT'
+  | 'JOY_AGENT_IDLE_TIMEOUT'
+  | 'JOY_AGENT_APPROVAL_EXPIRED'
+  | 'JOY_AGENT_PERMISSION_DENIED'
+  | 'JOY_AGENT_BUDGET_EXHAUSTED'
   | 'JOY_AGENT_CORS_OR_NETWORK'
   | 'JOY_AGENT_AUTH_FAILED'
   | 'JOY_AGENT_BILLING_REQUIRED'
@@ -69,6 +89,20 @@ export type JoyAgentErrorCode =
 
 export type JoyAgentProvider =
   'joy-hosted' | 'openrouter' | 'openai-compatible' | 'kilo' | 'custom';
+
+/** Real provider identity preserved independently of transport (6A-08). */
+export type JoyAgentProviderId = RegistryProviderId | 'openai-compatible' | 'custom';
+export type JoyAgentReasoningEffort = AgentReasoningEffort;
+
+const ALL_PROVIDER_IDS: ReadonlySet<string> = new Set<string>([
+  ...REGISTRY_PROVIDER_IDS,
+  'openai-compatible',
+  'custom',
+]);
+
+export function isJoyAgentProviderId(value: unknown): value is JoyAgentProviderId {
+  return typeof value === 'string' && ALL_PROVIDER_IDS.has(value);
+}
 
 /** The providers this build runs. The other IDs stay in JoyAgentProvider for the legacy-profile reader. */
 export type JoyProviderMode = 'openrouter' | 'openai-compatible' | 'custom';
@@ -89,9 +123,15 @@ export function isSupportedProvider(provider: unknown): provider is JoyProviderM
  */
 export interface ByokSessionConfig {
   readonly provider: JoyProviderMode;
+  /** Real registry or custom/local provider ID preserved independently of transport (6A-08). */
+  readonly providerId?: JoyAgentProviderId | undefined;
+  /** Human-readable saved profile name, never a secret or path. */
+  readonly profileName?: string | undefined;
   readonly baseUrl: string;
   readonly modelId: string;
   readonly profileId: string;
+  /** Real reasoning effort forwarded to provider adapters on real agent turns (6A-08). */
+  readonly reasoningEffort?: JoyAgentReasoningEffort | undefined;
   /** The agent slot the session runs in, when it runs in one. It stays on the main thread; the Worker never sees it. */
   readonly slot?: AgentSlotId | undefined;
 }
@@ -103,11 +143,17 @@ export type ProviderCallResult =
 
 export interface ByokSessionStatus {
   readonly provider: JoyAgentProvider;
+  /** Real registry or custom/local provider ID preserved independently of transport (6A-08). */
+  readonly providerId?: JoyAgentProviderId | undefined;
+  readonly profileName?: string | undefined;
   readonly modelId: string;
+  readonly reasoningEffort?: JoyAgentReasoningEffort | undefined;
   readonly capability: 'untested' | 'tool-loop' | 'plan-only' | 'incompatible';
   readonly message?: string;
   /** Why the connection stopped, when the provider named it: its usage limit was reached. */
   readonly reason?: 'rate-limited';
+  /** Set only on the main-thread client after the desktop brokers this exact profile. */
+  readonly desktopAuthentication?: { readonly kind: 'chatgpt-oauth'; readonly profileId: string };
 }
 
 /**
@@ -155,6 +201,7 @@ export interface JoyAgentRunRequest {
   readonly context?: unknown;
   /** A user execution policy, never a claim about provider capability. */
   readonly mode?: 'tool-loop' | 'plan-only';
+  readonly streamVersion?: 1;
   /**
    * Exact, host-approved structured-tool subset for this one run. The client
    * derives this from the main-thread host rather than trusting UI text or a
@@ -162,6 +209,10 @@ export interface JoyAgentRunRequest {
    * host method that the mounted RPC host did not expose.
    */
   readonly allowedToolNames?: readonly JoyAgentHostToolName[];
+  /** Explicit 5-class permission policy enforced by the Worker tool loop. */
+  readonly permissionPolicy?: JoyAgentPermissionPolicy;
+  /** Optional bounded budget overrides clamped to `CEILING_JOY_AGENT_POLICY` in the Worker. */
+  readonly budgetPolicy?: JoyAgentBudgetPolicyInput;
 }
 
 export interface JoyAgentPreparedProposal {
@@ -189,6 +240,8 @@ export interface JoyAgentSafeEvent {
   /** Read-only structured output for non-mutating tasks (for example Brief). */
   readonly result?: unknown;
   readonly proposal?: JoyAgentPreparedProposal;
+  /** Honest token usage summary reported without fabricating zero counters when unknown. */
+  readonly usage?: JoyAgentPublicUsage;
 }
 
 export type MainToWorkerMessage =
@@ -242,6 +295,8 @@ export type WorkerToMainMessage =
       readonly baseUrl: string;
       readonly modelId: string;
       readonly body: Readonly<Record<string, unknown>>;
+      /** Present for a real turn. Probes and private observation stay on their existing buffered path. */
+      readonly run?: { readonly runId: string; readonly epoch: number };
     }
   | {
       readonly protocolVersion: typeof JOY_AGENT_PROTOCOL_VERSION;
@@ -312,6 +367,10 @@ const MEDIA_CAPABILITY_STATES: ReadonlySet<string> = new Set(['supported', 'unav
 const ERROR_CODES: ReadonlySet<string> = new Set([
   'JOY_AGENT_ABORTED',
   'JOY_AGENT_TIMEOUT',
+  'JOY_AGENT_IDLE_TIMEOUT',
+  'JOY_AGENT_APPROVAL_EXPIRED',
+  'JOY_AGENT_PERMISSION_DENIED',
+  'JOY_AGENT_BUDGET_EXHAUSTED',
   'JOY_AGENT_CORS_OR_NETWORK',
   'JOY_AGENT_AUTH_FAILED',
   'JOY_AGENT_BILLING_REQUIRED',
@@ -360,12 +419,25 @@ function exactKeys(value: Record<string, unknown>, keys: readonly string[]): boo
   );
 }
 
+function isSafeProfileName(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value.length > 0 &&
+    value.length <= 128 &&
+    !UNSAFE_CONTEXT_VALUE.test(value)
+  );
+}
+
 function isSafeStatus(value: unknown): value is ByokSessionStatus {
   if (!isRecord(value)) return false;
   return (
     (value.provider === 'openrouter' || value.provider === 'openai-compatible') &&
+    (value.providerId === undefined || isJoyAgentProviderId(value.providerId)) &&
+    (value.profileName === undefined || isSafeProfileName(value.profileName)) &&
     typeof value.modelId === 'string' &&
     value.modelId.length <= 256 &&
+    (value.reasoningEffort === undefined ||
+      parseAgentReasoningEffort(value.reasoningEffort) !== undefined) &&
     typeof value.capability === 'string' &&
     CAPABILITIES.has(value.capability) &&
     (value.message === undefined ||
@@ -375,6 +447,9 @@ function isSafeStatus(value: unknown): value is ByokSessionStatus {
       'provider',
       'modelId',
       'capability',
+      ...(value.providerId === undefined ? [] : ['providerId']),
+      ...(value.profileName === undefined ? [] : ['profileName']),
+      ...(value.reasoningEffort === undefined ? [] : ['reasoningEffort']),
       ...(value.message === undefined ? [] : ['message']),
       ...(value.reason === undefined ? [] : ['reason']),
     ])
@@ -416,13 +491,25 @@ function isSafeConfig(value: unknown): value is ByokSessionConfig {
   return (
     isRecord(value) &&
     (value.provider === 'openrouter' || value.provider === 'openai-compatible') &&
+    (value.providerId === undefined || isJoyAgentProviderId(value.providerId)) &&
+    (value.profileName === undefined || isSafeProfileName(value.profileName)) &&
+    (value.reasoningEffort === undefined ||
+      parseAgentReasoningEffort(value.reasoningEffort) !== undefined) &&
     typeof value.baseUrl === 'string' &&
     value.baseUrl.length > 0 &&
     value.baseUrl.length <= 2_048 &&
     isSafePublicModelId(value.modelId) &&
     typeof value.profileId === 'string' &&
     OPAQUE_ID.test(value.profileId) &&
-    exactKeys(value, ['provider', 'baseUrl', 'modelId', 'profileId'])
+    exactKeys(value, [
+      'provider',
+      'baseUrl',
+      'modelId',
+      'profileId',
+      ...(value.providerId === undefined ? [] : ['providerId']),
+      ...(value.profileName === undefined ? [] : ['profileName']),
+      ...(value.reasoningEffort === undefined ? [] : ['reasoningEffort']),
+    ])
   );
 }
 
@@ -547,6 +634,94 @@ function isSafeAllowedToolNames(value: unknown): value is readonly JoyAgentHostT
   return seen.has('read_project_context');
 }
 
+function isSafePermissionPolicy(value: unknown): value is JoyAgentPermissionPolicy {
+  if (
+    !isRecord(value) ||
+    !exactKeys(value, [
+      'version',
+      'executionMode',
+      'allowedClasses',
+      'approvalRequiredClasses',
+      'privacyMode',
+    ]) ||
+    value.version !== JOY_AGENT_POLICY_VERSION ||
+    !JOY_AGENT_EXECUTION_MODES.includes(value.executionMode as JoyAgentExecutionMode) ||
+    (value.privacyMode !== 'ask-before-remote' && value.privacyMode !== 'local-only') ||
+    !Array.isArray(value.allowedClasses) ||
+    !Array.isArray(value.approvalRequiredClasses) ||
+    value.allowedClasses.length > JOY_AGENT_PERMISSION_CLASSES.length ||
+    value.approvalRequiredClasses.length > JOY_AGENT_PERMISSION_CLASSES.length
+  ) {
+    return false;
+  }
+  return (
+    value.allowedClasses.every((item) =>
+      JOY_AGENT_PERMISSION_CLASSES.includes(item as JoyAgentPermissionClass),
+    ) &&
+    value.approvalRequiredClasses.every((item) =>
+      JOY_AGENT_PERMISSION_CLASSES.includes(item as JoyAgentPermissionClass),
+    )
+  );
+}
+
+const BUDGET_POLICY_KEYS: ReadonlySet<string> = new Set([
+  'maxExchanges',
+  'maxToolCalls',
+  'maxConcurrentReads',
+  'maxOutputTokensPerResponse',
+  'activeTimeMs',
+  'idleTimeoutMs',
+  'approvalTimeoutMs',
+  'maxOperations',
+  'probeTimeMs',
+  'contextBytes',
+  'toolPayloadBytes',
+  'providerResponseBytes',
+  'maxRetries',
+  'maxCompactions',
+  'maxSubtasks',
+  'maxTotalTokens',
+  'maxCumulativeBytes',
+  'maxCostMicrodollars',
+]);
+
+function isSafeBudgetPolicyInput(value: unknown): value is JoyAgentBudgetPolicyInput {
+  if (!isRecord(value)) return false;
+  for (const [key, entry] of Object.entries(value)) {
+    if (!BUDGET_POLICY_KEYS.has(key)) return false;
+    if (
+      entry !== undefined &&
+      (typeof entry !== 'number' || !Number.isSafeInteger(entry) || entry < 0)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function isSafePublicUsage(value: unknown): value is JoyAgentPublicUsage {
+  if (!isRecord(value)) return false;
+  if (value.accuracy === 'unknown') {
+    return exactKeys(value, ['accuracy']);
+  }
+  if (value.accuracy !== 'measured' && value.accuracy !== 'estimated') return false;
+  return (
+    exactKeys(value, ['accuracy', 'inputTokens', 'outputTokens', 'totalTokens']) &&
+    typeof value.inputTokens === 'number' &&
+    Number.isSafeInteger(value.inputTokens) &&
+    value.inputTokens >= 0 &&
+    value.inputTokens <= 4_000_000 &&
+    typeof value.outputTokens === 'number' &&
+    Number.isSafeInteger(value.outputTokens) &&
+    value.outputTokens >= 0 &&
+    value.outputTokens <= 4_000_000 &&
+    typeof value.totalTokens === 'number' &&
+    Number.isSafeInteger(value.totalTokens) &&
+    value.totalTokens >= 0 &&
+    value.totalTokens <= 8_000_000
+  );
+}
+
 function isSafeTarget(value: unknown): boolean {
   return (
     isRecord(value) &&
@@ -639,12 +814,17 @@ export function isMainToWorkerMessage(value: unknown): value is MainToWorkerMess
       (request.mode === undefined ||
         request.mode === 'tool-loop' ||
         request.mode === 'plan-only') &&
+      (request.streamVersion === undefined ||
+        (request.streamVersion === 1 && request.mode === 'tool-loop')) &&
       (request.context === undefined || isSafeRunContext(request.context)) &&
       (request.mode !== 'tool-loop' || request.context === undefined) &&
       (request.allowedToolNames === undefined ||
         (request.mode === 'tool-loop' &&
           request.taskKind !== 'creative-brief' &&
           isSafeAllowedToolNames(request.allowedToolNames))) &&
+      (request.permissionPolicy === undefined ||
+        isSafePermissionPolicy(request.permissionPolicy)) &&
+      (request.budgetPolicy === undefined || isSafeBudgetPolicyInput(request.budgetPolicy)) &&
       Object.keys(request).every((key) =>
         [
           'runId',
@@ -655,6 +835,9 @@ export function isMainToWorkerMessage(value: unknown): value is MainToWorkerMess
           'context',
           'mode',
           'allowedToolNames',
+          'streamVersion',
+          'permissionPolicy',
+          'budgetPolicy',
         ].includes(key),
       )
     );
@@ -693,6 +876,7 @@ export function isWorkerToMainMessage(value: unknown): value is WorkerToMainMess
         'baseUrl',
         'modelId',
         'body',
+        ...(value.run === undefined ? [] : ['run']),
       ]) &&
       typeof value.requestId === 'string' &&
       OPAQUE_ID.test(value.requestId) &&
@@ -702,6 +886,14 @@ export function isWorkerToMainMessage(value: unknown): value is WorkerToMainMess
       value.baseUrl.length > 0 &&
       value.baseUrl.length <= 2_048 &&
       isSafePublicModelId(value.modelId) &&
+      (value.run === undefined ||
+        (isRecord(value.run) &&
+          exactKeys(value.run, ['runId', 'epoch']) &&
+          typeof value.run.runId === 'string' &&
+          OPAQUE_ID.test(value.run.runId) &&
+          typeof value.run.epoch === 'number' &&
+          Number.isSafeInteger(value.run.epoch) &&
+          value.run.epoch > 0)) &&
       isRecord(value.body) &&
       isBoundedBody(value.body)
     );
@@ -742,6 +934,7 @@ export function isWorkerToMainMessage(value: unknown): value is WorkerToMainMess
       ) ||
       !(event.target === undefined || isSafeTarget(event.target)) ||
       !(event.progress === undefined || isSafeProgress(event.progress)) ||
+      !(event.usage === undefined || isSafePublicUsage(event.usage)) ||
       !Object.keys(event).every((key) =>
         [
           'protocolVersion',
@@ -757,6 +950,7 @@ export function isWorkerToMainMessage(value: unknown): value is WorkerToMainMess
           'result',
           'proposal',
           'errorCode',
+          'usage',
         ].includes(key),
       )
     )

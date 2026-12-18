@@ -12,7 +12,7 @@ import {
 } from 'react';
 import { TimelineContextMenu, type TimelineContextMenuState } from './TimelineContextMenu.js';
 import { buildReadOnlyTextMenuItems, buildTextFieldMenuItems } from './text-field-menu.js';
-import type { SpikeProject } from '@joy-media/project-schema';
+import { sourceTimeAtVideoClipTime, type SpikeProject } from '@joy-media/project-schema';
 import type { JoyCodeAttachmentOwner } from './joy-code-attachment-chips.js';
 import type {
   AgentEditPlan,
@@ -29,6 +29,7 @@ import {
   createToolRegistry,
   dryRunPlan,
   buildEditorContext,
+  formatPointedContextPromptSection,
   runPlanAtomically,
   RevisionConflictError,
   validateCreativeBrief,
@@ -50,18 +51,28 @@ import type { TimelineQcTextBox } from './media-observation/qc-sampler.js';
 import type { ProjectWriterStorage } from './project-writer.js';
 import {
   activateJoyCodeProjectSession,
+  appendJoyCodeSessionPublicEvents,
   archiveJoyCodeProjectSession,
   createJoyCodeProjectSession,
   createJoyCodeSessionProject,
   deleteJoyCodeProjectSession,
+  displayJoyCodeSessionMessages,
   loadJoyCodeLocalSessionProject,
   joyCodeLocalSessionIndexKey,
   renameJoyCodeProjectSession,
   restoreJoyCodeProjectSession,
   saveJoyCodeLocalSessionProject,
   updateJoyCodeSessionConversation,
+  getJoyCodePublicHistoryEvictedCount,
   updateJoyCodeSessionDraft,
 } from './joy-code-session-project.js';
+import {
+  createJoyCodePublicRun,
+  formatJoyCodePublicUsage,
+  readLatestJoyCodePublicUsage,
+} from './joy-code-public-run.js';
+import { DEFAULT_JOY_AGENT_POLICY, type JoyAgentPublicUsage } from '@joy-media/joy-agent-engine';
+import { readJoyCodePublicHistory } from '@joy-media/joy-agent-engine/parts';
 import type { JoyCodeProjectSessionContract } from './joy-code-session-contract.js';
 import { projectJoyCodeSessionSupportReport } from './joy-code-diagnostics.js';
 import { joyCodeRunConversationId } from './joy-code-run-scope.js';
@@ -70,6 +81,7 @@ import { isJoyCodeProjectSessionContract } from '@joy-media/project-persistence'
 import type { JoyCodeProjectSessionNativeHost } from './joy-code-session-native-adapter.js';
 import { mapContractProjectId } from './joy-code-session-native-adapter.js';
 import { useModalKeys } from './AppDialogs.js';
+import { providerLabel } from './provider-labels.js';
 
 function NativeSessionRecoveryDialog({
   onConfirm,
@@ -136,8 +148,6 @@ import {
 } from './editor-pointer-dnd.js';
 import { PanelShell } from './PanelShell.js';
 import './AgentPanel.css';
-import joyCodeStateUrl from './brand-assets/joycode-state.gif';
-import joyCodeStateStillUrl from './brand-assets/joycode-state-static.png';
 import { lookEntityOptions } from './look-entities.js';
 import {
   CONNECTIONS_HUB_STORAGE_KEY,
@@ -152,6 +162,7 @@ import {
   AgentRunRevocationGuard,
   approvalPolicyForAgentPolicy,
   revokeActiveAgentRunPolicy,
+  toJoyAgentPermissionPolicy,
 } from './agent-policy-settings.js';
 import type {
   RunUsageSummary,
@@ -181,7 +192,6 @@ import {
   TrashIcon,
   ListIcon,
   PlayIcon,
-  PlusIcon,
   SaveIcon,
   SettingsGearIcon,
 } from './icons.js';
@@ -195,7 +205,11 @@ import {
   AgentObservationConsent,
   type AgentObservationConsentScope,
 } from './AgentObservationConsent.js';
-import type { JoyAgentEngineClient, JoyAgentRunIterator } from './joy-agent/engine-client.js';
+import type {
+  JoyAgentCancelAcknowledgement,
+  JoyAgentEngineClient,
+  JoyAgentRunIterator,
+} from './joy-agent/engine-client.js';
 import {
   createJoyAgentContextSnapshot,
   type JoyAgentContextSnapshotInput,
@@ -286,7 +300,7 @@ import {
   type JoyCodeMessageKey,
 } from './joy-code-messages.js';
 import { JoyCodeFailureCard } from './joy-code-failure-card.js';
-import { JoyCodeInlineText } from './joy-code-inline-marks.js';
+import { JoyCodeMarkdown } from './joy-code-inline-marks.js';
 import { JoyCodeMediaParts, type JoyCodeMediaPartsProps } from './joy-code-media-parts.js';
 import { readQcReportView, type QcReportView } from './joy-code-qc-report.js';
 import { JoyCodeQcReportCard } from './joy-code-qc-report-card.js';
@@ -387,6 +401,72 @@ import {
   type JoyAgentPresenceBridge,
 } from './joy-agent/presence-dispatch-bridge.js';
 import type { JoyCodeJobState, JoyCodeMessagePart } from './joy-code-history.js';
+import {
+  compactClosedContextChains,
+  evaluateReceiptUndoEligibility,
+  type JoyAgentPolicyErrorCode,
+  type JoyContextMessage,
+  type JoyPreservedReceiptReference,
+  type LiveHistoryHeadSnapshot,
+  type ReceiptUndoBinding,
+} from '@joy-media/joy-agent-engine';
+
+const POLICY_METER_ERROR_CODES = new Set<JoyAgentPolicyErrorCode>([
+  'JOY_AGENT_BUDGET_EXHAUSTED',
+  'TOOL_CALL_LIMIT_EXCEEDED',
+  'JOY_AGENT_IDLE_TIMEOUT',
+  'JOY_AGENT_APPROVAL_EXPIRED',
+  'JOY_AGENT_PERMISSION_DENIED',
+]);
+
+function isJoyPolicyErrorCode(code: string | undefined): code is JoyAgentPolicyErrorCode {
+  return code !== undefined && POLICY_METER_ERROR_CODES.has(code as JoyAgentPolicyErrorCode);
+}
+import { isAcceptedProjectMediaKind } from './joy-agent/attachment-intake.js';
+import {
+  InlinePublicAssistantTurn,
+  shouldAutoScrollConversation,
+  type PublicTaskStepItem,
+  type PublicToolPartItem,
+} from './joy-agent/public-parts-view.js';
+import type {
+  PersistedJoySessionRecord,
+  SanitizedSessionDiagnostics,
+} from './joy-agent/session-history-store.js';
+import {
+  JoyComposerDraftStore,
+  composerDraftScopeKey,
+} from './joy-agent/ui/composer-draft-store.js';
+import { JoyAttachmentChips } from './joy-agent/ui/JoyAttachmentChips.js';
+import { PointedContextPills } from './joy-agent/ui/PointedContextPills.js';
+import { pointedContextStore, usePointedContext } from './joy-agent/pointed-context-store.js';
+import { acpSelectionStore, useAcpSelection } from './joy-agent/acp-selection-store.js';
+import { JoyCodeHeader } from './joy-agent/ui/JoyCodeHeader.js';
+import { JoyCodeHistoryPopover } from './joy-agent/ui/JoyCodeHistoryPopover.js';
+import { JoyComposer } from './joy-agent/ui/JoyComposer.js';
+import { JoyContextualPauseIsland } from './joy-agent/ui/JoyContextualPauseIsland.js';
+import {
+  JoyModelQuickPicker,
+  type QuickPickerModelOption,
+  type QuickPickerSelectionCommit,
+} from './joy-agent/ui/JoyModelQuickPicker.js';
+import {
+  createLivePauseSessionBridge,
+  getLivePauseBridgeForStore,
+} from './joy-agent/live-pause-session-bridge.js';
+import type { AgentPresenceContextualPauseBinding } from './AgentPresenceOverlay.js';
+import { JoyReceiptCard } from './joy-agent/ui/JoyReceiptCard.js';
+import {
+  JoySlashMenu,
+  consumeSlashQueryFromDraft,
+  matchActiveSlashQuery,
+  type JoySlashCommandSpec,
+} from './joy-agent/ui/JoySlashMenu.js';
+import { JoyUsageMeter } from './joy-agent/ui/JoyUsageMeter.js';
+import {
+  resolveVerifiedAttachmentDelivery,
+  type TurnAttachmentDeliverySummary,
+} from './joy-agent/attachment-delivery.js';
 
 /** Every edit this panel commits is attributed to the built-in JOY engine. */
 const AGENT_ACTOR: AgentActor = { type: 'agent', id: 'joy-agent' };
@@ -416,6 +496,7 @@ type ComposerCapability = 'edit' | 'creative-brief' | 'recipes' | 'looks';
 
 const LEGACY_JOY_AGENT_TOOL_NAMES = Object.freeze([
   'read_project_context',
+  'update_plan_steps',
   'validate_proposal',
 ] as const satisfies readonly JoyAgentHostToolName[]);
 
@@ -879,6 +960,7 @@ function resolveActiveUsageRouteInfo(input: {
       })
     | undefined;
   const snapshot = readConnectionsHubSnapshotSafe(input.storage);
+  const oauthProfile = input.status?.desktopAuthentication;
   const rawBaseUrl =
     input.activeConnectionRoute?.baseUrl ??
     (typeof statusRecord?.baseUrl === 'string' && statusRecord.baseUrl.trim().length > 0
@@ -916,6 +998,7 @@ function resolveActiveUsageRouteInfo(input: {
 
   const connectionId =
     input.activeConnectionRoute?.connectionId ??
+    oauthProfile?.profileId ??
     (typeof statusRecord?.connectionId === 'string' && statusRecord.connectionId.length > 0
       ? statusRecord.connectionId
       : undefined) ??
@@ -937,12 +1020,31 @@ function resolveActiveUsageRouteInfo(input: {
       (oauthProvider) => findRegistryRegion(oauthProvider, rawBaseUrl)?.route === 'oauth',
     );
   // Explicit API-key metadata is authoritative, even for providers that also offer OAuth.
-  if (rawCategory === 'api-key' || rawRouteKind === 'api-key') {
+  if (
+    rawCategory === 'api-key' ||
+    rawRouteKind === 'api-key' ||
+    statusRecord?.category === 'api-key' ||
+    statusRecord?.routeKind === 'api-key'
+  ) {
     return {
       connectionId,
       host,
       isLocalEndpoint: rawBaseUrl !== undefined && isLoopbackOrLocalHost(host),
       routeKind: 'paid',
+    };
+  }
+  if (oauthProfile?.kind === 'chatgpt-oauth') {
+    const route = input.activeConnectionRoute;
+    const agrees =
+      route === undefined ||
+      (route.connectionId === oauthProfile.profileId &&
+        route.category === 'subscription-oauth' &&
+        route.routeKind === 'oauth');
+    return {
+      connectionId,
+      host: rawBaseUrl === undefined ? 'api.openai.com' : host,
+      isLocalEndpoint: false,
+      routeKind: agrees ? 'subscription' : 'unknown',
     };
   }
   const isSubscriptionRoute =
@@ -1016,6 +1118,8 @@ export function AgentPanel({
   generationAdapter,
   createStockAdapter,
   onSeek,
+  composerDraftStore,
+  contextualPause,
 }: {
   readonly project: SpikeProject;
   readonly selectedClipIds: readonly string[];
@@ -1091,6 +1195,10 @@ export function AgentPanel({
   ) => JoyAgentStockToolAdapter;
   /** Moves the editor playhead (microseconds). A QC report card's timecodes call it. */
   readonly onSeek?: (timeUs: number) => void;
+  /** Optional shared composer draft/caret/bidi store across dock & floating hosts (`6C-02`). */
+  readonly composerDraftStore?: JoyComposerDraftStore;
+  /** Optional authoritative host contextual-pause binding for stationary live-turn Pause (`CI-3-01`). */
+  readonly contextualPause?: AgentPresenceContextualPauseBinding;
 }) {
   const createQcCompositionPorts = () => {
     const captures = new Set<IsolatedCompositionCapture>();
@@ -1187,6 +1295,8 @@ export function AgentPanel({
   const [pending, setPending] = useState<PendingPlan | undefined>(undefined);
   const [lastRun, setLastRun] = useState<LastRun | undefined>(undefined);
   const [committedEdits, setCommittedEdits] = useState<readonly JoyCodeCommittedEditSummary[]>([]);
+  const committedReceiptBindingsRef = useRef<Map<string, ReceiptUndoBinding>>(new Map());
+  const receiptUndoInFlightRef = useRef<Set<string>>(new Set());
   const [attachImportProgress, setAttachImportProgress] = useState<
     DroppedImportProgressState | undefined
   >(undefined);
@@ -1212,10 +1322,28 @@ export function AgentPanel({
     }
   }, []);
   const [thinkingThreadId, setThinkingThreadId] = useState<string | undefined>(undefined);
+  const [replyPreview, setReplyPreview] = useState<
+    | {
+        readonly runId: string;
+        readonly threadId: string;
+        readonly scope: GenerationPollScope;
+        readonly text: string;
+      }
+    | undefined
+  >(undefined);
   const [agentPhase, setAgentPhase] = useState<JoyAgentPhase | undefined>(undefined);
   const [agentRunId, setAgentRunId] = useState<string | undefined>(undefined);
   const [composerCapability, setComposerCapability] = useState<ComposerCapability>('edit');
+  const [historyPopoverOpen, setHistoryPopoverOpen] = useState(false);
+  const [studioToolsOpen, setStudioToolsOpen] = useState(false);
   const [looksActivityOpen, setLooksActivityOpen] = useState(false);
+  const [livePublicPartsExpanded, setLivePublicPartsExpanded] = useState<
+    Readonly<Record<string, boolean>>
+  >({});
+  const [liveToolParts, setLiveToolParts] = useState<readonly PublicToolPartItem[]>([]);
+  const [livePlanSteps, setLivePlanSteps] = useState<readonly PublicTaskStepItem[]>([]);
+  const [liveElapsedSeconds, setLiveElapsedSeconds] = useState(0);
+  const isNearBottomRef = useRef(true);
   const updateGenerationPartEvent = useEffectEvent(updateGenerationPart);
   useEffect(() => {
     if (composerCapability !== 'looks') setLooksActivityOpen(false);
@@ -1268,6 +1396,8 @@ export function AgentPanel({
     attachmentProjectRef.current = attachmentProjectId ?? project.id;
     sessionScopeEpochRef.current += 1;
     cancelAttachmentIntake(false);
+    committedReceiptBindingsRef.current.clear();
+    receiptUndoInFlightRef.current.clear();
     setCommittedEdits([]);
   }, [attachmentProjectId, cancelAttachmentIntake, project.id]);
   useLayoutEffect(
@@ -1303,12 +1433,13 @@ export function AgentPanel({
         return;
       }
       const serialized = JSON.stringify(record);
-      if (serialized === nativeLastCommittedRef.current) return;
       const operation = nativeCommitQueueRef.current
         .catch(() => undefined)
         .then(async () => {
+          if (nativeWritesBlockedRef.current) throw new Error('native session writes are blocked');
           if (nativeSessionHostRef.current !== host)
             throw new Error('native session scope changed');
+          if (serialized === nativeLastCommittedRef.current) return;
           const expectedIndexRevision = nativeIndexRevisionRef.current;
           if (expectedIndexRevision === undefined)
             throw new Error('native session index is not loaded');
@@ -1320,11 +1451,19 @@ export function AgentPanel({
             record,
           });
           if (
+            isRecord(response) &&
+            response.status === 'unavailable' &&
+            response.code === 'RECEIPT_LIMIT_REACHED'
+          )
+            throw new Error('JOY_CODE_SESSION_RECEIPT_LIMIT_REACHED');
+          if (
             !isRecord(response) ||
             (response.status !== 'committed' && response.status !== 'replayed') ||
             response.indexRevision !== nextIndexRevision
           )
             throw new Error('native session compare-and-swap did not commit');
+          if (nativeSessionHostRef.current !== host)
+            throw new Error('native session scope changed');
           nativeIndexRevisionRef.current = nextIndexRevision;
           nativeLastCommittedRef.current = serialized;
           setSessionPersistenceNotice(undefined);
@@ -1333,10 +1472,14 @@ export function AgentPanel({
       try {
         await operation;
       } catch (error) {
-        nativeWritesBlockedRef.current = true;
-        setSessionPersistenceNotice(
-          'Native session save conflicted or failed. Your local session copy is preserved; reload before retrying.',
-        );
+        if (nativeSessionHostRef.current === host) {
+          nativeWritesBlockedRef.current = true;
+          setSessionPersistenceNotice(
+            error instanceof Error && error.message === 'JOY_CODE_SESSION_RECEIPT_LIMIT_REACHED'
+              ? 'Native session save reached the 256-receipt project limit. Prior receipts and your local session copy are preserved; further native writes are blocked.'
+              : 'Native session save conflicted or failed. Your local session copy is preserved; reload before retrying.',
+          );
+        }
         throw error;
       }
     },
@@ -1376,7 +1519,18 @@ export function AgentPanel({
     sessionContract.projectId,
     sessionTransition,
   ]);
-  const [draft, setDraft] = useState(() => activeSession?.draft ?? '');
+  const activeComposerDraftStore = useMemo(
+    () => composerDraftStore ?? new JoyComposerDraftStore(),
+    [composerDraftStore],
+  );
+  const activeDraftScopeKey = composerDraftScopeKey(
+    sessionContract.projectId,
+    sessionContract.activeSessionId,
+  );
+  const [draft, setDraft] = useState(() => {
+    const sharedText = activeComposerDraftStore.getDraft(activeDraftScopeKey).text;
+    return sharedText.length > 0 ? sharedText : (activeSession?.draft ?? '');
+  });
   const draftRef = useRef(draft);
   draftRef.current = draft;
   const draftEditEpochRef = useRef(0);
@@ -1384,22 +1538,35 @@ export function AgentPanel({
     () => activeSession?.conversation ?? initialJoyCodeConversation(storage, project.id),
   );
   const persistLocalSessionContract = useCallback(
-    (record: JoyCodeProjectSessionContract) => {
-      const serialized = JSON.stringify(record);
-      saveJoyCodeLocalSessionProject(storage, project.id, record, localSessionIndexRawRef.current);
-      localSessionIndexRawRef.current = serialized;
+    (record: JoyCodeProjectSessionContract, nativeMirror = false) => {
+      localSessionIndexRawRef.current = saveJoyCodeLocalSessionProject(
+        storage,
+        project.id,
+        record,
+        localSessionIndexRawRef.current,
+        nativeMirror,
+      );
     },
     [project.id, storage],
   );
-  const mirrorConfirmedSession = (record: JoyCodeProjectSessionContract) => {
-    try {
-      persistLocalSessionContract(record);
-    } catch (error) {
+  const persistSessionAutosaveLocally = useCallback(
+    (record: JoyCodeProjectSessionContract) => {
       if (
-        nativeSessionHostRef.current === undefined ||
-        nativeLastCommittedRef.current !== JSON.stringify(record)
+        nativeSessionHostRef.current === undefined &&
+        (nativeProjectSessionHostFactory === undefined || nativeSessionReadCompleteRef.current)
       )
-        throw error;
+        persistLocalSessionContract(record);
+    },
+    [nativeProjectSessionHostFactory, persistLocalSessionContract],
+  );
+  const mirrorConfirmedSession = (record: JoyCodeProjectSessionContract) => {
+    const confirmed =
+      nativeSessionHostRef.current !== undefined &&
+      nativeLastCommittedRef.current === JSON.stringify(record);
+    try {
+      persistLocalSessionContract(record, confirmed);
+    } catch (error) {
+      if (!confirmed) throw error;
       setSessionPersistenceNotice(
         'The native session was saved. The local session copy could not be updated and is preserved.',
       );
@@ -1412,7 +1579,7 @@ export function AgentPanel({
     const next = updateJoyCodeSessionDraft(current, draft);
     sessionContractRef.current = next;
     setSessionContract(next);
-    persistLocalSessionContract(next);
+    persistSessionAutosaveLocally(next);
     return next;
   };
   const conversationRef = useRef(conversation);
@@ -1495,12 +1662,20 @@ export function AgentPanel({
           localSessionIndexRawRef.current !== null &&
           JSON.stringify(sessionContractRef.current) !== JSON.stringify(browserRecord)
         ) {
-          nativeSessionHostRef.current = undefined;
-          nativeSessionReadCompleteRef.current = true;
-          setSessionPersistenceNotice(
-            'The native and local session copies differ. Both are preserved; reload or compare before continuing.',
-          );
-          return;
+          const local = loadJoyCodeLocalSessionProject(storage, project.id);
+          const acknowledgedMirror =
+            response.indexRevision !== null &&
+            local.status === 'ready' &&
+            local.nativeMirror === true &&
+            readLocalSessionIndexRaw(storage, project.id) === localSessionIndexRawRef.current;
+          if (!acknowledgedMirror) {
+            nativeSessionHostRef.current = undefined;
+            nativeSessionReadCompleteRef.current = true;
+            setSessionPersistenceNotice(
+              'The native and local session copies differ. Both are preserved; reload or compare before continuing.',
+            );
+            return;
+          }
         }
         if (
           JSON.stringify(sessionContractRef.current) !== original ||
@@ -1554,9 +1729,34 @@ export function AgentPanel({
     )
       return;
     const record = sessionContract;
-    if (JSON.stringify(record) === nativeLastCommittedRef.current) return;
-    void commitNativeSessionContract(record).catch(() => undefined);
-  }, [commitNativeSessionContract, nativeReadyVersion, sessionContract, sessionTransition]);
+    const host = nativeSessionHostRef.current;
+    const serialized = JSON.stringify(record);
+    void commitNativeSessionContract(record)
+      .then(() => {
+        if (
+          nativeSessionHostRef.current === host &&
+          nativeLastCommittedRef.current === serialized &&
+          !sessionTransitionRef.current &&
+          record === sessionContractRef.current &&
+          serialized !== localSessionIndexRawRef.current
+        ) {
+          try {
+            persistLocalSessionContract(record, true);
+          } catch {
+            setSessionPersistenceNotice(
+              'The native session was saved. The local session copy could not be updated and is preserved.',
+            );
+          }
+        }
+      })
+      .catch(() => undefined);
+  }, [
+    commitNativeSessionContract,
+    nativeReadyVersion,
+    persistLocalSessionContract,
+    sessionContract,
+    sessionTransition,
+  ]);
 
   useEffect(() => {
     onJoyCodeSessionIdentityChange?.(sessionContract.activeSessionId);
@@ -1569,7 +1769,7 @@ export function AgentPanel({
       const contract = updateJoyCodeSessionConversation(sessionContractRef.current, next);
       sessionContractRef.current = contract;
       setSessionContract(contract);
-      persistLocalSessionContract(contract);
+      persistSessionAutosaveLocally(contract);
       if (nativeProjectSessionHostFactory === undefined)
         saveJoyCodeConversation(storage, project.id, next);
     } catch {
@@ -1578,6 +1778,8 @@ export function AgentPanel({
       );
     }
   };
+  const setConversationRef = useRef(setConversation);
+  setConversationRef.current = setConversation;
   const generationAdapterRef = useRef(generationAdapter);
   generationAdapterRef.current = generationAdapter;
   const generationProjectRef = useRef(project.id);
@@ -1645,6 +1847,17 @@ export function AgentPanel({
     [joyAgentRunController, project.id, sessionContract.activeSessionId],
   );
   const conversationProjectIdRef = useRef(project.id);
+  const draftScopeSynced =
+    sessionContract.projectId === project.id &&
+    conversationProjectIdRef.current === project.id &&
+    !sessionTransition;
+  useEffect(() => {
+    if (!draftScopeSynced) return;
+    const existing = activeComposerDraftStore.getDraft(activeDraftScopeKey);
+    if (existing.text !== draft) {
+      activeComposerDraftStore.setText(activeDraftScopeKey, draft);
+    }
+  }, [activeComposerDraftStore, activeDraftScopeKey, draft, draftScopeSynced]);
   const [creativeBriefContext, setCreativeBriefContext] = useState<CreativeBriefV1 | undefined>(
     undefined,
   );
@@ -1681,6 +1894,9 @@ export function AgentPanel({
   /** The request each failure card's "Try again" re-runs, saved when the failure happens. */
   const [retryTargets] = useState(createJoyCodeRetryTargets);
   const activeComposerHostLeaseRef = useRef<JoyAgentComposerHostLease | undefined>(undefined);
+  const nativeApprovalStopRef = useRef<{ runId: string; controller: AbortController } | undefined>(
+    undefined,
+  );
   const projectedApprovalRef = useRef<
     | {
         readonly changeSetId: string;
@@ -2540,6 +2756,27 @@ export function AgentPanel({
     undefined,
   );
   const [runUsageSummary, setRunUsageSummary] = useState<RunUsageSummary | undefined>(undefined);
+  const [lastRunPublicUsage, setLastRunPublicUsage] = useState<JoyAgentPublicUsage | undefined>(
+    undefined,
+  );
+  const [lastPolicyErrorCode, setLastPolicyErrorCode] = useState<
+    JoyAgentPolicyErrorCode | undefined
+  >(undefined);
+  const [compactionState, setCompactionState] = useState<{
+    readonly count: number;
+    readonly preservedReceipts: number;
+    readonly preservedApprovals: number;
+    readonly openChainProtected: boolean;
+  }>({
+    count: 0,
+    preservedReceipts: 0,
+    preservedApprovals: 0,
+    openChainProtected: false,
+  });
+  const [lastCancelAck, setLastCancelAck] = useState<JoyAgentCancelAcknowledgement | undefined>(
+    undefined,
+  );
+  const modelRunUsage = useRef<{ runId: string; routeKind: UsageRouteKind } | undefined>(undefined);
   const autoAppliedChangeSetRef = useRef<string | undefined>(undefined);
   useEffect(() => {
     const guard = activeRevocationGuardRef.current;
@@ -2553,7 +2790,35 @@ export function AgentPanel({
   }, [settings]);
   // Internal runner records retain a threadId field for compatibility with
   // plans and audit entries. It is now the stable project conversation ID.
-  const activeThread = conversation;
+  const activePublicHistory = activeSession?.publicHistory;
+  const activePublicSessionId = activeSession?.id;
+  const restoredPublicSession = useMemo(
+    () =>
+      activePublicSessionId === undefined
+        ? undefined
+        : readJoyCodePublicHistory(
+            activePublicHistory,
+            sessionContract.projectId,
+            activePublicSessionId,
+          ),
+    [activePublicHistory, activePublicSessionId, sessionContract.projectId],
+  );
+  const evictedPublicMessageCount =
+    restoredPublicSession === undefined
+      ? 0
+      : getJoyCodePublicHistoryEvictedCount(activePublicHistory);
+  const activeThread = useMemo(
+    () => ({
+      ...conversation,
+      messages: displayJoyCodeSessionMessages(restoredPublicSession, conversation),
+    }),
+    [conversation, restoredPublicSession],
+  );
+  const lastPublicAttempt = restoredPublicSession?.messages.at(-1)?.attempt;
+  const showInterruptedPublicRun =
+    lastPublicAttempt?.status === 'interrupted' ||
+    (lastPublicAttempt?.status === 'running' &&
+      lastPublicAttempt.runId !== activeModelRunIdRef.current);
   const modelView =
     modelChangeSetId === undefined ? undefined : preparedChanges.getView(modelChangeSetId);
   const stockSourcesOnly =
@@ -2640,6 +2905,169 @@ export function AgentPanel({
     },
     [activeMentionQuery, cancelAttachmentIntake, draft],
   );
+  const slashListboxId = useId();
+  const [activeSlashIndex, setActiveSlashIndex] = useState(0);
+  const [slashDismissedQuery, setSlashDismissedQuery] = useState<string | undefined>(undefined);
+  const [modelPickerOpen, setModelPickerOpen] = useState(false);
+  const pointedContext = usePointedContext();
+  const activeAcpSelection = useAcpSelection();
+  const [pendingNextRunModel, setPendingNextRunModel] = useState<
+    QuickPickerSelectionCommit | undefined
+  >(undefined);
+  const [lastAttachmentDelivery, setLastAttachmentDelivery] = useState<
+    TurnAttachmentDeliverySummary | undefined
+  >(undefined);
+  const activeSlashMatch = useMemo(
+    () => matchActiveSlashQuery(draft, Math.min(composerCursor, draft.length)),
+    [draft, composerCursor],
+  );
+  const slashMenuOpen =
+    composerCapability === 'edit' &&
+    !sessionTransition &&
+    !mentionMenuOpen &&
+    activeSlashMatch !== undefined &&
+    slashDismissedQuery !== activeSlashMatch.rawQuery &&
+    activeSlashMatch.matches.length > 0;
+  const clampedSlashIndex = slashMenuOpen
+    ? Math.min(activeSlashIndex, activeSlashMatch.matches.length - 1)
+    : 0;
+  const activeSlashCommand = slashMenuOpen
+    ? activeSlashMatch.matches[clampedSlashIndex]
+    : undefined;
+  const appendMessage = useCallback(
+    (_threadId: string, role: 'user' | 'assistant', body: string): string => {
+      const id = makeJoyCodeId('message');
+      const now = new Date().toISOString();
+      setConversationRef.current((current) =>
+        addJoyCodeConversationMessage(current, {
+          id,
+          role,
+          body,
+          createdAt: now,
+        }),
+      );
+      return id;
+    },
+    [],
+  );
+  const runJoyCodeCompaction = useCallback(
+    (targetThreadId: string) => {
+      const openRunId = activeModelRunIdRef.current;
+      const messages: JoyContextMessage[] = activeThread.messages.map((msg) => ({
+        id: msg.id,
+        role: msg.role,
+        content: msg.body,
+      }));
+      if (openRunId !== undefined) {
+        messages.push({
+          id: `open-call-${openRunId}`,
+          role: 'assistant',
+          content: 'In-flight tool chain',
+          toolCallIds: [`call-${openRunId}`],
+        });
+      }
+      const receiptReferences: JoyPreservedReceiptReference[] = Array.from(
+        committedReceiptBindingsRef.current.values(),
+      ).map((binding) => ({
+        receiptId: binding.executionId,
+        operationCount: 1,
+        changes: [binding.resultRevision],
+        baseRevision: binding.baseRevision,
+      }));
+      const unresolvedApprovals =
+        pending !== undefined
+          ? [
+              {
+                approvalId: pending.runId,
+                callId: pending.runId,
+                status: 'pending' as const,
+                changeSetId: pending.runId,
+              },
+            ]
+          : [];
+      const constraints = [
+        `privacy:${settings.privacyMode}`,
+        `execution:${settings.executionMode}`,
+      ];
+      void compactClosedContextChains({
+        messages,
+        authority: {
+          constraints,
+          activeEntities: [...selectedClipIds],
+          unresolvedApprovals,
+          receiptReferences,
+        },
+        budgetContext: {
+          knownContextTokens: 8_192,
+          reservedResponseTokens: 1_024,
+          currentUsedTokens: 6_400,
+        },
+        preserveRecentClosedMessages: 1,
+      }).then((result) => {
+        setCompactionState((prev) => ({
+          count: prev.count,
+          preservedReceipts: result.preservedAuthority.receiptReferences.length,
+          preservedApprovals: result.preservedAuthority.unresolvedApprovals.length,
+          openChainProtected: result.unresolvedCallIds.length > 0,
+        }));
+      });
+      setCompactionState((prev) => ({
+        count: prev.count + 1,
+        preservedReceipts: receiptReferences.length,
+        preservedApprovals: unresolvedApprovals.length,
+        openChainProtected: openRunId !== undefined,
+      }));
+      appendMessage(
+        targetThreadId,
+        'assistant',
+        'Compacted conversation context; committed receipts and project constraints are preserved.',
+      );
+    },
+    [
+      activeThread.messages,
+      appendMessage,
+      pending,
+      selectedClipIds,
+      settings.executionMode,
+      settings.privacyMode,
+    ],
+  );
+  const selectSlashCommand = useCallback(
+    (command: JoySlashCommandSpec) => {
+      const remainder =
+        activeSlashMatch !== undefined ? consumeSlashQueryFromDraft(draft, activeSlashMatch) : '';
+      setActiveSlashIndex(0);
+      setSlashDismissedQuery(undefined);
+      setStudioToolsOpen(false);
+      if (command.id === 'brief') {
+        setDraft(remainder);
+        setComposerCapability('creative-brief');
+        return;
+      }
+      if (command.id === 'recipe') {
+        setDraft(remainder);
+        setComposerCapability('recipes');
+        return;
+      }
+      if (command.id === 'look') {
+        setDraft(remainder);
+        setComposerCapability('looks');
+        return;
+      }
+      if (command.id === 'compact') {
+        setDraft('');
+        runJoyCodeCompaction(activeThread.id);
+        return;
+      }
+      if (command.id === 'qc') {
+        setComposerCapability('edit');
+        submitPromptRef.current(
+          remainder.length > 0 ? remainder : 'Run a quality check on the active composition.',
+        );
+      }
+    },
+    [activeSlashMatch, activeThread.id, draft, runJoyCodeCompaction],
+  );
   const activeModelPreview = useMemo(() => {
     if (modelView === undefined) return undefined;
     const previewDraft = preparedChanges.getPreviewDraft(modelView.changeSetId);
@@ -2686,6 +3114,7 @@ export function AgentPanel({
     mountedForNativeApproval.current = true;
     return () => {
       mountedForNativeApproval.current = false;
+      nativeApprovalStopRef.current?.controller.abort();
     };
   }, []);
   useEffect(() => {
@@ -2836,7 +3265,7 @@ export function AgentPanel({
           session: latestSessionRef.current,
           selectedClipIds,
           playheadUs,
-          conversationMessages: conversation.messages.slice(-8).map((message) => ({
+          conversationMessages: activeThread.messages.slice(-8).map((message) => ({
             role: message.role,
             body: message.body,
           })),
@@ -2879,7 +3308,7 @@ export function AgentPanel({
     isRecipeAuthorityCurrent,
     selectedClipIds,
     playheadUs,
-    conversation.messages,
+    activeThread.messages,
     registerObservationReviewCandidate,
     waitForObservationReview,
     qcImageSupported,
@@ -2979,7 +3408,7 @@ export function AgentPanel({
     // not republish the outgoing active ID after native has begun switching.
     if (sessionTransitionRef.current) return;
     try {
-      persistLocalSessionContract(sessionContract);
+      persistSessionAutosaveLocally(sessionContract);
       if (nativeProjectSessionHostFactory === undefined)
         saveJoyCodeConversation(storage, project.id, conversation);
     } catch {
@@ -2990,7 +3419,7 @@ export function AgentPanel({
     initialJoyCodeSessionId,
     nativeProjectSessionHostFactory,
     nativeReadyVersion,
-    persistLocalSessionContract,
+    persistSessionAutosaveLocally,
     project.id,
     sessionContract,
     sessionTransition,
@@ -3007,7 +3436,7 @@ export function AgentPanel({
         const next = updateJoyCodeSessionDraft(current, draft);
         sessionContractRef.current = next;
         setSessionContract(next);
-        persistLocalSessionContract(next);
+        persistSessionAutosaveLocally(next);
       } catch {
         setSessionPersistenceNotice(
           'This session draft changed in another window or could not be saved.',
@@ -3015,7 +3444,7 @@ export function AgentPanel({
       }
     }, 250);
     return () => window.clearTimeout(timer);
-  }, [draft, persistLocalSessionContract, project.id, storage]);
+  }, [draft, persistSessionAutosaveLocally, project.id, storage]);
 
   const cancelActiveSessionRun = (reason: string) => {
     const run = runController.getSnapshot().run;
@@ -3024,7 +3453,18 @@ export function AgentPanel({
       if (lease !== undefined) {
         interruptJoyAgentComposerHostLease(lease, new Date().toISOString(), reason);
       }
-      cancelRunLifecycle(run.scope.runId, reason);
+      const nativeStop = nativeApprovalStopRef.current;
+      if (nativeStop?.runId === run.scope.runId) {
+        runController.interrupt(
+          new Date().toISOString(),
+          'Session changed while awaiting the saved approval.',
+        );
+        if (activeModelRunIdRef.current === run.scope.runId)
+          activeModelRunIdRef.current = undefined;
+        nativeStop.controller.abort();
+      } else {
+        cancelRunLifecycle(run.scope.runId, reason);
+      }
       void joyAgentEngineClient?.cancel(run.scope.runId).catch(() => undefined);
     }
     if (recipeRunScopeRef.current !== undefined)
@@ -3208,13 +3648,15 @@ export function AgentPanel({
     }
   };
 
-  const manageJoyCodeSession = async (action: 'rename' | 'archive' | 'restore' | 'delete') => {
+  const manageJoyCodeSession = async (
+    action: 'rename' | 'archive' | 'restore' | 'delete',
+    targetSessionId?: string,
+  ) => {
     if (sessionTransitionRef.current) return;
     if (action === 'rename') {
+      const targetId = targetSessionId ?? sessionContractRef.current.activeSessionId;
       setSessionRenameValue(
-        sessionContractRef.current.sessions.find(
-          (entry) => entry.id === sessionContractRef.current.activeSessionId,
-        )?.title ?? '',
+        sessionContractRef.current.sessions.find((entry) => entry.id === targetId)?.title ?? '',
       );
       setSessionRenameOpen(true);
       return;
@@ -3227,20 +3669,24 @@ export function AgentPanel({
     const now = new Date().toISOString();
     try {
       const current = contractWithCurrentDraft();
-      const activeId = current.activeSessionId;
-      const previousActiveId = activeId;
+      const targetId = targetSessionId ?? current.activeSessionId;
+      const previousActiveId = current.activeSessionId;
       let next: JoyCodeProjectSessionContract;
       if (action === 'archive') {
-        const replacement = current.sessions.find(
-          (entry) => entry.id !== activeId && entry.archivedAt === undefined,
-        );
-        if (replacement === undefined) throw new Error('JOY_CODE_SESSION_LAST_SESSION');
-        next = activateJoyCodeProjectSession(current, replacement.id, now, makeSessionEventId());
-        next = archiveJoyCodeProjectSession(next, activeId, now, makeSessionEventId());
+        if (targetId === current.activeSessionId) {
+          const replacement = current.sessions.find(
+            (entry) => entry.id !== targetId && entry.archivedAt === undefined,
+          );
+          if (replacement === undefined) throw new Error('JOY_CODE_SESSION_LAST_SESSION');
+          next = activateJoyCodeProjectSession(current, replacement.id, now, makeSessionEventId());
+          next = archiveJoyCodeProjectSession(next, targetId, now, makeSessionEventId());
+        } else {
+          next = archiveJoyCodeProjectSession(current, targetId, now, makeSessionEventId());
+        }
       } else if (action === 'restore') {
-        next = restoreJoyCodeProjectSession(current, activeId, now, makeSessionEventId());
+        next = restoreJoyCodeProjectSession(current, targetId, now, makeSessionEventId());
       } else {
-        next = deleteJoyCodeProjectSession(current, activeId, makeSessionEventId(), now);
+        next = deleteJoyCodeProjectSession(current, targetId, makeSessionEventId(), now);
       }
       if (next.activeSessionId !== previousActiveId)
         cancelActiveSessionRun('JOY run cancelled after changing the active session.');
@@ -3269,7 +3715,7 @@ export function AgentPanel({
     }
   };
 
-  const saveSessionRename = async () => {
+  const saveSessionRename = async (overrideTitle?: string, targetSessionId?: string) => {
     if (sessionTransitionRef.current) return;
     sessionTransitionRef.current = true;
     const transitionEpoch = ++sessionScopeEpochRef.current;
@@ -3280,8 +3726,8 @@ export function AgentPanel({
       const current = contractWithCurrentDraft();
       const next = renameJoyCodeProjectSession(
         current,
-        current.activeSessionId,
-        sessionRenameValue,
+        targetSessionId ?? current.activeSessionId,
+        overrideTitle ?? sessionRenameValue,
         now,
         makeSessionEventId(),
       );
@@ -3414,20 +3860,6 @@ export function AgentPanel({
     }
     if (command.type === 'stop' && command.runId !== undefined) stopFromMenu(command.runId);
   }, [command]);
-
-  function appendMessage(_threadId: string, role: 'user' | 'assistant', body: string): string {
-    const id = makeJoyCodeId('message');
-    const now = new Date().toISOString();
-    setConversation((current) =>
-      addJoyCodeConversationMessage(current, {
-        id,
-        role,
-        body,
-        createdAt: now,
-      }),
-    );
-    return id;
-  }
 
   function appendMessageWithParts(body: string, parts: readonly JoyCodeMessagePart[]): string {
     const id = makeJoyCodeId('message');
@@ -4335,15 +4767,58 @@ export function AgentPanel({
     updateThreadStatus(threadId, 'planning');
   }
 
-  function submitPrompt(prompt: string) {
-    const body = prompt.trim().slice(0, MAX_COMPOSER_PROMPT_CHARS);
+  function submitPrompt(prompt: string, options?: { readonly skipUserMessage?: boolean }) {
+    let body = prompt.trim().slice(0, MAX_COMPOSER_PROMPT_CHARS);
+    const activePointedRefs = pointedContextStore.getSnapshot().refs;
+    if (activePointedRefs.length > 0 && body.length > 0) {
+      const pointedSection = formatPointedContextPromptSection(activePointedRefs, {
+        includeImages: false,
+      });
+      if (pointedSection.length > 0) {
+        body = `${pointedSection}\n\n${body}`.slice(0, MAX_COMPOSER_PROMPT_CHARS);
+      }
+      pointedContextStore.clear();
+    }
     if (
       body.length === 0 ||
       thinkingThreadId !== undefined ||
       !canStartJoyAgentSurfaceRun(activeModelRunIdRef.current)
     )
       return;
+    lastSubmittedPromptRef.current = body;
     const threadId = activeThread.id;
+    // Direct slash-command execution (6C-06 / 6D-03) routes Studio Tools & local actions cleanly.
+    const slashMatch = /^\/(brief|recipe|look|qc|compact)(?:\s+(.*))?$/iu.exec(body);
+    if (slashMatch !== null) {
+      const cmd = slashMatch[1]!.toLowerCase();
+      const remainder = (slashMatch[2] ?? '').trim();
+      setActiveSlashIndex(0);
+      setSlashDismissedQuery(undefined);
+      setStudioToolsOpen(false);
+      if (cmd === 'brief') {
+        setDraft(remainder);
+        setComposerCapability('creative-brief');
+        return;
+      }
+      if (cmd === 'recipe') {
+        setDraft(remainder);
+        setComposerCapability('recipes');
+        return;
+      }
+      if (cmd === 'look') {
+        setDraft(remainder);
+        setComposerCapability('looks');
+        return;
+      }
+      if (cmd === 'compact') {
+        setDraft('');
+        runJoyCodeCompaction(threadId);
+        return;
+      }
+      if (cmd === 'qc') {
+        body = remainder.length > 0 ? remainder : 'Run a quality check on the active composition.';
+      }
+    }
     if (CREDENTIAL_LIKE_PROMPT.test(body)) {
       appendMessage(
         threadId,
@@ -4352,6 +4827,52 @@ export function AgentPanel({
       );
       setDraft('');
       return;
+    }
+    if (attachedAssets.length > 0) {
+      const activeOwner = {
+        projectId: attachmentProjectRef.current,
+        sessionId: sessionContract.activeSessionId,
+      };
+      const status = joyAgentEngineClient?.getStatus();
+      const providerId = status?.providerId ?? status?.provider ?? 'local';
+      const remoteProvider = settings.privacyMode !== 'local-only' && providerId !== 'local';
+      const delivery = resolveVerifiedAttachmentDelivery({
+        items: attachedAssets.map((asset) => ({
+          id: `${sessionContract.activeSessionId}:${asset.assetId}`,
+          assetId: asset.assetId,
+          kind: asset.kind,
+          source: asset.source === 'project-folder' ? 'project-media' : 'disk',
+          displayName: asset.displayName,
+          originalName: asset.displayName,
+          mimeType:
+            asset.kind === 'audio'
+              ? 'audio/mpeg'
+              : asset.kind === 'video'
+                ? 'video/mp4'
+                : asset.kind === 'markdown'
+                  ? 'text/markdown'
+                  : 'image/png',
+          bytes: asset.verifiedIdentity?.bytes ?? 0,
+          ...(asset.verifiedIdentity?.sha256 === undefined
+            ? {}
+            : { sha256: asset.verifiedIdentity.sha256 }),
+          trustLevel: asset.kind === 'markdown' ? 'untrusted-content' : 'media-reference',
+          owner: activeOwner,
+          remoteDeliveryApproved: false,
+        })),
+        activeOwner,
+        providerId,
+        remoteProvider,
+        supportedModalities:
+          joyAgentEngineClient?.getMediaCapabilities()?.image !== undefined
+            ? ['image', 'markdown']
+            : ['markdown'],
+        consentDecision: 'not-requested',
+        verifiedAssetIds: new Set(attachedAssets.map((asset) => asset.assetId)),
+      });
+      setLastAttachmentDelivery(delivery);
+    } else {
+      setLastAttachmentDelivery(undefined);
     }
     const legacyRecipesEnabled = legacyRecipeExecutionEnabled();
     // Keep explicit slash commands local while ordinary Edit text uses the reviewed model path.
@@ -4366,6 +4887,84 @@ export function AgentPanel({
       );
       return;
     }
+    // Route directly to active local ACP coding harness when selected in Connections Hub (WP-1.2).
+    const activeAcp = acpSelectionStore.getSnapshot();
+    const acpDesktop =
+      typeof window === 'undefined'
+        ? undefined
+        : (
+            window as unknown as {
+              readonly joyDesktop?: {
+                readonly channels?: readonly string[];
+                readonly invoke?: (channel: string, payload?: unknown) => Promise<unknown>;
+                readonly onAgentStreamV1?: (
+                  listener: (event: Record<string, unknown>) => void,
+                ) => () => void;
+              };
+            }
+          ).joyDesktop;
+    if (
+      intent === undefined &&
+      activeAcp !== null &&
+      acpDesktop !== undefined &&
+      typeof acpDesktop.invoke === 'function' &&
+      Array.isArray(acpDesktop.channels) &&
+      acpDesktop.channels.includes('desktop.acp.prompt')
+    ) {
+      setDraft('');
+      if (options?.skipUserMessage !== true) {
+        appendMessage(threadId, 'user', body);
+      }
+      const reqId = `acp-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      setThinkingThreadId(threadId);
+      let collected = '';
+      const unsub =
+        typeof acpDesktop.onAgentStreamV1 === 'function'
+          ? acpDesktop.onAgentStreamV1((ev) => {
+              if (ev['requestId'] !== reqId) return;
+              if (
+                ev['type'] === 'part' &&
+                ev['kind'] === 'text' &&
+                typeof ev['text'] === 'string'
+              ) {
+                collected += ev['text'];
+              }
+            })
+          : undefined;
+      void acpDesktop
+        .invoke('desktop.acp.prompt', {
+          requestId: reqId,
+          conversationId: threadId,
+          agentId: activeAcp.agentId,
+          promptText: body,
+          ...(activePointedRefs.length > 0 ? { pointedRefs: activePointedRefs } : {}),
+          ...(activeAcp.modelOptionId !== undefined
+            ? { configOverrides: { model: activeAcp.modelOptionId } }
+            : {}),
+        })
+        .then((res) => {
+          const out = res as { readonly accepted?: boolean; readonly error?: string } | undefined;
+          const reply =
+            collected.trim().length > 0
+              ? collected.trim()
+              : out?.error
+                ? `${activeAcp.agentId} error: ${out.error}`
+                : `${activeAcp.agentId} completed.`;
+          appendMessage(threadId, 'assistant', reply);
+        })
+        .catch((err: unknown) => {
+          appendMessage(
+            threadId,
+            'assistant',
+            `${activeAcp.agentId} failed: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        })
+        .finally(() => {
+          unsub?.();
+          setThinkingThreadId(undefined);
+        });
+      return;
+    }
     // An untested model refuses the request. Refuse before the draft is cleared
     // and before the user bubble is added, so the typed text stays in the box
     // for the user to send again once a model is tested (defect 164).
@@ -4374,7 +4973,9 @@ export function AgentPanel({
       return;
     }
     setDraft('');
-    appendMessage(threadId, 'user', body);
+    if (options?.skipUserMessage !== true) {
+      appendMessage(threadId, 'user', body);
+    }
     if (pending !== undefined) {
       appendMessage(
         threadId,
@@ -4547,18 +5148,23 @@ export function AgentPanel({
         let activeComposerHostLease: JoyAgentComposerHostLease | undefined;
         let runDispatched = false;
         let runOutcome: 'succeeded' | 'failed' | 'cancelled' = 'succeeded';
+        let publicRun: ReturnType<typeof createJoyCodePublicRun> | undefined;
+        setLastRunPublicUsage(undefined);
+        setLastPolicyErrorCode(undefined);
+        setLastCancelAck(undefined);
         const routeInfo = resolveActiveUsageRouteInfo({
           status: connectionStatus,
           storage,
           activeConnectionRoute,
         });
+        modelRunUsage.current = { runId, routeKind: routeInfo.routeKind };
         try {
           const baseRevision = session.projectRevisionId;
           const contextInput: JoyAgentContextSnapshotInput = buildJoyAgentContextInput({
             session,
             selectedClipIds: effectiveSelectedClipIds,
             playheadUs,
-            conversationMessages: conversation.messages.slice(-8).map((message) => ({
+            conversationMessages: activeThread.messages.slice(-8).map((message) => ({
               role: message.role,
               body: message.body,
             })),
@@ -4916,6 +5522,7 @@ export function AgentPanel({
             revokeStagedChange();
             revokeActiveComposerHostLease(runId);
             if (activeModelRunIdRef.current !== runId) return;
+            publicRun?.finish('cancelled', new Date().toISOString());
 
             const current = runController.getSnapshot().run;
             const receiptExists = current?.artifacts.some(
@@ -5014,6 +5621,10 @@ export function AgentPanel({
             qcAdapter,
             generationRpcAdapter,
             stockAdapter,
+            (steps) => {
+              if (activeModelRunIdRef.current !== runId) return;
+              setLivePlanSteps(steps);
+            },
           );
           const host =
             !structured && generationRpcAdapter === undefined && stockAdapter === undefined
@@ -5023,6 +5634,26 @@ export function AgentPanel({
                     bridge: presenceBridge,
                     getRevision: () => latestSessionRef.current.historyCursorSequence,
                     isRunCurrent: () => activeModelRunIdRef.current === runId,
+                    onToolSettled: (entry) => {
+                      if (entry.methodName === 'update_plan_steps') return;
+                      setLiveToolParts((prev) => [
+                        ...prev.slice(-31),
+                        {
+                          id: `rpc-${entry.methodName}-${prev.length + 1}`,
+                          label: entry.label,
+                          status: entry.status,
+                          ...(entry.argsSummary === undefined
+                            ? {}
+                            : { argsSummary: entry.argsSummary }),
+                          ...(entry.resultSummary === undefined
+                            ? {}
+                            : { resultSummary: entry.resultSummary }),
+                          ...(entry.errorDetail === undefined
+                            ? {}
+                            : { errorDetail: entry.errorDetail }),
+                        },
+                      ]);
+                    },
                   }),
                   ...(structured
                     ? {
@@ -5070,6 +5701,39 @@ export function AgentPanel({
           if (routeInfo.routeKind === 'disabled') {
             throw new Error('Configured connection route is disabled before run dispatch.');
           }
+          const runScope = currentGenerationScope();
+          setLiveToolParts([]);
+          setLivePlanSteps([]);
+          if (mode === 'tool-loop') {
+            publicRun = createJoyCodePublicRun({
+              projectId: runScope.projectId,
+              sessionId: runScope.sessionId,
+              runId,
+              makeMessageId: () => makeJoyCodeId('message'),
+              read: () => {
+                const active = sessionContractRef.current.sessions.find(
+                  (entry) => entry.id === runScope.sessionId,
+                );
+                return readJoyCodePublicHistory(
+                  active?.publicHistory,
+                  runScope.projectId,
+                  runScope.sessionId,
+                );
+              },
+              append: (events, at) => {
+                if (!isCurrentGenerationScope(runScope) || sessionTransitionRef.current)
+                  return false;
+                const current = sessionContractRef.current;
+                const next = appendJoyCodeSessionPublicEvents(current, events, at);
+                if (next === undefined) return false;
+                if (next !== current) {
+                  sessionContractRef.current = next;
+                  setSessionContract(next);
+                }
+                return true;
+              },
+            });
+          }
           const runIterator = joyAgentEngineClient.startRun(
             {
               runId,
@@ -5077,10 +5741,46 @@ export function AgentPanel({
               prompt: body,
               baseRevision,
               mode,
+              permissionPolicy: toJoyAgentPermissionPolicy(settings),
               ...(contextSnapshot === undefined ? {} : { context: contextSnapshot }),
             },
             host,
-            { onConnectionCleared: terminalizeConnectionReset },
+            {
+              onConnectionCleared: terminalizeConnectionReset,
+              onCancelAck: (ack) => setLastCancelAck(ack),
+              ...(mode === 'tool-loop'
+                ? {
+                    stream: {
+                      projectId: runScope.projectId,
+                      sessionId: runScope.sessionId,
+                      onBatch(events) {
+                        if (
+                          activeModelRunIdRef.current !== runId ||
+                          !isCurrentGenerationScope(runScope) ||
+                          activeRevocationGuardRef.current?.isRevoked() === true
+                        )
+                          return;
+                        publicRun?.receive(events);
+                        const streamUsage = publicRun?.getUsage();
+                        if (streamUsage !== undefined) setLastRunPublicUsage(streamUsage);
+                        const reset = events.some((event) => event.type === 'accepted');
+                        const text = events
+                          .flatMap((event) => (event.type === 'part' ? [event.text] : []))
+                          .join('');
+                        if (!reset && text === '') return;
+                        setReplyPreview((current) => ({
+                          runId,
+                          threadId,
+                          scope: runScope,
+                          text: (
+                            (reset || current?.runId !== runId ? '' : current.text) + text
+                          ).slice(0, 4096),
+                        }));
+                      },
+                    },
+                  }
+                : {}),
+            },
           );
           runDispatched = true;
           lifecycleRun = runIterator.run;
@@ -5106,6 +5806,41 @@ export function AgentPanel({
                 runOutcome = 'cancelled';
               }
               continue;
+            }
+            if (event.usage !== undefined) {
+              const recordedUsage = publicRun?.recordUsage(event.usage) ?? event.usage;
+              setLastRunPublicUsage(recordedUsage);
+            }
+            if (event.proposal !== undefined) {
+              const proposalSummary = event.proposal.summary;
+              const proposalOpCount = event.proposal.operationCount;
+              setLiveToolParts((prev) => {
+                const nextId = `proposal-${event.seq}`;
+                if (prev.some((item) => item.id === nextId)) return prev;
+                return [
+                  ...prev.slice(-31),
+                  {
+                    id: nextId,
+                    label: proposalSummary,
+                    status: 'completed' as const,
+                    resultSummary: `${proposalOpCount} bounded operation${proposalOpCount === 1 ? '' : 's'}`,
+                  },
+                ];
+              });
+            } else if (event.phase === 'failed' && event.errorCode !== undefined) {
+              const errCode = event.errorCode;
+              if (isJoyPolicyErrorCode(errCode)) {
+                setLastPolicyErrorCode(errCode);
+              }
+              setLiveToolParts((prev) => [
+                ...prev.slice(-31),
+                {
+                  id: `tool-fail-${event.seq}`,
+                  label: 'Action failed',
+                  status: 'failed' as const,
+                  errorDetail: errCode,
+                },
+              ]);
             }
             const terminal =
               event.phase === 'completed' ||
@@ -5316,7 +6051,12 @@ export function AgentPanel({
                 }
               }
               const resultText = boundedAgentResultText(event.result);
-              if (pendingGeneration === undefined) {
+              const storedPublicReply = publicRun?.finish(
+                'completed',
+                event.at,
+                pendingGeneration === undefined ? resultText : undefined,
+              );
+              if (pendingGeneration === undefined && !storedPublicReply) {
                 appendMessage(
                   threadId,
                   'assistant',
@@ -5329,6 +6069,7 @@ export function AgentPanel({
             }
             if (event.phase === 'failed') {
               runOutcome = 'failed';
+              publicRun?.finish('failed', event.at);
               // The run error code picks the entry; an unknown or missing code gets the generic one.
               // The engine's own text is never shown: it can carry paths or provider payloads.
               const failureCode = runErrorCodeForAgentError(event.errorCode);
@@ -5339,7 +6080,10 @@ export function AgentPanel({
                 failedPrompt,
               );
             }
-            if (event.phase === 'cancelled') runOutcome = 'cancelled';
+            if (event.phase === 'cancelled') {
+              runOutcome = 'cancelled';
+              publicRun?.finish('cancelled', event.at);
+            }
             if (event.phase === 'cancelled')
               appendMessage(threadId, 'assistant', 'JOY run cancelled. No edits were applied.');
             if (event.phase === 'failed' || event.phase === 'cancelled') {
@@ -5388,6 +6132,11 @@ export function AgentPanel({
           );
           setAgentPhase('failed');
         } finally {
+          publicRun?.finish(
+            runOutcome === 'succeeded' ? 'interrupted' : runOutcome,
+            new Date().toISOString(),
+          );
+          setReplyPreview((current) => (current?.runId === runId ? undefined : current));
           if (runDispatched) {
             const finalOutcome =
               activeRevocationGuardRef.current?.isRevoked() === true ? 'cancelled' : runOutcome;
@@ -5461,7 +6210,7 @@ export function AgentPanel({
 
   function dispatchTerminalPresence(
     targetRunId: string,
-    status: 'cancelled' | 'failed',
+    status: 'cancelled' | 'failed' | 'completed',
     stepLabel: string,
   ) {
     if (presenceBridgeRef.current?.runId === targetRunId) {
@@ -5482,7 +6231,12 @@ export function AgentPanel({
         phase: status,
         targets: [],
         stepLabel,
-        operationKind: status === 'cancelled' ? 'run.cancel' : 'run.fail',
+        operationKind:
+          status === 'completed'
+            ? 'run.complete'
+            : status === 'cancelled'
+              ? 'run.cancel'
+              : 'run.fail',
         targetSurface: 'composer',
         autoOpenTarget: false,
         canStop: false,
@@ -5514,14 +6268,24 @@ export function AgentPanel({
       setRunTransferSummary(activeTransferGuardRef.current.getSummary());
     }
     const current = runController.getSnapshot().run;
+    const nativeStop = nativeApprovalStopRef.current;
     if (
-      nativeApprovalRequired &&
+      nativeStop?.runId === expectedRunId &&
       current?.scope.runId === expectedRunId &&
-      current.state === 'committing'
+      (current.state === 'committing' || current.state === 'cancel-requested')
     ) {
-      appendMessage(activeThread.id, 'assistant', 'Waiting for the saved result of this approval.');
+      if (nativeStop.controller.signal.aborted) return;
+      runController.requestCancel(
+        new Date().toISOString(),
+        'Checking the saved result of this approval.',
+      );
+      revokeActiveComposerHostLease(expectedRunId);
+      if (activeModelRunIdRef.current === expectedRunId) activeModelRunIdRef.current = undefined;
+      nativeStop.controller.abort();
+      void joyAgentEngineClient?.cancel(expectedRunId).catch(() => undefined);
       return;
     }
+    if (current?.scope.runId === expectedRunId && isTerminalJoyAgentRunState(current.state)) return;
     if (pending !== undefined) {
       pending.qcRepair?.resolve(false);
       auditRef.current.record({
@@ -5541,7 +6305,14 @@ export function AgentPanel({
     if (!cancelRecipeInvocation(expectedRunId)) {
       if (joyAgentEngineClient === undefined) return;
       cancelRunLifecycle(expectedRunId);
-      void joyAgentEngineClient.cancel(expectedRunId);
+      if (joyAgentEngineClient.cancelWithAck !== undefined) {
+        void joyAgentEngineClient
+          .cancelWithAck(expectedRunId)
+          .then((ack) => setLastCancelAck(ack))
+          .catch(() => undefined);
+      } else {
+        void joyAgentEngineClient.cancel(expectedRunId);
+      }
     }
     // Revoking the active run prevents its async iterator from also acknowledging Stop.
     appendMessage(activeThread.id, 'assistant', 'JOY run cancelled.');
@@ -6112,7 +6883,7 @@ export function AgentPanel({
               session: latestSessionRef.current,
               selectedClipIds,
               playheadUs,
-              conversationMessages: conversation.messages.slice(-8).map((message) => ({
+              conversationMessages: activeThread.messages.slice(-8).map((message) => ({
                 role: message.role,
                 body: message.body,
               })),
@@ -6407,6 +7178,60 @@ export function AgentPanel({
       releaseApprovedWrite?.();
       return;
     }
+    const nativeStop = nativeApprovalRequired ? new AbortController() : undefined;
+    if (nativeStop !== undefined)
+      nativeApprovalStopRef.current = { runId: sourceRunId, controller: nativeStop };
+    const finishApprovedWrite = () => {
+      if (nativeStop !== undefined && nativeApprovalStopRef.current?.controller === nativeStop)
+        nativeApprovalStopRef.current = undefined;
+      releaseApprovedWrite?.();
+    };
+    const recordNativeOutcome = (
+      state: 'cancelled' | 'completed' | 'failed' | 'interrupted',
+      display: string,
+    ) => {
+      const current = runController.getSnapshot().run;
+      if (
+        !mountedForNativeApproval.current ||
+        latestProjectIdRef.current !== project.id ||
+        preparedScopeRef.current.session !== session ||
+        preparedScopeRef.current.epoch !== prepared.sessionEpoch ||
+        current?.scope.runId !== lifecycleRun.runId ||
+        current.scope.epoch !== lifecycleRun.epoch
+      )
+        return;
+      const version = Math.max(1, current.changeSetVersion);
+      const accepted = acceptRunLifecycle(lifecycleRun, state, {
+        display,
+        ...(state === 'completed'
+          ? {
+              changeSetVersion: version,
+              artifacts: [{ kind: 'execution-receipt', id: prepared.executionId, version }],
+            }
+          : {}),
+      });
+      if (accepted?.accepted !== true) return;
+      discardPreparedModelChange(sourceRunId);
+      if (activeModelRunIdRef.current === sourceRunId) activeModelRunIdRef.current = undefined;
+      if (!nativeStop?.signal.aborted) void joyAgentEngineClient?.cancel(sourceRunId);
+      finishRecipeInvocation(sourceRunId);
+      const phase = state === 'interrupted' ? 'failed' : state;
+      setAgentPhase(phase);
+      appendMessage(activeThread.id, 'assistant', display);
+      dispatchTerminalPresence(sourceRunId, phase, display);
+    };
+    const recordStoppedBeforeSave = () =>
+      recordNativeOutcome('cancelled', 'JOY run cancelled before the edit was saved.');
+    const recordSavedWithoutProjection = () =>
+      recordNativeOutcome(
+        'completed',
+        'The approved edit was saved. Reopen the project to recover the updated draft.',
+      );
+    const recordUnconfirmedSave = () =>
+      recordNativeOutcome(
+        'interrupted',
+        'The approved save could not be confirmed. Reopen the project to check the saved receipt.',
+      );
     setAgentPhase('applying');
     const approvedTargets = (proposalTargetsRef.current.get(prepared.planId) ?? []).filter(
       (target) => target.panelId !== 'agent',
@@ -6422,6 +7247,7 @@ export function AgentPanel({
           handoffTimersRef.current.delete(timerId);
           resolve(
             latestProjectIdRef.current === project.id &&
+              !nativeStop?.signal.aborted &&
               activeGuard?.isRevoked(['timeline.write']) !== true,
           );
         }, ms);
@@ -6430,9 +7256,14 @@ export function AgentPanel({
     for (let index = 0; index < approvedTargets.length; index += 1) {
       if (
         latestProjectIdRef.current !== project.id ||
+        nativeStop?.signal.aborted ||
         activeGuard?.isRevoked(['timeline.write']) === true
       ) {
-        releaseApprovedWrite?.();
+        finishApprovedWrite();
+        if (nativeStop?.signal.aborted) {
+          recordStoppedBeforeSave();
+          return;
+        }
         cancelRunLifecycle(sourceRunId, 'JOY run was revoked before applying edits.');
         setAgentPhase('cancelled');
         dispatchTerminalPresence(sourceRunId, 'cancelled', 'Run revoked — returning to Joy Code');
@@ -6472,7 +7303,11 @@ export function AgentPanel({
       }
       const stillActive = await waitCancelableStep(stepDelayMs);
       if (!stillActive) {
-        releaseApprovedWrite?.();
+        finishApprovedWrite();
+        if (nativeStop?.signal.aborted) {
+          recordStoppedBeforeSave();
+          return;
+        }
         cancelRunLifecycle(sourceRunId, 'JOY run was cancelled while stepping targets.');
         setAgentPhase('cancelled');
         dispatchTerminalPresence(sourceRunId, 'cancelled', 'Run cancelled — returning to Joy Code');
@@ -6499,20 +7334,11 @@ export function AgentPanel({
           );
         };
         const canDispatch = () =>
+          !nativeStop?.signal.aborted &&
           isRunCurrent() &&
           session.projectRevisionId === authority.revision &&
           canonicalJson(latestSettingsRef.current) === policy &&
           !(activeGuard?.isRevoked(['timeline.write']) === true);
-        const recordNativeOutcome = (display: string) => {
-          if (!isRunCurrent()) return;
-          acceptRunLifecycle(lifecycleRun, 'failed', { display });
-          discardPreparedModelChange(sourceRunId);
-          if (activeModelRunIdRef.current === sourceRunId) activeModelRunIdRef.current = undefined;
-          void joyAgentEngineClient?.cancel(sourceRunId);
-          finishRecipeInvocation(sourceRunId);
-          setAgentPhase('failed');
-          appendMessage(activeThread.id, 'assistant', display);
-        };
         const executeNativeStep = async (
           commitIfActive?: <R>(
             fn: () => R,
@@ -6521,10 +7347,15 @@ export function AgentPanel({
           const { commitApprovedJoyCodeNativeEdit } =
             await import('./joy-code-native-edit-coordinator.js');
           if (!canDispatch()) {
+            if (nativeStop?.signal.aborted) {
+              recordStoppedBeforeSave();
+              throw new NativeOutcomeHandledError();
+            }
             if (activeGuard?.isRevoked(['timeline.write']) === true) {
               throw new Error('JOY_CODE_CANCELLED_BEFORE_COMMIT');
             }
             recordNativeOutcome(
+              'failed',
               'The active review changed. Review a fresh preview before applying.',
             );
             throw new NativeOutcomeHandledError();
@@ -6542,8 +7373,11 @@ export function AgentPanel({
             assertNativeBinding: (source, native, bundle) =>
               host.assertNativeBinding(source, native, bundle),
             submit: (request) => {
-              if (commitIfActive === undefined) return host.submit(request, canDispatch);
-              const gate = commitIfActive(() => host.submit(request, canDispatch));
+              if (commitIfActive === undefined)
+                return host.submit(request, canDispatch, nativeStop?.signal);
+              const gate = commitIfActive(() =>
+                host.submit(request, canDispatch, nativeStop?.signal),
+              );
               if (!gate.committed) {
                 return Promise.resolve({ kind: 'cancelled' as const });
               }
@@ -6560,11 +7394,27 @@ export function AgentPanel({
             const accepted = await nativeApproval.acceptProjectedHead(
               committed.request.bundle,
               committed.receipt.resultingRevision,
-              () => isRunCurrent() && session.projectRevisionId === committed.browser.revisionId,
+              () => {
+                const live = runController.getSnapshot().run;
+                return (
+                  mountedForNativeApproval.current &&
+                  preparedScopeRef.current.session === session &&
+                  preparedScopeRef.current.epoch === authority.sessionEpoch &&
+                  live?.scope.runId === lifecycleRun.runId &&
+                  live.scope.epoch === lifecycleRun.epoch &&
+                  (live.state === 'committing' || live.state === 'cancel-requested') &&
+                  session.projectRevisionId === committed.browser.revisionId
+                );
+              },
             );
             if (!accepted || session.projectRevisionId !== committed.browser.revisionId) {
+              recordSavedWithoutProjection();
+              throw new NativeOutcomeHandledError();
+            }
+            if (nativeStop?.signal.aborted) {
               recordNativeOutcome(
-                `The approved edit was saved as revision ${committed.receipt.resultingRevision}. Reopen the project to recover the updated draft.`,
+                'completed',
+                'The approved edit was saved and verified before Stop took effect.',
               );
               throw new NativeOutcomeHandledError();
             }
@@ -6574,6 +7424,13 @@ export function AgentPanel({
             return { result: committed.browser, recoveredFromReceipt: false };
           }
           if (committed.kind === 'replayed') {
+            if (nativeStop?.signal.aborted) {
+              recordNativeOutcome(
+                'completed',
+                'This approved edit was already committed and verified.',
+              );
+              throw new NativeOutcomeHandledError();
+            }
             if (!isRunCurrent()) {
               throw new NativeOutcomeHandledError();
             }
@@ -6586,27 +7443,26 @@ export function AgentPanel({
             };
           }
           if (committed.kind === 'projection-pending') {
-            recordNativeOutcome(
-              `The approved edit was saved as revision ${committed.receipt.resultingRevision}. Reopen the project to recover the updated draft.`,
-            );
+            recordSavedWithoutProjection();
           } else if (committed.kind === 'not-committed' && committed.result.kind === 'stale') {
             recordNativeOutcome(
+              'failed',
               'The saved revision changed. Reopen the project to review a fresh preview.',
             );
           } else if (
             committed.kind === 'cancelled' ||
             (committed.kind === 'not-committed' && committed.result.kind === 'cancelled')
           ) {
-            if (activeGuard?.isRevoked(['timeline.write']) === true) {
+            if (nativeStop?.signal.aborted) recordStoppedBeforeSave();
+            else if (activeGuard?.isRevoked(['timeline.write']) === true)
               throw new Error('JOY_CODE_CANCELLED_BEFORE_COMMIT');
-            }
-            recordNativeOutcome(
-              'The active review changed. Review a fresh preview before applying.',
-            );
+            else
+              recordNativeOutcome(
+                'failed',
+                'The active review changed. Review a fresh preview before applying.',
+              );
           } else {
-            recordNativeOutcome(
-              'The approved save could not be confirmed. Reopen the project to check the saved receipt.',
-            );
+            recordUnconfirmedSave();
           }
           throw new NativeOutcomeHandledError();
         };
@@ -6619,15 +7475,18 @@ export function AgentPanel({
               idempotencyKey: prepared.changeSetId,
               confirmed: options?.autoApprovedByPolicy !== true,
               undo: {
-                undoEntryId: prepared.executionId,
+                undoEntryId: `policy-step-${prepared.executionId}`,
                 inverseOperation: 'restore-prior-revision',
                 revisionBefore: session.historyCursorSequence,
-                revisionAfter: session.historyCursorSequence + 1,
+                get revisionAfter() {
+                  return latestSessionRef.current.historyCursorSequence;
+                },
               },
               execute: ({ commitIfActive }) => executeNativeStep(commitIfActive),
             });
             if (!guarded.applied) {
-              if (guarded.status === 'aborted-revoked') {
+              if (nativeStop?.signal.aborted) recordStoppedBeforeSave();
+              else if (guarded.status === 'aborted-revoked') {
                 cancelRunLifecycle(sourceRunId, 'JOY run was revoked before applying edits.');
                 setAgentPhase('cancelled');
                 dispatchTerminalPresence(
@@ -6665,10 +7524,12 @@ export function AgentPanel({
             idempotencyKey: prepared.changeSetId,
             confirmed: options?.autoApprovedByPolicy !== true,
             undo: {
-              undoEntryId: prepared.executionId,
+              undoEntryId: `policy-step-${prepared.executionId}`,
               inverseOperation: 'restore-prior-revision',
               revisionBefore: session.historyCursorSequence,
-              revisionAfter: session.historyCursorSequence + 1,
+              get revisionAfter() {
+                return latestSessionRef.current.historyCursorSequence;
+              },
             },
             execute: ({ commitIfActive }) => {
               const gate = commitIfActive(() =>
@@ -6710,6 +7571,10 @@ export function AgentPanel({
         }
       }
     } catch (error) {
+      if (nativeStop?.signal.aborted) {
+        recordUnconfirmedSave();
+        return;
+      }
       if (
         nativeApprovalRequired &&
         (!mountedForNativeApproval.current || modelChangeSetIdRef.current !== changeSetId)
@@ -6730,7 +7595,7 @@ export function AgentPanel({
     } finally {
       if (projectedApprovalRef.current?.changeSetId === changeSetId)
         projectedApprovalRef.current = undefined;
-      releaseApprovedWrite?.();
+      finishApprovedWrite();
     }
     const applied = outcome.result;
     // Derive the next-turn targets from the host's verified receipt and the
@@ -6783,6 +7648,39 @@ export function AgentPanel({
         afterVisual: previewDraftForCard?.document ?? session.visualProject,
         groups: prepared.groups,
       });
+      const committedHistorySequence = latestSessionRef.current.historyCursorSequence;
+      const receiptHistoryMatch =
+        typeof applied.receipt.undoEntryId === 'string'
+          ? /^history-(\d+)$/u.exec(applied.receipt.undoEntryId)
+          : null;
+      const committedHistoryEntryId =
+        committedHistorySequence > 0
+          ? receiptHistoryMatch !== null &&
+            Number(receiptHistoryMatch[1]) === committedHistorySequence
+            ? applied.receipt.undoEntryId!
+            : `history-${committedHistorySequence}`
+          : '';
+      const policyStepId =
+        typeof applied.receipt.undoEntryId === 'string' &&
+        receiptHistoryMatch === null &&
+        applied.receipt.undoEntryId.length > 0
+          ? applied.receipt.undoEntryId
+          : draftStep.id;
+      committedReceiptBindingsRef.current.set(
+        applied.receipt.executionId,
+        Object.freeze({
+          policyStepId,
+          executionId: applied.receipt.executionId,
+          projectId: project.id,
+          writerOwnerId: latestSessionRef.current.timelineProject.id,
+          operationDigest: applied.receipt.operationDigest,
+          baseRevision: beforeRevisionForCard,
+          resultRevision: String(applied.receipt.resultRevision),
+          committedHistoryEntryId,
+          committedHistorySequence,
+          persistenceState: 'durable' as const,
+        }),
+      );
       setCommittedEdits((current) => [
         ...current,
         {
@@ -6875,7 +7773,7 @@ export function AgentPanel({
 
   function isTerminalPreparedChangeError(error: unknown): boolean {
     if (!(error instanceof Error)) return false;
-    return /(?:JOY_CODE_(?:APPROVAL|PREPARED_CHANGE|POLICY_CHANGED|STALE_REVISION|EXECUTION_CONFLICT|VERIFICATION_FAILED)|PERSISTENCE_(?:RECOVERY_REQUIRED|ATOMIC_ROLLBACK_PENDING))/.test(
+    return /(?:JOY_AGENT_(?:APPROVAL_EXPIRED|PERMISSION_DENIED)|JOY_CODE_(?:APPROVAL|PREPARED_CHANGE|POLICY_CHANGED|STALE_REVISION|EXECUTION_CONFLICT|VERIFICATION_FAILED)|PERSISTENCE_(?:RECOVERY_REQUIRED|ATOMIC_ROLLBACK_PENDING))/.test(
       error.message,
     );
   }
@@ -7137,12 +8035,247 @@ export function AgentPanel({
                 : undefined;
   const scrollMessagesToEnd = useCallback(() => {
     const messages = messagesScrollRef.current;
-    if (messages !== null) messages.scrollTop = messages.scrollHeight;
+    if (messages !== null && isNearBottomRef.current) {
+      messages.scrollTop = messages.scrollHeight;
+    }
   }, []);
 
+  useEffect(() => {
+    if (!isProcessing) {
+      setLiveElapsedSeconds(0);
+      return;
+    }
+    const startedAt = Date.now();
+    setLiveElapsedSeconds(0);
+    const timer = window.setInterval(() => {
+      setLiveElapsedSeconds(Math.max(0, Math.floor((Date.now() - startedAt) / 1000)));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [isProcessing, activeRunId]);
+
+  const livePauseBridge = useMemo(
+    () =>
+      agentPresenceStore !== undefined
+        ? getLivePauseBridgeForStore(agentPresenceStore)
+        : createLivePauseSessionBridge(),
+    [agentPresenceStore],
+  );
+  const livePauseBinding = useSyncExternalStore(
+    livePauseBridge.subscribe,
+    livePauseBridge.getBinding,
+    livePauseBridge.getBinding,
+  );
+  const effectiveContextualPause = contextualPause ?? livePauseBinding;
+  const playheadUsRef = useRef(playheadUs);
+  playheadUsRef.current = playheadUs;
+  const selectedClipIdsRef = useRef(selectedClipIds);
+  selectedClipIdsRef.current = selectedClipIds;
+  const lastSubmittedPromptRef = useRef<string | undefined>(undefined);
+  const hasApprovalCardsRef = useRef(hasApprovalCards);
+  hasApprovalCardsRef.current = hasApprovalCards;
+  const submitPromptRef = useRef(submitPrompt);
+  submitPromptRef.current = submitPrompt;
+
+  useEffect(() => {
+    const activeStatus = joyAgentEngineClient?.getStatus();
+    const pauseRunId = activeRunId ?? agentRunId;
+    if ((isProcessing || hasApprovalCards) && pauseRunId !== undefined) {
+      livePauseBridge.syncActiveRun({
+        projectId: project.id,
+        sessionId: sessionContract.activeSessionId,
+        runId: pauseRunId,
+        revisionId: session.projectRevisionId,
+        workPhase: hasApprovalCards
+          ? 'awaitingApproval'
+          : liveAgentPhase === 'applying'
+            ? 'applying'
+            : liveAgentPhase === 'inspecting'
+              ? 'reading'
+              : 'streaming',
+        hasPendingApproval: hasApprovalCards,
+        playheadUs: playheadUsRef.current,
+        selectedClipIds: selectedClipIdsRef.current,
+        activeSurface: presenceState.targetSurface ?? 'composer',
+        taskSummary: activityStatus ?? 'Running Joy Code',
+        draftStore: activeComposerDraftStore,
+        draftScopeKey: activeDraftScopeKey,
+        storage,
+        providerId: activeStatus?.providerId ?? activeStatus?.provider ?? null,
+        modelLabel: activeStatus?.modelId ?? null,
+        reasoningEffort: activeStatus?.reasoningEffort,
+        getLatestRevisionId: () => latestSessionRef.current.projectRevisionId,
+        getLatestPlayheadUs: () => playheadUsRef.current,
+        getLatestSelectedClipIds: () => selectedClipIdsRef.current,
+        getLatestCompositionId: () => latestSessionRef.current.timelineProject.rootCompositionId,
+        getLatestFps: () => {
+          const tl = latestSessionRef.current.timelineProject;
+          return tl.compositions[tl.rootCompositionId]?.frameRate;
+        },
+        getLatestUserSelectionTargets: () => {
+          const tl = latestSessionRef.current.timelineProject;
+          const comp = tl.compositions[tl.rootCompositionId];
+          const compId = comp?.id ?? tl.rootCompositionId;
+          return selectedClipIdsRef.current.slice(0, 16).map((clipId) => {
+            const ownerTrack = comp?.tracks.find((tr) => tr.clips.some((c) => c.id === clipId));
+            return {
+              objectId: clipId,
+              kind: 'clip' as const,
+              occurrencePath: ownerTrack ? [compId, ownerTrack.id, clipId] : [compId, clipId],
+            };
+          });
+        },
+        getLatestSourceTimeSample: () => {
+          const tl = latestSessionRef.current.timelineProject;
+          const comp = tl.compositions[tl.rootCompositionId];
+          const primaryId = selectedClipIdsRef.current[0];
+          if (!comp || !primaryId) {
+            return { available: false as const, reason: 'no-selected-clip' as const };
+          }
+          const clip = comp.tracks.flatMap((tr) => tr.clips).find((c) => c.id === primaryId);
+          if (!clip || clip.kind !== 'video') {
+            return { available: false as const, reason: 'unmapped-generator' as const };
+          }
+          const mappedUs = sourceTimeAtVideoClipTime(clip, playheadUsRef.current);
+          if (!Number.isFinite(mappedUs) || mappedUs < 0) {
+            return { available: false as const, reason: 'unverified-mapping' as const };
+          }
+          const retimed =
+            clip.timeRemap !== undefined ||
+            clip.reversed === true ||
+            (clip.playbackRate !== undefined && clip.playbackRate !== 1);
+          return {
+            available: true as const,
+            sourceTimeUs: Math.max(0, Math.trunc(mappedUs)),
+            mappingConfidence: retimed
+              ? ('verified-retimed' as const)
+              : ('verified-exact' as const),
+            mediaAssetId: clip.assetId,
+          };
+        },
+        getLatestAgentTargetIds: () => {
+          const targets = presenceState.targets ?? [];
+          const ids = targets
+            .map((t) => t.entity?.id ?? t.sectionId ?? t.panelId)
+            .filter((v): v is string => typeof v === 'string' && v.length > 0);
+          return ids.length > 0 ? ids : selectedClipIdsRef.current;
+        },
+        getLatestAgentTargetOccurrencePath: () => {
+          const first = presenceState.targets?.[0];
+          if (!first) return undefined;
+          const tl = latestSessionRef.current.timelineProject;
+          const segs = [
+            tl.rootCompositionId,
+            first.panelId,
+            first.sectionId,
+            first.entity?.id,
+          ].filter((v): v is string => typeof v === 'string' && v.length > 0);
+          return segs.length > 0 ? segs : undefined;
+        },
+        getLatestKnownReceiptIds: () => Array.from(committedReceiptBindingsRef.current.keys()),
+        getLatestTargetStatuses: () => {
+          const tl = latestSessionRef.current.timelineProject;
+          const comp = tl.compositions[tl.rootCompositionId];
+          const clipTrackMap = new Map<string, boolean>();
+          for (const track of comp?.tracks ?? []) {
+            for (const clip of track.clips) {
+              clipTrackMap.set(clip.id, track.locked === true);
+            }
+          }
+          const initialTl = session.timelineProject;
+          const initialClipIds = new Set(
+            (initialTl.compositions[initialTl.rootCompositionId]?.tracks ?? []).flatMap((tr) =>
+              tr.clips.map((c) => c.id),
+            ),
+          );
+          return selectedClipIdsRef.current.slice(0, 16).map((clipId) => {
+            const existsNow = clipTrackMap.has(clipId);
+            const existedBefore = initialClipIds.has(clipId);
+            return {
+              targetId: clipId,
+              exists: existsNow || !existedBefore,
+              locked: clipTrackMap.get(clipId) === true,
+            };
+          });
+        },
+        onCooperativeAbort: (runId) => {
+          if (activeModelRunIdRef.current === runId) activeModelRunIdRef.current = undefined;
+          setThinkingThreadId(undefined);
+          setAgentPhase(undefined);
+          cancelRunLifecycle(runId, 'Paused by user');
+          void joyAgentEngineClient?.cancel(runId).catch(() => undefined);
+        },
+        onResumeContinuation: (steering) => {
+          if (steering.trim().length > 0) {
+            queueMicrotask(() => submitPromptRef.current(steering));
+            return;
+          }
+          const pausedPrompt = lastSubmittedPromptRef.current;
+          if (
+            !hasApprovalCardsRef.current &&
+            pausedPrompt !== undefined &&
+            pausedPrompt.length > 0
+          ) {
+            queueMicrotask(() => submitPromptRef.current(pausedPrompt, { skipUserMessage: true }));
+            return;
+          }
+          agentPresenceStore?.clear();
+        },
+        onOpenModelPicker: () => setModelPickerOpen((open) => !open),
+      });
+    } else {
+      livePauseBridge.clearIfNotPaused();
+    }
+  }, [
+    activeComposerDraftStore,
+    activeDraftScopeKey,
+    activeRunId,
+    activityStatus,
+    agentPresenceStore,
+    agentRunId,
+    cancelRunLifecycle,
+    hasApprovalCards,
+    isProcessing,
+    joyAgentEngineClient,
+    liveAgentPhase,
+    livePauseBridge,
+    presenceState.targetSurface,
+    presenceState.targets,
+    project.id,
+    session.projectRevisionId,
+    session.timelineProject,
+    sessionContract.activeSessionId,
+    storage,
+  ]);
+
+  useEffect(() => {
+    setLiveToolParts([]);
+    setLivePlanSteps([]);
+    setLivePublicPartsExpanded({});
+    setLastAttachmentDelivery(undefined);
+    setActiveSlashIndex(0);
+    setSlashDismissedQuery(undefined);
+    setModelPickerOpen(false);
+    livePauseBridge.terminateRun('cancelled');
+  }, [project.id, sessionContract.activeSessionId, livePauseBridge]);
+
   useLayoutEffect(() => {
+    if (
+      activeThread.messages.length === 0 &&
+      lastRun === undefined &&
+      !hasDecisionCards &&
+      activityStatus === undefined
+    )
+      return;
     scrollMessagesToEnd();
-  }, [scrollMessagesToEnd, conversation.messages, composerCapability, lastRun, hasDecisionCards]);
+  }, [
+    scrollMessagesToEnd,
+    activeThread.messages,
+    composerCapability,
+    lastRun,
+    hasDecisionCards,
+    activityStatus,
+    replyPreview,
+  ]);
 
   const recoverNativeSessions = async () => {
     const host = nativeRecoveryHostRef.current;
@@ -7373,7 +8506,7 @@ export function AgentPanel({
           sessionContractRef.current.projectId !== generationProjectRef.current ||
           payload.kind !== 'media' ||
           onAttachAsset === undefined ||
-          (payload.asset.kind !== 'image' && payload.asset.kind !== 'video')
+          !isAcceptedProjectMediaKind(payload.asset.kind)
         )
           return;
         onAttachAsset(
@@ -7391,6 +8524,18 @@ export function AgentPanel({
     });
   }, [onAttachAsset]);
 
+  const activeUsageRoute = resolveActiveUsageRouteInfo({
+    status: joyAgentEngineClient?.getStatus(),
+    storage,
+    activeConnectionRoute,
+  }).routeKind;
+  const modelUsage = modelRunUsage.current;
+  const preparedUsageRoute =
+    modelView !== undefined && modelUsage?.runId === sourceRunIdForPreparedPlan(modelView.planId)
+      ? modelUsage.routeKind
+      : activeUsageRoute;
+  const displayedPublicUsage =
+    lastRunPublicUsage ?? readLatestJoyCodePublicUsage(restoredPublicSession);
   return (
     <PanelShell title="Joy Code" className="joy-code-panel">
       <div
@@ -7437,7 +8582,7 @@ export function AgentPanel({
               displayName?: string;
             };
             if (
-              (asset.kind !== 'image' && asset.kind !== 'video') ||
+              !isAcceptedProjectMediaKind(asset.kind) ||
               typeof asset.assetId !== 'string' ||
               asset.assetId.length === 0 ||
               (asset.displayName !== undefined && typeof asset.displayName !== 'string')
@@ -7469,147 +8614,318 @@ export function AgentPanel({
           data-agent-phase={liveAgentPhase}
           data-agent-execution-mode={settings.executionMode}
           data-project-revision={session.projectRevisionId}
+          data-editor-playhead-us={String(playheadUs)}
+          data-editor-selected-clips={selectedClipIds.join(',')}
           data-active-agent-id={
-            activeConnectionRoute?.connectionId ?? joyAgentEngineClient?.getStatus()?.provider ?? ''
+            activeConnectionRoute?.connectionId ??
+            joyAgentEngineClient?.getStatus()?.providerId ??
+            joyAgentEngineClient?.getStatus()?.provider ??
+            ''
+          }
+          data-active-provider-id={
+            joyAgentEngineClient?.getStatus()?.providerId ??
+            joyAgentEngineClient?.getStatus()?.provider ??
+            ''
           }
           data-active-model-id={joyAgentEngineClient?.getStatus()?.modelId ?? ''}
+          data-active-reasoning-effort={joyAgentEngineClient?.getStatus()?.reasoningEffort ?? ''}
+          data-next-run-model-id={pendingNextRunModel?.modelId ?? ''}
+          data-next-run-reasoning-effort={pendingNextRunModel?.reasoningEffort ?? ''}
+          data-last-cancel-match={lastCancelAck?.match ?? ''}
+          data-last-cancel-abort-dispatched={
+            lastCancelAck === undefined ? '' : String(lastCancelAck.abortDispatched)
+          }
           data-usage-billable-jobs={runUsageSummary?.billableJobs ?? 0}
           data-usage-unknown-jobs={runUsageSummary?.unknownJobs ?? 0}
           data-transfer-remote-bytes={runTransferSummary?.totalRemoteBytesSent ?? 0}
+          data-compacted-count={compactionState.count}
+          data-preserved-receipts={compactionState.preservedReceipts}
+          data-preserved-approvals={compactionState.preservedApprovals}
+          data-open-chain-protected={String(compactionState.openChainProtected)}
           data-agent-processing={isProcessing ? 'true' : undefined}
         >
+          {(() => {
+            const activeStatus = joyAgentEngineClient?.getStatus();
+            const deriveConversationTitle = (
+              explicitTitle: string | undefined,
+              messages: readonly { readonly role: string; readonly body: string }[],
+            ): string => {
+              if (explicitTitle !== undefined && explicitTitle.trim().length > 0) {
+                return explicitTitle.trim();
+              }
+              const firstUser = messages.find(
+                (msg) => msg.role === 'user' && msg.body.trim().length > 0,
+              );
+              if (firstUser === undefined) return 'New conversation';
+              const singleLine = firstUser.body.replace(/\s+/gu, ' ').trim();
+              return singleLine.length > 52 ? `${singleLine.slice(0, 51)}…` : singleLine;
+            };
+            const headerTitle = deriveConversationTitle(
+              activeSession?.title,
+              activeSession?.conversation.messages ?? [],
+            );
+            return (
+              <JoyCodeHeader
+                title={headerTitle}
+                projectId={project.id}
+                providerId={activeStatus?.providerId ?? activeStatus?.provider ?? null}
+                modelId={activeStatus?.modelId ?? null}
+                onRenameTitle={(nextTitle) => {
+                  setSessionRenameValue(nextTitle);
+                  void saveSessionRename(nextTitle);
+                }}
+                onNewConversation={() => {
+                  setHistoryPopoverOpen(false);
+                  setStudioToolsOpen(false);
+                  void createJoyCodeSession();
+                }}
+                onToggleHistory={() => {
+                  setStudioToolsOpen(false);
+                  setHistoryPopoverOpen((open) => !open);
+                }}
+                onToggleStudioTools={() => {
+                  setHistoryPopoverOpen(false);
+                  setStudioToolsOpen((open) => !open);
+                }}
+                onOpenSettings={onOpenSettings}
+                historyOpen={historyPopoverOpen}
+                studioToolsOpen={studioToolsOpen}
+                newConversationAriaLabel="New session"
+                newConversationDisabled={sessionTransition}
+                settingsSlot={
+                  onOpenSettings !== undefined ? (
+                    <button
+                      type="button"
+                      className="joy-code-settings-trigger-btn"
+                      data-header-action="settings"
+                      aria-label="Joy Code Settings"
+                      title="Joy Code Settings"
+                      onClick={onOpenSettings}
+                    >
+                      <SettingsGearIcon />
+                    </button>
+                  ) : undefined
+                }
+              />
+            );
+          })()}
           <div
-            className="joy-code-capabilities joy-code-session-controls"
+            className="joy-code-header-popover"
+            data-header-popover="history"
             role="group"
             aria-label="Joy Code sessions"
+            hidden={!historyPopoverOpen}
           >
-            {resolveActiveUsageRouteInfo({
-              status: joyAgentEngineClient?.getStatus(),
-              storage,
-              activeConnectionRoute,
-            }).routeKind === 'unknown' && (
-              <span className="joy-code-billing-notice" role="status">
+            {activeUsageRoute === 'unknown' && (
+              <div className="joy-code-billing-notice" role="status">
                 Billing route unavailable; provider charges may apply.{' '}
                 {onRefreshConnectionRoute && (
                   <button type="button" onClick={onRefreshConnectionRoute}>
                     Retry billing route
                   </button>
                 )}
-              </span>
+              </div>
             )}
-            {joyAgentEngineClient?.getStatus()?.modelId && (
-              <span
-                className="joy-code-model-pill"
-                aria-label={`Active model: ${joyAgentEngineClient.getStatus()?.provider} · ${joyAgentEngineClient.getStatus()?.modelId}`}
+            {(() => {
+              const deriveHistoryTitle = (
+                explicitTitle: string | undefined,
+                messages: readonly { readonly role: string; readonly body: string }[],
+              ): string => {
+                if (explicitTitle !== undefined && explicitTitle.trim().length > 0) {
+                  return explicitTitle.trim();
+                }
+                const firstUser = messages.find(
+                  (msg) => msg.role === 'user' && msg.body.trim().length > 0,
+                );
+                if (firstUser === undefined) return 'New conversation';
+                const singleLine = firstUser.body.replace(/\s+/gu, ' ').trim();
+                return singleLine.length > 52 ? `${singleLine.slice(0, 51)}…` : singleLine;
+              };
+              const historyRecords: readonly PersistedJoySessionRecord[] =
+                sessionContract.sessions.map((item) => ({
+                  id: item.id,
+                  projectId: project.id,
+                  title: deriveHistoryTitle(item.title, item.conversation.messages),
+                  createdAt: item.createdAt,
+                  updatedAt: item.updatedAt,
+                  archived: item.archivedAt !== undefined,
+                  ...(item.archivedAt === undefined ? {} : { archivedAt: item.archivedAt }),
+                  status:
+                    item.id === sessionContract.activeSessionId && liveAgentBusy
+                      ? 'draft'
+                      : item.conversation.status,
+                  messages: item.conversation.messages,
+                }));
+              return (
+                <JoyCodeHistoryPopover
+                  open={historyPopoverOpen}
+                  sessions={historyRecords}
+                  activeSessionId={sessionContract.activeSessionId}
+                  hasActiveRun={liveAgentBusy}
+                  onSelectSession={(sessionId) => {
+                    if (liveAgentBusy || sessionTransition) return;
+                    void switchJoyCodeSession(sessionId);
+                    setHistoryPopoverOpen(false);
+                  }}
+                  onRenameSession={(sessionId, nextTitle) => {
+                    void saveSessionRename(nextTitle, sessionId);
+                  }}
+                  onArchiveSession={(sessionId) => {
+                    void manageJoyCodeSession('archive', sessionId);
+                  }}
+                  onRestoreSession={(sessionId) => {
+                    void manageJoyCodeSession('restore', sessionId);
+                  }}
+                  onDeleteSession={(sessionId) => {
+                    void manageJoyCodeSession('delete', sessionId);
+                  }}
+                  onInspectDiagnostics={(sessionId): SanitizedSessionDiagnostics | undefined => {
+                    const target = historyRecords.find((entry) => entry.id === sessionId);
+                    if (target === undefined) return undefined;
+                    return Object.freeze({
+                      projectId: project.id,
+                      sessionId: target.id,
+                      title: target.title,
+                      status: target.status,
+                      archived: target.archived,
+                      messageCount: target.messages.length,
+                      updatedAt: target.updatedAt,
+                      containsProviderPrivateState: false as const,
+                    });
+                  }}
+                />
+              );
+            })()}
+            <div className="joy-code-header-popover-row" hidden>
+              {displayedPublicUsage !== undefined && (
+                <span
+                  className="joy-code-usage-pill"
+                  data-testid="joy-code-usage-summary"
+                  data-usage-accuracy={displayedPublicUsage.accuracy}
+                  {...(displayedPublicUsage.accuracy === 'unknown'
+                    ? {}
+                    : { 'data-usage-total-tokens': String(displayedPublicUsage.totalTokens) })}
+                  role="status"
+                >
+                  {formatJoyCodePublicUsage(displayedPublicUsage)}
+                </span>
+              )}
+              <select
+                aria-label="Project session"
+                value={sessionContract.activeSessionId}
+                disabled={sessionTransition}
+                onChange={(event) => {
+                  void switchJoyCodeSession(event.currentTarget.value);
+                  setHistoryPopoverOpen(false);
+                }}
               >
-                {joyAgentEngineClient.getStatus()?.provider} ·{' '}
-                {joyAgentEngineClient.getStatus()?.modelId}
-              </span>
-            )}
-            <select
-              aria-label="Project session"
-              value={sessionContract.activeSessionId}
-              disabled={sessionTransition}
-              onChange={(event) => switchJoyCodeSession(event.currentTarget.value)}
-            >
-              {sessionContract.sessions.map((item) => (
-                <option key={item.id} value={item.id}>
-                  {item.title ?? `Session ${item.id.slice(0, 8)}`}
-                </option>
-              ))}
-            </select>
-            <button
-              type="button"
-              className="joy-code-session-icon"
-              aria-label="New session"
-              title="New session"
-              disabled={sessionTransition}
-              onClick={createJoyCodeSession}
-            >
-              <svg
-                aria-hidden="true"
-                viewBox="0 0 16 16"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.5"
-                strokeLinecap="round"
-              >
-                <path d="M8 3v10M3 8h10" />
-              </svg>
-            </button>
-            <button
-              type="button"
-              className="joy-code-session-icon"
-              aria-label="Rename"
-              title="Rename"
-              disabled={sessionTransition}
-              onClick={() => manageJoyCodeSession('rename')}
-            >
-              <svg
-                aria-hidden="true"
-                viewBox="0 0 16 16"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.5"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              >
-                <path d="m3 11.5-.5 2 2-.5 8-8-1.5-1.5-8 8ZM9.5 5.5 11 7" />
-              </svg>
-            </button>
-            {activeSession?.archivedAt === undefined ? (
+                {sessionContract.sessions.map((item) => (
+                  <option key={item.id} value={item.id}>
+                    {item.title ?? `Session ${item.id.slice(0, 8)}`}
+                  </option>
+                ))}
+              </select>
               <button
                 type="button"
                 className="joy-code-session-icon"
-                aria-label="Archive"
-                title="Archive"
+                aria-label="Rename"
+                title="Rename"
                 disabled={sessionTransition}
-                onClick={() => manageJoyCodeSession('archive')}
+                onClick={() => manageJoyCodeSession('rename')}
               >
                 <svg
                   aria-hidden="true"
-                  viewBox="0 0 24 24"
+                  viewBox="0 0 16 16"
                   fill="none"
                   stroke="currentColor"
-                  strokeWidth="2"
+                  strokeWidth="1.5"
                   strokeLinecap="round"
                   strokeLinejoin="round"
                 >
-                  <path d="M3 4h18v5H3zM5 9v11h14V9M10 13h4" />
+                  <path d="m3 11.5-.5 2 2-.5 8-8-1.5-1.5-8 8ZM9.5 5.5 11 7" />
                 </svg>
               </button>
-            ) : (
+              {activeSession?.archivedAt === undefined ? (
+                <button
+                  type="button"
+                  className="joy-code-session-icon"
+                  aria-label="Archive"
+                  title="Archive"
+                  disabled={sessionTransition}
+                  onClick={() => manageJoyCodeSession('archive')}
+                >
+                  <svg
+                    aria-hidden="true"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  >
+                    <path d="M3 4h18v5H3zM5 9v11h14V9M10 13h4" />
+                  </svg>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={sessionTransition}
+                  onClick={() => manageJoyCodeSession('restore')}
+                >
+                  Restore
+                </button>
+              )}
               <button
                 type="button"
+                className="joy-code-session-icon"
+                aria-label="Delete"
+                title="Delete"
                 disabled={sessionTransition}
-                onClick={() => manageJoyCodeSession('restore')}
+                onClick={() => manageJoyCodeSession('delete')}
               >
-                Restore
+                <TrashIcon />
               </button>
+              <JoyCodeSessionDiagnostics
+                report={projectJoyCodeSessionSupportReport(
+                  sessionContract,
+                  sessionContract.activeSessionId,
+                  runLifecycle,
+                  joyAgentRunProjectId ?? joyCodeRunConversationId(project.id),
+                  {
+                    runId: presenceState.runId,
+                    phase: presenceState.phase,
+                    phaseStartedAt: presenceState.phaseStartedAt,
+                  },
+                )}
+              />
+            </div>
+            {(displayedPublicUsage !== undefined ||
+              lastPolicyErrorCode !== undefined ||
+              compactionState.count > 0) && (
+              <JoyUsageMeter
+                snapshot={{
+                  accuracy: displayedPublicUsage?.accuracy ?? 'unknown',
+                  ...(displayedPublicUsage === undefined ||
+                  displayedPublicUsage.accuracy === 'unknown'
+                    ? {}
+                    : { totalTokens: displayedPublicUsage.totalTokens }),
+                  ...(compactionState.count > 0 ? { compactedCount: compactionState.count } : {}),
+                  ...(lastPolicyErrorCode !== undefined
+                    ? { policyErrorCode: lastPolicyErrorCode }
+                    : {}),
+                  timerMode:
+                    lastPolicyErrorCode === 'JOY_AGENT_BUDGET_EXHAUSTED' ||
+                    lastPolicyErrorCode === 'TOOL_CALL_LIMIT_EXCEEDED'
+                      ? 'exhausted'
+                      : liveAgentBusy
+                        ? 'active'
+                        : pending !== undefined
+                          ? 'approval-paused'
+                          : 'idle',
+                }}
+                onOpenSettings={onOpenSettings}
+              />
             )}
-            <button
-              type="button"
-              className="joy-code-session-icon"
-              aria-label="Delete"
-              title="Delete"
-              disabled={sessionTransition}
-              onClick={() => manageJoyCodeSession('delete')}
-            >
-              <TrashIcon />
-            </button>
-            <JoyCodeSessionDiagnostics
-              report={projectJoyCodeSessionSupportReport(
-                sessionContract,
-                sessionContract.activeSessionId,
-                runLifecycle,
-                joyAgentRunProjectId ?? joyCodeRunConversationId(project.id),
-                {
-                  runId: presenceState.runId,
-                  phase: presenceState.phase,
-                  phaseStartedAt: presenceState.phaseStartedAt,
-                },
-              )}
-            />
           </div>
           {sessionPersistenceNotice !== undefined && (
             <div
@@ -7647,7 +8963,7 @@ export function AgentPanel({
               <form
                 onSubmit={(event) => {
                   event.preventDefault();
-                  saveSessionRename();
+                  void saveSessionRename();
                 }}
               >
                 <label id="joy-code-session-rename-title" htmlFor="joy-code-session-rename-input">
@@ -7676,66 +8992,98 @@ export function AgentPanel({
               </form>
             </div>
           )}
-          <div className="joy-code-capabilities" role="toolbar" aria-label="Composer capabilities">
-            <button
-              type="button"
-              className={`joy-code-capability ${composerCapability === 'edit' ? 'is-active' : ''}`}
-              aria-pressed={composerCapability === 'edit'}
-              onClick={() => setComposerCapability('edit')}
-            >
-              Edit
-            </button>
-            <button
-              type="button"
-              className={`joy-code-capability ${
-                composerCapability === 'creative-brief' ? 'is-active' : ''
-              } ${creativeBriefContext !== undefined ? 'has-artifact' : ''}`}
-              aria-pressed={composerCapability === 'creative-brief'}
-              onClick={() => setComposerCapability('creative-brief')}
-            >
-              <span className="joy-code-capability-spark" aria-hidden="true">
-                <EnhanceIcon />
-              </span>
-              Creative Brief
-              {creativeBriefContext !== undefined && (
-                <span className="joy-code-capability-dot" aria-label="Brief attached" />
-              )}
-            </button>
-            <button
-              type="button"
-              className={`joy-code-capability ${composerCapability === 'recipes' ? 'is-active' : ''}`}
-              aria-pressed={composerCapability === 'recipes'}
-              onClick={() => setComposerCapability('recipes')}
-            >
-              <span className="joy-code-capability-spark" aria-hidden="true">
-                <ListIcon />
-              </span>
-              Recipes
-            </button>
-            <button
-              type="button"
-              className={`joy-code-capability ${composerCapability === 'looks' ? 'is-active' : ''}`}
-              aria-pressed={composerCapability === 'looks'}
-              onClick={() => setComposerCapability('looks')}
-            >
-              <span className="joy-code-capability-spark" aria-hidden="true">
-                <ColorAdjustIcon />
-              </span>
-              Looks
-            </button>
-
-            {onOpenSettings !== undefined && (
+          <div
+            className="joy-code-header-popover"
+            data-header-popover="studio-tools"
+            role="toolbar"
+            aria-label="Composer capabilities"
+            hidden={!studioToolsOpen}
+          >
+            <div className="joy-code-header-popover-row">
               <button
                 type="button"
-                className="joy-code-settings-trigger-btn"
-                aria-label="Joy Code Settings"
-                title="Joy Code Settings"
-                onClick={onOpenSettings}
+                className={`joy-code-capability ${composerCapability === 'edit' ? 'is-active' : ''}`}
+                aria-pressed={composerCapability === 'edit'}
+                onClick={() => {
+                  setComposerCapability('edit');
+                  setStudioToolsOpen(false);
+                }}
               >
-                <SettingsGearIcon />
+                Edit
               </button>
-            )}
+              <button
+                type="button"
+                className={`joy-code-capability ${
+                  composerCapability === 'creative-brief' ? 'is-active' : ''
+                } ${creativeBriefContext !== undefined ? 'has-artifact' : ''}`}
+                aria-pressed={composerCapability === 'creative-brief'}
+                onClick={() => {
+                  setComposerCapability('creative-brief');
+                  setStudioToolsOpen(false);
+                }}
+              >
+                <span className="joy-code-capability-spark" aria-hidden="true">
+                  <EnhanceIcon />
+                </span>
+                Creative Brief
+                {creativeBriefContext !== undefined && (
+                  <span className="joy-code-capability-dot" aria-label="Brief attached" />
+                )}
+              </button>
+              <button
+                type="button"
+                className={`joy-code-capability ${composerCapability === 'recipes' ? 'is-active' : ''}`}
+                aria-pressed={composerCapability === 'recipes'}
+                onClick={() => {
+                  setComposerCapability('recipes');
+                  setStudioToolsOpen(false);
+                }}
+              >
+                <span className="joy-code-capability-spark" aria-hidden="true">
+                  <ListIcon />
+                </span>
+                Recipes
+              </button>
+              <button
+                type="button"
+                className={`joy-code-capability ${composerCapability === 'looks' ? 'is-active' : ''}`}
+                aria-pressed={composerCapability === 'looks'}
+                onClick={() => {
+                  setComposerCapability('looks');
+                  setStudioToolsOpen(false);
+                }}
+              >
+                <span className="joy-code-capability-spark" aria-hidden="true">
+                  <ColorAdjustIcon />
+                </span>
+                Looks
+              </button>
+            </div>
           </div>
+          {composerCapability !== 'edit' && (
+            <div
+              className="joy-studio-tool-bar"
+              data-testid="joy-studio-tool-bar"
+              role="region"
+              aria-label="Active Studio Tool"
+            >
+              <span className="joy-studio-tool-bar-label">
+                {composerCapability === 'creative-brief'
+                  ? 'Creative Brief'
+                  : composerCapability === 'recipes'
+                    ? 'Recipes'
+                    : 'Looks'}
+              </span>
+              <button
+                type="button"
+                className="joy-studio-tool-back-btn"
+                data-testid="joy-studio-tool-back"
+                onClick={() => setComposerCapability('edit')}
+              >
+                Back to chat
+              </button>
+            </div>
+          )}
           {creativeBriefContext !== undefined && (
             <section className="joy-code-brief-artifact" aria-label="Attached Creative Brief">
               <div className="joy-code-brief-artifact-copy">
@@ -7884,6 +9232,14 @@ export function AgentPanel({
             className={`joy-code-messages${activeThread?.messages.length === 0 ? ' is-empty' : ''}`}
             aria-live="polite"
             hidden={composerCapability === 'creative-brief' || composerCapability === 'recipes'}
+            onScroll={(event) => {
+              const el = event.currentTarget;
+              isNearBottomRef.current = shouldAutoScrollConversation({
+                scrollTop: el.scrollTop,
+                scrollHeight: el.scrollHeight,
+                clientHeight: el.clientHeight,
+              });
+            }}
             onContextMenu={(event) => {
               event.preventDefault();
               setTextMenu({
@@ -7899,6 +9255,16 @@ export function AgentPanel({
               </div>
             )}
 
+            {evictedPublicMessageCount > 0 && (
+              <p role="status" className="joy-code-session-retention-notice">
+                {evictedPublicMessageCount === 1
+                  ? '1 older message was trimmed from saved history to stay within the storage limit.'
+                  : `${evictedPublicMessageCount} older messages were trimmed from saved history to stay within the storage limit.`}
+              </p>
+            )}
+            {showInterruptedPublicRun && (
+              <p role="status">JOY run interrupted. Send a new message to continue.</p>
+            )}
             {activeThread?.messages.map((message) => {
               const committedEdit = findCommittedEditForMessage(
                 committedEdits,
@@ -7943,31 +9309,31 @@ export function AgentPanel({
               ) : (
                 <article
                   key={message.id}
-                  className={`joy-code-message is-${message.role}`}
+                  className={`joy-code-message is-${message.role} joy-public-turn joy-public-turn--${message.role}`}
+                  data-testid="joy-public-turn"
+                  data-turn-role={message.role}
                   aria-label={message.role === 'user' ? 'You' : 'Joy Code'}
                 >
-                  <div>
-                    <strong>{message.role === 'user' ? 'You' : 'Joy Code'}</strong>
+                  <div
+                    className={
+                      message.role === 'user'
+                        ? 'joy-public-user-bubble'
+                        : 'joy-public-assistant-prose'
+                    }
+                  >
                     {message.parts !== undefined && message.parts.length > 0 ? (
                       <>
                         {/* A body that no text part repeats is still shown, so no words are lost. */}
                         {displayedBody.length > 0 &&
-                          !message.parts.some((part) => part.kind === 'text') && (
-                            <p
-                              dir="auto"
-                              lang={
-                                message.role === 'assistant' && /[؀-ۿ]/u.test(displayedBody)
-                                  ? 'fa'
-                                  : undefined
-                              }
-                            >
-                              {message.role === 'assistant' ? (
-                                <JoyCodeInlineText text={displayedBody} />
-                              ) : (
-                                displayedBody
-                              )}
-                            </p>
-                          )}
+                          !message.parts.some((part) => part.kind === 'text') &&
+                          (message.role === 'assistant' ? (
+                            <JoyCodeMarkdown
+                              text={displayedBody}
+                              lang={/[؀-ۿ]/u.test(displayedBody) ? 'fa' : undefined}
+                            />
+                          ) : (
+                            <p dir="auto">{displayedBody}</p>
+                          ))}
                         <JoyCodeMediaParts
                           {...generatedMedia}
                           {...(generationAdapter?.cancel === undefined
@@ -7976,93 +9342,146 @@ export function AgentPanel({
                           parts={message.parts}
                         />
                       </>
+                    ) : message.role === 'assistant' ? (
+                      <JoyCodeMarkdown
+                        text={displayedBody}
+                        lang={/[\u0600-\u06ff]/u.test(displayedBody) ? 'fa' : undefined}
+                      />
                     ) : (
-                      <p
-                        dir="auto"
-                        lang={
-                          message.role === 'assistant' && /[\u0600-\u06ff]/u.test(displayedBody)
-                            ? 'fa'
-                            : undefined
-                        }
-                      >
-                        {message.role === 'assistant' ? (
-                          <JoyCodeInlineText text={displayedBody} />
-                        ) : (
-                          displayedBody
-                        )}
-                      </p>
+                      <p dir="auto">{displayedBody}</p>
                     )}
                   </div>
                   {committedEdit === undefined &&
                     message.parts?.map((part, index) =>
                       part.kind === 'edit-receipt' ? (
-                        <section
+                        <JoyReceiptCard
                           key={index}
-                          className="joy-code-run-card is-success joy-code-committed-card"
-                          aria-label="Committed Joy Code edit"
-                        >
-                          <strong>Previously applied edit</strong>
-                          <span>
-                            {part.changes
-                              .map((kind) => (kind === 'scene' ? '3D scene' : kind))
-                              .join(' · ')}{' '}
-                            change{part.changes.length === 1 ? '' : 's'}
-                          </span>
-                        </section>
+                          state="unavailable"
+                          statusLabelOverride="Previously applied edit"
+                          title={`${part.changes
+                            .map((kind) => (kind === 'scene' ? '3D scene' : kind))
+                            .join(' · ')} change${part.changes.length === 1 ? '' : 's'}`}
+                          canUndo={false}
+                        />
                       ) : null,
                     )}
                   {committedEdit !== undefined &&
                     committedEdit.threadId === activeThread?.id &&
-                    committedEdit.messageId === message.id && (
-                      <section
-                        className="joy-code-run-card is-success joy-code-committed-card"
-                        aria-label="Committed Joy Code edit"
-                      >
-                        <div>
-                          <strong>{committedEdit.undone ? 'Edit undone' : 'Edit applied'}</strong>
-                          <span dir="auto">{committedEdit.title}</span>
-                        </div>
-                        <JoyCodeEditPreviewDetails
-                          details={committedEdit.details}
-                          beforeRevision={committedEdit.beforeRevision}
-                          afterLabel={
-                            committedEdit.undone ? 'Reverted' : committedEdit.resultRevision
+                    committedEdit.messageId === message.id &&
+                    (() => {
+                      const receiptBinding = committedReceiptBindingsRef.current.get(
+                        committedEdit.executionId,
+                      );
+                      const liveHead: LiveHistoryHeadSnapshot = {
+                        projectId: project.id,
+                        writerOwnerId: session.timelineProject.id,
+                        canUndo: session.canUndo,
+                        currentRevision: session.projectRevisionId,
+                        topHistoryEntryId:
+                          session.historyCursorSequence > 0
+                            ? `history-${session.historyCursorSequence}`
+                            : undefined,
+                        topHistorySequence: session.historyCursorSequence,
+                        persistenceState: 'durable',
+                      };
+                      const eligibility =
+                        receiptBinding !== undefined
+                          ? evaluateReceiptUndoEligibility(receiptBinding, liveHead, {
+                              alreadyReverted: committedEdit.undone === true,
+                            })
+                          : {
+                              eligible: false as const,
+                              code: 'HISTORY_AUTHORITY_UNAVAILABLE' as const,
+                            };
+                      const rollbackReady = eligibility.eligible;
+                      const inFlight = receiptUndoInFlightRef.current.has(
+                        committedEdit.executionId,
+                      );
+                      const canVerifiedUndo = rollbackReady && !sessionTransition && !inFlight;
+                      const receiptState = committedEdit.undone
+                        ? 'reverted'
+                        : inFlight
+                          ? 'pending'
+                          : rollbackReady
+                            ? 'applied'
+                            : 'unavailable';
+                      return (
+                        <JoyReceiptCard
+                          state={receiptState}
+                          title={committedEdit.title}
+                          canUndo={canVerifiedUndo}
+                          onUndo={
+                            committedEdit.undone
+                              ? undefined
+                              : () => {
+                                  if (
+                                    sessionTransitionRef.current ||
+                                    receiptBinding === undefined ||
+                                    receiptUndoInFlightRef.current.has(committedEdit.executionId)
+                                  ) {
+                                    return;
+                                  }
+                                  const currentHead: LiveHistoryHeadSnapshot = {
+                                    projectId: project.id,
+                                    writerOwnerId: latestSessionRef.current.timelineProject.id,
+                                    canUndo: latestSessionRef.current.canUndo,
+                                    currentRevision: latestSessionRef.current.projectRevisionId,
+                                    topHistoryEntryId:
+                                      latestSessionRef.current.historyCursorSequence > 0
+                                        ? `history-${latestSessionRef.current.historyCursorSequence}`
+                                        : undefined,
+                                    topHistorySequence:
+                                      latestSessionRef.current.historyCursorSequence,
+                                    persistenceState: 'durable',
+                                  };
+                                  const recheck = evaluateReceiptUndoEligibility(
+                                    receiptBinding,
+                                    currentHead,
+                                    { alreadyReverted: committedEdit.undone === true },
+                                  );
+                                  if (!recheck.eligible) {
+                                    return;
+                                  }
+                                  receiptUndoInFlightRef.current.add(committedEdit.executionId);
+                                  try {
+                                    onUndo();
+                                    // Read back resulting durable history/revision state before showing Reverted (`6B.2-03`).
+                                    const readBackRevision =
+                                      latestSessionRef.current.projectRevisionId;
+                                    const readBackSequence =
+                                      latestSessionRef.current.historyCursorSequence;
+                                    const revertedVerified =
+                                      readBackRevision === committedEdit.beforeRevision ||
+                                      (readBackRevision !== committedEdit.resultRevision &&
+                                        readBackSequence < receiptBinding.committedHistorySequence);
+                                    if (revertedVerified) {
+                                      setCommittedEdits((current) =>
+                                        current.map((edit) =>
+                                          edit.executionId === committedEdit.executionId
+                                            ? { ...edit, undone: true }
+                                            : edit,
+                                        ),
+                                      );
+                                    }
+                                  } finally {
+                                    receiptUndoInFlightRef.current.delete(
+                                      committedEdit.executionId,
+                                    );
+                                  }
+                                }
+                          }
+                          detailsSlot={
+                            <JoyCodeEditPreviewDetails
+                              details={committedEdit.details}
+                              beforeRevision={committedEdit.beforeRevision}
+                              afterLabel={
+                                committedEdit.undone ? 'Reverted' : committedEdit.resultRevision
+                              }
+                            />
                           }
                         />
-                        <RunActions
-                          rollbackAvailable={
-                            committedEdit.undone !== true &&
-                            session.canUndo &&
-                            session.projectRevisionId === committedEdit.resultRevision
-                          }
-                          canVerifiedUndo={
-                            session.canUndo &&
-                            committedEdit.undone !== true &&
-                            session.projectRevisionId === committedEdit.resultRevision &&
-                            !sessionTransition
-                          }
-                          onVerifiedUndo={() => {
-                            if (
-                              sessionTransitionRef.current ||
-                              !session.canUndo ||
-                              session.projectRevisionId !== committedEdit.resultRevision
-                            ) {
-                              return;
-                            }
-                            onUndo();
-                            setCommittedEdits((current) =>
-                              current.map((edit) =>
-                                edit.executionId === committedEdit.executionId
-                                  ? { ...edit, undone: true }
-                                  : edit,
-                              ),
-                            );
-                          }}
-                          canSave={false}
-                          onSave={() => undefined}
-                        />
-                      </section>
-                    )}
+                      );
+                    })()}
                 </article>
               );
             })}
@@ -8095,43 +9514,105 @@ export function AgentPanel({
                 )}
               </section>
             )}
+            {(() => {
+              const livePreviewText =
+                isProcessing &&
+                runLifecycle.state !== 'cancel-requested' &&
+                replyPreview !== undefined &&
+                replyPreview.runId === activeRunId &&
+                replyPreview.threadId === activeThread?.id &&
+                isCurrentGenerationScope(replyPreview.scope) &&
+                replyPreview.text !== ''
+                  ? replyPreview.text
+                  : undefined;
+              const showLiveTurn =
+                activityStatus !== undefined ||
+                livePreviewText !== undefined ||
+                liveToolParts.length > 0 ||
+                livePlanSteps.length >= 2;
+              const showStationaryPause = effectiveContextualPause !== undefined;
+              if (!showLiveTurn && !showStationaryPause) return null;
+              const activeToolLabel =
+                activityStatus !== undefined &&
+                activityStatus !== 'Thinking…' &&
+                activityStatus !== 'Working'
+                  ? activityStatus
+                  : undefined;
+              const stationaryPauseElement =
+                effectiveContextualPause !== undefined ? (
+                  <JoyContextualPauseIsland
+                    pauseStatus={effectiveContextualPause.pauseStatus}
+                    contextSummary={effectiveContextualPause.contextSummary}
+                    pauseContextJson={effectiveContextualPause.pauseContextJson}
+                    recoveryNotice={effectiveContextualPause.recoveryNotice}
+                    hasPendingApproval={
+                      effectiveContextualPause.hasPendingApproval ?? hasApprovalCards
+                    }
+                    dismissed={effectiveContextualPause.dismissed}
+                    onDismissChange={effectiveContextualPause.onDismissChange}
+                    presentation="stationary-turn"
+                    renderFloatingComposer={effectiveContextualPause.badgeOverlayMounted !== true}
+                    draftStore={effectiveContextualPause.draftStore}
+                    draftScopeKey={effectiveContextualPause.draftScopeKey}
+                    providerId={effectiveContextualPause.providerId}
+                    modelLabel={effectiveContextualPause.modelLabel}
+                    reasoningEffort={effectiveContextualPause.reasoningEffort}
+                    onRequestPause={effectiveContextualPause.onRequestPause}
+                    onResume={effectiveContextualPause.onResume}
+                    onReconcileUnknown={effectiveContextualPause.onReconcileUnknown}
+                    onOpenModelPicker={effectiveContextualPause.onOpenModelPicker}
+                    onOpenAttach={effectiveContextualPause.onOpenAttach}
+                  />
+                ) : undefined;
+              return (
+                <>
+                  {showLiveTurn ? (
+                    <InlinePublicAssistantTurn
+                      turn={{
+                        id: `live-${activeRunId ?? 'turn'}`,
+                        role: 'assistant',
+                        isLive: isProcessing,
+                        workingElapsedSeconds: liveElapsedSeconds,
+                        ...(livePlanSteps.length >= 2 ? { steps: livePlanSteps } : {}),
+                        ...(liveToolParts.length > 0 ? { completedTools: liveToolParts } : {}),
+                        ...(activeToolLabel !== undefined
+                          ? {
+                              activeTool: {
+                                id: `active-${activeRunId ?? 'step'}`,
+                                label: activeToolLabel,
+                                status: 'running' as const,
+                              },
+                            }
+                          : {}),
+                        ...(livePreviewText !== undefined ? { text: livePreviewText } : {}),
+                      }}
+                      isLast
+                      expandedKeys={livePublicPartsExpanded}
+                      onToggleKey={(key) =>
+                        setLivePublicPartsExpanded((prev) => ({ ...prev, [key]: !prev[key] }))
+                      }
+                      statusAttributes={{
+                        'data-project-id': project.id,
+                        'data-run-id': presenceState.runId ?? activeRunId ?? '',
+                        'data-seq': String(presenceState.seq),
+                        'data-target-surface': presenceState.targetSurface ?? 'composer',
+                        'data-operation-kind': presenceState.operationKind ?? '',
+                        'data-can-stop': String(liveAgentBusy && activeRunId !== undefined),
+                      }}
+                      liveAction={stationaryPauseElement}
+                    />
+                  ) : (
+                    stationaryPauseElement
+                  )}
+                </>
+              );
+            })()}
           </div>
 
           <div
             className="joy-code-footer"
             hidden={composerCapability === 'creative-brief' || composerCapability === 'recipes'}
           >
-            {activityStatus !== undefined && (
-              <div
-                className="joy-code-activity-status"
-                role="status"
-                aria-label="Joy Code status"
-                aria-live="polite"
-                aria-atomic="true"
-                data-project-id={project.id}
-                data-run-id={presenceState.runId ?? activeRunId ?? ''}
-                data-seq={String(presenceState.seq)}
-                data-target-surface={presenceState.targetSurface ?? 'composer'}
-                data-operation-kind={presenceState.operationKind ?? ''}
-                data-can-stop={String(liveAgentBusy && activeRunId !== undefined)}
-              >
-                <picture>
-                  <source media="(prefers-reduced-motion: reduce)" srcSet={joyCodeStateStillUrl} />
-                  <img
-                    className="joy-code-activity-icon"
-                    src={joyCodeStateUrl}
-                    width={24}
-                    height={24}
-                    alt=""
-                    aria-hidden="true"
-                    draggable={false}
-                  />
-                </picture>
-                <span className="joy-code-activity-copy">
-                  <strong>Joy Code</strong> {activityStatus}
-                </span>
-              </div>
-            )}
             {hasDecisionCards && (
               <div className="joy-code-decision-cards">
                 {generationCostRequest !== undefined && (
@@ -8314,19 +9795,14 @@ export function AgentPanel({
                     />
                     <p>
                       Applying this local edit adds no provider cost.{' '}
-                      {resolveActiveUsageRouteInfo({
-                        status: joyAgentEngineClient?.getStatus(),
-                        storage,
-                        activeConnectionRoute,
-                      }).routeKind === 'paid' &&
+                      {preparedUsageRoute === 'paid' &&
                         'BYOK model spend is unknown; the dollar limit cannot cap provider billing. '}
-                      {resolveActiveUsageRouteInfo({
-                        status: joyAgentEngineClient?.getStatus(),
-                        storage,
-                        activeConnectionRoute,
-                      }).routeKind === 'unknown' &&
+                      {preparedUsageRoute === 'unknown' &&
                         'Billing route is unavailable; provider charges may apply and limits cannot cap provider billing. '}
-                      Requests are limited to four steps of 2,048 output tokens.
+                      Up to {DEFAULT_JOY_AGENT_POLICY.maxExchanges} exchanges and{' '}
+                      {DEFAULT_JOY_AGENT_POLICY.maxToolCalls} tool calls (
+                      {DEFAULT_JOY_AGENT_POLICY.maxOutputTokensPerResponse.toLocaleString('en-US')}{' '}
+                      output-token ceiling per response).
                     </p>
                     {modelView.warnings.length > 0 && (
                       <p className="agent-error">{modelView.warnings.join(', ')}</p>
@@ -8412,10 +9888,11 @@ export function AgentPanel({
                       <AgentObservationConsent
                         scope={
                           {
-                            providerName:
-                              joyAgentEngineClient?.getStatus()?.provider === 'openrouter'
-                                ? 'OpenRouter'
-                                : 'OpenAI-compatible provider',
+                            providerName: providerLabel(
+                              joyAgentEngineClient?.getStatus()?.providerId ??
+                                joyAgentEngineClient?.getStatus()?.provider ??
+                                'openai-compatible',
+                            ),
                             modelName: observationReviewDisplay.modelId,
                             availability: 'ready',
                             selectedEvidenceCount: observationReviewDisplay.evidenceCount,
@@ -8465,10 +9942,11 @@ export function AgentPanel({
                 {qcFrameConsent !== undefined && (
                   <AgentObservationConsent
                     scope={{
-                      providerName:
-                        joyAgentEngineClient?.getStatus()?.provider === 'openrouter'
-                          ? 'OpenRouter'
-                          : 'OpenAI-compatible provider',
+                      providerName: providerLabel(
+                        joyAgentEngineClient?.getStatus()?.providerId ??
+                          joyAgentEngineClient?.getStatus()?.provider ??
+                          'openai-compatible',
+                      ),
                       modelName: 'Connected model',
                       availability: 'ready',
                       selectedEvidenceCount: qcFrameConsent.frameCount,
@@ -8511,34 +9989,61 @@ export function AgentPanel({
                   />
                 )}
                 {attachedAssets.length > 0 && (
-                  <ul className="joy-code-attachments" aria-label="Attached media">
-                    {attachedAssets.map((asset) => (
-                      <li key={asset.assetId}>
-                        <span>{asset.kind}</span>
-                        <strong dir="auto" title={asset.assetId}>
-                          {asset.displayName}
-                        </strong>
-                        {onDetachAsset !== undefined && (
-                          <button
-                            type="button"
-                            aria-label={`Detach ${asset.displayName}`}
-                            title={`Detach ${asset.displayName}`}
-                            disabled={sessionTransition}
-                            onClick={() => {
-                              if (attachmentOwner !== undefined && !sessionTransitionRef.current)
-                                onDetachAsset(asset.assetId, attachmentOwner);
-                            }}
-                          >
-                            <CloseIcon />
-                          </button>
-                        )}
-                      </li>
-                    ))}
-                  </ul>
+                  <JoyAttachmentChips
+                    items={attachedAssets.map((asset) => ({
+                      id: `${sessionContract.activeSessionId}:${asset.assetId}`,
+                      assetId: asset.assetId,
+                      kind: asset.kind,
+                      source: asset.source === 'project-folder' ? 'project-media' : 'disk',
+                      displayName: asset.displayName,
+                      originalName: asset.displayName,
+                      mimeType:
+                        asset.kind === 'audio'
+                          ? 'audio/mpeg'
+                          : asset.kind === 'video'
+                            ? 'video/mp4'
+                            : asset.kind === 'markdown'
+                              ? 'text/markdown'
+                              : 'image/png',
+                      bytes: asset.verifiedIdentity?.bytes ?? 0,
+                      ...(asset.verifiedIdentity?.sha256 === undefined
+                        ? {}
+                        : { sha256: asset.verifiedIdentity.sha256 }),
+                      trustLevel:
+                        asset.kind === 'markdown' ? 'untrusted-content' : 'media-reference',
+                      owner: {
+                        projectId: attachmentProjectRef.current,
+                        sessionId: sessionContract.activeSessionId,
+                      },
+                      remoteDeliveryApproved: false,
+                    }))}
+                    disabled={sessionTransition}
+                    onRemove={
+                      onDetachAsset === undefined
+                        ? undefined
+                        : (assetId) => {
+                            if (attachmentOwner !== undefined && !sessionTransitionRef.current)
+                              onDetachAsset(assetId, attachmentOwner);
+                          }
+                    }
+                  />
                 )}
                 {attachedAssets.length > 0 && (
-                  <p className="empty-hint">
-                    These chips last for this editor session. They are not sent with prompts yet.
+                  <p
+                    className="empty-hint"
+                    data-testid="joy-attachment-delivery-status"
+                    data-unauthorized-bytes={lastAttachmentDelivery?.unauthorizedTransferBytes ?? 0}
+                    data-delivered-count={
+                      lastAttachmentDelivery === undefined
+                        ? 0
+                        : lastAttachmentDelivery.items.filter((item) => item.delivered).length
+                    }
+                    data-unavailable-count={lastAttachmentDelivery?.unavailableItems.length ?? 0}
+                  >
+                    {lastAttachmentDelivery !== undefined &&
+                    lastAttachmentDelivery.unavailableItems.length > 0
+                      ? `Local references only (${lastAttachmentDelivery.unavailableItems.length} item${lastAttachmentDelivery.unavailableItems.length === 1 ? '' : 's'} kept on device; no unauthorized remote upload).`
+                      : 'These chips stay local for this session until delivery consent is granted.'}
                   </p>
                 )}
                 {attachError !== undefined && (
@@ -8601,230 +10106,341 @@ export function AgentPanel({
                     })}
                   </ul>
                 )}
-                <div className="joy-code-input">
-                  <button
-                    type="button"
-                    className="icon-button joy-code-attach"
-                    aria-label={
-                      desktopAttachmentIntakeAvailable()
-                        ? 'Attach media or Markdown'
-                        : 'Attach image or Markdown'
-                    }
-                    title={
-                      desktopAttachmentIntakeAvailable()
-                        ? 'Attach media or Markdown'
-                        : 'Attach image or Markdown'
-                    }
-                    disabled={sessionTransition || attaching || onAttachAsset === undefined}
-                    onClick={() => {
-                      if (sessionTransitionRef.current || pickerScopeRef.current !== undefined)
-                        return;
-                      pickerScopeRef.current = {
-                        scope: currentGenerationScope(),
-                        draftEpoch: draftEditEpochRef.current,
-                        owner: {
-                          projectId: attachmentProjectRef.current,
-                          sessionId: sessionContractRef.current.activeSessionId,
-                        },
-                      };
-                      attachInputRef.current?.click();
-                    }}
-                  >
-                    <PlusIcon />
-                  </button>
-                  <textarea
-                    ref={composerTextareaRef}
-                    rows={3}
-                    value={draft}
-                    dir="auto"
-                    aria-label="Message Joy Code"
-                    placeholder="Describe the timeline edit you want…"
-                    readOnly={sessionTransition}
-                    role="combobox"
-                    aria-autocomplete="list"
-                    aria-haspopup="listbox"
-                    aria-expanded={mentionMenuOpen}
-                    aria-controls={mentionMenuOpen ? mentionListboxId : undefined}
-                    aria-activedescendant={
-                      activeMentionCandidate === undefined
-                        ? undefined
-                        : `${mentionListboxId}-${activeMentionCandidate.id}`
-                    }
-                    onChange={(event) => {
-                      // Native UI marks the field read-only during a transition.
-                      // Still preserve a queued input event from a browser/test
-                      // already in flight so it remains attached to session A.
-                      draftEditEpochRef.current += 1;
-                      if (
-                        intakeScopeRef.current !== undefined &&
-                        intakeScopeRef.current.draftEpoch !== draftEditEpochRef.current
-                      ) {
-                        cancelAttachmentIntake(false);
+                {(() => {
+                  const activeStatus = joyAgentEngineClient?.getStatus();
+                  const attachLabel = desktopAttachmentIntakeAvailable()
+                    ? 'Attach media or Markdown'
+                    : 'Attach image or Markdown';
+                  const stopActionActive = liveAgentBusy && activeRunId !== undefined;
+                  const sendActionDisabled =
+                    sessionTransition ||
+                    (isThinking && !stopActionActive) ||
+                    (!isThinking && liveAgentBusy && activeRunId === undefined) ||
+                    (pending === undefined && !liveAgentBusy && draft.trim().length === 0);
+                  const activeProviderId =
+                    activeAcpSelection?.agentId ??
+                    activeStatus?.providerId ??
+                    activeStatus?.provider ??
+                    null;
+                  const activeModelId =
+                    activeAcpSelection !== null
+                      ? (activeAcpSelection.modelOptionId ?? `${activeAcpSelection.agentId} (ACP)`)
+                      : (activeStatus?.modelId ?? null);
+                  const activeProfileId =
+                    activeConnectionRoute?.connectionId ?? activeProviderId ?? 'active';
+                  const quickPickerOptions: QuickPickerModelOption[] =
+                    activeModelId !== null && activeProviderId !== null
+                      ? [
+                          {
+                            profileId: activeProfileId,
+                            profileName: activeConnectionRoute?.connectionId ?? 'Connected',
+                            providerId: activeProviderId,
+                            modelId: activeModelId,
+                            supportedEfforts: ['off', 'low', 'medium', 'high'],
+                          },
+                        ]
+                      : [];
+                  return (
+                    <JoyComposer
+                      value={draft}
+                      onChange={setDraft}
+                      onSubmit={() => submitPrompt(draft)}
+                      onStop={() => {
+                        livePauseBridge.terminateRun('cancelled');
+                        if (activeRunId !== undefined) stopActiveRun(activeRunId);
+                      }}
+                      onSecondaryAction={pending !== undefined ? reject : undefined}
+                      isRunning={liveAgentBusy}
+                      data-agent-action={
+                        liveAgentBusy && activeRunId !== undefined ? 'stop' : 'submit'
                       }
-                      const nextValue = event.currentTarget.value;
-                      const nextCursor = event.currentTarget.selectionStart ?? nextValue.length;
-                      setDraft(nextValue);
-                      setComposerCursor(nextCursor);
-                      setActiveMentionIndex(0);
-                      setMentionDismissedQuery(undefined);
-                    }}
-                    onClick={(event) => {
-                      setComposerCursor(
-                        event.currentTarget.selectionStart ?? event.currentTarget.value.length,
-                      );
-                    }}
-                    onSelect={(event) => {
-                      setComposerCursor(
-                        event.currentTarget.selectionStart ?? event.currentTarget.value.length,
-                      );
-                    }}
-                    onFocus={() => {
-                      recentDockRecordsRef.current = [];
-                      dockReparentObserverRef.current?.takeRecords();
-                    }}
-                    onBlur={(event) => {
-                      if (event.relatedTarget !== null) return;
-                      const observer = dockReparentObserverRef.current;
-                      if (observer === null) return;
-                      const target = event.currentTarget;
-                      const selectionStart = target.selectionStart;
-                      const selectionEnd = target.selectionEnd;
-                      const selectionDirection = target.selectionDirection;
-                      queueMicrotask(() => {
-                        const records = [
-                          ...recentDockRecordsRef.current,
-                          ...observer.takeRecords(),
-                        ];
-                        recentDockRecordsRef.current = [];
-                        const wasRemoved = records.some((record) =>
-                          Array.from(record.removedNodes).some((node) => node.contains(target)),
-                        );
-                        const wasAdded = records.some((record) =>
-                          Array.from(record.addedNodes).some((node) => node.contains(target)),
-                        );
-                        if (
-                          wasRemoved &&
-                          wasAdded &&
-                          target.isConnected &&
-                          !target.disabled &&
-                          document.activeElement === document.body
-                        ) {
-                          target.focus({ preventScroll: true });
-                          if (selectionStart !== null && selectionEnd !== null) {
-                            try {
-                              target.setSelectionRange(
-                                selectionStart,
-                                selectionEnd,
-                                selectionDirection ?? undefined,
-                              );
-                            } catch {
-                              /* Value may have cleared between submit and reparent. */
-                            }
-                          }
-                        }
-                      });
-                    }}
-                    onContextMenu={(event) => {
-                      event.preventDefault();
-                      setTextMenu({
-                        x: event.clientX,
-                        y: event.clientY,
-                        items: buildTextFieldMenuItems(event.currentTarget),
-                      });
-                    }}
-                    onKeyDown={(event) => {
-                      if (sessionTransitionRef.current) {
-                        event.preventDefault();
-                        return;
-                      }
-                      if (mentionMenuOpen) {
-                        if (event.key === 'ArrowDown') {
-                          event.preventDefault();
-                          setActiveMentionIndex(
-                            (current) => (current + 1) % filteredMentionCandidates.length,
-                          );
-                          return;
-                        }
-                        if (event.key === 'ArrowUp') {
-                          event.preventDefault();
-                          setActiveMentionIndex(
-                            (current) =>
-                              (current - 1 + filteredMentionCandidates.length) %
-                              filteredMentionCandidates.length,
-                          );
-                          return;
-                        }
-                        if ((event.key === 'Enter' && !event.shiftKey) || event.key === 'Tab') {
-                          if (activeMentionCandidate !== undefined) {
-                            event.preventDefault();
-                            selectMentionCandidate(activeMentionCandidate);
-                            return;
-                          }
-                        }
-                        if (event.key === 'Escape') {
-                          event.preventDefault();
-                          setMentionDismissedQuery(activeMentionQuery?.rawQuery);
-                          return;
-                        }
-                      }
-                      if (event.key === 'Escape' && attachImportProgress !== undefined) {
-                        event.preventDefault();
-                        cancelAttachmentIntake(true);
-                        return;
-                      }
-                      if (event.key === 'Enter' && !event.shiftKey) {
-                        event.preventDefault();
-                        submitPrompt(draft);
-                      }
-                    }}
-                  />
-                  <button
-                    type="button"
-                    className="joy-code-send"
-                    data-agent-action={
-                      liveAgentBusy && activeRunId !== undefined ? 'stop' : 'submit'
-                    }
-                    aria-label={
-                      liveAgentBusy && activeRunId !== undefined
-                        ? `Stop Joy Code ${liveAgentPhase ?? 'run'}`
-                        : isThinking
+                      showSecondaryStopIcon={pending !== undefined}
+                      readOnly={sessionTransition}
+                      sendDisabled={sendActionDisabled}
+                      placeholder="Describe the timeline edit you want…"
+                      textareaAriaLabel="Message Joy Code"
+                      sendAriaLabel={
+                        isThinking
                           ? 'Joy Code is processing'
                           : pending === undefined
                             ? 'Send message'
                             : 'Stop current plan'
-                    }
-                    title={
-                      liveAgentBusy && activeRunId !== undefined
-                        ? 'Stop'
-                        : isThinking
-                          ? 'Processing…'
-                          : pending === undefined
-                            ? 'Send'
-                            : 'Stop'
-                    }
-                    disabled={
-                      sessionTransition ||
-                      (isThinking && !(liveAgentBusy && activeRunId !== undefined)) ||
-                      (!isThinking && liveAgentBusy && activeRunId === undefined) ||
-                      (pending === undefined && !liveAgentBusy && draft.trim().length === 0)
-                    }
-                    onClick={() => {
-                      if (liveAgentBusy && activeRunId !== undefined) stopActiveRun(activeRunId);
-                      else if (pending !== undefined) reject();
-                      else submitPrompt(draft);
-                    }}
-                  >
-                    {liveAgentBusy && activeRunId !== undefined ? (
-                      <CloseIcon />
-                    ) : pending === undefined ? (
-                      <PlayIcon />
-                    ) : (
-                      <CloseIcon />
-                    )}
-                    {liveAgentBusy && activeRunId !== undefined && <span>Stop</span>}
-                    {liveAgentBusy && activeRunId === undefined && <span>Processing…</span>}
-                  </button>
-                </div>
+                      }
+                      sendTitle={
+                        isThinking ? 'Processing…' : pending === undefined ? 'Send' : 'Stop'
+                      }
+                      stopAriaLabel={`Stop Joy Code ${liveAgentPhase ?? 'run'}`}
+                      stopTitle="Stop"
+                      attachAriaLabel={attachLabel}
+                      attachTitle={attachLabel}
+                      attachDisabled={sessionTransition || attaching || onAttachAsset === undefined}
+                      inputRowClassName="joy-code-input"
+                      submitButtonClassName="joy-code-send"
+                      textDirection={
+                        draftScopeSynced
+                          ? activeComposerDraftStore.getDraft(activeDraftScopeKey).textDirection
+                          : 'auto'
+                      }
+                      draftStore={draftScopeSynced ? activeComposerDraftStore : undefined}
+                      draftScopeKey={draftScopeSynced ? activeDraftScopeKey : undefined}
+                      providerId={activeProviderId}
+                      modelLabel={activeModelId}
+                      reasoningEffort={
+                        liveAgentBusy
+                          ? activeStatus?.reasoningEffort
+                          : (pendingNextRunModel?.reasoningEffort ?? activeStatus?.reasoningEffort)
+                      }
+                      modelPickerOpen={modelPickerOpen}
+                      onOpenModelPicker={() => {
+                        setHistoryPopoverOpen(false);
+                        setStudioToolsOpen(false);
+                        setModelPickerOpen((open) => !open);
+                      }}
+                      onOpenAttach={() => {
+                        if (sessionTransitionRef.current || pickerScopeRef.current !== undefined)
+                          return;
+                        pickerScopeRef.current = {
+                          scope: currentGenerationScope(),
+                          draftEpoch: draftEditEpochRef.current,
+                          owner: {
+                            projectId: attachmentProjectRef.current,
+                            sessionId: sessionContractRef.current.activeSessionId,
+                          },
+                        };
+                        attachInputRef.current?.click();
+                      }}
+                      attachmentsSlot={
+                        pointedContext.refs.length > 0 ? (
+                          <PointedContextPills
+                            refs={pointedContext.refs}
+                            hoveredOrdinal={pointedContext.hoveredOrdinal}
+                            disabled={sessionTransition}
+                            onHoverOrdinal={(ordinal) =>
+                              pointedContextStore.setHoveredOrdinal(ordinal)
+                            }
+                            onRemoveOrdinal={(ordinal) =>
+                              pointedContextStore.removeOrdinal(ordinal)
+                            }
+                          />
+                        ) : undefined
+                      }
+                      popoverSlot={
+                        slashMenuOpen && activeSlashMatch !== undefined ? (
+                          <JoySlashMenu
+                            id={slashListboxId}
+                            matches={activeSlashMatch.matches}
+                            activeIndex={clampedSlashIndex}
+                            onSelect={selectSlashCommand}
+                          />
+                        ) : modelPickerOpen ? (
+                          <JoyModelQuickPicker
+                            open={modelPickerOpen}
+                            options={quickPickerOptions}
+                            activeProfileId={
+                              liveAgentBusy
+                                ? activeProfileId
+                                : (pendingNextRunModel?.profileId ?? activeProfileId)
+                            }
+                            activeModelId={
+                              liveAgentBusy
+                                ? activeModelId
+                                : (pendingNextRunModel?.modelId ?? activeModelId)
+                            }
+                            activeEffort={
+                              liveAgentBusy
+                                ? activeStatus?.reasoningEffort
+                                : (pendingNextRunModel?.reasoningEffort ??
+                                  activeStatus?.reasoningEffort)
+                            }
+                            activeRunInFlight={liveAgentBusy}
+                            onSelectForNextRun={(selection) => {
+                              setPendingNextRunModel(selection);
+                              setModelPickerOpen(false);
+                            }}
+                            onManageProviders={() => {
+                              setModelPickerOpen(false);
+                              onOpenSettings?.();
+                            }}
+                          />
+                        ) : undefined
+                      }
+                      textareaRef={composerTextareaRef}
+                      textareaRole="combobox"
+                      textareaAriaAutocomplete="list"
+                      textareaAriaHaspopup="listbox"
+                      textareaAriaExpanded={mentionMenuOpen || slashMenuOpen}
+                      textareaAriaControls={
+                        mentionMenuOpen
+                          ? mentionListboxId
+                          : slashMenuOpen
+                            ? slashListboxId
+                            : undefined
+                      }
+                      textareaAriaActivedescendant={
+                        activeMentionCandidate !== undefined
+                          ? `${mentionListboxId}-${activeMentionCandidate.id}`
+                          : activeSlashCommand !== undefined
+                            ? `${slashListboxId}-${activeSlashCommand.id}`
+                            : undefined
+                      }
+                      onTextareaChangeMeta={(_nextVal, nextCursor) => {
+                        draftEditEpochRef.current += 1;
+                        if (
+                          intakeScopeRef.current !== undefined &&
+                          intakeScopeRef.current.draftEpoch !== draftEditEpochRef.current
+                        ) {
+                          cancelAttachmentIntake(false);
+                        }
+                        setComposerCursor(nextCursor);
+                        setActiveMentionIndex(0);
+                        setMentionDismissedQuery(undefined);
+                        setActiveSlashIndex(0);
+                        setSlashDismissedQuery(undefined);
+                      }}
+                      onTextareaClick={(event) => {
+                        setComposerCursor(
+                          event.currentTarget.selectionStart ?? event.currentTarget.value.length,
+                        );
+                      }}
+                      onTextareaSelect={(event) => {
+                        setComposerCursor(
+                          event.currentTarget.selectionStart ?? event.currentTarget.value.length,
+                        );
+                      }}
+                      onTextareaFocus={() => {
+                        recentDockRecordsRef.current = [];
+                        dockReparentObserverRef.current?.takeRecords();
+                      }}
+                      onTextareaBlur={(event) => {
+                        if (event.relatedTarget !== null) return;
+                        const observer = dockReparentObserverRef.current;
+                        if (observer === null) return;
+                        const target = event.currentTarget;
+                        const selectionStart = target.selectionStart;
+                        const selectionEnd = target.selectionEnd;
+                        const selectionDirection = target.selectionDirection;
+                        queueMicrotask(() => {
+                          const records = [
+                            ...recentDockRecordsRef.current,
+                            ...observer.takeRecords(),
+                          ];
+                          recentDockRecordsRef.current = [];
+                          const wasRemoved = records.some((record) =>
+                            Array.from(record.removedNodes).some((node) => node.contains(target)),
+                          );
+                          const wasAdded = records.some((record) =>
+                            Array.from(record.addedNodes).some((node) => node.contains(target)),
+                          );
+                          if (
+                            wasRemoved &&
+                            wasAdded &&
+                            target.isConnected &&
+                            !target.disabled &&
+                            document.activeElement === document.body
+                          ) {
+                            target.focus({ preventScroll: true });
+                            if (selectionStart !== null && selectionEnd !== null) {
+                              try {
+                                target.setSelectionRange(
+                                  selectionStart,
+                                  selectionEnd,
+                                  selectionDirection ?? undefined,
+                                );
+                              } catch {
+                                /* Value may have cleared between submit and reparent. */
+                              }
+                            }
+                          }
+                        });
+                      }}
+                      onTextareaContextMenu={(event) => {
+                        event.preventDefault();
+                        setTextMenu({
+                          x: event.clientX,
+                          y: event.clientY,
+                          items: buildTextFieldMenuItems(event.currentTarget),
+                        });
+                      }}
+                      onBeforeKeyDown={(event) => {
+                        if (sessionTransitionRef.current) {
+                          event.preventDefault();
+                          return true;
+                        }
+                        if (mentionMenuOpen) {
+                          if (event.key === 'ArrowDown') {
+                            event.preventDefault();
+                            setActiveMentionIndex(
+                              (current) => (current + 1) % filteredMentionCandidates.length,
+                            );
+                            return true;
+                          }
+                          if (event.key === 'ArrowUp') {
+                            event.preventDefault();
+                            setActiveMentionIndex(
+                              (current) =>
+                                (current - 1 + filteredMentionCandidates.length) %
+                                filteredMentionCandidates.length,
+                            );
+                            return true;
+                          }
+                          if ((event.key === 'Enter' && !event.shiftKey) || event.key === 'Tab') {
+                            if (activeMentionCandidate !== undefined) {
+                              event.preventDefault();
+                              selectMentionCandidate(activeMentionCandidate);
+                              return true;
+                            }
+                          }
+                          if (event.key === 'Escape') {
+                            event.preventDefault();
+                            setMentionDismissedQuery(activeMentionQuery?.rawQuery);
+                            return true;
+                          }
+                        }
+                        if (slashMenuOpen && activeSlashMatch !== undefined) {
+                          if (event.key === 'ArrowDown') {
+                            event.preventDefault();
+                            setActiveSlashIndex(
+                              (current) => (current + 1) % activeSlashMatch.matches.length,
+                            );
+                            return true;
+                          }
+                          if (event.key === 'ArrowUp') {
+                            event.preventDefault();
+                            setActiveSlashIndex(
+                              (current) =>
+                                (current - 1 + activeSlashMatch.matches.length) %
+                                activeSlashMatch.matches.length,
+                            );
+                            return true;
+                          }
+                          if ((event.key === 'Enter' && !event.shiftKey) || event.key === 'Tab') {
+                            if (activeSlashCommand !== undefined) {
+                              event.preventDefault();
+                              selectSlashCommand(activeSlashCommand);
+                              return true;
+                            }
+                          }
+                          if (event.key === 'Escape') {
+                            event.preventDefault();
+                            setSlashDismissedQuery(activeSlashMatch.rawQuery);
+                            return true;
+                          }
+                        }
+                        if (event.key === 'Escape' && modelPickerOpen) {
+                          event.preventDefault();
+                          setModelPickerOpen(false);
+                          return true;
+                        }
+                        if (event.key === 'Escape' && attachImportProgress !== undefined) {
+                          event.preventDefault();
+                          cancelAttachmentIntake(true);
+                          return true;
+                        }
+                        return false;
+                      }}
+                    />
+                  );
+                })()}
               </div>
             )}
           </div>

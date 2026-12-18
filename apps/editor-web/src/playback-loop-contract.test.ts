@@ -26,7 +26,7 @@ describe('App loop and Space transport contract', () => {
     );
     expect(appSource).toContain('if (transition !== undefined && clip !== undefined && !play) {');
     expect(appSource).toContain(
-      'await captureTransitionPartnerFrames(playheadUs).catch(() => undefined);',
+      'await captureTransitionPartnerFrames(playheadUs, epoch).catch(() => undefined);',
     );
   });
   it('moves the authoritative playhead before loading the next or wrapped clip', () => {
@@ -52,12 +52,13 @@ describe('App loop and Space transport contract', () => {
     );
     expect(playbackCaptureBlock).toContain('advancePlaybackAfterClip(live.epoch)');
     expect(playbackCaptureBlock).toContain('shouldAdvanceReadyMediaAtEof(owner.mode, video)');
+    expect(playbackCaptureBlock).toContain('shouldAdvanceReadyMediaAtEof(live.owner.mode, video)');
     const captureAndSchedule = playbackCaptureBlock.slice(
       playbackCaptureBlock.indexOf('const capture ='),
     );
     expect(captureAndSchedule).not.toContain('activeVideoClipAt(');
     expect(captureAndSchedule).toContain('const { clip, mode } = live.owner;');
-    expect(appSource).toContain("owner?.mode === 'audio-only' ? undefined : owner?.clip");
+    expect(appSource).toContain("owner !== undefined && 'clip' in owner ? owner.clip : undefined");
     expect(appSource).toContain('applyPreparedAudioMixRef.current(clip, playheadUs)');
     expect(playbackCaptureBlock).toContain('reverseFrameInFlightRef.current === reverse.epoch');
   });

@@ -7,9 +7,9 @@ import { join } from 'node:path';
 /**
  * C-078: Guard test for the production source-observation decoder's untagged color behavior.
  *
- * JOY does not choose a separate BT.601/BT.709 fallback matrix. Its source-observation path uses
- * Mediabunny/WebCodecs, where Chromium makes that decision. This test imports that production path
- * in the browser and measures the decoded pixels.
+ * Source observation asks Mediabunny/WebCodecs to use the BT.601 matrix for untagged AVC in
+ * conventional landscape SD rasters. Media with explicit color tags and all other rasters
+ * follow their existing decoder configuration. These tests inspect decoded pixels from real MP4s.
  *
  * Grounded in c2-untagged-decode-evidence-2026-11-06.md:
  * - Source color: RGB (200, 50, 50).
@@ -27,6 +27,14 @@ test.describe('untagged video color space decode guard (C-078)', () => {
   let sd709Path: string;
   let hd601Path: string;
   let hd709Path: string;
+  const controlCases = [
+    { id: 'tagged-sd601', size: '640x480', matrix: 'bt601', colorId: 6, fullRange: false },
+    { id: 'tagged-sd709', size: '640x480', matrix: 'bt709', colorId: 1, fullRange: false },
+    { id: 'untagged-pal601', size: '720x576', matrix: 'bt601', colorId: 2, fullRange: false },
+    { id: 'untagged-full-range', size: '640x480', matrix: 'bt601', colorId: 2, fullRange: true },
+    { id: 'untagged-portrait709', size: '480x640', matrix: 'bt709', colorId: 2, fullRange: false },
+    { id: 'untagged-web709', size: '640x360', matrix: 'bt709', colorId: 2, fullRange: false },
+  ] as const;
 
   function runFfmpeg(args: string[], fixtureName: string, outputPath: string): void {
     const result = spawnSync('ffmpeg', ['-loglevel', 'error', ...args], { encoding: 'utf8' });
@@ -156,6 +164,32 @@ test.describe('untagged video color space decode guard (C-078)', () => {
       'untagged HD BT.709 fixture',
       hd709Path,
     );
+
+    for (const { id, size, matrix, colorId, fullRange } of controlCases) {
+      const path = join(tempDir, `${id}.mp4`);
+      runFfmpeg(
+        [
+          '-y',
+          '-f',
+          'lavfi',
+          '-i',
+          `color=c=0xC83232:s=${size}:d=0.5`,
+          '-vf',
+          `scale=out_color_matrix=${matrix}${fullRange ? ':out_range=pc' : ''}`,
+          '-c:v',
+          'libx264',
+          '-preset',
+          'ultrafast',
+          '-pix_fmt',
+          'yuv420p',
+          '-bsf:v',
+          `h264_metadata=colour_primaries=${colorId}:transfer_characteristics=${colorId}:matrix_coefficients=${colorId}:video_full_range_flag=${Number(fullRange)}`,
+          path,
+        ],
+        id,
+        path,
+      );
+    }
   });
 
   test.afterAll(() => {
@@ -241,9 +275,6 @@ test.describe('untagged video color space decode guard (C-078)', () => {
   }
 
   test('untagged SD (640x480) decodes as BT.601 in the browser decoder', async ({ page }) => {
-    // Known finding (16 Nov 2026): the BT.601 patch decodes 13 levels off in the green channel, far outside the
-    // 2-level guard. Kept strict on purpose; marked as an expected failure until the cause is found (T-F23).
-    test.fail(true, 'known colour finding: BT.601 green is 13 levels off source');
     await page.goto('/');
 
     const pixel601 = await decodeCenterPixel(page, sd601Path, '/__fixtures__/sd-bt601.mp4');
@@ -273,5 +304,22 @@ test.describe('untagged video color space decode guard (C-078)', () => {
     // BT.601 encoded source is off-source (~213, 64, 50) because decoder applied BT.709
     expect(pixel601.r).toBeGreaterThanOrEqual(210);
     expect(pixel601.g).toBeGreaterThanOrEqual(60);
+  });
+
+  test('applies the PAL fallback while respecting tagged color, full range and other rasters', async ({
+    page,
+  }) => {
+    await page.goto('/');
+    for (const { id } of controlCases) {
+      const filename = `${id}.mp4`;
+      const pixel = await decodeCenterPixel(
+        page,
+        join(tempDir, filename),
+        `/__fixtures__/${filename}`,
+      );
+      expect(Math.abs(pixel.r - 200), id).toBeLessThanOrEqual(3);
+      expect(Math.abs(pixel.g - 50), id).toBeLessThanOrEqual(3);
+      expect(Math.abs(pixel.b - 50), id).toBeLessThanOrEqual(3);
+    }
   });
 });

@@ -10,7 +10,7 @@
 .joy-color-swatch:hover:not(:disabled) {
   border-color: var(--joy-text-secondary);
 }
-.joy-color-swatch:focus-visible {
+.joy-color-swatch:focus-visible:not([data-joy-pointer-focus]) {
   outline: 2px solid var(--joy-accent);
   outline-offset: 1px;
 }
@@ -63,9 +63,9 @@
     #f00 100%
   );
 }
-.joy-color-square:focus-visible,
-.joy-color-hue:focus-visible,
-.joy-color-hex:focus-visible {
+.joy-color-square:focus-visible:not([data-joy-pointer-focus]),
+.joy-color-hue:focus-visible:not([data-joy-pointer-focus]),
+.joy-color-hex:focus-visible:not([data-joy-pointer-focus]) {
   outline: 2px solid var(--joy-accent);
   outline-offset: 1px;
 }
