@@ -116,6 +116,9 @@ export function createLibraryPlacementFolderAuthority(
     isFolderBound: () => witnessedFolder,
     inspectFolderImport: async (targetId: string): ReturnType<typeof inspectFolderMediaImport> => {
       if (targetId !== projectId) return { kind: 'unavailable' };
+      if (inspect === inspectFolderMediaImport && !supportsFolderStreamImport()) {
+        return { kind: 'unbound' };
+      }
       const disposition = await inspect(targetId).catch(() => ({ kind: 'unavailable' as const }));
       if (disposition.kind === 'ready') witnessedFolder = true;
       if (witnessedFolder && disposition.kind === 'unbound') return { kind: 'unavailable' };

@@ -304,51 +304,47 @@ export function LivingLooksPanel(props: LivingLooksPanelProps): ReactElement {
       </p>
 
       {props.onAgentRun !== undefined && (
-        <div className="joy-code-footer">
-          <form
-            className="living-looks-agent joy-code-compose-dock"
-            aria-label="Ask the agent to work with Looks"
-            onSubmit={(event) => {
-              event.preventDefault();
-              const prompt = agentPrompt.trim();
-              if (prompt.length === 0 || props.agentBusy === true || props.busy) return;
-              props.onAgentRun?.(prompt);
-              setAgentPrompt('');
-            }}
-          >
-            <label htmlFor="living-looks-agent-prompt">Ask JOY to work with a Look</label>
-            <div className="joy-composer-shell">
-              <div className="joy-composer-input-row joy-code-input living-looks-agent-input">
-                <textarea
-                  id="living-looks-agent-prompt"
-                  className="joy-composer-textarea living-looks-agent-prompt"
-                  rows={1}
-                  placeholder="e.g. apply Editorial Clean to the headline, then soften the entrance"
-                  value={agentPrompt}
-                  disabled={props.agentBusy === true || props.busy}
-                  onChange={(event) => setAgentPrompt(event.target.value)}
-                  onKeyDown={(event) => {
-                    if (event.key === 'Enter' && !event.shiftKey) {
-                      event.preventDefault();
-                      event.currentTarget.form?.requestSubmit();
-                    }
-                  }}
-                />
-                <button
-                  type="submit"
-                  className="joy-composer-submit-btn joy-code-send living-looks-agent-run"
-                  disabled={
-                    agentPrompt.trim().length === 0 || props.agentBusy === true || props.busy
+        <form
+          className="living-looks-agent joy-code-compose-dock"
+          aria-label="Ask the agent to work with Looks"
+          onSubmit={(event) => {
+            event.preventDefault();
+            const prompt = agentPrompt.trim();
+            if (prompt.length === 0 || props.agentBusy === true || props.busy) return;
+            props.onAgentRun?.(prompt);
+            setAgentPrompt('');
+          }}
+        >
+          <label htmlFor="living-looks-agent-prompt">Ask JOY to work with a Look</label>
+          <div className="joy-composer-shell">
+            <div className="joy-composer-input-row joy-code-input living-looks-agent-input">
+              <textarea
+                id="living-looks-agent-prompt"
+                className="joy-composer-textarea living-looks-agent-prompt"
+                rows={1}
+                placeholder="e.g. apply Editorial Clean to the headline, then soften the entrance"
+                value={agentPrompt}
+                disabled={props.agentBusy === true || props.busy}
+                onChange={(event) => setAgentPrompt(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter' && !event.shiftKey) {
+                    event.preventDefault();
+                    event.currentTarget.form?.requestSubmit();
                   }
-                  aria-label={props.agentBusy === true ? 'JOY is working' : 'Ask JOY'}
-                  title={props.agentBusy === true ? 'JOY is working…' : 'Ask JOY'}
-                >
-                  <PlayIcon />
-                </button>
-              </div>
+                }}
+              />
+              <button
+                type="submit"
+                className="joy-composer-submit-btn joy-code-send living-looks-agent-run"
+                disabled={agentPrompt.trim().length === 0 || props.agentBusy === true || props.busy}
+                aria-label={props.agentBusy === true ? 'JOY is working' : 'Ask JOY'}
+                title={props.agentBusy === true ? 'JOY is working…' : 'Ask JOY'}
+              >
+                <PlayIcon />
+              </button>
             </div>
-          </form>
-        </div>
+          </div>
+        </form>
       )}
 
       <ul className="living-looks-list" aria-label="Look packs">

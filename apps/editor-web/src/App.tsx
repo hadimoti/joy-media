@@ -482,7 +482,6 @@ import {
   type FolderDroppedReceipt,
   type FolderMediaImportTarget,
 } from './media-import.js';
-import { supportsFolderStreamImport } from './folder-media-preview.js';
 import {
   applyLiveTimelineMediaPlacement,
   commitLiveProjectAudioState,
@@ -7254,9 +7253,7 @@ function EditorWorkspace({
           getDesktopBridge: () => window.joyDesktop,
           isOwnerCurrent: () => libraryPlacementHostRef.current.importOwnerIsCurrent(),
           isFolderBound: libraryPlacementFolder.isFolderBound,
-          ...(supportsFolderStreamImport()
-            ? { inspectFolderImport: libraryPlacementFolder.inspectFolderImport }
-            : {}),
+          inspectFolderImport: libraryPlacementFolder.inspectFolderImport,
           getProjectId: () => projectId,
           getControlPlaneProject: () => libraryPlacementHostRef.current.controlPlaneProject,
           getClient: () => mediaControlPlaneClient,
@@ -14525,9 +14522,7 @@ function EditorWorkspace({
           }
           return { kind: 'aborted' };
         }
-        const disposition = supportsFolderStreamImport()
-          ? await libraryPlacementFolder.inspectFolderImport(projectId)
-          : ({ kind: 'unbound' } as const);
+        const disposition = await libraryPlacementFolder.inspectFolderImport(projectId);
         if (!fence.isCurrent()) return { kind: 'aborted' };
         if (disposition.kind !== 'unbound') {
           if (importOwnerIsCurrent()) {
