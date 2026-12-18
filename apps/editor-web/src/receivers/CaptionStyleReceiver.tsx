@@ -3,7 +3,8 @@ import { AccessibleSelect, type AccessibleSelectOption } from '../components/Acc
 import { SectionAccordion } from '../components/SectionAccordion.js';
 import './receivers.css';
 
-export type CaptionStyleTemplateId = 'clean-lower' | 'highlight-box' | 'cinematic-serif' | 'minimal-rtl';
+export type CaptionStyleTemplateId =
+  'clean-lower' | 'highlight-box' | 'cinematic-serif' | 'minimal-rtl';
 export type CaptionPlacementAnchor = 'bottom' | 'middle' | 'top';
 export type CaptionTextDirection = 'auto' | 'rtl' | 'ltr';
 

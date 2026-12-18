@@ -1,3 +1,5 @@
+import { revokeDetachedObjectUrl } from './media-object-url.js';
+
 export type VideoPosterResult =
   | {
       readonly status: 'ready';
@@ -185,7 +187,10 @@ function yieldMacrotask(signal: AbortSignal): Promise<boolean> {
   });
 }
 
-function waitForPresentedVideoFrame(video: HTMLVideoElement, signal: AbortSignal): Promise<boolean> {
+function waitForPresentedVideoFrame(
+  video: HTMLVideoElement,
+  signal: AbortSignal,
+): Promise<boolean> {
   if (signal.aborted) return Promise.resolve(false);
   const rvfcVideo = video as unknown as VideoFrameCallbackHost;
   const requestFrame = rvfcVideo.requestVideoFrameCallback;
@@ -288,7 +293,11 @@ function encodeCanvasPosterAsync(
   signal: AbortSignal,
 ): Promise<{ readonly posterUrl: string; readonly ownedObjectUrl: boolean } | null> {
   if (signal.aborted) return Promise.resolve(null);
-  if (typeof canvas.toBlob === 'function' && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+  if (
+    typeof canvas.toBlob === 'function' &&
+    typeof URL !== 'undefined' &&
+    typeof URL.createObjectURL === 'function'
+  ) {
     return new Promise((resolve) => {
       try {
         canvas.toBlob(
@@ -385,13 +394,19 @@ async function defaultDecodeVideoPoster(
     if (metaOutcome !== 'ok') {
       return {
         status: 'error',
-        reason: metaOutcome === 'timeout' ? 'Poster metadata timed out' : 'Video metadata load failed',
+        reason:
+          metaOutcome === 'timeout' ? 'Poster metadata timed out' : 'Video metadata load failed',
       };
     }
 
     const firstSeekSec = choosePosterSeekTimeSec(video.duration, 0);
     if (firstSeekSec > 0) {
-      const seekPromise = waitForVideoEvent(video, 'seeked', signal, Math.min(2500, limits.timeoutMs));
+      const seekPromise = waitForVideoEvent(
+        video,
+        'seeked',
+        signal,
+        Math.min(2500, limits.timeoutMs),
+      );
       try {
         video.currentTime = firstSeekSec;
       } catch {
@@ -401,17 +416,28 @@ async function defaultDecodeVideoPoster(
       if (seekOutcome === 'aborted' || signal.aborted) return { status: 'aborted' };
       if (seekOutcome === 'error') return { status: 'error', reason: 'Video seek failed' };
       if (seekOutcome === 'timeout' && video.readyState < 2) {
-        const dataOutcome = await waitForVideoEvent(video, 'loadeddata', signal, Math.min(2000, limits.timeoutMs));
+        const dataOutcome = await waitForVideoEvent(
+          video,
+          'loadeddata',
+          signal,
+          Math.min(2000, limits.timeoutMs),
+        );
         if (dataOutcome === 'aborted' || signal.aborted) return { status: 'aborted' };
         if (dataOutcome !== 'ok' && video.readyState < 2) {
           return {
             status: 'error',
-            reason: dataOutcome === 'timeout' ? 'Poster frame timed out' : 'Video frame load failed',
+            reason:
+              dataOutcome === 'timeout' ? 'Poster frame timed out' : 'Video frame load failed',
           };
         }
       }
     } else if (video.readyState < 2) {
-      const dataOutcome = await waitForVideoEvent(video, 'loadeddata', signal, Math.min(2500, limits.timeoutMs));
+      const dataOutcome = await waitForVideoEvent(
+        video,
+        'loadeddata',
+        signal,
+        Math.min(2500, limits.timeoutMs),
+      );
       if (dataOutcome === 'aborted' || signal.aborted) return { status: 'aborted' };
       if (dataOutcome !== 'ok') {
         return {
@@ -424,7 +450,12 @@ async function defaultDecodeVideoPoster(
     if (!(await waitForPresentedVideoFrame(video, signal))) return { status: 'aborted' };
     if (!(await yieldMacrotask(signal))) return { status: 'aborted' };
 
-    const dims = fitDimensions(video.videoWidth, video.videoHeight, limits.maxWidth, limits.maxHeight);
+    const dims = fitDimensions(
+      video.videoWidth,
+      video.videoHeight,
+      limits.maxWidth,
+      limits.maxHeight,
+    );
     const canvas = document.createElement('canvas');
     canvas.width = dims.width;
     canvas.height = dims.height;
@@ -447,7 +478,12 @@ async function defaultDecodeVideoPoster(
 
     const retrySeekSec = choosePosterSeekTimeSec(video.duration, 1);
     if (needsRetry && retrySeekSec > firstSeekSec + 0.05) {
-      const retryPromise = waitForVideoEvent(video, 'seeked', signal, Math.min(2000, limits.timeoutMs));
+      const retryPromise = waitForVideoEvent(
+        video,
+        'seeked',
+        signal,
+        Math.min(2000, limits.timeoutMs),
+      );
       try {
         video.currentTime = retrySeekSec;
       } catch {
@@ -464,9 +500,9 @@ async function defaultDecodeVideoPoster(
     if (!(await yieldMacrotask(signal))) return { status: 'aborted' };
     const encoded = await encodeCanvasPosterAsync(canvas, signal);
     if (signal.aborted) {
-      if (encoded?.ownedObjectUrl && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+      if (encoded?.ownedObjectUrl) {
         try {
-          URL.revokeObjectURL(encoded.posterUrl);
+          revokeDetachedObjectUrl(encoded.posterUrl);
         } catch {
           // Ignore revoke errors.
         }
@@ -536,12 +572,10 @@ export function createSerializedVideoPosterExtractor(
   const revokeObjectUrl =
     options.revokeObjectUrl ??
     ((objectUrl: string) => {
-      if (typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
-        try {
-          URL.revokeObjectURL(objectUrl);
-        } catch {
-          // Ignore revoke errors during teardown.
-        }
+      try {
+        revokeDetachedObjectUrl(objectUrl);
+      } catch {
+        // Ignore revoke errors during teardown.
       }
     });
 
@@ -608,12 +642,10 @@ export function createSerializedVideoPosterExtractor(
             ? { status: 'aborted' }
             : decodePoster(next.url, next.controller.signal, limits),
         )
-        .catch(
-          (error): VideoPosterResult => ({
-            status: 'error',
-            reason: error instanceof Error ? error.message : String(error),
-          }),
-        )
+        .catch((error): VideoPosterResult => ({
+          status: 'error',
+          reason: error instanceof Error ? error.message : String(error),
+        }))
         .then((result) => {
           activeCount = Math.max(0, activeCount - 1);
           completedCount += 1;

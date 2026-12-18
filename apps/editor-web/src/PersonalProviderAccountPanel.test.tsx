@@ -86,7 +86,9 @@ describe('PersonalProviderAccountPanel (PA-U-01 / PA-U-04)', () => {
     );
 
     // HOLD connector stays strictly disabled and cannot connect.
-    const holdBtn = host.querySelector<HTMLButtonElement>('[data-testid="pa-provider-connect-runway-hold"]')!;
+    const holdBtn = host.querySelector<HTMLButtonElement>(
+      '[data-testid="pa-provider-connect-runway-hold"]',
+    )!;
     expect(holdBtn.disabled).toBe(true);
     act(() => holdBtn.click());
     expect(onConnect).not.toHaveBeenCalled();
@@ -101,9 +103,17 @@ describe('PersonalProviderAccountPanel (PA-U-01 / PA-U-04)', () => {
 
     // Refresh, Reconnect, Disconnect route with exact opaque accountRefId.
     act(() => {
-      host.querySelector<HTMLButtonElement>('[data-testid="pa-provider-refresh-generic-personal"]')!.click();
-      host.querySelector<HTMLButtonElement>('[data-testid="pa-provider-reconnect-generic-personal"]')!.click();
-      host.querySelector<HTMLButtonElement>('[data-testid="pa-provider-disconnect-generic-personal"]')!.click();
+      host
+        .querySelector<HTMLButtonElement>('[data-testid="pa-provider-refresh-generic-personal"]')!
+        .click();
+      host
+        .querySelector<HTMLButtonElement>('[data-testid="pa-provider-reconnect-generic-personal"]')!
+        .click();
+      host
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="pa-provider-disconnect-generic-personal"]',
+        )!
+        .click();
     });
     expect(onRefresh).toHaveBeenCalledWith('generic-personal', 'acct-1');
     expect(onReconnect).toHaveBeenCalledWith('generic-personal', 'acct-1');

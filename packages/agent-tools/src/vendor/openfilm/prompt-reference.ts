@@ -54,9 +54,7 @@ function tokenPattern(): RegExp {
   );
 }
 
-export type PromptTextSegment =
-  | { kind: 'text'; value: string }
-  | { kind: 'reference'; id: string };
+export type PromptTextSegment = { kind: 'text'; value: string } | { kind: 'reference'; id: string };
 
 /** Splits tokenized text into alternating text and reference segments (the composer and the chat use the same split). */
 export function splitPromptReferenceText(text: string): PromptTextSegment[] {
@@ -140,8 +138,7 @@ export interface PromptDisplay {
 }
 
 export type PromptValidationResult<T> =
-  | { readonly ok: true; readonly value: T }
-  | { readonly ok: false; readonly error: string };
+  { readonly ok: true; readonly value: T } | { readonly ok: false; readonly error: string };
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;

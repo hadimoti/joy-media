@@ -1335,7 +1335,13 @@ export function JoyAgentSettingsDialog({
                                   className={`joy-settings-provider-card ${savedProfile?.id === prof.id ? 'is-active' : ''} ${disabledLegacy ? 'is-disabled-legacy' : ''}`}
                                 >
                                   <div className="joy-settings-provider-meta">
-                                    <strong style={{ display: 'inline-flex', alignItems: 'center', gap: '7px' }}>
+                                    <strong
+                                      style={{
+                                        display: 'inline-flex',
+                                        alignItems: 'center',
+                                        gap: '7px',
+                                      }}
+                                    >
                                       <ProviderLogo
                                         providerId={prof.provider}
                                         modelId={prof.modelId}
@@ -1501,8 +1507,16 @@ export function JoyAgentSettingsDialog({
                           <div className="joy-settings-form-grid">
                             <div className="joy-settings-field">
                               <label>
-                                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-                                  {provider !== '' && <ProviderLogo providerId={provider} size={14} />}
+                                <span
+                                  style={{
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: '6px',
+                                  }}
+                                >
+                                  {provider !== '' && (
+                                    <ProviderLogo providerId={provider} size={14} />
+                                  )}
                                   <span>{SETTINGS_MODELS.providerLabel}</span>
                                 </span>
                                 <select
@@ -1699,7 +1713,11 @@ export function JoyAgentSettingsDialog({
                                   <select
                                     aria-label={SETTINGS_MODELS.modelIdName}
                                     value={modelId}
-                                    disabled={isDiscovering && discoveredModels.length === 0 && modelId === ''}
+                                    disabled={
+                                      isDiscovering &&
+                                      discoveredModels.length === 0 &&
+                                      modelId === ''
+                                    }
                                     onChange={(e) => setModelId(e.target.value)}
                                   >
                                     <option value="">

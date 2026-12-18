@@ -73,11 +73,17 @@ describe('MonitorViewMenu consolidated black View & Playback popover (3B-06)', (
 
     // Open popover and select Quarter quality + confirm Proxy status note + Escape focus return.
     await act(async () => trigger.click());
-    const dialog = document.querySelector<HTMLElement>('[role="dialog"][aria-label="Monitor view"]')!;
+    const dialog = document.querySelector<HTMLElement>(
+      '[role="dialog"][aria-label="Monitor view"]',
+    )!;
     expect(dialog).not.toBeNull();
-    expect(dialog.querySelector('[data-proxy-active="true"]')?.textContent).toContain('On (Canvas)');
+    expect(dialog.querySelector('[data-proxy-active="true"]')?.textContent).toContain(
+      'On (Canvas)',
+    );
 
-    const quarterBtn = dialog.querySelector<HTMLButtonElement>('[data-monitor-quality-option="quarter"]')!;
+    const quarterBtn = dialog.querySelector<HTMLButtonElement>(
+      '[data-monitor-quality-option="quarter"]',
+    )!;
     await act(async () => quarterBtn.click());
     expect(onQualityChange).toHaveBeenCalledWith('quarter');
 
@@ -90,7 +96,9 @@ describe('MonitorViewMenu consolidated black View & Playback popover (3B-06)', (
 
   it('uses opaque solid-black popover styling and guarded focus-visible outlines', () => {
     const css = readFileSync(cssPath, 'utf8');
-    expect(css).toMatch(/\.monitor-view-menu\s*\{[^}]*background:\s*var\(--joy-bg-input,\s*#000000\);/s);
+    expect(css).toMatch(
+      /\.monitor-view-menu\s*\{[^}]*background:\s*var\(--joy-bg-input,\s*#000000\);/s,
+    );
     expect(css).toContain('.monitor-view-menu button:focus-visible:not([data-joy-pointer-focus])');
   });
 });

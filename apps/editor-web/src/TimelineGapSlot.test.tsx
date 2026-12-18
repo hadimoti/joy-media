@@ -166,7 +166,11 @@ describe('5E.2-02: Quiet functional timeline gap selection', () => {
 
     // Pointer-focused gap: Space MUST NOT preventDefault or toggle gap selection.
     slot.setAttribute(POINTER_FOCUS_ATTRIBUTE, '');
-    const pointerSpace = new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true });
+    const pointerSpace = new KeyboardEvent('keydown', {
+      key: ' ',
+      bubbles: true,
+      cancelable: true,
+    });
     act(() => {
       slot.dispatchEvent(pointerSpace);
     });
@@ -175,7 +179,11 @@ describe('5E.2-02: Quiet functional timeline gap selection', () => {
 
     // Keyboard-focused gap (no pointer-focus attribute): Space toggles selection cleanly.
     slot.removeAttribute(POINTER_FOCUS_ATTRIBUTE);
-    const keyboardSpace = new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true });
+    const keyboardSpace = new KeyboardEvent('keydown', {
+      key: ' ',
+      bubbles: true,
+      cancelable: true,
+    });
     act(() => {
       slot.dispatchEvent(keyboardSpace);
     });

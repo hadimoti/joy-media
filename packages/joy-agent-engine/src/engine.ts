@@ -157,9 +157,7 @@ export class JoyAgentEngine {
       this.policy = resolveJoyAgentPolicy(options.policy, { adapter: options.adapter });
       const policyLimits = joyAgentLimitsFromPolicy(this.policy);
       this.limits =
-        options.limits === undefined
-          ? policyLimits
-          : tightenLimits(policyLimits, options.limits);
+        options.limits === undefined ? policyLimits : tightenLimits(policyLimits, options.limits);
     } else {
       this.limits = clampJoyAgentLimits(options.limits);
       this.policy = resolveJoyAgentPolicy({
@@ -387,10 +385,7 @@ function toHonestUsageEvent(
   };
 }
 
-function tightenLimits(
-  base: JoyAgentLimits,
-  requested: Partial<JoyAgentLimits>,
-): JoyAgentLimits {
+function tightenLimits(base: JoyAgentLimits, requested: Partial<JoyAgentLimits>): JoyAgentLimits {
   const entries = Object.entries(base).map(([key, ceiling]) => {
     const candidate = requested[key as keyof JoyAgentLimits];
     const value =

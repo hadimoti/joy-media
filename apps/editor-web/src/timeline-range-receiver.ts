@@ -5,10 +5,7 @@
  */
 
 import { frameIndexAtUs, frameStartUs, type Rational } from '@joy-media/project-schema';
-import {
-  normalizeRationalFrameRate,
-  snapUsToCanonicalFrame,
-} from './rational-keyframe-time.js';
+import { normalizeRationalFrameRate, snapUsToCanonicalFrame } from './rational-keyframe-time.js';
 
 export interface TimelineRangeMarks {
   readonly compositionId: string;

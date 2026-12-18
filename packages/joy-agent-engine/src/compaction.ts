@@ -69,7 +69,8 @@ export interface JoyCompactionBudgetContext {
 export type JoyCompactionThresholdVerdict =
   | {
       readonly shouldCompact: false;
-      readonly reason: 'unknown-context-capacity' | 'insufficient-usable-window' | 'below-threshold';
+      readonly reason:
+        'unknown-context-capacity' | 'insufficient-usable-window' | 'below-threshold';
       readonly usableWindowTokens?: number | undefined;
       readonly thresholdTokens?: number | undefined;
       readonly currentUsedTokens: number;
@@ -293,10 +294,7 @@ export function extractPreservedAuthorityFromPublicSession(
     readonly activeEntities?: readonly string[] | undefined;
   },
 ): JoyPreservedAuthority {
-  const approvalStates = new Map<
-    string,
-    { readonly callId: string; readonly status: string }
-  >();
+  const approvalStates = new Map<string, { readonly callId: string; readonly status: string }>();
   const receiptReferences: JoyPreservedReceiptReference[] = [];
   const activeEntities = new Set<string>(extra?.activeEntities ?? []);
 
@@ -366,7 +364,10 @@ function buildDeterministicPublicSummary(
   if (authority.unresolvedApprovals.length > 0) {
     lines.push(
       `Pending approvals (requires explicit user decision, never auto-approved): ${authority.unresolvedApprovals
-        .map((a) => `${a.approvalId}(call=${a.callId}${a.changeSetId ? `,changeSet=${a.changeSetId}` : ''})`)
+        .map(
+          (a) =>
+            `${a.approvalId}(call=${a.callId}${a.changeSetId ? `,changeSet=${a.changeSetId}` : ''})`,
+        )
         .join(', ')}`,
     );
   }
@@ -384,7 +385,9 @@ function buildDeterministicPublicSummary(
       extraDigest !== undefined && extraDigest.trim().length > 0
         ? extraDigest.trim()
         : closedMessages
-            .map((m) => `${m.role}[${m.id}]: ${m.content.replace(/\s+/g, ' ').trim().slice(0, 160)}`)
+            .map(
+              (m) => `${m.role}[${m.id}]: ${m.content.replace(/\s+/g, ' ').trim().slice(0, 160)}`,
+            )
             .join('\n');
     if (digest.length > 0) {
       return `${authorityHeader}\nClosed context digest:\n${truncateUtf8(digest, remainingBytes)}`;
@@ -630,9 +633,9 @@ export function recoverFromExpiredContinuation(
     constraints: input.constraints,
     activeEntities: input.activeEntities,
   });
-  const interruptedCallIds = Object.freeze(
-    [...new Set((input.interruptedCallIds ?? []).map((id) => id.trim()).filter(Boolean))],
-  );
+  const interruptedCallIds = Object.freeze([
+    ...new Set((input.interruptedCallIds ?? []).map((id) => id.trim()).filter(Boolean)),
+  ]);
   const maxSummaryBytes = Math.max(
     512,
     Math.floor(input.maxSummaryBytes ?? DEFAULT_COMPACTION_MAX_SUMMARY_BYTES),

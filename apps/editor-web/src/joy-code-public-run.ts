@@ -44,9 +44,15 @@ export function readLatestJoyCodePublicUsage(
   return undefined;
 }
 
-function toPublicUsagePart(usage: JoyAgentPublicUsage): Extract<JoyCodePublicPart, { kind: 'usage' }> {
+function toPublicUsagePart(
+  usage: JoyAgentPublicUsage,
+): Extract<JoyCodePublicPart, { kind: 'usage' }> {
   if (usage.accuracy === 'unknown') {
-    return Object.freeze({ version: 1 as const, kind: 'usage' as const, accuracy: 'unknown' as const });
+    return Object.freeze({
+      version: 1 as const,
+      kind: 'usage' as const,
+      accuracy: 'unknown' as const,
+    });
   }
   return Object.freeze({
     version: 1 as const,

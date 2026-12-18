@@ -20,10 +20,7 @@ import {
   verifyQualifiedRetimeParity,
   type RetimeEncoderAdapterKind,
 } from '@joy-media/audio-core';
-import {
-  createSpeedCurvePlacement,
-  type SpeedCurvePlacement,
-} from '@joy-media/project-schema';
+import { createSpeedCurvePlacement, type SpeedCurvePlacement } from '@joy-media/project-schema';
 import {
   assertFourRouteRetimeParity,
   buildNumberedFrameClockOracle,
@@ -140,8 +137,16 @@ export async function runFullRetimeAudioQualification(): Promise<FullRetimeAudio
   // 1. 4C.3-04: follows-rate & preserve-pitch DSP, freeze silence, reverse, joint stereo anti-phase
   const f2 = runLiveRetimeAudioParityCheck({ sampleRate: 48_000, rate: 2, mode: 'follow-rate' });
   const p2 = runLiveRetimeAudioParityCheck({ sampleRate: 48_000, rate: 2, mode: 'preserve-pitch' });
-  const fHalf = runLiveRetimeAudioParityCheck({ sampleRate: 48_000, rate: 0.5, mode: 'follow-rate' });
-  const pHalf = runLiveRetimeAudioParityCheck({ sampleRate: 48_000, rate: 0.5, mode: 'preserve-pitch' });
+  const fHalf = runLiveRetimeAudioParityCheck({
+    sampleRate: 48_000,
+    rate: 0.5,
+    mode: 'follow-rate',
+  });
+  const pHalf = runLiveRetimeAudioParityCheck({
+    sampleRate: 48_000,
+    rate: 0.5,
+    mode: 'preserve-pitch',
+  });
 
   const sr = 48_000;
   const stereoLen = 4_800;
@@ -178,7 +183,8 @@ export async function runFullRetimeAudioQualification(): Promise<FullRetimeAudio
     mode: 'follow-rate',
     sampleAtOutputFrame: () => ({ sourceSample: 1000, localRate: 0, direction: 0 }),
   });
-  const freezeHoldSilence = freezeOut[0]!.every((v) => v === 0) && freezeOut[1]!.every((v) => v === 0);
+  const freezeHoldSilence =
+    freezeOut[0]!.every((v) => v === 0) && freezeOut[1]!.every((v) => v === 0);
   const revOut = renderQualifiedRetimePcm({
     channels: [left],
     sourceSampleRate: sr,
@@ -187,7 +193,9 @@ export async function runFullRetimeAudioQualification(): Promise<FullRetimeAudio
     mode: 'follow-rate',
     sampleAtOutputFrame: (frame) => ({ sourceSample: 2000 - frame, localRate: 1, direction: -1 }),
   });
-  const reverseExact = Math.abs(revOut[0]![0]! - left[2000]!) < 1e-4 && Math.abs(revOut[0]![255]! - left[1745]!) < 1e-4;
+  const reverseExact =
+    Math.abs(revOut[0]![0]! - left[2000]!) < 1e-4 &&
+    Math.abs(revOut[0]![255]! - left[1745]!) < 1e-4;
   const dsp4c304 = {
     ok:
       f2.ok &&
@@ -213,7 +221,14 @@ export async function runFullRetimeAudioQualification(): Promise<FullRetimeAudio
     { id: 't3', trackId: 't3', family: 'replacement', assetValid: true },
   ]);
   const mutedSolo = evaluateAudioAudibilityMatrix([
-    { id: 't1', trackId: 't1', family: 'remapped', assetValid: true, trackSolo: true, trackMuted: true },
+    {
+      id: 't1',
+      trackId: 't1',
+      family: 'remapped',
+      assetValid: true,
+      trackSolo: true,
+      trackMuted: true,
+    },
     { id: 't2', trackId: 't2', family: 'embedded', assetValid: true },
   ]);
   const clearedSolo = evaluateAudioAudibilityMatrix([
@@ -223,7 +238,10 @@ export async function runFullRetimeAudioQualification(): Promise<FullRetimeAudio
   const audibility4c307 = {
     ok:
       f2.mutedSuppressedDecode &&
-      twoSolo.decisions.filter((d) => d.audible).map((d) => d.id).join(',') === 't1,t2' &&
+      twoSolo.decisions
+        .filter((d) => d.audible)
+        .map((d) => d.id)
+        .join(',') === 't1,t2' &&
       mutedSolo.decisions.find((d) => d.id === 't1')?.shouldDecode === false &&
       mutedSolo.decisions.find((d) => d.id === 't1')?.assetValid === true &&
       clearedSolo.decisions.every((d) => d.audible),
@@ -341,7 +359,11 @@ export async function runFullRetimeAudioQualification(): Promise<FullRetimeAudio
   const revRes = await pendingRev;
   transport.close();
   const transport4c309 = {
-    ok: seekPlaySameMap && !backRes.admitted && !revRes.admitted && transport.pendingConsumerCount === 0,
+    ok:
+      seekPlaySameMap &&
+      !backRes.admitted &&
+      !revRes.admitted &&
+      transport.pendingConsumerCount === 0,
     seekPlaySameMap,
     backSeekRetiredStale: !backRes.admitted,
     revisionChangeRefusedStale: !revRes.admitted,
@@ -370,7 +392,12 @@ export async function runFullRetimeAudioQualification(): Promise<FullRetimeAudio
       }),
     });
     maxDecoderRestarts = Math.max(maxDecoderRestarts, payload.decoderRestartCount);
-    assertSingleRetimeStage(payload, { adapter, playbackRate: 1, applyPitchShift: false, applyTempoFilter: false });
+    assertSingleRetimeStage(payload, {
+      adapter,
+      playbackRate: 1,
+      applyPitchShift: false,
+      applyTempoFilter: false,
+    });
     try {
       assertSingleRetimeStage(payload, { adapter, playbackRate: 2 });
       doubleRetimeRefused = false;
@@ -466,7 +493,10 @@ export async function runFullRetimeAudioQualification(): Promise<FullRetimeAudio
       compositionFrameRate: rat,
       sourceFrameRate: rat,
     });
-    return oracle.samples.length >= 5 && oracle.samples[0]!.expectedSourceFrameId <= oracle.samples[2]!.expectedSourceFrameId;
+    return (
+      oracle.samples.length >= 5 &&
+      oracle.samples[0]!.expectedSourceFrameId <= oracle.samples[2]!.expectedSourceFrameId
+    );
   });
   const revOracle = buildNumberedFrameClockOracle(makePlacement({ direction: 'reverse' }), {
     compositionFrameRate: { num: 30, den: 1 },
@@ -512,8 +542,9 @@ export async function runFullRetimeAudioQualification(): Promise<FullRetimeAudio
 
   // 9. 4C.3-14: Complete 44.1 / 48 / 96 kHz clock/pitch + split + block-size + one-frame cut matrix
   const sampleRatesVerified = [44_100, 48_000, 96_000] as const;
-  const allRatesOk = sampleRatesVerified.every((rateHz) =>
-    runLiveRetimeAudioParityCheck({ sampleRate: rateHz, rate: 2, mode: 'follow-rate' }).ok,
+  const allRatesOk = sampleRatesVerified.every(
+    (rateHz) =>
+      runLiveRetimeAudioParityCheck({ sampleRate: rateHz, rate: 2, mode: 'follow-rate' }).ok,
   );
   const single = renderQualifiedRetimePcm({
     channels: [left],
@@ -568,7 +599,11 @@ export async function runFullRetimeAudioQualification(): Promise<FullRetimeAudio
     sampleAtOutputFrame: (f) => ({ sourceSample: f, localRate: 1, direction: 1 }),
   });
   const clockPitchMatrix4c314 = {
-    ok: allRatesOk && splitEqualsSingle && blockSizeInvariant && oneFrame[0]!.length === oneFrameCutSamples,
+    ok:
+      allRatesOk &&
+      splitEqualsSingle &&
+      blockSizeInvariant &&
+      oneFrame[0]!.length === oneFrameCutSamples,
     sampleRatesVerified,
     splitEqualsSingle,
     blockSizeInvariant,

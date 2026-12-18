@@ -109,7 +109,9 @@ describe('Candidate 113: 6C-02 draft/IME/bidi, 6C-03 monochrome logos & quick pi
     // Shift+Enter does NOT submit.
     await act(async () => {
       ta.dispatchEvent(new Event('compositionend', { bubbles: true }));
-      ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', shiftKey: true, bubbles: true }));
+      ta.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', shiftKey: true, bubbles: true }),
+      );
     });
     expect(onSubmit).not.toHaveBeenCalled();
 
@@ -205,7 +207,9 @@ describe('Candidate 113: 6C-02 draft/IME/bidi, 6C-03 monochrome logos & quick pi
     expect(container.textContent).not.toContain('openai-compatible');
 
     // Supported effort buttons reflect active option only (4 buttons for Claude).
-    const effortBtns = container.querySelectorAll('[data-testid="joy-model-picker-efforts"] button');
+    const effortBtns = container.querySelectorAll(
+      '[data-testid="joy-model-picker-efforts"] button',
+    );
     expect(effortBtns).toHaveLength(4);
     await act(async () => (effortBtns[3] as HTMLButtonElement).click());
     expect(onSelectForNextRun).toHaveBeenCalledWith({
@@ -218,7 +222,9 @@ describe('Candidate 113: 6C-02 draft/IME/bidi, 6C-03 monochrome logos & quick pi
 
     // Manage providers route preserved.
     await act(async () =>
-      container?.querySelector<HTMLButtonElement>('[data-picker-action="manage-providers"]')?.click(),
+      container
+        ?.querySelector<HTMLButtonElement>('[data-picker-action="manage-providers"]')
+        ?.click(),
     );
     expect(onManageProviders).toHaveBeenCalledTimes(1);
   });

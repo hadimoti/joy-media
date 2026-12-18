@@ -26,7 +26,10 @@ export interface BoundedDerivativeBatcher {
   readonly requestVisible: (
     rootId: string,
     assetIds: readonly string[],
-    fetcher: (batchIds: readonly string[], signal: AbortSignal) => Promise<readonly DerivativeJobResult[]>,
+    fetcher: (
+      batchIds: readonly string[],
+      signal: AbortSignal,
+    ) => Promise<readonly DerivativeJobResult[]>,
   ) => Promise<readonly DerivativeJobResult[]>;
   readonly cancelAll: () => void;
   readonly snapshot: () => DerivativeTelemetrySnapshot;

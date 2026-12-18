@@ -117,7 +117,11 @@ export function buildV3ContractReceipt({ inventory, catalog, requirements, repor
     const observed = reportObserved.get(item.id);
     expected.push(item);
     if (!observed || !reportExpected.has(item.id)) {
-      observations.push({ id: item.id, status: 'failed', observed: { missingContractWitness: true } });
+      observations.push({
+        id: item.id,
+        status: 'failed',
+        observed: { missingContractWitness: true },
+      });
       continue;
     }
     const sourceProofs = (item.contractProofBindings ?? []).map((binding) => {

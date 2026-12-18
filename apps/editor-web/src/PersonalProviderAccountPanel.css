@@ -40,7 +40,9 @@
   border-radius: 10px;
   background: #141416;
   border: 1px solid rgba(255, 255, 255, 0.09);
-  transition: border-color 140ms ease, background-color 140ms ease;
+  transition:
+    border-color 140ms ease,
+    background-color 140ms ease;
 }
 
 .pa-account-card[data-provider-status='connected'] {
@@ -176,7 +178,10 @@
   background: #1a1a1e;
   color: #d4d4d8;
   cursor: pointer;
-  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease,
+    color 120ms ease;
 }
 
 .pa-account-icon-btn:hover:not(:disabled) {
@@ -290,7 +295,10 @@
   font-size: 12px;
   font-weight: 500;
   cursor: pointer;
-  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease,
+    color 120ms ease;
 }
 
 .pa-account-btn:hover:not(:disabled) {

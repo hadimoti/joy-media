@@ -24,10 +24,7 @@ import {
   pasteSelectedKeyframes,
   SpatialCanvasEditor,
 } from './GraphEditor.js';
-import {
-  boundedTimeToViewportX,
-  createBoundedTimelineViewport,
-} from '@joy-media/timeline-engine';
+import { boundedTimeToViewportX, createBoundedTimelineViewport } from '@joy-media/timeline-engine';
 import { buildReferenceSpikeProject } from '@joy-media/test-fixtures';
 import { EditorSession } from './editor-session.js';
 import { INITIAL_EDITOR_PROJECT } from './editor-project.js';
@@ -539,7 +536,12 @@ describe('spatial canvas multi-board persistence & stale dependency tracking (CA
       keyframes: [
         { timeUs: 0, value: 10, interpolation: 'linear' }, // A (index 0)
         { timeUs: 500_000, value: 999, interpolation: 'hold' }, // B (index 1 - UNSELECTED!)
-        { timeUs: 1_000_000, value: 50, interpolation: 'bezier', bezier: { x1: 0.2, y1: 0.1, x2: 0.8, y2: 0.9 } }, // C (index 2)
+        {
+          timeUs: 1_000_000,
+          value: 50,
+          interpolation: 'bezier',
+          bezier: { x1: 0.2, y1: 0.1, x2: 0.8, y2: 0.9 },
+        }, // C (index 2)
       ],
     };
     const copied = copySelectedKeyframes(abcCurve, [0, 2]);
@@ -555,7 +557,14 @@ describe('spatial canvas multi-board persistence & stale dependency tracking (CA
 
     const fps30 = { num: 30, den: 1 };
     // Paste at 2s -> adds exact 2 keys at 2s and 3s (value 999 from B is NEVER copied!).
-    const pastedClean = pasteSelectedKeyframes(abcCurve, copied!, 2_000_000, fps30, 5_000_000, 'overwrite');
+    const pastedClean = pasteSelectedKeyframes(
+      abcCurve,
+      copied!,
+      2_000_000,
+      fps30,
+      5_000_000,
+      'overwrite',
+    );
     expect(pastedClean.keyframes.map((k) => k.value)).toEqual([10, 999, 50, 10, 50]);
     expect(pastedClean.keyframes[3]!.timeUs).toBe(2_000_000);
     expect(pastedClean.keyframes[4]!.timeUs).toBe(3_000_000);

@@ -50,10 +50,7 @@ class MasterLimiterProcessor extends AudioWorkletProcessor {
     const interval = options?.processorOptions?.meterReportIntervalBlocks;
     if (setting !== undefined && !validSetting(setting))
       throw new RangeError('Invalid master limiter setting');
-    if (
-      interval !== undefined &&
-      (!Number.isSafeInteger(interval) || Number(interval) < 0)
-    )
+    if (interval !== undefined && (!Number.isSafeInteger(interval) || Number(interval) < 0))
       throw new RangeError('Invalid meter report interval');
     if (!Number.isFinite(sampleRate) || sampleRate <= 0)
       throw new RangeError('Invalid sample rate');

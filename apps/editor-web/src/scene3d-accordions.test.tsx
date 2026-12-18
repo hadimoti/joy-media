@@ -6,7 +6,10 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import type * as THREE from 'three';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { addPrimitiveNodeToScene, createDefaultEditableSceneDocument } from './scene3d-authoring.js';
+import {
+  addPrimitiveNodeToScene,
+  createDefaultEditableSceneDocument,
+} from './scene3d-authoring.js';
 import { JoyCode3DViewer } from './JoyCode3DViewer.js';
 
 vi.mock('three', async (importOriginal) => {
@@ -159,7 +162,9 @@ describe('3D Scene accordions & full-width parameter groups (3C-05)', () => {
     expect(css).toContain('var(--joy-bg-input, #000000)');
     expect(css).toContain('-webkit-inner-spin-button');
     expect(css).toContain('grid-template-columns: minmax(0, 1fr) auto');
-    expect(css).toMatch(/\.joy-code-3d-sidebar \.section-accordion-content\[hidden\]\s*\{\s*display:\s*none;\s*\}/);
+    expect(css).toMatch(
+      /\.joy-code-3d-sidebar \.section-accordion-content\[hidden\]\s*\{\s*display:\s*none;\s*\}/,
+    );
     expect(css).toContain(':focus-visible:not([data-joy-pointer-focus])');
   });
 });

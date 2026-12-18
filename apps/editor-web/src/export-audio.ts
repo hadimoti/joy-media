@@ -181,8 +181,7 @@ function prepareRemappedAudio(
       if (sourceDelta !== 0n) {
         direction = sourceDelta > 0n ? 1 : -1;
         localRate =
-          (Math.abs(Number(sourceDelta)) / Number(span)) *
-          (outputSampleRate / sourceSampleRate);
+          (Math.abs(Number(sourceDelta)) / Number(span)) * (outputSampleRate / sourceSampleRate);
       }
     }
     const sample = Number(numerator / denominator);
@@ -329,8 +328,7 @@ export function renderRetimedAudioForEncoder(
   const clock = prepareRemappedAudio(clip, sourceSampleRate, outputSampleRate, options.selection);
   const outputFrames = clock.endFrame - clock.firstFrame;
   const firstPhase = outputFrames > 0 ? clock.sourcePhaseAtFrame(clock.firstFrame) : undefined;
-  const lastPhase =
-    outputFrames > 0 ? clock.sourcePhaseAtFrame(clock.endFrame - 1) : undefined;
+  const lastPhase = outputFrames > 0 ? clock.sourcePhaseAtFrame(clock.endFrame - 1) : undefined;
   const sourceSpanSamples =
     firstPhase && lastPhase ? Math.abs(lastPhase.sample - firstPhase.sample) + 1 : 0;
   const sourceSpanUs = Math.round((sourceSpanSamples * 1_000_000) / sourceSampleRate);

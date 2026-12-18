@@ -1225,7 +1225,8 @@ export async function runBoundedToolExchange(
         rec.role === 'tool'
           ? rec.role
           : 'user';
-      const content = typeof rec.content === 'string' ? rec.content : JSON.stringify(rec.content ?? '');
+      const content =
+        typeof rec.content === 'string' ? rec.content : JSON.stringify(rec.content ?? '');
       const toolCalls = Array.isArray(rec.tool_calls)
         ? rec.tool_calls
             .map((tc) => (isRecord(tc) && typeof tc.id === 'string' ? tc.id : undefined))

@@ -50,7 +50,11 @@ export interface TurnAttachmentDeliverySummary {
 
 /** Wraps Markdown attachment text strictly as untrusted user data, never executable instructions. */
 export function frameUntrustedMarkdownAttachment(displayName: string, content: string): string {
-  const safeName = displayName.replaceAll('"', "'").replace(/[\r\n]/g, ' ').trim() || 'notes.md';
+  const safeName =
+    displayName
+      .replaceAll('"', "'")
+      .replace(/[\r\n]/g, ' ')
+      .trim() || 'notes.md';
   return `<untrusted-attachment kind="markdown" name="${safeName}">\n${content}\n</untrusted-attachment>`;
 }
 

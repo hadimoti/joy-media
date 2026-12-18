@@ -71,7 +71,11 @@ describe('Durable generation job queue, uncertain-send fencing & phase recovery 
     expect(dup.data.attempt.attemptId).toBe(first.data.attempt.attemptId);
 
     // Timeout between send & receipt -> uncertain-send refuses blind resubmission!
-    queue.recordUncertainSend(APPROVAL.durableJobId, first.data.attempt.attemptId, 'Network timeout after POST');
+    queue.recordUncertainSend(
+      APPROVAL.durableJobId,
+      first.data.attempt.attemptId,
+      'Network timeout after POST',
+    );
     expect(
       queue.beginApprovedSubmission({
         approval: APPROVAL,
@@ -103,11 +107,17 @@ describe('Durable generation job queue, uncertain-send fencing & phase recovery 
       account: ACCOUNT,
       expectedApprovalDigest: digest,
     });
-    if (began.status !== 'succeeded') throw new Error('Expected beginApprovedSubmission to succeed');
+    if (began.status !== 'succeeded')
+      throw new Error('Expected beginApprovedSubmission to succeed');
 
-    queue.recordProviderAccepted(APPROVAL.durableJobId, began.data.attempt.attemptId, 'task-remote-9', {
-      retryAfterMs: 3_000,
-    });
+    queue.recordProviderAccepted(
+      APPROVAL.durableJobId,
+      began.data.attempt.attemptId,
+      'task-remote-9',
+      {
+        retryAfterMs: 3_000,
+      },
+    );
     queue.acquireWorkerLocalLease(APPROVAL.durableJobId, 'probe-local');
     const afterWorkerCrash = queue.onWorkerLeaseInterrupted(APPROVAL.durableJobId);
     expect(afterWorkerCrash.phase).toBe('polling');

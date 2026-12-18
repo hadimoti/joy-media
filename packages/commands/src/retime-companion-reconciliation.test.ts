@@ -6,7 +6,11 @@ import {
   type AssetRecordV1,
   type VideoClip,
 } from '@joy-media/project-schema';
-import { createLegacyAnimationFixture, emptySpikeProject, withClips } from '@joy-media/test-fixtures';
+import {
+  createLegacyAnimationFixture,
+  emptySpikeProject,
+  withClips,
+} from '@joy-media/test-fixtures';
 import {
   applyRetimeCompanionReconciliation,
   planRetimeCompanionReconciliation,
@@ -111,7 +115,13 @@ describe('retime companion & nested occurrence reconciliation (4C.2-04)', () => 
       visual,
       companions: {
         keyframes: [
-          { id: 'kf-clip', propertyId: 'opacity', timeDomain: 'clip', timeUs: 2_000_000, value: 0.5 },
+          {
+            id: 'kf-clip',
+            propertyId: 'opacity',
+            timeDomain: 'clip',
+            timeUs: 2_000_000,
+            value: 0.5,
+          },
           {
             id: 'kf-comp',
             propertyId: 'x',
@@ -182,9 +192,11 @@ describe('retime companion & nested occurrence reconciliation (4C.2-04)', () => 
 
   it('refuses unsupported companions, bound video masks, replacement audio, and stale curve metadata with zero partial edits', () => {
     const { before, after } = makeClipPair();
-    const timeline = withClips(emptySpikeProject({ trackCount: 1, durationUs: 10_000_000 }), 'track-0', [
-      before,
-    ]);
+    const timeline = withClips(
+      emptySpikeProject({ trackCount: 1, durationUs: 10_000_000 }),
+      'track-0',
+      [before],
+    );
     const visual = { ...createLegacyAnimationFixture(), assets, pluginData: {}, transitions: [] };
     const snapshot = JSON.stringify({ timeline, visual });
 
@@ -210,7 +222,10 @@ describe('retime companion & nested occurrence reconciliation (4C.2-04)', () => 
     const masked = planRetimeCompanionReconciliation({
       state: {
         timeline,
-        visual: { ...visual, pluginData: { [VIDEO_MASK_SOURCE_PLUGIN_KEY]: { [before.id]: 'mask-a' } } },
+        visual: {
+          ...visual,
+          pluginData: { [VIDEO_MASK_SOURCE_PLUGIN_KEY]: { [before.id]: 'mask-a' } },
+        },
         companions: {},
       },
       compositionId: 'root',
@@ -230,7 +245,9 @@ describe('retime companion & nested occurrence reconciliation (4C.2-04)', () => 
           ...visual,
           audio: {
             ...visual.audio,
-            clips: { [before.id]: { sourceAssetId: 'wav-1', gain: 1, pan: 0, mute: false, solo: false } },
+            clips: {
+              [before.id]: { sourceAssetId: 'wav-1', gain: 1, pan: 0, mute: false, solo: false },
+            },
             buses: [],
             effects: [],
           },

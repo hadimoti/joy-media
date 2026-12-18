@@ -96,7 +96,9 @@ describe('AgentPanel live JoyCodeHeader (6D-01) and JoyComposer (6C-01) wiring',
 
     // 2. Legacy multi-row clutter is hidden at rest behind History & Studio Tools popovers.
     const historyPopover = container.querySelector<HTMLElement>('[data-header-popover="history"]');
-    const studioPopover = container.querySelector<HTMLElement>('[data-header-popover="studio-tools"]');
+    const studioPopover = container.querySelector<HTMLElement>(
+      '[data-header-popover="studio-tools"]',
+    );
     expect(historyPopover?.hidden).toBe(true);
     expect(studioPopover?.hidden).toBe(true);
 
@@ -114,7 +116,9 @@ describe('AgentPanel live JoyCodeHeader (6D-01) and JoyComposer (6C-01) wiring',
     expect(studioPopover?.hidden).toBe(false);
 
     // 3. Live JoyComposer (6C-01): compact 36px black composer preserving Message Joy Code & Send message selectors.
-    const composerShell = container.querySelector<HTMLElement>('[data-testid="joy-composer-shell"]');
+    const composerShell = container.querySelector<HTMLElement>(
+      '[data-testid="joy-composer-shell"]',
+    );
     expect(composerShell).not.toBeNull();
     const textarea = composerShell?.querySelector<HTMLTextAreaElement>(
       'textarea[aria-label="Message Joy Code"]',
@@ -129,7 +133,9 @@ describe('AgentPanel live JoyCodeHeader (6D-01) and JoyComposer (6C-01) wiring',
     expect(sendBtn?.disabled).toBe(true);
 
     // Footer model trigger displays active provider/model/effort, opens Quick Picker, and routes Manage providers -> Settings.
-    const modelTrigger = composerShell?.querySelector<HTMLButtonElement>('.joy-composer-model-trigger');
+    const modelTrigger = composerShell?.querySelector<HTMLButtonElement>(
+      '.joy-composer-model-trigger',
+    );
     expect(modelTrigger?.textContent).toContain('deepseek-reasoner');
     expect(modelTrigger?.textContent).toContain('High');
     expect(modelTrigger?.getAttribute('data-composer-provider-id')).toBe('deepseek');
@@ -209,8 +215,7 @@ describe('AgentPanel live JoyCodeHeader (6D-01) and JoyComposer (6C-01) wiring',
         const iterator = (async function* () {
           await Promise.resolve();
           const validate = host?.methods.validate_proposal as
-            | HostRpcMethod<Record<string, unknown>, Record<string, unknown>>
-            | undefined;
+            HostRpcMethod<Record<string, unknown>, Record<string, unknown>> | undefined;
           if (validate === undefined) throw new Error('validate_proposal missing');
           const rpcContext: HostRpcHandlerContext = {
             run: { runId: request.runId, epoch: 1 },
@@ -294,7 +299,9 @@ describe('AgentPanel live JoyCodeHeader (6D-01) and JoyComposer (6C-01) wiring',
     await act(async () => root?.render(renderPanel()));
 
     const sendPrompt = async (prompt: string) => {
-      const ta = container!.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message Joy Code"]')!;
+      const ta = container!.querySelector<HTMLTextAreaElement>(
+        'textarea[aria-label="Message Joy Code"]',
+      )!;
       const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!;
       await act(async () => {
         setter.call(ta, prompt);
@@ -424,7 +431,9 @@ describe('AgentPanel live JoyCodeHeader (6D-01) and JoyComposer (6C-01) wiring',
     await act(async () => root?.render(renderPanel()));
 
     // 1. 6C-02: Mixed Persian/English draft + caret + Space isolation + remount preservation.
-    const ta = container.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message Joy Code"]')!;
+    const ta = container.querySelector<HTMLTextAreaElement>(
+      'textarea[aria-label="Message Joy Code"]',
+    )!;
     const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!;
     await act(async () => {
       setter.call(ta, 'سلام clip-intro.mp4');
@@ -448,7 +457,9 @@ describe('AgentPanel live JoyCodeHeader (6D-01) and JoyComposer (6C-01) wiring',
     expect(remountedTa.selectionStart).toBe(4);
 
     // 2. 6D-02: History button opens searchable JoyCodeHistoryPopover with sanitized diagnostics.
-    const historyBtn = container.querySelector<HTMLButtonElement>('[data-header-action="history"]')!;
+    const historyBtn = container.querySelector<HTMLButtonElement>(
+      '[data-header-action="history"]',
+    )!;
     await act(async () => historyBtn.click());
     const popover = container.querySelector<HTMLElement>('[data-testid="joy-history-popover"]');
     expect(popover).not.toBeNull();
@@ -473,7 +484,9 @@ describe('AgentPanel live JoyCodeHeader (6D-01) and JoyComposer (6C-01) wiring',
       await Promise.resolve();
     });
     await vi.waitFor(() => {
-      expect(container!.querySelector('.joy-code-messages [data-joy-live-turn="true"]')).not.toBeNull();
+      expect(
+        container!.querySelector('.joy-code-messages [data-joy-live-turn="true"]'),
+      ).not.toBeNull();
     });
     expect(container.querySelector('.joy-code-footer .joy-code-activity-status')).toBeNull();
     // Repeated "You" / "Joy Code" <strong> speaker headers are removed from message bubbles.
@@ -613,7 +626,9 @@ describe('AgentPanel live JoyCodeHeader (6D-01) and JoyComposer (6C-01) wiring',
     });
 
     // 1. 6C-03: Model/effort quick picker opens from composer bottom-left pill without jumping straight to Settings!
-    const pickerTrigger = container.querySelector<HTMLButtonElement>('.joy-composer-model-trigger')!;
+    const pickerTrigger = container.querySelector<HTMLButtonElement>(
+      '.joy-composer-model-trigger',
+    )!;
     expect(pickerTrigger).not.toBeNull();
     expect(container.querySelector('[data-testid="joy-model-quick-picker"]')).toBeNull();
 
@@ -650,7 +665,9 @@ describe('AgentPanel live JoyCodeHeader (6D-01) and JoyComposer (6C-01) wiring',
     expect(onOpenSettings).toHaveBeenCalledTimes(1);
 
     // 2. CI-1..CI-4: Start a hold-turn -> Pause SVG trigger appears -> click Pause -> floating composer opens -> Escape dismiss -> reopen -> Send-and-Resume!
-    const ta = container.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message Joy Code"]')!;
+    const ta = container.querySelector<HTMLTextAreaElement>(
+      'textarea[aria-label="Message Joy Code"]',
+    )!;
     const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!;
     await act(async () => {
       setter.call(ta, 'Analyze timeline cuts');
@@ -681,7 +698,12 @@ describe('AgentPanel live JoyCodeHeader (6D-01) and JoyComposer (6C-01) wiring',
     const pauseContextRaw = floatingHost?.getAttribute('data-pause-context-json');
     expect(pauseContextRaw).toBeTruthy();
     const parsedPauseCtx = JSON.parse(pauseContextRaw!) as {
-      playhead: { status: string; playheadUs: number; fpsNumerator: number; fpsDenominator: number };
+      playhead: {
+        status: string;
+        playheadUs: number;
+        fpsNumerator: number;
+        fpsDenominator: number;
+      };
       savedProjectRevision: string;
       userSelection: { primaryTarget?: { objectId: string } };
     };
@@ -706,7 +728,9 @@ describe('AgentPanel live JoyCodeHeader (6D-01) and JoyComposer (6C-01) wiring',
         new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
       );
     });
-    expect(container.querySelectorAll('[data-testid="joy-floating-composer-host"]')).toHaveLength(0);
+    expect(container.querySelectorAll('[data-testid="joy-floating-composer-host"]')).toHaveLength(
+      0,
+    );
 
     // Reopen via exact joy-reopen-paused-composer restores exact same draft, then Send-and-Resume via joy-floating-send-resume runs steering turn once even on rapid double click!
     const reopenBtn = container.querySelector<HTMLButtonElement>(
@@ -741,13 +765,14 @@ describe('AgentPanel live JoyCodeHeader (6D-01) and JoyComposer (6C-01) wiring',
     const onOpenSettings = vi.fn();
 
     const client = {
-      getStatus: () => ({
-        provider: 'openai-compatible',
-        providerId: 'openai-compatible',
-        modelId: 'joy-fixture-114',
-        reasoningEffort: 'medium',
-        capability: 'tool-loop',
-      }) as ByokSessionStatus,
+      getStatus: () =>
+        ({
+          provider: 'openai-compatible',
+          providerId: 'openai-compatible',
+          modelId: 'joy-fixture-114',
+          reasoningEffort: 'medium',
+          capability: 'tool-loop',
+        }) as ByokSessionStatus,
       getMediaCapabilities: () => undefined,
       startRun: vi.fn((request: { readonly runId: string }) => {
         const iterator = (async function* () {
@@ -789,7 +814,9 @@ describe('AgentPanel live JoyCodeHeader (6D-01) and JoyComposer (6C-01) wiring',
     });
 
     // 1. Trigger /compact -> invokes compactClosedContextChains and updates JoyUsageMeter without mutating accepted turns
-    const ta = container.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message Joy Code"]')!;
+    const ta = container.querySelector<HTMLTextAreaElement>(
+      'textarea[aria-label="Message Joy Code"]',
+    )!;
     const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!;
     await act(async () => {
       setter.call(ta, '/compact');

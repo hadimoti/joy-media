@@ -48,9 +48,9 @@ describe('1C.2-05: Compact Record and Generate Voices surface', () => {
       );
     });
 
-    expect(host.querySelector('[data-voices-runtime-status="setup-required"]')?.textContent).toContain(
-      'Setup required',
-    );
+    expect(
+      host.querySelector('[data-voices-runtime-status="setup-required"]')?.textContent,
+    ).toContain('Setup required');
     expect(host.textContent).not.toMatch(/pip install|conda|python -m|download weights/i);
 
     const settingsBtn = host.querySelector<HTMLButtonElement>('.voices-settings-link')!;

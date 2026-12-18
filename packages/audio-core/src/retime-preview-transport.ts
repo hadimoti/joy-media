@@ -24,7 +24,9 @@ export interface CompositionAudioMapEntry {
   /** Optional nested occurrence offset into the child clip's map. */
   readonly nestedOffsetUs?: number | undefined;
   /** Shared exact map evaluator used identically by seek AND continuous playback. */
-  readonly evaluateAtCompositionUs: (compositionTimeUs: number) => CompositionAudioSampleLookup | undefined;
+  readonly evaluateAtCompositionUs: (
+    compositionTimeUs: number,
+  ) => CompositionAudioSampleLookup | undefined;
 }
 
 export interface TransportDecodeRequest {
@@ -70,7 +72,11 @@ export class RetimePreviewTransportController {
   private playing = false;
   private closed = false;
   private readonly pending = new Set<PendingConsumer>();
-  private readonly publishedOutputs: { readonly generation: number; readonly clipId: string; readonly sourceTimeUs: number }[] = [];
+  private readonly publishedOutputs: {
+    readonly generation: number;
+    readonly clipId: string;
+    readonly sourceTimeUs: number;
+  }[] = [];
 
   constructor(initialRevision: string, entries: readonly CompositionAudioMapEntry[] = []) {
     this.revision = initialRevision;
@@ -97,7 +103,11 @@ export class RetimePreviewTransportController {
     return this.pending.size;
   }
 
-  get published(): readonly { readonly generation: number; readonly clipId: string; readonly sourceTimeUs: number }[] {
+  get published(): readonly {
+    readonly generation: number;
+    readonly clipId: string;
+    readonly sourceTimeUs: number;
+  }[] {
     return this.publishedOutputs;
   }
 

@@ -450,10 +450,7 @@ export function validateExportDraft(
         reason: 'Set both Monitor In and Out marks before exporting the In/Out range.',
       };
     }
-    if (
-      !isValidRange(stage.markedRange) ||
-      stage.markedRange.endUs > stage.sequenceDurationUs
-    ) {
+    if (!isValidRange(stage.markedRange) || stage.markedRange.endUs > stage.sequenceDurationUs) {
       return {
         ok: false,
         code: 'invalid-in-out-range',
@@ -565,8 +562,7 @@ export function approveExportDraft(
     } else if (draft.rangeMode === 'selected' && stage.selectedRanges !== undefined) {
       ranges = Object.freeze(stage.selectedRanges.map(freezeRange));
       sourceRange = ranges[0];
-      durationUs =
-        sourceRange === undefined ? durationUs : sourceRange.endUs - sourceRange.startUs;
+      durationUs = sourceRange === undefined ? durationUs : sourceRange.endUs - sourceRange.startUs;
     }
   }
 
@@ -581,7 +577,9 @@ export function approveExportDraft(
     height: resolvedSettings.height,
     durationUs,
     frameRate: effectiveFrameRate,
-    ...(frameRateRational === undefined ? {} : { frameRateRational: freezeRational(frameRateRational) }),
+    ...(frameRateRational === undefined
+      ? {}
+      : { frameRateRational: freezeRational(frameRateRational) }),
     ...(sourceRange === undefined
       ? {}
       : { sourceRange, sourceRangeInput: freezeRange(sourceRange) }),
@@ -700,7 +698,9 @@ export function resolveFrozenExportRetry(
     durationUs: manifest.durationUs,
     frameRate,
     ...(frameRateRational === undefined ? {} : { frameRateRational }),
-    ...(manifest.sourceRange === undefined ? {} : { sourceRange: freezeRange(manifest.sourceRange) }),
+    ...(manifest.sourceRange === undefined
+      ? {}
+      : { sourceRange: freezeRange(manifest.sourceRange) }),
     ...(sourceRangeInput === undefined ? {} : { sourceRangeInput }),
     ...(manifest.audioNormalization === undefined
       ? {}
@@ -798,7 +798,9 @@ export function submitExportDraftSession(
     readonly approvalId?: string;
     readonly approvedAt?: string;
     /** Optional downstream submission check (e.g., save-path error or encoder start failure). */
-    readonly submit?: (approval: FrozenExportApproval) => { readonly ok: true } | { readonly ok: false; readonly error: string };
+    readonly submit?: (
+      approval: FrozenExportApproval,
+    ) => { readonly ok: true } | { readonly ok: false; readonly error: string };
   },
 ): {
   readonly state: ExportDraftSessionState;
@@ -862,10 +864,7 @@ export function formatDeterministicExportFilename(
 }
 
 export type ExportDeliveryOutcomeStatus =
-  | 'completed'
-  | 'picker-cancelled'
-  | 'aborted'
-  | 'worker-failed';
+  'completed' | 'picker-cancelled' | 'aborted' | 'worker-failed';
 
 export interface ExportDeliveryOutcome {
   readonly status: ExportDeliveryOutcomeStatus;

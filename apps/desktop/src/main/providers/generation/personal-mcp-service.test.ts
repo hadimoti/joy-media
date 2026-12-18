@@ -117,7 +117,9 @@ describe('personal-mcp-service (Runway & Kling OAuth 2.1 + PKCE + DCR + MCP)', (
         );
       }
       if (url === 'https://mcp.runwayml.com/register') {
-        const body = JSON.parse(String(init?.body ?? '{}')) as { token_endpoint_auth_method: string };
+        const body = JSON.parse(String(init?.body ?? '{}')) as {
+          token_endpoint_auth_method: string;
+        };
         expect(body.token_endpoint_auth_method).toBe('none');
         return new Response(JSON.stringify({ client_id: 'mcp_reg_test_123' }), {
           status: 201,
@@ -139,11 +141,22 @@ describe('personal-mcp-service (Runway & Kling OAuth 2.1 + PKCE + DCR + MCP)', (
         return new Response('', { status: 200 });
       }
       if (url === 'https://mcp.runwayml.com/mcp') {
-        const rpc = JSON.parse(String(init?.body ?? '{}')) as { id?: number; method: string; params?: { name?: string } };
+        const rpc = JSON.parse(String(init?.body ?? '{}')) as {
+          id?: number;
+          method: string;
+          params?: { name?: string };
+        };
         if (rpc.method === 'initialize') {
           return new Response(
-            JSON.stringify({ jsonrpc: '2.0', id: rpc.id, result: { protocolVersion: '2025-03-26' } }),
-            { status: 200, headers: { 'Content-Type': 'application/json', 'mcp-session-id': 'sess-1' } },
+            JSON.stringify({
+              jsonrpc: '2.0',
+              id: rpc.id,
+              result: { protocolVersion: '2025-03-26' },
+            }),
+            {
+              status: 200,
+              headers: { 'Content-Type': 'application/json', 'mcp-session-id': 'sess-1' },
+            },
           );
         }
         if (rpc.method === 'notifications/initialized') {
@@ -170,7 +183,14 @@ describe('personal-mcp-service (Runway & Kling OAuth 2.1 + PKCE + DCR + MCP)', (
             JSON.stringify({
               jsonrpc: '2.0',
               id: rpc.id,
-              result: { content: [{ type: 'text', text: JSON.stringify({ id: 'usr_459', username: 'hadimoti459' }) }] },
+              result: {
+                content: [
+                  {
+                    type: 'text',
+                    text: JSON.stringify({ id: 'usr_459', username: 'hadimoti459' }),
+                  },
+                ],
+              },
             }),
             { status: 200, headers: { 'Content-Type': 'application/json' } },
           );
@@ -180,7 +200,9 @@ describe('personal-mcp-service (Runway & Kling OAuth 2.1 + PKCE + DCR + MCP)', (
             JSON.stringify({
               jsonrpc: '2.0',
               id: rpc.id,
-              result: { content: [{ type: 'text', text: 'Personal Pro plan: 2250 credits remaining' }] },
+              result: {
+                content: [{ type: 'text', text: 'Personal Pro plan: 2250 credits remaining' }],
+              },
             }),
             { status: 200, headers: { 'Content-Type': 'application/json' } },
           );
@@ -201,7 +223,9 @@ describe('personal-mcp-service (Runway & Kling OAuth 2.1 + PKCE + DCR + MCP)', (
         const redirectUri = parsed.searchParams.get('redirect_uri')!;
         const state = parsed.searchParams.get('state')!;
         // Simulate Chrome completing the loopback callback
-        const cb = await fetch(`${redirectUri}?code=auth_code_999&state=${encodeURIComponent(state)}`);
+        const cb = await fetch(
+          `${redirectUri}?code=auth_code_999&state=${encodeURIComponent(state)}`,
+        );
         expect(cb.status).toBe(200);
       },
     });

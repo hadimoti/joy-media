@@ -81,7 +81,10 @@ function sameDocumentSpace(anchor: AnchorBox, viewport: ViewportBounds): boolean
   return anchor.ownerDocumentId === viewport.ownerDocumentId;
 }
 
-function classifyPhysicalRegion(badgeCenterX: number, viewportWidth: number): FloatingComposerRegion {
+function classifyPhysicalRegion(
+  badgeCenterX: number,
+  viewportWidth: number,
+): FloatingComposerRegion {
   const ratio = viewportWidth > 0 ? badgeCenterX / viewportWidth : 0.5;
   if (ratio <= 0.34) return 'left';
   if (ratio >= 0.66) return 'right';
@@ -133,11 +136,7 @@ export function computeFloatingComposerPlacement(
       anchorSource: 'none',
       region: input.frozenRegion ?? 'center',
       arrangementDir:
-        input.frozenRegion === 'right'
-          ? 'rtl'
-          : input.frozenRegion === 'left'
-            ? 'ltr'
-            : 'center',
+        input.frozenRegion === 'right' ? 'rtl' : input.frozenRegion === 'left' ? 'ltr' : 'center',
       vertical: 'below',
       left: inset,
       top: inset,
@@ -172,8 +171,7 @@ export function computeFloatingComposerPlacement(
   const aboveTop = resolved.top - gap - height;
   const fitsBelow = belowTop + height <= input.viewport.height - inset;
   const fitsAbove = aboveTop >= inset;
-  const vertical: FloatingComposerVerticalPlacement =
-    fitsBelow || !fitsAbove ? 'below' : 'above';
+  const vertical: FloatingComposerVerticalPlacement = fitsBelow || !fitsAbove ? 'below' : 'above';
   const rawTop = vertical === 'below' ? belowTop : aboveTop;
   const clampedTop = Math.max(inset, Math.min(input.viewport.height - inset - height, rawTop));
 

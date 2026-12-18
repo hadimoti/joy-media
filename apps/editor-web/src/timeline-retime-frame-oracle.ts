@@ -94,7 +94,10 @@ export function evaluateNumberedFrameAgreementOracle(options: {
     },
   );
 
-  const samplePoints: { readonly label: ExpectedFrameOracleEntry['label']; readonly timeUs: number }[] = [
+  const samplePoints: {
+    readonly label: ExpectedFrameOracleEntry['label'];
+    readonly timeUs: number;
+  }[] = [
     { label: 'head', timeUs: effectiveStart },
     {
       label: 'middle',
@@ -127,10 +130,7 @@ export function evaluateNumberedFrameAgreementOracle(options: {
 
   const entries: ExpectedFrameOracleEntry[] = samplePoints.map(({ label, timeUs }) => {
     const outputFrameIndex = frameIndexAtUs(timeUs, compositionFrameRate);
-    const clampedCompTime = Math.min(
-      clipEndUs - 1,
-      Math.max(clipStartUs, timeUs + nestedOffsetUs),
-    );
+    const clampedCompTime = Math.min(clipEndUs - 1, Math.max(clipStartUs, timeUs + nestedOffsetUs));
     // Monitor and Export MUST consult the exact same canonical sourceTimeAtVideoClipTime clock!
     const expectedSourceTimeUs = sourceTimeAtVideoClipTime(clip, clampedCompTime);
     const monitorSourceTimeUs = sourceTimeAtVideoClipTime(clip, clampedCompTime);
@@ -145,7 +145,9 @@ export function evaluateNumberedFrameAgreementOracle(options: {
     let nearestTileTime: number | undefined;
     let nearestLocalDist = Infinity;
     for (const tile of tiles) {
-      const tileLocalUs = Math.round(((tile.leftPx + tile.widthPx / 2) / clipWidthPx) * clip.durationUs);
+      const tileLocalUs = Math.round(
+        ((tile.leftPx + tile.widthPx / 2) / clipWidthPx) * clip.durationUs,
+      );
       const dist = Math.abs(tileLocalUs - localUs);
       if (dist < nearestLocalDist) {
         nearestLocalDist = dist;
@@ -156,8 +158,7 @@ export function evaluateNumberedFrameAgreementOracle(options: {
     const monitorExportDrift = Math.abs(monitorSourceTimeUs - exportSourceTimeUs);
     const expectedDrift = Math.abs(monitorSourceTimeUs - expectedSourceTimeUs);
     const maxDriftUs = Math.max(monitorExportDrift, expectedDrift);
-    const inSourceBounds =
-      expectedSourceTimeUs >= 0 && expectedSourceTimeUs < mediaDurationUs;
+    const inSourceBounds = expectedSourceTimeUs >= 0 && expectedSourceTimeUs < mediaDurationUs;
 
     return {
       label,

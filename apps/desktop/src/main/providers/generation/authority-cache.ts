@@ -51,11 +51,13 @@ export interface CallbackFence {
   readonly accountRefId: string;
   readonly connectionGeneration: number;
   isCurrent(): boolean;
-  publish<T>(payload: T): { readonly published: true; readonly data: T } | {
-    readonly published: false;
-    readonly code: 'STALE_CONNECTION_GENERATION' | 'ACCOUNT_MISMATCH';
-    readonly reason: string;
-  };
+  publish<T>(payload: T):
+    | { readonly published: true; readonly data: T }
+    | {
+        readonly published: false;
+        readonly code: 'STALE_CONNECTION_GENERATION' | 'ACCOUNT_MISMATCH';
+        readonly reason: string;
+      };
 }
 
 function cacheKey(accountRefId: string, connectionGeneration: number, itemKey = ''): string {
@@ -186,7 +188,10 @@ export function createAccountScopedAuthorityCache() {
     cacheQuote(quote: GenerationCreditQuote): boolean {
       if (!isGenerationCurrent(quote.accountRefId, quote.connectionGeneration)) return false;
       const itemId = quote.known ? quote.quoteId : 'unknown';
-      quotesByAccountGen.set(cacheKey(quote.accountRefId, quote.connectionGeneration, itemId), quote);
+      quotesByAccountGen.set(
+        cacheKey(quote.accountRefId, quote.connectionGeneration, itemId),
+        quote,
+      );
       return true;
     },
 

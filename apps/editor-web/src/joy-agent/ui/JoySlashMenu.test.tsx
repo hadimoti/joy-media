@@ -200,7 +200,9 @@ describe('6C-06 / 6C-07 / 6D-03 / 6D-04 / 6D-05 / 6D-07: JoySlashMenu, JoyReceip
     // 1. Typing '/' opens shared JoySlashMenu inside JoyComposer popoverSlot.
     await setDraft('/');
     expect(container!.querySelector('[data-testid="joy-slash-menu"]')).not.toBeNull();
-    expect(container!.querySelectorAll('[data-testid="joy-slash-menu"] [role="option"]').length).toBe(5);
+    expect(
+      container!.querySelectorAll('[data-testid="joy-slash-menu"] [role="option"]').length,
+    ).toBe(5);
 
     // 2. Clicking '/brief' via .click() routes cleanly to Creative Brief with Back-to-Chat pill (6C-06 / 6D-03).
     const briefOption = container!.querySelector<HTMLElement>('[data-slash-command="/brief"]');
@@ -212,7 +214,9 @@ describe('6C-06 / 6C-07 / 6D-03 / 6D-04 / 6D-05 / 6D-07: JoySlashMenu, JoyReceip
     expect(studioBar?.textContent).toContain('Creative Brief');
 
     // 3. Clicking Back to chat returns cleanly to chat composer without permanent tab bar clutter.
-    const backBtn = container!.querySelector<HTMLButtonElement>('[data-testid="joy-studio-tool-back"]');
+    const backBtn = container!.querySelector<HTMLButtonElement>(
+      '[data-testid="joy-studio-tool-back"]',
+    );
     expect(backBtn).not.toBeNull();
     await act(async () => {
       backBtn?.click();
@@ -222,14 +226,18 @@ describe('6C-06 / 6C-07 / 6D-03 / 6D-04 / 6D-05 / 6D-07: JoySlashMenu, JoyReceip
     // 4. Executing '/compact' appends a completed assistant turn bearing data-testid="joy-public-turn" (Qwen 6D-04 live fix!).
     await setDraft('/compact');
     await act(async () => {
-      getTextarea().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+      getTextarea().dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+      );
     });
     const publicTurns = container!.querySelectorAll('[data-testid="joy-public-turn"]');
     expect(publicTurns.length).toBeGreaterThan(0);
     expect(container!.textContent).toContain('Compacted conversation context');
 
     // 5. Attached chip delivery guard keeps unauthorizedTransferBytes at 0 (6C-05).
-    const deliveryStatus = container!.querySelector('[data-testid="joy-attachment-delivery-status"]');
+    const deliveryStatus = container!.querySelector(
+      '[data-testid="joy-attachment-delivery-status"]',
+    );
     expect(deliveryStatus?.getAttribute('data-unauthorized-bytes')).toBe('0');
 
     // 6. Panel migration qualification (6D-07): zero legacy sticky footer or repeated speaker headers.

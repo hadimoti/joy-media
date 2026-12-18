@@ -61,7 +61,10 @@ export interface ProjectBinStore {
     incoming: readonly Omit<ProjectBinItem, 'projectId'>[],
     options?: { readonly projectId?: string },
   ): ProjectBinDocument;
-  createFolder(name: string, parentFolderId?: string | null): {
+  createFolder(
+    name: string,
+    parentFolderId?: string | null,
+  ): {
     readonly folder?: ProjectBinFolder;
     readonly receipt: ProjectBinMutationReceipt;
   };
@@ -71,7 +74,11 @@ export interface ProjectBinStore {
   markItemMissing(itemId: string, missing: boolean): ProjectBinMutationReceipt;
   relinkMissingItem(
     itemId: string,
-    replacement: { readonly sourceRefId: string; readonly sha256?: string; readonly bytes?: number },
+    replacement: {
+      readonly sourceRefId: string;
+      readonly sha256?: string;
+      readonly bytes?: number;
+    },
   ): ProjectBinMutationReceipt;
   undo(): boolean;
   redo(): boolean;
@@ -327,9 +334,7 @@ export function createProjectBinStore(initialProjectId: string): ProjectBinStore
         activeProjectId,
         {
           ...current,
-          items: current.items.map((item) =>
-            item.id === itemId ? { ...item, missing } : item,
-          ),
+          items: current.items.map((item) => (item.id === itemId ? { ...item, missing } : item)),
         },
         false,
       );

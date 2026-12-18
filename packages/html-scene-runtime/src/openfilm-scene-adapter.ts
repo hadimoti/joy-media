@@ -104,10 +104,7 @@ export function resolveJoyVirtualAsset(
   }
   if (decoded.includes('\\') || decoded.includes('\0')) return null;
 
-  const roots = [
-    ...(options.searchNodeModulesRoots ?? []),
-    ...defaultNodeModulesRoots(),
-  ];
+  const roots = [...(options.searchNodeModulesRoots ?? []), ...defaultNodeModulesRoots()];
 
   if (decoded.startsWith('/__joy/fonts/')) {
     const rest = decoded.slice('/__joy/fonts/'.length);
@@ -178,7 +175,7 @@ export function resolveJoyVirtualAsset(
     }
     // Support `/__joy/libs/three.module.js`, `/__joy/libs/three/three.module.js`, `/__joy/libs/gsap/...`.
     const slash = rest.indexOf('/');
-    const alias = (slash > 0 ? rest.slice(0, slash) : rest.split('.')[0] ?? '').toLowerCase();
+    const alias = (slash > 0 ? rest.slice(0, slash) : (rest.split('.')[0] ?? '')).toLowerCase();
     const sub = slash > 0 ? rest.slice(slash + 1) : rest;
     const pkgCandidates = Object.hasOwn(LIB_PACKAGE_ALIASES, alias)
       ? LIB_PACKAGE_ALIASES[alias]
@@ -397,7 +394,9 @@ export class OpenFilmSceneAdapter {
     this.#server = await createOpenFilmSceneServer({
       sceneId: record.id,
       entryPath: record.entryPath,
-      ...(this.#options.sceneRootDir !== undefined ? { sceneRootDir: this.#options.sceneRootDir } : {}),
+      ...(this.#options.sceneRootDir !== undefined
+        ? { sceneRootDir: this.#options.sceneRootDir }
+        : {}),
       ...(record.inlineFiles !== undefined ? { inlineFiles: record.inlineFiles } : {}),
       ...(this.#options.frameAncestors !== undefined
         ? { frameAncestors: this.#options.frameAncestors }
@@ -424,8 +423,7 @@ export class OpenFilmSceneAdapter {
         : request.timeUs !== undefined
           ? request.timeUs / 1_000_000
           : 0;
-    const frameIndex =
-      request.frameIndex ?? Math.max(0, Math.round(timeSeconds * record.fps));
+    const frameIndex = request.frameIndex ?? Math.max(0, Math.round(timeSeconds * record.fps));
 
     const surface = await driver.renderFrame(
       {
@@ -442,9 +440,7 @@ export class OpenFilmSceneAdapter {
       request.signal,
     );
 
-    const missingAssets = [
-      ...new Set([...server.getMissedAssets(), ...surface.missingAssets]),
-    ];
+    const missingAssets = [...new Set([...server.getMissedAssets(), ...surface.missingAssets])];
 
     return {
       sceneId: record.id,

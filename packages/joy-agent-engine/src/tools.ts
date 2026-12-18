@@ -349,7 +349,10 @@ export class ReadConcurrencyGate {
   }
 }
 
-function boundedResult(value: unknown, maxBytes: number): { readonly value: unknown; readonly bytes: number } {
+function boundedResult(
+  value: unknown,
+  maxBytes: number,
+): { readonly value: unknown; readonly bytes: number } {
   let encoded: string;
   try {
     encoded = JSON.stringify(value) ?? 'null';

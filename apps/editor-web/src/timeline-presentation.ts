@@ -139,7 +139,8 @@ function removeTimelineClipPresentation(
 
   const compositionsToClean = Object.entries(next.compositions).filter(
     ([id, composition]) =>
-      (id === compositionId || composition.tracks.some((track) => track.clips.some((clip) => clip.id === clipId))) &&
+      (id === compositionId ||
+        composition.tracks.some((track) => track.clips.some((clip) => clip.id === clipId))) &&
       composition.tracks.some((track) => track.clips.some((clip) => clip.id === clipId)),
   );
   if (compositionsToClean.length > 0) {
@@ -287,7 +288,8 @@ export function pruneOrphanedTextPresentations(
       for (const clip of track.clips) {
         if (clip.kind !== 'video' || liveTimelineClipIds.has(clip.id)) continue;
         const objectId = clipObjects[clip.id];
-        const objectKind = objectId === undefined ? undefined : visual.visualObjects[objectId]?.kind;
+        const objectKind =
+          objectId === undefined ? undefined : visual.visualObjects[objectId]?.kind;
         const isOrphanedBuiltinText =
           clip.assetId.startsWith('joy.text:') &&
           textTemplateById(clip.assetId.slice('joy.text:'.length)) !== undefined &&
@@ -295,7 +297,8 @@ export function pruneOrphanedTextPresentations(
           (objectKind === 'text' || kinds?.[clip.id] === 'text');
         const isOrphanedHtmlScene =
           clip.assetId.startsWith('html-scene:') &&
-          (visual.assets[clip.assetId] === undefined || visual.assets[clip.assetId]?.kind === 'other') &&
+          (visual.assets[clip.assetId] === undefined ||
+            visual.assets[clip.assetId]?.kind === 'other') &&
           objectKind === 'html-scene';
         const isExplicitOrphanedOverlay =
           typeof explicitClipObjects[clip.id] === 'string' &&

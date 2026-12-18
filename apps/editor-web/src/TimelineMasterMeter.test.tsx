@@ -6,10 +6,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AudioPathStereoMeter, type AudioPathStereoMeterSnapshot } from '@joy-media/audio-core';
-import {
-  TimelineMasterMeter,
-  type TimelineMasterMeterHandle,
-} from './TimelineMasterMeter.js';
+import { TimelineMasterMeter, type TimelineMasterMeterHandle } from './TimelineMasterMeter.js';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -278,7 +275,12 @@ describe('TimelineMasterMeter (5D-03 / 5D-04)', () => {
     expect(snapSpy).toHaveBeenCalledTimes(1);
     expect(rafQueue).toHaveLength(0);
     const readoutFn = (window as unknown as Record<string, unknown>).__joyMasterMeterReadout as
-      | (() => { measurementMethod: string; claimsLufs: boolean; claimsTruePeak: boolean; lastReadoutText: string })
+      | (() => {
+          measurementMethod: string;
+          claimsLufs: boolean;
+          claimsTruePeak: boolean;
+          lastReadoutText: string;
+        })
       | undefined;
     expect(typeof readoutFn).toBe('function');
     expect(readoutFn?.()).toMatchObject({

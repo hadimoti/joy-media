@@ -140,11 +140,7 @@ export function VoicesPanel({
           {runtimeLabel}: {statusText}
         </span>
         {!isReady && (
-          <button
-            type="button"
-            className="voices-settings-link"
-            onClick={onOpenRuntimeSettings}
-          >
+          <button type="button" className="voices-settings-link" onClick={onOpenRuntimeSettings}>
             Open Settings
           </button>
         )}
@@ -190,9 +186,7 @@ export function VoicesPanel({
               ariaLabel="Text direction"
               value={direction}
               options={DIRECTION_OPTIONS}
-              onChange={(next) =>
-                setDirection(next === 'rtl' || next === 'ltr' ? next : 'auto')
-              }
+              onChange={(next) => setDirection(next === 'rtl' || next === 'ltr' ? next : 'auto')}
             />
             <AccessibleSelect
               id="voices-voice-select"

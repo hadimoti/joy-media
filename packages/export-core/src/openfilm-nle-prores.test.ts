@@ -38,9 +38,9 @@ describe('WP-2.3: encoderWait stall watchdog & nvencBusy fallback chain', () => 
   it('rejects with ENCODER_STALLED when progress stops, and keeps waiting while alive.at advances', async () => {
     const alive = { at: Date.now() };
     const never = new Promise<string>(() => undefined);
-    await expect(
-      encoderWait(never, { stallMs: 40, alive }),
-    ).rejects.toMatchObject({ code: 'ENCODER_STALLED' });
+    await expect(encoderWait(never, { stallMs: 40, alive })).rejects.toMatchObject({
+      code: 'ENCODER_STALLED',
+    });
 
     const activeAlive = { at: Date.now() };
     const ticker = setInterval(() => {
@@ -50,9 +50,9 @@ describe('WP-2.3: encoderWait stall watchdog & nvencBusy fallback chain', () => 
       const slowButActive = new Promise<string>((resolve) => {
         setTimeout(() => resolve('completed-ok'), 95);
       });
-      await expect(
-        encoderWait(slowButActive, { stallMs: 55, alive: activeAlive }),
-      ).resolves.toBe('completed-ok');
+      await expect(encoderWait(slowButActive, { stallMs: 55, alive: activeAlive })).resolves.toBe(
+        'completed-ok',
+      );
     } finally {
       clearInterval(ticker);
     }
@@ -234,16 +234,13 @@ describe('WP-3.2: 4K ProRes 4444 alpha baker & proresOptions', () => {
       rate: { num: 30, den: 1 },
     };
     expect(() => validateProRes4444Plan(plan4k)).not.toThrow();
-    expect(() =>
-      validateProRes4444Plan({ ...plan4k, width: 3842, height: 2160 }),
-    ).toThrow(/Invalid ProRes 4444/);
-
-    const macArgs = buildProRes4444EncodeArgs(
-      { kind: 'raw-rgba-stdin' },
-      'overlay.mov',
-      plan4k,
-      { platform: 'darwin' },
+    expect(() => validateProRes4444Plan({ ...plan4k, width: 3842, height: 2160 })).toThrow(
+      /Invalid ProRes 4444/,
     );
+
+    const macArgs = buildProRes4444EncodeArgs({ kind: 'raw-rgba-stdin' }, 'overlay.mov', plan4k, {
+      platform: 'darwin',
+    });
     expect(macArgs).toEqual(
       expect.arrayContaining([
         '-c:v',
@@ -257,12 +254,9 @@ describe('WP-3.2: 4K ProRes 4444 alpha baker & proresOptions', () => {
     );
     expect(macArgs).not.toContain('pcm_s24le');
 
-    const winArgs = buildProRes4444EncodeArgs(
-      { kind: 'raw-rgba-stdin' },
-      'overlay.mov',
-      plan4k,
-      { platform: 'win32' },
-    );
+    const winArgs = buildProRes4444EncodeArgs({ kind: 'raw-rgba-stdin' }, 'overlay.mov', plan4k, {
+      platform: 'win32',
+    });
     expect(winArgs).toEqual(
       expect.arrayContaining([
         '-c:v',
@@ -350,10 +344,12 @@ describe('WP-3.2: 4K ProRes 4444 alpha baker & proresOptions', () => {
 describe('WP-3.2: nle-dynamic-baker planning, disabled plate track, and XMEML/FCPXML wiring', () => {
   it('plans dynamic HTML/3D overlay bakes into <mediaOutputDir>/rendered/<slug>-<clipId>.mov with motion analysis and disabled plate track', () => {
     expect(containMotion({ w: 1920, h: 1080 }, { w: 1920, h: 1080 })).toEqual({ kind: 'none' });
-    expect(containMotion({ w: 1920, h: 1080 }, { w: 1920, h: 1080 }, { x: 0, y: 0, r: 15 })).toEqual(
-      { kind: 'bake' },
-    );
-    expect(pageMotion({ w: 960, h: 540 }, { w: 1920, h: 1080 }, { x: 0, y: 0, w: 960, h: 540 })).toEqual({
+    expect(
+      containMotion({ w: 1920, h: 1080 }, { w: 1920, h: 1080 }, { x: 0, y: 0, r: 15 }),
+    ).toEqual({ kind: 'bake' });
+    expect(
+      pageMotion({ w: 960, h: 540 }, { w: 1920, h: 1080 }, { x: 0, y: 0, w: 960, h: 540 }),
+    ).toEqual({
       kind: 'motion',
       motion: { scale: 100, center: { h: -0.25, v: -0.25 } },
     });

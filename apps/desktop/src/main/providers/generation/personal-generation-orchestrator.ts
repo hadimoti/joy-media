@@ -39,7 +39,12 @@ export type PersonalMediaProbe = (
   filePath: string,
   expectedKind: GenerationMediaKind,
 ) => Promise<
-  | { readonly ok: true; readonly width?: number | undefined; readonly height?: number | undefined; readonly durationSec?: number | undefined }
+  | {
+      readonly ok: true;
+      readonly width?: number | undefined;
+      readonly height?: number | undefined;
+      readonly durationSec?: number | undefined;
+    }
   | { readonly ok: false; readonly reason: string }
 >;
 
@@ -120,7 +125,10 @@ export interface PersonalGenerationSubmitPayload {
 }
 
 export interface PersonalGenerationOrchestratorDeps {
-  readonly database: Pick<LocalDatabase, 'getSetting' | 'setSetting' | 'getAssetLibraryDirectories'>;
+  readonly database: Pick<
+    LocalDatabase,
+    'getSetting' | 'setSetting' | 'getAssetLibraryDirectories'
+  >;
   readonly mcpService: PersonalMcpService;
   readonly adapters: Readonly<Record<PersonalMcpProviderId, PersonalMcpGenerationAdapter>>;
   readonly probeMedia: PersonalMediaProbe;
@@ -138,7 +146,12 @@ export interface PersonalGenerationOrchestratorDeps {
   readonly pollIntervalMsOverride?: number | undefined;
 }
 
-function defaultLibraryAssetId(providerId: string, durableJobId: string, outputIndex: number, sha256: string): string {
+function defaultLibraryAssetId(
+  providerId: string,
+  durableJobId: string,
+  outputIndex: number,
+  sha256: string,
+): string {
   return `pa_lib_${providerId}_${createHash('sha256').update(`${durableJobId}:${outputIndex}:${sha256}`).digest('hex').slice(0, 16)}`;
 }
 
@@ -215,12 +228,18 @@ export function createPersonalGenerationOrchestrator(deps: PersonalGenerationOrc
   async function resolveApprovedRootDir(approvedRootId: string): Promise<string> {
     const dirs = deps.database.getAssetLibraryDirectories?.() ?? [];
     const matched = dirs.find((d) => d === approvedRootId);
-    const rootDir = matched ?? (approvedRootId && path.isAbsolute(approvedRootId) ? approvedRootId : deps.defaultLibraryRoot());
+    const rootDir =
+      matched ??
+      (approvedRootId && path.isAbsolute(approvedRootId)
+        ? approvedRootId
+        : deps.defaultLibraryRoot());
     await fs.mkdir(path.join(rootDir, 'generated'), { recursive: true });
     return rootDir;
   }
 
-  async function downloadVerifyAndImport(job: PersonalGenerationJobPublic): Promise<PersonalGenerationJobPublic> {
+  async function downloadVerifyAndImport(
+    job: PersonalGenerationJobPublic,
+  ): Promise<PersonalGenerationJobPublic> {
     const adapter = deps.adapters[job.providerId];
     const refs = job.pendingResultRefs ?? [];
     if (refs.length === 0) {
@@ -264,7 +283,9 @@ export function createPersonalGenerationOrchestrator(deps: PersonalGenerationOrc
           ...current,
           phase: 'failed',
           safeError: dlErr,
-          lifecycle: transitionSeparatedJobLifecycle(current.lifecycle, { type: 'local-download-abort' }),
+          lifecycle: transitionSeparatedJobLifecycle(current.lifecycle, {
+            type: 'local-download-abort',
+          }),
         });
       }
 
@@ -377,7 +398,9 @@ export function createPersonalGenerationOrchestrator(deps: PersonalGenerationOrc
             continue;
           }
           const pollErr =
-            pollRes.status === 'failed' || pollRes.status === 'refused' || pollRes.status === 'pending'
+            pollRes.status === 'failed' ||
+            pollRes.status === 'refused' ||
+            pollRes.status === 'pending'
               ? pollRes.message
               : pollRes.reason;
           return saveJob({
@@ -392,7 +415,9 @@ export function createPersonalGenerationOrchestrator(deps: PersonalGenerationOrc
           const ready = saveJob({
             ...current,
             phase: 'downloading',
-            ...(snap.progressPercent !== undefined ? { progressPercent: snap.progressPercent } : {}),
+            ...(snap.progressPercent !== undefined
+              ? { progressPercent: snap.progressPercent }
+              : {}),
             pendingResultRefs: snap.resultRefs,
           });
           return await downloadVerifyAndImport(ready);
@@ -408,7 +433,9 @@ export function createPersonalGenerationOrchestrator(deps: PersonalGenerationOrc
           return saveJob({
             ...current,
             phase: 'cancelled',
-            lifecycle: transitionSeparatedJobLifecycle(current.lifecycle, { type: 'confirm-remote-cancel' }),
+            lifecycle: transitionSeparatedJobLifecycle(current.lifecycle, {
+              type: 'confirm-remote-cancel',
+            }),
           });
         }
 
@@ -419,7 +446,8 @@ export function createPersonalGenerationOrchestrator(deps: PersonalGenerationOrc
         });
 
         attempt += 1;
-        const delay = deps.pollIntervalMsOverride ?? computeBoundedPollDelayMs(attempt, snap.retryAfterMs);
+        const delay =
+          deps.pollIntervalMsOverride ?? computeBoundedPollDelayMs(attempt, snap.retryAfterMs);
         await new Promise((resolve) => setTimeout(resolve, delay));
       }
 
@@ -436,7 +464,9 @@ export function createPersonalGenerationOrchestrator(deps: PersonalGenerationOrc
 
   return {
     listJobs(): readonly PersonalGenerationJobPublic[] {
-      return [...jobsMap.values()].sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
+      return [...jobsMap.values()].sort(
+        (a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt),
+      );
     },
 
     getJob(durableJobId: string): PersonalGenerationJobPublic | undefined {
@@ -490,7 +520,9 @@ export function createPersonalGenerationOrchestrator(deps: PersonalGenerationOrc
       });
       if (quoteRes.status !== 'succeeded') {
         throw new Error(
-          quoteRes.status === 'failed' || quoteRes.status === 'refused' || quoteRes.status === 'pending'
+          quoteRes.status === 'failed' ||
+            quoteRes.status === 'refused' ||
+            quoteRes.status === 'pending'
             ? quoteRes.message
             : quoteRes.reason,
         );
@@ -552,13 +584,19 @@ export function createPersonalGenerationOrchestrator(deps: PersonalGenerationOrc
         prompt: payload.prompt,
         opaqueInputAssetRefs: [],
         quantity: 1,
-        ...(payload.durationSeconds !== undefined ? { durationSeconds: payload.durationSeconds } : {}),
+        ...(payload.durationSeconds !== undefined
+          ? { durationSeconds: payload.durationSeconds }
+          : {}),
         ...(payload.aspectRatio ? { aspectRatio: payload.aspectRatio } : {}),
         ...(payload.quoteId ? { quoteId: payload.quoteId } : {}),
-        ...(payload.estimatedCredits !== undefined ? { estimatedCredits: payload.estimatedCredits } : {}),
+        ...(payload.estimatedCredits !== undefined
+          ? { estimatedCredits: payload.estimatedCredits }
+          : {}),
       });
       if (expectedDigest !== payload.approvalDigest) {
-        throw new Error('Approval digest mismatch: request parameters changed after user approval.');
+        throw new Error(
+          'Approval digest mismatch: request parameters changed after user approval.',
+        );
       }
 
       const createdAt = new Date(now()).toISOString();
@@ -573,7 +611,9 @@ export function createPersonalGenerationOrchestrator(deps: PersonalGenerationOrc
         originalAccountRefId: payload.accountRefId,
         originalConnectionGeneration: payload.connectionGeneration,
         approvalDigest: payload.approvalDigest,
-        ...(payload.estimatedCredits !== undefined ? { estimatedCredits: payload.estimatedCredits } : {}),
+        ...(payload.estimatedCredits !== undefined
+          ? { estimatedCredits: payload.estimatedCredits }
+          : {}),
         unitLabel: 'credits',
         phase: 'submitting',
         lifecycle: createSeparatedJobLifecycle(payload.durableJobId),
@@ -590,7 +630,9 @@ export function createPersonalGenerationOrchestrator(deps: PersonalGenerationOrc
         mediaKind: payload.mediaKind,
         modelId: payload.modelId,
         prompt: payload.prompt,
-        ...(payload.durationSeconds !== undefined ? { durationSeconds: payload.durationSeconds } : {}),
+        ...(payload.durationSeconds !== undefined
+          ? { durationSeconds: payload.durationSeconds }
+          : {}),
         ...(payload.aspectRatio ? { aspectRatio: payload.aspectRatio } : {}),
         ...(payload.quoteId ? { quoteId: payload.quoteId } : {}),
       });
@@ -623,7 +665,10 @@ export function createPersonalGenerationOrchestrator(deps: PersonalGenerationOrc
       return pollingJob;
     },
 
-    async cancelOrStop(durableJobId: string, mode: 'cancel' | 'stop-tracking'): Promise<PersonalGenerationJobPublic> {
+    async cancelOrStop(
+      durableJobId: string,
+      mode: 'cancel' | 'stop-tracking',
+    ): Promise<PersonalGenerationJobPublic> {
       const current = jobsMap.get(durableJobId);
       if (!current) throw new Error('Generation job not found.');
 
@@ -639,7 +684,9 @@ export function createPersonalGenerationOrchestrator(deps: PersonalGenerationOrc
         return saveJob({
           ...current,
           phase: 'cancelled',
-          lifecycle: transitionSeparatedJobLifecycle(current.lifecycle, { type: 'cancel-before-send' }),
+          lifecycle: transitionSeparatedJobLifecycle(current.lifecycle, {
+            type: 'cancel-before-send',
+          }),
         });
       }
 
@@ -660,13 +707,18 @@ export function createPersonalGenerationOrchestrator(deps: PersonalGenerationOrc
       if (cancelRes.status !== 'succeeded') {
         return saveJob({
           ...current,
-          safeError: cancelRes.status === 'failed' || cancelRes.status === 'refused' ? cancelRes.message : undefined,
+          safeError:
+            cancelRes.status === 'failed' || cancelRes.status === 'refused'
+              ? cancelRes.message
+              : undefined,
         });
       }
       return saveJob({
         ...current,
         phase: 'cancelled',
-        lifecycle: transitionSeparatedJobLifecycle(current.lifecycle, { type: 'request-remote-cancel' }),
+        lifecycle: transitionSeparatedJobLifecycle(current.lifecycle, {
+          type: 'request-remote-cancel',
+        }),
       });
     },
 
@@ -694,10 +746,16 @@ export function createPersonalGenerationOrchestrator(deps: PersonalGenerationOrc
         // Never blindly resubmit! Keep fenced until user inspects provider account history.
         return saveJob({
           ...current,
-          safeError: 'Submission timed out with uncertain remote status. Check provider history before creating a new job.',
+          safeError:
+            'Submission timed out with uncertain remote status. Check provider history before creating a new job.',
         });
       }
-      if (current.providerTaskRef && (current.phase === 'polling' || current.phase === 'downloading' || current.phase === 'importing')) {
+      if (
+        current.providerTaskRef &&
+        (current.phase === 'polling' ||
+          current.phase === 'downloading' ||
+          current.phase === 'importing')
+      ) {
         return await pollUntilTerminal(durableJobId);
       }
       return current;
@@ -705,4 +763,6 @@ export function createPersonalGenerationOrchestrator(deps: PersonalGenerationOrc
   };
 }
 
-export type PersonalGenerationOrchestrator = ReturnType<typeof createPersonalGenerationOrchestrator>;
+export type PersonalGenerationOrchestrator = ReturnType<
+  typeof createPersonalGenerationOrchestrator
+>;

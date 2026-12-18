@@ -21,7 +21,10 @@ describe('copy-removal-ledger & retired global explainers (7A-11)', () => {
 
     const rows = ledger
       .split(/\r?\n/)
-      .filter((line) => line.startsWith('| ') && !line.startsWith('| Surface') && !line.startsWith('| ---'));
+      .filter(
+        (line) =>
+          line.startsWith('| ') && !line.startsWith('| Surface') && !line.startsWith('| ---'),
+      );
     expect(rows.length).toBeGreaterThanOrEqual(5);
     for (const row of rows) {
       const cells = row

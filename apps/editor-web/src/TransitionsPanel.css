@@ -36,7 +36,9 @@
   box-sizing: border-box;
 }
 
-.transitions-panel .transitions-toolbar .transitions-search-input:focus-visible:not([data-joy-pointer-focus]) {
+.transitions-panel
+  .transitions-toolbar
+  .transitions-search-input:focus-visible:not([data-joy-pointer-focus]) {
   outline: 2px solid var(--joy-accent, #e9b949);
   outline-offset: 1px;
   border-color: var(--joy-accent, #e9b949);

@@ -226,20 +226,20 @@ export interface PluginSkillCatalogueInput {
   readonly enabled: boolean;
   readonly publisher?: string | undefined;
   readonly source?: SkillCatalogueSource | undefined;
-  readonly contributes?: {
-    readonly agentSkills?:
-      | readonly {
-          readonly path: string;
-          readonly requires?: readonly string[] | undefined;
-        }[]
-      | undefined;
-    readonly agentAbout?: string | undefined;
-  } | undefined;
+  readonly contributes?:
+    | {
+        readonly agentSkills?:
+          | readonly {
+              readonly path: string;
+              readonly requires?: readonly string[] | undefined;
+            }[]
+          | undefined;
+        readonly agentAbout?: string | undefined;
+      }
+    | undefined;
   /** Bundled SKILL.md entries as a list or a path-to-content record. */
   readonly bundledSkills?:
-    | readonly BundledPluginSkillDocument[]
-    | Readonly<Record<string, string>>
-    | undefined;
+    readonly BundledPluginSkillDocument[] | Readonly<Record<string, string>> | undefined;
 }
 
 export interface BuildEnabledPluginSkillCatalogueOptions {
@@ -398,9 +398,7 @@ export function buildEnabledPluginSkillCatalogue(
       if (seenUids.has(uid)) continue;
       seenUids.add(uid);
 
-      const mergedRequires = [
-        ...new Set([...(spec.requires ?? []), ...(spec.doc.requires ?? [])]),
-      ];
+      const mergedRequires = [...new Set([...(spec.requires ?? []), ...(spec.doc.requires ?? [])])];
 
       rawSkills.push({
         uid,
@@ -424,11 +422,17 @@ export function buildEnabledPluginSkillCatalogue(
     if (!nameToUid.has(s.name)) nameToUid.set(s.name, s.uid);
   }
 
-  type DepNode = { readonly name: string; readonly requires: readonly string[]; readonly skill: InternalResolvedSkill };
+  type DepNode = {
+    readonly name: string;
+    readonly requires: readonly string[];
+    readonly skill: InternalResolvedSkill;
+  };
   const pool = new Map<string, DepNode>();
   const roots: Array<readonly [string, string]> = [];
   for (const s of orderedRaw) {
-    const resolvedRequires = s.requires.map((req) => (byUid.has(req) ? req : (nameToUid.get(req) ?? req)));
+    const resolvedRequires = s.requires.map((req) =>
+      byUid.has(req) ? req : (nameToUid.get(req) ?? req),
+    );
     pool.set(s.uid, { name: s.uid, requires: resolvedRequires, skill: s });
     roots.push([s.pluginId, s.uid]);
   }

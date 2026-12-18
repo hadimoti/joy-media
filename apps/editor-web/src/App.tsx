@@ -3494,7 +3494,12 @@ function EditorWorkspace({
   );
   useEffect(() => {
     const onSettingsShortcut = (event: KeyboardEvent) => {
-      if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key === ',') {
+      if (
+        (event.ctrlKey || event.metaKey) &&
+        !event.altKey &&
+        !event.shiftKey &&
+        event.key === ','
+      ) {
         event.preventDefault();
         openUnifiedSettings('keyboard-shortcut');
       }
@@ -4177,6 +4182,14 @@ function EditorWorkspace({
   const [savingProjectTitle, setSavingProjectTitle] = useState(false);
   const activeProjectTitleIdRef = useRef(projectId);
   activeProjectTitleIdRef.current = projectId;
+  const initialRevisionSnapshotRef = useRef({
+    confirmedRevision: nativeSave?.confirmedRevision,
+    projectRevisionId: session.projectRevisionId,
+  });
+  initialRevisionSnapshotRef.current = {
+    confirmedRevision: nativeSave?.confirmedRevision,
+    projectRevisionId: session.projectRevisionId,
+  };
   const lastConfirmedRevisionByProjectRef = useRef<{
     projectId: string;
     confirmedRevision: string | undefined;
@@ -4191,8 +4204,8 @@ function EditorWorkspace({
     setSavingProjectTitle(false);
     lastConfirmedRevisionByProjectRef.current = {
       projectId,
-      confirmedRevision: nativeSave?.confirmedRevision,
-      projectRevisionId: session.projectRevisionId,
+      confirmedRevision: initialRevisionSnapshotRef.current.confirmedRevision,
+      projectRevisionId: initialRevisionSnapshotRef.current.projectRevisionId,
     };
   }, [projectId]);
   const nativeConfirmedRevision = nativeSave?.confirmedRevision;
@@ -4241,7 +4254,10 @@ function EditorWorkspace({
         cancelled = true;
       };
     }
-    if (previous.projectId !== projectId || previous.confirmedRevision !== nativeConfirmedRevision) {
+    if (
+      previous.projectId !== projectId ||
+      previous.confirmedRevision !== nativeConfirmedRevision
+    ) {
       lastConfirmedRevisionByProjectRef.current = {
         projectId,
         confirmedRevision: nativeConfirmedRevision,
@@ -7344,107 +7360,109 @@ function EditorWorkspace({
     () => () => pendingCurve.current?.abort(),
     [session, projectId, curveSelection, curveAtRoot, editTool],
   );
-  const editSpeedCurve = async (
-    trackId: string,
-    clip: VideoClip,
-    placement: SpeedCurvePlacement,
-    startUs?: number,
-  ) => {
-    pendingCurve.current?.abort();
-    const visual = session.visualProject;
-    const timeline = session.timelineProject;
-    const history = session.historyCursorSequence;
-    const revision = nativeSave?.readConfirmedRevision();
-    const asset = visual.assets[clip.assetId];
-    if (!revision || !asset || !nativeSave?.matchesSavedDraft) {
-      showToast('Save the project with its original video before editing speed.', 'info');
-      return;
-    }
-    const controller = new AbortController();
-    pendingCurve.current = controller;
-    const { signal } = controller;
-    const resolver = mediaResolver.forkForProject(visual, undefined, revision);
-    try {
-      const { probeSpeedSourceClocks } = await import('./speed-source-clocks.js');
-      const blob = await resolver.loadExportOriginalBlob(clip.assetId, signal);
-      const clocks = await probeSpeedSourceClocks(blob, signal);
-      const transaction = prepareInspectorCurve(
-        timeline.rootCompositionId,
+  const editSpeedCurve = useCallback(
+    async (trackId: string, clip: VideoClip, placement: SpeedCurvePlacement, startUs?: number) => {
+      pendingCurve.current?.abort();
+      const visual = session.visualProject;
+      const timeline = session.timelineProject;
+      const history = session.historyCursorSequence;
+      const revision = nativeSave?.readConfirmedRevision();
+      const asset = visual.assets[clip.assetId];
+      if (!revision || !asset || !nativeSave?.matchesSavedDraft) {
+        showToast('Save the project with its original video before editing speed.', 'info');
+        return;
+      }
+      const controller = new AbortController();
+      pendingCurve.current = controller;
+      const { signal } = controller;
+      const resolver = mediaResolver.forkForProject(visual, undefined, revision);
+      try {
+        const { probeSpeedSourceClocks } = await import('./speed-source-clocks.js');
+        const blob = await resolver.loadExportOriginalBlob(clip.assetId, signal);
+        const clocks = await probeSpeedSourceClocks(blob, signal);
+        const transaction = prepareInspectorCurve(
+          timeline.rootCompositionId,
+          trackId,
+          clip,
+          asset,
+          placement,
+          clocks,
+          startUs,
+        );
+        if (!transaction) return;
+        if (
+          !(await nativeSave.matchesSavedDraft(revision, () =>
+            readCompleteEditorSessionBundle(session),
+          ))
+        )
+          throw new Error('Wait for the project to finish saving.');
+        await resolver.assertExportOriginalsCurrent(signal);
+        signal.throwIfAborted();
+        const owner = trimOwnerRef.current;
+        if (
+          owner.session !== session ||
+          owner.projectId !== projectId ||
+          owner.revision !== revision ||
+          session.visualProject !== visual ||
+          session.timelineProject !== timeline ||
+          session.historyCursorSequence !== history ||
+          activeTimelineInstancePathRef.current.length !== 0 ||
+          latestImportPlacementRef.current.timelineTrackFlags.some(
+            (row) => row.id === trackId && row.locked,
+          ) ||
+          stateRef.current.selectedIds.length !== 1 ||
+          stateRef.current.selectedIds[0] !== clip.id
+        )
+          throw new Error('The project or selection changed.');
+        dispatchTimeline(transaction);
+      } catch (error) {
+        if (!signal.aborted)
+          showToast(
+            `Could not change speed: ${error instanceof Error ? error.message : String(error)}`,
+            'error',
+          );
+      } finally {
+        resolver.clear();
+        if (pendingCurve.current === controller) pendingCurve.current = null;
+      }
+    },
+    [dispatchTimeline, mediaResolver, nativeSave, projectId, session, showToast],
+  );
+
+  const replaceAuthoredCurveSource = useCallback(
+    async (
+      trackId: string,
+      clip: VideoClip,
+      assetId: string,
+      signal: AbortSignal,
+      isCurrent: () => boolean,
+    ) => {
+      if (!nativeSave?.matchesSavedDraft)
+        throw new Error('Save the project in its folder before replacing a speed curve source.');
+      await replaceSavedCurveSource({
+        session,
+        projectId,
         trackId,
         clip,
-        asset,
-        placement,
-        clocks,
-        startUs,
-      );
-      if (!transaction) return;
-      if (
-        !(await nativeSave.matchesSavedDraft(revision, () =>
-          readCompleteEditorSessionBundle(session),
-        ))
-      )
-        throw new Error('Wait for the project to finish saving.');
-      await resolver.assertExportOriginalsCurrent(signal);
-      signal.throwIfAborted();
-      const owner = trimOwnerRef.current;
-      if (
-        owner.session !== session ||
-        owner.projectId !== projectId ||
-        owner.revision !== revision ||
-        session.visualProject !== visual ||
-        session.timelineProject !== timeline ||
-        session.historyCursorSequence !== history ||
-        activeTimelineInstancePathRef.current.length !== 0 ||
-        latestImportPlacementRef.current.timelineTrackFlags.some(
-          (row) => row.id === trackId && row.locked,
-        ) ||
-        stateRef.current.selectedIds.length !== 1 ||
-        stateRef.current.selectedIds[0] !== clip.id
-      )
-        throw new Error('The project or selection changed.');
-      dispatchTimeline(transaction);
-    } catch (error) {
-      if (!signal.aborted)
-        showToast(
-          `Could not change speed: ${error instanceof Error ? error.message : String(error)}`,
-          'error',
-        );
-    } finally {
-      resolver.clear();
-      if (pendingCurve.current === controller) pendingCurve.current = null;
-    }
-  };
-
-  const replaceAuthoredCurveSource = async (
-    trackId: string,
-    clip: VideoClip,
-    assetId: string,
-    signal: AbortSignal,
-    isCurrent: () => boolean,
-  ) => {
-    if (!nativeSave?.matchesSavedDraft)
-      throw new Error('Save the project in its folder before replacing a speed curve source.');
-    await replaceSavedCurveSource({
-      session,
-      projectId,
-      trackId,
-      clip,
-      assetId,
-      signal,
-      isCurrent,
-      readRevision: () => nativeSave.readConfirmedRevision(),
-      matchesSavedDraft: (revision) =>
-        nativeSave.matchesSavedDraft!(revision, () => readCompleteEditorSessionBundle(session)),
-      owner: () => trimOwnerRef.current,
-      instancePath: () => activeTimelineInstancePathRef.current,
-      trackLocked: (id) =>
-        latestImportPlacementRef.current.timelineTrackFlags.some(
-          (row) => row.id === id && row.locked,
-        ),
-      forkResolver: (visual, revision) => mediaResolver.forkForProject(visual, undefined, revision),
-      dispatch: dispatchTimeline,
-    });
-  };
+        assetId,
+        signal,
+        isCurrent,
+        readRevision: () => nativeSave.readConfirmedRevision(),
+        matchesSavedDraft: (revision) =>
+          nativeSave.matchesSavedDraft!(revision, () => readCompleteEditorSessionBundle(session)),
+        owner: () => trimOwnerRef.current,
+        instancePath: () => activeTimelineInstancePathRef.current,
+        trackLocked: (id) =>
+          latestImportPlacementRef.current.timelineTrackFlags.some(
+            (row) => row.id === id && row.locked,
+          ),
+        forkResolver: (visual, revision) =>
+          mediaResolver.forkForProject(visual, undefined, revision),
+        dispatch: dispatchTimeline,
+      });
+    },
+    [dispatchTimeline, mediaResolver, nativeSave, projectId, session],
+  );
 
   const applyOriginalImageFit = useCallback(
     (clipId: string, objectId: string, mode: 'fit' | 'fill') => {
@@ -12379,13 +12397,14 @@ function EditorWorkspace({
       copySelectedClips,
       cutSelectedClips,
       exportEditableProject,
-      startRequestedExport,
+      exporting,
       issueAgentPanelCommand,
       nativeSave,
       onBackToLibrary,
       onImportNativePackage,
       protectMonitorDraftNavigation,
       openPopup,
+      openUnifiedSettings,
       pasteClipsAtPlayhead,
       redo,
       runSelectedClipAction,
@@ -13676,10 +13695,7 @@ function EditorWorkspace({
               );
             }}
             onStartLocalAiJob={(presetId) => {
-              context.showToast(
-                `${presetId} requires local AI runtime setup in Settings.`,
-                'info',
-              );
+              context.showToast(`${presetId} requires local AI runtime setup in Settings.`, 'info');
             }}
             onOpenRuntimeSettings={() => openUnifiedSettings('header-settings')}
           />
@@ -15360,8 +15376,7 @@ function EditorWorkspace({
     playbackDiagnostics.current.snapshot(),
   );
   playbackSnapshotRef.current = playbackSnapshot;
-  const speedCurvesEditable =
-    nativeSave?.confirmedRevision !== undefined && folderBoundForTimeline;
+  const speedCurvesEditable = nativeSave?.confirmedRevision !== undefined && folderBoundForTimeline;
   const importProjectFontAction = nativeSave === undefined ? undefined : importTextProjectFont;
   const workflowGraphForPanel = session.graphEnabled ? session.workflowGraph : undefined;
   const artifactsForPanel = session.graphEnabled ? session.artifacts : undefined;
@@ -15496,11 +15511,6 @@ function EditorWorkspace({
       previewVideoFrame,
       clipFrameTick,
       session,
-      session.timelineProject,
-      session.visualProject,
-      session.canUndo,
-      session.canRedo,
-      session.historyEntries,
       controlPlaneProject,
       controlPlaneProjectReady,
       loadProjectAssetBlob,
@@ -16462,10 +16472,7 @@ function EditorWorkspace({
             />
           )}
           {unifiedSettingsEntry !== null && (
-            <SettingsLoadBoundary
-              label="Settings"
-              onClose={() => setUnifiedSettingsEntry(null)}
-            >
+            <SettingsLoadBoundary label="Settings" onClose={() => setUnifiedSettingsEntry(null)}>
               <Suspense
                 fallback={
                   <div className="settings-loading-state">
@@ -16502,7 +16509,10 @@ function EditorWorkspace({
                   onPlaceOnTimeline={(assetId) => {
                     setUnifiedSettingsEntry(null);
                     notifyAssetLibraryChanged();
-                    showToast(`Generated asset ${assetId} is ready in Media Library to place on the timeline (Undoable).`, 'info');
+                    showToast(
+                      `Generated asset ${assetId} is ready in Media Library to place on the timeline (Undoable).`,
+                      'info',
+                    );
                   }}
                   onClose={() => setUnifiedSettingsEntry(null)}
                 />

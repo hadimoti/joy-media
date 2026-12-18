@@ -264,7 +264,10 @@ test('honors valid pre-classified noninteractive catalog constants while still r
     sourceSha256: '1'.repeat(64),
     referenceSha256: '2'.repeat(64),
   };
-  input.inventory.sourceFiles.push({ path: storageKeyRow.path, sha256: storageKeyRow.sourceSha256 });
+  input.inventory.sourceFiles.push({
+    path: storageKeyRow.path,
+    sha256: storageKeyRow.sourceSha256,
+  });
   input.inventory.rows.push(storageKeyRow);
   const depCase = makeCase('shortcut-storage-dep', {
     action: 'example/one',
@@ -303,8 +306,8 @@ test('honors valid pre-classified noninteractive catalog constants while still r
       input.evidencePayloads[record.id].expected = input.expected.filter(
         ({ input: kind }) => kind === record.id,
       );
-      input.evidencePayloads[record.id].observations = input.observations.filter(({ evidenceIds }) =>
-        evidenceIds.includes(record.id),
+      input.evidencePayloads[record.id].observations = input.observations.filter(
+        ({ evidenceIds }) => evidenceIds.includes(record.id),
       );
     }
   };

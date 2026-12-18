@@ -77,18 +77,31 @@ export function validateJoyProjectV3(value: unknown): ProjectDiagnostic[] {
 }
 
 function isSafeRelativeScenePath(value: unknown): value is string {
-  if (typeof value !== 'string' || value.length === 0 || value.includes('\\') || value.includes('\0')) {
+  if (
+    typeof value !== 'string' ||
+    value.length === 0 ||
+    value.includes('\\') ||
+    value.includes('\0')
+  ) {
     return false;
   }
   if (value.startsWith('/')) return false;
-  return value.split('/').every((segment) => segment.length > 0 && segment !== '.' && segment !== '..');
+  return value
+    .split('/')
+    .every((segment) => segment.length > 0 && segment !== '.' && segment !== '..');
 }
 
 export function validateAgentHtmlScenes(value: unknown): ProjectDiagnostic[] {
   if (value === undefined) return [];
   const code = 'PROJECT_SCHEMA_V3_AGENT_HTML_SCENE';
   if (value === null || typeof value !== 'object' || Array.isArray(value)) {
-    return [{ code, message: 'agentHtmlScenes must be an object keyed by scene id', path: 'agentHtmlScenes' }];
+    return [
+      {
+        code,
+        message: 'agentHtmlScenes must be an object keyed by scene id',
+        path: 'agentHtmlScenes',
+      },
+    ];
   }
   const diagnostics: ProjectDiagnostic[] = [];
   for (const [key, raw] of Object.entries(value as Record<string, unknown>)) {
@@ -99,22 +112,48 @@ export function validateAgentHtmlScenes(value: unknown): ProjectDiagnostic[] {
     }
     const scene = raw as Record<string, unknown>;
     if (typeof scene.id !== 'string' || scene.id.length === 0 || scene.id !== key) {
-      diagnostics.push({ code, message: 'agent HTML scene id must be a non-empty string matching its key', path: `${path}.id` });
+      diagnostics.push({
+        code,
+        message: 'agent HTML scene id must be a non-empty string matching its key',
+        path: `${path}.id`,
+      });
     }
     if (typeof scene.title !== 'string' || scene.title.length === 0) {
-      diagnostics.push({ code, message: 'agent HTML scene title must be a non-empty string', path: `${path}.title` });
+      diagnostics.push({
+        code,
+        message: 'agent HTML scene title must be a non-empty string',
+        path: `${path}.title`,
+      });
     }
     if (scene.runtime !== 'openfilm-0.1') {
-      diagnostics.push({ code, message: 'agent HTML scene runtime must be "openfilm-0.1"', path: `${path}.runtime` });
+      diagnostics.push({
+        code,
+        message: 'agent HTML scene runtime must be "openfilm-0.1"',
+        path: `${path}.runtime`,
+      });
     }
     if (!isSafeRelativeScenePath(scene.entryPath)) {
-      diagnostics.push({ code, message: 'agent HTML scene entryPath must be a safe relative path', path: `${path}.entryPath` });
+      diagnostics.push({
+        code,
+        message: 'agent HTML scene entryPath must be a safe relative path',
+        path: `${path}.entryPath`,
+      });
     }
     if (scene.inlineFiles !== undefined) {
-      if (scene.inlineFiles === null || typeof scene.inlineFiles !== 'object' || Array.isArray(scene.inlineFiles)) {
-        diagnostics.push({ code, message: 'inlineFiles must be an object mapping relative paths to strings', path: `${path}.inlineFiles` });
+      if (
+        scene.inlineFiles === null ||
+        typeof scene.inlineFiles !== 'object' ||
+        Array.isArray(scene.inlineFiles)
+      ) {
+        diagnostics.push({
+          code,
+          message: 'inlineFiles must be an object mapping relative paths to strings',
+          path: `${path}.inlineFiles`,
+        });
       } else {
-        for (const [filePath, fileContents] of Object.entries(scene.inlineFiles as Record<string, unknown>)) {
+        for (const [filePath, fileContents] of Object.entries(
+          scene.inlineFiles as Record<string, unknown>,
+        )) {
           if (!isSafeRelativeScenePath(filePath) || typeof fileContents !== 'string') {
             diagnostics.push({
               code,
@@ -126,16 +165,40 @@ export function validateAgentHtmlScenes(value: unknown): ProjectDiagnostic[] {
       }
     }
     if (typeof scene.width !== 'number' || !Number.isSafeInteger(scene.width) || scene.width <= 0) {
-      diagnostics.push({ code, message: 'agent HTML scene width must be a positive integer', path: `${path}.width` });
+      diagnostics.push({
+        code,
+        message: 'agent HTML scene width must be a positive integer',
+        path: `${path}.width`,
+      });
     }
-    if (typeof scene.height !== 'number' || !Number.isSafeInteger(scene.height) || scene.height <= 0) {
-      diagnostics.push({ code, message: 'agent HTML scene height must be a positive integer', path: `${path}.height` });
+    if (
+      typeof scene.height !== 'number' ||
+      !Number.isSafeInteger(scene.height) ||
+      scene.height <= 0
+    ) {
+      diagnostics.push({
+        code,
+        message: 'agent HTML scene height must be a positive integer',
+        path: `${path}.height`,
+      });
     }
     if (typeof scene.fps !== 'number' || !Number.isFinite(scene.fps) || scene.fps <= 0) {
-      diagnostics.push({ code, message: 'agent HTML scene fps must be a finite positive number', path: `${path}.fps` });
+      diagnostics.push({
+        code,
+        message: 'agent HTML scene fps must be a finite positive number',
+        path: `${path}.fps`,
+      });
     }
-    if (typeof scene.durationUs !== 'number' || !Number.isSafeInteger(scene.durationUs) || scene.durationUs <= 0) {
-      diagnostics.push({ code, message: 'agent HTML scene durationUs must be a positive integer', path: `${path}.durationUs` });
+    if (
+      typeof scene.durationUs !== 'number' ||
+      !Number.isSafeInteger(scene.durationUs) ||
+      scene.durationUs <= 0
+    ) {
+      diagnostics.push({
+        code,
+        message: 'agent HTML scene durationUs must be a positive integer',
+        path: `${path}.durationUs`,
+      });
     }
     if (typeof scene.transparentBackground !== 'boolean') {
       diagnostics.push({

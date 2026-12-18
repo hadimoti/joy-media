@@ -38,7 +38,12 @@ describe('TextTypographyReceiver & TextStyleReceiver (4D-02 / 4D-03)', () => {
   it('persists project-scoped imported fonts through save/reopen with graceful fallback and full-width two-up rows (4D-02)', async () => {
     const fonts: readonly ProjectFontDeclaration[] = [
       { family: 'BrandDisplay', assetId: 'font-asset-1', sha256: 'abc123', projectId: 'proj-A' },
-      { family: 'OtherProjectFont', assetId: 'font-asset-2', sha256: 'def456', projectId: 'proj-B' },
+      {
+        family: 'OtherProjectFont',
+        assetId: 'font-asset-2',
+        sha256: 'def456',
+        projectId: 'proj-B',
+      },
     ];
 
     const serializedA = serializeProjectFontDeclarations('proj-A', fonts);
@@ -57,11 +62,7 @@ describe('TextTypographyReceiver & TextStyleReceiver (4D-02 / 4D-03)', () => {
     expect(resolvedPresent.missingImportedFont).toBe(false);
     expect(resolvedPresent.cssFontFamily).toContain('"BrandDisplay"');
 
-    const reopenedMissing = deserializeProjectFontDeclarations(
-      'proj-A',
-      serializedA,
-      new Set(),
-    );
+    const reopenedMissing = deserializeProjectFontDeclarations('proj-A', serializedA, new Set());
     const resolvedMissing = resolveTextFontStack(
       { ...DEFAULT_TEXT_TYPOGRAPHY, fontFamily: 'BrandDisplay' },
       'proj-A',
@@ -128,7 +129,9 @@ describe('TextTypographyReceiver & TextStyleReceiver (4D-02 / 4D-03)', () => {
     });
 
     // Apply style preset in-place.
-    const presetSelect = container.querySelector<HTMLSelectElement>('[aria-label="Text style preset"]')!;
+    const presetSelect = container.querySelector<HTMLSelectElement>(
+      '[aria-label="Text style preset"]',
+    )!;
     await act(async () => {
       presetSelect.value = 'cinematic-shadow';
       presetSelect.dispatchEvent(new Event('change', { bubbles: true }));

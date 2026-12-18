@@ -164,7 +164,12 @@ describe('master-limiter AudioWorklet audio-path metering (5D-02)', () => {
     proc.port.onmessage?.({ data: { type: 'resume', id: 7 } });
     expect(messages.at(-1)).toEqual({ type: 'resume-ack', id: 7 });
     proc.port.onmessage?.({ data: { type: 'meter-flush' } });
-    expect(messages.at(-1)).toMatchObject({ type: 'meter-report', peakLeft: 0, peakRight: 0, frameCount: 0 });
+    expect(messages.at(-1)).toMatchObject({
+      type: 'meter-report',
+      peakLeft: 0,
+      peakRight: 0,
+      frameCount: 0,
+    });
 
     // Dispose returns false and zeroes output.
     proc.port.onmessage?.({ data: { type: 'dispose' } });

@@ -9,7 +9,8 @@ describe('Live audio retime preview/export parity & stereo meter matrix helper (
     for (const sampleRate of [44_100, 48_000, 96_000] as const) {
       for (const rate of [0.5, 2] as const) {
         for (const mode of ['follow-rate', 'preserve-pitch'] as const) {
-          const adapter = sampleRate === 44_100 ? 'browser' : sampleRate === 96_000 ? 'cli' : 'desktop';
+          const adapter =
+            sampleRate === 44_100 ? 'browser' : sampleRate === 96_000 ? 'cli' : 'desktop';
           const report = runLiveRetimeAudioParityCheck({
             sampleRate,
             rate,

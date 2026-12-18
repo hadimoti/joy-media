@@ -223,15 +223,17 @@ describe('text template insertion', () => {
 
     expect(session.visualProject.visualObjects[objectId]).toBeUndefined();
     expect(
-      session.visualProject.compositions[session.visualProject.rootCompositionId]!.tracks
-        .flatMap((track) => track.clips)
-        .some((clip) => clip.id === clipId),
+      session.visualProject.compositions[session.visualProject.rootCompositionId]!.tracks.flatMap(
+        (track) => track.clips,
+      ).some((clip) => clip.id === clipId),
     ).toBe(false);
     expect(
       (session.visualProject.universalTimeline?.items ?? []).some((item) => item.id === clipId),
     ).toBe(false);
     expect(
-      collectAssetUses(session.timelineProject, {}, session.visualProject).has('joy.text:clean-title'),
+      collectAssetUses(session.timelineProject, {}, session.visualProject).has(
+        'joy.text:clean-title',
+      ),
     ).toBe(false);
 
     session.undo();
@@ -255,9 +257,9 @@ describe('text template insertion', () => {
     expect(pruned).not.toBe(session.visualProject);
     expect(pruned.visualObjects[objectId]).toBeUndefined();
     expect(
-      pruned.compositions[pruned.rootCompositionId]!.tracks
-        .flatMap((track) => track.clips)
-        .some((clip) => clip.id === clipId),
+      pruned.compositions[pruned.rootCompositionId]!.tracks.flatMap((track) => track.clips).some(
+        (clip) => clip.id === clipId,
+      ),
     ).toBe(false);
     expect(collectAssetUses(emptyTimeline, {}, pruned).has('joy.text:clean-title')).toBe(false);
 

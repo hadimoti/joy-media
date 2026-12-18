@@ -93,10 +93,7 @@ export function workspaceRecoverySlotKey(key: string): string {
   return `${key}.unreadable`;
 }
 
-export function readWorkspaceRecoverySlot(
-  storage: ViewModeStorage,
-  key: string,
-): string | null {
+export function readWorkspaceRecoverySlot(storage: ViewModeStorage, key: string): string | null {
   return storage.getItem(workspaceRecoverySlotKey(key));
 }
 
@@ -358,10 +355,7 @@ function validateReadBackWorkspacePreference(raw: string): boolean {
   }
 }
 
-function validateReadBackSnapshot(
-  raw: string,
-  migratedEmbeddedKeys: readonly string[],
-): boolean {
+function validateReadBackSnapshot(raw: string, migratedEmbeddedKeys: readonly string[]): boolean {
   try {
     const parsed = JSON.parse(raw);
     if (!isRecord(parsed)) return false;

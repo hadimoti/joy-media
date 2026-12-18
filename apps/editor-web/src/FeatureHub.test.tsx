@@ -90,12 +90,7 @@ describe('FeatureHub narrow tabs', () => {
 
     await act(async () => {
       root!.render(
-        <FeatureHub
-          hub="create"
-          canonicalCreate
-          activeTool="media"
-          onToolChange={onToolChange}
-        >
+        <FeatureHub hub="create" canonicalCreate activeTool="media" onToolChange={onToolChange}>
           <div>Media content</div>
         </FeatureHub>,
       );

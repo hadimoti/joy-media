@@ -59,12 +59,14 @@ export interface DurableGenerationJobRecord {
   readonly nextRetryAtMs?: number | undefined;
   readonly pollAttemptCount: number;
   readonly safeError?: string | undefined;
-  readonly workerLease?: {
-    readonly leaseId: string;
-    readonly operation: WorkerLocalLeaseOperation;
-    readonly acquiredAtMs: number;
-    readonly expiresAtMs: number;
-  } | undefined;
+  readonly workerLease?:
+    | {
+        readonly leaseId: string;
+        readonly operation: WorkerLocalLeaseOperation;
+        readonly acquiredAtMs: number;
+        readonly expiresAtMs: number;
+      }
+    | undefined;
   readonly updatedAtMs: number;
 }
 
@@ -157,7 +159,9 @@ export class DurableGenerationJobQueue {
   hydrate(record: DurableGenerationJobRecord): void {
     const leaks = findForbiddenSecretPaths(record);
     if (leaks.length > 0) {
-      throw new Error(`Refused persisting forbidden secret fields in durable job queue: ${leaks.join(', ')}`);
+      throw new Error(
+        `Refused persisting forbidden secret fields in durable job queue: ${leaks.join(', ')}`,
+      );
     }
     this.records.set(record.durableJobId, Object.freeze({ ...record }));
     if (record.activeAttempt) {
@@ -195,7 +199,8 @@ export class DurableGenerationJobQueue {
       return {
         status: 'refused',
         code: 'APPROVAL_REQUIRED',
-        message: 'Request payload no longer matches the persisted approval digest; fresh approval required.',
+        message:
+          'Request payload no longer matches the persisted approval digest; fresh approval required.',
       };
     }
     if (
@@ -276,7 +281,10 @@ export class DurableGenerationJobQueue {
     durableJobId: string,
     attemptId: string,
     providerTaskRef: string,
-    options?: { readonly progressPercent?: number | undefined; readonly retryAfterMs?: number | undefined },
+    options?: {
+      readonly progressPercent?: number | undefined;
+      readonly retryAfterMs?: number | undefined;
+    },
   ): DurableGenerationJobRecord {
     const existing = this.requireRecord(durableJobId);
     if (existing.activeAttempt?.attemptId !== attemptId) {
@@ -292,7 +300,8 @@ export class DurableGenerationJobQueue {
         options?.progressPercent !== undefined && Number.isFinite(options.progressPercent)
           ? Math.max(0, Math.min(100, options.progressPercent))
           : undefined,
-      nextRetryAtMs: now + computeBoundedPollDelayMs(existing.pollAttemptCount, options?.retryAfterMs),
+      nextRetryAtMs:
+        now + computeBoundedPollDelayMs(existing.pollAttemptCount, options?.retryAfterMs),
       updatedAtMs: now,
     });
     this.hydrate(next);
@@ -397,7 +406,9 @@ export class DurableGenerationJobQueue {
     const now = this.nowMs();
     const preservedPhase: DurableGenerationJobPhase =
       existing.providerTaskRef !== undefined &&
-      (existing.phase === 'polling' || existing.phase === 'downloading' || existing.phase === 'importing')
+      (existing.phase === 'polling' ||
+        existing.phase === 'downloading' ||
+        existing.phase === 'importing')
         ? existing.phase
         : existing.phase === 'submitting'
           ? 'uncertain-send'
@@ -445,7 +456,10 @@ export class DurableGenerationJobQueue {
    */
   planRestartRecovery(
     durableJobId: string,
-    options: { readonly originalAccountAvailable: boolean; readonly providerRetryAfterMs?: number | undefined },
+    options: {
+      readonly originalAccountAvailable: boolean;
+      readonly providerRetryAfterMs?: number | undefined;
+    },
   ): RestartRecoveryPlan {
     const record = this.requireRecord(durableJobId);
     if (record.phase === 'completed' || record.phase === 'cancelled' || record.phase === 'failed') {

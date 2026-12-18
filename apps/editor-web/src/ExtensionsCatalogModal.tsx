@@ -35,13 +35,12 @@ export function ExtensionsCatalogModal({
     onCancel: onClose,
   });
 
-  const installedById = useMemo(() => {
-    const map = new Map<string, 'enabled' | 'disabled' | 'safe-disabled'>();
+  const installedById = new Map<string, 'enabled' | 'disabled' | 'safe-disabled'>();
+  if (open) {
     for (const insp of pluginHost.inspectPlugins()) {
-      map.set(insp.manifest.id, insp.state);
+      installedById.set(insp.manifest.id, insp.state);
     }
-    return map;
-  }, [pluginHost, open, feedback]);
+  }
 
   const filteredEntries = useMemo(() => {
     const needle = query.trim().toLowerCase();
@@ -159,7 +158,8 @@ export function ExtensionsCatalogModal({
                   >
                     <span className="joy-ext-catalog-title">{entry.manifest.name}</span>
                     <span className="joy-ext-catalog-meta">
-                      {entry.bundledSkills.length} skill{entry.bundledSkills.length === 1 ? '' : 's'}
+                      {entry.bundledSkills.length} skill
+                      {entry.bundledSkills.length === 1 ? '' : 's'}
                     </span>
                     <span className="joy-ext-catalog-chevron">
                       <ChevronDownIcon />

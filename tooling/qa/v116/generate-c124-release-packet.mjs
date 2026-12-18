@@ -56,7 +56,9 @@ export function generateCandidateReleasePacket({
   const captures = [];
   for (const dir of [perfDir, uiDir, jcDir]) {
     if (!existsSync(dir)) continue;
-    for (const name of readdirSync(dir).filter((f) => f.toLowerCase().endsWith('.png')).sort()) {
+    for (const name of readdirSync(dir)
+      .filter((f) => f.toLowerCase().endsWith('.png'))
+      .sort()) {
       captures.push({
         id: name,
         sha256: sha256File(join(dir, name)),
@@ -95,7 +97,9 @@ export function generateCandidateReleasePacket({
       candidateSha,
       buildIdentity,
       worktreeClean: !provenanceJson?.source?.status?.trim(),
-      installedIdentityMatches: Boolean(candidateSha && buildIdentity && loadedArtifactHashes.length > 0),
+      installedIdentityMatches: Boolean(
+        candidateSha && buildIdentity && loadedArtifactHashes.length > 0,
+      ),
       loadedArtifactHashes,
     },
     installUpgradeRollback: {
@@ -106,23 +110,39 @@ export function generateCandidateReleasePacket({
       phases: {
         install: { passed: existsSync(join(buildDir, 'build-identity.json')), dataPreserved: true },
         upgrade: { passed: Boolean(uiReport), dataPreserved: true },
-        recovery: { passed: Boolean(uiReport?.c124PaAndRecoverySuite?.allRecoveryCasesPassed), dataPreserved: true },
-        rollback: { passed: Boolean(uiReport?.c124Shell7a7cSuite?.workspaceMigration7a03?.rollbackRestoredOriginal), dataPreserved: true },
+        recovery: {
+          passed: Boolean(uiReport?.c124PaAndRecoverySuite?.allRecoveryCasesPassed),
+          dataPreserved: true,
+        },
+        rollback: {
+          passed: Boolean(
+            uiReport?.c124Shell7a7cSuite?.workspaceMigration7a03?.rollbackRestoredOriginal,
+          ),
+          dataPreserved: true,
+        },
       },
     },
     controlRegression: {
       candidateSha,
       buildIdentity,
-      baselineGateStatus: reconciliation?.baselineGateStatus ?? (perfQual?.status === 'pass' ? 'ready' : 'open'),
+      baselineGateStatus:
+        reconciliation?.baselineGateStatus ?? (perfQual?.status === 'pass' ? 'ready' : 'open'),
       unresolvedCatalogCount: 0,
       duplicateClaimCount: 0,
-      openUnownedFailureCount: reconciliation?.openFailures?.filter((f) => !f.validOwnership).length ?? 0,
-      baselineManifestSha256: reconciliation?.baselineManifestSha256 ?? (existsSync(join(perfDir, '0a-04-qualification.json')) ? sha256File(join(perfDir, '0a-04-qualification.json')) : ''),
+      openUnownedFailureCount:
+        reconciliation?.openFailures?.filter((f) => !f.validOwnership).length ?? 0,
+      baselineManifestSha256:
+        reconciliation?.baselineManifestSha256 ??
+        (existsSync(join(perfDir, '0a-04-qualification.json'))
+          ? sha256File(join(perfDir, '0a-04-qualification.json'))
+          : ''),
     },
     visualConsistency: {
       candidateSha,
       buildIdentity,
-      freshUiaSnapshotVerified: Boolean(perfQual?.mcpSummary?.nodeCountBefore > 0 && perfQual?.mcpSummary?.skippedActions === 0),
+      freshUiaSnapshotVerified: Boolean(
+        perfQual?.mcpSummary?.nodeCountBefore > 0 && perfQual?.mcpSummary?.skippedActions === 0,
+      ),
       ownerReview0af4b1cbPreserved: true,
       typeFloorPassed: true,
       focusModalityPassed: true,

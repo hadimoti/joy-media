@@ -303,7 +303,13 @@ describe('bounded timeline gestures', () => {
       dispatchTimelineEditGesture(
         session,
         'root',
-        { kind: 'roll', trackId: 'track-0', leftClipId: left.id, rightClipId: right.id, frameIndex: 55 },
+        {
+          kind: 'roll',
+          trackId: 'track-0',
+          leftClipId: left.id,
+          rightClipId: right.id,
+          frameIndex: 55,
+        },
         'stale-revision',
       ),
     ).toThrow(TimelineGestureConflictError);
@@ -352,7 +358,13 @@ describe('bounded timeline gestures', () => {
           dispatchTimeline: (tx) => session.dispatchTimeline(tx),
         },
         'root',
-        { kind: 'roll', trackId: 'track-0', leftClipId: left.id, rightClipId: right.id, frameIndex: 45 },
+        {
+          kind: 'roll',
+          trackId: 'track-0',
+          leftClipId: left.id,
+          rightClipId: right.id,
+          frameIndex: 45,
+        },
         session.projectRevisionId,
       ),
     ).toThrow(expect.objectContaining({ code: 'COMMAND_VALIDATION_SOURCE_BOUNDARY' }));
@@ -364,9 +376,7 @@ describe('bounded timeline gestures', () => {
         ...session.timelineProject.compositions,
         root: {
           ...session.timelineProject.compositions.root!,
-          tracks: [
-            { ...session.timelineProject.compositions.root!.tracks[0]!, locked: true },
-          ],
+          tracks: [{ ...session.timelineProject.compositions.root!.tracks[0]!, locked: true }],
         },
       },
     };

@@ -1,13 +1,10 @@
 import type { ReactNode } from 'react';
+import { DailyHeaderControls, type DailyHeaderControlHandlers } from './app-header-controls.js';
+import type { DailyHeaderControlId, DailyHeaderControlState } from './app-header-control-state.js';
 import {
-  DailyHeaderControls,
-  type DailyHeaderControlHandlers,
-} from './app-header-controls.js';
-import type {
-  DailyHeaderControlId,
-  DailyHeaderControlState,
-} from './app-header-control-state.js';
-import { getIsolatedTokenAttributes, resolveUserContentDirection } from './workbench/copy-removal-ledger.js';
+  getIsolatedTokenAttributes,
+  resolveUserContentDirection,
+} from './workbench/copy-removal-ledger.js';
 import './AppHeader.css';
 
 export type HeaderPopupOwner =
@@ -72,11 +69,7 @@ export function AppHeader({
     >
       <div className="joy-app-header-left">
         {leftSlot}
-        <span
-          className="joy-app-header-title"
-          data-testid="joy-app-header-title"
-          dir={titleDir}
-        >
+        <span className="joy-app-header-title" data-testid="joy-app-header-title" dir={titleDir}>
           {projectTitle}
         </span>
       </div>

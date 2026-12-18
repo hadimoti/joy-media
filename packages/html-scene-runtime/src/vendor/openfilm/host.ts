@@ -95,7 +95,12 @@ export class PagePlanningTimeout extends FrameError {
   }
 }
 
-function inTime<T>(work: Promise<T>, ms: number, why: string, code = 'SCENE_FRAME_TIMEOUT'): Promise<T> {
+function inTime<T>(
+  work: Promise<T>,
+  ms: number,
+  why: string,
+  code = 'SCENE_FRAME_TIMEOUT',
+): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const late = new Promise<never>((_, fail) => {
     timer = setTimeout(() => fail(new FrameError(why, code)), ms);
@@ -144,7 +149,13 @@ export async function whileMoving<T>(
     const tick = new Promise<void>((done) => {
       timer = setTimeout(done, Math.min(1000, ms));
     });
-    const finished = await Promise.race([work.then(() => true, () => true), tick.then(() => false)]);
+    const finished = await Promise.race([
+      work.then(
+        () => true,
+        () => true,
+      ),
+      tick.then(() => false),
+    ]);
     if (timer !== undefined) clearTimeout(timer);
     if (finished) return work;
     const now = await inTime(page.evaluate(progress), 1000, '').catch(() => null);
@@ -159,7 +170,11 @@ export async function whileMoving<T>(
 }
 
 const stuck = async (page: Page): Promise<string> =>
-  (await inTime(page.evaluate(() => 0), 1000, '').then(
+  (await inTime(
+    page.evaluate(() => 0),
+    1000,
+    '',
+  ).then(
     () => false,
     () => true,
   ))
@@ -292,7 +307,8 @@ export class FilmPage {
       if (font?.[1]) {
         const name = resourceName(font[1]);
         const path = name.startsWith(origin + '/') ? new URL(name).pathname.slice(1) : name;
-        if (path) problems.push({ kind: 'request', message: `font-decode ${path}`, missingPath: path });
+        if (path)
+          problems.push({ kind: 'request', message: `font-decode ${path}`, missingPath: path });
         return;
       }
       const cspBlocked =
@@ -314,7 +330,8 @@ export class FilmPage {
     });
     film.page.on('requestfailed', (r) => {
       const why = r.failure()?.errorText ?? 'failed';
-      if (why === 'net::ERR_ABORTED' && (r.resourceType() === 'media' || r.method() === 'HEAD')) return;
+      if (why === 'net::ERR_ABORTED' && (r.resourceType() === 'media' || r.method() === 'HEAD'))
+        return;
       if (why === 'net::ERR_BLOCKED_BY_CLIENT') return;
       problems.push({ kind: 'request', message: `${why} ${resourceName(r.url())}` });
     });
@@ -403,7 +420,10 @@ export class FilmPage {
         }
         break;
       } catch (e) {
-        if (tries === OPEN_TRIES || !/net::ERR_NO_BUFFER_SPACE/.test(String((e as Error)?.message))) {
+        if (
+          tries === OPEN_TRIES ||
+          !/net::ERR_NO_BUFFER_SPACE/.test(String((e as Error)?.message))
+        ) {
           await film.context.close().catch(() => {});
           throw e;
         }
@@ -443,7 +463,12 @@ export class FilmPage {
       const message =
         e instanceof FrameError
           ? `${entry}: ${rawMessage}${late}${failed(rawMessage)}`
-          : `film.ready failed: ${rawMessage.replace(/^page\.evaluate: /, '').split('\n')[0]?.replace(/^Error: /, '') ?? rawMessage}${failed(rawMessage)}`;
+          : `film.ready failed: ${
+              rawMessage
+                .replace(/^page\.evaluate: /, '')
+                .split('\n')[0]
+                ?.replace(/^Error: /, '') ?? rawMessage
+            }${failed(rawMessage)}`;
       const error = new FrameError(message, e instanceof FrameError ? e.code : 'SCENE_READY_ERROR');
       error.missingFiles = problems.flatMap((p) => (p.missingPath ? [p.missingPath] : []));
       throw error;
@@ -477,13 +502,21 @@ export class FilmPage {
    */
   async drawOnce(
     t: number,
-    { timeoutMs = 8_000, sample = 0, samples = 1, mode = 'render', domOverrides }: FilmPageSeekOptions = {},
+    {
+      timeoutMs = 8_000,
+      sample = 0,
+      samples = 1,
+      mode = 'render',
+      domOverrides,
+    }: FilmPageSeekOptions = {},
   ): Promise<FilmPageSeekResult> {
     const frameLabel = `frame(${Number(t.toFixed(3))}${samples > 1 ? `, sample ${sample} of ${samples}` : ''})`;
     const describe = (message: string): string => {
       const why =
-        String(message).replace(/^page\.evaluate: /, '').split('\n')[0]?.replace(/^Error: /, '') ??
-        String(message);
+        String(message)
+          .replace(/^page\.evaluate: /, '')
+          .split('\n')[0]
+          ?.replace(/^Error: /, '') ?? String(message);
       const failed = [
         ...new Set(
           this.problems
@@ -531,7 +564,8 @@ export class FilmPage {
           }
 
           w.filmHost?.time?.(timeSec, sampleIdx);
-          const realNow = (): number => (w.filmHost?.now ?? w.performance.now.bind(w.performance))();
+          const realNow = (): number =>
+            (w.filmHost?.now ?? w.performance.now.bind(w.performance))();
           const startedAt = realNow();
           try {
             await w.film.frame(timeSec, frameMode);
@@ -539,7 +573,9 @@ export class FilmPage {
             return {
               frameError: String((error as Error)?.message ?? error),
               orphaned: [] as string[],
-              cspBlocked: Array.isArray(w.__joyCspBlocked) ? [...w.__joyCspBlocked] : ([] as string[]),
+              cspBlocked: Array.isArray(w.__joyCspBlocked)
+                ? [...w.__joyCspBlocked]
+                : ([] as string[]),
               asked: false,
               late: false,
               lateFile: false,
@@ -565,7 +601,9 @@ export class FilmPage {
           return {
             frameError: null as string | null,
             orphaned,
-            cspBlocked: Array.isArray(w.__joyCspBlocked) ? [...w.__joyCspBlocked] : ([] as string[]),
+            cspBlocked: Array.isArray(w.__joyCspBlocked)
+              ? [...w.__joyCspBlocked]
+              : ([] as string[]),
             asked,
             late: lateEntries.length > 0,
             lateFile: lateEntries.some((entry) => entry.initiatorType !== 'css'),
@@ -675,8 +713,9 @@ export class FilmPage {
         this.page.evaluate(
           () =>
             new Promise<void>((r) => {
-              const raf = (globalThis as unknown as { requestAnimationFrame: (cb: () => void) => number })
-                .requestAnimationFrame;
+              const raf = (
+                globalThis as unknown as { requestAnimationFrame: (cb: () => void) => number }
+              ).requestAnimationFrame;
               raf(() => raf(() => r()));
             }),
         ),
@@ -742,9 +781,7 @@ export class FilmPage {
     ];
     const missingAssets = [
       ...new Set(
-        this.problems
-          .filter((p) => p.kind === 'request')
-          .map((p) => p.missingPath ?? p.message),
+        this.problems.filter((p) => p.kind === 'request').map((p) => p.missingPath ?? p.message),
       ),
     ];
     return {

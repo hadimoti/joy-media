@@ -17,7 +17,10 @@ function makeBitmap(byteLength: number): FilmstripBitmapResource & { closed: boo
   };
 }
 
-function id(ptsUs: number, overrides: Partial<FilmstripCacheIdentity> = {}): FilmstripCacheIdentity {
+function id(
+  ptsUs: number,
+  overrides: Partial<FilmstripCacheIdentity> = {},
+): FilmstripCacheIdentity {
   return {
     sourceId: 'asset-1',
     sha256: 'a'.repeat(64),
@@ -52,9 +55,21 @@ describe('VisibleFilmstripBatchScheduler (5B-03)', () => {
 
     // Queue 1 active tile (pts 100), then an overscan tile (pts 200), then a visible tile (pts 300).
     const p1 = scheduler.request({ consumerId: 'c1', identity: id(100), priority: 'visible' });
-    const p1Shared = scheduler.request({ consumerId: 'c2', identity: id(100), priority: 'visible' });
-    const pOverscan = scheduler.request({ consumerId: 'c1', identity: id(200), priority: 'overscan' });
-    const pVisible = scheduler.request({ consumerId: 'c2', identity: id(300), priority: 'visible' });
+    const p1Shared = scheduler.request({
+      consumerId: 'c2',
+      identity: id(100),
+      priority: 'visible',
+    });
+    const pOverscan = scheduler.request({
+      consumerId: 'c1',
+      identity: id(200),
+      priority: 'overscan',
+    });
+    const pVisible = scheduler.request({
+      consumerId: 'c2',
+      identity: id(300),
+      priority: 'visible',
+    });
 
     // Retire consumer c1 (fast scroll): shared pts 100 MUST NOT abort because c2 still needs it!
     scheduler.retireConsumer('c1');
@@ -101,19 +116,31 @@ describe('VisibleFilmstripBatchScheduler (5B-03)', () => {
       },
     });
 
-    const first = await scheduler.request({ consumerId: 'c1', identity: id(10), priority: 'visible' });
+    const first = await scheduler.request({
+      consumerId: 'c1',
+      identity: id(10),
+      priority: 'visible',
+    });
     expect(first).toBe(created[0]);
     expect(scheduler.cachedBytes).toBe(200);
 
     // Inserting second 200B bitmap exceeds 300B budget -> evicts & closes first bitmap!
-    const second = await scheduler.request({ consumerId: 'c1', identity: id(20), priority: 'visible' });
+    const second = await scheduler.request({
+      consumerId: 'c1',
+      identity: id(20),
+      priority: 'visible',
+    });
     expect(second).toBe(created[1]);
     expect(created[0]!.closed).toBe(true);
     expect(created[1]!.closed).toBe(false);
     expect(scheduler.cachedBytes).toBe(200);
 
     // Start in-flight request, then trigger Undo/same-ID restore -> closes cached bitmaps & discards late reply!
-    const latePromise = scheduler.request({ consumerId: 'c1', identity: id(999), priority: 'visible' });
+    const latePromise = scheduler.request({
+      consumerId: 'c1',
+      identity: id(999),
+      priority: 'visible',
+    });
     const nextGen = scheduler.onUndoOrSameIdRestore();
     expect(nextGen).toBe(2);
     expect(created[1]!.closed).toBe(true);
@@ -200,9 +227,7 @@ describe('VisibleFilmstripBatchScheduler (5B-03)', () => {
 
       // Finish shared pts=1000 -> pumps visible pts=3000 next (overscan pts=2000 was retired with A).
       instances[0]!.deliver(decodesBefore[0]!.id, 1000, 'data:image/webp;base64,1000');
-      await vi.waitFor(() =>
-        expect(sent.filter((m) => m.kind === 'decode')).toHaveLength(2),
-      );
+      await vi.waitFor(() => expect(sent.filter((m) => m.kind === 'decode')).toHaveLength(2));
       const secondDecode = sent.filter((m) => m.kind === 'decode')[1]!;
       expect(secondDecode.times).toEqual([3000]);
       instances[0]!.deliver(secondDecode.id, 3000, 'data:image/webp;base64,3000');
@@ -218,9 +243,7 @@ describe('VisibleFilmstripBatchScheduler (5B-03)', () => {
         blob,
         visibleIdentities: [id(500, { sourceId: 'asset-2', widthPx: 40, heightPx: 20, dpr: 1 })],
       });
-      await vi.waitFor(() =>
-        expect(sent.filter((m) => m.kind === 'decode')).toHaveLength(3),
-      );
+      await vi.waitFor(() => expect(sent.filter((m) => m.kind === 'decode')).toHaveLength(3));
       const thirdDecode = sent.filter((m) => m.kind === 'decode')[2]!;
       instances[0]!.deliver(thirdDecode.id, 500, 'data:image/webp;base64,500');
       expect((await otherBatch).get(500)).toBe('data:image/webp;base64,500');

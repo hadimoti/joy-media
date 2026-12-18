@@ -55,8 +55,7 @@ export function GenerationJobRecoveryBar({
     job.phase === 'completed' &&
     job.libraryAssetId !== undefined &&
     job.libraryAssetId.trim().length > 0;
-  const displayedPhase =
-    job.phase === 'completed' && !verifiedComplete ? 'importing' : job.phase;
+  const displayedPhase = job.phase === 'completed' && !verifiedComplete ? 'importing' : job.phase;
   const phaseBadge =
     job.progressPercent !== undefined && Number.isFinite(job.progressPercent)
       ? `${displayedPhase} · ${Math.round(job.progressPercent)}%`

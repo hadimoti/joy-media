@@ -105,9 +105,24 @@ describe('1C.2-02: waveform cache LRU, provenance keys, stale discard & visible 
   it('promotes accessed entries in LRU order and tracks hit/miss/eviction stats within byte budget', () => {
     // Each 2-bin mono preview occupies 2 * 16 = 32 bytes; maxBytes=64 holds 2 entries.
     const cache = new WaveformPreviewCache(64);
-    const a = [[{ min: -0.25, max: 0.25 }, { min: -0.5, max: 0.5 }]];
-    const b = [[{ min: -0.4, max: 0.4 }, { min: -0.6, max: 0.6 }]];
-    const c = [[{ min: -0.8, max: 0.8 }, { min: -0.9, max: 0.9 }]];
+    const a = [
+      [
+        { min: -0.25, max: 0.25 },
+        { min: -0.5, max: 0.5 },
+      ],
+    ];
+    const b = [
+      [
+        { min: -0.4, max: 0.4 },
+        { min: -0.6, max: 0.6 },
+      ],
+    ];
+    const c = [
+      [
+        { min: -0.8, max: 0.8 },
+        { min: -0.9, max: 0.9 },
+      ],
+    ];
 
     cache.put('k-a', a);
     cache.put('k-b', b);
@@ -265,7 +280,12 @@ describe('1C.2-04: real waveforms on Media and project audio cards', () => {
     const hash = 'd'.repeat(64);
     mockDesktopPeaks.mockResolvedValue(buildPackedReply(hash, 16384, 2, 4.5));
     const witness: ProjectWaveformWitness = {
-      source: { kind: 'project', projectId: 'proj-9', projectAssetId: 'a-proj-wav', revision: 'r5' },
+      source: {
+        kind: 'project',
+        projectId: 'proj-9',
+        projectAssetId: 'a-proj-wav',
+        revision: 'r5',
+      },
       expectedHash: hash,
       expectedBytes: 16384,
     };

@@ -70,7 +70,9 @@ describe('audio meter', () => {
       left: { peak: 0, peakDb: -Infinity, rmsDb: -Infinity, overload: false },
       right: { peak: 0, peakDb: -Infinity, rmsDb: -Infinity, overload: false },
     });
-    expect(measureStereoBlock(Float32Array.from([0.5, -0.5]), undefined, { channelCount: 1 })).toMatchObject({
+    expect(
+      measureStereoBlock(Float32Array.from([0.5, -0.5]), undefined, { channelCount: 1 }),
+    ).toMatchObject({
       status: 'mono',
       isAudible: true,
       left: { peak: 0.5 },
@@ -229,11 +231,17 @@ describe('audio meter', () => {
     expect(NEAR_FULL_SCALE_LINEAR).toBeCloseTo(Math.pow(10, -0.2 / 20), 6);
 
     // -0.5 dBFS is below -0.2 dBFS warning; -0.1 dBFS triggers warning without overload; 1.0 triggers overload.
-    const belowWarn = measureStereoBlock(Float32Array.from([Math.pow(10, -0.5 / 20)]), new Float32Array(1));
+    const belowWarn = measureStereoBlock(
+      Float32Array.from([Math.pow(10, -0.5 / 20)]),
+      new Float32Array(1),
+    );
     expect(belowWarn.left.nearFullScale).toBe(false);
     expect(belowWarn.left.overload).toBe(false);
 
-    const warnOnly = measureStereoBlock(Float32Array.from([Math.pow(10, -0.1 / 20)]), new Float32Array(1));
+    const warnOnly = measureStereoBlock(
+      Float32Array.from([Math.pow(10, -0.1 / 20)]),
+      new Float32Array(1),
+    );
     expect(warnOnly.left.nearFullScale).toBe(true);
     expect(warnOnly.left.overload).toBe(false);
 

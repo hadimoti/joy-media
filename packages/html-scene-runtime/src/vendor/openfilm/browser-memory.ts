@@ -134,10 +134,14 @@ function startWindowsReader(): WindowsReaderHandle {
     'v1.0',
     'powershell.exe',
   );
-  const child = spawn(exe, ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', WINDOWS_READER], {
-    windowsHide: true,
-    stdio: ['pipe', 'pipe', 'ignore'],
-  });
+  const child = spawn(
+    exe,
+    ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', WINDOWS_READER],
+    {
+      windowsHide: true,
+      stdio: ['pipe', 'pipe', 'ignore'],
+    },
+  );
   const pending: Array<(sizes: Map<number, number>) => void> = [];
   const gathering: Array<{ ids: number[]; resolve: (sizes: Map<number, number>) => void }> = [];
   let batchTimer: ReturnType<typeof setTimeout> | undefined;
@@ -233,7 +237,10 @@ const UNIT: Readonly<Record<string, number>> = {
 let supportsMinimum = true;
 
 /** Reads each process's footprint / working set in MB, keyed by PID. */
-export async function footprints(pids: readonly number[], minimumMB = 0): Promise<Map<number, number>> {
+export async function footprints(
+  pids: readonly number[],
+  minimumMB = 0,
+): Promise<Map<number, number>> {
   const out = new Map<number, number>();
   if (!pids.length) return out;
   if (process.platform === 'win32') {
@@ -251,7 +258,10 @@ export async function footprints(pids: readonly number[], minimumMB = 0): Promis
       filter ? ['--minFootprint', String(minimum), '-f', 'bytes', ...targets] : targets,
       options,
     ).catch(async (e: { stderr?: unknown; stdout?: unknown }) => {
-      if (filter && /unknown option|unrecognized option|illegal option|usage: footprint/i.test(String(e.stderr))) {
+      if (
+        filter &&
+        /unknown option|unrecognized option|illegal option|usage: footprint/i.test(String(e.stderr))
+      ) {
         supportsMinimum = false;
         return run('/usr/bin/footprint', targets, options).catch((err: { stdout?: unknown }) => ({
           stdout: String(err.stdout ?? ''),
@@ -310,7 +320,13 @@ export interface BrowserMemoryGuardHandle {
 export function guard(
   browser: GuardBrowserLike,
   marker: string,
-  { max = MEMORY_MAX_MB, every = WATCH_MS, read, onSample, onExceeded }: BrowserMemoryGuardOptions = {},
+  {
+    max = MEMORY_MAX_MB,
+    every = WATCH_MS,
+    read,
+    onSample,
+    onExceeded,
+  }: BrowserMemoryGuardOptions = {},
 ): BrowserMemoryGuardHandle {
   const windows = !read && process.platform === 'win32';
   const sampler = read ?? (READABLE ? (name: string) => readMemory(name, max) : undefined);

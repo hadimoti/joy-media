@@ -16,10 +16,7 @@ import {
 } from '@joy-media/project-schema';
 import { INITIAL_EDITOR_PROJECT } from '../editor-project.js';
 import { InspectorPanel } from '../InspectorPanel.js';
-import {
-  applyDraftTextPreservingSpans,
-  InspectorTextReceiver,
-} from './InspectorTextReceiver.js';
+import { applyDraftTextPreservingSpans, InspectorTextReceiver } from './InspectorTextReceiver.js';
 import {
   InspectorCaptionReceiver,
   resolveCaptionStyleHandoff,
@@ -145,7 +142,9 @@ describe('4D-01..08 & 4B-04/08/12: Contextual Inspector Text, Caption, Transitio
 
     // 4D-03: Changing parent fill/stroke does NOT erase span-specific overrides (4D-04-C03)
     await act(async () => {
-      host!.querySelector<HTMLButtonElement>('[data-testid="inspector-text-fill-gradient"]')?.click();
+      host!
+        .querySelector<HTMLButtonElement>('[data-testid="inspector-text-fill-gradient"]')
+        ?.click();
     });
     const afterGradient = committed[2]!.next;
     expect(afterGradient.textStyle?.fill.kind).toBe('linear-gradient');
@@ -164,7 +163,9 @@ describe('4D-01..08 & 4B-04/08/12: Contextual Inspector Text, Caption, Transitio
     const badge = host.querySelector('[data-testid="inspector-span-inheritance-badge"]')!;
     expect(badge.getAttribute('data-override-count')).toBe('2');
     await act(async () => {
-      host!.querySelector<HTMLButtonElement>('[data-testid="inspector-span-clear-override"]')?.click();
+      host!
+        .querySelector<HTMLButtonElement>('[data-testid="inspector-span-clear-override"]')
+        ?.click();
     });
     const afterClear = committed[3]!.next;
     expect(afterClear.textDocument?.blocks[0]?.runs[1]?.style).toBeUndefined();
@@ -196,8 +197,20 @@ describe('4D-01..08 & 4B-04/08/12: Contextual Inspector Text, Caption, Transitio
       ],
     };
     const clips: readonly CaptionClipV1[] = [
-      { id: 'occ-1', kind: 'caption', startUs: 1_000_000, durationUs: 4_000_000, captionDocumentId: 'doc-a' },
-      { id: 'occ-2', kind: 'caption', startUs: 10_000_000, durationUs: 4_000_000, captionDocumentId: 'doc-b' },
+      {
+        id: 'occ-1',
+        kind: 'caption',
+        startUs: 1_000_000,
+        durationUs: 4_000_000,
+        captionDocumentId: 'doc-a',
+      },
+      {
+        id: 'occ-2',
+        kind: 'caption',
+        startUs: 10_000_000,
+        durationUs: 4_000_000,
+        captionDocumentId: 'doc-b',
+      },
     ];
 
     // Exact occurrence 2 resolves timeline start = 10_500_000us (10s + 0.5s) and retains language + draft
@@ -271,7 +284,9 @@ describe('4D-01..08 & 4B-04/08/12: Contextual Inspector Text, Caption, Transitio
     expect(host.querySelector('textarea')).toBeNull();
 
     await act(async () => {
-      host!.querySelector<HTMLButtonElement>('[data-testid="caption-template-joy-rtl-classic"]')?.click();
+      host!
+        .querySelector<HTMLButtonElement>('[data-testid="caption-template-joy-rtl-classic"]')
+        ?.click();
     });
     expect(onStyleChange).toHaveBeenCalledTimes(1);
     expect(onStyleChange.mock.calls[0]![0].templateId).toBe('joy-rtl-classic');
@@ -340,7 +355,11 @@ describe('4D-01..08 & 4B-04/08/12: Contextual Inspector Text, Caption, Transitio
       setter.call(durInput, '0.6');
       durInput.blur();
     });
-    expect(onUpdate).toHaveBeenCalledWith('tr-1', { durationUs: 600_000 }, 'Set transition duration');
+    expect(onUpdate).toHaveBeenCalledWith(
+      'tr-1',
+      { durationUs: 600_000 },
+      'Set transition duration',
+    );
 
     // Swap direction swaps leftClipId/rightClipId
     await act(async () => {

@@ -6,11 +6,7 @@ import {
   type SpikeProject,
   type VideoClip,
 } from '@joy-media/project-schema';
-import {
-  applyRecordedTransaction,
-  applyTransaction,
-  type CommandTransaction,
-} from './history.js';
+import { applyRecordedTransaction, applyTransaction, type CommandTransaction } from './history.js';
 import type { TrimMediaAssets } from './media-trim.js';
 
 export interface SpeedCurveRoundTripResult {

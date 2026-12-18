@@ -1347,8 +1347,7 @@ export function createSingleWorkerEngineClient(
       };
       if (lifecycleHooks?.onConnectionCleared !== undefined)
         queue.onConnectionCleared = lifecycleHooks.onConnectionCleared;
-      if (lifecycleHooks?.onCancelAck !== undefined)
-        queue.onCancelAck = lifecycleHooks.onCancelAck;
+      if (lifecycleHooks?.onCancelAck !== undefined) queue.onCancelAck = lifecycleHooks.onCancelAck;
       if (stream !== undefined) queue.stream = stream;
       if (runHost !== undefined) {
         if (runHost.onCancelled !== undefined) queue.onCancelled = runHost.onCancelled;

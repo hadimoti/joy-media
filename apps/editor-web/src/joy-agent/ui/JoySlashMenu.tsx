@@ -76,9 +76,7 @@ export function matchActiveSlashQuery(draft: string, cursor: number): ActiveSlas
   const query = (match[2] ?? '').toLowerCase();
   const matches = JOY_SLASH_COMMANDS.filter(
     (spec) =>
-      query.length === 0 ||
-      spec.id.startsWith(query) ||
-      spec.label.toLowerCase().includes(query),
+      query.length === 0 || spec.id.startsWith(query) || spec.label.toLowerCase().includes(query),
   );
   if (matches.length === 0) return undefined;
   return Object.freeze({
@@ -117,12 +115,7 @@ export interface JoySlashMenuProps {
   readonly onSelect: (command: JoySlashCommandSpec) => void;
 }
 
-export function JoySlashMenu({
-  id,
-  matches,
-  activeIndex,
-  onSelect,
-}: JoySlashMenuProps) {
+export function JoySlashMenu({ id, matches, activeIndex, onSelect }: JoySlashMenuProps) {
   if (matches.length === 0) return null;
   const clampedIndex = Math.max(0, Math.min(matches.length - 1, activeIndex));
   return (

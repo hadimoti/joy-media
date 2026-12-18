@@ -91,7 +91,8 @@ function paintStereoMeterCanvas(
   cssHeight: number,
   state: StereoMeterBallisticsState,
 ): void {
-  const dpr = typeof window !== 'undefined' && window.devicePixelRatio > 0 ? window.devicePixelRatio : 1;
+  const dpr =
+    typeof window !== 'undefined' && window.devicePixelRatio > 0 ? window.devicePixelRatio : 1;
   const pixelWidth = Math.round(cssWidth * dpr);
   const pixelHeight = Math.round(cssHeight * dpr);
   if (canvas.width !== pixelWidth || canvas.height !== pixelHeight) {
@@ -540,7 +541,9 @@ export function TimelineMasterMeter({
   return (
     <aside
       ref={railRef}
-      className={className ? `timeline-master-meter-rail ${className}` : 'timeline-master-meter-rail'}
+      className={
+        className ? `timeline-master-meter-rail ${className}` : 'timeline-master-meter-rail'
+      }
       data-testid="timeline-master-meter"
       data-meter-state={initialMeterState}
       aria-label="Master stereo sample peak meter (dBFS)"
@@ -602,7 +605,13 @@ export function TimelineMasterMeter({
         title="Audio Mixer"
         onClick={handleMixerClick}
       >
-        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+        <svg
+          viewBox="0 0 16 16"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.5"
+          aria-hidden="true"
+        >
           <path d="M3 2.5v11M8 2.5v11M13 2.5v11" strokeLinecap="round" />
           <circle cx="3" cy="6" r="1.6" fill="currentColor" stroke="none" />
           <circle cx="8" cy="10.5" r="1.6" fill="currentColor" stroke="none" />

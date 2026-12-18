@@ -30,7 +30,8 @@ export interface CliStreamSessionOptions {
   readonly appHomes?: readonly (string | undefined)[] | undefined;
   readonly projectDirs?: readonly (string | undefined)[] | undefined;
   readonly onUpdate?: ((update: Record<string, unknown>) => void) | undefined;
-  readonly onExit?: ((info: { readonly code: number | null; readonly stderr: string }) => void) | undefined;
+  readonly onExit?:
+    ((info: { readonly code: number | null; readonly stderr: string }) => void) | undefined;
 }
 
 function writeTempMcpConfig(
@@ -62,7 +63,10 @@ function writeTempMcpConfig(
   const dir = join(tmpdir(), 'joy-media-acp-mcp');
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const file = join(dir, `mcp-${randomUUID().slice(0, 12)}.json`);
-  writeFileSync(file, JSON.stringify({ mcpServers: servers }, null, 2), { encoding: 'utf8', mode: 0o600 });
+  writeFileSync(file, JSON.stringify({ mcpServers: servers }, null, 2), {
+    encoding: 'utf8',
+    mode: 0o600,
+  });
   return file;
 }
 
@@ -325,7 +329,8 @@ export class CliStreamSession {
                   input &&
                   typeof input === 'object'
                 ) {
-                  const todos = (input as Record<string, unknown>)['todos'] ??
+                  const todos =
+                    (input as Record<string, unknown>)['todos'] ??
                     (input as Record<string, unknown>)['steps'];
                   if (Array.isArray(todos)) {
                     this.opts.onUpdate?.({ sessionUpdate: 'plan', entries: todos });
@@ -371,7 +376,9 @@ export class CliStreamSession {
           const resultText = typeof msg['result'] === 'string' ? msg['result'] : '';
           if (msg['is_error'] === true || errors.length > 0) {
             const errMsg = errors || resultText || lastErrorText || 'CLI agent turn failed';
-            if (/session_changed|ModelProvider|login|\/auth|unauthorized|not logged in/i.test(errMsg)) {
+            if (
+              /session_changed|ModelProvider|login|\/auth|unauthorized|not logged in/i.test(errMsg)
+            ) {
               sawAuthError = true;
             }
             lastErrorText = errMsg;

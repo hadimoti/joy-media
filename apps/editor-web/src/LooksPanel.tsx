@@ -56,10 +56,7 @@ export function LooksPanel({
 }: LooksPanelProps) {
   const [query, setQuery] = useState('');
   const [notice, setNotice] = useState<string | undefined>(undefined);
-  const allLooks = useMemo(
-    () => [...BUILTIN_LOOK_PRESETS, ...importedLuts],
-    [importedLuts],
-  );
+  const allLooks = useMemo(() => [...BUILTIN_LOOK_PRESETS, ...importedLuts], [importedLuts]);
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     if (q.length === 0) return allLooks;
@@ -234,11 +231,7 @@ export function LooksPanel({
             </button>
           )}
           {onOpenColorInspector !== undefined && (
-            <button
-              type="button"
-              className="joy-looks-grade-btn"
-              onClick={onOpenColorInspector}
-            >
+            <button type="button" className="joy-looks-grade-btn" onClick={onOpenColorInspector}>
               Grade in Inspector
             </button>
           )}

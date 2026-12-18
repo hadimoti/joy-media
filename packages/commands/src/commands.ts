@@ -519,7 +519,9 @@ function isCommandPayload(command: SpikeCommand): boolean {
         typeof payload.assetId === 'string' &&
         (recon === undefined ||
           (isRecord(recon) &&
-            (recon.mode === 'recompile' || recon.mode === 'invalidate' || recon.mode === 'restore') &&
+            (recon.mode === 'recompile' ||
+              recon.mode === 'invalidate' ||
+              recon.mode === 'restore') &&
             isVideoClipSnapshot(recon.before) &&
             isVideoClipSnapshot(recon.after)))
       );

@@ -27,11 +27,7 @@ export function JoyReceiptCard({
 }: JoyReceiptCardProps) {
   const statusLabel =
     statusLabelOverride ??
-    (state === 'reverted'
-      ? 'Reverted'
-      : state === 'pending'
-        ? 'Pending'
-        : 'Edit applied');
+    (state === 'reverted' ? 'Reverted' : state === 'pending' ? 'Pending' : 'Edit applied');
 
   return (
     <section

@@ -145,13 +145,16 @@ describe('MotionPanel quiet cards and direct preset application (2B-02, 2B-03)',
     await act(async () => applyFadeOut.click());
     expect(onDispatch).toHaveBeenCalledTimes(2);
 
-    const opacityKeys = currentProject.visualObjects['clip-1']?.animations?.opacity?.keyframes ?? [];
+    const opacityKeys =
+      currentProject.visualObjects['clip-1']?.animations?.opacity?.keyframes ?? [];
     expect(opacityKeys.map((k) => k.timeUs)).toEqual(
       expect.arrayContaining([0, 500_000, 3_500_000, 4_000_000]),
     );
 
     await renderWith(currentProject);
-    const clearBtn = container.querySelector<HTMLButtonElement>('button[aria-label="Clear motion"]')!;
+    const clearBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Clear motion"]',
+    )!;
     expect(clearBtn.disabled).toBe(false);
     await act(async () => clearBtn.click());
     expect(onDispatch).toHaveBeenCalledTimes(3);

@@ -71,10 +71,7 @@ import {
   formatJoyCodePublicUsage,
   readLatestJoyCodePublicUsage,
 } from './joy-code-public-run.js';
-import {
-  DEFAULT_JOY_AGENT_POLICY,
-  type JoyAgentPublicUsage,
-} from '@joy-media/joy-agent-engine';
+import { DEFAULT_JOY_AGENT_POLICY, type JoyAgentPublicUsage } from '@joy-media/joy-agent-engine';
 import { readJoyCodePublicHistory } from '@joy-media/joy-agent-engine/parts';
 import type { JoyCodeProjectSessionContract } from './joy-code-session-contract.js';
 import { projectJoyCodeSessionSupportReport } from './joy-code-diagnostics.js';
@@ -1781,6 +1778,8 @@ export function AgentPanel({
       );
     }
   };
+  const setConversationRef = useRef(setConversation);
+  setConversationRef.current = setConversation;
   const generationAdapterRef = useRef(generationAdapter);
   generationAdapterRef.current = generationAdapter;
   const generationProjectRef = useRef(project.id);
@@ -2935,6 +2934,22 @@ export function AgentPanel({
   const activeSlashCommand = slashMenuOpen
     ? activeSlashMatch.matches[clampedSlashIndex]
     : undefined;
+  const appendMessage = useCallback(
+    (_threadId: string, role: 'user' | 'assistant', body: string): string => {
+      const id = makeJoyCodeId('message');
+      const now = new Date().toISOString();
+      setConversationRef.current((current) =>
+        addJoyCodeConversationMessage(current, {
+          id,
+          role,
+          body,
+          createdAt: now,
+        }),
+      );
+      return id;
+    },
+    [],
+  );
   const runJoyCodeCompaction = useCallback(
     (targetThreadId: string) => {
       const openRunId = activeModelRunIdRef.current;
@@ -3020,9 +3035,7 @@ export function AgentPanel({
   const selectSlashCommand = useCallback(
     (command: JoySlashCommandSpec) => {
       const remainder =
-        activeSlashMatch !== undefined
-          ? consumeSlashQueryFromDraft(draft, activeSlashMatch)
-          : '';
+        activeSlashMatch !== undefined ? consumeSlashQueryFromDraft(draft, activeSlashMatch) : '';
       setActiveSlashIndex(0);
       setSlashDismissedQuery(undefined);
       setStudioToolsOpen(false);
@@ -3048,10 +3061,12 @@ export function AgentPanel({
       }
       if (command.id === 'qc') {
         setComposerCapability('edit');
-        submitPrompt(remainder.length > 0 ? remainder : 'Run a quality check on the active composition.');
+        submitPromptRef.current(
+          remainder.length > 0 ? remainder : 'Run a quality check on the active composition.',
+        );
       }
     },
-    [activeSlashMatch, activeThread.id, draft],
+    [activeSlashMatch, activeThread.id, draft, runJoyCodeCompaction],
   );
   const activeModelPreview = useMemo(() => {
     if (modelView === undefined) return undefined;
@@ -3845,20 +3860,6 @@ export function AgentPanel({
     }
     if (command.type === 'stop' && command.runId !== undefined) stopFromMenu(command.runId);
   }, [command]);
-
-  function appendMessage(_threadId: string, role: 'user' | 'assistant', body: string): string {
-    const id = makeJoyCodeId('message');
-    const now = new Date().toISOString();
-    setConversation((current) =>
-      addJoyCodeConversationMessage(current, {
-        id,
-        role,
-        body,
-        createdAt: now,
-      }),
-    );
-    return id;
-  }
 
   function appendMessageWithParts(body: string, parts: readonly JoyCodeMessagePart[]): string {
     const id = makeJoyCodeId('message');
@@ -4815,8 +4816,7 @@ export function AgentPanel({
         return;
       }
       if (cmd === 'qc') {
-        body =
-          remainder.length > 0 ? remainder : 'Run a quality check on the active composition.';
+        body = remainder.length > 0 ? remainder : 'Run a quality check on the active composition.';
       }
     }
     if (CREDENTIAL_LIKE_PROMPT.test(body)) {
@@ -4922,7 +4922,11 @@ export function AgentPanel({
         typeof acpDesktop.onAgentStreamV1 === 'function'
           ? acpDesktop.onAgentStreamV1((ev) => {
               if (ev['requestId'] !== reqId) return;
-              if (ev['type'] === 'part' && ev['kind'] === 'text' && typeof ev['text'] === 'string') {
+              if (
+                ev['type'] === 'part' &&
+                ev['kind'] === 'text' &&
+                typeof ev['text'] === 'string'
+              ) {
                 collected += ev['text'];
               }
             })
@@ -8142,7 +8146,9 @@ export function AgentPanel({
           return {
             available: true as const,
             sourceTimeUs: Math.max(0, Math.trunc(mappedUs)),
-            mappingConfidence: retimed ? ('verified-retimed' as const) : ('verified-exact' as const),
+            mappingConfidence: retimed
+              ? ('verified-retimed' as const)
+              : ('verified-exact' as const),
             mediaAssetId: clip.assetId,
           };
         },
@@ -8204,10 +8210,12 @@ export function AgentPanel({
             return;
           }
           const pausedPrompt = lastSubmittedPromptRef.current;
-          if (!hasApprovalCardsRef.current && pausedPrompt !== undefined && pausedPrompt.length > 0) {
-            queueMicrotask(() =>
-              submitPromptRef.current(pausedPrompt, { skipUserMessage: true }),
-            );
+          if (
+            !hasApprovalCardsRef.current &&
+            pausedPrompt !== undefined &&
+            pausedPrompt.length > 0
+          ) {
+            queueMicrotask(() => submitPromptRef.current(pausedPrompt, { skipUserMessage: true }));
             return;
           }
           agentPresenceStore?.clear();
@@ -8222,15 +8230,19 @@ export function AgentPanel({
     activeDraftScopeKey,
     activeRunId,
     activityStatus,
+    agentPresenceStore,
     agentRunId,
+    cancelRunLifecycle,
     hasApprovalCards,
     isProcessing,
     joyAgentEngineClient,
     liveAgentPhase,
     livePauseBridge,
     presenceState.targetSurface,
+    presenceState.targets,
     project.id,
     session.projectRevisionId,
+    session.timelineProject,
     sessionContract.activeSessionId,
     storage,
   ]);
@@ -8897,9 +8909,7 @@ export function AgentPanel({
                   displayedPublicUsage.accuracy === 'unknown'
                     ? {}
                     : { totalTokens: displayedPublicUsage.totalTokens }),
-                  ...(compactionState.count > 0
-                    ? { compactedCount: compactionState.count }
-                    : {}),
+                  ...(compactionState.count > 0 ? { compactedCount: compactionState.count } : {}),
                   ...(lastPolicyErrorCode !== undefined
                     ? { policyErrorCode: lastPolicyErrorCode }
                     : {}),
@@ -9304,7 +9314,13 @@ export function AgentPanel({
                   data-turn-role={message.role}
                   aria-label={message.role === 'user' ? 'You' : 'Joy Code'}
                 >
-                  <div className={message.role === 'user' ? 'joy-public-user-bubble' : 'joy-public-assistant-prose'}>
+                  <div
+                    className={
+                      message.role === 'user'
+                        ? 'joy-public-user-bubble'
+                        : 'joy-public-assistant-prose'
+                    }
+                  >
                     {message.parts !== undefined && message.parts.length > 0 ? (
                       <>
                         {/* A body that no text part repeats is still shown, so no words are lost. */}
@@ -9437,8 +9453,7 @@ export function AgentPanel({
                                     const revertedVerified =
                                       readBackRevision === committedEdit.beforeRevision ||
                                       (readBackRevision !== committedEdit.resultRevision &&
-                                        readBackSequence <
-                                          receiptBinding.committedHistorySequence);
+                                        readBackSequence < receiptBinding.committedHistorySequence);
                                     if (revertedVerified) {
                                       setCommittedEdits((current) =>
                                         current.map((edit) =>
@@ -9994,7 +10009,8 @@ export function AgentPanel({
                       ...(asset.verifiedIdentity?.sha256 === undefined
                         ? {}
                         : { sha256: asset.verifiedIdentity.sha256 }),
-                      trustLevel: asset.kind === 'markdown' ? 'untrusted-content' : 'media-reference',
+                      trustLevel:
+                        asset.kind === 'markdown' ? 'untrusted-content' : 'media-reference',
                       owner: {
                         projectId: attachmentProjectRef.current,
                         sessionId: sessionContract.activeSessionId,
@@ -10110,7 +10126,8 @@ export function AgentPanel({
                     activeAcpSelection !== null
                       ? (activeAcpSelection.modelOptionId ?? `${activeAcpSelection.agentId} (ACP)`)
                       : (activeStatus?.modelId ?? null);
-                  const activeProfileId = activeConnectionRoute?.connectionId ?? activeProviderId ?? 'active';
+                  const activeProfileId =
+                    activeConnectionRoute?.connectionId ?? activeProviderId ?? 'active';
                   const quickPickerOptions: QuickPickerModelOption[] =
                     activeModelId !== null && activeProviderId !== null
                       ? [
@@ -10150,11 +10167,7 @@ export function AgentPanel({
                             : 'Stop current plan'
                       }
                       sendTitle={
-                        isThinking
-                          ? 'Processing…'
-                          : pending === undefined
-                            ? 'Send'
-                            : 'Stop'
+                        isThinking ? 'Processing…' : pending === undefined ? 'Send' : 'Stop'
                       }
                       stopAriaLabel={`Stop Joy Code ${liveAgentPhase ?? 'run'}`}
                       stopTitle="Stop"

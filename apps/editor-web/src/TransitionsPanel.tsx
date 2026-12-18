@@ -41,13 +41,15 @@ import './TransitionsPanel.css';
 
 const SHADER_CATALOG = listTransitionShaders();
 
-export const TRANSITION_DURATION_OPTIONS: readonly AccessibleSelectOption<string>[] = Object.freeze([
-  Object.freeze({ value: '300000', label: '0.3s' }),
-  Object.freeze({ value: '500000', label: '0.5s' }),
-  Object.freeze({ value: '800000', label: '0.8s' }),
-  Object.freeze({ value: '1000000', label: '1.0s' }),
-  Object.freeze({ value: '1500000', label: '1.5s' }),
-]);
+export const TRANSITION_DURATION_OPTIONS: readonly AccessibleSelectOption<string>[] = Object.freeze(
+  [
+    Object.freeze({ value: '300000', label: '0.3s' }),
+    Object.freeze({ value: '500000', label: '0.5s' }),
+    Object.freeze({ value: '800000', label: '0.8s' }),
+    Object.freeze({ value: '1000000', label: '1.0s' }),
+    Object.freeze({ value: '1500000', label: '1.5s' }),
+  ],
+);
 
 export const DEFAULT_TRANSITION_DURATION_US = 500_000;
 
@@ -262,27 +264,57 @@ function transitionCategoryIcon(categoryId: TransitionCategoryId) {
   switch (categoryId) {
     case 'basic-fades':
       return (
-        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true">
+        <svg
+          viewBox="0 0 16 16"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.4"
+          aria-hidden="true"
+        >
           <rect x="2.2" y="3.5" width="7.2" height="9" rx="1.2" />
           <rect x="6.6" y="3.5" width="7.2" height="9" rx="1.2" opacity="0.55" />
         </svg>
       );
     case 'wipes':
       return (
-        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <svg
+          viewBox="0 0 16 16"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.4"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+        >
           <rect x="2.2" y="3.2" width="11.6" height="9.6" rx="1.3" />
           <path d="M8 3.2v9.6M10.2 8h2M11.3 6.8 12.5 8l-1.2 1.2" />
         </svg>
       );
     case 'slides-pushes':
       return (
-        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <svg
+          viewBox="0 0 16 16"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.4"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+        >
           <path d="M2.5 6h9.5m0 0-2.4-2.2M12 6l-2.4 2.2M13.5 10.5H4m0 0 2.4-2.2M4 10.5l2.4 2.2" />
         </svg>
       );
     case 'zooms-spins':
       return (
-        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <svg
+          viewBox="0 0 16 16"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.4"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+        >
           <path d="M12.8 8A4.8 4.8 0 1 1 11.4 4.6" />
           <path d="M11.8 2.4v2.6H9.2" />
           <circle cx="8" cy="8" r="1.4" />
@@ -290,20 +322,41 @@ function transitionCategoryIcon(categoryId: TransitionCategoryId) {
       );
     case 'shapes-masks':
       return (
-        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true">
+        <svg
+          viewBox="0 0 16 16"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.4"
+          aria-hidden="true"
+        >
           <circle cx="6.2" cy="7" r="3.4" />
           <path d="M10 6.4 13.4 10 10 13.6 6.6 10Z" />
         </svg>
       );
     case 'glitch-digital':
       return (
-        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <svg
+          viewBox="0 0 16 16"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.4"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+        >
           <path d="M9.4 1.8 4.2 8.4h4l-1.6 5.8 5.2-6.6h-4l1.6-5.8Z" />
         </svg>
       );
     case 'light-glow':
       return (
-        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" aria-hidden="true">
+        <svg
+          viewBox="0 0 16 16"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.4"
+          strokeLinecap="round"
+          aria-hidden="true"
+        >
           <circle cx="8" cy="8" r="2.6" />
           <path d="M8 1.8v1.5M8 12.7v1.5M1.8 8h1.5M12.7 8h1.5M3.6 3.6l1.1 1.1M11.3 11.3l1.1 1.1M12.4 3.6l-1.1 1.1M4.7 11.3l-1.1 1.1" />
         </svg>
@@ -356,10 +409,7 @@ function TransitionCard({
       onClick={(event) => {
         const origin = pointerOriginRef.current;
         pointerOriginRef.current = null;
-        if (
-          origin !== null &&
-          Math.hypot(event.clientX - origin.x, event.clientY - origin.y) > 5
-        ) {
+        if (origin !== null && Math.hypot(event.clientX - origin.x, event.clientY - origin.y) > 5) {
           return;
         }
         onAdd();

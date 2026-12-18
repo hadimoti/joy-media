@@ -14,10 +14,7 @@ import {
   type JoyAgentCancelAcknowledgement,
 } from './engine-client.js';
 import { extractProviderUsage } from './bounded-tool-loop.js';
-import {
-  requestAgentCompletion,
-  requestAgentCompletionStream,
-} from '../desktop-client.js';
+import { requestAgentCompletion, requestAgentCompletionStream } from '../desktop-client.js';
 import { providerLabel } from '../provider-labels.js';
 import type { AgentCancelAcknowledgement } from './provider-call.js';
 
@@ -288,11 +285,9 @@ describe('Phase 6A conformance: identity, effort, binding freeze, cancel acks, a
       abortDispatched: false,
     });
 
-    client.startRun(
-      { runId: 'run-stop-1', prompt: 'edit', mode: 'plan-only' },
-      undefined,
-      { onCancelAck: (ack) => receivedAcks.push(ack) },
-    );
+    client.startRun({ runId: 'run-stop-1', prompt: 'edit', mode: 'plan-only' }, undefined, {
+      onCancelAck: (ack) => receivedAcks.push(ack),
+    });
     worker.emit({
       protocolVersion: JOY_AGENT_PROTOCOL_VERSION,
       type: 'provider-request',
@@ -319,13 +314,13 @@ describe('Phase 6A conformance: identity, effort, binding freeze, cancel acks, a
   it('honors budgetPolicy.activeTimeMs up to 600s on the main-thread watchdog and never zero-fills partial usage (6B.1-03 audit)', async () => {
     // 1. extractProviderUsage never fabricates zeros when only total_tokens or one side is present
     expect(extractProviderUsage({ usage: { total_tokens: 500 } })).toEqual({ accuracy: 'unknown' });
-    expect(extractProviderUsage({ usage: { prompt_tokens: 100 } })).toEqual({ accuracy: 'unknown' });
+    expect(extractProviderUsage({ usage: { prompt_tokens: 100 } })).toEqual({
+      accuracy: 'unknown',
+    });
     expect(extractProviderUsage({ usage: { completion_tokens: 50 } })).toEqual({
       accuracy: 'unknown',
     });
-    expect(
-      extractProviderUsage({ usage: { prompt_tokens: 120, completion_tokens: 30 } }),
-    ).toEqual({
+    expect(extractProviderUsage({ usage: { prompt_tokens: 120, completion_tokens: 30 } })).toEqual({
       accuracy: 'measured',
       inputTokens: 120,
       outputTokens: 30,

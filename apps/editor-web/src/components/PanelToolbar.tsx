@@ -120,10 +120,7 @@ export function SingleScrollShell({
   return (
     <div className={`joy-single-scroll-host ${className}`.trim()}>
       {header}
-      <div
-        id={viewportId}
-        className={`joy-single-scroll-viewport ${viewportClassName}`.trim()}
-      >
+      <div id={viewportId} className={`joy-single-scroll-viewport ${viewportClassName}`.trim()}>
         {children}
       </div>
     </div>

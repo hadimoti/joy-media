@@ -13,7 +13,12 @@ import { JOY_CODE_PUBLIC_VERSION, type JoyCodePublicSession } from './parts.js';
 
 function makeClosedConversation(): readonly JoyContextMessage[] {
   return Object.freeze([
-    { id: 'sys-1', role: 'system', content: 'Edit safely and respect timeline locks.', pinned: true },
+    {
+      id: 'sys-1',
+      role: 'system',
+      content: 'Edit safely and respect timeline locks.',
+      pinned: true,
+    },
     { id: 'u-1', role: 'user', content: 'Inspect the timeline and check intro clip length.' },
     {
       id: 'a-1',
@@ -203,7 +208,12 @@ describe('6B.1-04 bounded public compaction and authority preservation', () => {
     const ledger = createJoyAgentBudgetLedger({ policy: { maxCompactions: 1 } });
     const summarize = vi.fn(() => ({
       text: 'Summarized earlier edits.',
-      usage: { accuracy: 'measured' as const, inputTokens: 400, outputTokens: 120, totalTokens: 520 },
+      usage: {
+        accuracy: 'measured' as const,
+        inputTokens: 400,
+        outputTokens: 120,
+        totalTokens: 520,
+      },
     }));
     const conv = makeClosedConversation();
 
@@ -293,9 +303,26 @@ describe('6B.1-04 bounded public compaction and authority preservation', () => {
           role: 'assistant',
           createdAt: '2026-12-17T00:00:00.000Z',
           parts: [
-            { version: JOY_CODE_PUBLIC_VERSION, kind: 'media-reference', referenceId: 'clip-intro', mediaKind: 'video' },
-            { version: JOY_CODE_PUBLIC_VERSION, kind: 'receipt', receiptId: 'rcpt-1', operationCount: 3, changes: ['timeline'] },
-            { version: JOY_CODE_PUBLIC_VERSION, kind: 'approval', approvalId: 'appr-2', callId: 'call-9', status: 'pending' },
+            {
+              version: JOY_CODE_PUBLIC_VERSION,
+              kind: 'media-reference',
+              referenceId: 'clip-intro',
+              mediaKind: 'video',
+            },
+            {
+              version: JOY_CODE_PUBLIC_VERSION,
+              kind: 'receipt',
+              receiptId: 'rcpt-1',
+              operationCount: 3,
+              changes: ['timeline'],
+            },
+            {
+              version: JOY_CODE_PUBLIC_VERSION,
+              kind: 'approval',
+              approvalId: 'appr-2',
+              callId: 'call-9',
+              status: 'pending',
+            },
           ],
           attempt: { runId: 'run-1', attemptId: 'att-1', lastSequence: 4, status: 'interrupted' },
         },

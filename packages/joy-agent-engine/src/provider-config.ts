@@ -17,11 +17,7 @@ export type JoyProviderMode =
   | 'acp-harness';
 
 export type ProviderMode =
-  | 'api-key'
-  | 'oauth-desktop'
-  | 'local-openai'
-  | 'personal-web-session'
-  | 'acp-harness';
+  'api-key' | 'oauth-desktop' | 'local-openai' | 'personal-web-session' | 'acp-harness';
 
 export const ACP_AGENT_IDS = Object.freeze([
   'claude',
@@ -281,11 +277,7 @@ export function normalizeAcpHarnessProviderConfig(
     if (value === undefined) return undefined;
     if (typeof value !== 'string') throw new ProviderConfigError();
     const trimmed = value.trim();
-    if (
-      trimmed.length === 0 ||
-      trimmed.length > MAX_MODEL_ID_LENGTH ||
-      /[\r\n\0]/.test(trimmed)
-    ) {
+    if (trimmed.length === 0 || trimmed.length > MAX_MODEL_ID_LENGTH || /[\r\n\0]/.test(trimmed)) {
       throw new ProviderConfigError();
     }
     return trimmed;

@@ -63,7 +63,10 @@ const SEED_RESERVED_OBJECT_IDS: ReadonlySet<string> = new Set(
  */
 function collectLiveTimelineClipIds(timeline: {
   readonly compositions: Readonly<
-    Record<string, { readonly tracks: readonly { readonly clips: readonly { readonly id: string }[] }[] }>
+    Record<
+      string,
+      { readonly tracks: readonly { readonly clips: readonly { readonly id: string }[] }[] }
+    >
   >;
 }): ReadonlySet<string> {
   const ids = new Set<string>();
@@ -1242,13 +1245,7 @@ function MonitorPanelContent({
     const liveTimelineClipIds = collectLiveTimelineClipIds(timelineProject);
     const resolved: ResolvedObject[] = Object.values(drawnProject.visualObjects)
       .filter((object) =>
-        isMonitorVisualObjectActive(
-          drawnProject,
-          object,
-          hidden,
-          occurrences,
-          liveTimelineClipIds,
-        ),
+        isMonitorVisualObjectActive(drawnProject, object, hidden, occurrences, liveTimelineClipIds),
       )
       .filter(
         (object) =>
@@ -1564,8 +1561,9 @@ function MonitorPanelContent({
       .sync(Object.fromEntries(visibleScenes.map((scene) => [scene.id, scene])), state.playheadUs, {
         pixelScale,
         variables: seedSceneVariables(previewVisualProject),
-        agentHtmlScenes: (previewVisualProject as { readonly agentHtmlScenes?: JoyProjectV3['agentHtmlScenes'] })
-          .agentHtmlScenes,
+        agentHtmlScenes: (
+          previewVisualProject as { readonly agentHtmlScenes?: JoyProjectV3['agentHtmlScenes'] }
+        ).agentHtmlScenes,
       })
       .then(() => {
         if (cancelled) return;
@@ -2056,7 +2054,12 @@ function MonitorPanelContent({
             )[0];
             let cropThumbDataUrl: string | undefined;
             const sourceCanvas = containerRef.current?.querySelector('canvas');
-            if (sourceCanvas !== null && sourceCanvas !== undefined && sourceCanvas.width > 0 && sourceCanvas.height > 0) {
+            if (
+              sourceCanvas !== null &&
+              sourceCanvas !== undefined &&
+              sourceCanvas.width > 0 &&
+              sourceCanvas.height > 0
+            ) {
               try {
                 const sx = Math.floor(box.x * sourceCanvas.width);
                 const sy = Math.floor(box.y * sourceCanvas.height);

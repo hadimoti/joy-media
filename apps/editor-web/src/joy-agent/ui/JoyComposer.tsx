@@ -95,17 +95,12 @@ export interface JoyComposerProps {
   readonly textareaRole?: string | undefined;
   readonly textareaAriaAutocomplete?: 'none' | 'inline' | 'list' | 'both' | undefined;
   readonly textareaAriaHaspopup?:
-    | boolean
-    | 'dialog'
-    | 'menu'
-    | 'listbox'
-    | 'tree'
-    | 'grid'
-    | undefined;
+    boolean | 'dialog' | 'menu' | 'listbox' | 'tree' | 'grid' | undefined;
   readonly textareaAriaExpanded?: boolean | undefined;
   readonly textareaAriaControls?: string | undefined;
   readonly textareaAriaActivedescendant?: string | undefined;
-  readonly onBeforeKeyDown?: ((event: KeyboardEvent<HTMLTextAreaElement>) => boolean | void) | undefined;
+  readonly onBeforeKeyDown?:
+    ((event: KeyboardEvent<HTMLTextAreaElement>) => boolean | void) | undefined;
   readonly onTextareaChangeMeta?: ((nextValue: string, cursor: number) => void) | undefined;
   readonly onTextareaClick?: ((event: MouseEvent<HTMLTextAreaElement>) => void) | undefined;
   readonly onTextareaSelect?: ((event: SyntheticEvent<HTMLTextAreaElement>) => void) | undefined;
@@ -379,16 +374,12 @@ export function JoyComposer({
           data-composer-effort={reasoningEffort ?? ''}
           onClick={() => onOpenModelPicker?.()}
         >
-          {providerIcon ?? (
-            <ProviderLogo
-              providerId={providerId}
-              modelId={modelLabel}
-              size={15}
-            />
-          )}
+          {providerIcon ?? <ProviderLogo providerId={providerId} modelId={modelLabel} size={15} />}
           <span>{displayModel}</span>
           {reasoningEffort !== undefined && (
-            <span className="joy-composer-effort-tag">{COMPOSER_EFFORT_LABELS[reasoningEffort]}</span>
+            <span className="joy-composer-effort-tag">
+              {COMPOSER_EFFORT_LABELS[reasoningEffort]}
+            </span>
           )}
         </button>
 

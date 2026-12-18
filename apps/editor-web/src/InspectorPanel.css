@@ -209,12 +209,17 @@
   > .inspector-section:has(> .inspector-section-toggle[aria-expanded='true']),
 .inspector-panel
   .joy-panel-body
-  > .inspector-section:has(> .inspector-section-head > .inspector-section-toggle[aria-expanded='true']) {
+  > .inspector-section:has(
+    > .inspector-section-head > .inspector-section-toggle[aria-expanded='true']
+  ) {
   border-color: color-mix(in srgb, var(--joy-accent) 34%, var(--joy-border-strong));
   background: color-mix(in srgb, var(--joy-bg-inset) 72%, transparent);
 }
 
-.inspector-panel .joy-panel-body > .inspector-section > :not(.inspector-section-head):not(.inspector-section-toggle) {
+.inspector-panel
+  .joy-panel-body
+  > .inspector-section
+  > :not(.inspector-section-head):not(.inspector-section-toggle) {
   width: auto;
   max-width: calc(100% - 20px);
   box-sizing: border-box;
@@ -282,8 +287,7 @@
   transition: background var(--joy-motion-hover) var(--joy-ease);
 }
 
-.inspector-panel
-  .inspector-section-head:has(> .inspector-section-toggle[aria-expanded='true']) {
+.inspector-panel .inspector-section-head:has(> .inspector-section-toggle[aria-expanded='true']) {
   background: color-mix(in srgb, var(--joy-text) 4%, transparent);
   border-bottom: 1px solid var(--joy-border-subtle);
   border-radius: calc(var(--radius-sm) - 1px) calc(var(--radius-sm) - 1px) 0 0;
@@ -480,7 +484,9 @@
 }
 
 /* Rows without a slider expand their value control across column 2-3 to eliminate dead space. */
-.inspector-grid-row:not(:has(.property-control-slider)) .property-row-control > :not(.inspector-prop-row),
+.inspector-grid-row:not(:has(.property-control-slider))
+  .property-row-control
+  > :not(.inspector-prop-row),
 .inspector-grid-row:not(:has(.property-control-slider)) .inspector-grid-value,
 .inspector-grid-row-plain:not(.inspector-speed-rate) > input {
   grid-column: 2 / 4;

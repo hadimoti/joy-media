@@ -295,7 +295,8 @@ export function resolveScopedPresenceAnchor(
       refKey,
       match: 'stationary',
       diagnosticCode: 'unverified-target',
-      reason: 'Scoped target does not match the active project generation, dock, or composition occurrence.',
+      reason:
+        'Scoped target does not match the active project generation, dock, or composition occurrence.',
     };
   }
 
@@ -659,11 +660,7 @@ export function classifyPresenceReturnChoreography(input: {
       clearWorkingAnchor: false,
     };
   }
-  if (
-    input.status === 'completed' ||
-    input.status === 'cancelled' ||
-    input.status === 'failed'
-  ) {
+  if (input.status === 'completed' || input.status === 'cancelled' || input.status === 'failed') {
     return {
       mode: 'return-terminal-settle',
       shouldReturnToComposer: true,

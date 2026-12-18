@@ -2634,15 +2634,23 @@ export function validateHtmlSceneDomOverrides(
   for (const [index, entry] of value.entries()) {
     const entryPath = `${path}[${index}]`;
     if (!isRecord(entry) || !isNonEmptyString(entry.at)) {
-      diagnostics.push(diagnostic(code, 'override must be an object with non-empty selector "at"', entryPath));
+      diagnostics.push(
+        diagnostic(code, 'override must be an object with non-empty selector "at"', entryPath),
+      );
       continue;
     }
     if (entry.n !== undefined && !isNonNegativeSafeInteger(entry.n)) {
-      diagnostics.push(diagnostic(code, 'override index "n" must be a non-negative integer', `${entryPath}.n`));
+      diagnostics.push(
+        diagnostic(code, 'override index "n" must be a non-negative integer', `${entryPath}.n`),
+      );
     }
     if (entry.translatePx !== undefined && !isPair(entry.translatePx)) {
       diagnostics.push(
-        diagnostic(code, 'override translatePx must be a pair of finite numbers', `${entryPath}.translatePx`),
+        diagnostic(
+          code,
+          'override translatePx must be a pair of finite numbers',
+          `${entryPath}.translatePx`,
+        ),
       );
     }
     if (
@@ -2650,23 +2658,38 @@ export function validateHtmlSceneDomOverrides(
       !((typeof entry.scale === 'number' && Number.isFinite(entry.scale)) || isPair(entry.scale))
     ) {
       diagnostics.push(
-        diagnostic(code, 'override scale must be a finite number or pair of finite numbers', `${entryPath}.scale`),
+        diagnostic(
+          code,
+          'override scale must be a finite number or pair of finite numbers',
+          `${entryPath}.scale`,
+        ),
       );
     }
-    if (entry.rotateDeg !== undefined && (typeof entry.rotateDeg !== 'number' || !Number.isFinite(entry.rotateDeg))) {
-      diagnostics.push(diagnostic(code, 'override rotateDeg must be a finite number', `${entryPath}.rotateDeg`));
+    if (
+      entry.rotateDeg !== undefined &&
+      (typeof entry.rotateDeg !== 'number' || !Number.isFinite(entry.rotateDeg))
+    ) {
+      diagnostics.push(
+        diagnostic(code, 'override rotateDeg must be a finite number', `${entryPath}.rotateDeg`),
+      );
     }
     if (entry.style !== undefined && !isStringRecord(entry.style)) {
-      diagnostics.push(diagnostic(code, 'override style must be a string record', `${entryPath}.style`));
+      diagnostics.push(
+        diagnostic(code, 'override style must be a string record', `${entryPath}.style`),
+      );
     }
     if (entry.text !== undefined && typeof entry.text !== 'string') {
       diagnostics.push(diagnostic(code, 'override text must be a string', `${entryPath}.text`));
     }
     if (entry.hidden !== undefined && typeof entry.hidden !== 'boolean') {
-      diagnostics.push(diagnostic(code, 'override hidden must be a boolean', `${entryPath}.hidden`));
+      diagnostics.push(
+        diagnostic(code, 'override hidden must be a boolean', `${entryPath}.hidden`),
+      );
     }
     if (entry.locked !== undefined && typeof entry.locked !== 'boolean') {
-      diagnostics.push(diagnostic(code, 'override locked must be a boolean', `${entryPath}.locked`));
+      diagnostics.push(
+        diagnostic(code, 'override locked must be a boolean', `${entryPath}.locked`),
+      );
     }
     if (entry.runs !== undefined) {
       if (!Array.isArray(entry.runs)) {
@@ -2682,7 +2705,11 @@ export function validateHtmlSceneDomOverrides(
             !isStringRecord(run.style)
           ) {
             diagnostics.push(
-              diagnostic(code, 'text run override requires 0 <= from <= to and string style map', runPath),
+              diagnostic(
+                code,
+                'text run override requires 0 <= from <= to and string style map',
+                runPath,
+              ),
             );
           }
         }

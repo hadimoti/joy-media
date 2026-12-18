@@ -915,7 +915,10 @@ export async function runDesktopCliPauseParityQualification(options: {
       safeBoundaryReached: true,
     });
     const settledStateBeforeAck = host.getRunStateSync(scope)!;
-    const elapsedBeforePauseMs = Math.max(0, baseMs + 40 - settledStateBeforeAck.lastActiveClockTickMs);
+    const elapsedBeforePauseMs = Math.max(
+      0,
+      baseMs + 40 - settledStateBeforeAck.lastActiveClockTickMs,
+    );
     const ackedPause = await host.acknowledgePause({
       ...attempt1,
       eventSequence: settledStateBeforeAck.identity.eventSequence + 1,
@@ -971,7 +974,9 @@ export async function runDesktopCliPauseParityQualification(options: {
   ];
   for (const key of keys) {
     if (desktop[key] !== cli[key]) {
-      mismatches.push(`Mismatch on ${key}: desktop=${String(desktop[key])} cli=${String(cli[key])}`);
+      mismatches.push(
+        `Mismatch on ${key}: desktop=${String(desktop[key])} cli=${String(cli[key])}`,
+      );
     }
   }
   return Object.freeze({

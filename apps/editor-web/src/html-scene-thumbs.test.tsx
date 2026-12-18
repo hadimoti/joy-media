@@ -7,11 +7,12 @@ import {
   findFirstPartyScene,
   type FirstPartyScenePackage,
 } from '@joy-media/html-scene-runtime/first-party';
+import type * as HtmlSceneRuntimeBrowser from '@joy-media/html-scene-runtime/browser';
 
 const createScenePreviewHostMock = vi.fn();
 
 vi.mock('@joy-media/html-scene-runtime/browser', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@joy-media/html-scene-runtime/browser')>();
+  const actual = await importOriginal<typeof HtmlSceneRuntimeBrowser>();
   return {
     ...actual,
     createScenePreviewHost: (...args: unknown[]) => createScenePreviewHostMock(...args),
@@ -61,19 +62,20 @@ function installCanvasMocks(): MockCanvasCall[] {
       }
     };
   }
-  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation((function (
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(function (
     this: HTMLCanvasElement,
     contextId: string,
   ) {
     if (contextId !== '2d') return null;
     const drawCalls: Array<readonly [number, number, number, number]> = [];
-    const canvas = this;
+    const readWidth = () => this.width;
+    const readHeight = () => this.height;
     const record: MockCanvasCall = {
       get width() {
-        return canvas.width;
+        return readWidth();
       },
       get height() {
-        return canvas.height;
+        return readHeight();
       },
       drawCalls,
     };
@@ -82,13 +84,11 @@ function installCanvasMocks(): MockCanvasCall[] {
       fillStyle: '',
       putImageData: vi.fn(),
       fillRect: vi.fn(),
-      drawImage: vi.fn(
-        (_src: unknown, dx: number, dy: number, dw: number, dh: number) => {
-          drawCalls.push([dx, dy, dw, dh]);
-        },
-      ),
+      drawImage: vi.fn((_src: unknown, dx: number, dy: number, dw: number, dh: number) => {
+        drawCalls.push([dx, dy, dw, dh]);
+      }),
     } as unknown as CanvasRenderingContext2D;
-  }) as unknown as HTMLCanvasElement['getContext']);
+  } as unknown as HTMLCanvasElement['getContext']);
   vi.spyOn(HTMLCanvasElement.prototype, 'toDataURL').mockImplementation(function (
     this: HTMLCanvasElement,
   ) {
@@ -298,7 +298,11 @@ describe('html-scene-thumbs (1B-07: versioned 16:9 template previews)', () => {
     expect(secondTemplate).toBeDefined();
 
     let resolveFirst!: (bitmap: { width: number; height: number; data: Uint8ClampedArray }) => void;
-    let resolveSecond!: (bitmap: { width: number; height: number; data: Uint8ClampedArray }) => void;
+    let resolveSecond!: (bitmap: {
+      width: number;
+      height: number;
+      data: Uint8ClampedArray;
+    }) => void;
 
     createScenePreviewHostMock.mockImplementation(
       (opts: { scene: FirstPartyScenePackage; parent?: HTMLElement; placement?: string }) => {
@@ -313,9 +317,11 @@ describe('html-scene-thumbs (1B-07: versioned 16:9 template previews)', () => {
           onCapture: (w, h) =>
             new Promise((resolve) => {
               if (opts.scene.id === 'joy.firstparty.title') {
-                resolveFirst = () => resolve({ width: w, height: h, data: new Uint8ClampedArray(w * h * 4) });
+                resolveFirst = () =>
+                  resolve({ width: w, height: h, data: new Uint8ClampedArray(w * h * 4) });
               } else {
-                resolveSecond = () => resolve({ width: w, height: h, data: new Uint8ClampedArray(w * h * 4) });
+                resolveSecond = () =>
+                  resolve({ width: w, height: h, data: new Uint8ClampedArray(w * h * 4) });
               }
             }),
         });
@@ -346,15 +352,19 @@ describe('html-scene-thumbs (1B-07: versioned 16:9 template previews)', () => {
       }
     });
     expect(container.querySelector('img')).toBeNull();
-    expect(container.querySelector('.template-card-preview')?.getAttribute('data-thumb-scene-id')).toBe(
-      'joy.firstparty.lower-third-bar',
-    );
+    expect(
+      container.querySelector('.template-card-preview')?.getAttribute('data-thumb-scene-id'),
+    ).toBe('joy.firstparty.lower-third-bar');
 
     // Resolve second template -> renders 320x180 still
     expect(typeof resolveSecond).toBe('function');
     await act(async () => {
       resolveSecond({ width: 540, height: 960, data: new Uint8ClampedArray(540 * 960 * 4) });
-      for (let attempt = 0; attempt < 40 && container?.querySelector('img.template-card-preview-img') === null; attempt += 1) {
+      for (
+        let attempt = 0;
+        attempt < 40 && container?.querySelector('img.template-card-preview-img') === null;
+        attempt += 1
+      ) {
         await new Promise((resolve) => setTimeout(resolve, 10));
       }
     });

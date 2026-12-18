@@ -129,7 +129,12 @@ export function resolveAgentInspectorAccordionTargets(
   const addColorTarget = (hint: string) => {
     mode = 'color';
     sections.add(isSequenceIdle ? 'output-color' : 'clip-color');
-    if (hint.includes('wheel') || hint.includes('lift') || hint.includes('gamma') || hint.includes('gain')) {
+    if (
+      hint.includes('wheel') ||
+      hint.includes('lift') ||
+      hint.includes('gamma') ||
+      hint.includes('gain')
+    ) {
       colorSubSections.add('wheels');
     } else if (hint.includes('curve')) {
       colorSubSections.add('curves');
@@ -196,9 +201,7 @@ export function formatRationalFrameRate(rate: RationalFrameRate): string {
   return `${value.toFixed(2)} fps`;
 }
 
-export function extractInspectorSequenceSummary(
-  project?: JoyProjectV1,
-): InspectorSequenceSummary {
+export function extractInspectorSequenceSummary(project?: JoyProjectV1): InspectorSequenceSummary {
   const comp =
     project?.compositions !== undefined && project.rootCompositionId !== undefined
       ? project.compositions[project.rootCompositionId]

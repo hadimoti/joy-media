@@ -183,10 +183,7 @@ export function InspectorTextReceiver({
             },
       ),
     };
-    commitObject(
-      { ...object, text: textDocumentToString(nextDoc), textDocument: nextDoc },
-      label,
-    );
+    commitObject({ ...object, text: textDocumentToString(nextDoc), textDocument: nextDoc }, label);
   };
 
   const updateSelectedRunStyle = (patch: Partial<TextRunStyleV1>, label: string) =>
@@ -226,16 +223,17 @@ export function InspectorTextReceiver({
         }),
       })),
     };
-    commitObject(
-      { ...object, text: textDocumentToString(nextDoc), textDocument: nextDoc },
-      label,
-    );
+    commitObject({ ...object, text: textDocumentToString(nextDoc), textDocument: nextDoc }, label);
   };
 
   const selectedRunOverrideCount = Object.keys(selectedRun?.run.style ?? {}).length;
 
   return (
-    <div className="inspector-receiver-stack" data-testid="inspector-text-receiver" data-object-id={object.id}>
+    <div
+      className="inspector-receiver-stack"
+      data-testid="inspector-text-receiver"
+      data-object-id={object.id}
+    >
       {/* 4D-01: Text Content with bidi & IME preservation */}
       <SectionAccordion
         title="Text Content"
@@ -383,7 +381,10 @@ export function InspectorTextReceiver({
                 disabled={disabled}
                 value={String(style.fontWeight)}
                 onChange={(event) =>
-                  commitStylePatch({ fontWeight: Number(event.currentTarget.value) }, 'Set text weight')
+                  commitStylePatch(
+                    { fontWeight: Number(event.currentTarget.value) },
+                    'Set text weight',
+                  )
                 }
               >
                 {WEIGHT_OPTIONS.map((opt) => (
@@ -409,7 +410,10 @@ export function InspectorTextReceiver({
                 onChange={(event) => {
                   const next = event.currentTarget.valueAsNumber;
                   if (Number.isFinite(next) && next >= 0.7) {
-                    commitStylePatch({ lineHeight: Math.round(next * 100) / 100 }, 'Set line height');
+                    commitStylePatch(
+                      { lineHeight: Math.round(next * 100) / 100 },
+                      'Set line height',
+                    );
                   }
                 }}
               />
@@ -472,7 +476,10 @@ export function InspectorTextReceiver({
                 aria-pressed={fill.kind === 'solid'}
                 disabled={disabled}
                 onClick={() =>
-                  commitStylePatch({ fill: { kind: 'solid', color: solidColor } }, 'Set solid text fill')
+                  commitStylePatch(
+                    { fill: { kind: 'solid', color: solidColor } },
+                    'Set solid text fill',
+                  )
                 }
               >
                 Solid
@@ -682,7 +689,10 @@ export function InspectorTextReceiver({
               disabled={disabled || selectedRun === undefined}
               onClick={() =>
                 updateSelectedRunStyle(
-                  { fontWeight: (selectedRun?.run.style?.fontWeight ?? style.fontWeight) >= 700 ? 400 : 700 },
+                  {
+                    fontWeight:
+                      (selectedRun?.run.style?.fontWeight ?? style.fontWeight) >= 700 ? 400 : 700,
+                  },
                   'Toggle span bold override',
                 )
               }
@@ -708,7 +718,10 @@ export function InspectorTextReceiver({
                     return { ...run, style: nextStyle };
                   }, 'Clear span highlight override');
                 } else {
-                  updateSelectedRunStyle({ highlightColor: '#ffd568' }, 'Set span highlight override');
+                  updateSelectedRunStyle(
+                    { highlightColor: '#ffd568' },
+                    'Set span highlight override',
+                  );
                 }
               }}
             >

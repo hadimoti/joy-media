@@ -45,17 +45,13 @@ export interface PersonalMcpGenerationAdapter {
     readonly connectionGeneration: number;
   }): Promise<GenerationAdapterResult<GenerationDiscoverySnapshot>>;
 
-  quote(
-    request: GenerationQuoteRequest,
-  ): Promise<GenerationAdapterResult<GenerationCreditQuote>>;
+  quote(request: GenerationQuoteRequest): Promise<GenerationAdapterResult<GenerationCreditQuote>>;
 
   submit(
     request: GenerationSubmitRequest,
   ): Promise<GenerationAdapterResult<GenerationSubmissionReceipt>>;
 
-  poll(
-    request: GenerationPollRequest,
-  ): Promise<GenerationAdapterResult<PersonalMcpPollResult>>;
+  poll(request: GenerationPollRequest): Promise<GenerationAdapterResult<PersonalMcpPollResult>>;
 
   cancel(
     request: GenerationCancelRequest,

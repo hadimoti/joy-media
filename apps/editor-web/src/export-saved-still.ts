@@ -56,7 +56,8 @@ export async function exportSavedStillPngWithOutcome(
   input: IsolatedCompositionCaptureInput & {
     readonly approval: FrozenExportApproval;
     readonly assertCurrent: (signal: AbortSignal) => Promise<void>;
-    readonly pickOutputFilename?: ((suggested: string, signal: AbortSignal) => Promise<string | null>) | undefined;
+    readonly pickOutputFilename?:
+      ((suggested: string, signal: AbortSignal) => Promise<string | null>) | undefined;
     readonly download: (blob: Blob, filename: string) => void;
     readonly signal: AbortSignal;
   },

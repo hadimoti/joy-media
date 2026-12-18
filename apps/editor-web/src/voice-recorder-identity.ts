@@ -1,13 +1,7 @@
 import type { WaveformBucket } from '@joy-media/audio-core';
 
 export type RecorderSessionStatus =
-  | 'idle'
-  | 'recording'
-  | 'paused'
-  | 'saving'
-  | 'saved'
-  | 'cancelled'
-  | 'failed';
+  'idle' | 'recording' | 'paused' | 'saving' | 'saved' | 'cancelled' | 'failed';
 
 export interface VerifiedSavedRecordingIdentity {
   readonly projectId: string;

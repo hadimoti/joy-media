@@ -204,9 +204,9 @@ describe('WP-2.1 manifest, offline CSP, and browser-safe boundary', () => {
 
     const origin = 'http://127.0.0.1:43210';
     expect(isAllowedOfflineSceneUrl('http://127.0.0.1:43210/index.html', origin)).toBe(true);
-    expect(isAllowedOfflineSceneUrl('http://127.0.0.1:43210/__joy/fonts/vazirmatn.css', origin)).toBe(
-      true,
-    );
+    expect(
+      isAllowedOfflineSceneUrl('http://127.0.0.1:43210/__joy/fonts/vazirmatn.css', origin),
+    ).toBe(true);
     expect(isAllowedOfflineSceneUrl('data:image/png;base64,AAAA', origin)).toBe(true);
     expect(isAllowedOfflineSceneUrl('blob:http://127.0.0.1:43210/abc', origin)).toBe(true);
 
@@ -361,7 +361,11 @@ describe('WP-2.2 non-destructive domOverrides apply/restore & orphaned selector 
   });
 
   it('merges and tidies override arrays cleanly via nextOverrides', () => {
-    const first = nextOverrides(undefined, { at: '.hero' }, { t: [10, 20], style: { color: '#fff' } });
+    const first = nextOverrides(
+      undefined,
+      { at: '.hero' },
+      { t: [10, 20], style: { color: '#fff' } },
+    );
     expect(first).toEqual([{ at: '.hero', t: [10, 20], style: { color: '#fff' } }]);
 
     const second = nextOverrides(first ?? undefined, { at: '.hero' }, { style: { fontSize: 48 } });
@@ -557,16 +561,14 @@ const LOCAL_CHROME_OR_EDGE = findParallelChromiumExecutable();
 describe.skipIf(!LOCAL_CHROME_OR_EDGE)(
   'WP-2.1/2.2/2.3 live Chromium/Edge deterministic 2-frame window.film.frame(t) capture',
   () => {
-    it(
-      'captures 2 deterministic RGBA frames with straight alpha, domOverrides, orphaned selector diagnostics, and offline blocking',
-      async () => {
-        const sceneRecord: AgentHtmlSceneRecordV1 = {
-          id: 'live-deterministic-scene',
-          title: 'Deterministic Alpha Test',
-          runtime: 'openfilm-0.1',
-          entryPath: 'index.html',
-          inlineFiles: {
-            'index.html': `<!doctype html>
+    it('captures 2 deterministic RGBA frames with straight alpha, domOverrides, orphaned selector diagnostics, and offline blocking', async () => {
+      const sceneRecord: AgentHtmlSceneRecordV1 = {
+        id: 'live-deterministic-scene',
+        title: 'Deterministic Alpha Test',
+        runtime: 'openfilm-0.1',
+        entryPath: 'index.html',
+        inlineFiles: {
+          'index.html': `<!doctype html>
 <html dir="rtl" lang="fa">
 <head>
 <meta charset="utf-8" />
@@ -600,71 +602,67 @@ describe.skipIf(!LOCAL_CHROME_OR_EDGE)(
   </script>
 </body>
 </html>`,
-          },
-          width: 160,
-          height: 90,
-          fps: 30,
-          durationUs: 2_000_000,
-          transparentBackground: true,
-          contentRevision: 1,
-          updatedAtIso: '2026-12-18T00:00:00.000Z',
-        };
+        },
+        width: 160,
+        height: 90,
+        fps: 30,
+        durationUs: 2_000_000,
+        transparentBackground: true,
+        contentRevision: 1,
+        updatedAtIso: '2026-12-18T00:00:00.000Z',
+      };
 
-        const driver = createParallelChromiumSceneDriver({
-          executablePath: LOCAL_CHROME_OR_EDGE,
-          maxWorkers: 2,
-          frameTimeoutMs: 10_000,
-        });
-        const adapter = new OpenFilmSceneAdapter({ record: sceneRecord, driver });
+      const driver = createParallelChromiumSceneDriver({
+        executablePath: LOCAL_CHROME_OR_EDGE,
+        maxWorkers: 2,
+        frameTimeoutMs: 10_000,
+      });
+      const adapter = new OpenFilmSceneAdapter({ record: sceneRecord, driver });
 
-        const overrides: HtmlSceneDomOverrideV1[] = [
-          {
-            at: '.hero-title',
-            translatePx: [-6, -4],
-            style: { color: '#00ff88' },
-            text: 'سلام جوی',
-          },
-          {
-            at: '.orphaned-selector-not-found',
-            style: { opacity: '0.5' },
-          },
-        ];
+      const overrides: HtmlSceneDomOverrideV1[] = [
+        {
+          at: '.hero-title',
+          translatePx: [-6, -4],
+          style: { color: '#00ff88' },
+          text: 'سلام جوی',
+        },
+        {
+          at: '.orphaned-selector-not-found',
+          style: { opacity: '0.5' },
+        },
+      ];
 
-        try {
-          // Render out of order: t=0, t=1.5, then repeat t=0, t=1.5 to prove determinism
-          const f0a = await adapter.renderFrame({ timeSeconds: 0, domOverrides: overrides });
-          const f1a = await adapter.renderFrame({ timeSeconds: 1.5, domOverrides: overrides });
-          const f0b = await adapter.renderFrame({ timeSeconds: 0, domOverrides: overrides });
-          const f1b = await adapter.renderFrame({ timeSeconds: 1.5, domOverrides: overrides });
+      try {
+        // Render out of order: t=0, t=1.5, then repeat t=0, t=1.5 to prove determinism
+        const f0a = await adapter.renderFrame({ timeSeconds: 0, domOverrides: overrides });
+        const f1a = await adapter.renderFrame({ timeSeconds: 1.5, domOverrides: overrides });
+        const f0b = await adapter.renderFrame({ timeSeconds: 0, domOverrides: overrides });
+        const f1b = await adapter.renderFrame({ timeSeconds: 1.5, domOverrides: overrides });
 
-          expect(f0a.width).toBe(160);
-          expect(f0a.height).toBe(90);
-          expect(f0a.surface.rgba.length).toBe(160 * 90 * 4);
-          expect(f0a.surface.sha256).toBe(f0b.surface.sha256);
-          expect(f1a.surface.sha256).toBe(f1b.surface.sha256);
-          expect(f0a.surface.sha256).not.toBe(f1a.surface.sha256);
+        expect(f0a.width).toBe(160);
+        expect(f0a.height).toBe(90);
+        expect(f0a.surface.rgba.length).toBe(160 * 90 * 4);
+        expect(f0a.surface.sha256).toBe(f0b.surface.sha256);
+        expect(f1a.surface.sha256).toBe(f1b.surface.sha256);
+        expect(f0a.surface.sha256).not.toBe(f1a.surface.sha256);
 
-          // Non-trivial straight alpha transparency (corner pixel transparent, bar opaque)
-          expect(f0a.surface.rgba[3]).toBe(0);
-          let opaqueCount = 0;
-          for (let i = 3; i < f0a.surface.rgba.length; i += 4) {
-            if (f0a.surface.rgba[i] === 255) opaqueCount++;
-          }
-          expect(opaqueCount).toBeGreaterThan(100);
-
-          // Orphaned selector diagnostic reported cleanly
-          expect(f0a.orphanedOverrideSelectors).toEqual(['.orphaned-selector-not-found']);
-
-          // Remote https://example.invalid fetch was blocked offline and surfaced in missingAssets
-          expect(
-            f0a.missingAssets.some((asset) => asset.includes('example.invalid')),
-          ).toBe(true);
-        } finally {
-          await adapter.dispose();
-          await driver.dispose();
+        // Non-trivial straight alpha transparency (corner pixel transparent, bar opaque)
+        expect(f0a.surface.rgba[3]).toBe(0);
+        let opaqueCount = 0;
+        for (let i = 3; i < f0a.surface.rgba.length; i += 4) {
+          if (f0a.surface.rgba[i] === 255) opaqueCount++;
         }
-      },
-      30_000,
-    );
+        expect(opaqueCount).toBeGreaterThan(100);
+
+        // Orphaned selector diagnostic reported cleanly
+        expect(f0a.orphanedOverrideSelectors).toEqual(['.orphaned-selector-not-found']);
+
+        // Remote https://example.invalid fetch was blocked offline and surfaced in missingAssets
+        expect(f0a.missingAssets.some((asset) => asset.includes('example.invalid'))).toBe(true);
+      } finally {
+        await adapter.dispose();
+        await driver.dispose();
+      }
+    }, 30_000);
   },
 );

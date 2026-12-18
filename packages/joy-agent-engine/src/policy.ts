@@ -737,8 +737,8 @@ export function createJoyAgentPermissionPolicy(
     : base.allowedClasses;
   const approvalRequiredClasses = input?.approvalRequiredClasses
     ? Object.freeze(
-        [...new Set(input.approvalRequiredClasses)].filter((item): item is JoyAgentPermissionClass =>
-          JOY_AGENT_PERMISSION_CLASSES.includes(item),
+        [...new Set(input.approvalRequiredClasses)].filter(
+          (item): item is JoyAgentPermissionClass => JOY_AGENT_PERMISSION_CLASSES.includes(item),
         ),
       )
     : base.approvalRequiredClasses;

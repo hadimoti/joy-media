@@ -58,7 +58,11 @@ describe('Create hub, Media bin, Text retirement, and Waveform leases (1A-03/04,
     // Zero cross-project leakage.
     expect(bin.references.map((r) => r.assetId)).toEqual(['a-video', 'a-tts']);
 
-    bin = createProjectFolder(bin, { id: 'f-1', name: 'Scenes', createdAt: '2026-12-17T08:01:00Z' });
+    bin = createProjectFolder(bin, {
+      id: 'f-1',
+      name: 'Scenes',
+      createdAt: '2026-12-17T08:01:00Z',
+    });
     bin = renameProjectFolder(bin, 'f-1', 'Dailies');
     bin = moveAssetToProjectFolder(bin, 'a-video', 'f-1');
     expect(bin.folders[0]?.name).toBe('Dailies');
@@ -164,11 +168,19 @@ describe('Create hub, Media bin, Text retirement, and Waveform leases (1A-03/04,
     expect(auditionSrc).not.toContain('FAKE_WAVEFORM');
 
     const lease = createWaveformUiLeaseManager({ maxEntries: 4 });
-    let resolvePending!: (p: { key: string; peaks: number[]; durationSec: number; sampleRate: number }) => void;
+    let resolvePending!: (p: {
+      key: string;
+      peaks: number[];
+      durationSec: number;
+      sampleRate: number;
+    }) => void;
     const pendingPromise = lease.acquire(
       'card-1',
       'wav-a',
-      () => new Promise((resolve) => { resolvePending = resolve; }),
+      () =>
+        new Promise((resolve) => {
+          resolvePending = resolve;
+        }),
     );
     lease.release('card-1', 'wav-a');
     resolvePending({ key: 'wav-a', peaks: [0.2, 0.8], durationSec: 2, sampleRate: 48000 });

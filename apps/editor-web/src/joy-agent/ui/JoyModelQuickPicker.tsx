@@ -52,9 +52,8 @@ export function JoyModelQuickPicker({
   }
 
   const activeOption =
-    options.find(
-      (opt) => opt.profileId === activeProfileId && opt.modelId === activeModelId,
-    ) ?? options[0];
+    options.find((opt) => opt.profileId === activeProfileId && opt.modelId === activeModelId) ??
+    options[0];
 
   const supportedEfforts = activeOption?.supportedEfforts ?? [];
 
@@ -74,16 +73,11 @@ export function JoyModelQuickPicker({
       {[...grouped.entries()].map(([providerGroupLabel, items]) => (
         <div key={providerGroupLabel} className="joy-model-picker-group">
           <div className="joy-model-picker-group-label">
-            <ProviderLogo
-              providerId={items[0]?.providerId}
-              modelId={items[0]?.modelId}
-              size={15}
-            />
+            <ProviderLogo providerId={items[0]?.providerId} modelId={items[0]?.modelId} size={15} />
             <span>{providerGroupLabel}</span>
           </div>
           {items.map((item) => {
-            const isActive =
-              item.profileId === activeProfileId && item.modelId === activeModelId;
+            const isActive = item.profileId === activeProfileId && item.modelId === activeModelId;
             const nextEffort =
               activeEffort !== undefined && item.supportedEfforts.includes(activeEffort)
                 ? activeEffort

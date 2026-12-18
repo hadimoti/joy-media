@@ -1150,20 +1150,12 @@ export function DesktopProjectOpenGate({
           )}
         </div>
         <div className="desktop-project-open-actions">
-          <button
-            type="button"
-            className="desktop-project-open-btn is-subtle"
-            onClick={onBack}
-          >
+          <button type="button" className="desktop-project-open-btn is-subtle" onClick={onBack}>
             <FolderIcon />
             <span>Projects Library</span>
           </button>
           {state.kind === 'error' && (
-            <button
-              type="button"
-              className="desktop-project-open-btn is-accent"
-              onClick={reopen}
-            >
+            <button type="button" className="desktop-project-open-btn is-accent" onClick={reopen}>
               <HistoryIcon />
               <span>Retry</span>
             </button>

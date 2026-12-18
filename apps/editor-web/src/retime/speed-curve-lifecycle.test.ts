@@ -51,7 +51,10 @@ describe('4C.2-04..08 retime companion reconciliation, trim/split/replace, save/
   });
 
   it('4C.2-05 & 4C.2-06: preserves curve metadata on trim/split, invalidates shrunk replace, and refuses silent downgrade loss', () => {
-    const split = maintainCurveMetadataThroughEdit(SAMPLE_CURVE, { kind: 'split', splitNormalized: 0.5 });
+    const split = maintainCurveMetadataThroughEdit(SAMPLE_CURVE, {
+      kind: 'split',
+      splitNormalized: 0.5,
+    });
     expect(split.status).toBe('updated');
     if (split.status === 'updated') {
       expect(split.primary.sourceSpanUs).toBe(2_000_000);
@@ -69,7 +72,11 @@ describe('4C.2-04..08 retime companion reconciliation, trim/split/replace, save/
     });
 
     const reopen = roundTripCurveSaveReopenDowngrade(SAMPLE_CURVE, 1);
-    expect(reopen).toMatchObject({ ok: true, restored: SAMPLE_CURVE, compiledTimingPreserved: true });
+    expect(reopen).toMatchObject({
+      ok: true,
+      restored: SAMPLE_CURVE,
+      compiledTimingPreserved: true,
+    });
     expect(roundTripCurveSaveReopenDowngrade(SAMPLE_CURVE, 0)).toEqual({
       ok: false,
       reason: 'unsupported-downgrade-target',

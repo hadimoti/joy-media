@@ -7,10 +7,7 @@ export interface AgentRequestScope {
 }
 
 export type AgentAttemptRetirementReason =
-  | 'cancelled'
-  | 'reloaded'
-  | 'account-switched'
-  | 'superseded';
+  'cancelled' | 'reloaded' | 'account-switched' | 'superseded';
 
 export interface MainOwnedAgentAttempt {
   readonly requestId: string;

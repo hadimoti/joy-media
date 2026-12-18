@@ -113,7 +113,9 @@ function makeFixture(): {
   return { timeline, visual };
 }
 
-function makeAuthority(overrides?: Partial<ExportTimelineRangeAuthority>): ExportTimelineRangeAuthority {
+function makeAuthority(
+  overrides?: Partial<ExportTimelineRangeAuthority>,
+): ExportTimelineRangeAuthority {
   const { timeline, visual } = makeFixture();
   return {
     projectId: 'proj-range',
@@ -288,6 +290,8 @@ describe('export-range-authority (7B.1-02 exclusive ranges & selected-root batch
 
     // Deterministic Windows-safe naming for reserved device names and large batches
     expect(deterministicExportBatchFilename('CON', 0, 1, 'mp4').filename).toBe('_CON.mp4');
-    expect(deterministicExportBatchFilename('Cut:1', 9, 12, 'mp4').filename).toBe('Cut_1-part-10.mp4');
+    expect(deterministicExportBatchFilename('Cut:1', 9, 12, 'mp4').filename).toBe(
+      'Cut_1-part-10.mp4',
+    );
   });
 });

@@ -547,9 +547,6 @@ export async function runPaAndCiPackagedMatrix() {
     ciPlacementMatrix,
     crossProjectDraft6d02,
     allPassed:
-      paMatrix.ok &&
-      ciCommitAndRecovery.ok &&
-      ciPlacementMatrix.ok &&
-      crossProjectDraft6d02.ok,
+      paMatrix.ok && ciCommitAndRecovery.ok && ciPlacementMatrix.ok && crossProjectDraft6d02.ok,
   };
 }

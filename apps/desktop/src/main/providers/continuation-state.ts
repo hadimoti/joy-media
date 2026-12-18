@@ -22,11 +22,7 @@ const MAX_RETAINED_BYTES = CONTINUATION_MAX_RETAINED_BYTES;
 
 /** Explicit reason why private continuation is unavailable (`6A-07`). */
 export type ContinuationInvalidationReason =
-  | 'expired'
-  | 'evicted'
-  | 'account-replaced'
-  | 'restarted'
-  | 'missing';
+  'expired' | 'evicted' | 'account-replaced' | 'restarted' | 'missing';
 
 export type ContinuationRecallOutcome =
   | {
@@ -278,9 +274,9 @@ export function buildPublicContinuationRecoveryNotice(input: {
   readonly outcome: Extract<ContinuationRecallOutcome, { readonly found: false }>;
   readonly preservedReceiptIds: readonly string[];
 }): PublicContinuationRecoveryNotice {
-  const receiptIds = Object.freeze(
-    [...new Set(input.preservedReceiptIds.map((id) => id.trim()).filter(Boolean))],
-  );
+  const receiptIds = Object.freeze([
+    ...new Set(input.preservedReceiptIds.map((id) => id.trim()).filter(Boolean)),
+  ]);
   const reasonLabel =
     input.outcome.reason === 'account-replaced'
       ? 'Account or credentials changed'

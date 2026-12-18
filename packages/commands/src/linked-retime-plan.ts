@@ -62,12 +62,7 @@ export interface LinkedRetimeRequest extends LinkedRetimeScope {
 }
 
 export type LinkedRetimeRefusalCode =
-  | 'authority'
-  | 'identity'
-  | 'unsupported'
-  | 'locked'
-  | 'collision'
-  | 'infeasible';
+  'authority' | 'identity' | 'unsupported' | 'locked' | 'collision' | 'infeasible';
 
 export interface LinkedRetimeRefusal {
   readonly ok: false;
@@ -166,15 +161,12 @@ function nearestFrameUs(timeUs: number, frameRate: Rational): number {
   return Math.abs(high - clamped) < Math.abs(clamped - low) ? high : low;
 }
 
-function isTrackLocked(
-  visual: JoyProjectV1,
-  compositionId: string,
-  track: Track,
-): boolean {
+function isTrackLocked(visual: JoyProjectV1, compositionId: string, track: Track): boolean {
   return (
     track.locked === true ||
     visual.timelineTrackDeck?.rows.some(
-      (row) => row.compositionId === compositionId && row.trackId === track.id && row.locked === true,
+      (row) =>
+        row.compositionId === compositionId && row.trackId === track.id && row.locked === true,
     ) === true
   );
 }
@@ -408,7 +400,10 @@ export function createLinkedRetimePlanner(authority?: LinkedRetimeAuthority) {
           );
         const mappedDuration = mappedEnd - mappedStart;
         if (mappedDuration < oneFrameUs)
-          return refuse('infeasible', 'The retimed relative-offset member has less than one frame.');
+          return refuse(
+            'infeasible',
+            'The retimed relative-offset member has less than one frame.',
+          );
         const bounds = speedCurveDurationBounds(placement, limits);
         const outputLimit = speedCurveOutputLimitUs(placement, authored.audioSampleRate);
         if (
@@ -422,10 +417,7 @@ export function createLinkedRetimePlanner(authority?: LinkedRetimeAuthority) {
           );
         nextStartUs = mappedStart;
         nextDurationUs = mappedDuration;
-      } else if (
-        grid.startUs < leftBoundUs ||
-        grid.startUs + grid.durationUs > rightBoundUs
-      ) {
+      } else if (grid.startUs < leftBoundUs || grid.startUs + grid.durationUs > rightBoundUs) {
         return refuse(
           'collision',
           'The requested linked duration would cross a neighboring clip or the composition edge.',

@@ -24,7 +24,8 @@ const BASE_SUMMARY: GenerationApprovalSummary = {
   priceKnown: true,
   eligibleBalanceLabel: '140 credits',
   quoteAgeLabel: '12s ago',
-  cancellationChargeDisclosure: 'Cancelling after remote acceptance may still incur provider credits.',
+  cancellationChargeDisclosure:
+    'Cancelling after remote acceptance may still incur provider credits.',
 };
 
 describe('GenerationApprovalDialog (PA-U-02 / PA-U-04)', () => {
@@ -61,8 +62,12 @@ describe('GenerationApprovalDialog (PA-U-02 / PA-U-04)', () => {
 
     // Unknown price blocks approval completely.
     mount({ ...BASE_SUMMARY, priceKnown: false, estimatedCostLabel: undefined });
-    const blockedSubmit = host.querySelector<HTMLButtonElement>('[data-testid="pa-approval-submit"]')!;
-    const blockedCheck = host.querySelector<HTMLInputElement>('[data-testid="pa-approval-confirm-checkbox"]')!;
+    const blockedSubmit = host.querySelector<HTMLButtonElement>(
+      '[data-testid="pa-approval-submit"]',
+    )!;
+    const blockedCheck = host.querySelector<HTMLInputElement>(
+      '[data-testid="pa-approval-confirm-checkbox"]',
+    )!;
     expect(blockedCheck.disabled).toBe(true);
     expect(blockedSubmit.disabled).toBe(true);
     expect(host.querySelector('[data-testid="pa-approval-unknown-price"]')).not.toBeNull();
@@ -70,7 +75,9 @@ describe('GenerationApprovalDialog (PA-U-02 / PA-U-04)', () => {
     // Known price still keeps Approve disabled until user checks confirmation box.
     mount(BASE_SUMMARY);
     const submit = host.querySelector<HTMLButtonElement>('[data-testid="pa-approval-submit"]')!;
-    const check = host.querySelector<HTMLInputElement>('[data-testid="pa-approval-confirm-checkbox"]')!;
+    const check = host.querySelector<HTMLInputElement>(
+      '[data-testid="pa-approval-confirm-checkbox"]',
+    )!;
     expect(submit.disabled).toBe(true);
     act(() => check.click());
     expect(submit.disabled).toBe(false);

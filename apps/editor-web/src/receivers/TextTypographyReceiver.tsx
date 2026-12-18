@@ -98,7 +98,8 @@ export function serializeProjectFontDeclarations(
 /** Restores project-scoped font declarations on project reopen. */
 export function deserializeProjectFontDeclarations(
   projectId: string,
-  persisted: Readonly<Record<string, { readonly assetId: string; readonly sha256: string }>> | undefined,
+  persisted:
+    Readonly<Record<string, { readonly assetId: string; readonly sha256: string }>> | undefined,
   availableAssetIds?: ReadonlySet<string>,
 ): readonly ProjectFontDeclaration[] {
   if (persisted === undefined) return [];
@@ -139,7 +140,9 @@ export function TextTypographyReceiver({
   const resolution = resolveTextFontStack(value, projectId, scopedFonts);
   const allFamilies = [
     ...BUILTIN_TEXT_FONT_FAMILIES,
-    ...scopedFonts.map((f) => f.family).filter((name) => !BUILTIN_TEXT_FONT_FAMILIES.includes(name)),
+    ...scopedFonts
+      .map((f) => f.family)
+      .filter((name) => !BUILTIN_TEXT_FONT_FAMILIES.includes(name)),
   ];
 
   const update = (patch: Partial<TextTypographyValue>, label: string) => {
@@ -166,7 +169,9 @@ export function TextTypographyReceiver({
               id={`${idPrefix}-family`}
               aria-label="Font family"
               value={value.fontFamily}
-              onChange={(event) => update({ fontFamily: event.currentTarget.value }, 'Change font family')}
+              onChange={(event) =>
+                update({ fontFamily: event.currentTarget.value }, 'Change font family')
+              }
             >
               {allFamilies.map((family) => (
                 <option key={family} value={family}>

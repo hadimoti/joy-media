@@ -42,7 +42,13 @@ function makePassingInput() {
       status: 'pass',
       forcedGcUsed: false,
       diagnosticOnly: false,
-      flags: ['--visible-focused', '--mixed-playback', '--park-reopens', '--require-worker', '--mcp-after'],
+      flags: [
+        '--visible-focused',
+        '--mixed-playback',
+        '--park-reopens',
+        '--require-worker',
+        '--mcp-after',
+      ],
     },
     sustainedPlayback: {
       candidateSha: CANDIDATE_SHA,
@@ -107,8 +113,12 @@ test('0A-06 reconciliation record: fails closed when GBrain/tracker readback is 
   const record = buildReconciliationRecord(input);
   assert.equal(record.reconciliationStatus, 'open');
   assert.equal(record.handoffReadback.verified, false);
-  assert.ok(record.blockers.includes('known-limitation-meta:unowned-watch:missing-limitation-owner'));
-  assert.ok(record.blockers.includes('known-limitation-meta:unowned-watch:missing-limitation-task-link'));
+  assert.ok(
+    record.blockers.includes('known-limitation-meta:unowned-watch:missing-limitation-owner'),
+  );
+  assert.ok(
+    record.blockers.includes('known-limitation-meta:unowned-watch:missing-limitation-task-link'),
+  );
   assert.ok(record.blockers.includes('handoff-readback:missing-gbrain-fact-id'));
   assert.ok(record.blockers.includes('handoff-readback:readback-not-verified'));
 });

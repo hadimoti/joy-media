@@ -42,14 +42,16 @@ export const COPY_REMOVAL_LEDGER: readonly RetiredExplainerEntry[] = Object.free
   Object.freeze({
     id: 'timeline-empty-strip-coaching',
     surface: 'TimelinePanel',
-    retiredPattern: /\bNo animated properties\b|\bDrop media here to begin editing your timeline\b/iu,
+    retiredPattern:
+      /\bNo animated properties\b|\bDrop media here to begin editing your timeline\b/iu,
     reason: 'Repeated empty-strip coaching retired in Owner UI Review 0af4b1cb.',
     preservedActionableClass: 'one-line-empty-state',
   }),
   Object.freeze({
     id: 'studio-authoring-coaching',
     surface: 'EnhanceHub',
-    retiredPattern: /\bOpen Motion Studio\b|\bOpen Effect Studio\b|\bCreate new motion\b|\bMy Motions\b/iu,
+    retiredPattern:
+      /\bOpen Motion Studio\b|\bOpen Effect Studio\b|\bCreate new motion\b|\bMy Motions\b/iu,
     reason: 'Retired Studio authoring links and onboarding copy removed in 2A-03.',
     preservedActionableClass: 'recovery',
   }),
@@ -63,7 +65,8 @@ export const COPY_REMOVAL_LEDGER: readonly RetiredExplainerEntry[] = Object.free
   Object.freeze({
     id: 'joycode-speaker-header-coaching',
     surface: 'AgentPanel',
-    retiredPattern: /\bAssistant is ready to help you edit\b|\bType a prompt below to get started\b/iu,
+    retiredPattern:
+      /\bAssistant is ready to help you edit\b|\bType a prompt below to get started\b/iu,
     reason: 'Permanent onboarding explainer retired from Joy Code transcript chrome.',
     preservedActionableClass: 'cost-scope',
   }),
@@ -114,10 +117,7 @@ export function auditSurfaceCopy(
     if (sample.actionableClass) {
       observedClasses.add(sample.actionableClass);
     }
-    if (
-      sample.accessibleName !== undefined &&
-      sample.accessibleName.trim().length === 0
-    ) {
+    if (sample.accessibleName !== undefined && sample.accessibleName.trim().length === 0) {
       missingAccessibleNames.push(sample.surface);
     }
     for (const entry of COPY_REMOVAL_LEDGER) {

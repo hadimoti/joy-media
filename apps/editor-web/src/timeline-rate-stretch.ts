@@ -134,11 +134,13 @@ export interface RateStretchGestureInput {
   readonly assets: TrimMediaAssets;
   readonly snap?: RateStretchSnapTargets | undefined;
   /** Optional linked partner clips whose neighbor constraints must be intersected simultaneously. */
-  readonly linkedPartnerBounds?: readonly {
-    readonly clip: VideoClip;
-    readonly leftNeighborEndUs: number;
-    readonly rightNeighborStartUs: number;
-  }[] | undefined;
+  readonly linkedPartnerBounds?:
+    | readonly {
+        readonly clip: VideoClip;
+        readonly leftNeighborEndUs: number;
+        readonly rightNeighborStartUs: number;
+      }[]
+    | undefined;
 }
 
 function applyStretchSnap(
@@ -287,8 +289,12 @@ export function evaluateRateStretchGesture(
   const edit = resolveSpeedCurveEdit(
     { ...metadata.placement, durationUs: grid.durationUs },
     {
-      ...(metadata.sourceFrameRate === undefined ? {} : { sourceFrameRate: metadata.sourceFrameRate }),
-      ...(metadata.audioSampleRate === undefined ? {} : { audioSampleRate: metadata.audioSampleRate }),
+      ...(metadata.sourceFrameRate === undefined
+        ? {}
+        : { sourceFrameRate: metadata.sourceFrameRate }),
+      ...(metadata.audioSampleRate === undefined
+        ? {}
+        : { audioSampleRate: metadata.audioSampleRate }),
     },
   );
   if (!edit.ok) {

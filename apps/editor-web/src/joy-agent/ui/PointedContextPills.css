@@ -19,7 +19,9 @@
   color: var(--joy-text-primary, #f2f2f2);
   font-size: 11px;
   line-height: 1.25;
-  transition: border-color 120ms ease, background-color 120ms ease;
+  transition:
+    border-color 120ms ease,
+    background-color 120ms ease;
 }
 
 .joy-pointed-pill.is-hovered,

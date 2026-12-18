@@ -98,7 +98,9 @@ export function filterAndSortMediaCatalog(
       case 'name':
         return a.displayName.localeCompare(b.displayName) || a.itemKey.localeCompare(b.itemKey);
       case 'duration':
-        return (b.durationUs ?? 0) - (a.durationUs ?? 0) || a.displayName.localeCompare(b.displayName);
+        return (
+          (b.durationUs ?? 0) - (a.durationUs ?? 0) || a.displayName.localeCompare(b.displayName)
+        );
       case 'size':
         return b.bytes - a.bytes || a.displayName.localeCompare(b.displayName);
       case 'kind':

@@ -34,7 +34,10 @@ function makeParityHead() {
     bytes: 8192,
     descriptor: { mimeType: 'video/mp4', durationUs: 8_000_000 },
   };
-  const clipA = makeVideoClip('clip-a', 0, 2_000_000, { assetId: assetA.id, sourceInUs: 1_000_000 });
+  const clipA = makeVideoClip('clip-a', 0, 2_000_000, {
+    assetId: assetA.id,
+    sourceInUs: 1_000_000,
+  });
   const clipB = makeVideoClip('clip-b', 2_000_000, 2_000_000, {
     assetId: assetB.id,
     sourceInUs: 2_000_000,
@@ -68,7 +71,12 @@ describe('5A-10: Saved edit parity across UI, direct commands, envelope/approved
     // while clipB at startUs=2_000_000 has sourceInUs=2_000_000 and end at 4_000_000 (4_000_000 more source available up to 8_000_000 -> max endUs = 8_000_000).
     const clipB = timeline.compositions.root!.tracks[0]!.clips[1] as VideoClip;
     const requestedEndUs = 7_000_000;
-    const clampedEnd = clampPairedMediaTrimBoundary(clipB, assets['asset-b'], 'end', requestedEndUs);
+    const clampedEnd = clampPairedMediaTrimBoundary(
+      clipB,
+      assets['asset-b'],
+      'end',
+      requestedEndUs,
+    );
     expect(clampedEnd).toBe(requestedEndUs);
 
     // 1. Direct command route
@@ -79,7 +87,12 @@ describe('5A-10: Saved edit parity across UI, direct commands, envelope/approved
         commands: [
           {
             type: 'timeline.trimClipEnd',
-            payload: { compositionId: 'root', trackId: 'track-0', clipId: clipB.id, newEndUs: clampedEnd },
+            payload: {
+              compositionId: 'root',
+              trackId: 'track-0',
+              clipId: clipB.id,
+              newEndUs: clampedEnd,
+            },
           },
         ],
       },
@@ -94,7 +107,12 @@ describe('5A-10: Saved edit parity across UI, direct commands, envelope/approved
       actor: { type: 'agent', id: 'joy-code' },
       command: {
         type: 'timeline.trimClipEnd',
-        payload: { compositionId: 'root', trackId: 'track-0', clipId: clipB.id, newEndUs: clampedEnd },
+        payload: {
+          compositionId: 'root',
+          trackId: 'track-0',
+          clipId: clipB.id,
+          newEndUs: clampedEnd,
+        },
       },
     };
     const viaEnvelope = applyCommandEnvelope(timeline, envelope, assets);
@@ -103,7 +121,9 @@ describe('5A-10: Saved edit parity across UI, direct commands, envelope/approved
 
     // 3. Out-of-range explicit request (endUs = 9_000_000 exceeds 8s source) refuses with zero mutation.
     const beforeJson = JSON.stringify(timeline);
-    expect(clampPairedMediaTrimBoundary(clipB, assets['asset-b'], 'end', 9_000_000)).toBe(8_000_000);
+    expect(clampPairedMediaTrimBoundary(clipB, assets['asset-b'], 'end', 9_000_000)).toBe(
+      8_000_000,
+    );
     expect(() =>
       applyCommandEnvelope(
         timeline,
@@ -112,7 +132,12 @@ describe('5A-10: Saved edit parity across UI, direct commands, envelope/approved
           requestId: 'req-trim-oob',
           command: {
             type: 'timeline.trimClipEnd',
-            payload: { compositionId: 'root', trackId: 'track-0', clipId: clipB.id, newEndUs: 9_000_000 },
+            payload: {
+              compositionId: 'root',
+              trackId: 'track-0',
+              clipId: clipB.id,
+              newEndUs: 9_000_000,
+            },
           },
         },
         assets,
@@ -154,9 +179,14 @@ describe('5A-10: Saved edit parity across UI, direct commands, envelope/approved
     const reopenedClipB = reopened.compositions.root!.tracks[0]!.clips[1] as VideoClip;
     expect(sourceTimeAtVideoClipTime(reopenedClipB, reopenedClipB.startUs)).toBe(2_000_000);
     expect(
-      sourceTimeAtVideoClipTime(reopenedClipB, reopenedClipB.startUs + reopenedClipB.durationUs - 1),
+      sourceTimeAtVideoClipTime(
+        reopenedClipB,
+        reopenedClipB.startUs + reopenedClipB.durationUs - 1,
+      ),
     ).toBe(6_999_999);
-    expect(findSavedMediaOverrun({ timeline, assets }, { timeline: reopened, assets })).toBeUndefined();
+    expect(
+      findSavedMediaOverrun({ timeline, assets }, { timeline: reopened, assets }),
+    ).toBeUndefined();
     expect(target.clipId).toBe('clip-a');
   });
 
@@ -274,9 +304,9 @@ describe('5A-10: Saved edit parity across UI, direct commands, envelope/approved
     expect(appliedCurve.project).toStrictEqual(preview.prepared.timeline);
     const roundTrip = roundTripSpeedCurveBundle(appliedCurve.project, preview.prepared.visual);
     expect(roundTrip.ok).toBe(true);
-    expect(applyRecordedTransaction(appliedCurve.project, appliedCurve.record, 'undo')).toStrictEqual(
-      timeline,
-    );
+    expect(
+      applyRecordedTransaction(appliedCurve.project, appliedCurve.record, 'undo'),
+    ).toStrictEqual(timeline);
 
     // 3. Replacement route repoints and recompiles curve coherently with exact Undo/Redo
     const replaceTx = applyTransaction(

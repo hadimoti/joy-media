@@ -45,7 +45,11 @@ describe('Unified Settings Host & Minimal Modal Layout (7C-01 & 7C-03)', () => {
 
     // Draft store strictly strips secret keys so private material stays in OS vault authority.
     const store = new UnifiedSettingsDraftStore({
-      aiModels: { reasoningEffort: 'medium', apiKey: 'sk-must-strip', refreshToken: 'rt-must-strip' },
+      aiModels: {
+        reasoningEffort: 'medium',
+        apiKey: 'sk-must-strip',
+        refreshToken: 'rt-must-strip',
+      },
     });
     expect(store.snapshot().saved.aiModels).toEqual({ reasoningEffort: 'medium' });
 

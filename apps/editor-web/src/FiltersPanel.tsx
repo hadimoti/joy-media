@@ -59,14 +59,26 @@ function filterCategoryIcon(categoryId: FilterCategoryId) {
   switch (categoryId) {
     case 'black-white':
       return (
-        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true">
+        <svg
+          viewBox="0 0 16 16"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.4"
+          aria-hidden="true"
+        >
           <circle cx="8" cy="8" r="5.5" />
           <path d="M8 2.5A5.5 5.5 0 0 1 8 13.5Z" fill="currentColor" stroke="none" />
         </svg>
       );
     case 'blur-focus':
       return (
-        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true">
+        <svg
+          viewBox="0 0 16 16"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.4"
+          aria-hidden="true"
+        >
           <circle cx="8" cy="8" r="5.5" strokeDasharray="2 1.8" />
           <circle cx="8" cy="8" r="2.2" />
         </svg>
@@ -86,14 +98,27 @@ function filterCategoryIcon(categoryId: FilterCategoryId) {
       );
     case 'light-glow':
       return (
-        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" aria-hidden="true">
+        <svg
+          viewBox="0 0 16 16"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.4"
+          strokeLinecap="round"
+          aria-hidden="true"
+        >
           <circle cx="8" cy="8" r="2.7" />
           <path d="M8 1.8v1.6M8 12.6v1.6M1.8 8h1.6M12.6 8h1.6M3.6 3.6l1.1 1.1M11.3 11.3l1.1 1.1M12.4 3.6l-1.1 1.1M4.7 11.3l-1.1 1.1" />
         </svg>
       );
     case 'tone-colour':
       return (
-        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true">
+        <svg
+          viewBox="0 0 16 16"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.4"
+          aria-hidden="true"
+        >
           <circle cx="8" cy="5.5" r="3" />
           <circle cx="5.5" cy="10" r="3" />
           <circle cx="10.5" cy="10" r="3" />

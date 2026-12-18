@@ -123,12 +123,14 @@ describe('1B-05: Matte Media card and list layouts (preserving 5:4 audio preview
     expect(alphaCard.querySelector('.has-alpha-checkerboard')).not.toBeNull();
 
     const audioCard = host.querySelector<HTMLElement>('[data-item-key="k-audio"]')!;
-    expect(audioCard.querySelector<HTMLElement>('[data-preview-aspect]')?.dataset.previewAspect).toBe(
-      '5:4',
-    );
+    expect(
+      audioCard.querySelector<HTMLElement>('[data-preview-aspect]')?.dataset.previewAspect,
+    ).toBe('5:4');
 
     const offlineCard = host.querySelector<HTMLElement>('[data-item-key="k-offline"]')!;
-    expect(offlineCard.querySelector('[data-media-offline-badge="true"]')?.textContent).toBe('Offline');
+    expect(offlineCard.querySelector('[data-media-offline-badge="true"]')?.textContent).toBe(
+      'Offline',
+    );
     expect(offlineCard.querySelector<HTMLButtonElement>('.media-matte-add-btn')?.disabled).toBe(
       true,
     );

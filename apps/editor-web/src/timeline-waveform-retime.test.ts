@@ -42,7 +42,11 @@ describe('5B-04: Map each waveform pixel interval through actual retime semantic
     const intervals = splitWaveformSourceIntervals(remap, 750_000, 0, 750_000);
     expect(intervals).toHaveLength(3);
     expect(intervals[0]).toMatchObject({ kind: 'active', sourceStartUs: 0 });
-    expect(intervals[1]).toMatchObject({ kind: 'freeze-silence', sourceStartUs: 250_000, sourceEndUs: 250_000 });
+    expect(intervals[1]).toMatchObject({
+      kind: 'freeze-silence',
+      sourceStartUs: 250_000,
+      sourceEndUs: 250_000,
+    });
     expect(intervals[2]).toMatchObject({ kind: 'active' });
     // Skipped source region [250_001, 749_999] is NEVER included in any active interval.
     for (const seg of intervals) {
@@ -94,8 +98,9 @@ describe('5B-04: Map each waveform pixel interval through actual retime semantic
 
   it('follows the qualified audio engine contract for pitch-preserving, reverse, and freeze material', async () => {
     const signal = new AbortController().signal;
-    const sine = Float32Array.from({ length: 16_000 }, (_, i) =>
-      Math.sin((2 * Math.PI * 220 * i) / sampleRate) * 0.5,
+    const sine = Float32Array.from(
+      { length: 16_000 },
+      (_, i) => Math.sin((2 * Math.PI * 220 * i) / sampleRate) * 0.5,
     );
     const placement = createSpeedCurvePlacement(
       {
@@ -137,7 +142,9 @@ describe('5B-04: Map each waveform pixel interval through actual retime semantic
       },
     };
 
-    expect(evaluateWaveformRetimeSupport(qualifiedClip, undefined, 'qualified-audio-engine')).toMatchObject({
+    expect(
+      evaluateWaveformRetimeSupport(qualifiedClip, undefined, 'qualified-audio-engine'),
+    ).toMatchObject({
       supported: true,
       mode: 'preserve-pitch',
       policyBounds: { minRate: 0.25, maxRate: 4 },

@@ -16,11 +16,7 @@
 
 export type ReceiptUndoPersistenceState = 'durable' | 'pending';
 
-export type ReceiptUndoCardStatus =
-  | 'committed'
-  | 'pending'
-  | 'reverted'
-  | 'unavailable';
+export type ReceiptUndoCardStatus = 'committed' | 'pending' | 'reverted' | 'unavailable';
 
 export interface ReceiptUndoBinding {
   /** Distinct policy/guard step identifier — NEVER conflated with committed history ID. */
@@ -68,8 +64,7 @@ export type ReceiptUndoRefusalCode =
   | 'READBACK_MISMATCH';
 
 export type ReceiptUndoEligibility =
-  | { readonly eligible: true }
-  | { readonly eligible: false; readonly code: ReceiptUndoRefusalCode };
+  { readonly eligible: true } | { readonly eligible: false; readonly code: ReceiptUndoRefusalCode };
 
 export type ConditionalReceiptUndoOutcome =
   | {
@@ -132,10 +127,7 @@ export function evaluateReceiptUndoEligibility(
   ) {
     return { eligible: false, code: 'HISTORY_AUTHORITY_UNAVAILABLE' };
   }
-  if (
-    head.projectId !== binding.projectId ||
-    head.writerOwnerId !== binding.writerOwnerId
-  ) {
+  if (head.projectId !== binding.projectId || head.writerOwnerId !== binding.writerOwnerId) {
     return { eligible: false, code: 'OWNER_MISMATCH' };
   }
   if (

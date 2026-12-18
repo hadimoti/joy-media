@@ -118,7 +118,9 @@ it('keeps native close pointerdown independent from Dockview tab activation', as
   const dockAuxClick = vi.fn();
   wrapper.addEventListener('auxclick', dockAuxClick);
   await act(async () => {
-    activate.dispatchEvent(new MouseEvent('auxclick', { bubbles: true, cancelable: true, button: 1 }));
+    activate.dispatchEvent(
+      new MouseEvent('auxclick', { bubbles: true, cancelable: true, button: 1 }),
+    );
   });
   expect(dockAuxClick).not.toHaveBeenCalled();
   expect(close).toHaveBeenCalledOnce();

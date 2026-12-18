@@ -307,7 +307,10 @@ describe('JOY Media PointedContextRef helpers & non-vision image stripping', () 
       h: 0.25,
     });
 
-    const monitorRef = sampleRefs[0] as Extract<PointedContextRef, { readonly kind: 'monitor-box' }>;
+    const monitorRef = sampleRefs[0] as Extract<
+      PointedContextRef,
+      { readonly kind: 'monitor-box' }
+    >;
     expect(monitorBoxRefToBoxAt(monitorRef)).toEqual({
       timeMs: 4120,
       box: { x: 480, y: 540, w: 960, h: 270 },

@@ -256,10 +256,7 @@ export type {
   ReceiptUndoPersistenceState,
   ReceiptUndoRefusalCode,
 } from './receipt-undo.js';
-export {
-  JoyReceiptUndoCoordinator,
-  evaluateReceiptUndoEligibility,
-} from './receipt-undo.js';
+export { JoyReceiptUndoCoordinator, evaluateReceiptUndoEligibility } from './receipt-undo.js';
 export type {
   HostRollbackPreservedState,
   HostSwitchAcceptanceEvidence,

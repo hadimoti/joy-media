@@ -160,12 +160,7 @@ export function matchesLibraryQuery(descriptor: EffectDescriptor, query: string)
 /* ─── Unified 6-Category Merged Effects + Filters Catalog (2B-04) ─── */
 
 export type UnifiedEffectCategoryId =
-  | 'blur-focus'
-  | 'glow-light'
-  | 'color-tone'
-  | 'distort'
-  | 'stylized'
-  | 'edge-mask';
+  'blur-focus' | 'glow-light' | 'color-tone' | 'distort' | 'stylized' | 'edge-mask';
 
 export interface UnifiedEffectCategory {
   readonly id: UnifiedEffectCategoryId;
@@ -250,19 +245,21 @@ const UNIFIED_EFFECT_IDS: readonly string[] = Object.freeze(
 );
 
 /** Legacy filter/effect category slugs mapped to their unified 6-category home. */
-const LEGACY_CATEGORY_TO_UNIFIED: Readonly<Record<string, UnifiedEffectCategoryId>> = Object.freeze({
-  'black-white': 'color-tone',
-  'blur-focus': 'blur-focus',
-  'grain-texture': 'stylized',
-  'light-glow': 'glow-light',
-  'tone-colour': 'color-tone',
-  'colour-light': 'color-tone',
-  'depth-shadow': 'glow-light',
-  'distort-move': 'distort',
-  'drawn-printed': 'stylized',
-  'edge-detail': 'edge-mask',
-  'retro-screen': 'stylized',
-});
+const LEGACY_CATEGORY_TO_UNIFIED: Readonly<Record<string, UnifiedEffectCategoryId>> = Object.freeze(
+  {
+    'black-white': 'color-tone',
+    'blur-focus': 'blur-focus',
+    'grain-texture': 'stylized',
+    'light-glow': 'glow-light',
+    'tone-colour': 'color-tone',
+    'colour-light': 'color-tone',
+    'depth-shadow': 'glow-light',
+    'distort-move': 'distort',
+    'drawn-printed': 'stylized',
+    'edge-detail': 'edge-mask',
+    'retro-screen': 'stylized',
+  },
+);
 
 /** Returns all 37 merged effect/filter IDs in deterministic unified order. */
 export function unifiedEffectIds(): readonly string[] {
@@ -350,8 +347,10 @@ export function searchUnifiedEffectsCatalog(input: {
 }): UnifiedEffectSearchResult {
   const byId = new Map(input.descriptors.map((descriptor) => [descriptor.id, descriptor]));
   const needle = input.query.trim();
-  const candidates: { readonly descriptor: EffectDescriptor; readonly category: UnifiedEffectCategory }[] =
-    [];
+  const candidates: {
+    readonly descriptor: EffectDescriptor;
+    readonly category: UnifiedEffectCategory;
+  }[] = [];
 
   for (const cat of UNIFIED_EFFECT_CATEGORIES) {
     if (

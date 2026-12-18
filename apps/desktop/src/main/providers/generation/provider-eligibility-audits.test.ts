@@ -14,7 +14,9 @@ describe('PA-FR-01 & PA-FK-01: Runway and Kling eligibility audit artifact verif
     expect(content).toContain('https://runway.com/mcp');
     expect(content).toContain('https://mcp.runwayml.com/mcp');
     expect(content).toContain('https://runway.com/terms-of-use');
-    expect(content).toMatch(/neither protocol reachability nor authenticated desktop compatibility/iu);
+    expect(content).toMatch(
+      /neither protocol reachability nor authenticated desktop compatibility/iu,
+    );
     expect(content).toMatch(/session cookies/iu);
     expect(content).toMatch(/CLI credential files/iu);
     expect(content).toMatch(/shared\/embedded client secrets/iu);
@@ -37,7 +39,9 @@ describe('PA-FR-01 & PA-FK-01: Runway and Kling eligibility audit artifact verif
     expect(content).toContain('https://kling.ai/mcp');
     expect(content).toContain('https://kling.ai/docs/user-policy/');
     expect(content).toContain('https://kling.ai/docs/payment-policy');
-    expect(content).toMatch(/neither protocol reachability nor authenticated desktop compatibility/iu);
+    expect(content).toMatch(
+      /neither protocol reachability nor authenticated desktop compatibility/iu,
+    );
     expect(content).toMatch(/paid credits/iu);
     expect(content).toMatch(/session cookies/iu);
     expect(content).toMatch(/CLI credential files/iu);

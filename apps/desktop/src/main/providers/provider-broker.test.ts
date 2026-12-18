@@ -2829,9 +2829,24 @@ describe('provider broker: 6B.1-03 adapter ceilings (C01) and honest usage forwa
   it('clamps outbound output token limits by adapter ceiling across chat-completions, anthropic-messages, and local-loopback', async () => {
     const grok = bound('c01-grok', 'grok', 'https://api.x.ai/v1', 'grok-3');
     const openai = bound('c01-openai', 'openai', 'https://api.openai.com/v1', 'gpt-4o-mini');
-    const claude = bound('c01-claude', 'claude', 'https://api.anthropic.com/v1', 'claude-sonnet-5-5');
-    const localIp = bound('c01-local-ip', 'openai-compatible', 'http://127.0.0.1:1234/v1', 'local-qwen');
-    const localHost = bound('c01-local-host', 'openai-compatible', 'http://localhost:11434/v1', 'llama3');
+    const claude = bound(
+      'c01-claude',
+      'claude',
+      'https://api.anthropic.com/v1',
+      'claude-sonnet-5-5',
+    );
+    const localIp = bound(
+      'c01-local-ip',
+      'openai-compatible',
+      'http://127.0.0.1:1234/v1',
+      'local-qwen',
+    );
+    const localHost = bound(
+      'c01-local-host',
+      'openai-compatible',
+      'http://localhost:11434/v1',
+      'llama3',
+    );
     const { broker, sent } = harness({
       profiles: [grok, openai, claude, localIp, localHost],
       keys: {
@@ -2841,8 +2856,14 @@ describe('provider broker: 6B.1-03 adapter ceilings (C01) and honest usage forwa
       },
       reply: (url) =>
         url.endsWith('/messages')
-          ? jsonReply({ id: 'm1', stop_reason: 'end_turn', content: [{ type: 'text', text: 'ok' }] })
-          : jsonReply({ choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: 'ok' } }] }),
+          ? jsonReply({
+              id: 'm1',
+              stop_reason: 'end_turn',
+              content: [{ type: 'text', text: 'ok' }],
+            })
+          : jsonReply({
+              choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: 'ok' } }],
+            }),
     });
 
     // Omitted max_tokens falls back to adapter ceiling (never unbounded or stale 2048).
@@ -2862,7 +2883,9 @@ describe('provider broker: 6B.1-03 adapter ceilings (C01) and honest usage forwa
     // Smaller requested values are preserved verbatim.
     await broker.complete({ profileId: localIp.id, body: { ...CHAT_BODY, max_tokens: 512 } });
 
-    const bodies = sent.map((entry) => JSON.parse(String(entry.init.body)) as Record<string, unknown>);
+    const bodies = sent.map(
+      (entry) => JSON.parse(String(entry.init.body)) as Record<string, unknown>,
+    );
     expect(bodies[0]?.max_tokens).toBe(
       Math.min(
         DEFAULT_JOY_AGENT_POLICY.maxOutputTokensPerResponse,
@@ -2878,9 +2901,7 @@ describe('provider broker: 6B.1-03 adapter ceilings (C01) and honest usage forwa
     expect(bodies[3]?.max_tokens).toBe(JOY_AGENT_ADAPTER_OUTPUT_TOKEN_CEILINGS['local-loopback']);
     expect(bodies[4]?.max_tokens).toBe(JOY_AGENT_ADAPTER_OUTPUT_TOKEN_CEILINGS['local-loopback']);
 
-    expect(bodies[5]?.max_tokens).toBe(
-      JOY_AGENT_ADAPTER_OUTPUT_TOKEN_CEILINGS['chat-completions'],
-    );
+    expect(bodies[5]?.max_tokens).toBe(JOY_AGENT_ADAPTER_OUTPUT_TOKEN_CEILINGS['chat-completions']);
     expect(bodies[6]?.max_completion_tokens).toBe(
       JOY_AGENT_ADAPTER_OUTPUT_TOKEN_CEILINGS['chat-completions'],
     );
@@ -2893,7 +2914,12 @@ describe('provider broker: 6B.1-03 adapter ceilings (C01) and honest usage forwa
 
   it('forwards measured usage on buffered replies while stripping extra metadata and never fabricating zeros', async () => {
     const grok = bound('c02-grok', 'grok', 'https://api.x.ai/v1', 'grok-3');
-    const claude = bound('c02-claude', 'claude', 'https://api.anthropic.com/v1', 'claude-sonnet-5-5');
+    const claude = bound(
+      'c02-claude',
+      'claude',
+      'https://api.anthropic.com/v1',
+      'claude-sonnet-5-5',
+    );
     const replies = [
       // Measured OpenAI-shape usage with extra metadata that must be stripped.
       jsonReply({
@@ -2998,7 +3024,12 @@ describe('provider broker: 6B.1-03 adapter ceilings (C01) and honest usage forwa
     const res1 = await broker.complete({
       profileId: local.id,
       body: CHAT_BODY,
-      stream: { identity: streamIdentity, accept: vi.fn(), part: vi.fn(), usage: measuredStreamUsage },
+      stream: {
+        identity: streamIdentity,
+        accept: vi.fn(),
+        part: vi.fn(),
+        usage: measuredStreamUsage,
+      },
     });
     expect(res1.ok).toBe(true);
     if (!res1.ok) return;
@@ -3022,7 +3053,12 @@ describe('provider broker: 6B.1-03 adapter ceilings (C01) and honest usage forwa
     const res2 = await broker.complete({
       profileId: local.id,
       body: CHAT_BODY,
-      stream: { identity: streamIdentity, accept: vi.fn(), part: vi.fn(), usage: unknownStreamUsage },
+      stream: {
+        identity: streamIdentity,
+        accept: vi.fn(),
+        part: vi.fn(),
+        usage: unknownStreamUsage,
+      },
     });
     expect(res2.ok).toBe(true);
     if (!res2.ok) return;

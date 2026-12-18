@@ -302,7 +302,11 @@ export function assertAgentPolicyPermission(
   permissionClass: JoyAgentPermissionClass,
   options?: { readonly approved?: boolean | undefined },
 ): JoyAgentPermissionDecision {
-  return assertJoyAgentPermission(toJoyAgentPermissionPolicy(preferences), permissionClass, options);
+  return assertJoyAgentPermission(
+    toJoyAgentPermissionPolicy(preferences),
+    permissionClass,
+    options,
+  );
 }
 
 export function assertModelApplyPolicy(preferences: AgentPolicyPreferences): void {

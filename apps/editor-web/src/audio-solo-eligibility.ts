@@ -203,14 +203,14 @@ export function evaluateUnifiedAudioEligibility(
             : 'embedded';
     const effectiveAssetId = config?.sourceAssetId ?? clip.assetId;
     const asset = assets[effectiveAssetId];
-    const assetValid =
-      asset !== undefined && (asset.kind === 'video' || asset.kind === 'audio');
+    const assetValid = asset !== undefined && (asset.kind === 'video' || asset.kind === 'audio');
     const { isTrackMuted: _m, isTrackHidden: _h, ...unmutedClip } = clip;
     const routePlayable = isRemap
       ? isAuthoredVideoCurveAudioCandidate(unmutedClip, assets[clip.assetId], {
           ...config,
           mute: false,
-        }) && (canPlayAuthoredRemap === undefined || canPlayAuthoredRemap(clip))
+        }) &&
+        (canPlayAuthoredRemap === undefined || canPlayAuthoredRemap(clip))
       : (clip.playbackRate ?? 1) !== 0;
 
     return {

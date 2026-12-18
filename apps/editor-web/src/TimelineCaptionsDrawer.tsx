@@ -35,7 +35,8 @@ export interface TimelineCaptionsDrawerProps {
   readonly asrModel: string;
   readonly onAsrModelChange: (model: string) => void;
   readonly asrBusy?: boolean | undefined;
-  readonly onTranscribeLocal?: ((options: { readonly language: string; readonly model: string }) => void) | undefined;
+  readonly onTranscribeLocal?:
+    ((options: { readonly language: string; readonly model: string }) => void) | undefined;
   readonly onSelectSegment: (segmentId: string, seekTimeUs: number) => void;
   readonly onAddCue: (atUs: number) => void;
   readonly onUpdateCue: (
@@ -43,7 +44,15 @@ export interface TimelineCaptionsDrawerProps {
     patch: { readonly startUs?: number; readonly endUs?: number; readonly text?: string },
   ) => void;
   readonly onDeleteCue: (segmentId: string) => void;
-  readonly onImportSubtitles?: ((cues: readonly { readonly startUs: number; readonly endUs: number; readonly text: string }[]) => void) | undefined;
+  readonly onImportSubtitles?:
+    | ((
+        cues: readonly {
+          readonly startUs: number;
+          readonly endUs: number;
+          readonly text: string;
+        }[],
+      ) => void)
+    | undefined;
   readonly onExportSubtitles?: ((format: 'srt' | 'vtt', content: string) => void) | undefined;
   /** Routes caption styling directly to the qualified Inspector receiver (zero duplicate style panel). */
   readonly onOpenInspectorStyling?: (() => void) | undefined;
@@ -138,7 +147,9 @@ export function TimelineCaptionsDrawer({
     if (normalizedDoc === undefined) return [];
     const trimmed = searchQuery.trim();
     if (trimmed === '') return normalizedDoc.segments;
-    const matchedIds = new Set(searchCaptionSegments(normalizedDoc, trimmed).map((m) => m.segment.id));
+    const matchedIds = new Set(
+      searchCaptionSegments(normalizedDoc, trimmed).map((m) => m.segment.id),
+    );
     return normalizedDoc.segments.filter((segment) => matchedIds.has(segment.id));
   }, [normalizedDoc, searchQuery]);
 
@@ -344,7 +355,9 @@ export function TimelineCaptionsDrawer({
           visibleSegments.map((segment) => {
             const startUs = segment.startUs;
             const endUs = segment.endUs;
-            const text = normalizedDoc ? segmentDisplayText(normalizedDoc, segment) : (segment.textOverride ?? '');
+            const text = normalizedDoc
+              ? segmentDisplayText(normalizedDoc, segment)
+              : (segment.textOverride ?? '');
             const isSelected = activeSegmentId === segment.id;
             return (
               <div

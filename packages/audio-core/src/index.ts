@@ -112,10 +112,7 @@ export type {
   RetimePcmPipelineRequest,
   RetimedEncoderPcmPayload,
 } from './retime-pcm-pipeline.js';
-export {
-  assertSingleRetimeStage,
-  produceRetimedPcmForEncoder,
-} from './retime-pcm-pipeline.js';
+export { assertSingleRetimeStage, produceRetimedPcmForEncoder } from './retime-pcm-pipeline.js';
 export type {
   QualifiedRetimeAudioMode,
   QualifiedRetimePcmRequest,

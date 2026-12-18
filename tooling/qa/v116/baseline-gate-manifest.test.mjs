@@ -1,9 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {
-  buildBaselineGateManifest,
-  REQUIRED_BASELINE_GATES,
-} from './baseline-gate-manifest.mjs';
+import { buildBaselineGateManifest, REQUIRED_BASELINE_GATES } from './baseline-gate-manifest.mjs';
 
 const CANDIDATE_SHA = 'bfbdb687412135ba6eeadc27e7cd896041985c9a';
 const BUILD_IDENTITY = 'b'.repeat(64);
@@ -91,8 +88,12 @@ test('0A-06: keeps gate open for remaining failures and enforces explicit owner 
   assert.equal(manifest.openFailures[0].validOwnership, true);
   assert.equal(manifest.openFailures[1].validOwnership, false);
   assert.ok(manifest.blockers.includes('open-failure:listener-peak-4k'));
-  assert.ok(manifest.blockers.includes('open-failure-meta:unowned-regression:missing-failure-owner'));
-  assert.ok(manifest.blockers.includes('open-failure-meta:unowned-regression:missing-failure-task-link'));
+  assert.ok(
+    manifest.blockers.includes('open-failure-meta:unowned-regression:missing-failure-owner'),
+  );
+  assert.ok(
+    manifest.blockers.includes('open-failure-meta:unowned-regression:missing-failure-task-link'),
+  );
   assert.ok(manifest.blockers.includes('open-unknown:codec-fallback-matrix'));
 });
 
@@ -108,7 +109,11 @@ test('0A-06: binds lifecycleCycles (0A-03) and sustainedPlayback (0A-04) verdict
       status: 'pass',
       forcedGcUsed: false,
       diagnosticOnly: false,
-      counters: { rawPeakListenerGrowth: 4, peakRssGrowthMiB: 28, retainedDetachedRootsAfterSettle: 0 },
+      counters: {
+        rawPeakListenerGrowth: 4,
+        peakRssGrowthMiB: 28,
+        retainedDetachedRootsAfterSettle: 0,
+      },
     },
     sustainedPlayback: {
       candidateSha: CANDIDATE_SHA,
@@ -158,7 +163,13 @@ test('0A-06: fails closed on --diagnostic-* flags in lifecycleCycles and on empt
       status: 'pass',
       forcedGcUsed: false,
       diagnosticOnly: false,
-      flags: ['--visible-focused', '--mixed-playback', '--park-reopens', '--require-worker', '--mcp-after'],
+      flags: [
+        '--visible-focused',
+        '--mixed-playback',
+        '--park-reopens',
+        '--require-worker',
+        '--mcp-after',
+      ],
     },
     mcpQualification: {
       candidateSha: CANDIDATE_SHA,

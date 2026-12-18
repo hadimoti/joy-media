@@ -75,7 +75,9 @@ export function injectFirst(html: string, tag: string): string {
   const prefix = firstScript < 0 ? html : html.slice(0, firstScript);
   const head = /<head\b[^>]*>/i.exec(prefix);
   if (head) {
-    return html.slice(0, head.index + head[0].length) + tag + html.slice(head.index + head[0].length);
+    return (
+      html.slice(0, head.index + head[0].length) + tag + html.slice(head.index + head[0].length)
+    );
   }
   const doctype = /^\s*<!doctype[^>]*>/i.exec(html);
   return doctype ? doctype[0] + tag + html.slice(doctype[0].length) : tag + html;

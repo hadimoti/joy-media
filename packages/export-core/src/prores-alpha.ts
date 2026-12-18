@@ -113,8 +113,7 @@ export function validateProRes4444Plan(plan: ProRes4444Plan): void {
       Math.ceil((rate.den * 1_000_000) / rate.num) ||
     (audioFrames !== undefined &&
       (!Number.isSafeInteger(audioFrames) || audioFrames < 0 || audioFrames > 600 * 48_000)) ||
-    (hasPositiveAudio &&
-      Math.abs(audioFrames - Math.round((durationUs * 48_000) / 1_000_000)) > 1)
+    (hasPositiveAudio && Math.abs(audioFrames - Math.round((durationUs * 48_000) / 1_000_000)) > 1)
   ) {
     throw new Error('Invalid ProRes 4444 render plan.');
   }
@@ -177,7 +176,16 @@ export function buildProRes4444EncodeArgs(
     ? `${prores.pix},${FRAMES_709}`
     : 'scale=in_range=full:out_range=tv:out_color_matrix=bt709,setparams=range=limited:color_primaries=bt709:color_trc=iec61966-2-1:colorspace=bt709';
   const colorArgs = isVideoToolbox
-    ? ['-color_range', 'tv', '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709']
+    ? [
+        '-color_range',
+        'tv',
+        '-colorspace',
+        'bt709',
+        '-color_primaries',
+        'bt709',
+        '-color_trc',
+        'bt709',
+      ]
     : [
         '-color_range',
         'tv',
@@ -422,7 +430,10 @@ export async function encodeProRes4444AlphaFromPngStream(
       /* preserve encoder error */
     }
     if (outputBytes >= PRORES_FILE_LIMIT_BYTES) throw new Error(sizeLimitError, { cause: error });
-    if (error instanceof Error && /no space left on device|disk full|enospc/iu.test(error.message)) {
+    if (
+      error instanceof Error &&
+      /no space left on device|disk full|enospc/iu.test(error.message)
+    ) {
       throw new Error('The ProRes staging volume ran out of disk space.', { cause: error });
     }
     throw error;

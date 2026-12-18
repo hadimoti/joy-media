@@ -119,7 +119,12 @@ describe('CI-1..CI-4: LivePauseSessionBridge (WeakMap per-store authoritative pa
         mediaAssetId: 'asset-broll-4k',
       }),
       getLatestAgentTargetIds: () => ['clip-agent-target'],
-      getLatestAgentTargetOccurrencePath: () => ['comp-nested-01', 'timeline', 'track-v1', 'clip-agent-target'],
+      getLatestAgentTargetOccurrencePath: () => [
+        'comp-nested-01',
+        'timeline',
+        'track-v1',
+        'clip-agent-target',
+      ],
       getLatestKnownReceiptIds: () => ['exec-receipt-9'],
       getLatestTargetStatuses: () => [
         { targetId: 'clip-user-selected', exists: true, locked: false },

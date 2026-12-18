@@ -34,7 +34,12 @@ describe('shared toolbar, pill strip, and single-scroller shell (7A-08)', () => 
             <>
               <PanelToolbar
                 leadingActions={
-                  <button type="button" className="icon-button" aria-label="Upload" title="Upload" />
+                  <button
+                    type="button"
+                    className="icon-button"
+                    aria-label="Upload"
+                    title="Upload"
+                  />
                 }
                 actions={
                   <button
@@ -118,8 +123,12 @@ describe('shared toolbar, pill strip, and single-scroller shell (7A-08)', () => 
     );
     expect(css).toMatch(/\.panel-toolbar\s*\{[^}]*flex:\s*0\s+0\s+34px/s);
     expect(css).toMatch(/\.panel-pill-strip\s*\{[^}]*flex:\s*0\s+0\s+28px/s);
-    expect(css).toMatch(/\.joy-single-scroll-host\s*\{[^}]*overflow:\s*hidden;[^}]*scrollbar-gutter:\s*auto/s);
-    expect(css).toMatch(/\.joy-single-scroll-viewport\s*\{[^}]*overflow-y:\s*auto;[^}]*scrollbar-gutter:\s*stable/s);
+    expect(css).toMatch(
+      /\.joy-single-scroll-host\s*\{[^}]*overflow:\s*hidden;[^}]*scrollbar-gutter:\s*auto/s,
+    );
+    expect(css).toMatch(
+      /\.joy-single-scroll-viewport\s*\{[^}]*overflow-y:\s*auto;[^}]*scrollbar-gutter:\s*stable/s,
+    );
     expect(css).not.toContain('max-height: min(48vh, 28rem)');
   });
 });

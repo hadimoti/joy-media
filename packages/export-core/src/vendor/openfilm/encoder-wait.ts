@@ -57,10 +57,7 @@ export class FootageDecodeError extends Error {
  * continues writing frames is waited for however long its work takes, while one that stops
  * advancing rejects with `code: 'ENCODER_STALLED'`.
  */
-export function encoderWait<T>(
-  pending: Promise<T> | T,
-  opts: EncoderWaitOptions = {},
-): Promise<T> {
+export function encoderWait<T>(pending: Promise<T> | T, opts: EncoderWaitOptions = {}): Promise<T> {
   const { signal, alive } = opts;
   const timeoutMs = opts.stallMs ?? opts.timeoutMs ?? 60_000;
   return new Promise<T>((resolve, reject) => {

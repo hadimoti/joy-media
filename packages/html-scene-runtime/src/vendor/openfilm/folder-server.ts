@@ -133,7 +133,15 @@ export type FolderServerHandler = (
  */
 export function folderServer(
   root: string,
-  { headers: extraHeaders = {}, parallelMedia = false, own, prepare, swap, page, missed }: FolderServing = {},
+  {
+    headers: extraHeaders = {},
+    parallelMedia = false,
+    own,
+    prepare,
+    swap,
+    page,
+    missed,
+  }: FolderServing = {},
 ): FolderServerHandler {
   const resolvedRoot = resolve(root);
   const prefix = resolvedRoot.endsWith(sep) ? resolvedRoot : resolvedRoot + sep;

@@ -263,7 +263,8 @@ export async function readDesktopAnthropicStream(
   };
   const addPrivateBytes = (value: string): void => {
     privateBytes += encoder.encode(value).length;
-    if (privateBytes > MAX_PRIVATE_BLOCK_BYTES) throw new Error('Anthropic private stream limit exceeded');
+    if (privateBytes > MAX_PRIVATE_BLOCK_BYTES)
+      throw new Error('Anthropic private stream limit exceeded');
   };
   const emitPublicText = (text: string): void => {
     if (text.length === 0) return;
@@ -304,7 +305,11 @@ export async function readDesktopAnthropicStream(
       }
       case 'content_block_start': {
         const index = parsed.index;
-        if (!Number.isSafeInteger(index) || (index as number) < 0 || !isRecord(parsed.content_block)) {
+        if (
+          !Number.isSafeInteger(index) ||
+          (index as number) < 0 ||
+          !isRecord(parsed.content_block)
+        ) {
           throw new Error('Invalid Anthropic content_block_start');
         }
         const blockIndex = index as number;
@@ -532,7 +537,9 @@ export async function readDesktopAnthropicStream(
       function: { name: toolId, arguments: JSON.stringify(args) },
     }));
     const totalTokens =
-      inputTokens !== undefined && outputTokens !== undefined && inputTokens + outputTokens <= 1_000_000_000
+      inputTokens !== undefined &&
+      outputTokens !== undefined &&
+      inputTokens + outputTokens <= 1_000_000_000
         ? inputTokens + outputTokens
         : undefined;
     if (inputTokens !== undefined && outputTokens !== undefined && totalTokens !== undefined) {
@@ -568,7 +575,8 @@ export async function readDesktopAnthropicStream(
           index: 0,
           message: {
             role: 'assistant',
-            content: publicParts.length > 0 ? publicParts.join('') : toolCalls.length > 0 ? null : '',
+            content:
+              publicParts.length > 0 ? publicParts.join('') : toolCalls.length > 0 ? null : '',
             ...(toolCalls.length === 0 ? {} : { tool_calls: toolCalls }),
           },
           finish_reason: toolCalls.length > 0 ? 'tool_calls' : 'stop',
@@ -688,7 +696,8 @@ export async function readDesktopChatGptStream(
           typeof item.call_id === 'string' &&
           typeof item.name === 'string'
         ) {
-          const itemKey = typeof item.id === 'string' && item.id.length > 0 ? item.id : item.call_id;
+          const itemKey =
+            typeof item.id === 'string' && item.id.length > 0 ? item.id : item.call_id;
           registerFunctionCall(itemKey, item.call_id, item.name);
         }
         return;
@@ -722,7 +731,8 @@ export async function readDesktopChatGptStream(
           typeof item.call_id === 'string' &&
           typeof item.name === 'string'
         ) {
-          const itemKey = typeof item.id === 'string' && item.id.length > 0 ? item.id : item.call_id;
+          const itemKey =
+            typeof item.id === 'string' && item.id.length > 0 ? item.id : item.call_id;
           const existing = pendingCallsByItemId.get(itemKey);
           if (existing === undefined) {
             const idx = registerFunctionCall(itemKey, item.call_id, item.name);

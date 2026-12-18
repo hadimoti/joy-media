@@ -31,7 +31,12 @@ export function prepareChatCompletion(input: {
     messageIndex: number,
   ) => string | undefined;
 }): PreparedCall {
-  const { max_tokens: maxTokens, messages, reasoning_effort: reasoningEffort, ...rest } = input.body;
+  const {
+    max_tokens: maxTokens,
+    messages,
+    reasoning_effort: reasoningEffort,
+    ...rest
+  } = input.body;
   const limitKey = input.tokenLimitKey ?? 'max_tokens';
   const clampedMaxTokens = clampOutputTokensForAdapter(
     maxTokens,
@@ -142,10 +147,7 @@ export function parseChatModels(text: string): readonly ModelEntry[] {
   });
 }
 
-function headersFor(
-  apiKey: string | undefined,
-  stream = false,
-): Readonly<Record<string, string>> {
+function headersFor(apiKey: string | undefined, stream = false): Readonly<Record<string, string>> {
   return {
     'content-type': 'application/json',
     ...(stream ? { accept: 'text/event-stream' } : {}),

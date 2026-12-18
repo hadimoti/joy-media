@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type MouseEvent,
+} from 'react';
 import { POINTER_FOCUS_ATTRIBUTE } from './focus-modality.js';
 import { gapSelectionKey, type TimelineGap } from './timeline-gaps.js';
 import './TimelineGapSlot.css';

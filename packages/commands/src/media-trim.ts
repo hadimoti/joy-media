@@ -515,7 +515,13 @@ export function evaluateTransitionHandleBounds(options: {
   const track = composition?.tracks.find((row) => row.id === trackId);
   const left = track?.clips.find((c) => c.id === leftClipId);
   const right = track?.clips.find((c) => c.id === rightClipId);
-  if (!composition || !track || !left || !right || left.startUs + left.durationUs !== right.startUs) {
+  if (
+    !composition ||
+    !track ||
+    !left ||
+    !right ||
+    left.startUs + left.durationUs !== right.startUs
+  ) {
     return {
       ok: false,
       maxFeasibleDurationUs: 0,
@@ -542,7 +548,12 @@ export function evaluateTransitionHandleBounds(options: {
       if (!comp || path.has(id) || start >= end) return;
       path.add(id);
       if (id === compositionId) {
-        if (left.startUs < end && left.startUs + left.durationUs > start && right.startUs > start && right.startUs < end) {
+        if (
+          left.startUs < end &&
+          left.startUs + left.durationUs > start &&
+          right.startUs > start &&
+          right.startUs < end
+        ) {
           foundOccurrence = true;
           maxOccurrenceLead = Math.min(maxOccurrenceLead, right.startUs - start);
           maxOccurrenceOutgoing = Math.min(
@@ -581,16 +592,24 @@ export function evaluateTransitionHandleBounds(options: {
     const asset = assets[clip.assetId];
     const maskId = masks?.[clip.id];
     const mask = typeof maskId === 'string' ? assets[maskId] : undefined;
-    const maskLimit = mask?.kind === 'video' && mask.id === maskId ? mediaDuration(mask) : undefined;
+    const maskLimit =
+      mask?.kind === 'video' && mask.id === maskId ? mediaDuration(mask) : undefined;
     if (typeof maskId === 'string' && maskLimit === undefined) {
       return { unbounded: false, durationUs: undefined };
     }
     if (asset?.kind === 'image') {
-      return maskLimit === undefined ? { unbounded: true } : { unbounded: false, durationUs: maskLimit };
+      return maskLimit === undefined
+        ? { unbounded: true }
+        : { unbounded: false, durationUs: maskLimit };
     }
-    const auth = authority?.({ compositionId: targetCompId, trackId: targetTrackId, clipId: clip.id }, clip);
+    const auth = authority?.(
+      { compositionId: targetCompId, trackId: targetTrackId, clipId: clip.id },
+      clip,
+    );
     if (auth === 'authored') {
-      return maskLimit === undefined ? { unbounded: true } : { unbounded: false, durationUs: maskLimit };
+      return maskLimit === undefined
+        ? { unbounded: true }
+        : { unbounded: false, durationUs: maskLimit };
     }
     if (
       auth === 'unverified' ||

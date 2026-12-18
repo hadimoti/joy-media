@@ -93,10 +93,7 @@ interface Scene3DWorkspaceValue {
   readonly viewportHost: HTMLDivElement | null;
   readonly registerMonitor: (available: boolean, token?: Scene3DRegistrationToken) => void;
   readonly registerInspector: (available: boolean, token?: Scene3DRegistrationToken) => void;
-  readonly setViewportHost: (
-    host: HTMLDivElement | null,
-    previous?: HTMLDivElement | null,
-  ) => void;
+  readonly setViewportHost: (host: HTMLDivElement | null, previous?: HTMLDivElement | null) => void;
   readonly edit: (target: SceneEditTarget) => void;
   readonly newScene: () => void;
   readonly returnToProgram: () => void;

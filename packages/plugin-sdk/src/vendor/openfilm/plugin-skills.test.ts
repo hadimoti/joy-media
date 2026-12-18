@@ -64,9 +64,7 @@ describe('vendored OpenFilm parseSkillFile & skillFileProblems', () => {
 
     const parsed = parseSkillFile(quotedDoc);
     expect(parsed.fields.name).toBe('kinetic-typography-rtl');
-    expect(parsed.fields.description).toBe(
-      'Build Persian RTL titles: deterministic and offline.',
-    );
+    expect(parsed.fields.description).toBe('Build Persian RTL titles: deterministic and offline.');
     expect(parsed.body).toBe('# Body Heading\nKeep keyframes deterministic.');
 
     const foldedDoc = [
@@ -173,9 +171,7 @@ describe('PluginManifestV1 agentSkills and agentAbout validation', () => {
     const result = validatePluginManifest({
       ...baseManifest,
       contributes: {
-        agentSkills: [
-          { path: 'skills/kinetic-titles', requires: ['joy-media/base-motion'] },
-        ],
+        agentSkills: [{ path: 'skills/kinetic-titles', requires: ['joy-media/base-motion'] }],
         agentAbout: 'Adds deterministic kinetic title recipes for offline scenes.',
       },
     });

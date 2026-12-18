@@ -300,7 +300,9 @@ describe('document installation and transport consumption', () => {
 
     // Protected Monitor selection overlay remains intact.
     const appCss = readFileSync(join(srcDir, 'app.css'), 'utf8');
-    expect(appCss).toContain('.monitor-panel:has(.monitor-canvas-wrap:focus-visible) .monitor-transform-outline');
+    expect(appCss).toContain(
+      '.monitor-panel:has(.monitor-canvas-wrap:focus-visible) .monitor-transform-outline',
+    );
     const overlay = readFileSync(join(srcDir, 'monitor', 'MonitorSelectionOverlay.tsx'), 'utf8');
     expect(overlay).toContain('vectorEffect="non-scaling-stroke"');
   });

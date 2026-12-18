@@ -8,10 +8,7 @@ import {
 import { createSha256 } from '@joy-media/workflow-engine';
 import { exportProjectFilenameStem } from './export-filename.js';
 import { planHeadlessFrames } from './export-frame-range.js';
-import {
-  planStudioMarkedExport,
-  type StudioMarkedRange,
-} from './studio-marked-export.js';
+import { planStudioMarkedExport, type StudioMarkedRange } from './studio-marked-export.js';
 import { selectedRootExportRanges } from './studio-selection-export.js';
 import type {
   ExportAudioNormalizationPolicy,
@@ -96,8 +93,7 @@ export interface FailedExclusiveExportRangePlan {
 }
 
 export type ExclusiveExportRangePlanResult =
-  | ResolvedExclusiveExportRangePlan
-  | FailedExclusiveExportRangePlan;
+  ResolvedExclusiveExportRangePlan | FailedExclusiveExportRangePlan;
 
 function sha256Text(value: string): string {
   const hasher = createSha256();
@@ -130,10 +126,7 @@ function freezeRange(range: StudioMarkedRange): StudioMarkedRange {
   return Object.freeze({ startUs: range.startUs, endUs: range.endUs });
 }
 
-function rangeHasPartialBoundary(
-  authored: StudioMarkedRange,
-  snapped: StudioMarkedRange,
-): boolean {
+function rangeHasPartialBoundary(authored: StudioMarkedRange, snapped: StudioMarkedRange): boolean {
   return authored.startUs !== snapped.startUs || authored.endUs !== snapped.endUs;
 }
 
@@ -158,8 +151,15 @@ export function resolveExclusiveExportRangePlan(input: {
   readonly videoCodec: ExportDeliveryCodec;
   readonly audioNormalization: ExportAudioNormalizationPolicy;
 }): ExclusiveExportRangePlanResult {
-  const { mode, authority, legacyFixedPreset, filenameStem, presetId, videoCodec, audioNormalization } =
-    input;
+  const {
+    mode,
+    authority,
+    legacyFixedPreset,
+    filenameStem,
+    presetId,
+    videoCodec,
+    audioNormalization,
+  } = input;
   const rootCompositionId = authority.timeline.rootCompositionId;
 
   let validRate: Rational;

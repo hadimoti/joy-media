@@ -52,8 +52,7 @@ export const JOY_CODE_LOCAL_OPERATION_SETTLEMENTS = [
   'retired',
   'pending_unknown',
 ] as const;
-export type JoyCodeLocalOperationSettlement =
-  (typeof JOY_CODE_LOCAL_OPERATION_SETTLEMENTS)[number];
+export type JoyCodeLocalOperationSettlement = (typeof JOY_CODE_LOCAL_OPERATION_SETTLEMENTS)[number];
 
 /** Separately owned external async jobs (e.g. PA-Q generation jobs) unaffected by local pause. */
 export const JOY_CODE_EXTERNAL_JOB_KINDS = [
@@ -1057,7 +1056,9 @@ export function isJoyCodePauseActiveState(
 /** Admission barrier guard: new local tools/mutations may be admitted ONLY while running & open. */
 export function canAdmitJoyCodeOperation(
   state: JoyCodePauseState,
-): { readonly allowed: true } | { readonly allowed: false; readonly reason: JoyCodePauseRejectionReason } {
+):
+  | { readonly allowed: true }
+  | { readonly allowed: false; readonly reason: JoyCodePauseRejectionReason } {
   if (isJoyCodePauseTerminalState(state.status)) {
     return Object.freeze({ allowed: false, reason: 'run_already_terminal' });
   }
@@ -1486,8 +1487,7 @@ export function validateJoyCodeResumeEligibility(
     proposalInvalidationReasons.push('project_revision_changed');
   }
 
-  const draftRevisionChanged =
-    authority.currentDraftRevision !== checkpoint.settledDraftRevision;
+  const draftRevisionChanged = authority.currentDraftRevision !== checkpoint.settledDraftRevision;
   if (draftRevisionChanged) {
     proposalInvalidationReasons.push('draft_revision_changed');
   }
@@ -1549,8 +1549,7 @@ export function validateJoyCodeResumeEligibility(
     checkpoint.workPhaseAtPause === 'awaitingApproval' ||
     checkpoint.clickSnapshot.interruptedWork.preparedProposal?.approvalPending === true;
 
-  const preparedProposalInvalidated =
-    hadPreparedProposal && proposalInvalidationReasons.length > 0;
+  const preparedProposalInvalidated = hadPreparedProposal && proposalInvalidationReasons.length > 0;
   const approvalInvalidated = hadPendingApproval && proposalInvalidationReasons.length > 0;
 
   let resumeAction: JoyCodeResumeActionKind;
@@ -1737,17 +1736,26 @@ export function reduceJoyCodePauseState(
       return deepFreeze({
         status: 'applied' as const,
         state: nextState,
-        event: makeLifecycleEvent(nextState, request.requestedAtMs, 'Pause requested; admission closed', {
-          pauseRequestId: request.pauseRequestId,
-          snapshotId: request.clickSnapshot.snapshotId,
-        }),
+        event: makeLifecycleEvent(
+          nextState,
+          request.requestedAtMs,
+          'Pause requested; admission closed',
+          {
+            pauseRequestId: request.pauseRequestId,
+            snapshotId: request.clickSnapshot.snapshotId,
+          },
+        ),
       });
     }
 
     case 'recordLocalOperation': {
       const parsedIdentity = JoyCodePauseIdentitySchema.safeParse(action.identity);
       const parsedOp = JoyCodeLocalOperationRecordSchema.safeParse(action.operation);
-      if (!parsedIdentity.success || !parsedOp.success || !nonNegativeInt.safeParse(action.atMs).success) {
+      if (
+        !parsedIdentity.success ||
+        !parsedOp.success ||
+        !nonNegativeInt.safeParse(action.atMs).success
+      ) {
         return reject(state, 'invalid_payload');
       }
       const identity = parsedIdentity.data;
@@ -2036,12 +2044,17 @@ export function reduceJoyCodePauseState(
       return deepFreeze({
         status: 'applied' as const,
         state: nextState,
-        event: makeLifecycleEvent(nextState, input.settledAtMs, 'Pause acknowledged with safe checkpoint', {
-          pauseRequestId: input.pauseRequestId,
-          snapshotId: checkpoint.clickSnapshot.snapshotId,
-          checkpointId: checkpoint.checkpointId,
-          checkpointRevision: checkpoint.checkpointRevision,
-        }),
+        event: makeLifecycleEvent(
+          nextState,
+          input.settledAtMs,
+          'Pause acknowledged with safe checkpoint',
+          {
+            pauseRequestId: input.pauseRequestId,
+            snapshotId: checkpoint.clickSnapshot.snapshotId,
+            checkpointId: checkpoint.checkpointId,
+            checkpointRevision: checkpoint.checkpointRevision,
+          },
+        ),
       });
     }
 
@@ -2136,11 +2149,16 @@ export function reduceJoyCodePauseState(
         status: 'applied' as const,
         state: nextState,
         validation,
-        event: makeLifecycleEvent(nextState, request.requestedAtMs, 'Resume requested; awaiting acknowledgement', {
-          checkpointId: request.expectedCheckpointId,
-          checkpointRevision: request.expectedCheckpointRevision,
-          resumeRequestId: request.resumeRequestId,
-        }),
+        event: makeLifecycleEvent(
+          nextState,
+          request.requestedAtMs,
+          'Resume requested; awaiting acknowledgement',
+          {
+            checkpointId: request.expectedCheckpointId,
+            checkpointRevision: request.expectedCheckpointRevision,
+            resumeRequestId: request.resumeRequestId,
+          },
+        ),
       });
     }
 
@@ -2293,11 +2311,16 @@ export function reduceJoyCodePauseState(
       return deepFreeze({
         status: 'applied' as const,
         state: nextState,
-        event: makeLifecycleEvent(nextState, input.rejectedAtMs, 'Resume rejected; acknowledged paused state preserved', {
-          checkpointId: state.checkpoint.checkpointId,
-          checkpointRevision: state.checkpoint.checkpointRevision,
-          resumeRequestId: input.resumeRequestId,
-        }),
+        event: makeLifecycleEvent(
+          nextState,
+          input.rejectedAtMs,
+          'Resume rejected; acknowledged paused state preserved',
+          {
+            checkpointId: state.checkpoint.checkpointId,
+            checkpointRevision: state.checkpoint.checkpointRevision,
+            resumeRequestId: input.resumeRequestId,
+          },
+        ),
       });
     }
 

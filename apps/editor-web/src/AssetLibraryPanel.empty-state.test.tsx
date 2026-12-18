@@ -161,7 +161,9 @@ describe('the Media panel empty state (T-D05)', () => {
     expect(rendered.textContent).not.toContain('No library assets match the current filters.');
     expect(rendered.textContent).not.toContain('Failed to load media catalog.');
 
-    const fileInput = rendered.querySelector<HTMLInputElement>('input[type="file"][aria-label="Media file"]');
+    const fileInput = rendered.querySelector<HTMLInputElement>(
+      'input[type="file"][aria-label="Media file"]',
+    );
     expect(fileInput).not.toBeNull();
     const clickSpy = vi.spyOn(fileInput!, 'click');
     await act(async () => buttons[0]?.click());

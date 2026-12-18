@@ -67,10 +67,7 @@ export interface ScenePreviewOrphans {
 }
 
 export type ScenePreviewEvent =
-  | ScenePreviewReady
-  | ScenePreviewFailure
-  | ScenePreviewSurface
-  | ScenePreviewOrphans;
+  ScenePreviewReady | ScenePreviewFailure | ScenePreviewSurface | ScenePreviewOrphans;
 
 export interface SandboxedIframeDescriptor {
   readonly sandbox: 'allow-scripts';

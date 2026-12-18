@@ -87,7 +87,8 @@ export interface AsyncAssetActionGuard {
   validate(): AssetIdentityValidationResult;
 }
 
-const RAW_PATH_PATTERN = /(?:^[a-zA-Z]:[\\/]|^\\\\|^\/(?:Users|home|var|tmp|mnt|Volumes)\b|\.\.[\\/])/;
+const RAW_PATH_PATTERN =
+  /(?:^[a-zA-Z]:[\\/]|^\\\\|^\/(?:Users|home|var|tmp|mnt|Volumes)\b|\.\.[\\/])/;
 
 /**
  * Rejects arbitrary raw filesystem paths in witness/operation handoffs so

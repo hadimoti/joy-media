@@ -125,13 +125,7 @@ export function createExportEntryController(
     getState(): ExportDialogControllerState {
       return state;
     },
-    launch(
-      intent,
-      context,
-      stage,
-      capabilities,
-      options = {},
-    ): ExportLaunchResult {
+    launch(intent, context, stage, capabilities, options = {}): ExportLaunchResult {
       const entry = LAUNCHER_ENTRY_MAP[intent.source];
       const requestedFocus = intent.focus ?? 'first-control';
       const request = captureDestinationRequest(entry, context, {

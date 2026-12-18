@@ -52,7 +52,10 @@ describe('Media list view in a narrow panel', () => {
   it('constrains .asset-card to minmax(0, 1fr) and ellipsizes .asset-card-source on one line (1A-04 audio card regression)', () => {
     expect(appCss).toMatch(/\.asset-card\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\);/s);
     const sourceRule = /\.asset-card-collection,\s*\.asset-card-source\s*\{([^}]*)\}/s.exec(appCss);
-    expect(sourceRule, '.asset-card-source shares ellipsis styling with .asset-card-collection').toBeTruthy();
+    expect(
+      sourceRule,
+      '.asset-card-source shares ellipsis styling with .asset-card-collection',
+    ).toBeTruthy();
     expect(sourceRule?.[1]).toContain('min-width: 0;');
     expect(sourceRule?.[1]).toContain('overflow: hidden;');
     expect(sourceRule?.[1]).toContain('text-overflow: ellipsis;');

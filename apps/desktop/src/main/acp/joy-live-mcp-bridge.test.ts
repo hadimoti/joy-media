@@ -36,9 +36,7 @@ async function rpcCall(
     method: 'POST',
     headers: {
       'content-type': 'application/json',
-      ...(tokenOverride === ''
-        ? {}
-        : { authorization: `Bearer ${tokenOverride ?? bridge.token}` }),
+      ...(tokenOverride === '' ? {} : { authorization: `Bearer ${tokenOverride ?? bridge.token}` }),
     },
     body: JSON.stringify(body),
   });
@@ -144,9 +142,11 @@ describe('JoyLiveMcpBridge (WP-1.1)', () => {
     });
 
     const list = await rpcCall(bridge, { jsonrpc: '2.0', id: 3, method: 'tools/list' });
-    const tools = ((list.json['result'] as Record<string, unknown>)['tools'] as Array<{
-      name: string;
-    }>).map((t) => t.name);
+    const tools = (
+      (list.json['result'] as Record<string, unknown>)['tools'] as Array<{
+        name: string;
+      }>
+    ).map((t) => t.name);
     expect(tools).toEqual(
       expect.arrayContaining([
         'joy_project_inspect',

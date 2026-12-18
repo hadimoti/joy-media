@@ -90,7 +90,9 @@ describe('6D-01 single-row 34px JoyCodeHeader', () => {
     expect(onRenameTitle).toHaveBeenCalledWith('Persian Intro Cut');
 
     // New conversation preserves chosen provider/model and current project context.
-    const newBtn = container.querySelector<HTMLButtonElement>('[data-header-action="new-conversation"]');
+    const newBtn = container.querySelector<HTMLButtonElement>(
+      '[data-header-action="new-conversation"]',
+    );
     await act(async () => newBtn?.click());
     expect(onNewConversation).toHaveBeenCalledWith({
       projectId: 'proj-winter',

@@ -1,7 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { JoyCodeStreamEvent, JoyCodeStreamIdentity } from '@joy-media/joy-agent-engine';
 import { createMemorySecretStore, evaluateEndpoint } from '@joy-media/provider-sdk';
-import { createProviderBroker, endpointBindingDigest, type BrokerProfile } from './provider-broker.js';
+import {
+  createProviderBroker,
+  endpointBindingDigest,
+  type BrokerProfile,
+} from './provider-broker.js';
 import { encodeTokenRecord } from '../oauth/chatgpt.js';
 
 const streamIdentity: JoyCodeStreamIdentity = {
@@ -27,7 +31,10 @@ function sseResponse(chunks: readonly string[]): Response {
   );
 }
 
-function makeBrokerHarness(initialProfiles: readonly BrokerProfile[], initialSecrets: Record<string, string>) {
+function makeBrokerHarness(
+  initialProfiles: readonly BrokerProfile[],
+  initialSecrets: Record<string, string>,
+) {
   const profiles = new Map<string, BrokerProfile>(initialProfiles.map((p) => [p.id, p]));
   const secretVersions = new Map<string, string>();
   const secrets = createMemorySecretStore();
@@ -37,7 +44,9 @@ function makeBrokerHarness(initialProfiles: readonly BrokerProfile[], initialSec
   }
   const boundProfiles = new Map<string, BrokerProfile>();
   for (const profile of profiles.values()) {
-    const verdict = evaluateEndpoint(profile.provider, profile.baseUrl, { consentToPublicEndpoint: true });
+    const verdict = evaluateEndpoint(profile.provider, profile.baseUrl, {
+      consentToPublicEndpoint: true,
+    });
     if (!verdict.allowed) throw new Error(`Invalid test profile ${profile.id}: ${verdict.reason}`);
     boundProfiles.set(profile.id, {
       ...profile,
@@ -101,7 +110,9 @@ describe('provider broker streaming, continuation, effort mapping, and credentia
     fetchMock
       .mockResolvedValueOnce(
         new Response(
-          JSON.stringify({ choices: [{ message: { role: 'assistant', content: 'pong' }, finish_reason: 'stop' }] }),
+          JSON.stringify({
+            choices: [{ message: { role: 'assistant', content: 'pong' }, finish_reason: 'stop' }],
+          }),
           { status: 200, headers: { 'content-type': 'application/json' } },
         ),
       )
@@ -109,7 +120,13 @@ describe('provider broker streaming, continuation, effort mapping, and credentia
         sseResponse([
           'data: ' +
             JSON.stringify({
-              choices: [{ index: 0, delta: { reasoning_content: 'deep thought trace' }, finish_reason: null }],
+              choices: [
+                {
+                  index: 0,
+                  delta: { reasoning_content: 'deep thought trace' },
+                  finish_reason: null,
+                },
+              ],
             }) +
             '\n\n',
           'data: ' +
@@ -142,7 +159,9 @@ describe('provider broker streaming, continuation, effort mapping, and credentia
       )
       .mockResolvedValueOnce(
         new Response(
-          JSON.stringify({ choices: [{ message: { role: 'assistant', content: 'done' }, finish_reason: 'stop' }] }),
+          JSON.stringify({
+            choices: [{ message: { role: 'assistant', content: 'done' }, finish_reason: 'stop' }],
+          }),
           { status: 200, headers: { 'content-type': 'application/json' } },
         ),
       );
@@ -164,7 +183,9 @@ describe('provider broker streaming, continuation, effort mapping, and credentia
       purpose: 'turn',
       body: {
         messages: [{ role: 'user', content: 'inspect timeline' }],
-        tools: [{ type: 'function', function: { name: 'inspect', parameters: { type: 'object' } } }],
+        tools: [
+          { type: 'function', function: { name: 'inspect', parameters: { type: 'object' } } },
+        ],
         reasoning_effort: 'high',
       },
       stream: {
@@ -194,12 +215,18 @@ describe('provider broker streaming, continuation, effort mapping, and credentia
             role: 'assistant',
             content: null,
             tool_calls: [
-              { id: 'functions.inspect:0', type: 'function', function: { name: 'inspect', arguments: '{"k":1}' } },
+              {
+                id: 'functions.inspect:0',
+                type: 'function',
+                function: { name: 'inspect', arguments: '{"k":1}' },
+              },
             ],
           },
           { role: 'tool', tool_call_id: 'functions.inspect:0', content: '{"ok":true}' },
         ],
-        tools: [{ type: 'function', function: { name: 'inspect', parameters: { type: 'object' } } }],
+        tools: [
+          { type: 'function', function: { name: 'inspect', parameters: { type: 'object' } } },
+        ],
       },
     });
     expect(turn2.ok).toBe(true);
@@ -238,13 +265,17 @@ describe('provider broker streaming, continuation, effort mapping, and credentia
       )
       .mockResolvedValueOnce(
         new Response(
-          JSON.stringify({ choices: [{ message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }] }),
+          JSON.stringify({
+            choices: [{ message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }],
+          }),
           { status: 200, headers: { 'content-type': 'application/json' } },
         ),
       )
       .mockResolvedValueOnce(
         new Response(
-          JSON.stringify({ choices: [{ message: { role: 'assistant', content: 'ok2' }, finish_reason: 'stop' }] }),
+          JSON.stringify({
+            choices: [{ message: { role: 'assistant', content: 'ok2' }, finish_reason: 'stop' }],
+          }),
           { status: 200, headers: { 'content-type': 'application/json' } },
         ),
       );
@@ -253,7 +284,9 @@ describe('provider broker streaming, continuation, effort mapping, and credentia
       profileId: 'gemini-prof',
       body: {
         messages: [{ role: 'user', content: 'check' }],
-        tools: [{ type: 'function', function: { name: 'inspect', parameters: { type: 'object' } } }],
+        tools: [
+          { type: 'function', function: { name: 'inspect', parameters: { type: 'object' } } },
+        ],
         reasoning_effort: 'medium',
       },
       stream: {
@@ -272,7 +305,9 @@ describe('provider broker streaming, continuation, effort mapping, and credentia
         {
           role: 'assistant',
           content: null,
-          tool_calls: [{ id: 'gem-call-1', type: 'function', function: { name: 'inspect', arguments: '{}' } }],
+          tool_calls: [
+            { id: 'gem-call-1', type: 'function', function: { name: 'inspect', arguments: '{}' } },
+          ],
         },
         { role: 'tool', tool_call_id: 'gem-call-1', content: '{}' },
       ],
@@ -358,7 +393,9 @@ describe('provider broker streaming, continuation, effort mapping, and credentia
       profileId: 'claude-prof',
       body: {
         messages: [{ role: 'user', content: 'inspect' }],
-        tools: [{ type: 'function', function: { name: 'inspect', parameters: { type: 'object' } } }],
+        tools: [
+          { type: 'function', function: { name: 'inspect', parameters: { type: 'object' } } },
+        ],
         temperature: 0.7,
         max_tokens: 4096,
         reasoning_effort: 'high',
@@ -394,11 +431,19 @@ describe('provider broker streaming, continuation, effort mapping, and credentia
           {
             role: 'assistant',
             content: 'Checking clips.',
-            tool_calls: [{ id: 'toolu_1', type: 'function', function: { name: 'inspect', arguments: '{"id":"c1"}' } }],
+            tool_calls: [
+              {
+                id: 'toolu_1',
+                type: 'function',
+                function: { name: 'inspect', arguments: '{"id":"c1"}' },
+              },
+            ],
           },
           { role: 'tool', tool_call_id: 'toolu_1', content: '{"ok":true}' },
         ],
-        tools: [{ type: 'function', function: { name: 'inspect', parameters: { type: 'object' } } }],
+        tools: [
+          { type: 'function', function: { name: 'inspect', parameters: { type: 'object' } } },
+        ],
       },
       stream: {
         identity: streamIdentity,
@@ -457,7 +502,9 @@ describe('provider broker streaming, continuation, effort mapping, and credentia
     // 1. Model list call for ChatGPT catalog validation
     fetchMock.mockResolvedValueOnce(
       new Response(
-        JSON.stringify({ models: [{ slug: 'gpt-5-codex', display_name: 'GPT-5 Codex', visibility: 'list' }] }),
+        JSON.stringify({
+          models: [{ slug: 'gpt-5-codex', display_name: 'GPT-5 Codex', visibility: 'list' }],
+        }),
         { status: 200, headers: { 'content-type': 'application/json' } },
       ),
     );
@@ -470,7 +517,9 @@ describe('provider broker streaming, continuation, effort mapping, and credentia
           JSON.stringify({
             type: 'response.completed',
             response: {
-              output: [{ type: 'message', content: [{ type: 'output_text', text: 'Applying trim.' }] }],
+              output: [
+                { type: 'message', content: [{ type: 'output_text', text: 'Applying trim.' }] },
+              ],
               usage: { input_tokens: 70, output_tokens: 15, total_tokens: 85 },
             },
           }) +
@@ -533,7 +582,11 @@ describe('provider broker streaming, continuation, effort mapping, and credentia
                 content: 'Late reply that must not publish',
                 reasoning_content: 'stale private thought that must not enter continuation',
                 tool_calls: [
-                  { id: 'call_late_1', type: 'function', function: { name: 'inspect', arguments: '{}' } },
+                  {
+                    id: 'call_late_1',
+                    type: 'function',
+                    function: { name: 'inspect', arguments: '{}' },
+                  },
                 ],
               },
             },
@@ -548,7 +601,9 @@ describe('provider broker streaming, continuation, effort mapping, and credentia
       profileId: 'deepseek-fence',
       body: {
         messages: [{ role: 'user', content: 'first turn' }],
-        tools: [{ type: 'function', function: { name: 'inspect', parameters: { type: 'object' } } }],
+        tools: [
+          { type: 'function', function: { name: 'inspect', parameters: { type: 'object' } } },
+        ],
       },
       isCurrentAttempt: () => attemptCurrent,
       onBillingReconciled: (record) => billingRecords.push(record),
@@ -565,7 +620,11 @@ describe('provider broker streaming, continuation, effort mapping, and credentia
     expect(uiUsageEvents).toEqual([]);
     // Billing reconciliation stayed distinct and recorded the retired late settlement.
     expect(billingRecords).toEqual([
-      expect.objectContaining({ accuracy: 'measured', totalTokens: 120, retiredBeforePublish: true }),
+      expect.objectContaining({
+        accuracy: 'measured',
+        totalTokens: 120,
+        retiredBeforePublish: true,
+      }),
     ]);
 
     // 2. Follow-up fresh turn must NOT inherit retired continuation state (`reasoning_content`).
@@ -586,7 +645,11 @@ describe('provider broker streaming, continuation, effort mapping, and credentia
             role: 'assistant',
             content: 'Late reply that must not publish',
             tool_calls: [
-              { id: 'call_late_1', type: 'function', function: { name: 'inspect', arguments: '{}' } },
+              {
+                id: 'call_late_1',
+                type: 'function',
+                function: { name: 'inspect', arguments: '{}' },
+              },
             ],
           },
           { role: 'tool', tool_call_id: 'call_late_1', content: '{"ok":true}' },

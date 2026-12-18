@@ -184,13 +184,7 @@ function formatPresetLabel(id: string): string {
 }
 
 type Scene3DSectionId =
-  | 'outliner'
-  | 'transform'
-  | 'presets'
-  | 'primitives'
-  | 'material'
-  | 'camera'
-  | 'lighting';
+  'outliner' | 'transform' | 'presets' | 'primitives' | 'material' | 'camera' | 'lighting';
 
 export function JoyCode3DViewer({
   onAddToTimeline,
@@ -910,8 +904,7 @@ export function JoyCode3DViewer({
         ...(outputSize === undefined ? {} : { outputSize }),
         isCaptureCurrent: isStillCurrent,
       });
-      if (!isStillCurrent())
-        throw new Error('The project changed while capturing the 3D render.');
+      if (!isStillCurrent()) throw new Error('The project changed while capturing the 3D render.');
       const baseName =
         currentModelName !== undefined
           ? currentModelName.replace(/\.(?:glb|gltf)$/i, '')
@@ -1367,9 +1360,7 @@ export function JoyCode3DViewer({
                       onChange={(e) =>
                         setFramingPreset(
                           e.currentTarget.value as
-                            | 'full-body-three-quarter'
-                            | 'medium-reaction'
-                            | 'fit',
+                            'full-body-three-quarter' | 'medium-reaction' | 'fit',
                         )
                       }
                     >

@@ -13,7 +13,9 @@ describe('minimal black 36px application header layout (7B.2-01)', () => {
       /\.app-header\s*\{[^}]*height:\s*36px;[^}]*min-height:\s*36px;[^}]*max-height:\s*36px;[^}]*background:\s*var\(--joy-bg-header,\s*#000000\);[^}]*border-bottom:\s*1px solid rgba\(255,\s*255,\s*255,\s*0\.08\);/s,
     );
     expect(appCss).toMatch(/\.app-header\s*\{[^}]*-webkit-app-region:\s*drag;/s);
-    expect(appCss).toMatch(/\.window-controls,\s*\.window-controls \*\s*\{[^}]*-webkit-app-region:\s*no-drag;/s);
+    expect(appCss).toMatch(
+      /\.window-controls,\s*\.window-controls \*\s*\{[^}]*-webkit-app-region:\s*no-drag;/s,
+    );
   });
 
   it('retains canonical header Canvas Format trigger and daily controls with black/transparent fills and stable hit sizes', () => {
@@ -30,7 +32,7 @@ describe('minimal black 36px application header layout (7B.2-01)', () => {
 
   it('preserves responsive narrow-width reflow, EN/FA inline title support, and guarded focus-visible rings', () => {
     expect(appCss).toContain('.app-header-title-input:focus-visible:not([data-joy-pointer-focus])');
-    expect(appCss).toContain(".header-format-btn:focus-visible:not([data-joy-pointer-focus])");
+    expect(appCss).toContain('.header-format-btn:focus-visible:not([data-joy-pointer-focus])');
     expect(appCss).toContain('@media (min-width: 45.001rem) and (max-width: 96rem)');
     expect(appCss).toContain('@media (max-width: 45rem)');
   });

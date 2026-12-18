@@ -29,11 +29,7 @@ import { EditorSession } from './editor-session.js';
 import { resolveOrdinaryTrim } from './timeline-feasible-trim.js';
 
 export type SavedEditRoute =
-  | 'ui-pointer'
-  | 'ui-keyboard'
-  | 'direct-command'
-  | 'approved-edit'
-  | 'agent-cli';
+  'ui-pointer' | 'ui-keyboard' | 'direct-command' | 'approved-edit' | 'agent-cli';
 
 export interface SavedEditParityStorage {
   getItem(key: string): string | null;

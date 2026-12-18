@@ -38,8 +38,14 @@ export function computeBoundedWaveformCanvasPlan(options: {
 }): WaveformCanvasTilePlan {
   const safeDpr = Number.isFinite(options.dpr) && options.dpr > 0 ? Math.min(4, options.dpr) : 1;
   const safeHeight = Math.max(8, Math.round(options.cssHeightPx));
-  const clampedStart = Math.max(0, Math.min(options.clipWidthPx, Math.floor(options.visibleStartPx)));
-  const clampedEnd = Math.max(clampedStart, Math.min(options.clipWidthPx, Math.ceil(options.visibleEndPx)));
+  const clampedStart = Math.max(
+    0,
+    Math.min(options.clipWidthPx, Math.floor(options.visibleStartPx)),
+  );
+  const clampedEnd = Math.max(
+    clampedStart,
+    Math.min(options.clipWidthPx, Math.ceil(options.visibleEndPx)),
+  );
   const cssWidthPx = Math.max(
     1,
     Math.min(MAX_WAVEFORM_CANVAS_TILE_CSS_PX, Math.max(1, clampedEnd - clampedStart)),
@@ -104,9 +110,7 @@ export function paintContinuousWaveformCanvas(
   for (let i = 0; i < buckets.length; i += 1) {
     const bucket = buckets[i];
     const peak =
-      bucket === undefined
-        ? 0
-        : Math.min(1, Math.max(Math.abs(bucket.min), Math.abs(bucket.max)));
+      bucket === undefined ? 0 : Math.min(1, Math.max(Math.abs(bucket.min), Math.abs(bucket.max)));
     if (peak > 0) nonSilentColumns += 1;
     const x = buckets.length === 1 ? cssWidthPx / 2 : i * stepX;
     const y = peak === 0 ? baselineY : Math.max(1, baselineY - peak * usableHeight);

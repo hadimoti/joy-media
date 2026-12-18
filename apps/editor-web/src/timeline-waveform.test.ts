@@ -388,12 +388,7 @@ it('clamps out-of-bounds packed waveform intervals for reversed and shorter repl
     4,
     { startUs: 0, endUs: 1_000_000 },
   );
-  expect(bars).toEqual([
-    { min: -0.5, max: 0.5 },
-    { min: -0.5, max: 0.5 },
-    undefined,
-    undefined,
-  ]);
+  expect(bars).toEqual([{ min: -0.5, max: 0.5 }, { min: -0.5, max: 0.5 }, undefined, undefined]);
   expect(seen).toEqual([
     { startUs: 250_000, endUs: 500_000 },
     { startUs: 0, endUs: 250_000 },

@@ -23,20 +23,13 @@ import {
   mergeTransitionParams,
   resolveTransitionShaderId,
 } from '@joy-media/transition-shaders';
-import {
-  effectRegistry,
-  listBuiltinEffects,
-  registerBuiltins,
-} from '@joy-media/visual-effects';
+import { effectRegistry, listBuiltinEffects, registerBuiltins } from '@joy-media/visual-effects';
 import {
   DEFAULT_ADJUSTMENT_LAYER_DURATION_US,
   buildTreatmentLayerInsertion,
 } from '../adjustment-layer.js';
 import { effectsByObjectIdAt } from '../adjustment-render.js';
-import {
-  AUDIO_ENHANCE_PRESETS,
-  resolveAudioEnhancementScope,
-} from '../AudioEnhancementPanel.js';
+import { AUDIO_ENHANCE_PRESETS, resolveAudioEnhancementScope } from '../AudioEnhancementPanel.js';
 import {
   EMPTY_AUDIO_STATE,
   ensureClipAudio,
@@ -244,7 +237,8 @@ function runMotion2b02_03(): C127Enhance3dQualificationReport['motion2b02_03'] {
     afterBoth = applyVisualObjectProjectTransaction(afterIn, outResult.transaction);
   }
 
-  const opacityKeyframes = afterBoth.visualObjects[baseObj.id]?.animations?.opacity?.keyframes ?? [];
+  const opacityKeyframes =
+    afterBoth.visualObjects[baseObj.id]?.animations?.opacity?.keyframes ?? [];
   const hasInStart = opacityKeyframes.some((kf) => kf.timeUs === 4_000_000);
   const hasOutEnd = opacityKeyframes.some((kf) => kf.timeUs === 14_000_000);
   const inAndOutCoexistOnOpacity =
@@ -307,7 +301,8 @@ function runMotion2b02_03(): C127Enhance3dQualificationReport['motion2b02_03'] {
     classifyMotionPresetPhase('joy-rubber-band') === 'emphasis';
 
   const reopened = JSON.parse(JSON.stringify(afterBoth)) as typeof afterBoth;
-  const reopenedKeyframes = reopened.visualObjects[baseObj.id]?.animations?.opacity?.keyframes ?? [];
+  const reopenedKeyframes =
+    reopened.visualObjects[baseObj.id]?.animations?.opacity?.keyframes ?? [];
   const reopenPreservesCurves =
     reopenedKeyframes.length === opacityKeyframes.length &&
     reopenedKeyframes.every(
@@ -417,8 +412,9 @@ function runEffects2b04_07(): C127Enhance3dQualificationReport['effects2b04_07']
   const serializedIdentityParity =
     JSON.stringify(validateJoyProjectV1(reopenedVisual)) ===
       JSON.stringify(validateJoyProjectV1(visual)) &&
-    JSON.stringify(effectsByObjectIdAt(reopenedVisual, timeline, 4_000_000)['showcase-overlay-object']) ===
-      JSON.stringify(savedEffects);
+    JSON.stringify(
+      effectsByObjectIdAt(reopenedVisual, timeline, 4_000_000)['showcase-overlay-object'],
+    ) === JSON.stringify(savedEffects);
 
   const singleVideoSelectionGuard =
     isSingleVideoClipSelected(timeline, ['showcase-intro']) === true &&
@@ -441,9 +437,11 @@ function runEffects2b04_07(): C127Enhance3dQualificationReport['effects2b04_07']
     insertCmd.payload.clip.durationUs === DEFAULT_ADJUSTMENT_LAYER_DURATION_US;
 
   const lockedTimeline = structuredClone(timeline);
-  (lockedTimeline.compositions[lockedTimeline.rootCompositionId]!.tracks[0] as unknown as {
-    locked: boolean;
-  }).locked = true;
+  (
+    lockedTimeline.compositions[lockedTimeline.rootCompositionId]!.tracks[0] as unknown as {
+      locked: boolean;
+    }
+  ).locked = true;
   let lockedRejected = false;
   try {
     buildTreatmentLayerInsertion({
@@ -618,11 +616,7 @@ function runTransitions2c01_02(): C127Enhance3dQualificationReport['transitions2
 
   return {
     ok:
-      catalogReady &&
-      favoritesOk &&
-      junctionLookupOk &&
-      handleBoundsOk &&
-      cutInspectorHandoffReady,
+      catalogReady && favoritesOk && junctionLookupOk && handleBoundsOk && cutInspectorHandoffReady,
     catalogReady,
     shaderCount: shaders.length,
     categoryCount: TRANSITION_CATEGORIES.length,
@@ -742,8 +736,7 @@ function runLooks2c03_04(): C127Enhance3dQualificationReport['looks2c03_04'] {
     !badExt.ok &&
     !incompleteCube.ok;
 
-  const presetsReady =
-    BUILTIN_LOOK_PRESETS.length >= 6 && BUILTIN_LOOK_PRESETS[0]?.id === 'none';
+  const presetsReady = BUILTIN_LOOK_PRESETS.length >= 6 && BUILTIN_LOOK_PRESETS[0]?.id === 'none';
 
   return {
     ok: ownershipGuardsExact && cubeValidationExact && presetsReady,
@@ -1061,9 +1054,7 @@ async function runMixerAndRetime5d07_09_4c311(): Promise<
   const editedGainLinear = gainDbToLinear(-6);
   const editedState = {
     ...baseState,
-    buses: baseState.buses.map((b) =>
-      b.id === 'master' ? { ...b, gain: editedGainLinear } : b,
-    ),
+    buses: baseState.buses.map((b) => (b.id === 'master' ? { ...b, gain: editedGainLinear } : b)),
   };
   saveAudioStateTo(storage, 'c127-proj-mixer', editedState);
   const reopenedState = loadAudioStateFrom(storage, 'c127-proj-mixer');

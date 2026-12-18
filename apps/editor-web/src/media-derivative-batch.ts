@@ -77,7 +77,9 @@ export interface MediaLibraryDerivativeCoordinator {
     readonly visibleItemKeys?: ReadonlySet<string>;
     readonly signal?: AbortSignal;
     readonly onProgress?: (outcome: DerivativeBatchItemOutcome, generation: number) => void;
-  }): Promise<DerivativeBatchRunResult & { readonly perLayerCounts: PerLayerDerivativeRequestCounts }>;
+  }): Promise<
+    DerivativeBatchRunResult & { readonly perLayerCounts: PerLayerDerivativeRequestCounts }
+  >;
   getPerLayerCounts(): PerLayerDerivativeRequestCounts;
 }
 
@@ -154,16 +156,11 @@ export function createMediaLibraryDerivativeCoordinator(
       }
       return Object.freeze({ jobId, cancelled: false, status: 'already-settled' as const });
     },
-    async resolveLibraryItems({
-      items,
-      fallbackProjectId,
-      visibleItemKeys,
-      signal,
-      onProgress,
-    }) {
+    async resolveLibraryItems({ items, fallbackProjectId, visibleItemKeys, signal, onProgress }) {
       const targets = items.map((item) => {
         const base = derivativeTargetFromLibraryItem(item, fallbackProjectId);
-        const visible = visibleItemKeys === undefined ? undefined : visibleItemKeys.has(base.itemKey);
+        const visible =
+          visibleItemKeys === undefined ? undefined : visibleItemKeys.has(base.itemKey);
         return visible === undefined ? base : { ...base, visible };
       });
       const visibleCount = targets.filter((target) => target.visible === true).length;

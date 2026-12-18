@@ -334,7 +334,9 @@ export function exportFcpxmlTimeline(
   // Partition tracks into primary storyline and connected lanes.
   const sortedTracks = [...doc.tracks].sort((a, b) => a.order - b.order);
   const primaryTrack =
-    sortedTracks.find((t) => t.kind === 'video' && t.enabled && (t.lane === undefined || t.lane === 0)) ??
+    sortedTracks.find(
+      (t) => t.kind === 'video' && t.enabled && (t.lane === undefined || t.lane === 0),
+    ) ??
     sortedTracks.find((t) => t.kind === 'video' && (t.lane === undefined || t.lane === 0)) ??
     sortedTracks.find((t) => t.kind === 'video');
 

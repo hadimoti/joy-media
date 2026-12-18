@@ -95,7 +95,9 @@ describe('7B.2-02: inline project title editing and unsaved state', () => {
       setInputValue(input, 'Draft Should Cancel');
     });
     await act(async () => {
-      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      input.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+      );
     });
     expect(onRename).not.toHaveBeenCalled();
     const restoredTrigger = host.querySelector<HTMLButtonElement>('.app-header-title-btn')!;
@@ -112,7 +114,9 @@ describe('7B.2-02: inline project title editing and unsaved state', () => {
       setInputValue(faInput, `  ${bilingualTitle}  `);
     });
     await act(async () => {
-      faInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+      faInput.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+      );
     });
     expect(onRename).toHaveBeenCalledTimes(1);
     expect(onRename).toHaveBeenCalledWith(bilingualTitle);

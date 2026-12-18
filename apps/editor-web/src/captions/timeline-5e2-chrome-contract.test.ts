@@ -32,15 +32,24 @@ describe('5E.2 timeline toolbar, quiet gap selection, timecode, Add menu, and Sp
       canRippleDelete: true,
       durationUs: 2_000_000,
     });
-    expect(resolveQuietGapSelection({ gap, interaction: 'pointer-select', trackLocked: true }).canRippleDelete).toBe(
-      false,
-    );
+    expect(
+      resolveQuietGapSelection({ gap, interaction: 'pointer-select', trackLocked: true })
+        .canRippleDelete,
+    ).toBe(false);
 
     expect(
-      resolveTimelineTimecodeKey({ key: 'Enter', draftText: '00:00:02:15', currentFormatted: '00:00:00:00' }),
+      resolveTimelineTimecodeKey({
+        key: 'Enter',
+        draftText: '00:00:02:15',
+        currentFormatted: '00:00:00:00',
+      }),
     ).toEqual({ action: 'commit', nextDraft: '00:00:02:15' });
     expect(
-      resolveTimelineTimecodeKey({ key: 'Escape', draftText: '99:99', currentFormatted: '00:00:01:00' }),
+      resolveTimelineTimecodeKey({
+        key: 'Escape',
+        draftText: '99:99',
+        currentFormatted: '00:00:01:00',
+      }),
     ).toEqual({ action: 'cancel', nextDraft: '00:00:01:00' });
   });
 

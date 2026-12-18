@@ -66,11 +66,13 @@ describe('C127 Shell/Export/Settings/Release Qualification Matrix', () => {
   });
 
   it('exposes lazy window.__joyShellExportQualification.runFullMatrix() and shell-foundation dynamic entrypoint', async () => {
-    const host = (window as unknown as {
-      __joyShellExportQualification?: {
-        runFullMatrix: () => Promise<{ readonly allPassed: boolean; readonly version: string }>;
-      };
-    }).__joyShellExportQualification;
+    const host = (
+      window as unknown as {
+        __joyShellExportQualification?: {
+          runFullMatrix: () => Promise<{ readonly allPassed: boolean; readonly version: string }>;
+        };
+      }
+    ).__joyShellExportQualification;
 
     expect(host).toBeDefined();
     expect(typeof host?.runFullMatrix).toBe('function');

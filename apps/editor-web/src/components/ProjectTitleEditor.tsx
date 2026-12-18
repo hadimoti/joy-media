@@ -45,6 +45,8 @@ export function ProjectTitleEditor({
   const inputRef = useRef<HTMLInputElement | null>(null);
   const activeProjectIdRef = useRef(projectId);
   activeProjectIdRef.current = projectId;
+  const displayTitleRef = useRef(displayTitle);
+  displayTitleRef.current = displayTitle;
   const settledRef = useRef(true);
   const restoreFocusRef = useRef(false);
 
@@ -55,7 +57,7 @@ export function ProjectTitleEditor({
     restoreFocusRef.current = false;
     setEditing(false);
     setCommitting(false);
-    setDraft(displayTitle);
+    setDraft(displayTitleRef.current);
   }, [projectId]);
 
   useEffect(() => {

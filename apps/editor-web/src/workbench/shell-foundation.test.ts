@@ -16,7 +16,15 @@ describe('Workbench shell foundation (7A-03, 7B.2-03, 7B.2-04, 7B.2-07)', () => 
   it('verifies 7B.2-03 / 7B.2-07 header cleanup, canonical Canvas Format uniqueness, and compatibility allowlist', () => {
     const inventoryActionIds = RARE_HEADER_RELOCATION_LEDGER.map((r) => r.commandActionId);
     const clean = auditShellCleanupInventory({
-      headerActionIds: ['undo', 'redo', 'command-palette', 'workspace', 'joy-code', 'export', 'settings'],
+      headerActionIds: [
+        'undo',
+        'redo',
+        'command-palette',
+        'workspace',
+        'joy-code',
+        'export',
+        'settings',
+      ],
       headerFormatTriggerCount: 1,
       monitorFormatTriggerCount: 0,
       residualSourceRefs: ['joy-media.dockview.v8', 'legacy-browser-fixture-recovery'],

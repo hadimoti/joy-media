@@ -2,10 +2,7 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import {
-  CaptionStyleReceiver,
-  type CaptionStyleModel,
-} from './CaptionStyleReceiver.js';
+import { CaptionStyleReceiver, type CaptionStyleModel } from './CaptionStyleReceiver.js';
 
 (
   globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -59,15 +56,12 @@ describe('4D-05: Caption styling receiver', () => {
     const sectionTitles = [...host.querySelectorAll('.section-accordion-title')].map((el) =>
       el.textContent?.trim(),
     );
-    expect(sectionTitles).toEqual([
-      'Style Template',
-      'Typography',
-      'Placement',
-      'Colors & Plate',
-    ]);
+    expect(sectionTitles).toEqual(['Style Template', 'Typography', 'Placement', 'Colors & Plate']);
 
     // Cue content/timing stays in timeline.cc (zero cue timing inputs in style receiver).
-    const receiverRoot = host.querySelector<HTMLElement>('[data-receiver="inspector.caption-style"]')!;
+    const receiverRoot = host.querySelector<HTMLElement>(
+      '[data-receiver="inspector.caption-style"]',
+    )!;
     expect(receiverRoot.dataset.cueTimingOwner).toBe('timeline.cc');
     const ccLink = host.querySelector<HTMLButtonElement>('[data-route-target="timeline.cc"]')!;
     act(() => {

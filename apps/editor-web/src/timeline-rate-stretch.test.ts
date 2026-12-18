@@ -190,7 +190,12 @@ describe('left/right Rate Stretch gestures with fixed opposite edge (4C.4-04)', 
         commands: [
           {
             type: 'timeline.trimClipEnd',
-            payload: { compositionId: 'root', trackId: 'track-0', clipId: clip.id, newEndUs: 4_000_000 },
+            payload: {
+              compositionId: 'root',
+              trackId: 'track-0',
+              clipId: clip.id,
+              newEndUs: 4_000_000,
+            },
           },
         ],
       },

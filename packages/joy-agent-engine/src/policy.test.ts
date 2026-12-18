@@ -96,18 +96,16 @@ describe('6B.1-03 C01: versioned default vs ceiling policy and adapter ceilings'
       );
       expect(clampOutputTokensForAdapter(999_999, adapter)).toBe(ceiling);
       expect(clampOutputTokensForAdapter(512, adapter)).toBe(512);
-      const policy = resolveJoyAgentPolicy(
-        { maxOutputTokensPerResponse: 999_999 },
-        { adapter },
-      );
+      const policy = resolveJoyAgentPolicy({ maxOutputTokensPerResponse: 999_999 }, { adapter });
       expect(policy.maxOutputTokensPerResponse).toBe(ceiling);
     }
-    expect(resolveJoyAgentPolicy(undefined, { adapter: 'anthropic-messages' }).maxOutputTokensPerResponse).toBe(
-      8_192,
-    );
-    expect(resolveJoyAgentPolicy(undefined, { adapter: 'local-loopback' }).maxOutputTokensPerResponse).toBe(
-      4_096,
-    );
+    expect(
+      resolveJoyAgentPolicy(undefined, { adapter: 'anthropic-messages' })
+        .maxOutputTokensPerResponse,
+    ).toBe(8_192);
+    expect(
+      resolveJoyAgentPolicy(undefined, { adapter: 'local-loopback' }).maxOutputTokensPerResponse,
+    ).toBe(4_096);
   });
 
   it('falls back safely on invalid, negative, fractional, or non-finite values', () => {

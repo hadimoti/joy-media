@@ -65,20 +65,22 @@ const DEFAULT_KLING_TOOLS: readonly DiscoveredMcpTool[] = [
   { name: 'file_upload', description: 'Upload user-confirmed image input' },
 ];
 
-function makeMockMcpService(overrides: {
-  account?: BoundPersonalAccountRecord | undefined;
-  getAccount?: (refId?: string) => BoundPersonalAccountRecord | undefined;
-  tools?: readonly DiscoveredMcpTool[];
-  onInvoke?: (
-    toolName: string,
-    args: Record<string, unknown>,
-  ) => Promise<McpToolCallOutcome> | McpToolCallOutcome;
-  onDownload?: (
-    url: string,
-    allowedHosts: readonly string[],
-    maxBytes: number,
-  ) => Promise<AuthorizedDownloadOutcome> | AuthorizedDownloadOutcome;
-} = {}): {
+function makeMockMcpService(
+  overrides: {
+    account?: BoundPersonalAccountRecord | undefined;
+    getAccount?: (refId?: string) => BoundPersonalAccountRecord | undefined;
+    tools?: readonly DiscoveredMcpTool[];
+    onInvoke?: (
+      toolName: string,
+      args: Record<string, unknown>,
+    ) => Promise<McpToolCallOutcome> | McpToolCallOutcome;
+    onDownload?: (
+      url: string,
+      allowedHosts: readonly string[],
+      maxBytes: number,
+    ) => Promise<AuthorizedDownloadOutcome> | AuthorizedDownloadOutcome;
+  } = {},
+): {
   readonly service: PersonalMcpService;
   readonly invokeSpy: ReturnType<typeof vi.fn>;
   readonly downloadSpy: ReturnType<typeof vi.fn>;
@@ -108,7 +110,13 @@ function makeMockMcpService(overrides: {
   const tools = overrides.tools ?? DEFAULT_KLING_TOOLS;
 
   const invokeSpy = vi.fn(
-    async (_providerId: string, _refId: string, _gen: number, toolName: string, args?: Record<string, unknown>) => {
+    async (
+      _providerId: string,
+      _refId: string,
+      _gen: number,
+      toolName: string,
+      args?: Record<string, unknown>,
+    ) => {
       if (overrides.onInvoke) return await overrides.onInvoke(toolName, args ?? {});
       return { ok: true as const, text: '{}', parsed: {}, isError: false };
     },
@@ -216,12 +224,22 @@ describe('KlingPersonalAdapter (PA-K-01 / PA-K-02 / PA-K-03)', () => {
         }
         if (toolName === 'text_to_image') {
           expect(args.model_name).toBe('kling-v2');
-          return { ok: true, isError: false, text: '', parsed: { data: { task_id: 'kl_img_task_001' } } };
+          return {
+            ok: true,
+            isError: false,
+            text: '',
+            parsed: { data: { task_id: 'kl_img_task_001' } },
+          };
         }
         if (toolName === 'text_to_video') {
           expect(args.model_name).toBe('kling-v2-master');
           expect(args.duration).toBe('5');
-          return { ok: true, isError: false, text: '', parsed: { generation_id: 'kl_vid_task_002' } };
+          return {
+            ok: true,
+            isError: false,
+            text: '',
+            parsed: { generation_id: 'kl_vid_task_002' },
+          };
         }
         if (toolName === 'query_tasks' && args.task_id === 'kl_img_task_001') {
           return {
@@ -235,7 +253,9 @@ describe('KlingPersonalAdapter (PA-K-01 / PA-K-02 / PA-K-03)', () => {
                   task_status: 'succeed',
                   progress: 100,
                   task_result: {
-                    images: [{ url: 'https://s1.kwimgs.com/signed/frame.png?sig=TOP_SECRET_IMG_SIG' }],
+                    images: [
+                      { url: 'https://s1.kwimgs.com/signed/frame.png?sig=TOP_SECRET_IMG_SIG' },
+                    ],
                   },
                 },
               ],
@@ -253,7 +273,9 @@ describe('KlingPersonalAdapter (PA-K-01 / PA-K-02 / PA-K-03)', () => {
                 task_status: 'succeed',
                 progress: 1,
                 task_result: {
-                  videos: [{ url: 'https://v1.kwaicdn.com/signed/clip.mp4?sig=TOP_SECRET_VID_SIG' }],
+                  videos: [
+                    { url: 'https://v1.kwaicdn.com/signed/clip.mp4?sig=TOP_SECRET_VID_SIG' },
+                  ],
                 },
               },
             },
@@ -281,7 +303,10 @@ describe('KlingPersonalAdapter (PA-K-01 / PA-K-02 / PA-K-03)', () => {
       },
     });
 
-    const adapter = createKlingPersonalAdapter({ mcpService: service, now: () => 1_750_000_000_000 });
+    const adapter = createKlingPersonalAdapter({
+      mcpService: service,
+      now: () => 1_750_000_000_000,
+    });
     expect(adapter.providerId).toBe('kling');
 
     // 1. Discover — counts strictly personal paid_credits (420), NOT free/bonus/off-peak!
@@ -461,7 +486,10 @@ describe('KlingPersonalAdapter (PA-K-01 / PA-K-02 / PA-K-03)', () => {
       },
     });
 
-    const adapter = createKlingPersonalAdapter({ mcpService: service, now: () => 1_750_000_000_000 });
+    const adapter = createKlingPersonalAdapter({
+      mcpService: service,
+      now: () => 1_750_000_000_000,
+    });
     const q = await adapter.quote({
       accountRefId: 'pa_kling_testacct01',
       connectionGeneration: 1,
@@ -534,7 +562,12 @@ describe('KlingPersonalAdapter (PA-K-01 / PA-K-02 / PA-K-03)', () => {
       const { service } = makeMockMcpService({
         onInvoke(toolName) {
           if (toolName === 'who_am_i') {
-            return { ok: true, isError: false, text: '', parsed: tc.whoAmI ?? { workspace_type: 'personal' } };
+            return {
+              ok: true,
+              isError: false,
+              text: '',
+              parsed: tc.whoAmI ?? { workspace_type: 'personal' },
+            };
           }
           if (toolName === 'query_membership_and_credits') {
             return { ok: true, isError: false, text: '', parsed: tc.credits };
@@ -700,7 +733,10 @@ describe('KlingPersonalAdapter (PA-K-01 / PA-K-02 / PA-K-03)', () => {
     const { service: staleSvc } = makeMockMcpService();
     const staleAdapter = createKlingPersonalAdapter({ mcpService: staleSvc });
     expect(
-      await staleAdapter.discover({ accountRefId: 'pa_kling_testacct01', connectionGeneration: 42 }),
+      await staleAdapter.discover({
+        accountRefId: 'pa_kling_testacct01',
+        connectionGeneration: 42,
+      }),
     ).toMatchObject({ status: 'refused', code: 'STALE_CONNECTION_GENERATION' });
 
     // 4. Bound account already classified as ineligible
@@ -732,8 +768,8 @@ describe('KlingPersonalAdapter (PA-K-01 / PA-K-02 / PA-K-03)', () => {
 
   it('PA-K-02: handles schema drift, uncertain submit (strictly zero retries), truthful unsupported cancel (never invokes logout), expired results, stale generation downloads, unpinned download hosts, and zero token leakage', async () => {
     let currentGen = 1;
-    let pollMode: 'mystery' | 'no-url' | 'unpinned-host' | 'valid-expired-http' | 'valid-gen-check' =
-      'mystery';
+    let pollMode:
+      'mystery' | 'no-url' | 'unpinned-host' | 'valid-expired-http' | 'valid-gen-check' = 'mystery';
 
     const { service, invokeSpy, downloadSpy } = makeMockMcpService({
       getAccount: (refId) =>
@@ -763,14 +799,29 @@ describe('KlingPersonalAdapter (PA-K-01 / PA-K-02 / PA-K-03)', () => {
         }
         if (toolName === 'text_to_image') {
           // Schema drift: succeeds with no task_id / generation_id
-          return { ok: true, isError: false, text: '{"unexpected":true}', parsed: { unexpected: true } };
+          return {
+            ok: true,
+            isError: false,
+            text: '{"unexpected":true}',
+            parsed: { unexpected: true },
+          };
         }
         if (toolName === 'query_tasks') {
           if (pollMode === 'mystery') {
-            return { ok: true, isError: false, text: '', parsed: { task_status: 'UNKNOWN_PHASE_99' } };
+            return {
+              ok: true,
+              isError: false,
+              text: '',
+              parsed: { task_status: 'UNKNOWN_PHASE_99' },
+            };
           }
           if (pollMode === 'no-url') {
-            return { ok: true, isError: false, text: '', parsed: { task_status: 'succeed', task_result: {} } };
+            return {
+              ok: true,
+              isError: false,
+              text: '',
+              parsed: { task_status: 'succeed', task_result: {} },
+            };
           }
           if (pollMode === 'unpinned-host') {
             return {
@@ -803,7 +854,9 @@ describe('KlingPersonalAdapter (PA-K-01 / PA-K-02 / PA-K-03)', () => {
             parsed: {
               task_id: 'kl_task_gen',
               task_status: 'succeed',
-              task_result: { videos: [{ url: 'https://cdn.klingai.com/gen1.mp4?sig=GEN1_SECRET' }] },
+              task_result: {
+                videos: [{ url: 'https://cdn.klingai.com/gen1.mp4?sig=GEN1_SECRET' }],
+              },
             },
           };
         }
@@ -926,7 +979,11 @@ describe('KlingPersonalAdapter (PA-K-01 / PA-K-02 / PA-K-03)', () => {
         resultRef: evilPoll.data.resultRefs![0]!,
         mediaKind: 'video',
       });
-      expect(evilDl).toMatchObject({ status: 'failed', code: 'RESPONSE_INVALID', retryable: false });
+      expect(evilDl).toMatchObject({
+        status: 'failed',
+        code: 'RESPONSE_INVALID',
+        retryable: false,
+      });
       expect(downloadSpy).not.toHaveBeenCalled();
     }
 
@@ -1003,9 +1060,7 @@ describe('KlingPersonalAdapter (PA-K-01 / PA-K-02 / PA-K-03)', () => {
     let pollUrl = 'https://kling.ai.evil.com/spoof.mp4?sig=BAD';
 
     const { service, invokeSpy, downloadSpy } = makeMockMcpService({
-      tools: [
-        ...DEFAULT_KLING_TOOLS.filter((t) => t.name !== 'image_to_image'),
-      ],
+      tools: [...DEFAULT_KLING_TOOLS.filter((t) => t.name !== 'image_to_image')],
       onInvoke(toolName) {
         if (toolName === 'who_am_i') {
           return { ok: true, isError: false, text: '', parsed: { workspace_type: 'personal' } };
@@ -1027,12 +1082,22 @@ describe('KlingPersonalAdapter (PA-K-01 / PA-K-02 / PA-K-03)', () => {
         }
         if (toolName === 'file_upload') {
           if (failUpload) {
-            return { ok: true, isError: true, text: 'content moderation rejected uploaded frame', parsed: {} };
+            return {
+              ok: true,
+              isError: true,
+              text: 'content moderation rejected uploaded frame',
+              parsed: {},
+            };
           }
           return { ok: true, isError: false, text: '', parsed: { file_id: 'up_1' } };
         }
         if (toolName === 'text_to_video') {
-          return { ok: false, code: 'RATE_LIMITED', message: 'HTTP 429 QPS limit exceeded', statusCode: 429 };
+          return {
+            ok: false,
+            code: 'RATE_LIMITED',
+            message: 'HTTP 429 QPS limit exceeded',
+            statusCode: 429,
+          };
         }
         if (toolName === 'query_tasks') {
           return {
@@ -1152,7 +1217,11 @@ describe('KlingPersonalAdapter (PA-K-01 / PA-K-02 / PA-K-03)', () => {
           resultRef: p.data.resultRefs![0]!,
           mediaKind: 'video',
         });
-        expect(dl, badUrl).toMatchObject({ status: 'failed', code: 'RESPONSE_INVALID', retryable: false });
+        expect(dl, badUrl).toMatchObject({
+          status: 'failed',
+          code: 'RESPONSE_INVALID',
+          retryable: false,
+        });
       }
     }
     expect(downloadSpy).not.toHaveBeenCalled();
@@ -1179,12 +1248,18 @@ describe('KlingPersonalAdapter (PA-K-01 / PA-K-02 / PA-K-03)', () => {
       {
         name: 'text_to_image',
         description: 'Generate image',
-        inputSchema: { type: 'object', properties: { model: { type: 'string' }, arguments: { type: 'array' } } },
+        inputSchema: {
+          type: 'object',
+          properties: { model: { type: 'string' }, arguments: { type: 'array' } },
+        },
       },
       {
         name: 'text_to_video',
         description: 'Generate video',
-        inputSchema: { type: 'object', properties: { model: { type: 'string' }, arguments: { type: 'array' } } },
+        inputSchema: {
+          type: 'object',
+          properties: { model: { type: 'string' }, arguments: { type: 'array' } },
+        },
       },
       {
         name: 'query_tasks',
@@ -1246,7 +1321,12 @@ describe('KlingPersonalAdapter (PA-K-01 / PA-K-02 / PA-K-03)', () => {
             ok: true,
             isError: false,
             text: '',
-            parsed: { generationId: 'gen_live_123456', status: 'QUEUING', model: 'kling-image-v4_0', creditsConsumed: 4 },
+            parsed: {
+              generationId: 'gen_live_123456',
+              status: 'QUEUING',
+              model: 'kling-image-v4_0',
+              creditsConsumed: 4,
+            },
           };
         }
         if (toolName === 'query_tasks') {
@@ -1257,7 +1337,13 @@ describe('KlingPersonalAdapter (PA-K-01 / PA-K-02 / PA-K-03)', () => {
             parsed: {
               generationId: 'gen_live_123456',
               status: 'COMPLETED',
-              works: [{ status: 'COMPLETED', contentType: 'image', url: 'https://s15-kling.klingai.com/out.png?sig=abc' }],
+              works: [
+                {
+                  status: 'COMPLETED',
+                  contentType: 'image',
+                  url: 'https://s15-kling.klingai.com/out.png?sig=abc',
+                },
+              ],
             },
           };
         }
@@ -1265,13 +1351,22 @@ describe('KlingPersonalAdapter (PA-K-01 / PA-K-02 / PA-K-03)', () => {
       },
     });
 
-    const adapter = createKlingPersonalAdapter({ mcpService: service, now: () => 1_700_000_000_000 });
-    const disc = await adapter.discover({ accountRefId: 'pa_kling_testacct01', connectionGeneration: 1 });
+    const adapter = createKlingPersonalAdapter({
+      mcpService: service,
+      now: () => 1_700_000_000_000,
+    });
+    const disc = await adapter.discover({
+      accountRefId: 'pa_kling_testacct01',
+      connectionGeneration: 1,
+    });
     expect(disc.status).toBe('succeeded');
     if (disc.status !== 'succeeded') return;
     expect(disc.data.eligibleBalanceKnown).toBe(true);
     expect(disc.data.eligibleBalanceUnits).toBe(66);
-    expect(disc.data.models.map((m) => m.modelId)).toEqual(['kling-image-v4_0', 'kling-video-v4_5_preview']);
+    expect(disc.data.models.map((m) => m.modelId)).toEqual([
+      'kling-image-v4_0',
+      'kling-video-v4_5_preview',
+    ]);
 
     const quote = await adapter.quote({
       accountRefId: 'pa_kling_testacct01',

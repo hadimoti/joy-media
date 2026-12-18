@@ -92,7 +92,14 @@ export function proresOptions(
     const pixFmt = alpha ? 'ayuv64le' : 'p210le';
     return {
       encoder,
-      video: ['-c:v', 'prores_videotoolbox', '-profile:v', alpha ? '4444' : 'hq', '-pix_fmt', pixFmt],
+      video: [
+        '-c:v',
+        'prores_videotoolbox',
+        '-profile:v',
+        alpha ? '4444' : 'hq',
+        '-pix_fmt',
+        pixFmt,
+      ],
       pix: alpha ? 'format=bgra' : 'format=p210le',
       pixFmt,
     };

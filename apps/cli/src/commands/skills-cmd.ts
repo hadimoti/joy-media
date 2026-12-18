@@ -31,19 +31,19 @@ export interface CliSkillPluginInput {
   readonly enabled: boolean;
   readonly publisher?: string | undefined;
   readonly source?: 'project' | 'mine' | 'official' | undefined;
-  readonly contributes?: {
-    readonly agentSkills?:
-      | readonly {
-          readonly path: string;
-          readonly requires?: readonly string[] | undefined;
-        }[]
-      | undefined;
-    readonly agentAbout?: string | undefined;
-  } | undefined;
-  readonly bundledSkills?:
-    | readonly CliBundledSkillDocument[]
-    | Readonly<Record<string, string>>
+  readonly contributes?:
+    | {
+        readonly agentSkills?:
+          | readonly {
+              readonly path: string;
+              readonly requires?: readonly string[] | undefined;
+            }[]
+          | undefined;
+        readonly agentAbout?: string | undefined;
+      }
     | undefined;
+  readonly bundledSkills?:
+    readonly CliBundledSkillDocument[] | Readonly<Record<string, string>> | undefined;
 }
 
 export interface CliEnabledPluginSkillEntry {
@@ -399,7 +399,10 @@ interface LoadedPluginSdkSkillHelpers {
       readonly id: string;
       readonly publisher: string;
       readonly contributes: {
-        readonly agentSkills?: readonly { readonly path: string; readonly requires?: readonly string[] }[];
+        readonly agentSkills?: readonly {
+          readonly path: string;
+          readonly requires?: readonly string[];
+        }[];
         readonly agentAbout?: string;
       };
     };

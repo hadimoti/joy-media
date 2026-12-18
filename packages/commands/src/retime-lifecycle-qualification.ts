@@ -1,8 +1,4 @@
-import {
-  validateSpikeProject,
-  type SpikeProject,
-  type VideoClip,
-} from '@joy-media/project-schema';
+import { validateSpikeProject, type SpikeProject, type VideoClip } from '@joy-media/project-schema';
 import { applyTransaction, ProjectHistory, type CommandTransaction } from './history.js';
 import type { TrimMediaAssets } from './media-trim.js';
 

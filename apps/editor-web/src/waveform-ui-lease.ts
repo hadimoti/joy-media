@@ -43,7 +43,11 @@ export function createWaveformUiLeaseManager(options?: {
   const leasesByKey = new Map<string, Set<string>>();
   const inflight = new Map<
     string,
-    { readonly controller: AbortController; readonly promise: Promise<WaveformPeaksPayload | undefined>; readonly generation: number }
+    {
+      readonly controller: AbortController;
+      readonly promise: Promise<WaveformPeaksPayload | undefined>;
+      readonly generation: number;
+    }
   >();
   let generation = 0;
   let canceledDecodes = 0;
@@ -95,7 +99,11 @@ export function createWaveformUiLeaseManager(options?: {
     const promise = (async (): Promise<WaveformPeaksPayload | undefined> => {
       try {
         const payload = await decode(controller.signal);
-        if (controller.signal.aborted || myGen !== generation || (leasesByKey.get(key)?.size ?? 0) === 0) {
+        if (
+          controller.signal.aborted ||
+          myGen !== generation ||
+          (leasesByKey.get(key)?.size ?? 0) === 0
+        ) {
           staleRejections += 1;
           return undefined;
         }

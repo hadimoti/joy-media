@@ -13,13 +13,7 @@ export type SemanticAnchorLocation = Partial<
   Pick<DestinationContext, 'compositionId' | 'occurrencePath'>
 >;
 
-export type SemanticAnchorEntityKind =
-  | 'clip'
-  | 'track'
-  | 'section'
-  | 'node'
-  | 'asset'
-  | 'control';
+export type SemanticAnchorEntityKind = 'clip' | 'track' | 'section' | 'node' | 'asset' | 'control';
 
 export interface SemanticAnchorEntity {
   readonly kind: SemanticAnchorEntityKind;
@@ -123,9 +117,10 @@ function hasDuplicateDomId(element: HTMLElement, root: ParentNode): boolean {
   const domId = element.getAttribute('id');
   if (!domId) return false;
   let matches = 0;
-  const searchRoot = root instanceof Document || root instanceof Element || root instanceof DocumentFragment
-    ? root
-    : element.ownerDocument;
+  const searchRoot =
+    root instanceof Document || root instanceof Element || root instanceof DocumentFragment
+      ? root
+      : element.ownerDocument;
   for (const candidate of searchRoot.querySelectorAll('[id]')) {
     if (candidate.getAttribute('id') === domId) {
       matches += 1;
@@ -300,8 +295,14 @@ function queryVirtualizedEntityCandidates(
 
   switch (entity.kind) {
     case 'clip': {
-      const explicitClips = collect('.timeline-clip[data-clip-id]', (el) => el.dataset.clipId === entity.id);
-      if (explicitClips.length > 0 || parentElement.querySelector('.timeline-clip[data-clip-id]') !== null) {
+      const explicitClips = collect(
+        '.timeline-clip[data-clip-id]',
+        (el) => el.dataset.clipId === entity.id,
+      );
+      if (
+        explicitClips.length > 0 ||
+        parentElement.querySelector('.timeline-clip[data-clip-id]') !== null
+      ) {
         return explicitClips;
       }
       return collect('[data-clip-id]', (el) => el.dataset.clipId === entity.id);

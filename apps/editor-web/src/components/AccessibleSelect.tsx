@@ -384,12 +384,8 @@ export function AccessibleSelect<T extends string = string>({
     open && activeIndex >= 0 && options[activeIndex] !== undefined
       ? `${generatedId}-opt-${activeIndex}`
       : undefined;
-  const optionLabels = useMemo(
-    () => options.map((option) => option.label).join('\n'),
-    [options],
-  );
-  const portalTarget =
-    portalContainer ?? (typeof document !== 'undefined' ? document.body : null);
+  const optionLabels = useMemo(() => options.map((option) => option.label).join('\n'), [options]);
+  const portalTarget = portalContainer ?? (typeof document !== 'undefined' ? document.body : null);
 
   return (
     <div ref={rootRef} className={`joy-accessible-select ${className}`.trim()}>

@@ -11,12 +11,12 @@
 
 ## 1. Reviewed Official Sources (Dated References)
 
-| Source | Official URL | Reviewed Scope |
-|---|---|---|
-| Official Kling MCP Guide | https://kling.ai/app/mcp/guide | OAuth flow, Personal workspace **paid credits** requirement, exclusions (Team benefits, bonus credits, off-peak free generation), tool hints (`who_am_i`, `query_membership_and_credits`, `text_to_image`, `image_to_image`, `text_to_video`, `image_to_video`, `generation_id`, `query_tasks`, `file_upload`, `logout`) |
-| Hosted Kling MCP Endpoint | https://kling.ai/mcp | Published remote endpoint (reachability and client eligibility unverified) |
-| Kling Terms of Service / User Policy | https://kling.ai/docs/user-policy/ | Product incorporation restrictions, automated interaction restrictions, branding, privacy, and content rules |
-| Kling Paid Service Terms (§9.3) | https://kling.ai/docs/payment-policy | Paid rights sharing limitations, subscription/credit allocation rules, non-transferability |
+| Source                               | Official URL                         | Reviewed Scope                                                                                                                                                                                                                                                                                                           |
+| ------------------------------------ | ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Official Kling MCP Guide             | https://kling.ai/app/mcp/guide       | OAuth flow, Personal workspace **paid credits** requirement, exclusions (Team benefits, bonus credits, off-peak free generation), tool hints (`who_am_i`, `query_membership_and_credits`, `text_to_image`, `image_to_image`, `text_to_video`, `image_to_video`, `generation_id`, `query_tasks`, `file_upload`, `logout`) |
+| Hosted Kling MCP Endpoint            | https://kling.ai/mcp                 | Published remote endpoint (reachability and client eligibility unverified)                                                                                                                                                                                                                                               |
+| Kling Terms of Service / User Policy | https://kling.ai/docs/user-policy/   | Product incorporation restrictions, automated interaction restrictions, branding, privacy, and content rules                                                                                                                                                                                                             |
+| Kling Paid Service Terms (§9.3)      | https://kling.ai/docs/payment-policy | Paid rights sharing limitations, subscription/credit allocation rules, non-transferability                                                                                                                                                                                                                               |
 
 ---
 

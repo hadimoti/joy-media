@@ -144,7 +144,12 @@ export function buildQualifiedHarnessSafetyProjection(
  */
 export function applyQualifiedSafetyPreferencePatch(
   current: AgentPolicyPreferences,
-  patch: Partial<Pick<AgentPolicyPreferences, 'executionMode' | 'privacyMode' | 'maxCostPerRunUsd' | 'livePreview'>>,
+  patch: Partial<
+    Pick<
+      AgentPolicyPreferences,
+      'executionMode' | 'privacyMode' | 'maxCostPerRunUsd' | 'livePreview'
+    >
+  >,
 ): AgentPolicyPreferences {
   const nextExecutionMode =
     patch.executionMode !== undefined &&
@@ -166,8 +171,7 @@ export function applyQualifiedSafetyPreferencePatch(
     executionMode: nextExecutionMode,
     privacyMode: nextPrivacyMode,
     maxCostPerRunUsd: nextMaxCostPerRunUsd,
-    livePreview:
-      typeof patch.livePreview === 'boolean' ? patch.livePreview : current.livePreview,
+    livePreview: typeof patch.livePreview === 'boolean' ? patch.livePreview : current.livePreview,
   });
 }
 

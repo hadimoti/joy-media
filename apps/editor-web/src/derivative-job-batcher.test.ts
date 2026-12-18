@@ -86,7 +86,9 @@ describe('1B-04: Measure and batch active derivative jobs without removing brows
       dedupedJobQueries: 0,
     });
 
-    const statusCalls = invoke.mock.calls.filter(([channel]) => channel === 'desktop.media.job.status');
+    const statusCalls = invoke.mock.calls.filter(
+      ([channel]) => channel === 'desktop.media.job.status',
+    );
     expect(statusCalls).toHaveLength(2);
 
     const trackedOutcome = result.byItemKey.get(targets[7]!.itemKey);

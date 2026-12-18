@@ -4,15 +4,28 @@ import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { createSpeedCurvePlacement, resolveSpeedCurveEdit, VIDEO_MASK_SOURCE_PLUGIN_KEY } from '@joy-media/project-schema';
+import {
+  createSpeedCurvePlacement,
+  resolveSpeedCurveEdit,
+  VIDEO_MASK_SOURCE_PLUGIN_KEY,
+} from '@joy-media/project-schema';
 import type {
   CreativeArtifactV2,
   LookInstancesDocument,
   WorkflowGraphV2,
 } from '@joy-media/project-schema';
-import { createLegacyAnimationFixture, emptySpikeProject, makeVideoClip, withClips } from '@joy-media/test-fixtures';
+import {
+  createLegacyAnimationFixture,
+  emptySpikeProject,
+  makeVideoClip,
+  withClips,
+} from '@joy-media/test-fixtures';
 import type { ProjectDocumentBundle } from './project-package.js';
-import { executeSqliteProjectCommand, undoSqliteProjectCommand, redoSqliteProjectCommand } from './command-head-writer.js';
+import {
+  executeSqliteProjectCommand,
+  undoSqliteProjectCommand,
+  redoSqliteProjectCommand,
+} from './command-head-writer.js';
 import { SqliteJoyCodeSessionStore } from './joy-code-session-store.js';
 import { verifyCanonicalProjectIdPositions } from './project-bundle-identity.js';
 import { migrateLegacyProjectToFolder } from './project-folder-migration.js';
@@ -165,7 +178,6 @@ function authoredSpeedFixture() {
 }
 
 describe('SqliteProjectHeadStore', () => {
-
   it.each(['mask', 'transition', 'replacement-audio'] as const)(
     'refuses a new saved retime with %s and permits cleanup and its exact inverse',
     (kind) => {
@@ -175,31 +187,66 @@ describe('SqliteProjectHeadStore', () => {
         const projectId = `authored-companion-${kind}`;
         const { asset, clip } = authoredSpeedFixture();
         const before = makeVideoClip(clip.id, clip.startUs, clip.durationUs, {
-          assetId: asset.id, sourceInUs: clip.sourceInUs,
+          assetId: asset.id,
+          sourceInUs: clip.sourceInUs,
         });
         const companion = {
           ...asset,
           id: 'companion',
-          kind: kind === 'mask' ? 'video' as const : 'audio' as const,
+          kind: kind === 'mask' ? ('video' as const) : ('audio' as const),
           sha256: 'b'.repeat(64),
-          descriptor: { ...asset.descriptor, mimeType: kind === 'mask' ? 'video/mp4' : 'audio/wav' },
+          descriptor: {
+            ...asset.descriptor,
+            mimeType: kind === 'mask' ? 'video/mp4' : 'audio/wav',
+          },
         };
         const legacy = bundle();
         const visual = {
           ...legacy.visual,
           assets: { ...legacy.visual.assets, [asset.id]: asset, [companion.id]: companion },
-          ...(kind === 'mask' ? {
-            pluginData: { ...legacy.visual.pluginData, [VIDEO_MASK_SOURCE_PLUGIN_KEY]: { [clip.id]: companion.id } },
-          } : {}),
-          ...(kind === 'transition' ? { transitions: [{
-            id: 'cut-companion', trackId: 'track-0', leftClipId: clip.id, rightClipId: 'neighbor',
-            type: 'crossfade', durationUs: 200_000,
-          }] } : {}),
-          ...(kind === 'replacement-audio' ? { audio: { clips: {
-            [clip.id]: { sourceAssetId: companion.id, gain: 1, pan: 0, mute: false, solo: false },
-          }, buses: [], effects: [] } } : {}),
+          ...(kind === 'mask'
+            ? {
+                pluginData: {
+                  ...legacy.visual.pluginData,
+                  [VIDEO_MASK_SOURCE_PLUGIN_KEY]: { [clip.id]: companion.id },
+                },
+              }
+            : {}),
+          ...(kind === 'transition'
+            ? {
+                transitions: [
+                  {
+                    id: 'cut-companion',
+                    trackId: 'track-0',
+                    leftClipId: clip.id,
+                    rightClipId: 'neighbor',
+                    type: 'crossfade',
+                    durationUs: 200_000,
+                  },
+                ],
+              }
+            : {}),
+          ...(kind === 'replacement-audio'
+            ? {
+                audio: {
+                  clips: {
+                    [clip.id]: {
+                      sourceAssetId: companion.id,
+                      gain: 1,
+                      pan: 0,
+                      mute: false,
+                      solo: false,
+                    },
+                  },
+                  buses: [],
+                  effects: [],
+                },
+              }
+            : {}),
         };
-        const neighbor = makeVideoClip('neighbor', clip.durationUs, 2_000_000, { assetId: asset.id });
+        const neighbor = makeVideoClip('neighbor', clip.durationUs, 2_000_000, {
+          assetId: asset.id,
+        });
         const timeline = withClips(legacy.timeline, 'track-0', [before, neighbor]);
         const original = { ...legacy, timeline, visual };
         const meta = { projectId, actor: { type: 'human' as const, id: 'qa' } };
@@ -208,30 +255,55 @@ describe('SqliteProjectHeadStore', () => {
         const snapshot = store.readHead(projectId);
         const counters = () => ({
           receipts: database.prepare('SELECT count(*) AS count FROM project_head_receipts').get(),
-          history: database.prepare('SELECT count(*) AS count FROM project_head_command_history').get(),
+          history: database
+            .prepare('SELECT count(*) AS count FROM project_head_command_history')
+            .get(),
         });
         const priorCounts = counters();
-        expect(() => executeSqliteProjectCommand(store, {
-          ...meta, requestId: 'blocked', expectedRevision: seed.resultingRevision,
-          command: { type: 'timeline.retimeClip', payload: { ...payload, before, after: clip } },
-        })).toThrow(/requires a standalone clip/);
+        expect(() =>
+          executeSqliteProjectCommand(store, {
+            ...meta,
+            requestId: 'blocked',
+            expectedRevision: seed.resultingRevision,
+            command: { type: 'timeline.retimeClip', payload: { ...payload, before, after: clip } },
+          }),
+        ).toThrow(/requires a standalone clip/);
         expect(store.readHead(projectId)).toEqual(snapshot);
         expect(counters()).toEqual(priorCounts);
 
-        const oldSavedState = store.commit(request(projectId, {
-          ...original, timeline: withClips(timeline, 'track-0', [clip, neighbor]),
-        }, 'historical', seed.resultingRevision));
+        const oldSavedState = store.commit(
+          request(
+            projectId,
+            {
+              ...original,
+              timeline: withClips(timeline, 'track-0', [clip, neighbor]),
+            },
+            'historical',
+            seed.resultingRevision,
+          ),
+        );
         const historical = store.readHead(projectId)!.bundle;
         const clean = executeSqliteProjectCommand(store, {
-          ...meta, requestId: 'cleanup', expectedRevision: oldSavedState.resultingRevision,
-          command: { type: 'timeline.retimeClip', payload: { ...payload, before: clip, after: before } },
+          ...meta,
+          requestId: 'cleanup',
+          expectedRevision: oldSavedState.resultingRevision,
+          command: {
+            type: 'timeline.retimeClip',
+            payload: { ...payload, before: clip, after: before },
+          },
         });
-        expect(store.readHead(projectId)?.bundle.timeline.compositions.root!.tracks[0]!.clips[0]).toEqual(before);
+        expect(
+          store.readHead(projectId)?.bundle.timeline.compositions.root!.tracks[0]!.clips[0],
+        ).toEqual(before);
         undoSqliteProjectCommand(store, {
-          ...meta, requestId: 'restore-existing', expectedRevision: clean.resultingRevision,
+          ...meta,
+          requestId: 'restore-existing',
+          expectedRevision: clean.resultingRevision,
         });
         expect(store.readHead(projectId)?.bundle).toEqual(historical);
-      } finally { database.close(); }
+      } finally {
+        database.close();
+      }
     },
   );
 
@@ -241,7 +313,10 @@ describe('SqliteProjectHeadStore', () => {
       const store = new SqliteProjectHeadStore({ database });
       const projectId = 'authored-retime-pair';
       const { asset, clip } = authoredSpeedFixture();
-      const before = makeVideoClip(clip.id, clip.startUs, clip.durationUs, { assetId: asset.id, sourceInUs: 0 });
+      const before = makeVideoClip(clip.id, clip.startUs, clip.durationUs, {
+        assetId: asset.id,
+        sourceInUs: 0,
+      });
       const authored = clip.speedCurve!;
       const compiled = resolveSpeedCurveEdit(
         { ...authored.placement, source: { ...authored.placement.source, direction: 'reverse' } },
@@ -260,9 +335,15 @@ describe('SqliteProjectHeadStore', () => {
       };
       const baseline = bundle();
       const item = {
-        id: before.id, compositionId: 'root', trackId: 'track-0', elementKind: 'video' as const,
-        startUs: before.startUs, durationUs: before.durationUs,
-        source: { kind: 'asset' as const, id: asset.id }, sourceInUs: 0, withinTrackOrder: 11,
+        id: before.id,
+        compositionId: 'root',
+        trackId: 'track-0',
+        elementKind: 'video' as const,
+        startUs: before.startUs,
+        durationUs: before.durationUs,
+        source: { kind: 'asset' as const, id: asset.id },
+        sourceInUs: 0,
+        withinTrackOrder: 11,
       };
       const initial: ProjectDocumentBundle = {
         ...baseline,
@@ -292,18 +373,24 @@ describe('SqliteProjectHeadStore', () => {
         items: [{ ...item, sourceInUs: 3_999_999 }],
       });
       const undo = undoSqliteProjectCommand(store, {
-        ...meta, requestId: 'undo-reverse', expectedRevision: changed.resultingRevision,
+        ...meta,
+        requestId: 'undo-reverse',
+        expectedRevision: changed.resultingRevision,
       });
       expect(store.readHead(projectId)!.bundle).toEqual(savedBefore);
       redoSqliteProjectCommand(store, {
-        ...meta, requestId: 'redo-reverse', expectedRevision: undo.resultingRevision,
+        ...meta,
+        requestId: 'redo-reverse',
+        expectedRevision: undo.resultingRevision,
       });
       expect(store.readHead(projectId)!.bundle).toEqual(savedAfter);
 
       const beforeNoop = store.readHead(projectId)!;
       const counters = () => ({
         receipts: database.prepare('SELECT count(*) AS count FROM project_head_receipts').get(),
-        history: database.prepare('SELECT count(*) AS count FROM project_head_command_history').get(),
+        history: database
+          .prepare('SELECT count(*) AS count FROM project_head_command_history')
+          .get(),
       });
       const beforeCounters = counters();
       expect(() =>
@@ -313,15 +400,22 @@ describe('SqliteProjectHeadStore', () => {
           expectedRevision: beforeNoop.revision,
           command: {
             type: 'timeline.retimeClip',
-            payload: { compositionId: 'root', trackId: 'track-0', clipId: before.id, before: after, after },
+            payload: {
+              compositionId: 'root',
+              trackId: 'track-0',
+              clipId: before.id,
+              before: after,
+              after,
+            },
           },
         }),
       ).toThrow(expect.objectContaining({ code: 'COMMAND_VALIDATION_NO_CHANGE' }));
       expect(store.readHead(projectId)).toEqual(beforeNoop);
       expect(counters()).toEqual(beforeCounters);
-    } finally { database.close(); }
+    } finally {
+      database.close();
+    }
   });
-
 
   it('reopens the exact authored speed pair and rejects changed identity before saving', () => {
     const directory = mkdtempSync(join(tmpdir(), 'joy-authored-speed-head-'));
@@ -354,8 +448,12 @@ describe('SqliteProjectHeadStore', () => {
         expect(before.bundle.timeline.compositions.root!.tracks[0]!.clips).toEqual(
           original.timeline.compositions.root!.tracks[0]!.clips,
         );
-        const receiptsBefore = database.prepare('SELECT count(*) AS count FROM project_head_receipts').get();
-        const historyBefore = database.prepare('SELECT count(*) AS count FROM project_head_undo').get();
+        const receiptsBefore = database
+          .prepare('SELECT count(*) AS count FROM project_head_receipts')
+          .get();
+        const historyBefore = database
+          .prepare('SELECT count(*) AS count FROM project_head_undo')
+          .get();
         expect(() => store.commit(request(projectId, before.bundle, 'stale', 'stale'))).toThrow(
           StaleProjectHeadError,
         );
@@ -363,7 +461,10 @@ describe('SqliteProjectHeadStore', () => {
         for (const [key, changed] of [
           ['hash', { ...canonical, sha256: 'b'.repeat(64) }],
           ['bytes', { ...canonical, bytes: asset.bytes + 1 }],
-          ['duration', { ...canonical, descriptor: { ...asset.descriptor, durationUs: 11_000_000 } }],
+          [
+            'duration',
+            { ...canonical, descriptor: { ...asset.descriptor, durationUs: 11_000_000 } },
+          ],
         ] as const) {
           const invalid = {
             ...before.bundle,
@@ -378,10 +479,20 @@ describe('SqliteProjectHeadStore', () => {
           );
         }
         expect(store.readHead(projectId)).toEqual(before);
-        expect(database.prepare('SELECT count(*) AS count FROM project_head_receipts').get()).toEqual(receiptsBefore);
-        expect(database.prepare('SELECT count(*) AS count FROM project_head_undo').get()).toEqual(historyBefore);
-        const offlineSave = { ...before.bundle, visual: { ...before.bundle.visual, title: 'Source offline' } };
-        expect(store.commit(request(projectId, offlineSave, 'offline-title', revision)).resultingRevision).not.toBe(revision);
+        expect(
+          database.prepare('SELECT count(*) AS count FROM project_head_receipts').get(),
+        ).toEqual(receiptsBefore);
+        expect(database.prepare('SELECT count(*) AS count FROM project_head_undo').get()).toEqual(
+          historyBefore,
+        );
+        const offlineSave = {
+          ...before.bundle,
+          visual: { ...before.bundle.visual, title: 'Source offline' },
+        };
+        expect(
+          store.commit(request(projectId, offlineSave, 'offline-title', revision))
+            .resultingRevision,
+        ).not.toBe(revision);
         expect(store.readHead(projectId)?.bundle).toEqual(offlineSave);
       } finally {
         database.close();
@@ -397,7 +508,9 @@ describe('SqliteProjectHeadStore', () => {
       const store = new SqliteProjectHeadStore({ database });
       const projectId = 'known-media-boundary';
       const asset = {
-        id: 'media', kind: 'video' as const, displayName: 'Synthetic media',
+        id: 'media',
+        kind: 'video' as const,
+        displayName: 'Synthetic media',
         descriptor: { mimeType: 'video/mp4', durationUs: 12_000_000 },
       };
       const clip = { ...makeVideoClip('clip', 0, 12_000_000), assetId: asset.id };
@@ -410,30 +523,43 @@ describe('SqliteProjectHeadStore', () => {
       const seeded = store.commit(request(projectId, original, 'seed', null));
       const revision = seeded.resultingRevision;
       const before = store.readHead(projectId);
-      const retime = (durationUs: number) => withClips(original.timeline, 'track-0', [{ ...clip, durationUs }]);
+      const retime = (durationUs: number) =>
+        withClips(original.timeline, 'track-0', [{ ...clip, durationUs }]);
       const overrun = { ...original, timeline: retime(13_000_000) };
       const smaller = {
-        ...original, timeline: retime(11_000_000),
+        ...original,
+        timeline: retime(11_000_000),
         visual: {
-          ...original.visual, assets: {
-            ...original.visual.assets, [asset.id]: {
-              ...asset, descriptor: { ...asset.descriptor, durationUs: 10_000_000 },
+          ...original.visual,
+          assets: {
+            ...original.visual.assets,
+            [asset.id]: {
+              ...asset,
+              descriptor: { ...asset.descriptor, durationUs: 10_000_000 },
             },
           },
         },
       };
-      for (const [key, rejected] of [['overrun', overrun], ['mixed-shrink', smaller]] as const) {
+      for (const [key, rejected] of [
+        ['overrun', overrun],
+        ['mixed-shrink', smaller],
+      ] as const) {
         expect(() => store.commitWithUndo(request(projectId, rejected, key, revision))).toThrow(
           expect.objectContaining({ code: 'PROJECT_HEAD_INVALID_INPUT' }),
         );
         expect(store.readHead(projectId)).toEqual(before);
         expect(store.readReceipt(projectId, key)).toBeUndefined();
       }
-      expect(database.prepare('SELECT COUNT(*) AS count FROM project_head_undo').get()).toEqual({ count: 0 });
-      expect(database.prepare('SELECT COUNT(*) AS count FROM project_head_receipts').get()).toEqual({ count: 1 });
-    } finally { database.close(); }
+      expect(database.prepare('SELECT COUNT(*) AS count FROM project_head_undo').get()).toEqual({
+        count: 0,
+      });
+      expect(database.prepare('SELECT COUNT(*) AS count FROM project_head_receipts').get()).toEqual(
+        { count: 1 },
+      );
+    } finally {
+      database.close();
+    }
   });
-
 
   it('only lets exact recorded Undo restore an existing legacy media overrun', () => {
     const database = new DatabaseSync(':memory:');
@@ -441,7 +567,9 @@ describe('SqliteProjectHeadStore', () => {
       const store = new SqliteProjectHeadStore({ database });
       const projectId = 'legacy-trim-undo';
       const source = {
-        id: 'media', kind: 'audio' as const, displayName: 'Synthetic audio',
+        id: 'media',
+        kind: 'audio' as const,
+        displayName: 'Synthetic audio',
         descriptor: { mimeType: 'audio/wav', durationUs: 12_000_000 },
       };
       const clip = { ...makeVideoClip('clip', 0, 13_000_000), assetId: source.id };
@@ -454,45 +582,76 @@ describe('SqliteProjectHeadStore', () => {
       const meta = { projectId, actor: { type: 'human' as const, id: 'qa' } };
       const seed = store.commit(request(projectId, legacy, 'seed', null));
       const shortened = executeSqliteProjectCommand(store, {
-        ...meta, requestId: 'legal-repair', expectedRevision: seed.resultingRevision,
-        command: { type: 'timeline.trimClipEnd', payload: {
-          compositionId: 'root', trackId: 'track-0', clipId: clip.id, newEndUs: 11_000_000,
-        } },
+        ...meta,
+        requestId: 'legal-repair',
+        expectedRevision: seed.resultingRevision,
+        command: {
+          type: 'timeline.trimClipEnd',
+          payload: {
+            compositionId: 'root',
+            trackId: 'track-0',
+            clipId: clip.id,
+            newEndUs: 11_000_000,
+          },
+        },
       });
       const fixed = store.readHead(projectId)!;
       const forged = {
-        ...legacy, timeline: withClips(legacy.timeline, 'track-0', [{ ...clip, durationUs: 14_000_000 }]),
+        ...legacy,
+        timeline: withClips(legacy.timeline, 'track-0', [{ ...clip, durationUs: 14_000_000 }]),
       };
-      expect(() => store.commitWithUndo(
-        request(projectId, forged, 'forged', shortened.resultingRevision),
-        { kind: 'undo', position: 1 },
-      )).toThrow(expect.objectContaining({ code: 'PROJECT_HEAD_INVALID_INPUT' }));
+      expect(() =>
+        store.commitWithUndo(request(projectId, forged, 'forged', shortened.resultingRevision), {
+          kind: 'undo',
+          position: 1,
+        }),
+      ).toThrow(expect.objectContaining({ code: 'PROJECT_HEAD_INVALID_INPUT' }));
       expect(store.readHead(projectId)).toEqual(fixed);
       expect(store.readReceipt(projectId, 'forged')).toBeUndefined();
 
       const undone = undoSqliteProjectCommand(store, {
-        ...meta, requestId: 'exact-undo', expectedRevision: shortened.resultingRevision,
+        ...meta,
+        requestId: 'exact-undo',
+        expectedRevision: shortened.resultingRevision,
       });
       expect(store.readHead(projectId)?.bundle).toEqual(legacy);
       const redone = redoSqliteProjectCommand(store, {
-        ...meta, requestId: 'exact-redo', expectedRevision: undone.resultingRevision,
+        ...meta,
+        requestId: 'exact-redo',
+        expectedRevision: undone.resultingRevision,
       });
       expect(store.readHead(projectId)?.bundle).toEqual(fixed.bundle);
 
-      expect(() => store.commitWithUndo(
-        request(projectId, legacy, 'unproved-restore', redone.resultingRevision),
-      )).toThrow(expect.objectContaining({ code: 'PROJECT_HEAD_INVALID_INPUT' }));
+      expect(() =>
+        store.commitWithUndo(
+          request(projectId, legacy, 'unproved-restore', redone.resultingRevision),
+        ),
+      ).toThrow(expect.objectContaining({ code: 'PROJECT_HEAD_INVALID_INPUT' }));
 
-      const carry = store.commit(request(projectId, legacy, 'snapshot-history-exact', redone.resultingRevision));
-      expect(store.readHead(projectId)).toMatchObject({ revision: carry.resultingRevision, bundle: legacy });
-      // An approved legal change stores the legacy state as its exact snapshot inverse.
-      const saved = store.commitWithUndo(request(projectId, fixed.bundle, 'approved-repair', carry.resultingRevision));
-      expect(() => store.commit(request(projectId, forged, 'snapshot-forged', saved.resultingRevision))).toThrow(
-        expect.objectContaining({ code: 'PROJECT_HEAD_INVALID_INPUT' }),
+      const carry = store.commit(
+        request(projectId, legacy, 'snapshot-history-exact', redone.resultingRevision),
       );
-      const snapshotUndo = store.commit(request(projectId, legacy, 'snapshot-exact', saved.resultingRevision));
-      expect(store.readHead(projectId)).toMatchObject({ revision: snapshotUndo.resultingRevision, bundle: legacy });
-    } finally { database.close(); }
+      expect(store.readHead(projectId)).toMatchObject({
+        revision: carry.resultingRevision,
+        bundle: legacy,
+      });
+      // An approved legal change stores the legacy state as its exact snapshot inverse.
+      const saved = store.commitWithUndo(
+        request(projectId, fixed.bundle, 'approved-repair', carry.resultingRevision),
+      );
+      expect(() =>
+        store.commit(request(projectId, forged, 'snapshot-forged', saved.resultingRevision)),
+      ).toThrow(expect.objectContaining({ code: 'PROJECT_HEAD_INVALID_INPUT' }));
+      const snapshotUndo = store.commit(
+        request(projectId, legacy, 'snapshot-exact', saved.resultingRevision),
+      );
+      expect(store.readHead(projectId)).toMatchObject({
+        revision: snapshotUndo.resultingRevision,
+        bundle: legacy,
+      });
+    } finally {
+      database.close();
+    }
   });
 
   it('trashes and restores atomically, blocks old SQL writers, and preserves exact replay', () => {

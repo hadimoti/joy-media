@@ -191,9 +191,7 @@ export async function prepareReviewedRecipeInvocation<TTargetContext>(input: {
   readonly remoteProviderRequested?: boolean;
   readonly nowMs?: number;
   readonly resolveTargets: (context: TTargetContext) => Promise<FreshRecipeTargetResolution>;
-  readonly buildPreparedDiff: (
-    targetIds: readonly string[],
-  ) => Promise<FreshRecipePreparedDiff>;
+  readonly buildPreparedDiff: (targetIds: readonly string[]) => Promise<FreshRecipePreparedDiff>;
   readonly authorization?: FreshRecipeAuthorization;
 }): Promise<ReviewedRecipeInvocationResult> {
   const validation = validateReviewedRecipeDefinition(input.recipe);

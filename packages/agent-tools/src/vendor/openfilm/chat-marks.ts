@@ -79,7 +79,12 @@ export type FilmRef =
     }
   | { kind: 'time'; time: number }
   | { kind: 'range'; start: number; end: number; clipIds?: readonly string[] | undefined }
-  | { kind: 'track'; track: number; label?: string | undefined; clipIds?: readonly string[] | undefined }
+  | {
+      kind: 'track';
+      track: number;
+      label?: string | undefined;
+      clipIds?: readonly string[] | undefined;
+    }
   | {
       kind: 'subtitle';
       start: number;
@@ -91,8 +96,7 @@ export type FilmRef =
 
 /** Host-level file/folder reference shapes consumed by chat mark helpers. */
 export type StudioRef =
-  | { kind: 'folder'; path: string }
-  | { kind: 'file'; path: string; fileKind?: string | undefined };
+  { kind: 'folder'; path: string } | { kind: 'file'; path: string; fileKind?: string | undefined };
 
 /** A clip as the timeline has it: its clip id and its place (`<track>.<clip>`). */
 export interface ClipKey {
@@ -135,17 +139,13 @@ export function chatPointOf(ref: FilmRef | StudioRef | null | undefined): ChatPo
   if (!ref) return null;
   switch (ref.kind) {
     case 'clip':
-      return ref.id || ref.loc
-        ? { ...NOTHING, clip: { clipId: ref.id, loc: ref.loc } }
-        : null;
+      return ref.id || ref.loc ? { ...NOTHING, clip: { clipId: ref.id, loc: ref.loc } } : null;
     case 'layer':
       return {
         ...NOTHING,
         clip: ref.clipId ? { clipId: ref.clipId } : null,
         box:
-          ref.box && typeof ref.time === 'number'
-            ? { timeMs: ms(ref.time), box: ref.box }
-            : null,
+          ref.box && typeof ref.time === 'number' ? { timeMs: ms(ref.time), box: ref.box } : null,
       };
     case 'region':
       return { ...NOTHING, box: { timeMs: ms(ref.time), box: ref.box } };
@@ -230,10 +230,7 @@ export interface PictureMarks {
   numbered: ReadonlyArray<{ n: number; box: StageBox }>;
 }
 
-const sameBox = (
-  a: StageBox | null | undefined,
-  b: StageBox | null | undefined,
-): boolean =>
+const sameBox = (a: StageBox | null | undefined, b: StageBox | null | undefined): boolean =>
   a === b || Boolean(a && b && a.x === b.x && a.y === b.y && a.w === b.w && a.h === b.h);
 
 /** By content: the picture is memoized, and these are made anew as the playhead moves. */

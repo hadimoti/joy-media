@@ -1,9 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import {
-  effectRegistry,
-  listBuiltinEffects,
-  registerBuiltins,
-} from '@joy-media/visual-effects';
+import { effectRegistry, listBuiltinEffects, registerBuiltins } from '@joy-media/visual-effects';
 import { validateJoyProjectV1 } from '@joy-media/project-schema';
 import { effectsByObjectIdAt } from './adjustment-render.js';
 import {
@@ -73,12 +69,7 @@ describe('unified effects/filters catalog (2B-04)', () => {
     registerBuiltins();
     // Saved favorites mixing former Filters ('gaussian-blur', 'sepia') and former Effects ('halftone', 'chroma-key')
     const storage = createStorage({
-      [EFFECT_FAVORITES_KEY]: JSON.stringify([
-        'gaussian-blur',
-        'sepia',
-        'halftone',
-        'chroma-key',
-      ]),
+      [EFFECT_FAVORITES_KEY]: JSON.stringify(['gaussian-blur', 'sepia', 'halftone', 'chroma-key']),
     });
     const hydrated = readEffectFavorites(storage, unifiedEffectIds());
     expect([...hydrated]).toEqual(['gaussian-blur', 'sepia', 'halftone', 'chroma-key']);

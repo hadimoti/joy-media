@@ -288,7 +288,9 @@ const FORBIDDEN_PRIVATE_KEYS = [
 export function savePausedInterventionEvidence(
   storage: PauseContextStorageLike,
   record: Omit<PersistedPausedInterventionRecord, 'restoredLiveLease' | 'autoExecuteTranscript'>,
-): { readonly saved: true; readonly bytes: number } | { readonly saved: false; readonly reason: string } {
+):
+  | { readonly saved: true; readonly bytes: number }
+  | { readonly saved: false; readonly reason: string } {
   // Reject private continuation fields or oversized payloads before persistence (`CI-2-02`).
   const rawRecord = record as unknown as Record<string, unknown>;
   for (const key of FORBIDDEN_PRIVATE_KEYS) {

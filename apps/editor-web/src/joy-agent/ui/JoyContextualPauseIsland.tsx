@@ -62,13 +62,7 @@ export interface JoyContextualPauseIslandProps {
 
 function PauseGlyph() {
   return (
-    <svg
-      aria-hidden="true"
-      width="12"
-      height="12"
-      viewBox="0 0 16 16"
-      fill="currentColor"
-    >
+    <svg aria-hidden="true" width="12" height="12" viewBox="0 0 16 16" fill="currentColor">
       <rect x="4" y="3" width="2.75" height="10" rx="0.9" />
       <rect x="9.25" y="3" width="2.75" height="10" rx="0.9" />
     </svg>
@@ -95,13 +89,7 @@ function PendingGlyph() {
 
 function ResumeGlyph() {
   return (
-    <svg
-      aria-hidden="true"
-      width="12"
-      height="12"
-      viewBox="0 0 16 16"
-      fill="currentColor"
-    >
+    <svg aria-hidden="true" width="12" height="12" viewBox="0 0 16 16" fill="currentColor">
       <path d="M5 3.25v9.5l8-4.75-8-4.75Z" />
     </svg>
   );
@@ -218,7 +206,9 @@ export function JoyContextualPauseIsland({
 
   const showFloatingShell =
     allowFloatingComposer &&
-    (pauseStatus === 'paused' || pauseStatus === 'resuming' || pauseStatus === 'resuming_unknown') &&
+    (pauseStatus === 'paused' ||
+      pauseStatus === 'resuming' ||
+      pauseStatus === 'resuming_unknown') &&
     !dismissed;
 
   // Escape always dismisses an open floating composer cleanly without resuming, cancelling, or losing draft text (`CI-3-03`).
@@ -265,13 +255,7 @@ export function JoyContextualPauseIsland({
   const isResumingUnknown = pauseStatus === 'resuming_unknown';
   const hasSteeringText = draft.trim().length > 0;
 
-  if (
-    !isRunning &&
-    !isPausePending &&
-    !isPaused &&
-    !isResuming &&
-    !isResumingUnknown
-  ) {
+  if (!isRunning && !isPausePending && !isPaused && !isResuming && !isResumingUnknown) {
     return null;
   }
 
@@ -437,10 +421,7 @@ export function JoyContextualPauseIsland({
             </div>
           )}
 
-          <div
-            className="joy-floating-composer-inner"
-            data-arrangement={placement.arrangementDir}
-          >
+          <div className="joy-floating-composer-inner" data-arrangement={placement.arrangementDir}>
             <JoyComposer
               variant="floating"
               value={draft}

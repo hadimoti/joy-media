@@ -315,9 +315,9 @@ describe('asset library state', () => {
     expect(
       ASSET_LIBRARY_ICON_DISPOSITIONS.filter((d) => d.disposition === 'retained').map((d) => d.id),
     ).toEqual(['all', 'image', 'video', 'audio']);
-    expect(
-      ASSET_LIBRARY_ICON_DISPOSITIONS.filter((d) => d.disposition === 'retired'),
-    ).toHaveLength(15);
+    expect(ASSET_LIBRARY_ICON_DISPOSITIONS.filter((d) => d.disposition === 'retired')).toHaveLength(
+      15,
+    );
     // Searching legacy `category-*` tags continues to find assets in default browse mode.
     expect(filterAssetLibrary(items, 'image', 'browse', 'category-logo', 'all', 'name')).toEqual([
       items[1],

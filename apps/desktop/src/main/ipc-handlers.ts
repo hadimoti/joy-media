@@ -2,10 +2,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {
-  isAcpAgentId,
-  type AcpAgentId,
-} from '@joy-media/joy-agent-engine';
+import { isAcpAgentId, type AcpAgentId } from '@joy-media/joy-agent-engine';
 import {
   parseJoyCodeStreamCommand,
   parseJoyCodeStreamEvent,
@@ -759,7 +756,10 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
       // A key saved again makes the profile usable again, without waiting for a restart.
       clearElectronSecretRevocation(deps.localDatabase, secretHandleId);
       deps.localDatabase.clearProfileCredentialUnavailable(id);
-      if (existing !== undefined && (rebinds || existing.baseUrl !== profile.baseUrl || existing.modelId !== profile.modelId)) {
+      if (
+        existing !== undefined &&
+        (rebinds || existing.baseUrl !== profile.baseUrl || existing.modelId !== profile.modelId)
+      ) {
         agentRequests.retireAccount(id);
       }
       const versionOf = (handleId: string): string => deps.localDatabase.secretVersion(handleId);
@@ -1152,11 +1152,7 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
         return { ok: false, error: 'ACP agent harness is unavailable in this build.' };
       }
       const agentId =
-        typeof payload === 'string'
-          ? payload
-          : isRecord(payload)
-            ? payload['agentId']
-            : undefined;
+        typeof payload === 'string' ? payload : isRecord(payload) ? payload['agentId'] : undefined;
       if (!isAcpAgentId(agentId)) {
         return { ok: false, error: 'Invalid ACP agent id.' };
       }
@@ -1802,7 +1798,8 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
       } catch (error) {
         return {
           ok: false,
-          error: error instanceof Error ? error.message : 'Could not reconnect personal AI account.',
+          error:
+            error instanceof Error ? error.message : 'Could not reconnect personal AI account.',
         };
       }
     },
@@ -1844,7 +1841,8 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
       } catch (error) {
         return {
           ok: false,
-          error: error instanceof Error ? error.message : 'Could not disconnect personal AI account.',
+          error:
+            error instanceof Error ? error.message : 'Could not disconnect personal AI account.',
         };
       }
     },
@@ -1865,7 +1863,10 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
       } catch (error) {
         return {
           ok: false,
-          error: error instanceof Error ? error.message : 'Could not discover personal provider capabilities.',
+          error:
+            error instanceof Error
+              ? error.message
+              : 'Could not discover personal provider capabilities.',
         };
       }
     },
@@ -1873,7 +1874,10 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
       if (deps.personalGenerationOrchestrator === undefined) {
         return { ok: false, error: 'Personal AI generation is unavailable in this build.' };
       }
-      const req = typeof payload === 'object' && payload !== null ? (payload as Record<string, unknown>) : undefined;
+      const req =
+        typeof payload === 'object' && payload !== null
+          ? (payload as Record<string, unknown>)
+          : undefined;
       if (
         !req ||
         !isPersonalMcpProviderId(req.providerId) ||
@@ -1892,14 +1896,17 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
           modelId: req.modelId,
           mediaKind: req.mediaKind,
           prompt: req.prompt,
-          ...(typeof req.durationSeconds === 'number' ? { durationSeconds: req.durationSeconds } : {}),
+          ...(typeof req.durationSeconds === 'number'
+            ? { durationSeconds: req.durationSeconds }
+            : {}),
           ...(typeof req.aspectRatio === 'string' ? { aspectRatio: req.aspectRatio } : {}),
         });
         return { ok: true, data: quoted };
       } catch (error) {
         return {
           ok: false,
-          error: error instanceof Error ? error.message : 'Could not quote personal generation cost.',
+          error:
+            error instanceof Error ? error.message : 'Could not quote personal generation cost.',
         };
       }
     },
@@ -1907,7 +1914,10 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
       if (deps.personalGenerationOrchestrator === undefined) {
         return { ok: false, error: 'Personal AI generation is unavailable in this build.' };
       }
-      const req = typeof payload === 'object' && payload !== null ? (payload as Record<string, unknown>) : undefined;
+      const req =
+        typeof payload === 'object' && payload !== null
+          ? (payload as Record<string, unknown>)
+          : undefined;
       if (
         !req ||
         typeof req.durableJobId !== 'string' ||
@@ -1934,10 +1944,14 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
           modelId: req.modelId,
           mediaKind: req.mediaKind,
           prompt: req.prompt,
-          ...(typeof req.durationSeconds === 'number' ? { durationSeconds: req.durationSeconds } : {}),
+          ...(typeof req.durationSeconds === 'number'
+            ? { durationSeconds: req.durationSeconds }
+            : {}),
           ...(typeof req.aspectRatio === 'string' ? { aspectRatio: req.aspectRatio } : {}),
           ...(typeof req.quoteId === 'string' ? { quoteId: req.quoteId } : {}),
-          ...(typeof req.estimatedCredits === 'number' ? { estimatedCredits: req.estimatedCredits } : {}),
+          ...(typeof req.estimatedCredits === 'number'
+            ? { estimatedCredits: req.estimatedCredits }
+            : {}),
           approvalDigest: req.approvalDigest,
         };
         const job = await deps.personalGenerationOrchestrator.submitApproved(submitPayload);
@@ -1945,7 +1959,8 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
       } catch (error) {
         return {
           ok: false,
-          error: error instanceof Error ? error.message : 'Could not submit personal generation job.',
+          error:
+            error instanceof Error ? error.message : 'Could not submit personal generation job.',
         };
       }
     },
@@ -1959,7 +1974,10 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
       if (deps.personalGenerationOrchestrator === undefined) {
         return { ok: false, error: 'Personal AI generation is unavailable in this build.' };
       }
-      const req = typeof payload === 'object' && payload !== null ? (payload as Record<string, unknown>) : undefined;
+      const req =
+        typeof payload === 'object' && payload !== null
+          ? (payload as Record<string, unknown>)
+          : undefined;
       if (
         !req ||
         typeof req.durableJobId !== 'string' ||
@@ -1968,12 +1986,16 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
         return { ok: false, error: 'Invalid cancel/stop request.' };
       }
       try {
-        const job = await deps.personalGenerationOrchestrator.cancelOrStop(req.durableJobId, req.mode);
+        const job = await deps.personalGenerationOrchestrator.cancelOrStop(
+          req.durableJobId,
+          req.mode,
+        );
         return { ok: true, data: job };
       } catch (error) {
         return {
           ok: false,
-          error: error instanceof Error ? error.message : 'Could not update personal generation job.',
+          error:
+            error instanceof Error ? error.message : 'Could not update personal generation job.',
         };
       }
     },
@@ -2502,8 +2524,12 @@ function isBound(profile: ProviderProfile, versionOf: (handleId: string) => stri
 }
 
 /** Only main can distinguish a bound ChatGPT credential from renderer model and URL hints. */
-async function hasBoundChatGptOAuth(deps: IpcHandlerDeps, profile: ProviderProfile): Promise<boolean> {
-  if (profile.provider !== 'chatgpt' || !findRegistryRegion(profile.provider, profile.baseUrl)) return false;
+async function hasBoundChatGptOAuth(
+  deps: IpcHandlerDeps,
+  profile: ProviderProfile,
+): Promise<boolean> {
+  if (profile.provider !== 'chatgpt' || !findRegistryRegion(profile.provider, profile.baseUrl))
+    return false;
   const store = deps.localDatabase;
   const versionOf = (id: string) => store.secretVersion(id);
   if (!isBound(profile, versionOf)) return false;
@@ -2518,7 +2544,8 @@ async function hasBoundChatGptOAuth(deps: IpcHandlerDeps, profile: ProviderProfi
       latest.bindingSecretDigest === profile.bindingSecretDigest &&
       normalizeBaseUrl(latest.baseUrl) === normalizeBaseUrl(profile.baseUrl) &&
       isBound(latest, versionOf) &&
-      (store.listProfileStates().find((state) => state.profileId === profile.id)?.state ?? 'active') === 'active'
+      (store.listProfileStates().find((state) => state.profileId === profile.id)?.state ??
+        'active') === 'active'
     );
   } catch {
     return false;
@@ -2870,7 +2897,10 @@ async function workhorseCapability(
         Object.keys(receipt).length === 2 &&
         isVerifiedCapability(receipt.capability)
       )
-        return { ok: true, data: { binding: currentBinding, capability: receipt.capability, ...authentication } };
+        return {
+          ok: true,
+          data: { binding: currentBinding, capability: receipt.capability, ...authentication },
+        };
     } catch {
       // Corrupt local metadata never grants a verified connection.
     }

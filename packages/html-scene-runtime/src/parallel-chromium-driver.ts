@@ -82,10 +82,7 @@ export function findParallelChromiumExecutable(
   env: Readonly<Record<string, string | undefined>> = process.env,
   platform: string = process.platform,
 ): string | undefined {
-  const candidates: Array<string | undefined> = [
-    env.JOY_SCENE_CHROME_PATH,
-    env.JOY_CHROMIUM_PATH,
-  ];
+  const candidates: Array<string | undefined> = [env.JOY_SCENE_CHROME_PATH, env.JOY_CHROMIUM_PATH];
 
   if (platform === 'win32') {
     const pf = env.ProgramFiles;
@@ -227,7 +224,15 @@ export function decodePngBufferToRgba(png: Buffer): {
   }
 
   const channels =
-    colorType === 6 ? 4 : colorType === 2 ? 3 : colorType === 4 ? 2 : colorType === 0 || colorType === 3 ? 1 : 0;
+    colorType === 6
+      ? 4
+      : colorType === 2
+        ? 3
+        : colorType === 4
+          ? 2
+          : colorType === 0 || colorType === 3
+            ? 1
+            : 0;
   if (channels === 0) throw new Error(`Unsupported PNG colorType=${colorType}`);
 
   const raw = inflateSync(Buffer.concat(idatChunks));
@@ -318,7 +323,6 @@ export class ParallelChromiumSceneDriver implements AsyncHeadlessSceneDriver {
   readonly #commitThresholdBytes: number;
 
   #browser: Browser | null = null;
-  #browserMarker: string | null = null;
   #memoryGuard: BrowserMemoryGuardHandle | null = null;
   #lastBrowserMemoryError: BrowserMemoryError | null = null;
   #browserWorkingSetMb = 0;
@@ -363,14 +367,10 @@ export class ParallelChromiumSceneDriver implements AsyncHeadlessSceneDriver {
     const browser = await chromium.launch({
       executablePath,
       headless: true,
-      args: [
-        ...OPENFILM_CHROMIUM_OFFLINE_ARGS,
-        `--joy-scene-marker=${marker}`,
-      ],
+      args: [...OPENFILM_CHROMIUM_OFFLINE_ARGS, `--joy-scene-marker=${marker}`],
     });
 
     this.#browser = browser;
-    this.#browserMarker = marker;
     this.#lastBrowserMemoryError = null;
     this.#memoryGuard = guardBrowserMemory(browser, marker, {
       max: this.#options.memoryMaxMb ?? MEMORY_MAX_MB,
@@ -393,7 +393,6 @@ export class ParallelChromiumSceneDriver implements AsyncHeadlessSceneDriver {
     await Promise.all(pages.map((entry) => entry.filmPage.close().catch(() => {})));
     const browser = this.#browser;
     this.#browser = null;
-    this.#browserMarker = null;
     if (browser) {
       await browser.close().catch(() => {});
     }
@@ -430,7 +429,9 @@ export class ParallelChromiumSceneDriver implements AsyncHeadlessSceneDriver {
 
     // Evict oldest idle page if we are at or above the current dynamic worker cap.
     while (this.#pool.length >= maxPoolSize) {
-      const idle = this.#pool.filter((entry) => !entry.busy).sort((a, b) => a.lastUsedAt - b.lastUsedAt);
+      const idle = this.#pool
+        .filter((entry) => !entry.busy)
+        .sort((a, b) => a.lastUsedAt - b.lastUsedAt);
       const oldest = idle[0];
       if (!oldest) break;
       const idx = this.#pool.indexOf(oldest);

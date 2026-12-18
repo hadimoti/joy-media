@@ -75,7 +75,8 @@ export function createSyntheticPersonalProviderUiFixtures(): {
       priceKnown: true,
       eligibleBalanceLabel: '120 credits',
       quoteAgeLabel: 'Quoted 12s ago',
-      cancellationChargeDisclosure: 'Cancelling after remote start may still incur provider charges.',
+      cancellationChargeDisclosure:
+        'Cancelling after remote start may still incur provider charges.',
     },
     unknownPriceApproval: {
       approvalDigest: 'pa-dig-unknownprice0001',
@@ -89,7 +90,8 @@ export function createSyntheticPersonalProviderUiFixtures(): {
       estimatedCostLabel: undefined,
       priceKnown: false,
       quoteAgeLabel: 'Quoted 2s ago',
-      cancellationChargeDisclosure: 'Submission blocked until a credible price estimate is available.',
+      cancellationChargeDisclosure:
+        'Submission blocked until a credible price estimate is available.',
     },
     activeJob: {
       durableJobId: 'job-synth-01',

@@ -31,7 +31,9 @@ export interface SpeedTimeAccordionProps {
   readonly onToggleRateStretch?: (active: boolean) => void;
 }
 
-const NAMED_PRESETS: Readonly<Record<Exclude<RetimeCurvePresetId, 'custom'>, readonly SpeedCurveControlPoint[]>> = {
+const NAMED_PRESETS: Readonly<
+  Record<Exclude<RetimeCurvePresetId, 'custom'>, readonly SpeedCurveControlPoint[]>
+> = {
   constant: [
     { normalizedTime: 0, speedMultiplier: 1, easing: 'linear' },
     { normalizedTime: 1, speedMultiplier: 1, easing: 'linear' },
@@ -86,7 +88,9 @@ export function SpeedTimeAccordion({
   onToggleRateStretch,
 }: SpeedTimeAccordionProps) {
   const [selectedIndex, setSelectedIndex] = useState(0);
-  const [durationDraft, setDurationDraft] = useState(() => formatHumanDuration(value.targetDurationUs));
+  const [durationDraft, setDurationDraft] = useState(() =>
+    formatHumanDuration(value.targetDurationUs),
+  );
   const [errorMsg, setErrorMsg] = useState<string | undefined>(undefined);
 
   const minDurationUs = Math.max(1, Math.round(value.sourceSpanUs / MAX_LEGAL_SPEED_MULTIPLIER));
@@ -190,7 +194,11 @@ export function SpeedTimeAccordion({
             value={value.speedMultiplier}
             onChange={(event) => {
               const nextSpeed = Number(event.currentTarget.value);
-              if (!Number.isFinite(nextSpeed) || nextSpeed < MIN_LEGAL_SPEED_MULTIPLIER || nextSpeed > MAX_LEGAL_SPEED_MULTIPLIER) {
+              if (
+                !Number.isFinite(nextSpeed) ||
+                nextSpeed < MIN_LEGAL_SPEED_MULTIPLIER ||
+                nextSpeed > MAX_LEGAL_SPEED_MULTIPLIER
+              ) {
                 return;
               }
               const nextDur = Math.round(value.sourceSpanUs / nextSpeed);
@@ -293,7 +301,8 @@ export function SpeedTimeAccordion({
               type="button"
               className="joy-speed-chip-btn"
               onClick={() => {
-                if (selectedPoint !== undefined) commitPointPatch(safeIndex, { speedMultiplier: 1 });
+                if (selectedPoint !== undefined)
+                  commitPointPatch(safeIndex, { speedMultiplier: 1 });
               }}
             >
               Snap 1x
@@ -311,7 +320,10 @@ export function SpeedTimeAccordion({
                 ...value.points,
                 { normalizedTime: mid, speedMultiplier: 1.5, easing: 'smooth' as const },
               ].sort((a, b) => a.normalizedTime - b.normalizedTime);
-              onCommit({ ...value, presetId: 'custom', points: nextPoints }, 'Add speed curve point');
+              onCommit(
+                { ...value, presetId: 'custom', points: nextPoints },
+                'Add speed curve point',
+              );
             }}
           >
             <line x1="0" y1="62" x2="220" y2="62" className="joy-speed-1x-line" />
@@ -346,7 +358,10 @@ export function SpeedTimeAccordion({
                   value={Math.round(selectedPoint.normalizedTime * 100)}
                   onChange={(event) =>
                     commitPointPatch(safeIndex, {
-                      normalizedTime: Math.max(0, Math.min(1, Number(event.currentTarget.value) / 100)),
+                      normalizedTime: Math.max(
+                        0,
+                        Math.min(1, Number(event.currentTarget.value) / 100),
+                      ),
                     })
                   }
                 />
@@ -363,7 +378,11 @@ export function SpeedTimeAccordion({
                   value={selectedPoint.speedMultiplier}
                   onChange={(event) => {
                     const next = Number(event.currentTarget.value);
-                    if (Number.isFinite(next) && next >= MIN_LEGAL_SPEED_MULTIPLIER && next <= MAX_LEGAL_SPEED_MULTIPLIER) {
+                    if (
+                      Number.isFinite(next) &&
+                      next >= MIN_LEGAL_SPEED_MULTIPLIER &&
+                      next <= MAX_LEGAL_SPEED_MULTIPLIER
+                    ) {
                       commitPointPatch(safeIndex, { speedMultiplier: next });
                     }
                   }}
@@ -395,7 +414,10 @@ export function SpeedTimeAccordion({
                   onClick={() => {
                     const nextPoints = value.points.filter((_, i) => i !== safeIndex);
                     setSelectedIndex(Math.max(0, safeIndex - 1));
-                    onCommit({ ...value, presetId: 'custom', points: nextPoints }, 'Delete speed point');
+                    onCommit(
+                      { ...value, presetId: 'custom', points: nextPoints },
+                      'Delete speed point',
+                    );
                   }}
                 >
                   <TrashIcon />

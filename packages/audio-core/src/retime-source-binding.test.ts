@@ -39,9 +39,9 @@ describe('retimed audio source-binding support matrix (4C.3-08)', () => {
       substitutedSource: false,
       fakedSilence: false,
     });
-    expect(
-      evaluateRetimeSourceBinding({ ...baseValid, coverage: 'no-audio-track' }),
-    ).toMatchObject({ ok: true, silentVideoOnly: true });
+    expect(evaluateRetimeSourceBinding({ ...baseValid, coverage: 'no-audio-track' })).toMatchObject(
+      { ok: true, silentVideoOnly: true },
+    );
     expect(
       evaluateRetimeSourceBinding({
         ...baseValid,
@@ -162,8 +162,8 @@ describe('retimed audio source-binding support matrix (4C.3-08)', () => {
       ok: true,
       bindingClass: 'project-folder-original',
     });
-    expect(() =>
-      assertRetimeSourceBinding({ ...baseValid, bindingClass: 'proxy' }),
-    ).toThrow(RetimeSourceBindingError);
+    expect(() => assertRetimeSourceBinding({ ...baseValid, bindingClass: 'proxy' })).toThrow(
+      RetimeSourceBindingError,
+    );
   });
 });

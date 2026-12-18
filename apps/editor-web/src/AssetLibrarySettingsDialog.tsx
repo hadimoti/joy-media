@@ -542,7 +542,10 @@ export function AssetLibrarySettingsDialog({
                     <ul className="asset-library-storage-extra-list">
                       {additionalDirectories.map((directory) => (
                         <li key={directory} className="asset-library-storage-extra-item">
-                          <span className="asset-library-storage-extra-item-icon" aria-hidden="true">
+                          <span
+                            className="asset-library-storage-extra-item-icon"
+                            aria-hidden="true"
+                          >
                             <FolderIcon />
                           </span>
                           <span className="asset-library-storage-extra-path" title={directory}>

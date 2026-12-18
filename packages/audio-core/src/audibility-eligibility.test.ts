@@ -16,15 +16,40 @@ describe('unified audio audibility & solo/mute eligibility (4C.3-07)', () => {
     const result = evaluateAudioAudibilityMatrix(candidates);
     const byId = Object.fromEntries(result.decisions.map((d) => [d.id, d]));
 
-    expect(byId.emb).toMatchObject({ assetValid: true, audible: true, shouldDecode: true, reason: 'audible' });
+    expect(byId.emb).toMatchObject({
+      assetValid: true,
+      audible: true,
+      shouldDecode: true,
+      reason: 'audible',
+    });
     // Muted replacement clip keeps assetValid=true, but skips avoidable decode!
-    expect(byId.rep).toMatchObject({ assetValid: true, audible: false, shouldDecode: false, reason: 'clip-muted' });
+    expect(byId.rep).toMatchObject({
+      assetValid: true,
+      audible: false,
+      shouldDecode: false,
+      reason: 'clip-muted',
+    });
     // Invalid detached asset fails validation and never decodes.
-    expect(byId.det).toMatchObject({ assetValid: false, audible: false, shouldDecode: false, reason: 'asset-invalid' });
+    expect(byId.det).toMatchObject({
+      assetValid: false,
+      audible: false,
+      shouldDecode: false,
+      reason: 'asset-invalid',
+    });
     // Zero-gain lane skips decode.
-    expect(byId.lane).toMatchObject({ assetValid: true, audible: false, shouldDecode: false, reason: 'zero-gain' });
+    expect(byId.lane).toMatchObject({
+      assetValid: true,
+      audible: false,
+      shouldDecode: false,
+      reason: 'zero-gain',
+    });
     // Muted remapped curve stays silent, skips decode, and cannot suppress emb.
-    expect(byId.remap).toMatchObject({ assetValid: true, audible: false, shouldDecode: false, reason: 'track-muted' });
+    expect(byId.remap).toMatchObject({
+      assetValid: true,
+      audible: false,
+      shouldDecode: false,
+      reason: 'track-muted',
+    });
   });
 
   it('prevents muted curves and muted solos from suppressing other tracks', () => {
@@ -79,7 +104,14 @@ describe('unified audio audibility & solo/mute eligibility (4C.3-07)', () => {
 
     // Multi clip-solo combined with track-solo keeps the matrices distinct and composable.
     const mixed = evaluateAudioAudibilityMatrix([
-      { id: 'c1', trackId: 't1', family: 'embedded', assetValid: true, trackSolo: true, clipSolo: true },
+      {
+        id: 'c1',
+        trackId: 't1',
+        family: 'embedded',
+        assetValid: true,
+        trackSolo: true,
+        clipSolo: true,
+      },
       { id: 'c2', trackId: 't1', family: 'replacement', assetValid: true, trackSolo: true },
       { id: 'c3', trackId: 't2', family: 'remapped', assetValid: true, clipSolo: true },
     ]);

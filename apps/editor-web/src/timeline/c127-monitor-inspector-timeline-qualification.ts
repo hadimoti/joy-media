@@ -33,11 +33,7 @@ import {
   parseZoomPercent,
 } from '../monitor/monitor-view-state.js';
 import { MONITOR_ZOOM_HUD_FADE_MS } from '../monitor/MonitorZoomHud.js';
-import {
-  linkedScalePair,
-  opacityFromPercent,
-  opacityToPercent,
-} from '../inspector-visual-rows.js';
+import { linkedScalePair, opacityFromPercent, opacityToPercent } from '../inspector-visual-rows.js';
 import {
   buildPairedSequenceFrameRateEdit,
   createInspectorContextualShellState,
@@ -74,7 +70,10 @@ import {
   computeBoundedWaveformCanvasPlan,
   MAX_WAVEFORM_CANVAS_TILE_CSS_PX,
 } from '../TimelineWaveformCanvas.js';
-import { planClipFilmstripTiles, type FilmstripSourceIdentity } from '../timeline-filmstrip-tiles.js';
+import {
+  planClipFilmstripTiles,
+  type FilmstripSourceIdentity,
+} from '../timeline-filmstrip-tiles.js';
 import { computeAlignedTrackGutterLayout } from '../timeline-gutter-contract.js';
 import {
   canonicalRationalFrameTimeUs,
@@ -199,16 +198,25 @@ export async function runC127MonitorInspectorTimelineMatrix(): Promise<C127Matri
     MONITOR_ZOOM_PRESETS.length >= 3;
 
   // ---- 2) Contextual Inspector 4B & 4D ----
-  const allAccordionsClosedAtRest = Object.values(DEFAULT_INSPECTOR_ACCORDION_OPEN).every((v) => v === false);
+  const allAccordionsClosedAtRest = Object.values(DEFAULT_INSPECTOR_ACCORDION_OPEN).every(
+    (v) => v === false,
+  );
   const scaled = linkedScalePair({ scaleX: 1, scaleY: 2 }, 'scaleX', 1.5);
   const linkedScalePreservedRatio =
-    scaled !== undefined && Math.abs(scaled.scaleX - 1.5) < 1e-6 && Math.abs(scaled.scaleY - 3) < 1e-6;
+    scaled !== undefined &&
+    Math.abs(scaled.scaleX - 1.5) < 1e-6 &&
+    Math.abs(scaled.scaleY - 3) < 1e-6;
   const opacityBack = opacityFromPercent(75);
   const opacityRoundTripOk =
-    opacityToPercent(0.75) === 75 && opacityBack !== undefined && Math.abs(opacityBack - 0.75) < 1e-6;
+    opacityToPercent(0.75) === 75 &&
+    opacityBack !== undefined &&
+    Math.abs(opacityBack - 0.75) < 1e-6;
 
   const shell0 = createInspectorContextualShellState('clip-v1', 'edit');
-  const shell1 = switchInspectorShellMode(toggleInspectorAccordion(shell0, 'transform', true), 'color');
+  const shell1 = switchInspectorShellMode(
+    toggleInspectorAccordion(shell0, 'transform', true),
+    'color',
+  );
   const pairedFps = buildPairedSequenceFrameRateEdit(
     {
       timelineFrameRate: { num: 30, den: 1 },
@@ -224,8 +232,8 @@ export async function runC127MonitorInspectorTimelineMatrix(): Promise<C127Matri
     pairedFps !== undefined &&
     pairedFps.commitCount === 1 &&
     pairedFps.next.explicitExportPresetId === 'youtube-1080' &&
-    resolveInspectorContextualSelection({ selectedClipId: 'clip-v1', hasAudioClip: true }).colorSections[0] ===
-      'clip-color';
+    resolveInspectorContextualSelection({ selectedClipId: 'clip-v1', hasAudioClip: true })
+      .colorSections[0] === 'clip-color';
 
   const animObj = {
     id: 'obj-hero',
@@ -236,7 +244,11 @@ export async function runC127MonitorInspectorTimelineMatrix(): Promise<C127Matri
   const animProject = {
     propertyAnimations: {
       'obj-hero:fx-blur-2:radius': {
-        target: { objectId: 'obj-hero', propertyId: 'effect.blur.radius', effectInstanceId: 'fx-blur-2' },
+        target: {
+          objectId: 'obj-hero',
+          propertyId: 'effect.blur.radius',
+          effectInstanceId: 'fx-blur-2',
+        },
         value: { curve: { keyframes: [{ timeUs: 0 }, { timeUs: 500_000 }] } },
       },
       'obj-hero:opacity': {
@@ -264,7 +276,13 @@ export async function runC127MonitorInspectorTimelineMatrix(): Promise<C127Matri
     fadeOutUs: 500_000,
     dspItems: [
       { id: 'eq', label: 'EQ', available: true, enabled: false },
-      { id: 'denoise', label: 'AI Denoise', available: false, enabled: true, unavailableReason: 'Offline' },
+      {
+        id: 'denoise',
+        label: 'AI Denoise',
+        available: false,
+        enabled: true,
+        unavailableReason: 'Offline',
+      },
     ],
   });
   const clipAudioTruthfulDspOk =
@@ -317,7 +335,9 @@ export async function runC127MonitorInspectorTimelineMatrix(): Promise<C127Matri
     direction: 'rtl',
     speakers: [],
     words: {},
-    segments: [{ id: 'seg-a1', startUs: 500_000, endUs: 2_000_000, wordIds: [], textOverride: 'سلام' }],
+    segments: [
+      { id: 'seg-a1', startUs: 500_000, endUs: 2_000_000, wordIds: [], textOverride: 'سلام' },
+    ],
   };
   const capDocB: CaptionDocumentV1 = {
     id: 'doc-b',
@@ -325,11 +345,25 @@ export async function runC127MonitorInspectorTimelineMatrix(): Promise<C127Matri
     direction: 'rtl',
     speakers: [],
     words: {},
-    segments: [{ id: 'seg-b1', startUs: 500_000, endUs: 2_000_000, wordIds: [], textOverride: 'سلام' }],
+    segments: [
+      { id: 'seg-b1', startUs: 500_000, endUs: 2_000_000, wordIds: [], textOverride: 'سلام' },
+    ],
   };
   const capClips: readonly CaptionClipV1[] = [
-    { id: 'occ-1', kind: 'caption', startUs: 1_000_000, durationUs: 4_000_000, captionDocumentId: 'doc-a' },
-    { id: 'occ-2', kind: 'caption', startUs: 10_000_000, durationUs: 4_000_000, captionDocumentId: 'doc-b' },
+    {
+      id: 'occ-1',
+      kind: 'caption',
+      startUs: 1_000_000,
+      durationUs: 4_000_000,
+      captionDocumentId: 'doc-a',
+    },
+    {
+      id: 'occ-2',
+      kind: 'caption',
+      startUs: 10_000_000,
+      durationUs: 4_000_000,
+      captionDocumentId: 'doc-b',
+    },
   ];
   const goodCap = resolveCaptionStyleHandoff({
     clips: capClips,
@@ -364,7 +398,8 @@ export async function runC127MonitorInspectorTimelineMatrix(): Promise<C127Matri
     leftAvailableHandleUs: 400_000,
     rightAvailableHandleUs: 600_000,
   });
-  const transitionHandleBoundsOk = validTrans.ok && !invalidTrans.ok && invalidTrans.maxAllowedUs === 800_000;
+  const transitionHandleBoundsOk =
+    validTrans.ok && !invalidTrans.ok && invalidTrans.maxAllowedUs === 800_000;
 
   const legacyRoutesMigratedOk =
     resolveLegacyInspectorRoute('text').section === 'text-content' &&
@@ -389,13 +424,25 @@ export async function runC127MonitorInspectorTimelineMatrix(): Promise<C127Matri
 
   // ---- 3) Timeline 5A/5B/5C ----
   const fwdTrim = resolveSynchronizedTrimEdge({
-    clip: { startUs: 2_000_000, durationUs: 3_000_000, sourceInUs: 1_000_000, playbackRate: 1, reversed: false },
+    clip: {
+      startUs: 2_000_000,
+      durationUs: 3_000_000,
+      sourceInUs: 1_000_000,
+      playbackRate: 1,
+      reversed: false,
+    },
     sourceDurationUs: 5_000_000,
     edge: 'start',
     requestedTimeUs: 100_000,
   });
   const revTrim = resolveSynchronizedTrimEdge({
-    clip: { startUs: 2_000_000, durationUs: 2_000_000, sourceInUs: 3_000_000, playbackRate: 1, reversed: true },
+    clip: {
+      startUs: 2_000_000,
+      durationUs: 2_000_000,
+      sourceInUs: 3_000_000,
+      playbackRate: 1,
+      reversed: true,
+    },
     sourceDurationUs: 5_000_000,
     edge: 'end',
     requestedTimeUs: 8_000_000,
@@ -451,7 +498,13 @@ export async function runC127MonitorInspectorTimelineMatrix(): Promise<C127Matri
       expectedRevision: 'rev-1',
       currentRevision: 'rev-1',
       trackLocked: false,
-      clip: { startUs: 1_000_000, durationUs: 2_000_000, sourceInUs: 500_000, playbackRate: 1, reversed: false },
+      clip: {
+        startUs: 1_000_000,
+        durationUs: 2_000_000,
+        sourceInUs: 500_000,
+        playbackRate: 1,
+        reversed: false,
+      },
       sourceDurationUs: 5_000_000,
       edge: 'end',
       requestedTimeUs: 4_000_000,
@@ -463,7 +516,13 @@ export async function runC127MonitorInspectorTimelineMatrix(): Promise<C127Matri
     expectedRevision: 'rev-1',
     currentRevision: 'rev-1',
     trackLocked: false,
-    clip: { startUs: 1_000_000, durationUs: 2_000_000, sourceInUs: 500_000, playbackRate: 1, reversed: false },
+    clip: {
+      startUs: 1_000_000,
+      durationUs: 2_000_000,
+      sourceInUs: 500_000,
+      playbackRate: 1,
+      reversed: false,
+    },
     sourceDurationUs: 5_000_000,
     edge: 'end',
     requestedTimeUs: 9_000_000,
@@ -521,7 +580,8 @@ export async function runC127MonitorInspectorTimelineMatrix(): Promise<C127Matri
     dpr: 2,
   });
   const waveform24hTileBoundedOk =
-    plan24h.cssWidthPx <= MAX_WAVEFORM_CANVAS_TILE_CSS_PX && plan24h.backingStoreBytes < 1024 * 1024;
+    plan24h.cssWidthPx <= MAX_WAVEFORM_CANVAS_TILE_CSS_PX &&
+    plan24h.backingStoreBytes < 1024 * 1024;
 
   // Filmstrip tile center vs canonical monitor clock (5B-08 / 5B-12)
   const verifiedPts = Array.from({ length: 240 }, (_, i) => frameStartUs(i, fps30));
@@ -550,8 +610,24 @@ export async function runC127MonitorInspectorTimelineMatrix(): Promise<C127Matri
   );
   const compiledCurve = resolveSpeedCurveEdit(placement, { sourceFrameRate: fps30 });
   const oracleClips: VideoClip[] = [
-    { id: 'o-fwd', kind: 'video', assetId: 'a1', startUs: 0, durationUs: 2_000_000, sourceInUs: 500_000, playbackRate: 1.5 },
-    { id: 'o-rev', kind: 'video', assetId: 'a1', startUs: 0, durationUs: 2_000_000, sourceInUs: 4_000_000, reversed: true },
+    {
+      id: 'o-fwd',
+      kind: 'video',
+      assetId: 'a1',
+      startUs: 0,
+      durationUs: 2_000_000,
+      sourceInUs: 500_000,
+      playbackRate: 1.5,
+    },
+    {
+      id: 'o-rev',
+      kind: 'video',
+      assetId: 'a1',
+      startUs: 0,
+      durationUs: 2_000_000,
+      sourceInUs: 4_000_000,
+      reversed: true,
+    },
   ];
   if (compiledCurve.ok) {
     oracleClips.push({
@@ -586,9 +662,14 @@ export async function runC127MonitorInspectorTimelineMatrix(): Promise<C127Matri
     scrollTopPx: 2400,
     viewportHeightPx: 360,
   });
-  const gutter100TrackZeroOverlapOk = !gutterLayout.hasAnyOverlap && gutterLayout.visibleRows.length < 20;
-  const trackColorDoc = JSON.parse(JSON.stringify({ v1: 'violet', a1: 'default' })) as Record<string, string>;
-  const trackRecolorPersistRoundTripOk = trackColorDoc.v1 === 'violet' && trackColorDoc.a1 === 'default';
+  const gutter100TrackZeroOverlapOk =
+    !gutterLayout.hasAnyOverlap && gutterLayout.visibleRows.length < 20;
+  const trackColorDoc = JSON.parse(JSON.stringify({ v1: 'violet', a1: 'default' })) as Record<
+    string,
+    string
+  >;
+  const trackRecolorPersistRoundTripOk =
+    trackColorDoc.v1 === 'violet' && trackColorDoc.a1 === 'default';
 
   const timeline5abcPassed =
     forwardReverseTrimSyncedOk &&
@@ -645,16 +726,30 @@ export async function runC127MonitorInspectorTimelineMatrix(): Promise<C127Matri
     pastedAC.insertedCount === 2 &&
     pastedAC.historyEntryCount === 1;
 
-  const rangeOut = resolveRangeMarkOperation({ action: 'mark-out', playheadUs: 2_000_000, currentInUs: 500_000 });
-  const rangeIme = resolveRangeMarkOperation({ action: 'mark-in', playheadUs: 1_000_000, isComposingOrTextInput: true });
+  const rangeOut = resolveRangeMarkOperation({
+    action: 'mark-out',
+    playheadUs: 2_000_000,
+    currentInUs: 500_000,
+  });
+  const rangeIme = resolveRangeMarkOperation({
+    action: 'mark-in',
+    playheadUs: 1_000_000,
+    isComposingOrTextInput: true,
+  });
   const rangeMarksOutExclusiveOk = rangeOut.handled && rangeOut.outExclusive && !rangeIme.handled;
 
   const receiverLedgerDistinctOk =
     TIMELINE_5E1_RECEIVER_LEDGER.workflowGraphDistinctFromValueGraph &&
     TIMELINE_5E1_RECEIVER_LEDGER.spatialEditingDistinctFromValueGraph;
 
-  const gapRest = resolveQuietGapSelection({ gap: { trackId: 'v1', startUs: 2_000_000, endUs: 3_000_000 }, interaction: 'rest' });
-  const gapSel = resolveQuietGapSelection({ gap: { trackId: 'v1', startUs: 2_000_000, endUs: 3_000_000 }, interaction: 'pointer-select' });
+  const gapRest = resolveQuietGapSelection({
+    gap: { trackId: 'v1', startUs: 2_000_000, endUs: 3_000_000 },
+    interaction: 'rest',
+  });
+  const gapSel = resolveQuietGapSelection({
+    gap: { trackId: 'v1', startUs: 2_000_000, endUs: 3_000_000 },
+    interaction: 'pointer-select',
+  });
   const quietGapSelectDeleteOk =
     !gapRest.showPermanentHatching &&
     !gapRest.showSubtleAffordance &&
@@ -663,13 +758,25 @@ export async function runC127MonitorInspectorTimelineMatrix(): Promise<C127Matri
     CANONICAL_TIMELINE_5E2_TOOLBAR.length >= 6;
 
   const timecodeEnterEscOk =
-    resolveTimelineTimecodeKey({ key: 'Enter', draftText: '00:00:02:00', currentFormatted: '00:00:00:00' }).action === 'commit' &&
-    resolveTimelineTimecodeKey({ key: 'Escape', draftText: '00:00:99:00', currentFormatted: '00:00:00:00' }).nextDraft === '00:00:00:00';
+    resolveTimelineTimecodeKey({
+      key: 'Enter',
+      draftText: '00:00:02:00',
+      currentFormatted: '00:00:00:00',
+    }).action === 'commit' &&
+    resolveTimelineTimecodeKey({
+      key: 'Escape',
+      draftText: '00:00:99:00',
+      currentFormatted: '00:00:00:00',
+    }).nextDraft === '00:00:00:00';
   const addMenuSharedAuthorityOk =
     !TIMELINE_5E2_ADD_MENU_CONTRACT.secondAdjustmentMutationAuthority &&
     !TIMELINE_5E2_ADD_MENU_CONTRACT.menuDismissalPushesHistory;
   const pointerToSpaceHandoffOk =
-    resolveTimelinePointerSpaceHandoff({ key: ' ', focusedTag: 'BUTTON', focusedViaPointerClick: true }) === 'toggle-transport-once' &&
+    resolveTimelinePointerSpaceHandoff({
+      key: ' ',
+      focusedTag: 'BUTTON',
+      focusedViaPointerClick: true,
+    }) === 'toggle-transport-once' &&
     resolveTimelinePointerSpaceHandoff({ key: ' ', focusedTag: 'INPUT' }) === 'native-control';
   const drawerClosedAtRestOk =
     TIMELINE_5E2_DRAWER_CONTRACT.curvesClosedByDefault &&
@@ -717,8 +824,14 @@ export async function runC127MonitorInspectorTimelineMatrix(): Promise<C127Matri
     pitchPolicy: 'preserve-pitch',
     schemaVersion: 1,
   };
-  const splitRes = maintainCurveMetadataThroughEdit(curveMeta, { kind: 'split', splitNormalized: 0.5 });
-  const shrinkRes = maintainCurveMetadataThroughEdit(curveMeta, { kind: 'replace-media', nextSourceDurationUs: 1_000_000 });
+  const splitRes = maintainCurveMetadataThroughEdit(curveMeta, {
+    kind: 'split',
+    splitNormalized: 0.5,
+  });
+  const shrinkRes = maintainCurveMetadataThroughEdit(curveMeta, {
+    kind: 'replace-media',
+    nextSourceDurationUs: 1_000_000,
+  });
   const curveMetadataTrimSplitReplaceOk =
     splitRes.status === 'updated' &&
     splitRes.trailing !== undefined &&
@@ -756,7 +869,13 @@ export async function runC127MonitorInspectorTimelineMatrix(): Promise<C127Matri
     pitchPolicy: 'preserve-pitch',
   });
   const fourRouteXorAndRateStretchOk =
-    retimeRoutes.every((r) => r.ok && r.resolvedDurationUs === 2_000_000 && r.historyEntryCount === 1 && !r.usedThreeSegmentSplit) &&
+    retimeRoutes.every(
+      (r) =>
+        r.ok &&
+        r.resolvedDurationUs === 2_000_000 &&
+        r.historyEntryCount === 1 &&
+        !r.usedThreeSegmentSplit,
+    ) &&
     !xorRefused.ok &&
     xorRefused.code === 'AMBIGUOUS_SHAPE_SPEC';
 

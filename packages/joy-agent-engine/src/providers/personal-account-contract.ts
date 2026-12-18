@@ -8,12 +8,7 @@
 export const HELD_PERSONAL_PROVIDERS = Object.freeze(['runway', 'kling'] as const);
 export type HeldPersonalProviderId = (typeof HELD_PERSONAL_PROVIDERS)[number];
 
-export type AdapterOutcomeStatus =
-  | 'succeeded'
-  | 'pending'
-  | 'unsupported'
-  | 'refused'
-  | 'failed';
+export type AdapterOutcomeStatus = 'succeeded' | 'pending' | 'unsupported' | 'refused' | 'failed';
 
 export interface PersonalProviderCapabilities {
   readonly imageGeneration: boolean;
@@ -84,12 +79,36 @@ export interface PersonalGenerationAdapter {
   refresh(accountRef: string): Promise<AdapterOutcome<PublicAccountProjection>>;
   disconnect(accountRef: string): Promise<AdapterOutcome<{ readonly remoteRevoked: boolean }>>;
   selectAccount(accountRef: string): Promise<AdapterOutcome<PublicAccountProjection>>;
-  discover(accountRef: string): Promise<AdapterOutcome<{ readonly revision: string; readonly tools: readonly ReviewedMediaToolSpec[] }>>;
-  quote(accountRef: string, input: { readonly toolId: string; readonly model: string }): Promise<AdapterOutcome<PersonalGenerationQuote>>;
-  submit(accountRef: string, input: { readonly approvalDigest: string; readonly idempotencyKey: string }): Promise<AdapterOutcome<{ readonly remoteTaskId: string }>>;
-  poll(accountRef: string, remoteTaskId: string): Promise<AdapterOutcome<{ readonly phase: 'queued' | 'running' | 'completed' | 'failed'; readonly percent?: number }>>;
-  cancel(accountRef: string, remoteTaskId: string): Promise<AdapterOutcome<{ readonly remoteCancelConfirmed: boolean }>>;
-  fetchResult(accountRef: string, remoteTaskId: string): Promise<AdapterOutcome<{ readonly artifactRef: string; readonly mimeType: string }>>;
+  discover(
+    accountRef: string,
+  ): Promise<
+    AdapterOutcome<{ readonly revision: string; readonly tools: readonly ReviewedMediaToolSpec[] }>
+  >;
+  quote(
+    accountRef: string,
+    input: { readonly toolId: string; readonly model: string },
+  ): Promise<AdapterOutcome<PersonalGenerationQuote>>;
+  submit(
+    accountRef: string,
+    input: { readonly approvalDigest: string; readonly idempotencyKey: string },
+  ): Promise<AdapterOutcome<{ readonly remoteTaskId: string }>>;
+  poll(
+    accountRef: string,
+    remoteTaskId: string,
+  ): Promise<
+    AdapterOutcome<{
+      readonly phase: 'queued' | 'running' | 'completed' | 'failed';
+      readonly percent?: number;
+    }>
+  >;
+  cancel(
+    accountRef: string,
+    remoteTaskId: string,
+  ): Promise<AdapterOutcome<{ readonly remoteCancelConfirmed: boolean }>>;
+  fetchResult(
+    accountRef: string,
+    remoteTaskId: string,
+  ): Promise<AdapterOutcome<{ readonly artifactRef: string; readonly mimeType: string }>>;
 }
 
 const FORBIDDEN_SECRET_KEYS = new Set([
@@ -151,7 +170,8 @@ export function bindPersonalAccountGeneration(
     return {
       status: 'refused',
       code: 'INVALID_ACCOUNT_BINDING',
-      reason: 'Account binding requires ownerProfileId, providerId, issuer, subject, workspaceId, and generation >= 1.',
+      reason:
+        'Account binding requires ownerProfileId, providerId, issuer, subject, workspaceId, and generation >= 1.',
     };
   }
 
@@ -235,7 +255,10 @@ export function createSerializedPersonalAccountAuthority(): PersonalAccountAutho
     },
     enqueueSerializedRefresh<T>(accountRef: string, task: () => Promise<T>): Promise<T> {
       const prior = refreshTailByAccount.get(accountRef) ?? Promise.resolve();
-      const next = prior.then(() => task(), () => task());
+      const next = prior.then(
+        () => task(),
+        () => task(),
+      );
       refreshTailByAccount.set(
         accountRef,
         next.then(
@@ -259,10 +282,7 @@ export function createSerializedPersonalAccountAuthority(): PersonalAccountAutho
       callbackAccountRef,
       callbackGeneration,
     }) {
-      if (
-        callbackAccountRef !== jobBoundAccountRef ||
-        callbackGeneration !== jobBoundGeneration
-      ) {
+      if (callbackAccountRef !== jobBoundAccountRef || callbackGeneration !== jobBoundGeneration) {
         return {
           status: 'refused',
           code: 'CROSS_ACCOUNT_RESULT_BLOCKED',
@@ -273,7 +293,8 @@ export function createSerializedPersonalAccountAuthority(): PersonalAccountAutho
         return {
           status: 'refused',
           code: 'ACCOUNT_REVOKED_REAUTH_REQUIRED',
-          reason: 'Original job account was disconnected; reconnect original account for reconciliation.',
+          reason:
+            'Original job account was disconnected; reconnect original account for reconciliation.',
         };
       }
       return { status: 'succeeded', data: { accepted: true } };
@@ -373,7 +394,8 @@ export function validateQuoteForChargeableSubmission(
     return {
       status: 'refused',
       code: 'UNKNOWN_PRICE_BLOCKED',
-      reason: 'Chargeable submission blocked until a credible price estimate or upper bound exists.',
+      reason:
+        'Chargeable submission blocked until a credible price estimate or upper bound exists.',
     };
   }
 

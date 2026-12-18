@@ -226,12 +226,15 @@ describe('ExportDialog (7B.1-01..04 integrated UI behavior)', () => {
     expect(exportDialogCss).toContain('grid-auto-columns: minmax(0, 1fr);');
     expect(exportDialogCss).toMatch(/\.export-dialog-input\s*\{[^}]*background:\s*#000000/);
     expect(exportDialogCss).toMatch(/\.export-dialog-checkbox\s*\{[^}]*background:\s*#000000/);
-    expect(exportDialogCss).toMatch(/\.export-dialog-checkbox:checked\s*\{[^}]*background:\s*#000000/);
+    expect(exportDialogCss).toMatch(
+      /\.export-dialog-checkbox:checked\s*\{[^}]*background:\s*#000000/,
+    );
     expect(exportDialogCss).toContain(':focus-visible:not([data-joy-pointer-focus])');
     expect(exportDialogCss).toContain('@media (forced-colors: active)');
 
     // Footer summary dynamically reflects Full -> In/Out -> Selected -> Still PNG
-    const summary = () => container!.querySelector('[data-testid="export-dialog-summary"]')?.textContent;
+    const summary = () =>
+      container!.querySelector('[data-testid="export-dialog-summary"]')?.textContent;
     expect(summary()).toBe('1920×1080 · 30 fps · 00:10.00');
 
     const radios = [...container!.querySelectorAll<HTMLButtonElement>('[role="radio"]')];
@@ -262,7 +265,9 @@ describe('ExportDialog (7B.1-01..04 integrated UI behavior)', () => {
     const onApprove = vi.fn(() => pending);
     mount({ onApprove });
 
-    const submit = container!.querySelector<HTMLButtonElement>('[data-testid="export-dialog-submit"]')!;
+    const submit = container!.querySelector<HTMLButtonElement>(
+      '[data-testid="export-dialog-submit"]',
+    )!;
     act(() => {
       submit.click();
       submit.click();

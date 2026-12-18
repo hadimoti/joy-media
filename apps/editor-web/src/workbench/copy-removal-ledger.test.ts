@@ -14,14 +14,54 @@ describe('7A-11 copy-removal ledger & bidi token isolation', () => {
 
     const clean = auditSurfaceCopy(
       [
-        { surface: 'Scene3DPanel', text: 'Add Cube', actionableClass: 'one-line-empty-state', accessibleName: 'Add Cube' },
-        { surface: 'ExportDialog', text: 'Codec unavailable — choose H.264', actionableClass: 'error', accessibleName: 'Export error' },
-        { surface: 'ExportDialog', text: 'Retry export', actionableClass: 'recovery', accessibleName: 'Retry export' },
-        { surface: 'UnifiedSettingsDialog', text: 'Workspace writes require approval', actionableClass: 'permission-scope', accessibleName: 'Approval scope' },
-        { surface: 'GenerationApprovalDialog', text: 'Estimated charge: 2 credits', actionableClass: 'cost-scope', accessibleName: 'Cost estimate' },
-        { surface: 'ProjectLibrary', text: 'Delete project permanently?', actionableClass: 'destructive-warning', accessibleName: 'Confirm delete' },
-        { surface: 'TimelinePanel', text: 'Track locked — unlock to trim', actionableClass: 'lock-validation', accessibleName: 'Track locked' },
-        { surface: 'AppHeader', text: 'Export', actionableClass: 'accessible-name', accessibleName: 'Export' },
+        {
+          surface: 'Scene3DPanel',
+          text: 'Add Cube',
+          actionableClass: 'one-line-empty-state',
+          accessibleName: 'Add Cube',
+        },
+        {
+          surface: 'ExportDialog',
+          text: 'Codec unavailable — choose H.264',
+          actionableClass: 'error',
+          accessibleName: 'Export error',
+        },
+        {
+          surface: 'ExportDialog',
+          text: 'Retry export',
+          actionableClass: 'recovery',
+          accessibleName: 'Retry export',
+        },
+        {
+          surface: 'UnifiedSettingsDialog',
+          text: 'Workspace writes require approval',
+          actionableClass: 'permission-scope',
+          accessibleName: 'Approval scope',
+        },
+        {
+          surface: 'GenerationApprovalDialog',
+          text: 'Estimated charge: 2 credits',
+          actionableClass: 'cost-scope',
+          accessibleName: 'Cost estimate',
+        },
+        {
+          surface: 'ProjectLibrary',
+          text: 'Delete project permanently?',
+          actionableClass: 'destructive-warning',
+          accessibleName: 'Confirm delete',
+        },
+        {
+          surface: 'TimelinePanel',
+          text: 'Track locked — unlock to trim',
+          actionableClass: 'lock-validation',
+          accessibleName: 'Track locked',
+        },
+        {
+          surface: 'AppHeader',
+          text: 'Export',
+          actionableClass: 'accessible-name',
+          accessibleName: 'Export',
+        },
       ],
       PRESERVED_ACTIONABLE_COPY_CLASSES,
     );

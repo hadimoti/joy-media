@@ -105,11 +105,7 @@ export function dedupeEvidenceRecords(records) {
       byId.set(record.id, record);
       continue;
     }
-    assert.deepEqual(
-      existing,
-      record,
-      `Conflicting duplicate evidence artifact: ${record.id}`,
-    );
+    assert.deepEqual(existing, record, `Conflicting duplicate evidence artifact: ${record.id}`);
   }
   return [...byId.values()];
 }

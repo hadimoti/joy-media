@@ -131,7 +131,8 @@ export function describeMonitorViewNonDefaultState(
   if (options.grid !== DEFAULT_MONITOR_VIEW_OPTIONS.grid) active.push('Grid');
   if (options.centreMarks !== DEFAULT_MONITOR_VIEW_OPTIONS.centreMarks) active.push('Centre marks');
   if (options.rulers !== DEFAULT_MONITOR_VIEW_OPTIONS.rulers) active.push('Rulers');
-  if (options.canvasBorder !== DEFAULT_MONITOR_VIEW_OPTIONS.canvasBorder) active.push('Canvas border');
+  if (options.canvasBorder !== DEFAULT_MONITOR_VIEW_OPTIONS.canvasBorder)
+    active.push('Canvas border');
   if (options.pixelGrid !== DEFAULT_MONITOR_VIEW_OPTIONS.pixelGrid) active.push('Pixel grid');
   if (options.showPerformanceStats !== DEFAULT_MONITOR_VIEW_OPTIONS.showPerformanceStats) {
     active.push('FPS');
@@ -253,7 +254,9 @@ export function MonitorViewMenu({
         data-testid="monitor-view-trigger"
         ref={triggerRef}
         aria-label="View options for Program Monitor"
-        aria-description={isModified ? `Active view options: ${nonDefaultItems.join(', ')}` : undefined}
+        aria-description={
+          isModified ? `Active view options: ${nonDefaultItems.join(', ')}` : undefined
+        }
         aria-haspopup="dialog"
         aria-expanded={menu.open}
         aria-controls={MONITOR_VIEW_POPOVER_ID}
@@ -337,7 +340,10 @@ export function MonitorViewMenu({
                 </div>
               )}
               {proxyPlayback !== undefined && (
-                <div className="monitor-view-proxy-status" data-proxy-active={proxyPlayback ? 'true' : 'false'}>
+                <div
+                  className="monitor-view-proxy-status"
+                  data-proxy-active={proxyPlayback ? 'true' : 'false'}
+                >
                   <span>Proxy playback</span>
                   <strong>{proxyPlayback ? 'On (Canvas)' : 'Off'}</strong>
                 </div>

@@ -60,7 +60,9 @@
 }
 
 .canvas-format-popover--compact .canvas-format-size input[type='number']::-webkit-inner-spin-button,
-.canvas-format-popover--compact .canvas-format-size input[type='number']::-webkit-outer-spin-button {
+.canvas-format-popover--compact
+  .canvas-format-size
+  input[type='number']::-webkit-outer-spin-button {
   -webkit-appearance: none;
   margin: 0;
 }

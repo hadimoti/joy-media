@@ -163,7 +163,9 @@ const SECTION_TO_DRAFT_KEY: Readonly<
 /** Keys that must never enter renderer draft snapshots (secrets remain in secure vault authority). */
 const FORBIDDEN_SECRET_KEY_PATTERN = /(apiKey|secret|token|password|credential|refreshToken)/i;
 
-function sanitizeDraftPatch(patch: Readonly<Record<string, unknown>>): Readonly<Record<string, unknown>> {
+function sanitizeDraftPatch(
+  patch: Readonly<Record<string, unknown>>,
+): Readonly<Record<string, unknown>> {
   const safe: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(patch)) {
     if (FORBIDDEN_SECRET_KEY_PATTERN.test(key)) continue;

@@ -269,9 +269,7 @@ export function buildBaselineGateManifest({
     ...(recoverySummary === null ? {} : { recoveryFaults: recoverySummary }),
     blockers,
   };
-  const manifestSha256 = createHash('sha256')
-    .update(JSON.stringify(body))
-    .digest('hex');
+  const manifestSha256 = createHash('sha256').update(JSON.stringify(body)).digest('hex');
 
   return {
     ...body,

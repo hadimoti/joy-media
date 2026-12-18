@@ -10,7 +10,9 @@
   box-sizing: border-box;
   cursor: default;
   z-index: 1;
-  transition: background-color 120ms ease, border-color 120ms ease;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease;
 }
 
 .timeline-gap-slot:hover {

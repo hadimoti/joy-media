@@ -186,11 +186,7 @@ export function AudioEnhancementPanel({
             {localWorkerReady ? 'Browser DSP & Local AI Ready' : 'Browser DSP Ready'}
           </span>
           {!localWorkerReady && onOpenRuntimeSettings !== undefined && (
-            <button
-              type="button"
-              className="joy-audio-setup-btn"
-              onClick={onOpenRuntimeSettings}
-            >
+            <button type="button" className="joy-audio-setup-btn" onClick={onOpenRuntimeSettings}>
               Setup
             </button>
           )}
@@ -286,7 +282,7 @@ export function AudioEnhancementPanel({
           <div className="joy-audio-job-bar" role="status" data-testid="audio-enhance-job-bar">
             <span>
               {activeJob.state === 'failed'
-                ? activeJob.error ?? 'Audio enhancement failed'
+                ? (activeJob.error ?? 'Audio enhancement failed')
                 : activeJob.state === 'review-ready'
                   ? 'Enhancement ready for review'
                   : `Enhancing audio (${Math.round(activeJob.progressPercent)}%)`}

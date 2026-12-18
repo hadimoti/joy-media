@@ -451,7 +451,8 @@ export function SpeechGenerationPanel({
             </div>
             {modelStatus.some((model) => model.state === 'setup-required') && (
               <p className="speech-setup-hint">
-                Install speech models from Local assets, then restart JOY Media to refresh their status.
+                Install speech models from Local assets, then restart JOY Media to refresh their
+                status.
               </p>
             )}
             {modelStatus.some((model) => model.state === 'unavailable') && (
@@ -502,8 +503,9 @@ export function SpeechGenerationPanel({
               </p>
             ) : (
               <p>
-                Speech-to-text setup required. Find Faster Whisper in Local assets. You can also use an
-                optional saved custom setup. Install it and restart JOY Media before transcribing.
+                Speech-to-text setup required. Find Faster Whisper in Local assets. You can also use
+                an optional saved custom setup. Install it and restart JOY Media before
+                transcribing.
               </p>
             )}
           </section>
@@ -810,11 +812,7 @@ export function SpeechGenerationPanel({
           />
         </div>
 
-        <div
-          className="speech-consent-group"
-          role="group"
-          aria-labelledby={consentHeadingId}
-        >
+        <div className="speech-consent-group" role="group" aria-labelledby={consentHeadingId}>
           <div className="speech-card-head">
             <span className="speech-card-icon" aria-hidden="true">
               <ShieldIcon />

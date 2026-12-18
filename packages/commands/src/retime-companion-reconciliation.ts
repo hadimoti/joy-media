@@ -113,10 +113,17 @@ export interface RetimeCompanionApplyResult {
   readonly inverse: RetimeCompanionInverse;
 }
 
-function mapClipLocalTime(localUs: number, beforeDurationUs: number, afterDurationUs: number): number {
+function mapClipLocalTime(
+  localUs: number,
+  beforeDurationUs: number,
+  afterDurationUs: number,
+): number {
   if (beforeDurationUs <= 0 || afterDurationUs <= 0) return 0;
   const clamped = Math.max(0, Math.min(localUs, beforeDurationUs));
-  return Math.max(0, Math.min(afterDurationUs, Math.round((clamped * afterDurationUs) / beforeDurationUs)));
+  return Math.max(
+    0,
+    Math.min(afterDurationUs, Math.round((clamped * afterDurationUs) / beforeDurationUs)),
+  );
 }
 
 /**
@@ -238,9 +245,7 @@ export function planRetimeCompanionReconciliation(input: {
       return {
         ok: false,
         code: 'TRANSITION_HANDLE_EXCEEDED',
-        reason:
-          check.reason ??
-          `Transition "${transition.id}" handle exceeds post-retime bounds.`,
+        reason: check.reason ?? `Transition "${transition.id}" handle exceeds post-retime bounds.`,
       };
     }
   }
@@ -274,35 +279,47 @@ export function planRetimeCompanionReconciliation(input: {
   }
 
   // 8. Reconcile transcript links into the new clip output interval while keeping source timestamps truthful.
-  const nextTranscriptLinks = companions.transcriptLinks?.map((link): RetimeCompanionTranscriptLink => {
-    const localStart = Math.max(0, link.startUs - before.startUs);
-    const localEnd = Math.max(localStart, link.endUs - before.startUs);
-    const mappedStart = after.startUs + mapClipLocalTime(localStart, before.durationUs, after.durationUs);
-    const mappedEnd = Math.max(
-      mappedStart + 1,
-      Math.min(
-        rangeEndUs(after),
-        after.startUs + mapClipLocalTime(localEnd, before.durationUs, after.durationUs),
-      ),
-    );
-    const sourceStartUs =
-      link.sourceStartUs ?? sourceTimeAtVideoClipTime(before, Math.min(rangeEndUs(before) - 1, Math.max(before.startUs, link.startUs)));
-    const sourceEndUs =
-      link.sourceEndUs ?? sourceTimeAtVideoClipTime(before, Math.min(rangeEndUs(before) - 1, Math.max(before.startUs, link.endUs - 1)));
-    return {
-      ...link,
-      startUs: mappedStart,
-      endUs: mappedEnd,
-      sourceStartUs,
-      sourceEndUs,
-    };
-  });
+  const nextTranscriptLinks = companions.transcriptLinks?.map(
+    (link): RetimeCompanionTranscriptLink => {
+      const localStart = Math.max(0, link.startUs - before.startUs);
+      const localEnd = Math.max(localStart, link.endUs - before.startUs);
+      const mappedStart =
+        after.startUs + mapClipLocalTime(localStart, before.durationUs, after.durationUs);
+      const mappedEnd = Math.max(
+        mappedStart + 1,
+        Math.min(
+          rangeEndUs(after),
+          after.startUs + mapClipLocalTime(localEnd, before.durationUs, after.durationUs),
+        ),
+      );
+      const sourceStartUs =
+        link.sourceStartUs ??
+        sourceTimeAtVideoClipTime(
+          before,
+          Math.min(rangeEndUs(before) - 1, Math.max(before.startUs, link.startUs)),
+        );
+      const sourceEndUs =
+        link.sourceEndUs ??
+        sourceTimeAtVideoClipTime(
+          before,
+          Math.min(rangeEndUs(before) - 1, Math.max(before.startUs, link.endUs - 1)),
+        );
+      return {
+        ...link,
+        startUs: mappedStart,
+        endUs: mappedEnd,
+        sourceStartUs,
+        sourceEndUs,
+      };
+    },
+  );
 
   // 9. Reconcile bound visual object ranges to match the new clip placement.
   const nextObjectRanges = companions.objectRanges?.map((obj): RetimeCompanionObjectRange => {
     const relStart = obj.startUs - before.startUs;
     const relEnd = relStart + obj.durationUs;
-    const mappedStart = after.startUs + mapClipLocalTime(relStart, before.durationUs, after.durationUs);
+    const mappedStart =
+      after.startUs + mapClipLocalTime(relStart, before.durationUs, after.durationUs);
     const mappedEnd = after.startUs + mapClipLocalTime(relEnd, before.durationUs, after.durationUs);
     return {
       ...obj,

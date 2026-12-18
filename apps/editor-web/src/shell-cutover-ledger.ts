@@ -269,8 +269,13 @@ export function verifyLegacyRouteParity(
           `${spec.legacyEntry}:${spec.intent} receiver mismatch: expected ${spec.expectedReceiverOrDock}, got ${res.receiverId ?? 'none'}`,
         );
       }
-    } else if (res.destination.selection.policy !== 'preserve' || res.destination.history !== 'preserve') {
-      violations.push(`${spec.legacyEntry}:${spec.intent} failed preserve selection/history contract`);
+    } else if (
+      res.destination.selection.policy !== 'preserve' ||
+      res.destination.history !== 'preserve'
+    ) {
+      violations.push(
+        `${spec.legacyEntry}:${spec.intent} failed preserve selection/history contract`,
+      );
     }
   }
 

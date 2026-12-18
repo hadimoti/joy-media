@@ -101,13 +101,25 @@ export const TIMELINE_TOOLBAR_SPEC: readonly TimelineToolbarActionSpec[] = Objec
   { id: 'prev-frame', group: 'transport', canonical: true, iconOnly: true, publiclyExposed: true },
   { id: 'play-pause', group: 'transport', canonical: true, iconOnly: true, publiclyExposed: true },
   { id: 'next-frame', group: 'transport', canonical: true, iconOnly: true, publiclyExposed: true },
-  { id: 'timecode-hhmmssff', group: 'transport', canonical: true, iconOnly: false, publiclyExposed: true },
+  {
+    id: 'timecode-hhmmssff',
+    group: 'transport',
+    canonical: true,
+    iconOnly: false,
+    publiclyExposed: true,
+  },
   { id: 'tool-select', group: 'tools', canonical: true, iconOnly: true, publiclyExposed: true },
   { id: 'tool-razor', group: 'tools', canonical: true, iconOnly: true, publiclyExposed: true },
   { id: 'tool-ripple', group: 'tools', canonical: true, iconOnly: true, publiclyExposed: true },
   { id: 'tool-slip', group: 'tools', canonical: true, iconOnly: true, publiclyExposed: true },
   // 5E.2-01: Rate Stretch stays gated until 4C.4 qualification.
-  { id: 'tool-rate-stretch', group: 'tools', canonical: true, iconOnly: true, publiclyExposed: false },
+  {
+    id: 'tool-rate-stretch',
+    group: 'tools',
+    canonical: true,
+    iconOnly: true,
+    publiclyExposed: false,
+  },
   { id: 'edit-split', group: 'edit', canonical: true, iconOnly: true, publiclyExposed: true },
   { id: 'edit-delete', group: 'edit', canonical: true, iconOnly: true, publiclyExposed: true },
   { id: 'add-menu', group: 'add', canonical: true, iconOnly: false, publiclyExposed: true },
@@ -118,8 +130,20 @@ export const TIMELINE_TOOLBAR_SPEC: readonly TimelineToolbarActionSpec[] = Objec
   { id: 'zoom-out', group: 'zoom', canonical: true, iconOnly: true, publiclyExposed: true },
   { id: 'zoom-in', group: 'zoom', canonical: true, iconOnly: true, publiclyExposed: true },
   { id: 'fit-width-svg', group: 'zoom', canonical: true, iconOnly: true, publiclyExposed: true },
-  { id: 'toggle-curves-drawer', group: 'receivers', canonical: true, iconOnly: false, publiclyExposed: true },
-  { id: 'toggle-cc-drawer', group: 'receivers', canonical: true, iconOnly: false, publiclyExposed: true },
+  {
+    id: 'toggle-curves-drawer',
+    group: 'receivers',
+    canonical: true,
+    iconOnly: false,
+    publiclyExposed: true,
+  },
+  {
+    id: 'toggle-cc-drawer',
+    group: 'receivers',
+    canonical: true,
+    iconOnly: false,
+    publiclyExposed: true,
+  },
 ]);
 
 export interface TimelineAddMenuAction {
@@ -127,10 +151,7 @@ export interface TimelineAddMenuAction {
   readonly label: string;
   /** Shared command authority consumed by the Add menu (zero duplicate mutation authority). */
   readonly commandAuthority:
-    | 'timeline.addTrack'
-    | 'adjustment.insertShared2B06'
-    | 'caption.addCue'
-    | 'marker.add';
+    'timeline.addTrack' | 'adjustment.insertShared2B06' | 'caption.addCue' | 'marker.add';
   readonly mutatesHistoryOnNavigateOrDismiss: false;
 }
 

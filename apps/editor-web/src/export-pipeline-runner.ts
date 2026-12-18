@@ -1,7 +1,5 @@
 import type { ExportPresetId } from '@joy-media/project-schema';
-import {
-  assertQualifiedDeliveryOptions,
-} from './export-delivery-capabilities.js';
+import { assertQualifiedDeliveryOptions } from './export-delivery-capabilities.js';
 import {
   resolveFrozenExportRetry,
   type ExportCodecCapabilities,
@@ -60,8 +58,7 @@ export function inspectPngHeader(bytes: Uint8Array): DecodedPngHeader | InvalidP
 }
 
 export type OutputPickerResult =
-  | { readonly status: 'selected'; readonly outputPath: string }
-  | { readonly status: 'cancelled' };
+  { readonly status: 'selected'; readonly outputPath: string } | { readonly status: 'cancelled' };
 
 export interface VerifiedVideoEncodeOutput {
   readonly sha256: string;
@@ -216,10 +213,7 @@ export async function executeVideoExportApproval(options: {
   readonly registry?: ExportPipelineRegistry;
   readonly historyStorage?: ExportHistoryStorage;
   readonly signal?: AbortSignal;
-  readonly pickOutput: (
-    suggestedFilename: string,
-    extension: 'mp4',
-  ) => Promise<OutputPickerResult>;
+  readonly pickOutput: (suggestedFilename: string, extension: 'mp4') => Promise<OutputPickerResult>;
   readonly encodeItem: (input: {
     readonly item: PlannedExportRangeItem;
     readonly manifest: ExportRetryManifest;
@@ -331,7 +325,9 @@ export async function executeVideoExportApproval(options: {
         ...(itemManifest.frameRateRational === undefined
           ? {}
           : { frameRateRational: itemManifest.frameRateRational }),
-        ...(itemManifest.sourceRange === undefined ? {} : { sourceRange: itemManifest.sourceRange }),
+        ...(itemManifest.sourceRange === undefined
+          ? {}
+          : { sourceRange: itemManifest.sourceRange }),
         ...(itemManifest.sourceRangeInput === undefined
           ? {}
           : { sourceRangeInput: itemManifest.sourceRangeInput }),
@@ -531,10 +527,7 @@ export async function executeFrozenVideoRetry(options: {
   readonly registry?: ExportPipelineRegistry;
   readonly historyStorage?: ExportHistoryStorage;
   readonly signal?: AbortSignal;
-  readonly pickOutput: (
-    suggestedFilename: string,
-    extension: 'mp4',
-  ) => Promise<OutputPickerResult>;
+  readonly pickOutput: (suggestedFilename: string, extension: 'mp4') => Promise<OutputPickerResult>;
   readonly encodeItem: (input: {
     readonly item: PlannedExportRangeItem;
     readonly manifest: ExportRetryManifest;
@@ -567,7 +560,9 @@ export async function executeFrozenVideoRetry(options: {
   const projectRevision =
     'projectRevision' in options.source ? options.source.projectRevision : String(options.revision);
   const historyCursorSequence =
-    'historyCursorSequence' in options.source ? options.source.historyCursorSequence : options.revision;
+    'historyCursorSequence' in options.source
+      ? options.source.historyCursorSequence
+      : options.revision;
 
   const rate = retry.manifest.frameRateRational ?? {
     num: Math.round(retry.manifest.frameRate * 1000),
@@ -603,7 +598,8 @@ export async function executeFrozenVideoRetry(options: {
     sequenceFrameRate: rate,
     monitorGuideLabel: undefined,
     rangeMode: retry.sourceRangeInput === undefined ? 'full' : 'in-out',
-    ranges: retry.sourceRangeInput === undefined ? undefined : Object.freeze([retry.sourceRangeInput]),
+    ranges:
+      retry.sourceRangeInput === undefined ? undefined : Object.freeze([retry.sourceRangeInput]),
     playheadTimeUs: undefined,
     manifest: retry.manifest,
     videoBitrate: retry.videoBitrate,
@@ -648,10 +644,7 @@ export async function executeStillPngExportApproval(options: {
   readonly approval: FrozenExportApproval;
   readonly registry?: ExportPipelineRegistry;
   readonly signal?: AbortSignal;
-  readonly pickOutput: (
-    suggestedFilename: string,
-    extension: 'png',
-  ) => Promise<OutputPickerResult>;
+  readonly pickOutput: (suggestedFilename: string, extension: 'png') => Promise<OutputPickerResult>;
   readonly renderStillPng: (input: {
     readonly timeUs: number;
     readonly filename: string;

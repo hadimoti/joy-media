@@ -50,8 +50,7 @@ const FEATURED_ORDER: readonly AcpAgentId[] = [
 ];
 
 function getDesktopAcpInvoke():
-  | ((channel: string, payload?: unknown) => Promise<unknown>)
-  | undefined {
+  ((channel: string, payload?: unknown) => Promise<unknown>) | undefined {
   if (typeof window === 'undefined') return undefined;
   const bridge = (
     window as unknown as {
@@ -317,7 +316,9 @@ export function AcpHarnessesAccordion({
                             <button
                               type="button"
                               className="button-secondary joy-acp-inline-btn"
-                              aria-label={isActive ? `Deactivate ${agent.name}` : `Use ${agent.name}`}
+                              aria-label={
+                                isActive ? `Deactivate ${agent.name}` : `Use ${agent.name}`
+                              }
                               aria-pressed={isActive}
                               onClick={() =>
                                 onSelectAcpAgent({

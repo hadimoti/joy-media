@@ -7,7 +7,11 @@ import {
   type SpikeProject,
   type VideoClip,
 } from '@joy-media/project-schema';
-import { createLegacyAnimationFixture, emptySpikeProject, withClips } from '@joy-media/test-fixtures';
+import {
+  createLegacyAnimationFixture,
+  emptySpikeProject,
+  withClips,
+} from '@joy-media/test-fixtures';
 import {
   SPEED_CURVE_TOOL_CONTRACTS,
   previewSpeedCurveOperation,

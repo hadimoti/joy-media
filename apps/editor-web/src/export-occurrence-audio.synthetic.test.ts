@@ -147,9 +147,9 @@ describe('revision-scoped export audio occurrences', () => {
       expect(result.curveConfig.solo).toBe(false);
       expect(result.left).toEqual([1, 1, 1, 1]);
     }
-      const unsupported = run(false, false, false);
-      expect(unsupported.curveConfig.solo).toBe(false);
-      expect(unsupported.left).toEqual([1.25, 1.25, 1.25, 1.25]);
+    const unsupported = run(false, false, false);
+    expect(unsupported.curveConfig.solo).toBe(false);
+    expect(unsupported.left).toEqual([1.25, 1.25, 1.25, 1.25]);
     const eligible = run(false, false, true);
     expect(eligible.curveConfig.solo).toBe(true);
     expect(eligible.left).toEqual([0.25, 0.25, 0.25, 0.25]);

@@ -1,4 +1,7 @@
-import { decodeFilmstripFrames, type FilmstripDecodeOptions } from './timeline-filmstrip-decoder.js';
+import {
+  decodeFilmstripFrames,
+  type FilmstripDecodeOptions,
+} from './timeline-filmstrip-decoder.js';
 import type { FilmstripResponse } from './timeline-filmstrip.worker.js';
 import {
   VisibleFilmstripBatchScheduler,

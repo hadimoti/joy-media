@@ -19,11 +19,7 @@
 
 export type UnifiedAttachmentKind = 'image' | 'video' | 'audio' | 'markdown';
 
-export type UnifiedAttachmentSource =
-  | 'disk'
-  | 'project-media'
-  | 'selected-clip'
-  | 'current-frame';
+export type UnifiedAttachmentSource = 'disk' | 'project-media' | 'selected-clip' | 'current-frame';
 
 export type AttachmentTrustLevel = 'media-reference' | 'untrusted-content';
 
@@ -118,9 +114,7 @@ const EXTENSION_KIND_MAP: Readonly<Record<string, UnifiedAttachmentKind>> = Obje
   '.markdown': 'markdown',
 });
 
-export function isAcceptedProjectMediaKind(
-  value: unknown,
-): value is UnifiedAttachmentKind {
+export function isAcceptedProjectMediaKind(value: unknown): value is UnifiedAttachmentKind {
   return value === 'image' || value === 'video' || value === 'audio' || value === 'markdown';
 }
 
@@ -167,10 +161,7 @@ export function formatAttachmentDuration(durationUs: number | undefined): string
   return `${mins}:${String(secs).padStart(2, '0')}`;
 }
 
-function disambiguateDisplayName(
-  baseName: string,
-  existingNames: ReadonlySet<string>,
-): string {
+function disambiguateDisplayName(baseName: string, existingNames: ReadonlySet<string>): string {
   if (!existingNames.has(baseName)) return baseName;
   const dot = baseName.lastIndexOf('.');
   const stem = dot > 0 ? baseName.slice(0, dot) : baseName;
@@ -364,7 +355,11 @@ export function pruneStaleAttachments(options: {
       prunedIds.push(item.id);
       continue;
     }
-    if (item.source === 'selected-clip' && item.clipId !== undefined && !options.validClipIds.has(item.clipId)) {
+    if (
+      item.source === 'selected-clip' &&
+      item.clipId !== undefined &&
+      !options.validClipIds.has(item.clipId)
+    ) {
       prunedIds.push(item.id);
       continue;
     }

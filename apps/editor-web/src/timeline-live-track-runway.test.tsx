@@ -121,7 +121,11 @@ describe('5C-02 & 5C-03 live wiring in TimelinePanel.tsx', () => {
       expect(runway.dataset.runwayQuiet).toBe('true');
       expect(runway.dataset.runwayDragActive).toBe('false');
       runway.setAttribute(POINTER_FOCUS_ATTRIBUTE, '');
-      const pointerSpace = new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true });
+      const pointerSpace = new KeyboardEvent('keydown', {
+        key: ' ',
+        bubbles: true,
+        cancelable: true,
+      });
       act(() => {
         runway.dispatchEvent(pointerSpace);
       });

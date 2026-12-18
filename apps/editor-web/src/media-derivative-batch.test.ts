@@ -39,9 +39,15 @@ describe('media-derivative-batch (1B-04)', () => {
     const projectId = 'proj-large-lib';
 
     // Track only 3 active jobs inside a 1,000-asset multi-root library.
-    await baseClient.enqueueMask(projectId, 'ed-1', 'mask.video', 'asset-0002', { mode: 'subject' });
-    await baseClient.enqueueMask(projectId, 'ed-2', 'mask.video', 'asset-0250', { mode: 'subject' });
-    await baseClient.enqueueMask(projectId, 'ed-3', 'mask.video', 'asset-0999', { mode: 'subject' });
+    await baseClient.enqueueMask(projectId, 'ed-1', 'mask.video', 'asset-0002', {
+      mode: 'subject',
+    });
+    await baseClient.enqueueMask(projectId, 'ed-2', 'mask.video', 'asset-0250', {
+      mode: 'subject',
+    });
+    await baseClient.enqueueMask(projectId, 'ed-3', 'mask.video', 'asset-0999', {
+      mode: 'subject',
+    });
 
     const items = Array.from({ length: 1000 }, (_, i) => ({
       asset: { id: `asset-${String(i).padStart(4, '0')}`, projectId },

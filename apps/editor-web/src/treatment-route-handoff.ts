@@ -156,7 +156,11 @@ export function resolveTreatmentRouteHandoff(
 export const LIBRARY_RAIL_DISPOSITION = {
   ownerOverrideCommit: '0af4b1cb',
   preservedIconOnly38pxRailConsumers: ['EffectsPanel.tsx', 'TransitionsPanel.tsx'] as const,
-  migratedZeroRailConsumers: ['TemplatesBrowser.tsx', 'LooksPanel.tsx', 'AudioEnhancementPanel.tsx'] as const,
+  migratedZeroRailConsumers: [
+    'TemplatesBrowser.tsx',
+    'LooksPanel.tsx',
+    'AudioEnhancementPanel.tsx',
+  ] as const,
   distinctFrom31FileStudioRemoval: true,
 } as const;
 

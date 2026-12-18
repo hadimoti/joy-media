@@ -71,7 +71,10 @@ export function evaluateReleaseReadinessGate({
     const reasons = [];
     if (verifyProvenance(packagedCandidate, candidateSha, buildIdentity, reasons)) {
       if (packagedCandidate.worktreeClean !== true) reasons.push('dirty-worktree');
-      if (!Array.isArray(packagedCandidate.loadedArtifactHashes) || packagedCandidate.loadedArtifactHashes.length === 0) {
+      if (
+        !Array.isArray(packagedCandidate.loadedArtifactHashes) ||
+        packagedCandidate.loadedArtifactHashes.length === 0
+      ) {
         reasons.push('missing-loaded-artifact-hashes');
       } else {
         for (const artifact of packagedCandidate.loadedArtifactHashes) {
@@ -129,16 +132,24 @@ export function evaluateReleaseReadinessGate({
     const reasons = [];
     if (verifyProvenance(controlRegression, candidateSha, buildIdentity, reasons)) {
       if (controlRegression.baselineGateStatus !== 'ready') {
-        reasons.push(`baseline-gate-not-ready:${controlRegression.baselineGateStatus ?? 'unknown'}`);
+        reasons.push(
+          `baseline-gate-not-ready:${controlRegression.baselineGateStatus ?? 'unknown'}`,
+        );
       }
       if (controlRegression.unresolvedCatalogCount !== 0) {
-        reasons.push(`unresolved-catalogs:${controlRegression.unresolvedCatalogCount ?? 'unknown'}`);
+        reasons.push(
+          `unresolved-catalogs:${controlRegression.unresolvedCatalogCount ?? 'unknown'}`,
+        );
       }
       if (controlRegression.duplicateClaimCount !== 0) {
-        reasons.push(`duplicate-evidence-claims:${controlRegression.duplicateClaimCount ?? 'unknown'}`);
+        reasons.push(
+          `duplicate-evidence-claims:${controlRegression.duplicateClaimCount ?? 'unknown'}`,
+        );
       }
       if (controlRegression.openUnownedFailureCount !== 0) {
-        reasons.push(`open-unowned-failures:${controlRegression.openUnownedFailureCount ?? 'unknown'}`);
+        reasons.push(
+          `open-unowned-failures:${controlRegression.openUnownedFailureCount ?? 'unknown'}`,
+        );
       }
       if (!hasValidSha256(controlRegression.baselineManifestSha256)) {
         reasons.push('invalid-baseline-manifest-sha256');
@@ -198,7 +209,10 @@ export function evaluateReleaseReadinessGate({
       if (exportParity.pictureParityPassed !== true) reasons.push('picture-parity-failed');
       if (exportParity.audioParityPassed !== true) reasons.push('audio-parity-failed');
       if (exportParity.recoveryParityPassed !== true) reasons.push('recovery-parity-failed');
-      if (!Array.isArray(exportParity.decodedArtifacts) || exportParity.decodedArtifacts.length === 0) {
+      if (
+        !Array.isArray(exportParity.decodedArtifacts) ||
+        exportParity.decodedArtifacts.length === 0
+      ) {
         reasons.push('missing-decoded-artifacts');
       } else {
         for (const artifact of exportParity.decodedArtifacts) {
@@ -242,7 +256,10 @@ export function evaluateReleaseReadinessGate({
             reasons.push(`invalid-decision-record-sha256:${providerKey}`);
           }
         } else if (record.decision === 'GO') {
-          if (!hasValidSha256(record.decisionRecordSha256) || record.signedApprovalVerified !== true) {
+          if (
+            !hasValidSha256(record.decisionRecordSha256) ||
+            record.signedApprovalVerified !== true
+          ) {
             reasons.push(`unsigned-go-decision:${providerKey}`);
           }
         } else {

@@ -79,7 +79,9 @@ describe('AppHeader canonical shell & daily controls (7B.2-03, 7B.2-06, 7A-11)',
       '[data-testid="header-canvas-format-trigger"]',
     ) as HTMLButtonElement;
     expect(formatBtn.getAttribute('data-header-canonical')).toBe('canvas-format');
-    expect(formatBtn.querySelector('[data-token-kind="dimensions"]')?.getAttribute('dir')).toBe('ltr');
+    expect(formatBtn.querySelector('[data-token-kind="dimensions"]')?.getAttribute('dir')).toBe(
+      'ltr',
+    );
     act(() => {
       formatBtn.click();
     });

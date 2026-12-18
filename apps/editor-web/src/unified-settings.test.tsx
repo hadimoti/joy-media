@@ -91,7 +91,9 @@ describe('Slice 7C unified Settings host, local runtimes, preferences bridge, bl
       subSection: 'stock',
     });
     expect(
-      resolveSettingsEntryRoute('runtime-whisper', { pendingTaskIntent: 'Generate Persian captions' }),
+      resolveSettingsEntryRoute('runtime-whisper', {
+        pendingTaskIntent: 'Generate Persian captions',
+      }),
     ).toMatchObject({
       section: 'local-runtimes',
       runtimeId: 'whisper',
@@ -159,14 +161,18 @@ describe('Slice 7C unified Settings host, local runtimes, preferences bridge, bl
     expect(dialog?.getAttribute('data-active-settings-section')).toBe('media-stock');
 
     // Switch to Agent Safety, toggle local-only checkbox, then click Cancel -> must NOT commit.
-    const safetyTab = container.querySelector<HTMLButtonElement>('[data-settings-tab="agent-safety"]');
+    const safetyTab = container.querySelector<HTMLButtonElement>(
+      '[data-settings-tab="agent-safety"]',
+    );
     await act(async () => safetyTab?.click());
     const checkbox = container.querySelector<HTMLInputElement>('input[type="checkbox"]');
     expect(checkbox?.checked).toBe(false);
     await act(async () => checkbox?.click());
     expect(checkbox?.checked).toBe(true);
 
-    const cancelBtn = [...container.querySelectorAll('button')].find((b) => b.textContent === 'Cancel');
+    const cancelBtn = [...container.querySelectorAll('button')].find(
+      (b) => b.textContent === 'Cancel',
+    );
     await act(async () => cancelBtn?.click());
     await act(async () => {
       await Promise.resolve();
@@ -352,10 +358,10 @@ describe('Slice 7C unified Settings host, local runtimes, preferences bridge, bl
     expect(unifiedCss).not.toContain('background: var(--joy-bg-deep)');
     expect(unifiedCss).toContain(':focus-visible:not([data-joy-pointer-focus])');
     expect(unifiedCss).toContain('-webkit-inner-spin-button');
-    expect(agentCss).toContain('input[type=\'checkbox\']:indeterminate');
+    expect(agentCss).toContain("input[type='checkbox']:indeterminate");
     expect(agentCss).toContain('-webkit-inner-spin-button');
     expect(agentCss).not.toMatch(/\.joy-settings-model-chips\s*\{[^}]*--joy-bg-input/);
-    expect(appDialogsCss).toContain('input[type=\'checkbox\']:checked');
+    expect(appDialogsCss).toContain("input[type='checkbox']:checked");
     expect(appDialogsCss).toContain('-webkit-inner-spin-button');
   });
 

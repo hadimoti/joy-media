@@ -150,7 +150,10 @@ describe('WP-3.2: OTIO real-world NLE compatibility fixes (OpenFilm otio.mjs par
     });
 
     const clip1 = v1Children[1] as {
-      source_range: { start_time: { value: number; rate: number }; duration: { value: number; rate: number } };
+      source_range: {
+        start_time: { value: number; rate: number };
+        duration: { value: number; rate: number };
+      };
       media_references: { DEFAULT_MEDIA: { target_url: string } };
     };
     expect(clip1.media_references.DEFAULT_MEDIA.target_url).toBe(
@@ -257,12 +260,11 @@ describe('WP-3.2: OTIO real-world NLE compatibility fixes (OpenFilm otio.mjs par
     });
     expect(capcutRes.ok).toBe(true);
     if (!capcutRes.ok) throw new Error('CapCut baked export failed');
-    const ccVideos = (
-      capcutRes.draft.draftContent.materials as { videos: Array<{ path: string }> }
-    ).videos;
-    expect(ccVideos.some((v) => v.path === './rendered/persian-lower-third-clip-dyn-title.mov')).toBe(
-      true,
-    );
+    const ccVideos = (capcutRes.draft.draftContent.materials as { videos: Array<{ path: string }> })
+      .videos;
+    expect(
+      ccVideos.some((v) => v.path === './rendered/persian-lower-third-clip-dyn-title.mov'),
+    ).toBe(true);
     const ccTracks = capcutRes.draft.draftContent.tracks as Array<{
       name: string;
       attribute: number;
@@ -280,8 +282,8 @@ describe('WP-3.2: OTIO real-world NLE compatibility fixes (OpenFilm otio.mjs par
     const jyVideos = (
       jianyingRes.draft.draftContent.materials as { videos: Array<{ path: string }> }
     ).videos;
-    expect(jyVideos.some((v) => v.path === './rendered/persian-lower-third-clip-dyn-title.mov')).toBe(
-      true,
-    );
+    expect(
+      jyVideos.some((v) => v.path === './rendered/persian-lower-third-clip-dyn-title.mov'),
+    ).toBe(true);
   });
 });

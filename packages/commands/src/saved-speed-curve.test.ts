@@ -275,7 +275,11 @@ describe('saved speed curve proposals', () => {
     // UNSUPPORTED: trimmed sub-domain curve for setSpeedCurve + shape change for rateStretchClip + preservePitch true
     const originalClip = head.bundle.timeline.compositions.root!.tracks[0]!.clips[0]!;
     if (originalClip.kind === 'video' && originalClip.speedCurve) {
-      const trimmedPlacement = trimSpeedCurve(originalClip.speedCurve.placement, 200_000, 1_800_000);
+      const trimmedPlacement = trimSpeedCurve(
+        originalClip.speedCurve.placement,
+        200_000,
+        1_800_000,
+      );
       const trimmedCompiled = resolveSpeedCurveEdit(trimmedPlacement, {
         sourceFrameRate: { num: 30, den: 1 },
         audioSampleRate: 48_000,

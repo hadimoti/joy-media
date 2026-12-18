@@ -11,8 +11,14 @@ import type {
 function makeMockMcpService(overrides: {
   account?: BoundPersonalAccountRecord | undefined;
   tools?: readonly DiscoveredMcpTool[];
-  onInvoke?: (toolName: string, args: Record<string, unknown>) => Promise<McpToolCallOutcome> | McpToolCallOutcome;
-  onDownload?: (url: string, allowedHosts: readonly string[]) => Promise<AuthorizedDownloadOutcome> | AuthorizedDownloadOutcome;
+  onInvoke?: (
+    toolName: string,
+    args: Record<string, unknown>,
+  ) => Promise<McpToolCallOutcome> | McpToolCallOutcome;
+  onDownload?: (
+    url: string,
+    allowedHosts: readonly string[],
+  ) => Promise<AuthorizedDownloadOutcome> | AuthorizedDownloadOutcome;
 }): PersonalMcpService {
   const defaultAccount: BoundPersonalAccountRecord = {
     accountRefId: 'pa_runway_testacct01',
@@ -23,7 +29,15 @@ function makeMockMcpService(overrides: {
     workspaceLabel: 'Runway Personal',
     connectionGeneration: 1,
     creditClass: 'personal-paid',
-    discoveredTools: ['list_models', 'show_plans_and_credits', 'estimate_cost', 'generate_video', 'generate_image', 'get_task', 'cancel_task'],
+    discoveredTools: [
+      'list_models',
+      'show_plans_and_credits',
+      'estimate_cost',
+      'generate_video',
+      'generate_image',
+      'get_task',
+      'cancel_task',
+    ],
     creditSummary: '632 credits available',
     status: 'connected',
   };
@@ -81,8 +95,20 @@ describe('RunwayPersonalAdapter (PA-R-01 / PA-R-02 / PA-R-03)', () => {
             text: '',
             parsed: {
               models: [
-                { id: 'gen4_turbo', displayName: 'Gen-4 Turbo', type: 'video', durations: [5, 10], ratios: ['1280:720', '720:1280'], supportsImageConditioning: true },
-                { id: 'gen4_image', displayName: 'Gen-4 Image', type: 'image', ratios: ['1280:720'] },
+                {
+                  id: 'gen4_turbo',
+                  displayName: 'Gen-4 Turbo',
+                  type: 'video',
+                  durations: [5, 10],
+                  ratios: ['1280:720', '720:1280'],
+                  supportsImageConditioning: true,
+                },
+                {
+                  id: 'gen4_image',
+                  displayName: 'Gen-4 Image',
+                  type: 'image',
+                  ratios: ['1280:720'],
+                },
               ],
             },
           };
@@ -116,7 +142,10 @@ describe('RunwayPersonalAdapter (PA-R-01 / PA-R-02 / PA-R-03)', () => {
     });
 
     const adapter = createRunwayPersonalAdapter({ mcpService: mcp, now: () => 1_700_000_000_000 });
-    const disc = await adapter.discover({ accountRefId: 'pa_runway_testacct01', connectionGeneration: 1 });
+    const disc = await adapter.discover({
+      accountRefId: 'pa_runway_testacct01',
+      connectionGeneration: 1,
+    });
     expect(disc.status).toBe('succeeded');
     if (disc.status !== 'succeeded') return;
     expect(disc.data.models.map((m) => m.modelId)).toEqual(['gen4_turbo', 'gen4_image']);
@@ -181,8 +210,13 @@ describe('RunwayPersonalAdapter (PA-R-01 / PA-R-02 / PA-R-03)', () => {
 
   it('covers PA-R-02 failure & eligibility matrix: disconnected, revoked, stale generation, ineligible plan, unsupported model, exhausted balance, schema drift, uncertain submit, expired result, and unsupported cancel', async () => {
     // 1. Disconnected session
-    const discAdapter = createRunwayPersonalAdapter({ mcpService: makeMockMcpService({ account: undefined }) });
-    const discRes = await discAdapter.discover({ accountRefId: 'pa_runway_testacct01', connectionGeneration: 1 });
+    const discAdapter = createRunwayPersonalAdapter({
+      mcpService: makeMockMcpService({ account: undefined }),
+    });
+    const discRes = await discAdapter.discover({
+      accountRefId: 'pa_runway_testacct01',
+      connectionGeneration: 1,
+    });
     expect(discRes).toMatchObject({ status: 'refused', code: 'AUTH_REQUIRED' });
 
     // 2. Revoked account
@@ -202,7 +236,9 @@ describe('RunwayPersonalAdapter (PA-R-01 / PA-R-02 / PA-R-03)', () => {
         },
       }),
     });
-    expect(await revAdapter.discover({ accountRefId: 'pa_runway_testacct01', connectionGeneration: 1 })).toMatchObject({
+    expect(
+      await revAdapter.discover({ accountRefId: 'pa_runway_testacct01', connectionGeneration: 1 }),
+    ).toMatchObject({
       status: 'refused',
       code: 'ACCOUNT_REVOKED',
     });
@@ -224,14 +260,24 @@ describe('RunwayPersonalAdapter (PA-R-01 / PA-R-02 / PA-R-03)', () => {
         },
       }),
     });
-    expect(await ineligAdapter.discover({ accountRefId: 'pa_runway_testacct01', connectionGeneration: 1 })).toMatchObject({
+    expect(
+      await ineligAdapter.discover({
+        accountRefId: 'pa_runway_testacct01',
+        connectionGeneration: 1,
+      }),
+    ).toMatchObject({
       status: 'refused',
       code: 'INELIGIBLE_PLAN',
     });
 
     // 4. Stale connection generation
     const staleAdapter = createRunwayPersonalAdapter({ mcpService: makeMockMcpService({}) });
-    expect(await staleAdapter.discover({ accountRefId: 'pa_runway_testacct01', connectionGeneration: 99 })).toMatchObject({
+    expect(
+      await staleAdapter.discover({
+        accountRefId: 'pa_runway_testacct01',
+        connectionGeneration: 99,
+      }),
+    ).toMatchObject({
       status: 'refused',
       code: 'STALE_CONNECTION_GENERATION',
     });
@@ -240,7 +286,12 @@ describe('RunwayPersonalAdapter (PA-R-01 / PA-R-02 / PA-R-03)', () => {
     const lowBalMcp = makeMockMcpService({
       onInvoke(toolName) {
         if (toolName === 'list_models') {
-          return { ok: true, isError: false, text: '', parsed: { models: [{ id: 'gen4_turbo', type: 'video' }] } };
+          return {
+            ok: true,
+            isError: false,
+            text: '',
+            parsed: { models: [{ id: 'gen4_turbo', type: 'video' }] },
+          };
         }
         if (toolName === 'show_plans_and_credits') {
           return { ok: true, isError: false, text: '5 credits', parsed: { credits: 5 } };
@@ -279,7 +330,12 @@ describe('RunwayPersonalAdapter (PA-R-01 / PA-R-02 / PA-R-03)', () => {
       ],
       onInvoke(toolName) {
         if (toolName === 'generate_video') {
-          return { ok: false, code: 'NETWORK_OR_TIMEOUT', message: 'Socket hang up', uncertain: true };
+          return {
+            ok: false,
+            code: 'NETWORK_OR_TIMEOUT',
+            message: 'Socket hang up',
+            uncertain: true,
+          };
         }
         return { ok: true, isError: false, text: '', parsed: { status: 'MYSTERY_STATE' } };
       },
@@ -294,7 +350,11 @@ describe('RunwayPersonalAdapter (PA-R-01 / PA-R-02 / PA-R-03)', () => {
       modelId: 'gen4_turbo',
       prompt: 'test',
     });
-    expect(uncertainSub).toMatchObject({ status: 'failed', code: 'NETWORK_OR_TIMEOUT', retryable: false });
+    expect(uncertainSub).toMatchObject({
+      status: 'failed',
+      code: 'NETWORK_OR_TIMEOUT',
+      retryable: false,
+    });
     expect(
       await driftAdapter.poll({
         durableJobId: 'job-uncertain',
@@ -332,16 +392,31 @@ describe('RunwayPersonalAdapter (PA-R-01 / PA-R-02 / PA-R-03)', () => {
     const mcp = makeMockMcpService({
       onInvoke(toolName) {
         if (toolName === 'list_models') {
-          return { ok: true, isError: false, text: '', parsed: { models: [{ id: 'gen4_turbo', type: 'video' }] } };
+          return {
+            ok: true,
+            isError: false,
+            text: '',
+            parsed: { models: [{ id: 'gen4_turbo', type: 'video' }] },
+          };
         }
         if (toolName === 'show_plans_and_credits') {
           return { ok: true, isError: false, text: '100 credits', parsed: { credits: 100 } };
         }
         if (toolName === 'estimate_cost') {
-          return { ok: true, isError: true, text: `Policy refused: ${secretPayload}`, parsed: undefined };
+          return {
+            ok: true,
+            isError: true,
+            text: `Policy refused: ${secretPayload}`,
+            parsed: undefined,
+          };
         }
         if (toolName === 'generate_video') {
-          return { ok: true, isError: true, text: `Submit failed: ${secretPayload}`, parsed: undefined };
+          return {
+            ok: true,
+            isError: true,
+            text: `Submit failed: ${secretPayload}`,
+            parsed: undefined,
+          };
         }
         if (toolName === 'get_task') {
           return {

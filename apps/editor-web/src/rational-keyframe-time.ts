@@ -127,8 +127,7 @@ export function snapCurveKeyframesExplicitly(
   if (!options.explicitSnap) return curve;
   const byTime = new Map<number, (typeof curve.keyframes)[number]>();
   curve.keyframes.forEach((key, index) => {
-    const shouldSnap =
-      options.selectedIndices === undefined || options.selectedIndices.has(index);
+    const shouldSnap = options.selectedIndices === undefined || options.selectedIndices.has(index);
     const timeUs = shouldSnap
       ? snapUsToCanonicalFrame(key.timeUs, rate, options.durationUs)
       : key.timeUs;

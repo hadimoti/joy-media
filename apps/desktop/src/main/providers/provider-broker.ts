@@ -1007,7 +1007,12 @@ export function createProviderBroker(deps: ProviderBrokerDeps): ProviderBroker {
     // Re-check immediately before rememberContinuation so retired/stale attempts leave zero continuation state behind (6A-06).
     assertAttemptCurrent();
     if (streamedAnthropicBlocks !== undefined) {
-      rememberAnthropicBlocks(continuation, endpoint, history.at(-1) ?? '', streamedAnthropicBlocks);
+      rememberAnthropicBlocks(
+        continuation,
+        endpoint,
+        history.at(-1) ?? '',
+        streamedAnthropicBlocks,
+      );
     } else if (streamedChatContinuation !== undefined) {
       rememberStreamedChatContinuation(
         continuation,

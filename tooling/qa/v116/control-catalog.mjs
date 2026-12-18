@@ -173,7 +173,8 @@ export const OWNER_REVIEW_RETIRED_UI_SURFACES = Object.freeze([
   }),
   Object.freeze({
     id: 'retired-empty-animated-properties-row',
-    label: 'Empty Animated Properties row (TimelinePropertyLanes returns null when empty in 0af4b1cb)',
+    label:
+      'Empty Animated Properties row (TimelinePropertyLanes returns null when empty in 0af4b1cb)',
     destinationAction: 'panel/timeline',
     matchesRow: (row) =>
       row.path === 'apps/editor-web/src/TimelinePropertyLanes.tsx' &&
@@ -197,7 +198,9 @@ export function ownerReviewControls(sourceRows) {
       row.props?.['aria-haspopup'] === '"menu"' &&
       row.props?.onClick === '{handleTrackColorClick}' &&
       row.names?.['aria-label']?.some(
-        (name) => name.kind === 'template' && name.parts.join('{track}') === 'Change label color for {track}',
+        (name) =>
+          name.kind === 'template' &&
+          name.parts.join('{track}') === 'Change label color for {track}',
       ),
   );
   assert.equal(
@@ -229,7 +232,9 @@ export function ownerReviewControls(sourceRows) {
  * inventory without silently dropping rows or granting unreviewed passes.
  */
 export function reconcileCatalogInventory(sourceInventory) {
-  const shippedSet = new Set(SHIPPED_CATALOG_DECLARATIONS.map(([path, target]) => `${path}::${target}`));
+  const shippedSet = new Set(
+    SHIPPED_CATALOG_DECLARATIONS.map(([path, target]) => `${path}::${target}`),
+  );
   const passiveMap = new Map(
     NONINTERACTIVE_CATALOG_CONSTANTS.map((entry) => [`${entry.path}::${entry.target}`, entry]),
   );
@@ -274,7 +279,8 @@ export function reconcileCatalogInventory(sourceInventory) {
 
   return {
     sha: sourceInventory.sha,
-    totalCatalogRows: shippedCatalogs.length + noninteractiveConstants.length + unresolvedCatalogs.length,
+    totalCatalogRows:
+      shippedCatalogs.length + noninteractiveConstants.length + unresolvedCatalogs.length,
     shippedCatalogs,
     noninteractiveConstants,
     unresolvedCatalogs,

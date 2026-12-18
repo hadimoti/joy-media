@@ -780,7 +780,9 @@ export class SqliteProjectHeadStore {
           ) !== undefined &&
           !this.#matchesRecordedUndo(head, prior, bundle, keepUndo, historyChange)
         ) {
-          throw new InvalidProjectHeadInputError('A media edit would exceed its known source duration.');
+          throw new InvalidProjectHeadInputError(
+            'A media edit would exceed its known source duration.',
+          );
         }
       }
 

@@ -326,7 +326,10 @@ export class SnapshotReadWriteCoordinator {
 
   async runParallelRead<T>(
     operation: (snapshot: JoyParitySnapshot) => Promise<T> | T,
-    options?: { readonly estimatedBytes?: number | undefined; readonly signal?: AbortSignal | undefined },
+    options?: {
+      readonly estimatedBytes?: number | undefined;
+      readonly signal?: AbortSignal | undefined;
+    },
   ): Promise<T> {
     options?.signal?.throwIfAborted();
     this.ledger.checkTimers();
@@ -582,8 +585,12 @@ export async function executeCommonEngineParityTrace(
     ...(trace.recoveryContext === undefined
       ? {}
       : {
-          recoveryPreservedApprovalIds: Object.freeze([...trace.recoveryContext.pendingApprovalIds]),
-          recoveryPreservedReceiptIds: Object.freeze([...trace.recoveryContext.committedReceiptIds]),
+          recoveryPreservedApprovalIds: Object.freeze([
+            ...trace.recoveryContext.pendingApprovalIds,
+          ]),
+          recoveryPreservedReceiptIds: Object.freeze([
+            ...trace.recoveryContext.committedReceiptIds,
+          ]),
         }),
     readSnapshotId: stats.readSnapshotId,
     maxConcurrentReads: stats.maxConcurrentReads,

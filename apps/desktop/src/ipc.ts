@@ -31,7 +31,12 @@ export type AcpPointedContextRef =
       readonly label: string;
       readonly compositionId: string;
       readonly timeUs: number;
-      readonly box: { readonly x: number; readonly y: number; readonly w: number; readonly h: number };
+      readonly box: {
+        readonly x: number;
+        readonly y: number;
+        readonly w: number;
+        readonly h: number;
+      };
       readonly stageWidth: number;
       readonly stageHeight: number;
       readonly hitClipId?: string | undefined;
@@ -74,7 +79,8 @@ export interface AcpSessionPromptRequest {
   readonly agentId: AcpAgentId;
   readonly promptText: string;
   readonly pointedRefs?: readonly AcpPointedContextRef[] | undefined;
-  readonly attachments?: ReadonlyArray<{ readonly mimeType: string; readonly dataBase64: string }> | undefined;
+  readonly attachments?:
+    ReadonlyArray<{ readonly mimeType: string; readonly dataBase64: string }> | undefined;
   readonly configOverrides?: Readonly<Record<string, string>> | undefined;
 }
 

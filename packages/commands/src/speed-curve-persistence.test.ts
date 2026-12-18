@@ -5,7 +5,11 @@ import {
   type AssetRecordV1,
   type VideoClip,
 } from '@joy-media/project-schema';
-import { createLegacyAnimationFixture, emptySpikeProject, withClips } from '@joy-media/test-fixtures';
+import {
+  createLegacyAnimationFixture,
+  emptySpikeProject,
+  withClips,
+} from '@joy-media/test-fixtures';
 import {
   evaluateSpeedCurveDowngrade,
   roundTripSpeedCurveBundle,
@@ -22,7 +26,11 @@ const asset: AssetRecordV1 = {
 };
 const clocks = { sourceFrameRate: { num: 30, den: 1 }, audioSampleRate: 48_000 };
 
-function makeCurvedClip(points: readonly { at: number; speed: number; easing: 'linear' | 'smooth' | 'hold' }[], durationUs: number, preservePitch = false): VideoClip {
+function makeCurvedClip(
+  points: readonly { at: number; speed: number; easing: 'linear' | 'smooth' | 'hold' }[],
+  durationUs: number,
+  preservePitch = false,
+): VideoClip {
   const placement = createSpeedCurvePlacement(
     { version: 1, preservePitch, points },
     { startUs: 0, endUs: 4_000_000, mediaDurationUs: 8_000_000, direction: 'forward' },
@@ -147,7 +155,13 @@ describe('speed-curve save/reopen, downgrade & exact historical restore (4C.2-06
         commands: [
           {
             type: 'timeline.retimeClip',
-            payload: { compositionId: 'root', trackId: 'track-0', clipId: before.id, before, after },
+            payload: {
+              compositionId: 'root',
+              trackId: 'track-0',
+              clipId: before.id,
+              before,
+              after,
+            },
           },
         ],
       },

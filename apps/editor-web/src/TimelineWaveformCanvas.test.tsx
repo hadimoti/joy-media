@@ -134,7 +134,10 @@ describe('5B-05 / 5B-06: Continuous bounded-DPR waveform canvas & embedded linke
     act(() => {
       root?.render(
         <TimelineWaveformCanvas
-          buckets={[{ min: 0, max: 0 }, { min: 0, max: 0 }]}
+          buckets={[
+            { min: 0, max: 0 },
+            { min: 0, max: 0 },
+          ]}
           clipWidthPx={400}
           visibleStartPx={0}
           visibleEndPx={400}
@@ -144,7 +147,9 @@ describe('5B-05 / 5B-06: Continuous bounded-DPR waveform canvas & embedded linke
         />,
       );
     });
-    const silentCanvas = host.querySelector('canvas[data-waveform-canvas="true"]') as HTMLCanvasElement;
+    const silentCanvas = host.querySelector(
+      'canvas[data-waveform-canvas="true"]',
+    ) as HTMLCanvasElement;
     expect(silentCanvas.dataset.waveformSilenceFlat).toBe('true');
     expect(silentCanvas.dataset.waveformDpr).toBe('2');
   });

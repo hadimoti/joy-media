@@ -167,18 +167,14 @@ describe('preview mix bus', () => {
     const graph = createMasterRoutedStereoMeter(context, initialProcessor, { fftSize: 64 });
     expect(graph.phase()).toBe('enabled');
     expect(graph.speakerRouteCount()).toBe(1);
-    expect(
-      output.connect.mock.calls.filter(([dest]) => dest === destination),
-    ).toHaveLength(1);
+    expect(output.connect.mock.calls.filter(([dest]) => dest === destination)).toHaveLength(1);
 
     // Bypass -> direct bus -> output; destination still has exactly 1 route!
     graph.setBypass(true);
     expect(graph.phase()).toBe('bypassed');
     expect(graph.speakerRouteCount()).toBe(1);
     expect(mixBus.connect).toHaveBeenLastCalledWith(output);
-    expect(
-      output.connect.mock.calls.filter(([dest]) => dest === destination),
-    ).toHaveLength(1);
+    expect(output.connect.mock.calls.filter(([dest]) => dest === destination)).toHaveLength(1);
 
     // Re-enable -> reset -> recover new processor; destination connection count never grows past 1.
     graph.setBypass(false);
@@ -188,9 +184,7 @@ describe('preview mix bus', () => {
     graph.recoverProcessor(recoveredProcessor);
     expect(graph.phase()).toBe('recovered');
     expect(recoveredProcessor.connect).toHaveBeenCalledWith(output);
-    expect(
-      output.connect.mock.calls.filter(([dest]) => dest === destination),
-    ).toHaveLength(1);
+    expect(output.connect.mock.calls.filter(([dest]) => dest === destination)).toHaveLength(1);
 
     graph.dispose();
     expect(graph.speakerRouteCount()).toBe(0);
@@ -320,12 +314,14 @@ describe('preview mix bus', () => {
       'replacement',
       'separate-lane',
     ]);
-    const probe = (globalThis as {
-      __joyPreviewAudioMeterProbe?: {
-        hasMixBus: () => boolean;
-        connectedSourceKinds: () => readonly string[];
-      };
-    }).__joyPreviewAudioMeterProbe;
+    const probe = (
+      globalThis as {
+        __joyPreviewAudioMeterProbe?: {
+          hasMixBus: () => boolean;
+          connectedSourceKinds: () => readonly string[];
+        };
+      }
+    ).__joyPreviewAudioMeterProbe;
     expect(probe?.hasMixBus()).toBe(true);
     expect([...(probe?.connectedSourceKinds() ?? [])].sort()).toEqual([
       'embedded',

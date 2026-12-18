@@ -56,15 +56,15 @@ describe('single-pass retimed PCM pipeline for encoders (4C.3-10)', () => {
       ).not.toThrow();
 
       // Any second playback-rate, pitch-shift, or tempo transform is hard-refused!
-      expect(() =>
-        assertSingleRetimeStage(payload, { adapter, playbackRate: 2 }),
-      ).toThrow(/second playback-rate transform/i);
-      expect(() =>
-        assertSingleRetimeStage(payload, { adapter, applyPitchShift: true }),
-      ).toThrow(/second pitch\/tempo transform/i);
-      expect(() =>
-        assertSingleRetimeStage(payload, { adapter, applyTempoFilter: true }),
-      ).toThrow(/second pitch\/tempo transform/i);
+      expect(() => assertSingleRetimeStage(payload, { adapter, playbackRate: 2 })).toThrow(
+        /second playback-rate transform/i,
+      );
+      expect(() => assertSingleRetimeStage(payload, { adapter, applyPitchShift: true })).toThrow(
+        /second pitch\/tempo transform/i,
+      );
+      expect(() => assertSingleRetimeStage(payload, { adapter, applyTempoFilter: true })).toThrow(
+        /second pitch\/tempo transform/i,
+      );
     },
   );
 

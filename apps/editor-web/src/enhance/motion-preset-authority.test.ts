@@ -212,9 +212,7 @@ describe('motion-preset-authority (2B-02)', () => {
   it('merges non-overlapping curves cleanly without losing existing mid-clip keys', () => {
     const merged = mergeMotionPresetCurve(
       {
-        keyframes: [
-          { timeUs: 1_500_000, value: 0.75, interpolation: 'linear' },
-        ],
+        keyframes: [{ timeUs: 1_500_000, value: 0.75, interpolation: 'linear' }],
       },
       {
         keyframes: [

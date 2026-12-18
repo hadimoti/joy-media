@@ -115,7 +115,14 @@ export function runLiveRetimeAudioParityCheck(options?: {
     hashAndBytesVerified: true,
   });
   const audibility = evaluateAudioAudibilityMatrix([
-    { id: 'c1', trackId: 't1', family: 'remapped', assetValid: true, clipMuted: true, clipSolo: true },
+    {
+      id: 'c1',
+      trackId: 't1',
+      family: 'remapped',
+      assetValid: true,
+      clipMuted: true,
+      clipSolo: true,
+    },
     { id: 'c2', trackId: 't2', family: 'embedded', assetValid: true },
   ]);
   const mutedDecision = audibility.decisions.find((d) => d.id === 'c1');
@@ -172,13 +179,15 @@ export function verifyLiveStereoMeterMatrix(): LiveStereoMeterMatrixReport {
   leftOnly[8] = 0.5;
   meter.ingestBlock(leftOnly, silent);
   const sLeft = meter.drainWindow();
-  const leftOnlyDistinct = sLeft.left.peak > 0.49 && sLeft.right.peak === 0 && sLeft.right.peakDb === -Infinity;
+  const leftOnlyDistinct =
+    sLeft.left.peak > 0.49 && sLeft.right.peak === 0 && sLeft.right.peakDb === -Infinity;
 
   const rightOnly = new Float32Array(128);
   rightOnly[16] = 0.75;
   meter.ingestBlock(silent, rightOnly);
   const sRight = meter.drainWindow();
-  const rightOnlyDistinct = sRight.right.peak > 0.74 && sRight.left.peak === 0 && sRight.left.peakDb === -Infinity;
+  const rightOnlyDistinct =
+    sRight.right.peak > 0.74 && sRight.left.peak === 0 && sRight.left.peakDb === -Infinity;
 
   const pos = new Float32Array(128).fill(0.8);
   const neg = new Float32Array(128).fill(-0.8);

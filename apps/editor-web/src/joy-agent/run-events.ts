@@ -87,13 +87,7 @@ export type JoyAgentTargetOrigin =
   | 'unseen-target';
 
 export type JoyAgentScopedEntityKind =
-  | 'clip'
-  | 'track-lane'
-  | 'track-header'
-  | 'section'
-  | 'asset'
-  | 'control'
-  | 'node';
+  'clip' | 'track-lane' | 'track-header' | 'section' | 'asset' | 'control' | 'node';
 
 /**
  * 6E-01: Scoped semantic target reference keyed by project, project generation,
@@ -132,7 +126,11 @@ export function scopedTargetRefKey(ref: JoyAgentScopedTargetRef): string {
  * unseen targets can never imply a workspace visit.
  */
 export function isAuthorizedPresenceOrigin(origin: JoyAgentTargetOrigin | undefined): boolean {
-  return origin === undefined || origin === 'validated-tool-start' || origin === 'validated-operation-commit';
+  return (
+    origin === undefined ||
+    origin === 'validated-tool-start' ||
+    origin === 'validated-operation-commit'
+  );
 }
 
 export interface JoyAgentLiveActivitySummary {

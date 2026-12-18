@@ -161,10 +161,16 @@ export function validateHostSwitchEligibility(
   ) {
     reasons.push('Synthetic Desktop and CLI replay must both match cleanly');
   }
-  if (!manifest.observedHostParity.liveDesktopReplay.executed || !manifest.acceptedGates.liveDesktopGateAccepted) {
+  if (
+    !manifest.observedHostParity.liveDesktopReplay.executed ||
+    !manifest.acceptedGates.liveDesktopGateAccepted
+  ) {
     reasons.push('Live native Desktop parity gate has not been executed and accepted');
   }
-  if (!manifest.observedHostParity.liveCliReplay.executed || !manifest.acceptedGates.liveCliGateAccepted) {
+  if (
+    !manifest.observedHostParity.liveCliReplay.executed ||
+    !manifest.acceptedGates.liveCliGateAccepted
+  ) {
     reasons.push('Live CLI parity gate has not been executed and accepted');
   }
   if (!manifest.acceptedGates.hostSwitchApproved) {

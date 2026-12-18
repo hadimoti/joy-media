@@ -84,7 +84,9 @@ export function useMonitorTransportControls(
       const current = latest.current;
       applyJkl(JKL_IDLE);
       if (current.playing) current.togglePlayback();
-      current.seek(stepFrameUs(current.playheadUs, direction, current.frameRate, current.durationUs));
+      current.seek(
+        stepFrameUs(current.playheadUs, direction, current.frameRate, current.durationUs),
+      );
     },
     [applyJkl],
   );

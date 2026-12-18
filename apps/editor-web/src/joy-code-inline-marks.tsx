@@ -142,7 +142,11 @@ export function JoyCodeInlineText({ text }: { readonly text: string }): ReactNod
 export type JoyCodeMarkdownBlock =
   | { readonly kind: 'heading'; readonly level: 1 | 2 | 3 | 4; readonly text: string }
   | { readonly kind: 'code'; readonly language?: string; readonly code: string }
-  | { readonly kind: 'table'; readonly headers: readonly string[]; readonly rows: readonly (readonly string[])[] }
+  | {
+      readonly kind: 'table';
+      readonly headers: readonly string[];
+      readonly rows: readonly (readonly string[])[];
+    }
   | { readonly kind: 'ul'; readonly items: readonly string[] }
   | { readonly kind: 'ol'; readonly start?: number; readonly items: readonly string[] }
   | { readonly kind: 'blockquote'; readonly lines: readonly string[] }
@@ -382,12 +386,7 @@ export function JoyCodeMarkdown({
             );
           case 'ol':
             return (
-              <ol
-                key={index}
-                className="joy-md-list joy-md-ol"
-                start={block.start}
-                dir="auto"
-              >
+              <ol key={index} className="joy-md-list joy-md-ol" start={block.start} dir="auto">
                 {block.items.map((item, ii) => (
                   <li key={ii} dir="auto">
                     <JoyCodeInlineText text={item} />

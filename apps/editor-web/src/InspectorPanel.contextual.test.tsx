@@ -40,8 +40,22 @@ function makeProject(): JoyProjectV1 {
         durationUs: 12_000_000,
         background: '#000000',
         tracks: [
-          { id: 'V1', name: 'V1', kind: 'video', muted: false, locked: false, clips: [{ id: 'c1' }] as never[] },
-          { id: 'A1', name: 'A1', kind: 'audio', muted: false, locked: false, clips: [{ id: 'c2' }, { id: 'c3' }] as never[] },
+          {
+            id: 'V1',
+            name: 'V1',
+            kind: 'video',
+            muted: false,
+            locked: false,
+            clips: [{ id: 'c1' }] as never[],
+          },
+          {
+            id: 'A1',
+            name: 'A1',
+            kind: 'audio',
+            muted: false,
+            locked: false,
+            clips: [{ id: 'c2' }, { id: 'c3' }] as never[],
+          },
         ],
       },
     },
@@ -141,7 +155,9 @@ describe('Inspector contextual Edit/Color shell & black rows (4B-01 / 4B-02)', (
     expect(tabs.map((t) => t.textContent?.trim())).toEqual(['Edit', 'Color']);
 
     // All accordions start closed by default in contextual shell mode.
-    const transformToggle = container.querySelector<HTMLButtonElement>('.inspector-section-toggle')!;
+    const transformToggle = container.querySelector<HTMLButtonElement>(
+      '.inspector-section-toggle',
+    )!;
     expect(transformToggle.getAttribute('aria-expanded')).toBe('false');
     await act(async () => transformToggle.click());
     expect(transformToggle.getAttribute('aria-expanded')).toBe('true');
@@ -152,7 +168,9 @@ describe('Inspector contextual Edit/Color shell & black rows (4B-01 / 4B-02)', (
 
     await act(async () => tabs[0]!.click());
     expect(
-      container.querySelector<HTMLButtonElement>('.inspector-section-toggle')?.getAttribute('aria-expanded'),
+      container
+        .querySelector<HTMLButtonElement>('.inspector-section-toggle')
+        ?.getAttribute('aria-expanded'),
     ).toBe('true');
   });
 
@@ -244,7 +262,11 @@ describe('Inspector contextual Edit/Color shell & black rows (4B-01 / 4B-02)', (
   });
 
   it('commits paired sequence FPS as one undoable edit preserving elapsed times and explicit export preset', () => {
-    const state = toggleInspectorAccordion(createInspectorContextualShellState('clip-1'), 'effects', true);
+    const state = toggleInspectorAccordion(
+      createInspectorContextualShellState('clip-1'),
+      'effects',
+      true,
+    );
     const inColor = switchInspectorShellMode(state, 'color');
     expect(inColor.targetId).toBe('clip-1');
     expect(inColor.openSections.effects).toBe(true);
@@ -271,7 +293,9 @@ describe('Inspector contextual Edit/Color shell & black rows (4B-01 / 4B-02)', (
     expect(css).toContain('-webkit-inner-spin-button');
     expect(css).toContain('grid-template-columns: repeat(3, minmax(0, 1fr))');
     expect(css).toContain('overflow-y: auto');
-    expect(css).not.toMatch(/\.inspector-grid-group\s+\.inspector-link-toggle\s*\{[^}]*position:\s*absolute/);
+    expect(css).not.toMatch(
+      /\.inspector-grid-group\s+\.inspector-link-toggle\s*\{[^}]*position:\s*absolute/,
+    );
     expect(css).toContain(':focus-visible:not([data-joy-pointer-focus])');
   });
 });

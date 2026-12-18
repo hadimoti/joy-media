@@ -74,7 +74,10 @@ export function sceneFocusSignature(focus: ScenePreviewFocus): string {
 
 /** True 16:9 card dimensions for a given height (default `320×180`). */
 export function templateThumbDimensions(height = TEMPLATE_THUMB_HEIGHT): SceneThumbDimensions {
-  const safeHeight = Math.max(1, Math.round(Number.isFinite(height) ? height : TEMPLATE_THUMB_HEIGHT));
+  const safeHeight = Math.max(
+    1,
+    Math.round(Number.isFinite(height) ? height : TEMPLATE_THUMB_HEIGHT),
+  );
   const width = Math.max(1, Math.round((safeHeight * 16) / 9));
   return { width, height: safeHeight };
 }

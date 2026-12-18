@@ -96,9 +96,7 @@ export function editorPointerSpaceButton(
   if (button === null || button.disabled) return;
   if (button.hasAttribute('role') && button.getAttribute('role') !== 'button') return;
   if (
-    button.matches(
-      '[data-trim-edge], [aria-keyshortcuts~="Space" i]',
-    ) ||
+    button.matches('[data-trim-edge], [aria-keyshortcuts~="Space" i]') ||
     button.closest(
       'dialog, [role="dialog"], [role="alertdialog"], [role="menu"], [role="menubar"], [role="listbox"], [role="combobox"], .window-controls',
     ) !== null

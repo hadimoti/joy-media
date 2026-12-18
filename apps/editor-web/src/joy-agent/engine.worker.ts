@@ -736,9 +736,7 @@ function currentStatus(
     ...(session?.providerId === undefined ? {} : { providerId: session.providerId }),
     ...(session?.profileName === undefined ? {} : { profileName: session.profileName }),
     modelId: session?.modelId ?? '',
-    ...(session?.reasoningEffort === undefined
-      ? {}
-      : { reasoningEffort: session.reasoningEffort }),
+    ...(session?.reasoningEffort === undefined ? {} : { reasoningEffort: session.reasoningEffort }),
     capability,
     ...(message === undefined ? {} : { message }),
     ...(reason === undefined ? {} : { reason }),
@@ -1297,12 +1295,15 @@ function armDeadline(active: ActiveRun): void {
 
 function armIdleTimeout(active: ActiveRun): void {
   clearTimeout(active.idleTimer);
-  active.idleTimer = setTimeout(() => {
-    if (runs.get(active.request.runId) !== active) return;
-    active.idleTimedOut = true;
-    active.controller.abort();
-    hostRpc.cancelRun(active.rpcRun);
-  }, Math.max(1, active.ledger.policy.idleTimeoutMs));
+  active.idleTimer = setTimeout(
+    () => {
+      if (runs.get(active.request.runId) !== active) return;
+      active.idleTimedOut = true;
+      active.controller.abort();
+      hostRpc.cancelRun(active.rpcRun);
+    },
+    Math.max(1, active.ledger.policy.idleTimeoutMs),
+  );
 }
 
 function recordRunProgress(active: ActiveRun): void {

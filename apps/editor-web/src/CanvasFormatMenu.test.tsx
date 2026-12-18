@@ -227,7 +227,9 @@ describe('the Format control replaces the old export preset menu', () => {
     expect(markup).not.toContain('Export Monitor In/Out range');
 
     const compactCss = readFileSync(join(SOURCE_DIR, 'CanvasFormatMenu.css'), 'utf8');
-    expect(compactCss).toContain('.header-dropdown.canvas-format-popover.canvas-format-popover--compact');
+    expect(compactCss).toContain(
+      '.header-dropdown.canvas-format-popover.canvas-format-popover--compact',
+    );
     expect(compactCss).toContain('min(268px, calc(100vw - 16px))');
     expect(compactCss).toContain('max-width: min(276px, calc(100vw - 16px))');
     expect(compactCss).toContain('background: var(--joy-bg-input, #000000)');

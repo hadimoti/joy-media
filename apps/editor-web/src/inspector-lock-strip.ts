@@ -37,7 +37,11 @@ export function resolveContextualLockStrip(options: {
     const matched =
       resolvedTrackId !== undefined
         ? tracks.find((t) => t.id === resolvedTrackId)
-        : tracks.find((t) => t.locked === true && (humanName === undefined || t.name === humanName || t.id === humanName));
+        : tracks.find(
+            (t) =>
+              t.locked === true &&
+              (humanName === undefined || t.name === humanName || t.id === humanName),
+          );
     if (matched !== undefined) {
       resolvedTrackId = matched.id;
       if (!humanName) humanName = matched.name || matched.id;

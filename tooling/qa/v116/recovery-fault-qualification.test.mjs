@@ -105,5 +105,7 @@ test('0A-05 recovery fault qualification: refuses probe-only evidence, untrigger
   assert.ok(result.blockers.includes('forced-fallback:fault-not-triggered'));
   assert.ok(result.blockers.includes('codec-unsupported:bogus-jobs-enqueued:1'));
   assert.ok(result.blockers.includes('corruption:original-data-not-preserved'));
-  assert.ok(result.blockers.includes('worker-crash:unbound-inventory-case-id:0A-05/recovery/unbound-id'));
+  assert.ok(
+    result.blockers.includes('worker-crash:unbound-inventory-case-id:0A-05/recovery/unbound-id'),
+  );
 });

@@ -14,10 +14,7 @@ import {
   makeVideoClip,
   withClips,
 } from '@joy-media/test-fixtures';
-import {
-  createLinkedRetimeExecutor,
-  createLinkedRetimePlanner,
-} from './linked-retime-plan.js';
+import { createLinkedRetimeExecutor, createLinkedRetimePlanner } from './linked-retime-plan.js';
 
 const second = 1_000_000;
 const clocks = {
@@ -449,7 +446,10 @@ describe('isolated linked retime planning', () => {
         ],
       },
     };
-    const beforeSnapshot = JSON.stringify({ timeline: request.timeline, visual: visualWithUniversal });
+    const beforeSnapshot = JSON.stringify({
+      timeline: request.timeline,
+      visual: visualWithUniversal,
+    });
     const authority = {
       resolve: () => ({ ...proof, visual: visualWithUniversal }),
     };
@@ -463,15 +463,21 @@ describe('isolated linked retime planning', () => {
 
     // Embedded/linked video & audio updated atomically; detached unlinked audio untouched.
     const nextRoot = committed.timeline.compositions.root!;
-    expect(nextRoot.tracks[0]!.clips[0]).toMatchObject({ startUs: 2 * second, durationUs: 1_500_000 });
-    expect(nextRoot.tracks[1]!.clips[0]).toMatchObject({ startUs: 2 * second, durationUs: 1_500_000 });
+    expect(nextRoot.tracks[0]!.clips[0]).toMatchObject({
+      startUs: 2 * second,
+      durationUs: 1_500_000,
+    });
+    expect(nextRoot.tracks[1]!.clips[0]).toMatchObject({
+      startUs: 2 * second,
+      durationUs: 1_500_000,
+    });
     expect(nextRoot.tracks[2]!.clips[0]).toBe(detached);
-    expect(committed.visual.universalTimeline?.items.find((i) => i.id === video.id)?.durationUs).toBe(
-      1_500_000,
-    );
-    expect(committed.visual.universalTimeline?.items.find((i) => i.id === audio.id)?.durationUs).toBe(
-      1_500_000,
-    );
+    expect(
+      committed.visual.universalTimeline?.items.find((i) => i.id === video.id)?.durationUs,
+    ).toBe(1_500_000);
+    expect(
+      committed.visual.universalTimeline?.items.find((i) => i.id === audio.id)?.durationUs,
+    ).toBe(1_500_000);
     expect(
       committed.visual.universalTimeline?.items.find((i) => i.id === detached.id),
     ).toMatchObject({ startUs: detached.startUs, durationUs: detached.durationUs });
@@ -505,7 +511,9 @@ describe('isolated linked retime planning', () => {
     expect(undone.revision).toBe('confirmed-revision-1');
     expect(undone.timeline).toBe(request.timeline);
     expect(undone.visual).toBe(visualWithUniversal);
-    expect(JSON.stringify({ timeline: undone.timeline, visual: undone.visual })).toBe(beforeSnapshot);
+    expect(JSON.stringify({ timeline: undone.timeline, visual: undone.visual })).toBe(
+      beforeSnapshot,
+    );
 
     const redone = executor.redo(committed.receipt, {
       timeline: undone.timeline,

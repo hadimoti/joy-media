@@ -1,10 +1,7 @@
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AcpWriteApprovalPolicy } from '@joy-media/joy-agent-engine';
-import {
-  DesktopSkillSessionError,
-  type DesktopSkillCoordinator,
-} from '../agent-skill-session.js';
+import { DesktopSkillSessionError, type DesktopSkillCoordinator } from '../agent-skill-session.js';
 import type { GenerationCreditQuote } from '../providers/generation/adapter-contract.js';
 import { computeGenerationApprovalDigest } from '../providers/generation/durable-job-queue.js';
 import type { AcpMcpServerDescriptor } from './vendor/openfilm/agents.js';
@@ -87,12 +84,15 @@ export interface JoyLiveMcpBridgeOptions {
   /** Optional explicit user-approved proposal IDs or callback deciding whether a staged proposal was approved. */
   readonly onStageProposal?: ((proposal: LiveEditorStagedProposal) => void) | undefined;
   /** Checks whether a PA-Q approvalDigest has been explicitly approved by the operator. */
-  readonly isSpendDigestApproved?: ((approvalDigest: string, providerId: 'runway' | 'kling') => boolean) | undefined;
-  readonly onSpendBlocked?: ((info: {
-    readonly providerId: string;
-    readonly code: string;
-    readonly reason: string;
-  }) => void) | undefined;
+  readonly isSpendDigestApproved?:
+    ((approvalDigest: string, providerId: 'runway' | 'kling') => boolean) | undefined;
+  readonly onSpendBlocked?:
+    | ((info: {
+        readonly providerId: string;
+        readonly code: string;
+        readonly reason: string;
+      }) => void)
+    | undefined;
   readonly nowMs?: (() => number) | undefined;
 }
 
@@ -122,8 +122,12 @@ export function isDestructiveTimelineEdit(
     if (DESTRUCTIVE_OPERATION_KINDS.has(kind)) return true;
     if (/^(?:delete|remove|clear|purge|ripple_delete|replace_timeline)/i.test(kind)) return true;
   }
-  const opKind = typeof args['operationKind'] === 'string' ? args['operationKind'].toLowerCase() : '';
-  if (opKind && (DESTRUCTIVE_OPERATION_KINDS.has(opKind) || /^(?:delete|remove|clear|purge)/i.test(opKind))) {
+  const opKind =
+    typeof args['operationKind'] === 'string' ? args['operationKind'].toLowerCase() : '';
+  if (
+    opKind &&
+    (DESTRUCTIVE_OPERATION_KINDS.has(opKind) || /^(?:delete|remove|clear|purge)/i.test(opKind))
+  ) {
     return true;
   }
   return false;
@@ -143,7 +147,8 @@ export interface PaQSpendGateVerdict {
 export function evaluatePaQSpendGate(
   request: Partial<LiveEditorChargeableSubmitRequest>,
   options: {
-    readonly isSpendDigestApproved?: ((digest: string, providerId: 'runway' | 'kling') => boolean) | undefined;
+    readonly isSpendDigestApproved?:
+      ((digest: string, providerId: 'runway' | 'kling') => boolean) | undefined;
     readonly nowMs?: number | undefined;
   } = {},
 ): PaQSpendGateVerdict {
@@ -197,7 +202,8 @@ export function evaluatePaQSpendGate(
     return {
       allowed: false,
       code: 'PA_Q_SPEND_APPROVAL_REQUIRED',
-      reason: 'Credit quote has expired; obtain a fresh quote and operator approval before submitting.',
+      reason:
+        'Credit quote has expired; obtain a fresh quote and operator approval before submitting.',
     };
   }
 
@@ -245,7 +251,10 @@ export function evaluatePaQSpendGate(
     };
   }
 
-  if (!options.isSpendDigestApproved || !options.isSpendDigestApproved(request.approvalDigest, providerId)) {
+  if (
+    !options.isSpendDigestApproved ||
+    !options.isSpendDigestApproved(request.approvalDigest, providerId)
+  ) {
     return {
       allowed: false,
       code: 'PA_Q_SPEND_APPROVAL_REQUIRED',
@@ -265,7 +274,8 @@ const LIVE_MCP_TOOLS = Object.freeze([
   },
   {
     name: 'joy_project_targets',
-    description: 'Discover tracks, clips, objects, markers, captions, scenes, and assets in the live project.',
+    description:
+      'Discover tracks, clips, objects, markers, captions, scenes, and assets in the live project.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -341,7 +351,8 @@ const LIVE_MCP_TOOLS = Object.freeze([
   },
   {
     name: 'joy_personal_generation_quote',
-    description: 'Request a PA-Q credit quote for Runway or Kling media generation before asking user approval.',
+    description:
+      'Request a PA-Q credit quote for Runway or Kling media generation before asking user approval.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -482,7 +493,11 @@ export async function startJoyLiveMcpBridge(
           ? { approvedRootId: rawArgs['approvedRootId'] }
           : {}),
         ...(Array.isArray(rawArgs['opaqueInputAssetRefs'])
-          ? { opaqueInputAssetRefs: rawArgs['opaqueInputAssetRefs'].filter((x): x is string => typeof x === 'string') }
+          ? {
+              opaqueInputAssetRefs: rawArgs['opaqueInputAssetRefs'].filter(
+                (x): x is string => typeof x === 'string',
+              ),
+            }
           : {}),
         ...(typeof rawArgs['quantity'] === 'number' ? { quantity: rawArgs['quantity'] } : {}),
         ...(typeof rawArgs['accountRefId'] === 'string'
@@ -654,7 +669,9 @@ export async function startJoyLiveMcpBridge(
     if (name === 'joy_edit' || name === 'joy_scene_write_html') {
       const destructive = isDestructiveTimelineEdit(name, rawArgs);
       const approvedProposalId =
-        typeof rawArgs['approvedProposalId'] === 'string' ? rawArgs['approvedProposalId'] : undefined;
+        typeof rawArgs['approvedProposalId'] === 'string'
+          ? rawArgs['approvedProposalId']
+          : undefined;
       const isPreApproved =
         approvedProposalId !== undefined && approvedProposalIds.has(approvedProposalId);
 
@@ -727,9 +744,7 @@ export async function startJoyLiveMcpBridge(
       }
 
       const executionArgs =
-        isPreApproved && approvedProposalId
-          ? { ...rawArgs, projectId }
-          : { ...rawArgs, projectId };
+        isPreApproved && approvedProposalId ? { ...rawArgs, projectId } : { ...rawArgs, projectId };
 
       try {
         const data = await options.coordinator.runWindowBoundOperation({

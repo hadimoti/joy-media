@@ -271,7 +271,9 @@ describe('PreparedChangeStore', () => {
     clock = 309_999;
     expect(store.isExpired(prepared.changeSetId)).toBe(false);
     const approval = store.approve(prepared.changeSetId, currentAuthority);
-    expect(store.getApprovedView(approval, currentAuthority).changeSetId).toBe(prepared.changeSetId);
+    expect(store.getApprovedView(approval, currentAuthority).changeSetId).toBe(
+      prepared.changeSetId,
+    );
 
     // At expiry, both getApprovedView and resolveApproved fail closed with JOY_AGENT_APPROVAL_EXPIRED and revoke
     clock = 310_000;

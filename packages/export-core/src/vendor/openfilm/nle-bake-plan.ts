@@ -64,8 +64,7 @@ export const nleFps = (fps: number): number =>
 export function nleRate(fps: number): NleRate {
   const base = Math.max(1, Math.round(fps));
   const ntsc =
-    (base === 24 || base === 30 || base === 60) &&
-    Math.abs(fps - (base * 1000) / 1001) < 0.01;
+    (base === 24 || base === 30 || base === 60) && Math.abs(fps - (base * 1000) / 1001) < 0.01;
   return ntsc
     ? { timebase: base, ntsc: true, fps: (base * 1000) / 1001 }
     : { timebase: base, ntsc: false, fps: base };
@@ -88,7 +87,9 @@ export const frameSpan = (
  * Spread overlapping items over non-overlapping lanes (by start frame, returning each item's
  * lane index in the input order). Back-to-back clips (`end === next.start`) share one lane.
  */
-export function allocateLanes(items: readonly { readonly start: number; readonly end: number }[]): number[] {
+export function allocateLanes(
+  items: readonly { readonly start: number; readonly end: number }[],
+): number[] {
   const order = items.map((_, i) => i).sort((a, b) => items[a]!.start - items[b]!.start || a - b);
   const ends: number[] = [];
   const out = new Array<number>(items.length).fill(0);
@@ -123,7 +124,13 @@ export function pictureRect(
   own: { readonly w?: number | undefined; readonly h?: number | undefined } | null | undefined,
   stage: NleStage,
   box?: FilmBox,
-): { readonly x: number; readonly y: number; readonly w: number; readonly h: number; readonly r: number } {
+): {
+  readonly x: number;
+  readonly y: number;
+  readonly w: number;
+  readonly h: number;
+  readonly r: number;
+} {
   const ow = own?.w && own.w > 0 ? own.w : stage.w;
   const oh = own?.h && own.h > 0 ? own.h : stage.h;
   const b: FilmBox =
@@ -176,7 +183,11 @@ export function containMotion(
   const nw = natural.w ?? 0;
   const nh = natural.h ?? 0;
   const fit = look.fit ?? 'contain';
-  if (!(nw > 0 && nh > 0) || Math.abs(box?.r ?? 0) > 1e-6 || (fit !== 'contain' && fit !== 'cover')) {
+  if (
+    !(nw > 0 && nh > 0) ||
+    Math.abs(box?.r ?? 0) > 1e-6 ||
+    (fit !== 'contain' && fit !== 'cover')
+  ) {
     return { kind: 'bake' };
   }
   const rect = pictureRect('video', { w: nw, h: nh }, stage, box);

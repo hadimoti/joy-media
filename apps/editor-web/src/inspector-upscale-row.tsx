@@ -62,9 +62,7 @@ export function InspectorUpscaleRow({
             ? 'inspector-upscale-video-triplet'
             : 'inspector-upscale-image-pair'
         }
-        data-testid={
-          state.targetKind === 'video' ? 'upscale-video-triplet' : 'upscale-image-pair'
-        }
+        data-testid={state.targetKind === 'video' ? 'upscale-video-triplet' : 'upscale-image-pair'}
       >
         <div className="inspector-upscale-field">
           <label htmlFor={`${idPrefix}-preset`}>Preset</label>
@@ -73,9 +71,7 @@ export function InspectorUpscaleRow({
             aria-label="Upscale preset"
             value={state.preset}
             disabled={isRunning}
-            onChange={(event) =>
-              onChange({ preset: event.currentTarget.value as UpscalePresetId })
-            }
+            onChange={(event) => onChange({ preset: event.currentTarget.value as UpscalePresetId })}
           >
             <option value="balanced">Balanced</option>
             <option value="sharp">Sharp</option>

@@ -470,7 +470,12 @@ export async function verifyNativeProres(
       ? {
           decodedAudioFrames: decodedAudioSamples,
           audioTracks: [
-            { codec: 'pcm_s24le', sampleRate: 48000, channels: 2, decodedFrames: decodedAudioSamples },
+            {
+              codec: 'pcm_s24le',
+              sampleRate: 48000,
+              channels: 2,
+              decodedFrames: decodedAudioSamples,
+            },
           ],
         }
       : { audioTracks: [] }),

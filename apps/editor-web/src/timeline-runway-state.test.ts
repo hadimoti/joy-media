@@ -92,7 +92,7 @@ describe('timeline-runway-state (5C-03)', () => {
 
   it('keeps idle runway quiet with zero dashed decoration and guards :focus-visible selectors', () => {
     const css = readFileSync(cssPath, 'utf8');
-    expect(css).toContain('.timeline-runway[data-runway-drag-active=\'true\']');
+    expect(css).toContain(".timeline-runway[data-runway-drag-active='true']");
     expect(css).toContain('border-style: none');
     expect(css).toContain(':focus-visible:not([data-joy-pointer-focus])');
   });

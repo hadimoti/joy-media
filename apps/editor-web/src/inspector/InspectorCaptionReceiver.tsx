@@ -42,7 +42,8 @@ export interface ResolvedCaptionHandoff {
 
 export interface RejectedCaptionHandoff {
   readonly ok: false;
-  readonly reason: 'occurrence-not-found' | 'segment-not-in-document' | 'segment-outside-clip-range';
+  readonly reason:
+    'occurrence-not-found' | 'segment-not-in-document' | 'segment-outside-clip-range';
 }
 
 /**
@@ -132,7 +133,11 @@ export function InspectorCaptionReceiver({
         open={isOpen('caption-template')}
         onOpenChange={(open) => onToggleOpen('caption-template', open)}
       >
-        <div className="inspector-receiver-chip-group" role="group" aria-label="Caption style templates">
+        <div
+          className="inspector-receiver-chip-group"
+          role="group"
+          aria-label="Caption style templates"
+        >
           {JOY_CAPTION_TEMPLATES.map((template) => (
             <button
               key={template.id}
@@ -193,7 +198,10 @@ export function InspectorCaptionReceiver({
                 onChange={(event) => {
                   const next = event.currentTarget.valueAsNumber;
                   if (Number.isFinite(next) && next >= 0.8) {
-                    patchStyle({ lineHeight: Math.round(next * 100) / 100 }, 'Set caption line height');
+                    patchStyle(
+                      { lineHeight: Math.round(next * 100) / 100 },
+                      'Set caption line height',
+                    );
                   }
                 }}
               />
@@ -202,7 +210,11 @@ export function InspectorCaptionReceiver({
 
           <div className="inspector-receiver-row">
             <span className="inspector-receiver-label">Direction</span>
-            <div className="inspector-receiver-chip-group" role="group" aria-label="Caption direction">
+            <div
+              className="inspector-receiver-chip-group"
+              role="group"
+              aria-label="Caption direction"
+            >
               {(['auto', 'rtl', 'ltr'] as const).map((dir) => (
                 <button
                   key={dir}
@@ -243,7 +255,8 @@ export function InspectorCaptionReceiver({
                 value={style.positionX}
                 onChange={(event) => {
                   const next = event.currentTarget.valueAsNumber;
-                  if (Number.isFinite(next)) patchStyle({ positionX: next }, 'Set caption horizontal placement');
+                  if (Number.isFinite(next))
+                    patchStyle({ positionX: next }, 'Set caption horizontal placement');
                 }}
               />
             </div>
@@ -260,7 +273,8 @@ export function InspectorCaptionReceiver({
                 value={style.positionY}
                 onChange={(event) => {
                   const next = event.currentTarget.valueAsNumber;
-                  if (Number.isFinite(next)) patchStyle({ positionY: next }, 'Set caption vertical placement');
+                  if (Number.isFinite(next))
+                    patchStyle({ positionY: next }, 'Set caption vertical placement');
                 }}
               />
             </div>
@@ -268,7 +282,11 @@ export function InspectorCaptionReceiver({
 
           <div className="inspector-receiver-row">
             <span className="inspector-receiver-label">Align</span>
-            <div className="inspector-receiver-chip-group" role="group" aria-label="Caption alignment">
+            <div
+              className="inspector-receiver-chip-group"
+              role="group"
+              aria-label="Caption alignment"
+            >
               {(['start', 'center', 'end'] as const).map((align) => (
                 <button
                   key={align}
@@ -332,7 +350,10 @@ export function InspectorCaptionReceiver({
               onChange={(event) => {
                 const next = event.currentTarget.valueAsNumber;
                 if (Number.isFinite(next) && next >= 0 && next <= 1) {
-                  patchStyle({ plateOpacity: Math.round(next * 100) / 100 }, 'Set caption plate opacity');
+                  patchStyle(
+                    { plateOpacity: Math.round(next * 100) / 100 },
+                    'Set caption plate opacity',
+                  );
                 }
               }}
             />

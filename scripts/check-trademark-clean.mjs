@@ -338,7 +338,10 @@ export function scanTrademarkViolations(rootDir) {
       const relPath = relative(rootDir, fullPath).replace(/\\/g, '/');
 
       // Markdown documentation inside vendor directories is attribution/reference, not runtime UI.
-      if (ext === '.md' && (relPath.includes('/vendor/openfilm/') || relPath.includes('/acp/vendor/'))) {
+      if (
+        ext === '.md' &&
+        (relPath.includes('/vendor/openfilm/') || relPath.includes('/acp/vendor/'))
+      ) {
         continue;
       }
 

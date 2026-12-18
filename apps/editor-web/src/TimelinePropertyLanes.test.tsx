@@ -13,10 +13,7 @@ import {
   applyVisualObjectProjectCommand,
   type VisualObjectTransaction,
 } from '@joy-media/property-system';
-import {
-  boundedTimeToViewportX,
-  createBoundedTimelineViewport,
-} from '@joy-media/timeline-engine';
+import { boundedTimeToViewportX, createBoundedTimelineViewport } from '@joy-media/timeline-engine';
 import { INITIAL_EDITOR_PROJECT } from './editor-project.js';
 import {
   buildLegacyTransformPropertyLanes,
@@ -212,7 +209,9 @@ describe('TimelinePropertyLanes', () => {
 
       // Click "Add Opacity keyframe" at 0.5s: mutates V2 propertyAnimations[opKey] directly
       // without creating a shadow legacy visualObjects[id].animations.opacity curve!
-      const addOpacity = host.querySelector<HTMLButtonElement>('[aria-label="Add Opacity keyframe"]')!;
+      const addOpacity = host.querySelector<HTMLButtonElement>(
+        '[aria-label="Add Opacity keyframe"]',
+      )!;
       await act(async () => addOpacity.click());
       expect(dispatched).toHaveLength(2);
       expect(dispatched[1]!.commands.some((c) => c.type === 'object.replaceAnimation')).toBe(false);
@@ -389,7 +388,9 @@ describe('TimelinePropertyLanes', () => {
         ),
       );
       await act(async () =>
-        host.querySelector<HTMLButtonElement>('[aria-label="Previous Position X keyframe"]')!.click(),
+        host
+          .querySelector<HTMLButtonElement>('[aria-label="Previous Position X keyframe"]')!
+          .click(),
       );
       await act(async () =>
         host.querySelector<HTMLButtonElement>('[aria-label="Next Position X keyframe"]')!.click(),

@@ -41,7 +41,9 @@ describe('Rate Stretch mode, fixed-edge gestures, one-clip round-trip, and 0af4b
     };
 
     // Text input & IME & Space are NEVER hijacked.
-    expect(reduceTimelineEditModeKey(initial, { key: 'r', targetTagName: 'INPUT' }).handled).toBe(false);
+    expect(reduceTimelineEditModeKey(initial, { key: 'r', targetTagName: 'INPUT' }).handled).toBe(
+      false,
+    );
     expect(reduceTimelineEditModeKey(initial, { key: 'r', isComposing: true }).handled).toBe(false);
     expect(reduceTimelineEditModeKey(initial, { key: ' ' }).handled).toBe(false);
 

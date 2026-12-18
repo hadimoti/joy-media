@@ -107,7 +107,10 @@ export function buildResolvedTransformPropertyLanes(
         };
       }
     }
-    if (object.expressions?.[property] !== undefined && object.expressions[property]!.trim() !== '') {
+    if (
+      object.expressions?.[property] !== undefined &&
+      object.expressions[property]!.trim() !== ''
+    ) {
       return {
         property,
         label,
@@ -407,78 +410,78 @@ export function TimelinePropertyLanes({
         </p>
       )}
       {visibleLanes.map((lane) => {
-          const curve = lane.curve;
-          const atUs = snapUsToCanonicalFrame(playheadUs, effectiveFrameRate, effectiveDurationUs);
-          const keyed = curve !== undefined && hasKeyframeAtCurve(curve, atUs);
-          const blocked = ownerLockReason ?? lane.blockedReason;
-          const keys = visiblePropertyKeys(lane.keys, viewportStartUs, viewportEndUs, overscanUs);
-          return (
-            <div
-              className="timeline-property-lane"
-              key={lane.property}
-              data-property-lane={lane.property}
-              data-animation-authority={
-                lane.resolved?.authority.source ?? (lane.v2Binding !== undefined ? 'v2' : undefined)
-              }
-              data-animation-blocked={blocked !== undefined ? 'true' : undefined}
-            >
-              <div className="timeline-property-lane-header">
-                <span>{lane.label}</span>
-                <div role="group" aria-label={`${lane.label} keyframe controls`}>
-                  <button
-                    type="button"
-                    aria-label={`Previous ${lane.label} keyframe`}
-                    title={`Previous ${lane.label} keyframe`}
-                    onClick={() => seekKey(lane.keys, -1)}
-                  >
-                    <KeyPrevIcon />
-                  </button>
-                  <button
-                    type="button"
-                    aria-label={`${keyed ? 'Remove' : 'Add'} ${lane.label} keyframe`}
-                    title={blocked ?? `${keyed ? 'Remove' : 'Add'} ${lane.label} keyframe`}
-                    aria-pressed={keyed}
-                    disabled={blocked !== undefined}
-                    onClick={() => addOrRemove(lane)}
-                  >
-                    {keyed ? <KeyframeActiveIcon /> : <KeyframeNoneIcon />}
-                  </button>
-                  <button
-                    type="button"
-                    aria-label={`Next ${lane.label} keyframe`}
-                    title={`Next ${lane.label} keyframe`}
-                    onClick={() => seekKey(lane.keys, 1)}
-                  >
-                    <KeyNextIcon />
-                  </button>
-                </div>
-              </div>
-              <div
-                className="timeline-property-key-track"
-                data-shared-viewport={sharedViewport !== undefined ? 'true' : undefined}
-                style={{ minWidth: `${effectiveLaneWidthPx}px` }}
-              >
-                {keys.map((key) => {
-                  const leftPx =
-                    sharedViewport !== undefined
-                      ? boundedTimeToViewportX(key.timeUs, sharedViewport)
-                      : (key.timeUs / 1_000_000) * pixelsPerSecond;
-                  return (
-                    <button
-                      key={key.timeUs}
-                      type="button"
-                      className="timeline-property-key"
-                      data-key-time-us={key.timeUs}
-                      aria-label={`${lane.label} keyframe at ${(key.timeUs / 1_000_000).toFixed(3)} seconds`}
-                      style={{ left: `${leftPx}px` }}
-                      onClick={() => onSeek(key.timeUs)}
-                    />
-                  );
-                })}
+        const curve = lane.curve;
+        const atUs = snapUsToCanonicalFrame(playheadUs, effectiveFrameRate, effectiveDurationUs);
+        const keyed = curve !== undefined && hasKeyframeAtCurve(curve, atUs);
+        const blocked = ownerLockReason ?? lane.blockedReason;
+        const keys = visiblePropertyKeys(lane.keys, viewportStartUs, viewportEndUs, overscanUs);
+        return (
+          <div
+            className="timeline-property-lane"
+            key={lane.property}
+            data-property-lane={lane.property}
+            data-animation-authority={
+              lane.resolved?.authority.source ?? (lane.v2Binding !== undefined ? 'v2' : undefined)
+            }
+            data-animation-blocked={blocked !== undefined ? 'true' : undefined}
+          >
+            <div className="timeline-property-lane-header">
+              <span>{lane.label}</span>
+              <div role="group" aria-label={`${lane.label} keyframe controls`}>
+                <button
+                  type="button"
+                  aria-label={`Previous ${lane.label} keyframe`}
+                  title={`Previous ${lane.label} keyframe`}
+                  onClick={() => seekKey(lane.keys, -1)}
+                >
+                  <KeyPrevIcon />
+                </button>
+                <button
+                  type="button"
+                  aria-label={`${keyed ? 'Remove' : 'Add'} ${lane.label} keyframe`}
+                  title={blocked ?? `${keyed ? 'Remove' : 'Add'} ${lane.label} keyframe`}
+                  aria-pressed={keyed}
+                  disabled={blocked !== undefined}
+                  onClick={() => addOrRemove(lane)}
+                >
+                  {keyed ? <KeyframeActiveIcon /> : <KeyframeNoneIcon />}
+                </button>
+                <button
+                  type="button"
+                  aria-label={`Next ${lane.label} keyframe`}
+                  title={`Next ${lane.label} keyframe`}
+                  onClick={() => seekKey(lane.keys, 1)}
+                >
+                  <KeyNextIcon />
+                </button>
               </div>
             </div>
-          );
-        })}
+            <div
+              className="timeline-property-key-track"
+              data-shared-viewport={sharedViewport !== undefined ? 'true' : undefined}
+              style={{ minWidth: `${effectiveLaneWidthPx}px` }}
+            >
+              {keys.map((key) => {
+                const leftPx =
+                  sharedViewport !== undefined
+                    ? boundedTimeToViewportX(key.timeUs, sharedViewport)
+                    : (key.timeUs / 1_000_000) * pixelsPerSecond;
+                return (
+                  <button
+                    key={key.timeUs}
+                    type="button"
+                    className="timeline-property-key"
+                    data-key-time-us={key.timeUs}
+                    aria-label={`${lane.label} keyframe at ${(key.timeUs / 1_000_000).toFixed(3)} seconds`}
+                    style={{ left: `${leftPx}px` }}
+                    onClick={() => onSeek(key.timeUs)}
+                  />
+                );
+              })}
+            </div>
+          </div>
+        );
+      })}
     </section>
   );
 }

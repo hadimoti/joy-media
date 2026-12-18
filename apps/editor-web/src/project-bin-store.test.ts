@@ -1,8 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import {
-  createProjectBinStore,
-  DEFAULT_PROJECT_BIN_SCOPE,
-} from './project-bin-store.js';
+import { createProjectBinStore, DEFAULT_PROJECT_BIN_SCOPE } from './project-bin-store.js';
 
 describe('1B-01: Project-first bin and stable project folders', () => {
   it('opens new/offline projects in Project scope and reconciles imports, recordings, TTS, stock, and agent scenes by stable identity', () => {

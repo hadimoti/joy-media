@@ -14,7 +14,8 @@ export interface PersonalProviderAccountOption {
 export interface PersonalProviderAccountEntry {
   readonly providerId: string;
   readonly displayName: string;
-  readonly status: 'connected' | 'disconnected' | 'reauth-required' | 'unsupported' | 'hold-disabled';
+  readonly status:
+    'connected' | 'disconnected' | 'reauth-required' | 'unsupported' | 'hold-disabled';
   readonly activeAccountRefId?: string | undefined;
   readonly accounts: readonly PersonalProviderAccountOption[];
   readonly oauthDisclosure: string;
@@ -82,7 +83,12 @@ export function PersonalProviderAccountPanel({
       <p className="pa-account-note" data-testid="pa-chatgpt-separation-note">
         <svg viewBox="0 0 16 16" width="13" height="13" fill="none" aria-hidden="true">
           <circle cx="8" cy="8" r="6.2" stroke="currentColor" strokeWidth="1.3" />
-          <path d="M8 7.2v3.6M8 4.8v.4" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+          <path
+            d="M8 7.2v3.6M8 4.8v.4"
+            stroke="currentColor"
+            strokeWidth="1.4"
+            strokeLinecap="round"
+          />
         </svg>
         <span>
           Personal media-generation providers use separate account authorization and credit billing
@@ -147,7 +153,13 @@ export function PersonalProviderAccountPanel({
                   <div className="pa-account-metrics">
                     {activeAccount && creditPillText && (
                       <span className="pa-metric-pill pa-metric-credits" dir="auto">
-                        <svg viewBox="0 0 16 16" width="12" height="12" fill="none" aria-hidden="true">
+                        <svg
+                          viewBox="0 0 16 16"
+                          width="12"
+                          height="12"
+                          fill="none"
+                          aria-hidden="true"
+                        >
                           <circle cx="8" cy="8" r="5.8" stroke="currentColor" strokeWidth="1.35" />
                           <path
                             d="M8 5.2v5.6M6.4 6.8h3.2M6.4 9.2h3.2"
@@ -161,11 +173,49 @@ export function PersonalProviderAccountPanel({
                     )}
                     {activeAccount && toolCount > 0 && (
                       <span className="pa-metric-pill">
-                        <svg viewBox="0 0 16 16" width="12" height="12" fill="none" aria-hidden="true">
-                          <rect x="2.2" y="2.2" width="4.6" height="4.6" rx="1" stroke="currentColor" strokeWidth="1.3" />
-                          <rect x="9.2" y="2.2" width="4.6" height="4.6" rx="1" stroke="currentColor" strokeWidth="1.3" />
-                          <rect x="2.2" y="9.2" width="4.6" height="4.6" rx="1" stroke="currentColor" strokeWidth="1.3" />
-                          <rect x="9.2" y="9.2" width="4.6" height="4.6" rx="1" stroke="currentColor" strokeWidth="1.3" />
+                        <svg
+                          viewBox="0 0 16 16"
+                          width="12"
+                          height="12"
+                          fill="none"
+                          aria-hidden="true"
+                        >
+                          <rect
+                            x="2.2"
+                            y="2.2"
+                            width="4.6"
+                            height="4.6"
+                            rx="1"
+                            stroke="currentColor"
+                            strokeWidth="1.3"
+                          />
+                          <rect
+                            x="9.2"
+                            y="2.2"
+                            width="4.6"
+                            height="4.6"
+                            rx="1"
+                            stroke="currentColor"
+                            strokeWidth="1.3"
+                          />
+                          <rect
+                            x="2.2"
+                            y="9.2"
+                            width="4.6"
+                            height="4.6"
+                            rx="1"
+                            stroke="currentColor"
+                            strokeWidth="1.3"
+                          />
+                          <rect
+                            x="9.2"
+                            y="9.2"
+                            width="4.6"
+                            height="4.6"
+                            rx="1"
+                            stroke="currentColor"
+                            strokeWidth="1.3"
+                          />
                         </svg>
                         {toolCount} tools
                       </span>
@@ -173,19 +223,34 @@ export function PersonalProviderAccountPanel({
                   </div>
 
                   {provider.status !== 'disconnected' && !isHoldOrUnsupported && (
-                    <div className="pa-account-icon-actions" role="group" aria-label={`${provider.displayName} account actions`}>
+                    <div
+                      className="pa-account-icon-actions"
+                      role="group"
+                      aria-label={`${provider.displayName} account actions`}
+                    >
                       <button
                         type="button"
                         className="pa-account-icon-btn"
                         data-testid={`pa-provider-refresh-${provider.providerId}`}
-                        aria-label={isBusy ? `Syncing ${provider.displayName}` : `Refresh ${provider.displayName}`}
+                        aria-label={
+                          isBusy
+                            ? `Syncing ${provider.displayName}`
+                            : `Refresh ${provider.displayName}`
+                        }
                         title={isBusy ? 'Syncing…' : 'Refresh'}
                         disabled={!activeAccount || isBusy}
                         onClick={() => {
-                          if (activeAccount && !isBusy) onRefresh(provider.providerId, activeAccount.accountRefId);
+                          if (activeAccount && !isBusy)
+                            onRefresh(provider.providerId, activeAccount.accountRefId);
                         }}
                       >
-                        <svg viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true">
+                        <svg
+                          viewBox="0 0 16 16"
+                          width="14"
+                          height="14"
+                          fill="none"
+                          aria-hidden="true"
+                        >
                           <path
                             d="M13 8a5 5 0 1 1-1.3-3.4M13 3v2.5h-2.5"
                             stroke="currentColor"
@@ -204,10 +269,17 @@ export function PersonalProviderAccountPanel({
                         title="Reconnect"
                         disabled={!activeAccount || isBusy}
                         onClick={() => {
-                          if (activeAccount && !isBusy) onReconnect(provider.providerId, activeAccount.accountRefId);
+                          if (activeAccount && !isBusy)
+                            onReconnect(provider.providerId, activeAccount.accountRefId);
                         }}
                       >
-                        <svg viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true">
+                        <svg
+                          viewBox="0 0 16 16"
+                          width="14"
+                          height="14"
+                          fill="none"
+                          aria-hidden="true"
+                        >
                           <path
                             d="M6.4 9.6l3.2-3.2M5.2 7.2l-1.3 1.3a2.4 2.4 0 0 0 3.4 3.4l1.3-1.3M10.8 8.8l1.3-1.3a2.4 2.4 0 0 0-3.4-3.4L7.4 5.4"
                             stroke="currentColor"
@@ -224,10 +296,17 @@ export function PersonalProviderAccountPanel({
                         title="Disconnect"
                         disabled={!activeAccount || isBusy}
                         onClick={() => {
-                          if (activeAccount && !isBusy) onDisconnect(provider.providerId, activeAccount.accountRefId);
+                          if (activeAccount && !isBusy)
+                            onDisconnect(provider.providerId, activeAccount.accountRefId);
                         }}
                       >
-                        <svg viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true">
+                        <svg
+                          viewBox="0 0 16 16"
+                          width="14"
+                          height="14"
+                          fill="none"
+                          aria-hidden="true"
+                        >
                           <path
                             d="M8 2.6v4.6M4.8 4.4a4.8 4.8 0 1 0 6.4 0"
                             stroke="currentColor"
@@ -284,8 +363,20 @@ export function PersonalProviderAccountPanel({
                   data-testid={`pa-oauth-disclosure-${provider.providerId}`}
                 >
                   <svg viewBox="0 0 16 16" width="12" height="12" fill="none" aria-hidden="true">
-                    <rect x="3.5" y="7" width="9" height="6.5" rx="1.5" stroke="currentColor" strokeWidth="1.3" />
-                    <path d="M5.5 7V5.2a2.5 2.5 0 0 1 5 0V7" stroke="currentColor" strokeWidth="1.3" />
+                    <rect
+                      x="3.5"
+                      y="7"
+                      width="9"
+                      height="6.5"
+                      rx="1.5"
+                      stroke="currentColor"
+                      strokeWidth="1.3"
+                    />
+                    <path
+                      d="M5.5 7V5.2a2.5 2.5 0 0 1 5 0V7"
+                      stroke="currentColor"
+                      strokeWidth="1.3"
+                    />
                   </svg>
                   <span>OAuth: {provider.oauthDisclosure}</span>
                 </p>

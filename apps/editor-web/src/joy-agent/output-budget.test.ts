@@ -37,15 +37,15 @@ describe('outputTokenBudget', () => {
   });
 
   it('clamps requested overrides to the active adapter ceiling and falls back cleanly on invalid URLs', () => {
-    expect(outputTokenBudget({ baseUrl: 'https://api.openai.com/v1', requestedMaxOutputTokens: 6_000 })).toBe(
-      6_000,
-    );
+    expect(
+      outputTokenBudget({ baseUrl: 'https://api.openai.com/v1', requestedMaxOutputTokens: 6_000 }),
+    ).toBe(6_000);
     expect(
       outputTokenBudget({ baseUrl: 'https://api.openai.com/v1', requestedMaxOutputTokens: 99_999 }),
     ).toBe(16_384);
-    expect(outputTokenBudget({ baseUrl: 'http://127.0.0.1:11434/v1', requestedMaxOutputTokens: 16_384 })).toBe(
-      4_096,
-    );
+    expect(
+      outputTokenBudget({ baseUrl: 'http://127.0.0.1:11434/v1', requestedMaxOutputTokens: 16_384 }),
+    ).toBe(4_096);
     expect(outputTokenBudget({ baseUrl: '' })).toBe(16_384);
     expect(outputTokenBudget({ baseUrl: 'not a url' })).toBe(16_384);
   });

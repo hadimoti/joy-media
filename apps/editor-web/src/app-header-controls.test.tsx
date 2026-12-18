@@ -60,11 +60,22 @@ describe('DailyHeaderControls & truthful process status (7B.2-06)', () => {
     const buttons = [...container.querySelectorAll<HTMLButtonElement>('[data-header-control]')];
     expect(buttons.map((b) => b.dataset.headerControl)).toEqual(DAILY_HEADER_CONTROL_ORDER);
     expect(container.querySelector('[data-testid="daily-header-process-badge"]')).toBeNull();
-    expect(container.querySelector('[data-header-control="joy-code"]')?.getAttribute('aria-pressed')).toBe('true');
-    expect((container.querySelector('[data-header-control="redo"]') as HTMLButtonElement).disabled).toBe(true);
+    expect(
+      container.querySelector('[data-header-control="joy-code"]')?.getAttribute('aria-pressed'),
+    ).toBe('true');
+    expect(
+      (container.querySelector('[data-header-control="redo"]') as HTMLButtonElement).disabled,
+    ).toBe(true);
 
     // Click every enabled control once and verify exact single invocation.
-    for (const id of ['undo', 'command-palette', 'workspace', 'joy-code', 'export', 'settings'] as const) {
+    for (const id of [
+      'undo',
+      'command-palette',
+      'workspace',
+      'joy-code',
+      'export',
+      'settings',
+    ] as const) {
       await act(async () => {
         container!.querySelector<HTMLButtonElement>(`[data-header-control="${id}"]`)!.click();
       });
@@ -95,10 +106,12 @@ describe('DailyHeaderControls & truthful process status (7B.2-06)', () => {
 
     const badge = container.querySelector('[data-testid="daily-header-process-badge"]')!;
     expect(badge.textContent).toBe('64%');
-    expect(container.querySelector('[data-header-control="export"]')?.getAttribute('aria-label')).toContain(
-      'Exporting 64%',
-    );
-    expect(container.querySelector('[data-header-control="joy-code"]')?.getAttribute('aria-pressed')).toBe('false');
+    expect(
+      container.querySelector('[data-header-control="export"]')?.getAttribute('aria-label'),
+    ).toContain('Exporting 64%');
+    expect(
+      container.querySelector('[data-header-control="joy-code"]')?.getAttribute('aria-pressed'),
+    ).toBe('false');
   });
 
   it('reports truthful error vs idle process status and guards :focus-visible CSS', () => {

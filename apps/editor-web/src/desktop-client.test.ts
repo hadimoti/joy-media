@@ -448,17 +448,17 @@ describe('requestAgentCompletion', () => {
       window.joyDesktop = { channels: ['desktop.agent.request', cancelChannel], invoke };
       const controller = new AbortController();
 
-    const pending = requestAgentCompletion({ ...request, signal: controller.signal });
-    await vi.waitFor(() =>
-      expect(invoke).toHaveBeenCalledWith('desktop.agent.request', expect.anything()),
-    );
-    const sent = invoke.mock.calls.find(
-      ([channel]) => channel === 'desktop.agent.request',
-    )?.[1] as {
-      requestId: string;
-    };
-    expect(sent).not.toHaveProperty('signal');
-    controller.abort();
+      const pending = requestAgentCompletion({ ...request, signal: controller.signal });
+      await vi.waitFor(() =>
+        expect(invoke).toHaveBeenCalledWith('desktop.agent.request', expect.anything()),
+      );
+      const sent = invoke.mock.calls.find(
+        ([channel]) => channel === 'desktop.agent.request',
+      )?.[1] as {
+        requestId: string;
+      };
+      expect(sent).not.toHaveProperty('signal');
+      controller.abort();
 
       expect(invoke).toHaveBeenCalledWith(cancelChannel, {
         requestId: sent.requestId,

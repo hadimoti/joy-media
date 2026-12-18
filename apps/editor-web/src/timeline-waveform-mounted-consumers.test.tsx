@@ -389,7 +389,9 @@ it('re-projects mounted packed timeline peaks synchronously on curve-only revisi
       expect(desktop.request).toHaveBeenCalledOnce();
     });
     const forwardHeights = heights();
-    expect(forwardHeights.some((h, i) => i >= 10 && i <= 12 && Math.abs(h - 75) < 0.004)).toBe(true);
+    expect(forwardHeights.some((h, i) => i >= 10 && i <= 12 && Math.abs(h - 75) < 0.004)).toBe(
+      true,
+    );
 
     // Curve-only edit (reverse remap) even with a new project revision keeps raw packed peaks cached (ZERO re-fetch/re-decode).
     await act(async () =>

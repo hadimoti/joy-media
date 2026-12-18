@@ -86,7 +86,10 @@ export function createBoundedTimelineViewport(options: {
 
   // Rebase long-duration timeline (1h / 24h) into a bounded window centered around focusTimeUs.
   const windowDurationUs = Math.floor((MAX_BOUNDED_LANE_WIDTH_PX / pixelsPerSecond) * 1_000_000);
-  const focus = Math.max(0, Math.min(durationUs, Math.round(options.focusTimeUs ?? options.rebaseOriginUs ?? 0)));
+  const focus = Math.max(
+    0,
+    Math.min(durationUs, Math.round(options.focusTimeUs ?? options.rebaseOriginUs ?? 0)),
+  );
   const maxOrigin = Math.max(0, durationUs - windowDurationUs);
   const rebaseOriginUs =
     options.rebaseOriginUs !== undefined &&
@@ -97,7 +100,10 @@ export function createBoundedTimelineViewport(options: {
 
   const surfaceWidthPx = Math.min(
     MAX_BOUNDED_LANE_WIDTH_PX,
-    Math.max(viewportWidthPx, Math.ceil(((durationUs - rebaseOriginUs) / 1_000_000) * pixelsPerSecond)),
+    Math.max(
+      viewportWidthPx,
+      Math.ceil(((durationUs - rebaseOriginUs) / 1_000_000) * pixelsPerSecond),
+    ),
   );
   const focusPixelInSurface = ((focus - rebaseOriginUs) / 1_000_000) * pixelsPerSecond;
   const maxScroll = Math.max(0, surfaceWidthPx - viewportWidthPx);
@@ -124,7 +130,10 @@ export function boundedTimeToViewportX(timeUs: TimeUs, viewport: BoundedTimeline
 }
 
 /** Exact visible viewport pixel -> composition time (us) (exact inverse of `boundedTimeToViewportX`). */
-export function boundedViewportXToTime(viewportX: number, viewport: BoundedTimelineViewport): TimeUs {
+export function boundedViewportXToTime(
+  viewportX: number,
+  viewport: BoundedTimelineViewport,
+): TimeUs {
   const surfacePx = viewportX + viewport.scrollLeftPx;
   const rawUs = viewport.rebaseOriginUs + (surfacePx / viewport.pixelsPerSecond) * 1_000_000;
   return Math.max(0, Math.min(viewport.durationUs, Math.round(rawUs)));

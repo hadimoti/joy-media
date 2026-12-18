@@ -346,40 +346,16 @@ export class VisibleFilmstripBatchScheduler {
         decodePromise = Promise.reject(error);
       }
       void decodePromise.then(
-          (resource) => {
-            this.activeCount -= 1;
-            this.pending.delete(task.key);
-            const stale =
-              this.closed ||
-              task.controller.signal.aborted ||
-              taskGen !== this.generation ||
-              task.waiters.size === 0;
-            if (stale) {
-              resource?.close();
-              for (const waiter of task.waiters) {
-                if (!waiter.retired) {
-                  waiter.retired = true;
-                  waiter.resolve(undefined);
-                }
-              }
-              task.waiters.clear();
-            } else {
-              if (resource !== undefined) {
-                this.insertCache(task.key, taskGen, resource);
-              }
-              for (const waiter of task.waiters) {
-                if (!waiter.retired) {
-                  waiter.retired = true;
-                  waiter.resolve(resource);
-                }
-              }
-              task.waiters.clear();
-            }
-            this.pump();
-          },
-          () => {
-            this.activeCount -= 1;
-            this.pending.delete(task.key);
+        (resource) => {
+          this.activeCount -= 1;
+          this.pending.delete(task.key);
+          const stale =
+            this.closed ||
+            task.controller.signal.aborted ||
+            taskGen !== this.generation ||
+            task.waiters.size === 0;
+          if (stale) {
+            resource?.close();
             for (const waiter of task.waiters) {
               if (!waiter.retired) {
                 waiter.retired = true;
@@ -387,9 +363,33 @@ export class VisibleFilmstripBatchScheduler {
               }
             }
             task.waiters.clear();
-            this.pump();
-          },
-        );
+          } else {
+            if (resource !== undefined) {
+              this.insertCache(task.key, taskGen, resource);
+            }
+            for (const waiter of task.waiters) {
+              if (!waiter.retired) {
+                waiter.retired = true;
+                waiter.resolve(resource);
+              }
+            }
+            task.waiters.clear();
+          }
+          this.pump();
+        },
+        () => {
+          this.activeCount -= 1;
+          this.pending.delete(task.key);
+          for (const waiter of task.waiters) {
+            if (!waiter.retired) {
+              waiter.retired = true;
+              waiter.resolve(undefined);
+            }
+          }
+          task.waiters.clear();
+          this.pump();
+        },
+      );
     }
   }
 }

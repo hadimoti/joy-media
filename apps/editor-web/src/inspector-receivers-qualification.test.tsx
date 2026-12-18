@@ -27,7 +27,10 @@ if (typeof globalThis.ResizeObserver === 'undefined') {
     disconnect() {}
   };
 }
-if (typeof HTMLDialogElement !== 'undefined' && typeof HTMLDialogElement.prototype.close !== 'function') {
+if (
+  typeof HTMLDialogElement !== 'undefined' &&
+  typeof HTMLDialogElement.prototype.close !== 'function'
+) {
   HTMLDialogElement.prototype.close = function close() {};
   HTMLDialogElement.prototype.showModal = function showModal() {};
 }
@@ -52,7 +55,12 @@ describe('Inspector contextual receivers qualification (4B-06, 4B-08, 4B-10, 4B-
       name: 'Hero',
       expressions: { opacity: 'time * 0.5' },
       animations: {
-        rotation: { keyframes: [{ timeUs: 0, value: 0 }, { timeUs: 500_000, value: 45 }] },
+        rotation: {
+          keyframes: [
+            { timeUs: 0, value: 0 },
+            { timeUs: 500_000, value: 45 },
+          ],
+        },
         x: { keyframes: [] }, // empty legacy channel must never be listed!
       },
     } as unknown as VisualObjectV1;
@@ -182,7 +190,9 @@ describe('Inspector contextual receivers qualification (4B-06, 4B-08, 4B-10, 4B-
 
     expect(container.querySelector('[data-testid="upscale-image-pair"]')).not.toBeNull();
     expect(container.querySelectorAll('[data-testid="upscale-image-pair"] select')).toHaveLength(2);
-    const cancelBtn = container.querySelector<HTMLButtonElement>('[aria-label="Cancel upscale job"]')!;
+    const cancelBtn = container.querySelector<HTMLButtonElement>(
+      '[aria-label="Cancel upscale job"]',
+    )!;
     expect(cancelBtn.textContent).toContain('42%');
     await act(async () => cancelBtn.click());
     expect(onCancelJob).toHaveBeenCalledWith('job-up-9');

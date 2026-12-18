@@ -201,7 +201,17 @@ function collectCandidateRecords(root: unknown): readonly Record<string, unknown
     if (!isRecord(cur) || seen.has(cur)) continue;
     seen.add(cur);
     out.push(cur);
-    for (const key of ['data', 'account', 'membership', 'plan', 'user', 'workspace', 'credits', 'wallet', 'summary']) {
+    for (const key of [
+      'data',
+      'account',
+      'membership',
+      'plan',
+      'user',
+      'workspace',
+      'credits',
+      'wallet',
+      'summary',
+    ]) {
       if (isRecord(cur[key])) {
         queue.push(cur[key]);
       }
@@ -235,7 +245,8 @@ function evaluateKlingCreditEligibility(
     ) {
       return {
         status: 'ineligible',
-        reason: 'Kling reports this account or membership is not eligible for personal MCP paid-credit generation.',
+        reason:
+          'Kling reports this account or membership is not eligible for personal MCP paid-credit generation.',
       };
     }
     if (
@@ -248,10 +259,18 @@ function evaluateKlingCreditEligibility(
     ) {
       return {
         status: 'ineligible',
-        reason: 'Kling Team or Enterprise workspaces are excluded from personal MCP paid-credit generation.',
+        reason:
+          'Kling Team or Enterprise workspaces are excluded from personal MCP paid-credit generation.',
       };
     }
-    for (const key of ['workspace_type', 'workspaceType', 'account_type', 'accountType', 'scope', 'org_type']) {
+    for (const key of [
+      'workspace_type',
+      'workspaceType',
+      'account_type',
+      'accountType',
+      'scope',
+      'org_type',
+    ]) {
       const val = asNonEmptyString(rec[key]);
       if (val && TEAM_WORKSPACE_PATTERN.test(val) && !/\bpersonal\b/iu.test(val)) {
         return {
@@ -294,7 +313,8 @@ function evaluateKlingCreditEligibility(
   }
 
   const combinedPlan = planDescriptors.join(' ');
-  const isTeamPlan = TEAM_WORKSPACE_PATTERN.test(combinedPlan) && !/\bpersonal\b/iu.test(combinedPlan);
+  const isTeamPlan =
+    TEAM_WORKSPACE_PATTERN.test(combinedPlan) && !/\bpersonal\b/iu.test(combinedPlan);
   if (isTeamPlan) {
     return {
       status: 'ineligible',
@@ -331,7 +351,14 @@ function evaluateKlingCreditEligibility(
   let foundIneligiblePool = false;
 
   for (const rec of memRecords) {
-    for (const arrayKey of ['pools', 'credit_pools', 'creditPools', 'wallets', 'balances', 'credits']) {
+    for (const arrayKey of [
+      'pools',
+      'credit_pools',
+      'creditPools',
+      'wallets',
+      'balances',
+      'credits',
+    ]) {
       const candidate = rec[arrayKey];
       if (!Array.isArray(candidate)) continue;
       for (const item of candidate) {
@@ -360,8 +387,7 @@ function evaluateKlingCreditEligibility(
         const explicitlyDisabled =
           item.eligible === false || item.mcp_eligible === false || item.mcpEligible === false;
         const isIneligiblePool =
-          explicitlyDisabled ||
-          (poolLabel.length > 0 && INELIGIBLE_POOL_PATTERN.test(poolLabel));
+          explicitlyDisabled || (poolLabel.length > 0 && INELIGIBLE_POOL_PATTERN.test(poolLabel));
         const isEligiblePool =
           !isIneligiblePool &&
           (item.eligible === true ||
@@ -383,7 +409,8 @@ function evaluateKlingCreditEligibility(
     if (planIsIneligible && eligiblePoolSum <= 0) {
       return {
         status: 'ineligible',
-        reason: 'Kling account has no active personal paid plan or paid credits; free/trial/bonus/off-peak pools are excluded.',
+        reason:
+          'Kling account has no active personal paid plan or paid credits; free/trial/bonus/off-peak pools are excluded.',
       };
     }
     return { status: 'eligible', eligiblePaidCredits: eligiblePoolSum };
@@ -391,7 +418,8 @@ function evaluateKlingCreditEligibility(
   if (foundIneligiblePool) {
     return {
       status: 'ineligible',
-      reason: 'Only excluded Kling credit pools (free, trial, team, bonus, or off-peak) are available; personal paid credits are required.',
+      reason:
+        'Only excluded Kling credit pools (free, trial, team, bonus, or off-peak) are available; personal paid credits are required.',
     };
   }
 
@@ -438,7 +466,8 @@ function evaluateKlingCreditEligibility(
     if (planIsIneligible && paidCredits === 0) {
       return {
         status: 'ineligible',
-        reason: 'Kling account is on an ineligible plan (free/trial/team/bonus/off-peak) with zero personal paid credits.',
+        reason:
+          'Kling account is on an ineligible plan (free/trial/team/bonus/off-peak) with zero personal paid credits.',
       };
     }
     return { status: 'eligible', eligiblePaidCredits: paidCredits };
@@ -448,7 +477,8 @@ function evaluateKlingCreditEligibility(
     // Only free/trial/team/bonus/off-peak credit fields exist without an explicit paid_credits field.
     return {
       status: 'ineligible',
-      reason: 'Kling account exposes only excluded credit pools (free/trial/team/bonus/off-peak) with no verified personal paid credits.',
+      reason:
+        'Kling account exposes only excluded credit pools (free/trial/team/bonus/off-peak) with no verified personal paid credits.',
     };
   }
 
@@ -478,7 +508,8 @@ function evaluateKlingCreditEligibility(
     if (!explicitPaidText || Number(explicitPaidText[1]) <= 0) {
       return {
         status: 'ineligible',
-        reason: 'Kling membership text indicates an excluded pool or workspace (free/trial/team/bonus/off-peak).',
+        reason:
+          'Kling membership text indicates an excluded pool or workspace (free/trial/team/bonus/off-peak).',
       };
     }
   }
@@ -540,9 +571,21 @@ function parsePricingEntry(raw: unknown): ParsedModelPricing | undefined {
       byMediaKind[lk] = n;
     } else if (lk === 'per_second' || lk === 'persecond' || lk === 'credits_per_second') {
       perSecond = n;
-    } else if (lk === 'upper_bound' || lk === 'upperbound' || lk === 'upper_bound_credits' || lk === 'max_credits') {
+    } else if (
+      lk === 'upper_bound' ||
+      lk === 'upperbound' ||
+      lk === 'upper_bound_credits' ||
+      lk === 'max_credits'
+    ) {
       upperBound = n;
-    } else if (lk === 'credits' || lk === 'credit_cost' || lk === 'creditcost' || lk === 'cost' || lk === 'price' || lk === 'credits_per_generation') {
+    } else if (
+      lk === 'credits' ||
+      lk === 'credit_cost' ||
+      lk === 'creditcost' ||
+      lk === 'cost' ||
+      lk === 'price' ||
+      lk === 'credits_per_generation'
+    ) {
       flat = n;
     }
   }
@@ -572,7 +615,14 @@ function extractPricingTable(membershipParsed: unknown): Map<string, ParsedModel
   const records = collectCandidateRecords(membershipParsed);
 
   for (const rec of records) {
-    for (const key of ['pricing', 'model_pricing', 'modelPricing', 'credit_costs', 'creditCosts', 'costs']) {
+    for (const key of [
+      'pricing',
+      'model_pricing',
+      'modelPricing',
+      'credit_costs',
+      'creditCosts',
+      'costs',
+    ]) {
       const container = rec[key];
       if (!isRecord(container)) continue;
       for (const [modelOrTool, rawPrice] of Object.entries(container)) {
@@ -582,7 +632,12 @@ function extractPricingTable(membershipParsed: unknown): Map<string, ParsedModel
         }
       }
     }
-    for (const listKey of ['models', 'available_models', 'supported_models', 'model_entitlements']) {
+    for (const listKey of [
+      'models',
+      'available_models',
+      'supported_models',
+      'model_entitlements',
+    ]) {
       const list = rec[listKey];
       if (!Array.isArray(list)) continue;
       for (const entry of list) {
@@ -595,7 +650,9 @@ function extractPricingTable(membershipParsed: unknown): Map<string, ParsedModel
         if (!modelId) continue;
         const entryPricing =
           parsePricingEntry(entry.pricing) ??
-          parsePricingEntry(entry.credit_cost ?? entry.creditCost ?? entry.credits_per_generation ?? entry.cost);
+          parsePricingEntry(
+            entry.credit_cost ?? entry.creditCost ?? entry.credits_per_generation ?? entry.cost,
+          );
         if (entryPricing) {
           table.set(modelId, entryPricing);
         }
@@ -619,8 +676,13 @@ function resolvePriceFromTable(
   let baseUnit: number | undefined;
   if (entry.byTool?.[targetToolName] !== undefined) {
     baseUnit = entry.byTool[targetToolName];
-  } else if (request.mediaKind === 'video' && entry.byDuration && Object.keys(entry.byDuration).length > 0) {
-    const durKey = request.durationSeconds !== undefined ? String(request.durationSeconds) : undefined;
+  } else if (
+    request.mediaKind === 'video' &&
+    entry.byDuration &&
+    Object.keys(entry.byDuration).length > 0
+  ) {
+    const durKey =
+      request.durationSeconds !== undefined ? String(request.durationSeconds) : undefined;
     if (durKey !== undefined && entry.byDuration[durKey] !== undefined) {
       baseUnit = entry.byDuration[durKey];
     } else if (durKey === undefined && entry.byDuration['5'] !== undefined) {
@@ -686,7 +748,10 @@ function parseModelsFromKling(
       byKey.set(key, candidate);
       return;
     }
-    const mergedRatios = new Set([...(existing.aspectRatios ?? []), ...(candidate.aspectRatios ?? [])]);
+    const mergedRatios = new Set([
+      ...(existing.aspectRatios ?? []),
+      ...(candidate.aspectRatios ?? []),
+    ]);
     const mergedDurations = new Set([
       ...(existing.durationsSeconds ?? []),
       ...(candidate.durationsSeconds ?? []),
@@ -712,7 +777,12 @@ function parseModelsFromKling(
 
   // 1. Parse models declared inside `query_membership_and_credits`.
   for (const rec of collectCandidateRecords(membershipParsed)) {
-    for (const listKey of ['models', 'available_models', 'supported_models', 'model_entitlements']) {
+    for (const listKey of [
+      'models',
+      'available_models',
+      'supported_models',
+      'model_entitlements',
+    ]) {
       const rawList = rec[listKey];
       if (!Array.isArray(rawList)) continue;
       for (const entry of rawList) {
@@ -723,7 +793,8 @@ function parseModelsFromKling(
           asNonEmptyString(entry.modelId) ??
           asNonEmptyString(entry.model);
         if (!modelId) continue;
-        const rawType = `${asNonEmptyString(entry.media_kind) ?? ''} ${asNonEmptyString(entry.mediaKind) ?? ''} ${asNonEmptyString(entry.type) ?? ''} ${asNonEmptyString(entry.modality) ?? ''} ${modelId}`.toLowerCase();
+        const rawType =
+          `${asNonEmptyString(entry.media_kind) ?? ''} ${asNonEmptyString(entry.mediaKind) ?? ''} ${asNonEmptyString(entry.type) ?? ''} ${asNonEmptyString(entry.modality) ?? ''} ${modelId}`.toLowerCase();
         const isImage =
           /image|kolors|text_to_image|image_to_image/u.test(rawType) &&
           !/video|text_to_video|image_to_video/u.test(rawType);
@@ -732,7 +803,9 @@ function parseModelsFromKling(
           entry.supportsImageConditioning === true ||
           entry.supports_image_conditioning === true ||
           (mediaKind === 'image' ? hasImageToImage : hasImageToVideo);
-        const aspectRatios = Array.isArray(entry.aspect_ratios ?? entry.aspectRatios ?? entry.ratios)
+        const aspectRatios = Array.isArray(
+          entry.aspect_ratios ?? entry.aspectRatios ?? entry.ratios,
+        )
           ? ((entry.aspect_ratios ?? entry.aspectRatios ?? entry.ratios) as unknown[]).filter(
               (r): r is string => typeof r === 'string' && r.trim().length > 0,
             )
@@ -785,7 +858,9 @@ function parseModelsFromKling(
         const ratioArg = argDefs.find((a) => a.name === 'aspect_ratio' || a.name === 'aspectRatio');
         const durArg = argDefs.find((a) => a.name === 'duration');
         const aspectRatios = Array.isArray(ratioArg?.allowedValues)
-          ? (ratioArg.allowedValues as unknown[]).filter((r): r is string => typeof r === 'string' && r.trim().length > 0)
+          ? (ratioArg.allowedValues as unknown[]).filter(
+              (r): r is string => typeof r === 'string' && r.trim().length > 0,
+            )
           : undefined;
         const durations = Array.isArray(durArg?.allowedValues)
           ? (durArg.allowedValues as unknown[])
@@ -801,7 +876,8 @@ function parseModelsFromKling(
           modelId,
           displayName: asNonEmptyString(entry.alias) ?? modelId,
           mediaKind,
-          supportsImageConditioning: isCond || (mediaKind === 'image' ? hasImageToImage : hasImageToVideo),
+          supportsImageConditioning:
+            isCond || (mediaKind === 'image' ? hasImageToImage : hasImageToVideo),
           ...(aspectRatios && aspectRatios.length > 0 ? { aspectRatios } : {}),
           ...(durations && durations.length > 0 ? { durationsSeconds: durations } : {}),
           maxQuantity: 1,
@@ -823,10 +899,7 @@ function parseModelsFromKling(
     const isConditioningTool =
       tool.name === KLING_TOOL_IMAGE_TO_IMAGE || tool.name === KLING_TOOL_IMAGE_TO_VIDEO;
     const props = isRecord(tool.inputSchema?.properties) ? tool.inputSchema.properties : undefined;
-    const modelIds = [
-      ...extractStringEnum(props?.model_name),
-      ...extractStringEnum(props?.model),
-    ];
+    const modelIds = [...extractStringEnum(props?.model_name), ...extractStringEnum(props?.model)];
     const aspectRatios = [
       ...extractStringEnum(props?.aspect_ratio),
       ...extractStringEnum(props?.aspectRatio),
@@ -864,14 +937,9 @@ function parseModelsFromKling(
   return [...byKey.values()];
 }
 
-function mapKlingTaskState(rawStatus: string | undefined):
-  | 'queued'
-  | 'running'
-  | 'succeeded'
-  | 'failed'
-  | 'cancelled'
-  | 'expired'
-  | undefined {
+function mapKlingTaskState(
+  rawStatus: string | undefined,
+): 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled' | 'expired' | undefined {
   const s = (rawStatus ?? '').trim().toLowerCase();
   if (
     s === 'submitted' ||
@@ -887,7 +955,14 @@ function mapKlingTaskState(rawStatus: string | undefined):
   if (s === 'processing' || s === 'running' || s === 'in_progress' || s === 'generating') {
     return 'running';
   }
-  if (s === 'succeed' || s === 'succeeded' || s === 'success' || s === 'completed' || s === 'done' || s === 'finished') {
+  if (
+    s === 'succeed' ||
+    s === 'succeeded' ||
+    s === 'success' ||
+    s === 'completed' ||
+    s === 'done' ||
+    s === 'finished'
+  ) {
     return 'succeeded';
   }
   if (s === 'failed' || s === 'fail' || s === 'error' || s === 'rejected') {
@@ -996,16 +1071,33 @@ function extractOutputUrls(parsed: unknown, text: string): readonly string[] {
 }
 
 function classifyKlingErrorText(text: string): {
-  readonly refused?: 'INELIGIBLE_PLAN' | 'INSUFFICIENT_CREDITS' | 'POLICY_REFUSED' | 'ACCOUNT_REVOKED' | 'BAD_PROMPT';
+  readonly refused?:
+    | 'INELIGIBLE_PLAN'
+    | 'INSUFFICIENT_CREDITS'
+    | 'POLICY_REFUSED'
+    | 'ACCOUNT_REVOKED'
+    | 'BAD_PROMPT';
   readonly failed?: 'RATE_LIMITED' | 'EXPIRED_RESULT' | 'SCHEMA_DRIFT';
 } {
-  if (/insufficient\s+(?:paid\s+)?credits?|out\s+of\s+credits?|balance\s+too\s+low|not\s+enough\s+(?:paid\s+)?credits/iu.test(text)) {
+  if (
+    /insufficient\s+(?:paid\s+)?credits?|out\s+of\s+credits?|balance\s+too\s+low|not\s+enough\s+(?:paid\s+)?credits/iu.test(
+      text,
+    )
+  ) {
     return { refused: 'INSUFFICIENT_CREDITS' };
   }
-  if (/ineligible|team\s+(?:plan|workspace|benefits)|enterprise\s+only|bonus\s+credits?\s+(?:not|cannot)|off[_\s-]?peak\s+(?:not|cannot)|paid\s+credits?\s+required|subscription\s+required|upgrade\s+plan|free\s+(?:plan|tier)\s+not/iu.test(text)) {
+  if (
+    /ineligible|team\s+(?:plan|workspace|benefits)|enterprise\s+only|bonus\s+credits?\s+(?:not|cannot)|off[_\s-]?peak\s+(?:not|cannot)|paid\s+credits?\s+required|subscription\s+required|upgrade\s+plan|free\s+(?:plan|tier)\s+not/iu.test(
+      text,
+    )
+  ) {
     return { refused: 'INELIGIBLE_PLAN' };
   }
-  if (/content\s+moderation|safety\s+policy|policy\s+violation|disallowed|sensitive\s+content|nsfw/iu.test(text)) {
+  if (
+    /content\s+moderation|safety\s+policy|policy\s+violation|disallowed|sensitive\s+content|nsfw/iu.test(
+      text,
+    )
+  ) {
     return { refused: 'POLICY_REFUSED' };
   }
   if (/revoked|unauthorized|invalid\s+token|token\s+expired|not\s+logged\s+in|401/iu.test(text)) {
@@ -1075,7 +1167,8 @@ export function createKlingPersonalAdapter(deps: KlingAdapterDeps): PersonalMcpG
         result: {
           status: 'refused',
           code: 'AUTH_REQUIRED',
-          message: 'Kling personal account is disconnected. Connect your Kling account in Settings.',
+          message:
+            'Kling personal account is disconnected. Connect your Kling account in Settings.',
         },
       };
     }
@@ -1246,7 +1339,11 @@ export function createKlingPersonalAdapter(deps: KlingAdapterDeps): PersonalMcpG
         if (credRes.isError) {
           const cls = classifyKlingErrorText(credRes.text);
           if (cls.refused) {
-            return { status: 'refused', code: cls.refused, message: sanitizeSafeText(credRes.text) };
+            return {
+              status: 'refused',
+              code: cls.refused,
+              message: sanitizeSafeText(credRes.text),
+            };
           }
           return {
             status: 'failed',
@@ -1432,7 +1529,9 @@ export function createKlingPersonalAdapter(deps: KlingAdapterDeps): PersonalMcpG
             model: request.modelId,
             tool: toolSelection.toolName,
             media_kind: request.mediaKind,
-            ...(request.durationSeconds !== undefined ? { duration: String(request.durationSeconds) } : {}),
+            ...(request.durationSeconds !== undefined
+              ? { duration: String(request.durationSeconds) }
+              : {}),
             ...(request.aspectRatio ? { aspect_ratio: request.aspectRatio } : {}),
             ...(request.quantity !== undefined ? { quantity: request.quantity } : {}),
           },
@@ -1495,7 +1594,11 @@ export function createKlingPersonalAdapter(deps: KlingAdapterDeps): PersonalMcpG
         }
       }
 
-      if (estimatedCredits === undefined || !Number.isFinite(estimatedCredits) || estimatedCredits < 0) {
+      if (
+        estimatedCredits === undefined ||
+        !Number.isFinite(estimatedCredits) ||
+        estimatedCredits < 0
+      ) {
         return {
           status: 'refused',
           code: 'UNKNOWN_PRICE_BLOCKED',
@@ -1589,7 +1692,8 @@ export function createKlingPersonalAdapter(deps: KlingAdapterDeps): PersonalMcpG
         return {
           status: 'refused',
           code: 'INELIGIBLE_PLAN',
-          message: 'Kling personal paid-credit eligibility has not been verified; run discovery first.',
+          message:
+            'Kling personal paid-credit eligibility has not been verified; run discovery first.',
         };
       }
 
@@ -1599,7 +1703,8 @@ export function createKlingPersonalAdapter(deps: KlingAdapterDeps): PersonalMcpG
           return {
             status: 'refused',
             code: 'UNKNOWN_PRICE_BLOCKED',
-            message: 'Kling quote reference is unknown or expired; obtain a fresh quote before submitting.',
+            message:
+              'Kling quote reference is unknown or expired; obtain a fresh quote before submitting.',
           };
         }
         if (q.quote.accountRefId !== request.accountRefId) {
@@ -1747,11 +1852,11 @@ export function createKlingPersonalAdapter(deps: KlingAdapterDeps): PersonalMcpG
               : undefined;
             const uploadedHandle =
               (upRec
-                ? asNonEmptyString(upRec.file_id) ??
+                ? (asNonEmptyString(upRec.file_id) ??
                   asNonEmptyString(upRec.fileId) ??
                   asNonEmptyString(upRec.image_id) ??
                   asNonEmptyString(upRec.url) ??
-                  asNonEmptyString(upRec.id)
+                  asNonEmptyString(upRec.id))
                 : undefined) ?? asNonEmptyString(uploadRes.text);
             if (!uploadedHandle) {
               return {
@@ -1780,7 +1885,9 @@ export function createKlingPersonalAdapter(deps: KlingAdapterDeps): PersonalMcpG
             model: request.modelId,
             arguments: [
               { name: 'prompt', value: request.prompt },
-              ...(request.aspectRatio ? [{ name: 'aspect_ratio', value: request.aspectRatio }] : []),
+              ...(request.aspectRatio
+                ? [{ name: 'aspect_ratio', value: request.aspectRatio }]
+                : []),
               ...(request.durationSeconds !== undefined
                 ? [{ name: 'duration', value: String(request.durationSeconds) }]
                 : []),
@@ -1802,7 +1909,9 @@ export function createKlingPersonalAdapter(deps: KlingAdapterDeps): PersonalMcpG
             model: request.modelId,
             prompt: request.prompt,
             ...(request.aspectRatio ? { aspect_ratio: request.aspectRatio } : {}),
-            ...(request.durationSeconds !== undefined ? { duration: String(request.durationSeconds) } : {}),
+            ...(request.durationSeconds !== undefined
+              ? { duration: String(request.durationSeconds) }
+              : {}),
             ...(request.quantity !== undefined ? { n: request.quantity } : {}),
             ...(resolvedImageRefs && resolvedImageRefs.length > 0
               ? {
@@ -1880,7 +1989,7 @@ export function createKlingPersonalAdapter(deps: KlingAdapterDeps): PersonalMcpG
           asNonEmptyString(rec.generationId) ??
           asNonEmptyString(rec.id) ??
           (isRecord(rec.task)
-            ? asNonEmptyString(rec.task.task_id) ?? asNonEmptyString(rec.task.id)
+            ? (asNonEmptyString(rec.task.task_id) ?? asNonEmptyString(rec.task.id))
             : undefined);
         if (taskId) break;
       }
@@ -2005,10 +2114,10 @@ export function createKlingPersonalAdapter(deps: KlingAdapterDeps): PersonalMcpG
       const taskRec = extractKlingTaskRecord(call.parsed, request.providerTaskRef);
       const rawStatus =
         (taskRec
-          ? asNonEmptyString(taskRec.task_status) ??
+          ? (asNonEmptyString(taskRec.task_status) ??
             asNonEmptyString(taskRec.taskStatus) ??
             asNonEmptyString(taskRec.status) ??
-            asNonEmptyString(taskRec.state)
+            asNonEmptyString(taskRec.state))
           : undefined) ??
         call.text.match(
           /\b(submitted|pending|queued|processing|running|succeed|succeeded|completed|failed|cancelled|canceled|expired)\b/iu,
@@ -2056,11 +2165,11 @@ export function createKlingPersonalAdapter(deps: KlingAdapterDeps): PersonalMcpG
 
       const failureMsgRaw =
         remoteState === 'failed' && taskRec
-          ? asNonEmptyString(taskRec.task_status_msg) ??
+          ? (asNonEmptyString(taskRec.task_status_msg) ??
             asNonEmptyString(taskRec.fail_reason) ??
             asNonEmptyString(taskRec.failure) ??
             asNonEmptyString(taskRec.error) ??
-            asNonEmptyString(taskRec.message)
+            asNonEmptyString(taskRec.message))
           : undefined;
       const failureMsg = failureMsgRaw ? sanitizeSafeText(failureMsgRaw) : undefined;
 

@@ -71,7 +71,10 @@ export interface PendingLookEdit {
 
 export type LookApplyDecision =
   | { readonly ok: true; readonly assignment: LookGradeAssignment }
-  | { readonly ok: false; readonly reason: 'clip-deselected' | 'target-mismatch' | 'stale-revision' };
+  | {
+      readonly ok: false;
+      readonly reason: 'clip-deselected' | 'target-mismatch' | 'stale-revision';
+    };
 
 export function clampLookIntensity(value: number): number {
   if (!Number.isFinite(value)) return 1;
@@ -127,7 +130,9 @@ export function resolveLookApplyDecision(
 export function validateCubeLutText(
   fileName: string,
   text: string,
-): { readonly ok: true; readonly title: string; readonly lutSize: number } | { readonly ok: false; readonly error: string } {
+):
+  | { readonly ok: true; readonly title: string; readonly lutSize: number }
+  | { readonly ok: false; readonly error: string } {
   if (!fileName.toLowerCase().endsWith('.cube')) {
     return { ok: false, error: 'Only .cube LUT files are supported.' };
   }
@@ -155,7 +160,10 @@ export function validateCubeLutText(
     return { ok: false, error: 'Invalid or unsupported LUT_3D_SIZE in .cube file.' };
   }
   if (dataRows < lutSize * lutSize * lutSize) {
-    return { ok: false, error: `Incomplete .cube LUT data (${dataRows} rows for size ${lutSize}).` };
+    return {
+      ok: false,
+      error: `Incomplete .cube LUT data (${dataRows} rows for size ${lutSize}).`,
+    };
   }
   return { ok: true, title, lutSize };
 }

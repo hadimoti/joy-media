@@ -67,9 +67,18 @@ export interface MultiFileImportAdapter {
   }) => Promise<readonly ImportCandidateFile[] | undefined>;
   readonly verifyAndIngestFile: (
     file: ImportCandidateFile,
-    context: { readonly scope: ImportTargetScope; readonly projectId: string; readonly signal: AbortSignal },
+    context: {
+      readonly scope: ImportTargetScope;
+      readonly projectId: string;
+      readonly signal: AbortSignal;
+    },
   ) => Promise<
-    | { readonly ok: true; readonly assetId: string; readonly sha256: string; readonly bytes: number }
+    | {
+        readonly ok: true;
+        readonly assetId: string;
+        readonly sha256: string;
+        readonly bytes: number;
+      }
     | { readonly ok: false; readonly reason: string }
   >;
   readonly reconcileIntoScope: (

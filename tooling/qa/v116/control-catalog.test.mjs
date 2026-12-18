@@ -131,10 +131,10 @@ test('0A-05: reconciles 0af4b1cb circular track color button, decorative Sliding
   assert.equal(reconciliation.catalogCoverageComplete, true);
   assert.deepEqual(reconciliation.unresolvedCatalogs, []);
   assert.ok(reconciliation.shippedCatalogs.length >= 16);
-  assert.deepEqual(
-    reconciliation.noninteractiveConstants.map(({ target }) => target).sort(),
-    ['GPU_ENCODE_FALLBACK_FEATURE', 'SHORTCUT_STORAGE_KEY'],
-  );
+  assert.deepEqual(reconciliation.noninteractiveConstants.map(({ target }) => target).sort(), [
+    'GPU_ENCODE_FALLBACK_FEATURE',
+    'SHORTCUT_STORAGE_KEY',
+  ]);
 
   // Retired 0af4b1cb UI surfaces remain explicitly indexed and require retirement proofs (never silently passed).
   const retiredById = new Map(reconciliation.retiredSurfaces.map((entry) => [entry.id, entry]));
@@ -173,7 +173,9 @@ test('0A-05: reconciles 0af4b1cb circular track color button, decorative Sliding
       },
     ],
   });
-  const syntheticRetired = new Map(withRetiredLeak.retiredSurfaces.map((entry) => [entry.id, entry]));
+  const syntheticRetired = new Map(
+    withRetiredLeak.retiredSurfaces.map((entry) => [entry.id, entry]),
+  );
   assert.equal(syntheticRetired.get('retired-effect-studio').matchedSourceCount, 1);
   assert.equal(syntheticRetired.get('retired-motion-studio').matchedSourceCount, 1);
 

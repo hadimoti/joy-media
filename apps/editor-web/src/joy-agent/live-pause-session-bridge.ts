@@ -57,14 +57,20 @@ export interface LivePauseRunRegistration {
   readonly getLatestPlayheadUs: () => number;
   readonly getLatestSelectedClipIds: () => readonly string[];
   readonly getLatestCompositionId?: (() => string | undefined) | undefined;
-  readonly getLatestFps?: (() => { readonly num: number; readonly den: number } | undefined) | undefined;
-  readonly getLatestSourceTimeSample?: (() => CapturePauseClickSnapshotInput['sourceTimeSample']) | undefined;
+  readonly getLatestFps?:
+    (() => { readonly num: number; readonly den: number } | undefined) | undefined;
+  readonly getLatestSourceTimeSample?:
+    (() => CapturePauseClickSnapshotInput['sourceTimeSample']) | undefined;
   readonly getLatestUserSelectionTargets?: (() => readonly JoyCodeTargetOccurrence[]) | undefined;
   readonly getLatestAgentTargetIds?: (() => readonly string[]) | undefined;
   readonly getLatestAgentTargetOccurrencePath?: (() => readonly string[] | undefined) | undefined;
   readonly getLatestKnownReceiptIds?: (() => readonly string[]) | undefined;
   readonly getLatestTargetStatuses?:
-    | (() => readonly { readonly targetId: string; readonly exists: boolean; readonly locked: boolean }[])
+    | (() => readonly {
+        readonly targetId: string;
+        readonly exists: boolean;
+        readonly locked: boolean;
+      }[])
     | undefined;
   readonly onCooperativeAbort: (runId: string) => void;
   readonly onResumeContinuation: (steeringInstruction: string) => void;
@@ -604,9 +610,7 @@ export function getLivePauseBridgeForStore(store: AgentPresenceStore): LivePause
     if (win.__joyPaAndCiQualification === undefined) {
       win.__joyPaAndCiQualification = {
         runFullMatrix: () =>
-          import('./c125-pa-ci-qualification.js').then((mod) =>
-            mod.runPaAndCiPackagedMatrix(),
-          ),
+          import('./c125-pa-ci-qualification.js').then((mod) => mod.runPaAndCiPackagedMatrix()),
       };
     }
     if (win.__joyCodeFinalQualification === undefined) {

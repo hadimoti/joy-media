@@ -186,7 +186,11 @@ describe('PA-A-02: native OAuth and secret binding to exact provider account gen
     // Reading active B at fresh gen 3 succeeds!
     const freshB = await store.readSecretForMainNetworkCall(acctB.accountRefId, 3);
     expect(freshB.status).toBe('succeeded');
-    expect(invalidations.filter((e) => e.reason === 'switch').map((e) => [e.previousGeneration, e.nextGeneration])).toEqual([
+    expect(
+      invalidations
+        .filter((e) => e.reason === 'switch')
+        .map((e) => [e.previousGeneration, e.nextGeneration]),
+    ).toEqual([
       [1, 2],
       [2, 3],
     ]);

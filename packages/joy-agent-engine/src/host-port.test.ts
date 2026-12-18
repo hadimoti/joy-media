@@ -9,7 +9,11 @@ import {
   RETAINED_HOST_CAPABILITIES,
   assertNonDeferredCapability,
 } from './host-port.js';
-import { CANONICAL_PARITY_TRACES, executeCommonEngineParityTrace, runParitySuite } from './parity.js';
+import {
+  CANONICAL_PARITY_TRACES,
+  executeCommonEngineParityTrace,
+  runParitySuite,
+} from './parity.js';
 import { parseJoyParityManifest } from './parity-manifest.js';
 
 const PACKAGE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -49,9 +53,9 @@ describe('6B.2-01 shared single-loop JoyHostEnginePort for Desktop and CLI', () 
     ]);
     for (const cap of DEFERRED_AGENT_CAPABILITIES) {
       expect(() => assertNonDeferredCapability(cap)).toThrow(DeferredCapabilityError);
-      await expect(
-        port.execute({ input: 'test', requestedCapabilities: [cap] }),
-      ).rejects.toThrow(DeferredCapabilityError);
+      await expect(port.execute({ input: 'test', requestedCapabilities: [cap] })).rejects.toThrow(
+        DeferredCapabilityError,
+      );
     }
 
     // Concurrent dual execution is forbidden.

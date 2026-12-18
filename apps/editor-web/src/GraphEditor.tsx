@@ -282,7 +282,13 @@ export function GraphEditor({
   const ownerLockReason = visualObjectEditBlockReason(editorContext, project, object.id);
   const resolution = useMemo(() => {
     if (project === undefined) {
-      return { resolved: undefined, v2Binding: undefined, v2BindingKey: undefined, v2Curve: undefined, error: undefined };
+      return {
+        resolved: undefined,
+        v2Binding: undefined,
+        v2BindingKey: undefined,
+        v2Curve: undefined,
+        error: undefined,
+      };
     }
     if (!isVisualTransformAnimationProperty(channel)) {
       const scalar = resolveScalarV2Animation(project, object, channel);
@@ -420,7 +426,11 @@ export function GraphEditor({
   const replaceCurve = (next: AnimationCurveV1, label: string) => {
     try {
       const latestProject = currentVisualObjectEditProject(editorContext, project, object.id);
-      if (project !== undefined && latestProject !== undefined && isVisualTransformAnimationProperty(channel)) {
+      if (
+        project !== undefined &&
+        latestProject !== undefined &&
+        isVisualTransformAnimationProperty(channel)
+      ) {
         const commands = compileVisualTransformAnimationEdit(latestProject, object.id, channel, {
           kind: 'replace',
           curve: next,
@@ -429,7 +439,11 @@ export function GraphEditor({
         setEditError(undefined);
         return;
       }
-      if (project !== undefined && latestProject !== undefined && !isVisualTransformAnimationProperty(channel)) {
+      if (
+        project !== undefined &&
+        latestProject !== undefined &&
+        !isVisualTransformAnimationProperty(channel)
+      ) {
         const latestScalar = resolveScalarV2Animation(latestProject, object, channel);
         if (latestScalar.error !== undefined) {
           setEditError(latestScalar.error);

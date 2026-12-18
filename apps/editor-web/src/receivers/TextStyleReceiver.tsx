@@ -136,7 +136,9 @@ export function TextStyleReceiver({
           aria-label="Text style preset"
           defaultValue=""
           onChange={(event) => {
-            const preset = BUILTIN_TEXT_STYLE_PRESETS.find((p) => p.id === event.currentTarget.value);
+            const preset = BUILTIN_TEXT_STYLE_PRESETS.find(
+              (p) => p.id === event.currentTarget.value,
+            );
             if (preset !== undefined) {
               applyChange(preset.appearance, `Apply text preset ${preset.label}`);
             }
@@ -273,7 +275,10 @@ export function TextStyleReceiver({
               value={value.stroke.color}
               onChange={(e) =>
                 applyChange(
-                  { ...value, stroke: { ...value.stroke, enabled: true, color: e.currentTarget.value } },
+                  {
+                    ...value,
+                    stroke: { ...value.stroke, enabled: true, color: e.currentTarget.value },
+                  },
                   'Change text stroke color',
                 )
               }

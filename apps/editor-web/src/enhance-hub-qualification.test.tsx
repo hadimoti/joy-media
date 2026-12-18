@@ -7,10 +7,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { LooksPanel } from './LooksPanel.js';
 import { resolveLookApplyDecision, validateCubeLutText } from './look-lut-controller.js';
-import {
-  AudioEnhancementPanel,
-  resolveAudioEnhancementScope,
-} from './AudioEnhancementPanel.js';
+import { AudioEnhancementPanel, resolveAudioEnhancementScope } from './AudioEnhancementPanel.js';
 import {
   CANONICAL_ENHANCE_TOOLS,
   LIBRARY_RAIL_DISPOSITION,
@@ -157,7 +154,9 @@ describe('Enhance hub qualification (2B-02..07, 2C-01..08)', () => {
     });
 
     // Browser DSP works immediately on unlocked eligible clips; Local AI stays disabled until runtime ready.
-    const polishBtn = container.querySelector<HTMLButtonElement>('[data-preset-id="voice-polish"]')!;
+    const polishBtn = container.querySelector<HTMLButtonElement>(
+      '[data-preset-id="voice-polish"]',
+    )!;
     const aiBtn = container.querySelector<HTMLButtonElement>(
       '[data-preset-id="deepfilternet-denoise"]',
     )!;
@@ -236,9 +235,11 @@ describe('Enhance hub qualification (2B-02..07, 2C-01..08)', () => {
     }
 
     const lockedTimeline = structuredClone(timeline);
-    (lockedTimeline.compositions[lockedTimeline.rootCompositionId]!.tracks[0] as unknown as {
-      locked: boolean;
-    }).locked = true;
+    (
+      lockedTimeline.compositions[lockedTimeline.rootCompositionId]!.tracks[0] as unknown as {
+        locked: boolean;
+      }
+    ).locked = true;
     expect(() =>
       buildTreatmentLayerInsertion({
         timeline: lockedTimeline,
@@ -288,7 +289,9 @@ describe('Enhance hub qualification (2B-02..07, 2C-01..08)', () => {
       );
     });
 
-    const panel = container.querySelector<HTMLElement>('[data-testid="enhance-transitions-panel"]')!;
+    const panel = container.querySelector<HTMLElement>(
+      '[data-testid="enhance-transitions-panel"]',
+    )!;
     expect(panel.getAttribute('data-delegate-inspector')).toBe('true');
     // Single click card applies new transition and hands off immediately to cut Inspector
     const card = container.querySelector<HTMLElement>('[data-library-id="gl:fade"]')!;
@@ -301,9 +304,11 @@ describe('Enhance hub qualification (2B-02..07, 2C-01..08)', () => {
 
     // Locked track refuses transition mutation cleanly with actionable toast
     const lockedTimeline = structuredClone(timeline);
-    (lockedTimeline.compositions[lockedTimeline.rootCompositionId]!.tracks[0] as unknown as {
-      locked: boolean;
-    }).locked = true;
+    (
+      lockedTimeline.compositions[lockedTimeline.rootCompositionId]!.tracks[0] as unknown as {
+        locked: boolean;
+      }
+    ).locked = true;
     const onAddLocked = vi.fn();
     const onToastLocked = vi.fn();
     await act(async () => {

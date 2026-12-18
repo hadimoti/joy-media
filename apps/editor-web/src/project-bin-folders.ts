@@ -9,13 +9,7 @@
 
 export type MediaBinScope = 'project' | 'library' | 'stock';
 export type MediaKindFilter = 'all' | 'video' | 'image' | 'audio' | 'scene';
-export type MediaOriginFilter =
-  | 'all'
-  | 'imported'
-  | 'recorded'
-  | 'tts'
-  | 'stock'
-  | 'agent-scene';
+export type MediaOriginFilter = 'all' | 'imported' | 'recorded' | 'tts' | 'stock' | 'agent-scene';
 export type MediaSortOrder = 'newest' | 'name' | 'duration' | 'size' | 'kind';
 
 export interface ProjectBinFolder {
@@ -305,9 +299,13 @@ export function filterAndSortMediaItems(
       case 'name':
         return a.displayName.localeCompare(b.displayName);
       case 'duration':
-        return (b.durationUs ?? 0) - (a.durationUs ?? 0) || a.displayName.localeCompare(b.displayName);
+        return (
+          (b.durationUs ?? 0) - (a.durationUs ?? 0) || a.displayName.localeCompare(b.displayName)
+        );
       case 'size':
-        return (b.sizeBytes ?? 0) - (a.sizeBytes ?? 0) || a.displayName.localeCompare(b.displayName);
+        return (
+          (b.sizeBytes ?? 0) - (a.sizeBytes ?? 0) || a.displayName.localeCompare(b.displayName)
+        );
       case 'kind':
         return a.kind.localeCompare(b.kind) || a.displayName.localeCompare(b.displayName);
       case 'newest':

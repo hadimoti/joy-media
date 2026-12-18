@@ -146,9 +146,7 @@ export function evaluateUpgradeRollbackQualification({
     blockers,
   };
 
-  const qualificationSha256 = createHash('sha256')
-    .update(JSON.stringify(body))
-    .digest('hex');
+  const qualificationSha256 = createHash('sha256').update(JSON.stringify(body)).digest('hex');
 
   return {
     ...body,

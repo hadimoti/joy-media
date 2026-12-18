@@ -1464,7 +1464,9 @@ if (invalidManagedProfile) {
           '.avif': 'image/avif',
         };
         const mimeType =
-          extMime[ext] ?? sniffMediaMime(readFileHead(resolvedPath, 32)) ?? 'application/octet-stream';
+          extMime[ext] ??
+          sniffMediaMime(readFileHead(resolvedPath, 32)) ??
+          'application/octet-stream';
         const response = localMediaResponse(
           resolvedPath,
           mimeType,
@@ -1474,7 +1476,10 @@ if (invalidManagedProfile) {
         const headers = new Headers(response.headers);
         headers.set('Access-Control-Allow-Origin', '*');
         headers.set('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
-        headers.set('Access-Control-Expose-Headers', 'Content-Range, Accept-Ranges, Content-Length');
+        headers.set(
+          'Access-Control-Expose-Headers',
+          'Content-Range, Accept-Ranges, Content-Length',
+        );
         headers.set('X-Content-Type-Options', 'nosniff');
         headers.set('Content-Security-Policy', "default-src 'none'; sandbox");
         return new Response(response.body, {

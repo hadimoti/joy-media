@@ -118,9 +118,7 @@ const HARDWARE_STARTUP_FAILURE_RE =
   /Unknown encoder|Cannot load (?:nvcuda|libcuda|nvEncodeAPI|libnvidia-encode)|No (?:NVENC capable|capable) devices found|Driver does not support|Cannot init CUDA|CUDA_ERROR_NO_DEVICE|Error creating a MFX session|CreateComponent.*AMF|amf.*failed/i;
 
 export type DesktopEncoderFallbackReason =
-  | 'nvenc-busy'
-  | 'encoder-stalled'
-  | 'hardware-unavailable';
+  'nvenc-busy' | 'encoder-stalled' | 'hardware-unavailable';
 
 export interface DesktopEncoderFallbackRecord {
   readonly from: string;

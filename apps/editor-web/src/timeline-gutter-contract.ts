@@ -3,15 +3,8 @@ import {
   type AudioAudibilityCandidate,
   type AudioAudibilityMatrixResult,
 } from '@joy-media/audio-core';
-import {
-  applyRecordedTransaction,
-  applyTransaction,
-} from '@joy-media/commands';
-import type {
-  SpikeProject,
-  TimelineTrackLabelColor,
-  Track,
-} from '@joy-media/project-schema';
+import { applyRecordedTransaction, applyTransaction } from '@joy-media/commands';
+import type { SpikeProject, TimelineTrackLabelColor, Track } from '@joy-media/project-schema';
 
 export const MIN_TIMELINE_GUTTER_WIDTH_PX = 148;
 export const MAX_TIMELINE_GUTTER_WIDTH_PX = 360;
@@ -49,7 +42,10 @@ export function computeAlignedTrackGutterLayout(options: {
     MIN_TIMELINE_GUTTER_WIDTH_PX,
     Math.min(
       MAX_TIMELINE_GUTTER_WIDTH_PX,
-      Math.min(Math.round(options.requestedGutterWidthPx), Math.max(MIN_TIMELINE_GUTTER_WIDTH_PX, Math.floor(options.totalViewportWidthPx * 0.45))),
+      Math.min(
+        Math.round(options.requestedGutterWidthPx),
+        Math.max(MIN_TIMELINE_GUTTER_WIDTH_PX, Math.floor(options.totalViewportWidthPx * 0.45)),
+      ),
     ),
   );
   const laneLeftPx = gutterWidthPx;

@@ -125,7 +125,11 @@ describe('6B.2-02 Stop-versus-commit arbitration on the common host port', () =>
       },
       {
         readCurrentRevision: () => 'rev-10',
-        executeCasCommit: async () => ({ ok: true, resultRevision: 'rev-11', historyEntryId: 'h-bad' }),
+        executeCasCommit: async () => ({
+          ok: true,
+          resultRevision: 'rev-11',
+          historyEntryId: 'h-bad',
+        }),
         readBackRevision: async () => 'rev-11',
       },
     );
@@ -245,7 +249,11 @@ describe('6B.2-02 Stop-versus-commit arbitration on the common host port', () =>
         },
         dummyAuth,
       ),
-    ).toMatchObject({ outcome: 'refused', code: 'SESSION_EPOCH_MISMATCH', historyEntriesCreated: 0 });
+    ).toMatchObject({
+      outcome: 'refused',
+      code: 'SESSION_EPOCH_MISMATCH',
+      historyEntriesCreated: 0,
+    });
 
     expect(
       await arbitrator.commitApprovedChange(
@@ -273,7 +281,11 @@ describe('6B.2-02 Stop-versus-commit arbitration on the common host port', () =>
         },
         dummyAuth,
       ),
-    ).toMatchObject({ outcome: 'refused', code: 'OPERATION_DIGEST_MISMATCH', historyEntriesCreated: 0 });
+    ).toMatchObject({
+      outcome: 'refused',
+      code: 'OPERATION_DIGEST_MISMATCH',
+      historyEntriesCreated: 0,
+    });
 
     expect(
       await arbitrator.commitApprovedChange(

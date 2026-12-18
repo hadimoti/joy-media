@@ -315,7 +315,9 @@ export function createOpenFilmScenePreviewHost(options: {
     options.scene.inlineFiles?.[options.scene.entryPath] ??
     options.scene.inlineFiles?.['index.html'];
   if (typeof entryHtml !== 'string' || entryHtml.length === 0) {
-    throw new Error(`openfilm-0.1 scene "${options.scene.id}" is missing entry HTML "${options.scene.entryPath}"`);
+    throw new Error(
+      `openfilm-0.1 scene "${options.scene.id}" is missing entry HTML "${options.scene.entryPath}"`,
+    );
   }
 
   const descriptor = createOpenFilmIframeDescriptor(entryHtml, {

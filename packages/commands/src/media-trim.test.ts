@@ -1446,7 +1446,11 @@ describe('evaluateTransitionHandleBounds (5A-09)', () => {
         },
       },
     };
-    const assets = { [shortVideo.id]: shortVideo, [genStill.id]: genStill, [media10s.id]: media10s };
+    const assets = {
+      [shortVideo.id]: shortVideo,
+      [genStill.id]: genStill,
+      [media10s.id]: media10s,
+    };
     const safeLead = evaluateTransitionHandleBounds({
       timeline: nestedCompTimeline,
       compositionId: 'root',

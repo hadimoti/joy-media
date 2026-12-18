@@ -41,7 +41,8 @@ export function evaluateReleaseQualificationPacket({
     taskId: '7D-08',
     status: 'HELD',
     ownerPublicationAuthorityGranted: false,
-    reason: '7D-08 publication remains strictly HELD pending explicit owner publication authorization.',
+    reason:
+      '7D-08 publication remains strictly HELD pending explicit owner publication authorization.',
   },
   generatedAt = new Date().toISOString(),
 }) {
@@ -75,10 +76,14 @@ export function evaluateReleaseQualificationPacket({
       acceptanceReasons.push('invalid-result-json-sha256');
     }
     if (independentAcceptance.decision !== 'accepted') {
-      acceptanceReasons.push(`decision-not-accepted:${independentAcceptance.decision ?? 'pending'}`);
+      acceptanceReasons.push(
+        `decision-not-accepted:${independentAcceptance.decision ?? 'pending'}`,
+      );
     }
     if (independentAcceptance.blockersRemaining !== 0) {
-      acceptanceReasons.push(`unresolved-blockers:${independentAcceptance.blockersRemaining ?? 'unknown'}`);
+      acceptanceReasons.push(
+        `unresolved-blockers:${independentAcceptance.blockersRemaining ?? 'unknown'}`,
+      );
     }
     if (independentAcceptance.unapprovedProviderChanges === true) {
       acceptanceReasons.push('unapproved-provider-changes');

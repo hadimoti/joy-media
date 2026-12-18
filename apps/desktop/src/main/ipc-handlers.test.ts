@@ -3908,7 +3908,9 @@ describe('agent slots over IPC (D17)', () => {
       await expect(
         capability({ ...config, binding, requestId: 'workhorse-unscoped' }, {}),
       ).resolves.toEqual({ ok: false, error: 'Invalid capability request' });
-      await expect(capability({ ...config, binding, capability: 'tool-loop' })).resolves.toMatchObject({
+      await expect(
+        capability({ ...config, binding, capability: 'tool-loop' }),
+      ).resolves.toMatchObject({
         ok: false,
       });
       expect(d.providerFetch).not.toHaveBeenCalled();
@@ -3960,7 +3962,9 @@ describe('agent slots over IPC (D17)', () => {
         data: { binding: expect.not.stringMatching(binding), providerId: 'openrouter' },
       });
       const reboundBinding = (rebound.data as { binding: string }).binding;
-      await expect(capability({ ...config, binding, requestId: 'workhorse-stale-test' })).resolves.toMatchObject({ ok: false });
+      await expect(
+        capability({ ...config, binding, requestId: 'workhorse-stale-test' }),
+      ).resolves.toMatchObject({ ok: false });
       await expect(capability()).resolves.toEqual({
         ok: true,
         data: { binding: reboundBinding, providerId: 'openrouter' },
@@ -4668,7 +4672,9 @@ describe('Phase 6A IPC page scoping, probe cancel acks, and effort identity (6A-
       .mockResolvedValueOnce(
         completion({
           content: null,
-          tool_calls: [{ id: 'probe-1', type: 'function', function: { name: 'joy_probe', arguments: '{}' } }],
+          tool_calls: [
+            { id: 'probe-1', type: 'function', function: { name: 'joy_probe', arguments: '{}' } },
+          ],
         }),
       )
       .mockResolvedValueOnce(completion({ content: 'JOY_PROVIDER_PROBE_CONTINUED_V1' }))

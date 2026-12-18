@@ -84,7 +84,11 @@ describe('shell-cutover-ledger (7B.2-03, 7B.2-04, 7B.2-05, 7B.2-07)', () => {
 
     expect(SHELL_CLEANUP_ALLOWLIST.length).toBeGreaterThanOrEqual(8);
     expect(isAllowlistedCompatibilityLiteral('joy-media.dockview.v8')).toBe(true);
-    expect(isAllowlistedCompatibilityLiteral('joy-media.workspace.compact.edit.widescreen.v1.layout.unreadable')).toBe(true);
+    expect(
+      isAllowlistedCompatibilityLiteral(
+        'joy-media.workspace.compact.edit.widescreen.v1.layout.unreadable',
+      ),
+    ).toBe(true);
     expect(isAllowlistedCompatibilityLiteral('obsolete-dead-selector-xyz')).toBe(false);
   });
 });

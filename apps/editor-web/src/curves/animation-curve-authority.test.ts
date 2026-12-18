@@ -89,20 +89,31 @@ describe('5E.1 animation curve authority, rational time, viewport, and key copy/
     if (pasted.ok) {
       expect(pasted.insertedCount).toBe(2);
       expect(pasted.historyEntryCount).toBe(1);
-      expect(pasted.nextKeys.map((k) => k.timeUs)).toEqual([0, 500_000, 1_000_000, 2_000_000, 3_000_000]);
+      expect(pasted.nextKeys.map((k) => k.timeUs)).toEqual([
+        0, 500_000, 1_000_000, 2_000_000, 3_000_000,
+      ]);
     }
   });
 
   it('5E.1-07 & 5E.1-08: enforces exclusive Out range marks, IME guard, and distinct WorkflowGraph/Spatial owners', () => {
     expect(
-      resolveRangeMarkOperation({ action: 'mark-in', playheadUs: 1_000_000, isComposingOrTextInput: true }),
+      resolveRangeMarkOperation({
+        action: 'mark-in',
+        playheadUs: 1_000_000,
+        isComposingOrTextInput: true,
+      }),
     ).toMatchObject({ handled: false, outExclusive: true });
     const marked = resolveRangeMarkOperation({
       action: 'mark-out',
       playheadUs: 4_000_000,
       currentInUs: 1_000_000,
     });
-    expect(marked).toEqual({ handled: true, inUs: 1_000_000, outUs: 4_000_000, outExclusive: true });
+    expect(marked).toEqual({
+      handled: true,
+      inUs: 1_000_000,
+      outUs: 4_000_000,
+      outExclusive: true,
+    });
     expect(TIMELINE_5E1_RECEIVER_LEDGER.workflowGraphDistinctFromValueGraph).toBe(true);
     expect(TIMELINE_5E1_RECEIVER_LEDGER.spatialEditingDistinctFromValueGraph).toBe(true);
   });

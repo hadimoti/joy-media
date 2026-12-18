@@ -298,10 +298,12 @@ export function ExportDialog({
                       },
                       {
                         id: 'selected',
-                        label:
-                          selectedCount > 0 ? `Selected (${selectedCount})` : 'Selected Clips',
+                        label: selectedCount > 0 ? `Selected (${selectedCount})` : 'Selected Clips',
                       },
-                    ] as const satisfies readonly { readonly id: ExportRangeMode; readonly label: string }[]
+                    ] as const satisfies readonly {
+                      readonly id: ExportRangeMode;
+                      readonly label: string;
+                    }[]
                   ).map((mode) => (
                     <button
                       key={mode.id}

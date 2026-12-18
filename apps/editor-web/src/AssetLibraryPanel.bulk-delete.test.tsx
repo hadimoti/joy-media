@@ -56,20 +56,44 @@ afterEach(async () => {
 describe('AssetLibraryPanel bulk deletion', () => {
   async function openAssetMenu(rendered: HTMLElement, assetId: string) {
     const card = rendered.querySelector<HTMLElement>(`[data-asset-id="${assetId}"]`)!;
-    await act(async () => card.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 10, clientY: 10 })));
+    await act(async () =>
+      card.dispatchEvent(
+        new MouseEvent('contextmenu', {
+          bubbles: true,
+          cancelable: true,
+          clientX: 10,
+          clientY: 10,
+        }),
+      ),
+    );
   }
   it('moves per-asset actions into an accessible context menu without changing their targets', async () => {
     const fixture = await mountSyntheticCatalog([asset, video]);
     const card = fixture.rendered.querySelector<HTMLElement>(`[data-asset-id="${asset.id}"]`)!;
     expect(card.querySelector(`[aria-label="Edit ${asset.displayName} with AI"]`)).toBeNull();
     expect(card.querySelector(`[aria-label="Delete ${asset.displayName}"]`)).toBeNull();
-    await act(async () => card.dispatchEvent(new KeyboardEvent('keydown', { key: 'F10', shiftKey: true, bubbles: true, cancelable: true })));
+    await act(async () =>
+      card.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'F10',
+          shiftKey: true,
+          bubbles: true,
+          cancelable: true,
+        }),
+      ),
+    );
     const menu = document.body.querySelector('[role="menu"]')!;
     expect(menu).not.toBeNull();
-    const edit = [...menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find(button => button.textContent?.includes('Edit with AI'))!;
+    const edit = [...menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((button) =>
+      button.textContent?.includes('Edit with AI'),
+    )!;
     expect(document.activeElement).toBe(edit);
     await act(async () => edit.click());
-    expect(fixture.onEditWithAi).toHaveBeenCalledWith({ assetId: asset.id, kind: 'image', displayName: asset.displayName });
+    expect(fixture.onEditWithAi).toHaveBeenCalledWith({
+      assetId: asset.id,
+      kind: 'image',
+      displayName: asset.displayName,
+    });
     expect(document.body.querySelector('[role="menu"]')).toBeNull();
   });
 
@@ -78,9 +102,22 @@ describe('AssetLibraryPanel bulk deletion', () => {
     const card = fixture.rendered.querySelector<HTMLElement>(`[data-asset-id="${video.id}"]`)!;
     const child = card.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
     await act(async () => child.focus());
-    await act(async () => child.dispatchEvent(new KeyboardEvent('keydown', { key: 'F10', shiftKey: true, bubbles: true, cancelable: true })));
+    await act(async () =>
+      child.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'F10',
+          shiftKey: true,
+          bubbles: true,
+          cancelable: true,
+        }),
+      ),
+    );
     expect(document.body.querySelector('[role="menu"]')).not.toBeNull();
-    await act(async () => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })));
+    await act(async () =>
+      document.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+      ),
+    );
     expect(document.activeElement).toBe(child);
   });
 
@@ -89,7 +126,11 @@ describe('AssetLibraryPanel bulk deletion', () => {
     await openAssetMenu(fixture.rendered, asset.id);
     expect(document.body.querySelector('[role="menu"]')).not.toBeNull();
     fixture.setRoot('other-root');
-    await act(async () => { window.dispatchEvent(new Event(ASSET_LIBRARY_CHANGED_EVENT)); await Promise.resolve(); await Promise.resolve(); });
+    await act(async () => {
+      window.dispatchEvent(new Event(ASSET_LIBRARY_CHANGED_EVENT));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
     expect(document.body.querySelector('[role="menu"]')).toBeNull();
     expect(fixture.onEditWithAi).not.toHaveBeenCalled();
   });
@@ -460,7 +501,8 @@ describe('AssetLibraryPanel bulk deletion', () => {
     await openAssetMenu(fixture.rendered, asset.id);
     await act(async () => {
       [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')]
-        .find((button) => button.textContent?.includes('Remove'))!.click();
+        .find((button) => button.textContent?.includes('Remove'))!
+        .click();
     });
     fixture.replaceRoot();
     const dialog = fixture.rendered.querySelector('[role="alertdialog"]');
@@ -487,7 +529,8 @@ describe('AssetLibraryPanel bulk deletion', () => {
     await openAssetMenu(fixture.rendered, asset.id);
     await act(async () => {
       [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')]
-        .find((button) => button.textContent?.includes('Remove'))!.click();
+        .find((button) => button.textContent?.includes('Remove'))!
+        .click();
     });
     expect(fixture.rendered.textContent).toContain('filesystem does not provide a supported');
     expect(fixture.removeEntry).not.toHaveBeenCalled();
@@ -650,7 +693,8 @@ describe('AssetLibraryPanel bulk deletion', () => {
     await openAssetMenu(fixture.rendered, asset.id);
     await act(async () => {
       [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')]
-        .find((button) => button.textContent?.includes('Remove'))!.click();
+        .find((button) => button.textContent?.includes('Remove'))!
+        .click();
     });
     const dialog = fixture.rendered.querySelector('[role="alertdialog"]');
     fixture.setRoot('other-root');

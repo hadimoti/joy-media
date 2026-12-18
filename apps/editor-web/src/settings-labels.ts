@@ -62,10 +62,7 @@ export function humanProviderDisplayLabel(providerId: string | null | undefined)
   return providerLabel(normalized);
 }
 
-export type DiagnosticPermissionScope =
-  | 'local-only'
-  | 'local-hardware'
-  | 'saved-provider-probe';
+export type DiagnosticPermissionScope = 'local-only' | 'local-hardware' | 'saved-provider-probe';
 
 export const DIAGNOSTIC_SCOPE_LABELS: Readonly<Record<DiagnosticPermissionScope, string>> =
   Object.freeze({
@@ -121,7 +118,8 @@ export const SETTINGS_RETIREMENT_RECORDS: readonly SettingsRetirementRecord[] = 
     disposition: 'routed-to-unified-settings',
     receivingEntry: 'library-gear',
     receivingSection: 'media-stock',
-    reason: 'Consolidated library folders and stock provider keys into Settings -> Media & Stock APIs.',
+    reason:
+      'Consolidated library folders and stock provider keys into Settings -> Media & Stock APIs.',
   },
   {
     legacyEntry: 'Create -> Stock provider setup link',
@@ -137,7 +135,8 @@ export const SETTINGS_RETIREMENT_RECORDS: readonly SettingsRetirementRecord[] = 
     disposition: 'routed-to-unified-settings',
     receivingEntry: 'agent-settings',
     receivingSection: 'ai-models',
-    reason: 'Routes into Settings -> AI Models & Providers with Workhorse/Quick slots synced to composer.',
+    reason:
+      'Routes into Settings -> AI Models & Providers with Workhorse/Quick slots synced to composer.',
   },
   {
     legacyEntry: 'Captions panel Whisper runtime setup card',
@@ -153,7 +152,8 @@ export const SETTINGS_RETIREMENT_RECORDS: readonly SettingsRetirementRecord[] = 
     disposition: 'routed-to-unified-settings',
     receivingEntry: 'runtime-voices',
     receivingSection: 'local-runtimes',
-    reason: 'Moved local TTS runtime setup into Settings -> Local Models & Runtimes while keeping task intent.',
+    reason:
+      'Moved local TTS runtime setup into Settings -> Local Models & Runtimes while keeping task intent.',
   },
   {
     legacyEntry: 'Enhance -> Audio Enhancement runtime setup card',
@@ -185,6 +185,7 @@ export const SETTINGS_RETIREMENT_RECORDS: readonly SettingsRetirementRecord[] = 
     disposition: 'routed-to-unified-settings',
     receivingEntry: 'diagnostics',
     receivingSection: 'diagnostics',
-    reason: 'Consolidated hardware, provider probe, and media checks with explicit permission scopes.',
+    reason:
+      'Consolidated hardware, provider probe, and media checks with explicit permission scopes.',
   },
 ]);

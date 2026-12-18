@@ -6,10 +6,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { FIRST_PARTY_SCENES } from '@joy-media/html-scene-runtime/first-party';
-import {
-  buildCanonicalTemplateEntries,
-  TemplatesBrowser,
-} from './TemplatesBrowser.js';
+import { buildCanonicalTemplateEntries, TemplatesBrowser } from './TemplatesBrowser.js';
 
 const browserCss = readFileSync(
   join(dirname(fileURLToPath(import.meta.url)), 'TemplatesBrowser.css'),
@@ -80,12 +77,16 @@ describe('1B-08: Single Templates browser and direct insertion UI', () => {
     expect(cards.length).toBe(canonicalCount + 1);
     expect(
       cards.every(
-        (card) => card.querySelector<HTMLElement>('[data-preview-aspect]')?.dataset.previewAspect === '16:9',
+        (card) =>
+          card.querySelector<HTMLElement>('[data-preview-aspect]')?.dataset.previewAspect ===
+          '16:9',
       ),
     ).toBe(true);
 
     // Direct one-click insert invokes immediately with zero blocking confirmation modal.
-    const firstPreviewBtn = cards[0]!.querySelector<HTMLButtonElement>('.templates-browser-preview-btn')!;
+    const firstPreviewBtn = cards[0]!.querySelector<HTMLButtonElement>(
+      '.templates-browser-preview-btn',
+    )!;
     act(() => {
       firstPreviewBtn.click();
     });
@@ -98,8 +99,12 @@ describe('1B-08: Single Templates browser and direct insertion UI', () => {
     // Keyboard-reachable Favorite, Save, and user Delete actions work cleanly.
     const userCard = host.querySelector<HTMLElement>('[data-template-id="user-tpl-1"]')!;
     act(() => {
-      userCard.querySelector<HTMLButtonElement>('[aria-label="Favorite My Custom Opener"]')?.click();
-      userCard.querySelector<HTMLButtonElement>('[aria-label="Save My Custom Opener copy"]')?.click();
+      userCard
+        .querySelector<HTMLButtonElement>('[aria-label="Favorite My Custom Opener"]')
+        ?.click();
+      userCard
+        .querySelector<HTMLButtonElement>('[aria-label="Save My Custom Opener copy"]')
+        ?.click();
       userCard.querySelector<HTMLButtonElement>('[aria-label="Delete My Custom Opener"]')?.click();
     });
     expect(onToggleFavorite).toHaveBeenCalledWith('user-tpl-1');

@@ -273,9 +273,13 @@ describe('JoyAcpBridge + vendored OpenFilm ACP harness (WP-1.2)', () => {
     const binDir = makeTempDir();
     const fakeName = process.platform === 'win32' ? 'qwen.cmd' : 'qwen';
     const fakeCli = join(binDir, fakeName);
-    writeFileSync(fakeCli, process.platform === 'win32' ? '@echo off\r\necho 1.0.0\r\n' : '#!/bin/sh\necho 1.0.0\n', {
-      mode: 0o755,
-    });
+    writeFileSync(
+      fakeCli,
+      process.platform === 'win32' ? '@echo off\r\necho 1.0.0\r\n' : '#!/bin/sh\necho 1.0.0\n',
+      {
+        mode: 0o755,
+      },
+    );
 
     const bridge = createJoyAcpBridge({
       cwd: () => binDir,
@@ -308,7 +312,9 @@ describe('JoyAcpBridge + vendored OpenFilm ACP harness (WP-1.2)', () => {
     expect(isProtectedProjectStoragePath('C:\\Projects\\clip.joyproj\\project.sqlite')).toBe(true);
     expect(isProtectedProjectStoragePath('/tmp/test.sqlite-wal')).toBe(true);
     expect(isProtectedProjectStoragePath('/tmp/scene/index.html')).toBe(false);
-    expect(isProtectedProjectStorageCommand('sqlite3 project.sqlite "DELETE FROM clips"')).toBe(true);
+    expect(isProtectedProjectStorageCommand('sqlite3 project.sqlite "DELETE FROM clips"')).toBe(
+      true,
+    );
     expect(isProtectedProjectStorageCommand('echo hi > demo.joyproj')).toBe(true);
     expect(isProtectedProjectStorageCommand('ls -la')).toBe(false);
 
@@ -363,13 +369,17 @@ describe('JoyAcpBridge + vendored OpenFilm ACP harness (WP-1.2)', () => {
     expect(streamEvents.at(-1)).toMatchObject({ type: 'terminal', status: 'completed' });
 
     const textParts = streamEvents
-      .filter((e): e is Extract<JoyCodeStreamEvent, { type: 'part' }> => e.type === 'part' && e.kind === 'text')
+      .filter(
+        (e): e is Extract<JoyCodeStreamEvent, { type: 'part' }> =>
+          e.type === 'part' && e.kind === 'text',
+      )
       .map((e) => e.text)
       .join('');
     expect(textParts).toContain('سلام دنیا');
 
     const thoughtParts = streamEvents.filter(
-      (e): e is Extract<JoyCodeStreamEvent, { type: 'part' }> => e.type === 'part' && e.kind === 'summary',
+      (e): e is Extract<JoyCodeStreamEvent, { type: 'part' }> =>
+        e.type === 'part' && e.kind === 'summary',
     );
     expect(thoughtParts.length).toBeGreaterThanOrEqual(1);
 
@@ -385,8 +395,12 @@ describe('JoyAcpBridge + vendored OpenFilm ACP harness (WP-1.2)', () => {
     // Tool call + tool_call_update
     const toolCallEvent = uiEvents.find((e) => e.kind === 'tool-call');
     const toolUpdateEvent = uiEvents.find((e) => e.kind === 'tool-call-update');
-    expect(toolCallEvent?.kind === 'tool-call' && toolCallEvent.toolCall.title).toBe('joy_project_inspect');
-    expect(toolUpdateEvent?.kind === 'tool-call-update' && toolUpdateEvent.toolCall.status).toBe('completed');
+    expect(toolCallEvent?.kind === 'tool-call' && toolCallEvent.toolCall.title).toBe(
+      'joy_project_inspect',
+    );
+    expect(toolUpdateEvent?.kind === 'tool-call-update' && toolUpdateEvent.toolCall.status).toBe(
+      'completed',
+    );
   });
 
   it('blocks runtime fs/write_text_file and permission requests targeting .joyproj / .sqlite files', async () => {
@@ -415,7 +429,10 @@ describe('JoyAcpBridge + vendored OpenFilm ACP harness (WP-1.2)', () => {
       },
     );
     const fsReply = fsStream
-      .filter((e): e is Extract<JoyCodeStreamEvent, { type: 'part' }> => e.type === 'part' && e.kind === 'text')
+      .filter(
+        (e): e is Extract<JoyCodeStreamEvent, { type: 'part' }> =>
+          e.type === 'part' && e.kind === 'text',
+      )
       .map((e) => e.text)
       .join('');
     expect(fsReply).toContain('FS_REJECTED:');
@@ -438,7 +455,10 @@ describe('JoyAcpBridge + vendored OpenFilm ACP harness (WP-1.2)', () => {
       },
     );
     const permReply = permStream
-      .filter((e): e is Extract<JoyCodeStreamEvent, { type: 'part' }> => e.type === 'part' && e.kind === 'text')
+      .filter(
+        (e): e is Extract<JoyCodeStreamEvent, { type: 'part' }> =>
+          e.type === 'part' && e.kind === 'text',
+      )
       .map((e) => e.text)
       .join('');
     expect(permReply).toContain('PERM_OUTCOME:cancelled');
@@ -479,7 +499,10 @@ describe('JoyAcpBridge + vendored OpenFilm ACP harness (WP-1.2)', () => {
     );
     await permPromise;
     const permText = permStream
-      .filter((e): e is Extract<JoyCodeStreamEvent, { type: 'part' }> => e.type === 'part' && e.kind === 'text')
+      .filter(
+        (e): e is Extract<JoyCodeStreamEvent, { type: 'part' }> =>
+          e.type === 'part' && e.kind === 'text',
+      )
       .map((e) => e.text)
       .join('');
     expect(permText).toBe('INTERACTIVE:selected:allow-1');
@@ -505,7 +528,10 @@ describe('JoyAcpBridge + vendored OpenFilm ACP harness (WP-1.2)', () => {
     const steerRes = await steerTurn;
     expect(steerRes.stopReason).toBe('end_turn');
     const steerReply = steerStream
-      .filter((e): e is Extract<JoyCodeStreamEvent, { type: 'part' }> => e.type === 'part' && e.kind === 'text')
+      .filter(
+        (e): e is Extract<JoyCodeStreamEvent, { type: 'part' }> =>
+          e.type === 'part' && e.kind === 'text',
+      )
       .map((e) => e.text)
       .join('');
     expect(steerReply).toContain('STEERED:Switch to 9:16 vertical');

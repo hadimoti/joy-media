@@ -41,7 +41,10 @@ export function resolveCaptionOccurrenceSeekUs(occurrence: CaptionOccurrenceRef)
       : 1;
   const sourceDeltaUs = Math.max(0, cueSourceStartUs - segmentTimelineRange.sourceStartUs);
   const mapped = segmentTimelineRange.timelineStartUs + Math.round(sourceDeltaUs / speed);
-  return Math.min(segmentTimelineRange.timelineEndUs, Math.max(segmentTimelineRange.timelineStartUs, mapped));
+  return Math.min(
+    segmentTimelineRange.timelineEndUs,
+    Math.max(segmentTimelineRange.timelineStartUs, mapped),
+  );
 }
 
 function sameOccurrencePath(a: readonly string[], b: readonly string[]): boolean {

@@ -364,7 +364,9 @@ export function applyBakedOverlayAssetsToDocument(
             ...clip,
             id: `${clip.id}-source-plate`,
             kind: clip.kind === 'title' ? 'video' : clip.kind,
-            name: baked.sourcePlateClipName ? `${baked.sourcePlateClipName} (Source Plate)` : `${clip.name} (Source Plate)`,
+            name: baked.sourcePlateClipName
+              ? `${baked.sourcePlateClipName} (Source Plate)`
+              : `${clip.name} (Source Plate)`,
             assetId: plateAssetId,
             enabled: false,
           });

@@ -544,7 +544,8 @@ export async function runC127JoyCodeFinalPackagedMatrix() {
 
   const hostSwitchAndReceipts = {
     switchApproved: switchQual.switchApproved && switchQual.activeWriter === 'common-engine',
-    rollbackPreservedAll: rollback.activeWriter === 'current-host' && rollback.dataDropped === false,
+    rollbackPreservedAll:
+      rollback.activeWriter === 'current-host' && rollback.dataDropped === false,
     retirementGatedHonest:
       !retirementWithheld.retirementAllowed && retirementAllowed.retirementAllowed,
     evidenceAcceptedReady:

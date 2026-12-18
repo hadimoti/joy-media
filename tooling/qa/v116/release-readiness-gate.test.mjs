@@ -56,9 +56,7 @@ function makePassingInput() {
       ownerReview0af4b1cbPreserved: true,
       typeFloorPassed: true,
       focusModalityPassed: true,
-      captures: [
-        { id: 'c117-desktop-175pct', sha256: HASH_D, inspected: true },
-      ],
+      captures: [{ id: 'c117-desktop-175pct', sha256: HASH_D, inspected: true }],
     },
     exportParity: {
       candidateSha: CANDIDATE_SHA,

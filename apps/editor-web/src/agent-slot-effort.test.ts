@@ -28,6 +28,8 @@ describe('agent slot effort level', () => {
     });
     expect(settingsForEffort('auto', { temperature: 0.4 })).toEqual({});
     expect(effortFromSettings({ reasoningEffort: 'medium' })).toBe('medium');
-    expect(effortFromSettings({ temperature: 1, maxOutputTokens: 8192, reasoningEffort: 'high' })).toBe('high');
+    expect(
+      effortFromSettings({ temperature: 1, maxOutputTokens: 8192, reasoningEffort: 'high' }),
+    ).toBe('high');
   });
 });

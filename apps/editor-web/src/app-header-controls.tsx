@@ -61,11 +61,7 @@ function DefaultControlSvg({ id }: { readonly id: DailyHeaderControlId }) {
  * Undo, Redo, Command Palette, Workspace, JoyCode, Export, and Settings bound once
  * to their existing qualified controllers with truthful active-only process indicators.
  */
-export function DailyHeaderControls({
-  state,
-  handlers,
-  renderIcon,
-}: DailyHeaderControlsProps) {
+export function DailyHeaderControls({ state, handlers, renderIcon }: DailyHeaderControlsProps) {
   const controls = buildDailyHeaderControls(state);
   const processStatus = deriveHeaderProcessStatus(state.processSnapshot);
 

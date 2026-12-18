@@ -229,7 +229,11 @@ export const WORKING_TARGET_MIGRATION_SPECS: Readonly<
 > = Object.freeze({
   composer: {
     surface: 'composer',
-    preferredSelectors: ['[data-joy-live-turn="true"]', '[data-joy-surface="composer"]', '.joy-code-composer'],
+    preferredSelectors: [
+      '[data-joy-live-turn="true"]',
+      '[data-joy-surface="composer"]',
+      '.joy-code-composer',
+    ],
     fallbackSelectors: ['.panel-tab[data-panel-id="agent"]'],
     requiresVisibleBody: true,
   },
@@ -247,7 +251,11 @@ export const WORKING_TARGET_MIGRATION_SPECS: Readonly<
       '[data-cc-trigger="true"]',
       '.captions-panel',
     ],
-    fallbackSelectors: ['[data-joy-surface="timeline"]', '.timeline-panel', '.panel-tab[data-panel-id="timeline"]'],
+    fallbackSelectors: [
+      '[data-joy-surface="timeline"]',
+      '.timeline-panel',
+      '.panel-tab[data-panel-id="timeline"]',
+    ],
     requiresVisibleBody: true,
   },
   inspector: {
@@ -263,13 +271,21 @@ export const WORKING_TARGET_MIGRATION_SPECS: Readonly<
   },
   effects: {
     surface: 'effects',
-    preferredSelectors: ['[data-joy-surface="effects"]', '.feature-hub--enhance', '[data-audio-surface="enhance"]'],
+    preferredSelectors: [
+      '[data-joy-surface="effects"]',
+      '.feature-hub--enhance',
+      '[data-audio-surface="enhance"]',
+    ],
     fallbackSelectors: ['.panel-tab[data-panel-id="effects"]'],
     requiresVisibleBody: true,
   },
   media: {
     surface: 'media',
-    preferredSelectors: ['[data-joy-surface="media"]', '.feature-hub--create', '.asset-library-panel'],
+    preferredSelectors: [
+      '[data-joy-surface="media"]',
+      '.feature-hub--create',
+      '.asset-library-panel',
+    ],
     fallbackSelectors: ['.panel-tab[data-panel-id="media"]'],
     requiresVisibleBody: true,
   },

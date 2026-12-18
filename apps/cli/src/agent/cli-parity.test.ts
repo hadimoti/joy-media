@@ -22,9 +22,10 @@ describe('6B.1-05 CLI capability parity suite against qualified common engine', 
     expect(report.comparisons).toHaveLength(CANONICAL_PARITY_TRACES.length);
 
     for (const cmp of report.comparisons) {
-      expect(cmp.matched, `Domain ${cmp.domain} mismatched: ${JSON.stringify(cmp.mismatches)}`).toBe(
-        true,
-      );
+      expect(
+        cmp.matched,
+        `Domain ${cmp.domain} mismatched: ${JSON.stringify(cmp.mismatches)}`,
+      ).toBe(true);
       expect(cmp.baseline.sideEffectsPerformed).toBe(0);
       expect(cmp.candidate.sideEffectsPerformed).toBe(0);
       expect(cmp.baseline.maxConcurrentWrites).toBeLessThanOrEqual(1);

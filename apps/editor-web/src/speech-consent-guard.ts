@@ -188,11 +188,7 @@ export function createSpeechConsentGuardController(
             projectBinEntriesCreated: 0,
           };
         }
-        if (
-          !/^[a-f0-9]{64}$/u.test(result.sha256) ||
-          result.bytes < 1 ||
-          result.durationUs < 1
-        ) {
+        if (!/^[a-f0-9]{64}$/u.test(result.sha256) || result.bytes < 1 || result.durationUs < 1) {
           return {
             status: 'failed',
             requestGeneration: myGeneration,

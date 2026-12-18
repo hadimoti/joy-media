@@ -87,7 +87,8 @@ export async function executeDesktopCurrentPathParityTrace(
 
   const controller = new AbortController();
   const permissionPolicy =
-    trace.permissionPolicy ?? createJoyAgentPermissionPolicy({ executionMode: trace.executionMode });
+    trace.permissionPolicy ??
+    createJoyAgentPermissionPolicy({ executionMode: trace.executionMode });
 
   // Plan-only capability runs without issuing tool calls, matching JoyAgentEngine plan-only semantics.
   if (trace.capability === 'plan-only') {
@@ -307,8 +308,12 @@ export async function executeDesktopCurrentPathParityTrace(
     ...(trace.recoveryContext === undefined
       ? {}
       : {
-          recoveryPreservedApprovalIds: Object.freeze([...trace.recoveryContext.pendingApprovalIds]),
-          recoveryPreservedReceiptIds: Object.freeze([...trace.recoveryContext.committedReceiptIds]),
+          recoveryPreservedApprovalIds: Object.freeze([
+            ...trace.recoveryContext.pendingApprovalIds,
+          ]),
+          recoveryPreservedReceiptIds: Object.freeze([
+            ...trace.recoveryContext.committedReceiptIds,
+          ]),
         }),
     readSnapshotId: stats.readSnapshotId,
     maxConcurrentReads: stats.maxConcurrentReads,
@@ -366,7 +371,11 @@ export class JoyDesktopEngineSwitchAdapter {
   requestSwitchToCommonEngine(
     report: JoyParityReport,
     manifest: JoyParityManifest,
-  ): { readonly switched: boolean; readonly activeWriter: JoyParityEnginePath; readonly reasons: readonly string[] } {
+  ): {
+    readonly switched: boolean;
+    readonly activeWriter: JoyParityEnginePath;
+    readonly reasons: readonly string[];
+  } {
     const reasons: string[] = [];
     if (report.switchDecision !== 'ready-for-qualified-switch') {
       reasons.push(
@@ -415,14 +424,8 @@ export function createDesktopHostEnginePort<
   TInput = JoyParityTraceInput,
   TOutput = JoyParityNormalizedOutcome,
 >(runners?: {
-  readonly runCurrentHost?: (
-    input: TInput,
-    context: HostPortExecutionContext,
-  ) => Promise<TOutput>;
-  readonly runCommonEngine?: (
-    input: TInput,
-    context: HostPortExecutionContext,
-  ) => Promise<TOutput>;
+  readonly runCurrentHost?: (input: TInput, context: HostPortExecutionContext) => Promise<TOutput>;
+  readonly runCommonEngine?: (input: TInput, context: HostPortExecutionContext) => Promise<TOutput>;
 }): JoyHostEnginePort<TInput, TOutput> {
   return new JoyHostEnginePort<TInput, TOutput>({
     host: 'desktop',

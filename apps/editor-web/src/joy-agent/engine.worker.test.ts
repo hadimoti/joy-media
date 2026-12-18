@@ -1720,16 +1720,17 @@ describe('JOY Agent Engine Worker V2', () => {
 
   it('propagates honest measured usage when provider reports counters (6B.1-03)', async () => {
     const measuredWorker = await mountedWorker(
-      structuredProvider(() =>
-        new Response(
-          JSON.stringify({
-            choices: [
-              { message: { role: 'assistant', content: JSON.stringify({ summary: 'Done.' }) } },
-            ],
-            usage: { prompt_tokens: 120, completion_tokens: 45, total_tokens: 165 },
-          }),
-          { status: 200, headers: { 'content-type': 'application/json' } },
-        ),
+      structuredProvider(
+        () =>
+          new Response(
+            JSON.stringify({
+              choices: [
+                { message: { role: 'assistant', content: JSON.stringify({ summary: 'Done.' }) } },
+              ],
+              usage: { prompt_tokens: 120, completion_tokens: 45, total_tokens: 165 },
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          ),
       ),
     );
     await verifyStructuredConnection(measuredWorker);

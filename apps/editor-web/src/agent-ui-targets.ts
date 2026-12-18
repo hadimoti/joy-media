@@ -507,12 +507,18 @@ export function guardPresenceTargetAdmission(input: {
     } else if (entity.kind === 'track-lane' || entity.kind === 'track-header') {
       const tracks = toSet(input.snapshot.trackIds);
       if (tracks !== undefined && !tracks.has(entity.id)) {
-        return { admitted: false, reason: `Track "${entity.id}" is unseen in the active snapshot.` };
+        return {
+          admitted: false,
+          reason: `Track "${entity.id}" is unseen in the active snapshot.`,
+        };
       }
     } else if (entity.kind === 'asset') {
       const assets = toSet(input.snapshot.assetIds);
       if (assets !== undefined && !assets.has(entity.id)) {
-        return { admitted: false, reason: `Asset "${entity.id}" is unseen in the active snapshot.` };
+        return {
+          admitted: false,
+          reason: `Asset "${entity.id}" is unseen in the active snapshot.`,
+        };
       }
     } else if (entity.kind === 'control') {
       const props = toSet(input.snapshot.propertyKeys);

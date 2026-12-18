@@ -158,7 +158,11 @@ function formatPublicToolRow(tool: PublicToolPartItem): FormattedToolRow {
     return { kind: 'read', verb: 'Analyzed', subject: domain };
   }
   const lower = tool.label.toLowerCase();
-  if (lower.startsWith('reading ') || lower.startsWith('inspecting ') || lower.startsWith('checked ')) {
+  if (
+    lower.startsWith('reading ') ||
+    lower.startsWith('inspecting ') ||
+    lower.startsWith('checked ')
+  ) {
     return { kind: 'read', verb: tool.label };
   }
   if (lower.startsWith('searching ') || lower.startsWith('finding ')) {
@@ -172,29 +176,63 @@ function PublicToolIcon({ kind }: { readonly kind: FormattedToolRow['kind'] }) {
     return (
       <svg className="joy-public-tool-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
         <circle cx="7" cy="7" r="4.5" stroke="currentColor" strokeWidth="1.4" />
-        <path d="M10.5 10.5L13.8 13.8" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+        <path
+          d="M10.5 10.5L13.8 13.8"
+          stroke="currentColor"
+          strokeWidth="1.4"
+          strokeLinecap="round"
+        />
       </svg>
     );
   }
   if (kind === 'read') {
     return (
       <svg className="joy-public-tool-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-        <rect x="3" y="2.25" width="10" height="11.5" rx="1.75" stroke="currentColor" strokeWidth="1.35" />
-        <path d="M5.5 6H10.5M5.5 8.75H10.5M5.5 11.25H8.5" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" />
+        <rect
+          x="3"
+          y="2.25"
+          width="10"
+          height="11.5"
+          rx="1.75"
+          stroke="currentColor"
+          strokeWidth="1.35"
+        />
+        <path
+          d="M5.5 6H10.5M5.5 8.75H10.5M5.5 11.25H8.5"
+          stroke="currentColor"
+          strokeWidth="1.25"
+          strokeLinecap="round"
+        />
       </svg>
     );
   }
   if (kind === 'error') {
     return (
-      <svg className="joy-public-tool-icon is-error" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <svg
+        className="joy-public-tool-icon is-error"
+        viewBox="0 0 16 16"
+        fill="none"
+        aria-hidden="true"
+      >
         <circle cx="8" cy="8" r="5.75" stroke="currentColor" strokeWidth="1.35" />
-        <path d="M8 5.1V8.4M8 10.9H8.01" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+        <path
+          d="M8 5.1V8.4M8 10.9H8.01"
+          stroke="currentColor"
+          strokeWidth="1.4"
+          strokeLinecap="round"
+        />
       </svg>
     );
   }
   return (
     <svg className="joy-public-tool-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-      <path d="M3.5 5L6.75 8L3.5 11" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+      <path
+        d="M3.5 5L6.75 8L3.5 11"
+        stroke="currentColor"
+        strokeWidth="1.4"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
       <path d="M8 11H12.5" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
     </svg>
   );
@@ -203,7 +241,12 @@ function PublicToolIcon({ kind }: { readonly kind: FormattedToolRow['kind'] }) {
 function PublicStepStatusIcon({ status }: { readonly status: PublicTaskStepItem['status'] }) {
   if (status === 'done') {
     return (
-      <svg className="joy-public-step-icon is-done" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <svg
+        className="joy-public-step-icon is-done"
+        viewBox="0 0 16 16"
+        fill="none"
+        aria-hidden="true"
+      >
         <circle cx="8" cy="8" r="6" stroke="currentColor" strokeWidth="1.25" />
         <path
           d="M5.4 8.2L7.1 9.9L10.7 6.3"
@@ -217,7 +260,12 @@ function PublicStepStatusIcon({ status }: { readonly status: PublicTaskStepItem[
   }
   if (status === 'in_progress') {
     return (
-      <svg className="joy-public-step-icon is-active" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+      <svg
+        className="joy-public-step-icon is-active"
+        viewBox="0 0 16 16"
+        fill="currentColor"
+        aria-hidden="true"
+      >
         <circle cx="5.5" cy="5.5" r="1.5" />
         <circle cx="10.5" cy="5.5" r="1.5" opacity="0.72" />
         <circle cx="5.5" cy="10.5" r="1.5" opacity="0.55" />
@@ -227,14 +275,29 @@ function PublicStepStatusIcon({ status }: { readonly status: PublicTaskStepItem[
   }
   if (status === 'failed') {
     return (
-      <svg className="joy-public-step-icon is-failed" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <svg
+        className="joy-public-step-icon is-failed"
+        viewBox="0 0 16 16"
+        fill="none"
+        aria-hidden="true"
+      >
         <circle cx="8" cy="8" r="6" stroke="currentColor" strokeWidth="1.25" />
-        <path d="M5.8 5.8L10.2 10.2M10.2 5.8L5.8 10.2" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" />
+        <path
+          d="M5.8 5.8L10.2 10.2M10.2 5.8L5.8 10.2"
+          stroke="currentColor"
+          strokeWidth="1.35"
+          strokeLinecap="round"
+        />
       </svg>
     );
   }
   return (
-    <svg className="joy-public-step-icon is-pending" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+    <svg
+      className="joy-public-step-icon is-pending"
+      viewBox="0 0 16 16"
+      fill="none"
+      aria-hidden="true"
+    >
       <circle cx="8" cy="8" r="6" stroke="currentColor" strokeWidth="1.25" />
     </svg>
   );
@@ -410,7 +473,10 @@ export function InlinePublicAssistantTurn({
       )}
 
       {completedTools.length > 0 && (
-        <div className="joy-public-accordion joy-public-accordion--actions" data-part-kind="completed-tools">
+        <div
+          className="joy-public-accordion joy-public-accordion--actions"
+          data-part-kind="completed-tools"
+        >
           <div className="joy-public-accordion-row">
             <button
               type="button"
@@ -425,11 +491,7 @@ export function InlinePublicAssistantTurn({
               <PublicChevronIcon open={expandedKeys[toolsKey] === true} />
             </button>
             {turn.canUndo && turn.onUndo && (
-              <button
-                type="button"
-                className="joy-public-inline-undo"
-                onClick={turn.onUndo}
-              >
+              <button type="button" className="joy-public-inline-undo" onClick={turn.onUndo}>
                 Undo
               </button>
             )}
@@ -443,11 +505,7 @@ export function InlinePublicAssistantTurn({
                 const hasDetails = Boolean(safeArgs || safeResult || safeError);
                 const row = formatPublicToolRow(tool);
                 return (
-                  <li
-                    key={tool.id}
-                    className="joy-public-tool-item"
-                    data-tool-status={tool.status}
-                  >
+                  <li key={tool.id} className="joy-public-tool-item" data-tool-status={tool.status}>
                     {hasDetails ? (
                       <details
                         className="joy-public-tool-details"
@@ -499,7 +557,10 @@ export function InlinePublicAssistantTurn({
                         </div>
                       </details>
                     ) : (
-                      <div className="joy-public-tool-summary joy-public-tool-summary--plain" dir="auto">
+                      <div
+                        className="joy-public-tool-summary joy-public-tool-summary--plain"
+                        dir="auto"
+                      >
                         <PublicToolIcon kind={row.kind} />
                         <span className="joy-public-tool-verb">{row.verb}</span>
                         {row.subject && (

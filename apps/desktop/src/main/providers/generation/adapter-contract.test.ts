@@ -85,9 +85,11 @@ describe('PA-A-01: media-generation adapter contract and compatibility boundary'
   });
 
   it('normalizes legacy GenerationOutcome errors cleanly without dropping semantics', () => {
-    expect(
-      adaptLegacyGenerationOutcome({ ok: false, code: 'AUTH', message: 'bad key' }),
-    ).toEqual({ status: 'refused', code: 'AUTH_REQUIRED', message: 'bad key' });
+    expect(adaptLegacyGenerationOutcome({ ok: false, code: 'AUTH', message: 'bad key' })).toEqual({
+      status: 'refused',
+      code: 'AUTH_REQUIRED',
+      message: 'bad key',
+    });
     expect(
       adaptLegacyGenerationOutcome({ ok: false, code: 'NOT_ALLOWED', message: 'plan blocked' }),
     ).toEqual({ status: 'refused', code: 'INELIGIBLE_PLAN', message: 'plan blocked' });

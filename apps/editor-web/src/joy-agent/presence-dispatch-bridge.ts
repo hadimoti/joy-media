@@ -614,7 +614,12 @@ export function instrumentJoyAgentHostRpcMethods(
         };
         try {
           const out = method.execute(args, context);
-          if (out !== null && typeof out === 'object' && 'then' in out && typeof out.then === 'function') {
+          if (
+            out !== null &&
+            typeof out === 'object' &&
+            'then' in out &&
+            typeof out.then === 'function'
+          ) {
             return Promise.resolve(out).then(
               (resolved) => {
                 notifyOk(resolved);

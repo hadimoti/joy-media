@@ -9,11 +9,7 @@ import {
 import type { SpikeCommand, TrackTarget } from './commands.js';
 
 export type AuthoredCurveCoherenceStatus =
-  | 'none'
-  | 'coherent'
-  | 'descriptor-shrunk'
-  | 'stale-identity'
-  | 'unverified';
+  'none' | 'coherent' | 'descriptor-shrunk' | 'stale-identity' | 'unverified';
 
 export interface AuthoredCurveCoherenceAssessment {
   readonly status: AuthoredCurveCoherenceStatus;
@@ -195,7 +191,11 @@ export function planCurveDirectionChange(
   const clamped = clampConstantRangeToMedia(
     clip,
     clip.durationUs,
-    reversed ? (mediaDurationUs !== undefined ? Math.min(curve.placement.source.endUs - 1, mediaDurationUs - 1) : clip.sourceInUs) : Math.min(curve.placement.source.startUs, (mediaDurationUs ?? Number.MAX_SAFE_INTEGER) - 1),
+    reversed
+      ? mediaDurationUs !== undefined
+        ? Math.min(curve.placement.source.endUs - 1, mediaDurationUs - 1)
+        : clip.sourceInUs
+      : Math.min(curve.placement.source.startUs, (mediaDurationUs ?? Number.MAX_SAFE_INTEGER) - 1),
     1,
     reversed,
     mediaDurationUs,
@@ -207,7 +207,8 @@ export function planCurveDirectionChange(
   });
   return {
     action: 'invalidate',
-    reason: coherence.reason ?? 'Direction flip invalidated stale or unrepresentable curve metadata.',
+    reason:
+      coherence.reason ?? 'Direction flip invalidated stale or unrepresentable curve metadata.',
     command: {
       type: 'timeline.retimeClip',
       payload: {
@@ -248,7 +249,9 @@ export function planCurveRateChange(
   const reversed = curve.placement.source.direction === 'reverse';
   const sourceSpan = Math.max(1, curve.placement.source.endUs - curve.placement.source.startUs);
   const desiredDurationUs = Math.max(1, Math.floor(sourceSpan / playbackRate + 1e-6));
-  const initialSourceIn = reversed ? curve.placement.source.endUs - 1 : curve.placement.source.startUs;
+  const initialSourceIn = reversed
+    ? curve.placement.source.endUs - 1
+    : curve.placement.source.startUs;
   const clamped = clampConstantRangeToMedia(
     clip,
     desiredDurationUs,
@@ -370,12 +373,17 @@ export function planCurveAssetReplacement(
   }
 
   // Otherwise explicitly invalidate stale curve metadata and clamp timing so corrective edits remain possible.
-  const mediaDurationUs = nextAsset?.kind === 'image' ? undefined : nextAsset?.descriptor?.durationUs;
+  const mediaDurationUs =
+    nextAsset?.kind === 'image' ? undefined : nextAsset?.descriptor?.durationUs;
   const reversed = curve.placement.source.direction === 'reverse';
   const clamped = clampConstantRangeToMedia(
     clip,
     clip.durationUs,
-    reversed ? (mediaDurationUs !== undefined ? Math.min(curve.placement.source.endUs - 1, mediaDurationUs - 1) : clip.sourceInUs) : Math.min(curve.placement.source.startUs, (mediaDurationUs ?? Number.MAX_SAFE_INTEGER) - 1),
+    reversed
+      ? mediaDurationUs !== undefined
+        ? Math.min(curve.placement.source.endUs - 1, mediaDurationUs - 1)
+        : clip.sourceInUs
+      : Math.min(curve.placement.source.startUs, (mediaDurationUs ?? Number.MAX_SAFE_INTEGER) - 1),
     1,
     reversed,
     mediaDurationUs,

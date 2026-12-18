@@ -66,8 +66,18 @@ function makePassingPacketInput() {
       contextualInterventionPassed: true,
       noSilentSpendVerified: true,
       providers: {
-        runway: { decision: 'HOLD', connectorState: 'DISABLED', outboundCallsObserved: 0, decisionRecordSha256: HASH },
-        kling: { decision: 'HOLD', connectorState: 'DISABLED', outboundCallsObserved: 0, decisionRecordSha256: HASH },
+        runway: {
+          decision: 'HOLD',
+          connectorState: 'DISABLED',
+          outboundCallsObserved: 0,
+          decisionRecordSha256: HASH,
+        },
+        kling: {
+          decision: 'HOLD',
+          connectorState: 'DISABLED',
+          outboundCallsObserved: 0,
+          decisionRecordSha256: HASH,
+        },
       },
     },
     independentAcceptance: {

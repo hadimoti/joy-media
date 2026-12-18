@@ -44,7 +44,11 @@ export interface EditModeKeyEventLike {
 export function reduceTimelineEditModeKey(
   state: TimelineEditModeState,
   event: EditModeKeyEventLike,
-): { readonly state: TimelineEditModeState; readonly handled: boolean; readonly cancelledGesture: boolean } {
+): {
+  readonly state: TimelineEditModeState;
+  readonly handled: boolean;
+  readonly cancelledGesture: boolean;
+} {
   if (event.isComposing === true || event.ctrlKey || event.metaKey || event.altKey) {
     return { state, handled: false, cancelledGesture: false };
   }
@@ -58,7 +62,8 @@ export function reduceTimelineEditModeKey(
     return { state, handled: false, cancelledGesture: false };
   }
   if (lower === 'r') {
-    const nextMode: TimelineEditMode = state.mode === 'rate-stretch' ? 'select-trim' : 'rate-stretch';
+    const nextMode: TimelineEditMode =
+      state.mode === 'rate-stretch' ? 'select-trim' : 'rate-stretch';
     return {
       state: { mode: nextMode, activeGesture: undefined },
       handled: true,
@@ -187,7 +192,11 @@ export function compileRateStretchGesture(
   const sourceSpanUs = request.placement.source.endUs - request.placement.source.startUs;
   const minDurationUs = Math.max(1, Math.ceil(sourceSpanUs / MAX_PLAYBACK_RATE));
   const maxDurationUs = Math.max(minDurationUs, Math.floor(sourceSpanUs / MIN_PLAYBACK_RATE));
-  if (!Number.isSafeInteger(nextDurationUs) || nextDurationUs < minDurationUs || nextDurationUs > maxDurationUs) {
+  if (
+    !Number.isSafeInteger(nextDurationUs) ||
+    nextDurationUs < minDurationUs ||
+    nextDurationUs > maxDurationUs
+  ) {
     return {
       ok: false,
       code: 'OUT_OF_RANGE',

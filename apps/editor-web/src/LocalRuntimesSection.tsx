@@ -77,7 +77,9 @@ export function LocalRuntimesSection({
     try {
       const updated = await authority.startSetup(runtimeId);
       replaceState(updated);
-      setStatusNotice(`${humanRuntimeLabel(runtimeId)}: ${humanRuntimeStatusLabel(updated.status)}`);
+      setStatusNotice(
+        `${humanRuntimeLabel(runtimeId)}: ${humanRuntimeStatusLabel(updated.status)}`,
+      );
     } catch (error: unknown) {
       setStatusNotice(
         error instanceof Error ? error.message : 'Local runtime setup could not start.',
@@ -94,7 +96,9 @@ export function LocalRuntimesSection({
     try {
       const updated = await authority.recoverRuntime(runtimeId);
       replaceState(updated);
-      setStatusNotice(`${humanRuntimeLabel(runtimeId)}: ${humanRuntimeStatusLabel(updated.status)}`);
+      setStatusNotice(
+        `${humanRuntimeLabel(runtimeId)}: ${humanRuntimeStatusLabel(updated.status)}`,
+      );
     } catch (error: unknown) {
       setStatusNotice(error instanceof Error ? error.message : 'Runtime recovery failed.');
     } finally {
@@ -159,16 +163,15 @@ export function LocalRuntimesSection({
           const activeJobId = state.activeJobId ?? trackedActiveJob?.jobId;
           const isFocused = focusedRuntimeId === descriptor.id;
           const isBusy = busyId === descriptor.id;
-          const canCancel = activeJobId !== undefined && (state.canCancel || trackedActiveJob !== undefined);
+          const canCancel =
+            activeJobId !== undefined && (state.canCancel || trackedActiveJob !== undefined);
           const canSetup =
             state.status === 'setup-required' &&
             state.hardwareSupported &&
             state.canInstall &&
             authority?.startSetup !== undefined;
           const canRecover =
-            state.status === 'error' &&
-            state.canRecover &&
-            authority?.recoverRuntime !== undefined;
+            state.status === 'error' && state.canRecover && authority?.recoverRuntime !== undefined;
 
           return (
             <div

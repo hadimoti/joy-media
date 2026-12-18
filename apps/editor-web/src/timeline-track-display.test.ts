@@ -91,10 +91,16 @@ describe('timeline-track-display (5C-02)', () => {
 
     expect(display[1]!.hasActiveDsp).toBe(true);
     expect(display[1]!.activeDspCount).toBe(1);
-    expect(display[1]!.controls.find((c) => c.kind === 'mute')?.nextActionLabel).toBe('Unmute track A1');
-    expect(display[1]!.controls.find((c) => c.kind === 'solo')?.nextActionLabel).toBe('Solo track A1');
+    expect(display[1]!.controls.find((c) => c.kind === 'mute')?.nextActionLabel).toBe(
+      'Unmute track A1',
+    );
+    expect(display[1]!.controls.find((c) => c.kind === 'solo')?.nextActionLabel).toBe(
+      'Solo track A1',
+    );
 
     expect(display[2]!.hasActiveDsp).toBe(false);
-    expect(display[2]!.controls.find((c) => c.kind === 'solo')?.nextActionLabel).toBe('Unsolo track A2');
+    expect(display[2]!.controls.find((c) => c.kind === 'solo')?.nextActionLabel).toBe(
+      'Unsolo track A2',
+    );
   });
 });

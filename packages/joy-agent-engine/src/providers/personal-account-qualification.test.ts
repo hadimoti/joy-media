@@ -153,10 +153,16 @@ describe('PA-A-01..04 Personal Account Adapter, Binding, Serialized Authority & 
 
 describe('PA-Q-01..06 Durable Queue, Recovery, Cancel/Track Separation, Root Verification & Per-Output Provenance', () => {
   it('deduplicates concurrent submissions, preserves legacy routes, and fences uncertain-send across restarts (PA-Q-01..03)', () => {
-    expect(resolveLegacyGenerationJobRoute('minimax:job-9').normalizedRoute).toBe('jobs/generation/job-9');
+    expect(resolveLegacyGenerationJobRoute('minimax:job-9').normalizedRoute).toBe(
+      'jobs/generation/job-9',
+    );
 
     const coordinator = createPersonalAccountJobCoordinator();
-    const digest = computeCanonicalApprovalDigest({ model: 'synth-v1', count: 1, root: 'root-sec' });
+    const digest = computeCanonicalApprovalDigest({
+      model: 'synth-v1',
+      count: 1,
+      root: 'root-sec',
+    });
     const first = coordinator.submitApprovedJob({
       jobId: 'job-100',
       providerId: 'synthetic-media',
@@ -182,7 +188,10 @@ describe('PA-Q-01..06 Durable Queue, Recovery, Cancel/Track Separation, Root Ver
     expect(dup.job.jobId).toBe('job-100');
 
     const uncertain = coordinator.markUncertainSend('job-100', 'Network timeout after send');
-    const recovery = planPersonalJobRestartRecovery(uncertain, { accountAvailable: true, nowMs: 10_000 });
+    const recovery = planPersonalJobRestartRecovery(uncertain, {
+      accountAvailable: true,
+      nowMs: 10_000,
+    });
     expect(recovery.action).toBe('reconcile-before-retry');
 
     const disconnectedRecovery = planPersonalJobRestartRecovery(uncertain, {
@@ -194,7 +203,11 @@ describe('PA-Q-01..06 Durable Queue, Recovery, Cancel/Track Separation, Root Ver
 
   it('keeps remote cancel, stop-tracking, download retry, JoyCode pause, approved root checks, and per-output provenance distinct (PA-Q-04..06)', () => {
     const coordinator = createPersonalAccountJobCoordinator();
-    const digest = computeCanonicalApprovalDigest({ model: 'synth-v1', count: 2, root: 'root-sec' });
+    const digest = computeCanonicalApprovalDigest({
+      model: 'synth-v1',
+      count: 2,
+      root: 'root-sec',
+    });
     coordinator.submitApprovedJob({
       jobId: 'job-200',
       providerId: 'synthetic-media',
@@ -213,7 +226,9 @@ describe('PA-Q-01..06 Durable Queue, Recovery, Cancel/Track Separation, Root Ver
     expect(paused.remoteCancellationState).toBe('none');
 
     // Separate cancel vs stop-tracking vs authorized download retry.
-    expect(coordinator.requestRemoteCancel('job-200').remoteCancellationState).toBe('remote-cancel-requested');
+    expect(coordinator.requestRemoteCancel('job-200').remoteCancellationState).toBe(
+      'remote-cancel-requested',
+    );
     expect(coordinator.stopTracking('job-200').trackingState).toBe('stop-tracking');
     const retryDl = coordinator.retryDownload('job-200', 'auth-ref://cdn/out-1');
     expect(retryDl.regenerated).toBe(false);

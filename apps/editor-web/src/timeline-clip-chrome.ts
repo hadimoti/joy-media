@@ -1,10 +1,7 @@
 import type { TimelineElementPresentationKind } from './timeline-element-kind.js';
 
 export type TimelineClipChromeKind =
-  | TimelineElementPresentationKind
-  | 'html'
-  | 'transition'
-  | 'composition';
+  TimelineElementPresentationKind | 'html' | 'transition' | 'composition';
 
 export type TimelineClipPreviewMode =
   | 'filmstrip'
@@ -248,7 +245,10 @@ export function stickyClipNameOffsetPx(
  * Strips raw file extensions, internal IDs, and path prefixes so timeline headers
  * stay concise and free of raw metadata clutter.
  */
-export function cleanTimelineClipDisplayName(rawName: string | undefined, fallback = 'Clip'): string {
+export function cleanTimelineClipDisplayName(
+  rawName: string | undefined,
+  fallback = 'Clip',
+): string {
   if (rawName === undefined) return fallback;
   const trimmed = rawName.trim();
   if (trimmed.length === 0) return fallback;

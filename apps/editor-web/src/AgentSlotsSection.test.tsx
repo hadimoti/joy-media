@@ -569,7 +569,9 @@ describe('AgentSlotsSection', () => {
     expect(invoke).toHaveBeenCalledWith('desktop.provider.models', { id: 'chatgpt-profile-1' });
     expect(onProfilesChanged).toHaveBeenCalled();
     expect(Array.from(picker?.options ?? []).map((o) => o.value)).toContain('gpt-6-luna');
-    const refreshBtn = panel.querySelector<HTMLButtonElement>('button[aria-label="Refresh models"]');
+    const refreshBtn = panel.querySelector<HTMLButtonElement>(
+      'button[aria-label="Refresh models"]',
+    );
     expect(refreshBtn).not.toBeNull();
     await act(async () => {
       refreshBtn?.click();

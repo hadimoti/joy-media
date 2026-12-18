@@ -97,7 +97,9 @@ export class ProjectScopedSessionHistoryStore {
               rec.status === 'failed'
                 ? rec.status
                 : 'draft',
-            messages: Array.isArray(rec.messages) ? Object.freeze([...rec.messages]) : Object.freeze([]),
+            messages: Array.isArray(rec.messages)
+              ? Object.freeze([...rec.messages])
+              : Object.freeze([]),
             archived: rec.archived === true,
             ...(typeof rec.archivedAt === 'string' ? { archivedAt: rec.archivedAt } : {}),
           }),
@@ -109,7 +111,9 @@ export class ProjectScopedSessionHistoryStore {
     }
   }
 
-  private saveAll(records: readonly PersistedJoySessionRecord[]): readonly PersistedJoySessionRecord[] {
+  private saveAll(
+    records: readonly PersistedJoySessionRecord[],
+  ): readonly PersistedJoySessionRecord[] {
     const bounded = records.slice(0, MAX_SESSIONS_PER_PROJECT);
     this.storage.setItem(this.storageKey(), JSON.stringify(bounded));
     return Object.freeze(bounded);
@@ -206,7 +210,9 @@ export class ProjectScopedSessionHistoryStore {
         switched: false,
         selectedSessionId: context.currentSessionId,
         guardedReason: 'not-found' as const,
-        ...(context.currentDraft === undefined ? {} : { preservedPriorDraft: context.currentDraft }),
+        ...(context.currentDraft === undefined
+          ? {}
+          : { preservedPriorDraft: context.currentDraft }),
       });
     }
     if (context.hasActiveRun && targetSessionId !== context.currentSessionId) {
@@ -214,7 +220,9 @@ export class ProjectScopedSessionHistoryStore {
         switched: false,
         selectedSessionId: context.currentSessionId,
         guardedReason: 'active-run-in-progress' as const,
-        ...(context.currentDraft === undefined ? {} : { preservedPriorDraft: context.currentDraft }),
+        ...(context.currentDraft === undefined
+          ? {}
+          : { preservedPriorDraft: context.currentDraft }),
       });
     }
     return Object.freeze({

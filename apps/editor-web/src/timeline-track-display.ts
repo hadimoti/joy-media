@@ -129,7 +129,13 @@ export function buildStableTimelineTrackDisplay(
     }
 
     const code = timelineTrackCode(track.kind, numberInFamily);
-    const redundant = isRedundantDefaultName(track.name, code, track.kind, numberInFamily, track.id);
+    const redundant = isRedundantDefaultName(
+      track.name,
+      code,
+      track.kind,
+      numberInFamily,
+      track.id,
+    );
     const customName = redundant ? undefined : track.name!.trim();
     const displayLabel = customName === undefined ? code : `${code} · ${customName}`;
 

@@ -86,12 +86,10 @@ describe('WP-2.1 additive MCP scene tools (joy_scene_write_html & joy_scene_insp
       'joy_scene_inspect_frame',
     ]);
 
-    const writeHtmlScene = vi.fn<
-      (input: JoyMcpSceneWriteHtmlInput) => Promise<JoyMcpSceneWriteHtmlResult>
-    >();
-    const inspectSceneFrame = vi.fn<
-      (input: JoyMcpSceneInspectFrameInput) => Promise<JoyMcpSceneInspectFrameResult>
-    >();
+    const writeHtmlScene =
+      vi.fn<(input: JoyMcpSceneWriteHtmlInput) => Promise<JoyMcpSceneWriteHtmlResult>>();
+    const inspectSceneFrame =
+      vi.fn<(input: JoyMcpSceneInspectFrameInput) => Promise<JoyMcpSceneInspectFrameResult>>();
 
     const server = createJoyMcpServer(makeStubAdapter(), {
       sceneTools: { writeHtmlScene, inspectSceneFrame },

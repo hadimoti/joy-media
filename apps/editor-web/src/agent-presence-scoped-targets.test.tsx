@@ -10,10 +10,7 @@ import {
   guardPresenceTargetAdmission,
   resolveValidatedOperationDispatch,
 } from './agent-ui-targets.js';
-import {
-  resolveScopedPresenceAnchor,
-  type ActivePresenceScope,
-} from './agent-presence-flight.js';
+import { resolveScopedPresenceAnchor, type ActivePresenceScope } from './agent-presence-flight.js';
 import { createAgentPresenceStore } from './agent-presence.js';
 import { createJoyAgentPresenceBridge } from './joy-agent/presence-dispatch-bridge.js';
 

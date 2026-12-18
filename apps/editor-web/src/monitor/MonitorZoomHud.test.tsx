@@ -80,7 +80,7 @@ describe('MonitorZoomHud (3B-07)', () => {
   it('uses non-obstructing pointer-events, reduced-motion safe CSS, and guarded :focus-visible', () => {
     const css = readFileSync(cssPath, 'utf8');
     expect(css).toContain('pointer-events: none;');
-    expect(css).toContain('.monitor-zoom-hud[data-hud-faded=\'true\']');
+    expect(css).toContain(".monitor-zoom-hud[data-hud-faded='true']");
     expect(css).toContain('@media (prefers-reduced-motion: reduce)');
     expect(css).toContain('.monitor-zoom-hud:focus-visible:not([data-joy-pointer-focus])');
   });

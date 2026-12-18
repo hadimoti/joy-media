@@ -172,9 +172,9 @@ describe('CI-2-01..04: Immutable click snapshot, persisted evidence, idempotent 
     }
 
     // Stale generation or different project cannot read proj-A's draft!
-    expect(
-      loadPausedInterventionEvidence(storage, { ...scopeA, projectGeneration: 3 }).found,
-    ).toBe(false);
+    expect(loadPausedInterventionEvidence(storage, { ...scopeA, projectGeneration: 3 }).found).toBe(
+      false,
+    );
     expect(loadPausedInterventionEvidence(storage, { ...scopeA, projectId: 'proj-B' }).found).toBe(
       false,
     );

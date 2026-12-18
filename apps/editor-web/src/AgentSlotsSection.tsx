@@ -359,13 +359,16 @@ function AgentSlotCard({
     }
   };
 
+  const refreshModelsRef = useRef(refreshModels);
+  refreshModelsRef.current = refreshModels;
+
   // When a slot already names a profile (for example right after first OAuth sign-in) whose cached model list
   // is empty, fetch its live models automatically so the Model dropdown is populated immediately.
   useEffect(() => {
     if (profileId === '' || offered.length > 0 || listingBusy) return;
     if (autoFetchedProfileRef.current === profileId) return;
     autoFetchedProfileRef.current = profileId;
-    void refreshModels(profileId);
+    void refreshModelsRef.current(profileId);
   }, [profileId, offered.length, listingBusy]);
 
   const save = async (): Promise<void> => {
@@ -477,7 +480,9 @@ function AgentSlotCard({
                 <select
                   aria-label={SETTINGS_AGENT_SLOTS.modelAriaLabel.replace('{label}', () => label)}
                   value={model}
-                  disabled={profileId === '' || (listingBusy && offered.length === 0 && model === '')}
+                  disabled={
+                    profileId === '' || (listingBusy && offered.length === 0 && model === '')
+                  }
                   onChange={(event) => setModel(event.target.value)}
                 >
                   <option value="">
@@ -532,7 +537,10 @@ function AgentSlotCard({
             <label className="agent-slot-field agent-slot-field-full">
               <span>{SETTINGS_AGENT_SLOTS.instructionsLabel}</span>
               <textarea
-                aria-label={SETTINGS_AGENT_SLOTS.instructionsAriaLabel.replace('{label}', () => label)}
+                aria-label={SETTINGS_AGENT_SLOTS.instructionsAriaLabel.replace(
+                  '{label}',
+                  () => label,
+                )}
                 value={instructions}
                 maxLength={4000}
                 rows={3}

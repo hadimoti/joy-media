@@ -78,7 +78,9 @@ describe('TimelineMasterMeter zero-reflow & zero-AX-churn rAF performance contra
 
     const getContextSpy = vi
       .spyOn(HTMLCanvasElement.prototype, 'getContext')
-      .mockImplementation((() => fakeCtx) as unknown as typeof HTMLCanvasElement.prototype.getContext);
+      .mockImplementation(
+        (() => fakeCtx) as unknown as typeof HTMLCanvasElement.prototype.getContext,
+      );
 
     let currentSnapshot = makeSnapshot(-18, false);
     const readSnapshotSpy = vi.fn(() => currentSnapshot);
@@ -118,7 +120,9 @@ describe('TimelineMasterMeter zero-reflow & zero-AX-churn rAF performance contra
     // Readout span is aria-hidden so 12 Hz numeric updates never trigger Windows UIA AX-tree churn
     // while parent Reset button keeps its stable accessible label.
     expect(readout.getAttribute('aria-hidden')).toBe('true');
-    expect(resetBtn.getAttribute('aria-label')).toContain('Reset master sample peak overload latch');
+    expect(resetBtn.getAttribute('aria-label')).toContain(
+      'Reset master sample peak overload latch',
+    );
     const originalTextNode = readout.firstChild;
     expect(originalTextNode?.nodeType).toBe(3);
 

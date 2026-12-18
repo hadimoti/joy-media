@@ -33,7 +33,10 @@ describe('1A-01: Route Create tools and relocate legacy intents', () => {
     expect(normalizeCreateToolSelection('tts')).toBe('voices');
 
     for (const tool of ['media', 'templates', 'text', 'voices'] as const) {
-      const outcome = resolveCreateToolRoute({ entry: tool, focus: 'first-control' }, makeContext());
+      const outcome = resolveCreateToolRoute(
+        { entry: tool, focus: 'first-control' },
+        makeContext(),
+      );
       expect(outcome.status, tool).toBe('ready');
       expect(outcome.canonicalCreateTool).toBe(tool);
       expect(outcome.recreatedObsoleteStandaloneTab).toBe(false);

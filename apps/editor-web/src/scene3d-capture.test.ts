@@ -1,10 +1,7 @@
 // @vitest-environment jsdom
 import * as THREE from 'three';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import {
-  captureAuthored3DFrame,
-  resolveAuthored3DCaptureSize,
-} from './scene3d-capture.js';
+import { captureAuthored3DFrame, resolveAuthored3DCaptureSize } from './scene3d-capture.js';
 
 interface RecordedRender {
   readonly target: THREE.WebGLRenderTarget | null;
@@ -17,15 +14,17 @@ interface RecordedRender {
   readonly scissorTest: boolean;
 }
 
-function createFakeRenderer(options: {
-  readonly contextLost?: () => boolean;
-  readonly maxTextureSize?: number;
-  readonly throwOnRender?: boolean;
-  readonly fillRgba?: readonly [number, number, number, number];
-  readonly initialPixelRatio?: number;
-  readonly initialViewport?: readonly [number, number, number, number];
-  readonly initialScissorTest?: boolean;
-} = {}) {
+function createFakeRenderer(
+  options: {
+    readonly contextLost?: () => boolean;
+    readonly maxTextureSize?: number;
+    readonly throwOnRender?: boolean;
+    readonly fillRgba?: readonly [number, number, number, number];
+    readonly initialPixelRatio?: number;
+    readonly initialViewport?: readonly [number, number, number, number];
+    readonly initialScissorTest?: boolean;
+  } = {},
+) {
   let currentTarget: THREE.WebGLRenderTarget | null = null;
   let clearAlpha = 1;
   let pixelRatio = options.initialPixelRatio ?? 2;
@@ -63,22 +62,12 @@ function createFakeRenderer(options: {
       clearAlpha = alpha;
     },
     getViewport: (out: THREE.Vector4) => out.copy(viewport),
-    setViewport: (
-      x: number | THREE.Vector4,
-      y?: number,
-      width?: number,
-      height?: number,
-    ) => {
+    setViewport: (x: number | THREE.Vector4, y?: number, width?: number, height?: number) => {
       if (x instanceof THREE.Vector4) viewport.copy(x);
       else viewport.set(x, y ?? 0, width ?? 0, height ?? 0);
     },
     getScissor: (out: THREE.Vector4) => out.copy(scissor),
-    setScissor: (
-      x: number | THREE.Vector4,
-      y?: number,
-      width?: number,
-      height?: number,
-    ) => {
+    setScissor: (x: number | THREE.Vector4, y?: number, width?: number, height?: number) => {
       if (x instanceof THREE.Vector4) scissor.copy(x);
       else scissor.set(x, y ?? 0, width ?? 0, height ?? 0);
     },

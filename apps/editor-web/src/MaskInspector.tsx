@@ -618,49 +618,48 @@ export function MaskInspector({
             BiRefNet · fine edges
           </option>
         </select>
-        {compactRuntimeStatus ? (
-          (runtimeState !== 'ready' || modelInventoryStatus.hasIssues) && (
-            <div
-              className="mask-compact-runtime"
-              role="status"
-              data-testid="mask-compact-runtime"
-            >
-              <span>{runtime.label}</span>
-              {onOpenRuntimeSettings !== undefined && (
-                <button
-                  type="button"
-                  className="button-secondary button-sm"
-                  onClick={() => onOpenRuntimeSettings(`Mask ${target.kind}`)}
-                >
-                  Runtime setup
-                </button>
-              )}
-            </div>
-          )
-        ) : (
-          (modelInventoryStatus.hasWorkerInventory ||
-            modelInventoryStatus.models.some((m) => m.revoked)) && (
-            <div className="mask-model-inventory" role="region" aria-label="Local model status">
-              {modelInventoryStatus.models.map((model) => (
-                <div
-                  key={model.modelId}
-                  className={`mask-model-row mask-model-row--${model.state}`}
-                  title={`${model.recoveryAction} Source: ${model.sourceUrl}`}
-                >
-                  <span className="mask-model-name">{model.displayName}</span>
-                  <span className="mask-model-license">{model.license}</span>
-                  <span className="mask-model-badge">{visionModelStateBadge(model.state)}</span>
-                </div>
-              ))}
-              {modelInventoryStatus.hasIssues && (
-                <p className="mask-model-recovery" role="status">
-                  {modelInventoryStatus.features.find((f) => f.state !== 'ready')?.recoveryAction ??
-                    'Local model verification required; automatic downloads disabled.'}
-                </p>
-              )}
-            </div>
-          )
-        )}
+        {compactRuntimeStatus
+          ? (runtimeState !== 'ready' || modelInventoryStatus.hasIssues) && (
+              <div
+                className="mask-compact-runtime"
+                role="status"
+                data-testid="mask-compact-runtime"
+              >
+                <span>{runtime.label}</span>
+                {onOpenRuntimeSettings !== undefined && (
+                  <button
+                    type="button"
+                    className="button-secondary button-sm"
+                    onClick={() => onOpenRuntimeSettings(`Mask ${target.kind}`)}
+                  >
+                    Runtime setup
+                  </button>
+                )}
+              </div>
+            )
+          : (modelInventoryStatus.hasWorkerInventory ||
+              modelInventoryStatus.models.some((m) => m.revoked)) && (
+              <div className="mask-model-inventory" role="region" aria-label="Local model status">
+                {modelInventoryStatus.models.map((model) => (
+                  <div
+                    key={model.modelId}
+                    className={`mask-model-row mask-model-row--${model.state}`}
+                    title={`${model.recoveryAction} Source: ${model.sourceUrl}`}
+                  >
+                    <span className="mask-model-name">{model.displayName}</span>
+                    <span className="mask-model-license">{model.license}</span>
+                    <span className="mask-model-badge">{visionModelStateBadge(model.state)}</span>
+                  </div>
+                ))}
+                {modelInventoryStatus.hasIssues && (
+                  <p className="mask-model-recovery" role="status">
+                    {modelInventoryStatus.features.find((f) => f.state !== 'ready')
+                      ?.recoveryAction ??
+                      'Local model verification required; automatic downloads disabled.'}
+                  </p>
+                )}
+              </div>
+            )}
       </section>
 
       <section className="inspector-section">

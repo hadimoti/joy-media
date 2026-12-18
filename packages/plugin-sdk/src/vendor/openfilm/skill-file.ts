@@ -90,7 +90,9 @@ export function parseSkillFile(text: string): ParsedSkillFile {
         .map((l) => /^\s*/.exec(l)?.[0].length ?? 0);
       const indent = nonEmptyIndents.length > 0 ? Math.min(...nonEmptyIndents) : 0;
       const kept = block.map((l) => l.slice(Number.isFinite(indent) ? indent : 0));
-      value = (value.startsWith('>') ? kept.join(' ').replace(/\s+/g, ' ') : kept.join('\n')).trim();
+      value = (
+        value.startsWith('>') ? kept.join(' ').replace(/\s+/g, ' ') : kept.join('\n')
+      ).trim();
     } else if (/^"(?:[^"\\]|\\.)*"$/.test(value)) {
       try {
         const parsed: unknown = JSON.parse(value);
@@ -172,7 +174,12 @@ export function skillFileProblems(text: string): SkillFileProblems {
   }
 
   const description = (parseSkillFile(text).fields.description ?? '').replace(/\s+/g, ' ').trim();
-  const at = 1 + Math.max(0, headLines.findIndex((l) => l.startsWith('description:')));
+  const at =
+    1 +
+    Math.max(
+      0,
+      headLines.findIndex((l) => l.startsWith('description:')),
+    );
   if (description.length > DESCRIPTION_MAX) {
     warnings.push(
       `its description is ${description.length} characters: the Agent Skills standard, Claude's and Codex's take at most ${DESCRIPTION_MAX}`,

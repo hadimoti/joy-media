@@ -132,7 +132,8 @@ export type MotionPresetTransactionResult =
     }
   | {
       readonly ok: false;
-      readonly reason: 'no-selection' | 'locked' | 'stale-target' | 'unknown-preset' | 'compile-failed';
+      readonly reason:
+        'no-selection' | 'locked' | 'stale-target' | 'unknown-preset' | 'compile-failed';
       readonly message: string;
     };
 
@@ -218,10 +219,7 @@ export function buildMotionPresetTransaction(
   }
 
   const phase = classifyMotionPresetPhase(presetId);
-  const rawDurationUs = Math.max(
-    100_000,
-    Math.round(chosenDurationUs ?? naturalDurationUs),
-  );
+  const rawDurationUs = Math.max(100_000, Math.round(chosenDurationUs ?? naturalDurationUs));
   const maxAvailableSpan =
     clipDurationUs !== undefined && clipDurationUs > 0
       ? clipDurationUs
@@ -320,7 +318,11 @@ export function buildClearMotionTransaction(options: {
   readonly lockReason?: string;
 }):
   | { readonly ok: true; readonly transaction: VisualObjectTransaction }
-  | { readonly ok: false; readonly reason: 'no-selection' | 'locked' | 'no-motion'; readonly message: string } {
+  | {
+      readonly ok: false;
+      readonly reason: 'no-selection' | 'locked' | 'no-motion';
+      readonly message: string;
+    } {
   const { project, object, targetLocked = false, lockReason } = options;
   if (object === undefined || object.id === '') {
     return {

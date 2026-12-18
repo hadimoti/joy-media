@@ -3,7 +3,11 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AssetCardAudition, handleAuditionKey } from './AssetCardAudition.js';
-import { LibraryAudioAudition, libraryAudioAudition, type AuditionSource } from './library-audio-audition.js';
+import {
+  LibraryAudioAudition,
+  libraryAudioAudition,
+  type AuditionSource,
+} from './library-audio-audition.js';
 import { SpeechGenerationPanel } from './SpeechGenerationPanel.js';
 
 vi.mock('./LibraryWaveform.js', () => ({

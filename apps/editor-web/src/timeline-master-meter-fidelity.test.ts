@@ -125,7 +125,9 @@ describe('Timeline master meter signal-matrix fidelity qualification (5D-08)', (
     expect(scrubSnap.latchedOverloadLeft).toBe(false);
     stepStereoMeterBallisticsInPlace(ballistics, scrubSnap, 16);
     expect(ballistics.atRest).toBe(true);
-    expect(formatSamplePeakReadout(Math.max(ballistics.barDbLeft, ballistics.barDbRight))).toBe('−∞');
+    expect(formatSamplePeakReadout(Math.max(ballistics.barDbLeft, ballistics.barDbRight))).toBe(
+      '−∞',
+    );
 
     // 7. Unavailable AudioContext reports unavailable truthfully (`—`).
     f.setState('suspended');

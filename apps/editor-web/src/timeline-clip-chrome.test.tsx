@@ -180,7 +180,8 @@ describe('5B-07: Per-kind clip heights, headers and sticky visible names', () =>
     const wideLabel = wideEl.querySelector<HTMLElement>('.timeline-clip-label')!;
     expect(wideLabel.hidden).toBe(false);
     expect(wideLabel.textContent?.trim()).toBe('IntroCut');
-    const wideChromeText = wideEl.querySelector<HTMLElement>('.timeline-clip-chrome')?.textContent ?? '';
+    const wideChromeText =
+      wideEl.querySelector<HTMLElement>('.timeline-clip-chrome')?.textContent ?? '';
     // Name appears ONCE (never duplicated as "IntroCut IntroCut").
     expect(wideChromeText.split('IntroCut').length - 1).toBe(1);
 

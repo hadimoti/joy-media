@@ -95,9 +95,10 @@ export function computeCanonicalApprovalDigest(payload: Record<string, unknown>)
  * PA-Q-01: Legacy route compatibility mapping (MiniMax / legacy generation routes resolve to
  * the unified Jobs/transcript durable job identity without losing history).
  */
-export function resolveLegacyGenerationJobRoute(
-  legacyRouteId: string,
-): { readonly normalizedRoute: string; readonly preservedLegacyAlias: string } {
+export function resolveLegacyGenerationJobRoute(legacyRouteId: string): {
+  readonly normalizedRoute: string;
+  readonly preservedLegacyAlias: string;
+} {
   const trimmed = legacyRouteId.trim();
   if (trimmed.startsWith('minimax:') || trimmed.startsWith('legacy-gen:')) {
     return {
@@ -132,9 +133,15 @@ export function planPersonalJobRestartRecovery(
   readonly message: string;
 } {
   if (job.phase === 'completed' || job.phase === 'failed' || job.phase === 'cancelled') {
-    return { action: 'terminal-noop', message: `Job ${job.jobId} is already in terminal phase ${job.phase}.` };
+    return {
+      action: 'terminal-noop',
+      message: `Job ${job.jobId} is already in terminal phase ${job.phase}.`,
+    };
   }
-  if (!options.accountAvailable && (job.phase === 'polling' || job.phase === 'downloading' || job.phase === 'uncertain-send')) {
+  if (
+    !options.accountAvailable &&
+    (job.phase === 'polling' || job.phase === 'downloading' || job.phase === 'uncertain-send')
+  ) {
     return {
       action: 'require-account-reconnect',
       message: `Reconnect original account (${job.accountRef}) to reconcile ${job.phase} job without transferring debit.`,
@@ -144,7 +151,8 @@ export function planPersonalJobRestartRecovery(
     return {
       action: 'reconcile-before-retry',
       nextRetryAtMs: options.nowMs + 5_000,
-      message: 'Submission outcome uncertain; reconcile provider idempotency receipt before any retry.',
+      message:
+        'Submission outcome uncertain; reconcile provider idempotency receipt before any retry.',
     };
   }
   if (job.phase === 'polling') {
@@ -191,8 +199,16 @@ export function verifyAndPublishApprovedOutput(input: {
   readonly opaqueLibraryAssetId?: string;
 }):
   | { readonly publicationState: 'published'; readonly libraryAssetId: string }
-  | { readonly publicationState: 'paused-root-issue'; readonly code: string; readonly fallbackToPrimaryUsed: false }
-  | { readonly publicationState: 'pending'; readonly code: string; readonly actionableError: string } {
+  | {
+      readonly publicationState: 'paused-root-issue';
+      readonly code: string;
+      readonly fallbackToPrimaryUsed: false;
+    }
+  | {
+      readonly publicationState: 'pending';
+      readonly code: string;
+      readonly actionableError: string;
+    } {
   if (!input.allowedHosts.includes(input.sourceHost)) {
     return {
       publicationState: 'pending',
@@ -351,7 +367,10 @@ export function createPersonalAccountJobCoordinator() {
     },
 
     /** PA-Q-04: Retry download reuses authorizedResultRef and NEVER regenerates media. */
-    retryDownload(jobId: string, authorizedResultRef: string): {
+    retryDownload(
+      jobId: string,
+      authorizedResultRef: string,
+    ): {
       readonly job: PersonalGenerationJobRecord;
       readonly regenerated: false;
     } {
@@ -384,7 +403,10 @@ export function createPersonalAccountJobCoordinator() {
       readonly seed?: number;
       readonly importedAtIso: string;
     }):
-      | { readonly status: 'recorded' | 'reconciled-existing'; readonly record: OutputProvenanceRecord }
+      | {
+          readonly status: 'recorded' | 'reconciled-existing';
+          readonly record: OutputProvenanceRecord;
+        }
       | { readonly status: 'conflict-reconciliation-required'; readonly existingDigest: string } {
       const slotKey = `${input.attemptId}:${input.outputOrdinal}:${input.approvedRootId}`;
       const fullKey = `${slotKey}:${input.contentDigest}`;

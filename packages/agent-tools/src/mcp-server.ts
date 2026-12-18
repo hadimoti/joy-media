@@ -1557,10 +1557,8 @@ const SCENE_INSPECT_FRAME_TOOL_DEFINITION: JoyMcpToolDefinition = {
   },
 };
 
-export const JOY_MCP_SCENE_TOOL_DEFINITIONS: readonly [
-  JoyMcpToolDefinition,
-  JoyMcpToolDefinition,
-] = [SCENE_WRITE_HTML_TOOL_DEFINITION, SCENE_INSPECT_FRAME_TOOL_DEFINITION];
+export const JOY_MCP_SCENE_TOOL_DEFINITIONS: readonly [JoyMcpToolDefinition, JoyMcpToolDefinition] =
+  [SCENE_WRITE_HTML_TOOL_DEFINITION, SCENE_INSPECT_FRAME_TOOL_DEFINITION];
 
 export const JOY_MCP_SCENE_TOOL_NAMES = [
   'joy_scene_write_html',

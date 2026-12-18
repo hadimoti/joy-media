@@ -826,10 +826,14 @@ test('rendered delegated wrapper instances resolve via owner semantic-action wit
   bindReceipts(input);
   let report = reconcileMatrix(input);
   assert.equal(report.complete, false);
-  assert(report.sourceReconciliation.runtimeUnresolved.some(({ marker }) => marker === delegatedRow.id));
+  assert(
+    report.sourceReconciliation.runtimeUnresolved.some(({ marker }) => marker === delegatedRow.id),
+  );
 
   // Binding the exact rendered instance and delegated proof with owner's trusted semantic-action resolves it.
-  delegatedDisposition.instances = [{ state: 'unit-tray', index: delegatedIndex, caseIds: ['click'] }];
+  delegatedDisposition.instances = [
+    { state: 'unit-tray', index: delegatedIndex, caseIds: ['click'] },
+  ];
   const clickProof = result(input, 'click').sourceProofs.find((p) => p.source === delegatedRow.id);
   clickProof.state = 'unit-tray';
   clickProof.index = delegatedIndex;
@@ -844,7 +848,9 @@ test('rendered delegated wrapper instances resolve via owner semantic-action wit
   bindReceipts(input);
   report = reconcileMatrix(input);
   assert.equal(report.complete, false);
-  assert(report.sourceReconciliation.runtimeUnresolved.some(({ marker }) => marker === delegatedRow.id));
+  assert(
+    report.sourceReconciliation.runtimeUnresolved.some(({ marker }) => marker === delegatedRow.id),
+  );
 });
 
 test('unresolvedByKind reports unresolved jsx, catalog, and call references separately without omission', () => {

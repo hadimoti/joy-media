@@ -68,7 +68,12 @@ describe('timeline media identity changes', () => {
     await getCachedWaveformPeaks(closed, original.id, async () => oldPeaks);
     await getCachedWaveformPeaks(sibling, original.id, async () => siblingPeaks);
     await getCachedFilmstripFrames(closed, original.id, [0], async () => new Map([[0, 'old']]));
-    await getCachedFilmstripFrames(sibling, original.id, [0], async () => new Map([[0, 'sibling']]));
+    await getCachedFilmstripFrames(
+      sibling,
+      original.id,
+      [0],
+      async () => new Map([[0, 'sibling']]),
+    );
     const delayed = deferred<ReadonlyMap<number, string>>();
     const decode = vi.fn((_times: readonly number[], signal: AbortSignal) => {
       expect(signal.aborted).toBe(false);
@@ -88,18 +93,36 @@ describe('timeline media identity changes', () => {
     const reopened = mountTimelineMediaCache(closed);
     expect(closed.lifetime.aborted).toBe(false);
     expect(await loadTimelineAssetBlob(closed, original.id, async () => undefined)).toBeUndefined();
-    expect(await getCachedWaveformPeaks(closed, original.id, async () => undefined)).toBeUndefined();
-    const fresh = new Map([[0, 'fresh'], [1, 'fresh']]);
-    expect(await getCachedFilmstripFrames(closed, original.id, [0, 1], async () => fresh)).toEqual(fresh);
-    delayed.resolve(new Map([[1, 'late'], [2, 'late']]));
+    expect(
+      await getCachedWaveformPeaks(closed, original.id, async () => undefined),
+    ).toBeUndefined();
+    const fresh = new Map([
+      [0, 'fresh'],
+      [1, 'fresh'],
+    ]);
+    expect(await getCachedFilmstripFrames(closed, original.id, [0, 1], async () => fresh)).toEqual(
+      fresh,
+    );
+    delayed.resolve(
+      new Map([
+        [1, 'late'],
+        [2, 'late'],
+      ]),
+    );
     expect(await first).toEqual(new Map());
     expect(await second).toEqual(new Map());
-    expect(await getCachedFilmstripFrames(closed, original.id, [0, 1, 2], async () => new Map())).toEqual(fresh);
-    expect(await loadTimelineAssetBlob(sibling, original.id, async () => undefined)).toBe(visibleSibling);
-    expect(await getCachedWaveformPeaks(sibling, original.id, async () => undefined)).toBe(siblingPeaks);
-    expect(await getCachedFilmstripFrames(sibling, original.id, [0], async () => new Map())).toEqual(
-      new Map([[0, 'sibling']]),
+    expect(
+      await getCachedFilmstripFrames(closed, original.id, [0, 1, 2], async () => new Map()),
+    ).toEqual(fresh);
+    expect(await loadTimelineAssetBlob(sibling, original.id, async () => undefined)).toBe(
+      visibleSibling,
     );
+    expect(await getCachedWaveformPeaks(sibling, original.id, async () => undefined)).toBe(
+      siblingPeaks,
+    );
+    expect(
+      await getCachedFilmstripFrames(sibling, original.id, [0], async () => new Map()),
+    ).toEqual(new Map([[0, 'sibling']]));
     reopened();
     unmountSibling();
   });

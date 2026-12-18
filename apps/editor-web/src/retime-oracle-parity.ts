@@ -41,9 +41,7 @@ export function evaluateRetimeRouteContract(
   }
   const compiled = resolveSpeedCurveEdit(placement, {
     sourceFrameRate: options.sourceFrameRate,
-    ...(options.audioSampleRate !== undefined
-      ? { audioSampleRate: options.audioSampleRate }
-      : {}),
+    ...(options.audioSampleRate !== undefined ? { audioSampleRate: options.audioSampleRate } : {}),
   });
   if (!compiled.ok) {
     return { route, ok: false, refusalCode: 'UNSUPPORTED_CURVE' };
@@ -70,9 +68,11 @@ export function evaluateRetimeRouteContract(
 }
 
 /** Verify all four local authoring routes agree on legal range, duration, pitch mode, and refusals (4C.3-11). */
-export function assertFourRouteRetimeParity(
-  evaluations: readonly RetimeRouteEvaluation[],
-): { readonly ok: boolean; readonly routes: readonly RetimeAuthoringRoute[]; readonly mismatch?: string } {
+export function assertFourRouteRetimeParity(evaluations: readonly RetimeRouteEvaluation[]): {
+  readonly ok: boolean;
+  readonly routes: readonly RetimeAuthoringRoute[];
+  readonly mismatch?: string;
+} {
   const expectedRoutes: readonly RetimeAuthoringRoute[] = ['ui', 'cli', 'mcp', 'joycode'];
   const present = new Set(evaluations.map((e) => e.route));
   for (const r of expectedRoutes) {
@@ -154,7 +154,10 @@ export function buildNumberedFrameClockOracle(
     label: NumberedFrameOracleSample['label'],
     compositionTimeUs: number,
   ): NumberedFrameOracleSample => {
-    const clamped = Math.max(0, Math.min(Math.max(0, placement.durationUs - 1), Math.round(compositionTimeUs)));
+    const clamped = Math.max(
+      0,
+      Math.min(Math.max(0, placement.durationUs - 1), Math.round(compositionTimeUs)),
+    );
     const progress = prepared.progressAtUs(clamped);
     const sourceTimeUs =
       placement.source.direction === 'forward'

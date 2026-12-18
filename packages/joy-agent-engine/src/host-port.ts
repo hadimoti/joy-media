@@ -91,15 +91,9 @@ export interface HostPortSwitchVerdict {
 export interface JoyHostEnginePortOptions<TInput, TOutput> {
   readonly host: JoyParityHost;
   /** Existing host execution loop (e.g. Desktop bounded-tool-loop or CLI runner). */
-  readonly runCurrentHost: (
-    input: TInput,
-    context: HostPortExecutionContext,
-  ) => Promise<TOutput>;
+  readonly runCurrentHost: (input: TInput, context: HostPortExecutionContext) => Promise<TOutput>;
   /** Qualified common engine (`JoyAgentEngine`) execution loop. */
-  readonly runCommonEngine: (
-    input: TInput,
-    context: HostPortExecutionContext,
-  ) => Promise<TOutput>;
+  readonly runCommonEngine: (input: TInput, context: HostPortExecutionContext) => Promise<TOutput>;
   /** Optional initial path; defaults safely to `'current-host'`. */
   readonly initialPath?: JoyParityEnginePath | undefined;
 }

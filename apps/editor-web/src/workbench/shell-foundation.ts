@@ -14,11 +14,7 @@ export * from '../workspace-layout-migration.js';
 export * from '../shell-cutover-ledger.js';
 export * from './copy-removal-ledger.js';
 
-import {
-  dockLayoutKey,
-  legacySeedDockLayout,
-  type ViewModeStorage,
-} from '../dock-layout.js';
+import { dockLayoutKey, legacySeedDockLayout, type ViewModeStorage } from '../dock-layout.js';
 import {
   migrateAllSavedWorkspaces,
   rollbackWorkspaceMigration,
@@ -42,7 +38,10 @@ export interface WorkspaceMigrationFixtureSpec {
 
 function buildSeededLegacyDockview(
   mode: 'widescreen' | 'vertical',
-  options: { readonly includeAutomationTabs?: boolean; readonly includeFloatingPopout?: boolean } = {},
+  options: {
+    readonly includeAutomationTabs?: boolean;
+    readonly includeFloatingPopout?: boolean;
+  } = {},
 ): Record<string, unknown> {
   const base = structuredClone(legacySeedDockLayout(mode)) as Record<string, unknown>;
   const panels = base.panels as Record<string, unknown>;
@@ -93,32 +92,34 @@ function buildSeededLegacyDockview(
  * both edit orientations, floating/popout groups, retired motion dock cleanup,
  * and Automation/Jobs/Flow/Workflows tab preservation.
  */
-export const WORKSPACE_MIGRATION_FIXTURES: readonly WorkspaceMigrationFixtureSpec[] = Object.freeze([
-  Object.freeze({
-    id: 'widescreen-edit-with-automation-and-retired-motion',
-    description: 'Widescreen legacy layout with retired motion dock and Jobs/Flow/Workflows tabs',
-    buildSeedStorage: () => ({
-      [dockLayoutKey('widescreen')]: JSON.stringify(
-        buildSeededLegacyDockview('widescreen', { includeAutomationTabs: true }),
-      ),
+export const WORKSPACE_MIGRATION_FIXTURES: readonly WorkspaceMigrationFixtureSpec[] = Object.freeze(
+  [
+    Object.freeze({
+      id: 'widescreen-edit-with-automation-and-retired-motion',
+      description: 'Widescreen legacy layout with retired motion dock and Jobs/Flow/Workflows tabs',
+      buildSeedStorage: () => ({
+        [dockLayoutKey('widescreen')]: JSON.stringify(
+          buildSeededLegacyDockview('widescreen', { includeAutomationTabs: true }),
+        ),
+      }),
+      verifiesAutomationTabs: true,
     }),
-    verifiesAutomationTabs: true,
-  }),
-  Object.freeze({
-    id: 'vertical-edit-with-floating-popout',
-    description: 'Vertical legacy layout with floating popout group and retired motion dock',
-    buildSeedStorage: () => ({
-      [dockLayoutKey('vertical')]: JSON.stringify(
-        buildSeededLegacyDockview('vertical', {
-          includeAutomationTabs: true,
-          includeFloatingPopout: true,
-        }),
-      ),
+    Object.freeze({
+      id: 'vertical-edit-with-floating-popout',
+      description: 'Vertical legacy layout with floating popout group and retired motion dock',
+      buildSeedStorage: () => ({
+        [dockLayoutKey('vertical')]: JSON.stringify(
+          buildSeededLegacyDockview('vertical', {
+            includeAutomationTabs: true,
+            includeFloatingPopout: true,
+          }),
+        ),
+      }),
+      preservesPopoutGroup: true,
+      verifiesAutomationTabs: true,
     }),
-    preservesPopoutGroup: true,
-    verifiesAutomationTabs: true,
-  }),
-]);
+  ],
+);
 
 export function createInMemoryWorkspaceStorage(
   initial: Readonly<Record<string, string>> = {},
@@ -169,7 +170,9 @@ export function runWorkspaceMigrationCorpusAudit(): MigrationCorpusAuditResult {
     const afterFirst = JSON.stringify(storage.dump());
     const second = migrateAllSavedWorkspaces(storage);
     if (second.changed || second.failures.length > 0) {
-      violations.push(`${fixture.id}: second migration was not a no-op (changed=${second.changed})`);
+      violations.push(
+        `${fixture.id}: second migration was not a no-op (changed=${second.changed})`,
+      );
     }
     if (JSON.stringify(storage.dump()) !== afterFirst) {
       violations.push(`${fixture.id}: second migration mutated storage state`);
@@ -184,7 +187,10 @@ export function runWorkspaceMigrationCorpusAudit(): MigrationCorpusAuditResult {
         })
       : null;
 
-    if (fixture.preservesPopoutGroup && (!Array.isArray(migratedParsed?.floatingGroups) || migratedParsed.floatingGroups.length === 0)) {
+    if (
+      fixture.preservesPopoutGroup &&
+      (!Array.isArray(migratedParsed?.floatingGroups) || migratedParsed.floatingGroups.length === 0)
+    ) {
       violations.push(`${fixture.id}: floatingGroups lost during migration`);
     }
     if (fixture.verifiesAutomationTabs) {
@@ -238,9 +244,7 @@ export interface ShellCleanupAuditResult {
  * - Confirms canonical Canvas Format trigger is in header (`=== 1`) and lower Monitor duplicate is retired (`=== 0`).
  * - Flags any residual reference to retired Studio/shell modules that is NOT explicitly allowlisted.
  */
-export function auditShellCleanupInventory(
-  input: ShellCleanupAuditInput,
-): ShellCleanupAuditResult {
+export function auditShellCleanupInventory(input: ShellCleanupAuditInput): ShellCleanupAuditResult {
   const violations: string[] = [];
   const allowlistedRefs: string[] = [];
 
@@ -248,7 +252,9 @@ export function auditShellCleanupInventory(
     violations.push('canvas-format-canonical-location-drift');
   }
   if (input.headerFormatTriggerCount !== 1) {
-    violations.push(`expected-1-header-canvas-format-trigger:got-${input.headerFormatTriggerCount}`);
+    violations.push(
+      `expected-1-header-canvas-format-trigger:got-${input.headerFormatTriggerCount}`,
+    );
   }
   if (input.monitorFormatTriggerCount !== 0) {
     violations.push(`lower-monitor-format-duplicate-present:${input.monitorFormatTriggerCount}`);

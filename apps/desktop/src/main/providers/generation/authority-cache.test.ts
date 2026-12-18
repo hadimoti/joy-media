@@ -178,7 +178,9 @@ describe('PA-A-03: serialized refresh, account-scoped authority invalidation & j
       code: 'ACCOUNT_MISMATCH',
     });
     // Reconnecting original Account A is allowed to resume!
-    expect(cache.authorizeJobResumption('job-origin-A', { ...acctA, connectionGeneration: 4 })).toMatchObject({
+    expect(
+      cache.authorizeJobResumption('job-origin-A', { ...acctA, connectionGeneration: 4 }),
+    ).toMatchObject({
       allowed: true,
     });
 

@@ -6,9 +6,7 @@ import {
   type ReviewedRecipeDefinition,
 } from './reviewed-recipes.js';
 
-function cleanRecipe(
-  overrides: Partial<ReviewedRecipeDefinition> = {},
-): ReviewedRecipeDefinition {
+function cleanRecipe(overrides: Partial<ReviewedRecipeDefinition> = {}): ReviewedRecipeDefinition {
   return {
     schemaVersion: REVIEWED_RECIPE_SCHEMA_VERSION,
     id: 'recipe-silence-rough-cut',

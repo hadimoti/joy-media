@@ -305,7 +305,10 @@ describe('LocalDatabase provider profiles', () => {
     const filePath = path.join(dir, 'joy-media.sqlite3');
     try {
       const first = new LocalDatabase({ filePath });
-      first.setSecretCiphertext('joy.pa.oauth.v1:runway:pa_runway_test1', 'ZW5jcnlwdGVkLXJ1bndheQ==');
+      first.setSecretCiphertext(
+        'joy.pa.oauth.v1:runway:pa_runway_test1',
+        'ZW5jcnlwdGVkLXJ1bndheQ==',
+      );
       first.setSecretCiphertext('joy.pa.oauth.v1:kling:pa_kling_test1', 'ZW5jcnlwdGVkLWtsaW5n');
       first.setSecretCiphertext('orphaned-byok-handle', 'b3JwaGFuZWQ=');
       first.close();

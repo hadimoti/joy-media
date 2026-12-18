@@ -210,7 +210,9 @@ describe('workspace-layout-migration (7A-03)', () => {
     const legacyKey = 'joy-media.dock-layout.widescreen.v11';
     const targetKey = dockLayoutKey('widescreen');
     const badPresetKey = workspacePresetLayoutKey('vertical', 'enhance');
-    const validLegacyRaw = JSON.stringify(makeCustomLegacyLayout('widescreen', { customSize: 1600 }));
+    const validLegacyRaw = JSON.stringify(
+      makeCustomLegacyLayout('widescreen', { customSize: 1600 }),
+    );
 
     // Case 1: Malformed JSON stays intact, never deleted.
     const storage = createMemoryStorage({
@@ -406,7 +408,9 @@ describe('workspace-layout-migration (7A-03)', () => {
     const conflictFailure = conflictReport.failures.find((f) => f.key === compact.saved);
     expect(conflictFailure?.recoveryVerified).toBe(false);
     expect(readWorkspaceRecoverySlot(storage, compact.saved)).toBe(brokenCompactJson);
-    expect(() => retireMalformedCompactLayout(storage, compact.saved)).toThrow(/already holds different saved bytes/u);
+    expect(() => retireMalformedCompactLayout(storage, compact.saved)).toThrow(
+      /already holds different saved bytes/u,
+    );
     expect(storage.getItem(compact.saved)).toBe('{different-broken-compact');
   });
 });

@@ -99,11 +99,7 @@ export function TimelineElementGlyph({ kind }: { readonly kind: TimelineElementP
 }
 
 export type FilmstripSourceDisplayStatus =
-  | 'ready'
-  | 'pending'
-  | 'offline'
-  | 'unsupported'
-  | 'error';
+  'ready' | 'pending' | 'offline' | 'unsupported' | 'error';
 
 export interface ResolvedFilmstripTileDisplay {
   readonly state: 'ready' | 'pending' | 'pending-fallback' | 'offline' | 'unsupported' | 'error';
@@ -484,7 +480,8 @@ function Waveform({
   ]);
 
   const projected = useMemo(() => {
-    if (!media || !interval || !sourceKey || projectSource?.sourceKey !== sourceKey) return undefined;
+    if (!media || !interval || !sourceKey || projectSource?.sourceKey !== sourceKey)
+      return undefined;
     if (projectSource.origin === 'packed') {
       const bars = projectPackedTimelineWaveform(projectSource.peaks, media, count, interval);
       return bars
@@ -941,7 +938,9 @@ export const TimelineElementMedia = memo(function TimelineElementMedia({
         frames={generationMatches ? frameState.frames : undefined}
         hostRef={mediaRef}
         mediaBand={kind === 'image' ? 'still-image' : 'motion-filmstrip'}
-        sourceStatus={loadAssetBlob === undefined ? 'offline' : generationMatches ? 'ready' : 'pending'}
+        sourceStatus={
+          loadAssetBlob === undefined ? 'offline' : generationMatches ? 'ready' : 'pending'
+        }
         generationMatches={generationMatches}
       />
     );

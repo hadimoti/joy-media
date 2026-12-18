@@ -53,7 +53,9 @@ describe('TransitionsPanel flattened browser & duration UI (2C-01)', () => {
 
   it('lists every catalogue entry once inside the single-scroll viewport with keyboard-reachable 24-frame scrub', () => {
     const markup = renderPanel();
-    const group = markup.indexOf('joy-single-scroll-viewport library-browser-main transition-category-groups');
+    const group = markup.indexOf(
+      'joy-single-scroll-viewport library-browser-main transition-category-groups',
+    );
     expect(group).toBeGreaterThanOrEqual(0);
     for (const entry of listTransitionShaders()) {
       expect(markup.split(`data-library-id="${entry.id}"`).length - 1, entry.id).toBe(1);

@@ -67,7 +67,13 @@ describe('CI-3-01..05: Contextual Pause island, geometry placement & shared floa
     // Cross-window anchor is rejected cleanly and falls back to live-turn anchor in same doc.
     const crossWindow = computeFloatingComposerPlacement({
       badge: { left: 100, top: 100, width: 28, height: 28, ownerDocumentId: 'doc-popout' },
-      liveTurnFallback: { left: 820, top: 400, width: 240, height: 48, ownerDocumentId: 'doc-main' },
+      liveTurnFallback: {
+        left: 820,
+        top: 400,
+        width: 240,
+        height: 48,
+        ownerDocumentId: 'doc-main',
+      },
       viewport,
     });
     expect(crossWindow.crossWindowRejected).toBe(true);
@@ -107,7 +113,9 @@ describe('CI-3-01..05: Contextual Pause island, geometry placement & shared floa
         </div>,
       );
     });
-    const pauseBtn = container!.querySelector<HTMLButtonElement>('[data-testid="joy-pause-trigger"]')!;
+    const pauseBtn = container!.querySelector<HTMLButtonElement>(
+      '[data-testid="joy-pause-trigger"]',
+    )!;
     expect(pauseBtn.getAttribute('aria-label')).toBe('Pause Joy Code');
     expect(pauseBtn.getAttribute('title')).toBe('Pause Joy Code');
     expect(pauseBtn.closest('[aria-hidden="true"]')).toBeNull();
@@ -157,9 +165,9 @@ describe('CI-3-01..05: Contextual Pause island, geometry placement & shared floa
     const floatingHost = container!.querySelector('[data-testid="joy-floating-composer-host"]');
     expect(floatingHost).not.toBeNull();
     expect(
-      floatingHost?.querySelector('[data-testid="joy-composer-shell"]')?.getAttribute(
-        'data-composer-variant',
-      ),
+      floatingHost
+        ?.querySelector('[data-testid="joy-composer-shell"]')
+        ?.getAttribute('data-composer-variant'),
     ).toBe('floating');
 
     const ta = floatingHost!.querySelector<HTMLTextAreaElement>('textarea')!;
@@ -174,7 +182,9 @@ describe('CI-3-01..05: Contextual Pause island, geometry placement & shared floa
 
     // 4. Escape dismisses composer WITHOUT resuming, cancelling, or losing draft text; reopen button exposes joy-reopen-paused-composer and restores exact draft!
     await act(async () => {
-      ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      ta.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+      );
     });
     expect(container!.querySelector('[data-testid="joy-floating-composer-host"]')).toBeNull();
     expect(onResume).not.toHaveBeenCalled();

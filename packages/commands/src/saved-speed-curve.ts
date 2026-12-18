@@ -53,8 +53,8 @@ export type SavedSpeedCurvePreviewResult =
 
 /** Browser-safe deterministic 64-bit FNV-1a hex digest for stable proposal identity. */
 function deterministicProposalId(input: string): string {
-  let hi = 0xcbf29ce4n;
-  let lo = 0x84222325n;
+  const hi = 0xcbf29ce4n;
+  const lo = 0x84222325n;
   let h = (hi << 32n) | lo;
   const prime = 0x100000001b3n;
   const mask = 0xffffffffffffffffn;

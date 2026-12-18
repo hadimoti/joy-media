@@ -166,9 +166,7 @@ export function TimelineAudioMixerPopover({
     return 'off';
   });
   const effectiveNormalizeTarget =
-    onNormalizeTargetChange !== undefined
-      ? (normalizeTarget ?? 'off')
-      : localNormalizeTarget;
+    onNormalizeTargetChange !== undefined ? (normalizeTarget ?? 'off') : localNormalizeTarget;
 
   useEffect(() => {
     if (onNormalizeTargetChange !== undefined) return;
@@ -529,12 +527,16 @@ export function TimelineAudioMixerPopover({
               {tracks.map((track) => {
                 const trackDb = gainLinearToDb(track.gain);
                 const audible = trackAudibility.get(track.trackId) ?? false;
-                const leftPct = audible && track.meter ? meterBarPercent(track.meter.left.peakDb) : 0;
-                const rightPct = audible && track.meter ? meterBarPercent(track.meter.right.peakDb) : 0;
-                const leftZone =
-                  track.meter ? meterBarZone(track.meter.left.peak, track.meter.left.peakDb) : 'ok';
-                const rightZone =
-                  track.meter ? meterBarZone(track.meter.right.peak, track.meter.right.peakDb) : 'ok';
+                const leftPct =
+                  audible && track.meter ? meterBarPercent(track.meter.left.peakDb) : 0;
+                const rightPct =
+                  audible && track.meter ? meterBarPercent(track.meter.right.peakDb) : 0;
+                const leftZone = track.meter
+                  ? meterBarZone(track.meter.left.peak, track.meter.left.peakDb)
+                  : 'ok';
+                const rightZone = track.meter
+                  ? meterBarZone(track.meter.right.peak, track.meter.right.peakDb)
+                  : 'ok';
 
                 return (
                   <div

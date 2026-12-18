@@ -11,7 +11,10 @@ import {
   constantRateSampleMapper,
   renderQualifiedRetimePcm,
 } from '@joy-media/audio-core';
-import { planClipFilmstripTiles, type FilmstripSourceIdentity } from './timeline-filmstrip-tiles.js';
+import {
+  planClipFilmstripTiles,
+  type FilmstripSourceIdentity,
+} from './timeline-filmstrip-tiles.js';
 import { resolveFilmstripTileFrame } from './TimelineElementVisual.js';
 import { computeClipHeaderVisibility } from './timeline-clip-chrome.js';
 
@@ -106,14 +109,20 @@ describe('5B-12: Filmstrip and waveform preview truth against shared monitor clo
     // Truthful fallback never borrows frames from an invalid/mismatched generation or offline state.
     const frames = new Map<number, string>([[1_000_000, 'blob:valid-frame']]);
     expect(
-      resolveFilmstripTileFrame(1_000_000, frames, { sourceStatus: 'ready', generationMatches: false }),
+      resolveFilmstripTileFrame(1_000_000, frames, {
+        sourceStatus: 'ready',
+        generationMatches: false,
+      }),
     ).toEqual({
       state: 'pending',
       frameUrl: undefined,
       isFallback: false,
     });
     expect(
-      resolveFilmstripTileFrame(1_000_000, frames, { sourceStatus: 'offline', generationMatches: true }),
+      resolveFilmstripTileFrame(1_000_000, frames, {
+        sourceStatus: 'offline',
+        generationMatches: true,
+      }),
     ).toEqual({
       state: 'offline',
       frameUrl: undefined,

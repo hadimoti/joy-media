@@ -49,7 +49,10 @@ export class TimelineSharedViewportController {
     return this.state.viewport;
   }
 
-  setZoom(nextPixelsPerSecond: number, anchorTimeUs = this.state.playheadUs): BoundedTimelineViewport {
+  setZoom(
+    nextPixelsPerSecond: number,
+    anchorTimeUs = this.state.playheadUs,
+  ): BoundedTimelineViewport {
     const nextViewport = rebaseViewportPreservingAnchor(
       this.state.viewport,
       anchorTimeUs,

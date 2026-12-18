@@ -12,11 +12,7 @@ export interface RationalFps {
 }
 
 export type AnimationBindingKind =
-  | 'legacy-scalar'
-  | 'v2-vector'
-  | 'v2-scalar'
-  | 'v2-angle'
-  | 'effect-parameter';
+  'legacy-scalar' | 'v2-vector' | 'v2-scalar' | 'v2-angle' | 'effect-parameter';
 
 export interface UnifiedAnimationBinding {
   readonly canonicalKey: string;
@@ -35,7 +31,8 @@ export type BindingResolutionResult =
   | { readonly ok: true; readonly binding: UnifiedAnimationBinding }
   | {
       readonly ok: false;
-      readonly reason: 'locked-track' | 'stale-revision' | 'expression-owned' | 'unsupported-binding';
+      readonly reason:
+        'locked-track' | 'stale-revision' | 'expression-owned' | 'unsupported-binding';
     };
 
 /**
@@ -221,8 +218,12 @@ export function createBoundedRateAwareViewport(initial?: Partial<RateAwareViewpo
       const clamped = Math.max(MIN_PX_PER_SEC, Math.min(MAX_PX_PER_SEC, nextPxPerSecond));
       let nextScrollStartUs = state.scrollStartUs;
       if (anchorTimeUs !== undefined) {
-        const anchorOffsetPx = ((anchorTimeUs - state.scrollStartUs) / 1_000_000) * state.pxPerSecond;
-        nextScrollStartUs = Math.max(0, Math.round(anchorTimeUs - (anchorOffsetPx / clamped) * 1_000_000));
+        const anchorOffsetPx =
+          ((anchorTimeUs - state.scrollStartUs) / 1_000_000) * state.pxPerSecond;
+        nextScrollStartUs = Math.max(
+          0,
+          Math.round(anchorTimeUs - (anchorOffsetPx / clamped) * 1_000_000),
+        );
       }
       state = { ...state, pxPerSecond: clamped, scrollStartUs: nextScrollStartUs };
       return state;
@@ -236,7 +237,8 @@ export function createBoundedRateAwareViewport(initial?: Partial<RateAwareViewpo
       state = { ...state, flowGraphScale: Math.max(0.25, Math.min(4, scale)) };
       return state;
     },
-    timeToX: (timeUs: number): number => ((timeUs - state.scrollStartUs) / 1_000_000) * state.pxPerSecond,
+    timeToX: (timeUs: number): number =>
+      ((timeUs - state.scrollStartUs) / 1_000_000) * state.pxPerSecond,
     xToTimeUs: (xPx: number): number =>
       Math.max(0, Math.round(state.scrollStartUs + (xPx / state.pxPerSecond) * 1_000_000)),
   };
@@ -296,7 +298,12 @@ export function pasteSelectedKeyframes(
     readonly trackLocked?: boolean;
   },
 ):
-  | { readonly ok: true; readonly nextKeys: readonly CurveKeyframePoint[]; readonly insertedCount: number; readonly historyEntryCount: 1 }
+  | {
+      readonly ok: true;
+      readonly nextKeys: readonly CurveKeyframePoint[];
+      readonly insertedCount: number;
+      readonly historyEntryCount: 1;
+    }
   | { readonly ok: false; readonly reason: 'locked-track' | 'binding-mismatch' } {
   if (options?.trackLocked === true) return { ok: false, reason: 'locked-track' };
   if (clipboard.bindingKey !== targetBindingKey) return { ok: false, reason: 'binding-mismatch' };
@@ -358,9 +365,7 @@ export function resolveRangeMarkOperation(params: {
   }
   const outUs = Math.max(0, Math.round(params.playheadUs));
   const inUs =
-    params.currentInUs !== undefined && params.currentInUs < outUs
-      ? params.currentInUs
-      : undefined;
+    params.currentInUs !== undefined && params.currentInUs < outUs ? params.currentInUs : undefined;
   return { handled: true, ...(inUs === undefined ? {} : { inUs }), outUs, outExclusive: true };
 }
 

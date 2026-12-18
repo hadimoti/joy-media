@@ -11,14 +11,14 @@
 
 ## 1. Reviewed Official Sources (Dated References)
 
-| Source | Official URL | Reviewed Scope |
-|---|---|---|
-| Runway MCP Overview | https://runway.com/mcp | Streamable HTTP transport, OAuth 2.1 with PKCE, dynamic client registration, browser sign-in |
-| Official Runway MCP Plugin | https://github.com/runwayml/runway-mcp-plugin | Reference client architecture and media tool names (`whoami`, `list_workspaces`, `show_plans_and_credits`, `generate_image`, `generate_video`, `get_task`, upload helpers) |
-| Hosted MCP Endpoint | https://mcp.runwayml.com/mcp | Published remote endpoint (reachability and client eligibility unverified) |
-| Runway MCP Connection & Billing Guide | https://help.runwayml.com/hc-en-us/articles/51931843164691-Connecting-to-Runway-MCP | Account credit consumption including retries; Unlimited/Explore allowances do not make MCP generation free |
-| Runway Credit Rules | https://help.runwayml.com/hc-en-us/articles/15124877443219-How-do-credits-work | Distinction between app/personal subscription balances vs developer/API balances; workspace attribution |
-| Runway Terms of Use (§1–§2) | https://runway.com/terms-of-use | Service restrictions, third-party distribution rights, API rights, branding, and data handling |
+| Source                                | Official URL                                                                        | Reviewed Scope                                                                                                                                                             |
+| ------------------------------------- | ----------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Runway MCP Overview                   | https://runway.com/mcp                                                              | Streamable HTTP transport, OAuth 2.1 with PKCE, dynamic client registration, browser sign-in                                                                               |
+| Official Runway MCP Plugin            | https://github.com/runwayml/runway-mcp-plugin                                       | Reference client architecture and media tool names (`whoami`, `list_workspaces`, `show_plans_and_credits`, `generate_image`, `generate_video`, `get_task`, upload helpers) |
+| Hosted MCP Endpoint                   | https://mcp.runwayml.com/mcp                                                        | Published remote endpoint (reachability and client eligibility unverified)                                                                                                 |
+| Runway MCP Connection & Billing Guide | https://help.runwayml.com/hc-en-us/articles/51931843164691-Connecting-to-Runway-MCP | Account credit consumption including retries; Unlimited/Explore allowances do not make MCP generation free                                                                 |
+| Runway Credit Rules                   | https://help.runwayml.com/hc-en-us/articles/15124877443219-How-do-credits-work      | Distinction between app/personal subscription balances vs developer/API balances; workspace attribution                                                                    |
+| Runway Terms of Use (§1–§2)           | https://runway.com/terms-of-use                                                     | Service restrictions, third-party distribution rights, API rights, branding, and data handling                                                                             |
 
 ---
 

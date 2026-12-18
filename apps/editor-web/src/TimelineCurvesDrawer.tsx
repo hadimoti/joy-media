@@ -121,7 +121,9 @@ export function TimelineCurvesDrawer({
   if (!open) return null;
 
   const ownerLockReason =
-    object !== undefined ? visualObjectEditBlockReason(editorContext, project, object.id) : undefined;
+    object !== undefined
+      ? visualObjectEditBlockReason(editorContext, project, object.id)
+      : undefined;
   const activeLane = lanes.find((lane) => lane.property === selectedChannel);
   const blockedReason = ownerLockReason ?? activeLane?.blockedReason;
   const hasActiveCurve = activeLane !== undefined && activeLane.keys.length > 0;
@@ -219,7 +221,11 @@ export function TimelineCurvesDrawer({
       <header className="timeline-curves-drawer-header">
         <div className="timeline-curves-drawer-left">
           <span className="timeline-curves-drawer-title">Curves &amp; Keys</span>
-          <div className="timeline-curves-mode-group" role="tablist" aria-label="Keyframe view mode">
+          <div
+            className="timeline-curves-mode-group"
+            role="tablist"
+            aria-label="Keyframe view mode"
+          >
             <button
               type="button"
               role="tab"

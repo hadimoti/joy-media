@@ -1,11 +1,5 @@
 export type DailyHeaderControlId =
-  | 'undo'
-  | 'redo'
-  | 'command-palette'
-  | 'workspace'
-  | 'joy-code'
-  | 'export'
-  | 'settings';
+  'undo' | 'redo' | 'command-palette' | 'workspace' | 'joy-code' | 'export' | 'settings';
 
 export const DAILY_HEADER_CONTROL_ORDER: readonly DailyHeaderControlId[] = [
   'undo',
@@ -63,7 +57,10 @@ export function deriveHeaderProcessStatus(
       ...(clampedPercent === undefined ? {} : { percent: clampedPercent }),
       showBadge: true,
       severity: 'active',
-      badgeText: clampedPercent !== undefined && activeExports > 0 ? `${clampedPercent}%` : String(activeCount),
+      badgeText:
+        clampedPercent !== undefined && activeExports > 0
+          ? `${clampedPercent}%`
+          : String(activeCount),
       accessibleLabel: label,
     };
   }
@@ -157,7 +154,9 @@ export function buildDailyHeaderControls(
       id: 'export',
       label: process.showBadge ? `Export (${process.accessibleLabel})` : 'Export',
       shortcut: 'Ctrl+E',
-      tooltip: process.showBadge ? `Export — ${process.accessibleLabel} (Ctrl+E)` : 'Export (Ctrl+E)',
+      tooltip: process.showBadge
+        ? `Export — ${process.accessibleLabel} (Ctrl+E)`
+        : 'Export (Ctrl+E)',
       canRun: true,
       active: state.exportDialogOpen === true || process.severity === 'active',
     },

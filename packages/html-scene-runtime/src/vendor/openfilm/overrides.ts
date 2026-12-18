@@ -203,7 +203,9 @@ export function override(
       }
       if (o.text != null && !done) {
         const saved = touch(el, 'translate');
-        if ([...el.children].every((ch) => ch.localName === 'br' || Boolean(ch.hasAttribute?.(RUN)))) {
+        if (
+          [...el.children].every((ch) => ch.localName === 'br' || Boolean(ch.hasAttribute?.(RUN)))
+        ) {
           saved.nodes ??= [...el.childNodes];
           const runs = Array.isArray(o.runs) && o.runs.length ? JSON.stringify(o.runs) : null;
           if (linesOf(el) !== o.text || (saved.runs ?? null) !== runs) {
@@ -241,7 +243,11 @@ export function wordsNodes(
 ): DomNodeLike[] {
   const chars = [...text];
   const marks = new Set<number>([0, chars.length]);
-  const looks: Array<{ from: number; to: number; style: Readonly<Record<string, string | number>> }> = [];
+  const looks: Array<{
+    from: number;
+    to: number;
+    style: Readonly<Record<string, string | number>>;
+  }> = [];
 
   for (const r of runs ?? []) {
     const from = Math.max(0, Math.min(chars.length, Math.trunc(Number(r?.from) || 0)));
@@ -257,7 +263,8 @@ export function wordsNodes(
   for (let i = 0; i + 1 < cuts.length; i++) {
     const a = cuts[i]!;
     const b = cuts[i + 1]!;
-    let look: { from: number; to: number; style: Readonly<Record<string, string | number>> } | undefined;
+    let look:
+      { from: number; to: number; style: Readonly<Record<string, string | number>> } | undefined;
     for (let li = looks.length - 1; li >= 0; li--) {
       const candidate = looks[li]!;
       if (candidate.from <= a && b <= candidate.to) {

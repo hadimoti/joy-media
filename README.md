@@ -70,9 +70,9 @@
 
 ## Supported Local ACP Coding Harnesses (36 Total)
 
-| Category | Supported Harnesses |
-|---|---|
-| **Featured Frontier CLIs** | Claude Code (`claude`), OpenAI Codex (`codex`), Grok Build (`grok`), Qwen Code (`qwen`), Kimi CLI (`kimi`), MiniMax Code (`mcode`), Google Antigravity (`agy`), Gemini CLI (`gemini`) |
+| Category                         | Supported Harnesses                                                                                                                                                                                                                                                                                                                                                     |
+| -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Featured Frontier CLIs**       | Claude Code (`claude`), OpenAI Codex (`codex`), Grok Build (`grok`), Qwen Code (`qwen`), Kimi CLI (`kimi`), MiniMax Code (`mcode`), Google Antigravity (`agy`), Gemini CLI (`gemini`)                                                                                                                                                                                   |
 | **Open & Multi-Model Harnesses** | OpenCode (`opencode`), ZCode / GLM (`zcode`), DeepSeek Harness (`dsh`), Kilo CLI (`kilo`), Cursor Agent (`cursor-agent`), Goose, Aider, Cline, Roo Code, Amp, Factory Droid, Augment (`auggie`), Windsurf, Continue, Crush, Amazon Q / Kiro, GitHub Copilot CLI, Mistral Vibe, Pi Agent, Warp Oz, Plandex, Mentat, Sweep, Forge, Tabby, Smol Developer, Void, Zed Agent |
 
 > Every ACP harness connects strictly to JOY Media's local stdio/HTTP MCP bridge, respects protected SQLite/secret file guardrails, and defaults to **Staged Approval** for timeline and document edits.
@@ -89,7 +89,7 @@ Download `joy-media-setup.exe` or portable `joy-media-windows-x64-v1.2.0.zip` an
 Get-FileHash .\joy-media-setup.exe -Algorithm SHA256
 ```
 
-Match the output against `SHA256SUMS.txt`. The Windows installer adds Desktop & Start Menu shortcuts and places `joy` / `joy-media` on your `PATH`. *(Binaries are currently unsigned, so Windows SmartScreen may warn before first launch.)*
+Match the output against `SHA256SUMS.txt`. The Windows installer adds Desktop & Start Menu shortcuts and places `joy` / `joy-media` on your `PATH`. _(Binaries are currently unsigned, so Windows SmartScreen may warn before first launch.)_
 
 ### macOS Desktop & Linux CLI (Build from Source)
 

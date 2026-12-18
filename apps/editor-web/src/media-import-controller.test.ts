@@ -60,7 +60,11 @@ describe('1B-03: Direct and recoverable multi-file import', () => {
     expect(result.duplicatesSkipped).toBe(1);
     expect(result.failedCount).toBe(1);
     expect(reconcileIntoScope).toHaveBeenCalledTimes(1);
-    expect(reconcileIntoScope).toHaveBeenCalledWith('project', 'proj-import-1', result.importedAssets);
+    expect(reconcileIntoScope).toHaveBeenCalledWith(
+      'project',
+      'proj-import-1',
+      result.importedAssets,
+    );
   });
 
   it('uses active library/project drop scope and reconciles already-verified siblings cleanly on mid-batch cancellation', async () => {

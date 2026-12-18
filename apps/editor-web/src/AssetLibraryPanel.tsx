@@ -310,14 +310,12 @@ export function AssetLibraryPanel({
   };
   /** Verified project-folder waveform witness for project-owned audio cards. */
   readonly getProjectWaveformWitness?:
-    | ((assetId: string) => ProjectWaveformWitness | undefined)
-    | undefined;
+    ((assetId: string) => ProjectWaveformWitness | undefined) | undefined;
   /** Media assets already attached to the open project (e.g., dropped directly onto Timeline/Monitor). */
   readonly projectAssets?: Readonly<Record<string, AssetRecordV1>> | undefined;
   /** Reads a project-owned media blob for inline card previews and audition. */
   readonly loadProjectAssetBlob?:
-    | ((assetId: string, signal?: AbortSignal) => Promise<Blob | undefined>)
-    | undefined;
+    ((assetId: string, signal?: AbortSignal) => Promise<Blob | undefined>) | undefined;
 }) {
   const client = useMemo(() => new BrowserControlPlaneClient(), []);
   const resolver = useMemo(
@@ -474,9 +472,12 @@ export function AssetLibraryPanel({
     pendingPreviewOwner.revokePending();
     setPreview(undefined);
   }, [pendingPreviewOwner]);
-  useLayoutEffect(() => () => {
-    libraryAudioAudition.stop(auditionOwner);
-  }, [auditionOwner, projectId, cloudOpen, category]);
+  useLayoutEffect(
+    () => () => {
+      libraryAudioAudition.stop(auditionOwner);
+    },
+    [auditionOwner, projectId, cloudOpen, category],
+  );
   useLayoutEffect(() => {
     activeCatalogContextRef.current = undefined;
     activeCatalogSnapshotRef.current = undefined;
@@ -1866,8 +1867,7 @@ export function AssetLibraryPanel({
         if (mountedRef.current) setStatus(next);
       };
       const snapshot = activeCatalogSnapshotRef.current;
-      const token =
-        snapshot === undefined ? undefined : createAssetIdentityToken(item, snapshot);
+      const token = snapshot === undefined ? undefined : createAssetIdentityToken(item, snapshot);
       const actionResolution =
         token === undefined
           ? undefined
@@ -2090,14 +2090,7 @@ export function AssetLibraryPanel({
         setStatus({ error: `Failed to open preview: ${message(error)}` });
       }
     },
-    [
-      auditionOwner,
-      clearPreview,
-      originalAssetCache,
-      pendingPreviewOwner,
-      projectId,
-      resolver,
-    ],
+    [auditionOwner, clearPreview, originalAssetCache, pendingPreviewOwner, projectId, resolver],
   );
 
   const toggleSelected = useCallback((key: string) => {
@@ -2209,9 +2202,11 @@ export function AssetLibraryPanel({
       if (item.source?.root !== undefined && item.source.root !== libraryRoot) continue;
       if (!selectedAssetKeys.has(assetLibraryItemKey(item))) continue;
       if (asset.kind !== 'image' && asset.kind !== 'video') continue;
-      const token =
-        snapshot === undefined ? undefined : createAssetIdentityToken(item, snapshot);
-      if (token !== undefined && !resolveRootAwareAssetAction(token, snapshot, 'joycode-attach').ok) {
+      const token = snapshot === undefined ? undefined : createAssetIdentityToken(item, snapshot);
+      if (
+        token !== undefined &&
+        !resolveRootAwareAssetAction(token, snapshot, 'joycode-attach').ok
+      ) {
         continue;
       }
       const payload =
@@ -2502,7 +2497,10 @@ export function AssetLibraryPanel({
       }
     >
       <AgentPreviewBadge surface="Assets" />
-      <div className={`asset-library-content${cloudOpen ? ' asset-library-content--cloud' : ''}`} ref={assetLibraryContentRef}>
+      <div
+        className={`asset-library-content${cloudOpen ? ' asset-library-content--cloud' : ''}`}
+        ref={assetLibraryContentRef}
+      >
         <div
           className={`asset-library-main${dropActive ? ' is-file-drop-target' : ''}`}
           onDragOver={handleDropOver}
@@ -3300,7 +3298,8 @@ export function AssetLibraryPanel({
                             return;
                           }
                           if (
-                            canAdd && event.target === event.currentTarget &&
+                            canAdd &&
+                            event.target === event.currentTarget &&
                             (event.key === 'Enter' || event.key === ' ')
                           ) {
                             event.preventDefault();
@@ -3317,9 +3316,11 @@ export function AssetLibraryPanel({
                         }}
                         onClick={(event) => {
                           if (!canAdd) {
-                            if ((event.target as HTMLElement).closest('button, input, label')) return;
+                            if ((event.target as HTMLElement).closest('button, input, label'))
+                              return;
                             if (audition) libraryAudioAudition.toggle(audition);
-                            else if (!isAdditional && asset.kind === 'video') void openPreview(item);
+                            else if (!isAdditional && asset.kind === 'video')
+                              void openPreview(item);
                             return;
                           }
                           if (event.defaultPrevented || event.detail > 1) return;
@@ -3393,8 +3394,14 @@ export function AssetLibraryPanel({
                                 ? { loadProjectAssetBlob }
                                 : {})}
                               retryKey={mediaRetryKey}
-                              hoverActive={asset.kind === 'video' && hoveredVideoCardKey === itemKey}
-                              {...(canAdd ? { addLabel } : asset.kind === 'video' ? { onOpenDerivative: () => void openPreview(item) } : {})}
+                              hoverActive={
+                                asset.kind === 'video' && hoveredVideoCardKey === itemKey
+                              }
+                              {...(canAdd
+                                ? { addLabel }
+                                : asset.kind === 'video'
+                                  ? { onOpenDerivative: () => void openPreview(item) }
+                                  : {})}
                             />
                           )}
                         </div>
@@ -3487,10 +3494,7 @@ export function AssetLibraryPanel({
                   menuAction.current = true;
                   if (
                     assetMenu.identity !== undefined &&
-                    !validateAssetIdentity(
-                      assetMenu.identity,
-                      activeCatalogSnapshotRef.current,
-                    ).ok
+                    !validateAssetIdentity(assetMenu.identity, activeCatalogSnapshotRef.current).ok
                   )
                     return;
                   void deleteAsset(assetMenu.item);
@@ -3617,8 +3621,7 @@ export function AssetCardMedia({
   readonly libraryWitness?: string;
   readonly projectWitness?: ProjectWaveformWitness | undefined;
   readonly loadProjectAssetBlob?:
-    | ((assetId: string, signal?: AbortSignal) => Promise<Blob | undefined>)
-    | undefined;
+    ((assetId: string, signal?: AbortSignal) => Promise<Blob | undefined>) | undefined;
   readonly onOpenDerivative?: () => void;
   readonly addLabel?: string;
   readonly audioPlaying?: boolean;
@@ -3692,7 +3695,7 @@ export function AssetCardMedia({
         if (cancelled) return;
         if (projectBlob !== undefined) {
           const objectUrl = URL.createObjectURL(projectBlob);
-          revoke = () => URL.revokeObjectURL(objectUrl);
+          revoke = () => revokeDetachedObjectUrl(objectUrl);
           activeUrl = objectUrl;
           setUrl(objectUrl);
           setMimeType(projectBlob.type || request.asset.descriptor.mimeType);
@@ -3886,9 +3889,14 @@ export function AssetCardMedia({
         ref={mediaRef}
         type="button"
         className={`asset-card-media asset-card-media--${asset.kind}${loading ? ' is-loading' : ''}${hoverPlaying ? ' is-hover-playing' : ''}`}
-        aria-label={addLabel ?? (interactive ? previewLabel : `${asset.kind} preview for ${asset.displayName}`)}
+        aria-label={
+          addLabel ??
+          (interactive ? previewLabel : `${asset.kind} preview for ${asset.displayName}`)
+        }
         disabled={!interactive}
-        onClick={() => { if (!addLabel) onOpenDerivative?.(); }}
+        onClick={() => {
+          if (!addLabel) onOpenDerivative?.();
+        }}
         onMouseEnter={() => {
           if (!isVideoMedia) return;
           claimActiveHoverVideo(hoverSlotKey);

@@ -16,7 +16,8 @@ export type RemoteCancellationState =
   | 'late-billable-result';
 
 export type TransferState = 'idle' | 'downloading' | 'verified' | 'retry-needed' | 'failed';
-export type PublicationState = 'pending' | 'paused-root-error' | 'reconciliation-required' | 'published';
+export type PublicationState =
+  'pending' | 'paused-root-error' | 'reconciliation-required' | 'published';
 
 export interface SeparatedJobLifecycleState {
   readonly durableJobId: string;
@@ -114,7 +115,9 @@ export function transitionSeparatedJobLifecycle(
       });
     case 'retry-download':
       if (!event.authorizedResultRef || event.authorizedResultRef.trim().length === 0) {
-        throw new Error('Download retry requires an authorized result reference; never regenerate media.');
+        throw new Error(
+          'Download retry requires an authorized result reference; never regenerate media.',
+        );
       }
       return Object.freeze({
         ...state,
@@ -215,7 +218,10 @@ export async function verifyAndPublishGenerationOutput(
       fellBackToPrimaryRoot: false,
     };
   }
-  if (request.stagedBytes.byteLength === 0 || request.stagedBytes.byteLength > request.maxAllowedBytes) {
+  if (
+    request.stagedBytes.byteLength === 0 ||
+    request.stagedBytes.byteLength > request.maxAllowedBytes
+  ) {
     return {
       ok: false,
       publicationState: 'pending',
@@ -316,7 +322,10 @@ export class GenerationOutputProvenanceStore {
   private readonly byAttemptOrdinal = new Map<string, GenerationOutputProvenanceRecord>();
 
   recordOrReconcileImport(
-    input: Omit<GenerationOutputProvenanceRecord, 'outputKey' | 'importReceiptId' | 'timelinePlacementSeparate'>,
+    input: Omit<
+      GenerationOutputProvenanceRecord,
+      'outputKey' | 'importReceiptId' | 'timelinePlacementSeparate'
+    >,
   ):
     | {
         readonly ok: true;

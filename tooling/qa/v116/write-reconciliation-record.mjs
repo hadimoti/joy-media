@@ -136,16 +136,16 @@ export function buildReconciliationRecord({
     knownLimitations: reconciledLimitations,
     unknowns: baselineManifest.unknowns,
     liveRuns: baselineManifest.liveRuns,
-    ...(baselineManifest.lifecycleCycles ? { lifecycleCycles: baselineManifest.lifecycleCycles } : {}),
+    ...(baselineManifest.lifecycleCycles
+      ? { lifecycleCycles: baselineManifest.lifecycleCycles }
+      : {}),
     ...(baselineManifest.sustainedPlayback
       ? { sustainedPlayback: baselineManifest.sustainedPlayback }
       : {}),
     ...(baselineManifest.mcpQualification
       ? { mcpQualification: baselineManifest.mcpQualification }
       : {}),
-    ...(baselineManifest.recoveryFaults
-      ? { recoveryFaults: baselineManifest.recoveryFaults }
-      : {}),
+    ...(baselineManifest.recoveryFaults ? { recoveryFaults: baselineManifest.recoveryFaults } : {}),
     handoffReadback: {
       verified: readbackReasons.length === 0,
       reasons: readbackReasons,

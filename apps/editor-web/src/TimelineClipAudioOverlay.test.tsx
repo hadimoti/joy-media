@@ -5,10 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import {
-  gainDbToPercentY,
-  TimelineClipAudioOverlay,
-} from './TimelineClipAudioOverlay.js';
+import { gainDbToPercentY, TimelineClipAudioOverlay } from './TimelineClipAudioOverlay.js';
 
 (
   globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -60,7 +57,9 @@ describe('5B-09: Volume rubberband and fade handles with transient preview, canc
     });
 
     const overlay = host.querySelector<HTMLElement>('[data-testid="clip-audio-overlay-aud-1"]')!;
-    const gainBtn = host.querySelector<HTMLButtonElement>('[data-testid="clip-audio-gain-handle"]')!;
+    const gainBtn = host.querySelector<HTMLButtonElement>(
+      '[data-testid="clip-audio-gain-handle"]',
+    )!;
     expect(gainBtn.getAttribute('aria-label')).toMatch(/^Clip aud-1 volume rubberband/);
     expect(overlay.getAttribute('data-preview-active')).toBe('false');
     // ArrowUp twice -> transient preview +2 dB (0 commits yet)

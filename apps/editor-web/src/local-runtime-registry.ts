@@ -12,12 +12,7 @@ export const LOCAL_RUNTIME_IDS = [
 export type LocalRuntimeId = (typeof LOCAL_RUNTIME_IDS)[number];
 
 export type LocalRuntimeStatus =
-  | 'ready'
-  | 'setup-required'
-  | 'installing'
-  | 'running'
-  | 'error'
-  | 'unavailable';
+  'ready' | 'setup-required' | 'installing' | 'running' | 'error' | 'unavailable';
 
 export type LocalRuntimeHardwareRequirement = 'cpu-or-gpu' | 'gpu-preferred' | 'gpu-required';
 

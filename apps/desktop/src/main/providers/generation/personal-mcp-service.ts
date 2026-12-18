@@ -49,7 +49,8 @@ export const PERSONAL_MCP_PROVIDERS: Readonly<
     defaultIssuer: RUNWAY_DEFAULT_ISSUER,
     defaultScopes: ['openid', 'api:read_write'],
     oauthDisclosure: 'Chrome OAuth 2.1 + PKCE · tokens stay encrypted in OS storage.',
-    creditDisclosure: 'Uses your personal Runway subscription credits only when you approve generation.',
+    creditDisclosure:
+      'Uses your personal Runway subscription credits only when you approve generation.',
   },
   kling: {
     providerId: 'kling',
@@ -84,11 +85,7 @@ export interface PersonalProviderAccountEntryPublic {
   readonly providerId: PersonalMcpProviderId;
   readonly displayName: string;
   readonly status:
-    | 'connected'
-    | 'disconnected'
-    | 'reauth-required'
-    | 'unsupported'
-    | 'hold-disabled';
+    'connected' | 'disconnected' | 'reauth-required' | 'unsupported' | 'hold-disabled';
   readonly activeAccountRefId?: string;
   readonly accounts: readonly PersonalProviderAccountOptionPublic[];
   readonly oauthDisclosure: string;
@@ -193,7 +190,8 @@ export type AuthorizedDownloadOutcome =
     }
   | {
       readonly ok: false;
-      readonly code: 'HOST_NOT_PINNED' | 'EXPIRED_RESULT' | 'SIZE_EXCEEDED' | 'TIMEOUT' | 'DOWNLOAD_FAILED';
+      readonly code:
+        'HOST_NOT_PINNED' | 'EXPIRED_RESULT' | 'SIZE_EXCEEDED' | 'TIMEOUT' | 'DOWNLOAD_FAILED';
       readonly message: string;
     };
 
@@ -295,12 +293,19 @@ export async function discoverMcpOAuthMetadata(
   let prmScopes: string[] = [];
   for (const candidate of prmCandidates) {
     try {
-      const res = await fetchFn(candidate, { method: 'GET', headers: { Accept: 'application/json' } });
+      const res = await fetchFn(candidate, {
+        method: 'GET',
+        headers: { Accept: 'application/json' },
+      });
       if (!res.ok) continue;
       const body = (await res.json()) as unknown;
       if (isRecord(body)) {
         const servers = body.authorization_servers;
-        if (Array.isArray(servers) && typeof servers[0] === 'string' && servers[0].startsWith('https://')) {
+        if (
+          Array.isArray(servers) &&
+          typeof servers[0] === 'string' &&
+          servers[0].startsWith('https://')
+        ) {
           issuer = servers[0].replace(/\/+$/u, '');
         }
         if (Array.isArray(body.scopes_supported)) {
@@ -329,7 +334,10 @@ export async function discoverMcpOAuthMetadata(
 
   for (const candidate of asCandidates) {
     try {
-      const res = await fetchFn(candidate, { method: 'GET', headers: { Accept: 'application/json' } });
+      const res = await fetchFn(candidate, {
+        method: 'GET',
+        headers: { Accept: 'application/json' },
+      });
       if (!res.ok) continue;
       const body = (await res.json()) as unknown;
       if (!isRecord(body)) continue;
@@ -421,7 +429,11 @@ class StreamableHttpMcpClient {
     private readonly fetchFn: FetchLike,
   ) {}
 
-  private async rpc(method: string, params?: Record<string, unknown>, isNotification = false): Promise<unknown> {
+  private async rpc(
+    method: string,
+    params?: Record<string, unknown>,
+    isNotification = false,
+  ): Promise<unknown> {
     const id = isNotification ? undefined : this.nextId++;
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
@@ -444,7 +456,9 @@ class StreamableHttpMcpClient {
     if (returnedSession) this.sessionId = returnedSession;
     const rawText = await res.text();
     if (!res.ok) {
-      throw new Error(`MCP ${method} failed (HTTP ${res.status}): ${sanitizePublicText(rawText, 120)}`);
+      throw new Error(
+        `MCP ${method} failed (HTTP ${res.status}): ${sanitizePublicText(rawText, 120)}`,
+      );
     }
     if (isNotification) return null;
     const decoded = parseJsonOrSsePayload(res.headers.get('content-type') ?? '', rawText);
@@ -572,7 +586,9 @@ function extractIdentitySummary(
   const whoData = isRecord(who?.data) ? who.data : undefined;
   const credData = isRecord(cred?.data) ? cred.data : undefined;
 
-  const emailMatch = `${whoamiRaw}\n${workspacesRaw}`.match(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/u);
+  const emailMatch = `${whoamiRaw}\n${workspacesRaw}`.match(
+    /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/u,
+  );
   const textIdMatch = `${whoamiRaw}\n${workspacesRaw}`.match(
     /(?:"(?:user_?id|team_?id|workspace_?id|account_?id|id)"\s*:\s*"?([A-Za-z0-9_-]{4,})"?|\b(?:user|team|workspace|account)[\s._-]+id\s*[:=]\s*([A-Za-z0-9_-]{4,}))/iu,
   );
@@ -617,13 +633,16 @@ function extractIdentitySummary(
 
   const combinedText = `${whoamiRaw}\n${workspacesRaw}\n${creditsRaw}`;
   const isTeamOnly =
-    (whoTeam?.isPersonal === false) ||
+    whoTeam?.isPersonal === false ||
     (/\bteam\s+workspace\b/iu.test(combinedText) && !/\bpersonal\b/iu.test(combinedText));
-  const creditNumberMatch =
-    creditsRaw.match(/(?:paid[_\s-]*credits?|availableRemainCredits|available_remain_credits|credits?|balance|remaining)[^0-9]{0,20}([0-9]+(?:\.[0-9]+)?)/iu);
+  const creditNumberMatch = creditsRaw.match(
+    /(?:paid[_\s-]*credits?|availableRemainCredits|available_remain_credits|credits?|balance|remaining)[^0-9]{0,20}([0-9]+(?:\.[0-9]+)?)/iu,
+  );
   const creditClass: 'personal-paid' | 'api-key' | 'ineligible' | 'unknown' = isTeamOnly
     ? 'ineligible'
-    : creditNumberMatch || cred !== undefined || /standard|pro|max|member|paid|credit|normal/iu.test(combinedText)
+    : creditNumberMatch ||
+        cred !== undefined ||
+        /standard|pro|max|member|paid|credit|normal/iu.test(combinedText)
       ? 'personal-paid'
       : 'unknown';
 
@@ -645,7 +664,10 @@ function extractIdentitySummary(
 export function createPersonalMcpService(deps: PersonalMcpServiceDeps) {
   const fetchFn: FetchLike = deps.fetch ?? ((url, init) => fetch(url, init));
   const now = deps.now ?? (() => Date.now());
-  const inflightConnect = new Map<PersonalMcpProviderId, Promise<PersonalProviderAccountEntryPublic>>();
+  const inflightConnect = new Map<
+    PersonalMcpProviderId,
+    Promise<PersonalProviderAccountEntryPublic>
+  >();
   const inflightRefresh = new Map<string, Promise<PersonalProviderAccountEntryPublic>>();
   const inflightTokenRefresh = new Map<string, Promise<EncryptedPersonalTokenPayload | null>>();
   const toolCache = new Map<string, readonly DiscoveredMcpTool[]>();
@@ -667,18 +689,34 @@ export function createPersonalMcpService(deps: PersonalMcpServiceDeps) {
     accountRefId: string,
     expectedConnectionGeneration: number,
   ): Promise<
-    | { readonly ok: true; readonly payload: EncryptedPersonalTokenPayload; readonly meta: PersistedPersonalAccountMeta }
-    | { readonly ok: false; readonly code: 'AUTH_REQUIRED' | 'ACCOUNT_REVOKED' | 'STALE_CONNECTION_GENERATION'; readonly message: string }
+    | {
+        readonly ok: true;
+        readonly payload: EncryptedPersonalTokenPayload;
+        readonly meta: PersistedPersonalAccountMeta;
+      }
+    | {
+        readonly ok: false;
+        readonly code: 'AUTH_REQUIRED' | 'ACCOUNT_REVOKED' | 'STALE_CONNECTION_GENERATION';
+        readonly message: string;
+      }
   > {
     if (!deps.isSecureStorageAvailable()) {
-      return { ok: false, code: 'AUTH_REQUIRED', message: 'OS-backed secure storage is unavailable.' };
+      return {
+        ok: false,
+        code: 'AUTH_REQUIRED',
+        message: 'OS-backed secure storage is unavailable.',
+      };
     }
     const current = loadState();
     const meta = current.accounts.find(
       (a) => a.providerId === providerId && a.accountRefId === accountRefId,
     );
     if (!meta) {
-      return { ok: false, code: 'AUTH_REQUIRED', message: 'Bound personal provider account not found.' };
+      return {
+        ok: false,
+        code: 'AUTH_REQUIRED',
+        message: 'Bound personal provider account not found.',
+      };
     }
     if (meta.connectionGeneration !== expectedConnectionGeneration) {
       return {
@@ -688,7 +726,11 @@ export function createPersonalMcpService(deps: PersonalMcpServiceDeps) {
       };
     }
     if (meta.status === 'reauth-required') {
-      return { ok: false, code: 'ACCOUNT_REVOKED', message: 'Account session requires reauthentication.' };
+      return {
+        ok: false,
+        code: 'ACCOUNT_REVOKED',
+        message: 'Account session requires reauthentication.',
+      };
     }
     const handle = secretHandleFor(providerId, accountRefId);
     const acquired = await deps.secretStore.acquireOrReason(handle);
@@ -703,16 +745,16 @@ export function createPersonalMcpService(deps: PersonalMcpServiceDeps) {
       invalidateAccountCache(accountRefId);
       return {
         ok: false,
-        code: acquired.code === 'SESSION_REVOKED' || acquired.code === 'CREDENTIAL_DELETED'
-          ? 'ACCOUNT_REVOKED'
-          : 'AUTH_REQUIRED',
+        code:
+          acquired.code === 'SESSION_REVOKED' || acquired.code === 'CREDENTIAL_DELETED'
+            ? 'ACCOUNT_REVOKED'
+            : 'AUTH_REQUIRED',
         message: 'Stored credentials are unavailable; please reconnect your account.',
       };
     }
 
     let payload = JSON.parse(acquired.secret) as EncryptedPersonalTokenPayload;
-    const isNearExpiry =
-      payload.expiresAtMs !== undefined && payload.expiresAtMs - now() < 120_000;
+    const isNearExpiry = payload.expiresAtMs !== undefined && payload.expiresAtMs - now() < 120_000;
 
     if (isNearExpiry && payload.refreshToken) {
       const refreshKey = `${providerId}:${accountRefId}`;
@@ -765,7 +807,11 @@ export function createPersonalMcpService(deps: PersonalMcpServiceDeps) {
           ),
         });
         invalidateAccountCache(accountRefId);
-        return { ok: false, code: 'ACCOUNT_REVOKED', message: 'Session expired; please reconnect.' };
+        return {
+          ok: false,
+          code: 'ACCOUNT_REVOKED',
+          message: 'Session expired; please reconnect.',
+        };
       }
       payload = refreshed;
     }
@@ -804,8 +850,7 @@ export function createPersonalMcpService(deps: PersonalMcpServiceDeps) {
   ): PersonalProviderAccountEntryPublic {
     const cfg = PERSONAL_MCP_PROVIDERS[providerId];
     const providerAccounts = state.accounts.filter((a) => a.providerId === providerId);
-    const activeRefId =
-      state.activeByProvider[providerId] ?? providerAccounts[0]?.accountRefId;
+    const activeRefId = state.activeByProvider[providerId] ?? providerAccounts[0]?.accountRefId;
     const active = providerAccounts.find((a) => a.accountRefId === activeRefId);
     const status: PersonalProviderAccountEntryPublic['status'] = !active
       ? 'disconnected'
@@ -863,7 +908,9 @@ export function createPersonalMcpService(deps: PersonalMcpServiceDeps) {
     let creditsRaw = '';
 
     // Strictly call ONLY non-billable read-only identity & credit inspection tools.
-    const whoTool = ['whoami', 'who_am_i', 'get_user', 'account_info'].find((n) => toolNames.has(n));
+    const whoTool = ['whoami', 'who_am_i', 'get_user', 'account_info'].find((n) =>
+      toolNames.has(n),
+    );
     if (whoTool) {
       try {
         whoamiRaw = await client.callTool(whoTool, {});
@@ -1085,12 +1132,15 @@ export function createPersonalMcpService(deps: PersonalMcpServiceDeps) {
         ),
       };
       saveState(updated);
-      return projectProvider(providerId, updated, 'Stored credentials unavailable; please reconnect.');
+      return projectProvider(
+        providerId,
+        updated,
+        'Stored credentials unavailable; please reconnect.',
+      );
     }
 
     let payload = JSON.parse(acquired.secret) as EncryptedPersonalTokenPayload;
-    const isNearExpiry =
-      payload.expiresAtMs !== undefined && payload.expiresAtMs - now() < 120_000;
+    const isNearExpiry = payload.expiresAtMs !== undefined && payload.expiresAtMs - now() < 120_000;
 
     if (isNearExpiry && payload.refreshToken) {
       const refreshBody = new URLSearchParams({
@@ -1133,7 +1183,11 @@ export function createPersonalMcpService(deps: PersonalMcpServiceDeps) {
       }
     }
 
-    const discovered = await discoverAccountFromMcp(providerId, payload.mcpUrl, payload.accessToken);
+    const discovered = await discoverAccountFromMcp(
+      providerId,
+      payload.mcpUrl,
+      payload.accessToken,
+    );
     const nowIso = new Date(now()).toISOString();
     const updated: PersistedPersonalProvidersState = {
       ...current,
@@ -1299,7 +1353,15 @@ export function createPersonalMcpService(deps: PersonalMcpServiceDeps) {
       expectedConnectionGeneration: number,
     ): Promise<
       | { readonly ok: true; readonly tools: readonly DiscoveredMcpTool[] }
-      | { readonly ok: false; readonly code: 'AUTH_REQUIRED' | 'ACCOUNT_REVOKED' | 'STALE_CONNECTION_GENERATION' | 'NETWORK_OR_TIMEOUT'; readonly message: string }
+      | {
+          readonly ok: false;
+          readonly code:
+            | 'AUTH_REQUIRED'
+            | 'ACCOUNT_REVOKED'
+            | 'STALE_CONNECTION_GENERATION'
+            | 'NETWORK_OR_TIMEOUT';
+          readonly message: string;
+        }
     > {
       const tokenResult = await acquireValidTokenPayload(
         providerId,
@@ -1387,7 +1449,9 @@ export function createPersonalMcpService(deps: PersonalMcpServiceDeps) {
       const started = now();
       const validatePinnedHttpsUrl = (
         candidate: string,
-      ): { readonly ok: true; readonly url: URL; readonly host: string } | { readonly ok: false; readonly message: string } => {
+      ):
+        | { readonly ok: true; readonly url: URL; readonly host: string }
+        | { readonly ok: false; readonly message: string } => {
         let parsed: URL;
         try {
           parsed = new URL(candidate);
@@ -1451,7 +1515,11 @@ export function createPersonalMcpService(deps: PersonalMcpServiceDeps) {
           break;
         }
         if (!res) {
-          return { ok: false, code: 'DOWNLOAD_FAILED', message: 'No response received during download.' };
+          return {
+            ok: false,
+            code: 'DOWNLOAD_FAILED',
+            message: 'No response received during download.',
+          };
         }
         if (res.status === 403 || res.status === 404 || res.status === 410) {
           return {

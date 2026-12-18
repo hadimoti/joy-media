@@ -42,7 +42,9 @@ function makeProject(trackLocked = false): JoyProjectV1 {
             kind: 'video',
             muted: false,
             locked: trackLocked,
-            clips: [{ id: 'clip-1', visualObjectId: 'obj-1', startUs: 0, durationUs: 5_000_000 }] as never[],
+            clips: [
+              { id: 'clip-1', visualObjectId: 'obj-1', startUs: 0, durationUs: 5_000_000 },
+            ] as never[],
           },
         ],
       },
@@ -142,7 +144,9 @@ describe('InspectorPanel C113 contextual features (4B-03/04/05/07/09/11)', () =>
     expect(rowDescriptions.filter((el) => /locked/i.test(el.textContent ?? ''))).toHaveLength(0);
 
     // Open Transform accordion (closed by default) and verify inputs remain disabled.
-    const transformToggle = container.querySelector<HTMLButtonElement>('.inspector-section-toggle')!;
+    const transformToggle = container.querySelector<HTMLButtonElement>(
+      '.inspector-section-toggle',
+    )!;
     await act(async () => transformToggle.click());
     const xInput = container.querySelector<HTMLInputElement>('#insp-x')!;
     expect(xInput.disabled).toBe(true);
@@ -197,7 +201,13 @@ describe('InspectorPanel C113 contextual features (4B-03/04/05/07/09/11)', () =>
           onOpenMixerRoute={onOpenMixerRoute}
           clipAudioDsp={[
             { id: 'eq', label: 'Parametric EQ', available: true, enabled: false },
-            { id: 'denoise', label: 'Voice Denoise', available: false, enabled: false, unavailableReason: 'Runtime offline' },
+            {
+              id: 'denoise',
+              label: 'Voice Denoise',
+              available: false,
+              enabled: false,
+              unavailableReason: 'Runtime offline',
+            },
           ]}
           onSetStatic={() => undefined}
           onDispatch={() => undefined}
@@ -206,7 +216,9 @@ describe('InspectorPanel C113 contextual features (4B-03/04/05/07/09/11)', () =>
     });
 
     // 4B-04: Crop & fill accordion + Monitor crop toggle + qualified Adjustment destination.
-    const cropBtn = container.querySelector<HTMLButtonElement>('[aria-label="Toggle Monitor crop mode"]')!;
+    const cropBtn = container.querySelector<HTMLButtonElement>(
+      '[aria-label="Toggle Monitor crop mode"]',
+    )!;
     await act(async () => cropBtn.click());
     expect(onToggleMonitorCrop).toHaveBeenCalledOnce();
 
@@ -217,12 +229,12 @@ describe('InspectorPanel C113 contextual features (4B-03/04/05/07/09/11)', () =>
     expect(onNavigateCreateAdjustment).toHaveBeenCalledOnce();
 
     // Expand Effects and Audio accordions (all accordions start closed by default).
-    const effectsBtn = [...container.querySelectorAll<HTMLButtonElement>('.section-accordion-trigger')].find(
-      (b) => b.textContent?.includes('Effects'),
-    )!;
-    const audioBtn = [...container.querySelectorAll<HTMLButtonElement>('.inspector-section-toggle')].find(
-      (b) => b.textContent?.includes('Audio'),
-    )!;
+    const effectsBtn = [
+      ...container.querySelectorAll<HTMLButtonElement>('.section-accordion-trigger'),
+    ].find((b) => b.textContent?.includes('Effects'))!;
+    const audioBtn = [
+      ...container.querySelectorAll<HTMLButtonElement>('.inspector-section-toggle'),
+    ].find((b) => b.textContent?.includes('Audio'))!;
     await act(async () => {
       effectsBtn.click();
       audioBtn.click();
@@ -234,7 +246,9 @@ describe('InspectorPanel C113 contextual features (4B-03/04/05/07/09/11)', () =>
 
     // 4B-09: Clip Audio shows truthful Off/Unavailable DSP and routes Track/Master Mixer without mutating clip state.
     expect(container.querySelector('[data-active-dsp="false"]')?.textContent).toBe('Off');
-    expect(container.querySelector('[data-dsp-id="denoise"]')?.textContent).toContain('Runtime offline');
+    expect(container.querySelector('[data-dsp-id="denoise"]')?.textContent).toContain(
+      'Runtime offline',
+    );
 
     const trackMixerBtn = [...container.querySelectorAll('button')].find(
       (b) => b.textContent === 'Track Mixer',
@@ -287,17 +301,27 @@ describe('InspectorPanel C113 contextual features (4B-03/04/05/07/09/11)', () =>
       );
     });
 
-    expect(container.querySelector('[data-testid="inspector-color-target-badge"]')?.textContent).toBe('Output');
-    expect(container.querySelectorAll('[data-color-primary]')).toHaveLength(COLOR_PRIMARY_CONTROLS.length);
+    expect(
+      container.querySelector('[data-testid="inspector-color-target-badge"]')?.textContent,
+    ).toBe('Output');
+    expect(container.querySelectorAll('[data-color-primary]')).toHaveLength(
+      COLOR_PRIMARY_CONTROLS.length,
+    );
     expect(COLOR_PRIMARY_CONTROLS).toHaveLength(12);
-    expect(container.querySelector('[data-section-anchor="inspector-color-wheels"]')).not.toBeNull();
-    expect(container.querySelector('[data-section-anchor="inspector-color-curves"]')).not.toBeNull();
+    expect(
+      container.querySelector('[data-section-anchor="inspector-color-wheels"]'),
+    ).not.toBeNull();
+    expect(
+      container.querySelector('[data-section-anchor="inspector-color-curves"]'),
+    ).not.toBeNull();
     expect(container.querySelector('[data-section-anchor="inspector-color-hsl"]')).not.toBeNull();
     expect(container.querySelector('[data-section-anchor="inspector-color-look"]')).not.toBeNull();
 
     // Utility row actions: Compare, Scopes, Bypass, Reset.
     await act(async () => {
-      container!.querySelector<HTMLButtonElement>('[aria-label="Compare before and after"]')!.click();
+      container!
+        .querySelector<HTMLButtonElement>('[aria-label="Compare before and after"]')!
+        .click();
       container!.querySelector<HTMLButtonElement>('[aria-label="Toggle video scopes"]')!.click();
       container!.querySelector<HTMLButtonElement>('[aria-label="Bypass color grade"]')!.click();
     });
@@ -330,6 +354,8 @@ describe('InspectorPanel C113 contextual features (4B-03/04/05/07/09/11)', () =>
         />,
       );
     });
-    expect(container.querySelector('[data-testid="inspector-color-target-badge"]')?.textContent).toBe('Clip');
+    expect(
+      container.querySelector('[data-testid="inspector-color-target-badge"]')?.textContent,
+    ).toBe('Clip');
   });
 });

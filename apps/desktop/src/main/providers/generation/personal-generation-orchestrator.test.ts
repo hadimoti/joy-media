@@ -4,7 +4,11 @@ import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createPersonalGenerationOrchestrator } from './personal-generation-orchestrator.js';
 import type { PersonalMcpGenerationAdapter } from './personal-mcp-adapter-types.js';
-import type { BoundPersonalAccountRecord, PersonalMcpProviderId, PersonalMcpService } from './personal-mcp-service.js';
+import type {
+  BoundPersonalAccountRecord,
+  PersonalMcpProviderId,
+  PersonalMcpService,
+} from './personal-mcp-service.js';
 
 const tempDirs: string[] = [];
 
@@ -26,7 +30,10 @@ function createMemorySettingsDb(rootDir: string) {
   };
 }
 
-function makeAdapter(providerId: PersonalMcpProviderId, overrides?: Partial<PersonalMcpGenerationAdapter>): PersonalMcpGenerationAdapter {
+function makeAdapter(
+  providerId: PersonalMcpProviderId,
+  overrides?: Partial<PersonalMcpGenerationAdapter>,
+): PersonalMcpGenerationAdapter {
   let pollCalls = 0;
   return {
     providerId,
@@ -137,7 +144,9 @@ function makeAdapter(providerId: PersonalMcpProviderId, overrides?: Partial<Pers
       data: {
         resultRef: req.resultRef,
         mediaKind: req.mediaKind,
-        bytes: new Uint8Array([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d]),
+        bytes: new Uint8Array([
+          0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d,
+        ]),
         contentType: 'video/mp4',
         finalHost: 'cdn.example.com',
         elapsedMs: 12,
@@ -195,7 +204,12 @@ describe('PersonalGenerationOrchestrator (PA-Q / PA-V)', () => {
       database: db,
       mcpService: makeMcp(),
       adapters: { runway, kling },
-      probeMedia: vi.fn(async () => ({ ok: true as const, width: 1280, height: 720, durationSec: 5 })),
+      probeMedia: vi.fn(async () => ({
+        ok: true as const,
+        width: 1280,
+        height: 720,
+        durationSec: 5,
+      })),
       defaultLibraryRoot: () => rootDir,
       pollIntervalMsOverride: 1,
     });

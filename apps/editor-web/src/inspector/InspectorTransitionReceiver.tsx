@@ -103,7 +103,8 @@ export function InspectorTransitionReceiver({
   );
 
   const numericUniformRows = useMemo(() => {
-    const rows: Array<{ readonly key: string; readonly label: string; readonly value: number }> = [];
+    const rows: Array<{ readonly key: string; readonly label: string; readonly value: number }> =
+      [];
     for (const uniform of uniforms) {
       const raw = mergedParams[uniform.propertyId];
       if (typeof raw === 'number') {
@@ -140,7 +141,11 @@ export function InspectorTransitionReceiver({
   };
 
   const applyAlignment = (nextAlignment: TransitionCutAlignment) => {
-    const check = validateTransitionDurationBounds(transition.durationUs, nextAlignment, handleBounds);
+    const check = validateTransitionDurationBounds(
+      transition.durationUs,
+      nextAlignment,
+      handleBounds,
+    );
     if (!check.ok) {
       setDurationError(check.reason);
       return;
@@ -231,7 +236,11 @@ export function InspectorTransitionReceiver({
 
           <div className="inspector-receiver-row">
             <span className="inspector-receiver-label">Alignment</span>
-            <div className="inspector-receiver-chip-group" role="group" aria-label="Transition alignment">
+            <div
+              className="inspector-receiver-chip-group"
+              role="group"
+              aria-label="Transition alignment"
+            >
               {(['center', 'start', 'end'] as const).map((choice) => (
                 <button
                   key={choice}

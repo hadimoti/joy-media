@@ -104,18 +104,13 @@ export function agentTimeoutMs(): number {
  * Creates a reversible single-loop CLI host port (`6B.2-01`) sharing the exact
  * unified budget/permission policy and deferred-capability guards with Desktop.
  */
-export function createCliHostEnginePort<TInput = RunAgentOptions, TOutput = RunAgentOutput>(
-  runners?: {
-    readonly runCurrentHost?: (
-      input: TInput,
-      context: HostPortExecutionContext,
-    ) => Promise<TOutput>;
-    readonly runCommonEngine?: (
-      input: TInput,
-      context: HostPortExecutionContext,
-    ) => Promise<TOutput>;
-  },
-): JoyHostEnginePort<TInput, TOutput> {
+export function createCliHostEnginePort<
+  TInput = RunAgentOptions,
+  TOutput = RunAgentOutput,
+>(runners?: {
+  readonly runCurrentHost?: (input: TInput, context: HostPortExecutionContext) => Promise<TOutput>;
+  readonly runCommonEngine?: (input: TInput, context: HostPortExecutionContext) => Promise<TOutput>;
+}): JoyHostEnginePort<TInput, TOutput> {
   const defaultRun = (async (input: TInput, context: HostPortExecutionContext) =>
     runJoyAgent({
       ...(input as unknown as RunAgentOptions),
@@ -337,7 +332,8 @@ export async function runJoyAgent(options: RunAgentOptions): Promise<RunAgentOut
   const unifiedPermissionPolicy =
     options.permissionPolicy ??
     createJoyAgentPermissionPolicy({
-      executionMode: options.executionMode ?? (options.apply ? 'auto-apply-low-risk' : 'preview-and-approve'),
+      executionMode:
+        options.executionMode ?? (options.apply ? 'auto-apply-low-risk' : 'preview-and-approve'),
     });
   const engine = new JoyAgentEngine({
     model,

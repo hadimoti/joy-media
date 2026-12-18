@@ -107,12 +107,15 @@ export interface JoyAcpBridgeOptions {
   readonly appHomes?: readonly string[] | undefined;
   readonly projectDirs?: (() => readonly string[]) | undefined;
   /** Optional custom launcher factory (primarily for tests or custom stdio ACP adapters). */
-  readonly resolveSpawnOverride?: ((agentId: ExternalAcpAgentId) => AcpSpawnOverride | undefined) | undefined;
-  readonly listAgentsOptions?: {
-    readonly pathDirs?: readonly string[] | undefined;
-    readonly home?: string | undefined;
-    readonly checkAuth?: boolean | undefined;
-  } | undefined;
+  readonly resolveSpawnOverride?:
+    ((agentId: ExternalAcpAgentId) => AcpSpawnOverride | undefined) | undefined;
+  readonly listAgentsOptions?:
+    | {
+        readonly pathDirs?: readonly string[] | undefined;
+        readonly home?: string | undefined;
+        readonly checkAuth?: boolean | undefined;
+      }
+    | undefined;
 }
 
 export interface JoyAcpBridge {
@@ -268,10 +271,7 @@ export function createJoyAcpBridge(options: JoyAcpBridgeOptions): JoyAcpBridge {
   const conversations = new Map<string, ConversationSessionEntry>();
   const pendingPermissions = new Map<string, PendingPermissionEntry>();
 
-  const emitStream = (
-    entry: ConversationSessionEntry,
-    payload: Record<string, unknown>,
-  ): void => {
+  const emitStream = (entry: ConversationSessionEntry, payload: Record<string, unknown>): void => {
     if (!entry.activeSink || !entry.activeIdentity) return;
     const event = parseJoyCodeStreamEvent({
       ...entry.activeIdentity,
@@ -446,7 +446,12 @@ export function createJoyAcpBridge(options: JoyAcpBridgeOptions): JoyAcpBridge {
     agentId: ExternalAcpAgentId,
   ): Promise<ConversationSessionEntry> => {
     const existing = conversations.get(conversationId);
-    if (existing && existing.agentId === agentId && !existing.session.exited && existing.session.sessionId) {
+    if (
+      existing &&
+      existing.agentId === agentId &&
+      !existing.session.exited &&
+      existing.session.sessionId
+    ) {
       return existing;
     }
     if (existing) {
@@ -462,8 +467,10 @@ export function createJoyAcpBridge(options: JoyAcpBridgeOptions): JoyAcpBridge {
       spawnOverride === undefined &&
       isCliStreamAgentId(agentId) &&
       (agentId === 'qwen' ||
-        (agentId === 'claude' && tryResolveAdapterScript('@agentclientprotocol/claude-agent-acp') === null) ||
-        (agentId === 'codex' && tryResolveAdapterScript('@agentclientprotocol/codex-acp') === null));
+        (agentId === 'claude' &&
+          tryResolveAdapterScript('@agentclientprotocol/claude-agent-acp') === null) ||
+        (agentId === 'codex' &&
+          tryResolveAdapterScript('@agentclientprotocol/codex-acp') === null));
 
     let entryRef: ConversationSessionEntry | null = null;
     const session: AgentSession | CliStreamSession = useBuiltInCliStream
@@ -479,80 +486,80 @@ export function createJoyAcpBridge(options: JoyAcpBridgeOptions): JoyAcpBridge {
           },
         })
       : new AgentSession({
-      agent: agentId,
-      cwd: options.cwd(),
-      mcpServers,
-      systemGuidance: options.systemGuidance ?? DEFAULT_SYSTEM_GUIDANCE,
-      ...(options.appHomes ? { appHomes: options.appHomes } : {}),
-      ...(options.projectDirs ? { projectDirs: options.projectDirs() } : {}),
-      ...(spawnOverride ? { spawnOverride } : {}),
-      onUpdate: (update) => {
-        if (entryRef) handleSessionUpdate(entryRef, update);
-      },
-      onProtectedFileRejected: ({ target, reason }) => {
-        if (!entryRef) return;
-        emitStream(entryRef, {
-          type: 'part',
-          partId: 'guard',
-          kind: 'summary',
-          text: reason.slice(0, MAX_STREAM_PART_UTF8_BYTES),
+          agent: agentId,
+          cwd: options.cwd(),
+          mcpServers,
+          systemGuidance: options.systemGuidance ?? DEFAULT_SYSTEM_GUIDANCE,
+          ...(options.appHomes ? { appHomes: options.appHomes } : {}),
+          ...(options.projectDirs ? { projectDirs: options.projectDirs() } : {}),
+          ...(spawnOverride ? { spawnOverride } : {}),
+          onUpdate: (update) => {
+            if (entryRef) handleSessionUpdate(entryRef, update);
+          },
+          onProtectedFileRejected: ({ target, reason }) => {
+            if (!entryRef) return;
+            emitStream(entryRef, {
+              type: 'part',
+              partId: 'guard',
+              kind: 'summary',
+              text: reason.slice(0, MAX_STREAM_PART_UTF8_BYTES),
+            });
+            emitUi(entryRef, {
+              kind: 'protected-file-rejected',
+              conversationId,
+              requestId: entryRef.activeRequestId ?? 'acp-req',
+              target,
+              reason,
+            });
+          },
+          onPermission: async (params) => {
+            if (!entryRef) return null;
+            const rawOptions = Array.isArray(params['options'])
+              ? (params['options'] as Array<Record<string, unknown>>).map((o) => ({
+                  optionId: String(o['optionId'] ?? ''),
+                  name: String(o['name'] ?? o['optionId'] ?? 'Option'),
+                  kind: String(o['kind'] ?? 'allow_once'),
+                }))
+              : [];
+            const toolCall = (params['toolCall'] as Record<string, unknown> | undefined) ?? {};
+            const callId = sanitizeStreamCallId(
+              String(toolCall['toolCallId'] ?? `perm-${randomUUID().slice(0, 8)}`),
+              'perm',
+            );
+            const permissionId = sanitizeStreamId(`perm-${randomUUID().slice(0, 12)}`, 'perm');
+            return new Promise<string | null>((resolvePerm) => {
+              pendingPermissions.set(permissionId, {
+                permissionId,
+                conversationId,
+                options: rawOptions.map((o) => ({ optionId: o.optionId, kind: o.kind })),
+                resolve: resolvePerm,
+              });
+              emitStream(entryRef!, {
+                type: 'approval',
+                callId,
+                approvalId: permissionId,
+              });
+              emitUi(entryRef!, {
+                kind: 'permission-request',
+                conversationId,
+                requestId: entryRef!.activeRequestId ?? 'acp-req',
+                permissionId,
+                callId,
+                title: String(toolCall['title'] ?? 'Tool permission request'),
+                toolKind: String(toolCall['kind'] ?? 'other'),
+                options: rawOptions,
+              });
+            });
+          },
+          onExit: () => {
+            for (const [permId, perm] of pendingPermissions) {
+              if (perm.conversationId === conversationId) {
+                pendingPermissions.delete(permId);
+                perm.resolve(null);
+              }
+            }
+          },
         });
-        emitUi(entryRef, {
-          kind: 'protected-file-rejected',
-          conversationId,
-          requestId: entryRef.activeRequestId ?? 'acp-req',
-          target,
-          reason,
-        });
-      },
-      onPermission: async (params) => {
-        if (!entryRef) return null;
-        const rawOptions = Array.isArray(params['options'])
-          ? (params['options'] as Array<Record<string, unknown>>).map((o) => ({
-              optionId: String(o['optionId'] ?? ''),
-              name: String(o['name'] ?? o['optionId'] ?? 'Option'),
-              kind: String(o['kind'] ?? 'allow_once'),
-            }))
-          : [];
-        const toolCall = (params['toolCall'] as Record<string, unknown> | undefined) ?? {};
-        const callId = sanitizeStreamCallId(
-          String(toolCall['toolCallId'] ?? `perm-${randomUUID().slice(0, 8)}`),
-          'perm',
-        );
-        const permissionId = sanitizeStreamId(`perm-${randomUUID().slice(0, 12)}`, 'perm');
-        return new Promise<string | null>((resolvePerm) => {
-          pendingPermissions.set(permissionId, {
-            permissionId,
-            conversationId,
-            options: rawOptions.map((o) => ({ optionId: o.optionId, kind: o.kind })),
-            resolve: resolvePerm,
-          });
-          emitStream(entryRef!, {
-            type: 'approval',
-            callId,
-            approvalId: permissionId,
-          });
-          emitUi(entryRef!, {
-            kind: 'permission-request',
-            conversationId,
-            requestId: entryRef!.activeRequestId ?? 'acp-req',
-            permissionId,
-            callId,
-            title: String(toolCall['title'] ?? 'Tool permission request'),
-            toolKind: String(toolCall['kind'] ?? 'other'),
-            options: rawOptions,
-          });
-        });
-      },
-      onExit: () => {
-        for (const [permId, perm] of pendingPermissions) {
-          if (perm.conversationId === conversationId) {
-            pendingPermissions.delete(permId);
-            perm.resolve(null);
-          }
-        }
-      },
-    });
 
     entryRef = {
       conversationId,
@@ -621,7 +628,11 @@ export function createJoyAcpBridge(options: JoyAcpBridgeOptions): JoyAcpBridge {
           installed: agent.cli !== null,
           authReady: agent.signedIn === true,
           ...(agent.account?.plan
-            ? { authLabel: agent.account.org ? `${agent.account.plan} (${agent.account.org})` : agent.account.plan }
+            ? {
+                authLabel: agent.account.org
+                  ? `${agent.account.plan} (${agent.account.org})`
+                  : agent.account.plan,
+              }
             : agent.account?.email
               ? { authLabel: agent.account.email }
               : agent.account?.method
@@ -647,7 +658,11 @@ export function createJoyAcpBridge(options: JoyAcpBridgeOptions): JoyAcpBridge {
     async prompt(
       request: AcpSessionPromptRequest,
       sink: AcpPromptStreamSink,
-    ): Promise<{ readonly accepted: boolean; readonly stopReason?: string; readonly error?: string }> {
+    ): Promise<{
+      readonly accepted: boolean;
+      readonly stopReason?: string;
+      readonly error?: string;
+    }> {
       if (!isAgentId(request.agentId)) {
         return { accepted: false, error: `Unsupported ACP agent "${String(request.agentId)}".` };
       }

@@ -117,9 +117,7 @@ export function readableLink(root: string, abs: string): boolean {
 }
 
 const unsupported = (error: unknown): boolean =>
-  ['ENOSYS', 'ENOTSUP', 'EINVAL'].includes(
-    (error as NodeJS.ErrnoException | null)?.code ?? '',
-  );
+  ['ENOSYS', 'ENOTSUP', 'EINVAL'].includes((error as NodeJS.ErrnoException | null)?.code ?? '');
 
 const contained = (base: string, real: string): boolean =>
   real === base || real.startsWith(base.endsWith(sep) ? base : base + sep);
@@ -159,7 +157,9 @@ export async function readableMedia(root: string, targetFile: string): Promise<b
     for (const result of [base, real]) {
       if (result.status === 'rejected' && !unsupported(result.reason)) throw result.reason;
     }
-    return contained(realpathSync(root), realpathSync(targetFile)) || readableLink(root, targetFile);
+    return (
+      contained(realpathSync(root), realpathSync(targetFile)) || readableLink(root, targetFile)
+    );
   }
   const after = statSync(targetFile, { bigint: true });
   if (
@@ -191,7 +191,10 @@ const referenceName = (name: unknown): name is string =>
   name.startsWith('assets/') &&
   name
     .split('/')
-    .every((part) => Boolean(part) && !part.startsWith('.') && !/[:\\\0]/.test(part) && !/[. ]$/.test(part));
+    .every(
+      (part) =>
+        Boolean(part) && !part.startsWith('.') && !/[:\\\0]/.test(part) && !/[. ]$/.test(part),
+    );
 
 export function mediaReferences(root: string): MediaReference[] {
   const at = referenceFile(root);
@@ -264,7 +267,11 @@ export function referenceSource(root: string, abs: string): string | null {
   if (!match) return null;
   const { entry, tail } = match;
   try {
-    if (lstatSync(abs, { throwIfNoEntry: false }) || (tail.length && !entry.directory) || !linkAllowed(entry.to)) {
+    if (
+      lstatSync(abs, { throwIfNoEntry: false }) ||
+      (tail.length && !entry.directory) ||
+      !linkAllowed(entry.to)
+    ) {
       return null;
     }
     const base = realpathSync.native(entry.to);

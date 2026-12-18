@@ -33,7 +33,6 @@ import {
   MAX_GENERATED_VIDEO_BYTES,
 } from './limits.js';
 import type {
-  PersonalMcpDownloadedArtifact,
   PersonalMcpGenerationAdapter,
   PersonalMcpPollResult,
 } from './personal-mcp-adapter-types.js';
@@ -95,7 +94,14 @@ function parseNumber(v: unknown): number | undefined {
 
 function parseBalanceFromPayload(parsed: unknown, text: string): number | undefined {
   if (isRecord(parsed)) {
-    for (const key of ['credits', 'creditBalance', 'credit_balance', 'remainingCredits', 'balance', 'availableCredits']) {
+    for (const key of [
+      'credits',
+      'creditBalance',
+      'credit_balance',
+      'remainingCredits',
+      'balance',
+      'availableCredits',
+    ]) {
       const n = parseNumber(parsed[key]);
       if (n !== undefined) return n;
     }
@@ -104,7 +110,9 @@ function parseBalanceFromPayload(parsed: unknown, text: string): number | undefi
       if (n !== undefined) return n;
     }
     if (isRecord(parsed.data)) {
-      const n = parseNumber(parsed.data.credits ?? parsed.data.creditBalance ?? parsed.data.balance);
+      const n = parseNumber(
+        parsed.data.credits ?? parsed.data.creditBalance ?? parsed.data.balance,
+      );
       if (n !== undefined) return n;
     }
   }
@@ -127,7 +135,8 @@ function parseModelsFromRunway(
 
   for (const entry of rawList) {
     if (!isRecord(entry)) continue;
-    const modelId = asNonEmptyString(entry.id) ?? asNonEmptyString(entry.model) ?? asNonEmptyString(entry.name);
+    const modelId =
+      asNonEmptyString(entry.id) ?? asNonEmptyString(entry.model) ?? asNonEmptyString(entry.name);
     if (!modelId) continue;
     if (entry.availability !== undefined && entry.availability !== 'available') continue;
     const entryTool = asNonEmptyString(entry.tool);
@@ -138,10 +147,12 @@ function parseModelsFromRunway(
     ) {
       continue;
     }
-    const rawType = `${asNonEmptyString(entry.type) ?? ''} ${asNonEmptyString(entry.modality) ?? ''} ${asNonEmptyString(entry.category) ?? ''} ${modelId}`.toLowerCase();
+    const rawType =
+      `${asNonEmptyString(entry.type) ?? ''} ${asNonEmptyString(entry.modality) ?? ''} ${asNonEmptyString(entry.category) ?? ''} ${modelId}`.toLowerCase();
     const isImage =
       entryTool === 'generate_image' ||
-      (/image|gen4_image|nano_banana|photon/u.test(rawType) && !/image_to_video|text_to_video|video/u.test(rawType));
+      (/image|gen4_image|nano_banana|photon/u.test(rawType) &&
+        !/image_to_video|text_to_video|video/u.test(rawType));
     const mediaKind: GenerationMediaKind = isImage ? 'image' : 'video';
     const inputsArr = Array.isArray(entry.inputs)
       ? entry.inputs.filter((x): x is string => typeof x === 'string')
@@ -176,7 +187,9 @@ function parseModelsFromRunway(
     for (const tool of tools) {
       if (tool.name !== 'generate_video' && tool.name !== 'generate_image') continue;
       const kind: GenerationMediaKind = tool.name === 'generate_image' ? 'image' : 'video';
-      const props = isRecord(tool.inputSchema?.properties) ? tool.inputSchema.properties : undefined;
+      const props = isRecord(tool.inputSchema?.properties)
+        ? tool.inputSchema.properties
+        : undefined;
       const modelProp = props && isRecord(props.model) ? props.model : undefined;
       const enumVals = Array.isArray(modelProp?.enum)
         ? modelProp.enum.filter((v): v is string => typeof v === 'string')
@@ -186,9 +199,12 @@ function parseModelsFromRunway(
           modelId: m,
           displayName: m,
           mediaKind: kind,
-          supportsImageConditioning: props !== undefined && ('promptImage' in props || 'referenceImages' in props),
+          supportsImageConditioning:
+            props !== undefined && ('promptImage' in props || 'referenceImages' in props),
           maxQuantity: 1,
-          pricingSource: tools.some((t) => t.name === 'estimate_cost') ? 'provider-quote' : 'unknown',
+          pricingSource: tools.some((t) => t.name === 'estimate_cost')
+            ? 'provider-quote'
+            : 'unknown',
         });
       }
     }
@@ -220,7 +236,9 @@ function extractOutputUrls(parsed: unknown, text: string): readonly string[] {
       for (const [k, v] of Object.entries(node)) {
         // Skip thumbnail/poster/preview/avatar URLs so video tasks never download a poster image.
         if (/thumb|poster|preview|avatar|icon|cover/iu.test(k)) continue;
-        if (/^(?:output|outputs|artifacts|video|videoUrl|video_url|mediaUrl|media_url)$/iu.test(k)) {
+        if (
+          /^(?:output|outputs|artifacts|video|videoUrl|video_url|mediaUrl|media_url)$/iu.test(k)
+        ) {
           walk(v, true);
         } else if (/url|output|artifact|asset|video|image|download/iu.test(k)) {
           walk(v, inPrimary);
@@ -242,14 +260,9 @@ function extractOutputUrls(parsed: unknown, text: string): readonly string[] {
   return videoOnly.length > 0 ? videoOnly : combined;
 }
 
-function mapRunwayTaskState(rawStatus: string | undefined):
-  | 'queued'
-  | 'running'
-  | 'succeeded'
-  | 'failed'
-  | 'cancelled'
-  | 'expired'
-  | undefined {
+function mapRunwayTaskState(
+  rawStatus: string | undefined,
+): 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled' | 'expired' | undefined {
   const s = (rawStatus ?? '').trim().toUpperCase();
   if (s === 'PENDING' || s === 'QUEUED' || s === 'THROTTLED' || s === 'SUBMITTED') return 'queued';
   if (s === 'RUNNING' || s === 'PROCESSING' || s === 'IN_PROGRESS') return 'running';
@@ -261,13 +274,26 @@ function mapRunwayTaskState(rawStatus: string | undefined):
 }
 
 function classifyErrorText(text: string): {
-  readonly refused?: 'INELIGIBLE_PLAN' | 'INSUFFICIENT_CREDITS' | 'POLICY_REFUSED' | 'ACCOUNT_REVOKED' | 'BAD_PROMPT';
+  readonly refused?:
+    | 'INELIGIBLE_PLAN'
+    | 'INSUFFICIENT_CREDITS'
+    | 'POLICY_REFUSED'
+    | 'ACCOUNT_REVOKED'
+    | 'BAD_PROMPT';
   readonly failed?: 'RATE_LIMITED' | 'EXPIRED_RESULT' | 'SCHEMA_DRIFT';
 } {
-  if (/insufficient\s+credits?|out\s+of\s+credits?|balance\s+too\s+low|not\s+enough\s+credits/iu.test(text)) {
+  if (
+    /insufficient\s+credits?|out\s+of\s+credits?|balance\s+too\s+low|not\s+enough\s+credits/iu.test(
+      text,
+    )
+  ) {
     return { refused: 'INSUFFICIENT_CREDITS' };
   }
-  if (/ineligible|team\s+plan|enterprise\s+only|subscription\s+required|upgrade\s+plan|plan\s+not\s+eligible/iu.test(text)) {
+  if (
+    /ineligible|team\s+plan|enterprise\s+only|subscription\s+required|upgrade\s+plan|plan\s+not\s+eligible/iu.test(
+      text,
+    )
+  ) {
     return { refused: 'INELIGIBLE_PLAN' };
   }
   if (/content\s+moderation|safety\s+policy|policy\s+violation|disallowed/iu.test(text)) {
@@ -307,7 +333,11 @@ export function createRunwayPersonalAdapter(deps: RunwayAdapterDeps): PersonalMc
     accountRefId: string,
     connectionGeneration: number,
   ):
-    | { readonly ok: true; readonly creditClass: 'personal-paid' | 'api-key' | 'ineligible' | 'unknown'; readonly tools: readonly string[] }
+    | {
+        readonly ok: true;
+        readonly creditClass: 'personal-paid' | 'api-key' | 'ineligible' | 'unknown';
+        readonly tools: readonly string[];
+      }
     | { readonly ok: false; readonly result: GenerationAdapterResult<never> } {
     const acct = deps.mcpService.getBoundAccount('runway', accountRefId);
     if (!acct) {
@@ -316,7 +346,8 @@ export function createRunwayPersonalAdapter(deps: RunwayAdapterDeps): PersonalMc
         result: {
           status: 'refused',
           code: 'AUTH_REQUIRED',
-          message: 'Runway personal account is disconnected. Connect your Runway account in Settings.',
+          message:
+            'Runway personal account is disconnected. Connect your Runway account in Settings.',
         },
       };
     }
@@ -362,29 +393,62 @@ export function createRunwayPersonalAdapter(deps: RunwayAdapterDeps): PersonalMc
       const check = verifyBoundAccount(accountRefId, connectionGeneration);
       if (!check.ok) return check.result;
 
-      const toolsRes = await deps.mcpService.listAccountTools('runway', accountRefId, connectionGeneration);
+      const toolsRes = await deps.mcpService.listAccountTools(
+        'runway',
+        accountRefId,
+        connectionGeneration,
+      );
       if (!toolsRes.ok) {
         return toolsRes.code === 'NETWORK_OR_TIMEOUT'
-          ? { status: 'failed', code: 'NETWORK_OR_TIMEOUT', message: toolsRes.message, retryable: true }
+          ? {
+              status: 'failed',
+              code: 'NETWORK_OR_TIMEOUT',
+              message: toolsRes.message,
+              retryable: true,
+            }
           : { status: 'refused', code: toolsRes.code, message: toolsRes.message };
       }
 
       const toolNames = new Set(toolsRes.tools.map((t) => t.name));
       let modelsParsed: unknown = undefined;
       if (toolNames.has('list_models')) {
-        const res = await deps.mcpService.invokeMcpTool('runway', accountRefId, connectionGeneration, 'list_models', {});
+        const res = await deps.mcpService.invokeMcpTool(
+          'runway',
+          accountRefId,
+          connectionGeneration,
+          'list_models',
+          {},
+        );
         if (!res.ok) {
-          return res.code === 'RATE_LIMITED' || res.code === 'NETWORK_OR_TIMEOUT' || res.code === 'PROVIDER_ERROR'
-            ? { status: 'failed', code: res.code === 'PROVIDER_ERROR' ? 'RESPONSE_INVALID' : res.code, message: res.message, retryable: res.code !== 'PROVIDER_ERROR' }
+          return res.code === 'RATE_LIMITED' ||
+            res.code === 'NETWORK_OR_TIMEOUT' ||
+            res.code === 'PROVIDER_ERROR'
+            ? {
+                status: 'failed',
+                code: res.code === 'PROVIDER_ERROR' ? 'RESPONSE_INVALID' : res.code,
+                message: res.message,
+                retryable: res.code !== 'PROVIDER_ERROR',
+              }
             : { status: 'refused', code: res.code, message: res.message };
         }
         modelsParsed = res.parsed;
       }
 
       let balance: number | undefined;
-      const creditTool = ['show_plans_and_credits', 'get_credits', 'credits', 'account_credits'].find((n) => toolNames.has(n));
+      const creditTool = [
+        'show_plans_and_credits',
+        'get_credits',
+        'credits',
+        'account_credits',
+      ].find((n) => toolNames.has(n));
       if (creditTool) {
-        const credRes = await deps.mcpService.invokeMcpTool('runway', accountRefId, connectionGeneration, creditTool, {});
+        const credRes = await deps.mcpService.invokeMcpTool(
+          'runway',
+          accountRefId,
+          connectionGeneration,
+          creditTool,
+          {},
+        );
         if (credRes.ok && !credRes.isError) {
           balance = parseBalanceFromPayload(credRes.parsed, credRes.text);
         }
@@ -398,7 +462,9 @@ export function createRunwayPersonalAdapter(deps: RunwayAdapterDeps): PersonalMc
         discoveredAt: new Date(now()).toISOString(),
         models,
         eligibleBalanceKnown: balance !== undefined,
-        ...(balance !== undefined ? { eligibleBalanceUnits: balance, balanceUnitLabel: 'credits' } : {}),
+        ...(balance !== undefined
+          ? { eligibleBalanceUnits: balance, balanceUnitLabel: 'credits' }
+          : {}),
       };
       discoveryCache.set(`${accountRefId}:${connectionGeneration}`, snapshot);
       return { status: 'succeeded', data: snapshot };
@@ -412,7 +478,11 @@ export function createRunwayPersonalAdapter(deps: RunwayAdapterDeps): PersonalMc
         return { status: 'refused', code: 'BAD_PROMPT', message: 'Prompt cannot be empty.' };
       }
       if (request.mediaKind !== 'image' && request.mediaKind !== 'video') {
-        return { status: 'unsupported', capability: 'media-kind', reason: `Runway does not support '${request.mediaKind}'.` };
+        return {
+          status: 'unsupported',
+          capability: 'media-kind',
+          reason: `Runway does not support '${request.mediaKind}'.`,
+        };
       }
 
       const cacheKey = `${request.accountRefId}:${request.connectionGeneration}`;
@@ -441,7 +511,10 @@ export function createRunwayPersonalAdapter(deps: RunwayAdapterDeps): PersonalMc
           reason: `Model '${request.modelId}' generates ${matchedModel.mediaKind}, not ${request.mediaKind}.`,
         };
       }
-      if ((request.referenceAssetRefs?.length ?? 0) > 0 && !matchedModel.supportsImageConditioning) {
+      if (
+        (request.referenceAssetRefs?.length ?? 0) > 0 &&
+        !matchedModel.supportsImageConditioning
+      ) {
         return {
           status: 'unsupported',
           capability: 'supportsImageConditioning',
@@ -456,7 +529,12 @@ export function createRunwayPersonalAdapter(deps: RunwayAdapterDeps): PersonalMc
       );
       if (!toolsRes.ok) {
         return toolsRes.code === 'NETWORK_OR_TIMEOUT'
-          ? { status: 'failed', code: 'NETWORK_OR_TIMEOUT', message: toolsRes.message, retryable: true }
+          ? {
+              status: 'failed',
+              code: 'NETWORK_OR_TIMEOUT',
+              message: toolsRes.message,
+              retryable: true,
+            }
           : { status: 'refused', code: toolsRes.code, message: toolsRes.message };
       }
 
@@ -493,8 +571,15 @@ export function createRunwayPersonalAdapter(deps: RunwayAdapterDeps): PersonalMc
         estArgs,
       );
       if (!estRes.ok) {
-        return estRes.code === 'RATE_LIMITED' || estRes.code === 'NETWORK_OR_TIMEOUT' || estRes.code === 'PROVIDER_ERROR'
-          ? { status: 'failed', code: estRes.code === 'PROVIDER_ERROR' ? 'SCHEMA_DRIFT' : estRes.code, message: estRes.message, retryable: estRes.code !== 'PROVIDER_ERROR' }
+        return estRes.code === 'RATE_LIMITED' ||
+          estRes.code === 'NETWORK_OR_TIMEOUT' ||
+          estRes.code === 'PROVIDER_ERROR'
+          ? {
+              status: 'failed',
+              code: estRes.code === 'PROVIDER_ERROR' ? 'SCHEMA_DRIFT' : estRes.code,
+              message: estRes.message,
+              retryable: estRes.code !== 'PROVIDER_ERROR',
+            }
           : { status: 'refused', code: estRes.code, message: estRes.message };
       }
       if (estRes.isError) {
@@ -530,7 +615,8 @@ export function createRunwayPersonalAdapter(deps: RunwayAdapterDeps): PersonalMc
             known: false,
             accountRefId: request.accountRefId,
             connectionGeneration: request.connectionGeneration,
-            reason: 'Runway estimate_cost response did not include a numeric credit cost (schema drift).',
+            reason:
+              'Runway estimate_cost response did not include a numeric credit cost (schema drift).',
             blocksCharge: true,
           },
         };
@@ -590,13 +676,20 @@ export function createRunwayPersonalAdapter(deps: RunwayAdapterDeps): PersonalMc
       );
       if (!toolsRes.ok) {
         return toolsRes.code === 'NETWORK_OR_TIMEOUT'
-          ? { status: 'failed', code: 'NETWORK_OR_TIMEOUT', message: toolsRes.message, retryable: false }
+          ? {
+              status: 'failed',
+              code: 'NETWORK_OR_TIMEOUT',
+              message: toolsRes.message,
+              retryable: false,
+            }
           : { status: 'refused', code: toolsRes.code, message: toolsRes.message };
       }
 
       const toolName =
         request.mediaKind === 'image'
-          ? ['generate_image', 'text_to_image'].find((n) => toolsRes.tools.some((t) => t.name === n))
+          ? ['generate_image', 'text_to_image'].find((n) =>
+              toolsRes.tools.some((t) => t.name === n),
+            )
           : ['generate_video', 'text_to_video', 'image_to_video'].find((n) =>
               toolsRes.tools.some((t) => t.name === n),
             );
@@ -625,7 +718,12 @@ export function createRunwayPersonalAdapter(deps: RunwayAdapterDeps): PersonalMc
       );
       if (!call.ok) {
         if (call.code === 'RATE_LIMITED') {
-          return { status: 'failed', code: 'RATE_LIMITED', message: call.message, retryable: false };
+          return {
+            status: 'failed',
+            code: 'RATE_LIMITED',
+            message: call.message,
+            retryable: false,
+          };
         }
         if (call.code === 'NETWORK_OR_TIMEOUT') {
           // NEVER auto-retry a potentially submitted billable request!
@@ -637,7 +735,12 @@ export function createRunwayPersonalAdapter(deps: RunwayAdapterDeps): PersonalMc
           };
         }
         if (call.code === 'PROVIDER_ERROR') {
-          return { status: 'failed', code: 'RESPONSE_INVALID', message: call.message, retryable: false };
+          return {
+            status: 'failed',
+            code: 'RESPONSE_INVALID',
+            message: call.message,
+            retryable: false,
+          };
         }
         return { status: 'refused', code: call.code, message: call.message };
       }
@@ -646,17 +749,18 @@ export function createRunwayPersonalAdapter(deps: RunwayAdapterDeps): PersonalMc
         const safeText = sanitizeSafeText(call.text);
         const cls = classifyErrorText(call.text);
         if (cls.refused) return { status: 'refused', code: cls.refused, message: safeText };
-        if (cls.failed) return { status: 'failed', code: cls.failed, message: safeText, retryable: false };
+        if (cls.failed)
+          return { status: 'failed', code: cls.failed, message: safeText, retryable: false };
         return { status: 'failed', code: 'RESPONSE_INVALID', message: safeText, retryable: false };
       }
 
       const parsed = call.parsed;
       const taskId =
         (isRecord(parsed)
-          ? asNonEmptyString(parsed.id) ??
+          ? (asNonEmptyString(parsed.id) ??
             asNonEmptyString(parsed.taskId) ??
             asNonEmptyString(parsed.task_id) ??
-            (isRecord(parsed.task) ? asNonEmptyString(parsed.task.id) : undefined)
+            (isRecord(parsed.task) ? asNonEmptyString(parsed.task.id) : undefined))
           : undefined) ??
         call.text.match(/(?:task[_\s-]*id|id)["':=\s]+([A-Za-z0-9_-]{8,})/iu)?.[1];
 
@@ -691,7 +795,12 @@ export function createRunwayPersonalAdapter(deps: RunwayAdapterDeps): PersonalMc
       );
       if (!toolsRes.ok) {
         return toolsRes.code === 'NETWORK_OR_TIMEOUT'
-          ? { status: 'failed', code: 'NETWORK_OR_TIMEOUT', message: toolsRes.message, retryable: true }
+          ? {
+              status: 'failed',
+              code: 'NETWORK_OR_TIMEOUT',
+              message: toolsRes.message,
+              retryable: true,
+            }
           : { status: 'refused', code: toolsRes.code, message: toolsRes.message };
       }
 
@@ -719,7 +828,12 @@ export function createRunwayPersonalAdapter(deps: RunwayAdapterDeps): PersonalMc
           return { status: 'failed', code: call.code, message: call.message, retryable: true };
         }
         if (call.code === 'PROVIDER_ERROR') {
-          return { status: 'failed', code: 'RESPONSE_INVALID', message: call.message, retryable: false };
+          return {
+            status: 'failed',
+            code: 'RESPONSE_INVALID',
+            message: call.message,
+            retryable: false,
+          };
         }
         return { status: 'refused', code: call.code, message: call.message };
       }
@@ -727,18 +841,26 @@ export function createRunwayPersonalAdapter(deps: RunwayAdapterDeps): PersonalMc
         const safeText = sanitizeSafeText(call.text);
         const cls = classifyErrorText(call.text);
         if (cls.refused) return { status: 'refused', code: cls.refused, message: safeText };
-        if (cls.failed) return { status: 'failed', code: cls.failed, message: safeText, retryable: cls.failed === 'RATE_LIMITED' };
+        if (cls.failed)
+          return {
+            status: 'failed',
+            code: cls.failed,
+            message: safeText,
+            retryable: cls.failed === 'RATE_LIMITED',
+          };
         return { status: 'failed', code: 'RESPONSE_INVALID', message: safeText, retryable: false };
       }
 
       const parsed = call.parsed;
       const rawStatus =
         (isRecord(parsed)
-          ? asNonEmptyString(parsed.status) ??
+          ? (asNonEmptyString(parsed.status) ??
             asNonEmptyString(parsed.state) ??
-            (isRecord(parsed.task) ? asNonEmptyString(parsed.task.status) : undefined)
+            (isRecord(parsed.task) ? asNonEmptyString(parsed.task.status) : undefined))
           : undefined) ??
-        call.text.match(/\b(PENDING|THROTTLED|RUNNING|SUCCEEDED|FAILED|CANCELLED|EXPIRED)\b/iu)?.[1];
+        call.text.match(
+          /\b(PENDING|THROTTLED|RUNNING|SUCCEEDED|FAILED|CANCELLED|EXPIRED)\b/iu,
+        )?.[1];
 
       const remoteState = mapRunwayTaskState(rawStatus);
       if (!remoteState) {
@@ -782,7 +904,9 @@ export function createRunwayPersonalAdapter(deps: RunwayAdapterDeps): PersonalMc
 
       const rawFailureMsg =
         remoteState === 'failed' && isRecord(parsed)
-          ? asNonEmptyString(parsed.failure) ?? asNonEmptyString(parsed.error) ?? asNonEmptyString(parsed.failureCode)
+          ? (asNonEmptyString(parsed.failure) ??
+            asNonEmptyString(parsed.error) ??
+            asNonEmptyString(parsed.failureCode))
           : undefined;
       const failureMsg = rawFailureMsg ? sanitizeSafeText(rawFailureMsg) : undefined;
 
@@ -808,7 +932,12 @@ export function createRunwayPersonalAdapter(deps: RunwayAdapterDeps): PersonalMc
       );
       if (!toolsRes.ok) {
         return toolsRes.code === 'NETWORK_OR_TIMEOUT'
-          ? { status: 'failed', code: 'NETWORK_OR_TIMEOUT', message: toolsRes.message, retryable: true }
+          ? {
+              status: 'failed',
+              code: 'NETWORK_OR_TIMEOUT',
+              message: toolsRes.message,
+              retryable: true,
+            }
           : { status: 'refused', code: toolsRes.code, message: toolsRes.message };
       }
 
@@ -819,7 +948,8 @@ export function createRunwayPersonalAdapter(deps: RunwayAdapterDeps): PersonalMc
         return {
           status: 'unsupported',
           capability: 'supportsRemoteCancel',
-          reason: 'Runway account does not expose a remote cancel tool; you may stop tracking locally.',
+          reason:
+            'Runway account does not expose a remote cancel tool; you may stop tracking locally.',
         };
       }
 
@@ -833,7 +963,10 @@ export function createRunwayPersonalAdapter(deps: RunwayAdapterDeps): PersonalMc
       if (!call.ok) {
         return {
           status: 'failed',
-          code: call.code === 'RATE_LIMITED' || call.code === 'NETWORK_OR_TIMEOUT' ? call.code : 'RESPONSE_INVALID',
+          code:
+            call.code === 'RATE_LIMITED' || call.code === 'NETWORK_OR_TIMEOUT'
+              ? call.code
+              : 'RESPONSE_INVALID',
           message: call.message,
           retryable: call.code === 'NETWORK_OR_TIMEOUT',
         };
@@ -843,7 +976,8 @@ export function createRunwayPersonalAdapter(deps: RunwayAdapterDeps): PersonalMc
         durableJobId: request.durableJobId,
         providerTaskRef: request.providerTaskRef,
         disposition: 'remote-cancel-requested',
-        creditNote: 'Requested Runway task cancellation; cancellation does not guarantee a credit refund.',
+        creditNote:
+          'Requested Runway task cancellation; cancellation does not guarantee a credit refund.',
       };
       return { status: 'succeeded', data: outcome };
     },
@@ -857,11 +991,15 @@ export function createRunwayPersonalAdapter(deps: RunwayAdapterDeps): PersonalMc
         return {
           status: 'failed',
           code: 'EXPIRED_RESULT',
-          message: 'Authorized Runway download reference is unavailable or expired; refresh task status.',
+          message:
+            'Authorized Runway download reference is unavailable or expired; refresh task status.',
           retryable: false,
         };
       }
-      if (entry.accountRefId !== accountRefId || entry.connectionGeneration !== connectionGeneration) {
+      if (
+        entry.accountRefId !== accountRefId ||
+        entry.connectionGeneration !== connectionGeneration
+      ) {
         return {
           status: 'refused',
           code: 'ACCOUNT_MISMATCH',
@@ -869,7 +1007,8 @@ export function createRunwayPersonalAdapter(deps: RunwayAdapterDeps): PersonalMc
         };
       }
 
-      const maxBytes = mediaKind === 'video' ? MAX_GENERATED_VIDEO_BYTES : MAX_GENERATED_IMAGE_BYTES;
+      const maxBytes =
+        mediaKind === 'video' ? MAX_GENERATED_VIDEO_BYTES : MAX_GENERATED_IMAGE_BYTES;
       const dl = await deps.mcpService.fetchAuthorizedDownload(
         entry.url,
         RUNWAY_ALLOWED_DOWNLOAD_HOSTS,
@@ -880,7 +1019,12 @@ export function createRunwayPersonalAdapter(deps: RunwayAdapterDeps): PersonalMc
       if (!dl.ok) {
         return {
           status: 'failed',
-          code: dl.code === 'EXPIRED_RESULT' ? 'EXPIRED_RESULT' : dl.code === 'TIMEOUT' ? 'NETWORK_OR_TIMEOUT' : 'RESPONSE_INVALID',
+          code:
+            dl.code === 'EXPIRED_RESULT'
+              ? 'EXPIRED_RESULT'
+              : dl.code === 'TIMEOUT'
+                ? 'NETWORK_OR_TIMEOUT'
+                : 'RESPONSE_INVALID',
           message: dl.message,
           retryable: dl.code === 'TIMEOUT' || dl.code === 'DOWNLOAD_FAILED',
         };

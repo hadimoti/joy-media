@@ -1,4 +1,9 @@
-import { useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react';
+import {
+  useRef,
+  useState,
+  type CSSProperties,
+  type PointerEvent as ReactPointerEvent,
+} from 'react';
 import type { NormalizedMonitorBox, PointedContextRef } from '@joy-media/agent-tools';
 import './MonitorPointOverlay.css';
 

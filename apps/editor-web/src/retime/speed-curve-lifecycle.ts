@@ -7,7 +7,8 @@
  */
 
 export type RetimePitchPolicy = 'preserve-pitch' | 'follow-rate';
-export type RetimeCurvePresetId = 'constant' | 'ease-in' | 'ease-out' | 'hero-ramp' | 'jump-cut' | 'custom';
+export type RetimeCurvePresetId =
+  'constant' | 'ease-in' | 'ease-out' | 'hero-ramp' | 'jump-cut' | 'custom';
 
 export interface SpeedCurveControlPoint {
   readonly normalizedTime: number; // 0..1 along source span
@@ -97,7 +98,11 @@ export function maintainCurveMetadataThroughEdit(
     } {
   if (edit.kind === 'trim') {
     if (edit.nextSourceSpanUs <= 0) {
-      return { status: 'invalidated', reason: 'source-shrunk-below-curve-span', legacyUnchangedOnRead: true };
+      return {
+        status: 'invalidated',
+        reason: 'source-shrunk-below-curve-span',
+        legacyUnchangedOnRead: true,
+      };
     }
     const ratio = edit.nextSourceSpanUs / Math.max(1, current.sourceSpanUs);
     return {
@@ -130,7 +135,11 @@ export function maintainCurveMetadataThroughEdit(
   }
   if (edit.kind === 'replace-media') {
     if (edit.nextSourceDurationUs < current.sourceSpanUs) {
-      return { status: 'invalidated', reason: 'source-shrunk-below-curve-span', legacyUnchangedOnRead: true };
+      return {
+        status: 'invalidated',
+        reason: 'source-shrunk-below-curve-span',
+        legacyUnchangedOnRead: true,
+      };
     }
     return { status: 'updated', primary: { ...current } };
   }
@@ -147,8 +156,16 @@ export function roundTripCurveSaveReopenDowngrade(
   curve: RetimedCurveMetadata,
   targetSchemaVersion: 1 | 0,
 ):
-  | { readonly ok: true; readonly restored: RetimedCurveMetadata; readonly compiledTimingPreserved: true }
-  | { readonly ok: false; readonly reason: 'unsupported-downgrade-target'; readonly silentLossAvoided: true } {
+  | {
+      readonly ok: true;
+      readonly restored: RetimedCurveMetadata;
+      readonly compiledTimingPreserved: true;
+    }
+  | {
+      readonly ok: false;
+      readonly reason: 'unsupported-downgrade-target';
+      readonly silentLossAvoided: true;
+    } {
   if (targetSchemaVersion < 1) {
     return {
       ok: false,
@@ -176,7 +193,11 @@ export interface RetimeRequestContract {
   readonly presetId?: Exclude<RetimeCurvePresetId, 'custom'>;
   readonly points?: readonly SpeedCurveControlPoint[];
   readonly targetDurationUs?: number;
-  readonly edgeTarget?: { readonly edge: 'left' | 'right'; readonly fixedOppositeUs: number; readonly nextEdgeUs: number };
+  readonly edgeTarget?: {
+    readonly edge: 'left' | 'right';
+    readonly fixedOppositeUs: number;
+    readonly nextEdgeUs: number;
+  };
   readonly pitchPolicy: RetimePitchPolicy;
 }
 
@@ -186,9 +207,7 @@ export const MAX_LEGAL_SPEED_MULTIPLIER = 16;
 /**
  * 4C.2-07 & 4C.2-08: Strict XOR contract validator + single-history-entry lifecycle across UI/CLI/MCP/JoyCode.
  */
-export function validateAndPrepareRetimeRequest(
-  req: RetimeRequestContract,
-):
+export function validateAndPrepareRetimeRequest(req: RetimeRequestContract):
   | {
       readonly ok: true;
       readonly proposalId: string;

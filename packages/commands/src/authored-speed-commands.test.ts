@@ -375,9 +375,9 @@ describe('authored speed curve lifecycle coherency (4C.2-05)', () => {
       descriptor: { ...asset.descriptor!, durationUs: 4_000_000 },
     };
     expect(assessAuthoredCurveCoherence(clip, shrunkAsset).status).toBe('descriptor-shrunk');
-    expect(
-      assessAuthoredCurveCoherence(clip, { ...asset, sha256: 'b'.repeat(64) }).status,
-    ).toBe('stale-identity');
+    expect(assessAuthoredCurveCoherence(clip, { ...asset, sha256: 'b'.repeat(64) }).status).toBe(
+      'stale-identity',
+    );
     expect(assessAuthoredCurveCoherence(clip, undefined).status).toBe('unverified');
     expect(JSON.stringify(clip)).toBe(beforeAuthored);
   });
@@ -497,9 +497,9 @@ describe('authored speed curve lifecycle coherency (4C.2-05)', () => {
       },
       { [asset.id]: shrunkAsset },
     );
-    expect(trimmedAfterInvalidation.project.compositions.root!.tracks[0]!.clips[0]!.durationUs).toBe(
-      1_000_000,
-    );
+    expect(
+      trimmedAfterInvalidation.project.compositions.root!.tracks[0]!.clips[0]!.durationUs,
+    ).toBe(1_000_000);
     expect(applyRecordedTransaction(shrinkTx.project, shrinkTx.record, 'undo')).toStrictEqual(
       project,
     );
@@ -524,7 +524,8 @@ describe('authored speed curve lifecycle coherency (4C.2-05)', () => {
       }),
       { [asset.id]: asset, [shortOther.id]: shortOther },
     );
-    const shortReplaced = shortReplaceTx.project.compositions.root!.tracks[0]!.clips[0] as VideoClip;
+    const shortReplaced = shortReplaceTx.project.compositions.root!.tracks[0]!
+      .clips[0] as VideoClip;
     expect(shortReplaced.assetId).toBe('asset-short');
     expect(shortReplaced.speedCurve).toBeUndefined();
     expect(shortReplaced.timeRemap).toBeUndefined();
@@ -533,8 +534,8 @@ describe('authored speed curve lifecycle coherency (4C.2-05)', () => {
     expect(
       applyRecordedTransaction(shortReplaceTx.project, shortReplaceTx.record, 'undo'),
     ).toStrictEqual(project);
-    expect(
-      applyRecordedTransaction(project, shortReplaceTx.record, 'redo'),
-    ).toStrictEqual(shortReplaceTx.project);
+    expect(applyRecordedTransaction(project, shortReplaceTx.record, 'redo')).toStrictEqual(
+      shortReplaceTx.project,
+    );
   });
 });

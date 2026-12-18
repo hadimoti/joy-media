@@ -1,5 +1,14 @@
 import type { JoyProjectV1, SceneDocumentV1 } from '@joy-media/project-schema';
-import { Component, lazy, Suspense, useCallback, useContext, useLayoutEffect, useRef, useState } from 'react';
+import {
+  Component,
+  lazy,
+  Suspense,
+  useCallback,
+  useContext,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'react';
 import { EditorPanelContext } from './editor-panel-context.js';
 import { unplacedSceneDocuments, useScene3DWorkspace } from './scene3d-workspace.js';
 import type { ErrorInfo, KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react';

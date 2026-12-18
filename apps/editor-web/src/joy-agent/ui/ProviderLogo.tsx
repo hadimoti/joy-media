@@ -76,12 +76,7 @@ export interface ProviderLogoProps {
   readonly className?: string | undefined;
 }
 
-export function ProviderLogo({
-  providerId,
-  modelId,
-  size = 15,
-  className,
-}: ProviderLogoProps) {
+export function ProviderLogo({ providerId, modelId, size = 15, className }: ProviderLogoProps) {
   const kind = resolveProviderLogoKind(providerId, modelId);
   const assetSrc = PROVIDER_LOGO_ASSETS[kind];
 

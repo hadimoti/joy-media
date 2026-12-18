@@ -273,15 +273,15 @@ describe('CI-1-01-C01: identity bindings, generations, sequence and idempotency'
     });
 
     // Missing or invalid schema version / generation rejected at parse boundary
-    expect(() =>
-      parseJoyCodePauseRequest({ ...makePauseRequest(), projectGeneration: 0 }),
-    ).toThrow('JOY_CODE_PAUSE_INVALID_RECORD');
+    expect(() => parseJoyCodePauseRequest({ ...makePauseRequest(), projectGeneration: 0 })).toThrow(
+      'JOY_CODE_PAUSE_INVALID_RECORD',
+    );
     expect(() =>
       parseJoyCodePauseRequest({ ...makePauseRequest(), sessionGeneration: -1 }),
     ).toThrow('JOY_CODE_PAUSE_INVALID_RECORD');
-    expect(() =>
-      parseJoyCodePauseRequest({ ...makePauseRequest(), schemaVersion: 2 }),
-    ).toThrow('JOY_CODE_PAUSE_INVALID_RECORD');
+    expect(() => parseJoyCodePauseRequest({ ...makePauseRequest(), schemaVersion: 2 })).toThrow(
+      'JOY_CODE_PAUSE_INVALID_RECORD',
+    );
 
     const badBindings: Array<[Partial<JoyCodePauseRequest>, string]> = [
       [{ projectId: 'proj-other' }, 'project_mismatch'],
@@ -877,9 +877,9 @@ describe('CI-1-01-C02: state machine, admission barrier, settlement, external jo
     ).toThrow('JOY_CODE_PAUSE_INVALID_RECORD');
 
     // Enforces UTF-8 byte ceiling
-    expect(() => parseJoyCodeClickContextSnapshot(' '.repeat(JOY_CODE_PAUSE_MAX_BYTES + 1))).toThrow(
-      'JOY_CODE_PAUSE_PAYLOAD_LIMIT',
-    );
+    expect(() =>
+      parseJoyCodeClickContextSnapshot(' '.repeat(JOY_CODE_PAUSE_MAX_BYTES + 1)),
+    ).toThrow('JOY_CODE_PAUSE_PAYLOAD_LIMIT');
   });
 
   it('handles empty resume with pending approval, proposal invalidation on drift/steering, and lost resume ack recovery', () => {

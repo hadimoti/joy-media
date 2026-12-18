@@ -64,10 +64,7 @@ import {
   SpatialIcon,
   StarIcon,
   StarFilledIcon,
-  TrashIcon,
-  EditIcon,
 } from './icons.js';
-import { confirmDialog, promptDialog } from './app-dialogs.js';
 import { GraphEditor } from './GraphEditor.js';
 import { focusCoverTransform, getFirstPartySceneThumbUrl } from './html-scene-thumbs.js';
 import { EditorPanelContext } from './editor-panel-context.js';
@@ -1129,7 +1126,9 @@ export function MotionPanel({
           ...(chosenDurationUs === undefined ? {} : { chosenDurationUs }),
           compositionDurationUs: duration,
           mergeExisting,
-          ...(ownerLockReason === undefined ? {} : { targetLocked: true, lockReason: ownerLockReason }),
+          ...(ownerLockReason === undefined
+            ? {}
+            : { targetLocked: true, lockReason: ownerLockReason }),
         });
         if (!result.ok) {
           setMotionFeedback(result.message);
@@ -1145,13 +1144,21 @@ export function MotionPanel({
         setMotionFeedback(undefined);
         setMotionError(undefined);
       } catch (error) {
-        const msg =
-          error instanceof Error ? error.message : 'This motion could not be applied.';
+        const msg = error instanceof Error ? error.message : 'This motion could not be applied.';
         setMotionFeedback(msg);
         setMotionError(msg);
       }
     },
-    [chosenDurationUs, duration, editorContext, object, onDispatch, ownerLockReason, playheadUs, project],
+    [
+      chosenDurationUs,
+      duration,
+      editorContext,
+      object,
+      onDispatch,
+      ownerLockReason,
+      playheadUs,
+      project,
+    ],
   );
 
   const applyPreset = () => {
@@ -1169,7 +1176,9 @@ export function MotionPanel({
       const result = buildClearMotionTransaction({
         project: latestProject,
         object: latestObject,
-        ...(ownerLockReason === undefined ? {} : { targetLocked: true, lockReason: ownerLockReason }),
+        ...(ownerLockReason === undefined
+          ? {}
+          : { targetLocked: true, lockReason: ownerLockReason }),
       });
       if (!result.ok) {
         setMotionFeedback(result.message);

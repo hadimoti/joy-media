@@ -60,7 +60,10 @@
   font-size: 12px;
   font-weight: 500;
   cursor: pointer;
-  transition: border-color 140ms ease, color 140ms ease, background-color 140ms ease;
+  transition:
+    border-color 140ms ease,
+    color 140ms ease,
+    background-color 140ms ease;
 }
 
 .joy-history-toggle-btn:hover {
@@ -86,7 +89,10 @@
   background: transparent;
   color: var(--joy-text-secondary, rgba(255, 255, 255, 0.65));
   cursor: pointer;
-  transition: color 120ms ease, background-color 120ms ease, border-color 120ms ease;
+  transition:
+    color 120ms ease,
+    background-color 120ms ease,
+    border-color 120ms ease;
 }
 
 .joy-history-row-btn:hover {
@@ -127,7 +133,9 @@
   border: 1px solid var(--joy-border, rgba(255, 255, 255, 0.08));
   border-radius: var(--radius-sm, 6px);
   background: var(--joy-bg-panel, #141415);
-  transition: border-color 140ms ease, background-color 140ms ease;
+  transition:
+    border-color 140ms ease,
+    background-color 140ms ease;
 }
 
 .joy-history-row:hover {

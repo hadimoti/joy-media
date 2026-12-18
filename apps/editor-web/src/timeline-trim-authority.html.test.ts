@@ -150,9 +150,9 @@ describe('HTML scene trim authority', () => {
       assets: { ...visual.assets, [clip.assetId]: value },
     });
     expect(trimSourceAuthority(withRecord(record))(target, clip)).toBe('authored');
-    expect(
-      trimSourceAuthority(withRecord({ ...record, id: 'other' }))(target, clip),
-    ).toBe('unverified');
+    expect(trimSourceAuthority(withRecord({ ...record, id: 'other' }))(target, clip)).toBe(
+      'unverified',
+    );
     expect(
       trimSourceAuthority(withRecord({ ...record, kind: 'video' }))(target, clip),
     ).toBeUndefined();

@@ -61,7 +61,13 @@ export async function decodeFilmstripFrames(
   if (!blob.type.startsWith('video/') && !blob.type.startsWith('audio/')) {
     // A still picture (or a file with no type): try it as an image first, then as a video.
     try {
-      const still = await decodeStillImageFrames(blob, sourceTimesUs, signal, targetSize, options?.crop);
+      const still = await decodeStillImageFrames(
+        blob,
+        sourceTimesUs,
+        signal,
+        targetSize,
+        options?.crop,
+      );
       if (still.size > 0) return still;
     } catch {
       // not an image: fall through to the video decoder
@@ -147,7 +153,10 @@ async function decodeStillImageFrames(
     const sx = Math.max(0, Math.round((crop?.left ?? 0) * bitmap.width));
     const sy = Math.max(0, Math.round((crop?.top ?? 0) * bitmap.height));
     const sw = Math.max(1, Math.round(bitmap.width * (1 - (crop?.left ?? 0) - (crop?.right ?? 0))));
-    const sh = Math.max(1, Math.round(bitmap.height * (1 - (crop?.top ?? 0) - (crop?.bottom ?? 0))));
+    const sh = Math.max(
+      1,
+      Math.round(bitmap.height * (1 - (crop?.top ?? 0) - (crop?.bottom ?? 0))),
+    );
     const scale = Math.min(targetSize.width / sw, targetSize.height / sh);
     const width = Math.max(1, Math.round(sw * scale));
     const height = Math.max(1, Math.round(sh * scale));

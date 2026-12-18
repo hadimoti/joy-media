@@ -60,7 +60,13 @@ describe('desktop streaming adapters conformance (6A-04)', () => {
     const reasoningFrame =
       'data: ' +
       JSON.stringify({
-        choices: [{ index: 0, delta: { reasoning_content: 'private-chain-of-thought' }, finish_reason: null }],
+        choices: [
+          {
+            index: 0,
+            delta: { reasoning_content: 'private-chain-of-thought' },
+            finish_reason: null,
+          },
+        ],
       }) +
       '\n\n';
     const toolFrame1 =
@@ -109,7 +115,16 @@ describe('desktop streaming adapters conformance (6A-04)', () => {
     let usageEvent: Extract<JoyCodeStreamEvent, { type: 'usage' }> | undefined;
 
     const result = await readDesktopChatStreamWithContinuation(
-      chunkedStream([framePrefix, splitA, splitB, frameSuffix, reasoningFrame, toolFrame1, toolFrame2, finishFrame]),
+      chunkedStream([
+        framePrefix,
+        splitA,
+        splitB,
+        frameSuffix,
+        reasoningFrame,
+        toolFrame1,
+        toolFrame2,
+        finishFrame,
+      ]),
       identity,
       new Set(['timeline_trim']),
       new AbortController().signal,

@@ -205,7 +205,9 @@ describe('5E.1-05 / 5E.2-04: Default-collapsed Properties & Curves drawer', () =
     expect(dispatched[0]!.commands[0]?.type).toBe('object.replaceAnimation');
     // Applying the dispatched keyframe edit and its inverse restores the exact prior state cleanly (5E.1-05)
     const applied = applyVisualObjectProjectCommand(projectWithV2, dispatched[0]!.commands[0]!);
-    expect(applied.project.visualObjects[OBJECT.id]?.animations?.opacity?.keyframes).toHaveLength(1);
+    expect(applied.project.visualObjects[OBJECT.id]?.animations?.opacity?.keyframes).toHaveLength(
+      1,
+    );
     const undone = applyVisualObjectProjectCommand(applied.project, applied.inverse);
     expect(undone.project.visualObjects[OBJECT.id]?.animations?.opacity).toBeUndefined();
 

@@ -170,8 +170,7 @@ export function TextContentReceiver({
             value={direction}
             options={DIRECTION_OPTIONS}
             onChange={(next) => {
-              const resolved: TextBidiDirection =
-                next === 'rtl' || next === 'ltr' ? next : 'auto';
+              const resolved: TextBidiDirection = next === 'rtl' || next === 'ltr' ? next : 'auto';
               setDirection(resolved);
               onDraftChange?.({ objectId: target.objectId, text: draftText, direction: resolved });
               commit(draftText, resolved);

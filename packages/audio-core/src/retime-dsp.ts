@@ -197,8 +197,14 @@ function bandLimitedSample(
 export function resampleBandLimitedFollowRate(
   request: Omit<QualifiedRetimePcmRequest, 'mode'>,
 ): readonly Float32Array[] {
-  const { channels, sourceSampleRate, outputSampleRate, outputFrames, sampleAtOutputFrame, signal } =
-    request;
+  const {
+    channels,
+    sourceSampleRate,
+    outputSampleRate,
+    outputFrames,
+    sampleAtOutputFrame,
+    signal,
+  } = request;
   assertQualifiedRetimePolicy({
     mode: 'follow-rate',
     sourceSampleRate,
@@ -254,8 +260,14 @@ function readChannelSafe(input: Float32Array, index: number): number {
 export function timeStretchPreservePitch(
   request: Omit<QualifiedRetimePcmRequest, 'mode'>,
 ): readonly Float32Array[] {
-  const { channels, sourceSampleRate, outputSampleRate, outputFrames, sampleAtOutputFrame, signal } =
-    request;
+  const {
+    channels,
+    sourceSampleRate,
+    outputSampleRate,
+    outputFrames,
+    sampleAtOutputFrame,
+    signal,
+  } = request;
   assertQualifiedRetimePolicy({
     mode: 'preserve-pitch',
     sourceSampleRate,
@@ -268,7 +280,10 @@ export function timeStretchPreservePitch(
   if (outputFrames === 0 || sourceLen === 0) return output;
 
   // Choose window/hop proportional to sample rate (~21.3ms window, 5.3ms hop, ~2.7ms search).
-  const windowSize = sourceSampleRate >= 32_000 ? 1024 : Math.max(64, 1 << Math.round(Math.log2(sourceSampleRate * 0.022)));
+  const windowSize =
+    sourceSampleRate >= 32_000
+      ? 1024
+      : Math.max(64, 1 << Math.round(Math.log2(sourceSampleRate * 0.022)));
   const hopSize = windowSize >> 2; // 75% overlap, exact Hann COLA
   const halfWindow = windowSize >> 1;
   const searchRadius = Math.min(hopSize, Math.max(16, Math.round(sourceSampleRate * 0.004)));
@@ -308,7 +323,10 @@ export function timeStretchPreservePitch(
       for (let ch = 0; ch < channels.length; ch++) {
         const src = channels[ch]!;
         for (let n = 0; n < corrLen; n++) {
-          const r = readChannelSafe(src, dir > 0 ? naturalStart + n : naturalStart + windowSize - 1 - n);
+          const r = readChannelSafe(
+            src,
+            dir > 0 ? naturalStart + n : naturalStart + windowSize - 1 - n,
+          );
           refEnergy += r * r;
         }
       }

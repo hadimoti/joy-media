@@ -70,7 +70,9 @@ describe('Complete retimed audio clock, pitch, single-stage encoder & long-sourc
           const measuredHz = estimateZeroCrossingFreqHz(preview[0]!, sampleRate);
           const expectedHz = mode === 'follow-rate' ? 440 * rate : 440;
           const errorRatio = Math.abs(measuredHz - expectedHz) / expectedHz;
-          expect(errorRatio).toBeLessThanOrEqual(PART08_RETIME_AUDIO_THRESHOLDS.maxToneErrorRatio * 2);
+          expect(errorRatio).toBeLessThanOrEqual(
+            PART08_RETIME_AUDIO_THRESHOLDS.maxToneErrorRatio * 2,
+          );
         }
       }
     },
@@ -113,7 +115,11 @@ describe('Complete retimed audio clock, pitch, single-stage encoder & long-sourc
       outputSampleRate: sampleRate,
       outputFrames: 12_000,
       mode: 'follow-rate',
-      sampleAtOutputFrame: (frame) => ({ sourceSample: 12_000 + frame, localRate: 1, direction: 1 }),
+      sampleAtOutputFrame: (frame) => ({
+        sourceSample: 12_000 + frame,
+        localRate: 1,
+        direction: 1,
+      }),
     });
     expect(partA[0]![4_800]).toBeCloseTo(full[0]![4_800]!, 6);
     expect(partA[1]![9_600]).toBeCloseTo(full[1]![9_600]!, 6);
@@ -179,9 +185,7 @@ describe('Complete retimed audio clock, pitch, single-stage encoder & long-sourc
       expect(() =>
         assertSingleRetimeStage(payload, { adapter, playbackRate: 1, applyPitchShift: false }),
       ).not.toThrow();
-      expect(() =>
-        assertSingleRetimeStage(payload, { adapter, playbackRate: 2 }),
-      ).toThrow();
+      expect(() => assertSingleRetimeStage(payload, { adapter, playbackRate: 2 })).toThrow();
     }
 
     // Long source (180 s > former 60 s cap), 4 tracks, cancel + close at window boundary.
@@ -252,9 +256,9 @@ describe('Complete retimed audio clock, pitch, single-stage encoder & long-sourc
       mode: 'follow-rate',
       sampleAtOutputFrame: mapper(1_024),
     });
-    expect(
-      verifyQualifiedRetimeParity([full[0]!.subarray(1_024, 2_048)], markedRange).ok,
-    ).toBe(true);
+    expect(verifyQualifiedRetimeParity([full[0]!.subarray(1_024, 2_048)], markedRange).ok).toBe(
+      true,
+    );
 
     // 3. Knot transient at sourceSample 12_000 lands at output frame 8_000 (12_000 / 1.5) with zero NaN/clipping artifact
     const aroundKnot = renderQualifiedRetimePcm({

@@ -73,7 +73,9 @@ describe('Studio retirement parity & restored project routes (2A-03, 2A-04, 2A-0
   });
 
   it('2A-05: preserves legacy Studio route aliases and read-only archive recovery without mutating storage', async () => {
-    expect(migrateDockLayoutAliases({ views: ['motion-studio'] })).toMatchObject({ views: ['motion'] });
+    expect(migrateDockLayoutAliases({ views: ['motion-studio'] })).toMatchObject({
+      views: ['motion'],
+    });
     expect(resolveLegacyEntryIntent('motion-studio')).toBe('motion-studio');
     expect(resolveLegacyEntryIntent('effect-studio')).toBe('effect-studio');
     const ctx: DestinationContext = {

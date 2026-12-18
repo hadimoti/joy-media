@@ -23,7 +23,11 @@ import {
  */
 export const QUALIFIED_EXPORT_CAPABILITIES = Object.freeze({
   targets: Object.freeze(['mp4', 'still-png'] as const satisfies readonly ExportTargetKind[]),
-  videoCodecs: Object.freeze(['h264', 'hevc', 'vp9'] as const satisfies readonly ExportDeliveryCodec[]),
+  videoCodecs: Object.freeze([
+    'h264',
+    'hevc',
+    'vp9',
+  ] as const satisfies readonly ExportDeliveryCodec[]),
   frameRateChoices: Object.freeze([
     'preset',
     'project',
@@ -63,8 +67,7 @@ export interface PresetDeliveryFieldsOnly {
 }
 
 export type QualifiedDeliveryCheckResult =
-  | { readonly ok: true }
-  | { readonly ok: false; readonly code: string; readonly reason: string };
+  { readonly ok: true } | { readonly ok: false; readonly code: string; readonly reason: string };
 
 /** Checks whether an arbitrary string is a qualified export target (`mp4` or `still-png`). */
 export function isQualifiedExportTarget(value: string): value is ExportTargetKind {
@@ -87,7 +90,11 @@ export function isQualifiedAudioNormalization(
 export async function probeExportCodecCapabilities(
   width: number,
   height: number,
-  probeFn: (codec: 'hevc' | 'vp9', width: number, height: number) => Promise<boolean> = canVerifyDeliveryCodec,
+  probeFn: (
+    codec: 'hevc' | 'vp9',
+    width: number,
+    height: number,
+  ) => Promise<boolean> = canVerifyDeliveryCodec,
 ): Promise<ExportCodecCapabilities> {
   const [hevc, vp9] = await Promise.all([
     probeFn('hevc', width, height).catch(() => false),
@@ -155,9 +162,7 @@ export function buildQualifiedFrameRateOptions(
     Number.isFinite(sequenceFrameRate.num / sequenceFrameRate.den) &&
     sequenceFrameRate.num > 0 &&
     sequenceFrameRate.den > 0;
-  const sequenceFps = sequenceValid
-    ? sequenceFrameRate.num / sequenceFrameRate.den
-    : undefined;
+  const sequenceFps = sequenceValid ? sequenceFrameRate.num / sequenceFrameRate.den : undefined;
   const ntscFps = 30000 / 1001;
 
   return Object.freeze([
@@ -177,16 +182,14 @@ export function buildQualifiedFrameRateOptions(
       label: `Preset (${formatFps(presetFps)} fps)`,
       disabled: false,
       deliveryFps: presetFps,
-      overridesSequenceFps:
-        sequenceFps !== undefined && Math.abs(presetFps - sequenceFps) > 1e-6,
+      overridesSequenceFps: sequenceFps !== undefined && Math.abs(presetFps - sequenceFps) > 1e-6,
     }),
     Object.freeze({
       value: 'ntsc' as const,
       label: '29.97 fps (30000/1001)',
       disabled: false,
       deliveryFps: ntscFps,
-      overridesSequenceFps:
-        sequenceFps !== undefined && Math.abs(ntscFps - sequenceFps) > 1e-6,
+      overridesSequenceFps: sequenceFps !== undefined && Math.abs(ntscFps - sequenceFps) > 1e-6,
     }),
   ]);
 }

@@ -133,7 +133,10 @@ export class JoyHostCommitArbitrator {
   verifyScopeForAction(
     approvalId: string,
     action: CommitAuthorizedActionKind | RestrictedNonEditActionKind,
-  ): { readonly allowed: boolean; readonly code?: 'APPROVAL_NOT_FOUND' | 'UNRELATED_ACTION_FORBIDDEN' } {
+  ): {
+    readonly allowed: boolean;
+    readonly code?: 'APPROVAL_NOT_FOUND' | 'UNRELATED_ACTION_FORBIDDEN';
+  } {
     const binding = this.approvals.get(approvalId);
     if (binding === undefined) {
       return { allowed: false, code: 'APPROVAL_NOT_FOUND' };

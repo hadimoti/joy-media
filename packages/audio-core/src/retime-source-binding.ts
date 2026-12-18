@@ -35,7 +35,8 @@ export const RETIME_AUDIO_SOURCE_BINDING_MATRIX: Readonly<
     requiresSavedFolderOriginal: true,
     allowsFallbackSubstitution: false,
     allowsFakeSilenceOnFailure: false,
-    summary: 'Qualified when revision, SHA-256/byte identity, and decoded audio coverage are verified.',
+    summary:
+      'Qualified when revision, SHA-256/byte identity, and decoded audio coverage are verified.',
   },
   'replacement-audio': {
     bindingClass: 'replacement-audio',
@@ -69,7 +70,8 @@ export const RETIME_AUDIO_SOURCE_BINDING_MATRIX: Readonly<
     requiresSavedFolderOriginal: true,
     allowsFallbackSubstitution: false,
     allowsFakeSilenceOnFailure: false,
-    summary: 'Refused: offline sources fail closed without substituting another asset or faking silence.',
+    summary:
+      'Refused: offline sources fail closed without substituting another asset or faking silence.',
   },
   'unverified-browser': {
     bindingClass: 'unverified-browser',

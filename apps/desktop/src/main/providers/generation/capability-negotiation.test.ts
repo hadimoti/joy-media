@@ -21,7 +21,14 @@ const ACCOUNT: OpaqueGenerationAccountRef = {
 
 describe('Reviewed media capability negotiation & pricing gate (PA-A-04)', () => {
   it('negotiates paginated reviewed media tools, rejects purchases/arbitrary tools, isolates untrusted descriptions, and keeps unknown credits unknown', async () => {
-    const pages = new Map<string | undefined, Parameters<typeof negotiateReviewedMediaCapabilities>[0]['fetchPage'] extends (c: string | undefined) => Promise<infer R> ? R : never>([
+    const pages = new Map<
+      string | undefined,
+      Parameters<typeof negotiateReviewedMediaCapabilities>[0]['fetchPage'] extends (
+        c: string | undefined,
+      ) => Promise<infer R>
+        ? R
+        : never
+    >([
       [
         undefined,
         {

@@ -202,9 +202,21 @@ const PROVIDERS = [
   ['Qwen Code (ACP)', 'Local CLI harness (Qwen4-Max)', 'International, China'],
   ['Kimi (Moonshot AI)', 'Local CLI (ACP) · API key or sign-in', 'International, China'],
   ['MiniMax mcode (ACP)', 'Local CLI harness · API key', 'International, China'],
-  ['OpenCode / ZCode / DeepSeek / Kilo / Cursor / Gemini / Antigravity', 'Local CLI harnesses via stdio ACP', '36 harnesses total'],
-  ['OpenAI / Anthropic / Google Gemini / OpenRouter', 'Direct API key (encrypted locally)', 'International'],
-  ['Runway & Kling (Personal AI Media)', 'Chrome OAuth 2.1 + PKCE (local vault)', 'Spend-gated on approval'],
+  [
+    'OpenCode / ZCode / DeepSeek / Kilo / Cursor / Gemini / Antigravity',
+    'Local CLI harnesses via stdio ACP',
+    '36 harnesses total',
+  ],
+  [
+    'OpenAI / Anthropic / Google Gemini / OpenRouter',
+    'Direct API key (encrypted locally)',
+    'International',
+  ],
+  [
+    'Runway & Kling (Personal AI Media)',
+    'Chrome OAuth 2.1 + PKCE (local vault)',
+    'Spend-gated on approval',
+  ],
   ['Local Ollama / OpenAI-compatible', 'Localhost endpoint (no key required)', '100% offline'],
 ];
 
@@ -456,7 +468,7 @@ const CSS = `:root {
   --rule-strong: rgba(255, 255, 255, 0.18);
   --fg: #f4f4f6;
   --muted: #a1a1aa;
-  --faint: #71717a;
+  --faint: #9898a2;
   --link: #ffd568;
   --accent: #ffd568;
   --accent-hover: #ffe08a;
@@ -691,7 +703,8 @@ export function renderSite({ tag, commit, sums = null, sumsSha256 = null }) {
       active: '/fa',
       lang: 'fa',
       dir: 'rtl',
-      description: 'JOY Media نسخه ۱.۲.۰؛ ویرایشگر ویدیو محلی و آزاد با تایپوگرافی بومی فارسی، انتخاب نقطه‌ای روی مانیتور و ۳۶ عامل کدنویسی محلی.',
+      description:
+        'JOY Media نسخه ۱.۲.۰؛ ویرایشگر ویدیو محلی و آزاد با تایپوگرافی بومی فارسی، انتخاب نقطه‌ای روی مانیتور و ۳۶ عامل کدنویسی محلی.',
       body: persianHomeBody(tag),
     }),
     'download.html': layout({
@@ -699,7 +712,11 @@ export function renderSite({ tag, commit, sums = null, sumsSha256 = null }) {
       active: '/download',
       body: downloadBody(tag, sums),
     }),
-    'providers.html': layout({ title: 'AI & ACP Harnesses', active: '/providers', body: PROVIDERS_BODY }),
+    'providers.html': layout({
+      title: 'AI & ACP Harnesses',
+      active: '/providers',
+      body: PROVIDERS_BODY,
+    }),
     'privacy.html': layout({ title: 'Privacy', active: '/privacy', body: PRIVACY_BODY }),
     'source.html': layout({ title: 'Source and licence', active: '/source', body: SOURCE_BODY }),
     '404.html': layout({ title: 'Page not found', body: NOT_FOUND_BODY }),

@@ -29,7 +29,11 @@ export function inferJoyAgentAdapterKind(connection: {
   const host = parsed.hostname.toLowerCase();
   const pathname = parsed.pathname.toLowerCase();
   if (isLoopbackOrLocalHost(parsed.host)) return 'local-loopback';
-  if (host === 'api.anthropic.com' || host.endsWith('.anthropic.com') || pathname.includes('/anthropic')) {
+  if (
+    host === 'api.anthropic.com' ||
+    host.endsWith('.anthropic.com') ||
+    pathname.includes('/anthropic')
+  ) {
     return 'anthropic-messages';
   }
   if (pathname.endsWith('/responses') || pathname.includes('/responses/')) {

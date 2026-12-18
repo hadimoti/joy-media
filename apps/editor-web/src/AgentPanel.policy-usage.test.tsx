@@ -59,7 +59,10 @@ function renderInto(element: ReactElement) {
 
 function makeEventIterator(
   runId: string,
-  events: readonly Omit<JoyAgentSafeEvent, 'protocolVersion' | 'runId' | 'runEpoch' | 'seq' | 'at'>[],
+  events: readonly Omit<
+    JoyAgentSafeEvent,
+    'protocolVersion' | 'runId' | 'runEpoch' | 'seq' | 'at'
+  >[],
 ): JoyAgentRunIterator {
   const list: JoyAgentSafeEvent[] = events.map((entry, idx) => ({
     protocolVersion: JOY_AGENT_PROTOCOL_VERSION,

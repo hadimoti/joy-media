@@ -96,7 +96,11 @@ export function TemplatesBrowser({
     return allEntries.filter((entry) => {
       if (favoritesOnly && !favoriteIds.has(entry.id)) return false;
       if (activeCategory !== 'all' && entry.category !== activeCategory) return false;
-      if (q.length > 0 && !entry.title.toLowerCase().includes(q) && !entry.category.toLowerCase().includes(q)) {
+      if (
+        q.length > 0 &&
+        !entry.title.toLowerCase().includes(q) &&
+        !entry.category.toLowerCase().includes(q)
+      ) {
         return false;
       }
       return true;
@@ -162,11 +166,7 @@ export function TemplatesBrowser({
                 onClick={() => onDirectInsert(entry)}
               >
                 {entry.thumbUrl !== undefined ? (
-                  <img
-                    src={entry.thumbUrl}
-                    alt={entry.title}
-                    className="templates-browser-thumb"
-                  />
+                  <img src={entry.thumbUrl} alt={entry.title} className="templates-browser-thumb" />
                 ) : (
                   <span className="templates-browser-thumb-placeholder" aria-hidden="true">
                     {entry.title}

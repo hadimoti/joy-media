@@ -644,7 +644,12 @@ export function stageBoxToNormalizedBox(
   stageWidth: number,
   stageHeight: number,
 ): NormalizedMonitorBox {
-  if (!Number.isFinite(stageWidth) || stageWidth <= 0 || !Number.isFinite(stageHeight) || stageHeight <= 0) {
+  if (
+    !Number.isFinite(stageWidth) ||
+    stageWidth <= 0 ||
+    !Number.isFinite(stageHeight) ||
+    stageHeight <= 0
+  ) {
     return { x: 0, y: 0, w: 0, h: 0 };
   }
   return {
@@ -758,7 +763,11 @@ export function extractPointedContextImages(
 ): readonly PointedContextImageAttachment[] {
   const attachments: PointedContextImageAttachment[] = [];
   for (const ref of refs) {
-    if (ref.kind === 'monitor-box' && typeof ref.cropThumbDataUrl === 'string' && ref.cropThumbDataUrl.length > 0) {
+    if (
+      ref.kind === 'monitor-box' &&
+      typeof ref.cropThumbDataUrl === 'string' &&
+      ref.cropThumbDataUrl.length > 0
+    ) {
       attachments.push({
         ordinal: ref.ordinal,
         label: ref.label,

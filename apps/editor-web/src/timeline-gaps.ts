@@ -26,7 +26,10 @@ export interface RippleDeleteGapPlan {
   readonly moves: readonly RippleDeleteGapMove[];
 }
 
-export function gapSelectionKey(trackId: string, gap: Pick<TimelineGap, 'startUs' | 'endUs'>): string {
+export function gapSelectionKey(
+  trackId: string,
+  gap: Pick<TimelineGap, 'startUs' | 'endUs'>,
+): string {
   return `${trackId}:${gap.startUs}-${gap.endUs}`;
 }
 

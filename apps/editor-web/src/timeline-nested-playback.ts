@@ -285,10 +285,7 @@ export function withFlattenedRootTimeline(
  * Creative-only tracks. Runs the guarded leaf projection so an unsupported
  * clipped time remap still throws `UnsupportedClippedTimeRemapError`.
  */
-export function programPlaybackEndUs(
-  project: SpikeProject,
-  authority?: JoyProjectV1,
-): number {
+export function programPlaybackEndUs(project: SpikeProject, authority?: JoyProjectV1): number {
   const leaves = flattenRootTimelineVideoClips(project, undefined, authority);
   let endUs = 0;
   for (const leaf of leaves) {

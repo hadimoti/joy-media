@@ -154,7 +154,13 @@ describe('Wave B Track 2 Qualification (5A-06, 5A-09, 5A-10, 5B-06, 5B-10)', () 
       playbackRate: 1,
       reversed: false,
     };
-    const routes: readonly SavedEditRouteName[] = ['pointer', 'keyboard', 'command', 'agent', 'cli'];
+    const routes: readonly SavedEditRouteName[] = [
+      'pointer',
+      'keyboard',
+      'command',
+      'agent',
+      'cli',
+    ];
     const outcomes = routes.map((route) =>
       evaluateSavedEditRoute({
         route,
@@ -212,7 +218,12 @@ describe('Wave B Track 2 Qualification (5A-06, 5A-09, 5A-10, 5B-06, 5B-10)', () 
         edge: 'end',
         requestedTimeUs: 3_500_000,
       }),
-    ).toMatchObject({ ok: false, code: 'STALE_REVISION', revisionUnchanged: true, historyIncrement: 0 });
+    ).toMatchObject({
+      ok: false,
+      code: 'STALE_REVISION',
+      revisionUnchanged: true,
+      historyIncrement: 0,
+    });
     expect(
       evaluateSavedEditRoute({
         route: 'pointer',
@@ -224,7 +235,12 @@ describe('Wave B Track 2 Qualification (5A-06, 5A-09, 5A-10, 5B-06, 5B-10)', () 
         edge: 'end',
         requestedTimeUs: 3_500_000,
       }),
-    ).toMatchObject({ ok: false, code: 'TRACK_LOCKED', revisionUnchanged: true, historyIncrement: 0 });
+    ).toMatchObject({
+      ok: false,
+      code: 'TRACK_LOCKED',
+      revisionUnchanged: true,
+      historyIncrement: 0,
+    });
   });
 
   it('propagates live mute state to embedded linked-audio ribbon without cross-clip bleed and enforces single 1.5px clip perimeter CSS (5B-06, 5B-10)', async () => {

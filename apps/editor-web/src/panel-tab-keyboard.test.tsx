@@ -136,7 +136,13 @@ it('supports vertical tablists with ArrowUp/ArrowDown and focuses combobox entry
       root.render(
         <>
           <div role="tablist" aria-orientation="vertical">
-            <button type="button" role="tab" aria-selected="true" tabIndex={0} onKeyDown={navigatePanelTabs}>
+            <button
+              type="button"
+              role="tab"
+              aria-selected="true"
+              tabIndex={0}
+              onKeyDown={navigatePanelTabs}
+            >
               One
             </button>
             <button

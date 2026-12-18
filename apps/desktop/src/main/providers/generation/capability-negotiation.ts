@@ -80,7 +80,7 @@ function sanitizeUntrustedDescription(raw: string | undefined): string {
   if (!raw) return '';
   // Strip control characters and clamp length; callers must treat text strictly as untrusted data.
   return raw
-    .replace(/[\u0000-\u001f\u007f]/g, ' ')
+    .replace(/\p{Cc}/gu, ' ')
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, 240);
@@ -103,8 +103,14 @@ export async function negotiateReviewedMediaCapabilities(options: {
   readonly maxTools?: number | undefined;
 }): Promise<GenerationAdapterResult<NegotiatedCapabilitySnapshot>> {
   const now = (options.nowMs ?? Date.now)();
-  const maxPages = Math.min(MAX_DISCOVERY_PAGES, Math.max(1, options.maxPages ?? MAX_DISCOVERY_PAGES));
-  const maxTools = Math.min(MAX_DISCOVERY_TOOLS, Math.max(1, options.maxTools ?? MAX_DISCOVERY_TOOLS));
+  const maxPages = Math.min(
+    MAX_DISCOVERY_PAGES,
+    Math.max(1, options.maxPages ?? MAX_DISCOVERY_PAGES),
+  );
+  const maxTools = Math.min(
+    MAX_DISCOVERY_TOOLS,
+    Math.max(1, options.maxTools ?? MAX_DISCOVERY_TOOLS),
+  );
   const ttlMs = Math.max(1_000, options.ttlMs ?? DEFAULT_DISCOVERY_TTL_MS);
 
   const reviewedTools: NegotiatedMediaTool[] = [];
@@ -197,7 +203,9 @@ export async function negotiateReviewedMediaCapabilities(options: {
         ...(raw.durationsSeconds
           ? { durationsSeconds: Object.freeze([...raw.durationsSeconds]) }
           : {}),
-        ...(raw.maxQuantity !== undefined && Number.isSafeInteger(raw.maxQuantity) && raw.maxQuantity > 0
+        ...(raw.maxQuantity !== undefined &&
+        Number.isSafeInteger(raw.maxQuantity) &&
+        raw.maxQuantity > 0
           ? { maxQuantity: raw.maxQuantity }
           : {}),
         pricingSource,
@@ -234,9 +242,7 @@ export async function negotiateReviewedMediaCapabilities(options: {
     discoveredAt: new Date(now).toISOString(),
     models: Object.freeze(reviewedTools.map((t) => t.model)),
     eligibleBalanceKnown,
-    ...(eligibleBalanceKnown && eligibleBalanceUnits !== undefined
-      ? { eligibleBalanceUnits }
-      : {}),
+    ...(eligibleBalanceKnown && eligibleBalanceUnits !== undefined ? { eligibleBalanceUnits } : {}),
     ...(balanceUnitLabel !== undefined ? { balanceUnitLabel } : {}),
   });
 
@@ -295,7 +301,10 @@ export function validateReviewedToolExecution(options: {
   readonly quote: GenerationCreditQuote;
   readonly isChargeable: boolean;
   readonly nowMs?: number | undefined;
-}): GenerationAdapterResult<{ readonly tool: NegotiatedMediaTool; readonly quote: GenerationCreditQuote }> {
+}): GenerationAdapterResult<{
+  readonly tool: NegotiatedMediaTool;
+  readonly quote: GenerationCreditQuote;
+}> {
   const now = options.nowMs ?? Date.now();
   if (
     options.snapshot.accountRefId !== options.account.accountRefId ||
@@ -335,7 +344,8 @@ export function validateReviewedToolExecution(options: {
       return {
         status: 'refused',
         code: 'UNKNOWN_PRICE_BLOCKED',
-        message: 'Chargeable generation is blocked until a credible account-bound credit estimate or upper bound is available.',
+        message:
+          'Chargeable generation is blocked until a credible account-bound credit estimate or upper bound is available.',
       };
     }
     const credibleEstimate =

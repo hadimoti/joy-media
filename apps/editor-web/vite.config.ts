@@ -34,7 +34,8 @@ function editorChunk(id: string): string | undefined {
   if (
     moduleId.includes('/node_modules/dockview/') ||
     moduleId.endsWith('/apps/editor-web/src/WorkspaceDock.tsx')
-  ) return 'dockview';
+  )
+    return 'dockview';
   if (
     moduleId.includes('/node_modules/pixi.js/') ||
     moduleId.includes('/node_modules/earcut/') ||
@@ -50,18 +51,23 @@ function editorChunk(id: string): string | undefined {
   // The shell and lazy overlay share presence state and geometry. Keep this
   // dependency one-way so the registry never pulls panel code into the entry.
   if (
-    /\/apps\/editor-web\/src\/(agent-presence(-flight)?|agent-surface-specs|timeline-surface-anchors)\.ts$/.test(moduleId) ||
+    /\/apps\/editor-web\/src\/(agent-presence(-flight)?|agent-surface-specs|timeline-surface-anchors)\.ts$/.test(
+      moduleId,
+    ) ||
     moduleId.endsWith('/apps/editor-web/src/joy-agent/run-events.ts')
   )
     return 'joy-presence';
   // Keep the worker bridge and shared geometry independent of panel modules
   // that consume Monitor utilities (Color, Audio and Inspector).
-  if (/\/apps\/editor-web\/src\/monitor\/(monitor-pixi-[^/]+|monitor-transform-maths|monitor-view-state)\.ts$/.test(moduleId))
+  if (
+    /\/apps\/editor-web\/src\/monitor\/(monitor-pixi-[^/]+|monitor-transform-maths|monitor-view-state)\.ts$/.test(
+      moduleId,
+    )
+  )
     return 'joy-monitor';
   if (moduleId.endsWith('/apps/editor-web/src/playback-operation.ts')) return 'joy-monitor';
   // Recovery imports panel code. The timeline's resolver must stay independent.
-  if (moduleId.endsWith('/apps/editor-web/src/missing-media-host.ts'))
-    return 'joy-media-recovery';
+  if (moduleId.endsWith('/apps/editor-web/src/missing-media-host.ts')) return 'joy-media-recovery';
   if (moduleId.endsWith('/apps/editor-web/src/project-media-resolver.ts'))
     return 'joy-media-resolver';
   // Font readiness and icon-assets are pure static leaves; keep them out of panel chunks to prevent circular chunk TDZ.
@@ -76,7 +82,8 @@ function editorChunk(id: string): string | undefined {
     moduleId.endsWith('/apps/editor-web/src/destination-routing.ts') ||
     moduleId.endsWith('/apps/editor-web/src/feature-architecture.ts') ||
     moduleId.endsWith('/apps/editor-web/src/workspace.ts')
-  ) return 'joy-platform';
+  )
+    return 'joy-platform';
 
   // The observation bridge and its static dependencies are used by the shell
   // without importing it back. Keep them eager in a separate chunk.
@@ -163,7 +170,8 @@ function editorChunk(id: string): string | undefined {
         moduleId,
       )) ||
     (packageName === 'visual-effects' && moduleId.includes('/factories/pixi/'))
-  ) return 'joy-pixi-runtime';
+  )
+    return 'joy-pixi-runtime';
   // This shared leaf calls timeline commands. Keep it with editing so the
   // platform/schema chunk does not acquire a cycle back into command code.
   if (
@@ -228,7 +236,11 @@ function bundlePolicy(): Plugin {
             seen.add(file);
             const chunk = bundle[file];
             if (chunk?.type !== 'chunk') continue;
-            if (chunk.moduleIds.some((id) => id.replaceAll('\\', '/').includes('/node_modules/pixi.js/')))
+            if (
+              chunk.moduleIds.some((id) =>
+                id.replaceAll('\\', '/').includes('/node_modules/pixi.js/'),
+              )
+            )
               this.error(`Editor startup eagerly imports Pixi through ${file}`);
             pending.push(...chunk.imports);
           }

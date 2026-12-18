@@ -55,7 +55,10 @@
   font-variant-numeric: tabular-nums;
   letter-spacing: -0.02em;
   box-sizing: border-box;
-  transition: background-color 110ms ease, border-color 110ms ease, color 110ms ease;
+  transition:
+    background-color 110ms ease,
+    border-color 110ms ease,
+    color 110ms ease;
 }
 
 .timeline-master-meter-reset:hover {
@@ -184,7 +187,10 @@
   justify-content: center;
   cursor: pointer;
   box-sizing: border-box;
-  transition: background-color 110ms ease, border-color 110ms ease, color 110ms ease;
+  transition:
+    background-color 110ms ease,
+    border-color 110ms ease,
+    color 110ms ease;
 }
 
 .timeline-master-meter-mixer:hover {

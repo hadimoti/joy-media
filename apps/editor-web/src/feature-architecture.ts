@@ -3,13 +3,7 @@ import type { TimelineElementKind } from './timeline-element-kind.js';
 export type CreateToolId = 'media' | 'text' | 'captions' | 'audio' | 'templates';
 export type CanonicalCreateToolId = 'media' | 'templates' | 'text' | 'voices';
 export type EnhanceToolId =
-  | 'motion'
-  | 'transitions'
-  | 'effects'
-  | 'filters'
-  | 'color'
-  | 'adjust'
-  | 'looks';
+  'motion' | 'transitions' | 'effects' | 'filters' | 'color' | 'adjust' | 'looks';
 export type CanonicalEnhanceToolId = 'effects' | 'transitions' | 'motion' | 'looks' | 'audio';
 export type FeatureToolId = CreateToolId | CanonicalCreateToolId | EnhanceToolId;
 export type FeatureHubId = 'create' | 'enhance';

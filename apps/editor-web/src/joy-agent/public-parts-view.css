@@ -343,7 +343,9 @@
   font-weight: 500;
   text-align: start;
   cursor: pointer;
-  transition: color 0.14s ease, background-color 0.14s ease;
+  transition:
+    color 0.14s ease,
+    background-color 0.14s ease;
 }
 
 .joy-public-accordion-trigger:hover {
@@ -356,7 +358,9 @@
   height: 12px;
   flex: none;
   color: var(--joy-text-faint, #80808a);
-  transition: transform 0.15s ease, color 0.15s ease;
+  transition:
+    transform 0.15s ease,
+    color 0.15s ease;
 }
 
 .joy-public-chevron-svg.is-open {
@@ -433,7 +437,9 @@
   cursor: pointer;
   list-style: none;
   user-select: none;
-  transition: background-color 0.14s ease, color 0.14s ease;
+  transition:
+    background-color 0.14s ease,
+    color 0.14s ease;
 }
 
 .joy-public-tool-summary::-webkit-details-marker {
@@ -491,7 +497,9 @@
   height: 11px;
   flex: none;
   color: var(--joy-text-faint, #787882);
-  transition: transform 0.14s ease, color 0.14s ease;
+  transition:
+    transform 0.14s ease,
+    color 0.14s ease;
 }
 
 .joy-public-tool-details[open] > .joy-public-tool-summary .joy-public-tool-subchevron {

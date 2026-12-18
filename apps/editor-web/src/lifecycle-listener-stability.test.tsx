@@ -129,9 +129,13 @@ describe('0A-03 lifecycle and listener stability', () => {
   it('memoizes EditorPanelContext value and disposes Dockview listeners on EditorWorkspace unmount', async () => {
     const appSource = await readFile(resolve(import.meta.dirname, 'App.tsx'), 'utf8');
     expect(appSource).toContain('<EditorPanelContext.Provider value={editorPanelContextValue}>');
-    expect(appSource).toContain('const editorPanelContextValue = useMemo<EditorPanelContextValue>(');
+    expect(appSource).toContain(
+      'const editorPanelContextValue = useMemo<EditorPanelContextValue>(',
+    );
     expect(appSource).toContain('dockviewDisposablesRef.current.push(');
-    expect(appSource).toContain('for (const disposable of dockviewDisposablesRef.current.splice(0)) disposable.dispose();');
+    expect(appSource).toContain(
+      'for (const disposable of dockviewDisposablesRef.current.splice(0)) disposable.dispose();',
+    );
     expect(appSource).toContain('dockviewApiRef.current = null;');
     expect(appSource).toContain('retainCodecVerifierAvailability(previous,');
     expect(appSource).toContain('retainPlaybackSnapshot(');

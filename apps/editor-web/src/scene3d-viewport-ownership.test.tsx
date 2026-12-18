@@ -96,15 +96,16 @@ vi.mock('./JoyCode3DViewer.js', async (importOriginal) => {
 });
 
 vi.mock('@joy-media/renderer-pixi/browser', () => ({
-  createBrowserPixiRenderer: async (): Promise<BrowserPixiRenderer> => ({
-    nodeBounds: vi.fn(),
-    render: vi.fn(),
-    setView: vi.fn(),
-    setPixelScale: vi.fn(),
-    destroy: vi.fn(),
-    readPixels: vi.fn(),
-    resolution: 1,
-  }) as unknown as BrowserPixiRenderer,
+  createBrowserPixiRenderer: async (): Promise<BrowserPixiRenderer> =>
+    ({
+      nodeBounds: vi.fn(),
+      render: vi.fn(),
+      setView: vi.fn(),
+      setPixelScale: vi.fn(),
+      destroy: vi.fn(),
+      readPixels: vi.fn(),
+      resolution: 1,
+    }) as unknown as BrowserPixiRenderer,
 }));
 
 (
@@ -212,11 +213,7 @@ describe('Scene3D single viewport and draft ownership (3C-03)', () => {
     document.body.append(hostA, hostB);
 
     let workspaceRef: ReturnType<typeof useScene3DWorkspace>;
-    function MonitorHostBridge({
-      host,
-    }: {
-      readonly host: HTMLDivElement | null;
-    }) {
+    function MonitorHostBridge({ host }: { readonly host: HTMLDivElement | null }) {
       const workspace = useScene3DWorkspace()!;
       workspaceRef = workspace;
       const tokenRef = useRef<symbol>(Symbol('bridge-monitor'));
@@ -465,7 +462,9 @@ describe('Scene3D single viewport and draft ownership (3C-03)', () => {
       returnBtn.click();
     });
 
-    const viewport = container.querySelector<HTMLElement>('.monitor-canvas-wrap[data-monitor-stage]');
+    const viewport = container.querySelector<HTMLElement>(
+      '.monitor-canvas-wrap[data-monitor-stage]',
+    );
     expect(viewport).not.toBeNull();
     expect(document.activeElement).toBe(viewport);
 
@@ -478,9 +477,9 @@ describe('Scene3D single viewport and draft ownership (3C-03)', () => {
       resumeBtn!.click();
     });
     expect(
-      container.querySelector<HTMLButtonElement>('[aria-label="Rotate gizmo"]')?.getAttribute(
-        'aria-pressed',
-      ),
+      container
+        .querySelector<HTMLButtonElement>('[aria-label="Rotate gizmo"]')
+        ?.getAttribute('aria-pressed'),
     ).toBe('true');
   });
 
@@ -505,9 +504,7 @@ describe('Scene3D single viewport and draft ownership (3C-03)', () => {
     // First verify boundary Retry recovery without changing viewerKey.
     telemetry.failViewer = true;
     await act(async () => {
-      root!.render(
-        <Scene3DPanel session={session} onAdd3DRender={async () => undefined} />,
-      );
+      root!.render(<Scene3DPanel session={session} onAdd3DRender={async () => undefined} />);
       await vi.dynamicImportSettled();
     });
     expect(container.querySelector('[role="status"]')?.textContent).toBe('3D preview unavailable.');
@@ -612,7 +609,9 @@ describe('Scene3D single viewport and draft ownership (3C-03)', () => {
     await renderPanel(sessionA);
 
     const captureBtn = () =>
-      container!.querySelector<HTMLButtonElement>('[aria-label="Add current 3D view to timeline"]')!;
+      container!.querySelector<HTMLButtonElement>(
+        '[aria-label="Add current 3D view to timeline"]',
+      )!;
 
     // Case 1: Active switches to false (Return to Program) mid-capture.
     await act(async () => {

@@ -27,7 +27,10 @@ import {
   type JoyAgentScopedTargetRef,
 } from './run-events.js';
 
-function setRect(el: HTMLElement, rect: { left: number; top: number; width: number; height: number }) {
+function setRect(
+  el: HTMLElement,
+  rect: { left: number; top: number; width: number; height: number },
+) {
   Object.defineProperty(el, 'getBoundingClientRect', {
     configurable: true,
     value: () => ({

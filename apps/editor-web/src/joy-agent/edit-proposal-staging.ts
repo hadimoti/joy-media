@@ -210,7 +210,8 @@ export function createJoyAgentProposalStagingHandler(
         throw reject('policy', 'JOY_AGENT_PERMISSION_DENIED', false);
       }
       const nowMs = (deps.now ?? Date.now)();
-      const approvalTimeoutMs = deps.approvalTimeoutMs ?? DEFAULT_JOY_AGENT_POLICY.approvalTimeoutMs;
+      const approvalTimeoutMs =
+        deps.approvalTimeoutMs ?? DEFAULT_JOY_AGENT_POLICY.approvalTimeoutMs;
       const approvalExpiresAt = nowMs + approvalTimeoutMs;
       const expiry = Math.min(...[...assets.values()].map((item) => item.expiresAt ?? Infinity));
       const effectiveExpiresAt = Number.isFinite(expiry)

@@ -327,7 +327,15 @@ describe('typed destination routing', () => {
   it('disambiguates legacy Color, Audio, CC, Graph, Format and Studio routes without promoting clip edits to Output', () => {
     const clip = { kind: 'clip' as const, id: 'clip-a' };
     expect(LEGACY_ROUTE_ENTRIES).toEqual(
-      expect.arrayContaining(['color', 'audio', 'cc', 'graph', 'format', 'motion-studio', 'effect-studio']),
+      expect.arrayContaining([
+        'color',
+        'audio',
+        'cc',
+        'graph',
+        'format',
+        'motion-studio',
+        'effect-studio',
+      ]),
     );
     expect(resolveLegacyEntryIntent('color', clip)).toBe('clip-color');
     expect(resolveLegacyEntryIntent('color')).toBe('output-color');
@@ -389,10 +397,9 @@ describe('typed destination routing', () => {
       for (const id of ['search', 'spin', 'draft-btn']) {
         const el = document.getElementById(id)!;
         expect(destinationInputOwnsFocus(el), id).toBe(true);
-        expect(
-          resolveDestinationFocusPolicy(resolved.destination, { activeElement: el }),
-          id,
-        ).toBe('preserve');
+        expect(resolveDestinationFocusPolicy(resolved.destination, { activeElement: el }), id).toBe(
+          'preserve',
+        );
       }
     } finally {
       document.body.replaceChildren();

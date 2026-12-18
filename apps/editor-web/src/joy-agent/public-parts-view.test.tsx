@@ -89,7 +89,8 @@ describe('6D-04: inline live public parts with clean collapsible conversation rh
           },
         ],
         text: 'Trimmed the intro cleanly.',
-        errorMessage: 'Network timeout while checking stock API (sk-1234567890abcdef1234). Retry when online.',
+        errorMessage:
+          'Network timeout while checking stock API (sk-1234567890abcdef1234). Retry when online.',
       },
     ];
 
@@ -113,10 +114,7 @@ describe('6D-04: inline live public parts with clean collapsible conversation rh
     await act(async () => {
       root.render(
         <PublicPartsConversationView
-          turns={[
-            baseTurns[0]!,
-            { id: 'u2', role: 'user', text: 'Next step' },
-          ]}
+          turns={[baseTurns[0]!, { id: 'u2', role: 'user', text: 'Next step' }]}
         />,
       );
     });

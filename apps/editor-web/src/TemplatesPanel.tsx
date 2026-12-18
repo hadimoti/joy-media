@@ -58,13 +58,7 @@ interface TemplatesPanelProps {
 }
 
 type TemplateView =
-  | 'library'
-  | 'mine'
-  | 'Titles'
-  | 'Lower Thirds'
-  | 'Utility'
-  | 'Effects'
-  | 'Social';
+  'library' | 'mine' | 'Titles' | 'Lower Thirds' | 'Utility' | 'Effects' | 'Social';
 
 const SIDEBAR_VIEWS: readonly {
   readonly id: TemplateView;

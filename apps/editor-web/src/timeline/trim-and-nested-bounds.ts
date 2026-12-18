@@ -22,7 +22,10 @@ export interface SynchronizedTrimResult {
  * Handles both forward and reverse playback directions with identical feasibility bounds.
  */
 export function resolveSynchronizedTrimEdge(options: {
-  readonly clip: Pick<VideoClip, 'startUs' | 'durationUs' | 'sourceInUs' | 'playbackRate' | 'reversed'>;
+  readonly clip: Pick<
+    VideoClip,
+    'startUs' | 'durationUs' | 'sourceInUs' | 'playbackRate' | 'reversed'
+  >;
   readonly sourceDurationUs?: number | undefined;
   readonly edge: TrimEdgeKind;
   readonly requestedTimeUs: number;
@@ -260,7 +263,10 @@ export interface SavedEditRouteAttempt {
   readonly expectedRevision: string;
   readonly currentRevision: string;
   readonly trackLocked: boolean;
-  readonly clip: Pick<VideoClip, 'startUs' | 'durationUs' | 'sourceInUs' | 'playbackRate' | 'reversed'>;
+  readonly clip: Pick<
+    VideoClip,
+    'startUs' | 'durationUs' | 'sourceInUs' | 'playbackRate' | 'reversed'
+  >;
   readonly sourceDurationUs: number;
   readonly edge: TrimEdgeKind;
   readonly requestedTimeUs: number;

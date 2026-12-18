@@ -641,20 +641,76 @@ async function runSettings7cQualification(): Promise<C127Settings7cQualification
 
   // 1) 7C-01: Legacy Settings routes map to canonical unified sections + preserve intent
   const routeChecks = [
-    { entry: 'header-settings' as const, section: 'ai-models' as const, subSection: 'slots' as const },
-    { entry: 'file-settings' as const, section: 'ai-models' as const, subSection: 'slots' as const },
-    { entry: 'keyboard-shortcut' as const, section: 'ai-models' as const, subSection: 'slots' as const },
-    { entry: 'agent-settings' as const, section: 'ai-models' as const, subSection: 'slots' as const },
-    { entry: 'agent-execution' as const, section: 'agent-safety' as const, subSection: 'execution' as const },
-    { entry: 'agent-permissions' as const, section: 'agent-safety' as const, subSection: 'permissions' as const },
-    { entry: 'library-gear' as const, section: 'media-stock' as const, subSection: 'folders' as const },
-    { entry: 'stock-setup' as const, section: 'media-stock' as const, subSection: 'stock' as const },
-    { entry: 'runtime-whisper' as const, section: 'local-runtimes' as const, runtimeId: 'whisper' as const },
-    { entry: 'runtime-voices' as const, section: 'local-runtimes' as const, runtimeId: 'voices' as const },
-    { entry: 'runtime-audio-enhance' as const, section: 'local-runtimes' as const, runtimeId: 'audio-enhance' as const },
-    { entry: 'runtime-upscale' as const, section: 'local-runtimes' as const, runtimeId: 'video-upscale' as const },
-    { entry: 'runtime-mask' as const, section: 'local-runtimes' as const, runtimeId: 'mask-track' as const },
-    { entry: 'diagnostics' as const, section: 'diagnostics' as const, subSection: 'media-check' as const },
+    {
+      entry: 'header-settings' as const,
+      section: 'ai-models' as const,
+      subSection: 'slots' as const,
+    },
+    {
+      entry: 'file-settings' as const,
+      section: 'ai-models' as const,
+      subSection: 'slots' as const,
+    },
+    {
+      entry: 'keyboard-shortcut' as const,
+      section: 'ai-models' as const,
+      subSection: 'slots' as const,
+    },
+    {
+      entry: 'agent-settings' as const,
+      section: 'ai-models' as const,
+      subSection: 'slots' as const,
+    },
+    {
+      entry: 'agent-execution' as const,
+      section: 'agent-safety' as const,
+      subSection: 'execution' as const,
+    },
+    {
+      entry: 'agent-permissions' as const,
+      section: 'agent-safety' as const,
+      subSection: 'permissions' as const,
+    },
+    {
+      entry: 'library-gear' as const,
+      section: 'media-stock' as const,
+      subSection: 'folders' as const,
+    },
+    {
+      entry: 'stock-setup' as const,
+      section: 'media-stock' as const,
+      subSection: 'stock' as const,
+    },
+    {
+      entry: 'runtime-whisper' as const,
+      section: 'local-runtimes' as const,
+      runtimeId: 'whisper' as const,
+    },
+    {
+      entry: 'runtime-voices' as const,
+      section: 'local-runtimes' as const,
+      runtimeId: 'voices' as const,
+    },
+    {
+      entry: 'runtime-audio-enhance' as const,
+      section: 'local-runtimes' as const,
+      runtimeId: 'audio-enhance' as const,
+    },
+    {
+      entry: 'runtime-upscale' as const,
+      section: 'local-runtimes' as const,
+      runtimeId: 'video-upscale' as const,
+    },
+    {
+      entry: 'runtime-mask' as const,
+      section: 'local-runtimes' as const,
+      runtimeId: 'mask-track' as const,
+    },
+    {
+      entry: 'diagnostics' as const,
+      section: 'diagnostics' as const,
+      subSection: 'media-check' as const,
+    },
   ];
   let allLegacyRoutesValid = UNIFIED_SETTINGS_SECTIONS.length === 5;
   for (const check of routeChecks) {
@@ -910,11 +966,7 @@ export async function runShellExportQualificationMatrix(): Promise<C127ShellExpo
 
   return Object.freeze({
     version: 'c127-shell-export-v1',
-    allPassed:
-      export7b1.passed &&
-      shell7a03And7b2.passed &&
-      settings7c.passed &&
-      release7d.passed,
+    allPassed: export7b1.passed && shell7a03And7b2.passed && settings7c.passed && release7d.passed,
     export7b1,
     shell7a03And7b2,
     settings7c,

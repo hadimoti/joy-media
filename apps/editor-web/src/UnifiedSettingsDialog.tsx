@@ -180,7 +180,9 @@ export function UnifiedSettingsDialog({
     readonly DesktopPersonalProviderEntry[] | null
   >(null);
   const [paBusyProviderId, setPaBusyProviderId] = useState<string | null>(null);
-  const [paErrorByProvider, setPaErrorByProvider] = useState<Record<string, string | undefined>>({});
+  const [paErrorByProvider, setPaErrorByProvider] = useState<Record<string, string | undefined>>(
+    {},
+  );
 
   useEffect(() => {
     if (!open || !isDesktopHost()) return;
@@ -407,10 +409,7 @@ export function UnifiedSettingsDialog({
                 >
                   <span>{unifiedSettingsSectionLabel(sectionId)}</span>
                   {isDirty && (
-                    <span
-                      className="unified-settings-dirty-dot"
-                      aria-label="Unsaved changes"
-                    />
+                    <span className="unified-settings-dirty-dot" aria-label="Unsaved changes" />
                   )}
                 </button>
               );

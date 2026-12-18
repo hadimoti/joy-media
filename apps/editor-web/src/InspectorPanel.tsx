@@ -1012,16 +1012,34 @@ export function InspectorPanel({
     setTab(isAdjustmentLayer ? 'adjust' : 'visual');
   }, [isAdjustmentLayer, target.id]);
 
+  const tabRequestContextRef = useRef({
+    inspectorInactive,
+    useContextualShell,
+    project,
+    compositionTiming,
+    setShellMode,
+  });
+  tabRequestContextRef.current = {
+    inspectorInactive,
+    useContextualShell,
+    project,
+    compositionTiming,
+    setShellMode,
+  };
+
   useEffect(() => {
     // A tab the selection does not offer is ignored by the visibility effect above.
     // The owner clears the request on the callback, so a remount does not replay it.
     if (tabRequest === undefined || tabRequest === null) return;
+    const ctx = tabRequestContextRef.current;
     setTab(tabRequest.tab);
     const resolvedRoute = resolveLegacyInspectorRoute(tabRequest.tab, {
       isSequenceIdle:
-        inspectorInactive && (useContextualShell ?? (project !== undefined || compositionTiming !== undefined)),
+        ctx.inspectorInactive &&
+        (ctx.useContextualShell ??
+          (ctx.project !== undefined || ctx.compositionTiming !== undefined)),
     });
-    setShellMode(resolvedRoute.mode);
+    ctx.setShellMode(resolvedRoute.mode);
     setContextualSectionOpen(resolvedRoute.section, true);
     onTabRequestApplied?.(tabRequest.serial);
   }, [tabRequest, onTabRequestApplied]);
@@ -1266,11 +1284,7 @@ export function InspectorPanel({
         idle={idle}
         hasExpression={hasExpression}
         monitorLive={monitorDragValues !== undefined && key in monitorDragValues}
-        diagnostic={
-          transformReadOnly.get(key) ??
-          editDiagnostic ??
-          channelDiagnostic?.message
-        }
+        diagnostic={transformReadOnly.get(key) ?? editDiagnostic ?? channelDiagnostic?.message}
         onSetStatic={onSetStatic}
         onSetKeyframe={setChannelKeyframe}
         onKeyframePayload={keyframePayload}
@@ -1388,10 +1402,7 @@ export function InspectorPanel({
     if (effectiveContextualShell) setContextualSectionOpen('speed', !effectiveSpeedOpen);
     else setSpeedOpen((v) => !v);
   };
-  const sequenceSummary = useMemo(
-    () => extractInspectorSequenceSummary(project),
-    [project],
-  );
+  const sequenceSummary = useMemo(() => extractInspectorSequenceSummary(project), [project]);
   const contextualSelection = useMemo(
     () =>
       resolveInspectorContextualSelection({
@@ -1401,7 +1412,8 @@ export function InspectorPanel({
         ...(selectedKind === undefined ? {} : { selectedKind }),
         ...(selectedName === undefined ? {} : { selectedName }),
         hasAdjustmentLayer: isAdjustmentLayer,
-        hasAudioClip: selectedClipId !== undefined && audioState?.clips[selectedClipId] !== undefined,
+        hasAudioClip:
+          selectedClipId !== undefined && audioState?.clips[selectedClipId] !== undefined,
         hasSpeed: clipSpeed !== undefined,
         hasMask: maskTarget !== undefined,
         hasEnhance: upscaleTarget !== undefined,
@@ -1466,14 +1478,36 @@ export function InspectorPanel({
     const kind = (selectedKind ?? target.kind ?? '').toLowerCase();
     if (kind === 'audio') {
       return (
-        <svg className="inspector-kind-icon" viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <svg
+          className="inspector-kind-icon"
+          viewBox="0 0 16 16"
+          width="15"
+          height="15"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.5"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+        >
           <path d="M2.5 9.5v-3M5.5 12V4M8.5 13.5v-11M11.5 11V5M14 9.5v-3" />
         </svg>
       );
     }
     if (kind === 'image') {
       return (
-        <svg className="inspector-kind-icon" viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <svg
+          className="inspector-kind-icon"
+          viewBox="0 0 16 16"
+          width="15"
+          height="15"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.5"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+        >
           <rect x="2" y="3" width="12" height="10" rx="1.8" />
           <circle cx="5.75" cy="6.25" r="1" />
           <path d="m3.5 11.5 3.1-3.1a.9.9 0 0 1 1.3 0L10 10.5l1.3-1.3a.9.9 0 0 1 1.3 0l.9.9" />
@@ -1482,21 +1516,54 @@ export function InspectorPanel({
     }
     if (kind === 'text' || kind === 'caption') {
       return (
-        <svg className="inspector-kind-icon" viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <svg
+          className="inspector-kind-icon"
+          viewBox="0 0 16 16"
+          width="15"
+          height="15"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.5"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+        >
           <path d="M3 4h10M8 4v9M5.5 13h5" />
         </svg>
       );
     }
     if (kind === 'shape') {
       return (
-        <svg className="inspector-kind-icon" viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <svg
+          className="inspector-kind-icon"
+          viewBox="0 0 16 16"
+          width="15"
+          height="15"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.5"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+        >
           <rect x="2.5" y="2.5" width="7" height="7" rx="1.5" />
           <circle cx="10.5" cy="10.5" r="3" />
         </svg>
       );
     }
     return (
-      <svg className="inspector-kind-icon" viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <svg
+        className="inspector-kind-icon"
+        viewBox="0 0 16 16"
+        width="15"
+        height="15"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.5"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        aria-hidden="true"
+      >
         <rect x="2" y="3" width="12" height="10" rx="1.8" />
         <path d="M5 3v10M11 3v10M2 6.5h3M11 6.5h3M2 9.5h3M11 9.5h3" />
       </svg>
@@ -1504,7 +1571,18 @@ export function InspectorPanel({
   })();
 
   const sequenceIcon = (
-    <svg className="inspector-kind-icon" viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <svg
+      className="inspector-kind-icon"
+      viewBox="0 0 16 16"
+      width="15"
+      height="15"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
       <rect x="2" y="3.5" width="12" height="9" rx="1.8" />
       <path d="M2 6.5h12M6 3.5l1.5 3M10 3.5l1.5 3" />
     </svg>
@@ -1540,7 +1618,8 @@ export function InspectorPanel({
               </div>
               <p className="inspector-playhead-meta" dir="ltr">
                 <bdi>
-                  {sequenceSummary.width}×{sequenceSummary.height} · {sequenceSummary.frameRateLabel}
+                  {sequenceSummary.width}×{sequenceSummary.height} ·{' '}
+                  {sequenceSummary.frameRateLabel}
                 </bdi>
               </p>
             </div>
@@ -1763,7 +1842,8 @@ export function InspectorPanel({
             isOpen={isContextualOpen}
             onToggleOpen={setContextualSectionOpen}
             onCommitObject={(next) => {
-              if (project === undefined || editorContext?.replaceVisualProject === undefined) return;
+              if (project === undefined || editorContext?.replaceVisualProject === undefined)
+                return;
               editorContext.replaceVisualProject({
                 ...project,
                 visualObjects: { ...project.visualObjects, [next.id]: next },
@@ -1783,7 +1863,8 @@ export function InspectorPanel({
             sceneId={target.agentSceneId ?? target.scenePackageId ?? target.id}
             overrides={target.domOverrides ?? []}
             onChange={(nextOverrides) => {
-              if (project === undefined || editorContext?.replaceVisualProject === undefined) return;
+              if (project === undefined || editorContext?.replaceVisualProject === undefined)
+                return;
               const nextObject: VisualObjectV1 = {
                 ...target,
                 domOverrides: nextOverrides,
@@ -1821,7 +1902,9 @@ export function InspectorPanel({
           <InspectorTransitionReceiver
             transition={selectedTransition}
             {...(transitionAlignment === undefined ? {} : { alignment: transitionAlignment })}
-            {...(transitionHandleBounds === undefined ? {} : { handleBounds: transitionHandleBounds })}
+            {...(transitionHandleBounds === undefined
+              ? {}
+              : { handleBounds: transitionHandleBounds })}
             disabled={ownerLockReason !== undefined}
             isOpen={isContextualOpen}
             onToggleOpen={setContextualSectionOpen}
@@ -1829,93 +1912,94 @@ export function InspectorPanel({
           />
         )}
 
-      {!inspectorInactive && (effectiveContextualShell ? activeShellMode === 'edit' : tab === 'visual') && (
-        <section className="inspector-section">
-          <div className="inspector-section-head">
-            <button
-              type="button"
-              className="inspector-section-toggle"
-              aria-expanded={effectiveTransformOpen}
-              onClick={toggleTransformOpen}
-            >
-              {accordionChevron}
-              <h3>Transform</h3>
-            </button>
-            {effectiveTransformOpen && interpolationGroup}
-          </div>
-          {effectiveTransformOpen && (
-            <>
-              {mediaFit !== undefined && (
-                <div
-                  className="inspector-media-fit-actions"
-                  role="group"
-                  aria-label="Media framing"
-                >
-                  <button
-                    type="button"
-                    className="inspector-animation-action"
-                    aria-label="Fit clip to frame"
-                    title={mediaFit.disabledReason}
-                    disabled={
-                      mediaFit.disabledReason !== undefined ||
-                      (mediaFit.requiresOriginalDimensions === true &&
-                        editorContext?.applyOriginalImageFit === undefined)
-                    }
-                    onClick={() => applyMediaFit('fit')}
-                  >
-                    Fit
-                  </button>
-                  <button
-                    type="button"
-                    className="inspector-animation-action"
-                    aria-label="Fill frame with clip"
-                    title={mediaFit.disabledReason}
-                    disabled={
-                      mediaFit.disabledReason !== undefined ||
-                      (mediaFit.requiresOriginalDimensions === true &&
-                        editorContext?.applyOriginalImageFit === undefined)
-                    }
-                    onClick={() => applyMediaFit('fill')}
-                  >
-                    Fill
-                  </button>
-                </div>
-              )}
-              <div className="inspector-grid-group" role="group" aria-label="Position">
-                {renderTransformRow('x')}
-                {renderTransformRow('y')}
-              </div>
-              <div
-                className="inspector-grid-group inspector-scale-group"
-                role="group"
-                aria-label="Scale"
+      {!inspectorInactive &&
+        (effectiveContextualShell ? activeShellMode === 'edit' : tab === 'visual') && (
+          <section className="inspector-section">
+            <div className="inspector-section-head">
+              <button
+                type="button"
+                className="inspector-section-toggle"
+                aria-expanded={effectiveTransformOpen}
+                onClick={toggleTransformOpen}
               >
-                {renderTransformRow('scaleX')}
-                <button
-                  type="button"
-                  className={`inspector-link-toggle${scaleLinked ? ' is-on' : ''}`}
-                  aria-pressed={scaleLinked}
-                  aria-label="Link Scale X and Scale Y"
-                  title={
-                    !scaleLinkAvailable
-                      ? 'Scale is keyframed or has an expression; it cannot be linked'
-                      : scaleLinked
-                        ? 'Unlink Scale X and Scale Y'
-                        : 'Link Scale X and Scale Y to keep their proportions'
-                  }
-                  disabled={idle || !scaleLinkAvailable}
-                  onClick={() => setScaleLinkOn((on) => !on)}
+                {accordionChevron}
+                <h3>Transform</h3>
+              </button>
+              {effectiveTransformOpen && interpolationGroup}
+            </div>
+            {effectiveTransformOpen && (
+              <>
+                {mediaFit !== undefined && (
+                  <div
+                    className="inspector-media-fit-actions"
+                    role="group"
+                    aria-label="Media framing"
+                  >
+                    <button
+                      type="button"
+                      className="inspector-animation-action"
+                      aria-label="Fit clip to frame"
+                      title={mediaFit.disabledReason}
+                      disabled={
+                        mediaFit.disabledReason !== undefined ||
+                        (mediaFit.requiresOriginalDimensions === true &&
+                          editorContext?.applyOriginalImageFit === undefined)
+                      }
+                      onClick={() => applyMediaFit('fit')}
+                    >
+                      Fit
+                    </button>
+                    <button
+                      type="button"
+                      className="inspector-animation-action"
+                      aria-label="Fill frame with clip"
+                      title={mediaFit.disabledReason}
+                      disabled={
+                        mediaFit.disabledReason !== undefined ||
+                        (mediaFit.requiresOriginalDimensions === true &&
+                          editorContext?.applyOriginalImageFit === undefined)
+                      }
+                      onClick={() => applyMediaFit('fill')}
+                    >
+                      Fill
+                    </button>
+                  </div>
+                )}
+                <div className="inspector-grid-group" role="group" aria-label="Position">
+                  {renderTransformRow('x')}
+                  {renderTransformRow('y')}
+                </div>
+                <div
+                  className="inspector-grid-group inspector-scale-group"
+                  role="group"
+                  aria-label="Scale"
                 >
-                  <LinkChainIcon />
-                </button>
-                {renderTransformRow('scaleY')}
-              </div>
-              {renderTransformRow('rotationDeg')}
-              {renderTransformRow('opacity')}
-            </>
-          )}
-        </section>
-      )}
+                  {renderTransformRow('scaleX')}
+                  <button
+                    type="button"
+                    className={`inspector-link-toggle${scaleLinked ? ' is-on' : ''}`}
+                    aria-pressed={scaleLinked}
+                    aria-label="Link Scale X and Scale Y"
+                    title={
+                      !scaleLinkAvailable
+                        ? 'Scale is keyframed or has an expression; it cannot be linked'
+                        : scaleLinked
+                          ? 'Unlink Scale X and Scale Y'
+                          : 'Link Scale X and Scale Y to keep their proportions'
+                    }
+                    disabled={idle || !scaleLinkAvailable}
+                    onClick={() => setScaleLinkOn((on) => !on)}
+                  >
+                    <LinkChainIcon />
+                  </button>
+                  {renderTransformRow('scaleY')}
+                </div>
+                {renderTransformRow('rotationDeg')}
+                {renderTransformRow('opacity')}
+              </>
+            )}
+          </section>
+        )}
 
       {!inspectorInactive &&
         (effectiveContextualShell ? activeShellMode === 'edit' : tab === 'visual') &&
@@ -1928,10 +2012,18 @@ export function InspectorPanel({
           const parentCandidates = Object.values(allObjects).filter(
             (candidate) => candidate.id !== target.id,
           );
-          if (animatedProperties.length === 0 && effectBindings.length === 0 && !effectiveContextualShell) {
+          if (
+            animatedProperties.length === 0 &&
+            effectBindings.length === 0 &&
+            !effectiveContextualShell
+          ) {
             return null;
           }
-          if (animatedProperties.length === 0 && effectBindings.length === 0 && parentCandidates.length === 0) {
+          if (
+            animatedProperties.length === 0 &&
+            effectBindings.length === 0 &&
+            parentCandidates.length === 0
+          ) {
             return null;
           }
           const body = (
@@ -1977,7 +2069,10 @@ export function InspectorPanel({
                 </div>
               )}
               {effectBindings.length > 0 && (
-                <div className="inspector-animations-list" data-testid="inspector-v2-effect-bindings">
+                <div
+                  className="inspector-animations-list"
+                  data-testid="inspector-v2-effect-bindings"
+                >
                   {effectBindings.map((entry) => {
                     const nav = resolveInspectorGraphNavigation(entry, {
                       selectedObjectId: target.id,
@@ -1993,7 +2088,8 @@ export function InspectorPanel({
                         <div className="inspector-animation-property">
                           <strong>{entry.label}</strong>
                           <span>
-                            {entry.keyframeCount} {entry.keyframeCount === 1 ? 'keyframe' : 'keyframes'}
+                            {entry.keyframeCount}{' '}
+                            {entry.keyframeCount === 1 ? 'keyframe' : 'keyframes'}
                           </span>
                         </div>
                         <button
@@ -2023,7 +2119,8 @@ export function InspectorPanel({
                     onChange={(event) => {
                       const nextParentId = event.currentTarget.value || undefined;
                       onDispatch({
-                        label: nextParentId === undefined ? 'Clear parent layer' : 'Set parent layer',
+                        label:
+                          nextParentId === undefined ? 'Clear parent layer' : 'Set parent layer',
                         commands: [
                           {
                             type: 'object.setParent',
@@ -2069,7 +2166,8 @@ export function InspectorPanel({
 
       {!inspectorInactive &&
         (effectiveContextualShell ? activeShellMode === 'edit' : tab === 'visual') &&
-        (target.kind === 'image' || (effectiveContextualShell && onToggleMonitorCrop !== undefined)) && (
+        (target.kind === 'image' ||
+          (effectiveContextualShell && onToggleMonitorCrop !== undefined)) && (
           <SectionAccordion
             title="Crop & fill"
             anchorId="inspector-crop-fill"
@@ -2263,7 +2361,9 @@ export function InspectorPanel({
         ))}
 
       {!inspectorInactive &&
-        (effectiveContextualShell ? activeShellMode === 'edit' && clipAudio !== undefined : tab === 'audio') &&
+        (effectiveContextualShell
+          ? activeShellMode === 'edit' && clipAudio !== undefined
+          : tab === 'audio') &&
         (clipAudio !== undefined && selectedClipId !== undefined ? (
           <AudioSection
             savedAudioWaveform={savedAudioWaveform}
@@ -2283,7 +2383,9 @@ export function InspectorPanel({
         ))}
 
       {!inspectorInactive &&
-        (effectiveContextualShell ? activeShellMode === 'edit' && clipSpeed !== undefined : tab === 'speed') && (
+        (effectiveContextualShell
+          ? activeShellMode === 'edit' && clipSpeed !== undefined
+          : tab === 'speed') && (
           <SpeedSection
             key={selectedClipId}
             open={effectiveSpeedOpen}
@@ -3462,7 +3564,6 @@ export function SpeedSection({
               </p>
             )}
           </div>
-
         </>
       )}
       {open && !frozen && (
@@ -3703,7 +3804,10 @@ function AudioSection({
             </div>
             <div className="inspector-black-stat">
               <span>Clip DSP</span>
-              <strong dir="ltr" data-active-dsp={audioSummary.activeDspCount > 0 ? 'true' : 'false'}>
+              <strong
+                dir="ltr"
+                data-active-dsp={audioSummary.activeDspCount > 0 ? 'true' : 'false'}
+              >
                 {audioSummary.activeDspCount > 0 ? `${audioSummary.activeDspCount} Active` : 'Off'}
               </strong>
             </div>

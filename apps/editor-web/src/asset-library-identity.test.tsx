@@ -231,12 +231,12 @@ describe('asset-library-identity (1B-02 pure identity & security contracts)', ()
       items: forgedItems,
     });
     const forgedToken = createAssetIdentityToken(forgedItems[1]!, forgedSnapshot);
-    expect(resolveRootAwareAssetAction(forgedToken, forgedSnapshot, 'add-to-timeline')).toMatchObject(
-      {
-        ok: false,
-        reason: 'raw-path-disallowed',
-      },
-    );
+    expect(
+      resolveRootAwareAssetAction(forgedToken, forgedSnapshot, 'add-to-timeline'),
+    ).toMatchObject({
+      ok: false,
+      reason: 'raw-path-disallowed',
+    });
 
     // Async guard tracks live snapshot transitions
     let activeSnap: typeof snapshot | undefined = snapshot;
@@ -346,12 +346,19 @@ describe('AssetLibraryPanel root-aware async lifecycles (1B-02 mounted)', () => 
       removeSecondaryRoot: () => {
         includeSecondary = false;
       },
-      rotatePrimaryRoot: (nextRoot: string, nextWitness: string, nextAssets: readonly BrowserAsset[]) => {
+      rotatePrimaryRoot: (
+        nextRoot: string,
+        nextWitness: string,
+        nextAssets: readonly BrowserAsset[],
+      ) => {
         activePrimaryRoot = nextRoot;
         activePrimaryWitness = nextWitness;
         primaryItems = nextAssets;
       },
-      setSecondaryItems: (nextAssets: readonly BrowserAsset[], nextWitness = activeSecondaryWitness) => {
+      setSecondaryItems: (
+        nextAssets: readonly BrowserAsset[],
+        nextWitness = activeSecondaryWitness,
+      ) => {
         secondaryItems = nextAssets;
         activeSecondaryWitness = nextWitness;
       },
@@ -373,11 +380,7 @@ describe('AssetLibraryPanel root-aware async lifecycles (1B-02 mounted)', () => 
     const rollbackAttachment = vi.fn(async () => undefined);
     const onAddToTimeline = vi.fn(async () => undefined);
     const onResolveLibraryAssetForPlacement = vi.fn(
-      (
-        _source: unknown,
-        _commit?: unknown,
-        _guard?: unknown,
-      ) =>
+      (_source: unknown, _commit?: unknown, _guard?: unknown) =>
         new Promise<{
           kind: 'resolved';
           asset: BrowserAsset;
@@ -405,9 +408,9 @@ describe('AssetLibraryPanel root-aware async lifecycles (1B-02 mounted)', () => 
     });
 
     // Both identical-bytes cards appear with distinct names
-    expect(
-      [...container.querySelectorAll('.asset-card-name')].map((el) => el.textContent),
-    ).toEqual(['Alpha Take.mp4', 'Beta Take.mp4']);
+    expect([...container.querySelectorAll('.asset-card-name')].map((el) => el.textContent)).toEqual(
+      ['Alpha Take.mp4', 'Beta Take.mp4'],
+    );
 
     // Start verified copy Add from the secondary root
     const secondaryBtn = container.querySelector<HTMLButtonElement>(
@@ -457,7 +460,13 @@ describe('AssetLibraryPanel root-aware async lifecycles (1B-02 mounted)', () => 
 
   it('cancels an active pointer drag if the library root changes before drop, and binds JoyCode attachments to root+generation identity', async () => {
     const fixture = installTwoRootFixture();
-    const onEditWithAi = vi.fn((_asset: { readonly assetId: string; readonly kind: 'image' | 'video'; readonly displayName: string }) => true);
+    const onEditWithAi = vi.fn(
+      (_asset: {
+        readonly assetId: string;
+        readonly kind: 'image' | 'video';
+        readonly displayName: string;
+      }) => true,
+    );
     const onDrop = vi.fn();
 
     container = document.createElement('div');
@@ -479,11 +488,7 @@ describe('AssetLibraryPanel root-aware async lifecycles (1B-02 mounted)', () => 
     try {
       await act(async () => {
         root?.render(
-          <AssetLibraryPanel
-            projectId="proj-1"
-            storage={storage}
-            onEditWithAi={onEditWithAi}
-          />,
+          <AssetLibraryPanel projectId="proj-1" storage={storage} onEditWithAi={onEditWithAi} />,
         );
         await flush();
       });
@@ -496,12 +501,17 @@ describe('AssetLibraryPanel root-aware async lifecycles (1B-02 mounted)', () => 
       // Context menu -> Edit with AI binds exact root + witness + generation metadata
       await act(async () => {
         primaryCard.dispatchEvent(
-          new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 8, clientY: 8 }),
+          new MouseEvent('contextmenu', {
+            bubbles: true,
+            cancelable: true,
+            clientX: 8,
+            clientY: 8,
+          }),
         );
       });
-      const editBtn = [...document.body.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find(
-        (btn) => btn.textContent?.includes('Edit with AI'),
-      )!;
+      const editBtn = [
+        ...document.body.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'),
+      ].find((btn) => btn.textContent?.includes('Edit with AI'))!;
       await act(async () => {
         editBtn.click();
       });
@@ -524,7 +534,9 @@ describe('AssetLibraryPanel root-aware async lifecycles (1B-02 mounted)', () => 
 
       // Start pointer drag from primary card, move beyond threshold, then rotate primary root before drop
       const PointerCtor =
-        typeof PointerEvent === 'function' ? PointerEvent : (MouseEvent as unknown as typeof PointerEvent);
+        typeof PointerEvent === 'function'
+          ? PointerEvent
+          : (MouseEvent as unknown as typeof PointerEvent);
       await act(async () => {
         primaryCard.dispatchEvent(
           new PointerCtor('pointerdown', {

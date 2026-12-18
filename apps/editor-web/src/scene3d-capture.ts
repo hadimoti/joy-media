@@ -102,8 +102,9 @@ export function resolveAuthored3DCaptureSize(
 }
 
 export function isRendererContextLost(renderer: THREE.WebGLRenderer): boolean {
-  const maybeGetContext = (renderer as unknown as { getContext?: () => WebGLRenderingContext | null })
-    .getContext;
+  const maybeGetContext = (
+    renderer as unknown as { getContext?: () => WebGLRenderingContext | null }
+  ).getContext;
   if (typeof maybeGetContext !== 'function') return false;
   try {
     const gl = maybeGetContext.call(renderer);
@@ -245,9 +246,8 @@ export async function captureAuthored3DFrame(
     throw new Error(error);
   }
 
-  const rendererMaxTex = (
-    renderer as unknown as { capabilities?: { maxTextureSize?: number } }
-  ).capabilities?.maxTextureSize;
+  const rendererMaxTex = (renderer as unknown as { capabilities?: { maxTextureSize?: number } })
+    .capabilities?.maxTextureSize;
   const maxDimension =
     options.maxDimension ??
     (typeof rendererMaxTex === 'number' && rendererMaxTex > 0
@@ -280,19 +280,9 @@ export async function captureAuthored3DFrame(
     setClearColor?: (color: THREE.ColorRepresentation, alpha?: number) => void;
     setClearAlpha?: (alpha: number) => void;
     getViewport?: (target: THREE.Vector4) => THREE.Vector4;
-    setViewport?: (
-      x: number | THREE.Vector4,
-      y?: number,
-      width?: number,
-      height?: number,
-    ) => void;
+    setViewport?: (x: number | THREE.Vector4, y?: number, width?: number, height?: number) => void;
     getScissor?: (target: THREE.Vector4) => THREE.Vector4;
-    setScissor?: (
-      x: number | THREE.Vector4,
-      y?: number,
-      width?: number,
-      height?: number,
-    ) => void;
+    setScissor?: (x: number | THREE.Vector4, y?: number, width?: number, height?: number) => void;
     getScissorTest?: () => boolean;
     setScissorTest?: (enable: boolean) => void;
     getPixelRatio?: () => number;

@@ -240,7 +240,9 @@ describe('AccessibleSelect (7A-05 select-only combobox)', () => {
       </PopupProvider>,
     );
 
-    const outerTrigger = document.querySelector<HTMLButtonElement>('[data-testid="outer-trigger"]')!;
+    const outerTrigger = document.querySelector<HTMLButtonElement>(
+      '[data-testid="outer-trigger"]',
+    )!;
     await act(async () => outerTrigger.click());
     expect(document.querySelector('[data-testid="outer-popover"]')).not.toBeNull();
 

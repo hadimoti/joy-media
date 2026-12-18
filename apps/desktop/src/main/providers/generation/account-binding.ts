@@ -121,9 +121,7 @@ export function projectPublicAccountRef(
 /**
  * Main-process account & secret binding registry for personal AI media providers.
  */
-export function createGenerationAccountBindingStore(
-  options: GenerationAccountBindingStoreOptions,
-) {
+export function createGenerationAccountBindingStore(options: GenerationAccountBindingStoreOptions) {
   const { vault, signInAttempts, onInvalidateGeneration } = options;
   const recordsByRefId = new Map<string, BoundGenerationAccountRecord>();
   const activeRefByOwnerProvider = new Map<string, string>();
@@ -161,7 +159,8 @@ export function createGenerationAccountBindingStore(
     const activeAccount = activeRecord ? projectPublicAccountRef(activeRecord) : undefined;
     const status: GenerationConnectionStatus = {
       providerId,
-      connected: activeAccount !== undefined && activeAccount.active && !activeRecord?.requiresReauth,
+      connected:
+        activeAccount !== undefined && activeAccount.active && !activeRecord?.requiresReauth,
       ...(activeAccount === undefined ? {} : { activeAccount }),
       accounts,
       requiresReauth: activeRecord?.requiresReauth ?? false,
@@ -261,9 +260,7 @@ export function createGenerationAccountBindingStore(
      */
     async connectWithOAuth(
       providerId: string,
-      runExchange: (
-        context: SignInAttemptContext | undefined,
-      ) => Promise<{
+      runExchange: (context: SignInAttemptContext | undefined) => Promise<{
         readonly identity: GenerationAccountIdentityInput;
         readonly tokens: GenerationOAuthTokens;
       }>,
@@ -283,7 +280,10 @@ export function createGenerationAccountBindingStore(
 
     bindConnectedAccount,
 
-    status(ownerProfileId: string, providerId: string): GenerationAdapterResult<GenerationConnectionStatus> {
+    status(
+      ownerProfileId: string,
+      providerId: string,
+    ): GenerationAdapterResult<GenerationConnectionStatus> {
       if (!vault.isAvailable()) return failClosedVault();
       return { status: 'succeeded', data: buildPublicStatus(ownerProfileId, providerId) };
     },
@@ -378,11 +378,7 @@ export function createGenerationAccountBindingStore(
     ): GenerationAdapterResult<GenerationConnectionStatus> {
       if (!vault.isAvailable()) return failClosedVault();
       const target = recordsByRefId.get(accountRefId);
-      if (
-        !target ||
-        target.ownerProfileId !== ownerProfileId ||
-        target.providerId !== providerId
-      ) {
+      if (!target || target.ownerProfileId !== ownerProfileId || target.providerId !== providerId) {
         return {
           status: 'refused',
           code: 'ACCOUNT_MISMATCH',
@@ -412,7 +408,8 @@ export function createGenerationAccountBindingStore(
           });
         }
       }
-      const nextGen = (generationCounterByRefId.get(accountRefId) ?? target.connectionGeneration) + 1;
+      const nextGen =
+        (generationCounterByRefId.get(accountRefId) ?? target.connectionGeneration) + 1;
       generationCounterByRefId.set(accountRefId, nextGen);
       recordsByRefId.set(accountRefId, { ...target, active: true, connectionGeneration: nextGen });
       activeRefByOwnerProvider.set(key, accountRefId);

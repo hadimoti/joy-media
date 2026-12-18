@@ -10,13 +10,21 @@ import {
   type CompactClosedContextResult,
 } from '@joy-media/joy-agent-engine';
 import { runBoundedToolExchange } from './bounded-tool-loop.js';
-import {
-  JoyDesktopEngineSwitchAdapter,
-  runDesktopParitySuite,
-} from './host-parity-harness.js';
+import { JoyDesktopEngineSwitchAdapter, runDesktopParitySuite } from './host-parity-harness.js';
 
-const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..', '..');
-const MANIFEST_PATH = path.join(REPO_ROOT, 'packages', 'joy-agent-engine', 'parity-manifest.v1.json');
+const REPO_ROOT = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  '..',
+  '..',
+  '..',
+  '..',
+);
+const MANIFEST_PATH = path.join(
+  REPO_ROOT,
+  'packages',
+  'joy-agent-engine',
+  'parity-manifest.v1.json',
+);
 
 describe('6B.1-04 & 6B.1-05 Desktop parity harness, compaction integration, and reversible switch', () => {
   it('achieves 11/11 domain parity between Desktop bounded-tool-loop and common engine with zero side effects', async () => {
@@ -32,9 +40,10 @@ describe('6B.1-04 & 6B.1-05 Desktop parity harness, compaction integration, and 
     expect(report.rollbackPlan.activeAuthoritativeWriter).toBe('current-host');
 
     for (const cmp of report.comparisons) {
-      expect(cmp.matched, `Domain ${cmp.domain} mismatched: ${JSON.stringify(cmp.mismatches)}`).toBe(
-        true,
-      );
+      expect(
+        cmp.matched,
+        `Domain ${cmp.domain} mismatched: ${JSON.stringify(cmp.mismatches)}`,
+      ).toBe(true);
       expect(cmp.baseline.sideEffectsPerformed).toBe(0);
       expect(cmp.candidate.sideEffectsPerformed).toBe(0);
       expect(cmp.baseline.maxConcurrentWrites).toBeLessThanOrEqual(1);
@@ -133,9 +142,7 @@ describe('6B.1-04 & 6B.1-05 Desktop parity harness, compaction integration, and 
             unresolvedApprovals: [
               { approvalId: 'appr-77', callId: 'call-77', changeSetId: 'cs-77', status: 'pending' },
             ],
-            receiptReferences: [
-              { receiptId: 'rcpt-77', operationCount: 1, changes: ['timeline'] },
-            ],
+            receiptReferences: [{ receiptId: 'rcpt-77', operationCount: 1, changes: ['timeline'] }],
           },
           onCompacted: (res) => compactionEvents.push(res),
         },
@@ -199,7 +206,9 @@ describe('6B.1-04 & 6B.1-05 Desktop parity harness, compaction integration, and 
           });
         }
         return JSON.stringify({
-          choices: [{ message: { role: 'assistant', content: 'Completed all 4 exchanges cleanly.' } }],
+          choices: [
+            { message: { role: 'assistant', content: 'Completed all 4 exchanges cleanly.' } },
+          ],
           usage: { prompt_tokens: 1500, completion_tokens: 80, total_tokens: 1580 },
         });
       },
@@ -214,7 +223,9 @@ describe('6B.1-04 & 6B.1-05 Desktop parity harness, compaction integration, and 
             unresolvedApprovals: [
               { approvalId: 'appr-multi', callId: 'call-pending-9', status: 'pending' },
             ],
-            receiptReferences: [{ receiptId: 'rcpt-multi', operationCount: 1, changes: ['timeline'] }],
+            receiptReferences: [
+              { receiptId: 'rcpt-multi', operationCount: 1, changes: ['timeline'] },
+            ],
           },
           onCompacted: (res) => {
             if (res.compacted) compactedCount.total += 1;

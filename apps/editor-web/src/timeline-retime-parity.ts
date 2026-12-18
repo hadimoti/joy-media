@@ -1,8 +1,4 @@
-import type {
-  JoyProjectV1,
-  SpikeProject,
-  VideoClip,
-} from '@joy-media/project-schema';
+import type { JoyProjectV1, SpikeProject, VideoClip } from '@joy-media/project-schema';
 import {
   applyRecordedTransaction,
   applyTransaction,

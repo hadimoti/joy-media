@@ -1330,7 +1330,11 @@ export function AudioPanel({
                 label="Master gain"
                 value={master.gain.toFixed(2)}
                 layout="inline"
-                {...keyframe(audioBusPropertyBinding(master.id, 'gain'), master.gain, 'Master gain')}
+                {...keyframe(
+                  audioBusPropertyBinding(master.id, 'gain'),
+                  master.gain,
+                  'Master gain',
+                )}
               >
                 <div className="audio-mix-control">
                   <input
@@ -1384,7 +1388,11 @@ export function AudioPanel({
                 label="Master mute"
                 value={master.mute ? 'Muted' : 'Live'}
                 layout="inline"
-                {...keyframe(audioBusPropertyBinding(master.id, 'mute'), master.mute, 'Master mute')}
+                {...keyframe(
+                  audioBusPropertyBinding(master.id, 'mute'),
+                  master.mute,
+                  'Master mute',
+                )}
               >
                 <button
                   type="button"
@@ -1395,7 +1403,10 @@ export function AudioPanel({
                   data-guide="Mute master bus"
                   onClick={() =>
                     dispatch(
-                      { type: 'audioBus.setMute', payload: { busId: master.id, mute: !master.mute } },
+                      {
+                        type: 'audioBus.setMute',
+                        payload: { busId: master.id, mute: !master.mute },
+                      },
                       `Mute master bus`,
                     )
                   }
@@ -1474,7 +1485,8 @@ export function AudioPanel({
           {trackRows?.map((row) => {
             const bus = audioState.buses.find(
               (item) =>
-                item.track?.compositionId === row.compositionId && item.track.trackId === row.trackId,
+                item.track?.compositionId === row.compositionId &&
+                item.track.trackId === row.trackId,
             );
             const edit = (property: 'gain' | 'pan' | 'mute', value: number | boolean) => {
               if (!row.available) return;
@@ -1507,7 +1519,10 @@ export function AudioPanel({
             };
             const trackMuted = bus?.mute ?? false;
             return (
-              <div className="audio-strip audio-strip-track" key={`${row.compositionId}:${row.trackId}`}>
+              <div
+                className="audio-strip audio-strip-track"
+                key={`${row.compositionId}:${row.trackId}`}
+              >
                 <div className="audio-strip-head">
                   <strong>{row.label} track</strong>
                   {row.available && (
@@ -1535,7 +1550,11 @@ export function AudioPanel({
                       layout="inline"
                       {...(bus === undefined
                         ? {}
-                        : keyframe(audioBusPropertyBinding(bus.id, 'gain'), bus.gain, 'Track gain'))}
+                        : keyframe(
+                            audioBusPropertyBinding(bus.id, 'gain'),
+                            bus.gain,
+                            'Track gain',
+                          ))}
                     >
                       <input
                         type="range"

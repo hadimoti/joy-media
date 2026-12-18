@@ -275,9 +275,9 @@ async function showPanels(session: EditorSession, dispatch: (t: VisualObjectTran
   container();
   await act(async () => root!.render(<Panels session={session} dispatch={dispatch} />));
   // 0af4b1cb starts Inspector accordions collapsed by default; expand Transform so controls mount.
-  const transformTrigger = [...container().querySelectorAll<HTMLButtonElement>('button[aria-expanded="false"]')].find(
-    (btn) => btn.textContent?.includes('Transform'),
-  );
+  const transformTrigger = [
+    ...container().querySelectorAll<HTMLButtonElement>('button[aria-expanded="false"]'),
+  ].find((btn) => btn.textContent?.includes('Transform'));
   if (transformTrigger !== undefined) {
     await act(async () => transformTrigger.click());
   }

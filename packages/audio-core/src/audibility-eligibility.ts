@@ -11,11 +11,7 @@
  */
 
 export type AudioSourceFamily =
-  | 'embedded'
-  | 'replacement'
-  | 'detached'
-  | 'separate-lane'
-  | 'remapped';
+  'embedded' | 'replacement' | 'detached' | 'separate-lane' | 'remapped';
 
 export interface AudioAudibilityCandidate {
   readonly id: string;

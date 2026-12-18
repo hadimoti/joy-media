@@ -39,14 +39,7 @@ export interface InspectorColorHslRange {
 }
 
 export type InspectorColorHslBand =
-  | 'red'
-  | 'orange'
-  | 'yellow'
-  | 'green'
-  | 'cyan'
-  | 'blue'
-  | 'purple'
-  | 'magenta';
+  'red' | 'orange' | 'yellow' | 'green' | 'cyan' | 'blue' | 'purple' | 'magenta';
 
 export interface InspectorColorGradeState {
   readonly primary: InspectorColorPrimaryValues;
@@ -220,11 +213,7 @@ export function InspectorColorReceiver({
       data-color-target={targetKind === 'output' ? 'output' : targetId}
       data-color-target-kind={targetKind}
     >
-      <div
-        className="inspector-color-utility-row"
-        role="toolbar"
-        aria-label="Color utilities"
-      >
+      <div className="inspector-color-utility-row" role="toolbar" aria-label="Color utilities">
         <span
           className="inspector-color-target-pill"
           title={targetLabel}
@@ -259,7 +248,10 @@ export function InspectorColorReceiver({
           aria-label="Bypass color grade"
           title="Bypass color grade"
           onClick={() =>
-            commit({ ...grade, bypassed: !grade.bypassed }, grade.bypassed ? 'Enable color grade' : 'Bypass color grade')
+            commit(
+              { ...grade, bypassed: !grade.bypassed },
+              grade.bypassed ? 'Enable color grade' : 'Bypass color grade',
+            )
           }
         >
           Bypass

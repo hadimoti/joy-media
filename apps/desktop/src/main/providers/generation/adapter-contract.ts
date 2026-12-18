@@ -21,11 +21,7 @@ export const GENERATION_ADAPTER_CONTRACT_VERSION = 1 as const;
 export type GenerationMediaKind = 'image' | 'video';
 
 export type GenerationAdapterStatus =
-  | 'succeeded'
-  | 'pending'
-  | 'unsupported'
-  | 'refused'
-  | 'failed';
+  'succeeded' | 'pending' | 'unsupported' | 'refused' | 'failed';
 
 export type GenerationRefusalCode =
   | 'AUTH_REQUIRED'
@@ -306,15 +302,11 @@ export interface MediaGenerationAdapter {
   discover(
     request: GenerationAccountRequest,
   ): Promise<GenerationAdapterResult<GenerationDiscoverySnapshot>>;
-  quote(
-    request: GenerationQuoteRequest,
-  ): Promise<GenerationAdapterResult<GenerationCreditQuote>>;
+  quote(request: GenerationQuoteRequest): Promise<GenerationAdapterResult<GenerationCreditQuote>>;
   submit(
     request: GenerationSubmitRequest,
   ): Promise<GenerationAdapterResult<GenerationSubmissionReceipt>>;
-  poll(
-    request: GenerationPollRequest,
-  ): Promise<GenerationAdapterResult<GenerationPollSnapshot>>;
+  poll(request: GenerationPollRequest): Promise<GenerationAdapterResult<GenerationPollSnapshot>>;
   cancel(
     request: GenerationCancelRequest,
   ): Promise<GenerationAdapterResult<GenerationCancelOutcome>>;
@@ -474,7 +466,10 @@ export function createMiniMaxCompatibilityAdapter(
     string,
     { readonly mimeType: string; readonly bytes: Uint8Array; readonly route: GenerationRoute }
   >();
-  const videoFileIds = new Map<string, { readonly fileId: string; readonly route: GenerationRoute }>();
+  const videoFileIds = new Map<
+    string,
+    { readonly fileId: string; readonly route: GenerationRoute }
+  >();
 
   const verifyAccount = (accountRefId: string, connectionGeneration: number) => {
     if (accountRefId !== ports.accountRef.accountRefId) {

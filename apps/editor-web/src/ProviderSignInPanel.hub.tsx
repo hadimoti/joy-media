@@ -600,108 +600,110 @@ export function ConnectionsHubView({
             </div>
           </div>
 
-      {(categoryFilter === 'all' || categoryFilter === 'api-key') && (
-        <ConnectionCategorySection
-          title="API keys (BYOK)"
-          ariaLabel="API-key connections (BYOK)"
-          emptyMessage="No API-key connections configured."
-          items={categories.apiKey}
-          selectedConnectionId={selectedConnectionId}
-          onSelectConnection={onSelectConnection}
-          onSelectModel={onSelectModel}
-          onSelectEffort={onSelectEffort}
-          onLogout={onLogout}
-          onDeleteCredentials={onDeleteCredentials}
-        />
-      )}
-
-      {(categoryFilter === 'all' || categoryFilter === 'subscription-oauth') && (
-        <ConnectionCategorySection
-          title="Subscription / OAuth & CLI sessions"
-          ariaLabel="Subscription, OAuth, and CLI connections"
-          emptyMessage="No third-party OAuth or signed-in CLI sessions connected."
-          items={categories.subscriptionOAuth}
-          selectedConnectionId={selectedConnectionId}
-          onSelectConnection={onSelectConnection}
-          onSelectModel={onSelectModel}
-          onSelectEffort={onSelectEffort}
-          onLogout={onLogout}
-          onDeleteCredentials={onDeleteCredentials}
-        />
-      )}
-
-      {(categoryFilter === 'all' || categoryFilter === 'local-endpoint') && (
-        <ConnectionCategorySection
-          title="Local model endpoints"
-          ariaLabel="Local model endpoints"
-          emptyMessage="No local loopback or worker endpoints configured."
-          items={categories.localEndpoint}
-          selectedConnectionId={selectedConnectionId}
-          onSelectConnection={onSelectConnection}
-          onSelectModel={onSelectModel}
-          onSelectEffort={onSelectEffort}
-          onLogout={onLogout}
-          onDeleteCredentials={onDeleteCredentials}
-        />
-      )}
-
-      {transferSummary !== undefined && (
-        <section
-          className="joy-provider-route joy-transfer-controls-panel"
-          aria-label="Transfer controls and privacy"
-        >
-          <h4 className="joy-provider-route-title">Transfer controls and privacy</h4>
-          <p className="joy-provider-capability-note">
-            {transferSummary.allowFullOriginalMedia
-              ? 'Full original media opt-in is enabled for this run.'
-              : 'Excerpt-only by default: only bounded excerpts leave the project unless full originals are explicitly enabled.'}
-          </p>
-          <p className="joy-settings-hint-muted">
-            Remote egress: {formatBytesShort(transferSummary.totalRemoteBytesSent)} · Hosts:{' '}
-            {transferSummary.hostsContacted.length > 0
-              ? transferSummary.hostsContacted.join(', ')
-              : 'None (local only)'}{' '}
-            · 3D reconstruction remote egress:{' '}
-            {formatBytesShort(transferSummary.reconstructionRemoteBytesSent)}
-          </p>
-
-          <div className="joy-transfer-controls-actions">
-            {onToggleFullOriginal !== undefined && (
-              <label className="joy-settings-cap-item">
-                <input
-                  type="checkbox"
-                  checked={transferSummary.allowFullOriginalMedia}
-                  disabled={transferSummary.revoked}
-                  onChange={(event) => onToggleFullOriginal(event.currentTarget.checked)}
-                />
-                <span>Allow full original media for this run (opt-in)</span>
-              </label>
-            )}
-            {onRevokeTransfers !== undefined && (
-              <button
-                type="button"
-                className="button-danger button-sm"
-                disabled={transferSummary.revoked}
-                onClick={onRevokeTransfers}
-              >
-                {transferSummary.revoked ? 'Transfer consent revoked' : 'Revoke transfer consent'}
-              </button>
-            )}
-          </div>
-
-          {transferRecords.length > 0 && (
-            <ul className="joy-transfer-log" aria-label="Visible transfer records">
-              {transferRecords.map((record) => (
-                <li key={record.recordId}>
-                  <span>{record.host}</span> · <span>{record.modality}</span> ·{' '}
-                  <span>{record.payloadKind}</span> ·{' '}
-                  <span>{formatBytesShort(record.bytesSent)}</span>
-                </li>
-              ))}
-            </ul>
+          {(categoryFilter === 'all' || categoryFilter === 'api-key') && (
+            <ConnectionCategorySection
+              title="API keys (BYOK)"
+              ariaLabel="API-key connections (BYOK)"
+              emptyMessage="No API-key connections configured."
+              items={categories.apiKey}
+              selectedConnectionId={selectedConnectionId}
+              onSelectConnection={onSelectConnection}
+              onSelectModel={onSelectModel}
+              onSelectEffort={onSelectEffort}
+              onLogout={onLogout}
+              onDeleteCredentials={onDeleteCredentials}
+            />
           )}
-        </section>
-      )}
+
+          {(categoryFilter === 'all' || categoryFilter === 'subscription-oauth') && (
+            <ConnectionCategorySection
+              title="Subscription / OAuth & CLI sessions"
+              ariaLabel="Subscription, OAuth, and CLI connections"
+              emptyMessage="No third-party OAuth or signed-in CLI sessions connected."
+              items={categories.subscriptionOAuth}
+              selectedConnectionId={selectedConnectionId}
+              onSelectConnection={onSelectConnection}
+              onSelectModel={onSelectModel}
+              onSelectEffort={onSelectEffort}
+              onLogout={onLogout}
+              onDeleteCredentials={onDeleteCredentials}
+            />
+          )}
+
+          {(categoryFilter === 'all' || categoryFilter === 'local-endpoint') && (
+            <ConnectionCategorySection
+              title="Local model endpoints"
+              ariaLabel="Local model endpoints"
+              emptyMessage="No local loopback or worker endpoints configured."
+              items={categories.localEndpoint}
+              selectedConnectionId={selectedConnectionId}
+              onSelectConnection={onSelectConnection}
+              onSelectModel={onSelectModel}
+              onSelectEffort={onSelectEffort}
+              onLogout={onLogout}
+              onDeleteCredentials={onDeleteCredentials}
+            />
+          )}
+
+          {transferSummary !== undefined && (
+            <section
+              className="joy-provider-route joy-transfer-controls-panel"
+              aria-label="Transfer controls and privacy"
+            >
+              <h4 className="joy-provider-route-title">Transfer controls and privacy</h4>
+              <p className="joy-provider-capability-note">
+                {transferSummary.allowFullOriginalMedia
+                  ? 'Full original media opt-in is enabled for this run.'
+                  : 'Excerpt-only by default: only bounded excerpts leave the project unless full originals are explicitly enabled.'}
+              </p>
+              <p className="joy-settings-hint-muted">
+                Remote egress: {formatBytesShort(transferSummary.totalRemoteBytesSent)} · Hosts:{' '}
+                {transferSummary.hostsContacted.length > 0
+                  ? transferSummary.hostsContacted.join(', ')
+                  : 'None (local only)'}{' '}
+                · 3D reconstruction remote egress:{' '}
+                {formatBytesShort(transferSummary.reconstructionRemoteBytesSent)}
+              </p>
+
+              <div className="joy-transfer-controls-actions">
+                {onToggleFullOriginal !== undefined && (
+                  <label className="joy-settings-cap-item">
+                    <input
+                      type="checkbox"
+                      checked={transferSummary.allowFullOriginalMedia}
+                      disabled={transferSummary.revoked}
+                      onChange={(event) => onToggleFullOriginal(event.currentTarget.checked)}
+                    />
+                    <span>Allow full original media for this run (opt-in)</span>
+                  </label>
+                )}
+                {onRevokeTransfers !== undefined && (
+                  <button
+                    type="button"
+                    className="button-danger button-sm"
+                    disabled={transferSummary.revoked}
+                    onClick={onRevokeTransfers}
+                  >
+                    {transferSummary.revoked
+                      ? 'Transfer consent revoked'
+                      : 'Revoke transfer consent'}
+                  </button>
+                )}
+              </div>
+
+              {transferRecords.length > 0 && (
+                <ul className="joy-transfer-log" aria-label="Visible transfer records">
+                  {transferRecords.map((record) => (
+                    <li key={record.recordId}>
+                      <span>{record.host}</span> · <span>{record.modality}</span> ·{' '}
+                      <span>{record.payloadKind}</span> ·{' '}
+                      <span>{formatBytesShort(record.bytesSent)}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
+          )}
 
           {usageSummary !== undefined && (
             <section
@@ -711,10 +713,10 @@ export function ConnectionsHubView({
               <h4 className="joy-provider-route-title">Run usage and cost summary</h4>
               <p className="joy-settings-hint-muted">
                 Run {usageSummary.runId}: {usageSummary.billableJobs} billable job
-                {usageSummary.billableJobs === 1 ? '' : 's'} · {usageSummary.disabledOrLocalJobs} local
-                or disabled · {usageSummary.retryAttempts} retr
-                {usageSummary.retryAttempts === 1 ? 'y' : 'ies'} · {usageSummary.unknownJobs} unknown
-                billing · Estimated cost:{' '}
+                {usageSummary.billableJobs === 1 ? '' : 's'} · {usageSummary.disabledOrLocalJobs}{' '}
+                local or disabled · {usageSummary.retryAttempts} retr
+                {usageSummary.retryAttempts === 1 ? 'y' : 'ies'} · {usageSummary.unknownJobs}{' '}
+                unknown billing · Estimated cost:{' '}
                 {usageSummary.estimatedCostUsd === null
                   ? 'unknown'
                   : `$${usageSummary.estimatedCostUsd.toFixed(2)}`}

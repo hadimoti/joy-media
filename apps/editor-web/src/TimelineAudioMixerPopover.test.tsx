@@ -77,18 +77,26 @@ describe('TimelineAudioMixerPopover (5D-05 / 5D-06 / 5D-07 / 5D-09)', () => {
     renderCurrent();
 
     // Master mute toggles cleanly
-    const muteBtn = host.querySelector<HTMLButtonElement>('[data-testid="timeline-mixer-master-mute"]')!;
+    const muteBtn = host.querySelector<HTMLButtonElement>(
+      '[data-testid="timeline-mixer-master-mute"]',
+    )!;
     expect(muteBtn.getAttribute('aria-pressed')).toBe('false');
     act(() => muteBtn.click());
     expect(audioState.buses[0]?.mute).toBe(true);
     renderCurrent();
     expect(
-      host.querySelector<HTMLButtonElement>('[data-testid="timeline-mixer-master-mute"]')?.getAttribute('aria-pressed'),
+      host
+        .querySelector<HTMLButtonElement>('[data-testid="timeline-mixer-master-mute"]')
+        ?.getAttribute('aria-pressed'),
     ).toBe('true');
 
     // Limiter toggle enables ceiling & release controls and persists into masterBus.masterLimiter
-    const limiterToggle = host.querySelector<HTMLInputElement>('[data-testid="timeline-mixer-limiter-toggle"]')!;
-    const ceilingSelect = host.querySelector<HTMLSelectElement>('[data-testid="timeline-mixer-limiter-ceiling"]')!;
+    const limiterToggle = host.querySelector<HTMLInputElement>(
+      '[data-testid="timeline-mixer-limiter-toggle"]',
+    )!;
+    const ceilingSelect = host.querySelector<HTMLSelectElement>(
+      '[data-testid="timeline-mixer-limiter-ceiling"]',
+    )!;
     expect(ceilingSelect.disabled).toBe(true);
     act(() => limiterToggle.click());
     expect(audioState.buses[0]?.masterLimiter).toEqual({
@@ -98,16 +106,21 @@ describe('TimelineAudioMixerPopover (5D-05 / 5D-06 / 5D-07 / 5D-09)', () => {
     });
     renderCurrent();
     expect(
-      host.querySelector<HTMLSelectElement>('[data-testid="timeline-mixer-limiter-ceiling"]')?.disabled,
+      host.querySelector<HTMLSelectElement>('[data-testid="timeline-mixer-limiter-ceiling"]')
+        ?.disabled,
     ).toBe(false);
 
     // Master pan slider is reachable and updates masterBus.pan
-    const panSlider = host.querySelector<HTMLInputElement>('[data-testid="timeline-mixer-master-pan"]')!;
+    const panSlider = host.querySelector<HTMLInputElement>(
+      '[data-testid="timeline-mixer-master-pan"]',
+    )!;
     expect(panSlider).not.toBeNull();
     expect(Number(panSlider.value)).toBe(0);
 
     // Runtime setup routes cleanly to Settings
-    const settingsBtn = host.querySelector<HTMLButtonElement>('[data-testid="timeline-mixer-settings-link"]')!;
+    const settingsBtn = host.querySelector<HTMLButtonElement>(
+      '[data-testid="timeline-mixer-settings-link"]',
+    )!;
     act(() => settingsBtn.click());
     expect(onOpenRuntimeSettings).toHaveBeenCalledOnce();
   });
@@ -115,9 +128,39 @@ describe('TimelineAudioMixerPopover (5D-05 / 5D-06 / 5D-07 / 5D-09)', () => {
   it('binds per-track strips to stable trackId and evaluates multi-solo, muted-solo, and last-solo-clear without double gain (5D-06)', () => {
     const loudMeter = measureStereoBlock(Float32Array.from([0.5]), Float32Array.from([0.5]));
     const tracks: MixerTrackDescriptor[] = [
-      { trackId: 'trk-audio-b', badge: 'A2', name: 'Music', kind: 'audio', muted: false, solo: false, gain: 1, pan: 0, meter: loudMeter },
-      { trackId: 'trk-audio-a', badge: 'A1', name: 'Voice', kind: 'audio', muted: false, solo: true, gain: 1, pan: -0.25, meter: loudMeter },
-      { trackId: 'trk-video-1', badge: 'V1', name: 'Camera', kind: 'embedded-video', muted: true, solo: true, gain: 1, pan: 0, meter: loudMeter },
+      {
+        trackId: 'trk-audio-b',
+        badge: 'A2',
+        name: 'Music',
+        kind: 'audio',
+        muted: false,
+        solo: false,
+        gain: 1,
+        pan: 0,
+        meter: loudMeter,
+      },
+      {
+        trackId: 'trk-audio-a',
+        badge: 'A1',
+        name: 'Voice',
+        kind: 'audio',
+        muted: false,
+        solo: true,
+        gain: 1,
+        pan: -0.25,
+        meter: loudMeter,
+      },
+      {
+        trackId: 'trk-video-1',
+        badge: 'V1',
+        name: 'Camera',
+        kind: 'embedded-video',
+        muted: true,
+        solo: true,
+        gain: 1,
+        pan: 0,
+        meter: loudMeter,
+      },
     ];
 
     // Muted solo (V1) is silent and cannot suppress Voice (A1); Music (A2) is suppressed by A1 solo.
@@ -153,7 +196,9 @@ describe('TimelineAudioMixerPopover (5D-05 / 5D-06 / 5D-07 / 5D-09)', () => {
     );
 
     // Clicking solo on trk-audio-b patches exact stable trackId (never row index 0).
-    const soloB = host.querySelector<HTMLButtonElement>('[data-testid="timeline-mixer-track-solo-trk-audio-b"]')!;
+    const soloB = host.querySelector<HTMLButtonElement>(
+      '[data-testid="timeline-mixer-track-solo-trk-audio-b"]',
+    )!;
     act(() => soloB.click());
     expect(onTrackPatch).toHaveBeenCalledWith('trk-audio-b', { solo: true });
 
@@ -208,7 +253,9 @@ describe('TimelineAudioMixerPopover (5D-05 / 5D-06 / 5D-07 / 5D-09)', () => {
     const cssPath = join(dirname(fileURLToPath(import.meta.url)), 'TimelineAudioMixerPopover.css');
     const css = readFileSync(cssPath, 'utf8');
     expect(css).toMatch(/\.timeline-mixer-popover[\s\S]*?background:\s*#101012/);
-    expect(css).toMatch(/\.timeline-mixer-number,\s*\.timeline-mixer-select[\s\S]*?background:\s*#000000/);
+    expect(css).toMatch(
+      /\.timeline-mixer-number,\s*\.timeline-mixer-select[\s\S]*?background:\s*#000000/,
+    );
     expect(css).toMatch(/\.timeline-mixer-checkbox[\s\S]*?background:\s*#000000/);
     const focusMatches = css.match(/:focus-visible[^\r\n{]*/g) ?? [];
     expect(focusMatches.length).toBeGreaterThanOrEqual(7);
@@ -245,7 +292,9 @@ describe('TimelineAudioMixerPopover (5D-05 / 5D-06 / 5D-07 / 5D-09)', () => {
     expect(document.activeElement).toBe(closeBtn);
 
     act(() => {
-      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      window.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+      );
     });
     expect(host.querySelector('[data-testid="timeline-audio-mixer-popover"]')).toBeNull();
     expect(document.activeElement).toBe(anchor);

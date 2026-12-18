@@ -45,7 +45,10 @@ function memoryStorage() {
   };
 }
 
-function setRect(el: HTMLElement, rect: { left: number; top: number; width: number; height: number }) {
+function setRect(
+  el: HTMLElement,
+  rect: { left: number; top: number; width: number; height: number },
+) {
   Object.defineProperty(el, 'getBoundingClientRect', {
     configurable: true,
     value: () => ({
@@ -262,7 +265,11 @@ describe('CI-4-01..04: End-to-End Contextual Intervention Qualification Matrix',
       },
       userSelection: {
         selectedTargets: [
-          { objectId: 'clip-orig', kind: 'clip', occurrencePath: ['comp-1', 'nested', 'clip-orig'] },
+          {
+            objectId: 'clip-orig',
+            kind: 'clip',
+            occurrencePath: ['comp-1', 'nested', 'clip-orig'],
+          },
         ],
         primaryTarget: {
           objectId: 'clip-orig',
@@ -381,7 +388,9 @@ describe('CI-4-01..04: End-to-End Contextual Intervention Qualification Matrix',
     const overlay = workspace!.querySelector<HTMLElement>('.joy-presence-overlay');
     expect(overlay?.style.pointerEvents).toBe('none');
 
-    const trigger = workspace!.querySelector<HTMLButtonElement>('[data-testid="joy-pause-trigger"]');
+    const trigger = workspace!.querySelector<HTMLButtonElement>(
+      '[data-testid="joy-pause-trigger"]',
+    );
     expect(trigger).not.toBeNull();
     expect(trigger?.closest('[aria-hidden="true"]')).toBeNull();
     expect(trigger?.getAttribute('aria-label')).toBeTruthy();

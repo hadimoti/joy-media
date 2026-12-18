@@ -5,10 +5,7 @@ import {
   type AgentSlotId,
   type RegistryProviderId,
 } from '@joy-media/provider-sdk';
-import {
-  isJoyAgentProviderId,
-  type JoyAgentProviderId,
-} from './joy-agent/protocol.js';
+import { isJoyAgentProviderId, type JoyAgentProviderId } from './joy-agent/protocol.js';
 import {
   ProviderCallError,
   type AgentCancelAcknowledgement,
@@ -363,10 +360,13 @@ export async function testDesktopWorkhorseCapability(
   try {
     const raw = await bridge.invoke('desktop.agent-capability', { ...request, requestId });
     signal.throwIfAborted();
-    if (typeof raw !== 'object' || raw === null) throw new Error('The Workhorse configuration changed.');
+    if (typeof raw !== 'object' || raw === null)
+      throw new Error('The Workhorse configuration changed.');
     const { binding, capability, message, reason, authentication } = raw as Record<string, unknown>;
-    if (binding !== request.binding ||
-      (capability !== 'tool-loop' && capability !== 'plan-only' && capability !== 'incompatible'))
+    if (
+      binding !== request.binding ||
+      (capability !== 'tool-loop' && capability !== 'plan-only' && capability !== 'incompatible')
+    )
       throw new Error('The Workhorse configuration changed.');
     return {
       capability,
@@ -1148,7 +1148,8 @@ export interface DesktopPersonalProviderAccountOption {
 export interface DesktopPersonalProviderEntry {
   readonly providerId: 'runway' | 'kling';
   readonly displayName: string;
-  readonly status: 'connected' | 'disconnected' | 'reauth-required' | 'unsupported' | 'hold-disabled';
+  readonly status:
+    'connected' | 'disconnected' | 'reauth-required' | 'unsupported' | 'hold-disabled';
   readonly activeAccountRefId?: string | undefined;
   readonly accounts: readonly DesktopPersonalProviderAccountOption[];
   readonly oauthDisclosure: string;
@@ -1156,7 +1157,9 @@ export interface DesktopPersonalProviderEntry {
   readonly reason?: string | undefined;
 }
 
-export async function listDesktopPersonalProviders(): Promise<readonly DesktopPersonalProviderEntry[]> {
+export async function listDesktopPersonalProviders(): Promise<
+  readonly DesktopPersonalProviderEntry[]
+> {
   const data = await requireBridge().invoke('desktop.personal-providers.list');
   return Array.isArray(data) ? (data as readonly DesktopPersonalProviderEntry[]) : [];
 }
@@ -1315,7 +1318,10 @@ export async function quoteDesktopPersonalGeneration(input: {
   readonly durationSeconds?: number | undefined;
   readonly aspectRatio?: string | undefined;
 }): Promise<DesktopPersonalGenerationQuote> {
-  return (await requireBridge().invoke('desktop.personal-generation.quote', input)) as DesktopPersonalGenerationQuote;
+  return (await requireBridge().invoke(
+    'desktop.personal-generation.quote',
+    input,
+  )) as DesktopPersonalGenerationQuote;
 }
 
 export async function submitDesktopPersonalGeneration(input: {
@@ -1334,10 +1340,15 @@ export async function submitDesktopPersonalGeneration(input: {
   readonly estimatedCredits?: number | undefined;
   readonly approvalDigest: string;
 }): Promise<DesktopPersonalGenerationJob> {
-  return (await requireBridge().invoke('desktop.personal-generation.submit', input)) as DesktopPersonalGenerationJob;
+  return (await requireBridge().invoke(
+    'desktop.personal-generation.submit',
+    input,
+  )) as DesktopPersonalGenerationJob;
 }
 
-export async function listDesktopPersonalGenerationJobs(): Promise<readonly DesktopPersonalGenerationJob[]> {
+export async function listDesktopPersonalGenerationJobs(): Promise<
+  readonly DesktopPersonalGenerationJob[]
+> {
   const data = await requireBridge().invoke('desktop.personal-generation.list-jobs');
   return Array.isArray(data) ? (data as readonly DesktopPersonalGenerationJob[]) : [];
 }

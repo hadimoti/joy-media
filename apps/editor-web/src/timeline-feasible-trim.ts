@@ -161,7 +161,11 @@ export function atMediaLimit(
   childDurationUs?: number,
 ): boolean {
   if (clip.kind === 'composition') {
-    if (childDurationUs === undefined || !Number.isSafeInteger(childDurationUs) || childDurationUs <= 0)
+    if (
+      childDurationUs === undefined ||
+      !Number.isSafeInteger(childDurationUs) ||
+      childDurationUs <= 0
+    )
       return false;
     const start = edge === 'start';
     const index = frameIndexAtUs(boundaryUs, frameRate);

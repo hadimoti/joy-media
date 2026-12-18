@@ -40,11 +40,7 @@ import { createRequire } from 'node:module';
 import { dirname, isAbsolute, join, posix, win32 } from 'node:path';
 import { Readable, Writable } from 'node:stream';
 import * as acp from '@agentclientprotocol/sdk';
-import {
-  AGENT_DEFINITIONS,
-  OWN_AGENT_IDS,
-  offeredOn,
-} from './agent-definitions.js';
+import { AGENT_DEFINITIONS, OWN_AGENT_IDS, offeredOn } from './agent-definitions.js';
 
 const require = createRequire(import.meta.url);
 const windows = process.platform === 'win32';
@@ -187,7 +183,17 @@ export const AGENTS: Readonly<Record<ExternalAcpAgentId, AgentCliSpec>> = Object
     },
     extraDirs: (home, win) =>
       win
-        ? [join(localAppData(home), 'Programs', 'DeepSeek Harness', 'resources', 'runtime', 'cli', 'bin')]
+        ? [
+            join(
+              localAppData(home),
+              'Programs',
+              'DeepSeek Harness',
+              'resources',
+              'runtime',
+              'cli',
+              'bin',
+            ),
+          ]
         : [],
   },
   antigravity: {
@@ -224,7 +230,9 @@ export const AGENTS: Readonly<Record<ExternalAcpAgentId, AgentCliSpec>> = Object
     logout: ['logout'],
     approve: true,
     extraDirs: (home, win) =>
-      win ? [join(programFiles(home), 'Kiro-Cli'), join(programFiles(home), 'Kiro-Cli', 'bin')] : [],
+      win
+        ? [join(programFiles(home), 'Kiro-Cli'), join(programFiles(home), 'Kiro-Cli', 'bin')]
+        : [],
   },
   mimo: {
     label: AGENT_DEFINITIONS.mimo.name,
@@ -427,9 +435,7 @@ export function agentDefaults(
   shell: Readonly<Record<string, string | undefined>> = {},
 ): Record<string, string> {
   const defaults = AGENTS[id]?.defaults ?? {};
-  return Object.fromEntries(
-    Object.entries(defaults).filter(([key]) => !Object.hasOwn(shell, key)),
-  );
+  return Object.fromEntries(Object.entries(defaults).filter(([key]) => !Object.hasOwn(shell, key)));
 }
 
 /**
@@ -468,7 +474,9 @@ const PROTECTED_SQLITE_GLOB_RE = /(?:^|[\\/])[^\\/]*\.sqlite[^\\/]*(?:$|[\\/])/i
  * that external agents must never mutate directly on disk.
  */
 export function isProtectedProjectStoragePath(targetPath: string): boolean {
-  const normalized = String(targetPath ?? '').trim().replace(/\\/g, '/');
+  const normalized = String(targetPath ?? '')
+    .trim()
+    .replace(/\\/g, '/');
   if (normalized.length === 0) return false;
   return PROTECTED_PROJECT_STORAGE_RE.test(normalized) || PROTECTED_SQLITE_GLOB_RE.test(normalized);
 }
@@ -571,9 +579,7 @@ export function codexDeveloperInstructions(toml: string | null | undefined): str
   const quote = m[1];
   const rest = top.slice(m.index + m[0].length);
   const end =
-    quote === '"'
-      ? (/^(?:[^"\\\n]|\\.)*"/.exec(rest)?.[0].length ?? 0) - 1
-      : rest.indexOf(quote);
+    quote === '"' ? (/^(?:[^"\\\n]|\\.)*"/.exec(rest)?.[0].length ?? 0) - 1 : rest.indexOf(quote);
   if (end < 0) return null;
   let text = rest.slice(0, end);
   if (quote.length === 3) text = text.replace(/^\r?\n/, '');
@@ -581,7 +587,7 @@ export function codexDeveloperInstructions(toml: string | null | undefined): str
     text = text.replace(/\\(?:u([0-9a-fA-F]{4})|(.))/g, (_, hex: string | undefined, c: string) =>
       hex
         ? String.fromCharCode(parseInt(hex, 16))
-        : ({ n: '\n', t: '\t', r: '\r', '"': '"', '\\': '\\' } as Record<string, string>)[c] ?? c,
+        : (({ n: '\n', t: '\t', r: '\r', '"': '"', '\\': '\\' } as Record<string, string>)[c] ?? c),
     );
   }
   return text.trim() || null;
@@ -598,7 +604,9 @@ export function codexSessionConfig(
   const platform = opts.platform ?? process.platform;
   return {
     developer_instructions: opts.theirs ? `${opts.theirs}\n\n${instructions}` : instructions,
-    ...(platform === 'win32' || !opts.path ? {} : { 'shell_environment_policy.set.PATH': opts.path }),
+    ...(platform === 'win32' || !opts.path
+      ? {}
+      : { 'shell_environment_policy.set.PATH': opts.path }),
   };
 }
 
@@ -655,13 +663,7 @@ function defaultSearchDirs(home = homedir()): string[] {
     ];
     return [...new Set(dirs.filter((d) => d && isAbsolute(d)))];
   }
-  return [
-    join(home, '.local', 'bin'),
-    '/opt/homebrew/bin',
-    '/usr/local/bin',
-    '/usr/bin',
-    '/bin',
-  ];
+  return [join(home, '.local', 'bin'), '/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin'];
 }
 
 function resolveBinaryInDirs(names: readonly string[], dirs: readonly string[]): string | null {
@@ -696,10 +698,7 @@ export function resolveAgentCli(
   const spec = AGENTS[id];
   const fromPath = resolveBinaryInDirs(spec.binNames, pathDirs);
   if (fromPath) return { path: fromPath, source: 'path' };
-  const extraDirs = [
-    ...(spec.extraDirs?.(home, windows) ?? []),
-    ...defaultSearchDirs(home),
-  ];
+  const extraDirs = [...(spec.extraDirs?.(home, windows) ?? []), ...defaultSearchDirs(home)];
   const fromDefault = resolveBinaryInDirs(spec.binNames, extraDirs);
   return fromDefault ? { path: fromDefault, source: 'default' } : null;
 }
@@ -742,7 +741,13 @@ export function powerShellWindowLaunch(
     wait = false,
   } = {},
 ): { cmd: string; args: string[]; options: SpawnOptions } {
-  const powershell = win32.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  const powershell = win32.join(
+    systemRoot,
+    'System32',
+    'WindowsPowerShell',
+    'v1.0',
+    'powershell.exe',
+  );
   const line = [
     'start',
     '""',
@@ -951,18 +956,23 @@ export function readClaudeProxyConfig(home = homedir()): {
         for (const opt of parsed.modelPicker.options) {
           if (typeof opt?.model === 'string' && opt.model.trim()) {
             const val = opt.model.trim();
-            const label = typeof opt.label === 'string' && opt.label.trim() ? opt.label.trim() : val;
+            const label =
+              typeof opt.label === 'string' && opt.label.trim() ? opt.label.trim() : val;
             modelMap.set(val, label);
           }
         }
       }
       const envObj = parsed.env;
       if (envObj && typeof envObj === 'object') {
-        if (typeof envObj['ANTHROPIC_BASE_URL'] === 'string' && envObj['ANTHROPIC_BASE_URL'].trim()) {
+        if (
+          typeof envObj['ANTHROPIC_BASE_URL'] === 'string' &&
+          envObj['ANTHROPIC_BASE_URL'].trim()
+        ) {
           baseUrl = envObj['ANTHROPIC_BASE_URL'].trim();
         }
         if (
-          (typeof envObj['ANTHROPIC_AUTH_TOKEN'] === 'string' && envObj['ANTHROPIC_AUTH_TOKEN'].trim()) ||
+          (typeof envObj['ANTHROPIC_AUTH_TOKEN'] === 'string' &&
+            envObj['ANTHROPIC_AUTH_TOKEN'].trim()) ||
           (typeof envObj['ANTHROPIC_API_KEY'] === 'string' && envObj['ANTHROPIC_API_KEY'].trim())
         ) {
           hasAuth = true;
@@ -1196,7 +1206,9 @@ export interface FormQuestion {
   readonly multi: boolean;
 }
 
-export function formQuestions(params: Record<string, unknown> | null | undefined): FormQuestion[] | null {
+export function formQuestions(
+  params: Record<string, unknown> | null | undefined,
+): FormQuestion[] | null {
   if (!params || (params['mode'] !== undefined && params['mode'] !== 'form')) return null;
   const schema = params['requestedSchema'] as Record<string, unknown> | undefined;
   const properties = schema?.['properties'] as Record<string, Record<string, unknown>> | undefined;
@@ -1222,15 +1234,15 @@ export function formQuestions(params: Record<string, unknown> | null | undefined
       : (prop?.['oneOf'] ?? prop?.['anyOf']);
     const options = Array.isArray(choices)
       ? choices
-          .filter((c): c is { const: string; description?: unknown } => typeof c?.const === 'string')
+          .filter(
+            (c): c is { const: string; description?: unknown } => typeof c?.const === 'string',
+          )
           .map((c) => ({
             label: c.const,
             ...(c.description ? { description: String(c.description) } : {}),
           }))
       : Array.isArray(prop?.['enum'])
-        ? prop['enum']
-            .filter((v): v is string => typeof v === 'string')
-            .map((label) => ({ label }))
+        ? prop['enum'].filter((v): v is string => typeof v === 'string').map((label) => ({ label }))
         : [];
     if (prop?.['type'] !== 'string' && !multi) return null;
     if (multi && options.length === 0) return null;
@@ -1241,8 +1253,8 @@ export function formQuestions(params: Record<string, unknown> | null | undefined
       typeof prop?.['description'] === 'string' && prop['description'] ? prop['description'] : null;
     const message = typeof params['message'] === 'string' ? params['message'] : null;
     const question = isCodex
-      ? title ?? description ?? message ?? id
-      : description ?? (fields.length === 1 && message ? message : title ?? message ?? id);
+      ? (title ?? description ?? message ?? id)
+      : (description ?? (fields.length === 1 && message ? message : (title ?? message ?? id)));
     const header = isCodex ? description : title;
     questions.push({
       id,
@@ -1325,12 +1337,10 @@ export function planProblem(message: unknown): string | null {
 
 export function errorCause(e: unknown): Error {
   const errObj = e as { code?: number; message?: string; data?: unknown } | null;
-  if (
-    !(
-      (errObj?.code === INTERNAL_ERROR && String(errObj.message ?? '').trim() === 'Internal error') ||
-      (errObj?.code === -32602 && String(errObj.message ?? '').trim() === 'Invalid params')
-    )
-  ) {
+  if (!(
+    (errObj?.code === INTERNAL_ERROR && String(errObj.message ?? '').trim() === 'Internal error') ||
+    (errObj?.code === -32602 && String(errObj.message ?? '').trim() === 'Invalid params')
+  )) {
     return e instanceof Error ? e : new Error(String(e ?? 'ACP error'));
   }
   const data = errObj.data as { message?: unknown; details?: unknown } | string | undefined;
@@ -1374,7 +1384,11 @@ export function codexServiceError(
   const text = String(content['text'] ?? '').trim();
   if (!text.startsWith('{"type":"error"')) return null;
   try {
-    const said = JSON.parse(text) as { type?: unknown; status?: unknown; error?: { message?: unknown } };
+    const said = JSON.parse(text) as {
+      type?: unknown;
+      status?: unknown;
+      error?: { message?: unknown };
+    };
     const message = typeof said?.error?.message === 'string' ? said.error.message.trim() : '';
     return said?.type === 'error' && message
       ? { message, status: Number.isInteger(said.status) ? (said.status as number) : null }
@@ -1384,7 +1398,9 @@ export function codexServiceError(
   }
 }
 
-export function codexNotice(update: Record<string, unknown> | null | undefined): Record<string, unknown> | null {
+export function codexNotice(
+  update: Record<string, unknown> | null | undefined,
+): Record<string, unknown> | null {
   const meta = update?.['_meta'] as { codex?: { error?: Record<string, unknown> } } | undefined;
   const error = update?.['sessionUpdate'] === 'session_info_update' ? meta?.codex?.error : null;
   const title = typeof error?.['message'] === 'string' ? error['message'].trim() : '';
@@ -1399,7 +1415,8 @@ export function codexNotice(update: Record<string, unknown> | null | undefined):
   };
 }
 
-const NOISE = /^(?:at\s|\^+$|[{}]$|[a-z]+: [-'\w]+,?$|Node\.js v|node:|throw\s|Emitted '\w+' event)/;
+const NOISE =
+  /^(?:at\s|\^+$|[{}]$|[a-z]+: [-'\w]+,?$|Node\.js v|node:|throw\s|Emitted '\w+' event)/;
 const REASON = /error|fail|cannot|can't|refused|denied|not found|panic|timed? ?out|unable/i;
 
 export function stderrReason(stderr = ''): string {
@@ -1411,11 +1428,14 @@ export function stderrReason(stderr = ''): string {
   return [...new Set((reasons.length ? reasons : lines).slice(-3))].join(' | ').slice(-600);
 }
 
-export function allowOption(params: { options?: readonly { kind?: string; optionId: string }[] }): string | null {
+export function allowOption(params: {
+  options?: readonly { kind?: string; optionId: string }[];
+}): string | null {
   const options = params?.options ?? [];
   return (
-    options.find((o) => o.kind === 'allow_always') ?? options.find((o) => o.kind === 'allow_once')
-  )?.optionId ?? null;
+    (options.find((o) => o.kind === 'allow_always') ?? options.find((o) => o.kind === 'allow_once'))
+      ?.optionId ?? null
+  );
 }
 
 export interface AcpConfigOption {
@@ -1424,7 +1444,11 @@ export interface AcpConfigOption {
   readonly category?: string | undefined;
   readonly type?: string | undefined;
   readonly currentValue: string;
-  readonly options: ReadonlyArray<{ readonly value: string; readonly name: string; readonly description?: string }>;
+  readonly options: ReadonlyArray<{
+    readonly value: string;
+    readonly name: string;
+    readonly description?: string;
+  }>;
 }
 
 export function distinctOptions(configOptions: unknown): AcpConfigOption[] | null {
@@ -1484,7 +1508,8 @@ export interface AgentSessionOptions {
   readonly spawnOverride?: AcpSpawnOverride | undefined;
   readonly onUpdate?: ((update: Record<string, unknown>) => void) | undefined;
   readonly onPermission?: ((params: Record<string, unknown>) => Promise<string | null>) | undefined;
-  readonly onProtectedFileRejected?: ((info: { readonly target: string; readonly reason: string }) => void) | undefined;
+  readonly onProtectedFileRejected?:
+    ((info: { readonly target: string; readonly reason: string }) => void) | undefined;
   readonly onQuestion?:
     | ((ask: {
         readonly message: string;
@@ -1492,7 +1517,8 @@ export interface AgentSessionOptions {
         readonly questions: readonly FormQuestion[];
       }) => Promise<Record<string, { label?: string; text?: string }> | null>)
     | undefined;
-  readonly onExit?: ((info: { readonly code: number | null; readonly stderr: string }) => void) | undefined;
+  readonly onExit?:
+    ((info: { readonly code: number | null; readonly stderr: string }) => void) | undefined;
   readonly stallMs?: number | undefined;
   readonly answerOnly?: boolean | undefined;
   readonly forget?: boolean | undefined;
@@ -1537,7 +1563,11 @@ export function findProtectedStorageInPermission(params: Record<string, unknown>
   const inspectValue = (val: unknown): string | null => {
     if (typeof val === 'string') {
       if (isSecretFilePath(val)) return val;
-      if (!isReadOnly && (isProtectedProjectStoragePath(val) || isProtectedProjectStorageCommand(val))) return val;
+      if (
+        !isReadOnly &&
+        (isProtectedProjectStoragePath(val) || isProtectedProjectStorageCommand(val))
+      )
+        return val;
       return null;
     }
     if (Array.isArray(val)) {
@@ -1548,10 +1578,7 @@ export function findProtectedStorageInPermission(params: Record<string, unknown>
     } else if (val && typeof val === 'object') {
       for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
         if (typeof v === 'string') {
-          if (
-            /(?:path|file|target|dest|output|uri)/i.test(k) &&
-            isProtectedProjectStoragePath(v)
-          ) {
+          if (/(?:path|file|target|dest|output|uri)/i.test(k) && isProtectedProjectStoragePath(v)) {
             return v;
           }
           if (/(?:cmd|command|script|bash|shell)/i.test(k) && isProtectedProjectStorageCommand(v)) {
@@ -1658,7 +1685,10 @@ export class AgentSession {
 
     const patchFile = this.spec.patch ? agentPatch(this.opts.agent, this.spec.patch) : null;
     // Standalone *-acp binaries (e.g. glm-acp-agent, pi-acp) already speak ACP directly on stdio without an `acp` subcommand.
-    const cliBase = cli.path.replace(/^.*[\\/]/, '').replace(/\.(?:exe|cmd|bat|com|mjs|cjs|js)$/i, '').toLowerCase();
+    const cliBase = cli.path
+      .replace(/^.*[\\/]/, '')
+      .replace(/\.(?:exe|cmd|bat|com|mjs|cjs|js)$/i, '')
+      .toLowerCase();
     const baseArgs =
       (cliBase === 'glm-acp-agent' || cliBase === 'pi-acp') &&
       this.spec.args?.length === 1 &&
@@ -1761,9 +1791,7 @@ export class AgentSession {
           this.opts.onPermission !== undefined
             ? await this.opts.onPermission(params)
             : this.spec.approve
-              ? allowOption(
-                  params as { options?: readonly { kind?: string; optionId: string }[] },
-                )
+              ? allowOption(params as { options?: readonly { kind?: string; optionId: string }[] })
               : null;
         return optionId
           ? { outcome: { outcome: 'selected', optionId } }
@@ -1862,10 +1890,10 @@ export class AgentSession {
     let session: Record<string, unknown> | null = null;
     if (this.opts.resume && sessionCaps['resume']) {
       session = await this.conn.agent
-        .request(
-          acp.methods.agent.session.resume,
-          { ...sessionParams, sessionId: this.opts.resume } as unknown as acp.ResumeSessionRequest,
-        )
+        .request(acp.methods.agent.session.resume, {
+          ...sessionParams,
+          sessionId: this.opts.resume,
+        } as unknown as acp.ResumeSessionRequest)
         .then(
           (r) => ({ ...(r as unknown as Record<string, unknown>), sessionId: this.opts.resume }),
           () => null,
@@ -1873,10 +1901,10 @@ export class AgentSession {
     } else if (this.opts.resume && caps['loadSession']) {
       this.replaying = true;
       session = await this.conn.agent
-        .request(
-          acp.methods.agent.session.load,
-          { ...sessionParams, sessionId: this.opts.resume } as unknown as acp.LoadSessionRequest,
-        )
+        .request(acp.methods.agent.session.load, {
+          ...sessionParams,
+          sessionId: this.opts.resume,
+        } as unknown as acp.LoadSessionRequest)
         .then(
           (r) => ({ ...(r as unknown as Record<string, unknown>), sessionId: this.opts.resume }),
           () => null,
@@ -1886,10 +1914,7 @@ export class AgentSession {
     const resumed = Boolean(session);
     if (!session) {
       session = (await this.conn.agent
-        .request(
-          acp.methods.agent.session.new,
-          sessionParams as unknown as acp.NewSessionRequest,
-        )
+        .request(acp.methods.agent.session.new, sessionParams as unknown as acp.NewSessionRequest)
         .catch((e) => {
           throw signInError(this.spec.label, e, { own: this.spec.login === null });
         })) as unknown as Record<string, unknown>;
@@ -1926,22 +1951,26 @@ export class AgentSession {
     });
     gaveUp.catch(() => {});
 
-    const watch = setInterval(() => {
-      if (stalled || this.phase !== 'model_requesting' || Date.now() - this.heard < stallMs) return;
-      stalled = true;
-      void this.cancel();
-      const minutes = Math.max(1, Math.round(stallMs / 60_000));
-      setTimeout(() => {
-        giveUp(
-          Object.assign(
-            new Error(
-              `${this.spec.label} heard nothing back from its model for ${minutes} minute${minutes === 1 ? '' : 's'}.`,
+    const watch = setInterval(
+      () => {
+        if (stalled || this.phase !== 'model_requesting' || Date.now() - this.heard < stallMs)
+          return;
+        stalled = true;
+        void this.cancel();
+        const minutes = Math.max(1, Math.round(stallMs / 60_000));
+        setTimeout(() => {
+          giveUp(
+            Object.assign(
+              new Error(
+                `${this.spec.label} heard nothing back from its model for ${minutes} minute${minutes === 1 ? '' : 's'}.`,
+              ),
+              { code: 'agent-stalled' },
             ),
-            { code: 'agent-stalled' },
-          ),
-        );
-      }, 10_000).unref?.();
-    }, Math.min(15_000, Math.max(50, stallMs / 4)));
+          );
+        }, 10_000).unref?.();
+      },
+      Math.min(15_000, Math.max(50, stallMs / 4)),
+    );
     watch.unref?.();
 
     const asking = this.conn.agent
@@ -2002,9 +2031,7 @@ export class AgentSession {
       .catch((e) => {
         throw errorCause(e);
       })) as unknown as Record<string, unknown>;
-    return r?.['configOptions']
-      ? { ...r, configOptions: distinctOptions(r['configOptions']) }
-      : r;
+    return r?.['configOptions'] ? { ...r, configOptions: distinctOptions(r['configOptions']) } : r;
   }
 
   ended(ms = 3000): Promise<void> {
@@ -2038,9 +2065,7 @@ export class AgentSession {
       setTimeout(done, 5000).unref?.();
     });
     void Promise.race([
-      this.conn.agent
-        .request(acp.methods.agent.session.delete, { sessionId: id })
-        .catch(() => {}),
+      this.conn.agent.request(acp.methods.agent.session.delete, { sessionId: id }).catch(() => {}),
       waited,
     ]).finally(end);
   }

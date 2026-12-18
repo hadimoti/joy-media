@@ -101,7 +101,9 @@ describe('PA-U-02..04 Personal AI Provider Account, Immutable Approval & Unified
     ) as HTMLButtonElement;
     expect(approveBtn3.disabled).toBe(true);
 
-    const checkboxAfterChange = container.querySelector('input[type="checkbox"]') as HTMLInputElement;
+    const checkboxAfterChange = container.querySelector(
+      'input[type="checkbox"]',
+    ) as HTMLInputElement;
     act(() => {
       checkboxAfterChange.click();
     });

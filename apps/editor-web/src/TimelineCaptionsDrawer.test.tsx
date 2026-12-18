@@ -220,7 +220,9 @@ describe('5E.1-06 / 5E.2-05: Default-collapsed resizable CC drawer', () => {
     });
     expect(onSelect).toHaveBeenCalledWith('cue-legacy-1', 500_000);
     expect(drawer.getAttribute('data-selected-segment-id')).toBe('cue-legacy-1');
-    expect(host.querySelector('[data-cue-id="cue-legacy-1"]')?.classList.contains('is-selected')).toBe(true);
+    expect(
+      host.querySelector('[data-cue-id="cue-legacy-1"]')?.classList.contains('is-selected'),
+    ).toBe(true);
 
     // Search filters legacy `.text` cues cleanly
     const search = host.querySelector<HTMLInputElement>('[aria-label="Search caption cues"]')!;

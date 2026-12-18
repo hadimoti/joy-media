@@ -353,7 +353,8 @@ export async function runC127CreateQualificationMatrix(): Promise<C127CreateQual
     items: allItems,
   });
   const staleCheck = validateAssetIdentity(projToken, nextGenSnapshot);
-  const staleCatalogGenerationRejected = !staleCheck.ok && staleCheck.reason === 'generation-changed';
+  const staleCatalogGenerationRejected =
+    !staleCheck.ok && staleCheck.reason === 'generation-changed';
 
   let currentSnap = snapshot;
   const asyncGuard = createAsyncAssetActionGuard(projToken, () => currentSnap);
@@ -380,7 +381,9 @@ export async function runC127CreateQualificationMatrix(): Promise<C127CreateQual
     reveal.sort === 'recent';
 
   // Original media SHA-256 recovery verification (1B-03)
-  const payloadBytes = new Uint8Array([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x6d, 0x70, 0x34, 0x32]);
+  const payloadBytes = new Uint8Array([
+    0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x6d, 0x70, 0x34, 0x32,
+  ]);
   const payloadSha = await sha256Hex(payloadBytes);
   const badBytes = new Uint8Array([1, 2, 3]);
   const makeTestFile = (bytes: Uint8Array, name: string, type: string): File => {
@@ -415,7 +418,8 @@ export async function runC127CreateQualificationMatrix(): Promise<C127CreateQual
   } catch {
     badRecoveryRejected = true;
   }
-  const originalRecoveryAcceptsMatchAndRejectsMismatch = goodRecoveryAccepted && badRecoveryRejected;
+  const originalRecoveryAcceptsMatchAndRejectsMismatch =
+    goodRecoveryAccepted && badRecoveryRejected;
 
   // Active derivative preference & deduplicated job batching (1B-04)
   const derivPending: BrowserDerivative = {
@@ -456,8 +460,22 @@ export async function runC127CreateQualificationMatrix(): Promise<C127CreateQual
   // View modes & NFC/tag search & sort (1B-05, 1B-06)
   const viewModesSupported: readonly AssetViewMode[] = ['large', 'medium', 'list'];
   const nfdCafeQuery = 'Cafe\u0301'.replace('e\u0301', 'e\u0301'); // NFD check via explicit NFC match
-  const searchedByTag = filterAssetLibrary(allItems, 'all', 'browse', 'category-hero', 'all', 'name');
-  const searchedByNfc = filterAssetLibrary(allItems, 'video', 'browse', `cafe\u0301`, 'all', 'name');
+  const searchedByTag = filterAssetLibrary(
+    allItems,
+    'all',
+    'browse',
+    'category-hero',
+    'all',
+    'name',
+  );
+  const searchedByNfc = filterAssetLibrary(
+    allItems,
+    'video',
+    'browse',
+    `cafe\u0301`,
+    'all',
+    'name',
+  );
   const sortedBySize = filterAssetLibrary(allItems, 'all', 'browse', '', 'all', 'size');
   const nfcTagSearchAndSortVerified =
     nfdCafeQuery.length > 0 &&
@@ -531,7 +549,8 @@ export async function runC127CreateQualificationMatrix(): Promise<C127CreateQual
   const p2 = leaseMgr.acquire('card-b', 'k-shared', sharedDecode);
   releasePendingDecode();
   const [r1, r2] = await Promise.all([p1, p2]);
-  const waveformSharedLeaseDeduped = decodeCalls === 1 && r1?.key === 'k-shared' && r2?.key === 'k-shared';
+  const waveformSharedLeaseDeduped =
+    decodeCalls === 1 && r1?.key === 'k-shared' && r2?.key === 'k-shared';
 
   // Release last consumer while decode is in-flight -> abort + stale rejection
   let releaseSlow!: () => void;
@@ -578,13 +597,23 @@ export async function runC127CreateQualificationMatrix(): Promise<C127CreateQual
     owner: ownerA,
     key: 'a',
     duration: 6,
-    resolve: async () => ({ url: 'blob:aud-a', revoke: () => { revokedCount += 1; } }),
+    resolve: async () => ({
+      url: 'blob:aud-a',
+      revoke: () => {
+        revokedCount += 1;
+      },
+    }),
   };
   const srcB: AuditionSource = {
     owner: ownerB,
     key: 'b',
     duration: 6,
-    resolve: async () => ({ url: 'blob:aud-b', revoke: () => { revokedCount += 1; } }),
+    resolve: async () => ({
+      url: 'blob:aud-b',
+      revoke: () => {
+        revokedCount += 1;
+      },
+    }),
   };
   audition.toggle(srcA);
   await Promise.resolve();
@@ -919,8 +948,14 @@ export async function runC127CreateQualificationMatrix(): Promise<C127CreateQual
   const malformedJsonIsolated = archiveRes.issues.some(
     (issue) => issue.key === LEGACY_STUDIO_KEYS[1] && issue.reason === 'invalid-json',
   );
-  const motionRoute = resolveDestination(captureDestinationRequest('motion-studio', destCtx), destCtx);
-  const effectRoute = resolveDestination(captureDestinationRequest('effect-studio', destCtx), destCtx);
+  const motionRoute = resolveDestination(
+    captureDestinationRequest('motion-studio', destCtx),
+    destCtx,
+  );
+  const effectRoute = resolveDestination(
+    captureDestinationRequest('effect-studio', destCtx),
+    destCtx,
+  );
   const legacyStudioRoutesFailClosed =
     resolveLegacyEntryIntent('motion-studio') === 'motion-studio' &&
     resolveLegacyEntryIntent('effect-studio') === 'effect-studio' &&
@@ -942,10 +977,7 @@ export async function runC127CreateQualificationMatrix(): Promise<C127CreateQual
   sess2.undo();
   const afterReopenUndo = countClips(sess2);
   const mainEditorReopenEditUndoClean =
-    persistedCount === 1 &&
-    reopenedCount === 1 &&
-    afterSecondEdit === 2 &&
-    afterReopenUndo === 1;
+    persistedCount === 1 && reopenedCount === 1 && afterSecondEdit === 2 && afterReopenUndo === 1;
 
   const studioRecovery2a05Ok =
     LEGACY_STUDIO_KEYS.length === 5 &&
@@ -957,10 +989,7 @@ export async function runC127CreateQualificationMatrix(): Promise<C127CreateQual
     mainEditorReopenEditUndoClean;
 
   const allPassed =
-    createArchitecture1aOk &&
-    mediaTemplatesText1bOk &&
-    audioVoices1c2Ok &&
-    studioRecovery2a05Ok;
+    createArchitecture1aOk && mediaTemplatesText1bOk && audioVoices1c2Ok && studioRecovery2a05Ok;
 
   return {
     schema: 'joy-v116-c127-create-qualification/v1',

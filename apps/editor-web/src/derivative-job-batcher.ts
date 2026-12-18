@@ -134,8 +134,7 @@ export function derivativeTargetFromLibraryItem(
       ? assetLibraryItemKey(item)
       : JSON.stringify([normalizedRoot.length > 0 ? normalizedRoot : null, item.asset.id]);
   const isAdditionalRoot =
-    options.isAdditionalRoot ??
-    ('additionalLibrary' in item && item.additionalLibrary === true);
+    options.isAdditionalRoot ?? ('additionalLibrary' in item && item.additionalLibrary === true);
   return {
     itemKey,
     projectId: item.asset.projectId || fallbackProjectId,
@@ -147,9 +146,7 @@ export function derivativeTargetFromLibraryItem(
 }
 
 function summarizeActiveJobProgress(activeJobs: readonly BrowserJob[]): number | undefined {
-  const inProgress = activeJobs.filter(
-    (job) => job.state === 'queued' || job.state === 'leased',
-  );
+  const inProgress = activeJobs.filter((job) => job.state === 'queued' || job.state === 'leased');
   const candidates = inProgress.length > 0 ? inProgress : activeJobs;
   if (candidates.length === 0) return undefined;
   let total = 0;
@@ -214,7 +211,8 @@ export function createDerivativeJobBatcher(
   options: DerivativeJobBatcherOptions,
 ): DerivativeJobBatcher {
   const mode: DerivativeExecutionMode =
-    options.mode ?? (typeof options.client.derivativesBatch === 'function' ? 'desktop-tracked' : 'browser');
+    options.mode ??
+    (typeof options.client.derivativesBatch === 'function' ? 'desktop-tracked' : 'browser');
   const defaultConcurrency = normalizeBatchConcurrency(options.maxConcurrency);
   const readTelemetry = options.readClientTelemetry ?? getDerivativeQueryTelemetry;
 

@@ -33,9 +33,8 @@ export function joyAgentLimitsFromPolicy(policy: JoyAgentBudgetPolicy): JoyAgent
   });
 }
 
-export const DEFAULT_JOY_AGENT_LIMITS: JoyAgentLimits = joyAgentLimitsFromPolicy(
-  DEFAULT_JOY_AGENT_POLICY,
-);
+export const DEFAULT_JOY_AGENT_LIMITS: JoyAgentLimits =
+  joyAgentLimitsFromPolicy(DEFAULT_JOY_AGENT_POLICY);
 
 /**
  * Apply user-selected limits without allowing a session to weaken a JOY

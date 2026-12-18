@@ -39,9 +39,20 @@ describe('shared gutter geometry, track output & recolor persistence (5C-04)', (
         root: {
           ...rootComp,
           tracks: [
-            { ...rootComp.tracks[0]!, id: 'v-locked', locked: true, clips: [makeVideoClip('c1', 0, 2_000_000)] },
+            {
+              ...rootComp.tracks[0]!,
+              id: 'v-locked',
+              locked: true,
+              clips: [makeVideoClip('c1', 0, 2_000_000)],
+            },
             { ...rootComp.tracks[1]!, id: 'v-hidden', enabled: false, clips: [] },
-            { ...rootComp.tracks[2]!, id: 'a-solo', family: 'audio' as const, solo: true, clips: [] },
+            {
+              ...rootComp.tracks[2]!,
+              id: 'a-solo',
+              family: 'audio' as const,
+              solo: true,
+              clips: [],
+            },
           ],
         },
       },

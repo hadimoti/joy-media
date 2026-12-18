@@ -393,7 +393,12 @@ export function applyRippleTrim(
   let delta = startFrame - frameIndex;
   const phaseBounds = collectShiftPhaseBounds(context, later, delta, assets);
   const headMediaUs = measuredMediaDuration(clip, assets);
-  if (headMediaUs !== undefined && clip.kind === 'video' && delta !== 0 && endFrame + delta > startFrame) {
+  if (
+    headMediaUs !== undefined &&
+    clip.kind === 'video' &&
+    delta !== 0 &&
+    endFrame + delta > startFrame
+  ) {
     const headSourceInUs = clip.sourceInUs + (context.frame(frameIndex) - clip.startUs);
     const headDurationUs = context.frame(endFrame + delta) - clip.startUs;
     if (

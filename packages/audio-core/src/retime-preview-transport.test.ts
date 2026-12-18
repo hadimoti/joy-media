@@ -4,7 +4,9 @@ import {
   type CompositionAudioMapEntry,
 } from './retime-preview-transport.js';
 
-function makeCurvedEntry(overrides: Partial<CompositionAudioMapEntry> = {}): CompositionAudioMapEntry {
+function makeCurvedEntry(
+  overrides: Partial<CompositionAudioMapEntry> = {},
+): CompositionAudioMapEntry {
   return {
     clipId: 'curved-1',
     assetId: 'asset-v1',
@@ -82,7 +84,9 @@ describe('composition-map preview transport & seek controller (4C.3-09)', () => 
     expect(transport.published).toHaveLength(0);
 
     // Revision update with replaced source retires old leases and admits fresh decode.
-    transport.updateRevision('rev-2', [makeCurvedEntry({ assetId: 'asset-v2', revision: 'rev-2' })]);
+    transport.updateRevision('rev-2', [
+      makeCurvedEntry({ assetId: 'asset-v2', revision: 'rev-2' }),
+    ]);
     const freshResult = await transport.scheduleDecodeConsumer('curved-1', async (req) => {
       expect(req.assetId).toBe('asset-v2');
       expect(req.revision).toBe('rev-2');

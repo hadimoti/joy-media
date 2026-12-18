@@ -139,9 +139,9 @@ describe('qualified audio retiming DSP (4C.3-04)', () => {
       outputFrames,
       sampleAtOutputFrame: mapper,
     });
-    expect(Math.abs(measureDominantFrequencyHz(keepPitch[0]!, sampleRate) - 440) / 440).toBeLessThan(
-      0.01,
-    );
+    expect(
+      Math.abs(measureDominantFrequencyHz(keepPitch[0]!, sampleRate) - 440) / 440,
+    ).toBeLessThan(0.01);
   });
 
   it.each(['follow-rate', 'preserve-pitch'] as const)(

@@ -217,7 +217,8 @@ describe('5A-10: saved edit parity across UI, commands, approved edits, and agen
     const initialClip = readVideoClipSnapshot(session.timelineProject, COMP_ID, TRACK_ID, CLIP_ID);
 
     // 1. Apply an authored speed curve via resolveSpeedCurveEdit -> timeline.retimeClip.
-    const beforeClip = session.timelineProject.compositions[COMP_ID]!.tracks[0]!.clips[0] as VideoClip;
+    const beforeClip = session.timelineProject.compositions[COMP_ID]!.tracks[0]!
+      .clips[0] as VideoClip;
     const placement = createSpeedCurvePlacement(
       {
         version: 1,
@@ -279,7 +280,8 @@ describe('5A-10: saved edit parity across UI, commands, approved edits, and agen
     expect(afterRetime.durationUs).toBe(1_000_000);
 
     // 2. Replace clip asset via canonical planCurveAssetReplacement (recompiles curve for 2.5s asset!).
-    const liveRetimedClip = session.timelineProject.compositions[COMP_ID]!.tracks[0]!.clips[0] as VideoClip;
+    const liveRetimedClip = session.timelineProject.compositions[COMP_ID]!.tracks[0]!
+      .clips[0] as VideoClip;
     const plan = planCurveAssetReplacement(
       { compositionId: COMP_ID, trackId: TRACK_ID, clipId: CLIP_ID },
       liveRetimedClip,
@@ -294,7 +296,8 @@ describe('5A-10: saved edit parity across UI, commands, approved edits, and agen
       commands: [plan.command],
     });
     const afterReplace = readVideoClipSnapshot(session.timelineProject, COMP_ID, TRACK_ID, CLIP_ID);
-    const currentAfterReplace = session.timelineProject.compositions[COMP_ID]!.tracks[0]!.clips[0] as VideoClip;
+    const currentAfterReplace = session.timelineProject.compositions[COMP_ID]!.tracks[0]!
+      .clips[0] as VideoClip;
     expect(currentAfterReplace.assetId).toBe(replacementAsset.id);
     expect(currentAfterReplace.speedCurve?.assetId).toBe(replacementAsset.id);
     expect(afterReplace.sourceInUs + afterReplace.durationUs).toBeLessThanOrEqual(2_500_000);

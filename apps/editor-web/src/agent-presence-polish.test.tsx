@@ -64,21 +64,21 @@ describe('6E-04: decorative flight, warm amber aura, reduced-motion & CI pause d
       clearWorkingAnchor: false,
     });
 
-    expect(
-      classifyPresenceReturnChoreography({ status: 'completed', phase: 'completed' }),
-    ).toEqual({
-      mode: 'return-terminal-settle',
-      shouldReturnToComposer: true,
-      clearWorkingAnchor: true,
-    });
+    expect(classifyPresenceReturnChoreography({ status: 'completed', phase: 'completed' })).toEqual(
+      {
+        mode: 'return-terminal-settle',
+        shouldReturnToComposer: true,
+        clearWorkingAnchor: true,
+      },
+    );
 
-    expect(
-      classifyPresenceReturnChoreography({ status: 'cancelled', phase: 'cancelled' }),
-    ).toEqual({
-      mode: 'return-terminal-settle',
-      shouldReturnToComposer: true,
-      clearWorkingAnchor: true,
-    });
+    expect(classifyPresenceReturnChoreography({ status: 'cancelled', phase: 'cancelled' })).toEqual(
+      {
+        mode: 'return-terminal-settle',
+        shouldReturnToComposer: true,
+        clearWorkingAnchor: true,
+      },
+    );
   });
 
   it('keeps passive flight pointer-transparent, preserves typing focus, and renders truthful reduced-motion stationary badge', async () => {

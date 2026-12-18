@@ -214,7 +214,8 @@ export function PersonalGenerationStudio({
           : undefined,
         priceKnown: pendingQuote.quote.known,
         eligibleBalanceLabel:
-          activeDiscovery?.eligibleBalanceKnown && activeDiscovery.eligibleBalanceUnits !== undefined
+          activeDiscovery?.eligibleBalanceKnown &&
+          activeDiscovery.eligibleBalanceUnits !== undefined
             ? `${activeDiscovery.eligibleBalanceUnits} ${activeDiscovery.balanceUnitLabel ?? 'credits'}`
             : activeAccountEntry?.creditSummary,
         quoteAgeLabel: 'Just quoted',
@@ -232,7 +233,11 @@ export function PersonalGenerationStudio({
       aria-label="Personal AI Generation Studio"
     >
       <div className="pa-gen-studio-head">
-        <div className="pa-gen-provider-pills" role="tablist" aria-label="Connected personal providers">
+        <div
+          className="pa-gen-provider-pills"
+          role="tablist"
+          aria-label="Connected personal providers"
+        >
           {connectedProviders.map((entry) => {
             const active = entry.providerId === selectedProviderId;
             return (
@@ -373,7 +378,9 @@ export function PersonalGenerationStudio({
                   void cancelDesktopPersonalGenerationJob(id, 'cancel').then(() => refreshJobs());
                 }}
                 onStopTracking={(id) => {
-                  void cancelDesktopPersonalGenerationJob(id, 'stop-tracking').then(() => refreshJobs());
+                  void cancelDesktopPersonalGenerationJob(id, 'stop-tracking').then(() =>
+                    refreshJobs(),
+                  );
                 }}
                 onRetryDownload={(id) => {
                   void retryDesktopPersonalGenerationDownload(id).then(() => refreshJobs());
@@ -389,7 +396,9 @@ export function PersonalGenerationStudio({
       <GenerationApprovalDialog
         open={pendingQuote !== null}
         summary={approvalSummary}
-        errorMessage={pendingQuote && !pendingQuote.quote.known ? pendingQuote.quote.reason : undefined}
+        errorMessage={
+          pendingQuote && !pendingQuote.quote.known ? pendingQuote.quote.reason : undefined
+        }
         onApprove={(digest) => void handleApproveSubmit(digest)}
         onCancel={() => setPendingQuote(null)}
       />

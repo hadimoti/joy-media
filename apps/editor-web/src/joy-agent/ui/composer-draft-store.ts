@@ -34,11 +34,7 @@ export function isImeComposingKeyEvent(
   event: { readonly nativeEvent?: { readonly isComposing?: boolean }; readonly keyCode?: number },
   composingActive = false,
 ): boolean {
-  return (
-    composingActive ||
-    event.nativeEvent?.isComposing === true ||
-    event.keyCode === 229
-  );
+  return composingActive || event.nativeEvent?.isComposing === true || event.keyCode === 229;
 }
 
 /**
@@ -56,7 +52,10 @@ export function composerDraftScopeKey(projectId: string, sessionId: string): str
   return `${projectId}::${sessionId}`;
 }
 
-function clampSelection(text: string, selection?: Partial<ComposerDraftSelection>): ComposerDraftSelection {
+function clampSelection(
+  text: string,
+  selection?: Partial<ComposerDraftSelection>,
+): ComposerDraftSelection {
   const max = text.length;
   const start = Math.max(0, Math.min(max, Math.floor(selection?.start ?? max)));
   const end = Math.max(start, Math.min(max, Math.floor(selection?.end ?? start)));
@@ -159,7 +158,11 @@ export class JoyComposerDraftStore {
   }
 
   /** Restores draft & caret intact after a submit/network failure so user text is never lost. */
-  preserveOnError(scopeKey: string, text: string, selection?: Partial<ComposerDraftSelection>): ComposerDraftEntry {
+  preserveOnError(
+    scopeKey: string,
+    text: string,
+    selection?: Partial<ComposerDraftSelection>,
+  ): ComposerDraftEntry {
     return this.setText(scopeKey, text, selection);
   }
 }

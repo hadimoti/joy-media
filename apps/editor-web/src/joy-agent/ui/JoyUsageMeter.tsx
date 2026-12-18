@@ -56,11 +56,14 @@ export function formatHonestContextUsage(snapshot: JoyUsageMeterSnapshot): strin
 }
 
 export function formatHonestTimerLabel(snapshot: JoyUsageMeterSnapshot): string {
-  const maxActive = snapshot.maxActiveSec ?? Math.round(DEFAULT_JOY_AGENT_POLICY.activeTimeMs / 1000);
+  const maxActive =
+    snapshot.maxActiveSec ?? Math.round(DEFAULT_JOY_AGENT_POLICY.activeTimeMs / 1000);
   const maxIdle = snapshot.maxIdleSec ?? Math.round(DEFAULT_JOY_AGENT_POLICY.idleTimeoutMs / 1000);
   if (snapshot.timerMode === 'approval-paused') {
     const rem = snapshot.approvalRemainingSec;
-    return rem !== undefined ? `Waiting for approval (${Math.max(0, Math.round(rem))}s)` : 'Waiting for approval';
+    return rem !== undefined
+      ? `Waiting for approval (${Math.max(0, Math.round(rem))}s)`
+      : 'Waiting for approval';
   }
   if (snapshot.timerMode === 'active') {
     const elapsed = Math.max(0, Math.round(snapshot.activeElapsedSec ?? 0));
@@ -124,8 +127,7 @@ export function JoyUsageMeter({ snapshot, onOpenSettings }: JoyUsageMeterProps) 
           snapshot.estimatedCostUsd !== undefined &&
           Number.isFinite(snapshot.estimatedCostUsd) && (
             <span className="joy-usage-meter-item" data-meter-field="cost">
-              {snapshot.accuracy === 'estimated' ? '~' : ''}$
-              {snapshot.estimatedCostUsd.toFixed(4)}
+              {snapshot.accuracy === 'estimated' ? '~' : ''}${snapshot.estimatedCostUsd.toFixed(4)}
             </span>
           )}
         {snapshot.exchangesUsed !== undefined && (
@@ -153,11 +155,7 @@ export function JoyUsageMeter({ snapshot, onOpenSettings }: JoyUsageMeterProps) 
         <div className="joy-usage-meter-alert" role="alert" data-testid="joy-usage-meter-alert">
           <span>{alertText}</span>
           {onOpenSettings !== undefined && (
-            <button
-              type="button"
-              className="joy-usage-meter-action"
-              onClick={onOpenSettings}
-            >
+            <button type="button" className="joy-usage-meter-action" onClick={onOpenSettings}>
               Limits
             </button>
           )}

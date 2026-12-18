@@ -397,11 +397,14 @@ export function evaluateLifecycleCycles({
     failures.push('missing-warm-baseline');
   }
   if (!Array.isArray(cycles) || cycles.length < minimumCycles) {
-    failures.push(`insufficient-reopen-cycles:${Array.isArray(cycles) ? cycles.length : 0}<${minimumCycles}`);
+    failures.push(
+      `insufficient-reopen-cycles:${Array.isArray(cycles) ? cycles.length : 0}<${minimumCycles}`,
+    );
   }
 
   const validCycles = Array.isArray(cycles) ? cycles : [];
-  const hasBaseline = baseline && Number.isFinite(baseline.rawListeners) && Number.isFinite(baseline.rssMiB);
+  const hasBaseline =
+    baseline && Number.isFinite(baseline.rawListeners) && Number.isFinite(baseline.rssMiB);
   const rawPeakListeners =
     validCycles.length > 0 ? Math.max(...validCycles.map((c) => c.rawListeners)) : null;
   const rawFinalListeners =
@@ -454,7 +457,8 @@ export function evaluateLifecycleCycles({
   const retainedDetachedRootsAfterSettle =
     settledSample && Number.isInteger(settledSample.retainedRoots)
       ? settledSample.retainedRoots
-      : validCycles.length > 0 && Number.isInteger(validCycles[validCycles.length - 1].retainedRoots)
+      : validCycles.length > 0 &&
+          Number.isInteger(validCycles[validCycles.length - 1].retainedRoots)
         ? validCycles[validCycles.length - 1].retainedRoots
         : null;
 
@@ -467,23 +471,33 @@ export function evaluateLifecycleCycles({
   if (!Number.isFinite(rawPeakListenerGrowth)) {
     failures.push('unmeasured-raw-peak-listener-growth');
   } else if (rawPeakListenerGrowth > budgets.listenerGrowth) {
-    failures.push(`over-budget:rawPeakListenerGrowth:${rawPeakListenerGrowth}>${budgets.listenerGrowth}`);
+    failures.push(
+      `over-budget:rawPeakListenerGrowth:${rawPeakListenerGrowth}>${budgets.listenerGrowth}`,
+    );
   }
   if (!Number.isFinite(rawFinalListenerGrowth)) {
     failures.push('unmeasured-raw-final-listener-growth');
   } else if (rawFinalListenerGrowth > budgets.listenerGrowth) {
-    failures.push(`over-budget:rawFinalListenerGrowth:${rawFinalListenerGrowth}>${budgets.listenerGrowth}`);
+    failures.push(
+      `over-budget:rawFinalListenerGrowth:${rawFinalListenerGrowth}>${budgets.listenerGrowth}`,
+    );
   }
   if (Number.isFinite(attachedListenerGrowth) && attachedListenerGrowth > budgets.listenerGrowth) {
-    failures.push(`over-budget:attachedListenerGrowth:${attachedListenerGrowth}>${budgets.listenerGrowth}`);
+    failures.push(
+      `over-budget:attachedListenerGrowth:${attachedListenerGrowth}>${budgets.listenerGrowth}`,
+    );
   }
   if (Number.isFinite(windowListenerGrowth) && windowListenerGrowth > budgets.listenerGrowth) {
-    failures.push(`over-budget:windowListenerGrowth:${windowListenerGrowth}>${budgets.listenerGrowth}`);
+    failures.push(
+      `over-budget:windowListenerGrowth:${windowListenerGrowth}>${budgets.listenerGrowth}`,
+    );
   }
   if (!Number.isFinite(peakRssGrowthMiB)) {
     failures.push('unmeasured-peak-rss-growth');
   } else if (peakRssGrowthMiB > budgets.rssGrowthMiB) {
-    failures.push(`over-budget:rssGrowthMiB:${peakRssGrowthMiB.toFixed(2)}>${budgets.rssGrowthMiB}`);
+    failures.push(
+      `over-budget:rssGrowthMiB:${peakRssGrowthMiB.toFixed(2)}>${budgets.rssGrowthMiB}`,
+    );
   }
   if (retainedDetachedRootsAfterSettle === null) {
     failures.push('unmeasured-retained-detached-roots');

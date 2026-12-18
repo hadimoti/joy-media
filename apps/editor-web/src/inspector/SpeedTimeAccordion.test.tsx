@@ -61,7 +61,9 @@ describe('4C.4-01..08 SpeedTimeAccordion UI, single-row point triplet, legal ran
     expect(container.querySelector('[data-testid="speed-point-triplet"]')).not.toBeNull();
 
     // Editing a point marks named preset as custom while preserving points (4C.4-07)
-    const snap1x = [...container.querySelectorAll('button')].find((b) => b.textContent === 'Snap 1x')!;
+    const snap1x = [...container.querySelectorAll('button')].find(
+      (b) => b.textContent === 'Snap 1x',
+    )!;
     await act(async () => snap1x.click());
     expect(onCommit).toHaveBeenCalledWith(
       expect.objectContaining({ presetId: 'custom', mode: 'curve' }),
@@ -69,7 +71,9 @@ describe('4C.4-01..08 SpeedTimeAccordion UI, single-row point triplet, legal ran
     );
 
     // Impossible target duration (00:00.01) refuses cleanly instead of clamping nodes (4C.4-07)
-    const durInput = container.querySelector<HTMLInputElement>('input[aria-label="Target duration"]')!;
+    const durInput = container.querySelector<HTMLInputElement>(
+      'input[aria-label="Target duration"]',
+    )!;
     const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
     await act(async () => {
       setter.call(durInput, '00:00.01');

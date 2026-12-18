@@ -40,8 +40,8 @@ describe('5E.1-08 / 5E.2-01 / 5E.2-06: Timeline receiver capability ledger, tool
   it('routes Add menu adjustment insertion through shared 2B-06 authority with zero history mutations on dismiss', () => {
     const adj = TIMELINE_ADD_MENU_ACTIONS.find((a) => a.id === 'adjustment-layer');
     expect(adj?.commandAuthority).toBe('adjustment.insertShared2B06');
-    expect(TIMELINE_ADD_MENU_ACTIONS.every((a) => a.mutatesHistoryOnNavigateOrDismiss === false)).toBe(
-      true,
-    );
+    expect(
+      TIMELINE_ADD_MENU_ACTIONS.every((a) => a.mutatesHistoryOnNavigateOrDismiss === false),
+    ).toBe(true);
   });
 });

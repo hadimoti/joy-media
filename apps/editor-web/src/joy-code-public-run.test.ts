@@ -74,7 +74,9 @@ describe('joy-code-public-run honest usage propagation (6B.1-03)', () => {
       outputTokens: 440,
       totalTokens: 1240,
     });
-    expect(formatJoyCodePublicUsage(latestUsage!)).toBe('Measured · 1,240 tokens (800 in / 440 out)');
+    expect(formatJoyCodePublicUsage(latestUsage!)).toBe(
+      'Measured · 1,240 tokens (800 in / 440 out)',
+    );
   });
 
   it('propagates unknown usage without fabricating zero counters on stream or buffered finish', () => {

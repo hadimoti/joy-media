@@ -161,9 +161,7 @@ export function PanelTab({ api }: IDockviewPanelHeaderProps) {
             groupElement !== undefined &&
             groupElement.querySelector('[data-monitor-draft-active]') !== null
           ) {
-            groupElement
-              .querySelector<HTMLButtonElement>('[data-monitor-draft-save]')
-              ?.focus();
+            groupElement.querySelector<HTMLButtonElement>('[data-monitor-draft-save]')?.focus();
             return;
           }
           if (activeId !== api.id || !api.isGroupActive) api.setActive();

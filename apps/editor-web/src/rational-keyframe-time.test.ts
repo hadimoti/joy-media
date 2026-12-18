@@ -94,7 +94,9 @@ describe('5E.1-02: canonical rational time across Monitor, Dopesheet, and Graph'
     const clip = copyKeyframes(curve, 100_000, 200_000);
     const pasted = pasteKeyframesAtCanonicalPlayhead(curve, clip, 33_334, FPS_30, 1_000_000);
     // Untouched off-grid key at 12,345µs stays intact; pasted keys land at 33,334µs and 133,334µs!
-    expect(pasted.keyframes.map((k) => k.timeUs)).toEqual([12_345, 33_334, 100_000, 133_334, 200_000]);
+    expect(pasted.keyframes.map((k) => k.timeUs)).toEqual([
+      12_345, 33_334, 100_000, 133_334, 200_000,
+    ]);
   });
 
   it('defines exact rational nested occurrence root <-> local offset and rate transforms', () => {
@@ -108,7 +110,9 @@ describe('5E.1-02: canonical rational time across Monitor, Dopesheet, and Graph'
     const localUs = rootTimeUsToLocalTimeUs(rootFrame, transform);
     expect(localUs).toBe(500_000 + Math.round((canonicalFrameStartUs(2, FPS_2997) * 3) / 2));
     // Exact inverse within ±1µs integer rounding across rational 3/2 transform.
-    expect(Math.abs(localTimeUsToRootTimeUs(localUs, transform) - rootFrame)).toBeLessThanOrEqual(1);
+    expect(Math.abs(localTimeUsToRootTimeUs(localUs, transform) - rootFrame)).toBeLessThanOrEqual(
+      1,
+    );
     // Clamps cleanly at nested end boundary.
     expect(rootTimeUsToLocalTimeUs(10_000_000, transform)).toBe(5_000_000);
   });
