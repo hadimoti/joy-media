@@ -9197,6 +9197,7 @@ label {
 /* Layout the dialog never had: padded body, a readable hint, spaced sections, normal-size buttons. */
 .asset-library-storage-dialog .agent-settings-body {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 14px;
   padding: 18px 22px;
   overflow: auto;
@@ -9221,7 +9222,9 @@ label {
 }
 .asset-library-storage-dialog .agent-settings-section {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 12px;
+  min-width: 0;
 }
 .asset-library-storage-dialog .agent-settings-section-heading {
   align-items: center;
@@ -9402,9 +9405,11 @@ label {
 }
 .asset-library-storage-extra {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
   padding-top: 12px;
   border-top: 1px solid var(--joy-border-subtle);
+  min-width: 0;
 }
 .asset-library-storage-extra-head {
   display: flex;
@@ -9641,9 +9646,13 @@ label {
   .asset-library-storage-card-head,
   .asset-library-storage-extra-head,
   .asset-library-storage-section-title,
-  .asset-library-storage-extra-title {
+  .asset-library-storage-extra-title,
+  .asset-library-stock-row-controls {
     flex-wrap: wrap;
     min-width: 0;
+  }
+  .asset-library-stock-row-controls input[type='password'] {
+    flex-basis: 100%;
   }
   .asset-library-storage-path-row {
     gap: 6px;

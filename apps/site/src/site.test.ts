@@ -237,9 +237,14 @@ describe('static checks (PLAN-v4 7e, source and build)', () => {
     expect(files['_headers']).toContain('X-Content-Type-Options: nosniff');
   });
 
-  it('includes a static Persian RTL landing page at /fa', () => {
+  it('includes a static Persian RTL landing page at /fa with self-hosted Vazirmatn font and hero logo', () => {
+    const assets = join(dirname(fileURLToPath(import.meta.url)), '..', 'assets');
     expect(files['fa.html']).toContain('<html lang="fa" dir="rtl">');
     expect(files['fa.html']).toContain('/video/joy-media-v120-showcase.webm');
+    expect(files['fa.html']).toContain('class="hero-logo"');
+    expect(files['index.html']).toContain('class="hero-logo"');
+    expect(files['site.css']).toContain('/fonts/Vazirmatn-VF.woff2');
+    expect(existsSync(join(assets, 'fonts', 'Vazirmatn-VF.woff2'))).toBe(true);
   });
 
   it('has a 404 page that is not the home page', () => {

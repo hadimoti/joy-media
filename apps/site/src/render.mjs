@@ -230,6 +230,9 @@ function providerRows() {
 /** @param {string} tag */
 function homeBody(tag) {
   return `    <section class="hero">
+      <div class="hero-mark">
+        <img class="hero-logo" src="/img/joy-media-mark.png" alt="" aria-hidden="true" width="76" height="76">
+      </div>
       <p class="eyebrow">Open-Source MIT · Release ${tag}</p>
       <h1>The local-first video editor built for creators &amp; coding agents.</h1>
       <p class="lead">Transactional SQLite NLE, native Persian RTL typography, Point-to-Agent spatial context, and 36 local ACP coding harnesses — with zero cloud upload.</p>
@@ -238,21 +241,23 @@ function homeBody(tag) {
         <a class="button button-quiet" href="${REPOSITORY_URL}">View source on GitHub</a>
         <a class="button button-quiet" href="/fa">نسخه فارسی</a>
       </p>
-      <p class="small">Windows x64 installer &amp; portable ZIP · macOS desktop &amp; Linux CLI from source · MIT License</p>
+      <p class="small hero-meta">Windows x64 installer &amp; portable ZIP · macOS desktop &amp; Linux CLI from source · MIT License</p>
 
-      <div class="media-stage">
-        <video class="showcase-video" controls playsinline muted loop preload="metadata" poster="/img/video-poster.webp" width="1920" height="1080">
-          <source src="/video/joy-media-v120-showcase.webm" type="video/webm">
-        </video>
-        <p class="media-caption">JOY Media ${tag} launch film — edited, staged, and verified locally. Watch with sound for the full tour.</p>
-      </div>
+      <figure class="media-stage">
+        <div class="monitor-frame">
+          <video class="showcase-video" controls playsinline muted loop preload="metadata" poster="/img/video-poster.webp" width="1920" height="1080">
+            <source src="/video/joy-media-v120-showcase.webm" type="video/webm">
+          </video>
+        </div>
+        <figcaption class="media-caption">JOY Media ${tag} launch film — edited, staged, and verified locally. Watch with sound for the full tour.</figcaption>
+      </figure>
     </section>
 
-    <section class="pill-strip" aria-label="v1.2.0 highlights">
-      <div class="stat-card"><strong>36 Harnesses</strong><span>Local ACP coding agents auto-wired to Live-Editor MCP</span></div>
-      <div class="stat-card"><strong>4K UHD &amp; ProRes</strong><span>Parallel Chromium pool + ProRes 4444 alpha baking</span></div>
-      <div class="stat-card"><strong>Native EN / FA RTL</strong><span>First-class Persian typography, Vazirmatn &amp; RTL captions</span></div>
-      <div class="stat-card"><strong>100% Local Vault</strong><span>SQLite WAL <code>.joyproj</code> folders, DPAPI-encrypted keys</span></div>
+    <section class="spec-strip" aria-label="v1.2.0 highlights">
+      <div class="spec-cell"><strong>36 Harnesses</strong><span>Local ACP coding agents auto-wired to Live-Editor MCP</span></div>
+      <div class="spec-cell"><strong>4K UHD &amp; ProRes</strong><span>Parallel Chromium pool + ProRes 4444 alpha baking</span></div>
+      <div class="spec-cell"><strong>Native EN / FA RTL</strong><span>First-class Persian typography, Vazirmatn &amp; RTL captions</span></div>
+      <div class="spec-cell"><strong>100% Local Vault</strong><span>SQLite WAL <code>.joyproj</code> folders, DPAPI-encrypted keys</span></div>
     </section>
 
     <section class="feature" aria-labelledby="workspace">
@@ -261,7 +266,9 @@ function homeBody(tag) {
         <h2 id="workspace">Precision multi-color timeline. Instant hover video previews.</h2>
         <p>Every project lives in a portable, transactional WAL SQLite <code>.joyproj</code> folder shared seamlessly between Desktop and CLI. Organize tracks with real circular color labels that recolor clips and waveforms together, preview library videos inline on hover, snap to authored duration with Fit-to-Width (<code>Shift+Z</code>), and undo any change atomically.</p>
       </div>
-      <img class="shot" src="/img/hero.webp" width="1920" height="1038" alt="JOY Media v1.2.0 Obsidian workspace showing Create Media panel, 16:9 Program Monitor with 3D golden ribbon logo, Inspector accordions, Joy Code sidebar, and 5-color uniform multi-track timeline.">
+      <figure class="shot-frame">
+        <img class="shot" src="/img/hero.webp" width="1920" height="1038" alt="JOY Media v1.2.0 Obsidian workspace showing Create Media panel, 16:9 Program Monitor with 3D golden ribbon logo, Inspector accordions, Joy Code sidebar, and 5-color uniform multi-track timeline.">
+      </figure>
     </section>
 
     <section class="feature feature-grid" aria-labelledby="agent-workflow">
@@ -270,11 +277,11 @@ function homeBody(tag) {
         <h2 id="agent-workflow">Point-to-Agent spatial context &amp; 36 local ACP harnesses</h2>
         <p>Drag a box anywhere on the Program Monitor to attach numbered <code>[1]</code> spatial &amp; temporal context pills straight to Joy Code. Run your own local coding harness — Claude Code, Codex, Grok, Qwen, Kimi, MiniMax mcode, OpenCode, Cursor, Gemini CLI, or any of 36 supported harnesses — connected automatically to JOY's Live-Editor MCP bridge with Contextual Pause &amp; Steering and Staged Approval safety gates.</p>
       </div>
-      <figure class="shot-card">
+      <figure class="shot-frame">
         <img class="shot" src="/img/point-to-agent.webp" width="1920" height="1038" alt="Point-to-Agent spatial selection box [1] drawn on the Program Monitor and attached as a thumbnail context pill above the Joy Code composer.">
         <figcaption>Point-to-Agent: spatial box + exact microsecond frame attached to Joy Code.</figcaption>
       </figure>
-      <figure class="shot-card">
+      <figure class="shot-frame">
         <img class="shot" src="/img/acp-harnesses.webp" width="1920" height="1038" alt="Joy Code Settings showing the Local Coding Harnesses (ACP) accordion with Grok Build, Qwen Code, Claude Code, Codex, Antigravity, MiniMax Code, Kimi, OpenCode, ZCode, and DeepSeek Harness.">
         <figcaption>36 Local ACP Harnesses auto-detected with per-harness model pickers and write safety.</figcaption>
       </figure>
@@ -286,33 +293,33 @@ function homeBody(tag) {
         <h2 id="finishing">Studio Audio Console, GPU Effects, 3D Stage &amp; Personal AI</h2>
         <p>Mix every track in the full-width Audio Mixer console with Master Bus Limiter and LUFS normalization. Layer GPU effects, Living Looks, gl-transitions, rigged MIT 3D humanoids, and freeform <code>openfilm-0.1</code> HTML scenes with non-destructive <code>domOverrides</code>. Connect your own Runway or Kling personal AI media plans through Chrome OAuth 2.1 + PKCE with explicit spend approval.</p>
       </div>
-      <figure class="shot-card">
+      <figure class="shot-frame">
         <img class="shot" src="/img/audio-mixer.webp" width="1920" height="1038" alt="Full-width Studio Audio Mixer console below the timeline with Master Bus fader, pan, limiter, LUFS normalize, and per-track mute, solo, gain, and pan strips.">
         <figcaption>Full-width Studio Audio Mixer Console with real-time master metering &amp; limiter.</figcaption>
       </figure>
-      <figure class="shot-card">
+      <figure class="shot-frame">
         <img class="shot" src="/img/enhance-effects.webp" width="1920" height="1038" alt="Enhance panel showing live GPU effects thumbnails including Gaussian Blur, Zoom Blur, Radial Blur, Tilt Shift, Bloom, and Glow alongside the Program Monitor.">
         <figcaption>Real-time GPU effects, transitions, looks, and 3D lighting — all offline.</figcaption>
       </figure>
-      <figure class="shot-card shot-card-wide">
+      <figure class="shot-frame shot-frame-wide">
         <img class="shot" src="/img/personal-ai.webp" width="1920" height="1038" alt="Unified Settings dialog showing AI Models & Providers with Runway and Kling Personal AI OAuth cards and local encrypted vault status.">
         <figcaption>Personal AI Media Providers (Runway &amp; Kling) via local OS-encrypted OAuth 2.1 + PKCE.</figcaption>
       </figure>
     </section>
 
     <section class="feature" aria-labelledby="openfilm-interchange">
-      <div class="cards cards-3">
-        <article class="card">
+      <div class="pillars">
+        <article class="pillar">
           <p class="eyebrow">HTML Scenes</p>
           <h3 id="openfilm-interchange">Freeform <code>openfilm-0.1</code> &amp; <code>domOverrides</code></h3>
           <p>Author deterministic animated HTML scenes under a strict offline CSP. Manual tweaks persist as <code>domOverrides</code> re-applied after every frame so agent rewrites never wipe your edits.</p>
         </article>
-        <article class="card">
+        <article class="pillar">
           <p class="eyebrow">Throughput &amp; Interchange</p>
           <h3>Parallel Chromium Pool &amp; ProRes 4444</h3>
           <p>Bounded parallel scene workers with Windows commit-memory guards and NVENC stall recovery. Auto-bake HTML and 3D clips to ProRes 4444 alpha MOVs for XMEML, FCPXML, and CapCut export.</p>
         </article>
-        <article class="card">
+        <article class="pillar">
           <p class="eyebrow">Extensibility</p>
           <h3>Skill-Bundled Extensions</h3>
           <p>Sandboxed plugins ship <code>skills/&lt;name&gt;/SKILL.md</code> and <code>agentAbout</code> metadata directly into Joy Code's catalog drawer — toggleable with Safe Mode.</p>
@@ -341,6 +348,9 @@ joy-media mcp --project ./Launch.joyproj</code></pre>
 /** @param {string} tag */
 function persianHomeBody(tag) {
   return `    <section class="hero">
+      <div class="hero-mark">
+        <img class="hero-logo" src="/img/joy-media-mark.png" alt="" aria-hidden="true" width="76" height="76">
+      </div>
       <p class="eyebrow">متن‌باز تحت مجوز MIT · نسخه ${tag}</p>
       <h1>ویرایشگر ویدیو محلی و آزاد؛ ساخته‌شده برای تدوین‌گران و عامل‌های هوشمند</h1>
       <p class="lead">تایم‌لاین دقیق میکروثانیه‌ای با پایگاه‌داده SQLite، تایپوگرافی بومی فارسی و راست‌به‌چپ، انتخاب نقطه‌ای روی مانیتور (Point-to-Agent) و پشتیبانی از ۳۶ عامل کدنویسی محلی (ACP) — بدون آپلود ابری.</p>
@@ -349,45 +359,69 @@ function persianHomeBody(tag) {
         <a class="button button-quiet" href="${REPOSITORY_URL}">مشاهده کد در گیت‌هاب</a>
         <a class="button button-quiet" href="/">English Version</a>
       </p>
-      <p class="small">نصب‌کننده و نسخه قابل‌حمل ویندوز ۶۴بیتی · نسخه مک و خط فرمان لینوکس از سورس · کاملاً رایگان و متن‌باز</p>
+      <p class="small hero-meta">نصب‌کننده و نسخه قابل‌حمل ویندوز ۶۴بیتی · نسخه مک و خط فرمان لینوکس از سورس · کاملاً رایگان و متن‌باز</p>
 
-      <div class="media-stage">
-        <video class="showcase-video" controls playsinline muted loop preload="metadata" poster="/img/video-poster.webp" width="1920" height="1080">
-          <source src="/video/joy-media-v120-showcase.webm" type="video/webm">
-        </video>
-        <p class="media-caption">ویدیوی معرفی نسخه ${tag} — تدوین و رندر محلی روی دسکتاپ بدون سرور واسط.</p>
-      </div>
+      <figure class="media-stage">
+        <div class="monitor-frame">
+          <video class="showcase-video" controls playsinline muted loop preload="metadata" poster="/img/video-poster.webp" width="1920" height="1080">
+            <source src="/video/joy-media-v120-showcase.webm" type="video/webm">
+          </video>
+        </div>
+        <figcaption class="media-caption">ویدیوی معرفی نسخه ${tag} — تدوین و رندر محلی روی دسکتاپ بدون سرور واسط.</figcaption>
+      </figure>
     </section>
 
-    <section class="pill-strip" aria-label="ویژگی‌های کلیدی نسخه ۱.۲.۰">
-      <div class="stat-card"><strong>۳۶ عامل محلی ACP</strong><span>اتصال مستقیم Claude Code، Codex، Grok، Qwen، Kimi و MiniMax به MCP</span></div>
-      <div class="stat-card"><strong>خروجی 4K و ProRes</strong><span>رندر موازی Chromium و خروجی شفاف ProRes 4444 برای نرم‌افزارهای تدوین</span></div>
-      <div class="stat-card"><strong>پشتیبانی بومی فارسی RTL</strong><span>فونت Vazirmatn، شکل‌دهی دقیق حروف و زیرنویس دوزبانه فارسی/انگلیسی</span></div>
-      <div class="stat-card"><strong>صددرصد محلی و امن</strong><span>ذخیره‌سازی امن کلیدها با رمزنگاری سیستم‌عامل و بدون هیچ سرور واسط</span></div>
+    <section class="spec-strip" aria-label="ویژگی‌های کلیدی نسخه ۱.۲.۰">
+      <div class="spec-cell"><strong>۳۶ عامل محلی ACP</strong><span>اتصال مستقیم Claude Code، Codex، Grok، Qwen، Kimi و MiniMax به MCP</span></div>
+      <div class="spec-cell"><strong>خروجی 4K و ProRes</strong><span>رندر موازی Chromium و خروجی شفاف ProRes 4444 برای نرم‌افزارهای تدوین</span></div>
+      <div class="spec-cell"><strong>پشتیبانی بومی فارسی RTL</strong><span>فونت Vazirmatn، شکل‌دهی دقیق حروف و زیرنویس دوزبانه فارسی/انگلیسی</span></div>
+      <div class="spec-cell"><strong>صددرصد محلی و امن</strong><span>ذخیره‌سازی امن کلیدها با رمزنگاری سیستم‌عامل و بدون هیچ سرور واسط</span></div>
     </section>
 
     <section class="feature" aria-labelledby="fa-workspace">
       <div class="feature-text">
         <p class="eyebrow">محیط کار ابسیدین</p>
         <h2 id="fa-workspace">تایم‌لاین چندرنگ دقیق و پیش‌نمایش زنده ویدیو با هاور</h2>
-        <p>تمام پروژه‌ها در پوشه مستقل <code>.joyproj</code> با SQLite WAL ذخیره می‌شوند و بین نسخه دسکتاپ و خط فرمان مشترک هستند. رنگ‌بندی دایره‌ای ترک‌ها، پیش‌نمایش زنده کارت‌های ویدیو با حرکت ماوس، میکسر صوتی کامل و بازگشت دقیق تغییرات همیشه در اختیار شماست.</p>
+        <p>تمام پروژه‌ها در پوشه مستقل <code>.joyproj</code> با SQLite WAL ذخیره می‌شوند و بین نسخه دسکتاپ و خط فرمان مشترک هستند. رنگ‌بندی دایره‌ای ترک‌ها، پیش‌نمایش زنده کارت‌های ویدیو با حرکت ماوس، تنظیم سریع عرض تایم‌لاین (<code>Shift+Z</code>) و بازگشت دقیق تغییرات همیشه در اختیار شماست.</p>
       </div>
-      <img class="shot" src="/img/hero.webp" width="1920" height="1038" alt="نمای محیط کار JOY Media نسخه ۱.۲.۰ با مانیتور ۱۶:۹، پنل رسانه، بازرس تنظیمات، Joy Code و تایم‌لاین چندرنگ.">
+      <figure class="shot-frame">
+        <img class="shot" src="/img/hero.webp" width="1920" height="1038" alt="نمای محیط کار JOY Media نسخه ۱.۲.۰ با مانیتور ۱۶:۹، پنل رسانه، بازرس تنظیمات، Joy Code و تایم‌لاین چندرنگ.">
+      </figure>
     </section>
 
     <section class="feature feature-grid" aria-labelledby="fa-agent">
       <div class="feature-text">
-        <p class="eyebrow">جدید در نسخه ۱.۲.۰</p>
+        <p class="eyebrow">جدید در نسخه ۱.۲.۰ · تدوین عاملی</p>
         <h2 id="fa-agent">انتخاب نقطه‌ای روی تصویر و اجرای ۳۶ عامل کدنویسی محلی</h2>
-        <p>هر ناحیه‌ای از مانیتور را انتخاب کنید تا مختصات و زمان دقیق آن به‌صورت برچسب <code>[1]</code> به Joy Code متصل شود. همچنین می‌توانید عامل‌های کدنویسی محلی خود را با پل زنده MCP و دروازه تأیید تغییرات اجرا کنید.</p>
+        <p>هر ناحیه‌ای از مانیتور را انتخاب کنید تا مختصات و زمان دقیق آن به‌صورت برچسب <code>[1]</code> به Joy Code متصل شود. همچنین می‌توانید عامل‌های کدنویسی محلی خود را با پل زنده MCP، توقف و هدایت در لحظه و دروازه تأیید تغییرات اجرا کنید.</p>
       </div>
-      <figure class="shot-card">
+      <figure class="shot-frame">
         <img class="shot" src="/img/point-to-agent.webp" width="1920" height="1038" alt="انتخاب ناحیه روی مانیتور و اتصال برچسب زمینه [1] به Joy Code.">
         <figcaption>انتخاب مستقیم ناحیه روی مانیتور و ارسال دقیق فریم به Joy Code.</figcaption>
       </figure>
-      <figure class="shot-card">
+      <figure class="shot-frame">
         <img class="shot" src="/img/acp-harnesses.webp" width="1920" height="1038" alt="لیست عامل‌های کدنویسی محلی ACP در تنظیمات Joy Code شامل Grok، Qwen، Claude، Codex و Kimi.">
         <figcaption>شناسایی خودکار ۳۶ عامل کدنویسی محلی با انتخاب مدل و سیاست ایمنی.</figcaption>
+      </figure>
+    </section>
+
+    <section class="feature feature-grid" aria-labelledby="fa-finishing">
+      <div class="feature-text">
+        <p class="eyebrow">تکمیل و خروجی استودیویی</p>
+        <h2 id="fa-finishing">میکسر صوتی، افکت‌های GPU، صحنه سه‌بعدی و سرویس‌های هوش مصنوعی شخصی</h2>
+        <p>صدا را با میکسر کامل، لیمیتر مستر و استانداردسازی LUFS تنظیم کنید. افکت‌های زنده GPU، صحنه‌های HTML آزاد <code>openfilm-0.1</code> با <code>domOverrides</code> و حساب‌های شخصی Runway و Kling را با تأیید صریح هزینه مدیریت کنید.</p>
+      </div>
+      <figure class="shot-frame">
+        <img class="shot" src="/img/audio-mixer.webp" width="1920" height="1038" alt="میکسر صوتی تمام‌عرض زیر تایم‌لاین با فیدر مستر، لیمیتر، LUFS و کنترل جداگانه هر ترک.">
+        <figcaption>میکسر صوتی استودیویی با متر لحظه‌ای مستر و لیمیتر.</figcaption>
+      </figure>
+      <figure class="shot-frame">
+        <img class="shot" src="/img/enhance-effects.webp" width="1920" height="1038" alt="پنل افکت‌های زنده GPU شامل بلور، بلوم، گلو و تنظیمات رنگ در کنار مانیتور برنامه.">
+        <figcaption>افکت‌های زنده GPU، ترنزیشن‌ها و نورپردازی سه‌بعدی به‌صورت کاملاً آفلاین.</figcaption>
+      </figure>
+      <figure class="shot-frame shot-frame-wide">
+        <img class="shot" src="/img/personal-ai.webp" width="1920" height="1038" alt="بخش اتصال حساب‌های شخصی Runway و Kling در تنظیمات با احراز هویت امن محلی OAuth.">
+        <figcaption>اتصال امن حساب‌های شخصی Runway و Kling با رمزنگاری محلی سیستم‌عامل.</figcaption>
       </figure>
     </section>
 
@@ -458,156 +492,195 @@ const NOT_FOUND_BODY = `    <h1>Page not found</h1>
       <li><a href="/download">Download</a></li>
     </ul>`;
 
-const CSS = `:root {
+const CSS = `@font-face {
+  font-family: "Vazirmatn";
+  src: url("/fonts/Vazirmatn-VF.woff2") format("woff2-variations"),
+       url("/fonts/Vazirmatn-VF.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+:root {
   color-scheme: dark;
   --bg: #09090b;
-  --panel: #121215;
+  --panel: #111114;
   --elevated: #18181c;
   --inset: #000000;
-  --rule: rgba(255, 255, 255, 0.10);
-  --rule-strong: rgba(255, 255, 255, 0.18);
+  --rule: rgba(255, 255, 255, 0.09);
+  --rule-strong: rgba(255, 255, 255, 0.16);
   --fg: #f4f4f6;
-  --muted: #a1a1aa;
-  --faint: #9898a2;
+  --muted: #a8a8b3;
+  --faint: #9898a6;
   --link: #ffd568;
   --accent: #ffd568;
   --accent-hover: #ffe08a;
   --accent-fg: #09090b;
   --radius: 12px;
   --radius-sm: 8px;
-  --card-shadow: 0 12px 34px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(255, 255, 255, 0.06);
+  --elevation: 0 24px 64px rgba(0, 0, 0, 0.72);
 }
 * { box-sizing: border-box; }
 html { scroll-behavior: smooth; }
 body {
   margin: 0;
-  background: radial-gradient(1200px 580px at 50% -80px, rgba(255, 213, 104, 0.09), transparent 65%), var(--bg);
+  background: var(--bg);
   color: var(--fg);
-  font: 16px/1.68 "Inter", "Segoe UI", "Vazirmatn", "Tahoma", system-ui, -apple-system, sans-serif;
+  font: 16px/1.68 "Inter", "Segoe UI", "Vazirmatn", system-ui, -apple-system, sans-serif;
+  font-variant-numeric: tabular-nums;
   -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
 }
-[dir="rtl"] body, body[dir="rtl"], html[dir="rtl"] body {
-  font-family: "Vazirmatn", "Segoe UI", "Tahoma", system-ui, sans-serif;
+html[dir="rtl"] body {
+  font-family: "Vazirmatn", "Segoe UI", system-ui, sans-serif;
+  line-height: 1.82;
 }
-a { color: var(--link); text-underline-offset: 3px; }
+html[dir="rtl"] h1,
+html[dir="rtl"] h2,
+html[dir="rtl"] h3,
+html[dir="rtl"] .eyebrow {
+  letter-spacing: 0;
+}
+a { color: var(--link); text-underline-offset: 3px; transition: color 140ms ease; }
 a:hover { color: var(--accent-hover); }
 a:focus-visible, .button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 .skip-link { position: absolute; left: -9999px; }
 .skip-link:focus { left: 16px; top: 16px; background: var(--panel); padding: 8px 12px; border-radius: var(--radius-sm); }
 
-.site-header, main, .site-footer { max-width: 1160px; margin: 0 auto; padding-left: 24px; padding-right: 24px; }
+.site-header, main, .site-footer { max-width: 1140px; margin: 0 auto; padding-inline: 24px; }
 .site-header {
   display: flex;
   flex-wrap: wrap;
   gap: 12px 24px;
   align-items: center;
   justify-content: space-between;
-  padding-top: 20px;
-  padding-bottom: 20px;
+  padding-top: 18px;
+  padding-bottom: 18px;
   border-bottom: 1px solid var(--rule);
 }
 .brand {
   display: inline-flex;
   align-items: center;
   gap: 10px;
-  font-weight: 750;
+  font-weight: 700;
   text-decoration: none;
   color: var(--fg);
-  font-size: 1.15rem;
-  letter-spacing: -0.01em;
+  font-size: 1.08rem;
+  letter-spacing: -0.015em;
 }
+.brand img { display: block; border-radius: 7px; }
 .brand-badge {
   font-size: 0.72rem;
   font-weight: 700;
   padding: 2px 8px;
   border-radius: 999px;
-  background: rgba(255, 213, 104, 0.14);
-  border: 1px solid rgba(255, 213, 104, 0.36);
+  background: var(--elevated);
+  border: 1px solid rgba(255, 213, 104, 0.34);
   color: var(--accent);
 }
-.site-header ul, .site-footer ul { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 10px 24px; }
-.site-header nav a { color: var(--muted); text-decoration: none; font-weight: 500; font-size: 0.95rem; }
-.site-header nav a:hover, .site-header nav a[aria-current] { color: var(--accent); }
+.site-header ul, .site-footer ul { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 10px 26px; }
+.site-header nav a { color: var(--muted); text-decoration: none; font-weight: 500; font-size: 0.94rem; }
+.site-header nav a:hover, .site-header nav a[aria-current] { color: var(--fg); }
+.site-header nav a[aria-current] { color: var(--accent); }
 
-main { padding-top: 36px; padding-bottom: 64px; }
+main { padding-top: clamp(36px, 5vw, 60px); padding-bottom: 84px; }
 .eyebrow {
-  margin: 0 0 10px;
-  font-size: 0.78rem;
+  margin: 0 0 12px;
+  font-size: 0.76rem;
   font-weight: 700;
-  letter-spacing: 0.1em;
+  letter-spacing: 0.12em;
   text-transform: uppercase;
   color: var(--accent);
 }
-h1 { font-size: clamp(2.1rem, 4.4vw, 3.35rem); line-height: 1.1; letter-spacing: -0.03em; margin: 0 0 18px; color: #ffffff; }
-h2 { font-size: clamp(1.45rem, 2.5vw, 2rem); line-height: 1.22; margin: 0 0 12px; letter-spacing: -0.02em; color: #ffffff; }
-h3 { font-size: 1.15rem; line-height: 1.3; margin: 0 0 10px; color: #ffffff; }
-p { margin: 0 0 16px; color: #d4d4d8; }
-.lead { font-size: 1.16rem; color: var(--muted); max-width: 64ch; }
+h1 { font-size: clamp(2.2rem, 4.7vw, 3.5rem); line-height: 1.08; letter-spacing: -0.035em; margin: 0 0 18px; color: #ffffff; text-wrap: balance; }
+h2 { font-size: clamp(1.5rem, 2.6vw, 2.1rem); line-height: 1.18; margin: 0 0 12px; letter-spacing: -0.025em; color: #ffffff; text-wrap: balance; }
+h3 { font-size: 1.12rem; line-height: 1.32; margin: 0 0 10px; color: #ffffff; }
+p { margin: 0 0 16px; color: #d4d4dc; }
+.lead { font-size: clamp(1.04rem, 1.4vw, 1.18rem); color: var(--muted); max-width: 58ch; line-height: 1.65; }
 .small { font-size: 0.88rem; color: var(--faint); }
 
-.hero { text-align: center; padding-top: 16px; }
-.hero h1 { max-width: 22ch; margin-left: auto; margin-right: auto; }
-.hero .lead { margin-left: auto; margin-right: auto; }
-.actions { display: flex; flex-wrap: wrap; gap: 12px; justify-content: center; margin: 28px 0 14px; }
+.hero { text-align: center; padding-top: 8px; }
+.hero-mark { display: flex; justify-content: center; margin: 0 0 18px; }
+.hero-logo {
+  display: block;
+  width: 76px;
+  height: 76px;
+  object-fit: contain;
+  border-radius: 18px;
+  filter: drop-shadow(0 14px 28px rgba(0, 0, 0, 0.75));
+}
+.hero h1 { max-width: 20ch; margin-inline: auto; }
+.hero .lead { margin-inline: auto; }
+.hero-meta { margin-bottom: 0; }
+.actions { display: flex; flex-wrap: wrap; gap: 12px; justify-content: center; margin: 28px 0 16px; }
 .button {
-  display: inline-block;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   background: var(--accent);
   color: var(--accent-fg);
-  padding: 12px 24px;
+  padding: 12px 22px;
   border-radius: var(--radius-sm);
   text-decoration: none;
   font-weight: 700;
+  font-size: 0.95rem;
   border: 1px solid var(--accent);
-  box-shadow: 0 8px 24px rgba(255, 213, 104, 0.22);
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
 }
-.button:hover { background: var(--accent-hover); color: var(--accent-fg); }
+.button:hover { background: var(--accent-hover); border-color: var(--accent-hover); color: var(--accent-fg); }
 .button-quiet {
   background: var(--panel);
   color: var(--fg);
   border-color: var(--rule-strong);
-  box-shadow: none;
 }
 .button-quiet:hover { background: var(--elevated); border-color: rgba(255, 213, 104, 0.45); color: #ffffff; }
 
-.media-stage { margin: 36px auto 0; max-width: 1080px; }
-.showcase-video {
-  display: block;
-  width: 100%;
-  height: auto;
+.media-stage { margin: clamp(32px, 4.5vw, 48px) auto 0; max-width: 1080px; }
+.monitor-frame {
   border-radius: var(--radius);
-  border: 1px solid rgba(255, 213, 104, 0.26);
-  background: #000000;
-  box-shadow: 0 28px 80px rgba(0, 0, 0, 0.82), 0 0 0 1px rgba(255, 255, 255, 0.06);
+  border: 1px solid var(--rule-strong);
+  background: var(--inset);
+  overflow: hidden;
+  box-shadow: var(--elevation);
 }
-.media-caption { margin: 12px 0 0; font-size: 0.88rem; color: var(--faint); }
+.showcase-video { display: block; width: 100%; height: auto; background: var(--inset); }
+.media-caption { margin: 14px 0 0; font-size: 0.88rem; color: var(--faint); }
 
-.pill-strip {
+.spec-strip {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 16px;
-  margin-top: 48px;
+  margin-top: clamp(48px, 6vw, 72px);
+  border-top: 1px solid var(--rule);
+  border-bottom: 1px solid var(--rule);
 }
-.stat-card {
-  padding: 18px 20px;
-  border-radius: var(--radius);
-  background: var(--panel);
-  border: 1px solid var(--rule);
-  box-shadow: var(--card-shadow);
+.spec-cell {
+  padding: 22px 20px;
+  border-inline-end: 1px solid var(--rule);
 }
-.stat-card strong { display: block; color: var(--accent); font-size: 1.05rem; margin-bottom: 4px; }
-.stat-card span { display: block; font-size: 0.88rem; color: var(--muted); line-height: 1.5; }
+.spec-cell:last-child { border-inline-end: 0; }
+.spec-cell strong { display: block; color: var(--fg); font-size: 1.02rem; font-weight: 700; margin-bottom: 6px; }
+.spec-cell strong::before { content: ""; display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); margin-inline-end: 8px; vertical-align: middle; }
+.spec-cell span { display: block; font-size: 0.88rem; color: var(--muted); line-height: 1.55; }
 
-.feature { margin-top: 84px; }
-.feature-text { max-width: 66ch; margin-bottom: 24px; }
+.feature { margin-top: clamp(68px, 8vw, 108px); }
+.feature-text { max-width: 62ch; margin-bottom: 28px; }
 .feature-plain { max-width: 72ch; }
-.shot {
-  display: block;
-  width: 100%;
-  height: auto;
-  border: 1px solid var(--rule-strong);
+.shot-frame {
+  margin: 0;
   border-radius: var(--radius);
-  box-shadow: 0 22px 64px rgba(0, 0, 0, 0.72);
-  background: #000000;
+  border: 1px solid var(--rule-strong);
+  background: var(--inset);
+  overflow: hidden;
+  box-shadow: var(--elevation);
+}
+.shot-frame-wide { grid-column: 1 / -1; }
+.shot { display: block; width: 100%; height: auto; background: var(--inset); }
+.shot-frame figcaption {
+  margin: 0;
+  padding: 12px 16px;
+  font-size: 0.88rem;
+  color: var(--muted);
+  background: var(--panel);
+  border-top: 1px solid var(--rule);
 }
 .feature-grid {
   display: grid;
@@ -616,42 +689,39 @@ p { margin: 0 0 16px; color: #d4d4d8; }
   align-items: start;
 }
 .feature-grid .feature-text { grid-column: 1 / -1; margin-bottom: 4px; }
-.shot-card {
-  margin: 0;
-  padding: 12px;
-  border-radius: var(--radius);
-  background: var(--panel);
-  border: 1px solid var(--rule);
-  box-shadow: var(--card-shadow);
-}
-.shot-card-wide { grid-column: 1 / -1; }
-.shot-card .shot { border-radius: var(--radius-sm); box-shadow: none; }
-.shot-card figcaption { margin-top: 10px; font-size: 0.88rem; color: var(--muted); padding: 0 4px; }
 
-.page-head { margin-bottom: 28px; }
-.section-block { margin-top: 48px; }
-.callout {
-  margin-top: 72px;
-  padding: 28px;
-  background: linear-gradient(180deg, rgba(255, 213, 104, 0.06), transparent 60%), var(--panel);
-  border: 1px solid rgba(255, 213, 104, 0.28);
-  border-radius: var(--radius);
-  box-shadow: var(--card-shadow);
+.pillars {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 24px;
+  padding-top: 32px;
+  border-top: 1px solid var(--rule);
 }
-.callout h2 { margin-top: 0; font-size: 1.35rem; }
+.pillar { padding: 4px 0; }
+.pillar p:last-child { margin-bottom: 0; color: var(--muted); }
+
+.page-head { margin-bottom: 32px; }
+.section-block { margin-top: 52px; }
+.callout {
+  margin-top: clamp(68px, 8vw, 96px);
+  padding: 32px;
+  background: var(--panel);
+  border: 1px solid var(--rule-strong);
+  border-top: 2px solid var(--accent);
+  border-radius: var(--radius);
+}
+.callout h2 { margin-top: 0; font-size: 1.4rem; }
 .callout p:last-child { margin-bottom: 0; }
 
 .cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 22px; margin: 28px 0; }
-.cards-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .card {
   padding: 24px;
   background: var(--panel);
   border: 1px solid var(--rule);
   border-radius: var(--radius);
-  box-shadow: var(--card-shadow);
 }
 .card h2 { margin-top: 0; font-size: 1.3rem; }
-.card-primary { border-color: rgba(255, 213, 104, 0.48); }
+.card-primary { border-color: rgba(255, 213, 104, 0.45); }
 .tag { font-size: 0.72rem; font-weight: 700; letter-spacing: 0.07em; text-transform: uppercase; color: var(--accent); margin-inline-start: 8px; }
 
 table { width: 100%; border-collapse: collapse; margin: 16px 0; background: var(--panel); border-radius: var(--radius); overflow: hidden; border: 1px solid var(--rule); }
@@ -661,30 +731,38 @@ caption { text-align: start; font-weight: 600; padding-bottom: 10px; color: var(
 
 code, pre { font-family: ui-monospace, "Cascadia Mono", Consolas, "Courier New", monospace; font-size: 0.88rem; }
 code { background: var(--inset); border: 1px solid var(--rule); padding: 2px 6px; border-radius: 5px; overflow-wrap: anywhere; color: #f4f4f6; }
-pre { background: var(--inset); padding: 16px 18px; border-radius: var(--radius-sm); overflow-x: auto; border: 1px solid var(--rule-strong); direction: ltr; text-align: left; }
+pre { background: var(--inset); padding: 18px 20px; border-radius: var(--radius-sm); overflow-x: auto; border: 1px solid var(--rule-strong); direction: ltr; text-align: left; }
 pre code { background: none; border: 0; padding: 0; }
 
 .notice { border-inline-start: 4px solid var(--accent); padding: 10px 14px; background: var(--panel); border-radius: var(--radius-sm); }
-.site-footer { border-top: 1px solid var(--rule); padding-top: 28px; padding-bottom: 44px; color: var(--faint); font-size: 0.88rem; }
+.site-footer { border-top: 1px solid var(--rule); padding-top: 28px; padding-bottom: 48px; color: var(--faint); font-size: 0.88rem; }
 .site-footer a { color: var(--muted); }
 .site-footer nav { margin-bottom: 14px; }
 
 @media (max-width: 900px) {
-  .pill-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .cards-3 { grid-template-columns: minmax(0, 1fr); }
+  .spec-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .spec-cell { border-bottom: 1px solid var(--rule); }
+  .spec-cell:nth-child(2n) { border-inline-end: 0; }
+  .spec-cell:nth-last-child(-n+2) { border-bottom: 0; }
+  .pillars { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 720px) {
-  .feature-grid, .cards, .pill-strip { grid-template-columns: minmax(0, 1fr); }
-  .feature { margin-top: 56px; }
+  .feature-grid, .cards, .spec-strip { grid-template-columns: minmax(0, 1fr); }
+  .spec-cell { border-inline-end: 0; border-bottom: 1px solid var(--rule); }
+  .spec-cell:last-child { border-bottom: 0; }
+  .hero-logo { width: 64px; height: 64px; }
 }
 @media (max-width: 600px) {
-  .site-header, main, .site-footer { padding-left: 16px; padding-right: 16px; }
+  .site-header, main, .site-footer { padding-inline: 16px; }
   table, thead, tbody, tr, th, td { display: block; }
   thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
   tr { border-bottom: 1px solid var(--rule); padding: 10px 12px; }
   th, td { border: 0; padding: 4px 0; }
 }
-@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  a, .button { transition: none; }
+}
 `;
 
 /**
