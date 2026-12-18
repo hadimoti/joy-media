@@ -502,4 +502,65 @@ describe('ModelDrawer', () => {
       'I acknowledge OpenRouter custom endpoint for this session.',
     );
   });
+
+  it('supports registry providers like chatgpt, highlights active openai-compatible models, and switches models cleanly', async () => {
+    vi.mocked(desktopClient.listDesktopProviderProfiles).mockResolvedValue([
+      {
+        id: 'chatgpt-profile-1',
+        name: 'chatgpt',
+        provider: 'chatgpt',
+        baseUrl: 'https://api.openai.com/v1',
+        modelId: 'gpt-6.1-terra',
+        cachedModels: ['gpt-6.3-astra', 'gpt-6.1-terra'],
+        createdAt: '2026-12-18T00:00:00Z',
+        updatedAt: '2026-12-18T00:00:00Z',
+      },
+    ]);
+    const client = createMockEngineClient();
+    const onStatusChange = vi.fn();
+    const activeStatus: ByokSessionStatus = {
+      provider: 'openai-compatible',
+      modelId: 'gpt-6.1-terra',
+      capability: 'tool-loop',
+    };
+
+    await act(async () => {
+      root?.render(
+        <ModelDrawer
+          open={true}
+          onClose={vi.fn()}
+          engineClient={client}
+          status={activeStatus}
+          onStatusChange={onStatusChange}
+        />,
+      );
+    });
+
+    expect(container?.textContent).not.toContain('Unsupported provider profile');
+    expect(container?.textContent).toContain('Active');
+
+    const nextModel = [
+      ...(container?.querySelectorAll<HTMLElement>('.model-drawer-model-item') ?? []),
+    ].find((el) => el.textContent?.includes('gpt-6.3-astra'));
+    expect(nextModel).toBeTruthy();
+
+    await act(async () => {
+      nextModel?.click();
+      await Promise.resolve();
+    });
+
+    expect(client.configure).toHaveBeenCalledWith(
+      expect.objectContaining({
+        provider: 'openai-compatible',
+        modelId: 'gpt-6.3-astra',
+        profileId: 'chatgpt-profile-1',
+      }),
+    );
+    expect(onStatusChange).toHaveBeenCalledWith(
+      expect.objectContaining({
+        provider: 'openai-compatible',
+        modelId: 'gpt-6.3-astra',
+      }),
+    );
+  });
 });

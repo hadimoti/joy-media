@@ -43,11 +43,17 @@ function isDisabledLegacyProfile(profile: DesktopProviderProfileState): boolean 
 }
 
 function isSupportedProviderProfile(profile: DesktopProviderProfileState): boolean {
-  return (
-    profile.provider === 'openrouter' ||
-    profile.provider === 'openai-compatible' ||
-    profile.provider === 'custom'
-  );
+  return sessionProviderFor(profile.provider) !== undefined;
+}
+
+function matchesActiveProvider(
+  status: ByokSessionStatus | undefined,
+  profile: DesktopProviderProfileState,
+): boolean {
+  if (!status) return false;
+  if (status.provider === profile.provider) return true;
+  const sessionProvider = sessionProviderFor(profile.provider);
+  return sessionProvider !== undefined && status.provider === sessionProvider;
 }
 
 const PROVIDER_DEFAULT_URLS: Record<ProviderType, string> = {
@@ -74,7 +80,7 @@ function publishConfigurationFailure(
   error: unknown,
 ): void {
   const failed: ByokSessionStatus = {
-    provider: profile.provider as JoyProviderMode,
+    provider: (sessionProviderFor(profile.provider) ?? profile.provider) as JoyProviderMode,
     modelId: profile.modelId,
     capability: 'incompatible',
     message: error instanceof Error ? error.message : String(error),
@@ -700,7 +706,7 @@ export function ModelDrawer({
               const disabledLegacy = isDisabledLegacyProfile(profile);
               const unsupported = !isSupportedProviderProfile(profile);
               const isActiveProvider =
-                status?.provider === profile.provider &&
+                matchesActiveProvider(status, profile) &&
                 (status?.modelId === profile.modelId ||
                   (profile.cachedModels ?? []).includes(status?.modelId ?? ''));
 
@@ -796,7 +802,7 @@ export function ModelDrawer({
                   <div className="model-drawer-models-list">
                     {filteredModels.map((m) => {
                       const isThisActive =
-                        status?.provider === profile.provider && status?.modelId === m;
+                        matchesActiveProvider(status, profile) && status?.modelId === m;
                       return (
                         <div
                           key={m}
