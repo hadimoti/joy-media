@@ -379,7 +379,7 @@ describe('JoyAcpBridge + vendored OpenFilm ACP harness (WP-1.2)', () => {
       ],
     });
 
-    // Kilo local cache prioritizing ~ aliases and excluding :tee duplicates
+    // Kilo local cache returns ALL models (aliases first, then remaining models A-Z, no artificial cap)
     mkdirSync(join(fakeHome, '.cache', 'kilo'), { recursive: true });
     writeFileSync(
       join(fakeHome, '.cache', 'kilo', 'models.json'),
@@ -387,23 +387,22 @@ describe('JoyAcpBridge + vendored OpenFilm ACP harness (WP-1.2)', () => {
         kilo: {
           models: {
             '~x-ai/grok-latest': { name: 'xAI: Grok Latest' },
-            '~deepseek/deepseek-flash-latest:tee': { name: 'DeepSeek TEE' },
-            '~openai/gpt-astra-latest': { name: 'OpenAI: GPT Astra Latest' },
             '~anthropic/claude-sonnet-latest': { name: 'Anthropic: Claude Sonnet Latest' },
-            '~google/gemini-neon-latest': { name: 'Google: Gemini Neon Latest' },
-            '~moonshotai/kimi-latest': { name: 'Moonshot: Kimi Latest' },
+            'anthropic/claude-sonnet-4.6': { name: 'Anthropic: Claude Sonnet 4.6' },
+            'meta/muse-spark-1.3': { name: 'Muse Spark 1.3' },
+            'qwen/qwen3-30b': { name: 'Qwen: Qwen3 30B' },
           },
         },
       }),
     );
     const kiloModels = readKiloModelsConfig(fakeHome);
-    expect(kiloModels.defaultModel).toBe('kilo/~x-ai/grok-latest');
+    expect(kiloModels.defaultModel).toBe('kilo/~anthropic/claude-sonnet-latest');
     expect(kiloModels.models.map((m) => m.value)).toEqual([
-      'kilo/~x-ai/grok-latest',
-      'kilo/~openai/gpt-astra-latest',
       'kilo/~anthropic/claude-sonnet-latest',
-      'kilo/~google/gemini-neon-latest',
-      'kilo/~moonshotai/kimi-latest',
+      'kilo/~x-ai/grok-latest',
+      'kilo/anthropic/claude-sonnet-4.6',
+      'kilo/meta/muse-spark-1.3',
+      'kilo/qwen/qwen3-30b',
     ]);
   });
 

@@ -215,3 +215,169 @@
   background: linear-gradient(90deg, rgba(255, 213, 104, 0.25), #ffd568, rgba(255, 213, 104, 0.25));
   animation: joy-acp-cycle-bar 1.25s ease-in-out infinite;
 }
+
+/* Searchable Black-Box model picker for harnesses with large catalogs (Kilo, OpenCode, Antigravity, etc.) */
+.joy-acp-model-picker {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  gap: 6px;
+}
+
+.joy-acp-model-picker-trigger {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 5px 9px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: #000000;
+  color: #f2f2f2;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.joy-acp-model-picker.is-open .joy-acp-model-picker-trigger,
+.joy-acp-model-picker-trigger:hover {
+  border-color: rgba(255, 213, 104, 0.55);
+}
+
+.joy-acp-model-picker-value {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.joy-acp-model-picker-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.joy-acp-model-count {
+  font-size: 11px;
+  color: rgba(255, 255, 255, 0.55);
+}
+
+.joy-acp-model-chevron {
+  display: inline-flex;
+  align-items: center;
+  color: rgba(255, 255, 255, 0.6);
+  transition: transform 0.15s ease;
+}
+
+.joy-acp-model-picker.is-open .joy-acp-model-chevron {
+  transform: rotate(180deg);
+}
+
+.joy-acp-model-drawer {
+  display: flex;
+  flex-direction: column;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: #000000;
+  overflow: hidden;
+}
+
+.joy-acp-model-search-row {
+  padding: 6px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.joy-acp-model-search-input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 5px 8px;
+  border-radius: 5px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: #000000;
+  color: #f2f2f2;
+  font-size: 12px;
+}
+
+.joy-acp-model-search-input:focus {
+  outline: none;
+  border-color: #ffd568;
+}
+
+.joy-acp-model-options {
+  list-style: none;
+  margin: 0;
+  padding: 4px;
+  max-height: 240px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.joy-acp-model-option-btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 5px 8px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: #f2f2f2;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.joy-acp-model-option-btn:hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.joy-acp-model-option-btn.is-selected {
+  background: rgba(255, 213, 104, 0.14);
+  color: #ffd568;
+}
+
+.joy-acp-model-option-labels {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.joy-acp-model-option-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.joy-acp-model-option-id {
+  font-size: 11px;
+  color: rgba(255, 255, 255, 0.45);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.joy-acp-model-option-check {
+  color: #ffd568;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.joy-acp-model-empty {
+  padding: 10px 8px;
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.55);
+  text-align: center;
+}
+
+.joy-acp-model-footer {
+  padding: 5px 8px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  font-size: 11px;
+  color: rgba(255, 255, 255, 0.5);
+  text-align: center;
+}

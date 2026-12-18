@@ -1205,65 +1205,124 @@ export function readGrokModelsConfig(home = homedir()): {
 }
 
 /**
- * Reads non-secret Kilo Code CLI models from `~/.cache/kilo/models.json` and optional default from
- * `~/.config/kilo/kilo.jsonc` without spawning a slow CLI probe.
+ * Reads ALL non-secret models from `~/.cache/<tool>/models.json` for every authenticated provider
+ * listed in `~/.local/share/<tool>/auth.json` (never reading token values) plus optional default
+ * model from `~/.config/<tool>/<tool>.jsonc` or `<tool>.json`. Used by Kilo Code and OpenCode.
  */
-export function readKiloModelsConfig(home = homedir()): {
+function readGatewayCacheModelsConfig(
+  home: string,
+  tool: 'kilo' | 'opencode',
+): {
+  readonly hasAuth: boolean;
   readonly models: ReadonlyArray<{ readonly value: string; readonly name: string }>;
   readonly defaultModel?: string;
 } {
   let configured: string | undefined;
-  const configPath = join(home, '.config', 'kilo', 'kilo.jsonc');
-  if (existsSync(configPath)) {
+  for (const filename of [`${tool}.jsonc`, `${tool}.json`]) {
+    const configPath = join(home, '.config', tool, filename);
+    if (!existsSync(configPath)) continue;
     try {
       const text = readFileSync(configPath, 'utf8');
       const m = /"model"\s*:\s*"([^"]+)"/.exec(text);
-      if (m?.[1]?.trim()) configured = m[1].trim();
+      if (m?.[1]?.trim()) {
+        configured = m[1].trim();
+        break;
+      }
     } catch {
-      // Ignore unreadable kilo.jsonc.
+      // Ignore unreadable config file.
     }
   }
 
-  const cachePath = join(home, '.cache', 'kilo', 'models.json');
+  // Only inspect top-level provider keys in auth.json (never read secret token/key fields).
+  const authPath = join(home, '.local', 'share', tool, 'auth.json');
+  let authProviderKeys: string[] = [];
+  if (existsSync(authPath)) {
+    try {
+      const parsed = JSON.parse(readFileSync(authPath, 'utf8')) as unknown;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        authProviderKeys = Object.keys(parsed as Record<string, unknown>).filter(Boolean);
+      }
+    } catch {
+      // Ignore unreadable auth.json.
+    }
+  }
+  const hasAuth = authProviderKeys.length > 0;
+
+  const cachePath = join(home, '.cache', tool, 'models.json');
   const seen = new Set<string>();
   const aliases: Array<{ readonly value: string; readonly name: string }> = [];
-  const fallbacks: Array<{ readonly value: string; readonly name: string }> = [];
+  const rest: Array<{ readonly value: string; readonly name: string }> = [];
 
   if (existsSync(cachePath)) {
     try {
-      const parsed = JSON.parse(readFileSync(cachePath, 'utf8')) as {
-        kilo?: { models?: Record<string, { name?: unknown }> };
-      };
-      const rawModels = parsed.kilo?.models;
-      if (rawModels && typeof rawModels === 'object') {
+      const parsed = JSON.parse(readFileSync(cachePath, 'utf8')) as Record<
+        string,
+        { models?: Record<string, { name?: unknown }> } | undefined
+      >;
+      const providerKeys =
+        authProviderKeys.length > 0 ? authProviderKeys : Object.hasOwn(parsed, tool) ? [tool] : [];
+      for (const providerKey of providerKeys) {
+        const rawModels = parsed[providerKey]?.models;
+        if (!rawModels || typeof rawModels !== 'object') continue;
         for (const [key, entry] of Object.entries(rawModels)) {
-          if (!key || key.endsWith(':tee')) continue;
-          const value = key.startsWith('kilo/') ? key : `kilo/${key}`;
+          if (!key) continue;
+          const prefix = `${providerKey}/`;
+          const value = key.startsWith(prefix) ? key : `${prefix}${key}`;
           if (seen.has(value)) continue;
           seen.add(value);
           const name =
             typeof entry?.name === 'string' && entry.name.trim() ? entry.name.trim() : value;
           if (key.startsWith('~')) {
             aliases.push({ value, name });
-          } else if (fallbacks.length < 25) {
-            fallbacks.push({ value, name });
+          } else {
+            rest.push({ value, name });
           }
         }
       }
     } catch {
-      // Ignore unreadable Kilo models.json.
+      // Ignore unreadable models.json.
     }
   }
 
-  const models = aliases.length >= 5 ? aliases : [...aliases, ...fallbacks];
-  if (configured && !models.some((m) => m.value === configured)) {
+  aliases.sort((a, b) => a.name.localeCompare(b.name));
+  rest.sort((a, b) => a.name.localeCompare(b.name));
+  const models = [...aliases, ...rest];
+  if (configured && !seen.has(configured)) {
     models.unshift({ value: configured, name: configured });
   }
   const defaultModel = configured ?? models[0]?.value;
   return {
+    hasAuth,
     models,
     ...(defaultModel ? { defaultModel } : {}),
   };
+}
+
+/**
+ * Reads ALL non-secret Kilo Code CLI models from `~/.cache/kilo/models.json` and optional default
+ * from `~/.config/kilo/kilo.jsonc` without spawning a slow CLI probe.
+ */
+export function readKiloModelsConfig(home = homedir()): {
+  readonly models: ReadonlyArray<{ readonly value: string; readonly name: string }>;
+  readonly defaultModel?: string;
+} {
+  const res = readGatewayCacheModelsConfig(home, 'kilo');
+  return {
+    models: res.models,
+    ...(res.defaultModel ? { defaultModel: res.defaultModel } : {}),
+  };
+}
+
+/**
+ * Reads ALL non-secret OpenCode CLI models from `~/.cache/opencode/models.json` and auth status
+ * from `~/.local/share/opencode/auth.json` without reading credential token values.
+ */
+export function readOpenCodeModelsConfig(home = homedir()): {
+  readonly hasAuth: boolean;
+  readonly models: ReadonlyArray<{ readonly value: string; readonly name: string }>;
+  readonly defaultModel?: string;
+} {
+  return readGatewayCacheModelsConfig(home, 'opencode');
 }
 
 /**
@@ -1378,6 +1437,23 @@ export async function agentStatus(
       };
     }
     return { signedIn: false, account: null };
+  }
+  if (id === 'opencode') {
+    const oc = readOpenCodeModelsConfig(home);
+    if (oc.hasAuth) {
+      return {
+        signedIn: true,
+        account: { method: 'other', plan: 'OpenCode' },
+        ...(oc.models.length > 0 ? { models: oc.models } : {}),
+        ...(oc.defaultModel ? { defaultModel: oc.defaultModel } : {}),
+      };
+    }
+    return {
+      signedIn: null,
+      account: null,
+      ...(oc.models.length > 0 ? { models: oc.models } : {}),
+      ...(oc.defaultModel ? { defaultModel: oc.defaultModel } : {}),
+    };
   }
   if (id === 'antigravity') {
     const how = starting(cliPath, ['models']);

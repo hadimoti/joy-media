@@ -1,8 +1,143 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { AcpAgentId, AcpWriteApprovalPolicy } from '@joy-media/joy-agent-engine';
 import { ChevronDownIcon } from '../../icons.js';
 import { ProviderLogo } from './ProviderLogo.js';
 import './AcpHarnessesAccordion.css';
+
+const SEARCHABLE_MODEL_THRESHOLD = 12;
+const MAX_VISIBLE_MODEL_ROWS = 120;
+
+interface AcpModelPickerProps {
+  readonly agentName: string;
+  readonly options: ReadonlyArray<{ readonly value: string; readonly name: string }>;
+  readonly value: string;
+  readonly onChange: (nextValue: string) => void;
+}
+
+function AcpModelPicker({ agentName, options, value, onChange }: AcpModelPickerProps) {
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState('');
+  const rootRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    inputRef.current?.focus();
+    const handleOutside = (event: MouseEvent) => {
+      if (rootRef.current && !rootRef.current.contains(event.target as Node)) {
+        setOpen(false);
+      }
+    };
+    const handleKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.stopPropagation();
+        setOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('keydown', handleKey, true);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('keydown', handleKey, true);
+    };
+  }, [open]);
+
+  const currentOption = options.find((opt) => opt.value === value);
+  const trimmedQuery = query.trim().toLowerCase();
+  const filtered = useMemo(() => {
+    if (!trimmedQuery) return options;
+    const tokens = trimmedQuery.split(/\s+/).filter(Boolean);
+    return options.filter((opt) => {
+      const hay = `${opt.name} ${opt.value}`.toLowerCase();
+      return tokens.every((tok) => hay.includes(tok));
+    });
+  }, [options, trimmedQuery]);
+
+  const visible = filtered.slice(0, MAX_VISIBLE_MODEL_ROWS);
+  const remaining = filtered.length - visible.length;
+
+  return (
+    <div ref={rootRef} className={`joy-acp-model-picker${open ? ' is-open' : ''}`}>
+      <button
+        type="button"
+        className="joy-acp-model-picker-trigger"
+        aria-label={`${agentName} model`}
+        aria-expanded={open}
+        aria-haspopup="listbox"
+        onClick={() => {
+          setOpen((prev) => !prev);
+          setQuery('');
+        }}
+      >
+        <span className="joy-acp-model-picker-value" title={currentOption?.value ?? value}>
+          {currentOption?.name ?? value}
+        </span>
+        <span className="joy-acp-model-picker-meta">
+          <span className="joy-acp-model-count">{options.length} models</span>
+          <span className="joy-acp-model-chevron" aria-hidden="true">
+            <ChevronDownIcon />
+          </span>
+        </span>
+      </button>
+
+      {open && (
+        <div className="joy-acp-model-drawer" role="dialog" aria-label={`${agentName} models`}>
+          <div className="joy-acp-model-search-row">
+            <input
+              ref={inputRef}
+              type="search"
+              className="joy-acp-model-search-input"
+              aria-label={`Search ${agentName} models`}
+              placeholder={`Search ${options.length} models…`}
+              value={query}
+              onChange={(event) => setQuery(event.currentTarget.value)}
+            />
+          </div>
+          <ul className="joy-acp-model-options" role="listbox" aria-label={`${agentName} models`}>
+            {visible.length === 0 ? (
+              <li className="joy-acp-model-empty">No models matching &ldquo;{query.trim()}&rdquo;</li>
+            ) : (
+              visible.map((opt) => {
+                const selected = opt.value === value;
+                const showSubId = opt.name !== opt.value;
+                return (
+                  <li key={opt.value} role="option" aria-selected={selected}>
+                    <button
+                      type="button"
+                      className={`joy-acp-model-option-btn${selected ? ' is-selected' : ''}`}
+                      onClick={() => {
+                        onChange(opt.value);
+                        setOpen(false);
+                        setQuery('');
+                      }}
+                    >
+                      <span className="joy-acp-model-option-labels">
+                        <span className="joy-acp-model-option-name">{opt.name}</span>
+                        {showSubId && <span className="joy-acp-model-option-id">{opt.value}</span>}
+                      </span>
+                      {selected && (
+                        <span className="joy-acp-model-option-check" aria-hidden="true">
+                          ✓
+                        </span>
+                      )}
+                    </button>
+                  </li>
+                );
+              })
+            )}
+          </ul>
+          {(remaining > 0 || trimmedQuery.length > 0) && (
+            <div className="joy-acp-model-footer">
+              {remaining > 0
+                ? `Showing ${visible.length} of ${filtered.length} models — type to filter`
+                : `${filtered.length} matching model${filtered.length === 1 ? '' : 's'}`}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
 
 export interface AcpAgentConfigOption {
   readonly id: string;
@@ -426,33 +561,56 @@ export function AcpHarnessesAccordion({
 
                       {modelOption !== undefined && modelOption.options.length > 0 && (
                         <div className="joy-acp-model-row">
-                          <select
-                            className="joy-acp-select"
-                            aria-label={`${agent.name} model`}
-                            value={chosenModel ?? ''}
-                            onChange={(event) => {
-                              const nextVal = event.currentTarget.value;
-                              const nextName =
-                                modelOption.options.find((opt) => opt.value === nextVal)?.name ??
-                                nextVal;
-                              setSelectedModels((prev) => ({ ...prev, [agent.id]: nextVal }));
-                              if (isActive && onUpdateAcpSelection !== undefined) {
-                                onUpdateAcpSelection({
-                                  agentId: agent.id,
-                                  agentName: agent.name,
-                                  modelOptionId: nextVal,
-                                  modelName: nextName,
-                                  writeApprovalPolicy: writePolicy,
-                                });
-                              }
-                            }}
-                          >
-                            {modelOption.options.map((opt) => (
-                              <option key={opt.value} value={opt.value}>
-                                {opt.name}
-                              </option>
-                            ))}
-                          </select>
+                          {modelOption.options.length > SEARCHABLE_MODEL_THRESHOLD ? (
+                            <AcpModelPicker
+                              agentName={agent.name}
+                              options={modelOption.options}
+                              value={chosenModel ?? ''}
+                              onChange={(nextVal) => {
+                                const nextName =
+                                  modelOption.options.find((opt) => opt.value === nextVal)?.name ??
+                                  nextVal;
+                                setSelectedModels((prev) => ({ ...prev, [agent.id]: nextVal }));
+                                if (isActive && onUpdateAcpSelection !== undefined) {
+                                  onUpdateAcpSelection({
+                                    agentId: agent.id,
+                                    agentName: agent.name,
+                                    modelOptionId: nextVal,
+                                    modelName: nextName,
+                                    writeApprovalPolicy: writePolicy,
+                                  });
+                                }
+                              }}
+                            />
+                          ) : (
+                            <select
+                              className="joy-acp-select"
+                              aria-label={`${agent.name} model`}
+                              value={chosenModel ?? ''}
+                              onChange={(event) => {
+                                const nextVal = event.currentTarget.value;
+                                const nextName =
+                                  modelOption.options.find((opt) => opt.value === nextVal)?.name ??
+                                  nextVal;
+                                setSelectedModels((prev) => ({ ...prev, [agent.id]: nextVal }));
+                                if (isActive && onUpdateAcpSelection !== undefined) {
+                                  onUpdateAcpSelection({
+                                    agentId: agent.id,
+                                    agentName: agent.name,
+                                    modelOptionId: nextVal,
+                                    modelName: nextName,
+                                    writeApprovalPolicy: writePolicy,
+                                  });
+                                }
+                              }}
+                            >
+                              {modelOption.options.map((opt) => (
+                                <option key={opt.value} value={opt.value}>
+                                  {opt.name}
+                                </option>
+                              ))}
+                            </select>
+                          )}
                         </div>
                       )}
                     </li>
