@@ -4948,6 +4948,7 @@ label {
 .timeline-lane {
   position: relative;
   flex: 1;
+  height: 100%;
   min-height: 62px;
   background: transparent;
   border-radius: var(--radius-sm);

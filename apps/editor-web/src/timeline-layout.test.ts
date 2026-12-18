@@ -58,11 +58,11 @@ describe('timeline layout helpers', () => {
     ).toBe(1_500);
   });
 
-  it('keeps audio rows tall enough for their header content', () => {
-    expect(TIMELINE_AUDIO_TRACK_MIN_HEIGHT_PX).toBe(56);
-    expect(timelineTrackRowHeightPx({ family: 'audio', heightPx: 44 })).toBe(56);
+  it('keeps every visual and audio track row at the uniform minimum height', () => {
+    expect(TIMELINE_AUDIO_TRACK_MIN_HEIGHT_PX).toBe(62);
+    expect(timelineTrackRowHeightPx({ family: 'audio', heightPx: 44 })).toBe(62);
     expect(timelineTrackRowHeightPx({ family: 'audio', heightPx: 80 })).toBe(80);
-    expect(timelineTrackRowHeightPx({ family: 'visual', heightPx: 44 })).toBe(44);
+    expect(timelineTrackRowHeightPx({ family: 'visual', heightPx: 44 })).toBe(62);
   });
 
   it('fits the authored content end when a clip exceeds the seeded composition duration', () => {
