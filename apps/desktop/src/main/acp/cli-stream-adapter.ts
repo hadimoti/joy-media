@@ -86,7 +86,7 @@ function resolveWindowsNpmCmdToJs(cmdPath: string): string | null {
   if (process.platform !== 'win32' || !/\.cmd$/i.test(cmdPath)) return null;
   try {
     const content = readFileSync(cmdPath, 'utf8');
-    const match = /"%dp0%\\([^"\r\n]+\.(?:c|m)?js)"/i.exec(content);
+    const match = /"%~?dp0%?\\([^"\r\n]+\.(?:c|m)?js)"/i.exec(content);
     if (!match?.[1]) return null;
     const candidate = resolve(dirname(cmdPath), match[1]);
     return existsSync(candidate) ? candidate : null;
@@ -97,8 +97,7 @@ function resolveWindowsNpmCmdToJs(cmdPath: string): string | null {
 
 /** Quotes a fixed flag or path token for `cmd.exe /d /s /c` with `windowsVerbatimArguments: true`. */
 function winCmdSafeArg(arg: string): string {
-  const escaped = arg.replace(/%/g, '%%').replace(/"/g, '\\"');
-  return `"${escaped}"`;
+  return `"${arg.replace(/"/g, '""').replace(/%/g, '"^%"')}"`;
 }
 
 function flattenPromptBlocks(blocks: readonly Record<string, unknown>[]): string {
@@ -254,6 +253,9 @@ export class CliStreamSession {
       if (resolvedJs) {
         spawnCmd = process.execPath;
         spawnArgs = [resolvedJs, ...args];
+        if (process.versions['electron']) {
+          spawnOpts.env = { ...env, ELECTRON_RUN_AS_NODE: '1' };
+        }
       } else if (process.platform === 'win32' && /\.(?:cmd|bat)$/i.test(cmd)) {
         const line = [cmd, ...args].map(winCmdSafeArg).join(' ');
         spawnCmd = process.env['ComSpec'] || 'cmd.exe';
@@ -262,6 +264,9 @@ export class CliStreamSession {
       }
       const child = spawn(spawnCmd, spawnArgs, spawnOpts);
       this.child = child;
+      child.stdin?.on('error', () => {
+        // Ignore EPIPE when a child CLI exits early before consuming stdin.
+      });
       child.stdin?.end(stdinText, 'utf8');
 
       let stdoutBuf = '';
