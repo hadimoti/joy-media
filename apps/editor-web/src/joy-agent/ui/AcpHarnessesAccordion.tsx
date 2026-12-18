@@ -24,13 +24,17 @@ export interface AcpInstalledAgentInfo {
 
 export interface AcpSelectionState {
   readonly agentId: AcpAgentId;
+  readonly agentName?: string | undefined;
   readonly modelOptionId?: string | undefined;
+  readonly modelName?: string | undefined;
   readonly writeApprovalPolicy: AcpWriteApprovalPolicy;
 }
 
 export interface AcpHarnessesAccordionProps {
   readonly activeAcpAgentId?: AcpAgentId | undefined;
+  readonly activeAcpSelection?: AcpSelectionState | null | undefined;
   readonly onSelectAcpAgent?: ((selection: AcpSelectionState) => void) | undefined;
+  readonly onUpdateAcpSelection?: ((selection: AcpSelectionState) => void) | undefined;
 }
 
 const FEATURED_ORDER: readonly AcpAgentId[] = [
@@ -85,8 +89,11 @@ export function resetAcpHarnessesCacheForTests(): void {
 
 export function AcpHarnessesAccordion({
   activeAcpAgentId,
+  activeAcpSelection,
   onSelectAcpAgent,
+  onUpdateAcpSelection,
 }: AcpHarnessesAccordionProps) {
+  const effectiveActiveAgentId = activeAcpSelection?.agentId ?? activeAcpAgentId;
   const [open, setOpen] = useState(false);
   const [agents, setAgents] = useState<readonly AcpInstalledAgentInfo[]>(
     () => sessionCachedAcpAgents ?? [],
@@ -94,8 +101,14 @@ export function AcpHarnessesAccordion({
   const [loading, setLoading] = useState(false);
   const [showAll, setShowAll] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
-  const [selectedModels, setSelectedModels] = useState<Readonly<Record<string, string>>>({});
-  const [writePolicy, setWritePolicy] = useState<AcpWriteApprovalPolicy>('staged-proposal');
+  const [selectedModels, setSelectedModels] = useState<Readonly<Record<string, string>>>(() =>
+    activeAcpSelection?.agentId && activeAcpSelection.modelOptionId
+      ? { [activeAcpSelection.agentId]: activeAcpSelection.modelOptionId }
+      : {},
+  );
+  const [writePolicy, setWritePolicy] = useState<AcpWriteApprovalPolicy>(
+    () => activeAcpSelection?.writeApprovalPolicy ?? 'staged-proposal',
+  );
 
   const desktopInvoke = getDesktopAcpInvoke();
 
@@ -275,9 +288,16 @@ export function AcpHarnessesAccordion({
                     className="joy-acp-select"
                     aria-label="ACP write approval policy"
                     value={writePolicy}
-                    onChange={(event) =>
-                      setWritePolicy(event.currentTarget.value as AcpWriteApprovalPolicy)
-                    }
+                    onChange={(event) => {
+                      const nextPolicy = event.currentTarget.value as AcpWriteApprovalPolicy;
+                      setWritePolicy(nextPolicy);
+                      if (activeAcpSelection && onUpdateAcpSelection) {
+                        onUpdateAcpSelection({
+                          ...activeAcpSelection,
+                          writeApprovalPolicy: nextPolicy,
+                        });
+                      }
+                    }}
                   >
                     <option value="staged-proposal">Staged approval (Recommended)</option>
                     <option value="auto-apply-reversible">Auto-apply reversible edits</option>
@@ -327,9 +347,15 @@ export function AcpHarnessesAccordion({
                   const modelOption = agent.configOptions?.find(
                     (opt) => opt.category === 'model' || opt.id === 'model',
                   );
+                  const isActive = effectiveActiveAgentId === agent.id;
                   const chosenModel =
-                    selectedModels[agent.id] ?? modelOption?.currentValue ?? undefined;
-                  const isActive = activeAcpAgentId === agent.id;
+                    selectedModels[agent.id] ??
+                    (isActive ? activeAcpSelection?.modelOptionId : undefined) ??
+                    modelOption?.currentValue ??
+                    undefined;
+                  const chosenModelName =
+                    modelOption?.options.find((opt) => opt.value === chosenModel)?.name ??
+                    chosenModel;
                   return (
                     <li
                       key={agent.id}
@@ -379,8 +405,14 @@ export function AcpHarnessesAccordion({
                               onClick={() =>
                                 onSelectAcpAgent({
                                   agentId: agent.id,
+                                  agentName: agent.name,
                                   ...(chosenModel !== undefined
-                                    ? { modelOptionId: chosenModel }
+                                    ? {
+                                        modelOptionId: chosenModel,
+                                        ...(chosenModelName !== undefined
+                                          ? { modelName: chosenModelName }
+                                          : {}),
+                                      }
                                     : {}),
                                   writeApprovalPolicy: writePolicy,
                                 })
@@ -400,7 +432,19 @@ export function AcpHarnessesAccordion({
                             value={chosenModel ?? ''}
                             onChange={(event) => {
                               const nextVal = event.currentTarget.value;
+                              const nextName =
+                                modelOption.options.find((opt) => opt.value === nextVal)?.name ??
+                                nextVal;
                               setSelectedModels((prev) => ({ ...prev, [agent.id]: nextVal }));
+                              if (isActive && onUpdateAcpSelection !== undefined) {
+                                onUpdateAcpSelection({
+                                  agentId: agent.id,
+                                  agentName: agent.name,
+                                  modelOptionId: nextVal,
+                                  modelName: nextName,
+                                  writeApprovalPolicy: writePolicy,
+                                });
+                              }
                             }}
                           >
                             {modelOption.options.map((opt) => (

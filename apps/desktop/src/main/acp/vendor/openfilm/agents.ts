@@ -857,6 +857,7 @@ export interface AgentStatusResult {
   readonly account: AgentAccount | null;
   readonly problem?: string | undefined;
   readonly models?: ReadonlyArray<{ readonly value: string; readonly name: string }> | undefined;
+  readonly defaultModel?: string | undefined;
 }
 
 export function readAgentStatus(id: string, stdout: string, out: string): AgentStatusResult {
@@ -1010,9 +1011,11 @@ export function readClaudeProxyConfig(home = homedir()): {
 export function readQwenAuthConfig(home = homedir()): {
   readonly hasAuth: boolean;
   readonly selectedType?: string;
+  readonly defaultModel?: string;
 } {
   const qwenDir = join(home, '.qwen');
   let selectedType: string | undefined;
+  let defaultModel: string | undefined;
   let hasAuth = Boolean(
     process.env['DASHSCOPE_API_KEY']?.trim() ||
       process.env['QWEN_API_KEY']?.trim() ||
@@ -1025,11 +1028,16 @@ export function readQwenAuthConfig(home = homedir()): {
     try {
       const parsed = JSON.parse(readFileSync(settingsPath, 'utf8')) as {
         security?: { auth?: { selectedType?: unknown } };
+        model?: { name?: unknown };
       };
       const rawType = parsed.security?.auth?.selectedType;
       if (typeof rawType === 'string' && rawType.trim()) {
         selectedType = rawType.trim();
         hasAuth = true;
+      }
+      const rawModel = parsed.model?.name;
+      if (typeof rawModel === 'string' && rawModel.trim()) {
+        defaultModel = rawModel.trim();
       }
     } catch {
       // Ignore unreadable Qwen settings.json.
@@ -1038,6 +1046,223 @@ export function readQwenAuthConfig(home = homedir()): {
   return {
     hasAuth,
     ...(selectedType ? { selectedType } : {}),
+    ...(defaultModel ? { defaultModel } : {}),
+  };
+}
+
+/**
+ * Reads top-level `model = "..."` from a simple TOML file without touching any secret files.
+ */
+function readTopLevelTomlModel(filePath: string): string | undefined {
+  if (!existsSync(filePath)) return undefined;
+  try {
+    const lines = readFileSync(filePath, 'utf8').split(/\r?\n/);
+    for (const rawLine of lines) {
+      const line = rawLine.trim();
+      if (!line || line.startsWith('#')) continue;
+      if (line.startsWith('[')) break; // Stop at first TOML section header.
+      const m = /^model\s*=\s*["']([^"']+)["']/.exec(line);
+      if (m?.[1]?.trim()) return m[1].trim();
+    }
+  } catch {
+    // Ignore unreadable TOML config.
+  }
+  return undefined;
+}
+
+/**
+ * Reads non-secret Codex CLI models from `~/.codex/models_cache.json` and default model from
+ * `~/.codex/config.toml`.
+ */
+export function readCodexModelsConfig(home = homedir()): {
+  readonly models: ReadonlyArray<{ readonly value: string; readonly name: string }>;
+  readonly defaultModel?: string;
+} {
+  const codexDir = join(home, '.codex');
+  const configured = readTopLevelTomlModel(join(codexDir, 'config.toml'));
+  const cachePath = join(codexDir, 'models_cache.json');
+  const seen = new Set<string>();
+  const models: Array<{ readonly value: string; readonly name: string }> = [];
+  const allBySlug = new Map<string, string>();
+
+  if (existsSync(cachePath)) {
+    try {
+      const parsed = JSON.parse(readFileSync(cachePath, 'utf8')) as {
+        models?: ReadonlyArray<{
+          slug?: unknown;
+          id?: unknown;
+          display_name?: unknown;
+          name?: unknown;
+          visibility?: unknown;
+        }>;
+      };
+      if (Array.isArray(parsed.models)) {
+        for (const item of parsed.models) {
+          const slug =
+            typeof item?.slug === 'string' && item.slug.trim()
+              ? item.slug.trim()
+              : typeof item?.id === 'string' && item.id.trim()
+                ? item.id.trim()
+                : '';
+          if (!slug) continue;
+          const label =
+            typeof item?.display_name === 'string' && item.display_name.trim()
+              ? item.display_name.trim()
+              : typeof item?.name === 'string' && item.name.trim()
+                ? item.name.trim()
+                : slug;
+          allBySlug.set(slug, label);
+          if (item?.visibility === 'hide' || seen.has(slug)) continue;
+          seen.add(slug);
+          models.push({ value: slug, name: label });
+        }
+      }
+    } catch {
+      // Ignore unreadable models_cache.json.
+    }
+  }
+
+  if (configured && !seen.has(configured)) {
+    seen.add(configured);
+    models.unshift({ value: configured, name: allBySlug.get(configured) ?? configured });
+  }
+
+  const defaultModel = configured ?? models[0]?.value;
+  return {
+    models,
+    ...(defaultModel ? { defaultModel } : {}),
+  };
+}
+
+/**
+ * Reads non-secret Grok Build CLI models from `~/.grok/models_cache.json` and default model from
+ * `~/.grok/config.toml` without ever reading `auth.json` token values.
+ */
+export function readGrokModelsConfig(home = homedir()): {
+  readonly hasAuth: boolean;
+  readonly models: ReadonlyArray<{ readonly value: string; readonly name: string }>;
+  readonly defaultModel?: string;
+} {
+  const grokDir = join(home, '.grok');
+  const configured = readTopLevelTomlModel(join(grokDir, 'config.toml'));
+  const cachePath = join(grokDir, 'models_cache.json');
+  const seen = new Set<string>();
+  const models: Array<{ readonly value: string; readonly name: string }> = [];
+
+  if (existsSync(cachePath)) {
+    try {
+      const parsed = JSON.parse(readFileSync(cachePath, 'utf8')) as {
+        models?: Record<
+          string,
+          {
+            info?: { id?: unknown; model?: unknown; name?: unknown; hidden?: unknown };
+            id?: unknown;
+            model?: unknown;
+            name?: unknown;
+            hidden?: unknown;
+          }
+        >;
+      };
+      const rawModels = parsed.models;
+      if (rawModels && typeof rawModels === 'object' && !Array.isArray(rawModels)) {
+        for (const [key, entry] of Object.entries(rawModels)) {
+          const info = entry?.info && typeof entry.info === 'object' ? entry.info : entry;
+          if (info?.hidden === true) continue;
+          const id =
+            typeof info?.id === 'string' && info.id.trim()
+              ? info.id.trim()
+              : typeof info?.model === 'string' && info.model.trim()
+                ? info.model.trim()
+                : key.trim();
+          if (!id || seen.has(id)) continue;
+          seen.add(id);
+          const name =
+            typeof info?.name === 'string' && info.name.trim() ? info.name.trim() : id;
+          models.push({ value: id, name });
+        }
+      }
+    } catch {
+      // Ignore unreadable models_cache.json.
+    }
+  }
+
+  if (configured && !seen.has(configured)) {
+    seen.add(configured);
+    models.unshift({ value: configured, name: configured });
+  }
+
+  const hasAuth = Boolean(
+    existsSync(join(grokDir, 'auth.json')) ||
+      process.env['XAI_API_KEY']?.trim() ||
+      models.length > 0,
+  );
+  const defaultModel = configured ?? models[0]?.value;
+  return {
+    hasAuth,
+    models,
+    ...(defaultModel ? { defaultModel } : {}),
+  };
+}
+
+/**
+ * Reads non-secret Kilo Code CLI models from `~/.cache/kilo/models.json` and optional default from
+ * `~/.config/kilo/kilo.jsonc` without spawning a slow CLI probe.
+ */
+export function readKiloModelsConfig(home = homedir()): {
+  readonly models: ReadonlyArray<{ readonly value: string; readonly name: string }>;
+  readonly defaultModel?: string;
+} {
+  let configured: string | undefined;
+  const configPath = join(home, '.config', 'kilo', 'kilo.jsonc');
+  if (existsSync(configPath)) {
+    try {
+      const text = readFileSync(configPath, 'utf8');
+      const m = /"model"\s*:\s*"([^"]+)"/.exec(text);
+      if (m?.[1]?.trim()) configured = m[1].trim();
+    } catch {
+      // Ignore unreadable kilo.jsonc.
+    }
+  }
+
+  const cachePath = join(home, '.cache', 'kilo', 'models.json');
+  const seen = new Set<string>();
+  const aliases: Array<{ readonly value: string; readonly name: string }> = [];
+  const fallbacks: Array<{ readonly value: string; readonly name: string }> = [];
+
+  if (existsSync(cachePath)) {
+    try {
+      const parsed = JSON.parse(readFileSync(cachePath, 'utf8')) as {
+        kilo?: { models?: Record<string, { name?: unknown }> };
+      };
+      const rawModels = parsed.kilo?.models;
+      if (rawModels && typeof rawModels === 'object') {
+        for (const [key, entry] of Object.entries(rawModels)) {
+          if (!key || key.endsWith(':tee')) continue;
+          const value = key.startsWith('kilo/') ? key : `kilo/${key}`;
+          if (seen.has(value)) continue;
+          seen.add(value);
+          const name =
+            typeof entry?.name === 'string' && entry.name.trim() ? entry.name.trim() : value;
+          if (key.startsWith('~')) {
+            aliases.push({ value, name });
+          } else if (fallbacks.length < 25) {
+            fallbacks.push({ value, name });
+          }
+        }
+      }
+    } catch {
+      // Ignore unreadable Kilo models.json.
+    }
+  }
+
+  const models = aliases.length >= 5 ? aliases : [...aliases, ...fallbacks];
+  if (configured && !models.some((m) => m.value === configured)) {
+    models.unshift({ value: configured, name: configured });
+  }
+  const defaultModel = configured ?? models[0]?.value;
+  return {
+    models,
+    ...(defaultModel ? { defaultModel } : {}),
   };
 }
 
@@ -1124,19 +1349,33 @@ export async function agentStatus(
           method: 'other',
           plan: qwenAuth.selectedType ?? 'Qwen CLI',
         },
+        ...(qwenAuth.defaultModel ? { defaultModel: qwenAuth.defaultModel } : {}),
       };
     }
     return { signedIn: false, account: null };
   }
   if (id === 'kilo') {
+    const kiloModels = readKiloModelsConfig(home);
+    const modelExtra = {
+      ...(kiloModels.models.length > 0 ? { models: kiloModels.models } : {}),
+      ...(kiloModels.defaultModel ? { defaultModel: kiloModels.defaultModel } : {}),
+    };
     if (readKiloAuthConfig(home).hasAuth) {
-      return { signedIn: true, account: { method: 'other', plan: 'Kilo Gateway' } };
+      return {
+        signedIn: true,
+        account: { method: 'other', plan: 'Kilo Gateway' },
+        ...modelExtra,
+      };
     }
     const how = starting(cliPath, ['auth', 'list']);
     const env = sanitizeChildEnv(id, process.env, how.env);
     const r = await runCommandSafe(how.cmd, how.args, 10_000, { env, options: how.options });
     if (r.ok && /\b[1-9]\d*\s+credentials?\b/i.test(r.out)) {
-      return { signedIn: true, account: { method: 'other', plan: 'Kilo Gateway' } };
+      return {
+        signedIn: true,
+        account: { method: 'other', plan: 'Kilo Gateway' },
+        ...modelExtra,
+      };
     }
     return { signedIn: false, account: null };
   }
@@ -1150,12 +1389,31 @@ export async function agentStatus(
         signedIn: true,
         account: { method: 'other', plan: 'Google Antigravity' },
         models,
+        defaultModel: models[0]!.value,
       };
     }
     return { signedIn: false, account: null };
   }
   if (id === 'grok') {
-    return { signedIn: true, account: { method: 'other', plan: 'xAI CLI' } };
+    const grokCfg = readGrokModelsConfig(home);
+    return {
+      signedIn: grokCfg.hasAuth ? true : null,
+      account: grokCfg.hasAuth ? { method: 'other', plan: 'xAI CLI' } : null,
+      ...(grokCfg.models.length > 0 ? { models: grokCfg.models } : {}),
+      ...(grokCfg.defaultModel ? { defaultModel: grokCfg.defaultModel } : {}),
+    };
+  }
+  if (id === 'codex') {
+    const codexModels = readCodexModelsConfig(home);
+    const how = starting(cliPath, spec.auth ?? ['login', 'status']);
+    const env = sanitizeChildEnv(id, process.env, how.env);
+    const r = await runCommandSafe(how.cmd, how.args, 10_000, { env, options: how.options });
+    const baseStatus = ownSignIn(spec, readAgentStatus(id, r.stdout, r.out));
+    return {
+      ...baseStatus,
+      ...(codexModels.models.length > 0 ? { models: codexModels.models } : {}),
+      ...(codexModels.defaultModel ? { defaultModel: codexModels.defaultModel } : {}),
+    };
   }
   if (!spec.auth) return { signedIn: null, account: null };
   const how = starting(cliPath, spec.auth);
@@ -1173,6 +1431,7 @@ export interface DiscoveredAgent {
   readonly signedIn: boolean | null;
   readonly account: AgentAccount | null;
   readonly models?: ReadonlyArray<{ readonly value: string; readonly name: string }> | undefined;
+  readonly defaultModel?: string | undefined;
   readonly problem?: string | undefined;
   readonly install: string | null;
   readonly adapterAvailable: boolean;
@@ -1237,6 +1496,7 @@ export async function listAgents(
         signedIn: status.signedIn,
         account: status.account,
         ...(status.models && status.models.length > 0 ? { models: status.models } : {}),
+        ...(status.defaultModel ? { defaultModel: status.defaultModel } : {}),
         ...(status.problem ? { problem: status.problem } : {}),
         install: def.install,
         adapterAvailable,

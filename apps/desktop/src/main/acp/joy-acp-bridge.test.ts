@@ -17,7 +17,10 @@ import {
   isProtectedProjectStoragePath,
   keyFileRules,
   parseAgyModelsOutput,
+  readCodexModelsConfig,
+  readGrokModelsConfig,
   readKiloAuthConfig,
+  readKiloModelsConfig,
   readQwenAuthConfig,
 } from './vendor/openfilm/agents.js';
 
@@ -328,6 +331,79 @@ describe('JoyAcpBridge + vendored OpenFilm ACP harness (WP-1.2)', () => {
     expect(parsed).toEqual([
       { value: 'gemini-4-neon-high', name: 'Gemini Neon (High)' },
       { value: 'gemini-4-carbon-medium', name: 'Gemini Carbon (Medium)' },
+    ]);
+  });
+
+  it('discovers cached models and configured defaults for Codex, Grok, and Kilo CLIs', () => {
+    const fakeHome = makeTempDir();
+
+    // Codex cache + config.toml
+    mkdirSync(join(fakeHome, '.codex'), { recursive: true });
+    writeFileSync(join(fakeHome, '.codex', 'config.toml'), 'model = "gpt-6.1-terra"\n');
+    writeFileSync(
+      join(fakeHome, '.codex', 'models_cache.json'),
+      JSON.stringify({
+        models: [
+          { slug: 'gpt-6.3-astra', display_name: 'GPT-6.3-Astra', visibility: 'list' },
+          { slug: 'gpt-reserve', display_name: 'GPT-Reserve', visibility: 'hide' },
+          { slug: 'gpt-6.1-terra', display_name: 'GPT-6.1 Terra', visibility: 'list' },
+        ],
+      }),
+    );
+    expect(readCodexModelsConfig(fakeHome)).toEqual({
+      defaultModel: 'gpt-6.1-terra',
+      models: [
+        { value: 'gpt-6.3-astra', name: 'GPT-6.3-Astra' },
+        { value: 'gpt-6.1-terra', name: 'GPT-6.1 Terra' },
+      ],
+    });
+
+    // Grok cache + config.toml
+    mkdirSync(join(fakeHome, '.grok'), { recursive: true });
+    writeFileSync(
+      join(fakeHome, '.grok', 'models_cache.json'),
+      JSON.stringify({
+        models: {
+          'grok-4.7': { info: { id: 'grok-4.7', name: 'Grok 4.7', hidden: false } },
+          'grok-secret': { info: { id: 'grok-secret', name: 'Hidden', hidden: true } },
+          'grok-4.6': { info: { id: 'grok-4.6', name: 'Grok 4.6', hidden: false } },
+        },
+      }),
+    );
+    expect(readGrokModelsConfig(fakeHome)).toEqual({
+      hasAuth: true,
+      defaultModel: 'grok-4.7',
+      models: [
+        { value: 'grok-4.7', name: 'Grok 4.7' },
+        { value: 'grok-4.6', name: 'Grok 4.6' },
+      ],
+    });
+
+    // Kilo local cache prioritizing ~ aliases and excluding :tee duplicates
+    mkdirSync(join(fakeHome, '.cache', 'kilo'), { recursive: true });
+    writeFileSync(
+      join(fakeHome, '.cache', 'kilo', 'models.json'),
+      JSON.stringify({
+        kilo: {
+          models: {
+            '~x-ai/grok-latest': { name: 'xAI: Grok Latest' },
+            '~deepseek/deepseek-flash-latest:tee': { name: 'DeepSeek TEE' },
+            '~openai/gpt-astra-latest': { name: 'OpenAI: GPT Astra Latest' },
+            '~anthropic/claude-sonnet-latest': { name: 'Anthropic: Claude Sonnet Latest' },
+            '~google/gemini-neon-latest': { name: 'Google: Gemini Neon Latest' },
+            '~moonshotai/kimi-latest': { name: 'Moonshot: Kimi Latest' },
+          },
+        },
+      }),
+    );
+    const kiloModels = readKiloModelsConfig(fakeHome);
+    expect(kiloModels.defaultModel).toBe('kilo/~x-ai/grok-latest');
+    expect(kiloModels.models.map((m) => m.value)).toEqual([
+      'kilo/~x-ai/grok-latest',
+      'kilo/~openai/gpt-astra-latest',
+      'kilo/~anthropic/claude-sonnet-latest',
+      'kilo/~google/gemini-neon-latest',
+      'kilo/~moonshotai/kimi-latest',
     ]);
   });
 

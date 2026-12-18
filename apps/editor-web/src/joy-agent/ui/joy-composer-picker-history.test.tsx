@@ -187,13 +187,17 @@ describe('Candidate 113: 6C-02 draft/IME/bidi, 6C-03 monochrome logos & quick pi
       );
     });
 
-    // Formatted brand PNG logos for Claude + monochrome currentColor SVGs for DeepSeek & JOY custom.
+    // Formatted brand logos for Claude & DeepSeek + monochrome currentColor SVG for JOY custom.
     const logos = [...container.querySelectorAll('[data-provider-logo]')];
     expect(logos.length).toBeGreaterThanOrEqual(4);
     const claudeImg = container.querySelector<HTMLImageElement>('img[data-provider-logo="claude"]');
     expect(claudeImg?.getAttribute('src')).toBe('/assets/ai-icons/claude.png');
+    const deepseekImg = container.querySelector<HTMLImageElement>(
+      'img[data-provider-logo="deepseek"]',
+    );
+    expect(deepseekImg?.getAttribute('src')).toBe('/assets/ai-icons/deepseek.svg');
     const svgs = [...container.querySelectorAll('svg')];
-    expect(svgs.length).toBeGreaterThanOrEqual(3);
+    expect(svgs.length).toBeGreaterThanOrEqual(2);
     for (const svg of svgs) {
       expect(svg.outerHTML).not.toMatch(/#[0-9a-f]{3,6}/i);
     }

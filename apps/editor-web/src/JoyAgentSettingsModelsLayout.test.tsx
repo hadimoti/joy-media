@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_AGENT_POLICY } from './agent-policy-settings.js';
 import { JoyAgentSettingsDialog } from './JoyAgentSettingsDialog.js';
+import { acpSelectionStore } from './joy-agent/acp-selection-store.js';
 import type { JoyAgentEngineClient } from './joy-agent/engine-client.js';
 import {
   SETTINGS_AGENT_SLOTS,
@@ -86,6 +87,7 @@ describe('the AI models page layout', () => {
   });
 
   afterEach(async () => {
+    acpSelectionStore.select(null);
     await act(async () => root?.unmount());
     container?.remove();
     root = undefined;
@@ -237,5 +239,30 @@ describe('the AI models page layout', () => {
         removeProfileLabel(row.querySelector('strong')?.textContent ?? ''),
       );
     }
+  });
+
+  it('shows active ACP harness in the top banner instead of stale BYOK/OAuth status and disconnects cleanly', async () => {
+    acpSelectionStore.select({
+      agentId: 'qwen',
+      agentName: 'Qwen Code',
+      modelOptionId: 'qwen4-max',
+      modelName: 'Qwen4-Max',
+      writeApprovalPolicy: 'staged-proposal',
+    });
+
+    const rendered = await render();
+    const banner = rendered.querySelector('.joy-settings-active-banner');
+    expect(banner?.textContent).toContain('Qwen Code · Qwen4-Max');
+    expect(banner?.textContent).toContain('Local coding harness (ACP) active');
+    expect(banner?.querySelector('img[data-provider-logo="qwen"]')?.getAttribute('src')).toBe(
+      '/assets/ai-icons/qwen.svg',
+    );
+
+    const disconnectBtn = banner?.querySelector<HTMLButtonElement>('button');
+    expect(disconnectBtn?.textContent).toBe(SETTINGS_MODELS.disconnect);
+    await act(async () => {
+      disconnectBtn?.click();
+    });
+    expect(acpSelectionStore.getSnapshot()).toBeNull();
   });
 });

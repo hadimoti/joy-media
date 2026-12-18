@@ -6,6 +6,7 @@ import { sessionProviderFor } from './joy-agent/provider-call.js';
 import { PROVIDER_REGISTRY, type RegistryProviderId } from '@joy-media/provider-sdk';
 import { BoltIcon, CloseIcon, PlusIcon, CheckIcon, SearchIcon } from './icons.js';
 import { ProviderLogo } from './joy-agent/ui/ProviderLogo.js';
+import { acpSelectionStore, useAcpSelection } from './joy-agent/acp-selection-store.js';
 import {
   isDesktopHost,
   saveDesktopProviderProfile,
@@ -96,6 +97,7 @@ export function ModelDrawer({
   onStatusChange,
   onNotice,
 }: ModelDrawerProps) {
+  const activeAcpSelection = useAcpSelection();
   const [profiles, setProfiles] = useState<readonly DesktopProviderProfileState[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
   const [isAddingNew, setIsAddingNew] = useState(false);
@@ -272,6 +274,7 @@ export function ModelDrawer({
           profileId: saved.id,
         });
         configurationFailed = false;
+        acpSelectionStore.select(null);
         onStatusChange?.(nextStatus);
       }
 
@@ -338,6 +341,7 @@ export function ModelDrawer({
           profileId: profile.id,
         });
         configurationFailed = false;
+        acpSelectionStore.select(null);
         onStatusChange?.(nextStatus);
       }
 
@@ -706,6 +710,7 @@ export function ModelDrawer({
               const disabledLegacy = isDisabledLegacyProfile(profile);
               const unsupported = !isSupportedProviderProfile(profile);
               const isActiveProvider =
+                activeAcpSelection === null &&
                 matchesActiveProvider(status, profile) &&
                 (status?.modelId === profile.modelId ||
                   (profile.cachedModels ?? []).includes(status?.modelId ?? ''));
@@ -802,7 +807,9 @@ export function ModelDrawer({
                   <div className="model-drawer-models-list">
                     {filteredModels.map((m) => {
                       const isThisActive =
-                        matchesActiveProvider(status, profile) && status?.modelId === m;
+                        activeAcpSelection === null &&
+                        matchesActiveProvider(status, profile) &&
+                        status?.modelId === m;
                       return (
                         <div
                           key={m}

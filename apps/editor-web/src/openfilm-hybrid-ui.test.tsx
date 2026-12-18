@@ -45,6 +45,15 @@ describe('Post-v1.1.6 OpenFilm hybrid UI surfaces', () => {
     expect(markup).toContain('aria-expanded="false"');
     expect(resolveProviderLogoKind('codex')).toBe('openai');
     expect(resolveProviderLogoKind('acp-harness', 'claude-code')).toBe('claude');
+    expect(resolveProviderLogoKind('qwen')).toBe('qwen');
+    expect(resolveProviderLogoKind('kilo')).toBe('kilo');
+    expect(resolveProviderLogoKind('cursor')).toBe('cursor');
+    expect(resolveProviderLogoKind('hermes')).toBe('hermes');
+    expect(resolveProviderLogoKind('mistral-vibe')).toBe('mistral-vibe');
+    expect(resolveProviderLogoKind('zcode')).toBe('zcode');
+    expect(resolveProviderLogoKind('opencode')).toBe('opencode');
+    expect(resolveProviderLogoKind('autodev')).toBe('autodev');
+    expect(resolveProviderLogoKind('crush')).toBe('crush');
   });
 
   it('renders SceneOverridesSection closed by default with override count', () => {

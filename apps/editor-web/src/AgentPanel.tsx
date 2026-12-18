@@ -1322,6 +1322,7 @@ export function AgentPanel({
     }
   }, []);
   const [thinkingThreadId, setThinkingThreadId] = useState<string | undefined>(undefined);
+  const [activeAcpThreadId, setActiveAcpThreadId] = useState<string | undefined>(undefined);
   const [replyPreview, setReplyPreview] = useState<
     | {
         readonly runId: string;
@@ -4917,6 +4918,7 @@ export function AgentPanel({
       }
       const reqId = `acp-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
       setThinkingThreadId(threadId);
+      setActiveAcpThreadId(threadId);
       let collected = '';
       const unsub =
         typeof acpDesktop.onAgentStreamV1 === 'function'
@@ -4961,7 +4963,8 @@ export function AgentPanel({
         })
         .finally(() => {
           unsub?.();
-          setThinkingThreadId(undefined);
+          setThinkingThreadId((current) => (current === threadId ? undefined : current));
+          setActiveAcpThreadId((current) => (current === threadId ? undefined : current));
         });
       return;
     }
@@ -10111,12 +10114,16 @@ export function AgentPanel({
                   const attachLabel = desktopAttachmentIntakeAvailable()
                     ? 'Attach media or Markdown'
                     : 'Attach image or Markdown';
-                  const stopActionActive = liveAgentBusy && activeRunId !== undefined;
+                  const acpBusyOnThread =
+                    activeAcpThreadId !== undefined && activeAcpThreadId === activeThread?.id;
+                  const composerRunning = liveAgentBusy || acpBusyOnThread;
+                  const stopActionActive =
+                    (liveAgentBusy && activeRunId !== undefined) || acpBusyOnThread;
                   const sendActionDisabled =
                     sessionTransition ||
                     (isThinking && !stopActionActive) ||
                     (!isThinking && liveAgentBusy && activeRunId === undefined) ||
-                    (pending === undefined && !liveAgentBusy && draft.trim().length === 0);
+                    (pending === undefined && !composerRunning && draft.trim().length === 0);
                   const activeProviderId =
                     activeAcpSelection?.agentId ??
                     activeStatus?.providerId ??
@@ -10124,16 +10131,23 @@ export function AgentPanel({
                     null;
                   const activeModelId =
                     activeAcpSelection !== null
-                      ? (activeAcpSelection.modelOptionId ?? `${activeAcpSelection.agentId} (ACP)`)
+                      ? (activeAcpSelection.modelName ??
+                        activeAcpSelection.modelOptionId ??
+                        `${activeAcpSelection.agentName ?? activeAcpSelection.agentId} (ACP)`)
                       : (activeStatus?.modelId ?? null);
                   const activeProfileId =
-                    activeConnectionRoute?.connectionId ?? activeProviderId ?? 'active';
+                    activeAcpSelection !== null
+                      ? `acp:${activeAcpSelection.agentId}`
+                      : (activeConnectionRoute?.connectionId ?? activeProviderId ?? 'active');
                   const quickPickerOptions: QuickPickerModelOption[] =
                     activeModelId !== null && activeProviderId !== null
                       ? [
                           {
                             profileId: activeProfileId,
-                            profileName: activeConnectionRoute?.connectionId ?? 'Connected',
+                            profileName:
+                              activeAcpSelection !== null
+                                ? `${activeAcpSelection.agentName ?? activeAcpSelection.agentId} (ACP)`
+                                : (activeConnectionRoute?.connectionId ?? 'Connected'),
                             providerId: activeProviderId,
                             modelId: activeModelId,
                             supportedEfforts: ['off', 'low', 'medium', 'high'],
@@ -10146,14 +10160,24 @@ export function AgentPanel({
                       onChange={setDraft}
                       onSubmit={() => submitPrompt(draft)}
                       onStop={() => {
+                        if (acpBusyOnThread && activeAcpThreadId !== undefined) {
+                          const targetConv = activeAcpThreadId;
+                          setActiveAcpThreadId(undefined);
+                          setThinkingThreadId((current) =>
+                            current === targetConv ? undefined : current,
+                          );
+                          void window.joyDesktop?.invoke?.('desktop.acp.cancel', {
+                            conversationId: targetConv,
+                            forceStop: true,
+                          });
+                          return;
+                        }
                         livePauseBridge.terminateRun('cancelled');
                         if (activeRunId !== undefined) stopActiveRun(activeRunId);
                       }}
                       onSecondaryAction={pending !== undefined ? reject : undefined}
-                      isRunning={liveAgentBusy}
-                      data-agent-action={
-                        liveAgentBusy && activeRunId !== undefined ? 'stop' : 'submit'
-                      }
+                      isRunning={composerRunning}
+                      data-agent-action={stopActionActive ? 'stop' : 'submit'}
                       showSecondaryStopIcon={pending !== undefined}
                       readOnly={sessionTransition}
                       sendDisabled={sendActionDisabled}

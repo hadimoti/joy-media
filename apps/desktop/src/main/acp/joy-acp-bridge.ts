@@ -608,24 +608,48 @@ export function createJoyAcpBridge(options: JoyAcpBridgeOptions): JoyAcpBridge {
             currentValue: claudeProxy.model ?? claudeProxy.models[0]!.value,
             options: claudeProxy.models.map((m) => ({ value: m.value, name: m.name })),
           });
-        } else if (agent.id === 'qwen' && agent.cli !== null) {
+        } else if (agent.id === 'claude' && agent.cli !== null && agent.signedIn === true) {
           extraConfigOptions.push({
             id: 'model',
             name: 'Model',
             category: 'model',
-            currentValue: 'qwen4-max',
+            currentValue: 'sonnet',
             options: [
-              { value: 'qwen4-max', name: 'Qwen4-Max' },
-              { value: 'qwen3.8-max', name: 'Qwen3.8-Max' },
-              { value: 'qwen3.8-flash', name: 'Qwen3.8-Flash' },
+              { value: 'sonnet', name: 'Claude Sonnet' },
+              { value: 'opus', name: 'Claude Opus' },
+              { value: 'haiku', name: 'Claude Haiku' },
             ],
           });
-        } else if (agent.models && agent.models.length > 0) {
+        } else if (agent.id === 'qwen' && agent.cli !== null) {
+          const qwenModels: Array<{ readonly value: string; readonly name: string }> = [
+            { value: 'qwen4-max', name: 'Qwen4-Max' },
+            { value: 'qwen3.8-max', name: 'Qwen3.8-Max' },
+            { value: 'qwen3.8-flash', name: 'Qwen3.8-Flash' },
+          ];
+          const configuredShort = agent.defaultModel?.replace(/^qwen-subscription\//i, '').trim();
+          const matchedDefault = qwenModels.find(
+            (m) => m.value.toLowerCase() === (configuredShort ?? '').toLowerCase(),
+          );
+          if (configuredShort && !matchedDefault) {
+            qwenModels.unshift({ value: configuredShort, name: configuredShort });
+          }
           extraConfigOptions.push({
             id: 'model',
             name: 'Model',
             category: 'model',
-            currentValue: agent.models[0]!.value,
+            currentValue: matchedDefault?.value ?? 'qwen4-max',
+            options: qwenModels,
+          });
+        } else if (agent.models && agent.models.length > 0) {
+          const currentValue =
+            agent.defaultModel && agent.models.some((m) => m.value === agent.defaultModel)
+              ? agent.defaultModel
+              : agent.models[0]!.value;
+          extraConfigOptions.push({
+            id: 'model',
+            name: 'Model',
+            category: 'model',
+            currentValue,
             options: agent.models.map((m) => ({ value: m.value, name: m.name })),
           });
         }

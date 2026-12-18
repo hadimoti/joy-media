@@ -336,6 +336,7 @@ export function JoyAgentSettingsDialog({
         slot: slot.id,
       });
       const next = await engineClient.testConnection();
+      acpSelectionStore.select(null);
       setConnectionStatus(next);
       onStatusChange?.(next);
     } finally {
@@ -741,6 +742,7 @@ export function JoyAgentSettingsDialog({
         profileId: profile.id,
       });
       const next = await engineClient.testConnection();
+      acpSelectionStore.select(null);
       setConnectionStatus(next);
       onStatusChange?.(next);
     } catch (err) {
@@ -939,6 +941,9 @@ export function JoyAgentSettingsDialog({
               ),
             }
           : next;
+      if (next.capability !== 'incompatible') {
+        acpSelectionStore.select(null);
+      }
       setConnectionStatus(safeStatus);
       onStatusChange?.(safeStatus);
 
@@ -1172,6 +1177,46 @@ export function JoyAgentSettingsDialog({
 
   const activeTabMeta = TAB_CONFIG.find((t) => t.id === activeTab) ?? TAB_CONFIG[0];
 
+  const activeAcpDisplayName = (() => {
+    if (!activeAcpSelection) return undefined;
+    if (activeAcpSelection.agentName?.trim()) return activeAcpSelection.agentName.trim();
+    const fallbackNames: Partial<Record<string, string>> = {
+      qwen: 'Qwen Code',
+      grok: 'Grok Build',
+      claude: 'Claude Code',
+      codex: 'Codex',
+      antigravity: 'Google Antigravity',
+      kilo: 'Kilo Code',
+      cursor: 'Cursor',
+      minimax: 'MiniMax Code',
+      kimi: 'Kimi Code',
+      opencode: 'OpenCode',
+      zcode: 'ZCode',
+      deepseek: 'DeepSeek Harness',
+      gemini: 'Gemini CLI',
+      hermes: 'Hermes Agent',
+      'mistral-vibe': 'Mistral Vibe',
+    };
+    return fallbackNames[activeAcpSelection.agentId] ?? activeAcpSelection.agentId;
+  })();
+
+  const activeAcpBannerModel = activeAcpSelection
+    ? activeAcpSelection.modelName || activeAcpSelection.modelOptionId
+      ? `${activeAcpDisplayName} · ${activeAcpSelection.modelName ?? activeAcpSelection.modelOptionId}`
+      : activeAcpDisplayName
+    : undefined;
+
+  const disconnectActive = () => {
+    if (activeAcpSelection !== null) {
+      acpSelectionStore.select(null);
+      const message = `Disconnected ${activeAcpDisplayName ?? activeAcpSelection.agentId} (ACP).`;
+      setConnectionNotice({ kind: 'info', message });
+      onNotice?.(message, 'info');
+      return;
+    }
+    clear();
+  };
+
   return (
     <div className="agent-settings-backdrop" role="presentation" onMouseDown={close}>
       <section
@@ -1247,29 +1292,41 @@ export function JoyAgentSettingsDialog({
                 {/* (a) The connection status, on one line. */}
                 <div className="joy-settings-active-banner">
                   <span className="joy-settings-active-icon">
-                    <BoltIcon />
+                    {activeAcpSelection !== null ? (
+                      <ProviderLogo providerId={activeAcpSelection.agentId} size={18} />
+                    ) : (
+                      <BoltIcon />
+                    )}
                   </span>
                   <strong className="joy-settings-active-name">
-                    {connectionStatus?.modelId
-                      ? SETTINGS_MODELS.activeModel.replace(
-                          '{model}',
-                          () => connectionStatus.modelId,
-                        )
-                      : SETTINGS_MODELS.noModel}
+                    {activeAcpBannerModel !== undefined
+                      ? SETTINGS_MODELS.activeModel.replace('{model}', () => activeAcpBannerModel)
+                      : connectionStatus?.modelId
+                        ? SETTINGS_MODELS.activeModel.replace(
+                            '{model}',
+                            () => connectionStatus.modelId,
+                          )
+                        : SETTINGS_MODELS.noModel}
                   </strong>
                   <span role="status" className="joy-settings-active-state">
-                    {connectionStatus?.capability === 'tool-loop'
-                      ? SETTINGS_MODELS.readyToEdit
-                      : connectionStatus?.capability === 'plan-only'
-                        ? SETTINGS_MODELS.briefOnly
-                        : connectionStatus?.capability === 'incompatible'
-                          ? connectionStatus.reason === 'rate-limited'
-                            ? SETTINGS_MODELS.usageLimitReached
-                            : SETTINGS_MODELS.connectionFailed
-                          : SETTINGS_MODELS.connectBelow}
+                    {activeAcpSelection !== null
+                      ? 'Local coding harness (ACP) active'
+                      : connectionStatus?.capability === 'tool-loop'
+                        ? SETTINGS_MODELS.readyToEdit
+                        : connectionStatus?.capability === 'plan-only'
+                          ? SETTINGS_MODELS.briefOnly
+                          : connectionStatus?.capability === 'incompatible'
+                            ? connectionStatus.reason === 'rate-limited'
+                              ? SETTINGS_MODELS.usageLimitReached
+                              : SETTINGS_MODELS.connectionFailed
+                            : SETTINGS_MODELS.connectBelow}
                   </span>
-                  {connectionStatus?.modelId && (
-                    <button type="button" className="button-secondary button-sm" onClick={clear}>
+                  {(activeAcpSelection !== null || connectionStatus?.modelId) && (
+                    <button
+                      type="button"
+                      className="button-secondary button-sm"
+                      onClick={disconnectActive}
+                    >
                       {SETTINGS_MODELS.disconnect}
                     </button>
                   )}
@@ -1281,6 +1338,8 @@ export function JoyAgentSettingsDialog({
                   onUseSlot={useAgentSlot}
                   onProfilesChanged={() => loadProfiles()}
                   connectionsTitle={SETTINGS_MODELS.connectionsTitle}
+                  acpOverrideActive={activeAcpSelection !== null}
+                  acpOverrideLabel={activeAcpDisplayName}
                   connectionsAction={
                     onOpenModelDrawer ? (
                       <button
@@ -1914,11 +1973,13 @@ export function JoyAgentSettingsDialog({
                   {/* Local Coding Harnesses (ACP): closed-by-default obsidian accordion */}
                   <AcpHarnessesAccordion
                     activeAcpAgentId={activeAcpSelection?.agentId}
+                    activeAcpSelection={activeAcpSelection}
                     onSelectAcpAgent={(sel) =>
                       acpSelectionStore.select(
                         activeAcpSelection?.agentId === sel.agentId ? null : sel,
                       )
                     }
+                    onUpdateAcpSelection={(sel) => acpSelectionStore.select(sel)}
                   />
                 </AgentSlotsSection>
 
