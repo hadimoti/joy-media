@@ -49,9 +49,27 @@ function isProcessAlive(pid: number): boolean {
 async function delayMs(ms: number): Promise<void> {
   if (ms <= 0) return;
   await new Promise<void>((resolve) => {
-    const timer = setTimeout(resolve, ms);
-    timer.unref?.();
+    setTimeout(resolve, ms);
   });
+}
+
+async function raceWithTimeout<T, U>(
+  promise: Promise<T>,
+  ms: number,
+  onTimeout: () => U,
+): Promise<T | U> {
+  if (ms <= 0) return onTimeout();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<U>((resolve) => {
+        timer = setTimeout(() => resolve(onTimeout()), ms);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
 }
 
 async function readWindowsPidStartTimeMs(pid: number): Promise<number | 'not-found' | 'unknown'> {
@@ -137,10 +155,11 @@ export async function terminateProcessTree(options: {
   }
 
   if (trackedExit !== undefined && graceMs > 0) {
-    const winner = await Promise.race([
+    const winner = await raceWithTimeout(
       trackedExit.then((outcome) => ({ kind: 'exited' as const, outcome })),
-      delayMs(graceMs).then(() => ({ kind: 'timeout' as const })),
-    ]);
+      graceMs,
+      () => ({ kind: 'timeout' as const }),
+    );
     if (winner.kind === 'exited') {
       exitedCleanly = true;
       if (
@@ -261,10 +280,11 @@ export async function terminateProcessTree(options: {
   let signal: NodeJS.Signals | null = options.child?.signalCode ?? null;
   let reaped = false;
   if (trackedExit !== undefined) {
-    const outcome = await Promise.race([
+    const outcome = await raceWithTimeout(
       trackedExit.then((res) => ({ kind: 'reaped' as const, res })),
-      delayMs(treeKillTimeoutMs).then(() => ({ kind: 'timeout' as const })),
-    ]);
+      treeKillTimeoutMs,
+      () => ({ kind: 'timeout' as const }),
+    );
     if (outcome.kind === 'reaped') {
       reaped = true;
       exitCode = outcome.res.code;
@@ -354,13 +374,14 @@ export async function terminateWorkerWithGrace(options: {
   );
   options.abortController?.abort();
   if (options.settlePromise !== undefined && graceMs > 0) {
-    const settled = await Promise.race([
+    const settled = await raceWithTimeout(
       options.settlePromise.then(
         () => true,
         () => true,
       ),
-      delayMs(graceMs).then(() => false),
-    ]);
+      graceMs,
+      () => false,
+    );
     if (settled) {
       return { terminatedHard: false };
     }

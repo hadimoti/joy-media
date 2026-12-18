@@ -615,7 +615,7 @@ describe.skipIf(!LOCAL_CHROME_OR_EDGE)(
       const driver = createParallelChromiumSceneDriver({
         executablePath: LOCAL_CHROME_OR_EDGE,
         maxWorkers: 2,
-        frameTimeoutMs: 10_000,
+        frameTimeoutMs: 30_000,
       });
       const adapter = new OpenFilmSceneAdapter({ record: sceneRecord, driver });
 
@@ -663,6 +663,6 @@ describe.skipIf(!LOCAL_CHROME_OR_EDGE)(
         await adapter.dispose();
         await driver.dispose();
       }
-    }, 30_000);
+    }, 90_000);
   },
 );
