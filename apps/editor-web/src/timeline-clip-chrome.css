@@ -1,8 +1,17 @@
 /* Per-kind clip heights, headers, and sticky visible names (5B-07). Scoped outside app.css. */
 
 .timeline-clip[data-clip-chrome-v116='true'] {
-  min-height: var(--joy-clip-height, 36px);
+  top: 4px;
+  bottom: 4px;
+  min-height: 54px;
   overflow: clip;
+}
+
+.timeline-clip[data-clip-chrome-v116='true'] .timeline-clip-filmstrip {
+  top: calc(var(--joy-clip-header-height, 18px) + 2px);
+  right: 4px;
+  bottom: 3px;
+  left: 4px;
 }
 
 .timeline-clip[data-clip-chrome-v116='true'] .timeline-clip-chrome {

@@ -4948,19 +4948,15 @@ label {
 .timeline-lane {
   position: relative;
   flex: 1;
-  min-height: 2.35rem;
+  min-height: 62px;
   background: transparent;
   border-radius: var(--radius-sm);
   cursor: crosshair;
   user-select: none;
   -webkit-user-select: none;
 }
-.timeline-track:has(.timeline-clip[data-clip-chrome-v116='true']) .timeline-lane {
-  min-height: 44px;
-}
-.timeline-track:has(.timeline-clip[data-clip-height-px='48']) .timeline-lane {
-  min-height: 56px;
-}
+.timeline-track:has(.timeline-clip[data-clip-chrome-v116='true']) .timeline-lane,
+.timeline-track:has(.timeline-clip[data-clip-height-px='48']) .timeline-lane,
 .timeline-track:has(.timeline-clip[data-clip-height-px='54']) .timeline-lane {
   min-height: 62px;
 }
