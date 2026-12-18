@@ -2040,6 +2040,18 @@ export function TimelinePanel({
     composition,
     markers.map((marker) => marker.timeUs),
   );
+  const fitContentDurationUs = useMemo(() => {
+    let maxClipEndUs = 0;
+    for (const track of composition.tracks) {
+      for (const clip of track.clips) {
+        const endUs = clip.startUs + clip.durationUs;
+        if (endUs > maxClipEndUs) maxClipEndUs = endUs;
+      }
+    }
+    return maxClipEndUs > 0
+      ? Math.min(timelineDurationUs, Math.max(1_000_000, Math.round(maxClipEndUs * 1.04)))
+      : timelineDurationUs;
+  }, [composition.tracks, timelineDurationUs]);
 
   const linkedAudioInputs = useMemo(
     () => collectLinkedAudioInputs(composition.tracks, elementKinds),
@@ -2246,10 +2258,10 @@ export function TimelinePanel({
     if (width <= 0) return;
     onViewportChange({
       ...viewport,
-      pixelsPerSecond: fitPixelsPerSecond(timelineDurationUs, width),
+      pixelsPerSecond: fitPixelsPerSecond(fitContentDurationUs, width),
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps -- fit writer
-  }, [autoFit, timelineDurationUs, onViewportChange, tracksViewportWidthPx, trackGutterWidthPx]);
+  }, [autoFit, fitContentDurationUs, onViewportChange, tracksViewportWidthPx, trackGutterWidthPx]);
 
   // The 40 % ceiling of the track titles follows the panel width.
   useEffect(() => {
@@ -4038,7 +4050,7 @@ export function TimelinePanel({
     if (width > 0) {
       onViewportChange({
         ...viewport,
-        pixelsPerSecond: fitPixelsPerSecond(timelineDurationUs, width),
+        pixelsPerSecond: fitPixelsPerSecond(fitContentDurationUs, width),
       });
     }
     if (scrollRef.current !== null) scrollRef.current.scrollLeft = 0;

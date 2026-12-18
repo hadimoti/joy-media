@@ -23,7 +23,7 @@ import {
   shell,
 } from 'electron';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import path, { dirname, join } from 'node:path';
+import path, { dirname, extname, join } from 'node:path';
 import {
   createReadStream,
   existsSync,
@@ -1433,22 +1433,42 @@ if (invalidManagedProfile) {
             headers: { 'Access-Control-Allow-Origin': '*' },
           });
         }
-        const response = await net.fetch(pathToFileURL(resolvedPath).toString(), {
-          headers: request.headers,
-        });
+        const sniffedType = sniffMediaMime(readFileHead(resolvedPath, 32));
+        const ext = extname(resolvedPath).toLowerCase();
+        const extMime: Record<string, string> = {
+          '.mp4': 'video/mp4',
+          '.m4v': 'video/mp4',
+          '.mov': 'video/quicktime',
+          '.webm': 'video/webm',
+          '.mkv': 'video/x-matroska',
+          '.avi': 'video/x-msvideo',
+          '.ogv': 'video/ogg',
+          '.wav': 'audio/wav',
+          '.mp3': 'audio/mpeg',
+          '.m4a': 'audio/mp4',
+          '.aac': 'audio/aac',
+          '.flac': 'audio/flac',
+          '.ogg': 'audio/ogg',
+          '.opus': 'audio/opus',
+          '.png': 'image/png',
+          '.jpg': 'image/jpeg',
+          '.jpeg': 'image/jpeg',
+          '.webp': 'image/webp',
+          '.gif': 'image/gif',
+          '.svg': 'image/svg+xml',
+          '.avif': 'image/avif',
+        };
+        const mimeType = sniffedType ?? extMime[ext] ?? 'application/octet-stream';
+        const response = localMediaResponse(
+          resolvedPath,
+          mimeType,
+          request.method,
+          request.headers.get('range'),
+        );
         const headers = new Headers(response.headers);
         headers.set('Access-Control-Allow-Origin', '*');
         headers.set('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
-        // Library files have no extension, so the response can lack a media type. A video element may refuse
-        // to play without one, so the type is guessed from the first bytes of the file when it is missing or generic.
-        const declaredType = (headers.get('Content-Type') ?? '')
-          .split(';')[0]
-          ?.trim()
-          .toLowerCase();
-        if (declaredType === '' || declaredType === 'application/octet-stream') {
-          const sniffedType = sniffMediaMime(readFileHead(resolvedPath, 32));
-          if (sniffedType !== undefined) headers.set('Content-Type', sniffedType);
-        }
+        headers.set('Access-Control-Expose-Headers', 'Content-Range, Accept-Ranges, Content-Length');
         return new Response(response.body, {
           status: response.status,
           statusText: response.statusText,

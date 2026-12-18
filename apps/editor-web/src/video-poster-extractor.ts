@@ -364,7 +364,12 @@ async function defaultDecodeVideoPoster(
   const video = document.createElement('video');
   video.muted = true;
   video.playsInline = true;
-  video.preload = 'metadata';
+  video.preload = 'auto';
+  // Required for cross-scheme/custom-protocol URLs (e.g. joy-asset://) so drawing
+  // a decoded frame to canvas does not taint the canvas and reject toBlob/toDataURL.
+  if (!/^(?:blob|data):/i.test(url)) {
+    video.crossOrigin = 'anonymous';
+  }
 
   try {
     const metadataPromise = waitForVideoEvent(video, 'loadedmetadata', signal, limits.timeoutMs);
@@ -395,6 +400,16 @@ async function defaultDecodeVideoPoster(
       const seekOutcome = await seekPromise;
       if (seekOutcome === 'aborted' || signal.aborted) return { status: 'aborted' };
       if (seekOutcome === 'error') return { status: 'error', reason: 'Video seek failed' };
+      if (seekOutcome === 'timeout' && video.readyState < 2) {
+        const dataOutcome = await waitForVideoEvent(video, 'loadeddata', signal, Math.min(2000, limits.timeoutMs));
+        if (dataOutcome === 'aborted' || signal.aborted) return { status: 'aborted' };
+        if (dataOutcome !== 'ok' && video.readyState < 2) {
+          return {
+            status: 'error',
+            reason: dataOutcome === 'timeout' ? 'Poster frame timed out' : 'Video frame load failed',
+          };
+        }
+      }
     } else if (video.readyState < 2) {
       const dataOutcome = await waitForVideoEvent(video, 'loadeddata', signal, Math.min(2500, limits.timeoutMs));
       if (dataOutcome === 'aborted' || signal.aborted) return { status: 'aborted' };

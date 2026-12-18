@@ -375,6 +375,11 @@ function Waveform({
         readonly bucketUs: number;
       }
   >();
+  // When a clip moves across tracks (unmount/remount) while autosave advances the
+  // project head revision, retry as soon as `revision` updates if peaks have not
+  // loaded yet — without re-fetching once `projectSource` already matches `sourceKey`.
+  const retryRevision =
+    sourceKey !== undefined && projectSource?.sourceKey !== sourceKey ? revision : undefined;
   useEffect(() => {
     if (
       !sourceKey ||
@@ -386,7 +391,7 @@ function Waveform({
       frozen
     )
       return;
-    const currentRevision = revisionRef.current;
+    const currentRevision = retryRevision ?? revisionRef.current;
     if (!currentRevision) return;
     const controller = new AbortController();
     const lifetime = cacheScope.assetSignal(assetId);
@@ -424,7 +429,7 @@ function Waveform({
         });
         return;
       }
-      if (result.kind !== 'unsupported' || !loadAssetBlob) return;
+      if (result.kind === 'cancelled' || !loadAssetBlob) return;
       const decoded = await getCachedWaveformPeaks(
         cacheScope,
         assetId,
@@ -454,7 +459,19 @@ function Waveform({
         });
     })().catch(() => undefined);
     return () => controller.abort();
-  }, [sourceKey, assetId, projectId, hash, bytes, assetKey, isInView, frozen, cacheScope, loadAssetBlob]);
+  }, [
+    sourceKey,
+    retryRevision,
+    assetId,
+    projectId,
+    hash,
+    bytes,
+    assetKey,
+    isInView,
+    frozen,
+    cacheScope,
+    loadAssetBlob,
+  ]);
 
   const projected = useMemo(() => {
     if (!media || !interval || !sourceKey || projectSource?.sourceKey !== sourceKey) return undefined;

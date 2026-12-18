@@ -66,7 +66,12 @@ export function paintContinuousWaveformCanvas(
   cssWidthPx: number,
   cssHeightPx: number,
   dpr: number,
-  options: { readonly muted?: boolean; readonly crestThreshold?: number } = {},
+  options: {
+    readonly muted?: boolean;
+    readonly crestThreshold?: number;
+    readonly fillColor?: string;
+    readonly contourColor?: string;
+  } = {},
 ): { readonly nonSilentColumns: number; readonly crestColumns: number } {
   const safeDpr = Number.isFinite(dpr) && dpr > 0 ? Math.min(4, dpr) : 1;
   const crestThreshold = options.crestThreshold ?? 0.85;
@@ -112,7 +117,7 @@ export function paintContinuousWaveformCanvas(
   ctx.closePath();
   ctx.fillStyle = options.muted
     ? WAVEFORM_CANVAS_PALETTE.mutedFill
-    : WAVEFORM_CANVAS_PALETTE.fill;
+    : (options.fillColor ?? WAVEFORM_CANVAS_PALETTE.fill);
   ctx.fill();
 
   // Draw crisp continuous contour
@@ -124,7 +129,7 @@ export function paintContinuousWaveformCanvas(
   }
   ctx.strokeStyle = options.muted
     ? WAVEFORM_CANVAS_PALETTE.mutedContour
-    : WAVEFORM_CANVAS_PALETTE.contour;
+    : (options.contourColor ?? WAVEFORM_CANVAS_PALETTE.contour);
   ctx.lineWidth = 1;
   ctx.stroke();
 
@@ -201,7 +206,20 @@ export function TimelineWaveformCanvas({
       return;
     }
     if (ctx === null) return;
-    paintContinuousWaveformCanvas(ctx, buckets, plan.cssWidthPx, plan.cssHeightPx, dpr, { muted });
+    let fillColor: string | undefined;
+    let contourColor: string | undefined;
+    if (!muted && typeof getComputedStyle === 'function') {
+      const trackColor = getComputedStyle(canvas).getPropertyValue('--timeline-track-color').trim();
+      if (trackColor.length > 0) {
+        fillColor = `color-mix(in srgb, ${trackColor} 38%, transparent)`;
+        contourColor = `color-mix(in srgb, ${trackColor} 82%, #ffffff)`;
+      }
+    }
+    paintContinuousWaveformCanvas(ctx, buckets, plan.cssWidthPx, plan.cssHeightPx, dpr, {
+      muted,
+      ...(fillColor === undefined ? {} : { fillColor }),
+      ...(contourColor === undefined ? {} : { contourColor }),
+    });
   }, [buckets, dpr, muted, plan]);
 
   const safeDpr = Number.isFinite(dpr) && dpr > 0 ? Math.min(4, dpr) : 1;
