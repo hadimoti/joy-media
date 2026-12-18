@@ -9624,12 +9624,34 @@ label {
   }
 }
 @media (max-width: 380px) {
+  .asset-library-storage-dialog .agent-settings-header,
+  .asset-library-storage-dialog .agent-settings-footer {
+    padding-left: 12px;
+    padding-right: 12px;
+    gap: 8px;
+  }
   .asset-library-storage-dialog .agent-settings-body {
-    padding: 14px 12px;
+    padding: 12px 10px;
+  }
+  .asset-library-storage-dialog .agent-settings-section,
+  .asset-library-storage-inspection {
+    padding: 12px 10px;
+    min-width: 0;
   }
   .asset-library-storage-card-head,
-  .asset-library-storage-extra-head {
+  .asset-library-storage-extra-head,
+  .asset-library-storage-section-title,
+  .asset-library-storage-extra-title {
     flex-wrap: wrap;
+    min-width: 0;
+  }
+  .asset-library-storage-path-row {
+    gap: 6px;
+  }
+  .asset-library-storage-picker-btn {
+    max-width: 100%;
+    padding: 0 10px;
+    white-space: normal;
   }
   .asset-library-storage-count-grid {
     grid-template-columns: 1fr;

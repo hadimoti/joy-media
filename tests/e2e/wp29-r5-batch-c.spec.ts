@@ -226,10 +226,27 @@ test.describe('WP-29 R5 batch C — captions', () => {
     await expect(rtl).toHaveAttribute('aria-pressed', 'true');
     await expect(karaoke).toHaveAttribute('aria-pressed', 'false');
 
+    // Wait for the debounced document autosync (800ms) to flush the RTL style revision
+    // so reload hydration reads the saved head rather than an earlier empty project.
+    await expect
+      .poll(
+        () =>
+          page.evaluate(() =>
+            Object.values(localStorage).some(
+              (value) => value.includes('documentRevisionId') && /:document=[3-9]\d*/.test(value),
+            ),
+          ),
+        { timeout: 10_000 },
+      )
+      .toBe(true);
+
     await page.reload();
     await expect(page.getByRole('button', { name: 'File' })).toBeVisible();
     await openPanel(page, 'Captions');
-    await page.getByRole('tab', { name: 'Style' }).click();
+    await expect(page.locator('summary[aria-label="Caption track actions"]')).toBeVisible();
+    const restoredStyleTab = page.getByRole('tab', { name: 'Style' });
+    await restoredStyleTab.click();
+    await expect(restoredStyleTab).toHaveAttribute('aria-selected', 'true');
     const restoredGroup = page.getByRole('group', { name: 'Caption template' });
     await expect(restoredGroup.getByRole('button', { name: 'JOY RTL Classic' })).toHaveAttribute(
       'aria-pressed',

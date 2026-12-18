@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { APP_MENU_GROUPS, type AppMenuActionId, type AppMenuItem } from './app-menu.js';
 import { PANEL_INTENT_LABELS } from './panel-metadata.js';
 import { usePopupManager } from './popup-manager.js';
@@ -67,13 +67,57 @@ export function AppMenuBar(props: AppMenuBarProps) {
     onClearFollowAgentTarget,
   } = props;
   const activity = useAgentPresenceSnapshot();
+  // Presence overlay settles a failed run back to `idle` after ~430ms so the
+  // floating avatar can hide, while the Joy Code menu must keep `View error ·`
+  // actionable until the user inspects it, starts another run, or switches projects.
+  const [lastFailedActivity, setLastFailedActivity] = useState<
+    | {
+        readonly runId: string;
+        readonly projectId: string | undefined;
+        readonly target: JoyAgentTarget | undefined;
+      }
+    | undefined
+  >(undefined);
+  useEffect(() => {
+    if (activity.status === 'failed' && activity.runId !== undefined) {
+      const origin =
+        activity.targets.find((entry) => entry.panelId !== 'agent') ??
+        activity.targets[0] ??
+        activity.terminalTarget;
+      setLastFailedActivity({
+        runId: activity.runId,
+        projectId: activity.projectId,
+        target: origin,
+      });
+      return;
+    }
+    if (
+      activity.status === 'active' ||
+      activity.status === 'completed' ||
+      activity.status === 'cancelled'
+    ) {
+      setLastFailedActivity(undefined);
+      return;
+    }
+    setLastFailedActivity((current) =>
+      current !== undefined && current.projectId !== activity.projectId ? undefined : current,
+    );
+  }, [activity]);
+  const retainedFailed =
+    activity.status === 'idle' &&
+    lastFailedActivity !== undefined &&
+    lastFailedActivity.projectId === activity.projectId
+      ? lastFailedActivity
+      : undefined;
+  const effectiveFailed = activity.status === 'failed' || retainedFailed !== undefined;
   const showTargetRef = useRef(onShowAgentTarget);
   const targetRef = useRef<JoyAgentTarget | undefined>(undefined);
   showTargetRef.current = onShowAgentTarget;
   const target =
     activity.targets.find((entry) => entry.panelId !== 'agent') ??
     activity.targets[0] ??
-    activity.terminalTarget;
+    activity.terminalTarget ??
+    retainedFailed?.target;
   const terminal =
     activity.status === 'completed' ||
     activity.status === 'failed' ||
@@ -268,7 +312,7 @@ export function AppMenuBar(props: AppMenuBarProps) {
                 {items.map((item, index) => {
                   const disabled =
                     item.id === 'agent.active'
-                      ? activity.phase !== 'awaiting-approval' && activity.status !== 'failed'
+                      ? activity.phase !== 'awaiting-approval' && !effectiveFailed
                       : item.id === 'agent.showTarget'
                         ? target === undefined
                         : item.id === 'agent.follow'
@@ -304,7 +348,9 @@ export function AppMenuBar(props: AppMenuBarProps) {
                           else if (item.id === 'agent.active') {
                             const origin =
                               activity.targets.find((entry) => entry.panelId === 'agent') ??
-                              activity.terminalTarget;
+                              activity.terminalTarget ??
+                              retainedFailed?.target;
+                            if (retainedFailed !== undefined) setLastFailedActivity(undefined);
                             if (onShowAgentTarget === undefined)
                               actionResult = onAction('agent.open');
                             else
@@ -327,7 +373,7 @@ export function AppMenuBar(props: AppMenuBarProps) {
                       >
                         <span className="app-menu-item-label">
                           {item.id === 'agent.active'
-                            ? activity.status === 'failed'
+                            ? effectiveFailed
                               ? `View error · ${targetText}`
                               : `${phase} · ${targetText}${activity.progress === undefined ? '' : ` · ${activity.progress.current} of ${activity.progress.total}`}`
                             : item.label}
