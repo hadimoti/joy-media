@@ -5018,7 +5018,10 @@ export function compileTimelineRemove(
   const item = sourceItems[0];
   const validStandardBinding =
     item !== undefined &&
-    item.elementKind === (timelineFamily === 'audio' ? 'audio' : 'video') &&
+    (item.elementKind === (timelineFamily === 'audio' ? 'audio' : 'video') ||
+      (timelineFamily !== 'audio' &&
+        item.elementKind === 'image' &&
+        visual.assets[source.assetId]?.kind === 'image')) &&
     item.source.kind === 'asset' &&
     item.source.id === source.assetId;
   const validScene3dBinding =

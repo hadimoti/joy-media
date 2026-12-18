@@ -1092,8 +1092,10 @@ export async function searchDesktopStockPage(params: {
   readonly searchId: string;
   readonly cursor?: string;
 }): Promise<DesktopStockSearchResult & { readonly nextCursor?: string }> {
-  return (await requireBridge().invoke('desktop.stock.search-page', params)) as
-    DesktopStockSearchResult & { readonly nextCursor?: string };
+  return (await requireBridge().invoke(
+    'desktop.stock.search-page',
+    params,
+  )) as DesktopStockSearchResult & { readonly nextCursor?: string };
 }
 
 export async function cancelDesktopStockSearch(searchId: string): Promise<void> {

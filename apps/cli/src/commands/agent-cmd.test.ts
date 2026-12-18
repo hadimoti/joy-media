@@ -767,14 +767,21 @@ describe('OAuth provider profiles', () => {
     });
     expect('apiKey' in config).toBe(false);
     expect(vi.mocked(globalThis.fetch)).not.toHaveBeenCalled();
-    expect(saveAgentSlot('workhorse', { profileId: 'chatgpt-profile', model: 'slot-model' }).ok).toBe(true);
+    expect(
+      saveAgentSlot('workhorse', { profileId: 'chatgpt-profile', model: 'slot-model' }).ok,
+    ).toBe(true);
     expect((await resolveAgentConfig()).modelId).toBe('slot-model');
     expect(await runCli(['agent', 'config', '--json'])).toBe(0);
-    expect(JSON.parse(terminalWrites.join(''))).toMatchObject({ activeProvider: null, effective: { provider: 'chatgpt-profile', model: 'slot-model', apiKeySource: 'oauth' } });
+    expect(JSON.parse(terminalWrites.join(''))).toMatchObject({
+      activeProvider: null,
+      effective: { provider: 'chatgpt-profile', model: 'slot-model', apiKeySource: 'oauth' },
+    });
     terminalWrites.length = 0;
     updateCliConfig((current) => ({ ...current, activeProvider: 'chatgpt-profile' }));
     expect(await runCli(['agent', 'config', '--json'])).toBe(0);
-    expect(JSON.parse(terminalWrites.join(''))).toMatchObject({ effective: { provider: 'chatgpt-profile', model: 'gpt-test', apiKeySource: 'oauth' } });
+    expect(JSON.parse(terminalWrites.join(''))).toMatchObject({
+      effective: { provider: 'chatgpt-profile', model: 'gpt-test', apiKeySource: 'oauth' },
+    });
     expect(terminalWrites.join('')).not.toContain(accessToken);
     expect(await runCli(['agent', 'config'])).toBe(0);
     expect(printed.join('\n')).toMatch(/Authentication.*OAuth configured/);
@@ -794,9 +801,16 @@ describe('OAuth provider profiles', () => {
         accessExpiresAt: Date.now() - 300_000,
       },
     };
-    setAiProvider(name, { name, provider: 'chatgpt', authKind: 'oauth', defaultModel: 'profile-model' });
+    setAiProvider(name, {
+      name,
+      provider: 'chatgpt',
+      authKind: 'oauth',
+      defaultModel: 'profile-model',
+    });
     openCredentialStore().save(name, credential);
-    expect(saveAgentSlot('workhorse', { profileId: name, model: 'offline-slot-model' }).ok).toBe(true);
+    expect(saveAgentSlot('workhorse', { profileId: name, model: 'offline-slot-model' }).ok).toBe(
+      true,
+    );
     vi.mocked(globalThis.fetch).mockRejectedValue(new Error('offline fixture'));
 
     expect(await runCli(['agent', 'config', '--json'])).toBe(0);
@@ -821,8 +835,11 @@ describe('OAuth provider profiles', () => {
 
   it('reports an API key as hidden and explains a missing key', async () => {
     setAiProvider('local-profile', {
-      name: 'local-profile', provider: 'custom', baseUrl: 'http://127.0.0.1:8080/v1',
-      apiKey: 'synthetic-key-for-config-test', defaultModel: 'test-model',
+      name: 'local-profile',
+      provider: 'custom',
+      baseUrl: 'http://127.0.0.1:8080/v1',
+      apiKey: 'synthetic-key-for-config-test',
+      defaultModel: 'test-model',
     });
     updateCliConfig((current) => ({ ...current, activeProvider: 'local-profile' }));
     expect(await runCli(['agent', 'config'])).toBe(0);
@@ -830,7 +847,11 @@ describe('OAuth provider profiles', () => {
     expect(printed.join('\n')).not.toContain('synthetic-key-for-config-test');
     printed.length = 0;
     vi.stubEnv('OPENROUTER_API_KEY', '');
-    setAiProvider('missing-key', { name: 'missing-key', provider: 'openrouter', defaultModel: 'test-model' });
+    setAiProvider('missing-key', {
+      name: 'missing-key',
+      provider: 'openrouter',
+      defaultModel: 'test-model',
+    });
     updateCliConfig(() => ({ activeProvider: 'missing-key' }));
     expect(await runCli(['agent', 'config'])).toBe(0);
     expect(printed.join('\n')).toMatch(/No API key configured/);
@@ -838,7 +859,12 @@ describe('OAuth provider profiles', () => {
   });
 
   it('retains a model selected before the first provider is activated', async () => {
-    setAiProvider('chatgpt-profile', { name: 'chatgpt-profile', provider: 'chatgpt', authKind: 'oauth', defaultModel: 'profile-model' });
+    setAiProvider('chatgpt-profile', {
+      name: 'chatgpt-profile',
+      provider: 'chatgpt',
+      authKind: 'oauth',
+      defaultModel: 'profile-model',
+    });
     expect(await runCli(['agent', 'model', 'set', 'chosen-model'])).toBe(0);
     expect(await runCli(['agent', 'provider', 'use', 'chatgpt-profile'])).toBe(0);
     expect(loadCliConfig().defaultModel).toBe('chosen-model');

@@ -30,9 +30,7 @@ import type { LocalAsset } from './local-assets.js';
 const directories: string[] = [];
 
 async function temporaryDirectory(): Promise<string> {
-  const directory = await mkdtemp(
-    path.join(qualifiedTestRoot(), 'joy-asset-library-'),
-  );
+  const directory = await mkdtemp(path.join(qualifiedTestRoot(), 'joy-asset-library-'));
   directories.push(directory);
   return directory;
 }

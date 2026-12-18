@@ -12,9 +12,7 @@ import { createProjectFolderWorkerRuntime } from './project-folder-worker.js';
 import { createSavedFolderOriginalControl } from './saved-folder-original-service.js';
 
 it('revokes live preview on a same-size original change while export keeps its verified snapshot', async () => {
-  const root = await mkdtemp(
-    join(await realpath(qualifiedTestRoot()), 'joy-live-original-'),
-  );
+  const root = await mkdtemp(join(await realpath(qualifiedTestRoot()), 'joy-live-original-'));
   const projectsRoot = join(root, 'projects'),
     scratch = join(root, 'scratch'),
     catalogPath = join(root, 'catalog.sqlite');

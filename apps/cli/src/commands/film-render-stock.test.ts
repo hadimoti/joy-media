@@ -514,6 +514,7 @@ async function checkMixedImages(
       assets: {
         ...visual.assets,
         [assetId]: cyan,
+        [black.id]: black,
       },
       visualObjects: {
         ...visual.visualObjects,
@@ -534,6 +535,16 @@ async function checkMixedImages(
             startUs: 350000,
             durationUs: 200000,
             withinTrackOrder: 1,
+          },
+          {
+            id: 'universal-child-asset',
+            compositionId: 'child',
+            trackId: 'child-track',
+            elementKind: 'image',
+            source: { kind: 'asset', id: assetId },
+            startUs: 570_000,
+            durationUs: 30_000,
+            withinTrackOrder: 2,
           },
         ],
       },
@@ -574,6 +585,7 @@ async function checkMixedImages(
             {
               ...baseTrack,
               id: 'child-track',
+              order: 2,
               clips: [
                 {
                   id: 'nested-image',
@@ -581,6 +593,29 @@ async function checkMixedImages(
                   assetId,
                   startUs: 250_000,
                   durationUs: 500_000,
+                  sourceInUs: 0,
+                },
+                {
+                  id: 'classic-child-asset',
+                  kind: 'video',
+                  assetId,
+                  startUs: 600_000,
+                  durationUs: 100_000,
+                  sourceInUs: 0,
+                },
+              ],
+            },
+            {
+              ...baseTrack,
+              id: 'child-underlay',
+              order: 1,
+              clips: [
+                {
+                  id: 'classic-child-underlay',
+                  kind: 'video',
+                  assetId: black.id,
+                  startUs: 570_000,
+                  durationUs: 180_000,
                   sourceInUs: 0,
                 },
               ],
@@ -630,6 +665,13 @@ async function checkMixedImages(
   expect(pixel(0, 150, 90)[0]).toBeGreaterThan(220);
   expect(pixel(30, 280, 90)[0]).toBeLessThan(20);
   expect(pixel(59, 280, 90)[0]).toBeGreaterThan(220);
+  // Unbound asset placements are fitted at the child clock for both document shapes.
+  expect(pixel(39, 150, 90)[1]).toBeLessThan(20);
+  expect(pixel(40, 150, 90)[1]).toBeGreaterThan(220);
+  expect(pixel(42, 150, 90)[1]).toBeGreaterThan(220);
+  expect(pixel(44, 150, 90)[1]).toBeLessThan(20);
+  // The lower asset-only track must stay behind the upper bound badge.
+  expect(pixel(44, 265, 28)[1]).toBeGreaterThan(220);
   // An intentional full-frame opaque black overlay must survive decoded-output QC.
   const overlay = image('blackout', 0);
   const blackoutPath = join(root, 'blackout.mp4');

@@ -58,9 +58,12 @@ describe('CLI folder project open', () => {
         durationUs: clipDuration * 1_000_000,
         sourceInUs: 0,
       };
+      const mirror = { ...clip, id: 'mirrored-clip', startUs: 1_000_000, durationUs: 500_000 };
+      const staleMirror = { ...mirror, startUs: 90_000_000 };
       const tracks = native.tracks.map((track, index) =>
-        index === 0 ? { ...track, clips: [clip] } : { ...track, locked: false },
+        index === 0 ? { ...track, clips: [clip, mirror] } : { ...track, locked: false },
       );
+      const visualCollision = { ...clip, assetId: 'different-visual-video', startUs: 0 };
       const legacyTracks: TrackV1[] = tracks.map((track, index) => ({
         id: track.id,
         kind: index === 0 ? 'video' : 'audio',
@@ -68,7 +71,7 @@ describe('CLI folder project open', () => {
         order: track.order,
         enabled: true,
         locked: true,
-        clips: [],
+        clips: index === 0 ? [visualCollision, staleMirror] : [],
       }));
       const nestedClip = {
         id: 'nested-placement',
@@ -87,7 +90,12 @@ describe('CLI folder project open', () => {
         locked: false,
         clips: [nestedClip],
       };
-      const childClip = { ...clip, id: 'child-clip', startUs: 74_000_000, durationUs: 1_000_000 };
+      const childClip = {
+        ...clip,
+        id: clip.id + ':native',
+        startUs: 74_000_000,
+        durationUs: 1_000_000,
+      };
       try {
         const saved = await withProjectFolderOperation(created.value, id, true, (db) => {
           const store = new SqliteProjectHeadStore({ database: db });
@@ -121,6 +129,11 @@ describe('CLI folder project open', () => {
                     },
                   },
                   assets: {
+                    'different-visual-video': {
+                      id: 'different-visual-video',
+                      kind: 'video',
+                      displayName: 'Visual-only fixture video',
+                    },
                     'native-video': {
                       id: 'native-video',
                       kind: 'video',
@@ -158,12 +171,19 @@ describe('CLI folder project open', () => {
       expect(document.source.compositions[compId]).toMatchObject({
         durationUs: expected * 1_000_000,
         tracks: [
-          { id: tracks[0]!.id, locked: true, clips: [clip] },
+          {
+            id: tracks[0]!.id,
+            locked: true,
+            clips: [{ ...clip, id: expect.any(String) }, mirror, visualCollision],
+          },
           { id: tracks[1]!.id, locked: false, clips: [] },
           { id: 'caption-track', clips: [] },
           { id: visualTrack.id, clips: [nestedClip] },
         ],
       });
+      const exportedTracks = document.source.compositions[compId].tracks;
+      expect(exportedTracks[0].clips[0].id).toBe(clip.id + ':native:2');
+      expect(document.timeline.compositions[compId].tracks[0].clips).toEqual([clip, mirror]);
       expect(document.source.compositions['visual-child']).toMatchObject({
         durationUs: 75_000_000,
         tracks: [{ id: visualTrack.id, clips: [childClip] }],

@@ -8,9 +8,7 @@ import { SqliteProjectFolderCatalog } from './project-folder-catalog.js';
 import { SqlitePendingFolderCommands } from './project-folder-command-pending.js';
 
 function fixture() {
-  const root = mkdtempSync(
-    join(qualifiedTestRoot(), 'joy-pending-command-'),
-  );
+  const root = mkdtempSync(join(qualifiedTestRoot(), 'joy-pending-command-'));
   return join(root, 'catalog.sqlite');
 }
 

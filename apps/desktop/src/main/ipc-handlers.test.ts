@@ -235,15 +235,27 @@ describe('IPC dispatch', () => {
     const payload = { query: 'ocean', kind: 'video', searchId, cursor };
     try {
       await expect(dispatchIpcRequest(handlers, { origin, channel, payload })).resolves.toEqual({
-        ok: false, error: 'Invalid stock search request.',
+        ok: false,
+        error: 'Invalid stock search request.',
       });
       for (const extra of [{ cursor: 'bad-value' }, { page: 2 }, { limit: 31 }]) {
-        await expect(dispatchIpcRequest(handlers, {
-          origin, channel, payload: { ...payload, ...extra },
-        }, context)).resolves.toEqual({ ok: false, error: 'Invalid stock search request.' });
+        await expect(
+          dispatchIpcRequest(
+            handlers,
+            {
+              origin,
+              channel,
+              payload: { ...payload, ...extra },
+            },
+            context,
+          ),
+        ).resolves.toEqual({ ok: false, error: 'Invalid stock search request.' });
       }
-      await expect(dispatchIpcRequest(handlers, { origin, channel, payload }, context)).resolves.toEqual({
-        ok: false, error: 'Stock search expired. Search again to see more results.',
+      await expect(
+        dispatchIpcRequest(handlers, { origin, channel, payload }, context),
+      ).resolves.toEqual({
+        ok: false,
+        error: 'Stock search expired. Search again to see more results.',
       });
     } finally {
       d.localDatabase.close();
@@ -2359,7 +2371,9 @@ describe('asset library catalog', () => {
     const fixture = fs.mkdtempSync(path.join(tmpdir(), 'joy-stock-witness-'));
     const root = path.join(fixture, 'library');
     const d = deps();
-    const cache = createAssetLibraryCatalogWitnesses(() => d.localDatabase.getAssetLibraryDirectories());
+    const cache = createAssetLibraryCatalogWitnesses(() =>
+      d.localDatabase.getAssetLibraryDirectories(),
+    );
     const handlers = createIpcHandlers({ ...d, assetLibraryWitnesses: cache });
     const rows = ['video', 'video', 'image'].map((kind, i) => {
       const bytes = Buffer.from('synthetic media ' + i);
@@ -2384,19 +2398,30 @@ describe('asset library catalog', () => {
         // Only the remote operation is synthetic. Exercise the real download handler,
         // catalog reads, root authority and folder source resolver in proposal order.
         syntheticStockDownload.mockImplementationOnce(async () => {
-          fs.writeFileSync(path.join(root, entry.kind === 'image' ? 'images' : 'video', entry.id), bytes);
-          fs.writeFileSync(path.join(root, 'catalog.json'), JSON.stringify({
-            version: 1,
-            assets: rows.slice(0, index + 1).map(row => row.entry),
-          }));
+          fs.writeFileSync(
+            path.join(root, entry.kind === 'image' ? 'images' : 'video', entry.id),
+            bytes,
+          );
+          fs.writeFileSync(
+            path.join(root, 'catalog.json'),
+            JSON.stringify({
+              version: 1,
+              assets: rows.slice(0, index + 1).map((row) => row.entry),
+            }),
+          );
           return { assetId: entry.id };
         });
-        expect(await handlers['desktop.stock.download']({
-          stockId: 'pixabay:' + entry.kind + ':' + index,
-        })).toMatchObject({ ok: true, data: { assetId: entry.id } });
+        expect(
+          await handlers['desktop.stock.download']({
+            stockId: 'pixabay:' + entry.kind + ':' + index,
+          }),
+        ).toMatchObject({ ok: true, data: { assetId: entry.id } });
         const catalog = await handlers['desktop.asset-library.get-catalog'](undefined);
         expect(catalog).toMatchObject({ ok: true, data: { libraryWitness: expect.any(String) } });
-        deferred.push({ token: (catalog.data as { libraryWitness: string }).libraryWitness, id: entry.id });
+        deferred.push({
+          token: (catalog.data as { libraryWitness: string }).libraryWitness,
+          id: entry.id,
+        });
       }
       for (const { token, id } of deferred) {
         const binding = cache.resolve(token);
@@ -2412,8 +2437,12 @@ describe('asset library catalog', () => {
       fs.writeFileSync(original, rows[0]!.bytes);
       fs.renameSync(root, path.join(fixture, 'old'));
       fs.cpSync(path.join(fixture, 'old'), root, { recursive: true });
-      await expect(resolveLibraryFolderSource(binding, first.id)).rejects.toThrow(ASSET_LIBRARY_ROOT_CHANGED);
-      await handlers['desktop.asset-library.set-directory']({ directory: path.join(fixture, 'old') });
+      await expect(resolveLibraryFolderSource(binding, first.id)).rejects.toThrow(
+        ASSET_LIBRARY_ROOT_CHANGED,
+      );
+      await handlers['desktop.asset-library.set-directory']({
+        directory: path.join(fixture, 'old'),
+      });
       await handlers['desktop.asset-library.set-directory']({ directory: root });
       expect(cache.resolve(first.token)).toBeUndefined();
     } finally {
@@ -2628,14 +2657,17 @@ describe('asset library catalog', () => {
         displayName,
       }),
     );
-    const temporaryRows = ['render.mp4.stage', 'thumbnail.TMP', 'recording.wav.UpLoAd', '.stage'].map(
-      (displayName, index) => ({
-        ...userRow,
-        id: `joylib-${String(index + 4).repeat(64)}`,
-        kind: 'video',
-        displayName,
-      }),
-    );
+    const temporaryRows = [
+      'render.mp4.stage',
+      'thumbnail.TMP',
+      'recording.wav.UpLoAd',
+      '.stage',
+    ].map((displayName, index) => ({
+      ...userRow,
+      id: `joylib-${String(index + 4).repeat(64)}`,
+      kind: 'video',
+      displayName,
+    }));
     const catalog = {
       version: 1,
       counts: { total: 9, audio: 0, image: 4, video: 5 },
@@ -2663,7 +2695,9 @@ describe('asset library catalog', () => {
         video: 0,
         other: 0,
       });
-      expect(JSON.parse(fs.readFileSync(path.join(library, 'catalog.json'), 'utf8'))).toEqual(catalog);
+      expect(JSON.parse(fs.readFileSync(path.join(library, 'catalog.json'), 'utf8'))).toEqual(
+        catalog,
+      );
     } finally {
       vi.restoreAllMocks();
       d.localDatabase.close();
@@ -3881,13 +3915,19 @@ describe('agent slots over IPC (D17)', () => {
       const completion = (message: object) =>
         new Response(JSON.stringify({ choices: [{ message: { role: 'assistant', ...message } }] }));
       d.providerFetch
-        .mockResolvedValueOnce(completion({
-          content: null,
-          tool_calls: [{ id: 'probe-1', type: 'function', function: { name: 'joy_probe', arguments: '{}' } }],
-        }))
+        .mockResolvedValueOnce(
+          completion({
+            content: null,
+            tool_calls: [
+              { id: 'probe-1', type: 'function', function: { name: 'joy_probe', arguments: '{}' } },
+            ],
+          }),
+        )
         .mockResolvedValueOnce(completion({ content: 'JOY_PROVIDER_PROBE_CONTINUED_V1' }))
         .mockResolvedValueOnce(completion({ content: 'Plan-only text works' }));
-      await expect(capability({ ...config, binding, requestId: 'workhorse-test-1' })).resolves.toEqual({
+      await expect(
+        capability({ ...config, binding, requestId: 'workhorse-test-1' }),
+      ).resolves.toEqual({
         ok: true,
         data: { binding, capability: 'tool-loop', providerId: 'openrouter' },
       });
@@ -3906,7 +3946,10 @@ describe('agent slots over IPC (D17)', () => {
         { baseUrl: 'https://openrouter.ai/other' },
         { modelId: 'different-model' },
       ]) {
-        await expect(capability({ ...config, ...mismatch })).resolves.toEqual({ ok: true, data: null });
+        await expect(capability({ ...config, ...mismatch })).resolves.toEqual({
+          ok: true,
+          data: null,
+        });
       }
 
       const profile = d.localDatabase.getProviderProfile(profileId)!;

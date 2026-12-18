@@ -5,7 +5,12 @@ import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { expect, it } from 'vitest';
+import {
+  readSavedProjectLifecycleFromDatabase,
+  withProjectFolderOperation,
+} from '@joy-media/project-persistence/desktop';
 import { encodeDeterministicPng } from '../mcp/headless-project-render.js';
+import { commitFolderAgentEdit, selectFolderSnapshot } from '../utils/folder-project-snapshot.js';
 import { folderProfile, openLocatedFolder } from '../utils/project-folder-route.js';
 import {
   createAgentSandbox,
@@ -208,6 +213,45 @@ it('runs, previews, commits, chats, and exports a real folder project over loopb
     const stale = await staleRun;
     expect(stale.code, describeRun(stale)).toBe(1);
     expect(stale.json()).toMatchObject({ ok: false, error: { code: 'REVISION_CONFLICT' } });
+
+    const catalogPath = folderProfile(profile).catalogPath;
+    const writeHandle = await openLocatedFolder(catalogPath, projectId, 'write');
+    if (!writeHandle) throw new Error('Missing fixture folder');
+    try {
+      const history = await withProjectFolderOperation(writeHandle, projectId, true, (db) => {
+        const saved = readSavedProjectLifecycleFromDatabase(db, projectId);
+        if (saved.kind !== 'found') throw new Error('Missing fixture head');
+        return db
+          .prepare(
+            `INSERT INTO project_head_command_history
+           (project_id,position,command_json,inverse_json,applied,head_revision)
+           VALUES (?, 0, '{}', '{}', 0, ?)`,
+          )
+          .run(projectId, saved.head.revision);
+      });
+      expect(history).toMatchObject({ ok: true, value: { changes: 1 } });
+    } finally {
+      await writeHandle.close();
+    }
+    const target = await selectFolderSnapshot(projectId, undefined, profile);
+    if (!target) throw new Error('Missing fixture snapshot');
+    await expect(
+      commitFolderAgentEdit(target, profile, {
+        timelineOps: [
+          {
+            kind: 'insert',
+            id: 'history-conflict-insert',
+            assetId,
+            trackId: 'track-0',
+            startUs: 4_000_000,
+            durationUs: 1_000_000,
+            dependsOn: [],
+          },
+        ],
+        documentOps: [],
+      }),
+    ).rejects.toMatchObject({ code: 'EDIT_HISTORY_CONFLICT' });
+    expect((await selectFolderSnapshot(projectId, undefined, profile))?.head).toEqual(target.head);
     expect(env.externalCalls()).toEqual([]);
   } finally {
     await mock.close();

@@ -38,9 +38,20 @@ export interface FolderFrame extends DecodedMediaAsset {
   readonly objectId?: string;
 }
 
+interface ChildLayerOrder {
+  readonly rootClipId: string;
+  /** Pairs of track and within-track order from the root placement to the child clip. */
+  readonly path: readonly number[];
+}
+
+interface ChildImageFrame extends ChildLayerOrder {
+  readonly frame: FolderFrame;
+}
+
 export interface FolderFrameSet {
   readonly clips: ReadonlyMap<string, FolderFrame>;
   readonly objects: ReadonlyMap<string, FolderFrame>;
+  readonly childImages?: readonly ChildImageFrame[];
 }
 
 async function probeDimensions(path: string, plan: PlannedFilmProgram, signal: AbortSignal) {
@@ -321,19 +332,45 @@ function imagePlacements(
   const visible = new Set<string>();
   const hidden = visual.pluginData['joy.timeline.hiddenClips'];
   const ancestors = new Set<string>();
-  const visited = new Map<string, Set<number>>();
-  const explicitIds = new Set(visual.universalTimeline?.items.map((item) => item.id));
-  function visit(id: string, localUs: number) {
+  const childImages: (ChildLayerOrder & { readonly asset: AssetRecordV1 })[] = [];
+  const childObjects = new Map<string, ChildLayerOrder>();
+  const explicitItems = visual.universalTimeline?.items ?? [];
+  function visit(id: string, localUs: number, parent?: ChildLayerOrder) {
     if (!visual.compositions[id] && !timeline.compositions[id])
       throw new Error(
         `MEDIA_MISSING_COMPOSITION: Restore child "${id}" or remove its placement before rendering.`,
       );
     if (ancestors.has(id)) throw new Error('MEDIA_INVALID_COMPOSITION_GRAPH');
-    const times = visited.get(id) ?? new Set<number>();
-    if (times.has(localUs)) return;
-    times.add(localUs);
-    visited.set(id, times);
     ancestors.add(id);
+    const explicitIds = new Set(
+      explicitItems.filter((item) => item.compositionId === id).map((item) => item.id),
+    );
+    function layerOrder(clipId: string, trackOrder: number, withinTrackOrder: number) {
+      return {
+        rootClipId: parent?.rootClipId ?? clipId,
+        path: [...(parent?.path ?? []), trackOrder, withinTrackOrder],
+      };
+    }
+    function recordSource(
+      clipId: string,
+      trackOrder: number,
+      withinTrackOrder: number,
+      objectId?: string,
+      assetId?: string,
+    ) {
+      if (objectId) visible.add(objectId);
+      if (!parent) return;
+      const asset = assetId ? visual.assets[assetId] : undefined;
+      if (asset?.kind === 'video') throw new Error('MEDIA_NESTED_VIDEO_UNSUPPORTED: ' + clipId);
+      if (objectId) {
+        childObjects.set(objectId, layerOrder(clipId, trackOrder, withinTrackOrder));
+      } else if (
+        asset?.kind === 'image' &&
+        asset.descriptor?.mimeType !== 'application/vnd.joy.scene+json'
+      ) {
+        childImages.push({ ...layerOrder(clipId, trackOrder, withinTrackOrder), asset });
+      }
+    }
     if (explicitIds.size) {
       const projection =
         id === visual.rootCompositionId
@@ -344,15 +381,17 @@ function imagePlacements(
         const objectId = item.objectId ?? bindings.get(item.id);
         const assetId =
           item.assetId ?? (objectId ? visual.visualObjects[objectId]?.assetId : undefined);
-        if (id !== visual.rootCompositionId && assetId && visual.assets[assetId]?.kind === 'video')
-          throw new Error('MEDIA_NESTED_VIDEO_UNSUPPORTED: ' + item.id);
-        if (objectId) visible.add(objectId);
+        recordSource(item.id, item.trackOrder, item.withinTrackOrder, objectId, assetId);
         if (item.source.kind === 'composition') {
           if (!visual.compositions[item.source.id])
             throw new Error(
               `MEDIA_MISSING_COMPOSITION: Item "${item.id}" references missing child "${item.source.id}". Restore the child or remove the placement before rendering.`,
             );
-          visit(item.source.id, (item.sourceInUs ?? 0) + localUs - item.startUs);
+          visit(
+            item.source.id,
+            (item.sourceInUs ?? 0) + localUs - item.startUs,
+            layerOrder(item.id, item.trackOrder, item.withinTrackOrder),
+          );
         }
       }
     }
@@ -364,7 +403,10 @@ function imagePlacements(
     for (const track of [...classic, ...creative]) {
       const state = tracks.get(track.id)!;
       if (!state.enabled || state.family === 'audio' || (solo && !state.solo)) continue;
-      for (const clip of track.clips) {
+      const clips = [...track.clips].sort(
+        (left, right) => left.startUs - right.startUs || left.id.localeCompare(right.id),
+      );
+      for (const [index, clip] of clips.entries()) {
         if (seen.has(clip.id) || explicitIds.has(clip.id)) continue;
         seen.add(clip.id);
         const elapsed = localUs - clip.startUs;
@@ -374,21 +416,25 @@ function imagePlacements(
           (Array.isArray(hidden) && hidden.includes(clip.id))
         )
           continue;
-        const objectId = bindings.get(clip.id);
-        if (
-          id !== visual.rootCompositionId &&
-          clip.kind === 'video' &&
-          visual.assets[clip.assetId]?.kind === 'video'
-        )
-          throw new Error('MEDIA_NESTED_VIDEO_UNSUPPORTED: ' + clip.id);
-        if (objectId) visible.add(objectId);
-        if (clip.kind === 'composition') visit(clip.compositionId, clip.childOffsetUs + elapsed);
+        recordSource(
+          clip.id,
+          state.order,
+          index * 2,
+          bindings.get(clip.id),
+          clip.kind === 'video' ? clip.assetId : undefined,
+        );
+        if (clip.kind === 'composition')
+          visit(
+            clip.compositionId,
+            clip.childOffsetUs + elapsed,
+            layerOrder(clip.id, state.order, index * 2),
+          );
       }
     }
     ancestors.delete(id);
   }
   visit(visual.rootCompositionId, timeUs);
-  return { bound, visible };
+  return { bound, visible, childImages, childObjects };
 }
 
 // Predict visible coverage from the decoded source and authored geometry before composition.
@@ -405,6 +451,7 @@ export function expectsVisibleSource(
   // scenes, and text can occlude the source in subsequent compositor passes.
   if (
     frames.objects.size + frames.clips.size !== 1 ||
+    frames.childImages?.length ||
     visual.pluginData['joy.html.scenes.v1'] !== undefined ||
     Object.values(visual.sceneClips ?? {}).some(
       (c) => timeUs >= c.startUs && timeUs < c.startUs + c.durationUs,
@@ -660,8 +707,17 @@ export class FolderFilmMedia {
         childPlacement: placements.bound.has(object.id),
       });
     }
+    const childImages: ChildImageFrame[] = [];
+    for (const [id, placement] of placements?.childObjects ?? []) {
+      const frame = objects.get(id);
+      if (frame) childImages.push({ ...placement, frame });
+    }
+    for (const { asset, ...placement } of placements?.childImages ?? []) {
+      activeStills.add(asset.id);
+      childImages.push({ ...placement, frame: await this.still(asset) });
+    }
     for (const id of this.stills.keys()) if (!activeStills.has(id)) this.stills.delete(id);
-    return { clips: result, objects };
+    return { clips: result, objects, childImages };
   }
   async close() {
     try {

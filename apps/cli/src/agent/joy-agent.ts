@@ -29,6 +29,7 @@ import { createAgentStockTools } from './stock-tools.js';
 import {
   createModelFromConfig,
   resolveAgentConfig,
+  resolveAgentRouteOptions,
   type ProviderTraffic,
   type ResolveProviderOptions,
 } from './provider.js';
@@ -282,7 +283,8 @@ export async function runJoyAgent(options: RunAgentOptions): Promise<RunAgentOut
     assertNonDeferredCapability(cap);
   }
   const out = options.output ?? createAgentOutput(false);
-  const config = await resolveAgentConfig(options.providerOptions);
+  const providerOptions = resolveAgentRouteOptions(options.providerOptions);
+  const config = await resolveAgentConfig(providerOptions);
   const traffic: ProviderTraffic = { requests: 0 };
   const model = createModelFromConfig(config, traffic);
 
@@ -311,9 +313,9 @@ export async function runJoyAgent(options: RunAgentOptions): Promise<RunAgentOut
   };
 
   const slotSettings =
-    options.providerOptions?.slot === undefined
+    providerOptions.slot === undefined
       ? undefined
-      : slotSettingsFor(loadAgentSlot(options.providerOptions.slot));
+      : slotSettingsFor(loadAgentSlot(providerOptions.slot));
   const stagedStock = new Map<string, StockDownloadResult>();
   if (options.timeline !== undefined) {
     const stockIds = new Map<string, string>();

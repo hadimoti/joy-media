@@ -91,9 +91,7 @@ it('preserves synthetic variable frame intervals and omits audio from the proxy'
 });
 
 it('generates and rebuilds a proxy from a declared owned synthetic video', async () => {
-  const root = mkdtempSync(
-    join(qualifiedTestRoot(), 'joy-proxy-test-'),
-  );
+  const root = mkdtempSync(join(qualifiedTestRoot(), 'joy-proxy-test-'));
   const projectsRoot = join(root, 'projects'),
     scratch = join(root, 'scratch');
   mkdirSync(projectsRoot);

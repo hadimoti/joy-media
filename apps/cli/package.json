@@ -13,7 +13,7 @@
   "scripts": {
     "build": "tsc -b && node scripts/bundle.mjs",
     "bundle": "node scripts/bundle.mjs",
-    "test": "vitest run --root ../.. apps/cli/src"
+    "test": "tsc -b && vitest run --root ../.. apps/cli/src"
   },
   "dependencies": {
     "@joy-media/agent-tools": "workspace:*",

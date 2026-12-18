@@ -305,7 +305,9 @@ export function toPublicStockAssetItem(
     ...(authorUrl !== undefined ? { authorUrl } : {}),
     ...(sourceUrl !== undefined ? { sourceUrl } : {}),
     thumbnailToken: item.thumbnailToken,
-    ...(item.thumbnailFallbackToken !== undefined ? { thumbnailFallbackToken: item.thumbnailFallbackToken } : {}),
+    ...(item.thumbnailFallbackToken !== undefined
+      ? { thumbnailFallbackToken: item.thumbnailFallbackToken }
+      : {}),
     previewToken: item.previewToken,
     width: item.width,
     height: item.height,
@@ -362,7 +364,10 @@ function registerPreviewToken(
     if (oldest === undefined) break;
     const binding = sessionPreviewTokens.get(oldest);
     sessionPreviewTokens.delete(oldest);
-    if (binding) sessionPreviewUrlToToken.delete(JSON.stringify([binding.url, binding.provider, binding.kind]));
+    if (binding)
+      sessionPreviewUrlToToken.delete(
+        JSON.stringify([binding.url, binding.provider, binding.kind]),
+      );
   }
   return token;
 }
@@ -1123,26 +1128,29 @@ export async function fetchStockPreviewByToken(
     throw new Error('Preview token is unknown or expired.');
   }
   const result = await fetchBoundedStockBytes({
-      url: binding.url,
-      validateUrl: (candidate) => isAllowedStockMediaUrl(candidate, binding.provider),
-      maxBytes: MAX_PREVIEW_BYTES,
-      timeoutMs: options.timeoutMs ?? DEFAULT_PREVIEW_TIMEOUT_MS,
-      ...(options.fetchImpl !== undefined ? { fetchImpl: options.fetchImpl } : {}),
-      enforceDns: options.skipDnsCheck !== true && options.fetchImpl === undefined,
-      allowRedirects: true,
-      ...(options.signal !== undefined ? { signal: options.signal } : {}),
-    });
-    if (!result.ok || result.body.length === 0) throw new Error('Preview media is unavailable.');
-    const detected = detectMimeFromBuffer(result.body);
-    if (!detected) throw new Error('Preview response was not a recognized image or video.');
-    if (!isDeclaredContentTypeExactMatch(result.contentType, detected, binding.kind)) {
-      throw new Error('Preview response content type did not match its media bytes.');
-    }
+    url: binding.url,
+    validateUrl: (candidate) => isAllowedStockMediaUrl(candidate, binding.provider),
+    maxBytes: MAX_PREVIEW_BYTES,
+    timeoutMs: options.timeoutMs ?? DEFAULT_PREVIEW_TIMEOUT_MS,
+    ...(options.fetchImpl !== undefined ? { fetchImpl: options.fetchImpl } : {}),
+    enforceDns: options.skipDnsCheck !== true && options.fetchImpl === undefined,
+    allowRedirects: true,
+    ...(options.signal !== undefined ? { signal: options.signal } : {}),
+  });
+  if (!result.ok || result.body.length === 0) throw new Error('Preview media is unavailable.');
+  const detected = detectMimeFromBuffer(result.body);
+  if (!detected) throw new Error('Preview response was not a recognized image or video.');
+  if (!isDeclaredContentTypeExactMatch(result.contentType, detected, binding.kind)) {
+    throw new Error('Preview response content type did not match its media bytes.');
+  }
   return { body: result.body, contentType: detected };
 }
 
 class StockProviderHttpError extends Error {
-  constructor(readonly status: number, message: string) {
+  constructor(
+    readonly status: number,
+    message: string,
+  ) {
     super(message);
   }
 }
@@ -1174,7 +1182,10 @@ async function fetchProviderJson(
     if (result.status === 429) {
       throw new StockProviderHttpError(result.status, 'Rate limit reached. Try again shortly.');
     }
-    throw new StockProviderHttpError(result.status, `Stock provider returned HTTP ${result.status}.`);
+    throw new StockProviderHttpError(
+      result.status,
+      `Stock provider returned HTTP ${result.status}.`,
+    );
   }
   try {
     return JSON.parse(result.body.toString('utf8')) as unknown;
@@ -1867,7 +1878,10 @@ function refreshStockPageItems(items: readonly StockAssetItem[]): StockAssetItem
       ? {}
       : {
           thumbnailFallbackToken: registerPreviewToken(
-            item.thumbnailFallbackUrl, item.provider, 'image', true,
+            item.thumbnailFallbackUrl,
+            item.provider,
+            'image',
+            true,
           ),
         }),
   }));
@@ -1928,12 +1942,24 @@ export function createStockSearchPager(options: StockFetchOptions = {}, now = Da
         .flatMap((id) =>
           STOCK_PROVIDER_META[id].supports
             .filter((mediaKind) => kind === 'all' || kind === mediaKind)
-            .map((mediaKind) => ({ provider: id, kind: mediaKind, items: [], offset: 0, nextPage: 1 })),
+            .map((mediaKind) => ({
+              provider: id,
+              kind: mediaKind,
+              items: [],
+              offset: 0,
+              nextPage: 1,
+            })),
         );
       session = {
-        id: params.searchId, request, expiresAt: timestamp + STOCK_CURSOR_TTL_MS,
-        streams, controller: new AbortController(), seen: new Set(),
-        turn: 0, page: 0, pending: false,
+        id: params.searchId,
+        request,
+        expiresAt: timestamp + STOCK_CURSOR_TTL_MS,
+        streams,
+        controller: new AbortController(),
+        seen: new Set(),
+        turn: 0,
+        page: 0,
+        pending: false,
       };
       sessions.set(owner, session);
     }
@@ -1966,40 +1992,52 @@ export function createStockSearchPager(options: StockFetchOptions = {}, now = Da
         const batchSize = Math.max(4, Math.ceil(limit / active.streams.length));
         const needingBatch = active.streams.filter((stream) => stream.nextPage !== undefined);
         const secrets = [...keys.values()];
-        await Promise.all(needingBatch.map(async (stream) => {
-          const key = keys.get(stream.provider);
-          const page = stream.nextPage!;
-          if (key === undefined) {
-            stream.nextPage = undefined;
-            stream.error = `No API key configured for ${STOCK_PROVIDER_META[stream.provider].label}.`;
-            return;
-          }
-          try {
-            let hasMore = false;
-            const batch = await searchSingleProvider(
-              stream.provider, key, query, stream.kind, batchSize, page, options.fetchImpl,
-              options.timeoutMs ?? DEFAULT_SEARCH_TIMEOUT_MS,
-              options.skipDnsCheck !== true && options.fetchImpl === undefined, secrets, signal,
-              (value) => { hasMore = value; },
-            );
-            if (signal.aborted) return;
-            stream.items = batch;
-            stream.offset = 0;
-            stream.nextPage = hasMore ? page + 1 : undefined;
-            delete stream.error;
-          } catch (error) {
-            if (signal.aborted) return;
-            stream.error = toSafeStockErrorMessage(error, 'Stock provider request failed.');
-            if (
-              error instanceof StockProviderHttpError &&
-              error.status >= 400 &&
-              error.status < 500 &&
-              ![408, 425, 429].includes(error.status)
-            ) {
+        await Promise.all(
+          needingBatch.map(async (stream) => {
+            const key = keys.get(stream.provider);
+            const page = stream.nextPage!;
+            if (key === undefined) {
               stream.nextPage = undefined;
+              stream.error = `No API key configured for ${STOCK_PROVIDER_META[stream.provider].label}.`;
+              return;
             }
-          }
-        }));
+            try {
+              let hasMore = false;
+              const batch = await searchSingleProvider(
+                stream.provider,
+                key,
+                query,
+                stream.kind,
+                batchSize,
+                page,
+                options.fetchImpl,
+                options.timeoutMs ?? DEFAULT_SEARCH_TIMEOUT_MS,
+                options.skipDnsCheck !== true && options.fetchImpl === undefined,
+                secrets,
+                signal,
+                (value) => {
+                  hasMore = value;
+                },
+              );
+              if (signal.aborted) return;
+              stream.items = batch;
+              stream.offset = 0;
+              stream.nextPage = hasMore ? page + 1 : undefined;
+              delete stream.error;
+            } catch (error) {
+              if (signal.aborted) return;
+              stream.error = toSafeStockErrorMessage(error, 'Stock provider request failed.');
+              if (
+                error instanceof StockProviderHttpError &&
+                error.status >= 400 &&
+                error.status < 500 &&
+                ![408, 425, 429].includes(error.status)
+              ) {
+                stream.nextPage = undefined;
+              }
+            }
+          }),
+        );
         signal.throwIfAborted();
         drain();
       }
@@ -2019,8 +2057,11 @@ export function createStockSearchPager(options: StockFetchOptions = {}, now = Da
         if (stream.error !== undefined) errors.set(stream.provider, stream.error);
       }
       const result: StockCursorPage = {
-        query, kind, page: ++active.page,
-        items: refreshStockPageItems(items), configuredProviders: [...keys.keys()],
+        query,
+        kind,
+        page: ++active.page,
+        items: refreshStockPageItems(items),
+        configuredProviders: [...keys.keys()],
         providerErrors: [...errors].map(([provider, message]) => ({ provider, message })),
         ...(nextCursor === undefined ? {} : { nextCursor }),
       };

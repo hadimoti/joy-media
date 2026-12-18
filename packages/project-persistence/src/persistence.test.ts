@@ -598,9 +598,7 @@ describe('pre-migration SQLite/WAL backup snapshotter (PORT-02-T1)', () => {
   });
 
   it('refuses to publish a WAL snapshot with missing index entries', async () => {
-    const root = mkdtempSync(
-      join(qualifiedTestRoot(), 'joy-media-backup-index-wal-'),
-    );
+    const root = mkdtempSync(join(qualifiedTestRoot(), 'joy-media-backup-index-wal-'));
     const sourceDbPath = join(root, 'source.sqlite3');
     const backupDir = join(root, 'backup');
     let source: DatabaseSync | undefined;
@@ -639,9 +637,7 @@ describe('pre-migration SQLite/WAL backup snapshotter (PORT-02-T1)', () => {
   });
 
   it('refuses a checksum-matching backup with missing index entries', async () => {
-    const root = mkdtempSync(
-      join(qualifiedTestRoot(), 'joy-media-backup-index-verify-'),
-    );
+    const root = mkdtempSync(join(qualifiedTestRoot(), 'joy-media-backup-index-verify-'));
     const sourceDbPath = join(root, 'source.sqlite3');
     try {
       const source = new DatabaseSync(sourceDbPath);

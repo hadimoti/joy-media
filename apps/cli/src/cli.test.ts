@@ -58,10 +58,14 @@ describe('JOY Media CLI (@joy-media/cli)', () => {
     const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     try {
       expect(await runCli(['stock', 'auth', 'set', 'unsplash', '--help'])).toBe(0);
-      expect(output.mock.calls.flat().join('\n')).toContain('Unsplash, use the Access Key (Client-ID)');
+      expect(output.mock.calls.flat().join('\n')).toContain(
+        'Unsplash, use the Access Key (Client-ID)',
+      );
 
       expect(await runCli(['stock', 'auth', 'set', 'unsplash'])).not.toBe(0);
-      expect(errors.mock.calls.flat().join('\n')).toContain('Missing Unsplash Access Key (Client-ID).');
+      expect(errors.mock.calls.flat().join('\n')).toContain(
+        'Missing Unsplash Access Key (Client-ID).',
+      );
 
       errors.mockClear();
       expect(await runCli(['stock', 'auth', 'set', 'pexels'])).not.toBe(0);

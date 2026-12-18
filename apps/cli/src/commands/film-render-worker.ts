@@ -8,6 +8,7 @@ import {
   existsSync,
   fsyncSync,
   renameSync,
+  realpathSync,
   mkdirSync,
   lstatSync,
   openSync,
@@ -123,6 +124,7 @@ export interface FilmOutputStage {
 export interface ExecuteFilmRenderHooks {
   readonly onOutputStage?: (stage: FilmOutputStage) => void;
   readonly cleanupDeferred?: () => boolean;
+  readonly absoluteDeadlineAt?: number;
   readonly signal?: AbortSignal;
   readonly onChildPid?: (pid: number, spawnedAtMs: number) => void;
   readonly onStageDir?: (stageDir: string, identity: string) => void;
@@ -144,7 +146,7 @@ function stageIdentity(path: string): string {
 }
 
 export function privateFilmStage(runId: string): string {
-  return join(tmpdir(), `.joy-film-stage-${runId}`);
+  return join(realpathSync(tmpdir()), `.joy-film-stage-${runId}`);
 }
 
 // Windows Node mkdir(0700) can inherit writable ACLs. The .NET Framework
@@ -239,7 +241,7 @@ export function removeOwnedStage(path: string, identity: string | undefined): vo
     // Only the private encoder workspace in the OS temp root has disposable
     // named intermediates. Never walk or unlink contents under --out.
     if (
-      dirname(path) === resolve(tmpdir()) &&
+      dirname(path) === realpathSync(tmpdir()) &&
       /^\.joy-film-stage-(film-[a-f0-9]{16}|workprint-[a-f0-9-]{12})$/.test(basename(path))
     ) {
       for (const name of ['audio.f32', 'overlay.ass', 'encoded.mp4']) {
@@ -351,7 +353,10 @@ export async function executeFilmRenderPipeline(
   hooks: ExecuteFilmRenderHooks = {},
 ): Promise<FilmRenderExecutionResult> {
   const startWallMs = Date.now();
-  const hardDeadlineAt = startWallMs + Math.max(1, spec.deadlineMs);
+  const hardDeadlineAt = Math.min(
+    startWallMs + Math.max(1, spec.deadlineMs),
+    hooks.absoluteDeadlineAt ?? Infinity,
+  );
   const remainingMs = (): number => Math.max(1, hardDeadlineAt - Date.now());
   const outDir = dirname(spec.outputPath);
   mkdirSync(outDir, { recursive: true });
@@ -382,13 +387,10 @@ export async function executeFilmRenderPipeline(
   } else {
     hooks.signal?.addEventListener('abort', onParentAbort, { once: true });
   }
-  const deadlineTimer = setTimeout(
-    () => {
-      deadlineExceeded = true;
-      localAbort.abort();
-    },
-    Math.max(1, spec.deadlineMs),
-  );
+  const deadlineTimer = setTimeout(() => {
+    deadlineExceeded = true;
+    localAbort.abort();
+  }, remainingMs());
   deadlineTimer.unref?.();
 
   let activeChild: ReturnType<typeof spawnManagedTreeProcess> | undefined;

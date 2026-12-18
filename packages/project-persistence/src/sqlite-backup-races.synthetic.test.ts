@@ -8,9 +8,7 @@ import { createPreMigrationSqliteBackup, verifyPreMigrationSqliteBackup } from '
 
 // Intentionally retained for inspection. Never point these fixtures at user projects.
 function fixture() {
-  const root = mkdtempSync(
-    join(qualifiedTestRoot(), 'joy-port02-review-'),
-  );
+  const root = mkdtempSync(join(qualifiedTestRoot(), 'joy-port02-review-'));
   const sourceDbPath = join(root, 'synthetic.sqlite');
   const db = new DatabaseSync(sourceDbPath);
   try {

@@ -1,5 +1,13 @@
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -55,16 +63,32 @@ describe('stock-providers', () => {
   it('does not leave an original when a catalog-locked import is canceled, and preserves shared originals', async () => {
     const url = 'https://images.pexels.com/photos/5/photo.jpg';
     const item: StockAssetItem = {
-      id: 'pexels:image:5', provider: 'pexels', providerAssetId: '5', kind: 'image',
-      title: 'Fixture', author: 'Creator', thumbnailToken: 'thumbnail', previewToken: 'preview',
-      thumbnailUrl: url, previewUrl: url, downloadUrl: url, width: 640, height: 480,
-      mimeType: 'image/jpeg', tags: [],
+      id: 'pexels:image:5',
+      provider: 'pexels',
+      providerAssetId: '5',
+      kind: 'image',
+      title: 'Fixture',
+      author: 'Creator',
+      thumbnailToken: 'thumbnail',
+      previewToken: 'preview',
+      thumbnailUrl: url,
+      previewUrl: url,
+      downloadUrl: url,
+      width: 640,
+      height: 480,
+      mimeType: 'image/jpeg',
+      tags: [],
     };
-    const fetchImpl: typeof fetch = async () => new Response(VALID_JPEG, { headers: { 'content-type': 'image/jpeg' } });
+    const fetchImpl: typeof fetch = async () =>
+      new Response(VALID_JPEG, { headers: { 'content-type': 'image/jpeg' } });
     for (const preexisting of [false, true]) {
       const library = join(makeTmp(), 'library');
       mkdirSync(library, { recursive: true });
-      if (preexisting) await downloadStockAssetToLibrary({ item, libraryDirectory: library }, { fetchImpl, env: {} });
+      if (preexisting)
+        await downloadStockAssetToLibrary(
+          { item, libraryDirectory: library },
+          { fetchImpl, env: {} },
+        );
       const digest = createHash('sha256').update(VALID_JPEG).digest('hex');
       const original = join(library, 'images', `joylib-${digest}`);
       const catalog = join(library, 'catalog.json');
@@ -72,7 +96,10 @@ describe('stock-providers', () => {
       const lock = `${catalog}.lock`;
       writeFileSync(lock, 'held-by-test', { flag: 'wx' });
       const controller = new AbortController();
-      const pending = downloadStockAssetToLibrary({ item, libraryDirectory: library }, { fetchImpl, env: {}, signal: controller.signal });
+      const pending = downloadStockAssetToLibrary(
+        { item, libraryDirectory: library },
+        { fetchImpl, env: {}, signal: controller.signal },
+      );
       const assertion = expect(pending).rejects.toThrow('Stock request was canceled.');
       await new Promise((resolve) => setTimeout(resolve, 200));
       expect(existsSync(original)).toBe(preexisting);
@@ -93,40 +120,77 @@ describe('stock-providers', () => {
     const fetchImpl: typeof fetch = async (input) => {
       const url = String(input);
       calls.push(url);
-      if (url.startsWith('https://api.coverr.co/')) return Response.json({ hits: [{
-        id: 'thumbnail-fallback', thumbnail: 'https://cdn.coverr.co/thumb',
-        poster: 'https://cdn.coverr.co/poster', urls: { mp4: 'https://cdn.coverr.co/video.mp4' },
-      }] });
-      if (url.endsWith('/poster')) return new Response('unsupported', { headers: { 'content-type': 'image/avif' } });
+      if (url.startsWith('https://api.coverr.co/'))
+        return Response.json({
+          hits: [
+            {
+              id: 'thumbnail-fallback',
+              thumbnail: 'https://cdn.coverr.co/thumb',
+              poster: 'https://cdn.coverr.co/poster',
+              urls: { mp4: 'https://cdn.coverr.co/video.mp4' },
+            },
+          ],
+        });
+      if (url.endsWith('/poster'))
+        return new Response('unsupported', { headers: { 'content-type': 'image/avif' } });
       return new Response(VALID_JPEG, { headers: { 'content-type': 'image/jpeg' } });
     };
-    const result = await searchStockAssets({ query: 'coffee', kind: 'video', provider: 'coverr' }, {
-      env: { COVERR_API_KEY: 'fixture' }, fetchImpl, storePath: join(makeTmp(), 'keys.json'), protector: FAKE_PROTECTOR,
-    });
+    const result = await searchStockAssets(
+      { query: 'coffee', kind: 'video', provider: 'coverr' },
+      {
+        env: { COVERR_API_KEY: 'fixture' },
+        fetchImpl,
+        storePath: join(makeTmp(), 'keys.json'),
+        protector: FAKE_PROTECTOR,
+      },
+    );
     expect(result.items).toHaveLength(1);
-    await expect(fetchStockPreviewByToken(result.items[0]!.thumbnailToken, { fetchImpl })).rejects.toThrow();
+    await expect(
+      fetchStockPreviewByToken(result.items[0]!.thumbnailToken, { fetchImpl }),
+    ).rejects.toThrow();
     expect(calls.slice(1)).toEqual(['https://cdn.coverr.co/poster']);
     expect(toPublicStockAssetItem(result.items[0]!).thumbnailFallbackToken).toBeDefined();
     await fetchStockPreviewByToken(result.items[0]!.thumbnailFallbackToken!, { fetchImpl });
     expect(calls.at(-1)).toBe('https://cdn.coverr.co/thumb');
   });
   it('bounds each single-token request and propagates cancellation', async () => {
-    const searchFetch: typeof fetch = async () => Response.json({ hits: [{
-      id: 'deadline-test', thumbnail: 'https://cdn.coverr.co/deadline-thumb',
-      poster: 'https://cdn.coverr.co/deadline-poster', urls: { mp4: 'https://cdn.coverr.co/video.mp4' },
-    }] });
-    const result = await searchStockAssets({ query: 'coffee', kind: 'video', provider: 'coverr' }, {
-      env: { COVERR_API_KEY: 'fixture' }, fetchImpl: searchFetch, storePath: join(makeTmp(), 'keys.json'), protector: FAKE_PROTECTOR,
-    });
+    const searchFetch: typeof fetch = async () =>
+      Response.json({
+        hits: [
+          {
+            id: 'deadline-test',
+            thumbnail: 'https://cdn.coverr.co/deadline-thumb',
+            poster: 'https://cdn.coverr.co/deadline-poster',
+            urls: { mp4: 'https://cdn.coverr.co/video.mp4' },
+          },
+        ],
+      });
+    const result = await searchStockAssets(
+      { query: 'coffee', kind: 'video', provider: 'coverr' },
+      {
+        env: { COVERR_API_KEY: 'fixture' },
+        fetchImpl: searchFetch,
+        storePath: join(makeTmp(), 'keys.json'),
+        protector: FAKE_PROTECTOR,
+      },
+    );
     const token = result.items[0]!.thumbnailToken;
     vi.useFakeTimers();
     try {
       const attempts: string[] = [];
-      const slowFetch: typeof fetch = (input, init) => new Promise((resolve, reject) => {
-        attempts.push(String(input));
-        const timer = setTimeout(() => resolve(new Response('bad', { status: 404 })), 800);
-        init?.signal?.addEventListener('abort', () => { clearTimeout(timer); reject(new Error('aborted')); }, { once: true });
-      });
+      const slowFetch: typeof fetch = (input, init) =>
+        new Promise((resolve, reject) => {
+          attempts.push(String(input));
+          const timer = setTimeout(() => resolve(new Response('bad', { status: 404 })), 800);
+          init?.signal?.addEventListener(
+            'abort',
+            () => {
+              clearTimeout(timer);
+              reject(new Error('aborted'));
+            },
+            { once: true },
+          );
+        });
       const pending = fetchStockPreviewByToken(token, { fetchImpl: slowFetch, timeoutMs: 100 });
       const rejected = expect(pending).rejects.toThrow();
       await vi.advanceTimersByTimeAsync(100);
@@ -134,34 +198,57 @@ describe('stock-providers', () => {
       expect(attempts).toHaveLength(1);
 
       const controller = new AbortController();
-      const cancelled = fetchStockPreviewByToken(token, { fetchImpl: slowFetch, timeoutMs: 1000, signal: controller.signal });
+      const cancelled = fetchStockPreviewByToken(token, {
+        fetchImpl: slowFetch,
+        timeoutMs: 1000,
+        signal: controller.signal,
+      });
       const cancelledAssertion = expect(cancelled).rejects.toThrow();
       controller.abort();
       await cancelledAssertion;
       expect(attempts).toHaveLength(2);
 
       const secondController = new AbortController();
-      const secondCancelled = fetchStockPreviewByToken(result.items[0]!.thumbnailFallbackToken!, { fetchImpl: slowFetch, timeoutMs: 1000, signal: secondController.signal });
+      const secondCancelled = fetchStockPreviewByToken(result.items[0]!.thumbnailFallbackToken!, {
+        fetchImpl: slowFetch,
+        timeoutMs: 1000,
+        signal: secondController.signal,
+      });
       const secondAssertion = expect(secondCancelled).rejects.toThrow();
       expect(attempts).toHaveLength(3);
       secondController.abort();
       await secondAssertion;
-    } finally { vi.useRealTimers(); }
+    } finally {
+      vi.useRealTimers();
+    }
   });
   it('uses the Coverr thumbnail directly and never falls back to an unsafe poster', async () => {
     const calls: string[] = [];
     const fetchImpl: typeof fetch = async (input) => {
       const url = String(input);
       calls.push(url);
-      if (url.startsWith('https://api.coverr.co/')) return Response.json({ hits: [{
-        id: 'thumbnail-safe', thumbnail: 'https://cdn.coverr.co/thumb-safe',
-        poster: 'https://127.0.0.1/poster', urls: { mp4: 'https://cdn.coverr.co/video.mp4' },
-      }] });
+      if (url.startsWith('https://api.coverr.co/'))
+        return Response.json({
+          hits: [
+            {
+              id: 'thumbnail-safe',
+              thumbnail: 'https://cdn.coverr.co/thumb-safe',
+              poster: 'https://127.0.0.1/poster',
+              urls: { mp4: 'https://cdn.coverr.co/video.mp4' },
+            },
+          ],
+        });
       return new Response(VALID_JPEG, { headers: { 'content-type': 'image/jpeg' } });
     };
-    const result = await searchStockAssets({ query: 'coffee', kind: 'video', provider: 'coverr' }, {
-      env: { COVERR_API_KEY: 'fixture' }, fetchImpl, storePath: join(makeTmp(), 'keys.json'), protector: FAKE_PROTECTOR,
-    });
+    const result = await searchStockAssets(
+      { query: 'coffee', kind: 'video', provider: 'coverr' },
+      {
+        env: { COVERR_API_KEY: 'fixture' },
+        fetchImpl,
+        storePath: join(makeTmp(), 'keys.json'),
+        protector: FAKE_PROTECTOR,
+      },
+    );
     expect(result.items).toHaveLength(1);
     await fetchStockPreviewByToken(result.items[0]!.thumbnailToken, { fetchImpl });
     expect(calls.slice(1)).toEqual(['https://cdn.coverr.co/thumb-safe']);
@@ -587,7 +674,6 @@ describe('stock-providers', () => {
   });
 });
 
-
 function cursorPhoto(id: number) {
   return { id, src: { large: `https://images.pexels.com/photos/${id}/photo.jpg` } };
 }
@@ -602,11 +688,15 @@ function cursorVideo(id: number) {
 
 describe('desktop stock search cursor', () => {
   const request = { query: 'ocean', limit: 3, searchId: 'search-1' };
-  const makePager = (fetchImpl: typeof fetch, now?: () => number) => createStockSearchPager({
-    storePath: join(makeTmp(), 'absent.json'),
-    env: { PEXELS_API_KEY: 'fixture-only', COVERR_API_KEY: 'cover-fixture' },
-    fetchImpl,
-  }, now);
+  const makePager = (fetchImpl: typeof fetch, now?: () => number) =>
+    createStockSearchPager(
+      {
+        storePath: join(makeTmp(), 'absent.json'),
+        env: { PEXELS_API_KEY: 'fixture-only', COVERR_API_KEY: 'cover-fixture' },
+        fetchImpl,
+      },
+      now,
+    );
 
   it('drains mixed media and provider buffers before requesting the next upstream pages', async () => {
     const calls: string[] = [];
@@ -652,25 +742,40 @@ describe('desktop stock search cursor', () => {
     }
     expect(cursor).toBeUndefined();
     expect(returned).toHaveLength(14);
-    expect(new Set(returned)).toEqual(new Set([
-      ...[1, 2, 3, 4, 5, 6, 7, 8].map((id) => `pexels:image:${id}`),
-      'pexels:video:21', 'pexels:video:22',
-      ...[31, 32, 33, 34].map((id) => `coverr:video:${id}`),
-    ]));
+    expect(new Set(returned)).toEqual(
+      new Set([
+        ...[1, 2, 3, 4, 5, 6, 7, 8].map((id) => `pexels:image:${id}`),
+        'pexels:video:21',
+        'pexels:video:22',
+        ...[31, 32, 33, 34].map((id) => `coverr:video:${id}`),
+      ]),
+    );
     expect(calls).toEqual(['image:1', 'video:1', 'coverr:0', 'image:2', 'image:3']);
   });
 
   it('binds tokens to filters and owner and expires them without disclosing tokens', async () => {
     let now = 0;
-    const pager = makePager(async () => Response.json({
-      photos: [201, 202, 203, 204].map(cursorPhoto), total_results: 4,
-    }), () => now);
+    const pager = makePager(
+      async () =>
+        Response.json({
+          photos: [201, 202, 203, 204].map(cursorPhoto),
+          total_results: 4,
+        }),
+      () => now,
+    );
     const filters = { ...request, provider: 'pexels' as const, kind: 'image' as const };
     const first = await pager.search('owner', filters);
     const next = { ...filters, cursor: first.nextCursor! };
-    for (const change of [{ query: 'coffee' }, { kind: 'all' as const }, { limit: 2 },
-      { provider: 'all' as const }, { searchId: 'different' }]) {
-      await expect(pager.search('owner', { ...next, ...change })).rejects.toThrow('Stock search expired');
+    for (const change of [
+      { query: 'coffee' },
+      { kind: 'all' as const },
+      { limit: 2 },
+      { provider: 'all' as const },
+      { searchId: 'different' },
+    ]) {
+      await expect(pager.search('owner', { ...next, ...change })).rejects.toThrow(
+        'Stock search expired',
+      );
     }
     await expect(pager.search('different owner', next)).rejects.toThrow('Stock search expired');
     now = 10 * 60 * 1000;
@@ -737,9 +842,13 @@ describe('desktop stock search cursor', () => {
     const first = await pager.search('owner', filters);
     const failed = await pager.search('owner', { ...filters, cursor: first.nextCursor! });
     expect(failed.items).toEqual([]);
-    expect(failed.providerErrors).toEqual([{ provider: 'pexels', message: 'Rate limit reached. Try again shortly.' }]);
+    expect(failed.providerErrors).toEqual([
+      { provider: 'pexels', message: 'Rate limit reached. Try again shortly.' },
+    ]);
     const retried = await pager.search('owner', { ...filters, cursor: failed.nextCursor! });
-    expect(retried.items.map(({ id }) => id)).toEqual([215, 216, 217, 218].map((id) => `pexels:image:${id}`));
+    expect(retried.items.map(({ id }) => id)).toEqual(
+      [215, 216, 217, 218].map((id) => `pexels:image:${id}`),
+    );
     expect(retried.nextCursor).toBeUndefined();
     expect(retried.providerErrors).toEqual([]);
     expect(calls).toEqual([1, 2, 2]);
@@ -754,23 +863,34 @@ describe('desktop stock search cursor', () => {
       thumbnail: `https://cdn.coverr.co/videos/${id}/thumbnail.jpg?signature=test-only`,
       urls: { mp4: `https://cdn.coverr.co/videos/${id}/preview.mp4?signature=test-only` },
     });
-    const pager = makePager(async (input) => {
-      const url = new URL(String(input));
-      const query = url.searchParams.get('query');
-      const page = Number(url.searchParams.get('page'));
-      const pageSize = Number(url.searchParams.get('page_size'));
-      calls.push(`${query}:${page}`);
-      if (query === 'ocean') return Response.json({ pages: 1, hits: [901, 902, 903, 904].map(fixture) });
-      const base = query === 'eviction-1' ? 1000 : 2000;
-      return Response.json({
-        pages: 14,
-        hits: Array.from({ length: pageSize }, (_, index) => fixture(base + page * pageSize + index)),
-      });
-    }, () => now);
+    const pager = makePager(
+      async (input) => {
+        const url = new URL(String(input));
+        const query = url.searchParams.get('query');
+        const page = Number(url.searchParams.get('page'));
+        const pageSize = Number(url.searchParams.get('page_size'));
+        calls.push(`${query}:${page}`);
+        if (query === 'ocean')
+          return Response.json({ pages: 1, hits: [901, 902, 903, 904].map(fixture) });
+        const base = query === 'eviction-1' ? 1000 : 2000;
+        return Response.json({
+          pages: 14,
+          hits: Array.from({ length: pageSize }, (_, index) =>
+            fixture(base + page * pageSize + index),
+          ),
+        });
+      },
+      () => now,
+    );
     const filters = { ...request, kind: 'video' as const, provider: 'coverr' as const, limit: 1 };
 
     const evict = async (round: number) => {
-      const churn = { ...filters, query: `eviction-${round}`, searchId: `churn-${round}`, limit: 30 };
+      const churn = {
+        ...filters,
+        query: `eviction-${round}`,
+        searchId: `churn-${round}`,
+        limit: 30,
+      };
       let page = await pager.search('other-owner', churn);
       for (let count = 1; count < 14; count++) {
         expect(page.items).toHaveLength(30);
@@ -783,12 +903,21 @@ describe('desktop stock search cursor', () => {
     };
     const expectBoundTokens = (item: StockAssetItem, id: number) => {
       const { poster, thumbnail, urls } = fixture(id);
-      expect(resolveStockPreviewToken(item.thumbnailToken))
-        .toEqual({ provider: 'coverr', kind: 'image', url: poster });
-      expect(resolveStockPreviewToken(item.thumbnailFallbackToken!))
-        .toEqual({ provider: 'coverr', kind: 'image', url: thumbnail });
-      expect(resolveStockPreviewToken(item.previewToken))
-        .toEqual({ provider: 'coverr', kind: 'video', url: urls.mp4 });
+      expect(resolveStockPreviewToken(item.thumbnailToken)).toEqual({
+        provider: 'coverr',
+        kind: 'image',
+        url: poster,
+      });
+      expect(resolveStockPreviewToken(item.thumbnailFallbackToken!)).toEqual({
+        provider: 'coverr',
+        kind: 'image',
+        url: thumbnail,
+      });
+      expect(resolveStockPreviewToken(item.previewToken)).toEqual({
+        provider: 'coverr',
+        kind: 'video',
+        url: urls.mp4,
+      });
       const publicItem = toPublicStockAssetItem(item);
       expect(JSON.stringify(publicItem)).not.toContain('signature=');
       expect(publicItem).not.toHaveProperty('thumbnailFallbackUrl');
@@ -811,13 +940,15 @@ describe('desktop stock search cursor', () => {
     expectBoundTokens(replay.items[0]!, 902);
     const third = await pager.search('owner', { ...filters, cursor: replay.nextCursor! });
     const final = await pager.search('owner', { ...filters, cursor: third.nextCursor! });
-    expect([first, replay, third, final].flatMap((page) => page.items.map(({ id }) => id)))
-      .toEqual([901, 902, 903, 904].map((id) => `coverr:video:${id}`));
+    expect([first, replay, third, final].flatMap((page) => page.items.map(({ id }) => id))).toEqual(
+      [901, 902, 903, 904].map((id) => `coverr:video:${id}`),
+    );
     expect(final.nextCursor).toBeUndefined();
     expect(calls.filter((call) => call.startsWith('ocean:'))).toEqual(['ocean:0']);
     now = 10 * 60 * 1000;
-    await expect(pager.search('owner', { ...filters, cursor: third.nextCursor! }))
-      .rejects.toThrow('Stock search expired');
+    await expect(pager.search('owner', { ...filters, cursor: third.nextCursor! })).rejects.toThrow(
+      'Stock search expired',
+    );
   });
 
   it('cancels a pending session and ignores data returned by a stale provider response', async () => {
@@ -825,7 +956,9 @@ describe('desktop stock search cursor', () => {
     let activeSignal: AbortSignal | undefined;
     const pager = makePager(async (_input, init) => {
       activeSignal = init?.signal ?? undefined;
-      return new Promise((resolve) => { finish = resolve; });
+      return new Promise((resolve) => {
+        finish = resolve;
+      });
     });
     const pending = pager.search('owner', { ...request, kind: 'image', provider: 'pexels' });
     expect(pager.cancel('other', request.searchId)).toBe(false);

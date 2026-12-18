@@ -14,9 +14,7 @@ import { runCli } from '../cli.js';
 import { locateFolderProject } from '../utils/project-folder-route.js';
 
 it('uses the typed history for catalog-bound track color with replay and undo', async () => {
-  const root = mkdtempSync(
-    join(qualifiedTestRoot(), 'joy-ops01-cli-'),
-  );
+  const root = mkdtempSync(join(qualifiedTestRoot(), 'joy-ops01-cli-'));
   const db = join(root, 'profile.sqlite');
   const planFile = join(root, 'plan.json');
   const stdout = vi.spyOn(process.stdout, 'write').mockReturnValue(true);
@@ -135,9 +133,7 @@ it('uses the typed history for catalog-bound track color with replay and undo', 
 it.each([true, false])(
   'undoes the original plan after disjoint Desktop snapshots (explicit revision: %s)',
   async (explicit) => {
-    const root = mkdtempSync(
-      join(qualifiedTestRoot(), 'joy-ops01-cli-history-'),
-    );
+    const root = mkdtempSync(join(qualifiedTestRoot(), 'joy-ops01-cli-history-'));
     const db = join(root, 'profile.sqlite');
     const planFile = join(root, 'plan.json');
     const stdout = vi.spyOn(process.stdout, 'write').mockReturnValue(true);
@@ -289,9 +285,7 @@ it.each([true, false])(
 );
 
 it('refuses an older plan even when a later command has identical track-color bytes', async () => {
-  const root = mkdtempSync(
-    join(qualifiedTestRoot(), 'joy-ops01-cli-identical-'),
-  );
+  const root = mkdtempSync(join(qualifiedTestRoot(), 'joy-ops01-cli-identical-'));
   const db = join(root, 'profile.sqlite');
   const firstFile = join(root, 'first.json');
   const secondFile = join(root, 'second.json');
