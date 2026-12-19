@@ -87,9 +87,10 @@ describe('App loop and Space transport contract', () => {
 
   it('rehydrates replaced media resolvers at the live playhead', () => {
     expect(decoderSetupBlock).toContain('const current = stateRef.current;');
-    expect(decoderSetupBlock).toContain(
-      'syncMediaToPlayhead(current.playheadUs, shouldPlay, epoch)',
+    expect(decoderSetupBlock.replace(/\s+/gu, ' ')).toContain(
+      'syncMediaToPlayheadRef .current(current.playheadUs, shouldPlay, epoch)',
     );
+    expect(decoderSetupBlock).toContain('shouldRetainPreviewVideoFrame({');
     expect(decoderSetupBlock).toContain('setPreviewVideoFrame(undefined);');
     expect(decoderSetupBlock).not.toContain(
       'activeVideoClipAt(session.timelineProject, 0, [], session.visualProject)',

@@ -202,9 +202,12 @@ describe('AgentPanel stop cancellation messaging', () => {
     expect(panelSource).toContain(
       'isExpectedJoyAgentRun(expectedRunId, pending?.runId ?? activeRunId)',
     );
+    expect(panelSource.replace(/\s+/gu, ' ')).toContain(
+      'const stopActionActive = (liveAgentBusy && activeRunId !== undefined) || acpBusyOnThread;',
+    );
     const actionBinding = panelSource.match(/data-agent-action=\{([^}]+)\}/u)?.[1];
     expect(actionBinding?.replace(/\s+/gu, ' ').trim()).toBe(
-      "liveAgentBusy && activeRunId !== undefined ? 'stop' : 'submit'",
+      "stopActionActive ? 'stop' : 'submit'",
     );
     expect(panelSource).not.toContain('Live engine activity');
   });

@@ -10,7 +10,7 @@ it('keeps badge hit targets while limiting their visible charcoal backgrounds', 
     /\.asset-card-audition-toggle::before\s*\{[^}]*inset:\s*0\.16rem;[^}]*rgb\(22 22 24 \/ 84%\)/su,
   );
   expect(library).toMatch(
-    /\.asset-card-audition-time\s*\{[^}]*rgb\(22 22 24 \/ 84%\)[^}]*color:\s*#f5f5f5/su,
+    /\.asset-card-audition-time\s*\{[^}]*background:\s*var\(--joy-bg-input\);[^}]*color:\s*var\(--joy-text\);/su,
   );
   expect(app).toMatch(
     /\.asset-grid--medium \.asset-card-tick\s*\{[^}]*width:\s*1\.25rem;[^}]*height:\s*1\.25rem/su,
