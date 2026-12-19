@@ -139,7 +139,11 @@ import { hiddenClipIds } from '../timeline-hidden-clips.js';
 import { readVideoMaskSourceMap } from '../masking.js';
 import { missingPreviewClips } from '../missing-media.js';
 import { timelineClipOccurrencesAt } from '../timeline-nested-playback.js';
-import { COVER_MAX_SIDE, saveProjectCard } from '../project-card-save.js';
+import {
+  canCaptureMonitorCoverFrame,
+  COVER_MAX_SIDE,
+  saveProjectCard,
+} from '../project-card-save.js';
 import { AgentPreviewBadge } from '../AgentPreviewBadge.js';
 import { useAgentPreviewSnapshot } from '../agent-preview-store.js';
 import {
@@ -670,10 +674,14 @@ function MonitorPanelContent({
     };
     const capture = ++cardCaptureRef.current;
     try {
-      const pixels =
-        programActive && state.playheadUs === 0 && currentFrameRef.current?.timeUs === 0
-          ? rendererRef.current?.readPixels(COVER_MAX_SIDE, COVER_MAX_SIDE)
-          : undefined;
+      const pixels = canCaptureMonitorCoverFrame({
+        programActive,
+        playing: state.playing,
+        playheadUs: state.playheadUs,
+        displayedFrameTimeUs: currentFrameRef.current?.timeUs,
+      })
+        ? rendererRef.current?.readPixels(COVER_MAX_SIDE, COVER_MAX_SIDE)
+        : undefined;
       if (pixels instanceof Promise) {
         saveProjectCard(storage, snapshot);
         void pixels.then((result) => {
@@ -694,7 +702,7 @@ function MonitorPanelContent({
   useEffect(() => {
     const timer = window.setTimeout(() => cardSnapshotRef.current(), PROJECT_CARD_SAVE_DELAY_MS);
     return () => window.clearTimeout(timer);
-  }, [visualProject, timelineProject]);
+  }, [visualProject, timelineProject, previewVideoFrame]);
   useEffect(() => {
     const flush = cardSnapshotRef;
     return () => flush.current();

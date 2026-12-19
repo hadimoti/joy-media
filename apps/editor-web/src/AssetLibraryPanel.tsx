@@ -61,7 +61,12 @@ import {
   type OpfsOriginalAssetCache,
 } from './opfs-original-asset-cache.js';
 import { verifyOriginalRecoveryCandidate } from './asset-original-recovery.js';
-import { previewMimeType, resolveAssetThumb, type AssetThumbSource } from './asset-card-preview.js';
+import {
+  previewMimeType,
+  resolveAssetThumb,
+  resolveMatchingProjectAssetId,
+  type AssetThumbSource,
+} from './asset-card-preview.js';
 import {
   releaseMediaObjectUrl,
   usePendingObjectUrlOwner,
@@ -2046,6 +2051,7 @@ export function AssetLibraryPanel({
       setStatus(`Opening ${asset.kind} preview…`);
       try {
         const [resolverInstance, originalCache] = await Promise.all([resolver, originalAssetCache]);
+        const matchedProjectAssetId = resolveMatchingProjectAssetId(projectAssets, asset);
         const outcome = await resolveAssetThumb({
           asset,
           derivatives: assetDerivatives,
@@ -2053,6 +2059,9 @@ export function AssetLibraryPanel({
           resolver: resolverInstance,
           originalCache,
           ...(isDesktopHost() ? { libraryUrl: resolveDesktopAssetUrl } : {}),
+          ...(loadProjectAssetBlob !== undefined && matchedProjectAssetId !== undefined
+            ? { loadProjectOriginal: (sig) => loadProjectAssetBlob(matchedProjectAssetId, sig) }
+            : {}),
         });
         if (requestId !== previewSeqRef.current || identityGuard?.isCurrent() === false) {
           outcome.revoke();
@@ -3078,13 +3087,23 @@ export function AssetLibraryPanel({
                     const { asset, derivatives } = item;
                     const itemKey = assetLibraryItemKey(item);
                     const isProjectAsset = item.source?.root === PROJECT_SOURCE_ROOT;
+                    const matchedProjectAssetId = isProjectAsset
+                      ? asset.id
+                      : resolveMatchingProjectAssetId(projectAssets, asset);
                     const selected = selectedAssetKeys.has(itemKey);
                     const libraryWitness = item.source?.witness;
                     const durationUs = asset.descriptor.durationUs ?? 0;
                     const readOriginal = async (signal: AbortSignal) => {
                       signal.throwIfAborted();
-                      if (isProjectAsset && loadProjectAssetBlob !== undefined) {
-                        const projectBlob = await loadProjectAssetBlob(asset.id, signal);
+                      if (
+                        (isProjectAsset ||
+                          (libraryWitness === undefined && matchedProjectAssetId !== undefined)) &&
+                        loadProjectAssetBlob !== undefined
+                      ) {
+                        const projectBlob = await loadProjectAssetBlob(
+                          matchedProjectAssetId ?? asset.id,
+                          signal,
+                        );
                         signal.throwIfAborted();
                         if (!projectBlob) throw new Error('Audio original unavailable');
                         return projectBlob;
@@ -3390,8 +3409,12 @@ export function AssetLibraryPanel({
                                   ? getProjectWaveformWitness?.(asset.id)
                                   : undefined
                               }
-                              {...(isProjectAsset && loadProjectAssetBlob !== undefined
-                                ? { loadProjectAssetBlob }
+                              {...(matchedProjectAssetId !== undefined &&
+                              loadProjectAssetBlob !== undefined
+                                ? {
+                                    loadProjectAssetBlob: (_id, sig) =>
+                                      loadProjectAssetBlob(matchedProjectAssetId, sig),
+                                  }
                                 : {})}
                               retryKey={mediaRetryKey}
                               hoverActive={
@@ -3695,7 +3718,10 @@ export function AssetCardMedia({
     setSource('none');
     void (async () => {
       const request = requestRef.current;
-      if (loadProjectAssetBlob !== undefined) {
+      if (
+        loadProjectAssetBlob !== undefined &&
+        !(isDesktopHost() && typeof request.asset.relativePath === 'string' && request.asset.relativePath.length > 0)
+      ) {
         const projectBlob = await loadProjectAssetBlob(request.asset.id, abortController.signal);
         if (cancelled) return;
         if (projectBlob !== undefined) {
@@ -3717,6 +3743,12 @@ export function AssetCardMedia({
         resolver,
         originalCache,
         skipLibraryFallback: !tryLibrary,
+        signal: abortController.signal,
+        ...(loadProjectAssetBlob !== undefined
+          ? {
+              loadProjectOriginal: (sig) => loadProjectAssetBlob(request.asset.id, sig),
+            }
+          : {}),
         ...(isDesktopHost()
           ? {
               libraryUrl: (relativePath) =>

@@ -580,6 +580,7 @@ function TransformPropertyRow({
       commit: ({ next }) => commitValue(next),
     },
     `Set ${property.label}`,
+    target.id,
   );
   const adapter = {
     ...interaction,

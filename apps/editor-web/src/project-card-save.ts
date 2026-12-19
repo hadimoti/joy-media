@@ -73,6 +73,20 @@ export interface ProjectCardSnapshot {
   readonly readFrame?: (() => CoverPixels | undefined) | undefined;
 }
 
+export function canCaptureMonitorCoverFrame(input: {
+  readonly programActive: boolean;
+  readonly playing: boolean;
+  readonly playheadUs: number;
+  readonly displayedFrameTimeUs: number | undefined;
+}): boolean {
+  return (
+    input.programActive &&
+    !input.playing &&
+    input.displayedFrameTimeUs !== undefined &&
+    input.displayedFrameTimeUs === input.playheadUs
+  );
+}
+
 /**
  * Saves a project's card facts into the catalog. The cover is best effort: any failure to
  * read or encode the frame keeps the old cover, and any failure to write is swallowed, so a

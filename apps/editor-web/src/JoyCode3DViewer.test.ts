@@ -103,4 +103,37 @@ describe('JoyCode3DViewer material restoration', () => {
     expect(first.color.getHexString()).toBe('112233');
     expect(second.color.getHexString()).toBe('445566');
   });
+
+  it('extracts imported GLB root and child mesh hierarchy for the 3D Scene Outliner (BUG-QA-11b)', async () => {
+    const mod = (await import('./JoyCode3DViewer.js')) as Record<string, unknown>;
+    const extractEntries = mod.extractImportedGlbOutlinerEntries as
+      | ((
+          model: THREE.Object3D,
+          fileName: string,
+        ) => readonly {
+          readonly id: string;
+          readonly name: string;
+          readonly depth: number;
+          readonly kindLabel: string;
+        }[])
+      | undefined;
+    expect(typeof extractEntries).toBe('function');
+
+    const root = new THREE.Group();
+    const archGroup = new THREE.Group();
+    archGroup.name = 'Archway';
+    const pillarMesh = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial());
+    pillarMesh.name = 'AmberPillar';
+    const unnamedMesh = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial());
+    archGroup.add(pillarMesh, unnamedMesh);
+    root.add(archGroup);
+
+    const entries = extractEntries!(root, 'model.glb');
+    expect(entries).toEqual([
+      { id: 'imported-glb:root', name: 'model.glb', depth: 0, kindLabel: 'Model' },
+      { id: 'imported-glb:1', name: 'Archway', depth: 1, kindLabel: 'Group' },
+      { id: 'imported-glb:2', name: 'AmberPillar', depth: 2, kindLabel: 'Mesh' },
+      { id: 'imported-glb:3', name: 'Mesh 2', depth: 2, kindLabel: 'Mesh' },
+    ]);
+  });
 });
