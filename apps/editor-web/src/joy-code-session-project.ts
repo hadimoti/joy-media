@@ -1,6 +1,7 @@
 import type { JoyCodeHistoryStorage } from './joy-code-history.js';
 import {
   appendJoyCodePublicHistory,
+  readJoyCodePublicHistory,
   type JoyCodePublicEvent,
   type JoyCodePublicSession,
 } from '@joy-media/joy-agent-engine/parts';
@@ -13,6 +14,7 @@ import { recoverJoyCodeV1SessionProject } from './joy-code-public-session-migrat
 import {
   isJoyCodeProjectSessionContract,
   JOY_CODE_SESSION_VALIDATION_MAX_SESSIONS,
+  recoverJoyCodeSessionMessages,
   type JoyCodeProjectSession,
   type JoyCodeProjectSessionContract,
   type JoyCodeSessionEventKind,
@@ -242,6 +244,77 @@ export function createJoyCodeProjectSession(
     ],
   };
   return appendLifecycleEvent(next, sessionId, 'session.created', now, eventId);
+}
+
+export function branchJoyCodeProjectSession(
+  record: JoyCodeProjectSessionContract,
+  sessionId: string,
+  upToMessageId: string,
+  now: string,
+  eventId: string,
+): JoyCodeProjectSessionContract {
+  if (record.sessions.length >= JOY_CODE_SESSION_VALIDATION_MAX_SESSIONS)
+    throw new Error('JOY_CODE_SESSION_LIMIT_REACHED');
+  if (record.sessions.some((session) => session.id === sessionId))
+    throw new Error('JOY_CODE_SESSION_ID_EXISTS');
+  const active = record.sessions.find((session) => session.id === record.activeSessionId);
+  if (active === undefined) throw new Error('JOY_CODE_SESSION_MISSING');
+
+  const restoredPublic =
+    active.publicHistory === undefined
+      ? undefined
+      : readJoyCodePublicHistory(active.publicHistory, record.projectId, active.id);
+  const mergedMessages = displayJoyCodeSessionMessages(restoredPublic, active.conversation);
+  const cutIndex = mergedMessages.findIndex((message) => message.id === upToMessageId);
+  if (cutIndex < 0) throw new Error('JOY_CODE_MESSAGE_MISSING');
+
+  const boundedSlice = mergedMessages
+    .slice(0, cutIndex + 1)
+    .map((message) =>
+      message.body.length > MAX_DRAFT_CHARS
+        ? { ...message, body: message.body.slice(0, MAX_DRAFT_CHARS) }
+        : message,
+    );
+  const branchMessages = [...recoverJoyCodeSessionMessages(boundedSlice)];
+
+  const rawBaseTitle =
+    active.title?.replace(/^Branch\s*·\s*/u, '').trim() ||
+    mergedMessages
+      .find((message) => message.role === 'user')
+      ?.body.trim()
+      .split(/\r?\n/u)[0]
+      ?.trim() ||
+    'Session';
+  const branchTitle = `Branch · ${rawBaseTitle}`.slice(0, 120).trim();
+
+  const next: JoyCodeProjectSessionContract = {
+    ...record,
+    activeSessionId: sessionId,
+    sessions: [
+      {
+        id: sessionId,
+        title: branchTitle,
+        createdAt: now,
+        updatedAt: now,
+        draft: '',
+        conversation: {
+          version: 1,
+          id: sessionId,
+          status: branchMessages.length > 0 ? 'completed' : 'draft',
+          messages: branchMessages,
+          ...(active.conversation.recentEntityReferences !== undefined
+            ? { recentEntityReferences: active.conversation.recentEntityReferences }
+            : {}),
+          updatedAt: now,
+        },
+      },
+      ...record.sessions,
+    ],
+  };
+  const branched = appendLifecycleEvent(next, sessionId, 'session.created', now, eventId);
+  if (!isJoyCodeProjectSessionContract(branched, record.projectId))
+    throw new Error('JOY_CODE_SESSION_LIMIT_REACHED');
+  return branched;
 }
 
 export function activateJoyCodeProjectSession(

@@ -8,6 +8,7 @@ import {
   activateJoyCodeProjectSession,
   appendJoyCodeSessionPublicEvents,
   archiveJoyCodeProjectSession,
+  branchJoyCodeProjectSession,
   createJoyCodeProjectSession,
   createJoyCodeSessionProject,
   deleteJoyCodeProjectSession,
@@ -259,5 +260,76 @@ describe('Browser project session fallback', () => {
       contract = next!;
     }
     expect(getJoyCodePublicHistoryEvictedCount(contract.sessions[0]?.publicHistory)).toBe(3);
+  });
+
+  it('branches an active session at a chosen assistant message while preserving the original session intact', () => {
+    const storage = memoryStorage();
+    const projectId = 'project-branch';
+    const baseId = 'session-main';
+    let contract = createJoyCodeSessionProject(projectId, baseId, '2026-12-19T10:00:00.000Z');
+    contract = renameJoyCodeProjectSession(
+      contract,
+      baseId,
+      'Reel 5 grading',
+      '2026-12-19T10:01:00.000Z',
+      'event-rename-main',
+    );
+    contract = updateJoyCodeSessionConversation(contract, {
+      version: 1,
+      id: baseId,
+      status: 'completed',
+      messages: [
+        {
+          id: 'u-1',
+          role: 'user',
+          body: 'Build the 9:16 3D scene.',
+          createdAt: '2026-12-19T10:02:00.000Z',
+        },
+        {
+          id: 'a-1',
+          role: 'assistant',
+          body: 'First cut rendered and verified at 30fps.',
+          createdAt: '2026-12-19T10:03:00.000Z',
+        },
+        {
+          id: 'u-2',
+          role: 'user',
+          body: 'Now try a darker shadow pass.',
+          createdAt: '2026-12-19T10:04:00.000Z',
+        },
+        {
+          id: 'a-2',
+          role: 'assistant',
+          body: 'Darker shadow pass complete.',
+          createdAt: '2026-12-19T10:05:00.000Z',
+        },
+      ],
+      updatedAt: '2026-12-19T10:05:00.000Z',
+    });
+
+    const branched = branchJoyCodeProjectSession(
+      contract,
+      'session-branch-1',
+      'a-1',
+      '2026-12-19T10:10:00.000Z',
+      'event-branch-1',
+    );
+
+    expect(branched.activeSessionId).toBe('session-branch-1');
+    const branchedSession = branched.sessions.find((s) => s.id === 'session-branch-1')!;
+    const originalSession = branched.sessions.find((s) => s.id === baseId)!;
+    expect(branchedSession.title).toBe('Branch · Reel 5 grading');
+    expect(branchedSession.conversation.messages.map((m) => m.id)).toEqual(['u-1', 'a-1']);
+    expect(originalSession.conversation.messages.map((m) => m.id)).toEqual([
+      'u-1',
+      'a-1',
+      'u-2',
+      'a-2',
+    ]);
+    expect(branched.events.at(-1)?.kind).toBe('session.created');
+    expect(branched.events.at(-1)?.sessionId).toBe('session-branch-1');
+
+    // Must validate cleanly against the strict persisted session contract.
+    expect(() => saveJoyCodeLocalSessionProject(storage, projectId, branched)).not.toThrow();
   });
 });

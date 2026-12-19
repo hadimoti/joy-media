@@ -593,3 +593,67 @@
   color: var(--joy-text-faint, #8b8b94);
   font-variant-numeric: tabular-nums;
 }
+
+/* Completed assistant turn action bar: Copy, Branch, and relative timestamp (no rating thumbs). */
+.joy-public-turn-footer {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  margin-top: 0.125rem;
+  color: var(--joy-text-faint);
+  font-size: var(--joy-type-xs, 0.75rem);
+  line-height: 1.25;
+  user-select: none;
+}
+
+.joy-public-turn-action-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--joy-text-faint);
+  cursor: pointer;
+  transition:
+    color 0.14s ease,
+    background-color 0.14s ease;
+}
+
+.joy-public-turn-action-btn:hover:not(:disabled) {
+  color: var(--joy-text);
+  background: rgba(255, 255, 255, 0.055);
+}
+
+.joy-public-turn-action-btn:disabled {
+  opacity: 0.42;
+  cursor: default;
+}
+
+.joy-public-turn-action-btn.is-copied {
+  color: var(--joy-accent);
+}
+
+.joy-public-turn-action-btn:focus-visible:not([data-joy-pointer-focus]) {
+  outline: 1.5px solid var(--joy-accent);
+  outline-offset: 1px;
+  color: var(--joy-text);
+}
+
+.joy-public-turn-action-icon {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  display: block;
+}
+
+.joy-public-turn-time {
+  margin-inline-start: 0.3rem;
+  color: var(--joy-text-faint);
+  font-size: var(--joy-type-xs, 0.75rem);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}

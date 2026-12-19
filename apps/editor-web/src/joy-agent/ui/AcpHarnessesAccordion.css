@@ -216,7 +216,7 @@
   animation: joy-acp-cycle-bar 1.25s ease-in-out infinite;
 }
 
-/* Searchable Black-Box model picker for harnesses with large catalogs (Kilo, OpenCode, Antigravity, etc.) */
+/* Searchable Black-Box model picker for harnesses with large catalogs */
 .joy-acp-model-picker {
   display: flex;
   flex-direction: column;
@@ -260,7 +260,7 @@
 }
 
 .joy-acp-model-count {
-  font-size: 11px;
+  font-size: var(--joy-type-xs, 0.75rem);
   color: rgba(255, 255, 255, 0.55);
 }
 
@@ -354,7 +354,7 @@
 }
 
 .joy-acp-model-option-id {
-  font-size: 11px;
+  font-size: var(--joy-type-xs, 0.75rem);
   color: rgba(255, 255, 255, 0.45);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -377,7 +377,7 @@
 .joy-acp-model-footer {
   padding: 5px 8px;
   border-top: 1px solid rgba(255, 255, 255, 0.08);
-  font-size: 11px;
+  font-size: var(--joy-type-xs, 0.75rem);
   color: rgba(255, 255, 255, 0.5);
   text-align: center;
 }

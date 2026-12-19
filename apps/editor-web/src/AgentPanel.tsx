@@ -53,6 +53,7 @@ import {
   activateJoyCodeProjectSession,
   appendJoyCodeSessionPublicEvents,
   archiveJoyCodeProjectSession,
+  branchJoyCodeProjectSession,
   createJoyCodeProjectSession,
   createJoyCodeSessionProject,
   deleteJoyCodeProjectSession,
@@ -425,6 +426,7 @@ function isJoyPolicyErrorCode(code: string | undefined): code is JoyAgentPolicyE
 import { isAcceptedProjectMediaKind } from './joy-agent/attachment-intake.js';
 import {
   InlinePublicAssistantTurn,
+  JoyAssistantTurnFooter,
   shouldAutoScrollConversation,
   type PublicTaskStepItem,
   type PublicToolPartItem,
@@ -3691,6 +3693,73 @@ export function AgentPanel({
       }
     } catch {
       setAttachError('A new session could not be created.');
+    } finally {
+      if (sessionScopeEpochRef.current === transitionEpoch) {
+        sessionTransitionRef.current = false;
+        setSessionTransition(false);
+      }
+    }
+  };
+
+  const branchJoyCodeSessionFromMessage = async (upToMessageId: string) => {
+    if (sessionTransitionRef.current) return;
+    sessionTransitionRef.current = true;
+    const transitionEpoch = ++sessionScopeEpochRef.current;
+    const startedDraftEpoch = draftEditEpochRef.current;
+    cancelAttachmentIntake(false);
+    invalidatePendingGenerationApprovals();
+    setSessionTransition(true);
+    cancelActiveSessionRun('JOY run cancelled after branching the session.');
+    const now = new Date().toISOString();
+    try {
+      const current = contractWithCurrentDraft();
+      const next = branchJoyCodeProjectSession(
+        current,
+        globalThis.crypto?.randomUUID?.() ?? `session-${Date.now()}`,
+        upToMessageId,
+        now,
+        makeSessionEventId(),
+      );
+      await commitNativeSessionContract(next);
+      if (
+        generationProjectRef.current !== project.id ||
+        sessionScopeEpochRef.current !== transitionEpoch
+      )
+        return;
+      mirrorConfirmedSession(next);
+      const preserved =
+        draftEditEpochRef.current === startedDraftEpoch
+          ? next
+          : {
+              ...next,
+              sessions: next.sessions.map((entry) =>
+                entry.id === current.activeSessionId
+                  ? { ...entry, draft: draftRef.current }
+                  : entry,
+              ),
+            };
+      sessionContractRef.current = preserved;
+      setSessionContract(preserved);
+      const selected = next.sessions.find((entry) => entry.id === next.activeSessionId)!;
+      conversationRef.current = selected.conversation;
+      setConversationState(selected.conversation);
+      setDraft('');
+      setPending(undefined);
+      setLastRun(undefined);
+      setCommittedEdits([]);
+      if (preserved !== next) {
+        try {
+          persistLocalSessionContract(preserved);
+          await commitNativeSessionContract(preserved);
+          mirrorConfirmedSession(preserved);
+        } catch {
+          setSessionPersistenceNotice(
+            'The branched session is active, but the outgoing draft could not be fully saved. Keep this panel open and copy the draft before continuing.',
+          );
+        }
+      }
+    } catch {
+      setAttachError('A branched session could not be created from this message.');
     } finally {
       if (sessionScopeEpochRef.current === transitionEpoch) {
         sessionTransitionRef.current = false;
@@ -9687,6 +9756,9 @@ export function AgentPanel({
                     ...(acpMeta.completedTools !== undefined && acpMeta.completedTools.length > 0
                       ? { completedTools: acpMeta.completedTools }
                       : {}),
+                    createdAt: message.createdAt,
+                    onBranch: () => void branchJoyCodeSessionFromMessage(message.id),
+                    branchDisabled: sessionTransition,
                   }}
                   expandedKeys={livePublicPartsExpanded}
                   onToggleKey={(key) =>
@@ -9874,6 +9946,15 @@ export function AgentPanel({
                         />
                       );
                     })()}
+                  {message.role === 'assistant' && displayedBody.trim().length > 0 && (
+                    <JoyAssistantTurnFooter
+                      turnId={message.id}
+                      text={displayedBody}
+                      createdAt={message.createdAt}
+                      onBranch={() => void branchJoyCodeSessionFromMessage(message.id)}
+                      branchDisabled={sessionTransition}
+                    />
+                  )}
                 </article>
               );
             })}
