@@ -30,12 +30,17 @@ import {
 } from './icons.js';
 import type { TimelineElementPresentationKind } from './timeline-element-kind.js';
 import {
+  type CachedProjectWaveformSource,
   decodeTimelineFilmstripFrames,
   decodeTimelineWaveform,
   getCachedFilmstripFrames,
   getCachedWaveformPeaks,
   getWaveformSourceDurationUs,
   loadTimelineAssetBlob,
+  peekCachedFilmstripFrames,
+  peekCachedProjectWaveformSource,
+  peekCachedWaveformPeaks,
+  putCachedProjectWaveformSource,
   TimelineMediaCacheScope,
   timelineSourcePeakCount,
 } from './timeline-media-cache.js';
@@ -355,23 +360,17 @@ function Waveform({
   }, [assetId, projectId, revision, hash, bytes, assetKey]);
   const revisionRef = useRef(revision);
   revisionRef.current = revision;
-  const [projectSource, setProjectSource] = useState<
-    | {
-        readonly sourceKey: string;
-        readonly origin: 'packed';
-        readonly peaks: PackedWaveformPeaks;
-        readonly bucketUs: number;
-        readonly identity: WaveformPeakIdentity;
-      }
-    | {
-        readonly sourceKey: string;
-        readonly origin: 'decoded';
-        readonly decoded: readonly WaveformBucket[];
-        readonly durationUs: number;
-        readonly bucketUs: number;
-      }
-  >();
+  const cachedProjectSource = useMemo(
+    () => peekCachedProjectWaveformSource(cacheScope, assetId, sourceKey),
+    [cacheScope, assetId, sourceKey],
+  );
+  const [loadedProjectSource, setProjectSource] = useState<
+    CachedProjectWaveformSource | undefined
+  >(() => cachedProjectSource);
+  const projectSource =
+    loadedProjectSource?.sourceKey === sourceKey ? loadedProjectSource : cachedProjectSource;
   const hasProjectSource = sourceKey !== undefined && projectSource?.sourceKey === sourceKey;
+  const [staleRetryTick, setStaleRetryTick] = useState(0);
   // When a clip moves across tracks (unmount/remount) while autosave advances the
   // project head revision, retry as soon as `revision` updates if peaks have not
   // loaded yet — without re-fetching once `projectSource` already matches `sourceKey`.
@@ -393,6 +392,7 @@ function Waveform({
     const controller = new AbortController();
     const lifetime = cacheScope.assetSignal(assetId);
     const signal = AbortSignal.any([controller.signal, lifetime]);
+    let staleTimer: ReturnType<typeof setTimeout> | undefined;
     const source = {
       kind: 'project',
       projectId,
@@ -416,14 +416,22 @@ function Waveform({
           identity.sampleCount,
           timelineSourcePeakCount(identity.sampleCount / identity.sampleRate),
         );
-        setProjectSource({
+        const readySource: CachedProjectWaveformSource = {
           sourceKey,
           origin: 'packed',
           peaks: result.peaks,
           // Preserve fine reads at scales where the previous source preview needed them.
           bucketUs: Math.max(result.peaks.finestBucketUs, identity.durationUs / legacyBins),
           identity,
-        });
+        };
+        putCachedProjectWaveformSource(cacheScope, assetId, sourceKey, readySource);
+        setProjectSource(readySource);
+        return;
+      }
+      if (result.kind === 'stale' && staleRetryTick < 6) {
+        staleTimer = setTimeout(() => {
+          if (live()) setStaleRetryTick((tick) => tick + 1);
+        }, 250);
         return;
       }
       // Preserve fail-closed semantics on 'stale', 'missing', 'invalid', and 'cancelled';
@@ -454,20 +462,27 @@ function Waveform({
       );
       if (!live() || !decoded) return;
       const durationUs = getWaveformSourceDurationUs(decoded);
-      if (durationUs)
-        setProjectSource({
+      if (durationUs) {
+        const decodedSource: CachedProjectWaveformSource = {
           sourceKey,
           origin: 'decoded',
           decoded,
           durationUs,
           bucketUs: durationUs / decoded.length,
-        });
+        };
+        putCachedProjectWaveformSource(cacheScope, assetId, sourceKey, decodedSource);
+        setProjectSource(decodedSource);
+      }
     })().catch(() => undefined);
-    return () => controller.abort();
+    return () => {
+      if (staleTimer !== undefined) clearTimeout(staleTimer);
+      controller.abort();
+    };
   }, [
     sourceKey,
     hasProjectSource,
     retryRevision,
+    staleRetryTick,
     assetId,
     projectId,
     hash,
@@ -698,7 +713,7 @@ export const TimelineElementMedia = memo(function TimelineElementMedia({
   const showsFilmstrip = kind === 'image' || kind === 'video' || kind === 'overlay';
   const [localCacheScope] = useState(() => new TimelineMediaCacheScope());
   const mediaCacheScope = cacheScope ?? localCacheScope;
-  const [isInView, setIsInView] = useState(false);
+  const [isInView, setIsInView] = useState(() => typeof IntersectionObserver === 'undefined');
   const [frameState, setFrameState] = useState<
     | {
         readonly scope: TimelineMediaCacheScope;
@@ -898,6 +913,19 @@ export const TimelineElementMedia = memo(function TimelineElementMedia({
     projectWaveform,
   ]);
 
+  const cachedPeaks = useMemo(
+    () =>
+      kind === 'audio' && projectWaveform === undefined
+        ? peekCachedWaveformPeaks(mediaCacheScope, assetId)
+        : undefined,
+    [kind, projectWaveform, mediaCacheScope, assetId, assetKey],
+  );
+  const cachedFrames = useMemo(
+    () =>
+      showsFilmstrip ? peekCachedFilmstripFrames(mediaCacheScope, assetId, frameTimesUs) : undefined,
+    [showsFilmstrip, mediaCacheScope, assetId, assetKey, frameTimesUs],
+  );
+
   if (kind === 'audio') {
     return (
       <Waveform
@@ -905,12 +933,13 @@ export const TimelineElementMedia = memo(function TimelineElementMedia({
         media={media}
         frozen={frozenAudio}
         peaks={
-          projectWaveform === undefined &&
-          waveformState !== undefined &&
-          waveformState.scope === mediaCacheScope &&
-          waveformState.assetId === assetId &&
-          waveformState.assetKey === assetKey
-            ? waveformState.peaks
+          projectWaveform === undefined
+            ? waveformState !== undefined &&
+              waveformState.scope === mediaCacheScope &&
+              waveformState.assetId === assetId &&
+              waveformState.assetKey === assetKey
+              ? waveformState.peaks
+              : cachedPeaks
             : undefined
         }
         hostRef={mediaRef}
@@ -927,15 +956,17 @@ export const TimelineElementMedia = memo(function TimelineElementMedia({
     );
   }
   if (showsFilmstrip) {
-    const generationMatches =
+    const stateMatches =
       frameState !== undefined &&
       frameState.scope === mediaCacheScope &&
       frameState.assetId === assetId &&
       frameState.assetKey === assetKey;
+    const resolvedFrames = stateMatches ? frameState.frames : cachedFrames;
+    const generationMatches = stateMatches || resolvedFrames !== undefined;
     return (
       <Filmstrip
         tiles={filmstripTiles}
-        frames={generationMatches ? frameState.frames : undefined}
+        frames={resolvedFrames}
         hostRef={mediaRef}
         mediaBand={kind === 'image' ? 'still-image' : 'motion-filmstrip'}
         sourceStatus={

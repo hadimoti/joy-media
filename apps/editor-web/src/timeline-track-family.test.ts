@@ -108,6 +108,36 @@ describe('professional timeline track families', () => {
     ).toBeUndefined();
   });
 
+  it('reorders audio tracks atomically while keeping visual tracks at higher composition-wide order', () => {
+    const tracks = [
+      track('V1', 2, 'visual'),
+      track('A1', 1, 'audio'),
+      track('A2', 0, 'audio'),
+    ];
+    expect(
+      buildTimelineTrackReorderTransaction({
+        compositionId: 'root',
+        tracks,
+        sourceTrackId: 'A2',
+        targetTrackId: 'A1',
+      }),
+    ).toMatchObject({
+      label: 'Reorder audio layers',
+      commands: [
+        {
+          type: 'timeline.reorderTracks',
+          payload: {
+            orders: [
+              { trackId: 'V1', newOrder: 2 },
+              { trackId: 'A2', newOrder: 1 },
+              { trackId: 'A1', newOrder: 0 },
+            ],
+          },
+        },
+      ],
+    });
+  });
+
   it('labels a row by its name or its code, never by its id (Inspector, T-D16)', () => {
     const tracks = [
       track('track-0', 0, 'visual'),
@@ -119,5 +149,16 @@ describe('professional timeline track families', () => {
     expect(professionalTrackLabel(tracks, 'track-0')).toBe('V2');
     expect(professionalTrackLabel(tracks, 'track-2')).toBe('A1');
     expect(professionalTrackLabel(tracks, 'missing')).toBeUndefined();
+  });
+
+  it('ignores stale auto-generated default names like "Audio 2" or "Visual 1" when reordered to A1/V1 (BUG-10)', () => {
+    const tracks = [
+      { ...track('V1', 2, 'visual'), name: 'Visual 1' },
+      { ...track('A2', 1, 'audio'), name: 'Audio 2' },
+      { ...track('A1', 0, 'audio'), name: 'Audio 1' },
+    ];
+    expect(professionalTrackLabel(tracks, 'V1')).toBe('V1');
+    expect(professionalTrackLabel(tracks, 'A2')).toBe('A1');
+    expect(professionalTrackLabel(tracks, 'A1')).toBe('A2');
   });
 });

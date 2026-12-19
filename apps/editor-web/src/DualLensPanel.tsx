@@ -443,6 +443,18 @@ function TimeProjection({
     });
   };
 
+  const fitContentDurationUs = useMemo(() => {
+    let maxClipEndUs = 0;
+    for (const track of tracks) {
+      for (const item of track.items) {
+        if (!item.unplaced && item.endUs > maxClipEndUs) maxClipEndUs = item.endUs;
+      }
+    }
+    return maxClipEndUs > 0
+      ? Math.min(durationUs, Math.max(1_000_000, Math.round(maxClipEndUs * 1.04)))
+      : durationUs;
+  }, [tracks, durationUs]);
+
   const fitToWidth = () => {
     const scroll = rootRef.current?.querySelector('.timeline-tracks');
     const lane = rootRef.current?.querySelector('.timeline-lane');
@@ -452,7 +464,7 @@ function TimeProjection({
     if (width <= 0) return;
     onViewportChange({
       ...viewport,
-      pixelsPerSecond: fitPixelsPerSecond(durationUs, width),
+      pixelsPerSecond: fitPixelsPerSecond(fitContentDurationUs, width),
     });
     if (scroll instanceof HTMLElement) scroll.scrollLeft = 0;
   };

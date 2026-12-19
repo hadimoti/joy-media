@@ -16,6 +16,54 @@ export const WAVEFORM_CANVAS_PALETTE = Object.freeze({
   mutedContour: 'rgba(161, 161, 170, 0.42)',
 });
 
+function parseCssTrackRgb(rawColor: string): { r: number; g: number; b: number } | undefined {
+  const trimmed = rawColor.trim();
+  if (trimmed.length === 0) return undefined;
+  const hex6 = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})(?:[0-9a-f]{2})?$/i.exec(trimmed);
+  if (hex6 !== null) {
+    return {
+      r: Number.parseInt(hex6[1]!, 16),
+      g: Number.parseInt(hex6[2]!, 16),
+      b: Number.parseInt(hex6[3]!, 16),
+    };
+  }
+  const hex3 = /^#([0-9a-f])([0-9a-f])([0-9a-f])$/i.exec(trimmed);
+  if (hex3 !== null) {
+    return {
+      r: Number.parseInt(hex3[1]! + hex3[1]!, 16),
+      g: Number.parseInt(hex3[2]! + hex3[2]!, 16),
+      b: Number.parseInt(hex3[3]! + hex3[3]!, 16),
+    };
+  }
+  const rgbMatch = /^rgba?\(\s*(\d{1,3})\s*[,\s]\s*(\d{1,3})\s*[,\s]\s*(\d{1,3})/i.exec(trimmed);
+  if (rgbMatch !== null) {
+    return {
+      r: Math.min(255, Number.parseInt(rgbMatch[1]!, 10)),
+      g: Math.min(255, Number.parseInt(rgbMatch[2]!, 10)),
+      b: Math.min(255, Number.parseInt(rgbMatch[3]!, 10)),
+    };
+  }
+  return undefined;
+}
+
+/**
+ * Convert a CSS `--timeline-track-color` value into Canvas2D-safe `rgba(...)` fill and contour colors
+ * without passing CSS Color 5 `color-mix()` strings directly to `CanvasRenderingContext2D`.
+ */
+export function resolveCanvasTrackWaveformColors(
+  rawTrackColor: string,
+): { readonly fillColor: string; readonly contourColor: string } | undefined {
+  const rgb = parseCssTrackRgb(rawTrackColor);
+  if (rgb === undefined) return undefined;
+  const contourR = Math.min(255, Math.round(rgb.r * 0.82 + 255 * 0.18));
+  const contourG = Math.min(255, Math.round(rgb.g * 0.82 + 255 * 0.18));
+  const contourB = Math.min(255, Math.round(rgb.b * 0.82 + 255 * 0.18));
+  return {
+    fillColor: `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, 0.38)`,
+    contourColor: `rgba(${contourR}, ${contourG}, ${contourB}, 0.92)`,
+  };
+}
+
 export interface WaveformCanvasTilePlan {
   readonly leftPx: number;
   readonly cssWidthPx: number;
@@ -227,9 +275,10 @@ export function TimelineWaveformCanvas({
     let contourColor: string | undefined;
     if (!muted && typeof getComputedStyle === 'function') {
       const trackColor = getComputedStyle(canvas).getPropertyValue('--timeline-track-color').trim();
-      if (trackColor.length > 0) {
-        fillColor = `color-mix(in srgb, ${trackColor} 38%, transparent)`;
-        contourColor = `color-mix(in srgb, ${trackColor} 82%, #ffffff)`;
+      const resolved = resolveCanvasTrackWaveformColors(trackColor);
+      if (resolved !== undefined) {
+        fillColor = resolved.fillColor;
+        contourColor = resolved.contourColor;
       }
     }
     paintContinuousWaveformCanvas(ctx, buckets, plan.cssWidthPx, plan.cssHeightPx, dpr, {

@@ -7,6 +7,7 @@ import {
   EMBEDDED_LINKED_AUDIO_RIBBON_HEIGHT_PX,
   MAX_WAVEFORM_CANVAS_TILE_CSS_PX,
   paintContinuousWaveformCanvas,
+  resolveCanvasTrackWaveformColors,
   TimelineWaveformCanvas,
 } from './TimelineWaveformCanvas.js';
 
@@ -152,5 +153,19 @@ describe('5B-05 / 5B-06: Continuous bounded-DPR waveform canvas & embedded linke
     ) as HTMLCanvasElement;
     expect(silentCanvas.dataset.waveformSilenceFlat).toBe('true');
     expect(silentCanvas.dataset.waveformDpr).toBe('2');
+  });
+
+  it('resolves CSS track swatch colors into Canvas2D-safe rgba() colors without color-mix()', () => {
+    const violet = resolveCanvasTrackWaveformColors('#a78bfa');
+    expect(violet).toBeDefined();
+    expect(violet?.fillColor).toMatch(/^rgba\(\d+,\s*\d+,\s*\d+,\s*0\.38\)$/);
+    expect(violet?.contourColor).toMatch(/^rgba\(\d+,\s*\d+,\s*\d+,\s*0\.92\)$/);
+    expect(violet?.fillColor).not.toContain('color-mix');
+    expect(violet?.contourColor).not.toContain('color-mix');
+
+    const rgb = resolveCanvasTrackWaveformColors('rgb(34, 211, 238)');
+    expect(rgb?.fillColor).toBe('rgba(34, 211, 238, 0.38)');
+    expect(resolveCanvasTrackWaveformColors('')).toBeUndefined();
+    expect(resolveCanvasTrackWaveformColors('var(--unresolved)')).toBeUndefined();
   });
 });
