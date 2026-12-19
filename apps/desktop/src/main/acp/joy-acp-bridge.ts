@@ -1,4 +1,7 @@
+import { execFile } from 'node:child_process';
+import { existsSync, readFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
+import { dirname, resolve } from 'node:path';
 import type { AcpAgentId, JoyAgentErrorCode } from '@joy-media/joy-agent-engine';
 import {
   JOY_CODE_STREAM_VERSION,
@@ -254,6 +257,92 @@ function mapErrorCode(err: unknown): JoyAgentErrorCode {
   if (code === 'agent-stalled') return 'JOY_AGENT_IDLE_TIMEOUT';
   if (code === 'empty-turn') return 'JOY_AGENT_EMPTY_ANSWER';
   return 'JOY_AGENT_PROVIDER_INCOMPATIBLE';
+}
+
+const DEFAULT_QWEN_CLI_MODELS: ReadonlyArray<{ readonly value: string; readonly name: string }> = [
+  { value: 'qwen4-max', name: 'Qwen4-Max' },
+  { value: 'qwen3.8-max', name: 'Qwen3.8-Max' },
+  { value: 'qwen3.8-flash', name: 'Qwen3.8-Flash' },
+];
+
+/**
+ * Parses `qwen --list-models` output lines such as:
+ * `Qwen4-Max (qwen-subscription/qwen4-max)` -> `{ value: 'qwen4-max', name: 'Qwen4-Max' }`.
+ */
+export function parseQwenListModelsOutput(
+  raw: string,
+): Array<{ readonly value: string; readonly name: string }> {
+  const seen = new Set<string>();
+  const models: Array<{ readonly value: string; readonly name: string }> = [];
+  for (const rawLine of raw.split(/\r?\n/u)) {
+    const line = rawLine.trim();
+    if (!line || /^model\b/iu.test(line) || line.startsWith('-')) continue;
+    const parenMatch = /^(.+?)\s*\(([^()]+)\)\s*$/u.exec(line);
+    let name: string;
+    let value: string;
+    if (parenMatch && parenMatch[1] && parenMatch[2]) {
+      name = parenMatch[1].trim();
+      value = parenMatch[2].trim().replace(/^qwen-subscription\//iu, '');
+    } else if (/^[A-Za-z0-9_.:/@~+-]+$/u.test(line)) {
+      value = line.replace(/^qwen-subscription\//iu, '');
+      name = value;
+    } else {
+      continue;
+    }
+    if (!value || seen.has(value.toLowerCase())) continue;
+    seen.add(value.toLowerCase());
+    models.push({ value, name: name || value });
+  }
+  return models;
+}
+
+function discoverQwenCliModels(
+  cliPath: string,
+): Promise<Array<{ readonly value: string; readonly name: string }>> {
+  return new Promise((resolveModels) => {
+    let execCmd = cliPath;
+    let execArgs: string[] = ['--list-models'];
+    let execEnv: NodeJS.ProcessEnv = process.env;
+    if (process.platform === 'win32' && /\.cmd$/iu.test(cliPath)) {
+      try {
+        const shim = readFileSync(cliPath, 'utf8');
+        const m = /"%~?dp0%?\\([^"\r\n]+\.(?:c|m)?js)"/iu.exec(shim);
+        const jsPath = m?.[1] ? resolve(dirname(cliPath), m[1]) : null;
+        if (jsPath && existsSync(jsPath)) {
+          execCmd = process.execPath;
+          execArgs = [jsPath, '--list-models'];
+          if (process.versions['electron']) {
+            execEnv = { ...process.env, ELECTRON_RUN_AS_NODE: '1' };
+          }
+        } else {
+          execCmd = process.env['ComSpec'] || 'cmd.exe';
+          execArgs = ['/d', '/s', '/c', `"${cliPath}" --list-models`];
+        }
+      } catch {
+        execCmd = process.env['ComSpec'] || 'cmd.exe';
+        execArgs = ['/d', '/s', '/c', `"${cliPath}" --list-models`];
+      }
+    }
+    execFile(
+      execCmd,
+      execArgs,
+      {
+        timeout: 3500,
+        windowsHide: true,
+        env: execEnv,
+        windowsVerbatimArguments:
+          process.platform === 'win32' && /cmd\.exe$/iu.test(execCmd) && execArgs[2] === '/c',
+      },
+      (err, stdout) => {
+        if (err || typeof stdout !== 'string') {
+          resolveModels([...DEFAULT_QWEN_CLI_MODELS]);
+          return;
+        }
+        const parsed = parseQwenListModelsOutput(stdout);
+        resolveModels(parsed.length > 0 ? parsed : [...DEFAULT_QWEN_CLI_MODELS]);
+      },
+    );
+  });
 }
 
 interface PendingPermissionEntry {
@@ -611,6 +700,11 @@ export function createJoyAcpBridge(options: JoyAcpBridgeOptions): JoyAcpBridge {
         checkAuth: options.listAgentsOptions?.checkAuth ?? true,
       });
       const claudeProxy = readClaudeProxyConfig(options.listAgentsOptions?.home);
+      const discoveredQwenEntry = discovered.find((a) => a.id === 'qwen' && a.cli !== null);
+      const discoveredQwenModels =
+        discoveredQwenEntry?.cli?.path
+          ? await discoverQwenCliModels(discoveredQwenEntry.cli.path)
+          : [...DEFAULT_QWEN_CLI_MODELS];
       return discovered.map((agent) => {
         const extraConfigOptions: Array<
           NonNullable<AcpInstalledAgentInfo['configOptions']>[number]
@@ -637,9 +731,7 @@ export function createJoyAcpBridge(options: JoyAcpBridgeOptions): JoyAcpBridge {
           });
         } else if (agent.id === 'qwen' && agent.cli !== null) {
           const qwenModels: Array<{ readonly value: string; readonly name: string }> = [
-            { value: 'qwen4-max', name: 'Qwen4-Max' },
-            { value: 'qwen3.8-max', name: 'Qwen3.8-Max' },
-            { value: 'qwen3.8-flash', name: 'Qwen3.8-Flash' },
+            ...discoveredQwenModels,
           ];
           const configuredShort = agent.defaultModel?.replace(/^qwen-subscription\//i, '').trim();
           const matchedDefault = qwenModels.find(
@@ -652,7 +744,7 @@ export function createJoyAcpBridge(options: JoyAcpBridgeOptions): JoyAcpBridge {
             id: 'model',
             name: 'Model',
             category: 'model',
-            currentValue: matchedDefault?.value ?? 'qwen4-max',
+            currentValue: matchedDefault?.value ?? qwenModels[0]?.value ?? 'qwen4-max',
             options: qwenModels,
           });
         } else if (agent.models && agent.models.length > 0) {

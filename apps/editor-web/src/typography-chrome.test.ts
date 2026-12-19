@@ -46,4 +46,19 @@ describe('measured typography and quiet SVG chrome (7A-10 / Rules 5-6)', () => {
     expect(appCss).toContain('@media (prefers-reduced-motion: reduce)');
     expect(appCss).toContain('@media (forced-colors: active)');
   });
+
+  it('hides vertical/horizontal scrollbars on horizontal panel sub-tab strips and removes double side gaps in Create hub', () => {
+    expect(appCss).toMatch(
+      /\.joy-panel-tabs\s*\{[^}]*overflow-x:\s*auto;[^}]*overflow-y:\s*hidden;[^}]*scrollbar-width:\s*none;/s,
+    );
+    expect(appCss).toMatch(
+      /\.text-category-row\s*\{[^}]*overflow-x:\s*auto;[^}]*overflow-y:\s*hidden;[^}]*scrollbar-width:\s*none;/s,
+    );
+    expect(libraryPanelsCss).toMatch(
+      /\.feature-hub--create\s+\.joy-panel-root\s*\{[^}]*padding:\s*0;[^}]*gap:\s*0;/s,
+    );
+    expect(libraryPanelsCss).toMatch(
+      /\.feature-hub--create\s+\.asset-grid\s*\{[^}]*padding:\s*4px\s+4px\s+10px;/s,
+    );
+  });
 });

@@ -955,4 +955,73 @@ describe('JoyAcpBridge + vendored OpenFilm ACP harness (WP-1.2)', () => {
       process.env['PATH'] = origPath;
     }
   });
+
+  it('parses qwen --list-models output and forwards selected model + reasoningEffort flags to qwen CLI', async () => {
+    const { parseQwenListModelsOutput } = await import('./joy-acp-bridge.js');
+    expect(
+      parseQwenListModelsOutput(
+        'MODEL\nQwen4-Max (qwen-subscription/qwen4-max)\nQwen3.8-Max (qwen-subscription/qwen3.8-max)\nQwen3.8-Flash (qwen-subscription/qwen3.8-flash)\n',
+      ),
+    ).toEqual([
+      { value: 'qwen4-max', name: 'Qwen4-Max' },
+      { value: 'qwen3.8-max', name: 'Qwen3.8-Max' },
+      { value: 'qwen3.8-flash', name: 'Qwen3.8-Flash' },
+    ]);
+
+    const binDir = makeTempDir();
+    const mockQwenArgsJs = join(binDir, 'mock-qwen-args.js');
+    writeFileSync(
+      mockQwenArgsJs,
+      [
+        'const argv = process.argv.slice(2).join(" ");',
+        'process.stdout.write(JSON.stringify({ type: "result", subtype: "success", is_error: false, result: argv }) + "\\n");',
+      ].join('\n'),
+      'utf8',
+    );
+    if (process.platform === 'win32') {
+      writeFileSync(
+        join(binDir, 'qwen.cmd'),
+        `@echo off\r\n"${process.execPath}" "%~dp0\\mock-qwen-args.js" %*\r\n`,
+        'utf8',
+      );
+    } else {
+      writeFileSync(
+        join(binDir, 'qwen'),
+        `#!/usr/bin/env node\nimport(${JSON.stringify(pathToFileURL(mockQwenArgsJs).href)});\n`,
+        { mode: 0o755 },
+      );
+    }
+
+    const origPath = process.env['PATH'];
+    process.env['PATH'] = `${binDir}${process.platform === 'win32' ? ';' : ':'}${origPath ?? ''}`;
+    try {
+      const updates: Array<Record<string, unknown>> = [];
+      const session = new CliStreamSession({
+        agent: 'qwen',
+        cwd: binDir,
+        onUpdate: (u) => updates.push(u),
+      });
+      await session.start();
+      await session.setConfigOption('model', 'qwen3.8-max');
+      await session.setConfigOption('reasoningEffort', 'medium');
+      await session.prompt([{ type: 'text', text: 'Check args' }]);
+      const firstArgs = updates
+        .filter((u) => u['sessionUpdate'] === 'agent_message_chunk')
+        .map((u) => (u['content'] as { text: string }).text)
+        .join('');
+      expect(firstArgs).toContain('--model qwen3.8-max');
+      expect(firstArgs).toContain('--reasoning-effort medium');
+
+      updates.length = 0;
+      await session.setConfigOption('reasoningEffort', 'off');
+      await session.prompt([{ type: 'text', text: 'Check off' }]);
+      const offArgs = updates
+        .filter((u) => u['sessionUpdate'] === 'agent_message_chunk')
+        .map((u) => (u['content'] as { text: string }).text)
+        .join('');
+      expect(offArgs).toContain('--thinking disabled');
+    } finally {
+      process.env['PATH'] = origPath;
+    }
+  });
 });

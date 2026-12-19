@@ -154,6 +154,7 @@ import {
   CONNECTIONS_HUB_STORAGE_KEY,
   findRegistryRegion,
   loadConnectionsHubSnapshot,
+  type AgentReasoningEffort,
   type ConnectionCategory,
   type ConnectionRouteKind,
   type ConnectionsHubStorage,
@@ -443,6 +444,12 @@ import { JoyAttachmentChips } from './joy-agent/ui/JoyAttachmentChips.js';
 import { PointedContextPills } from './joy-agent/ui/PointedContextPills.js';
 import { pointedContextStore, usePointedContext } from './joy-agent/pointed-context-store.js';
 import { acpSelectionStore, useAcpSelection } from './joy-agent/acp-selection-store.js';
+import {
+  DEFAULT_QWEN_ACP_MODELS,
+  getCachedAcpInstalledAgents,
+  loadAcpInstalledAgents,
+  type AcpInstalledAgentInfo,
+} from './joy-agent/ui/AcpHarnessesAccordion.js';
 import { JoyCodeHeader } from './joy-agent/ui/JoyCodeHeader.js';
 import { JoyCodeHistoryPopover } from './joy-agent/ui/JoyCodeHistoryPopover.js';
 import { JoyComposer } from './joy-agent/ui/JoyComposer.js';
@@ -2953,6 +2960,30 @@ export function AgentPanel({
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
   const pointedContext = usePointedContext();
   const activeAcpSelection = useAcpSelection();
+  const [acpCatalogAgents, setAcpCatalogAgents] = useState<readonly AcpInstalledAgentInfo[]>(
+    () => getCachedAcpInstalledAgents() ?? [],
+  );
+  const [refreshingAcpModels, setRefreshingAcpModels] = useState(false);
+  const refreshAcpQuickPickerModels = useCallback(async (force = false) => {
+    setRefreshingAcpModels(true);
+    try {
+      const outcome = await loadAcpInstalledAgents(force);
+      if (outcome.agents !== undefined) {
+        setAcpCatalogAgents(outcome.agents);
+      }
+    } finally {
+      setRefreshingAcpModels(false);
+    }
+  }, []);
+  useEffect(() => {
+    if (!modelPickerOpen || activeAcpSelection === null) return;
+    const cached = getCachedAcpInstalledAgents();
+    if (cached !== null) {
+      setAcpCatalogAgents(cached);
+      return;
+    }
+    void refreshAcpQuickPickerModels(false);
+  }, [modelPickerOpen, activeAcpSelection, refreshAcpQuickPickerModels]);
   const acpPromptChannelAvailable =
     typeof window !== 'undefined' &&
     Array.isArray(
@@ -5292,9 +5323,42 @@ export function AgentPanel({
 
       activeAcpRunControlRef.current = { reqId, threadId, stopNow };
 
+      let effectiveAcp = activeAcp;
+      if (
+        pendingNextRunModel !== undefined &&
+        pendingNextRunModel.profileId === `acp:${activeAcp.agentId}`
+      ) {
+        const nextModelEfforts =
+          pendingNextRunModel.reasoningEffort !== undefined
+            ? {
+                ...(activeAcp.modelEfforts ?? {}),
+                [pendingNextRunModel.modelId]: pendingNextRunModel.reasoningEffort,
+              }
+            : activeAcp.modelEfforts;
+        effectiveAcp = {
+          ...activeAcp,
+          modelOptionId: pendingNextRunModel.modelId,
+          ...(pendingNextRunModel.reasoningEffort !== undefined
+            ? {
+                reasoningEffort: pendingNextRunModel.reasoningEffort,
+                ...(nextModelEfforts !== undefined ? { modelEfforts: nextModelEfforts } : {}),
+              }
+            : {}),
+        };
+        acpSelectionStore.select(effectiveAcp);
+        setPendingNextRunModel(undefined);
+      }
+      const explicitAcpEffort: AgentReasoningEffort | undefined =
+        (effectiveAcp.modelOptionId !== undefined
+          ? effectiveAcp.modelEfforts?.[effectiveAcp.modelOptionId]
+          : undefined) ?? effectiveAcp.reasoningEffort;
+
       const acpConfigOverrides: Record<string, string> = {
-        ...(activeAcp.modelOptionId !== undefined ? { model: activeAcp.modelOptionId } : {}),
-        ...(activeAcp.writeApprovalPolicy === 'auto-apply-reversible'
+        ...(effectiveAcp.modelOptionId !== undefined
+          ? { model: effectiveAcp.modelOptionId }
+          : {}),
+        ...(explicitAcpEffort !== undefined ? { reasoningEffort: explicitAcpEffort } : {}),
+        ...(effectiveAcp.writeApprovalPolicy === 'auto-apply-reversible'
           ? { writeApprovalPolicy: 'auto-apply-reversible' }
           : {}),
       };
@@ -10696,34 +10760,126 @@ export function AgentPanel({
                       ? (activeAcpSelection.agentName ??
                         acpHarnessLabel(activeAcpSelection.agentId))
                       : undefined;
+                  const defaultAcpModelEffort = (
+                    agentId: string,
+                    modelValue: string | undefined,
+                  ): AgentReasoningEffort => {
+                    if (agentId === 'qwen') {
+                      if (/flash/iu.test(modelValue ?? '')) return 'low';
+                      if (/3\.8/iu.test(modelValue ?? '')) return 'medium';
+                      return 'high';
+                    }
+                    return 'high';
+                  };
+                  const matchedAcpAgent =
+                    activeAcpSelection !== null
+                      ? acpCatalogAgents.find((entry) => entry.id === activeAcpSelection.agentId)
+                      : undefined;
+                  const discoveredAcpModelChoices =
+                    matchedAcpAgent?.configOptions?.find(
+                      (opt) => opt.id === 'model' || opt.category === 'model',
+                    )?.options ??
+                    (activeAcpSelection?.agentId === 'qwen' ? DEFAULT_QWEN_ACP_MODELS : []);
+                  const acpModelChoices: ReadonlyArray<{
+                    readonly value: string;
+                    readonly name: string;
+                  }> =
+                    activeAcpSelection !== null
+                      ? (() => {
+                          const list = [...discoveredAcpModelChoices];
+                          const selVal = activeAcpSelection.modelOptionId?.trim();
+                          if (
+                            selVal &&
+                            !list.some((item) => item.value.toLowerCase() === selVal.toLowerCase())
+                          ) {
+                            list.unshift({
+                              value: selVal,
+                              name: activeAcpSelection.modelName?.trim() || selVal,
+                            });
+                          }
+                          return list;
+                        })()
+                      : [];
+                  const activeAcpChoice =
+                    activeAcpSelection !== null
+                      ? acpModelChoices.find(
+                          (item) =>
+                            item.value.toLowerCase() ===
+                            (activeAcpSelection.modelOptionId ?? '').toLowerCase(),
+                        )
+                      : undefined;
                   const activeModelId =
                     activeAcpSelection !== null
-                      ? (activeAcpSelection.modelName ??
+                      ? (activeAcpChoice?.value ??
+                        activeAcpSelection.modelOptionId ??
+                        activeAcpSelection.modelName ??
+                        `${activeAcpHumanName} (ACP)`)
+                      : (activeStatus?.modelId ?? null);
+                  const activeModelDisplayLabel =
+                    activeAcpSelection !== null
+                      ? (activeAcpChoice?.name ??
+                        activeAcpSelection.modelName ??
                         activeAcpSelection.modelOptionId ??
                         `${activeAcpHumanName} (ACP)`)
                       : (activeStatus?.modelId ?? null);
+                  const activeAcpEffort: AgentReasoningEffort | undefined =
+                    activeAcpSelection !== null
+                      ? ((activeModelId !== null
+                          ? activeAcpSelection.modelEfforts?.[activeModelId]
+                          : undefined) ??
+                        activeAcpSelection.reasoningEffort ??
+                        defaultAcpModelEffort(activeAcpSelection.agentId, activeModelId ?? undefined))
+                      : undefined;
                   const activeProfileId =
                     activeAcpSelection !== null
                       ? `acp:${activeAcpSelection.agentId}`
                       : (activeConnectionRoute?.connectionId ?? activeProviderId ?? 'active');
                   const quickPickerOptions: QuickPickerModelOption[] =
-                    activeModelId !== null && activeProviderId !== null
-                      ? [
-                          {
+                    activeAcpSelection !== null && activeProviderId !== null
+                      ? acpModelChoices.length > 0
+                        ? acpModelChoices.map((choice) => ({
                             profileId: activeProfileId,
-                            profileName:
-                              activeAcpSelection !== null
-                                ? `${activeAcpHumanName} (ACP)`
-                                : (activeConnectionRoute?.connectionId ?? 'Connected'),
+                            profileName: `${activeAcpHumanName} (ACP)`,
                             providerId: activeProviderId,
                             ...(activeAcpHumanName === undefined
                               ? {}
                               : { providerLabel: activeAcpHumanName }),
-                            modelId: activeModelId,
+                            modelId: choice.value,
+                            displayLabel: choice.name,
+                            currentEffort:
+                              activeAcpSelection.modelEfforts?.[choice.value] ??
+                              defaultAcpModelEffort(activeAcpSelection.agentId, choice.value),
                             supportedEfforts: ['off', 'low', 'medium', 'high'],
-                          },
-                        ]
-                      : [];
+                          }))
+                        : activeModelId !== null
+                          ? [
+                              {
+                                profileId: activeProfileId,
+                                profileName: `${activeAcpHumanName} (ACP)`,
+                                providerId: activeProviderId,
+                                ...(activeAcpHumanName === undefined
+                                  ? {}
+                                  : { providerLabel: activeAcpHumanName }),
+                                modelId: activeModelId,
+                                ...(activeModelDisplayLabel !== null
+                                  ? { displayLabel: activeModelDisplayLabel }
+                                  : {}),
+                                currentEffort: activeAcpEffort,
+                                supportedEfforts: ['off', 'low', 'medium', 'high'],
+                              },
+                            ]
+                          : []
+                      : activeModelId !== null && activeProviderId !== null
+                        ? [
+                            {
+                              profileId: activeProfileId,
+                              profileName: activeConnectionRoute?.connectionId ?? 'Connected',
+                              providerId: activeProviderId,
+                              modelId: activeModelId,
+                              supportedEfforts: ['off', 'low', 'medium', 'high'],
+                            },
+                          ]
+                        : [];
                   return (
                     <JoyComposer
                       value={draft}
@@ -10788,11 +10944,16 @@ export function AgentPanel({
                       draftStore={draftScopeSynced ? activeComposerDraftStore : undefined}
                       draftScopeKey={draftScopeSynced ? activeDraftScopeKey : undefined}
                       providerId={activeProviderId}
-                      modelLabel={activeModelId}
+                      modelLabel={activeModelDisplayLabel}
                       reasoningEffort={
-                        liveAgentBusy
-                          ? activeStatus?.reasoningEffort
-                          : (pendingNextRunModel?.reasoningEffort ?? activeStatus?.reasoningEffort)
+                        activeAcpSelection !== null
+                          ? composerRunning
+                            ? activeAcpEffort
+                            : (pendingNextRunModel?.reasoningEffort ?? activeAcpEffort)
+                          : liveAgentBusy
+                            ? activeStatus?.reasoningEffort
+                            : (pendingNextRunModel?.reasoningEffort ??
+                              activeStatus?.reasoningEffort)
                       }
                       modelPickerOpen={modelPickerOpen}
                       onOpenModelPicker={() => {
@@ -10841,24 +11002,59 @@ export function AgentPanel({
                             open={modelPickerOpen}
                             options={quickPickerOptions}
                             activeProfileId={
-                              liveAgentBusy
+                              composerRunning
                                 ? activeProfileId
                                 : (pendingNextRunModel?.profileId ?? activeProfileId)
                             }
                             activeModelId={
-                              liveAgentBusy
+                              composerRunning
                                 ? activeModelId
                                 : (pendingNextRunModel?.modelId ?? activeModelId)
                             }
                             activeEffort={
-                              liveAgentBusy
-                                ? activeStatus?.reasoningEffort
-                                : (pendingNextRunModel?.reasoningEffort ??
-                                  activeStatus?.reasoningEffort)
+                              activeAcpSelection !== null
+                                ? composerRunning
+                                  ? activeAcpEffort
+                                  : (pendingNextRunModel?.reasoningEffort ?? activeAcpEffort)
+                                : liveAgentBusy
+                                  ? activeStatus?.reasoningEffort
+                                  : (pendingNextRunModel?.reasoningEffort ??
+                                    activeStatus?.reasoningEffort)
                             }
-                            activeRunInFlight={liveAgentBusy}
+                            activeRunInFlight={composerRunning}
+                            refreshingModels={refreshingAcpModels}
+                            onRefreshModels={() => void refreshAcpQuickPickerModels(true)}
                             onSelectForNextRun={(selection) => {
                               setPendingNextRunModel(selection);
+                              if (
+                                activeAcpSelection !== null &&
+                                selection.profileId === `acp:${activeAcpSelection.agentId}` &&
+                                !composerRunning
+                              ) {
+                                const chosenOpt = quickPickerOptions.find(
+                                  (opt) => opt.modelId === selection.modelId,
+                                );
+                                const nextModelEfforts =
+                                  selection.reasoningEffort !== undefined
+                                    ? {
+                                        ...(activeAcpSelection.modelEfforts ?? {}),
+                                        [selection.modelId]: selection.reasoningEffort,
+                                      }
+                                    : activeAcpSelection.modelEfforts;
+                                acpSelectionStore.select({
+                                  ...activeAcpSelection,
+                                  modelOptionId: selection.modelId,
+                                  modelName: chosenOpt?.displayLabel ?? selection.modelId,
+                                  ...(selection.reasoningEffort !== undefined
+                                    ? {
+                                        reasoningEffort: selection.reasoningEffort,
+                                        ...(nextModelEfforts !== undefined
+                                          ? { modelEfforts: nextModelEfforts }
+                                          : {}),
+                                      }
+                                    : {}),
+                                });
+                              }
                               setModelPickerOpen(false);
                             }}
                             onManageProviders={() => {

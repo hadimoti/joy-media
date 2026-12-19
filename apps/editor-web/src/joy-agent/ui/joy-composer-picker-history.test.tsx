@@ -310,4 +310,124 @@ describe('Candidate 113: 6C-02 draft/IME/bidi, 6C-03 monochrome logos & quick pi
     expect(diagBox?.getAttribute('data-private-state')).toBe('false');
     expect(diagBox?.textContent).toContain('Public state only');
   });
+
+  it('renders floating Model header with Refresh, all Qwen models with inline effort, hover Thinking effort flyout with checkmark, and Manage providers footer', async () => {
+    const qwenOptions: readonly QuickPickerModelOption[] = [
+      {
+        profileId: 'acp:qwen',
+        profileName: 'Qwen Code (ACP)',
+        providerId: 'qwen',
+        providerLabel: 'Qwen Code',
+        modelId: 'qwen4-max',
+        displayLabel: 'Qwen4-Max',
+        currentEffort: 'high',
+        supportedEfforts: ['off', 'low', 'medium', 'high'],
+      },
+      {
+        profileId: 'acp:qwen',
+        profileName: 'Qwen Code (ACP)',
+        providerId: 'qwen',
+        providerLabel: 'Qwen Code',
+        modelId: 'qwen3.8-max',
+        displayLabel: 'Qwen3.8-Max',
+        currentEffort: 'medium',
+        supportedEfforts: ['off', 'low', 'medium', 'high'],
+      },
+      {
+        profileId: 'acp:qwen',
+        profileName: 'Qwen Code (ACP)',
+        providerId: 'qwen',
+        providerLabel: 'Qwen Code',
+        modelId: 'qwen3.8-flash',
+        displayLabel: 'Qwen3.8-Flash',
+        currentEffort: 'low',
+        supportedEfforts: ['off', 'low', 'medium', 'high'],
+      },
+    ];
+
+    const onSelectForNextRun = vi.fn();
+    const onManageProviders = vi.fn();
+    const onRefreshModels = vi.fn();
+
+    container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+
+    await act(async () => {
+      root?.render(
+        <JoyModelQuickPicker
+          open
+          options={qwenOptions}
+          activeProfileId="acp:qwen"
+          activeModelId="qwen4-max"
+          activeEffort="high"
+          onSelectForNextRun={onSelectForNextRun}
+          onManageProviders={onManageProviders}
+          onRefreshModels={onRefreshModels}
+        />,
+      );
+    });
+
+    const picker = container.querySelector('[data-testid="joy-model-quick-picker"]')!;
+    expect(picker).not.toBeNull();
+
+    // Header shows "Model" and a working Refresh models button.
+    const headerTitle = picker.querySelector('.joy-model-picker-header-title');
+    expect(headerTitle?.textContent).toBe('Model');
+    const refreshBtn = picker.querySelector<HTMLButtonElement>(
+      'button[aria-label="Refresh models"]',
+    )!;
+    expect(refreshBtn).not.toBeNull();
+    await act(async () => refreshBtn.click());
+    expect(onRefreshModels).toHaveBeenCalledTimes(1);
+
+    // All 3 Qwen models render with their display label + inline effort summary.
+    const modelRows = [...picker.querySelectorAll<HTMLButtonElement>('.joy-model-picker-item')];
+    expect(modelRows).toHaveLength(3);
+    expect(modelRows[0]?.textContent).toContain('Qwen4-Max');
+    expect(modelRows[0]?.textContent).toContain('High');
+    expect(modelRows[1]?.textContent).toContain('Qwen3.8-Max');
+    expect(modelRows[1]?.textContent).toContain('Medium');
+    expect(modelRows[2]?.textContent).toContain('Qwen3.8-Flash');
+    expect(modelRows[2]?.textContent).toContain('Low');
+
+    // Side flyout shows "Thinking effort" with checkmark on High for active Qwen4-Max.
+    const flyout = picker.querySelector('[data-testid="joy-model-picker-efforts"]')!;
+    expect(flyout.textContent).toContain('Thinking effort');
+    expect(
+      flyout.querySelector('[data-effort-selected="true"]')?.textContent,
+    ).toContain('High');
+
+    // Focusing/hovering Qwen3.8-Max moves the Thinking effort flyout target to Qwen3.8-Max (Medium checked).
+    await act(async () => {
+      modelRows[1]!.focus();
+    });
+    expect(
+      picker
+        .querySelector('[data-testid="joy-model-picker-efforts"] [data-effort-selected="true"]')
+        ?.textContent,
+    ).toContain('Medium');
+
+    // Picking Low inside the flyout commits qwen3.8-max + low effort in one click.
+    const lowEffortBtn = [
+      ...picker.querySelectorAll<HTMLButtonElement>(
+        '[data-testid="joy-model-picker-efforts"] button',
+      ),
+    ].find((btn) => btn.textContent?.includes('Low'))!;
+    await act(async () => lowEffortBtn.click());
+    expect(onSelectForNextRun).toHaveBeenCalledWith({
+      profileId: 'acp:qwen',
+      providerId: 'qwen',
+      modelId: 'qwen3.8-max',
+      reasoningEffort: 'low',
+      appliesTo: 'next-run',
+    });
+
+    // Footer shows Manage providers (never View Usage).
+    const manageBtn = picker.querySelector<HTMLButtonElement>(
+      '[data-picker-action="manage-providers"]',
+    )!;
+    expect(manageBtn.textContent).toContain('Manage providers');
+    expect(picker.textContent).not.toContain('View Usage');
+  });
 });

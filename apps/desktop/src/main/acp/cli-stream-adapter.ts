@@ -128,6 +128,7 @@ export class CliStreamSession {
   child: ChildProcess | null = null;
   exited: { code: number | null } | null = null;
   private selectedModel: string | null = null;
+  private selectedReasoningEffort: 'off' | 'low' | 'medium' | 'high' | null = null;
   private cancelled = false;
   private mcpConfigFile: string | null = null;
   private settingsConfigFile: string | null = null;
@@ -158,8 +159,14 @@ export class CliStreamSession {
   }
 
   async setConfigOption(id: string, value: string): Promise<AcpConfigOption[] | null> {
-    if (id === 'model' && value.trim().length > 0) {
-      this.selectedModel = value.trim();
+    const trimmed = value.trim();
+    if (id === 'model' && trimmed.length > 0) {
+      this.selectedModel = trimmed;
+    } else if (
+      (id === 'reasoningEffort' || id === 'reasoning_effort' || id === 'effort') &&
+      (trimmed === 'off' || trimmed === 'low' || trimmed === 'medium' || trimmed === 'high')
+    ) {
+      this.selectedReasoningEffort = trimmed;
     }
     return null;
   }
@@ -609,6 +616,11 @@ export class CliStreamSession {
       ];
       if (this.settingsConfigFile) args.push('--settings', this.settingsConfigFile);
       if (safeModel) args.push('--model', safeModel);
+      if (this.selectedReasoningEffort === 'off') {
+        args.push('--thinking', 'disabled');
+      } else if (this.selectedReasoningEffort !== null) {
+        args.push('--reasoning-effort', this.selectedReasoningEffort);
+      }
       if (this.mcpConfigFile) args.push('--mcp-config', this.mcpConfigFile);
       if (this.opts.systemGuidance && !isFallbackBatch) {
         args.push('--append-system-prompt', this.opts.systemGuidance);
@@ -621,6 +633,9 @@ export class CliStreamSession {
     const env = codexLaunchEnv(cliPath);
     const args = ['exec', '--json', '--skip-git-repo-check', '--sandbox', 'workspace-write'];
     if (safeModel) args.push('-m', safeModel);
+    if (this.selectedReasoningEffort !== null && this.selectedReasoningEffort !== 'off') {
+      args.push('-c', `model_reasoning_effort=${JSON.stringify(this.selectedReasoningEffort)}`);
+    }
     if (this.opts.systemGuidance && !isFallbackBatch) {
       args.push('-c', `developer_instructions=${JSON.stringify(this.opts.systemGuidance)}`);
     }

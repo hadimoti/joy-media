@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { AcpAgentId, AcpWriteApprovalPolicy } from '@joy-media/joy-agent-engine';
+import type { AgentReasoningEffort } from '@joy-media/provider-sdk';
 import { ChevronDownIcon } from '../../icons.js';
 import { ProviderLogo } from './ProviderLogo.js';
 import './AcpHarnessesAccordion.css';
@@ -162,8 +163,19 @@ export interface AcpSelectionState {
   readonly agentName?: string | undefined;
   readonly modelOptionId?: string | undefined;
   readonly modelName?: string | undefined;
+  readonly reasoningEffort?: AgentReasoningEffort | undefined;
+  readonly modelEfforts?: Readonly<Record<string, AgentReasoningEffort>> | undefined;
   readonly writeApprovalPolicy: AcpWriteApprovalPolicy;
 }
+
+export const DEFAULT_QWEN_ACP_MODELS: ReadonlyArray<{
+  readonly value: string;
+  readonly name: string;
+}> = [
+  { value: 'qwen4-max', name: 'Qwen4-Max' },
+  { value: 'qwen3.8-max', name: 'Qwen3.8-Max' },
+  { value: 'qwen3.8-flash', name: 'Qwen3.8-Flash' },
+];
 
 export interface AcpHarnessesAccordionProps {
   readonly activeAcpAgentId?: AcpAgentId | undefined;
@@ -220,6 +232,53 @@ let sessionInFlightAcpScan: Promise<{
 export function resetAcpHarnessesCacheForTests(): void {
   sessionCachedAcpAgents = null;
   sessionInFlightAcpScan = null;
+}
+
+export function getCachedAcpInstalledAgents(): readonly AcpInstalledAgentInfo[] | null {
+  return sessionCachedAcpAgents;
+}
+
+export async function loadAcpInstalledAgents(
+  force = false,
+): Promise<{
+  readonly agents?: readonly AcpInstalledAgentInfo[];
+  readonly error?: string;
+}> {
+  const invoke = getDesktopAcpInvoke();
+  if (invoke === undefined) return {};
+  if (!force && sessionCachedAcpAgents !== null) {
+    return { agents: sessionCachedAcpAgents };
+  }
+  if (force || sessionInFlightAcpScan === null) {
+    sessionInFlightAcpScan = (async () => {
+      const result = (await invoke('desktop.acp.list-agents')) as
+        | readonly AcpInstalledAgentInfo[]
+        | { readonly ok?: boolean; readonly data?: unknown; readonly error?: string }
+        | undefined;
+      if (Array.isArray(result)) {
+        sessionCachedAcpAgents = result as readonly AcpInstalledAgentInfo[];
+        return { agents: sessionCachedAcpAgents };
+      }
+      if (result && typeof result === 'object') {
+        const envelope = result as {
+          readonly ok?: boolean;
+          readonly data?: unknown;
+          readonly error?: string;
+        };
+        if (envelope.ok === false) {
+          return { error: envelope.error ?? 'Could not scan local ACP agents.' };
+        }
+        if (Array.isArray(envelope.data)) {
+          sessionCachedAcpAgents = envelope.data as readonly AcpInstalledAgentInfo[];
+          return { agents: sessionCachedAcpAgents };
+        }
+      }
+      return {};
+    })().finally(() => {
+      sessionInFlightAcpScan = null;
+    });
+  }
+  return sessionInFlightAcpScan;
 }
 
 export function AcpHarnessesAccordion({

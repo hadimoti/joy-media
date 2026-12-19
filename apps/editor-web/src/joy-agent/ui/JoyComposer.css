@@ -3,6 +3,7 @@
  */
 
 .joy-composer-shell {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -163,12 +164,24 @@
 }
 
 .joy-composer-effort-tag {
-  padding: 1px 5px;
-  border: 1px solid var(--joy-border, rgba(255, 255, 255, 0.12));
-  border-radius: 4px;
-  background: var(--joy-bg-inset);
-  color: var(--joy-text-secondary, rgba(255, 255, 255, 0.72));
-  font-size: 12px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--joy-text-faint);
+  font-size: var(--joy-type-xs, 0.75rem);
+  font-weight: 400;
+}
+
+.joy-composer-model-chevron {
+  width: 11px;
+  height: 11px;
+  flex: none;
+  color: var(--joy-text-faint);
+  transition: transform 0.14s ease;
+}
+
+.joy-composer-model-trigger[aria-expanded='true'] .joy-composer-model-chevron {
+  transform: rotate(180deg);
 }
 
 .joy-composer-attach-btn {

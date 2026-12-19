@@ -2100,7 +2100,17 @@ export function resolveAcpConfigOptionValue(
   }
   const matchedOption =
     configOptions.find((opt) => opt.id === configId) ??
-    (configId === 'model' ? configOptions.find((opt) => opt.category === 'model') : undefined);
+    (configId === 'model'
+      ? configOptions.find((opt) => opt.category === 'model')
+      : configId === 'reasoningEffort'
+        ? configOptions.find(
+            (opt) =>
+              opt.category === 'thought_level' ||
+              opt.id === 'reasoning_effort' ||
+              opt.id === 'effort' ||
+              opt.id === 'thinking_effort',
+          )
+        : undefined);
   const resolvedConfigId = matchedOption?.id ?? configId;
   const choices = matchedOption?.options ?? [];
   if (choices.length === 0) {

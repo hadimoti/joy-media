@@ -1047,3 +1047,45 @@
 .templates-panel .library-card-content {
   padding: 6px 8px 7px;
 }
+
+/* ─── Create hub (Media, Templates, Text, Voices): flush scrollbars & edge-to-edge item cards ─── */
+.feature-hub--create .joy-panel-root {
+  padding: 0;
+  gap: 0;
+}
+.feature-hub--create .joy-panel-header {
+  padding: 4px 6px;
+}
+.feature-hub--create .joy-panel-search {
+  padding: 0 6px 4px;
+}
+.feature-hub--create .joy-panel-tabs {
+  padding: 3px 6px;
+  border-bottom: 1px solid var(--joy-border-soft);
+}
+.feature-hub--create .joy-panel-note,
+.feature-hub--create .joy-panel-hint {
+  padding: 4px 6px;
+}
+.feature-hub--create
+  .joy-panel-root:has(.asset-grid-viewport, .library-browser, .voices-panel-viewport)
+  > .joy-panel-body {
+  overflow: hidden;
+  scrollbar-gutter: auto;
+  padding: 0;
+  gap: 0;
+}
+.feature-hub--create .asset-grid {
+  padding: 4px 4px 10px;
+}
+.feature-hub--create .library-card-grid {
+  padding: 4px 4px 10px;
+}
+.feature-hub--create .text-panel .joy-panel-body {
+  padding: 4px 4px 10px;
+  gap: 6px;
+}
+.feature-hub--create .voices-panel-viewport,
+.feature-hub--create .speech-captions-panel > .joy-panel-body {
+  padding: 4px 6px 10px;
+}
