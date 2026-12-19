@@ -792,31 +792,51 @@ export async function createBrowserPixiRenderer(
       : [node.fontFamily ?? 'Arial'];
     const measure = createTextMeasurement(node, fontFamilies, usesRtlRendering);
     const lineHeight = (node.fontSizePx ?? 16) * (node.lineHeight ?? 1.25);
+    const measureSpanText = (
+      span: {
+        readonly fontFamily?: string;
+        readonly fontSizePx?: number;
+        readonly fontWeight?: number;
+        readonly italic?: boolean;
+      },
+      candidate: string,
+      dir: 'ltr' | 'rtl',
+    ): number => {
+      const spanNode: TextNode = {
+        ...node,
+        ...(span.fontFamily === undefined ? {} : { fontFamily: span.fontFamily }),
+        ...(span.fontSizePx === undefined ? {} : { fontSizePx: span.fontSizePx }),
+        ...(span.fontWeight === undefined ? {} : { fontWeight: span.fontWeight }),
+        ...(span.italic === undefined ? {} : { italic: span.italic }),
+      };
+      const families = usesRtlRendering
+        ? canvasFontFamilyStack(candidate, spanNode.fontFamily)
+        : [spanNode.fontFamily ?? 'Arial'];
+      return createTextMeasurement(spanNode, families, usesRtlRendering)(candidate, dir);
+    };
+    const hasFontOverrides = spans.some(
+      (span) =>
+        (span.fontFamily !== undefined && span.fontFamily !== node.fontFamily) ||
+        (span.fontSizePx !== undefined && span.fontSizePx !== node.fontSizePx) ||
+        (span.fontWeight !== undefined && span.fontWeight !== node.fontWeight) ||
+        (span.italic !== undefined && span.italic !== node.italic),
+    );
     const runs = (() => {
-      if (!usesRtlRendering || !/https?:\/\//iu.test(node.text)) {
+      const maxWidth = (node.maxWidth ?? Infinity) / (Math.abs(node.transform.scaleX) || 1);
+      const hasExplicitLineBreak = /[\r\n]/u.test(node.text);
+      const exceedsMaxWidth = Number.isFinite(maxWidth) && measure(node.text, direction) > maxWidth;
+      const needsWrappedSpanLayout =
+        hasExplicitLineBreak ||
+        exceedsMaxWidth ||
+        (usesRtlRendering && /https?:\/\//iu.test(node.text));
+      const baseLineAlign = resolveCanvasTextAlign(node.align ?? 'left', direction);
+      if (!needsWrappedSpanLayout) {
         // Separate Pixi Text children are measured independently when typography differs.
         // Keep the existing shaping-aware prefix path for uniformly styled spans.
-        const hasFontOverrides = spans.some(
-          (span) =>
-            (span.fontFamily !== undefined && span.fontFamily !== node.fontFamily) ||
-            (span.fontSizePx !== undefined && span.fontSizePx !== node.fontSizePx) ||
-            (span.fontWeight !== undefined && span.fontWeight !== node.fontWeight) ||
-            (span.italic !== undefined && span.italic !== node.italic),
-        );
         const measureSpans =
           hasFontOverrides && node.maxWidth === undefined && !/[\r\n]/u.test(node.text)
             ? (() => {
-                const widths = spans.map((span) => {
-                  const spanNode = { ...node, ...span };
-                  const families = usesRtlRendering
-                    ? canvasFontFamilyStack(span.text, spanNode.fontFamily)
-                    : [spanNode.fontFamily ?? 'Arial'];
-                  return createTextMeasurement(
-                    spanNode,
-                    families,
-                    usesRtlRendering,
-                  )(span.text, direction);
-                });
+                const widths = spans.map((span) => measureSpanText(span, span.text, direction));
                 let index = 0;
                 let width = 0;
                 return () => (width += widths[index++] ?? 0);
@@ -828,22 +848,56 @@ export async function createBrowserPixiRenderer(
           direction: node.direction,
           x: offsets[index] ?? 0,
           y: 0,
+          lineSize: spans.length,
+          lineAlign: baseLineAlign,
+          measuredWidth: measureSpanText(span, span.text, direction),
         }));
       }
-      const maxWidth = (node.maxWidth ?? Infinity) / (Math.abs(node.transform.scaleX) || 1);
       const wrapped = wrapTextByWords(node.text, maxWidth, measure, node.direction);
+      const lineAligns = wrapped.lineDirections.map((lineDirection) =>
+        resolveCanvasTextAlign(node.align ?? 'left', lineDirection),
+      );
       return layoutWrappedTextSpans(
         node.text,
         spans,
         wrapped.text.split(/\r\n|\n|\r/u),
         wrapped.lineDirections,
-        wrapped.lineDirections.map((lineDirection) =>
-          resolveCanvasTextAlign(node.align ?? 'left', lineDirection),
-        ),
+        lineAligns,
         measure,
-      ).flatMap((line, lineIndex) => line.map((span) => ({ ...span, y: lineIndex * lineHeight })));
+      ).flatMap((line, lineIndex) => {
+        const lineDir = wrapped.lineDirections[lineIndex] ?? direction;
+        const lineAlign = lineAligns[lineIndex] ?? baseLineAlign;
+        if (hasFontOverrides && line.length > 1 && line.every((s) => s.direction === lineDir)) {
+          const widths = line.map((s) => measureSpanText(s, s.text, lineDir));
+          let idx = 0;
+          let acc = 0;
+          const exactOffsets = layoutTextSpanOffsets(
+            line,
+            lineAlign,
+            lineDir,
+            () => (acc += widths[idx++] ?? 0),
+          );
+          return line.map((span, spanIdx) => ({
+            ...span,
+            x: exactOffsets[spanIdx] ?? span.x,
+            y: lineIndex * lineHeight,
+            lineSize: line.length,
+            lineAlign,
+            measuredWidth: widths[spanIdx] ?? 0,
+          }));
+        }
+        return line.map((span) => ({
+          ...span,
+          y: lineIndex * lineHeight,
+          lineSize: line.length,
+          lineAlign,
+          measuredWidth: measureSpanText(span, span.text, lineDir),
+        }));
+      });
     })();
     const { maxWidth: _maxWidth, spans: _spans, fill: _fill, ...baseNode } = node;
+    const hasTexturePaddingEffect =
+      node.shadow !== undefined || node.glow !== undefined || node.stroke !== undefined;
 
     while (container.spanTexts.length < runs.length) {
       const text = new Text();
@@ -879,7 +933,17 @@ export async function createBrowserPixiRenderer(
       };
       updateTextVisual(text, spanNode, textureGeneration, span.color);
       text.label = `text:${node.id}:span:${index}`;
-      text.position.set(span.x, span.y);
+      const resolvedX =
+        span.lineSize === 1 && text.width > 0
+          ? span.lineAlign === 'center'
+            ? -text.width / 2
+            : span.lineAlign === 'right'
+              ? -text.width
+              : 0
+          : hasTexturePaddingEffect && text.width > span.measuredWidth
+            ? span.x - (text.width - span.measuredWidth) / 2
+            : span.x;
+      text.position.set(resolvedX, span.y);
       text.visible = true;
     }
     container.label = `text:${node.id}`;

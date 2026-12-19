@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  formatRelativeTurnTime,
   PublicPartsConversationView,
   redactPublicToolDetail,
   shouldAutoScrollConversation,
@@ -208,5 +209,165 @@ describe('6D-04: inline live public parts with clean collapsible conversation rh
     expect(subAccordions[0]?.querySelector('pre.joy-public-tool-pre')?.textContent).toContain(
       '"domain": "overview"',
     );
+  });
+
+  it('keeps live working/active-tool spinner visible after reasoning + prose arrive and pins it at the bottom below prose (BUG-QA-01)', async () => {
+    const host = document.createElement('div');
+    document.body.append(host);
+    const root = createRoot(host);
+    activeRoots.push({ root, host });
+
+    // 1. Between tool calls after reasoning + prose have already streamed: Working spinner MUST stay visible at bottom!
+    const liveAssistantTurn: Extract<PublicConversationTurn, { role: 'assistant' }> = {
+      id: 'a-live-between',
+      role: 'assistant',
+      isLive: true,
+      workingElapsedSeconds: 42,
+      reasoning: { id: 'r1', summary: 'Validating 660 frames and checking dither parity.' },
+      completedTools: [{ id: 't1', label: 'Bash', status: 'completed', resultSummary: 'exit 0' }],
+      text: 'Frame capture complete. Now verifying f0 === f659 parity before encoding.',
+    };
+    const betweenToolsTurn: PublicConversationTurn[] = [liveAssistantTurn];
+
+    await act(async () => {
+      root.render(<PublicPartsConversationView turns={betweenToolsTurn} />);
+    });
+
+    const liveTurn = host.querySelector('[data-joy-live-turn="true"]')!;
+    const prose = liveTurn.querySelector('.joy-public-assistant-prose')!;
+    const workingPill = liveTurn.querySelector('[data-part-kind="working"]')!;
+    expect(prose).not.toBeNull();
+    expect(workingPill).not.toBeNull();
+    expect(workingPill.textContent).toContain('Working');
+    expect(workingPill.textContent).toContain('0:42');
+    // Chronological bottom: prose precedes the live working pill in DOM order!
+    expect(
+      Boolean(prose.compareDocumentPosition(workingPill) & Node.DOCUMENT_POSITION_FOLLOWING),
+    ).toBe(true);
+
+    // 2. When a new command starts running after prose, active-tool pill is also pinned BELOW prose!
+    await act(async () => {
+      root.render(
+        <PublicPartsConversationView
+          turns={[
+            {
+              ...liveAssistantTurn,
+              activeTool: { id: 't2', label: 'ffmpeg -i frames/%04d.png', status: 'running' },
+            },
+          ]}
+        />,
+      );
+    });
+
+    const activePill = host.querySelector('[data-part-kind="active-tool"]')!;
+    const updatedProse = host.querySelector('.joy-public-assistant-prose')!;
+    expect(activePill).not.toBeNull();
+    expect(activePill.textContent).toContain('ffmpeg -i frames/%04d.png');
+    expect(host.querySelector('[data-part-kind="working"]')).toBeNull();
+    expect(
+      Boolean(updatedProse.compareDocumentPosition(activePill) & Node.DOCUMENT_POSITION_FOLLOWING),
+    ).toBe(true);
+  });
+
+  it('renders Copy, Branch, and relative time beneath completed assistant reports with zero Like/Dislike buttons, and hides footer while live', async () => {
+    const host = document.createElement('div');
+    document.body.append(host);
+    const root = createRoot(host);
+    activeRoots.push({ root, host });
+
+    const writeText = vi.fn<(value: string) => Promise<void>>().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    });
+
+    const createdAt = new Date(Date.now() - 29 * 60_000).toISOString();
+    const onBranch = vi.fn();
+
+    // 1. While turn is still live/streaming, action footer must NOT appear yet.
+    await act(async () => {
+      root.render(
+        <PublicPartsConversationView
+          turns={[
+            {
+              id: 'a-report',
+              role: 'assistant',
+              isLive: true,
+              workingElapsedSeconds: 12,
+              text: 'Final export report: 1080x1920 30fps verified.',
+              createdAt,
+              onBranch,
+            },
+          ]}
+        />,
+      );
+    });
+    expect(host.querySelector('[data-part-kind="turn-footer"]')).toBeNull();
+
+    // 2. Once turn completes (isLive: false), footer renders beneath prose with Copy, Branch, and relative time.
+    await act(async () => {
+      root.render(
+        <PublicPartsConversationView
+          turns={[
+            {
+              id: 'a-report',
+              role: 'assistant',
+              isLive: false,
+              text: 'Final export report: 1080x1920 30fps verified.',
+              createdAt,
+              onBranch,
+            },
+          ]}
+        />,
+      );
+    });
+
+    const prose = host.querySelector('.joy-public-assistant-prose')!;
+    const footer = host.querySelector('[data-part-kind="turn-footer"]')!;
+    expect(prose).not.toBeNull();
+    expect(footer).not.toBeNull();
+    expect(Boolean(prose.compareDocumentPosition(footer) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(
+      true,
+    );
+
+    const copyBtn = footer.querySelector<HTMLButtonElement>('button[aria-label="Copy message"]')!;
+    const branchBtn = footer.querySelector<HTMLButtonElement>(
+      'button[aria-label="Branch conversation"]',
+    )!;
+    const timeEl = footer.querySelector<HTMLTimeElement>('time.joy-public-turn-time')!;
+    expect(copyBtn).not.toBeNull();
+    expect(branchBtn).not.toBeNull();
+    expect(timeEl).not.toBeNull();
+    expect(timeEl.getAttribute('datetime')).toBe(createdAt);
+    expect(timeEl.textContent).toBe('29m ago');
+
+    // Explicitly zero Like / Dislike / Thumbs rating buttons!
+    expect(
+      footer.querySelector(
+        '[aria-label*="like" i], [aria-label*="dislike" i], [aria-label*="thumb" i]',
+      ),
+    ).toBeNull();
+    expect(footer.querySelectorAll('button')).toHaveLength(2);
+
+    // Clicking Copy copies the assistant report text and shows Copied feedback.
+    await act(async () => {
+      copyBtn.click();
+    });
+    expect(writeText).toHaveBeenCalledWith('Final export report: 1080x1920 30fps verified.');
+    expect(footer.querySelector('button[aria-label="Copied"]')).not.toBeNull();
+
+    // Clicking Branch triggers session branching callback.
+    await act(async () => {
+      branchBtn.click();
+    });
+    expect(onBranch).toHaveBeenCalledTimes(1);
+
+    // Unit-check relative timestamp tiers.
+    const refNow = Date.parse('2026-12-19T12:00:00.000Z');
+    expect(formatRelativeTurnTime('2026-12-19T11:59:40.000Z', refNow)).toBe('Just now');
+    expect(formatRelativeTurnTime('2026-12-19T11:31:00.000Z', refNow)).toBe('29m ago');
+    expect(formatRelativeTurnTime('2026-12-19T09:00:00.000Z', refNow)).toBe('3h ago');
+    expect(formatRelativeTurnTime('2026-12-15T12:00:00.000Z', refNow)).toBe('4d ago');
+    expect(formatRelativeTurnTime(undefined, refNow)).toBeUndefined();
   });
 });

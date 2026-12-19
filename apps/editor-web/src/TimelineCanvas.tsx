@@ -495,7 +495,7 @@ export function TimelineCanvas({
           <div
             className={`timeline-track${track.advanced === true ? ' is-data' : ''}`}
             key={track.id}
-            style={{ height: 44 }}
+            style={{ height: 62 }}
           >
             <div className="timeline-track-header">
               <TrackHeaderChrome

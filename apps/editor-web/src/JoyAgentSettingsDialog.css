@@ -1295,10 +1295,13 @@
   gap: var(--joy-gap-field);
 }
 
-.joy-settings-cap-item {
+.joy-settings-cap-item,
+.joy-settings-field label.joy-settings-cap-item {
   display: flex;
+  flex-direction: row;
   align-items: center;
-  gap: 8px;
+  justify-content: flex-start;
+  gap: 10px;
   min-height: 38px;
   padding: 8px 12px;
   border: 1px solid var(--joy-border-subtle);
@@ -1744,10 +1747,25 @@
   display: flex;
   flex-direction: column;
   gap: 10px;
+  min-width: 0;
   padding: 12px;
   border: 1px solid var(--joy-border);
   border-radius: var(--radius-sm);
   background: var(--joy-bg-inset);
+}
+
+.joy-hub-connection-card .joy-settings-provider-meta {
+  display: flex;
+  flex-direction: column;
+  flex-wrap: nowrap;
+  align-items: flex-start;
+  gap: 4px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.joy-hub-connection-card .joy-settings-provider-meta strong {
+  flex-basis: auto;
 }
 
 .joy-hub-connection-card.is-active {
@@ -1760,6 +1778,8 @@
   flex-wrap: wrap;
   gap: 6px;
   margin-top: 4px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .joy-transfer-controls-panel {
@@ -1944,6 +1964,20 @@
   border-color: color-mix(in srgb, var(--joy-accent) 42%, var(--joy-border));
   background: color-mix(in srgb, var(--joy-accent) 12%, transparent);
   color: var(--joy-accent);
+}
+
+.joy-settings-page .joy-modality-badges .joy-accordion-tag {
+  white-space: normal;
+  max-width: 100%;
+  height: auto;
+  border-radius: 8px;
+  line-height: 1.4;
+  padding: 4px 10px;
+  overflow: visible;
+  text-overflow: clip;
+  overflow-wrap: anywhere;
+  text-align: left;
+  box-sizing: border-box;
 }
 
 .joy-settings-page .joy-accordion-chevron {

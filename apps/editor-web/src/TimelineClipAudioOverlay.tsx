@@ -12,6 +12,7 @@ export interface ClipAudioOverlayCommit {
 
 export interface TimelineClipAudioOverlayProps {
   readonly clipId: string;
+  readonly clipLabel?: string | undefined;
   readonly clipDurationUs: number;
   readonly clipWidthPx: number;
   readonly gainDb: number;
@@ -55,6 +56,7 @@ interface PointerDragState {
  */
 export function TimelineClipAudioOverlay({
   clipId,
+  clipLabel,
   clipDurationUs,
   clipWidthPx,
   gainDb,
@@ -246,7 +248,7 @@ export function TimelineClipAudioOverlay({
         type="button"
         className="timeline-clip-rubberband-hit"
         data-testid="clip-audio-gain-handle"
-        aria-label={`Clip ${clipId} volume rubberband ${activeGainDb.toFixed(1)} dB`}
+        aria-label={`Clip ${clipLabel?.trim() || clipId} volume rubberband ${activeGainDb.toFixed(1)} dB`}
         title={`Volume ${activeGainDb.toFixed(1)} dB (Drag or Arrow Up/Down, Enter commit, Esc cancel)`}
         disabled={locked}
         style={{ top: `${gainDbToPercentY(activeGainDb)}%` }}
@@ -266,7 +268,7 @@ export function TimelineClipAudioOverlay({
         type="button"
         className="timeline-clip-fade-handle"
         data-testid="clip-audio-fade-in-handle"
-        aria-label={`Clip ${clipId} fade in ${(activeFadeInUs / 1_000_000).toFixed(2)}s`}
+        aria-label={`Clip ${clipLabel?.trim() || clipId} fade in ${(activeFadeInUs / 1_000_000).toFixed(2)}s`}
         title={`Fade in ${(activeFadeInUs / 1_000_000).toFixed(2)}s (Drag or Arrow Left/Right, Enter commit, Esc cancel)`}
         disabled={locked}
         style={{ left: `calc(${fadeInPct}% - 2px)` }}
@@ -284,7 +286,7 @@ export function TimelineClipAudioOverlay({
         type="button"
         className="timeline-clip-fade-handle"
         data-testid="clip-audio-fade-out-handle"
-        aria-label={`Clip ${clipId} fade out ${(activeFadeOutUs / 1_000_000).toFixed(2)}s`}
+        aria-label={`Clip ${clipLabel?.trim() || clipId} fade out ${(activeFadeOutUs / 1_000_000).toFixed(2)}s`}
         title={`Fade out ${(activeFadeOutUs / 1_000_000).toFixed(2)}s (Drag or Arrow Left/Right, Enter commit, Esc cancel)`}
         disabled={locked}
         style={{ right: `calc(${fadeOutPct}% - 2px)` }}

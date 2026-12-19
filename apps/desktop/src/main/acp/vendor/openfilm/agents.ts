@@ -105,7 +105,7 @@ export const AGENTS: Readonly<Record<ExternalAcpAgentId, AgentCliSpec>> = Object
   },
   cursor: {
     label: AGENT_DEFINITIONS.cursor.name,
-    binNames: ['cursor-agent', 'agent'],
+    binNames: ['cursor-agent'],
     args: ['--force', 'acp'],
     auth: ['status'],
     login: ['login'],
@@ -116,11 +116,14 @@ export const AGENTS: Readonly<Record<ExternalAcpAgentId, AgentCliSpec>> = Object
   },
   opencode: {
     label: AGENT_DEFINITIONS.opencode.name,
-    binNames: ['opencode'],
+    binNames: ['opencode', 'opencode-cli'],
     args: ['acp'],
     login: ['auth', 'login'],
     approve: true,
-    extraDirs: (home) => [join(home, '.opencode', 'bin')],
+    extraDirs: (home, win) => [
+      join(home, '.opencode', 'bin'),
+      ...(win ? [join(localAppData(home), 'Programs', 'ai.opencode.desktop', 'resources')] : []),
+    ],
   },
   codebuddy: {
     label: AGENT_DEFINITIONS.codebuddy.name,
@@ -184,6 +187,7 @@ export const AGENTS: Readonly<Record<ExternalAcpAgentId, AgentCliSpec>> = Object
     extraDirs: (home, win) =>
       win
         ? [
+            join(localAppData(home), 'Programs', 'dsh'),
             join(
               localAppData(home),
               'Programs',
@@ -856,6 +860,8 @@ export interface AgentStatusResult {
   readonly signedIn: boolean | null;
   readonly account: AgentAccount | null;
   readonly problem?: string | undefined;
+  readonly models?: ReadonlyArray<{ readonly value: string; readonly name: string }> | undefined;
+  readonly defaultModel?: string | undefined;
 }
 
 export function readAgentStatus(id: string, stdout: string, out: string): AgentStatusResult {
@@ -1002,14 +1008,501 @@ export function readClaudeProxyConfig(home = homedir()): {
   };
 }
 
+/**
+ * Reads non-secret Qwen Code CLI authentication status from `~/.qwen/` or environment
+ * without ever reading or exposing credential token values.
+ */
+export function readQwenAuthConfig(home = homedir()): {
+  readonly hasAuth: boolean;
+  readonly selectedType?: string;
+  readonly defaultModel?: string;
+} {
+  const qwenDir = join(home, '.qwen');
+  let selectedType: string | undefined;
+  let defaultModel: string | undefined;
+  let hasAuth = Boolean(
+    process.env['DASHSCOPE_API_KEY']?.trim() ||
+    process.env['QWEN_API_KEY']?.trim() ||
+    existsSync(join(qwenDir, 'subscription_credentials.json')) ||
+    existsSync(join(qwenDir, 'oauth_creds.json')),
+  );
+
+  const settingsPath = join(qwenDir, 'settings.json');
+  if (existsSync(settingsPath)) {
+    try {
+      const parsed = JSON.parse(readFileSync(settingsPath, 'utf8')) as {
+        security?: { auth?: { selectedType?: unknown } };
+        model?: { name?: unknown };
+      };
+      const rawType = parsed.security?.auth?.selectedType;
+      if (typeof rawType === 'string' && rawType.trim()) {
+        selectedType = rawType.trim();
+        hasAuth = true;
+      }
+      const rawModel = parsed.model?.name;
+      if (typeof rawModel === 'string' && rawModel.trim()) {
+        defaultModel = rawModel.trim();
+      }
+    } catch {
+      // Ignore unreadable Qwen settings.json.
+    }
+  }
+  return {
+    hasAuth,
+    ...(selectedType ? { selectedType } : {}),
+    ...(defaultModel ? { defaultModel } : {}),
+  };
+}
+
+/**
+ * Reads top-level `model = "..."` from a simple TOML file without touching any secret files.
+ */
+function readTopLevelTomlModel(filePath: string): string | undefined {
+  if (!existsSync(filePath)) return undefined;
+  try {
+    const lines = readFileSync(filePath, 'utf8').split(/\r?\n/);
+    for (const rawLine of lines) {
+      const line = rawLine.trim();
+      if (!line || line.startsWith('#')) continue;
+      if (line.startsWith('[')) break; // Stop at first TOML section header.
+      const m = /^model\s*=\s*["']([^"']+)["']/.exec(line);
+      if (m?.[1]?.trim()) return m[1].trim();
+    }
+  } catch {
+    // Ignore unreadable TOML config.
+  }
+  return undefined;
+}
+
+/**
+ * Reads non-secret Codex CLI models from `~/.codex/models_cache.json` and default model from
+ * `~/.codex/config.toml`.
+ */
+export function readCodexModelsConfig(home = homedir()): {
+  readonly models: ReadonlyArray<{ readonly value: string; readonly name: string }>;
+  readonly defaultModel?: string;
+} {
+  const codexDir = join(home, '.codex');
+  const configured = readTopLevelTomlModel(join(codexDir, 'config.toml'));
+  const cachePath = join(codexDir, 'models_cache.json');
+  const seen = new Set<string>();
+  const models: Array<{ readonly value: string; readonly name: string }> = [];
+  const allBySlug = new Map<string, string>();
+
+  if (existsSync(cachePath)) {
+    try {
+      const parsed = JSON.parse(readFileSync(cachePath, 'utf8')) as {
+        models?: ReadonlyArray<{
+          slug?: unknown;
+          id?: unknown;
+          display_name?: unknown;
+          name?: unknown;
+          visibility?: unknown;
+        }>;
+      };
+      if (Array.isArray(parsed.models)) {
+        for (const item of parsed.models) {
+          const slug =
+            typeof item?.slug === 'string' && item.slug.trim()
+              ? item.slug.trim()
+              : typeof item?.id === 'string' && item.id.trim()
+                ? item.id.trim()
+                : '';
+          if (!slug) continue;
+          const label =
+            typeof item?.display_name === 'string' && item.display_name.trim()
+              ? item.display_name.trim()
+              : typeof item?.name === 'string' && item.name.trim()
+                ? item.name.trim()
+                : slug;
+          allBySlug.set(slug, label);
+          if (item?.visibility === 'hide' || seen.has(slug)) continue;
+          seen.add(slug);
+          models.push({ value: slug, name: label });
+        }
+      }
+    } catch {
+      // Ignore unreadable models_cache.json.
+    }
+  }
+
+  if (configured && !seen.has(configured)) {
+    seen.add(configured);
+    models.unshift({ value: configured, name: allBySlug.get(configured) ?? configured });
+  }
+
+  const defaultModel = configured ?? models[0]?.value;
+  return {
+    models,
+    ...(defaultModel ? { defaultModel } : {}),
+  };
+}
+
+/**
+ * Reads non-secret Grok Build CLI models from `~/.grok/models_cache.json` and default model from
+ * `~/.grok/config.toml` without ever reading `auth.json` token values.
+ */
+export function readGrokModelsConfig(home = homedir()): {
+  readonly hasAuth: boolean;
+  readonly models: ReadonlyArray<{ readonly value: string; readonly name: string }>;
+  readonly defaultModel?: string;
+} {
+  const grokDir = join(home, '.grok');
+  const configured = readTopLevelTomlModel(join(grokDir, 'config.toml'));
+  const cachePath = join(grokDir, 'models_cache.json');
+  const seen = new Set<string>();
+  const models: Array<{ readonly value: string; readonly name: string }> = [];
+
+  if (existsSync(cachePath)) {
+    try {
+      const parsed = JSON.parse(readFileSync(cachePath, 'utf8')) as {
+        models?: Record<
+          string,
+          {
+            info?: { id?: unknown; model?: unknown; name?: unknown; hidden?: unknown };
+            id?: unknown;
+            model?: unknown;
+            name?: unknown;
+            hidden?: unknown;
+          }
+        >;
+      };
+      const rawModels = parsed.models;
+      if (rawModels && typeof rawModels === 'object' && !Array.isArray(rawModels)) {
+        for (const [key, entry] of Object.entries(rawModels)) {
+          const info = entry?.info && typeof entry.info === 'object' ? entry.info : entry;
+          if (info?.hidden === true) continue;
+          const id =
+            typeof info?.id === 'string' && info.id.trim()
+              ? info.id.trim()
+              : typeof info?.model === 'string' && info.model.trim()
+                ? info.model.trim()
+                : key.trim();
+          if (!id || seen.has(id)) continue;
+          seen.add(id);
+          const name = typeof info?.name === 'string' && info.name.trim() ? info.name.trim() : id;
+          models.push({ value: id, name });
+        }
+      }
+    } catch {
+      // Ignore unreadable models_cache.json.
+    }
+  }
+
+  if (configured && !seen.has(configured)) {
+    seen.add(configured);
+    models.unshift({ value: configured, name: configured });
+  }
+
+  const hasAuth = Boolean(
+    existsSync(join(grokDir, 'auth.json')) ||
+    process.env['XAI_API_KEY']?.trim() ||
+    models.length > 0,
+  );
+  const defaultModel = configured ?? models[0]?.value;
+  return {
+    hasAuth,
+    models,
+    ...(defaultModel ? { defaultModel } : {}),
+  };
+}
+
+/**
+ * Reads ALL non-secret models from `~/.cache/<tool>/models.json` for every authenticated provider
+ * listed in `~/.local/share/<tool>/auth.json` (never reading token values) plus optional default
+ * model from `~/.config/<tool>/<tool>.jsonc` or `<tool>.json`. Used by Kilo Code and OpenCode.
+ */
+function readGatewayCacheModelsConfig(
+  home: string,
+  tool: 'kilo' | 'opencode',
+): {
+  readonly hasAuth: boolean;
+  readonly models: ReadonlyArray<{ readonly value: string; readonly name: string }>;
+  readonly defaultModel?: string;
+} {
+  let configured: string | undefined;
+  for (const filename of [`${tool}.jsonc`, `${tool}.json`]) {
+    const configPath = join(home, '.config', tool, filename);
+    if (!existsSync(configPath)) continue;
+    try {
+      const text = readFileSync(configPath, 'utf8');
+      const m = /"model"\s*:\s*"([^"]+)"/.exec(text);
+      if (m?.[1]?.trim()) {
+        configured = m[1].trim();
+        break;
+      }
+    } catch {
+      // Ignore unreadable config file.
+    }
+  }
+
+  // Only inspect top-level provider keys in auth.json (never read secret token/key fields).
+  const authPath = join(home, '.local', 'share', tool, 'auth.json');
+  let authProviderKeys: string[] = [];
+  if (existsSync(authPath)) {
+    try {
+      const parsed = JSON.parse(readFileSync(authPath, 'utf8')) as unknown;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        authProviderKeys = Object.keys(parsed as Record<string, unknown>).filter(Boolean);
+      }
+    } catch {
+      // Ignore unreadable auth.json.
+    }
+  }
+  const hasAuth = authProviderKeys.length > 0;
+
+  const cachePath = join(home, '.cache', tool, 'models.json');
+  const seen = new Set<string>();
+  const aliases: Array<{ readonly value: string; readonly name: string }> = [];
+  const rest: Array<{ readonly value: string; readonly name: string }> = [];
+
+  if (existsSync(cachePath)) {
+    try {
+      const parsed = JSON.parse(readFileSync(cachePath, 'utf8')) as Record<
+        string,
+        { models?: Record<string, { name?: unknown }> } | undefined
+      >;
+      const providerKeys =
+        authProviderKeys.length > 0 ? authProviderKeys : Object.hasOwn(parsed, tool) ? [tool] : [];
+      for (const providerKey of providerKeys) {
+        const rawModels = parsed[providerKey]?.models;
+        if (!rawModels || typeof rawModels !== 'object') continue;
+        for (const [key, entry] of Object.entries(rawModels)) {
+          if (!key) continue;
+          const prefix = `${providerKey}/`;
+          const value = key.startsWith(prefix) ? key : `${prefix}${key}`;
+          if (seen.has(value)) continue;
+          seen.add(value);
+          const name =
+            typeof entry?.name === 'string' && entry.name.trim() ? entry.name.trim() : value;
+          if (key.startsWith('~')) {
+            aliases.push({ value, name });
+          } else {
+            rest.push({ value, name });
+          }
+        }
+      }
+    } catch {
+      // Ignore unreadable models.json.
+    }
+  }
+
+  aliases.sort((a, b) => a.name.localeCompare(b.name));
+  rest.sort((a, b) => a.name.localeCompare(b.name));
+  const models = [...aliases, ...rest];
+  if (configured && !seen.has(configured)) {
+    models.unshift({ value: configured, name: configured });
+  }
+  const defaultModel = configured ?? models[0]?.value;
+  return {
+    hasAuth,
+    models,
+    ...(defaultModel ? { defaultModel } : {}),
+  };
+}
+
+/**
+ * Reads ALL non-secret Kilo Code CLI models from `~/.cache/kilo/models.json` and optional default
+ * from `~/.config/kilo/kilo.jsonc` without spawning a slow CLI probe.
+ */
+export function readKiloModelsConfig(home = homedir()): {
+  readonly models: ReadonlyArray<{ readonly value: string; readonly name: string }>;
+  readonly defaultModel?: string;
+} {
+  const res = readGatewayCacheModelsConfig(home, 'kilo');
+  return {
+    models: res.models,
+    ...(res.defaultModel ? { defaultModel: res.defaultModel } : {}),
+  };
+}
+
+/**
+ * Reads ALL non-secret OpenCode CLI models from `~/.cache/opencode/models.json` and auth status
+ * from `~/.local/share/opencode/auth.json` without reading credential token values.
+ */
+export function readOpenCodeModelsConfig(home = homedir()): {
+  readonly hasAuth: boolean;
+  readonly models: ReadonlyArray<{ readonly value: string; readonly name: string }>;
+  readonly defaultModel?: string;
+} {
+  return readGatewayCacheModelsConfig(home, 'opencode');
+}
+
+/**
+ * Parses line-delimited `<provider>/<model>` CLI output (e.g. `opencode-cli models`) into
+ * model picker options with zero truncation.
+ */
+export function parseLineModelsOutput(
+  stdout: string,
+): ReadonlyArray<{ readonly value: string; readonly name: string }> {
+  const seen = new Set<string>();
+  const priority: Array<{ readonly value: string; readonly name: string }> = [];
+  const rest: Array<{ readonly value: string; readonly name: string }> = [];
+  for (const rawLine of stdout.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || /\s/.test(line) || !line.includes('/') || seen.has(line)) continue;
+    seen.add(line);
+    const entry = { value: line, name: line };
+    if (line.startsWith('opencode/') || line.includes('/~')) {
+      priority.push(entry);
+    } else {
+      rest.push(entry);
+    }
+  }
+  return [...priority, ...rest];
+}
+
+/**
+ * Reads non-secret DeepSeek Harness (`dsh`) models and default model from
+ * `~/.dsh/profiles/desktop/cordis.patch.yml` (or `web/cordis.patch.yml`) without reading API keys.
+ */
+export function readDeepSeekHarnessModelsConfig(home = homedir()): {
+  readonly hasAuth: boolean;
+  readonly models: ReadonlyArray<{ readonly value: string; readonly name: string }>;
+  readonly defaultModel?: string;
+} {
+  const candidates = [
+    join(home, '.dsh', 'profiles', 'desktop', 'cordis.patch.yml'),
+    join(home, '.dsh', 'profiles', 'web', 'cordis.patch.yml'),
+  ];
+  const seen = new Set<string>();
+  const models: Array<{ readonly value: string; readonly name: string }> = [];
+  let defaultModel: string | undefined;
+
+  for (const filePath of candidates) {
+    if (!existsSync(filePath)) continue;
+    try {
+      const lines = readFileSync(filePath, 'utf8').split(/\r?\n/);
+      let inModels = false;
+      let modelsIndent = -1;
+      let pendingId: string | undefined;
+      let inDefaultBlock = false;
+      for (const rawLine of lines) {
+        if (/^\s*(?:apiKey|api_key|token|secret|password)\s*:/i.test(rawLine)) continue;
+        const indent = rawLine.length - rawLine.trimStart().length;
+        const trimmed = rawLine.trim();
+        if (!trimmed || trimmed.startsWith('#')) continue;
+
+        if (/^-?\s*id:\s*agent-default-model\b/.test(trimmed)) {
+          inDefaultBlock = true;
+          inModels = false;
+          continue;
+        }
+        if (inDefaultBlock) {
+          if (indent === 0 && trimmed.startsWith('-')) {
+            inDefaultBlock = false;
+          } else {
+            const defMatch = /^model:\s*["']?([^"'\s#]+)["']?/.exec(trimmed);
+            if (defMatch?.[1]) defaultModel = defMatch[1].trim();
+            continue;
+          }
+        }
+
+        if (trimmed === 'models:') {
+          inModels = true;
+          modelsIndent = indent;
+          pendingId = undefined;
+          continue;
+        }
+        if (inModels) {
+          if (indent <= modelsIndent) {
+            if (pendingId && !seen.has(pendingId)) {
+              seen.add(pendingId);
+              models.push({ value: pendingId, name: pendingId });
+            }
+            pendingId = undefined;
+            inModels = false;
+            continue;
+          }
+          const idMatch = /^-\s*id:\s*["']?([^"'\s#]+)["']?/.exec(trimmed);
+          if (idMatch?.[1]) {
+            if (pendingId && !seen.has(pendingId)) {
+              seen.add(pendingId);
+              models.push({ value: pendingId, name: pendingId });
+            }
+            pendingId = idMatch[1].trim();
+            continue;
+          }
+          const nameMatch = /^name:\s*["']?([^"'#]+)["']?/.exec(trimmed);
+          if (pendingId && nameMatch?.[1]) {
+            const label = nameMatch[1].trim();
+            if (!seen.has(pendingId)) {
+              seen.add(pendingId);
+              models.push({ value: pendingId, name: label || pendingId });
+            }
+            pendingId = undefined;
+          }
+        }
+      }
+      if (pendingId && !seen.has(pendingId)) {
+        seen.add(pendingId);
+        models.push({ value: pendingId, name: pendingId });
+      }
+      if (models.length > 0) break;
+    } catch {
+      // Ignore unreadable cordis.patch.yml.
+    }
+  }
+
+  if (defaultModel && !seen.has(defaultModel)) {
+    models.unshift({ value: defaultModel, name: defaultModel });
+  }
+  const hasAuth = models.length > 0 || Boolean(process.env['DEEPSEEK_API_KEY']?.trim());
+  const resolvedDefault = defaultModel ?? models[0]?.value;
+  return {
+    hasAuth,
+    models,
+    ...(resolvedDefault ? { defaultModel: resolvedDefault } : {}),
+  };
+}
+
+/**
+ * Reads non-secret Kilo Code CLI authentication status from `~/.local/share/kilo/auth.json`
+ * without ever reading or exposing credential token values.
+ */
+export function readKiloAuthConfig(home = homedir()): { readonly hasAuth: boolean } {
+  const authPath = join(home, '.local', 'share', 'kilo', 'auth.json');
+  if (!existsSync(authPath)) return { hasAuth: false };
+  try {
+    const parsed = JSON.parse(readFileSync(authPath, 'utf8')) as unknown;
+    if (parsed && typeof parsed === 'object' && Object.keys(parsed as object).length > 0) {
+      return { hasAuth: true };
+    }
+  } catch {
+    // Ignore unreadable auth.json.
+  }
+  return { hasAuth: false };
+}
+
+/**
+ * Parses `agy models` stdout lines (`<model-id>\t<Display Name>`) into model picker options.
+ */
+export function parseAgyModelsOutput(
+  stdout: string,
+): ReadonlyArray<{ readonly value: string; readonly name: string }> {
+  const seen = new Set<string>();
+  const models: Array<{ readonly value: string; readonly name: string }> = [];
+  for (const rawLine of stdout.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || /^fetching\b/i.test(line)) continue;
+    const parts = line.split('\t').map((p) => p.trim());
+    const id = parts[0] ?? '';
+    if (!id || !/^[a-z0-9][a-z0-9._-]{2,}$/i.test(id) || seen.has(id)) continue;
+    seen.add(id);
+    models.push({ value: id, name: parts[1] || id });
+  }
+  return models;
+}
+
 export async function agentStatus(
   id: ExternalAcpAgentId,
   cliPath: string | null | undefined,
+  home = homedir(),
 ): Promise<AgentStatusResult> {
   const spec = AGENTS[id];
   if (!spec || !cliPath) return { signedIn: null, account: null };
   if (id === 'claude') {
-    const proxy = readClaudeProxyConfig();
+    const proxy = readClaudeProxyConfig(home);
     if (spec.auth) {
       const how = starting(cliPath, spec.auth);
       const env = sanitizeChildEnv(id, process.env, how.env);
@@ -1037,8 +1530,112 @@ export async function agentStatus(
     }
     return { signedIn: false, account: null };
   }
+  if (id === 'qwen') {
+    const qwenAuth = readQwenAuthConfig(home);
+    if (qwenAuth.hasAuth) {
+      return {
+        signedIn: true,
+        account: {
+          method: 'other',
+          plan: qwenAuth.selectedType ?? 'Qwen CLI',
+        },
+        ...(qwenAuth.defaultModel ? { defaultModel: qwenAuth.defaultModel } : {}),
+      };
+    }
+    return { signedIn: false, account: null };
+  }
+  if (id === 'kilo') {
+    const kiloModels = readKiloModelsConfig(home);
+    const modelExtra = {
+      ...(kiloModels.models.length > 0 ? { models: kiloModels.models } : {}),
+      ...(kiloModels.defaultModel ? { defaultModel: kiloModels.defaultModel } : {}),
+    };
+    if (readKiloAuthConfig(home).hasAuth) {
+      return {
+        signedIn: true,
+        account: { method: 'other', plan: 'Kilo Gateway' },
+        ...modelExtra,
+      };
+    }
+    const how = starting(cliPath, ['auth', 'list']);
+    const env = sanitizeChildEnv(id, process.env, how.env);
+    const r = await runCommandSafe(how.cmd, how.args, 10_000, { env, options: how.options });
+    if (r.ok && /\b[1-9]\d*\s+credentials?\b/i.test(r.out)) {
+      return {
+        signedIn: true,
+        account: { method: 'other', plan: 'Kilo Gateway' },
+        ...modelExtra,
+      };
+    }
+    return { signedIn: false, account: null };
+  }
+  if (id === 'opencode') {
+    const oc = readOpenCodeModelsConfig(home);
+    let models = oc.models;
+    let defaultModel = oc.defaultModel;
+    if (models.length === 0) {
+      const how = starting(cliPath, ['models']);
+      const env = sanitizeChildEnv(id, process.env, how.env);
+      const r = await runCommandSafe(how.cmd, how.args, 15_000, { env, options: how.options });
+      if (r.ok) {
+        models = parseLineModelsOutput(r.stdout);
+        defaultModel = defaultModel ?? models[0]?.value;
+      }
+    }
+    if (oc.hasAuth || models.length > 0) {
+      return {
+        signedIn: true,
+        account: { method: 'other', plan: 'OpenCode' },
+        ...(models.length > 0 ? { models } : {}),
+        ...(defaultModel ? { defaultModel } : {}),
+      };
+    }
+    return { signedIn: null, account: null };
+  }
+  if (id === 'deepseek') {
+    const dsh = readDeepSeekHarnessModelsConfig(home);
+    return {
+      signedIn: dsh.hasAuth ? true : null,
+      account: dsh.hasAuth ? { method: 'other', plan: 'DeepSeek Harness' } : null,
+      ...(dsh.models.length > 0 ? { models: dsh.models } : {}),
+      ...(dsh.defaultModel ? { defaultModel: dsh.defaultModel } : {}),
+    };
+  }
+  if (id === 'antigravity') {
+    const how = starting(cliPath, ['models']);
+    const env = sanitizeChildEnv(id, process.env, how.env);
+    const r = await runCommandSafe(how.cmd, how.args, 25_000, { env, options: how.options });
+    const models = r.ok ? parseAgyModelsOutput(r.stdout) : [];
+    if (models.length > 0) {
+      return {
+        signedIn: true,
+        account: { method: 'other', plan: 'Google Antigravity' },
+        models,
+        defaultModel: models[0]!.value,
+      };
+    }
+    return { signedIn: false, account: null };
+  }
   if (id === 'grok') {
-    return { signedIn: true, account: { method: 'other', plan: 'xAI CLI' } };
+    const grokCfg = readGrokModelsConfig(home);
+    return {
+      signedIn: grokCfg.hasAuth ? true : null,
+      account: grokCfg.hasAuth ? { method: 'other', plan: 'xAI CLI' } : null,
+      ...(grokCfg.models.length > 0 ? { models: grokCfg.models } : {}),
+      ...(grokCfg.defaultModel ? { defaultModel: grokCfg.defaultModel } : {}),
+    };
+  }
+  if (id === 'codex') {
+    const codexModels = readCodexModelsConfig(home);
+    const how = starting(cliPath, spec.auth ?? ['login', 'status']);
+    const env = sanitizeChildEnv(id, process.env, how.env);
+    const r = await runCommandSafe(how.cmd, how.args, 10_000, { env, options: how.options });
+    const baseStatus = ownSignIn(spec, readAgentStatus(id, r.stdout, r.out));
+    return {
+      ...baseStatus,
+      ...(codexModels.models.length > 0 ? { models: codexModels.models } : {}),
+      ...(codexModels.defaultModel ? { defaultModel: codexModels.defaultModel } : {}),
+    };
   }
   if (!spec.auth) return { signedIn: null, account: null };
   const how = starting(cliPath, spec.auth);
@@ -1055,6 +1652,8 @@ export interface DiscoveredAgent {
   readonly chosen: string | null;
   readonly signedIn: boolean | null;
   readonly account: AgentAccount | null;
+  readonly models?: ReadonlyArray<{ readonly value: string; readonly name: string }> | undefined;
+  readonly defaultModel?: string | undefined;
   readonly problem?: string | undefined;
   readonly install: string | null;
   readonly adapterAvailable: boolean;
@@ -1106,7 +1705,9 @@ export async function listAgents(
         ...(options.home ? { home: options.home } : {}),
       });
       const status: AgentStatusResult =
-        cli && checkAuth ? await agentStatus(id, cli.path) : { signedIn: null, account: null };
+        cli && checkAuth
+          ? await agentStatus(id, cli.path, options.home)
+          : { signedIn: null, account: null };
       const adapterAvailable = spec.adapter ? tryResolveAdapterScript(spec.adapter) !== null : true;
       return {
         id,
@@ -1116,6 +1717,8 @@ export async function listAgents(
         chosen: chosenPaths[id] ?? null,
         signedIn: status.signedIn,
         account: status.account,
+        ...(status.models && status.models.length > 0 ? { models: status.models } : {}),
+        ...(status.defaultModel ? { defaultModel: status.defaultModel } : {}),
         ...(status.problem ? { problem: status.problem } : {}),
         install: def.install,
         adapterAvailable,
@@ -1302,7 +1905,7 @@ export const CLIENT_CAPABILITIES = {
 export const CLIENT_INFO = {
   name: 'joy-media-desktop',
   title: 'JOY Media',
-  version: '1.2.0',
+  version: '1.2.1',
 } as const;
 
 const MODEL_STALL_MS = 5 * 60_000;
@@ -1477,6 +2080,76 @@ export function distinctOptions(configOptions: unknown): AcpConfigOption[] | nul
       }),
     } as unknown as AcpConfigOption;
   });
+}
+
+/**
+ * Resolves a requested config option ID & value (such as `configOverrides.model`) against the live
+ * ACP session's `configOptions`. Handles DeepSeek Harness JSON-tuple option values
+ * (`["deepseek-official","deepseek-v4-flash"]`), provider-prefixed model slugs, and pass-through
+ * combined values (such as Google Antigravity's `gemini-4-neon-medium`).
+ */
+export function resolveAcpConfigOptionValue(
+  configOptions: readonly AcpConfigOption[] | null | undefined,
+  configId: string,
+  requestedValue: string,
+): { readonly resolvedConfigId: string; readonly resolvedValue: string } {
+  const trimmed = requestedValue.trim();
+  if (!configOptions || configOptions.length === 0 || trimmed.length === 0) {
+    return { resolvedConfigId: configId, resolvedValue: trimmed };
+  }
+  const matchedOption =
+    configOptions.find((opt) => opt.id === configId) ??
+    (configId === 'model'
+      ? configOptions.find((opt) => opt.category === 'model')
+      : configId === 'reasoningEffort'
+        ? configOptions.find(
+            (opt) =>
+              opt.category === 'thought_level' ||
+              opt.id === 'reasoning_effort' ||
+              opt.id === 'effort' ||
+              opt.id === 'thinking_effort',
+          )
+        : undefined);
+  const resolvedConfigId = matchedOption?.id ?? configId;
+  const choices = matchedOption?.options ?? [];
+  if (choices.length === 0) {
+    return { resolvedConfigId, resolvedValue: trimmed };
+  }
+
+  const exact = choices.find((c) => c.value === trimmed);
+  if (exact) {
+    return { resolvedConfigId, resolvedValue: exact.value };
+  }
+
+  for (const choice of choices) {
+    if (choice.value.startsWith('[')) {
+      try {
+        const tuple = JSON.parse(choice.value) as unknown;
+        if (
+          Array.isArray(tuple) &&
+          tuple.length >= 2 &&
+          typeof tuple[0] === 'string' &&
+          typeof tuple[1] === 'string'
+        ) {
+          if (tuple[1] === trimmed || `${tuple[0]}/${tuple[1]}` === trimmed) {
+            return { resolvedConfigId, resolvedValue: choice.value };
+          }
+        }
+      } catch {
+        /* ignore malformed tuple option value */
+      }
+    }
+  }
+
+  const lower = trimmed.toLowerCase();
+  const suffixOrCaseMatch = choices.find(
+    (c) => c.value.toLowerCase() === lower || c.value.endsWith(`/${trimmed}`),
+  );
+  if (suffixOrCaseMatch) {
+    return { resolvedConfigId, resolvedValue: suffixOrCaseMatch.value };
+  }
+
+  return { resolvedConfigId, resolvedValue: trimmed };
 }
 
 export interface AcpMcpServerDescriptor {
@@ -2022,16 +2695,41 @@ export class AgentSession {
 
   async setConfigOption(configId: string, value: string): Promise<Record<string, unknown> | null> {
     if (!this.sessionId || !this.conn) throw new Error('The ACP session has not started.');
-    const r = (await this.conn.agent
-      .request(acp.methods.agent.session.setConfigOption, {
-        sessionId: this.sessionId,
-        configId,
-        value,
-      })
-      .catch((e) => {
-        throw errorCause(e);
-      })) as unknown as Record<string, unknown>;
-    return r?.['configOptions'] ? { ...r, configOptions: distinctOptions(r['configOptions']) } : r;
+    const { resolvedConfigId, resolvedValue } = resolveAcpConfigOptionValue(
+      this.info?.configOptions,
+      configId,
+      value,
+    );
+    try {
+      const r = (await this.conn.agent
+        .request(acp.methods.agent.session.setConfigOption, {
+          sessionId: this.sessionId,
+          configId: resolvedConfigId,
+          value: resolvedValue,
+        })
+        .catch((e) => {
+          throw errorCause(e);
+        })) as unknown as Record<string, unknown>;
+      if (r?.['configOptions']) {
+        const nextOptions = distinctOptions(r['configOptions']);
+        if (this.info) {
+          this.info = { ...this.info, configOptions: nextOptions };
+        }
+        return { ...r, configOptions: nextOptions };
+      }
+      return r;
+    } catch (primaryErr) {
+      if (configId === 'model') {
+        const fallback = (await this.conn.agent
+          .request('session/set_model', {
+            sessionId: this.sessionId,
+            modelId: resolvedValue,
+          })
+          .catch(() => null)) as Record<string, unknown> | null;
+        if (fallback !== null) return fallback;
+      }
+      throw primaryErr;
+    }
   }
 
   ended(ms = 3000): Promise<void> {

@@ -56,6 +56,57 @@ import {
   type ThreeDSourceStore,
 } from './three-d-source-cache.js';
 
+export interface ImportedGlbOutlinerEntry {
+  readonly id: string;
+  readonly name: string;
+  readonly depth: number;
+  readonly kindLabel: 'Model' | 'Group' | 'Mesh';
+}
+
+export function extractImportedGlbOutlinerEntries(
+  model: THREE.Object3D,
+  fileName: string,
+  maxEntries = 64,
+): readonly ImportedGlbOutlinerEntry[] {
+  const rootName = model.name.trim().length > 0 ? model.name.trim() : fileName;
+  const entries: ImportedGlbOutlinerEntry[] = [
+    { id: 'imported-glb:root', name: rootName, depth: 0, kindLabel: 'Model' },
+  ];
+  let seq = 0;
+  let meshSeq = 0;
+  const walk = (node: THREE.Object3D, depth: number) => {
+    for (const child of node.children) {
+      if (entries.length >= maxEntries) return;
+      const isMesh = child instanceof THREE.Mesh;
+      const trimmed = child.name.trim();
+      if (isMesh) {
+        meshSeq += 1;
+        seq += 1;
+        entries.push({
+          id: `imported-glb:${seq}`,
+          name: trimmed.length > 0 ? trimmed : `Mesh ${meshSeq}`,
+          depth,
+          kindLabel: 'Mesh',
+        });
+        walk(child, depth + 1);
+      } else if (trimmed.length > 0) {
+        seq += 1;
+        entries.push({
+          id: `imported-glb:${seq}`,
+          name: trimmed,
+          depth,
+          kindLabel: 'Group',
+        });
+        walk(child, depth + 1);
+      } else {
+        walk(child, depth);
+      }
+    }
+  };
+  walk(model, 1);
+  return entries;
+}
+
 export interface JoyCode3DRenderAsset {
   readonly assetId: string;
   readonly displayName: string;
@@ -307,6 +358,9 @@ export function JoyCode3DViewer({
   const [lightColor, setLightColor] = useState('#ffffff');
   const [ambientIntensity, setAmbientIntensity] = useState(0.6);
   const [ambientColor, setAmbientColor] = useState('#ffffff');
+  const [importedOutlinerEntries, setImportedOutlinerEntries] = useState<
+    readonly ImportedGlbOutlinerEntry[]
+  >([]);
   const sceneIdRef = useRef(initialSceneId);
 
   const onCommitRef = useRef(onCommitSceneDocument);
@@ -577,6 +631,7 @@ export function JoyCode3DViewer({
       sceneRef.current?.children.find((child) => child instanceof THREE.GridHelper)?.dispose();
       editorHelpersRef.current = [];
       clearScene();
+      setImportedOutlinerEntries([]);
       sceneRef.current = null;
       cameraRef.current = null;
       orthoCameraRef.current = null;
@@ -685,6 +740,7 @@ export function JoyCode3DViewer({
     resourceResolverRef.current?.revokeAll();
     resourceResolverRef.current = null;
     clearScene();
+    setImportedOutlinerEntries([]);
     setSourceRefs([]);
     setFileList([]);
     setCurrentModelName(undefined);
@@ -733,6 +789,7 @@ export function JoyCode3DViewer({
         setSourceRefs(savedScene.sourceRefs);
         setFileList(files.map((file) => file.name));
         setCurrentModelName(modelFile.name);
+        setImportedOutlinerEntries(extractImportedGlbOutlinerEntries(model, modelFile.name));
         setStatus(
           restoredColors
             ? `Restored: ${modelFile.name}`
@@ -800,6 +857,7 @@ export function JoyCode3DViewer({
       })();
 
       clearScene();
+      setImportedOutlinerEntries([]);
 
       const loader = new GLTFLoader();
       loader.manager.setURLModifier(resources.resolve);
@@ -827,6 +885,7 @@ export function JoyCode3DViewer({
           sceneRef.current?.add(model);
           setFileList((prev) => [...prev, file.name]);
           setCurrentModelName(file.name);
+          setImportedOutlinerEntries(extractImportedGlbOutlinerEntries(model, file.name));
           setStatus(`Loaded: ${file.name}`);
         } catch (err: unknown) {
           if (requestId !== loadSeqRef.current) return;
@@ -1198,7 +1257,7 @@ export function JoyCode3DViewer({
             <>
               <SectionAccordion
                 title="Outliner"
-                summary={`${outlinerEntries.length}`}
+                summary={`${outlinerEntries.length + importedOutlinerEntries.length}`}
                 anchorId="scene3d-outliner"
                 open={openSections.outliner}
                 onOpenChange={(open) => setSectionOpen('outliner', open)}
@@ -1220,6 +1279,25 @@ export function JoyCode3DViewer({
                       >
                         <span dir="auto">{node.name}</span>
                         <span className="joy-code-3d-kind">{kindLabel}</span>
+                      </button>
+                    </li>
+                  ))}
+                  {importedOutlinerEntries.map((entry) => (
+                    <li key={entry.id} role="none" style={{ paddingLeft: `${entry.depth * 12}px` }}>
+                      <button
+                        type="button"
+                        role="treeitem"
+                        data-scene-node-id={entry.id}
+                        aria-selected={entry.id === selectedNodeId}
+                        className={
+                          entry.id === selectedNodeId
+                            ? 'joy-code-3d-outliner-item is-selected'
+                            : 'joy-code-3d-outliner-item'
+                        }
+                        onClick={() => setSelectedNodeId(entry.id)}
+                      >
+                        <span dir="auto">{entry.name}</span>
+                        <span className="joy-code-3d-kind">{entry.kindLabel}</span>
                       </button>
                     </li>
                   ))}

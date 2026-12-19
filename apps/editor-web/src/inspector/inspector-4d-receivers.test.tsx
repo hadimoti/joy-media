@@ -2,7 +2,7 @@
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { act } from 'react';
+import { act, useEffect, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -437,5 +437,95 @@ describe('4D-01..08 & 4B-04/08/12: Contextual Inspector Text, Caption, Transitio
     const routingStatus = host.querySelector('.inspector-adjustment-routing')?.textContent ?? '';
     expect(routingStatus).toContain('مصاحبه اصلی');
     expect(routingStatus).not.toContain('clip-main-1');
+  });
+
+  it('auto-commits uncommitted Inspector text and numeric drafts when switching selected clips without blur (BUG-QA-12b)', async () => {
+    const { NumericPropertyControl, useTransientPropertyControl } =
+      await import('../components/PropertyControlAdapters.js');
+    const committedObjects: Array<{ readonly id: string; readonly text: string | undefined }> = [];
+    const committedNumbers: Array<{ readonly targetId: string; readonly next: number }> = [];
+
+    const secondTextObject: VisualObjectV1 = {
+      ...TEXT_OBJECT,
+      id: 'txt-hero-2',
+      text: 'Second beat',
+      textDocument: {
+        version: 1,
+        blocks: [{ id: 'blk-2', runs: [{ text: 'Second beat' }] }],
+      },
+    };
+
+    function ClipSwitchProbe({
+      activeObject,
+      numericValue,
+    }: {
+      readonly activeObject: VisualObjectV1;
+      readonly numericValue: number;
+    }) {
+      const [previewNum, setPreviewNum] = useState(numericValue);
+      useEffect(() => {
+        setPreviewNum(numericValue);
+      }, [numericValue, activeObject.id]);
+      const adapter = useTransientPropertyControl(
+        {
+          read: () => previewNum,
+          preview: (next) => setPreviewNum(next),
+          restore: (prev) => setPreviewNum(prev),
+          commit: ({ next }) => committedNumbers.push({ targetId: activeObject.id, next }),
+        },
+        'Set Position X',
+        activeObject.id,
+      );
+      return (
+        <div>
+          <InspectorTextReceiver
+            object={activeObject}
+            project={INITIAL_EDITOR_PROJECT}
+            isOpen={() => true}
+            onToggleOpen={() => undefined}
+            onCommitObject={(next) => committedObjects.push({ id: next.id, text: next.text })}
+          />
+          <NumericPropertyControl
+            id="probe-pos-x"
+            value={previewNum}
+            adapter={adapter}
+            ariaLabel="Position X"
+          />
+        </div>
+      );
+    }
+
+    host = document.createElement('div');
+    document.body.appendChild(host);
+    root = createRoot(host);
+
+    await act(async () => {
+      root!.render(<ClipSwitchProbe activeObject={TEXT_OBJECT} numericValue={100} />);
+    });
+
+    const textarea = host.querySelector<HTMLTextAreaElement>(
+      '[data-testid="inspector-text-content-input"]',
+    )!;
+    const numInput = host.querySelector<HTMLInputElement>('#probe-pos-x')!;
+    const taSetter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!;
+    const inSetter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+
+    // Mutate both controls programmatically (like UIA SetValue / typing) WITHOUT calling blur or Enter
+    await act(async () => {
+      taSetter.call(textarea, 'Updated Beat 1 without blur');
+      textarea.dispatchEvent(new Event('input', { bubbles: true }));
+      inSetter.call(numInput, '484');
+      numInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(committedObjects).toHaveLength(0);
+    expect(committedNumbers).toHaveLength(0);
+
+    // Immediately switch selection to Beat 2 without blurring
+    await act(async () => {
+      root!.render(<ClipSwitchProbe activeObject={secondTextObject} numericValue={200} />);
+    });
+
+    expect(committedObjects).toEqual([{ id: 'txt-hero-1', text: 'Updated Beat 1 without blur' }]);
+    expect(committedNumbers).toEqual([{ targetId: 'txt-hero-1', next: 484 }]);
   });
 });

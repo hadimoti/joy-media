@@ -61,7 +61,12 @@ import {
   type OpfsOriginalAssetCache,
 } from './opfs-original-asset-cache.js';
 import { verifyOriginalRecoveryCandidate } from './asset-original-recovery.js';
-import { resolveAssetThumb, type AssetThumbSource } from './asset-card-preview.js';
+import {
+  previewMimeType,
+  resolveAssetThumb,
+  resolveMatchingProjectAssetId,
+  type AssetThumbSource,
+} from './asset-card-preview.js';
 import {
   releaseMediaObjectUrl,
   usePendingObjectUrlOwner,
@@ -2046,6 +2051,7 @@ export function AssetLibraryPanel({
       setStatus(`Opening ${asset.kind} preview…`);
       try {
         const [resolverInstance, originalCache] = await Promise.all([resolver, originalAssetCache]);
+        const matchedProjectAssetId = resolveMatchingProjectAssetId(projectAssets, asset);
         const outcome = await resolveAssetThumb({
           asset,
           derivatives: assetDerivatives,
@@ -2053,6 +2059,9 @@ export function AssetLibraryPanel({
           resolver: resolverInstance,
           originalCache,
           ...(isDesktopHost() ? { libraryUrl: resolveDesktopAssetUrl } : {}),
+          ...(loadProjectAssetBlob !== undefined && matchedProjectAssetId !== undefined
+            ? { loadProjectOriginal: (sig) => loadProjectAssetBlob(matchedProjectAssetId, sig) }
+            : {}),
         });
         if (requestId !== previewSeqRef.current || identityGuard?.isCurrent() === false) {
           outcome.revoke();
@@ -2090,7 +2099,16 @@ export function AssetLibraryPanel({
         setStatus({ error: `Failed to open preview: ${message(error)}` });
       }
     },
-    [auditionOwner, clearPreview, originalAssetCache, pendingPreviewOwner, projectId, resolver],
+    [
+      auditionOwner,
+      clearPreview,
+      loadProjectAssetBlob,
+      originalAssetCache,
+      pendingPreviewOwner,
+      projectAssets,
+      projectId,
+      resolver,
+    ],
   );
 
   const toggleSelected = useCallback((key: string) => {
@@ -3078,13 +3096,23 @@ export function AssetLibraryPanel({
                     const { asset, derivatives } = item;
                     const itemKey = assetLibraryItemKey(item);
                     const isProjectAsset = item.source?.root === PROJECT_SOURCE_ROOT;
+                    const matchedProjectAssetId = isProjectAsset
+                      ? asset.id
+                      : resolveMatchingProjectAssetId(projectAssets, asset);
                     const selected = selectedAssetKeys.has(itemKey);
                     const libraryWitness = item.source?.witness;
                     const durationUs = asset.descriptor.durationUs ?? 0;
                     const readOriginal = async (signal: AbortSignal) => {
                       signal.throwIfAborted();
-                      if (isProjectAsset && loadProjectAssetBlob !== undefined) {
-                        const projectBlob = await loadProjectAssetBlob(asset.id, signal);
+                      if (
+                        (isProjectAsset ||
+                          (libraryWitness === undefined && matchedProjectAssetId !== undefined)) &&
+                        loadProjectAssetBlob !== undefined
+                      ) {
+                        const projectBlob = await loadProjectAssetBlob(
+                          matchedProjectAssetId ?? asset.id,
+                          signal,
+                        );
                         signal.throwIfAborted();
                         if (!projectBlob) throw new Error('Audio original unavailable');
                         return projectBlob;
@@ -3390,8 +3418,12 @@ export function AssetLibraryPanel({
                                   ? getProjectWaveformWitness?.(asset.id)
                                   : undefined
                               }
-                              {...(isProjectAsset && loadProjectAssetBlob !== undefined
-                                ? { loadProjectAssetBlob }
+                              {...(matchedProjectAssetId !== undefined &&
+                              loadProjectAssetBlob !== undefined
+                                ? {
+                                    loadProjectAssetBlob,
+                                    projectAssetBlobId: matchedProjectAssetId,
+                                  }
                                 : {})}
                               retryKey={mediaRetryKey}
                               hoverActive={
@@ -3420,7 +3452,12 @@ export function AssetLibraryPanel({
                           {asset.descriptor.animation !== undefined ? ' · Animated' : ''}
                         </span>
                         <div className="asset-card-actions">
-                          {!isAdditional && asset.kind === 'video' && (
+                          {shouldShowLocateOriginalButton({
+                            kind: asset.kind,
+                            isAdditional,
+                            isProjectAsset,
+                            hasLibraryWitness: item.source?.witness !== undefined,
+                          }) && (
                             <AssetLocateOriginalButton
                               asset={asset}
                               originalCachePromise={originalAssetCache}
@@ -3605,6 +3642,7 @@ export function AssetCardMedia({
   libraryWitness,
   projectWitness,
   loadProjectAssetBlob,
+  projectAssetBlobId,
   onOpenDerivative,
   addLabel,
   audioPlaying = false,
@@ -3622,6 +3660,7 @@ export function AssetCardMedia({
   readonly projectWitness?: ProjectWaveformWitness | undefined;
   readonly loadProjectAssetBlob?:
     ((assetId: string, signal?: AbortSignal) => Promise<Blob | undefined>) | undefined;
+  readonly projectAssetBlobId?: string | undefined;
   readonly onOpenDerivative?: () => void;
   readonly addLabel?: string;
   readonly audioPlaying?: boolean;
@@ -3671,6 +3710,11 @@ export function AssetCardMedia({
     return () => observer.disconnect();
   }, [asset.kind]);
 
+  const loadProjectAssetBlobRef = useRef(loadProjectAssetBlob);
+  loadProjectAssetBlobRef.current = loadProjectAssetBlob;
+  const hasProjectAssetBlobLoader = loadProjectAssetBlob !== undefined;
+  const targetProjectAssetBlobId = projectAssetBlobId ?? asset.id;
+
   useEffect(() => {
     if (!nearViewport || requestRef.current.asset.kind === 'audio') return;
     const tryLibrary = missingLibraryMediaCache.canTryLibrary(sourceKey);
@@ -3690,15 +3734,23 @@ export function AssetCardMedia({
     setSource('none');
     void (async () => {
       const request = requestRef.current;
-      if (loadProjectAssetBlob !== undefined) {
-        const projectBlob = await loadProjectAssetBlob(request.asset.id, abortController.signal);
+      const loadProjectBlob = loadProjectAssetBlobRef.current;
+      if (
+        loadProjectBlob !== undefined &&
+        !(
+          isDesktopHost() &&
+          typeof request.asset.relativePath === 'string' &&
+          request.asset.relativePath.length > 0
+        )
+      ) {
+        const projectBlob = await loadProjectBlob(targetProjectAssetBlobId, abortController.signal);
         if (cancelled) return;
         if (projectBlob !== undefined) {
           const objectUrl = URL.createObjectURL(projectBlob);
           revoke = () => revokeDetachedObjectUrl(objectUrl);
           activeUrl = objectUrl;
           setUrl(objectUrl);
-          setMimeType(projectBlob.type || request.asset.descriptor.mimeType);
+          setMimeType(previewMimeType(request.asset, projectBlob));
           setSource('opfs');
           setLoading(false);
           return;
@@ -3712,6 +3764,12 @@ export function AssetCardMedia({
         resolver,
         originalCache,
         skipLibraryFallback: !tryLibrary,
+        signal: abortController.signal,
+        ...(loadProjectBlob !== undefined
+          ? {
+              loadProjectOriginal: (sig) => loadProjectBlob(targetProjectAssetBlobId, sig),
+            }
+          : {}),
         ...(isDesktopHost()
           ? {
               libraryUrl: (relativePath) =>
@@ -3753,7 +3811,8 @@ export function AssetCardMedia({
     derivativeKey,
     resolverPromise,
     originalCachePromise,
-    loadProjectAssetBlob,
+    hasProjectAssetBlobLoader,
+    targetProjectAssetBlobId,
     nearViewport,
     retryNonce,
   ]);
@@ -3793,9 +3852,25 @@ export function AssetCardMedia({
     setFailureVersion((version) => version + 1);
   }, [source, sourceKey]);
 
+  const normalizedMime = mimeType?.trim().toLowerCase();
+  const isVideoStreamUrl =
+    url !== undefined &&
+    (normalizedMime?.startsWith('video/') === true ||
+      (asset.kind === 'video' && normalizedMime?.startsWith('image/') !== true));
+  const fallbackDesktopVideoUrl =
+    asset.kind === 'video' &&
+    isDesktopHost() &&
+    source !== 'none' &&
+    typeof asset.relativePath === 'string' &&
+    asset.relativePath.length > 0 &&
+    failureAttempts === undefined
+      ? `${resolveDesktopAssetUrl(asset.relativePath)}?v=${encodeURIComponent(missingLibraryMediaCache.urlVersion(sourceKey))}`
+      : undefined;
+  const playableHoverVideoUrl = isVideoStreamUrl ? url : fallbackDesktopVideoUrl;
+  const canHoverPlayVideo = playableHoverVideoUrl !== undefined;
   const useSerializedVideoPoster = useMemo(() => canExtractVideoPosterInEnvironment(), []);
   const [videoPosterUrl, setVideoPosterUrl] = useState<string | undefined>(() =>
-    useSerializedVideoPoster && url !== undefined && mimeType?.startsWith('video/')
+    useSerializedVideoPoster && isVideoStreamUrl && url !== undefined
       ? sharedVideoPosterExtractor.getCachedPoster(url)
       : undefined,
   );
@@ -3803,8 +3878,7 @@ export function AssetCardMedia({
   const [localHoverPlaying, setLocalHoverPlaying] = useState(false);
   const hoverVideoRef = useRef<HTMLVideoElement | null>(null);
   const hoverSlotKey = `${sourceKey}:${asset.id}`;
-  const isVideoMedia = url !== undefined && mimeType?.startsWith('video/');
-  const hoverPlaying = Boolean(isVideoMedia && (hoverActive || localHoverPlaying));
+  const hoverPlaying = Boolean(canHoverPlayVideo && (hoverActive || localHoverPlaying));
 
   useEffect(() => {
     setPosterFailed(false);
@@ -3821,6 +3895,12 @@ export function AssetCardMedia({
     claimActiveHoverVideo(hoverSlotKey);
     const video = hoverVideoRef.current;
     if (!video) return undefined;
+    if (
+      playableHoverVideoUrl !== undefined &&
+      video.getAttribute('src') !== playableHoverVideoUrl
+    ) {
+      video.setAttribute('src', playableHoverVideoUrl);
+    }
     const startPlayback = () => {
       try {
         const maybePromise = video.play();
@@ -3838,16 +3918,18 @@ export function AssetCardMedia({
       releaseActiveHoverVideo(hoverSlotKey);
       try {
         video.pause();
-        video.removeAttribute('src');
-        video.load();
+        if (!video.isConnected) {
+          video.removeAttribute('src');
+          video.load();
+        }
       } catch {
         // Ignore teardown errors.
       }
     };
-  }, [hoverPlaying, hoverSlotKey, url]);
+  }, [hoverPlaying, hoverSlotKey, playableHoverVideoUrl]);
 
   useEffect(() => {
-    if (!useSerializedVideoPoster || url === undefined || !mimeType?.startsWith('video/')) {
+    if (!useSerializedVideoPoster || !isVideoStreamUrl || url === undefined) {
       setVideoPosterUrl(undefined);
       return undefined;
     }
@@ -3878,10 +3960,14 @@ export function AssetCardMedia({
       active = false;
       controller.abort();
     };
-  }, [useSerializedVideoPoster, url, mimeType, handleMediaLoaded]);
+  }, [useSerializedVideoPoster, isVideoStreamUrl, url, handleMediaLoaded]);
 
   const videoCrossOrigin =
     url !== undefined && !/^(?:blob|data):/i.test(url) ? ('anonymous' as const) : undefined;
+  const hoverVideoCrossOrigin =
+    playableHoverVideoUrl !== undefined && !/^(?:blob|data):/i.test(playableHoverVideoUrl)
+      ? ('anonymous' as const)
+      : undefined;
 
   return (
     <>
@@ -3898,7 +3984,7 @@ export function AssetCardMedia({
           if (!addLabel) onOpenDerivative?.();
         }}
         onMouseEnter={() => {
-          if (!isVideoMedia) return;
+          if (!canHoverPlayVideo) return;
           claimActiveHoverVideo(hoverSlotKey);
           setLocalHoverPlaying(true);
         }}
@@ -3934,30 +4020,36 @@ export function AssetCardMedia({
               <AudioIcon />
             </span>
           )
-        ) : isVideoMedia ? (
-          hoverPlaying ? (
-            <video
-              ref={hoverVideoRef}
-              className="asset-card-hover-video"
-              src={url}
-              poster={videoPosterUrl}
-              crossOrigin={videoCrossOrigin}
-              autoPlay
-              muted
-              loop
-              playsInline
-              preload="auto"
-              onError={handleMediaError}
-              onLoadedData={handleMediaLoaded}
-            />
-          ) : useSerializedVideoPoster && !posterFailed ? (
+        ) : hoverPlaying && playableHoverVideoUrl !== undefined ? (
+          <video
+            ref={hoverVideoRef}
+            className="asset-card-hover-video"
+            src={playableHoverVideoUrl}
+            poster={
+              videoPosterUrl ?? (normalizedMime?.startsWith('image/') === true ? url : undefined)
+            }
+            crossOrigin={hoverVideoCrossOrigin}
+            autoPlay
+            muted
+            loop
+            playsInline
+            preload="auto"
+            onError={source === 'library' ? handleMediaError : undefined}
+            onLoadedData={source === 'library' ? handleMediaLoaded : undefined}
+          />
+        ) : isVideoStreamUrl ? (
+          useSerializedVideoPoster && !posterFailed ? (
             videoPosterUrl !== undefined ? (
               <img
                 src={videoPosterUrl}
                 alt=""
                 decoding="async"
                 data-video-poster="true"
-                onError={handleMediaError}
+                onError={() => {
+                  if (url !== undefined) sharedVideoPosterExtractor.evict(url);
+                  setVideoPosterUrl(undefined);
+                  setPosterFailed(true);
+                }}
               />
             ) : (
               <span className="asset-card-placeholder" aria-hidden="true">
@@ -3975,7 +4067,7 @@ export function AssetCardMedia({
               onLoadedData={handleMediaLoaded}
             />
           )
-        ) : url !== undefined && mimeType?.startsWith('image/') ? (
+        ) : url !== undefined && normalizedMime?.startsWith('image/') === true ? (
           <img
             src={url}
             alt=""
@@ -4030,4 +4122,18 @@ function writeAssetViewMode(storage: UiPreferenceStorage, mode: AssetViewMode): 
   } catch {
     /* ignore */
   }
+}
+
+export function shouldShowLocateOriginalButton(input: {
+  readonly kind: string;
+  readonly isAdditional: boolean;
+  readonly isProjectAsset: boolean;
+  readonly hasLibraryWitness: boolean;
+}): boolean {
+  return (
+    input.kind === 'video' &&
+    !input.isAdditional &&
+    !input.isProjectAsset &&
+    !input.hasLibraryWitness
+  );
 }

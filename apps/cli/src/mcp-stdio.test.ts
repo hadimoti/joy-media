@@ -105,7 +105,7 @@ describe('local MCP stdio handshake', () => {
       result: {
         protocolVersion: MCP_PROTOCOL_VERSION,
         capabilities: { tools: {} },
-        serverInfo: { name: 'joy-media', version: '1.2.0' },
+        serverInfo: { name: 'joy-media', version: '1.2.1' },
       },
     });
     expect(responses[1]).toEqual({ jsonrpc: '2.0', id: 'ping', result: {} });
@@ -733,5 +733,100 @@ describe('MCP stock discovery and placement', () => {
     expect(conflict).toMatchObject({ ok: false, code: 'IDEMPOTENCY_CONFLICT' });
     expect(f.readHead().revision).toBe(concurrentReplay.revision);
     expect(f.readHead().bundle.timeline).toEqual(f.bundle.timeline);
+  });
+
+  it('allows joy_project_open for catalog-registered .joyproj folders outside default roots while blocking unregistered paths (BUG-QA-15)', async () => {
+    const { captureProjectFolderBinding, createProjectFolder, SqliteProjectFolderCatalog } =
+      await import('@joy-media/project-persistence/desktop');
+    const root = makeTempDir();
+    const sqlitePath = join(root, 'profile.sqlite');
+    const customDir = join(root, 'custom-social', 'joy-projects');
+    mkdirSync(customDir, { recursive: true });
+
+    const projectId = 'hadii-custom-p4';
+    const base = createEmptyEditorProject({
+      projectId,
+      title: 'Custom Folder Reel',
+      now: '2026-01-01T00:00:00Z',
+      width: 1080,
+      height: 1920,
+      fps: 30,
+    });
+    const bundle = {
+      ...base,
+      graph: EMPTY_WORKFLOW_GRAPH,
+      artifacts: EMPTY_ARTIFACT_STORE,
+      lookInstances: emptyLookInstancesDocument(projectId),
+    };
+    const created = await createProjectFolder(customDir, 'Custom Folder Reel', projectId);
+    expect(created.ok).toBe(true);
+    if (!created.ok) return;
+    const folderHandle = created.value;
+    const folderRoot = folderHandle.root;
+    const fStore = new SqliteProjectHeadStore(folderHandle.databasePath);
+    try {
+      fStore.commit({
+        projectId,
+        requestKey: 'init-custom',
+        expectedRevision: null,
+        policyDigest: 'fixture',
+        operationDigest: 'seed',
+        bundle,
+      });
+    } finally {
+      fStore.close();
+    }
+    const binding = captureProjectFolderBinding(folderHandle);
+    expect(binding.ok).toBe(true);
+    await folderHandle.close();
+    if (!binding.ok) return;
+
+    // Register in Desktop's SqliteProjectFolderCatalog just as JOY Media Desktop does
+    const catalog = new SqliteProjectFolderCatalog(sqlitePath);
+    catalog.register({
+      projectId,
+      root: folderRoot,
+      binding: binding.value,
+    });
+    catalog.close();
+
+    const s = session(root);
+    const unregisteredOutside = join(root, 'unregistered-outside', 'rogue.joyproj');
+    mkdirSync(unregisteredOutside, { recursive: true });
+    s.input.end(
+      frame(initialize) +
+        frame(initialized) +
+        frame({
+          jsonrpc: '2.0',
+          id: 10,
+          method: 'tools/call',
+          params: { name: 'joy_project_open', arguments: { projectPath: folderRoot } },
+        }) +
+        frame({
+          jsonrpc: '2.0',
+          id: 11,
+          method: 'tools/call',
+          params: { name: 'joy_project_inspect', arguments: { projectId } },
+        }) +
+        frame({
+          jsonrpc: '2.0',
+          id: 12,
+          method: 'tools/call',
+          params: { name: 'joy_project_open', arguments: { projectPath: unregisteredOutside } },
+        }),
+    );
+    await s.done;
+    const replies = s.responses();
+    const openCustom = JSON.parse(
+      replies.find((r) => r.id === 10)?.result?.content?.[0]?.text ?? '{}',
+    );
+    const inspectCustom = JSON.parse(
+      replies.find((r) => r.id === 11)?.result?.content?.[0]?.text ?? '{}',
+    );
+    const rogueReply = replies.find((r) => r.id === 12);
+
+    expect(openCustom.projectId).toBe(projectId);
+    expect(inspectCustom.projectId).toBe(projectId);
+    expect(rogueReply?.error?.data?.code).toBe('MCP_PATH_CONFINEMENT_VIOLATION');
   });
 });

@@ -18,19 +18,43 @@ export interface AssetThumbResult {
  * `application/octet-stream`. Preserve a verified media descriptor in that
  * case so cards render the correct element (not a checkerboard fallback).
  */
-function previewMimeType(asset: BrowserAsset, blob: Blob): string {
-  const blobType = blob.type.trim().toLowerCase();
+export function previewMimeType(asset: BrowserAsset, blob?: Pick<Blob, 'type'>): string {
+  const blobType = (blob?.type ?? '').trim().toLowerCase();
   const expectedPrefix = `${asset.kind}/`;
   if (blobType.startsWith(expectedPrefix)) return blobType;
-  const descriptorType = asset.descriptor.mimeType;
-  return asset.kind === 'audio' && !descriptorType.startsWith(expectedPrefix)
-    ? 'audio/unknown'
-    : descriptorType;
+  const descriptorType = asset.descriptor.mimeType.trim();
+  return descriptorType.toLowerCase().startsWith(expectedPrefix)
+    ? descriptorType.toLowerCase()
+    : `${asset.kind}/unknown`;
+}
+
+/**
+ * Matches a catalog/card asset back to an attached `.joyproj` `project.assets` record
+ * by exact `id` or `(kind, sha256)` when `projectItems` deduplicated the entry.
+ */
+export function resolveMatchingProjectAssetId(
+  projectAssets:
+    | Readonly<
+        Record<string, { readonly id: string; readonly kind: string; readonly sha256?: string }>
+      >
+    | undefined,
+  asset: Pick<BrowserAsset, 'id' | 'kind' | 'sha256'>,
+): string | undefined {
+  if (projectAssets === undefined) return undefined;
+  if (Object.hasOwn(projectAssets, asset.id)) return asset.id;
+  if (typeof asset.sha256 === 'string' && asset.sha256.length > 0) {
+    for (const candidate of Object.values(projectAssets)) {
+      if (candidate.kind === asset.kind && candidate.sha256 === asset.sha256) {
+        return candidate.id;
+      }
+    }
+  }
+  return undefined;
 }
 
 /**
  * Resolve a card preview URL from local data:
- * preferredDerivative -> OPFS original -> desktop library file -> none.
+ * preferredDerivative -> OPFS original -> desktop library file -> bound .joyproj original -> none.
  */
 export async function resolveAssetThumb(options: {
   readonly asset: BrowserAsset;
@@ -39,6 +63,8 @@ export async function resolveAssetThumb(options: {
   readonly resolver: AuthorizedDerivativeResolver;
   readonly originalCache: OpfsOriginalAssetCache;
   readonly libraryUrl?: (relativePath: string) => string;
+  readonly loadProjectOriginal?: (signal?: AbortSignal) => Promise<Blob | undefined>;
+  readonly signal?: AbortSignal;
   /** Skip only the desktop-library fallback while still checking derivatives and OPFS. */
   readonly skipLibraryFallback?: boolean;
 }): Promise<AssetThumbResult> {
@@ -49,6 +75,8 @@ export async function resolveAssetThumb(options: {
     resolver,
     originalCache,
     libraryUrl,
+    loadProjectOriginal,
+    signal,
     skipLibraryFallback = false,
   } = options;
 
@@ -102,15 +130,29 @@ export async function resolveAssetThumb(options: {
 
   const relativePath = asset.relativePath;
   if (libraryUrl !== undefined && typeof relativePath === 'string' && relativePath.length > 0) {
-    const expectedPrefix = `${asset.kind}/`;
     return {
       url: libraryUrl(relativePath),
-      mimeType: asset.descriptor.mimeType.startsWith(expectedPrefix)
-        ? asset.descriptor.mimeType
-        : `${asset.kind}/unknown`,
+      mimeType: previewMimeType(asset),
       source: 'library',
       revoke: () => undefined,
     };
+  }
+
+  if (loadProjectOriginal !== undefined) {
+    try {
+      const projectOriginal = await loadProjectOriginal(signal);
+      if (projectOriginal !== undefined && !signal?.aborted) {
+        const url = URL.createObjectURL(projectOriginal);
+        return {
+          url,
+          mimeType: previewMimeType(asset, projectOriginal),
+          source: 'opfs',
+          revoke: () => revokeDetachedObjectUrl(url),
+        };
+      }
+    } catch {
+      /* fall through */
+    }
   }
 
   return { source: 'none', revoke: () => undefined };

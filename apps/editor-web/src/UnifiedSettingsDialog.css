@@ -215,10 +215,6 @@
   z-index: 1;
 }
 
-.unified-settings-dialog input.unified-settings-input-with-icon {
-  padding-left: 32px;
-}
-
 /* Rule 1 / 7C-03: Solid black interiors for every text, password, number, select, option, listbox, textarea, and checkbox. */
 .unified-settings-dialog input:not([type='checkbox']):not([type='radio']),
 .unified-settings-dialog select,
@@ -235,6 +231,11 @@
   color: var(--joy-text);
   font: inherit;
   font-size: var(--joy-type-sm);
+}
+
+.unified-settings-dialog
+  input.unified-settings-input-with-icon:not([type='checkbox']):not([type='radio']) {
+  padding-left: 32px;
 }
 
 .unified-settings-dialog select option,
@@ -391,6 +392,11 @@
   align-items: center;
   gap: 6px;
   flex: none;
+}
+
+.unified-runtime-row > button {
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .unified-settings-pa-grid {

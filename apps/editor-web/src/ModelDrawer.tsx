@@ -7,6 +7,12 @@ import { PROVIDER_REGISTRY, type RegistryProviderId } from '@joy-media/provider-
 import { BoltIcon, CloseIcon, PlusIcon, CheckIcon, SearchIcon } from './icons.js';
 import { ProviderLogo } from './joy-agent/ui/ProviderLogo.js';
 import {
+  acpSelectionStore,
+  formatAcpAgentName,
+  useAcpSelection,
+} from './joy-agent/acp-selection-store.js';
+import { providerLabel } from './provider-labels.js';
+import {
   isDesktopHost,
   saveDesktopProviderProfile,
   listDesktopProviderProfiles,
@@ -43,11 +49,17 @@ function isDisabledLegacyProfile(profile: DesktopProviderProfileState): boolean 
 }
 
 function isSupportedProviderProfile(profile: DesktopProviderProfileState): boolean {
-  return (
-    profile.provider === 'openrouter' ||
-    profile.provider === 'openai-compatible' ||
-    profile.provider === 'custom'
-  );
+  return sessionProviderFor(profile.provider) !== undefined;
+}
+
+function matchesActiveProvider(
+  status: ByokSessionStatus | undefined,
+  profile: DesktopProviderProfileState,
+): boolean {
+  if (!status) return false;
+  if (status.provider === profile.provider) return true;
+  const sessionProvider = sessionProviderFor(profile.provider);
+  return sessionProvider !== undefined && status.provider === sessionProvider;
 }
 
 const PROVIDER_DEFAULT_URLS: Record<ProviderType, string> = {
@@ -74,7 +86,7 @@ function publishConfigurationFailure(
   error: unknown,
 ): void {
   const failed: ByokSessionStatus = {
-    provider: profile.provider as JoyProviderMode,
+    provider: (sessionProviderFor(profile.provider) ?? profile.provider) as JoyProviderMode,
     modelId: profile.modelId,
     capability: 'incompatible',
     message: error instanceof Error ? error.message : String(error),
@@ -90,6 +102,7 @@ export function ModelDrawer({
   onStatusChange,
   onNotice,
 }: ModelDrawerProps) {
+  const activeAcpSelection = useAcpSelection();
   const [profiles, setProfiles] = useState<readonly DesktopProviderProfileState[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
   const [isAddingNew, setIsAddingNew] = useState(false);
@@ -266,6 +279,7 @@ export function ModelDrawer({
           profileId: saved.id,
         });
         configurationFailed = false;
+        acpSelectionStore.select(null);
         onStatusChange?.(nextStatus);
       }
 
@@ -332,6 +346,7 @@ export function ModelDrawer({
           profileId: profile.id,
         });
         configurationFailed = false;
+        acpSelectionStore.select(null);
         onStatusChange?.(nextStatus);
       }
 
@@ -468,8 +483,14 @@ export function ModelDrawer({
               <span>
                 <BoltIcon /> Model Drawer
               </span>
-              <span className={`model-drawer-active-badge ${status ? '' : 'is-disconnected'}`}>
-                {status ? `${status.provider}: ${status.modelId}` : 'Disconnected'}
+              <span
+                className={`model-drawer-active-badge ${activeAcpSelection !== null || status ? '' : 'is-disconnected'}`}
+              >
+                {activeAcpSelection !== null
+                  ? `${formatAcpAgentName(activeAcpSelection)}: ${activeAcpSelection.modelName ?? activeAcpSelection.modelOptionId ?? 'ACP'}`
+                  : status
+                    ? `${providerLabel(status.providerId ?? status.provider)}: ${status.modelId}`
+                    : 'Disconnected'}
               </span>
             </h2>
           </div>
@@ -700,7 +721,8 @@ export function ModelDrawer({
               const disabledLegacy = isDisabledLegacyProfile(profile);
               const unsupported = !isSupportedProviderProfile(profile);
               const isActiveProvider =
-                status?.provider === profile.provider &&
+                activeAcpSelection === null &&
+                matchesActiveProvider(status, profile) &&
                 (status?.modelId === profile.modelId ||
                   (profile.cachedModels ?? []).includes(status?.modelId ?? ''));
 
@@ -796,7 +818,9 @@ export function ModelDrawer({
                   <div className="model-drawer-models-list">
                     {filteredModels.map((m) => {
                       const isThisActive =
-                        status?.provider === profile.provider && status?.modelId === m;
+                        activeAcpSelection === null &&
+                        matchesActiveProvider(status, profile) &&
+                        status?.modelId === m;
                       return (
                         <div
                           key={m}

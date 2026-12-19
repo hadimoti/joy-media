@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -16,7 +16,17 @@ import {
   isProtectedProjectStorageCommand,
   isProtectedProjectStoragePath,
   keyFileRules,
+  parseAgyModelsOutput,
+  parseLineModelsOutput,
+  readCodexModelsConfig,
+  readDeepSeekHarnessModelsConfig,
+  readGrokModelsConfig,
+  readKiloAuthConfig,
+  readKiloModelsConfig,
+  readQwenAuthConfig,
+  resolveAcpConfigOptionValue,
 } from './vendor/openfilm/agents.js';
+import { CliStreamSession } from './cli-stream-adapter.js';
 
 /**
  * Writes a real Node ESM mock ACP stdio agent script using `@agentclientprotocol/sdk` into `dir`.
@@ -39,6 +49,7 @@ import * as acp from ${JSON.stringify(sdkEntry)};
 let activeCancel = null;
 let steeredTexts = [];
 let receivedMcpServers = [];
+let lastConfiguredModel = 'mock-pro';
 
 const stream = acp.ndJsonStream(
   Writable.toWeb(process.stdout),
@@ -67,6 +78,26 @@ acp
           category: 'model',
           type: 'select',
           currentValue: 'mock-pro',
+          options: [
+            { value: 'mock-pro', name: 'Mock Pro' },
+            { value: 'mock-fast', name: 'Mock Fast' },
+          ],
+        },
+      ],
+    };
+  })
+  .onRequest(acp.methods.agent.session.setConfigOption, async (ctx) => {
+    if (ctx.params.configId === 'model') {
+      lastConfiguredModel = String(ctx.params.value);
+    }
+    return {
+      configOptions: [
+        {
+          id: 'model',
+          name: 'Model',
+          category: 'model',
+          type: 'select',
+          currentValue: lastConfiguredModel,
           options: [
             { value: 'mock-pro', name: 'Mock Pro' },
             { value: 'mock-fast', name: 'Mock Fast' },
@@ -235,7 +266,10 @@ acp
       sessionId,
       update: {
         sessionUpdate: 'agent_message_chunk',
-        content: { type: 'text', text: 'Done! سلام دنیا — ready for review.' },
+        content: {
+          type: 'text',
+          text: 'Done (' + lastConfiguredModel + ')! سلام دنیا — ready for review.',
+        },
       },
     });
     return { stopReason: 'end_turn' };
@@ -295,6 +329,149 @@ describe('JoyAcpBridge + vendored OpenFilm ACP harness (WP-1.2)', () => {
     expect(claude).toBeDefined();
     // Must not crash even though @agentclientprotocol/claude-agent-acp is not bundled
     expect(claude?.name).toBe('Claude Code');
+  });
+
+  it('detects Qwen and Kilo local auth configs and parses agy models output without reading secrets', () => {
+    const fakeHome = makeTempDir();
+    expect(readQwenAuthConfig(fakeHome).hasAuth).toBe(false);
+    expect(readKiloAuthConfig(fakeHome).hasAuth).toBe(false);
+
+    mkdirSync(join(fakeHome, '.qwen'), { recursive: true });
+    writeFileSync(
+      join(fakeHome, '.qwen', 'settings.json'),
+      JSON.stringify({ security: { auth: { selectedType: 'qwen-subscription' } } }),
+    );
+    expect(readQwenAuthConfig(fakeHome)).toEqual({
+      hasAuth: true,
+      selectedType: 'qwen-subscription',
+    });
+
+    mkdirSync(join(fakeHome, '.local', 'share', 'kilo'), { recursive: true });
+    writeFileSync(
+      join(fakeHome, '.local', 'share', 'kilo', 'auth.json'),
+      JSON.stringify({ kilo: { type: 'oauth' } }),
+    );
+    expect(readKiloAuthConfig(fakeHome)).toEqual({ hasAuth: true });
+
+    const parsed = parseAgyModelsOutput(
+      'Fetching available models...\ngemini-4-neon-high\tGemini Neon (High)\ngemini-4-carbon-medium\tGemini Carbon (Medium)\n',
+    );
+    expect(parsed).toEqual([
+      { value: 'gemini-4-neon-high', name: 'Gemini Neon (High)' },
+      { value: 'gemini-4-carbon-medium', name: 'Gemini Carbon (Medium)' },
+    ]);
+  });
+
+  it('discovers cached models and configured defaults for Codex, Grok, and Kilo CLIs', () => {
+    const fakeHome = makeTempDir();
+
+    // Codex cache + config.toml
+    mkdirSync(join(fakeHome, '.codex'), { recursive: true });
+    writeFileSync(join(fakeHome, '.codex', 'config.toml'), 'model = "gpt-6.1-terra"\n');
+    writeFileSync(
+      join(fakeHome, '.codex', 'models_cache.json'),
+      JSON.stringify({
+        models: [
+          { slug: 'gpt-6.3-astra', display_name: 'GPT-6.3-Astra', visibility: 'list' },
+          { slug: 'gpt-reserve', display_name: 'GPT-Reserve', visibility: 'hide' },
+          { slug: 'gpt-6.1-terra', display_name: 'GPT-6.1 Terra', visibility: 'list' },
+        ],
+      }),
+    );
+    expect(readCodexModelsConfig(fakeHome)).toEqual({
+      defaultModel: 'gpt-6.1-terra',
+      models: [
+        { value: 'gpt-6.3-astra', name: 'GPT-6.3-Astra' },
+        { value: 'gpt-6.1-terra', name: 'GPT-6.1 Terra' },
+      ],
+    });
+
+    // Grok cache + config.toml
+    mkdirSync(join(fakeHome, '.grok'), { recursive: true });
+    writeFileSync(
+      join(fakeHome, '.grok', 'models_cache.json'),
+      JSON.stringify({
+        models: {
+          'grok-4.7': { info: { id: 'grok-4.7', name: 'Grok 4.7', hidden: false } },
+          'grok-secret': { info: { id: 'grok-secret', name: 'Hidden', hidden: true } },
+          'grok-4.6': { info: { id: 'grok-4.6', name: 'Grok 4.6', hidden: false } },
+        },
+      }),
+    );
+    expect(readGrokModelsConfig(fakeHome)).toEqual({
+      hasAuth: true,
+      defaultModel: 'grok-4.7',
+      models: [
+        { value: 'grok-4.7', name: 'Grok 4.7' },
+        { value: 'grok-4.6', name: 'Grok 4.6' },
+      ],
+    });
+
+    // Kilo local cache returns ALL models (aliases first, then remaining models A-Z, no artificial cap)
+    mkdirSync(join(fakeHome, '.cache', 'kilo'), { recursive: true });
+    writeFileSync(
+      join(fakeHome, '.cache', 'kilo', 'models.json'),
+      JSON.stringify({
+        kilo: {
+          models: {
+            '~x-ai/grok-latest': { name: 'xAI: Grok Latest' },
+            '~anthropic/claude-sonnet-latest': { name: 'Anthropic: Claude Sonnet Latest' },
+            'anthropic/claude-sonnet-4.6': { name: 'Anthropic: Claude Sonnet 4.6' },
+            'meta/muse-spark-1.3': { name: 'Muse Spark 1.3' },
+            'qwen/qwen3-30b': { name: 'Qwen: Qwen3 30B' },
+          },
+        },
+      }),
+    );
+    const kiloModels = readKiloModelsConfig(fakeHome);
+    expect(kiloModels.defaultModel).toBe('kilo/~anthropic/claude-sonnet-latest');
+    expect(kiloModels.models.map((m) => m.value)).toEqual([
+      'kilo/~anthropic/claude-sonnet-latest',
+      'kilo/~x-ai/grok-latest',
+      'kilo/anthropic/claude-sonnet-4.6',
+      'kilo/meta/muse-spark-1.3',
+      'kilo/qwen/qwen3-30b',
+    ]);
+
+    // DeepSeek Harness desktop profile YAML model discovery
+    mkdirSync(join(fakeHome, '.dsh', 'profiles', 'desktop'), { recursive: true });
+    writeFileSync(
+      join(fakeHome, '.dsh', 'profiles', 'desktop', 'cordis.patch.yml'),
+      [
+        '- id: llm',
+        '  config:',
+        '    providers:',
+        '      nvidia:',
+        '        apiKey: should-be-ignored',
+        '        models:',
+        '          - id: deepseek-ai/deepseek-v4.1-flash',
+        '            name: DeepSeek V4.1 Flash',
+        '          - id: z-ai/glm-5.3-flash',
+        '            name: GLM-5.3-Flash',
+        '- id: agent-default-model',
+        '  config:',
+        '    model: z-ai/glm-5.3-flash',
+      ].join('\n'),
+    );
+    expect(readDeepSeekHarnessModelsConfig(fakeHome)).toEqual({
+      hasAuth: true,
+      defaultModel: 'z-ai/glm-5.3-flash',
+      models: [
+        { value: 'deepseek-ai/deepseek-v4.1-flash', name: 'DeepSeek V4.1 Flash' },
+        { value: 'z-ai/glm-5.3-flash', name: 'GLM-5.3-Flash' },
+      ],
+    });
+
+    // Line-delimited OpenCode CLI model output
+    expect(
+      parseLineModelsOutput(
+        'openrouter/meta/llama\nopencode/big-pickle\nopenrouter/~x-ai/grok-latest\n',
+      ),
+    ).toEqual([
+      { value: 'opencode/big-pickle', name: 'opencode/big-pickle' },
+      { value: 'openrouter/~x-ai/grok-latest', name: 'openrouter/~x-ai/grok-latest' },
+      { value: 'openrouter/meta/llama', name: 'openrouter/meta/llama' },
+    ]);
   });
 
   it('enforces keyFileRules denying direct writes to .joyproj and .sqlite* files with MCP guidance', () => {
@@ -567,5 +744,284 @@ describe('JoyAcpBridge + vendored OpenFilm ACP harness (WP-1.2)', () => {
       { content: 'Step D', status: 'pending' },
     ]);
     expect(steps.map((s) => s.status)).toEqual(['done', 'in_progress', 'failed', 'pending']);
+  });
+
+  it('forwards configOverrides.model end-to-end and normalizes DeepSeek JSON-tuple & Antigravity model IDs', async () => {
+    const dshOptions = [
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        currentValue: '["deepseek-official","deepseek-v4-flash"]',
+        options: [
+          { value: '["deepseek-official","deepseek-v4-flash"]', name: 'deepseek-v4-flash' },
+          { value: '["nvidia","z-ai/glm-5.3-flash"]', name: 'GLM-5.3-Flash' },
+        ],
+      },
+    ] as const;
+    expect(resolveAcpConfigOptionValue(dshOptions, 'model', 'deepseek-v4-flash')).toEqual({
+      resolvedConfigId: 'model',
+      resolvedValue: '["deepseek-official","deepseek-v4-flash"]',
+    });
+    expect(resolveAcpConfigOptionValue(dshOptions, 'model', 'z-ai/glm-5.3-flash')).toEqual({
+      resolvedConfigId: 'model',
+      resolvedValue: '["nvidia","z-ai/glm-5.3-flash"]',
+    });
+
+    const agyOptions = [
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        currentValue: 'gemini-4-neon',
+        options: [{ value: 'gemini-4-neon', name: 'Gemini Neon' }],
+      },
+    ] as const;
+    expect(resolveAcpConfigOptionValue(agyOptions, 'model', 'gemini-4-neon-medium')).toEqual({
+      resolvedConfigId: 'model',
+      resolvedValue: 'gemini-4-neon-medium',
+    });
+
+    const dir = makeTempDir();
+    const mockScript = writeMockAcpAgentScript(dir);
+    const bridge = createJoyAcpBridge({
+      cwd: () => dir,
+      resolveSpawnOverride: () => ({ command: process.execPath, args: [mockScript] }),
+    });
+    bridges.push(bridge);
+
+    const streamEvents: JoyCodeStreamEvent[] = [];
+    await bridge.prompt(
+      {
+        requestId: 'req-model-1',
+        conversationId: 'conv-model',
+        agentId: 'grok',
+        promptText: 'Verify selected model',
+        configOverrides: { model: 'mock-fast' },
+      },
+      { publishStreamEvent: (ev) => streamEvents.push(ev) },
+    );
+
+    const text = streamEvents
+      .filter(
+        (e): e is Extract<JoyCodeStreamEvent, { type: 'part' }> =>
+          e.type === 'part' && e.kind === 'text',
+      )
+      .map((e) => e.text)
+      .join('');
+    expect(text).toContain('Done (mock-fast)!');
+  });
+
+  it('returns stopReason cancelled (without error) when cancel is called with forceStop: true', async () => {
+    const dir = makeTempDir();
+    const mockScript = writeMockAcpAgentScript(dir);
+    const bridge = createJoyAcpBridge({
+      cwd: () => dir,
+      resolveSpawnOverride: () => ({ command: process.execPath, args: [mockScript] }),
+    });
+    bridges.push(bridge);
+
+    const streamEvents: JoyCodeStreamEvent[] = [];
+    const turn = bridge.prompt(
+      {
+        requestId: 'req-force-stop',
+        conversationId: 'conv-force-stop',
+        agentId: 'codex',
+        promptText: 'trigger-long-turn',
+      },
+      {
+        publishStreamEvent: (ev) => {
+          streamEvents.push(ev);
+          if (ev.type === 'part' && ev.kind === 'summary') {
+            void bridge.cancel({ conversationId: 'conv-force-stop', forceStop: true });
+          }
+        },
+      },
+    );
+    const res = await turn;
+    expect(res).toEqual({ accepted: true, stopReason: 'cancelled' });
+    expect(streamEvents.at(-1)).toMatchObject({ type: 'terminal', status: 'cancelled' });
+  });
+
+  it('streams partial stream_event deltas live in CliStreamSession with --include-partial-messages and --model without duplicate assistant text', async () => {
+    const binDir = makeTempDir();
+    const mockQwenJs = join(binDir, 'mock-qwen.js');
+    writeFileSync(
+      mockQwenJs,
+      [
+        'const args = process.argv.slice(2);',
+        'const hasPartial = args.includes("--include-partial-messages");',
+        'const modelIdx = args.indexOf("--model");',
+        'const model = modelIdx >= 0 ? args[modelIdx + 1] : "none";',
+        'const write = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");',
+        'write({ type: "stream_event", event: { type: "message_start" }, session_id: "qwen-sess-42" });',
+        'write({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "thinking_delta", thinking: "Checking " } } });',
+        'write({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "thinking_delta", thinking: "flags." } } });',
+        'write({ type: "assistant", message: { content: [{ type: "thinking", thinking: "Checking flags." }] } });',
+        'write({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text: "Hello " } } });',
+        'write({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text: `from ${model} (partial=${hasPartial})` } } });',
+        'write({ type: "assistant", message: { content: [{ type: "text", text: `Hello from ${model} (partial=${hasPartial})` }] } });',
+        'write({ type: "result", subtype: "success", is_error: false, result: `Hello from ${model} (partial=${hasPartial})` });',
+      ].join('\n'),
+      'utf8',
+    );
+    if (process.platform === 'win32') {
+      writeFileSync(join(binDir, 'qwen.cmd'), `@echo off\r\n"%~dp0\\mock-qwen.js" %*\r\n`, 'utf8');
+    } else {
+      writeFileSync(
+        join(binDir, 'qwen'),
+        `#!/usr/bin/env node\nimport(${JSON.stringify(pathToFileURL(mockQwenJs).href)});\n`,
+        { mode: 0o755 },
+      );
+    }
+
+    const origPath = process.env['PATH'];
+    process.env['PATH'] = `${binDir}${process.platform === 'win32' ? ';' : ':'}${origPath ?? ''}`;
+    try {
+      const updates: Array<Record<string, unknown>> = [];
+      const session = new CliStreamSession({
+        agent: 'qwen',
+        cwd: binDir,
+        onUpdate: (u) => updates.push(u),
+      });
+      await session.start();
+      await session.setConfigOption('model', 'qwen3.8-flash');
+      const stopReason = await session.prompt([{ type: 'text', text: 'Say hello' }]);
+      expect(stopReason).toBe('end_turn');
+
+      const thoughts = updates
+        .filter((u) => u['sessionUpdate'] === 'agent_thought_chunk')
+        .map((u) => (u['content'] as { text: string }).text);
+      expect(thoughts).toEqual(['Checking ', 'flags.']);
+
+      const texts = updates
+        .filter((u) => u['sessionUpdate'] === 'agent_message_chunk')
+        .map((u) => (u['content'] as { text: string }).text);
+      expect(texts).toEqual(['Hello ', 'from qwen3.8-flash (partial=true)']);
+    } finally {
+      process.env['PATH'] = origPath;
+    }
+  });
+
+  it('inserts a paragraph break between consecutive streamed messages across tool turns (BUG-14)', async () => {
+    const binDir = makeTempDir();
+    const mockQwenJs = join(binDir, 'mock-qwen-multi.js');
+    writeFileSync(
+      mockQwenJs,
+      [
+        'const write = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");',
+        'write({ type: "stream_event", event: { type: "message_start" }, session_id: "qwen-multi-1" });',
+        'write({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text: "I will inspect now." } } });',
+        'write({ type: "assistant", message: { content: [{ type: "text", text: "I will inspect now." }, { type: "tool_use", id: "t1", name: "joy_project_inspect", input: {} }] } });',
+        'write({ type: "stream_event", event: { type: "message_stop" } });',
+        'write({ type: "stream_event", event: { type: "message_start" } });',
+        'write({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text: "The live inspection succeeded." } } });',
+        'write({ type: "assistant", message: { content: [{ type: "text", text: "The live inspection succeeded." }] } });',
+        'write({ type: "result", subtype: "success", is_error: false, result: "The live inspection succeeded." });',
+      ].join('\n'),
+      'utf8',
+    );
+    if (process.platform === 'win32') {
+      writeFileSync(
+        join(binDir, 'qwen.cmd'),
+        `@echo off\r\n"${process.execPath}" "%~dp0\\mock-qwen-multi.js" %*\r\n`,
+        'utf8',
+      );
+    } else {
+      writeFileSync(
+        join(binDir, 'qwen'),
+        `#!/usr/bin/env node\nimport(${JSON.stringify(pathToFileURL(mockQwenJs).href)});\n`,
+        { mode: 0o755 },
+      );
+    }
+
+    const origPath = process.env['PATH'];
+    process.env['PATH'] = `${binDir}${process.platform === 'win32' ? ';' : ':'}${origPath ?? ''}`;
+    try {
+      const updates: Array<Record<string, unknown>> = [];
+      const session = new CliStreamSession({
+        agent: 'qwen',
+        cwd: binDir,
+        onUpdate: (u) => updates.push(u),
+      });
+      await session.start();
+      await session.prompt([{ type: 'text', text: 'Inspect' }]);
+      const combined = updates
+        .filter((u) => u['sessionUpdate'] === 'agent_message_chunk')
+        .map((u) => (u['content'] as { text: string }).text)
+        .join('');
+      expect(combined).toBe('I will inspect now.\n\nThe live inspection succeeded.');
+    } finally {
+      process.env['PATH'] = origPath;
+    }
+  });
+
+  it('parses qwen --list-models output and forwards selected model + reasoningEffort flags to qwen CLI', async () => {
+    const { parseQwenListModelsOutput } = await import('./joy-acp-bridge.js');
+    expect(
+      parseQwenListModelsOutput(
+        'MODEL\nQwen4-Max (qwen-subscription/qwen4-max)\nQwen3.8-Max (qwen-subscription/qwen3.8-max)\nQwen3.8-Flash (qwen-subscription/qwen3.8-flash)\n',
+      ),
+    ).toEqual([
+      { value: 'qwen4-max', name: 'Qwen4-Max' },
+      { value: 'qwen3.8-max', name: 'Qwen3.8-Max' },
+      { value: 'qwen3.8-flash', name: 'Qwen3.8-Flash' },
+    ]);
+
+    const binDir = makeTempDir();
+    const mockQwenArgsJs = join(binDir, 'mock-qwen-args.js');
+    writeFileSync(
+      mockQwenArgsJs,
+      [
+        'const argv = process.argv.slice(2).join(" ");',
+        'process.stdout.write(JSON.stringify({ type: "result", subtype: "success", is_error: false, result: argv }) + "\\n");',
+      ].join('\n'),
+      'utf8',
+    );
+    if (process.platform === 'win32') {
+      writeFileSync(
+        join(binDir, 'qwen.cmd'),
+        `@echo off\r\n"${process.execPath}" "%~dp0\\mock-qwen-args.js" %*\r\n`,
+        'utf8',
+      );
+    } else {
+      writeFileSync(
+        join(binDir, 'qwen'),
+        `#!/usr/bin/env node\nimport(${JSON.stringify(pathToFileURL(mockQwenArgsJs).href)});\n`,
+        { mode: 0o755 },
+      );
+    }
+
+    const origPath = process.env['PATH'];
+    process.env['PATH'] = `${binDir}${process.platform === 'win32' ? ';' : ':'}${origPath ?? ''}`;
+    try {
+      const updates: Array<Record<string, unknown>> = [];
+      const session = new CliStreamSession({
+        agent: 'qwen',
+        cwd: binDir,
+        onUpdate: (u) => updates.push(u),
+      });
+      await session.start();
+      await session.setConfigOption('model', 'qwen3.8-max');
+      await session.setConfigOption('reasoningEffort', 'medium');
+      await session.prompt([{ type: 'text', text: 'Check args' }]);
+      const firstArgs = updates
+        .filter((u) => u['sessionUpdate'] === 'agent_message_chunk')
+        .map((u) => (u['content'] as { text: string }).text)
+        .join('');
+      expect(firstArgs).toContain('--model qwen3.8-max');
+      expect(firstArgs).toContain('--reasoning-effort medium');
+
+      updates.length = 0;
+      await session.setConfigOption('reasoningEffort', 'off');
+      await session.prompt([{ type: 'text', text: 'Check off' }]);
+      const offArgs = updates
+        .filter((u) => u['sessionUpdate'] === 'agent_message_chunk')
+        .map((u) => (u['content'] as { text: string }).text)
+        .join('');
+      expect(offArgs).toContain('--thinking disabled');
+    } finally {
+      process.env['PATH'] = origPath;
+    }
   });
 });

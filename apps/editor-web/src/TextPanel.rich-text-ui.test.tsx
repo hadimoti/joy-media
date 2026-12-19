@@ -3,7 +3,7 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { describe, expect, it, vi } from 'vitest';
 import { REFERENCE_PROJECT } from '@joy-media/test-fixtures';
-import { DEFAULT_TEXT_STYLE_V1 } from '@joy-media/project-schema';
+import { DEFAULT_TEXT_STYLE_V1, type JoyProjectV1 } from '@joy-media/project-schema';
 import { EditorSession } from './editor-session.js';
 import { seedsForCatalogEntry } from './project-factory.js';
 import { TextPanel } from './TextPanel.js';
@@ -235,5 +235,99 @@ describe('TextPanel rich text draft guard', () => {
       expect(updated.textDocument!.blocks[1]).toEqual(originalDocument.blocks[1]);
       expect(original.textDocument).toEqual(originalDocument);
     }, 'ltr');
+  });
+
+  it('edits Highlight Word template sample text directly and Clear highlights merges adjacent unstyled runs into one editable span (BUG-QA-06)', async () => {
+    const { TEXT_TEMPLATES } = await import('@joy-media/project-schema');
+    const highlightTpl = TEXT_TEMPLATES.find((t) => t.id === 'highlight-word')!;
+    expect(highlightTpl).toBeDefined();
+
+    const seeds = seedsForCatalogEntry({
+      id: 'highlight-word-project',
+      title: 'Highlight Test',
+      createdAt: '1970-01-01T00:00:00.000Z',
+      updatedAt: '1970-01-01T00:00:00.000Z',
+      timelineProjectId: REFERENCE_PROJECT.id,
+      visualProjectId: 'highlight-word-project',
+    });
+    const session = new EditorSession(
+      { getItem: () => null, setItem: () => {} },
+      seeds.timeline,
+      seeds.visual,
+    );
+    const original = session.visualProject.visualObjects['intro-title']!;
+    let currentProject: JoyProjectV1 = {
+      ...session.visualProject,
+      visualObjects: {
+        ...session.visualProject.visualObjects,
+        'intro-title': {
+          ...original,
+          text: highlightTpl.sample,
+          textDocument: structuredClone(highlightTpl.document),
+          textStyle: highlightTpl.style,
+        },
+      },
+    };
+    const onProjectChange = vi.fn((next: JoyProjectV1) => {
+      currentProject = next;
+    });
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    try {
+      const renderPanel = async () => {
+        await act(async () => {
+          root.render(
+            <TextPanel
+              project={currentProject}
+              session={session}
+              selectedIds={['intro-title']}
+              playheadUs={0}
+              onSelectClip={() => {}}
+              onProjectChange={onProjectChange}
+              onProjectRevision={() => {}}
+            />,
+          );
+        });
+      };
+      await renderPanel();
+      const editBtn = Array.from(container.querySelectorAll<HTMLButtonElement>('button')).find(
+        (b) => b.textContent?.trim() === 'Edit',
+      )!;
+      await act(async () => editBtn.click());
+
+      // 1. Directly replacing freshly inserted Highlight Word sample text succeeds without error!
+      const textarea = container.querySelector<HTMLTextAreaElement>(
+        'textarea[aria-label="Text content"]',
+      )!;
+      expect(textarea.value).toBe('Make every FRAME count');
+      await editAndBlur(textarea, 'Master stillness.');
+      expect(container.querySelector('[role="alert"]')).toBeNull();
+      expect(currentProject.visualObjects['intro-title']!.text).toBe('Master stillness.');
+
+      // 2. Reset back to 3-run Highlight Word and click "Clear highlights" -> merges all 3 runs into 1 single editable run!
+      currentProject = {
+        ...currentProject,
+        visualObjects: {
+          ...currentProject.visualObjects,
+          'intro-title': {
+            ...currentProject.visualObjects['intro-title']!,
+            text: highlightTpl.sample,
+            textDocument: structuredClone(highlightTpl.document),
+          },
+        },
+      };
+      await renderPanel();
+      const clearBtn = Array.from(container.querySelectorAll<HTMLButtonElement>('button')).find(
+        (b) => b.textContent?.trim() === 'Clear highlights',
+      )!;
+      await act(async () => clearBtn.click());
+      expect(currentProject.visualObjects['intro-title']!.textDocument!.blocks[0]!.runs).toEqual([
+        { text: 'Make every FRAME count' },
+      ]);
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
   });
 });

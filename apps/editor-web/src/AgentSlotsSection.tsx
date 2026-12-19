@@ -21,6 +21,7 @@ import {
 import { SETTINGS_AGENT_SLOTS } from './settings-wording.js';
 import { ChevronDownIcon, RefreshIcon } from './icons.js';
 import { ProviderLogo } from './joy-agent/ui/ProviderLogo.js';
+import { formatAcpSlotOverrideTitle } from './joy-agent/acp-selection-store.js';
 
 /** Providers that JOY Media no longer runs (PLAN-v4 §9a). A slot cannot name them. */
 const RETIRED_PROVIDERS: ReadonlySet<string> = new Set(['kilo', 'joy-hosted']);
@@ -41,6 +42,10 @@ export interface AgentSlotsSectionProps {
   readonly connectionsTitle?: string;
   /** A small control at the right end of the card's heading line. */
   readonly connectionsAction?: ReactNode;
+  /** True when a local ACP coding harness is active and overriding saved BYOK/OAuth slots. */
+  readonly acpOverrideActive?: boolean | undefined;
+  /** Human-readable name of the active ACP harness, if any. */
+  readonly acpOverrideLabel?: string | undefined;
 }
 
 /**
@@ -55,6 +60,8 @@ export function AgentSlotsSection({
   children,
   connectionsTitle,
   connectionsAction,
+  acpOverrideActive = false,
+  acpOverrideLabel,
 }: AgentSlotsSectionProps) {
   const [slots, setSlots] = useState<readonly DesktopAgentSlot[]>([]);
   const [loadError, setLoadError] = useState<string>();
@@ -250,6 +257,8 @@ export function AgentSlotsSection({
           }
           onUse={(profile) => onUseSlot(slot, profile)}
           onProfilesChanged={onProfilesChanged}
+          acpOverrideActive={acpOverrideActive}
+          acpOverrideLabel={acpOverrideLabel}
         />
       ))}
       {renderConnections(connectionsTitle, connectionsAction, accountElement, children)}
@@ -287,12 +296,16 @@ function AgentSlotCard({
   onSaved,
   onUse,
   onProfilesChanged,
+  acpOverrideActive,
+  acpOverrideLabel,
 }: {
   readonly slot: DesktopAgentSlot;
   readonly profiles: readonly DesktopProviderProfile[];
   readonly onSaved: (next: DesktopAgentSlot) => void;
   readonly onUse: (profile: DesktopProviderProfile) => Promise<void>;
   readonly onProfilesChanged?: (() => unknown) | undefined;
+  readonly acpOverrideActive: boolean;
+  readonly acpOverrideLabel?: string | undefined;
 }) {
   const label = slot.label;
   const [profileId, setProfileId] = useState(slot.profileId ?? '');
@@ -437,7 +450,14 @@ function AgentSlotCard({
           <span>{label}</span>
         </div>
         <div className="joy-accordion-trigger-meta">
-          <span className={`joy-accordion-tag ${slot.ready ? 'is-success' : ''}`}>
+          <span
+            className={`joy-accordion-tag ${slot.ready && !acpOverrideActive ? 'is-success' : ''}`}
+            title={
+              acpOverrideActive && acpOverrideLabel
+                ? formatAcpSlotOverrideTitle(acpOverrideLabel)
+                : undefined
+            }
+          >
             {chosenProfile !== undefined && (
               <ProviderLogo providerId={chosenProfile.provider} modelId={model} size={13} />
             )}

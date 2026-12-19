@@ -298,4 +298,108 @@ describe('Inspector contextual Edit/Color shell & black rows (4B-01 / 4B-02)', (
     );
     expect(css).toContain(':focus-visible:not([data-joy-pointer-focus])');
   });
+
+  it('reads live timelineComposition clip counts, scopes Audio vs Text accordions cleanly, and formats Speed & Time summary to 2 decimals (BUG-08, BUG-11, BUG-12)', async () => {
+    container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+
+    const emptyVisualProject: JoyProjectV1 = {
+      ...makeProject(),
+      compositions: {
+        'comp-1': {
+          ...makeProject().compositions['comp-1']!,
+          tracks: [],
+          durationUs: 0,
+        },
+      },
+    };
+
+    // 1. BUG-08: Idle sequence reads live timelineComposition tracks & clips instead of showing "0 clips"
+    await act(async () => {
+      root!.render(
+        <InspectorPanel
+          object={undefined}
+          project={emptyVisualProject}
+          timelineComposition={{
+            name: 'Live Cut',
+            width: 1920,
+            height: 1080,
+            frameRate: { num: 30, den: 1 },
+            durationUs: 0,
+            tracks: [{ clips: [{ startUs: 0, durationUs: 11_000_000 }] }, { clips: [] }],
+          }}
+          allObjects={{}}
+          playheadUs={0}
+          onSetStatic={() => undefined}
+          onDispatch={() => undefined}
+        />,
+      );
+    });
+    expect(container.textContent).toContain('1 clip');
+    expect(container.textContent).not.toContain('0 clips');
+
+    // 2. BUG-11 + BUG-12: Pure Audio clip (Title-Case "Audio") hides visual Transform/Effects/Animation and shows clean 23.61s Speed summary
+    await act(async () => {
+      root!.render(
+        <InspectorPanel
+          object={CLIP_OBJ}
+          selectedClipId="aud-clip-1"
+          selectedName="01 servo small servo movement 0"
+          selectedKind="Audio"
+          selectedTrackName="A1"
+          project={emptyVisualProject}
+          audioState={{
+            clips: { 'aud-clip-1': { gain: 1, pan: 0, mute: false, solo: false } },
+            buses: [],
+            effects: [],
+          }}
+          clipSpeed={{ rate: 1, supportsReverse: true, durationUs: 23_613_333 }}
+          allObjects={{ [CLIP_OBJ.id]: CLIP_OBJ, other: { ...CLIP_OBJ, id: 'other' } }}
+          playheadUs={0}
+          onSetStatic={() => undefined}
+          onDispatch={() => undefined}
+        />,
+      );
+    });
+    expect(container.textContent).toContain('Audio');
+    expect(container.textContent).toContain('23.61s');
+    expect(container.textContent).not.toContain('23.613333 s');
+    expect(container.textContent).not.toContain('Transform');
+    expect(container.textContent).not.toContain('Animation & Parent');
+    expect(container.textContent).not.toContain('Effects');
+
+    // 3. BUG-11: Text clip hides bogus Audio 100% accordion
+    const textObj = {
+      ...CLIP_OBJ,
+      id: 'txt-obj-1',
+      kind: 'text',
+      text: 'سلام دنیا — JOY Media',
+    } as unknown as VisualObjectV1;
+    await act(async () => {
+      root!.render(
+        <InspectorPanel
+          object={textObj}
+          selectedClipId="txt-clip-1"
+          selectedName="سلام دنیا — JOY Media"
+          selectedKind="Text"
+          selectedTrackName="V2"
+          project={emptyVisualProject}
+          audioState={{
+            clips: { 'txt-clip-1': { gain: 1, pan: 0, mute: false, solo: false } },
+            buses: [],
+            effects: [],
+          }}
+          allObjects={{ [textObj.id]: textObj }}
+          playheadUs={0}
+          onSetStatic={() => undefined}
+          onDispatch={() => undefined}
+        />,
+      );
+    });
+    expect(container.textContent).toContain('Transform');
+    expect(container.querySelector('#insp-gain')).toBeNull();
+    const headings = [...container.querySelectorAll('h3')].map((h) => h.textContent?.trim());
+    expect(headings).not.toContain('Audio');
+  });
 });

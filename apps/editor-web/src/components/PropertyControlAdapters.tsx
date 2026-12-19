@@ -54,11 +54,15 @@ export function createTransientControlAdapter<T>(
 export function useTransientPropertyControl<T>(
   host: PropertyInteractionHost<T>,
   label: string,
+  targetKey?: string,
 ): TransientControlAdapter<T> {
   const hostRef = useRef(host);
   const labelRef = useRef(label);
-  hostRef.current = host;
-  labelRef.current = label;
+  const targetKeyRef = useRef(targetKey);
+  if (targetKeyRef.current === targetKey) {
+    hostRef.current = host;
+    labelRef.current = label;
+  }
 
   const interactionRef = useRef<TransientPropertyInteraction<T> | undefined>(undefined);
   if (interactionRef.current === undefined) {
@@ -69,6 +73,21 @@ export function useTransientPropertyControl<T>(
       commit: (change) => hostRef.current.commit(change),
     });
   }
+
+  useLayoutEffect(() => {
+    targetKeyRef.current = targetKey;
+    hostRef.current = host;
+    labelRef.current = label;
+  });
+
+  useLayoutEffect(
+    () => () => {
+      if (interactionRef.current?.active) {
+        interactionRef.current.commit(labelRef.current);
+      }
+    },
+    [targetKey],
+  );
 
   const adapterRef = useRef<TransientControlAdapter<T> | undefined>(undefined);
   if (adapterRef.current === undefined) {

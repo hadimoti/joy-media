@@ -145,4 +145,36 @@ describe('5B-09: Volume rubberband and fade handles with transient preview, canc
     expect(onCommit).toHaveBeenCalledTimes(3);
     expect(host.querySelector('[role="status"]')).toBeNull();
   });
+
+  it('uses human clipLabel in rubberband and fade aria-labels instead of leaking raw UUIDs (BUG-09)', () => {
+    host = document.createElement('div');
+    document.body.appendChild(host);
+    root = createRoot(host);
+    act(() => {
+      root?.render(
+        <TimelineClipAudioOverlay
+          clipId="voice-folder-import-2a5a66fcc574b9c34c0e1fb6397bcdc6-7d04ded5"
+          clipLabel="01 servo small servo movement 0"
+          clipDurationUs={4_000_000}
+          clipWidthPx={240}
+          gainDb={0}
+          fadeInUs={0}
+          fadeOutUs={0}
+          onCommit={() => undefined}
+        />,
+      );
+    });
+    const gainBtn = host.querySelector<HTMLButtonElement>(
+      '[data-testid="clip-audio-gain-handle"]',
+    )!;
+    const fadeInBtn = host.querySelector<HTMLButtonElement>(
+      '[data-testid="clip-audio-fade-in-handle"]',
+    )!;
+    expect(gainBtn.getAttribute('aria-label')).toBe(
+      'Clip 01 servo small servo movement 0 volume rubberband 0.0 dB',
+    );
+    expect(fadeInBtn.getAttribute('aria-label')).toBe(
+      'Clip 01 servo small servo movement 0 fade in 0.00s',
+    );
+  });
 });

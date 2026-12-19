@@ -1,9 +1,36 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import type { BigIntStats } from 'node:fs';
+import { statSync, type BigIntStats } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import { lstat, open, realpath, link, unlink, type FileHandle } from 'node:fs/promises';
 import { basename, dirname, extname, isAbsolute, join, resolve } from 'node:path';
+
+function isExistingDirectory(candidate: string | undefined): candidate is string {
+  if (typeof candidate !== 'string' || candidate.trim().length === 0) return false;
+  try {
+    return statSync(candidate).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+export function resolveDefaultExportDirectory(input: {
+  readonly lastExportDirectory?: string | undefined;
+  readonly activeProjectFolderRoot?: string | undefined;
+  readonly configuredProjectsRoot?: string | undefined;
+  readonly downloadsDirectory: string;
+}): string {
+  if (isExistingDirectory(input.lastExportDirectory)) return input.lastExportDirectory;
+  if (
+    typeof input.activeProjectFolderRoot === 'string' &&
+    input.activeProjectFolderRoot.length > 0
+  ) {
+    const parent = dirname(resolve(input.activeProjectFolderRoot));
+    if (isExistingDirectory(parent)) return parent;
+  }
+  if (isExistingDirectory(input.configuredProjectsRoot)) return input.configuredProjectsRoot;
+  return input.downloadsDirectory;
+}
 
 export interface VerifiedExportSource {
   readonly path: string;

@@ -37,6 +37,7 @@ export function MonitorTimeControls() {
   const controls = context?.monitorTransport;
   if (controls === undefined) return null;
   const speed = speedText(controls);
+  const isTransportActive = Boolean(controls.playing) || controls.jkl.direction !== 0;
   const inText =
     controls.marks.inUs === undefined
       ? '--'
@@ -56,7 +57,7 @@ export function MonitorTimeControls() {
           onClick={() => controls.stepFrame(-1)}
         >
           <MonitorIcon>
-            <path d="M14 4 6 10l8 6M4 4v12" />
+            <path d="M4.5 4.5v11M14.5 4.5 7 10l7.5 5.5v-11Z" />
           </MonitorIcon>
         </button>
         <button
@@ -68,7 +69,30 @@ export function MonitorTimeControls() {
           onClick={() => controls.pressJkl('j')}
         >
           <MonitorIcon>
-            <path d="m14 4-8 6 8 6V4ZM4 4v12" />
+            <path d="M10 5 3.5 10 10 15V5ZM16.5 5 10 10l6.5 5V5Z" />
+          </MonitorIcon>
+        </button>
+        <button
+          type="button"
+          className="monitor-time-btn monitor-time-play-btn"
+          aria-label={isTransportActive ? 'Pause (Space)' : 'Play (Space)'}
+          aria-pressed={isTransportActive}
+          title={isTransportActive ? 'Pause (Space)' : 'Play (Space)'}
+          onClick={() =>
+            controls.togglePlayPause
+              ? controls.togglePlayPause()
+              : controls.pressJkl(isTransportActive ? 'k' : 'l')
+          }
+        >
+          <MonitorIcon>
+            {isTransportActive ? (
+              <>
+                <rect x="5.25" y="4.25" width="3" height="11.5" rx="0.75" />
+                <rect x="11.75" y="4.25" width="3" height="11.5" rx="0.75" />
+              </>
+            ) : (
+              <path d="M6 4.25 15.25 10 6 15.75V4.25Z" />
+            )}
           </MonitorIcon>
         </button>
         <button
@@ -79,7 +103,7 @@ export function MonitorTimeControls() {
           onClick={() => controls.pressJkl('k')}
         >
           <MonitorIcon>
-            <rect x="5" y="5" width="10" height="10" />
+            <rect x="5" y="5" width="10" height="10" rx="0.8" />
           </MonitorIcon>
         </button>
         <button
@@ -91,7 +115,7 @@ export function MonitorTimeControls() {
           onClick={() => controls.pressJkl('l')}
         >
           <MonitorIcon>
-            <path d="m6 4 8 6-8 6V4ZM16 4v12" />
+            <path d="M3.5 5 10 10l-6.5 5V5ZM10 5l6.5 5-6.5 5V5Z" />
           </MonitorIcon>
         </button>
         <button
@@ -102,7 +126,7 @@ export function MonitorTimeControls() {
           onClick={() => controls.stepFrame(1)}
         >
           <MonitorIcon>
-            <path d="m6 4 8 6-8 6M16 4v12" />
+            <path d="M5.5 4.5 13 10l-7.5 5.5v-11ZM15.5 4.5v11" />
           </MonitorIcon>
         </button>
         <span className="monitor-time-speed" aria-live="polite" hidden={speed === ''}>

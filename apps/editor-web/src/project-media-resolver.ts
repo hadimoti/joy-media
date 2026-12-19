@@ -51,6 +51,20 @@ export interface ProjectMediaObservationSource {
   readonly source: 'opfs' | 'cloud';
 }
 
+export function shouldRetainPreviewVideoFrame(input: {
+  readonly previousProjectId: string | undefined;
+  readonly nextProjectId: string;
+  readonly previousClipId: string | undefined;
+  readonly nextClipId: string | undefined;
+}): boolean {
+  return (
+    input.previousProjectId !== undefined &&
+    input.previousProjectId === input.nextProjectId &&
+    input.previousClipId !== undefined &&
+    input.previousClipId === input.nextClipId
+  );
+}
+
 export interface ProjectMediaResolverOptions {
   readonly projectId: string;
   /** Local opened editor identity, distinct from the opaque control-plane binding. */

@@ -151,6 +151,9 @@ export function professionalTrackName(
  * name, else its track code (V1, A1). Never the row id. The code uses the same
  * display order and family count as the Timeline panel.
  */
+const REDUNDANT_DEFAULT_TRACK_NAME_RE =
+  /^(?:v|a|cc|s|video|visual|audio|caption|captions|script|track)\s*\d+$/i;
+
 export function professionalTrackLabel(
   tracks: readonly Track[],
   trackId: string,
@@ -161,10 +164,11 @@ export function professionalTrackLabel(
     const family = timelineTrackFamily(track, elementKinds);
     counts[family] += 1;
     if (track.id !== trackId) continue;
+    const code = professionalTrackCode(family, counts[family]);
     const name = track.name?.trim();
-    return name !== undefined && name.length > 0
+    return name !== undefined && name.length > 0 && !REDUNDANT_DEFAULT_TRACK_NAME_RE.test(name)
       ? name
-      : professionalTrackCode(family, counts[family]);
+      : code;
   }
   return undefined;
 }
@@ -201,7 +205,8 @@ export function buildTimelineTrackReorderTransaction(input: {
   const displayed = sortTracksForTimelineDisplay(input.tracks, elementKinds).filter(
     (track) => timelineTrackFamily(track, elementKinds) !== family,
   );
-  const deck = [...reorderedFamily, ...displayed];
+  const deck =
+    family === 'visual' ? [...reorderedFamily, ...displayed] : [...displayed, ...reorderedFamily];
   // Track.order remains composition-wide: index 0 is the bottom-most audio row
   // and the last index is the top-most visual row.
   const orders = deck.map((track, index) => ({

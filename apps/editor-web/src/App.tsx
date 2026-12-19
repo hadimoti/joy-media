@@ -698,7 +698,7 @@ import {
   withSpeechCaptionClipPlacement,
 } from './speech-voice-placement.js';
 import type { SpeechGenerationRequest } from './SpeechGenerationPanel.js';
-import { ProjectMediaResolver } from './project-media-resolver.js';
+import { ProjectMediaResolver, shouldRetainPreviewVideoFrame } from './project-media-resolver.js';
 import { createProjectColorLutResolver } from './project-color-luts.js';
 import { createObservationCache } from './media-observation/observation-cache.js';
 import { createEvidenceStore } from './media-observation/evidence-store.js';
@@ -766,6 +766,7 @@ import { PanelShell } from './PanelShell.js';
 import {
   canUseEditorSpaceTarget,
   editorPointerSpaceButton,
+  isActiveOrEventTargetEditable,
   isEditableTarget,
   actionYieldsToSelectedText,
   interactiveTargetOwnsAction,
@@ -4382,6 +4383,24 @@ function EditorWorkspace({
   }, [nativeApprovalRequired, projectId, session, showToast, storage, writer]);
   const latestNativeSessionRef = useRef(session);
   latestNativeSessionRef.current = session;
+  useEffect(() => {
+    const reopen = nativeSave?.reopen;
+    const onAcpStreamEvent = (
+      window as unknown as {
+        readonly joyDesktop?: {
+          readonly onAcpStreamEvent?: (
+            listener: (ev: Record<string, unknown>) => void,
+          ) => () => void;
+        };
+      }
+    ).joyDesktop?.onAcpStreamEvent;
+    if (reopen === undefined || typeof onAcpStreamEvent !== 'function') return;
+    return onAcpStreamEvent((ev) => {
+      if (ev['kind'] === 'live-project-head-updated' && ev['projectId'] === projectId) {
+        reopen();
+      }
+    });
+  }, [nativeSave?.reopen, projectId]);
   const browserProjectId = session.timelineProject.id;
   const restoreNativeOriginal = useCallback<NativeRelink>(
     async (entry, file, stillWanted) => {
@@ -4960,7 +4979,15 @@ function EditorWorkspace({
     if (creativeBriefOptedIn) return;
     setAgentSettingsOpen(true);
   }, [creativeBriefOptedIn]);
-  const mediaResolverProject = session.visualProject;
+  const visualProjectId = session.visualProject.id;
+  const visualProjectAssets = session.visualProject.assets;
+  const mediaResolverProject = useMemo(
+    () => ({ ...session.visualProject, id: visualProjectId, assets: visualProjectAssets }),
+    // ProjectMediaResolver only consults project.id and project.assets; keeping this
+    // snapshot stable across text/transform/keyframe edits prevents tearing down <video>.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [visualProjectId, visualProjectAssets],
+  );
   const mediaResolver = useMemo(
     () =>
       new ProjectMediaResolver({
@@ -5100,7 +5127,9 @@ function EditorWorkspace({
       const project = session.visualProject;
       const assetKey = session.timelineMediaCacheScope.assetKey(assetId);
       const resolver =
-        project === mediaResolverProject ? mediaResolver : mediaResolver.forkForProject(project);
+        project.id === mediaResolverProject.id && project.assets === mediaResolverProject.assets
+          ? mediaResolver
+          : mediaResolver.forkForProject(project);
       try {
         signal?.throwIfAborted();
         const source = await resolver.resolve(assetId);
@@ -6834,6 +6863,10 @@ function EditorWorkspace({
     clockRef.current = clock;
     setMediaReadyRevision((revision) => revision + 1);
   }, []);
+  const syncMediaToPlayheadRef = useRef(syncMediaToPlayhead);
+  syncMediaToPlayheadRef.current = syncMediaToPlayhead;
+  const decoderProjectIdRef = useRef<string | undefined>(undefined);
+  const decoderActiveClipIdRef = useRef<string | undefined>(undefined);
   useEffect(() => {
     const video = videoRef.current;
     const replacementAudio = replacementAudioRef.current;
@@ -6850,18 +6883,34 @@ function EditorWorkspace({
     const decoderResourceToken = `${previewResourcePrefixRef.current}:primary`;
     recordPreviewResourceCreated('primary-decoder', decoderResourceToken);
     handleMediaReady(decoder, createHtmlVideoMediaClock(video));
-    // A project edit replaces the media resolver and invalidates any in-flight
-    // read owned by the previous render. Rehydrate the decoder from the live
-    // playhead instead of preloading the first clip at 0s; otherwise a newly
-    // placed library asset can stay selected on the timeline while the monitor
-    // keeps the prior frame indefinitely.
     const current = stateRef.current;
+    const activeClip = activeVideoClipAt(
+      session.timelineProject,
+      current.playheadUs,
+      current.selectedIds,
+      session.visualProject,
+      activeTimelineInstancePathRef.current,
+    );
+    const nextProjectId = session.visualProject.id;
+    const nextClipId = activeClip?.id;
+    if (
+      !shouldRetainPreviewVideoFrame({
+        previousProjectId: decoderProjectIdRef.current,
+        nextProjectId,
+        previousClipId: decoderActiveClipIdRef.current,
+        nextClipId,
+      })
+    ) {
+      setPreviewVideoFrame(undefined);
+    }
+    decoderProjectIdRef.current = nextProjectId;
+    decoderActiveClipIdRef.current = nextClipId;
     // Audio preparation may transiently clear the UI's playing flag. Replacing
     // the decoder invalidates its epoch without turning that wait into Pause.
     const shouldPlay = playbackOperation.intendsToPlay;
     const epoch = playbackOperation.begin(shouldPlay);
-    setPreviewVideoFrame(undefined);
-    void syncMediaToPlayhead(current.playheadUs, shouldPlay, epoch)
+    void syncMediaToPlayheadRef
+      .current(current.playheadUs, shouldPlay, epoch)
       .then((ready) => {
         if (ready || !playbackOperation.isCurrent(epoch)) return;
         playbackOperation.begin(false);
@@ -6891,14 +6940,7 @@ function EditorWorkspace({
       captureCanvas.height = 0;
       recordPreviewResourceReleased('primary-decoder', decoderResourceToken);
     };
-  }, [
-    abortPausedPreviewFrameWait,
-    audioHydrated,
-    handleMediaReady,
-    mediaResolver,
-    session,
-    syncMediaToPlayhead,
-  ]);
+  }, [abortPausedPreviewFrameWait, audioHydrated, handleMediaReady, mediaResolver, session]);
   const handleProxyPlaybackChange = useCallback(
     (enabled: boolean) => {
       const epoch = playbackOperationRef.current.begin(false);
@@ -7041,6 +7083,9 @@ function EditorWorkspace({
   const monitorTransportRef = useRef(monitorTransport);
   monitorTransportRef.current = monitorTransport;
   monitorLoopRef.current = monitorTransport.loop;
+  const toggleTransportPlayback = useCallback(() => {
+    monitorTransportRef.current.togglePlayPause();
+  }, []);
   const currentExportOwner = useCallback((): MarkedExportOwner => {
     const current = trimOwnerRef.current;
     return {
@@ -9268,7 +9313,7 @@ function EditorWorkspace({
       );
     const space = createSpaceKeyHandlers(
       monitorSpaceGesture,
-      togglePlayback,
+      toggleTransportPlayback,
       permitsTransportSpace,
     );
     const onKeyDown = (event: KeyboardEvent) => {
@@ -9285,7 +9330,7 @@ function EditorWorkspace({
       // Escape must close the palette even while its search input has focus.
       if (
         action !== 'palette.close' &&
-        (isEditableTarget(event.target) ||
+        (isActiveOrEventTargetEditable(event.target) ||
           (action === 'playback.toggle'
             ? !permitsTransportSpace(event.target)
             : isInteractiveTarget(event.target) && interactiveTargetOwnsAction(action)))
@@ -9310,7 +9355,7 @@ function EditorWorkspace({
         case 'playback.toggle':
           // Key-down only starts the Space gesture; key-up decides tap or hold.
           if (event.key === ' ') space.keyDown(event);
-          else togglePlayback();
+          else toggleTransportPlayback();
           break;
         case 'history.undo':
           undo();
@@ -9428,14 +9473,50 @@ function EditorWorkspace({
           break;
         }
         case 'clip.copy':
+          if (isEditableTarget(document.activeElement)) {
+            document.execCommand?.('copy');
+            return 'preserve-focus';
+          }
           copySelectedClips();
           break;
         case 'clip.cut':
+          if (isEditableTarget(document.activeElement)) {
+            document.execCommand?.('cut');
+            return 'preserve-focus';
+          }
           cutSelectedClips();
           break;
-        case 'clip.paste':
+        case 'clip.paste': {
+          const activeEl = document.activeElement;
+          if (isEditableTarget(activeEl)) {
+            if (activeEl instanceof HTMLTextAreaElement || activeEl instanceof HTMLInputElement) {
+              void navigator.clipboard
+                ?.readText?.()
+                .then((clipText) => {
+                  const start = activeEl.selectionStart ?? activeEl.value.length;
+                  const end = activeEl.selectionEnd ?? start;
+                  const nextVal =
+                    activeEl.value.slice(0, start) + clipText + activeEl.value.slice(end);
+                  const proto =
+                    activeEl instanceof HTMLTextAreaElement
+                      ? window.HTMLTextAreaElement.prototype
+                      : window.HTMLInputElement.prototype;
+                  Object.getOwnPropertyDescriptor(proto, 'value')?.set?.call(activeEl, nextVal);
+                  activeEl.dispatchEvent(new Event('input', { bubbles: true }));
+                  const cursor = start + clipText.length;
+                  activeEl.setSelectionRange?.(cursor, cursor);
+                })
+                .catch(() => {
+                  document.execCommand?.('paste');
+                });
+            } else {
+              document.execCommand?.('paste');
+            }
+            return 'preserve-focus';
+          }
           pasteClipsAtPlayhead();
           break;
+        }
         case 'snapping.toggle':
           toggleSnapping();
           break;
@@ -9475,6 +9556,7 @@ function EditorWorkspace({
     showToast,
     timelineTrackFlags,
     togglePlayback,
+    toggleTransportPlayback,
     togglePopup,
     toggleSnapping,
     undo,
@@ -12314,14 +12396,50 @@ function EditorWorkspace({
           runSelectedClipAction('split');
           break;
         case 'clip.copy':
+          if (isEditableTarget(document.activeElement)) {
+            document.execCommand?.('copy');
+            return 'preserve-focus';
+          }
           copySelectedClips();
           break;
         case 'clip.cut':
+          if (isEditableTarget(document.activeElement)) {
+            document.execCommand?.('cut');
+            return 'preserve-focus';
+          }
           cutSelectedClips();
           break;
-        case 'clip.paste':
+        case 'clip.paste': {
+          const activeEl = document.activeElement;
+          if (isEditableTarget(activeEl)) {
+            if (activeEl instanceof HTMLTextAreaElement || activeEl instanceof HTMLInputElement) {
+              void navigator.clipboard
+                ?.readText?.()
+                .then((clipText) => {
+                  const start = activeEl.selectionStart ?? activeEl.value.length;
+                  const end = activeEl.selectionEnd ?? start;
+                  const nextVal =
+                    activeEl.value.slice(0, start) + clipText + activeEl.value.slice(end);
+                  const proto =
+                    activeEl instanceof HTMLTextAreaElement
+                      ? window.HTMLTextAreaElement.prototype
+                      : window.HTMLInputElement.prototype;
+                  Object.getOwnPropertyDescriptor(proto, 'value')?.set?.call(activeEl, nextVal);
+                  activeEl.dispatchEvent(new Event('input', { bubbles: true }));
+                  const cursor = start + clipText.length;
+                  activeEl.setSelectionRange?.(cursor, cursor);
+                })
+                .catch(() => {
+                  document.execCommand?.('paste');
+                });
+            } else {
+              document.execCommand?.('paste');
+            }
+            return 'preserve-focus';
+          }
           pasteClipsAtPlayhead();
           break;
+        }
         case 'snapping.toggle':
           toggleSnapping();
           break;
@@ -13115,7 +13233,9 @@ function EditorWorkspace({
           : undefined;
       const objectId = resolveObjectIdForSelection(visualProject, state.selectedIds);
       const object =
-        objectId === undefined ? undefined : previewVisualProject.visualObjects[objectId];
+        selectedElementKind === 'audio' || objectId === undefined
+          ? undefined
+          : previewVisualProject.visualObjects[objectId];
       const selectedMaskAsset =
         selectedTimelineEntry?.clip?.kind === 'video'
           ? visualProject.assets[selectedTimelineEntry.clip.assetId]
@@ -13364,6 +13484,7 @@ function EditorWorkspace({
           allObjects={previewVisualProject.visualObjects}
           playheadUs={state.playheadUs}
           project={previewVisualProject}
+          timelineComposition={activeTimelineView.composition}
           {...(maskTarget === undefined
             ? {}
             : {
@@ -14570,7 +14691,7 @@ function EditorWorkspace({
           activeInstancePath={activeTimelineView.instancePath}
           onActiveCompositionChange={setActiveTimelineComposition}
           playheadUs={activeTimelinePlayheadUs}
-          playing={state.playing}
+          playing={state.playing || (context.monitorTransport?.jkl.direction ?? 0) !== 0}
           selectedIds={state.selectedIds}
           agentPreview={
             agentPreviewState.timeline?.baseRevision === context.session.projectRevisionId
@@ -14795,7 +14916,7 @@ function EditorWorkspace({
           transitions={visualProject.transitions ?? []}
           storage={context.storage}
           playheadUs={state.playheadUs}
-          playing={state.playing}
+          playing={state.playing || (context.monitorTransport?.jkl.direction ?? 0) !== 0}
           selectedClipIds={state.selectedIds}
           timelineViewport={context.timelineViewport}
           onTimelineViewportChange={context.onTimelineViewportChange}
@@ -15425,7 +15546,7 @@ function EditorWorkspace({
       dataLanes,
       artifacts: artifactsForPanel,
       dispatchArtifacts,
-      togglePlayback,
+      togglePlayback: toggleTransportPlayback,
       proxyPlayback,
       onProxyPlaybackChange: handleProxyPlaybackChange,
       seek,
@@ -15536,7 +15657,7 @@ function EditorWorkspace({
       dataLanes,
       artifactsForPanel,
       dispatchArtifacts,
-      togglePlayback,
+      toggleTransportPlayback,
       proxyPlayback,
       handleProxyPlaybackChange,
       seek,

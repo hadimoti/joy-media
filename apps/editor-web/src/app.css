@@ -495,8 +495,12 @@ input[type='checkbox']:focus-visible:not([data-joy-pointer-focus]) {
   min-width: 0;
   padding: 3px 4px;
   overflow-x: auto;
-  scrollbar-width: thin;
+  overflow-y: hidden;
+  scrollbar-width: none;
   flex-shrink: 0;
+}
+.joy-panel-tabs::-webkit-scrollbar {
+  display: none;
 }
 .joy-panel-tabs-in-header {
   grid-column: 2;
@@ -5817,8 +5821,12 @@ label {
   display: flex;
   gap: 0.25rem;
   overflow-x: auto;
+  overflow-y: hidden;
   padding: 2px 2px 0.2rem;
-  scrollbar-width: thin;
+  scrollbar-width: none;
+}
+.text-category-row::-webkit-scrollbar {
+  display: none;
 }
 .text-category-button {
   position: relative;

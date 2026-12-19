@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   CONTENT_FONT_CATALOG,
   DEFAULT_TEXT_STYLE_V1,
@@ -104,6 +104,30 @@ export function InspectorTextReceiver({
   const [draftText, setDraftText] = useState(canonicalText);
   const [selectedRunKey, setSelectedRunKey] = useState('0:0');
   const [fontStatus, setFontStatus] = useState<string | undefined>(undefined);
+  const latestDraftRef = useRef({ object, draftText, disabled, onCommitObject });
+  if (latestDraftRef.current.object.id === object.id) {
+    latestDraftRef.current = { object, draftText, disabled, onCommitObject };
+  }
+
+  useLayoutEffect(() => {
+    latestDraftRef.current = { object, draftText, disabled, onCommitObject };
+  });
+
+  useLayoutEffect(
+    () => () => {
+      const {
+        object: prevObject,
+        draftText: prevDraft,
+        disabled: wasDisabled,
+        onCommitObject: commit,
+      } = latestDraftRef.current;
+      if (!wasDisabled && !composingRef.current) {
+        const next = applyDraftTextPreservingSpans(prevObject, prevDraft);
+        if (next !== prevObject) commit(next, 'Edit text content');
+      }
+    },
+    [object.id],
+  );
 
   useEffect(() => {
     if (!composingRef.current) setDraftText(canonicalText);

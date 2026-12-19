@@ -1235,4 +1235,114 @@ describe('shared timeline presentation preparation', () => {
       beforeCount + 2,
     );
   });
+
+  it('clones an independent VisualObjectV1 when splitting an editable text clip so editing one half never mutates its sibling (BUG-QA-05)', () => {
+    const baseTimeline = buildReferenceSpikeProject();
+    const textObjId = 'beat-card-obj';
+    const textClipId = 'beat-card-clip';
+    const timelineWithText = {
+      ...baseTimeline,
+      compositions: {
+        ...baseTimeline.compositions,
+        root: {
+          ...baseTimeline.compositions.root!,
+          tracks: [
+            ...baseTimeline.compositions.root!.tracks,
+            {
+              id: 'v2-text',
+              kind: 'video' as const,
+              family: 'visual' as const,
+              name: 'V2 Text',
+              order: 2,
+              enabled: true,
+              locked: false,
+              clips: [
+                {
+                  id: textClipId,
+                  kind: 'video' as const,
+                  assetId: 'joy.text:hero-title',
+                  startUs: 0,
+                  durationUs: 6_000_000,
+                  sourceInUs: 0,
+                },
+              ],
+            },
+          ],
+        },
+      },
+    };
+    const visualWithText = {
+      ...INITIAL_EDITOR_PROJECT,
+      visualObjects: {
+        ...INITIAL_EDITOR_PROJECT.visualObjects,
+        [textObjId]: {
+          id: textObjId,
+          kind: 'text' as const,
+          text: 'First beat copy',
+          textDocument: {
+            version: 1 as const,
+            blocks: [{ id: 'b1', runs: [{ text: 'First beat copy' }] }],
+          },
+          transform: INITIAL_EDITOR_PROJECT.visualObjects['intro-title']!.transform,
+        },
+      },
+      pluginData: {
+        ...INITIAL_EDITOR_PROJECT.pluginData,
+        'joy.clipObjects': { [textClipId]: textObjId },
+        'joy.timelineElementKinds': { [textClipId]: 'text' },
+      },
+      universalTimeline: {
+        schemaVersion: 1 as const,
+        items: [
+          {
+            id: textClipId,
+            compositionId: 'root',
+            trackId: 'v2-text',
+            elementKind: 'text' as const,
+            startUs: 0,
+            durationUs: 6_000_000,
+            source: { kind: 'object' as const, id: textObjId },
+            withinTrackOrder: 0,
+          },
+        ],
+      },
+    };
+
+    const rightClipId = `${textClipId}-split-3000000`;
+    const splitTx: CommandTransaction = {
+      label: 'Split text clip',
+      commands: [
+        {
+          type: 'timeline.splitClip',
+          payload: {
+            compositionId: 'root',
+            trackId: 'v2-text',
+            clipId: textClipId,
+            atUs: 3_000_000,
+            newClipId: rightClipId,
+          },
+        },
+      ],
+    };
+
+    const prepared = prepareTimelinePresentation(
+      visualWithText,
+      audioStateFromProject(INITIAL_EDITOR_PROJECT),
+      timelineWithText,
+      splitTx,
+    );
+    const clipMap = (prepared.project.pluginData['joy.clipObjects'] ?? {}) as Record<
+      string,
+      string
+    >;
+    const leftObjId = clipMap[textClipId];
+    const rightObjId = clipMap[rightClipId];
+    expect(leftObjId).toBe(textObjId);
+    expect(rightObjId).toBeDefined();
+    expect(rightObjId).not.toBe(leftObjId);
+    expect(prepared.project.visualObjects[rightObjId!]?.text).toBe('First beat copy');
+
+    const rightItem = prepared.project.universalTimeline?.items.find((i) => i.id === rightClipId);
+    expect(rightItem?.source).toEqual({ kind: 'object', id: rightObjId });
+  });
 });

@@ -483,4 +483,118 @@ describe('universal placement binding', () => {
     expect(row(cleared)).toBeDefined();
     expect(row(cleared)).not.toHaveProperty('labelColor');
   });
+
+  it('keeps legacy visual.compositions clip durations, moves, and removals synchronized with timeline edits (BUG-QA-04c)', () => {
+    const baseComp = INITIAL_EDITOR_PROJECT.compositions.root!;
+    const assetId = Object.keys(INITIAL_EDITOR_PROJECT.assets)[0]!;
+    const seededVisual = {
+      ...INITIAL_EDITOR_PROJECT,
+      compositions: {
+        ...INITIAL_EDITOR_PROJECT.compositions,
+        root: {
+          ...baseComp,
+          tracks: [
+            {
+              id: 'v2-text',
+              kind: 'video' as const,
+              family: 'visual' as const,
+              name: 'V2 Text',
+              order: 0,
+              enabled: true,
+              locked: false,
+              clips: [
+                {
+                  id: 'beat-1',
+                  kind: 'video' as const,
+                  assetId,
+                  startUs: 0,
+                  durationUs: 5_000_000,
+                  sourceInUs: 0,
+                },
+                {
+                  id: 'beat-delete',
+                  kind: 'video' as const,
+                  assetId,
+                  startUs: 5_000_000,
+                  durationUs: 5_000_000,
+                  sourceInUs: 0,
+                },
+              ],
+            },
+          ],
+        },
+      },
+    };
+    const updatedTimeline = {
+      schemaVersion: 0 as const,
+      id: 'tl-1',
+      name: 'Seq',
+      rootCompositionId: 'root',
+      compositions: {
+        root: {
+          id: 'root',
+          name: 'Root',
+          width: 1080,
+          height: 1920,
+          frameRate: { num: 30, den: 1 },
+          durationUs: 60_000_000,
+          tracks: [
+            {
+              id: 'v2-text',
+              kind: 'video' as const,
+              family: 'visual' as const,
+              name: 'V2 Text',
+              order: 0,
+              enabled: true,
+              clips: [
+                {
+                  id: 'beat-1',
+                  kind: 'video' as const,
+                  assetId,
+                  startUs: 0,
+                  durationUs: 2_500_000,
+                  sourceInUs: 0,
+                },
+              ],
+            },
+          ],
+        },
+      },
+    };
+
+    const synced = updateUniversalTimelineForTransaction(
+      seededVisual,
+      {
+        label: 'Trim beat-1 and delete beat-delete',
+        commands: [
+          {
+            type: 'timeline.trimClipEnd',
+            payload: {
+              compositionId: 'root',
+              trackId: 'v2-text',
+              clipId: 'beat-1',
+              newEndUs: 2_500_000,
+            },
+          },
+          {
+            type: 'timeline.removeClip',
+            payload: {
+              compositionId: 'root',
+              trackId: 'v2-text',
+              clipId: 'beat-delete',
+            },
+          },
+        ],
+      },
+      updatedTimeline,
+    );
+
+    const visualClips = synced.compositions.root!.tracks[0]!.clips;
+    expect(visualClips).toHaveLength(1);
+    expect(visualClips[0]).toMatchObject({
+      id: 'beat-1',
+      startUs: 0,
+      durationUs: 2_500_000,
+    });
+  });
 });

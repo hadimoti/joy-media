@@ -134,6 +134,7 @@ import {
 } from './timeline-track-family.js';
 import {
   TIMELINE_END_PADDING_PX,
+  TIMELINE_TRACK_MIN_HEIGHT_PX,
   clampTimelineTrackGutterWidthPx,
   timelineContentWidthPx,
   timelineEffectiveDurationUs,
@@ -1301,6 +1302,7 @@ function TimelineClip({
       {elementKind === 'audio' && onClipAudioOverlayCommit !== undefined && (
         <TimelineClipAudioOverlay
           clipId={clip.id}
+          clipLabel={label}
           clipDurationUs={displayDurationUs}
           clipWidthPx={layoutWidthPx}
           gainDb={clipGainDb}
@@ -6718,22 +6720,21 @@ export function TimelinePanel({
           projectId={project.id}
           audioState={panelContext?.audioState ?? audioStateFromProject(visualProject ?? {})}
           tracks={(() => {
-            let videoRank = 0;
-            let audioRank = 0;
             const activeAudio =
               panelContext?.audioState ?? audioStateFromProject(visualProject ?? {});
-            return composition.tracks.map<MixerTrackDescriptor>((track) => {
-              const flags = trackFlags.find((item) => item.id === track.id);
-              const family = timelineTrackFamily(track, elementKinds);
-              const badge = family === 'audio' ? `A${++audioRank}` : `V${++videoRank}`;
-              const audioBus = activeAudio.buses.find((bus) => bus.track?.trackId === track.id);
+            return tracks.map<MixerTrackDescriptor>((viewTrack) => {
+              const source = composition.tracks.find((item) => item.id === viewTrack.id);
+              const badge =
+                stableTrackDisplayById.get(viewTrack.id)?.code ??
+                professionalTrackCode(viewTrack.family, viewTrack.familyIndex);
+              const audioBus = activeAudio.buses.find((bus) => bus.track?.trackId === viewTrack.id);
               return {
-                trackId: track.id,
+                trackId: viewTrack.id,
                 badge,
-                name: track.name ?? badge,
-                kind: family === 'audio' ? 'audio' : 'embedded-video',
-                muted: flags?.muted ?? track.muted === true,
-                solo: flags?.solo ?? track.solo === true,
+                name: source?.name ?? badge,
+                kind: viewTrack.family === 'audio' ? 'audio' : 'embedded-video',
+                muted: viewTrack.muted,
+                solo: viewTrack.solo,
                 gain: audioBus?.gain ?? 1,
                 pan: audioBus?.pan ?? 0,
               };
@@ -6744,6 +6745,29 @@ export function TimelinePanel({
             panelContext?.setAudioState(next);
           }}
           onTrackPatch={(trackId, patch) => {
+            const shownTrack = trackCodeFor(trackId);
+            if (patch.muted !== undefined) {
+              onDispatch({
+                label: patch.muted ? `Mute ${shownTrack}` : `Unmute ${shownTrack}`,
+                commands: [
+                  {
+                    type: 'timeline.setTrackMuted',
+                    payload: { compositionId: composition.id, trackId, muted: patch.muted },
+                  },
+                ],
+              });
+            }
+            if (patch.solo !== undefined) {
+              onDispatch({
+                label: patch.solo ? `Solo ${shownTrack}` : `Unsolo ${shownTrack}`,
+                commands: [
+                  {
+                    type: 'timeline.setTrackSolo',
+                    payload: { compositionId: composition.id, trackId, solo: patch.solo },
+                  },
+                ],
+              });
+            }
             if (patch.muted !== undefined || patch.solo !== undefined) {
               const exists = trackFlags.some((item) => item.id === trackId);
               const nextTrackFlags = exists
@@ -6764,7 +6788,7 @@ export function TimelinePanel({
                       solo: patch.solo === true,
                       locked: false,
                       visible: true,
-                      heightPx: 56,
+                      heightPx: TIMELINE_TRACK_MIN_HEIGHT_PX,
                     },
                   ];
               setTrackFlags(nextTrackFlags);

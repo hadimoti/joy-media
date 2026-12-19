@@ -561,4 +561,49 @@ describe('export resolver lifetime', () => {
     expect(revoke).not.toHaveBeenCalled();
     exportResolver.clear();
   });
+
+  it('retains V1 preview video frame across non-asset text edits and clears when active clip changes (BUG-QA-10)', async () => {
+    const mod = (await import('./project-media-resolver.js')) as Record<string, unknown>;
+    const shouldRetain = mod.shouldRetainPreviewVideoFrame as
+      | ((input: {
+          readonly previousProjectId: string | undefined;
+          readonly nextProjectId: string;
+          readonly previousClipId: string | undefined;
+          readonly nextClipId: string | undefined;
+        }) => boolean)
+      | undefined;
+    expect(typeof shouldRetain).toBe('function');
+    expect(
+      shouldRetain!({
+        previousProjectId: 'proj-1',
+        nextProjectId: 'proj-1',
+        previousClipId: 'v1-hero',
+        nextClipId: 'v1-hero',
+      }),
+    ).toBe(true);
+    expect(
+      shouldRetain!({
+        previousProjectId: 'proj-1',
+        nextProjectId: 'proj-2',
+        previousClipId: 'v1-hero',
+        nextClipId: 'v1-hero',
+      }),
+    ).toBe(false);
+    expect(
+      shouldRetain!({
+        previousProjectId: 'proj-1',
+        nextProjectId: 'proj-1',
+        previousClipId: 'v1-hero',
+        nextClipId: undefined,
+      }),
+    ).toBe(false);
+    expect(
+      shouldRetain!({
+        previousProjectId: 'proj-1',
+        nextProjectId: 'proj-1',
+        previousClipId: 'v1-hero',
+        nextClipId: 'v1-cutaway',
+      }),
+    ).toBe(false);
+  });
 });

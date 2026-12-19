@@ -39,6 +39,7 @@ export interface MonitorTransportControls {
   readonly jkl: JklState;
   readonly stepFrame: (direction: 1 | -1) => void;
   readonly pressJkl: (key: JklKey) => void;
+  readonly togglePlayPause: () => void;
   readonly toggleLoop: () => void;
   readonly setInPoint: () => void;
   readonly setOutPoint: () => void;
@@ -97,6 +98,7 @@ export function useMonitorTransportControls(
       const next = nextJklState(jklRef.current, key);
       applyJkl(next);
       if (key === 'k') {
+        setRangeRun(false);
         if (current.playing) current.togglePlayback();
         return;
       }
@@ -104,6 +106,26 @@ export function useMonitorTransportControls(
     },
     [applyJkl],
   );
+
+  const togglePlayPause = useCallback(() => {
+    const current = latest.current;
+    const shuttling = jklRef.current.direction !== 0;
+    applyJkl(JKL_IDLE);
+    setRangeRun(false);
+    if (current.playing || shuttling) {
+      if (current.playing) current.togglePlayback();
+      return;
+    }
+    current.togglePlayback();
+  }, [applyJkl]);
+
+  const wasPlayingRef = useRef(playing);
+  useEffect(() => {
+    if (wasPlayingRef.current && !playing && jklUsesEnginePlayback(jklRef.current)) {
+      applyJkl(JKL_IDLE);
+    }
+    wasPlayingRef.current = playing;
+  }, [playing, applyJkl]);
 
   // Reverse and faster-than-1x motion: move the playhead by speed x elapsed
   // time and seek to it, at most every STEP_SEEK_INTERVAL_MS. Stops at either end.
@@ -213,6 +235,7 @@ export function useMonitorTransportControls(
       jkl,
       stepFrame,
       pressJkl,
+      togglePlayPause,
       toggleLoop,
       setInPoint,
       setOutPoint,
@@ -231,6 +254,7 @@ export function useMonitorTransportControls(
       jkl,
       stepFrame,
       pressJkl,
+      togglePlayPause,
       toggleLoop,
       setInPoint,
       setOutPoint,

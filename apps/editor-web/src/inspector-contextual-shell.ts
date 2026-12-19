@@ -201,33 +201,60 @@ export function formatRationalFrameRate(rate: RationalFrameRate): string {
   return `${value.toFixed(2)} fps`;
 }
 
-export function extractInspectorSequenceSummary(project?: JoyProjectV1): InspectorSequenceSummary {
-  const comp =
+export interface InspectorTimelineCompositionSummaryInput {
+  readonly name?: string;
+  readonly width?: number;
+  readonly height?: number;
+  readonly frameRate?: RationalFrameRate;
+  readonly durationUs?: number;
+  readonly tracks?: readonly {
+    readonly clips?: readonly {
+      readonly startUs?: number;
+      readonly durationUs?: number;
+    }[];
+  }[];
+}
+
+export function extractInspectorSequenceSummary(
+  project?: JoyProjectV1,
+  timelineComposition?: InspectorTimelineCompositionSummaryInput,
+): InspectorSequenceSummary {
+  const projectComp =
     project?.compositions !== undefined && project.rootCompositionId !== undefined
       ? project.compositions[project.rootCompositionId]
       : undefined;
-  const width = comp?.width ?? 1920;
-  const height = comp?.height ?? 1080;
-  const frameRate: RationalFrameRate = comp?.frameRate ?? { num: 30, den: 1 };
+  const comp = timelineComposition ?? projectComp;
+  const width = comp?.width ?? projectComp?.width ?? 1920;
+  const height = comp?.height ?? projectComp?.height ?? 1080;
+  const frameRate: RationalFrameRate = comp?.frameRate ??
+    projectComp?.frameRate ?? { num: 30, den: 1 };
   const tracks = comp?.tracks ?? [];
   let clipCount = 0;
+  let maxClipEndUs = 0;
   for (const track of tracks) {
-    clipCount += track.clips?.length ?? 0;
+    const clips = track.clips ?? [];
+    clipCount += clips.length;
+    for (const clip of clips) {
+      const endUs = (clip?.startUs ?? 0) + (clip?.durationUs ?? 0);
+      if (endUs > maxClipEndUs) maxClipEndUs = endUs;
+    }
   }
+  const durationUs = Math.max(comp?.durationUs ?? 0, maxClipEndUs);
   return {
     width,
     height,
     frameRate,
     frameRateLabel: formatRationalFrameRate(frameRate),
-    durationUs: comp?.durationUs ?? 0,
+    durationUs,
     trackCount: tracks.length,
     clipCount,
-    compositionName: comp?.name || project?.title || 'Sequence',
+    compositionName: comp?.name || projectComp?.name || project?.title || 'Sequence',
   };
 }
 
 export function resolveInspectorContextualSelection(options: {
   readonly project?: JoyProjectV1;
+  readonly timelineComposition?: InspectorTimelineCompositionSummaryInput;
   readonly object?: VisualObjectV1;
   readonly selectedClipId?: string;
   readonly selectedKind?: string;
@@ -240,6 +267,7 @@ export function resolveInspectorContextualSelection(options: {
 }): InspectorContextualSelection {
   const {
     project,
+    timelineComposition,
     object,
     selectedClipId,
     selectedKind,
@@ -252,7 +280,7 @@ export function resolveInspectorContextualSelection(options: {
   } = options;
 
   if (object === undefined && !hasSpeed && !hasAudioClip) {
-    const seq = extractInspectorSequenceSummary(project);
+    const seq = extractInspectorSequenceSummary(project, timelineComposition);
     return {
       targetKind: 'sequence',
       targetId: project?.rootCompositionId ?? 'sequence',
@@ -263,7 +291,9 @@ export function resolveInspectorContextualSelection(options: {
     };
   }
 
-  const rawKind = hasAdjustmentLayer ? 'adjustment' : (selectedKind ?? object?.kind ?? 'video');
+  const rawKind = (
+    hasAdjustmentLayer ? 'adjustment' : (selectedKind ?? object?.kind ?? 'video')
+  ).toLowerCase();
   const targetKind: InspectorTargetKind =
     rawKind === 'audio' ||
     rawKind === 'image' ||
@@ -277,12 +307,14 @@ export function resolveInspectorContextualSelection(options: {
 
   const editSections: InspectorAccordionSectionId[] = [];
   if (hasAdjustmentLayer) editSections.push('adjustment');
-  if (object !== undefined) {
+  if (object !== undefined && targetKind !== 'audio') {
     editSections.push('transform', 'effects');
     if (hasMask) editSections.push('mask');
     if (hasEnhance) editSections.push('enhance');
   }
-  if (hasAudioClip) editSections.push('audio');
+  const supportsClipAudio =
+    targetKind === 'audio' || targetKind === 'video' || targetKind === 'scene3d';
+  if (hasAudioClip && supportsClipAudio) editSections.push('audio');
   if (hasSpeed) editSections.push('speed');
 
   return {

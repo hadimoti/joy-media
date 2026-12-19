@@ -1,11 +1,32 @@
 import { clearWitnessedWaveforms } from './witnessed-waveform.js';
 import { WaveformPendingScheduler } from './waveform-pending-scheduler.js';
-import { type WaveformBucket, WaveformPeakAccumulator } from '@joy-media/audio-core';
+import {
+  type PackedWaveformPeaks,
+  type WaveformBucket,
+  WaveformPeakAccumulator,
+  type WaveformPeakIdentity,
+} from '@joy-media/audio-core';
 import { BoundedFrameStore } from './timeline-frame-store.js';
 export { decodeTimelineFilmstripFrames } from './timeline-filmstrip-client.js';
 import type { TimelineMediaCacheScope } from './timeline-media-cache-scope.js';
 
 export { TimelineMediaCacheScope } from './timeline-media-cache-scope.js';
+
+export type CachedProjectWaveformSource =
+  | {
+      readonly sourceKey: string;
+      readonly origin: 'packed';
+      readonly peaks: PackedWaveformPeaks;
+      readonly bucketUs: number;
+      readonly identity: WaveformPeakIdentity;
+    }
+  | {
+      readonly sourceKey: string;
+      readonly origin: 'decoded';
+      readonly decoded: readonly WaveformBucket[];
+      readonly durationUs: number;
+      readonly bucketUs: number;
+    };
 
 const MAX_SOURCE_CACHE_BYTES = 8 * 1024 * 1024;
 const MAX_SOURCE_PEAKS = 8192;
@@ -25,6 +46,78 @@ const waveforms = new BoundedFrameStore<string, readonly WaveformBucket[]>({
   maxBytes: 2 * 1024 * 1024,
   estimateBytes: (peaks) => peaks.length * 24,
 });
+const projectWaveformSources = new BoundedFrameStore<string, CachedProjectWaveformSource>({
+  maxEntries: 32,
+  maxBytes: 16 * 1024 * 1024,
+  estimateBytes: (entry) =>
+    entry.origin === 'packed' ? entry.peaks.byteLength : entry.decoded.length * 24,
+});
+
+function projectWaveformSourceCacheKey(
+  scope: TimelineMediaCacheScope,
+  assetId: string,
+  sourceKey: string,
+): string {
+  return `${scope.assetKey(assetId)}\0${sourceKey}`;
+}
+
+export function peekCachedProjectWaveformSource(
+  scope: TimelineMediaCacheScope,
+  assetId: string | undefined,
+  sourceKey: string | undefined,
+): CachedProjectWaveformSource | undefined {
+  if (assetId === undefined || sourceKey === undefined || scope.assetSignal(assetId).aborted) {
+    return undefined;
+  }
+  return projectWaveformSources.get(projectWaveformSourceCacheKey(scope, assetId, sourceKey));
+}
+
+export function putCachedProjectWaveformSource(
+  scope: TimelineMediaCacheScope,
+  assetId: string,
+  sourceKey: string,
+  entry: CachedProjectWaveformSource,
+): void {
+  const signal = scope.assetSignal(assetId);
+  if (signal.aborted) return;
+  const key = projectWaveformSourceCacheKey(scope, assetId, sourceKey);
+  projectWaveformSources.put(key, entry);
+  signal.addEventListener(
+    'abort',
+    () => {
+      projectWaveformSources.delete(key);
+    },
+    { once: true },
+  );
+}
+
+export function peekCachedWaveformPeaks(
+  scope: TimelineMediaCacheScope,
+  assetId: string | undefined,
+  verifiedRevision?: string,
+): readonly WaveformBucket[] | undefined {
+  if (assetId === undefined || scope.assetSignal(assetId).aborted) return undefined;
+  const assetKey = scope.assetKey(assetId);
+  const key = verifiedRevision === undefined ? assetKey : assetKey + '\0' + verifiedRevision;
+  return waveforms.get(key);
+}
+
+export function peekCachedFilmstripFrames(
+  scope: TimelineMediaCacheScope,
+  assetId: string | undefined,
+  sourceTimesUs: readonly number[],
+): ReadonlyMap<number, string> | undefined {
+  if (assetId === undefined || sourceTimesUs.length === 0 || scope.assetSignal(assetId).aborted) {
+    return undefined;
+  }
+  const scopedAssetId = scope.assetKey(assetId);
+  const result = new Map<number, string>();
+  for (const time of sourceTimesUs) {
+    const cached = filmstripFrames.get(frameKey(scopedAssetId, time));
+    if (cached !== undefined) result.set(time, cached);
+  }
+  return result.size > 0 ? result : undefined;
+}
 interface DecodeTask<T> {
   controller: AbortController;
   subscribers: number;
@@ -478,7 +571,7 @@ export function mountTimelineMediaCache(scope: TimelineMediaCacheScope): () => v
       if (owners.count !== 0 || workspaceOwners.get(scope) !== owners) return;
       workspaceOwners.delete(scope);
       const prefix = scope.releaseCache();
-      for (const store of [assetBlobs, filmstripFrames, waveforms]) {
+      for (const store of [assetBlobs, filmstripFrames, waveforms, projectWaveformSources]) {
         for (const key of store.keys()) {
           if (key.startsWith(prefix)) store.delete(key);
         }
@@ -496,6 +589,7 @@ export function clearTimelineMediaCaches(): void {
   assetBlobs.clear();
   filmstripFrames.clear();
   waveforms.clear();
+  projectWaveformSources.clear();
   for (const task of pendingBlobs.values()) task.controller.abort();
   pendingBlobs.clear();
   for (const task of new Set(pendingFrames.values())) task.controller.abort();

@@ -26,12 +26,16 @@ import {
 import type { AgentPolicyPreferences } from './agent-policy-settings.js';
 import { ChevronDownIcon, PlugIcon } from './icons.js';
 import { ProviderLogo } from './joy-agent/ui/ProviderLogo.js';
+import type { AcpSelectionState } from './joy-agent/ui/AcpHarnessesAccordion.js';
 
 export type ConnectionsHubCategoryFilter = 'all' | ConnectionCategory;
 
 export interface ConnectionsHubPanelProps {
   readonly connections: readonly HubConnectionDescriptor[];
   readonly selectedConnectionId?: string | undefined;
+  readonly activeAcpSelection?: AcpSelectionState | null | undefined;
+  readonly activeAcpDisplayName?: string | undefined;
+  readonly onDisconnectAcp?: (() => void) | undefined;
   readonly snapshotDiagnostic?: string | undefined;
   readonly onSelectConnection?: ((connectionId: string) => void) | undefined;
   readonly onSelectModel?: ((connectionId: string, modelId: string) => void) | undefined;
@@ -88,6 +92,9 @@ export function useDialogConnectionsHub<TProfile extends DialogHubProfileLike>(i
   readonly profiles: readonly TProfile[];
   readonly xaiSignIn?: { readonly profileId: string; readonly expiresAt: number } | undefined;
   readonly activeModelId?: string | undefined;
+  readonly activeAcpSelection?: AcpSelectionState | null | undefined;
+  readonly activeAcpDisplayName?: string | undefined;
+  readonly onDisconnectAcp?: (() => void) | undefined;
   readonly onConnectProfile?: ((profile: TProfile) => Promise<void> | void) | undefined;
   readonly onModelSelected?: ((modelId: string) => void) | undefined;
   readonly onLogoutProfile?: ((connectionId: string) => Promise<void> | void) | undefined;
@@ -330,7 +337,17 @@ export function useDialogConnectionsHub<TProfile extends DialogHubProfileLike>(i
   return useMemo(
     () => ({
       connections,
-      selectedConnectionId: snapshot.selectedConnectionId,
+      selectedConnectionId:
+        input.activeAcpSelection !== null && input.activeAcpSelection !== undefined
+          ? undefined
+          : snapshot.selectedConnectionId,
+      ...(input.activeAcpSelection !== undefined
+        ? { activeAcpSelection: input.activeAcpSelection }
+        : {}),
+      ...(input.activeAcpDisplayName !== undefined
+        ? { activeAcpDisplayName: input.activeAcpDisplayName }
+        : {}),
+      ...(input.onDisconnectAcp !== undefined ? { onDisconnectAcp: input.onDisconnectAcp } : {}),
       ...(snapshot.corrupted && snapshot.diagnostic !== undefined
         ? { snapshotDiagnostic: snapshot.diagnostic }
         : {}),
@@ -347,6 +364,9 @@ export function useDialogConnectionsHub<TProfile extends DialogHubProfileLike>(i
     }),
     [
       connections,
+      input.activeAcpDisplayName,
+      input.activeAcpSelection,
+      input.onDisconnectAcp,
       onDeleteCredentials,
       onLogout,
       onRevokeTransfers,
@@ -516,6 +536,9 @@ function formatBytesShort(bytes: number): string {
 export function ConnectionsHubView({
   connections,
   selectedConnectionId,
+  activeAcpSelection,
+  activeAcpDisplayName,
+  onDisconnectAcp,
   snapshotDiagnostic,
   onSelectConnection,
   onSelectModel,
@@ -535,6 +558,8 @@ export function ConnectionsHubView({
     (connection) => !isRemovedJoyAccountProvider(connection.providerId),
   );
   const categories = categorizeConnections(permittedConnections);
+  const hasActiveAcp = activeAcpSelection !== null && activeAcpSelection !== undefined;
+  const totalEndpointCount = permittedConnections.length + (hasActiveAcp ? 1 : 0);
 
   return (
     <div
@@ -555,9 +580,8 @@ export function ConnectionsHubView({
           <span>Connections Hub</span>
         </div>
         <div className="joy-accordion-trigger-meta">
-          <span className="joy-accordion-tag">
-            {permittedConnections.length}{' '}
-            {permittedConnections.length === 1 ? 'endpoint' : 'endpoints'}
+          <span className={`joy-accordion-tag ${hasActiveAcp ? 'is-success' : ''}`}>
+            {totalEndpointCount} {totalEndpointCount === 1 ? 'endpoint' : 'endpoints'}
           </span>
           <span className="joy-accordion-chevron">
             <ChevronDownIcon />
@@ -622,6 +646,9 @@ export function ConnectionsHubView({
               emptyMessage="No third-party OAuth or signed-in CLI sessions connected."
               items={categories.subscriptionOAuth}
               selectedConnectionId={selectedConnectionId}
+              activeAcpSelection={activeAcpSelection}
+              activeAcpDisplayName={activeAcpDisplayName}
+              onDisconnectAcp={onDisconnectAcp}
               onSelectConnection={onSelectConnection}
               onSelectModel={onSelectModel}
               onSelectEffort={onSelectEffort}
@@ -735,6 +762,9 @@ function ConnectionCategorySection({
   emptyMessage,
   items,
   selectedConnectionId,
+  activeAcpSelection,
+  activeAcpDisplayName,
+  onDisconnectAcp,
   onSelectConnection,
   onSelectModel,
   onSelectEffort,
@@ -746,19 +776,72 @@ function ConnectionCategorySection({
   readonly emptyMessage: string;
   readonly items: readonly HubConnectionDescriptor[];
   readonly selectedConnectionId?: string | undefined;
+  readonly activeAcpSelection?: AcpSelectionState | null | undefined;
+  readonly activeAcpDisplayName?: string | undefined;
+  readonly onDisconnectAcp?: (() => void) | undefined;
   readonly onSelectConnection?: ((connectionId: string) => void) | undefined;
   readonly onSelectModel?: ((connectionId: string, modelId: string) => void) | undefined;
   readonly onSelectEffort?: ((connectionId: string, effort: EffortTier) => void) | undefined;
   readonly onLogout?: ((connectionId: string) => void) | undefined;
   readonly onDeleteCredentials?: ((connectionId: string) => void) | undefined;
 }) {
+  const hasActiveAcp = activeAcpSelection !== null && activeAcpSelection !== undefined;
   return (
     <section className="joy-provider-route joy-connections-category" aria-label={ariaLabel}>
       <h4 className="joy-provider-route-title">{title}</h4>
-      {items.length === 0 ? (
+      {items.length === 0 && !hasActiveAcp ? (
         <p className="joy-settings-hint-muted">{emptyMessage}</p>
       ) : (
         <div className="joy-connections-list">
+          {hasActiveAcp && (
+            <article
+              key={`acp-${activeAcpSelection.agentId}`}
+              className="joy-hub-connection-card is-active"
+              data-connection-id={`acp:${activeAcpSelection.agentId}`}
+              data-connection-category="subscription-oauth"
+              data-auth-state="connected"
+            >
+              <div className="joy-settings-provider-meta">
+                <strong style={{ display: 'inline-flex', alignItems: 'center', gap: '7px' }}>
+                  <ProviderLogo providerId={activeAcpSelection.agentId} size={16} />
+                  <span>
+                    {activeAcpDisplayName ??
+                      activeAcpSelection.agentName ??
+                      activeAcpSelection.agentId}
+                  </span>
+                </strong>
+                <span className="joy-settings-hint-muted">
+                  CLI session · Connected · Local coding harness (ACP)
+                </span>
+                <span className="joy-settings-hint-muted">
+                  Model:{' '}
+                  {activeAcpSelection.modelName ??
+                    activeAcpSelection.modelOptionId ??
+                    'CLI default'}{' '}
+                  · Write safety:{' '}
+                  {activeAcpSelection.writeApprovalPolicy === 'auto-apply-reversible'
+                    ? 'Auto-apply reversible edits'
+                    : 'Staged approval'}
+                </span>
+                <span className="joy-settings-hint-muted">
+                  Boundary: Credentials remain inside the external CLI; JOY Media never reads or
+                  stores CLI tokens.
+                </span>
+              </div>
+              <div className="joy-settings-provider-actions">
+                <span className="joy-accordion-tag is-success">Active</span>
+                {onDisconnectAcp !== undefined && (
+                  <button
+                    type="button"
+                    className="button-secondary button-sm"
+                    onClick={onDisconnectAcp}
+                  >
+                    Disconnect
+                  </button>
+                )}
+              </div>
+            </article>
+          )}
           {items.map((connection) => {
             const isSelected = connection.id === selectedConnectionId;
             return (

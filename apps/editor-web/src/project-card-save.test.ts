@@ -211,4 +211,41 @@ describe('saveProjectCard', () => {
     });
     expect(saveProjectCard(storage, base)).toBe(false);
   });
+
+  it('allows Monitor cover capture at non-zero paused playheads so stale MAKE IT MOVE thumbnails update (BUG-QA-11c)', async () => {
+    const mod = (await import('./project-card-save.js')) as Record<string, unknown>;
+    const canCapture = mod.canCaptureMonitorCoverFrame as
+      | ((input: {
+          readonly programActive: boolean;
+          readonly playing: boolean;
+          readonly playheadUs: number;
+          readonly displayedFrameTimeUs: number | undefined;
+        }) => boolean)
+      | undefined;
+    expect(typeof canCapture).toBe('function');
+    expect(
+      canCapture!({
+        programActive: true,
+        playing: false,
+        playheadUs: 5_500_000,
+        displayedFrameTimeUs: 5_500_000,
+      }),
+    ).toBe(true);
+    expect(
+      canCapture!({
+        programActive: true,
+        playing: true,
+        playheadUs: 5_500_000,
+        displayedFrameTimeUs: 5_500_000,
+      }),
+    ).toBe(false);
+    expect(
+      canCapture!({
+        programActive: true,
+        playing: false,
+        playheadUs: 5_500_000,
+        displayedFrameTimeUs: 0,
+      }),
+    ).toBe(false);
+  });
 });

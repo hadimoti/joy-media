@@ -245,4 +245,41 @@ describe('resolveAssetThumb fallback chain', () => {
     });
     expect(result.source).toBe('opfs');
   });
+
+  it('resolves .joyproj project originals via loadProjectOriginal and matches deduplicated catalog items by id or sha256 (BUG-QA-11a)', async () => {
+    const mod = (await import('./asset-card-preview.js')) as Record<string, unknown>;
+    const resolveMatchingProjectAssetId = mod.resolveMatchingProjectAssetId as
+      | ((
+          projectAssets: Readonly<
+            Record<string, { readonly id: string; readonly kind: string; readonly sha256?: string }>
+          >,
+          asset: Pick<BrowserAsset, 'id' | 'kind' | 'sha256'>,
+        ) => string | undefined)
+      | undefined;
+    expect(typeof resolveMatchingProjectAssetId).toBe('function');
+    expect(
+      resolveMatchingProjectAssetId!(
+        { 'proj-vid-1': { id: 'proj-vid-1', kind: 'video', sha256: VIDEO.sha256 } },
+        VIDEO,
+      ),
+    ).toBe('proj-vid-1');
+
+    const loadProjectOriginal = vi.fn(async () => new Blob(['mp4bytes'], { type: 'video/mp4' }));
+    const result = await resolveAssetThumb({
+      asset: VIDEO,
+      derivatives: [],
+      projectId: 'prj-1',
+      resolver: fakeResolver({ state: 'unavailable' }),
+      originalCache: fakeOriginal(undefined),
+      ...({ loadProjectOriginal } as Record<string, unknown>),
+    } as Parameters<typeof resolveAssetThumb>[0]);
+    try {
+      expect(loadProjectOriginal).toHaveBeenCalledOnce();
+      expect(result.source).toBe('opfs');
+      expect(result.mimeType).toBe('video/mp4');
+      expect(result.url).toMatch(/^blob:/);
+    } finally {
+      result.revoke();
+    }
+  });
 });

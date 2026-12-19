@@ -1117,6 +1117,57 @@ export function MotionPanel({
       try {
         const latestProject = currentVisualObjectEditProject(editorContext, project, object.id);
         const latestObject = latestProject?.visualObjects[object.id] ?? object;
+        const resolvedClipTiming = (() => {
+          const tl = editorContext?.timelineProject;
+          const candidateClipIds = new Set<string>();
+          if (selectedClipId !== undefined) candidateClipIds.add(selectedClipId);
+          const rawBindings = latestProject?.pluginData?.['joy.clipObjects'];
+          if (
+            rawBindings !== null &&
+            typeof rawBindings === 'object' &&
+            !Array.isArray(rawBindings)
+          ) {
+            for (const [cid, oid] of Object.entries(rawBindings as Record<string, unknown>)) {
+              if (oid === latestObject.id) candidateClipIds.add(cid);
+            }
+          }
+          for (const item of latestProject?.universalTimeline?.items ?? []) {
+            if (
+              candidateClipIds.has(item.id) ||
+              (item.source.kind === 'object' && item.source.id === latestObject.id)
+            ) {
+              candidateClipIds.add(item.id);
+            }
+          }
+          if (tl !== undefined) {
+            for (const comp of Object.values(tl.compositions)) {
+              for (const tr of comp.tracks) {
+                for (const c of tr.clips) {
+                  if (candidateClipIds.has(c.id)) {
+                    return { startUs: c.startUs, durationUs: c.durationUs };
+                  }
+                }
+              }
+            }
+          }
+          for (const item of latestProject?.universalTimeline?.items ?? []) {
+            if (candidateClipIds.has(item.id)) {
+              return { startUs: item.startUs, durationUs: item.durationUs };
+            }
+          }
+          if (latestProject !== undefined) {
+            for (const comp of Object.values(latestProject.compositions)) {
+              for (const tr of comp.tracks) {
+                for (const c of tr.clips) {
+                  if (candidateClipIds.has(c.id)) {
+                    return { startUs: c.startUs, durationUs: c.durationUs };
+                  }
+                }
+              }
+            }
+          }
+          return undefined;
+        })();
         const result = buildMotionPresetTransaction({
           project: latestProject,
           object: latestObject,
@@ -1124,6 +1175,12 @@ export function MotionPanel({
           playheadUs,
           naturalDurationUs: (naturalDurationMs ?? 1000) * 1000,
           ...(chosenDurationUs === undefined ? {} : { chosenDurationUs }),
+          ...(resolvedClipTiming === undefined
+            ? {}
+            : {
+                clipStartUs: resolvedClipTiming.startUs,
+                clipDurationUs: resolvedClipTiming.durationUs,
+              }),
           compositionDurationUs: duration,
           mergeExisting,
           ...(ownerLockReason === undefined
@@ -1158,6 +1215,7 @@ export function MotionPanel({
       ownerLockReason,
       playheadUs,
       project,
+      selectedClipId,
     ],
   );
 

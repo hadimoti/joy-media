@@ -381,6 +381,20 @@ export function JoyComposer({
               {COMPOSER_EFFORT_LABELS[reasoningEffort]}
             </span>
           )}
+          <svg
+            className="joy-composer-model-chevron"
+            viewBox="0 0 12 12"
+            fill="none"
+            aria-hidden="true"
+          >
+            <path
+              d="M3 4.5L6 7.5L9 4.5"
+              stroke="currentColor"
+              strokeWidth="1.3"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </svg>
         </button>
 
         <button

@@ -100,9 +100,9 @@ describe('Monitor transport SVG actions & 3D stage chrome (3B-04 / 3C-06)', () =
     const footer = container.querySelector('.monitor-transport')!;
     expect(footer.querySelector('[aria-label="Preview scale (Fit)"]')).toBeNull();
     expect(footer.querySelector('[aria-label="Preview quality"]')).toBeNull();
-    // No duplicate Play/Pause/Previous/Next, no Monitor timecode input, no lower Format button.
-    expect(footer.querySelector('[aria-label="Play"]')).toBeNull();
-    expect(footer.querySelector('[aria-label="Pause"]')).toBeNull();
+    // Primary Play/Pause toggle lives in the centered transport bar; no Monitor timecode input or lower Format button.
+    expect(footer.querySelector('[aria-label="Play (Space)"]')).not.toBeNull();
+    expect(footer.querySelector('[aria-label="Stop (K)"]')).not.toBeNull();
     expect(footer.querySelector('input')).toBeNull();
     expect(footer.textContent).not.toMatch(/16:9|Format/i);
 

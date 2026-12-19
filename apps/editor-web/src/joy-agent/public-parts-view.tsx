@@ -80,6 +80,9 @@ export type PublicConversationTurn =
       readonly errorMessage?: string;
       readonly canUndo?: boolean;
       readonly onUndo?: () => void;
+      readonly createdAt?: string | undefined;
+      readonly onBranch?: (() => void) | undefined;
+      readonly branchDisabled?: boolean | undefined;
     };
 
 export interface PublicPartsConversationViewProps {
@@ -411,11 +414,7 @@ export function InlinePublicAssistantTurn({
   const completedTools = turn.completedTools ?? [];
   const taskSteps = buildLiveTaskSteps(turn.steps, completedTools, turn.activeTool, turn.isLive);
   const elapsedLabel = formatElapsed(turn.workingElapsedSeconds);
-  const showInlineWorking =
-    turn.isLive === true &&
-    !showReasoning &&
-    turn.activeTool === undefined &&
-    (turn.text === undefined || turn.text.trim().length === 0);
+  const showInlineWorking = turn.isLive === true && turn.activeTool === undefined;
 
   return (
     <div
@@ -576,6 +575,15 @@ export function InlinePublicAssistantTurn({
         </div>
       )}
 
+      {turn.text !== undefined && turn.text.trim().length > 0 && (
+        <div className="joy-public-assistant-prose" dir="auto">
+          <JoyCodeMarkdown
+            text={turn.text}
+            lang={/[\u0600-\u06ff]/u.test(turn.text) ? 'fa' : undefined}
+          />
+        </div>
+      )}
+
       {turn.activeTool && (
         <div className="joy-public-live-row">
           <div
@@ -610,19 +618,221 @@ export function InlinePublicAssistantTurn({
 
       {!turn.activeTool && !showInlineWorking && liveAction}
 
-      {turn.text !== undefined && turn.text.trim().length > 0 && (
-        <div className="joy-public-assistant-prose" dir="auto">
-          <JoyCodeMarkdown
-            text={turn.text}
-            lang={/[\u0600-\u06ff]/u.test(turn.text) ? 'fa' : undefined}
-          />
-        </div>
-      )}
-
       {turn.errorMessage !== undefined && turn.errorMessage.trim().length > 0 && (
         <div className="joy-public-turn-error" role="alert" dir="auto">
           {redactPublicToolDetail(turn.errorMessage)}
         </div>
+      )}
+
+      {!turn.isLive && turn.text !== undefined && turn.text.trim().length > 0 && (
+        <JoyAssistantTurnFooter
+          turnId={turn.id}
+          text={turn.text}
+          createdAt={turn.createdAt}
+          onBranch={turn.onBranch}
+          branchDisabled={turn.branchDisabled}
+        />
+      )}
+    </div>
+  );
+}
+
+/** Format an ISO turn timestamp into a compact relative label (`Just now`, `29m ago`, `2h ago`). */
+export function formatRelativeTurnTime(
+  createdAt: string | undefined,
+  nowMs = Date.now(),
+): string | undefined {
+  if (createdAt === undefined || createdAt.trim().length === 0) return undefined;
+  const parsedMs = Date.parse(createdAt);
+  if (Number.isNaN(parsedMs)) return undefined;
+  const diffSeconds = Math.max(0, Math.floor((nowMs - parsedMs) / 1000));
+  if (diffSeconds < 60) return 'Just now';
+  const diffMinutes = Math.floor(diffSeconds / 60);
+  if (diffMinutes < 60) return `${diffMinutes}m ago`;
+  const diffHours = Math.floor(diffMinutes / 60);
+  if (diffHours < 24) return `${diffHours}h ago`;
+  const diffDays = Math.floor(diffHours / 24);
+  if (diffDays < 30) return `${diffDays}d ago`;
+  return new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric' }).format(
+    new Date(parsedMs),
+  );
+}
+
+async function copyTurnTextToClipboard(text: string): Promise<boolean> {
+  try {
+    if (typeof navigator !== 'undefined' && typeof navigator.clipboard?.writeText === 'function') {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // Fall back to temporary textarea selection when Clipboard API is restricted.
+  }
+  try {
+    if (typeof document === 'undefined') return false;
+    const area = document.createElement('textarea');
+    area.value = text;
+    area.setAttribute('readonly', 'true');
+    area.style.position = 'fixed';
+    area.style.opacity = '0';
+    area.style.pointerEvents = 'none';
+    document.body.append(area);
+    area.select();
+    const ok = typeof document.execCommand === 'function' && document.execCommand('copy');
+    area.remove();
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
+export interface JoyAssistantTurnFooterProps {
+  readonly turnId?: string | undefined;
+  readonly text: string;
+  readonly createdAt?: string | undefined;
+  readonly onBranch?: (() => void) | undefined;
+  readonly branchDisabled?: boolean | undefined;
+}
+
+export function JoyAssistantTurnFooter({
+  turnId,
+  text,
+  createdAt,
+  onBranch,
+  branchDisabled,
+}: JoyAssistantTurnFooterProps) {
+  const [copied, setCopied] = useState(false);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (createdAt === undefined) return undefined;
+    setNowMs(Date.now());
+    const id = setInterval(() => {
+      setNowMs(Date.now());
+    }, 30_000);
+    return () => clearInterval(id);
+  }, [createdAt]);
+
+  const relativeLabel = formatRelativeTurnTime(createdAt, nowMs);
+
+  const handleCopy = async () => {
+    const ok = await copyTurnTextToClipboard(text);
+    if (!ok) return;
+    setCopied(true);
+    if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = setTimeout(() => {
+      copyTimerRef.current = null;
+      setCopied(false);
+    }, 1600);
+  };
+
+  return (
+    <div className="joy-public-turn-footer" data-part-kind="turn-footer" dir="ltr">
+      <button
+        id={turnId !== undefined ? `joy-turn-copy-${turnId}` : undefined}
+        type="button"
+        className={`joy-public-turn-action-btn${copied ? ' is-copied' : ''}`}
+        aria-label={copied ? 'Copied' : 'Copy message'}
+        title={copied ? 'Copied' : 'Copy message'}
+        onClick={() => void handleCopy()}
+      >
+        {copied ? (
+          <svg
+            className="joy-public-turn-action-icon"
+            viewBox="0 0 16 16"
+            fill="none"
+            aria-hidden="true"
+          >
+            <path
+              d="M3.5 8.5L6.5 11.5L12.75 4.75"
+              stroke="currentColor"
+              strokeWidth="1.5"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </svg>
+        ) : (
+          <svg
+            className="joy-public-turn-action-icon"
+            viewBox="0 0 16 16"
+            fill="none"
+            aria-hidden="true"
+          >
+            <rect
+              x="5.25"
+              y="2.25"
+              width="8.25"
+              height="9.75"
+              rx="1.5"
+              stroke="currentColor"
+              strokeWidth="1.35"
+            />
+            <path
+              d="M3 4.75V12.25C3 13.22 3.78 14 4.75 14H11"
+              stroke="currentColor"
+              strokeWidth="1.35"
+              strokeLinecap="round"
+            />
+          </svg>
+        )}
+      </button>
+
+      {onBranch !== undefined && (
+        <button
+          id={turnId !== undefined ? `joy-turn-branch-${turnId}` : undefined}
+          type="button"
+          className="joy-public-turn-action-btn"
+          aria-label="Branch conversation"
+          title="Branch conversation"
+          disabled={branchDisabled === true}
+          onClick={onBranch}
+        >
+          <svg
+            className="joy-public-turn-action-icon"
+            viewBox="0 0 16 16"
+            fill="none"
+            aria-hidden="true"
+          >
+            <path
+              d="M9.75 13.75V2.75"
+              stroke="currentColor"
+              strokeWidth="1.35"
+              strokeLinecap="round"
+            />
+            <path
+              d="M7.5 5L9.75 2.5L12 5"
+              stroke="currentColor"
+              strokeWidth="1.35"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+            <path
+              d="M9.75 11.75C9.75 9.55 8.3 8.25 5.85 8.25H3.25"
+              stroke="currentColor"
+              strokeWidth="1.35"
+              strokeLinecap="round"
+            />
+            <path
+              d="M5.25 6.35L3 8.25L5.25 10.15"
+              stroke="currentColor"
+              strokeWidth="1.35"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </svg>
+        </button>
+      )}
+
+      {relativeLabel !== undefined && (
+        <time className="joy-public-turn-time" dateTime={createdAt} title={createdAt}>
+          <bdi>{relativeLabel}</bdi>
+        </time>
       )}
     </div>
   );

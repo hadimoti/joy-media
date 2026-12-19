@@ -144,3 +144,240 @@
 .joy-acp-toggle-all:hover {
   color: #ffd568;
 }
+
+@keyframes joy-acp-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes joy-acp-cycle-bar {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(350%);
+  }
+}
+
+.joy-acp-tag-scanning {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.joy-acp-spinner {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 2px solid rgba(255, 213, 104, 0.25);
+  border-top-color: #ffd568;
+  animation: joy-acp-spin 0.75s linear infinite;
+  flex-shrink: 0;
+}
+
+.joy-acp-refresh-btn.is-spinning svg {
+  animation: joy-acp-spin 0.85s linear infinite;
+}
+
+.joy-acp-loading-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: #141416;
+}
+
+.joy-acp-loading-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.78);
+}
+
+.joy-acp-progress-track {
+  position: relative;
+  width: 100%;
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+}
+
+.joy-acp-progress-indicator {
+  width: 34%;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, rgba(255, 213, 104, 0.25), #ffd568, rgba(255, 213, 104, 0.25));
+  animation: joy-acp-cycle-bar 1.25s ease-in-out infinite;
+}
+
+/* Searchable Black-Box model picker for harnesses with large catalogs */
+.joy-acp-model-picker {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  gap: 6px;
+}
+
+.joy-acp-model-picker-trigger {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 5px 9px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: #000000;
+  color: #f2f2f2;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.joy-acp-model-picker.is-open .joy-acp-model-picker-trigger,
+.joy-acp-model-picker-trigger:hover {
+  border-color: rgba(255, 213, 104, 0.55);
+}
+
+.joy-acp-model-picker-value {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.joy-acp-model-picker-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.joy-acp-model-count {
+  font-size: var(--joy-type-xs, 0.75rem);
+  color: rgba(255, 255, 255, 0.55);
+}
+
+.joy-acp-model-chevron {
+  display: inline-flex;
+  align-items: center;
+  color: rgba(255, 255, 255, 0.6);
+  transition: transform 0.15s ease;
+}
+
+.joy-acp-model-picker.is-open .joy-acp-model-chevron {
+  transform: rotate(180deg);
+}
+
+.joy-acp-model-drawer {
+  display: flex;
+  flex-direction: column;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: #000000;
+  overflow: hidden;
+}
+
+.joy-acp-model-search-row {
+  padding: 6px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.joy-acp-model-search-input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 5px 8px;
+  border-radius: 5px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: #000000;
+  color: #f2f2f2;
+  font-size: 12px;
+}
+
+.joy-acp-model-search-input:focus {
+  outline: none;
+  border-color: #ffd568;
+}
+
+.joy-acp-model-options {
+  list-style: none;
+  margin: 0;
+  padding: 4px;
+  max-height: 240px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.joy-acp-model-option-btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 5px 8px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: #f2f2f2;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.joy-acp-model-option-btn:hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.joy-acp-model-option-btn.is-selected {
+  background: rgba(255, 213, 104, 0.14);
+  color: #ffd568;
+}
+
+.joy-acp-model-option-labels {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.joy-acp-model-option-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.joy-acp-model-option-id {
+  font-size: var(--joy-type-xs, 0.75rem);
+  color: rgba(255, 255, 255, 0.45);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.joy-acp-model-option-check {
+  color: #ffd568;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.joy-acp-model-empty {
+  padding: 10px 8px;
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.55);
+  text-align: center;
+}
+
+.joy-acp-model-footer {
+  padding: 5px 8px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  font-size: var(--joy-type-xs, 0.75rem);
+  color: rgba(255, 255, 255, 0.5);
+  text-align: center;
+}

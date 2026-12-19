@@ -19,6 +19,7 @@ import type {
 } from './retime/speed-curve-lifecycle.js';
 import { canRestoreConstant, editableSpeedPlacement } from './inspector-speed-curve.js';
 import { SectionAccordion } from './components/SectionAccordion.js';
+import type { InspectorTimelineCompositionSummaryInput } from './inspector-contextual-shell.js';
 import { SlidingTabFrame } from './SlidingTabFrame.js';
 import './designer-ui-polish.css';
 import { useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
@@ -264,6 +265,7 @@ interface InspectorPanelProps {
   readonly selectedClipId?: string;
   readonly savedAudioWaveform?: React.ReactNode;
   readonly compositionTiming?: React.ReactNode;
+  readonly timelineComposition?: InspectorTimelineCompositionSummaryInput;
   readonly onMakeSampleTitleEditable?: (() => void) | undefined;
   /** Human-readable selection metadata supplied by the timeline controller. */
   readonly selectedKind?: string | undefined;
@@ -579,6 +581,7 @@ function TransformPropertyRow({
       commit: ({ next }) => commitValue(next),
     },
     `Set ${property.label}`,
+    target.id,
   );
   const adapter = {
     ...interaction,
@@ -809,6 +812,7 @@ export function InspectorPanel({
   transitionHandleBounds,
   onUpdateTransition,
   onOpenBindingGraph,
+  timelineComposition,
 }: InspectorPanelProps) {
   const editorContext = useContext(EditorPanelContext);
   const [, refreshOwnerLocks] = useState(0);
@@ -883,8 +887,11 @@ export function InspectorPanel({
   };
   // A timeline controller may supply speed, caption style, or a transition cut before it has
   // a visual-object counterpart. Transform remains disabled through `idle`.
+  const hasSelectedClipAudio =
+    selectedClipId !== undefined && audioState?.clips[selectedClipId] !== undefined;
   const inspectorInactive =
     idle &&
+    !hasSelectedClipAudio &&
     clipSpeed === undefined &&
     captionStyleHandoff === undefined &&
     selectedTransition === undefined;
@@ -1402,11 +1409,15 @@ export function InspectorPanel({
     if (effectiveContextualShell) setContextualSectionOpen('speed', !effectiveSpeedOpen);
     else setSpeedOpen((v) => !v);
   };
-  const sequenceSummary = useMemo(() => extractInspectorSequenceSummary(project), [project]);
+  const sequenceSummary = useMemo(
+    () => extractInspectorSequenceSummary(project, timelineComposition),
+    [project, timelineComposition],
+  );
   const contextualSelection = useMemo(
     () =>
       resolveInspectorContextualSelection({
         ...(project === undefined ? {} : { project }),
+        ...(timelineComposition === undefined ? {} : { timelineComposition }),
         ...(object === undefined ? {} : { object }),
         ...(selectedClipId === undefined ? {} : { selectedClipId }),
         ...(selectedKind === undefined ? {} : { selectedKind }),
@@ -1428,6 +1439,7 @@ export function InspectorPanel({
       selectedClipId,
       selectedKind,
       selectedName,
+      timelineComposition,
       upscaleTarget,
     ],
   );
@@ -1659,7 +1671,7 @@ export function InspectorPanel({
               </SectionAccordion>
               <SectionAccordion
                 title="Contents"
-                summary={`${sequenceSummary.clipCount} clips`}
+                summary={`${sequenceSummary.clipCount} ${sequenceSummary.clipCount === 1 ? 'clip' : 'clips'}`}
                 anchorId="inspector-sequence-contents"
                 open={isContextualOpen('contents')}
                 onOpenChange={(open) => setContextualSectionOpen('contents', open)}
@@ -1913,7 +1925,9 @@ export function InspectorPanel({
         )}
 
       {!inspectorInactive &&
-        (effectiveContextualShell ? activeShellMode === 'edit' : tab === 'visual') && (
+        (effectiveContextualShell
+          ? activeShellMode === 'edit' && contextualSelection.editSections.includes('transform')
+          : tab === 'visual') && (
           <section className="inspector-section">
             <div className="inspector-section-head">
               <button
@@ -2002,7 +2016,9 @@ export function InspectorPanel({
         )}
 
       {!inspectorInactive &&
-        (effectiveContextualShell ? activeShellMode === 'edit' : tab === 'visual') &&
+        (effectiveContextualShell
+          ? activeShellMode === 'edit' && contextualSelection.editSections.includes('transform')
+          : tab === 'visual') &&
         !idle &&
         (() => {
           const authoritativeBindings = collectAuthoritativeKeyframedProperties(target, project);
@@ -2165,7 +2181,10 @@ export function InspectorPanel({
         })()}
 
       {!inspectorInactive &&
-        (effectiveContextualShell ? activeShellMode === 'edit' : tab === 'visual') &&
+        !idle &&
+        (effectiveContextualShell
+          ? activeShellMode === 'edit' && contextualSelection.editSections.includes('transform')
+          : tab === 'visual') &&
         (target.kind === 'image' ||
           (effectiveContextualShell && onToggleMonitorCrop !== undefined)) && (
           <SectionAccordion
@@ -2203,7 +2222,9 @@ export function InspectorPanel({
         )}
 
       {!inspectorInactive &&
-        (effectiveContextualShell ? activeShellMode === 'edit' : tab === 'visual') &&
+        (effectiveContextualShell
+          ? activeShellMode === 'edit' && contextualSelection.editSections.includes('transform')
+          : tab === 'visual') &&
         (onNavigateCreateAdjustment !== undefined ||
           (!effectiveContextualShell && onCreateAdjustmentLayer !== undefined)) && (
           <section className="inspector-section" aria-label="Adjustment layer">
@@ -2265,7 +2286,11 @@ export function InspectorPanel({
         ))}
 
       {!inspectorInactive &&
-        (effectiveContextualShell ? activeShellMode === 'edit' && !idle : tab === 'effects') && (
+        (effectiveContextualShell
+          ? activeShellMode === 'edit' &&
+            !idle &&
+            contextualSelection.editSections.includes('effects')
+          : tab === 'effects') && (
           <EffectsSection
             object={target}
             {...(project === undefined ? {} : { project })}
@@ -2362,7 +2387,9 @@ export function InspectorPanel({
 
       {!inspectorInactive &&
         (effectiveContextualShell
-          ? activeShellMode === 'edit' && clipAudio !== undefined
+          ? activeShellMode === 'edit' &&
+            contextualSelection.editSections.includes('audio') &&
+            clipAudio !== undefined
           : tab === 'audio') &&
         (clipAudio !== undefined && selectedClipId !== undefined ? (
           <AudioSection
@@ -3231,7 +3258,7 @@ export function SpeedSection({
         {speed.durationUs !== undefined && (
           <span className="inspector-speed-value">
             {speed.timeRemap ? '' : formatInspectorSpeedRate(rate) + ' · '}
-            {formatSeconds(speed.durationUs)} s
+            {formatDuration(speed.durationUs)}
           </span>
         )}
       </button>

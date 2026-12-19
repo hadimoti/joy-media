@@ -53,6 +53,7 @@ import {
   activateJoyCodeProjectSession,
   appendJoyCodeSessionPublicEvents,
   archiveJoyCodeProjectSession,
+  branchJoyCodeProjectSession,
   createJoyCodeProjectSession,
   createJoyCodeSessionProject,
   deleteJoyCodeProjectSession,
@@ -81,7 +82,7 @@ import { isJoyCodeProjectSessionContract } from '@joy-media/project-persistence'
 import type { JoyCodeProjectSessionNativeHost } from './joy-code-session-native-adapter.js';
 import { mapContractProjectId } from './joy-code-session-native-adapter.js';
 import { useModalKeys } from './AppDialogs.js';
-import { providerLabel } from './provider-labels.js';
+import { acpHarnessLabel, providerLabel } from './provider-labels.js';
 
 function NativeSessionRecoveryDialog({
   onConfirm,
@@ -153,6 +154,7 @@ import {
   CONNECTIONS_HUB_STORAGE_KEY,
   findRegistryRegion,
   loadConnectionsHubSnapshot,
+  type AgentReasoningEffort,
   type ConnectionCategory,
   type ConnectionRouteKind,
   type ConnectionsHubStorage,
@@ -425,6 +427,7 @@ function isJoyPolicyErrorCode(code: string | undefined): code is JoyAgentPolicyE
 import { isAcceptedProjectMediaKind } from './joy-agent/attachment-intake.js';
 import {
   InlinePublicAssistantTurn,
+  JoyAssistantTurnFooter,
   shouldAutoScrollConversation,
   type PublicTaskStepItem,
   type PublicToolPartItem,
@@ -441,6 +444,12 @@ import { JoyAttachmentChips } from './joy-agent/ui/JoyAttachmentChips.js';
 import { PointedContextPills } from './joy-agent/ui/PointedContextPills.js';
 import { pointedContextStore, usePointedContext } from './joy-agent/pointed-context-store.js';
 import { acpSelectionStore, useAcpSelection } from './joy-agent/acp-selection-store.js';
+import {
+  DEFAULT_QWEN_ACP_MODELS,
+  getCachedAcpInstalledAgents,
+  loadAcpInstalledAgents,
+  type AcpInstalledAgentInfo,
+} from './joy-agent/ui/AcpHarnessesAccordion.js';
 import { JoyCodeHeader } from './joy-agent/ui/JoyCodeHeader.js';
 import { JoyCodeHistoryPopover } from './joy-agent/ui/JoyCodeHistoryPopover.js';
 import { JoyComposer } from './joy-agent/ui/JoyComposer.js';
@@ -1322,6 +1331,46 @@ export function AgentPanel({
     }
   }, []);
   const [thinkingThreadId, setThinkingThreadId] = useState<string | undefined>(undefined);
+  const [activeAcpThreadId, setActiveAcpThreadId] = useState<string | undefined>(undefined);
+  const [acpLiveTurn, setAcpLiveTurn] = useState<
+    | {
+        readonly reqId: string;
+        readonly threadId: string;
+        readonly text: string;
+        readonly thought: string;
+        readonly activeTool?: PublicToolPartItem | undefined;
+        readonly completedTools: readonly PublicToolPartItem[];
+        readonly steps: readonly PublicTaskStepItem[];
+      }
+    | undefined
+  >(undefined);
+  const [acpCompletedTurnMeta, setAcpCompletedTurnMeta] = useState<
+    Readonly<
+      Record<
+        string,
+        {
+          readonly reasoning?: string | undefined;
+          readonly completedTools?: readonly PublicToolPartItem[] | undefined;
+          readonly steps?: readonly PublicTaskStepItem[] | undefined;
+        }
+      >
+    >
+  >({});
+  const [acpPendingPermission, setAcpPendingPermission] = useState<
+    | {
+        readonly permissionId: string;
+        readonly conversationId: string;
+        readonly requestId: string;
+        readonly title: string;
+        readonly toolKind: string;
+      }
+    | undefined
+  >(undefined);
+  const activeAcpRunControlRef = useRef<{
+    readonly reqId: string;
+    readonly threadId: string;
+    readonly stopNow: (opts?: { readonly keepPresenceForPause?: boolean }) => void;
+  } | null>(null);
   const [replyPreview, setReplyPreview] = useState<
     | {
         readonly runId: string;
@@ -2911,6 +2960,41 @@ export function AgentPanel({
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
   const pointedContext = usePointedContext();
   const activeAcpSelection = useAcpSelection();
+  const [acpCatalogAgents, setAcpCatalogAgents] = useState<readonly AcpInstalledAgentInfo[]>(
+    () => getCachedAcpInstalledAgents() ?? [],
+  );
+  const [refreshingAcpModels, setRefreshingAcpModels] = useState(false);
+  const refreshAcpQuickPickerModels = useCallback(async (force = false) => {
+    setRefreshingAcpModels(true);
+    try {
+      const outcome = await loadAcpInstalledAgents(force);
+      if (outcome.agents !== undefined) {
+        setAcpCatalogAgents(outcome.agents);
+      }
+    } finally {
+      setRefreshingAcpModels(false);
+    }
+  }, []);
+  useEffect(() => {
+    if (!modelPickerOpen || activeAcpSelection === null) return;
+    const cached = getCachedAcpInstalledAgents();
+    if (cached !== null) {
+      setAcpCatalogAgents(cached);
+      return;
+    }
+    void refreshAcpQuickPickerModels(false);
+  }, [modelPickerOpen, activeAcpSelection, refreshAcpQuickPickerModels]);
+  const acpPromptChannelAvailable =
+    typeof window !== 'undefined' &&
+    Array.isArray(
+      (window as unknown as { readonly joyDesktop?: { readonly channels?: readonly string[] } })
+        .joyDesktop?.channels,
+    ) &&
+    (
+      window as unknown as { readonly joyDesktop: { readonly channels: readonly string[] } }
+    ).joyDesktop.channels.includes('desktop.acp.prompt');
+  const activeAcpEditReady =
+    activeAcpSelection !== null && privacyMode !== 'local-only' && acpPromptChannelAvailable;
   const [pendingNextRunModel, setPendingNextRunModel] = useState<
     QuickPickerSelectionCommit | undefined
   >(undefined);
@@ -3640,6 +3724,73 @@ export function AgentPanel({
       }
     } catch {
       setAttachError('A new session could not be created.');
+    } finally {
+      if (sessionScopeEpochRef.current === transitionEpoch) {
+        sessionTransitionRef.current = false;
+        setSessionTransition(false);
+      }
+    }
+  };
+
+  const branchJoyCodeSessionFromMessage = async (upToMessageId: string) => {
+    if (sessionTransitionRef.current) return;
+    sessionTransitionRef.current = true;
+    const transitionEpoch = ++sessionScopeEpochRef.current;
+    const startedDraftEpoch = draftEditEpochRef.current;
+    cancelAttachmentIntake(false);
+    invalidatePendingGenerationApprovals();
+    setSessionTransition(true);
+    cancelActiveSessionRun('JOY run cancelled after branching the session.');
+    const now = new Date().toISOString();
+    try {
+      const current = contractWithCurrentDraft();
+      const next = branchJoyCodeProjectSession(
+        current,
+        globalThis.crypto?.randomUUID?.() ?? `session-${Date.now()}`,
+        upToMessageId,
+        now,
+        makeSessionEventId(),
+      );
+      await commitNativeSessionContract(next);
+      if (
+        generationProjectRef.current !== project.id ||
+        sessionScopeEpochRef.current !== transitionEpoch
+      )
+        return;
+      mirrorConfirmedSession(next);
+      const preserved =
+        draftEditEpochRef.current === startedDraftEpoch
+          ? next
+          : {
+              ...next,
+              sessions: next.sessions.map((entry) =>
+                entry.id === current.activeSessionId
+                  ? { ...entry, draft: draftRef.current }
+                  : entry,
+              ),
+            };
+      sessionContractRef.current = preserved;
+      setSessionContract(preserved);
+      const selected = next.sessions.find((entry) => entry.id === next.activeSessionId)!;
+      conversationRef.current = selected.conversation;
+      setConversationState(selected.conversation);
+      setDraft('');
+      setPending(undefined);
+      setLastRun(undefined);
+      setCommittedEdits([]);
+      if (preserved !== next) {
+        try {
+          persistLocalSessionContract(preserved);
+          await commitNativeSessionContract(preserved);
+          mirrorConfirmedSession(preserved);
+        } catch {
+          setSessionPersistenceNotice(
+            'The branched session is active, but the outgoing draft could not be fully saved. Keep this panel open and copy the draft before continuing.',
+          );
+        }
+      }
+    } catch {
+      setAttachError('A branched session could not be created from this message.');
     } finally {
       if (sessionScopeEpochRef.current === transitionEpoch) {
         sessionTransitionRef.current = false;
@@ -4900,6 +5051,9 @@ export function AgentPanel({
                 readonly onAgentStreamV1?: (
                   listener: (event: Record<string, unknown>) => void,
                 ) => () => void;
+                readonly onAcpStreamEvent?: (
+                  listener: (event: Record<string, unknown>) => void,
+                ) => () => void;
               };
             }
           ).joyDesktop;
@@ -4912,25 +5066,300 @@ export function AgentPanel({
       acpDesktop.channels.includes('desktop.acp.prompt')
     ) {
       setDraft('');
+      lastSubmittedPromptRef.current = body;
       if (options?.skipUserMessage !== true) {
         appendMessage(threadId, 'user', body);
       }
       const reqId = `acp-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      const acpLabel = activeAcp.agentName ?? activeAcp.agentId;
+      clearTrackedPresenceTimers();
+      const acpPresenceBridge = createJoyAgentPresenceBridge({
+        projectId: project.id,
+        runId: reqId,
+        store: agentPresenceStore,
+        tracker: liveActivityTrackerRef.current,
+      });
+      presenceBridgeRef.current = acpPresenceBridge;
+      acpPresenceBridge.begin(
+        latestSessionRef.current.historyCursorSequence,
+        new Date().toISOString(),
+        `Running ${acpLabel}`,
+      );
+      acpPresenceBridge.emitActivity({
+        revision: latestSessionRef.current.historyCursorSequence,
+        phase: 'planning',
+        stepLabel: `Working in ${acpLabel}`,
+        operationKind: 'acp.start',
+        targetSurface: 'composer',
+        canStop: true,
+      });
+      setAgentRunId(reqId);
       setThinkingThreadId(threadId);
-      let collected = '';
-      const unsub =
+      setActiveAcpThreadId(threadId);
+      setAcpPendingPermission((cur) => (cur?.conversationId === threadId ? undefined : cur));
+
+      let collectedText = '';
+      let collectedThought = '';
+      let currentActiveTool: PublicToolPartItem | undefined;
+      let currentCompletedTools: PublicToolPartItem[] = [];
+      let currentSteps: PublicTaskStepItem[] = [];
+      let finalized = false;
+
+      const syncLiveState = () => {
+        if (finalized) return;
+        setAcpLiveTurn({
+          reqId,
+          threadId,
+          text: collectedText,
+          thought: collectedThought,
+          ...(currentActiveTool !== undefined ? { activeTool: currentActiveTool } : {}),
+          completedTools: currentCompletedTools,
+          steps: currentSteps,
+        });
+      };
+      syncLiveState();
+
+      const serializePayload = (val: unknown): string | undefined => {
+        if (val === undefined || val === null) return undefined;
+        if (typeof val === 'string') return val.trim().length > 0 ? val : undefined;
+        try {
+          const json = JSON.stringify(val);
+          return json && json !== '{}' && json !== '[]' ? json : undefined;
+        } catch {
+          return String(val);
+        }
+      };
+
+      const upsertToolRecord = (tc: Record<string, unknown>) => {
+        const callId = String(tc['callId'] ?? `acp-tc-${currentCompletedTools.length + 1}`);
+        const title = String(tc['title'] ?? 'tool');
+        const statusRaw = String(tc['status'] ?? 'in_progress').toLowerCase();
+        const argsSummary = serializePayload(tc['input']);
+        const outSummary = serializePayload(tc['output']);
+        if (statusRaw === 'completed' || statusRaw === 'failed') {
+          if (currentActiveTool?.id === callId) {
+            currentActiveTool = undefined;
+          }
+          const settled: PublicToolPartItem = {
+            id: callId,
+            label: title,
+            status: statusRaw === 'failed' ? 'failed' : 'completed',
+            ...(argsSummary !== undefined ? { argsSummary } : {}),
+            ...(statusRaw === 'failed'
+              ? outSummary !== undefined
+                ? { errorDetail: outSummary }
+                : {}
+              : outSummary !== undefined
+                ? { resultSummary: outSummary }
+                : {}),
+          };
+          const idx = currentCompletedTools.findIndex((item) => item.id === callId);
+          currentCompletedTools =
+            idx >= 0
+              ? currentCompletedTools.map((item, i) => (i === idx ? settled : item))
+              : [...currentCompletedTools.slice(-255), settled];
+        } else {
+          currentActiveTool = {
+            id: callId,
+            label: title,
+            status: 'running',
+            ...(argsSummary !== undefined ? { argsSummary } : {}),
+          };
+          const combinedProbe = `${title} ${argsSummary ?? ''}`;
+          let surface: NonNullable<
+            Parameters<JoyAgentPresenceBridge['emitActivity']>[0]['targetSurface']
+          > = 'composer';
+          let phase: JoyAgentPhase = 'inspecting';
+          if (/joy_edit|joy_undo/i.test(title)) {
+            surface = 'timeline';
+            phase = 'applying';
+          } else if (/joy_project_inspect|joy_targets_discover|timeline|track|clip/i.test(title)) {
+            surface = 'timeline';
+            phase = 'inspecting';
+          } else if (
+            /joy_scene|joy_render|3d|glb|monitor/i.test(title) ||
+            /\.glb\b|hero-3d|render/i.test(combinedProbe)
+          ) {
+            surface = 'monitor';
+            phase = 'previewing';
+          } else if (
+            /media|asset|audio|soundbed/i.test(title) ||
+            /\.(?:wav|mp3|flac|aac)\b/i.test(combinedProbe)
+          ) {
+            surface = 'media';
+            phase = 'applying';
+          } else if (/inspector|style|font/i.test(title)) {
+            surface = 'inspector';
+            phase = 'applying';
+          }
+          acpPresenceBridge.emitActivity({
+            revision: latestSessionRef.current.historyCursorSequence,
+            phase,
+            stepLabel: title.slice(0, 72),
+            operationKind: `acp.tool.${title.replace(/[^a-zA-Z0-9_.-]/g, '_').slice(0, 32)}`,
+            targetSurface: surface,
+            autoOpenTarget: false,
+            canStop: true,
+          });
+        }
+        syncLiveState();
+      };
+
+      const unsubStream =
         typeof acpDesktop.onAgentStreamV1 === 'function'
           ? acpDesktop.onAgentStreamV1((ev) => {
-              if (ev['requestId'] !== reqId) return;
-              if (
-                ev['type'] === 'part' &&
-                ev['kind'] === 'text' &&
-                typeof ev['text'] === 'string'
-              ) {
-                collected += ev['text'];
+              if (finalized || ev['requestId'] !== reqId) return;
+              if (ev['type'] === 'part' && typeof ev['text'] === 'string') {
+                if (ev['kind'] === 'text') {
+                  collectedText += ev['text'];
+                  syncLiveState();
+                } else if (ev['kind'] === 'summary') {
+                  collectedThought += ev['text'];
+                  syncLiveState();
+                }
               }
             })
           : undefined;
+
+      const unsubUi =
+        typeof acpDesktop.onAcpStreamEvent === 'function'
+          ? acpDesktop.onAcpStreamEvent((uiEv) => {
+              if (finalized) return;
+              const matchesReq = uiEv['requestId'] === reqId;
+              const matchesConv = uiEv['conversationId'] === threadId;
+              if (!matchesReq && !matchesConv) return;
+              const kind = String(uiEv['kind'] ?? '');
+              if (kind === 'update_plan_steps' && Array.isArray(uiEv['steps'])) {
+                currentSteps = (uiEv['steps'] as Array<Record<string, unknown>>)
+                  .map((s, idx): PublicTaskStepItem => {
+                    const st = String(s['status'] ?? 'pending');
+                    return {
+                      id: String(s['id'] ?? `acp-step-${idx + 1}`),
+                      title: String(s['title'] ?? ''),
+                      status:
+                        st === 'done' || st === 'in_progress' || st === 'failed' ? st : 'pending',
+                    };
+                  })
+                  .filter((s) => s.title.trim().length > 0);
+                syncLiveState();
+              } else if (
+                (kind === 'tool-call' || kind === 'tool-call-update') &&
+                uiEv['toolCall'] !== null &&
+                typeof uiEv['toolCall'] === 'object'
+              ) {
+                upsertToolRecord(uiEv['toolCall'] as Record<string, unknown>);
+              } else if (kind === 'permission-request') {
+                setAcpPendingPermission({
+                  permissionId: String(uiEv['permissionId'] ?? ''),
+                  conversationId: threadId,
+                  requestId: reqId,
+                  title: String(uiEv['title'] ?? 'Tool permission request'),
+                  toolKind: String(uiEv['toolKind'] ?? 'other'),
+                });
+              } else if (kind === 'protected-file-rejected') {
+                upsertToolRecord({
+                  callId: `guard-${currentCompletedTools.length + 1}`,
+                  title: 'Protected project storage guard',
+                  status: 'failed',
+                  output: String(uiEv['reason'] ?? 'Direct project storage write blocked.'),
+                });
+              }
+            })
+          : undefined;
+
+      const saveTurnMeta = (msgId: string) => {
+        const thoughtTrimmed = collectedThought.trim();
+        if (
+          thoughtTrimmed.length === 0 &&
+          currentCompletedTools.length === 0 &&
+          currentSteps.length < 2
+        ) {
+          return;
+        }
+        setAcpCompletedTurnMeta((prev) => {
+          const nextEntries = Object.entries(prev).slice(-63);
+          return {
+            ...Object.fromEntries(nextEntries),
+            [msgId]: {
+              ...(thoughtTrimmed.length > 0 ? { reasoning: thoughtTrimmed } : {}),
+              ...(currentCompletedTools.length > 0
+                ? { completedTools: currentCompletedTools }
+                : {}),
+              ...(currentSteps.length >= 2 ? { steps: currentSteps } : {}),
+            },
+          };
+        });
+      };
+
+      const cleanupLiveUi = () => {
+        unsubStream?.();
+        unsubUi?.();
+        if (activeAcpRunControlRef.current?.reqId === reqId) {
+          activeAcpRunControlRef.current = null;
+        }
+        setAgentRunId((cur) => (cur === reqId ? undefined : cur));
+        setAcpLiveTurn((cur) => (cur?.reqId === reqId ? undefined : cur));
+        setAcpPendingPermission((cur) => (cur?.requestId === reqId ? undefined : cur));
+        setThinkingThreadId((current) => (current === threadId ? undefined : current));
+        setActiveAcpThreadId((current) => (current === threadId ? undefined : current));
+      };
+
+      const stopNow = (opts?: { readonly keepPresenceForPause?: boolean }) => {
+        if (finalized) return;
+        finalized = true;
+        cleanupLiveUi();
+        if (!opts?.keepPresenceForPause) {
+          acpPresenceBridge.emitTerminal({
+            status: 'cancelled',
+            revision: latestSessionRef.current.historyCursorSequence,
+            stepLabel: `Stopped ${acpLabel}`,
+          });
+        }
+        if (collectedText.trim().length > 0 || currentCompletedTools.length > 0) {
+          const msgId = appendMessage(threadId, 'assistant', collectedText.trim());
+          saveTurnMeta(msgId);
+        }
+      };
+
+      activeAcpRunControlRef.current = { reqId, threadId, stopNow };
+
+      let effectiveAcp = activeAcp;
+      if (
+        pendingNextRunModel !== undefined &&
+        pendingNextRunModel.profileId === `acp:${activeAcp.agentId}`
+      ) {
+        const nextModelEfforts =
+          pendingNextRunModel.reasoningEffort !== undefined
+            ? {
+                ...(activeAcp.modelEfforts ?? {}),
+                [pendingNextRunModel.modelId]: pendingNextRunModel.reasoningEffort,
+              }
+            : activeAcp.modelEfforts;
+        effectiveAcp = {
+          ...activeAcp,
+          modelOptionId: pendingNextRunModel.modelId,
+          ...(pendingNextRunModel.reasoningEffort !== undefined
+            ? {
+                reasoningEffort: pendingNextRunModel.reasoningEffort,
+                ...(nextModelEfforts !== undefined ? { modelEfforts: nextModelEfforts } : {}),
+              }
+            : {}),
+        };
+        acpSelectionStore.select(effectiveAcp);
+        setPendingNextRunModel(undefined);
+      }
+      const explicitAcpEffort: AgentReasoningEffort | undefined =
+        (effectiveAcp.modelOptionId !== undefined
+          ? effectiveAcp.modelEfforts?.[effectiveAcp.modelOptionId]
+          : undefined) ?? effectiveAcp.reasoningEffort;
+
+      const acpConfigOverrides: Record<string, string> = {
+        ...(effectiveAcp.modelOptionId !== undefined ? { model: effectiveAcp.modelOptionId } : {}),
+        ...(explicitAcpEffort !== undefined ? { reasoningEffort: explicitAcpEffort } : {}),
+        ...(effectiveAcp.writeApprovalPolicy === 'auto-apply-reversible'
+          ? { writeApprovalPolicy: 'auto-apply-reversible' }
+          : {}),
+      };
       void acpDesktop
         .invoke('desktop.acp.prompt', {
           requestId: reqId,
@@ -4938,30 +5367,60 @@ export function AgentPanel({
           agentId: activeAcp.agentId,
           promptText: body,
           ...(activePointedRefs.length > 0 ? { pointedRefs: activePointedRefs } : {}),
-          ...(activeAcp.modelOptionId !== undefined
-            ? { configOverrides: { model: activeAcp.modelOptionId } }
+          ...(Object.keys(acpConfigOverrides).length > 0
+            ? { configOverrides: acpConfigOverrides }
             : {}),
         })
         .then((res) => {
-          const out = res as { readonly accepted?: boolean; readonly error?: string } | undefined;
+          if (finalized) return;
+          finalized = true;
+          cleanupLiveUi();
+          const out = res as
+            | { readonly accepted?: boolean; readonly stopReason?: string; readonly error?: string }
+            | undefined;
+          if (out?.stopReason === 'cancelled') {
+            acpPresenceBridge.emitTerminal({
+              status: 'cancelled',
+              revision: latestSessionRef.current.historyCursorSequence,
+              stepLabel: `Stopped ${acpLabel}`,
+            });
+            if (collectedText.trim().length > 0 || currentCompletedTools.length > 0) {
+              const msgId = appendMessage(threadId, 'assistant', collectedText.trim());
+              saveTurnMeta(msgId);
+            }
+            return;
+          }
+          const hasErrorOnly = Boolean(out?.error && collectedText.trim().length === 0);
+          acpPresenceBridge.emitTerminal({
+            status: hasErrorOnly ? 'failed' : 'completed',
+            revision: latestSessionRef.current.historyCursorSequence,
+            stepLabel: hasErrorOnly ? `${acpLabel} finished with error` : `${acpLabel} finished`,
+          });
           const reply =
-            collected.trim().length > 0
-              ? collected.trim()
+            collectedText.trim().length > 0
+              ? collectedText.trim()
               : out?.error
                 ? `${activeAcp.agentId} error: ${out.error}`
-                : `${activeAcp.agentId} completed.`;
-          appendMessage(threadId, 'assistant', reply);
+                : currentCompletedTools.length > 0
+                  ? ''
+                  : `${activeAcp.agentId} completed.`;
+          const msgId = appendMessage(threadId, 'assistant', reply);
+          saveTurnMeta(msgId);
         })
         .catch((err: unknown) => {
+          if (finalized) return;
+          finalized = true;
+          cleanupLiveUi();
+          acpPresenceBridge.emitTerminal({
+            status: 'failed',
+            revision: latestSessionRef.current.historyCursorSequence,
+            stepLabel: `${acpLabel} failed`,
+          });
           appendMessage(
             threadId,
             'assistant',
             `${activeAcp.agentId} failed: ${err instanceof Error ? err.message : String(err)}`,
           );
-        })
-        .finally(() => {
-          unsub?.();
-          setThinkingThreadId(undefined);
         });
       return;
     }
@@ -6260,6 +6719,15 @@ export function AgentPanel({
     source: 'agent-menu-stop' | 'composer-stop' = 'composer-stop',
   ) {
     if (!isExpectedJoyAgentRun(expectedRunId, pending?.runId ?? activeRunId)) return;
+    if (activeAcpRunControlRef.current?.reqId === expectedRunId) {
+      const acpControl = activeAcpRunControlRef.current;
+      acpControl.stopNow();
+      void window.joyDesktop?.invoke?.('desktop.acp.cancel', {
+        conversationId: acpControl.threadId,
+        forceStop: true,
+      });
+      return;
+    }
     if (activeRevocationGuardRef.current?.runId === expectedRunId) {
       revokeActiveAgentRunPolicy(activeRevocationGuardRef.current, 'stop-pressed');
     }
@@ -7999,8 +8467,13 @@ export function AgentPanel({
       liveAgentPhase !== 'cancelled');
   const activeRunId = selectActiveJoyAgentRunId(agentRunId, presenceState, runLifecycle.run);
 
+  const acpPendingForActiveThread =
+    acpPendingPermission !== undefined && acpPendingPermission.conversationId === activeThread?.id
+      ? acpPendingPermission
+      : undefined;
   const hasApprovalCards =
     generationCostRequest !== undefined ||
+    acpPendingForActiveThread !== undefined ||
     (pending !== undefined && pending.threadId === activeThread?.id) ||
     (modelView !== undefined && activeThread !== undefined) ||
     qcFrameConsent !== undefined;
@@ -8078,7 +8551,9 @@ export function AgentPanel({
 
   useEffect(() => {
     const activeStatus = joyAgentEngineClient?.getStatus();
-    const pauseRunId = activeRunId ?? agentRunId;
+    const activeAcpForPause =
+      activeAcpRunControlRef.current !== null ? acpSelectionStore.getSnapshot() : null;
+    const pauseRunId = activeRunId ?? agentRunId ?? activeAcpRunControlRef.current?.reqId;
     if ((isProcessing || hasApprovalCards) && pauseRunId !== undefined) {
       livePauseBridge.syncActiveRun({
         projectId: project.id,
@@ -8100,8 +8575,13 @@ export function AgentPanel({
         draftStore: activeComposerDraftStore,
         draftScopeKey: activeDraftScopeKey,
         storage,
-        providerId: activeStatus?.providerId ?? activeStatus?.provider ?? null,
-        modelLabel: activeStatus?.modelId ?? null,
+        providerId:
+          activeAcpForPause?.agentId ?? activeStatus?.providerId ?? activeStatus?.provider ?? null,
+        modelLabel:
+          activeAcpForPause?.modelName ??
+          activeAcpForPause?.modelOptionId ??
+          activeStatus?.modelId ??
+          null,
         reasoningEffort: activeStatus?.reasoningEffort,
         getLatestRevisionId: () => latestSessionRef.current.projectRevisionId,
         getLatestPlayheadUs: () => playheadUsRef.current,
@@ -8198,6 +8678,15 @@ export function AgentPanel({
           });
         },
         onCooperativeAbort: (runId) => {
+          const acpControl = activeAcpRunControlRef.current;
+          if (acpControl !== null && acpControl.reqId === runId) {
+            acpControl.stopNow({ keepPresenceForPause: true });
+            void window.joyDesktop?.invoke?.('desktop.acp.cancel', {
+              conversationId: acpControl.threadId,
+              forceStop: true,
+            });
+            return;
+          }
           if (activeModelRunIdRef.current === runId) activeModelRunIdRef.current = undefined;
           setThinkingThreadId(undefined);
           setAgentPhase(undefined);
@@ -8275,6 +8764,7 @@ export function AgentPanel({
     hasDecisionCards,
     activityStatus,
     replyPreview,
+    acpLiveTurn,
   ]);
 
   const recoverNativeSessions = async () => {
@@ -9300,11 +9790,47 @@ export function AgentPanel({
                   />
                 );
               }
+              const acpMeta =
+                message.role === 'assistant' &&
+                committedEdit === undefined &&
+                (message.parts === undefined || message.parts.length === 0)
+                  ? acpCompletedTurnMeta[message.id]
+                  : undefined;
               return message.failureKey !== undefined ? (
                 <JoyCodeFailureCard
                   key={message.id}
                   {...failureCardProps(message.id, message.failureKey)}
                   {...(onOpenSettings === undefined ? {} : { onOpenSettings })}
+                />
+              ) : acpMeta !== undefined ? (
+                <InlinePublicAssistantTurn
+                  key={message.id}
+                  turn={{
+                    id: message.id,
+                    role: 'assistant',
+                    ...(displayedBody.trim().length > 0 ? { text: displayedBody } : {}),
+                    ...(acpMeta.reasoning !== undefined
+                      ? { reasoning: { id: `${message.id}-thought`, summary: acpMeta.reasoning } }
+                      : {}),
+                    ...(acpMeta.steps !== undefined && acpMeta.steps.length >= 2
+                      ? { steps: acpMeta.steps }
+                      : {}),
+                    ...(acpMeta.completedTools !== undefined && acpMeta.completedTools.length > 0
+                      ? { completedTools: acpMeta.completedTools }
+                      : {}),
+                    createdAt: message.createdAt,
+                    onBranch: () => void branchJoyCodeSessionFromMessage(message.id),
+                    branchDisabled: sessionTransition,
+                  }}
+                  expandedKeys={livePublicPartsExpanded}
+                  onToggleKey={(key) =>
+                    setLivePublicPartsExpanded((prev) => ({ ...prev, [key]: !prev[key] }))
+                  }
+                  statusAttributes={{
+                    className:
+                      'joy-code-message is-assistant joy-public-turn joy-public-turn--assistant',
+                    'aria-label': 'Joy Code',
+                  }}
                 />
               ) : (
                 <article
@@ -9482,6 +10008,15 @@ export function AgentPanel({
                         />
                       );
                     })()}
+                  {message.role === 'assistant' && displayedBody.trim().length > 0 && (
+                    <JoyAssistantTurnFooter
+                      turnId={message.id}
+                      text={displayedBody}
+                      createdAt={message.createdAt}
+                      onBranch={() => void branchJoyCodeSessionFromMessage(message.id)}
+                      branchDisabled={sessionTransition}
+                    />
+                  )}
                 </article>
               );
             })}
@@ -9515,6 +10050,49 @@ export function AgentPanel({
               </section>
             )}
             {(() => {
+              const liveAcp =
+                acpLiveTurn !== undefined && acpLiveTurn.threadId === activeThread?.id
+                  ? acpLiveTurn
+                  : undefined;
+              if (liveAcp !== undefined) {
+                return (
+                  <InlinePublicAssistantTurn
+                    turn={{
+                      id: `live-${liveAcp.reqId}`,
+                      role: 'assistant',
+                      isLive: true,
+                      workingElapsedSeconds: liveElapsedSeconds,
+                      ...(liveAcp.thought.trim().length > 0
+                        ? {
+                            reasoning: {
+                              id: `${liveAcp.reqId}-thought`,
+                              summary: liveAcp.thought.trim(),
+                            },
+                          }
+                        : {}),
+                      ...(liveAcp.steps.length >= 2 ? { steps: liveAcp.steps } : {}),
+                      ...(liveAcp.completedTools.length > 0
+                        ? { completedTools: liveAcp.completedTools }
+                        : {}),
+                      ...(liveAcp.activeTool !== undefined
+                        ? { activeTool: liveAcp.activeTool }
+                        : {}),
+                      ...(liveAcp.text.trim().length > 0 ? { text: liveAcp.text } : {}),
+                    }}
+                    isLast
+                    expandedKeys={livePublicPartsExpanded}
+                    onToggleKey={(key) =>
+                      setLivePublicPartsExpanded((prev) => ({ ...prev, [key]: !prev[key] }))
+                    }
+                    statusAttributes={{
+                      'data-project-id': project.id,
+                      'data-run-id': liveAcp.reqId,
+                      'data-target-surface': 'composer',
+                      'data-can-stop': 'true',
+                    }}
+                  />
+                );
+              }
               const livePreviewText =
                 isProcessing &&
                 runLifecycle.state !== 'cancel-requested' &&
@@ -9615,6 +10193,52 @@ export function AgentPanel({
           >
             {hasDecisionCards && (
               <div className="joy-code-decision-cards">
+                {acpPendingForActiveThread !== undefined && (
+                  <section className="joy-code-plan-card" aria-label="ACP tool permission request">
+                    <div className="joy-code-plan-head">
+                      <div>
+                        <span>Tool permission request</span>
+                        <strong>{acpPendingForActiveThread.title}</strong>
+                      </div>
+                    </div>
+                    <div className="joy-code-plan-actions">
+                      <button
+                        type="button"
+                        className="is-primary"
+                        aria-label="Allow tool action"
+                        onClick={() => {
+                          const permId = acpPendingForActiveThread.permissionId;
+                          setAcpPendingPermission((cur) =>
+                            cur?.permissionId === permId ? undefined : cur,
+                          );
+                          void window.joyDesktop?.invoke?.('desktop.acp.permission', {
+                            permissionId: permId,
+                            outcome: 'allow_once',
+                          });
+                        }}
+                      >
+                        Allow
+                      </button>
+                      <button
+                        type="button"
+                        className="is-subtle"
+                        aria-label="Reject tool action"
+                        onClick={() => {
+                          const permId = acpPendingForActiveThread.permissionId;
+                          setAcpPendingPermission((cur) =>
+                            cur?.permissionId === permId ? undefined : cur,
+                          );
+                          void window.joyDesktop?.invoke?.('desktop.acp.permission', {
+                            permissionId: permId,
+                            outcome: 'reject_once',
+                          });
+                        }}
+                      >
+                        Reject
+                      </button>
+                    </div>
+                  </section>
+                )}
                 {generationCostRequest !== undefined && (
                   <section
                     className="joy-code-plan-card joy-code-generation-cost-card"
@@ -9974,7 +10598,7 @@ export function AgentPanel({
 
             {composerCapability === 'edit' && (
               <div className="joy-code-compose-dock">
-                {isDisconnected && (
+                {isDisconnected && !activeAcpEditReady && (
                   <JoyCodeReadinessSlot
                     showConnectCard={showConnectCard}
                     readinessText={readinessText}
@@ -10111,49 +10735,183 @@ export function AgentPanel({
                   const attachLabel = desktopAttachmentIntakeAvailable()
                     ? 'Attach media or Markdown'
                     : 'Attach image or Markdown';
-                  const stopActionActive = liveAgentBusy && activeRunId !== undefined;
+                  const acpBusyOnThread =
+                    activeAcpThreadId !== undefined && activeAcpThreadId === activeThread?.id;
+                  const composerRunning = liveAgentBusy || acpBusyOnThread;
+                  const stopActionActive =
+                    (liveAgentBusy && activeRunId !== undefined) || acpBusyOnThread;
                   const sendActionDisabled =
                     sessionTransition ||
                     (isThinking && !stopActionActive) ||
                     (!isThinking && liveAgentBusy && activeRunId === undefined) ||
-                    (pending === undefined && !liveAgentBusy && draft.trim().length === 0);
+                    (pending === undefined && !composerRunning && draft.trim().length === 0);
                   const activeProviderId =
                     activeAcpSelection?.agentId ??
                     activeStatus?.providerId ??
                     activeStatus?.provider ??
                     null;
+                  const activeAcpHumanName =
+                    activeAcpSelection !== null
+                      ? (activeAcpSelection.agentName ??
+                        acpHarnessLabel(activeAcpSelection.agentId))
+                      : undefined;
+                  const defaultAcpModelEffort = (
+                    agentId: string,
+                    modelValue: string | undefined,
+                  ): AgentReasoningEffort => {
+                    if (agentId === 'qwen') {
+                      if (/flash/iu.test(modelValue ?? '')) return 'low';
+                      if (/3\.8/iu.test(modelValue ?? '')) return 'medium';
+                      return 'high';
+                    }
+                    return 'high';
+                  };
+                  const matchedAcpAgent =
+                    activeAcpSelection !== null
+                      ? acpCatalogAgents.find((entry) => entry.id === activeAcpSelection.agentId)
+                      : undefined;
+                  const discoveredAcpModelChoices =
+                    matchedAcpAgent?.configOptions?.find(
+                      (opt) => opt.id === 'model' || opt.category === 'model',
+                    )?.options ??
+                    (activeAcpSelection?.agentId === 'qwen' ? DEFAULT_QWEN_ACP_MODELS : []);
+                  const acpModelChoices: ReadonlyArray<{
+                    readonly value: string;
+                    readonly name: string;
+                  }> =
+                    activeAcpSelection !== null
+                      ? (() => {
+                          const list = [...discoveredAcpModelChoices];
+                          const selVal = activeAcpSelection.modelOptionId?.trim();
+                          if (
+                            selVal &&
+                            !list.some((item) => item.value.toLowerCase() === selVal.toLowerCase())
+                          ) {
+                            list.unshift({
+                              value: selVal,
+                              name: activeAcpSelection.modelName?.trim() || selVal,
+                            });
+                          }
+                          return list;
+                        })()
+                      : [];
+                  const activeAcpChoice =
+                    activeAcpSelection !== null
+                      ? acpModelChoices.find(
+                          (item) =>
+                            item.value.toLowerCase() ===
+                            (activeAcpSelection.modelOptionId ?? '').toLowerCase(),
+                        )
+                      : undefined;
                   const activeModelId =
                     activeAcpSelection !== null
-                      ? (activeAcpSelection.modelOptionId ?? `${activeAcpSelection.agentId} (ACP)`)
+                      ? (activeAcpChoice?.value ??
+                        activeAcpSelection.modelOptionId ??
+                        activeAcpSelection.modelName ??
+                        `${activeAcpHumanName} (ACP)`)
                       : (activeStatus?.modelId ?? null);
+                  const activeModelDisplayLabel =
+                    activeAcpSelection !== null
+                      ? (activeAcpChoice?.name ??
+                        activeAcpSelection.modelName ??
+                        activeAcpSelection.modelOptionId ??
+                        `${activeAcpHumanName} (ACP)`)
+                      : (activeStatus?.modelId ?? null);
+                  const activeAcpEffort: AgentReasoningEffort | undefined =
+                    activeAcpSelection !== null
+                      ? ((activeModelId !== null
+                          ? activeAcpSelection.modelEfforts?.[activeModelId]
+                          : undefined) ??
+                        activeAcpSelection.reasoningEffort ??
+                        defaultAcpModelEffort(
+                          activeAcpSelection.agentId,
+                          activeModelId ?? undefined,
+                        ))
+                      : undefined;
                   const activeProfileId =
-                    activeConnectionRoute?.connectionId ?? activeProviderId ?? 'active';
+                    activeAcpSelection !== null
+                      ? `acp:${activeAcpSelection.agentId}`
+                      : (activeConnectionRoute?.connectionId ?? activeProviderId ?? 'active');
                   const quickPickerOptions: QuickPickerModelOption[] =
-                    activeModelId !== null && activeProviderId !== null
-                      ? [
-                          {
+                    activeAcpSelection !== null && activeProviderId !== null
+                      ? acpModelChoices.length > 0
+                        ? acpModelChoices.map((choice) => ({
                             profileId: activeProfileId,
-                            profileName: activeConnectionRoute?.connectionId ?? 'Connected',
+                            profileName: `${activeAcpHumanName} (ACP)`,
                             providerId: activeProviderId,
-                            modelId: activeModelId,
+                            ...(activeAcpHumanName === undefined
+                              ? {}
+                              : { providerLabel: activeAcpHumanName }),
+                            modelId: choice.value,
+                            displayLabel: choice.name,
+                            currentEffort:
+                              activeAcpSelection.modelEfforts?.[choice.value] ??
+                              defaultAcpModelEffort(activeAcpSelection.agentId, choice.value),
                             supportedEfforts: ['off', 'low', 'medium', 'high'],
-                          },
-                        ]
-                      : [];
+                          }))
+                        : activeModelId !== null
+                          ? [
+                              {
+                                profileId: activeProfileId,
+                                profileName: `${activeAcpHumanName} (ACP)`,
+                                providerId: activeProviderId,
+                                ...(activeAcpHumanName === undefined
+                                  ? {}
+                                  : { providerLabel: activeAcpHumanName }),
+                                modelId: activeModelId,
+                                ...(activeModelDisplayLabel !== null
+                                  ? { displayLabel: activeModelDisplayLabel }
+                                  : {}),
+                                currentEffort: activeAcpEffort,
+                                supportedEfforts: ['off', 'low', 'medium', 'high'],
+                              },
+                            ]
+                          : []
+                      : activeModelId !== null && activeProviderId !== null
+                        ? [
+                            {
+                              profileId: activeProfileId,
+                              profileName: activeConnectionRoute?.connectionId ?? 'Connected',
+                              providerId: activeProviderId,
+                              modelId: activeModelId,
+                              supportedEfforts: ['off', 'low', 'medium', 'high'],
+                            },
+                          ]
+                        : [];
                   return (
                     <JoyComposer
                       value={draft}
                       onChange={setDraft}
                       onSubmit={() => submitPrompt(draft)}
                       onStop={() => {
+                        if (acpBusyOnThread && activeAcpThreadId !== undefined) {
+                          const targetConv = activeAcpThreadId;
+                          if (activeAcpRunControlRef.current?.threadId === targetConv) {
+                            activeAcpRunControlRef.current.stopNow();
+                          } else {
+                            setActiveAcpThreadId(undefined);
+                            setThinkingThreadId((current) =>
+                              current === targetConv ? undefined : current,
+                            );
+                            setAcpLiveTurn((cur) =>
+                              cur?.threadId === targetConv ? undefined : cur,
+                            );
+                            setAcpPendingPermission((cur) =>
+                              cur?.conversationId === targetConv ? undefined : cur,
+                            );
+                          }
+                          void window.joyDesktop?.invoke?.('desktop.acp.cancel', {
+                            conversationId: targetConv,
+                            forceStop: true,
+                          });
+                          return;
+                        }
                         livePauseBridge.terminateRun('cancelled');
                         if (activeRunId !== undefined) stopActiveRun(activeRunId);
                       }}
                       onSecondaryAction={pending !== undefined ? reject : undefined}
-                      isRunning={liveAgentBusy}
-                      data-agent-action={
-                        liveAgentBusy && activeRunId !== undefined ? 'stop' : 'submit'
-                      }
+                      isRunning={composerRunning}
+                      data-agent-action={stopActionActive ? 'stop' : 'submit'}
                       showSecondaryStopIcon={pending !== undefined}
                       readOnly={sessionTransition}
                       sendDisabled={sendActionDisabled}
@@ -10184,11 +10942,16 @@ export function AgentPanel({
                       draftStore={draftScopeSynced ? activeComposerDraftStore : undefined}
                       draftScopeKey={draftScopeSynced ? activeDraftScopeKey : undefined}
                       providerId={activeProviderId}
-                      modelLabel={activeModelId}
+                      modelLabel={activeModelDisplayLabel}
                       reasoningEffort={
-                        liveAgentBusy
-                          ? activeStatus?.reasoningEffort
-                          : (pendingNextRunModel?.reasoningEffort ?? activeStatus?.reasoningEffort)
+                        activeAcpSelection !== null
+                          ? composerRunning
+                            ? activeAcpEffort
+                            : (pendingNextRunModel?.reasoningEffort ?? activeAcpEffort)
+                          : liveAgentBusy
+                            ? activeStatus?.reasoningEffort
+                            : (pendingNextRunModel?.reasoningEffort ??
+                              activeStatus?.reasoningEffort)
                       }
                       modelPickerOpen={modelPickerOpen}
                       onOpenModelPicker={() => {
@@ -10237,30 +11000,66 @@ export function AgentPanel({
                             open={modelPickerOpen}
                             options={quickPickerOptions}
                             activeProfileId={
-                              liveAgentBusy
+                              composerRunning
                                 ? activeProfileId
                                 : (pendingNextRunModel?.profileId ?? activeProfileId)
                             }
                             activeModelId={
-                              liveAgentBusy
+                              composerRunning
                                 ? activeModelId
                                 : (pendingNextRunModel?.modelId ?? activeModelId)
                             }
                             activeEffort={
-                              liveAgentBusy
-                                ? activeStatus?.reasoningEffort
-                                : (pendingNextRunModel?.reasoningEffort ??
-                                  activeStatus?.reasoningEffort)
+                              activeAcpSelection !== null
+                                ? composerRunning
+                                  ? activeAcpEffort
+                                  : (pendingNextRunModel?.reasoningEffort ?? activeAcpEffort)
+                                : liveAgentBusy
+                                  ? activeStatus?.reasoningEffort
+                                  : (pendingNextRunModel?.reasoningEffort ??
+                                    activeStatus?.reasoningEffort)
                             }
-                            activeRunInFlight={liveAgentBusy}
+                            activeRunInFlight={composerRunning}
+                            refreshingModels={refreshingAcpModels}
+                            onRefreshModels={() => void refreshAcpQuickPickerModels(true)}
                             onSelectForNextRun={(selection) => {
                               setPendingNextRunModel(selection);
+                              if (
+                                activeAcpSelection !== null &&
+                                selection.profileId === `acp:${activeAcpSelection.agentId}` &&
+                                !composerRunning
+                              ) {
+                                const chosenOpt = quickPickerOptions.find(
+                                  (opt) => opt.modelId === selection.modelId,
+                                );
+                                const nextModelEfforts =
+                                  selection.reasoningEffort !== undefined
+                                    ? {
+                                        ...(activeAcpSelection.modelEfforts ?? {}),
+                                        [selection.modelId]: selection.reasoningEffort,
+                                      }
+                                    : activeAcpSelection.modelEfforts;
+                                acpSelectionStore.select({
+                                  ...activeAcpSelection,
+                                  modelOptionId: selection.modelId,
+                                  modelName: chosenOpt?.displayLabel ?? selection.modelId,
+                                  ...(selection.reasoningEffort !== undefined
+                                    ? {
+                                        reasoningEffort: selection.reasoningEffort,
+                                        ...(nextModelEfforts !== undefined
+                                          ? { modelEfforts: nextModelEfforts }
+                                          : {}),
+                                      }
+                                    : {}),
+                                });
+                              }
                               setModelPickerOpen(false);
                             }}
                             onManageProviders={() => {
                               setModelPickerOpen(false);
                               onOpenSettings?.();
                             }}
+                            onClose={() => setModelPickerOpen(false)}
                           />
                         ) : undefined
                       }

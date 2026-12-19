@@ -198,4 +198,95 @@ describe('MotionPanel quiet cards and direct preset application (2B-02, 2B-03)',
     await act(async () => outTab.click());
     expect(outTab.getAttribute('aria-selected')).toBe('true');
   });
+
+  it('anchors Fade In and Fade Out presets to the selected clip start/end even when playhead is elsewhere on a 60s composition (BUG-QA-08)', async () => {
+    const base = makeProject();
+    const project: JoyProjectV1 = {
+      ...base,
+      compositions: {
+        root: {
+          ...base.compositions.root!,
+          durationUs: 60_000_000,
+        },
+      },
+      pluginData: {
+        'joy.clipObjects': { 'beat-4-clip': 'clip-1' },
+      },
+      universalTimeline: {
+        schemaVersion: 1,
+        items: [
+          {
+            id: 'beat-4-clip',
+            compositionId: 'root',
+            trackId: 'V2',
+            elementKind: 'text',
+            startUs: 12_000_000,
+            durationUs: 4_000_000,
+            source: { kind: 'object', id: 'clip-1' },
+            withinTrackOrder: 0,
+          },
+        ],
+      },
+    };
+    const history = new VisualObjectProjectHistory(project);
+    let currentProject = history.present;
+    const onDispatch = vi.fn((tx: VisualObjectTransaction) => {
+      history.apply(tx);
+      currentProject = history.present;
+    });
+
+    container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+
+    const renderPanel = async (proj: JoyProjectV1) => {
+      const ctx = { visualProject: proj } as NonNullable<ContextType<typeof EditorPanelContext>>;
+      await act(async () => {
+        root!.render(
+          <EditorPanelContext.Provider value={ctx}>
+            <MotionPanel
+              object={proj.visualObjects['clip-1']}
+              allObjects={proj.visualObjects}
+              selectedClipId="beat-4-clip"
+              compositionDurationUs={60_000_000}
+              playheadUs={2_000_000}
+              onSeek={vi.fn()}
+              onDispatch={onDispatch}
+              onAddHtmlSceneToSelection={vi.fn()}
+            />
+          </EditorPanelContext.Provider>,
+        );
+      });
+    };
+
+    await renderPanel(currentProject);
+    const durationSelect = container.querySelector<HTMLSelectElement>(
+      '#motion-preset-duration-select',
+    )!;
+    await act(async () => {
+      durationSelect.value = '500000';
+      durationSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+
+    // Apply Fade In while playhead is at 2.0s -> MUST start at clip start (12.0s..12.5s), NOT 2.0s!
+    const applyFadeIn = container.querySelector<HTMLButtonElement>(
+      '[data-motion-id="joy-fade-in"] .motion-card-apply-surface',
+    )!;
+    await act(async () => applyFadeIn.click());
+    await renderPanel(currentProject);
+
+    // Apply Fade Out -> MUST end at clip end (15.5s..16.0s), NOT 59.5s..60.0s!
+    const outTab = container.querySelector<HTMLButtonElement>('[data-motion-category="out"]')!;
+    await act(async () => outTab.click());
+    const applyFadeOut = container.querySelector<HTMLButtonElement>(
+      '[data-motion-id="joy-fade-out"] .motion-card-apply-surface',
+    )!;
+    await act(async () => applyFadeOut.click());
+
+    const opacityKeys =
+      currentProject.visualObjects['clip-1']?.animations?.opacity?.keyframes ?? [];
+    expect(opacityKeys.map((k) => k.timeUs)).toEqual(
+      expect.arrayContaining([12_000_000, 12_500_000, 15_500_000, 16_000_000]),
+    );
+  });
 });

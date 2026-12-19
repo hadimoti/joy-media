@@ -40,13 +40,37 @@ export interface ShortcutKeyEvent {
   readonly altKey: boolean;
 }
 
-/** True when the event target is a place where typing must not trigger shortcuts. */
+/** True when the event target (or an ancestor contenteditable/form control) is a place where typing must not trigger shortcuts. */
 export function isEditableTarget(target: EventTarget | null): boolean {
   if (target === null || typeof target !== 'object') return false;
-  const element = target as Partial<HTMLElement> & { readonly tagName?: string };
-  const tag = element.tagName?.toUpperCase();
-  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
-  return element.isContentEditable === true;
+  let element:
+    | (Partial<HTMLElement> & {
+        readonly tagName?: string;
+        readonly parentElement?: HTMLElement | null;
+      })
+    | null = target as Partial<HTMLElement> & {
+    readonly tagName?: string;
+    readonly parentElement?: HTMLElement | null;
+  };
+  while (element !== null) {
+    const tag = element.tagName?.toUpperCase();
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+    if (element.isContentEditable === true) return true;
+    const ce = element.getAttribute?.('contenteditable')?.toLowerCase();
+    if (ce === '' || ce === 'true' || ce === 'plaintext-only') return true;
+    element = element.parentElement ?? null;
+  }
+  return false;
+}
+
+/** True when either the dispatched event target or the document's currently focused element is editable (BUG-QA-09). */
+export function isActiveOrEventTargetEditable(
+  eventTarget: EventTarget | null,
+  activeElement: EventTarget | null = typeof document === 'undefined'
+    ? null
+    : document.activeElement,
+): boolean {
+  return isEditableTarget(eventTarget) || isEditableTarget(activeElement);
 }
 
 /** True when a focused control owns Space/Enter instead of the global editor. */

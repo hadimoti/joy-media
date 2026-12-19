@@ -4,7 +4,7 @@
   </a>
 </p>
 
-<h1 align="center">JOY Media v1.2.0</h1>
+<h1 align="center">JOY Media v1.2.1</h1>
 
 <p align="center">
   <strong>Local-first desktop video editor, headless CLI, and agentic MCP studio.</strong><br/>
@@ -13,8 +13,8 @@
 
 <p align="center">
   <a href="https://joyst.ir"><strong>Watch Launch Film on joyst.ir</strong></a> ·
-  <a href="https://github.com/hadimoti/joy-media/releases/tag/v1.2.0"><strong>Download v1.2.0 (Windows)</strong></a> ·
-  <a href="RELEASE_NOTES_v1.2.0.md"><strong>Release Notes</strong></a> ·
+  <a href="https://github.com/hadimoti/joy-media/releases/tag/v1.2.1"><strong>Download v1.2.1 (Windows)</strong></a> ·
+  <a href="RELEASE_NOTES_v1.2.1.md"><strong>Release Notes</strong></a> ·
   <a href="https://joyst.ir/fa"><strong>نسخه فارسی</strong></a> ·
   <a href="LICENSE"><strong>MIT License</strong></a>
 </p>
@@ -23,7 +23,14 @@
 
 [![JOY Media v1.2.0 Obsidian workspace showing Create Media panel, 16:9 Program Monitor, Inspector accordions, Joy Code sidebar, and 5-color uniform multi-track timeline.](docs/images/v1.2.0/hero.webp)](docs/images/v1.2.0/hero.webp)
 
-## What's New in v1.2.0
+## What's New in v1.2.1
+
+- **Joy Code Floating Model + Thinking Effort Flyout & Turn Footer.** Live ACP token/tool streaming with Stop (`■`) cancellation, floating Qwen model (`Qwen4-Max`, `Qwen3.8-Max`, `Qwen3.8-Flash`) + side **Thinking effort** flyout (`Off`/`Low`/`Medium`/`High`) + `Manage providers`, pinned bottom spinner & floating JOY activity badge, and completed assistant report footers with `Copy`, `Branch` (persisted fork), and live relative timestamps.
+- **Interactive Live MCP & `.joyproj` Confinement.** Packaged `joy-media-live` re-binds cleanly after `loadURL`, supports interactive `joy_edit` approval (`importMedia`, `setCompositionDuration`, `addTrack`) and full `joy_project_inspect` text/style/duration introspection, and opens authorized `.joyproj` catalog roots.
+- **Multi-Span Typography & Canvas 2D Precision.** Explicit `\n` + box-width word wrapping, exact sub-pixel multi-span horizontal centering, independent `visualObjectId` cloning on `Split at playhead`, editable `Highlight Word` styled spans, and clip-bound `Fade In`/`Fade Out` opacity keyframes.
+- **Program Monitor, Create Hub & 3D Scene Polish.** Primary Play/Pause (`▶`/`⏸`) transport button (`Space`/`K`), `V1` frame-hold across text edits, cross-track waveform retention, Timeline Fit-to-width & live Audio Mixer popover, `.joyproj`-relative video posters & hover previews, flush edge-to-edge Create Hub grids with zero sub-tab scrollbars, and full GLB hierarchy in `3D Scene` Outliner.
+
+## Highlights from v1.2.0
 
 - **36 Local Coding Harnesses via ACP (`Local Coding Harnesses`).** Run your own local coding CLI — **Claude Code, Codex, Grok Build, Qwen Code, Kimi, MiniMax mcode, OpenCode, ZCode (GLM), DeepSeek Harness, Kilo, Cursor, Gemini CLI, Google Antigravity**, and 23 more — directly inside Joy Code over stdio ACP, auto-wired to JOY Media's Live-Editor MCP bridge with **Staged Approval** and fail-closed spend gates.
 - **Point-to-Agent Spatial & Temporal Context.** Drag a region box directly on the Program Monitor (`[1]`, `[2]`, …) or select timeline clips/ranges to attach visual thumbnail context pills with exact microsecond timestamps and normalized coordinates to Joy Code.
@@ -84,7 +91,7 @@
 
 ### Windows Desktop (Recommended)
 
-Download `joy-media-setup.exe` or portable `joy-media-windows-x64-v1.2.0.zip` and `SHA256SUMS.txt` from [GitHub Releases (`v1.2.0`)](https://github.com/hadimoti/joy-media/releases/tag/v1.2.0) or [joyst.ir/download](https://joyst.ir/download), then verify the checksum in PowerShell:
+Download `joy-media-setup.exe` or portable `joy-media-windows-x64-v1.2.1.zip` and `SHA256SUMS.txt` from [GitHub Releases (`v1.2.1`)](https://github.com/hadimoti/joy-media/releases/tag/v1.2.1) or [joyst.ir/download](https://joyst.ir/download), then verify the checksum in PowerShell:
 
 ```powershell
 Get-FileHash .\joy-media-setup.exe -Algorithm SHA256
@@ -125,4 +132,4 @@ joy-media mcp --project ./MyFilm.joyproj
 
 - **JOY Media** is released under the [MIT License](LICENSE).
 - See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for bundled fonts (Inter, Vazirmatn, Noto Sans/Naskh Arabic — SIL OFL-1.1), Mediabunny (MPL-2.0), gl-transitions (MIT), `playwright-core` & `@agentclientprotocol/sdk` (Apache-2.0), adapted OpenFilm runtime modules (MIT, commit `da6c2f0`), and launch video soundtrack attribution (Sascha Ende, `ende.app`, CC BY 4.0).
-- Additional docs: [Release Notes (v1.2.0)](RELEASE_NOTES_v1.2.0.md) · [User Guide (v1.2.0)](docs/USER-GUIDE-v1.2.0.md) · [Developer Guide](docs/DEVELOPMENT.md) · [joyst.ir](https://joyst.ir)
+- Additional docs: [Release Notes (v1.2.1)](RELEASE_NOTES_v1.2.1.md) · [User Guide (v1.2.1)](docs/USER-GUIDE-v1.2.1.md) · [Release Notes (v1.2.0)](RELEASE_NOTES_v1.2.0.md) · [Developer Guide](docs/DEVELOPMENT.md) · [joyst.ir](https://joyst.ir)

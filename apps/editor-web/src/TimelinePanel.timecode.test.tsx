@@ -28,6 +28,7 @@ function transport(overrides: Partial<MonitorTransportControls> = {}): MonitorTr
     loop: false,
     rangeRun: false,
     jkl: JKL_IDLE,
+    togglePlayPause: vi.fn(),
     stepFrame: vi.fn(),
     pressJkl: vi.fn(),
     toggleLoop: vi.fn(),
