@@ -3421,8 +3421,8 @@ export function AssetLibraryPanel({
                               {...(matchedProjectAssetId !== undefined &&
                               loadProjectAssetBlob !== undefined
                                 ? {
-                                    loadProjectAssetBlob: (_id, sig) =>
-                                      loadProjectAssetBlob(matchedProjectAssetId, sig),
+                                    loadProjectAssetBlob,
+                                    projectAssetBlobId: matchedProjectAssetId,
                                   }
                                 : {})}
                               retryKey={mediaRetryKey}
@@ -3642,6 +3642,7 @@ export function AssetCardMedia({
   libraryWitness,
   projectWitness,
   loadProjectAssetBlob,
+  projectAssetBlobId,
   onOpenDerivative,
   addLabel,
   audioPlaying = false,
@@ -3659,6 +3660,7 @@ export function AssetCardMedia({
   readonly projectWitness?: ProjectWaveformWitness | undefined;
   readonly loadProjectAssetBlob?:
     ((assetId: string, signal?: AbortSignal) => Promise<Blob | undefined>) | undefined;
+  readonly projectAssetBlobId?: string | undefined;
   readonly onOpenDerivative?: () => void;
   readonly addLabel?: string;
   readonly audioPlaying?: boolean;
@@ -3708,6 +3710,11 @@ export function AssetCardMedia({
     return () => observer.disconnect();
   }, [asset.kind]);
 
+  const loadProjectAssetBlobRef = useRef(loadProjectAssetBlob);
+  loadProjectAssetBlobRef.current = loadProjectAssetBlob;
+  const hasProjectAssetBlobLoader = loadProjectAssetBlob !== undefined;
+  const targetProjectAssetBlobId = projectAssetBlobId ?? asset.id;
+
   useEffect(() => {
     if (!nearViewport || requestRef.current.asset.kind === 'audio') return;
     const tryLibrary = missingLibraryMediaCache.canTryLibrary(sourceKey);
@@ -3727,15 +3734,16 @@ export function AssetCardMedia({
     setSource('none');
     void (async () => {
       const request = requestRef.current;
+      const loadProjectBlob = loadProjectAssetBlobRef.current;
       if (
-        loadProjectAssetBlob !== undefined &&
+        loadProjectBlob !== undefined &&
         !(
           isDesktopHost() &&
           typeof request.asset.relativePath === 'string' &&
           request.asset.relativePath.length > 0
         )
       ) {
-        const projectBlob = await loadProjectAssetBlob(request.asset.id, abortController.signal);
+        const projectBlob = await loadProjectBlob(targetProjectAssetBlobId, abortController.signal);
         if (cancelled) return;
         if (projectBlob !== undefined) {
           const objectUrl = URL.createObjectURL(projectBlob);
@@ -3757,9 +3765,9 @@ export function AssetCardMedia({
         originalCache,
         skipLibraryFallback: !tryLibrary,
         signal: abortController.signal,
-        ...(loadProjectAssetBlob !== undefined
+        ...(loadProjectBlob !== undefined
           ? {
-              loadProjectOriginal: (sig) => loadProjectAssetBlob(request.asset.id, sig),
+              loadProjectOriginal: (sig) => loadProjectBlob(targetProjectAssetBlobId, sig),
             }
           : {}),
         ...(isDesktopHost()
@@ -3803,7 +3811,8 @@ export function AssetCardMedia({
     derivativeKey,
     resolverPromise,
     originalCachePromise,
-    loadProjectAssetBlob,
+    hasProjectAssetBlobLoader,
+    targetProjectAssetBlobId,
     nearViewport,
     retryNonce,
   ]);
@@ -3851,6 +3860,7 @@ export function AssetCardMedia({
   const fallbackDesktopVideoUrl =
     asset.kind === 'video' &&
     isDesktopHost() &&
+    source !== 'none' &&
     typeof asset.relativePath === 'string' &&
     asset.relativePath.length > 0 &&
     failureAttempts === undefined
