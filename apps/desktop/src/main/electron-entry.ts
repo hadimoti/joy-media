@@ -79,7 +79,14 @@ import {
   WAVEFORM_PEAK_CANCEL_CHANNEL,
 } from '../ipc.js';
 import { createJoyAcpBridge } from './acp/joy-acp-bridge.js';
-import { startJoyLiveMcpBridge, type JoyLiveMcpBridge } from './acp/joy-live-mcp-bridge.js';
+import {
+  attachDesktopSkillWindowLifecycle,
+  buildLiveProjectHeadInspection,
+  startJoyLiveMcpBridge,
+  type DesktopSkillWindowLifecycle,
+  type JoyLiveMcpBridge,
+  type LiveProjectHeadLike,
+} from './acp/joy-live-mcp-bridge.js';
 import { createDesktopSkillCoordinator } from './agent-skill-session.js';
 import { isAllowedEditorOrigin, originOfPageUrl } from '../origin-policy.js';
 import { writeSupportReport } from './support-report.js';
@@ -783,31 +790,27 @@ if (invalidManagedProfile) {
     },
   });
   const acpSkillCoordinator = createDesktopSkillCoordinator();
+  let skillWindowLifecycle: DesktopSkillWindowLifecycle | undefined;
   let liveMcpBridge: JoyLiveMcpBridge | undefined;
+  const inspectActiveProject = async () => {
+    const active = acpSkillCoordinator.getActiveWindowBinding();
+    return buildLiveProjectHeadInspection({
+      projectId: active?.projectId ?? 'local-editor-project',
+      title: active?.title ?? 'JOY Media',
+      workspaceState: active?.workspaceState ?? 'Writable',
+      projectsRoot: configuredProjectsRoot ?? null,
+      readHead: async (projectId) =>
+        (await folderPorts.heads.readHead(projectId)) as unknown as LiveProjectHeadLike | undefined,
+    });
+  };
   void startJoyLiveMcpBridge({
     coordinator: acpSkillCoordinator,
     writeApprovalPolicy: 'staged-proposal',
     // PA-Q fail-closed spend gate: chargeable Runway/Kling jobs require explicit operator approval.
     isSpendDigestApproved: () => false,
     rpc: {
-      inspectProject: async () => {
-        const active = acpSkillCoordinator.getActiveWindowBinding();
-        return {
-          projectId: active?.projectId ?? 'local-editor-project',
-          title: active?.title ?? 'JOY Media',
-          workspaceState: active?.workspaceState ?? 'Writable',
-          projectsRoot: configuredProjectsRoot ?? null,
-        };
-      },
-      discoverTargets: async () => {
-        const active = acpSkillCoordinator.getActiveWindowBinding();
-        return {
-          projectId: active?.projectId ?? 'local-editor-project',
-          title: active?.title ?? 'JOY Media',
-          workspaceState: active?.workspaceState ?? 'Writable',
-          projectsRoot: configuredProjectsRoot ?? null,
-        };
-      },
+      inspectProject: inspectActiveProject,
+      discoverTargets: inspectActiveProject,
       applyEdit: async () => ({
         ok: false,
         code: 'STAGED_APPROVAL_REQUIRED',
@@ -1017,7 +1020,7 @@ if (invalidManagedProfile) {
 
   // The sender frame is what the browser reports, so it decides whether a page may call at all.
   // The origin inside the request is the renderer's own claim, and dispatch checks it as well.
-  ipcMain.handle('joy-desktop-ipc', (event, request: IpcRequest) => {
+  ipcMain.handle('joy-desktop-ipc', async (event, request: IpcRequest) => {
     if (shuttingDown) return { ok: false, error: 'Application is shutting down' };
     if (request?.channel === PAIRED_TITLE_CHANNEL) {
       const isCurrent = () =>
@@ -1220,10 +1223,24 @@ if (invalidManagedProfile) {
       if (typeof payload?.projectId === 'string') {
         pairedTitle.cancel(payload.projectId);
         pairedTitle.noteClosed(event.sender.id, payload.projectId);
+        if (skillWindowLifecycle?.getActiveProjectId() === payload.projectId) {
+          skillWindowLifecycle.setActiveProjectId('local-editor-project');
+        }
+      }
+    }
+    if (
+      (request?.channel === 'desktop.media.project.head.get' ||
+        request?.channel === 'desktop.media.project.head.put' ||
+        request?.channel === 'desktop.media.project.head.commit-approved') &&
+      isProfileSettingsMainFrame(event, mainWindow)
+    ) {
+      const payload = request.payload as { projectId?: unknown } | null | undefined;
+      if (typeof payload?.projectId === 'string' && payload.projectId.trim().length > 0) {
+        skillWindowLifecycle?.setActiveProjectId(payload.projectId);
       }
     }
     const stockFrame = isStockChannel(request.channel) ? event.senderFrame : undefined;
-    return dispatchIpcRequest(
+    const response = await dispatchIpcRequest(
       ipcHandlers,
       request,
       stockFrame == null
@@ -1232,6 +1249,17 @@ if (invalidManagedProfile) {
             stockSearchOwner: `${event.sender.id}:${stockFrame.processId}:${stockFrame.routingId}`,
           },
     );
+    if (
+      request?.channel === 'desktop.media.project.folder.create' &&
+      isProfileSettingsMainFrame(event, mainWindow) &&
+      response.ok
+    ) {
+      const createdData = (response as { data?: { projectId?: unknown } }).data;
+      if (typeof createdData?.projectId === 'string' && createdData.projectId.trim().length > 0) {
+        skillWindowLifecycle?.setActiveProjectId(createdData.projectId);
+      }
+    }
+    return response;
   });
 
   app.on('second-instance', (_event, argv) => {
@@ -1631,12 +1659,16 @@ if (invalidManagedProfile) {
       });
     });
     cancelWhenPageGoes(agentRequests, win);
-    acpSkillCoordinator.bindWindow({
+    skillWindowLifecycle = attachDesktopSkillWindowLifecycle({
+      coordinator: acpSkillCoordinator,
       windowId: win.id,
-      title: win.getTitle() || 'JOY Media',
-      projectId: 'local-editor-project',
-      workspaceState: 'Writable',
       browserWindow: win,
+      initialProjectId: skillWindowLifecycle?.getActiveProjectId() ?? 'local-editor-project',
+      isAllowedLoadedPage: () => {
+        if (win.isDestroyed()) return false;
+        const loadedOrigin = originOfPageUrl(win.webContents.getURL());
+        return loadedOrigin !== undefined && isAllowedEditorOrigin(loadedOrigin, !isDev);
+      },
     });
     const replaceAgentStreamPage = (): void => {
       agentStreamPage = {};

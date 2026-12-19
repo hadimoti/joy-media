@@ -275,6 +275,28 @@ export class CliStreamSession {
 
       let stdoutBuf = '';
       let emittedText = false;
+      let streamedTextForCurrentMessage = false;
+      let streamedThinkingForCurrentMessage = false;
+      let pendingParagraphBreak = false;
+      let lastStreamedTextChar = '';
+      const emitTextChunk = (rawText: string) => {
+        if (rawText.length === 0) return;
+        let text = rawText;
+        if (pendingParagraphBreak) {
+          pendingParagraphBreak = false;
+          if (lastStreamedTextChar !== '\n' && !text.startsWith('\n')) {
+            text = `\n\n${text}`;
+          }
+        }
+        emittedText = true;
+        lastStreamedTextChar = text.slice(-1);
+        this.opts.onUpdate?.({
+          sessionUpdate: 'agent_message_chunk',
+          content: { type: 'text', text },
+        });
+      };
+      const codexTextLengths = new Map<string, number>();
+      const codexReasoningLengths = new Map<string, number>();
       let lastErrorText: string | null = null;
       let sawAuthError = false;
 
@@ -298,6 +320,43 @@ export class CliStreamSession {
 
         const type = String(msg['type'] ?? '');
 
+        // Live partial token/thinking deltas from `--include-partial-messages`
+        if (type === 'stream_event') {
+          const event = msg['event'] as Record<string, unknown> | undefined;
+          const evType = String(event?.['type'] ?? '');
+          if (evType === 'message_start' || evType === 'message_stop') {
+            if (evType === 'message_start' && emittedText) {
+              pendingParagraphBreak = true;
+            }
+            streamedTextForCurrentMessage = false;
+            streamedThinkingForCurrentMessage = false;
+            return;
+          }
+          if (evType === 'content_block_delta') {
+            const delta = event?.['delta'] as Record<string, unknown> | undefined;
+            const deltaType = String(delta?.['type'] ?? '');
+            if (
+              deltaType === 'text_delta' &&
+              typeof delta?.['text'] === 'string' &&
+              delta['text'].length > 0
+            ) {
+              streamedTextForCurrentMessage = true;
+              emitTextChunk(delta['text']);
+            } else if (
+              deltaType === 'thinking_delta' &&
+              typeof delta?.['thinking'] === 'string' &&
+              delta['thinking'].length > 0
+            ) {
+              streamedThinkingForCurrentMessage = true;
+              this.opts.onUpdate?.({
+                sessionUpdate: 'agent_thought_chunk',
+                content: { type: 'text', text: delta['thinking'] },
+              });
+            }
+          }
+          return;
+        }
+
         // Claude Code & Qwen Code 1.0+ stream-json format
         if (type === 'assistant') {
           const message = msg['message'] as Record<string, unknown> | undefined;
@@ -308,18 +367,16 @@ export class CliStreamSession {
               if (item['type'] === 'text' && typeof item['text'] === 'string') {
                 if (msg['is_api_error_message'] === true) {
                   lastErrorText = item['text'];
-                } else {
-                  emittedText = true;
-                  this.opts.onUpdate?.({
-                    sessionUpdate: 'agent_message_chunk',
-                    content: { type: 'text', text: item['text'] },
-                  });
+                } else if (!streamedTextForCurrentMessage) {
+                  emitTextChunk(item['text']);
                 }
               } else if (item['type'] === 'thinking' && typeof item['thinking'] === 'string') {
-                this.opts.onUpdate?.({
-                  sessionUpdate: 'agent_thought_chunk',
-                  content: { type: 'text', text: item['thinking'] },
-                });
+                if (!streamedThinkingForCurrentMessage) {
+                  this.opts.onUpdate?.({
+                    sessionUpdate: 'agent_thought_chunk',
+                    content: { type: 'text', text: item['thinking'] },
+                  });
+                }
               } else if (item['type'] === 'tool_use') {
                 const callId = String(item['id'] ?? `tc-${randomUUID().slice(0, 8)}`);
                 const name = String(item['name'] ?? 'tool');
@@ -396,17 +453,30 @@ export class CliStreamSession {
         if (type === 'item.completed' || type === 'item.updated') {
           const item = msg['item'] as Record<string, unknown> | undefined;
           const itemType = String(item?.['type'] ?? '');
+          const itemId = String(item?.['id'] ?? itemType);
           if (itemType === 'agent_message' && typeof item?.['text'] === 'string') {
-            emittedText = true;
-            this.opts.onUpdate?.({
-              sessionUpdate: 'agent_message_chunk',
-              content: { type: 'text', text: item['text'] },
-            });
+            const prevLen = codexTextLengths.get(itemId) ?? 0;
+            const deltaText =
+              item['text'].length > prevLen ? item['text'].slice(prevLen) : '';
+            codexTextLengths.set(itemId, Math.max(prevLen, item['text'].length));
+            if (deltaText.length > 0) {
+              emittedText = true;
+              this.opts.onUpdate?.({
+                sessionUpdate: 'agent_message_chunk',
+                content: { type: 'text', text: deltaText },
+              });
+            }
           } else if (itemType === 'reasoning' && typeof item?.['text'] === 'string') {
-            this.opts.onUpdate?.({
-              sessionUpdate: 'agent_thought_chunk',
-              content: { type: 'text', text: item['text'] },
-            });
+            const prevLen = codexReasoningLengths.get(itemId) ?? 0;
+            const deltaThought =
+              item['text'].length > prevLen ? item['text'].slice(prevLen) : '';
+            codexReasoningLengths.set(itemId, Math.max(prevLen, item['text'].length));
+            if (deltaThought.length > 0) {
+              this.opts.onUpdate?.({
+                sessionUpdate: 'agent_thought_chunk',
+                content: { type: 'text', text: deltaThought },
+              });
+            }
           } else if (itemType === 'command_execution' || itemType === 'mcp_tool_call') {
             this.opts.onUpdate?.({
               sessionUpdate: type === 'item.completed' ? 'tool_call_update' : 'tool_call',
@@ -490,7 +560,9 @@ export class CliStreamSession {
         ? this.sessionId
         : null;
     const safeModel =
-      this.selectedModel && /^[A-Za-z0-9_.:/@-]+$/.test(this.selectedModel)
+      this.selectedModel &&
+      !this.selectedModel.startsWith('-') &&
+      /^[A-Za-z0-9_.:/@~+-]+$/.test(this.selectedModel)
         ? this.selectedModel
         : null;
     const isFallbackBatch =
@@ -507,6 +579,7 @@ export class CliStreamSession {
         '-p',
         '--output-format',
         'stream-json',
+        '--include-partial-messages',
         '--verbose',
         '--dangerously-skip-permissions',
       ];
@@ -525,6 +598,7 @@ export class CliStreamSession {
         '-p',
         '--output-format',
         'stream-json',
+        '--include-partial-messages',
         '--permission-mode',
         'bypass_permissions',
       ];

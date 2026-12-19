@@ -1,3 +1,4 @@
+import { useEffect, useRef } from 'react';
 import type { AgentReasoningEffort } from '@joy-media/provider-sdk';
 import { humanEffortLabel, humanProviderDisplayLabel } from '../../settings-labels.js';
 import { ProviderLogo } from './ProviderLogo.js';
@@ -7,6 +8,7 @@ export interface QuickPickerModelOption {
   readonly profileId: string;
   readonly profileName: string;
   readonly providerId: string;
+  readonly providerLabel?: string | undefined;
   readonly modelId: string;
   readonly supportedEfforts: readonly AgentReasoningEffort[];
 }
@@ -29,6 +31,7 @@ export interface JoyModelQuickPickerProps {
   readonly activeRunInFlight?: boolean | undefined;
   readonly onSelectForNextRun: (selection: QuickPickerSelectionCommit) => void;
   readonly onManageProviders: () => void;
+  readonly onClose?: (() => void) | undefined;
 }
 
 export function JoyModelQuickPicker({
@@ -40,12 +43,38 @@ export function JoyModelQuickPicker({
   activeRunInFlight = false,
   onSelectForNextRun,
   onManageProviders,
+  onClose,
 }: JoyModelQuickPickerProps) {
+  const popoverRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!open || onClose === undefined) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.stopPropagation();
+        onClose();
+      }
+    };
+    const handlePointerDown = (event: MouseEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (target === null) return;
+      if (popoverRef.current?.contains(target)) return;
+      if (target.closest('.joy-composer-model-trigger') !== null) return;
+      onClose();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('mousedown', handlePointerDown);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('mousedown', handlePointerDown);
+    };
+  }, [open, onClose]);
+
   if (!open) return null;
 
   const grouped = new Map<string, QuickPickerModelOption[]>();
   for (const option of options) {
-    const label = humanProviderDisplayLabel(option.providerId);
+    const label = option.providerLabel ?? humanProviderDisplayLabel(option.providerId);
     const list = grouped.get(label) ?? [];
     list.push(option);
     grouped.set(label, list);
@@ -59,6 +88,7 @@ export function JoyModelQuickPicker({
 
   return (
     <div
+      ref={popoverRef}
       className="joy-model-picker-popover"
       role="menu"
       aria-label="Model and effort picker"

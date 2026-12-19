@@ -10,6 +10,8 @@ import type { GenerationCreditQuote } from '../providers/generation/adapter-cont
 import {
   evaluatePaQSpendGate,
   isDestructiveTimelineEdit,
+  attachDesktopSkillWindowLifecycle,
+  buildLiveProjectHeadInspection,
   startJoyLiveMcpBridge,
   type JoyLiveMcpBridge,
   type LiveEditorRpcAdapter,
@@ -421,5 +423,121 @@ describe('JoyLiveMcpBridge (WP-1.1)', () => {
     const closedPayload = parseToolPayload((await inflight).json);
     expect(closedPayload.isError).toBe(true);
     expect(closedPayload.data['code']).toBe('PROJECT_SESSION_CLOSED');
+  });
+
+  it('re-binds coordinator after initial loadURL did-start-loading/did-finish-load and enriches inspectProject from project head (BUG-13)', async () => {
+    const coordinator = createDesktopSkillCoordinator();
+    const win = createMockWindow() as ReturnType<typeof createMockWindow> & {
+      getTitle: () => string;
+    };
+    win.getTitle = () => 'JOY Media';
+
+    const lifecycle = attachDesktopSkillWindowLifecycle({
+      coordinator,
+      windowId: 77,
+      browserWindow: win,
+      initialProjectId: 'local-editor-project',
+      isAllowedLoadedPage: () => true,
+    });
+
+    // Simulate win.loadURL(): Chromium emits did-start-loading (retiring pre-load binding) then did-finish-load.
+    win.webContents.emit('did-start-loading');
+    expect(coordinator.getActiveWindowBinding()).toBeUndefined();
+    win.webContents.emit('did-finish-load');
+    expect(coordinator.getActiveWindowBinding()?.projectId).toBe('local-editor-project');
+
+    // Updating to the opened .joyproj projectId re-binds cleanly; repeating same projectId is a no-op.
+    lifecycle.setActiveProjectId('qa-v121-live');
+    expect(coordinator.getActiveWindowBinding()?.projectId).toBe('qa-v121-live');
+
+    const headSnapshot = await buildLiveProjectHeadInspection({
+      projectId: 'qa-v121-live',
+      title: 'JOY Media',
+      workspaceState: 'Writable',
+      projectsRoot: 'C:/Projects',
+      readHead: async () => ({
+        projectId: 'qa-v121-live',
+        revision: 'rev-42',
+        bundle: {
+          visual: {
+            title: 'qa-v121-live',
+            assets: {
+              'asset-v1': { kind: 'video', displayName: 'Aerial skyline.mp4' },
+              'asset-a1': { kind: 'audio', displayName: '01 servo movement.wav' },
+            },
+          },
+          timeline: {
+            rootCompositionId: 'comp-main',
+            compositions: {
+              'comp-main': {
+                id: 'comp-main',
+                name: 'Main Timeline',
+                width: 1920,
+                height: 1080,
+                frameRate: { num: 30, den: 1 },
+                durationUs: 23_613_333,
+                tracks: [
+                  {
+                    id: 'V1',
+                    name: 'V1',
+                    family: 'visual',
+                    clips: [
+                      {
+                        id: 'clip-v1',
+                        kind: 'video',
+                        assetId: 'asset-v1',
+                        startUs: 0,
+                        durationUs: 11_000_000,
+                      },
+                    ],
+                  },
+                  {
+                    id: 'A1',
+                    name: 'A1',
+                    family: 'audio',
+                    clips: [
+                      {
+                        id: 'clip-a1',
+                        kind: 'video',
+                        assetId: 'asset-a1',
+                        startUs: 0,
+                        durationUs: 23_613_333,
+                      },
+                    ],
+                  },
+                ],
+              },
+            },
+          },
+        },
+      }),
+    });
+
+    expect(headSnapshot['revision']).toBe('rev-42');
+    expect(headSnapshot['clipsCount']).toBe(2);
+    expect(headSnapshot['tracksCount']).toBe(2);
+
+    const bridge = await startJoyLiveMcpBridge({
+      coordinator,
+      rpc: {
+        inspectProject: async () => headSnapshot,
+        discoverTargets: async () => headSnapshot,
+        applyEdit: async () => ({ ok: false }),
+        undoEdit: async () => ({ ok: false }),
+      },
+    });
+    bridges.push(bridge);
+
+    // Even if an external LLM guesses a different projectId on read-only joy_project_inspect, inspect active window cleanly.
+    const resp = await rpcCall(bridge, {
+      jsonrpc: '2.0',
+      id: 99,
+      method: 'tools/call',
+      params: { name: 'joy_project_inspect', arguments: { projectId: 'guessed-project-id' } },
+    });
+    const payload = parseToolPayload(resp.json);
+    expect(payload.isError).toBe(false);
+    expect(payload.data['projectId']).toBe('qa-v121-live');
+    expect(payload.data['clipsCount']).toBe(2);
   });
 });

@@ -1,7 +1,13 @@
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AcpWriteApprovalPolicy } from '@joy-media/joy-agent-engine';
-import { DesktopSkillSessionError, type DesktopSkillCoordinator } from '../agent-skill-session.js';
+import {
+  DesktopSkillSessionError,
+  isVerifiedJoyWindowTitle,
+  type DesktopBrowserWindowLike,
+  type DesktopSkillCoordinator,
+  type DesktopWorkspaceState,
+} from '../agent-skill-session.js';
 import type { GenerationCreditQuote } from '../providers/generation/adapter-contract.js';
 import { computeGenerationApprovalDigest } from '../providers/generation/durable-job-queue.js';
 import type { AcpMcpServerDescriptor } from './vendor/openfilm/agents.js';
@@ -602,12 +608,23 @@ export async function startJoyLiveMcpBridge(
 
     if (name === 'joy_project_inspect') {
       try {
+        const inspectProjectId = active.projectId;
         const data = await options.coordinator.runWindowBoundOperation({
           windowId: active.windowId,
-          projectId,
+          projectId: inspectProjectId,
           requestId,
           requireWritable: false,
-          run: (signal) => options.rpc.inspectProject({ ...rawArgs, projectId }, signal),
+          run: (signal) =>
+            options.rpc.inspectProject(
+              {
+                ...rawArgs,
+                projectId: inspectProjectId,
+                ...(typeof rawArgs['projectId'] === 'string'
+                  ? { requestedProjectId: rawArgs['projectId'] }
+                  : {}),
+              },
+              signal,
+            ),
         });
         return toolResultPayload(data, false);
       } catch (error) {
@@ -617,12 +634,23 @@ export async function startJoyLiveMcpBridge(
 
     if (name === 'joy_project_targets') {
       try {
+        const inspectProjectId = active.projectId;
         const data = await options.coordinator.runWindowBoundOperation({
           windowId: active.windowId,
-          projectId,
+          projectId: inspectProjectId,
           requestId,
           requireWritable: false,
-          run: (signal) => options.rpc.discoverTargets({ ...rawArgs, projectId }, signal),
+          run: (signal) =>
+            options.rpc.discoverTargets(
+              {
+                ...rawArgs,
+                projectId: inspectProjectId,
+                ...(typeof rawArgs['projectId'] === 'string'
+                  ? { requestedProjectId: rawArgs['projectId'] }
+                  : {}),
+              },
+              signal,
+            ),
         });
         return toolResultPayload(data, false);
       } catch (error) {
@@ -945,4 +973,211 @@ function formatBridgeError(error: unknown): Record<string, unknown> {
     },
     true,
   );
+}
+
+export interface AttachDesktopSkillWindowLifecycleOptions {
+  readonly coordinator: DesktopSkillCoordinator;
+  readonly windowId: number;
+  readonly browserWindow: DesktopBrowserWindowLike & { readonly getTitle?: () => string };
+  readonly initialProjectId?: string;
+  readonly isAllowedLoadedPage: () => boolean;
+}
+
+export interface DesktopSkillWindowLifecycle {
+  readonly getActiveProjectId: () => string;
+  readonly setActiveProjectId: (nextProjectId: string) => void;
+  readonly rebindIfAllowed: () => void;
+}
+
+/**
+ * Keeps `DesktopSkillCoordinator` bound across Chromium's initial `loadURL` (`did-start-loading`
+ * retires any pre-load binding, so `did-finish-load` must re-bind) and updates `projectId`
+ * whenever the active editor project changes without cancelling in-flight calls unnecessarily.
+ */
+export function attachDesktopSkillWindowLifecycle(
+  options: AttachDesktopSkillWindowLifecycleOptions,
+): DesktopSkillWindowLifecycle {
+  let activeProjectId =
+    options.initialProjectId && options.initialProjectId.trim().length > 0
+      ? options.initialProjectId.trim()
+      : 'local-editor-project';
+
+  const resolveSafeJoyTitle = (): string => {
+    const raw = options.browserWindow.getTitle?.() ?? '';
+    return isVerifiedJoyWindowTitle(raw) ? raw : 'JOY Media';
+  };
+
+  const bindNow = (): void => {
+    if (options.browserWindow.isDestroyed?.() === true) return;
+    options.coordinator.bindWindow({
+      windowId: options.windowId,
+      title: resolveSafeJoyTitle(),
+      projectId: activeProjectId,
+      workspaceState: 'Writable',
+      browserWindow: options.browserWindow,
+    });
+  };
+
+  bindNow();
+
+  options.browserWindow.webContents.on('did-finish-load', () => {
+    if (options.browserWindow.isDestroyed?.() === true) return;
+    if (!options.isAllowedLoadedPage()) return;
+    bindNow();
+  });
+
+  return {
+    getActiveProjectId: () => activeProjectId,
+    setActiveProjectId: (nextProjectId: string) => {
+      const trimmed = nextProjectId.trim();
+      if (trimmed.length === 0) return;
+      const current = options.coordinator.getWindowBinding(options.windowId);
+      if (trimmed === activeProjectId && current?.active === true) return;
+      activeProjectId = trimmed;
+      if (options.isAllowedLoadedPage()) {
+        bindNow();
+      }
+    },
+    rebindIfAllowed: () => {
+      if (options.isAllowedLoadedPage()) {
+        bindNow();
+      }
+    },
+  };
+}
+
+export interface LiveProjectHeadLike {
+  readonly projectId: string;
+  readonly revision: string;
+  readonly bundle?: {
+    readonly timeline?: Record<string, unknown>;
+    readonly visual?: Record<string, unknown>;
+  };
+  readonly document?: string;
+}
+
+export async function buildLiveProjectHeadInspection(options: {
+  readonly projectId: string;
+  readonly title: string;
+  readonly workspaceState: DesktopWorkspaceState;
+  readonly projectsRoot: string | null;
+  readonly readHead?: (projectId: string) => Promise<LiveProjectHeadLike | undefined>;
+}): Promise<Record<string, unknown>> {
+  const base: Record<string, unknown> = {
+    projectId: options.projectId,
+    title: options.title,
+    workspaceState: options.workspaceState,
+    projectsRoot: options.projectsRoot,
+  };
+  if (!options.readHead) return base;
+
+  let head: LiveProjectHeadLike | undefined;
+  try {
+    head = await options.readHead(options.projectId);
+  } catch {
+    return base;
+  }
+  if (!head) return base;
+
+  let timelineDoc: Record<string, unknown> | undefined = head.bundle?.timeline;
+  const visualDoc: Record<string, unknown> | undefined = head.bundle?.visual;
+  if (!timelineDoc && typeof head.document === 'string') {
+    try {
+      timelineDoc = JSON.parse(head.document) as Record<string, unknown>;
+    } catch {
+      timelineDoc = undefined;
+    }
+  }
+
+  const assets = (visualDoc?.['assets'] ?? timelineDoc?.['assets'] ?? {}) as Record<
+    string,
+    Record<string, unknown>
+  >;
+  const visualObjects = (visualDoc?.['visualObjects'] ?? {}) as Record<
+    string,
+    Record<string, unknown>
+  >;
+  const pluginData = (visualDoc?.['pluginData'] ?? {}) as Record<string, unknown>;
+  const clipObjectMap =
+    pluginData['joy-media.clip-objects.v1'] &&
+    typeof pluginData['joy-media.clip-objects.v1'] === 'object'
+      ? (pluginData['joy-media.clip-objects.v1'] as Record<string, string>)
+      : {};
+
+  const rootCompId =
+    (typeof timelineDoc?.['rootCompositionId'] === 'string'
+      ? timelineDoc['rootCompositionId']
+      : undefined) ??
+    (typeof visualDoc?.['rootCompositionId'] === 'string'
+      ? visualDoc['rootCompositionId']
+      : undefined);
+  const compositions = (timelineDoc?.['compositions'] ??
+    visualDoc?.['compositions'] ??
+    {}) as Record<string, Record<string, unknown>>;
+  const comp = rootCompId ? compositions[rootCompId] : undefined;
+  const rawTracks = Array.isArray(comp?.['tracks'])
+    ? (comp['tracks'] as Array<Record<string, unknown>>)
+    : [];
+
+  let clipsCount = 0;
+  let maxEndUs = typeof comp?.['durationUs'] === 'number' ? comp['durationUs'] : 0;
+  const tracks = rawTracks.map((track) => {
+    const rawClips = Array.isArray(track['clips'])
+      ? (track['clips'] as Array<Record<string, unknown>>)
+      : [];
+    clipsCount += rawClips.length;
+    const clips = rawClips.map((clip) => {
+      const clipId = String(clip['id'] ?? '');
+      const startUs = typeof clip['startUs'] === 'number' ? clip['startUs'] : 0;
+      const durationUs = typeof clip['durationUs'] === 'number' ? clip['durationUs'] : 0;
+      if (startUs + durationUs > maxEndUs) maxEndUs = startUs + durationUs;
+      const assetId = typeof clip['assetId'] === 'string' ? clip['assetId'] : undefined;
+      const assetRecord = assetId ? assets[assetId] : undefined;
+      const boundObjId = clipObjectMap[clipId];
+      const boundObj = boundObjId ? visualObjects[boundObjId] : undefined;
+      return {
+        id: clipId,
+        kind: boundObj?.['kind'] ?? assetRecord?.['kind'] ?? clip['kind'] ?? 'video',
+        startUs,
+        durationUs,
+        ...(assetId ? { assetId } : {}),
+        ...(typeof assetRecord?.['displayName'] === 'string'
+          ? { displayName: assetRecord['displayName'] }
+          : {}),
+        ...(typeof boundObj?.['text'] === 'string' ? { text: boundObj['text'] } : {}),
+      };
+    });
+    return {
+      id: track['id'],
+      name: track['name'],
+      family: track['family'] ?? track['kind'] ?? 'visual',
+      order: track['order'],
+      muted: track['muted'] === true,
+      locked: track['locked'] === true,
+      clipsCount: clips.length,
+      clips,
+    };
+  });
+
+  return {
+    ...base,
+    revision: head.revision,
+    projectTitle:
+      (typeof visualDoc?.['title'] === 'string' ? visualDoc['title'] : undefined) ??
+      (typeof timelineDoc?.['title'] === 'string' ? timelineDoc['title'] : undefined) ??
+      options.title,
+    ...(rootCompId ? { rootCompositionId: rootCompId } : {}),
+    ...(comp
+      ? {
+          compositionName: comp['name'] ?? 'Sequence',
+          width: comp['width'] ?? 1920,
+          height: comp['height'] ?? 1080,
+          frameRate: comp['frameRate'] ?? { num: 30, den: 1 },
+          durationUs: maxEndUs,
+        }
+      : {}),
+    tracksCount: tracks.length,
+    clipsCount,
+    tracks,
+  };
 }

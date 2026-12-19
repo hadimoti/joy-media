@@ -81,7 +81,7 @@ import { isJoyCodeProjectSessionContract } from '@joy-media/project-persistence'
 import type { JoyCodeProjectSessionNativeHost } from './joy-code-session-native-adapter.js';
 import { mapContractProjectId } from './joy-code-session-native-adapter.js';
 import { useModalKeys } from './AppDialogs.js';
-import { providerLabel } from './provider-labels.js';
+import { acpHarnessLabel, providerLabel } from './provider-labels.js';
 
 function NativeSessionRecoveryDialog({
   onConfirm,
@@ -1323,6 +1323,45 @@ export function AgentPanel({
   }, []);
   const [thinkingThreadId, setThinkingThreadId] = useState<string | undefined>(undefined);
   const [activeAcpThreadId, setActiveAcpThreadId] = useState<string | undefined>(undefined);
+  const [acpLiveTurn, setAcpLiveTurn] = useState<
+    | {
+        readonly reqId: string;
+        readonly threadId: string;
+        readonly text: string;
+        readonly thought: string;
+        readonly activeTool?: PublicToolPartItem | undefined;
+        readonly completedTools: readonly PublicToolPartItem[];
+        readonly steps: readonly PublicTaskStepItem[];
+      }
+    | undefined
+  >(undefined);
+  const [acpCompletedTurnMeta, setAcpCompletedTurnMeta] = useState<
+    Readonly<
+      Record<
+        string,
+        {
+          readonly reasoning?: string | undefined;
+          readonly completedTools?: readonly PublicToolPartItem[] | undefined;
+          readonly steps?: readonly PublicTaskStepItem[] | undefined;
+        }
+      >
+    >
+  >({});
+  const [acpPendingPermission, setAcpPendingPermission] = useState<
+    | {
+        readonly permissionId: string;
+        readonly conversationId: string;
+        readonly requestId: string;
+        readonly title: string;
+        readonly toolKind: string;
+      }
+    | undefined
+  >(undefined);
+  const activeAcpRunControlRef = useRef<{
+    readonly reqId: string;
+    readonly threadId: string;
+    readonly stopNow: () => void;
+  } | null>(null);
   const [replyPreview, setReplyPreview] = useState<
     | {
         readonly runId: string;
@@ -2912,6 +2951,17 @@ export function AgentPanel({
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
   const pointedContext = usePointedContext();
   const activeAcpSelection = useAcpSelection();
+  const acpPromptChannelAvailable =
+    typeof window !== 'undefined' &&
+    Array.isArray(
+      (window as unknown as { readonly joyDesktop?: { readonly channels?: readonly string[] } })
+        .joyDesktop?.channels,
+    ) &&
+    (
+      window as unknown as { readonly joyDesktop: { readonly channels: readonly string[] } }
+    ).joyDesktop.channels.includes('desktop.acp.prompt');
+  const activeAcpEditReady =
+    activeAcpSelection !== null && privacyMode !== 'local-only' && acpPromptChannelAvailable;
   const [pendingNextRunModel, setPendingNextRunModel] = useState<
     QuickPickerSelectionCommit | undefined
   >(undefined);
@@ -4901,6 +4951,9 @@ export function AgentPanel({
                 readonly onAgentStreamV1?: (
                   listener: (event: Record<string, unknown>) => void,
                 ) => () => void;
+                readonly onAcpStreamEvent?: (
+                  listener: (event: Record<string, unknown>) => void,
+                ) => () => void;
               };
             }
           ).joyDesktop;
@@ -4919,20 +4972,189 @@ export function AgentPanel({
       const reqId = `acp-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
       setThinkingThreadId(threadId);
       setActiveAcpThreadId(threadId);
-      let collected = '';
-      const unsub =
+      setAcpPendingPermission((cur) => (cur?.conversationId === threadId ? undefined : cur));
+
+      let collectedText = '';
+      let collectedThought = '';
+      let currentActiveTool: PublicToolPartItem | undefined;
+      let currentCompletedTools: PublicToolPartItem[] = [];
+      let currentSteps: PublicTaskStepItem[] = [];
+      let finalized = false;
+
+      const syncLiveState = () => {
+        if (finalized) return;
+        setAcpLiveTurn({
+          reqId,
+          threadId,
+          text: collectedText,
+          thought: collectedThought,
+          ...(currentActiveTool !== undefined ? { activeTool: currentActiveTool } : {}),
+          completedTools: currentCompletedTools,
+          steps: currentSteps,
+        });
+      };
+      syncLiveState();
+
+      const serializePayload = (val: unknown): string | undefined => {
+        if (val === undefined || val === null) return undefined;
+        if (typeof val === 'string') return val.trim().length > 0 ? val : undefined;
+        try {
+          const json = JSON.stringify(val);
+          return json && json !== '{}' && json !== '[]' ? json : undefined;
+        } catch {
+          return String(val);
+        }
+      };
+
+      const upsertToolRecord = (tc: Record<string, unknown>) => {
+        const callId = String(tc['callId'] ?? `acp-tc-${currentCompletedTools.length + 1}`);
+        const title = String(tc['title'] ?? 'tool');
+        const statusRaw = String(tc['status'] ?? 'in_progress').toLowerCase();
+        const argsSummary = serializePayload(tc['input']);
+        const outSummary = serializePayload(tc['output']);
+        if (statusRaw === 'completed' || statusRaw === 'failed') {
+          if (currentActiveTool?.id === callId) {
+            currentActiveTool = undefined;
+          }
+          const settled: PublicToolPartItem = {
+            id: callId,
+            label: title,
+            status: statusRaw === 'failed' ? 'failed' : 'completed',
+            ...(argsSummary !== undefined ? { argsSummary } : {}),
+            ...(statusRaw === 'failed'
+              ? outSummary !== undefined
+                ? { errorDetail: outSummary }
+                : {}
+              : outSummary !== undefined
+                ? { resultSummary: outSummary }
+                : {}),
+          };
+          const idx = currentCompletedTools.findIndex((item) => item.id === callId);
+          currentCompletedTools =
+            idx >= 0
+              ? currentCompletedTools.map((item, i) => (i === idx ? settled : item))
+              : [...currentCompletedTools.slice(-31), settled];
+        } else {
+          currentActiveTool = {
+            id: callId,
+            label: title,
+            status: 'running',
+            ...(argsSummary !== undefined ? { argsSummary } : {}),
+          };
+        }
+        syncLiveState();
+      };
+
+      const unsubStream =
         typeof acpDesktop.onAgentStreamV1 === 'function'
           ? acpDesktop.onAgentStreamV1((ev) => {
-              if (ev['requestId'] !== reqId) return;
-              if (
-                ev['type'] === 'part' &&
-                ev['kind'] === 'text' &&
-                typeof ev['text'] === 'string'
-              ) {
-                collected += ev['text'];
+              if (finalized || ev['requestId'] !== reqId) return;
+              if (ev['type'] === 'part' && typeof ev['text'] === 'string') {
+                if (ev['kind'] === 'text') {
+                  collectedText += ev['text'];
+                  syncLiveState();
+                } else if (ev['kind'] === 'summary') {
+                  collectedThought += ev['text'];
+                  syncLiveState();
+                }
               }
             })
           : undefined;
+
+      const unsubUi =
+        typeof acpDesktop.onAcpStreamEvent === 'function'
+          ? acpDesktop.onAcpStreamEvent((uiEv) => {
+              if (finalized) return;
+              const matchesReq = uiEv['requestId'] === reqId;
+              const matchesConv = uiEv['conversationId'] === threadId;
+              if (!matchesReq && !matchesConv) return;
+              const kind = String(uiEv['kind'] ?? '');
+              if (kind === 'update_plan_steps' && Array.isArray(uiEv['steps'])) {
+                currentSteps = (uiEv['steps'] as Array<Record<string, unknown>>)
+                  .map((s, idx): PublicTaskStepItem => {
+                    const st = String(s['status'] ?? 'pending');
+                    return {
+                      id: String(s['id'] ?? `acp-step-${idx + 1}`),
+                      title: String(s['title'] ?? ''),
+                      status:
+                        st === 'done' || st === 'in_progress' || st === 'failed' ? st : 'pending',
+                    };
+                  })
+                  .filter((s) => s.title.trim().length > 0);
+                syncLiveState();
+              } else if (
+                (kind === 'tool-call' || kind === 'tool-call-update') &&
+                uiEv['toolCall'] !== null &&
+                typeof uiEv['toolCall'] === 'object'
+              ) {
+                upsertToolRecord(uiEv['toolCall'] as Record<string, unknown>);
+              } else if (kind === 'permission-request') {
+                setAcpPendingPermission({
+                  permissionId: String(uiEv['permissionId'] ?? ''),
+                  conversationId: threadId,
+                  requestId: reqId,
+                  title: String(uiEv['title'] ?? 'Tool permission request'),
+                  toolKind: String(uiEv['toolKind'] ?? 'other'),
+                });
+              } else if (kind === 'protected-file-rejected') {
+                upsertToolRecord({
+                  callId: `guard-${currentCompletedTools.length + 1}`,
+                  title: 'Protected project storage guard',
+                  status: 'failed',
+                  output: String(uiEv['reason'] ?? 'Direct project storage write blocked.'),
+                });
+              }
+            })
+          : undefined;
+
+      const saveTurnMeta = (msgId: string) => {
+        const thoughtTrimmed = collectedThought.trim();
+        if (
+          thoughtTrimmed.length === 0 &&
+          currentCompletedTools.length === 0 &&
+          currentSteps.length < 2
+        ) {
+          return;
+        }
+        setAcpCompletedTurnMeta((prev) => {
+          const nextEntries = Object.entries(prev).slice(-63);
+          return {
+            ...Object.fromEntries(nextEntries),
+            [msgId]: {
+              ...(thoughtTrimmed.length > 0 ? { reasoning: thoughtTrimmed } : {}),
+              ...(currentCompletedTools.length > 0
+                ? { completedTools: currentCompletedTools }
+                : {}),
+              ...(currentSteps.length >= 2 ? { steps: currentSteps } : {}),
+            },
+          };
+        });
+      };
+
+      const cleanupLiveUi = () => {
+        unsubStream?.();
+        unsubUi?.();
+        if (activeAcpRunControlRef.current?.reqId === reqId) {
+          activeAcpRunControlRef.current = null;
+        }
+        setAcpLiveTurn((cur) => (cur?.reqId === reqId ? undefined : cur));
+        setAcpPendingPermission((cur) => (cur?.requestId === reqId ? undefined : cur));
+        setThinkingThreadId((current) => (current === threadId ? undefined : current));
+        setActiveAcpThreadId((current) => (current === threadId ? undefined : current));
+      };
+
+      const stopNow = () => {
+        if (finalized) return;
+        finalized = true;
+        cleanupLiveUi();
+        if (collectedText.trim().length > 0 || currentCompletedTools.length > 0) {
+          const msgId = appendMessage(threadId, 'assistant', collectedText.trim());
+          saveTurnMeta(msgId);
+        }
+      };
+
+      activeAcpRunControlRef.current = { reqId, threadId, stopNow };
+
       void acpDesktop
         .invoke('desktop.acp.prompt', {
           requestId: reqId,
@@ -4945,26 +5167,39 @@ export function AgentPanel({
             : {}),
         })
         .then((res) => {
-          const out = res as { readonly accepted?: boolean; readonly error?: string } | undefined;
+          if (finalized) return;
+          finalized = true;
+          cleanupLiveUi();
+          const out = res as
+            | { readonly accepted?: boolean; readonly stopReason?: string; readonly error?: string }
+            | undefined;
+          if (out?.stopReason === 'cancelled') {
+            if (collectedText.trim().length > 0 || currentCompletedTools.length > 0) {
+              const msgId = appendMessage(threadId, 'assistant', collectedText.trim());
+              saveTurnMeta(msgId);
+            }
+            return;
+          }
           const reply =
-            collected.trim().length > 0
-              ? collected.trim()
+            collectedText.trim().length > 0
+              ? collectedText.trim()
               : out?.error
                 ? `${activeAcp.agentId} error: ${out.error}`
-                : `${activeAcp.agentId} completed.`;
-          appendMessage(threadId, 'assistant', reply);
+                : currentCompletedTools.length > 0
+                  ? ''
+                  : `${activeAcp.agentId} completed.`;
+          const msgId = appendMessage(threadId, 'assistant', reply);
+          saveTurnMeta(msgId);
         })
         .catch((err: unknown) => {
+          if (finalized) return;
+          finalized = true;
+          cleanupLiveUi();
           appendMessage(
             threadId,
             'assistant',
             `${activeAcp.agentId} failed: ${err instanceof Error ? err.message : String(err)}`,
           );
-        })
-        .finally(() => {
-          unsub?.();
-          setThinkingThreadId((current) => (current === threadId ? undefined : current));
-          setActiveAcpThreadId((current) => (current === threadId ? undefined : current));
         });
       return;
     }
@@ -8002,8 +8237,13 @@ export function AgentPanel({
       liveAgentPhase !== 'cancelled');
   const activeRunId = selectActiveJoyAgentRunId(agentRunId, presenceState, runLifecycle.run);
 
+  const acpPendingForActiveThread =
+    acpPendingPermission !== undefined && acpPendingPermission.conversationId === activeThread?.id
+      ? acpPendingPermission
+      : undefined;
   const hasApprovalCards =
     generationCostRequest !== undefined ||
+    acpPendingForActiveThread !== undefined ||
     (pending !== undefined && pending.threadId === activeThread?.id) ||
     (modelView !== undefined && activeThread !== undefined) ||
     qcFrameConsent !== undefined;
@@ -8278,6 +8518,7 @@ export function AgentPanel({
     hasDecisionCards,
     activityStatus,
     replyPreview,
+    acpLiveTurn,
   ]);
 
   const recoverNativeSessions = async () => {
@@ -9303,11 +9544,44 @@ export function AgentPanel({
                   />
                 );
               }
+              const acpMeta =
+                message.role === 'assistant' &&
+                committedEdit === undefined &&
+                (message.parts === undefined || message.parts.length === 0)
+                  ? acpCompletedTurnMeta[message.id]
+                  : undefined;
               return message.failureKey !== undefined ? (
                 <JoyCodeFailureCard
                   key={message.id}
                   {...failureCardProps(message.id, message.failureKey)}
                   {...(onOpenSettings === undefined ? {} : { onOpenSettings })}
+                />
+              ) : acpMeta !== undefined ? (
+                <InlinePublicAssistantTurn
+                  key={message.id}
+                  turn={{
+                    id: message.id,
+                    role: 'assistant',
+                    ...(displayedBody.trim().length > 0 ? { text: displayedBody } : {}),
+                    ...(acpMeta.reasoning !== undefined
+                      ? { reasoning: { id: `${message.id}-thought`, summary: acpMeta.reasoning } }
+                      : {}),
+                    ...(acpMeta.steps !== undefined && acpMeta.steps.length >= 2
+                      ? { steps: acpMeta.steps }
+                      : {}),
+                    ...(acpMeta.completedTools !== undefined && acpMeta.completedTools.length > 0
+                      ? { completedTools: acpMeta.completedTools }
+                      : {}),
+                  }}
+                  expandedKeys={livePublicPartsExpanded}
+                  onToggleKey={(key) =>
+                    setLivePublicPartsExpanded((prev) => ({ ...prev, [key]: !prev[key] }))
+                  }
+                  statusAttributes={{
+                    className:
+                      'joy-code-message is-assistant joy-public-turn joy-public-turn--assistant',
+                    'aria-label': 'Joy Code',
+                  }}
                 />
               ) : (
                 <article
@@ -9518,6 +9792,49 @@ export function AgentPanel({
               </section>
             )}
             {(() => {
+              const liveAcp =
+                acpLiveTurn !== undefined && acpLiveTurn.threadId === activeThread?.id
+                  ? acpLiveTurn
+                  : undefined;
+              if (liveAcp !== undefined) {
+                return (
+                  <InlinePublicAssistantTurn
+                    turn={{
+                      id: `live-${liveAcp.reqId}`,
+                      role: 'assistant',
+                      isLive: true,
+                      workingElapsedSeconds: liveElapsedSeconds,
+                      ...(liveAcp.thought.trim().length > 0
+                        ? {
+                            reasoning: {
+                              id: `${liveAcp.reqId}-thought`,
+                              summary: liveAcp.thought.trim(),
+                            },
+                          }
+                        : {}),
+                      ...(liveAcp.steps.length >= 2 ? { steps: liveAcp.steps } : {}),
+                      ...(liveAcp.completedTools.length > 0
+                        ? { completedTools: liveAcp.completedTools }
+                        : {}),
+                      ...(liveAcp.activeTool !== undefined
+                        ? { activeTool: liveAcp.activeTool }
+                        : {}),
+                      ...(liveAcp.text.trim().length > 0 ? { text: liveAcp.text } : {}),
+                    }}
+                    isLast
+                    expandedKeys={livePublicPartsExpanded}
+                    onToggleKey={(key) =>
+                      setLivePublicPartsExpanded((prev) => ({ ...prev, [key]: !prev[key] }))
+                    }
+                    statusAttributes={{
+                      'data-project-id': project.id,
+                      'data-run-id': liveAcp.reqId,
+                      'data-target-surface': 'composer',
+                      'data-can-stop': 'true',
+                    }}
+                  />
+                );
+              }
               const livePreviewText =
                 isProcessing &&
                 runLifecycle.state !== 'cancel-requested' &&
@@ -9618,6 +9935,55 @@ export function AgentPanel({
           >
             {hasDecisionCards && (
               <div className="joy-code-decision-cards">
+                {acpPendingForActiveThread !== undefined && (
+                  <section
+                    className="joy-code-plan-card"
+                    aria-label="ACP tool permission request"
+                  >
+                    <div className="joy-code-plan-head">
+                      <div>
+                        <span>Tool permission request</span>
+                        <strong>{acpPendingForActiveThread.title}</strong>
+                      </div>
+                    </div>
+                    <div className="joy-code-plan-actions">
+                      <button
+                        type="button"
+                        className="is-primary"
+                        aria-label="Allow tool action"
+                        onClick={() => {
+                          const permId = acpPendingForActiveThread.permissionId;
+                          setAcpPendingPermission((cur) =>
+                            cur?.permissionId === permId ? undefined : cur,
+                          );
+                          void window.joyDesktop?.invoke?.('desktop.acp.permission', {
+                            permissionId: permId,
+                            outcome: 'allow_once',
+                          });
+                        }}
+                      >
+                        Allow
+                      </button>
+                      <button
+                        type="button"
+                        className="is-subtle"
+                        aria-label="Reject tool action"
+                        onClick={() => {
+                          const permId = acpPendingForActiveThread.permissionId;
+                          setAcpPendingPermission((cur) =>
+                            cur?.permissionId === permId ? undefined : cur,
+                          );
+                          void window.joyDesktop?.invoke?.('desktop.acp.permission', {
+                            permissionId: permId,
+                            outcome: 'reject_once',
+                          });
+                        }}
+                      >
+                        Reject
+                      </button>
+                    </div>
+                  </section>
+                )}
                 {generationCostRequest !== undefined && (
                   <section
                     className="joy-code-plan-card joy-code-generation-cost-card"
@@ -9977,7 +10343,7 @@ export function AgentPanel({
 
             {composerCapability === 'edit' && (
               <div className="joy-code-compose-dock">
-                {isDisconnected && (
+                {isDisconnected && !activeAcpEditReady && (
                   <JoyCodeReadinessSlot
                     showConnectCard={showConnectCard}
                     readinessText={readinessText}
@@ -10129,11 +10495,16 @@ export function AgentPanel({
                     activeStatus?.providerId ??
                     activeStatus?.provider ??
                     null;
+                  const activeAcpHumanName =
+                    activeAcpSelection !== null
+                      ? (activeAcpSelection.agentName ??
+                        acpHarnessLabel(activeAcpSelection.agentId))
+                      : undefined;
                   const activeModelId =
                     activeAcpSelection !== null
                       ? (activeAcpSelection.modelName ??
                         activeAcpSelection.modelOptionId ??
-                        `${activeAcpSelection.agentName ?? activeAcpSelection.agentId} (ACP)`)
+                        `${activeAcpHumanName} (ACP)`)
                       : (activeStatus?.modelId ?? null);
                   const activeProfileId =
                     activeAcpSelection !== null
@@ -10146,9 +10517,12 @@ export function AgentPanel({
                             profileId: activeProfileId,
                             profileName:
                               activeAcpSelection !== null
-                                ? `${activeAcpSelection.agentName ?? activeAcpSelection.agentId} (ACP)`
+                                ? `${activeAcpHumanName} (ACP)`
                                 : (activeConnectionRoute?.connectionId ?? 'Connected'),
                             providerId: activeProviderId,
+                            ...(activeAcpHumanName === undefined
+                              ? {}
+                              : { providerLabel: activeAcpHumanName }),
                             modelId: activeModelId,
                             supportedEfforts: ['off', 'low', 'medium', 'high'],
                           },
@@ -10162,10 +10536,20 @@ export function AgentPanel({
                       onStop={() => {
                         if (acpBusyOnThread && activeAcpThreadId !== undefined) {
                           const targetConv = activeAcpThreadId;
-                          setActiveAcpThreadId(undefined);
-                          setThinkingThreadId((current) =>
-                            current === targetConv ? undefined : current,
-                          );
+                          if (activeAcpRunControlRef.current?.threadId === targetConv) {
+                            activeAcpRunControlRef.current.stopNow();
+                          } else {
+                            setActiveAcpThreadId(undefined);
+                            setThinkingThreadId((current) =>
+                              current === targetConv ? undefined : current,
+                            );
+                            setAcpLiveTurn((cur) =>
+                              cur?.threadId === targetConv ? undefined : cur,
+                            );
+                            setAcpPendingPermission((cur) =>
+                              cur?.conversationId === targetConv ? undefined : cur,
+                            );
+                          }
                           void window.joyDesktop?.invoke?.('desktop.acp.cancel', {
                             conversationId: targetConv,
                             forceStop: true,
@@ -10285,6 +10669,7 @@ export function AgentPanel({
                               setModelPickerOpen(false);
                               onOpenSettings?.();
                             }}
+                            onClose={() => setModelPickerOpen(false)}
                           />
                         ) : undefined
                       }

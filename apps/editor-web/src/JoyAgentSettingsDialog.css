@@ -1757,10 +1757,15 @@
 .joy-hub-connection-card .joy-settings-provider-meta {
   display: flex;
   flex-direction: column;
+  flex-wrap: nowrap;
   align-items: flex-start;
   gap: 4px;
   min-width: 0;
   overflow-wrap: anywhere;
+}
+
+.joy-hub-connection-card .joy-settings-provider-meta strong {
+  flex-basis: auto;
 }
 
 .joy-hub-connection-card.is-active {

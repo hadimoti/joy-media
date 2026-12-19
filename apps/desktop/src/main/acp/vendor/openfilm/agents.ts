@@ -2083,6 +2083,66 @@ export function distinctOptions(configOptions: unknown): AcpConfigOption[] | nul
   });
 }
 
+/**
+ * Resolves a requested config option ID & value (such as `configOverrides.model`) against the live
+ * ACP session's `configOptions`. Handles DeepSeek Harness JSON-tuple option values
+ * (`["deepseek-official","deepseek-v4-flash"]`), provider-prefixed model slugs, and pass-through
+ * combined values (such as Google Antigravity's `gemini-4-neon-medium`).
+ */
+export function resolveAcpConfigOptionValue(
+  configOptions: readonly AcpConfigOption[] | null | undefined,
+  configId: string,
+  requestedValue: string,
+): { readonly resolvedConfigId: string; readonly resolvedValue: string } {
+  const trimmed = requestedValue.trim();
+  if (!configOptions || configOptions.length === 0 || trimmed.length === 0) {
+    return { resolvedConfigId: configId, resolvedValue: trimmed };
+  }
+  const matchedOption =
+    configOptions.find((opt) => opt.id === configId) ??
+    (configId === 'model' ? configOptions.find((opt) => opt.category === 'model') : undefined);
+  const resolvedConfigId = matchedOption?.id ?? configId;
+  const choices = matchedOption?.options ?? [];
+  if (choices.length === 0) {
+    return { resolvedConfigId, resolvedValue: trimmed };
+  }
+
+  const exact = choices.find((c) => c.value === trimmed);
+  if (exact) {
+    return { resolvedConfigId, resolvedValue: exact.value };
+  }
+
+  for (const choice of choices) {
+    if (choice.value.startsWith('[')) {
+      try {
+        const tuple = JSON.parse(choice.value) as unknown;
+        if (
+          Array.isArray(tuple) &&
+          tuple.length >= 2 &&
+          typeof tuple[0] === 'string' &&
+          typeof tuple[1] === 'string'
+        ) {
+          if (tuple[1] === trimmed || `${tuple[0]}/${tuple[1]}` === trimmed) {
+            return { resolvedConfigId, resolvedValue: choice.value };
+          }
+        }
+      } catch {
+        /* ignore malformed tuple option value */
+      }
+    }
+  }
+
+  const lower = trimmed.toLowerCase();
+  const suffixOrCaseMatch = choices.find(
+    (c) => c.value.toLowerCase() === lower || c.value.endsWith(`/${trimmed}`),
+  );
+  if (suffixOrCaseMatch) {
+    return { resolvedConfigId, resolvedValue: suffixOrCaseMatch.value };
+  }
+
+  return { resolvedConfigId, resolvedValue: trimmed };
+}
+
 export interface AcpMcpServerDescriptor {
   readonly type: 'http' | 'sse' | 'stdio';
   readonly name: string;
@@ -2626,16 +2686,41 @@ export class AgentSession {
 
   async setConfigOption(configId: string, value: string): Promise<Record<string, unknown> | null> {
     if (!this.sessionId || !this.conn) throw new Error('The ACP session has not started.');
-    const r = (await this.conn.agent
-      .request(acp.methods.agent.session.setConfigOption, {
-        sessionId: this.sessionId,
-        configId,
-        value,
-      })
-      .catch((e) => {
-        throw errorCause(e);
-      })) as unknown as Record<string, unknown>;
-    return r?.['configOptions'] ? { ...r, configOptions: distinctOptions(r['configOptions']) } : r;
+    const { resolvedConfigId, resolvedValue } = resolveAcpConfigOptionValue(
+      this.info?.configOptions,
+      configId,
+      value,
+    );
+    try {
+      const r = (await this.conn.agent
+        .request(acp.methods.agent.session.setConfigOption, {
+          sessionId: this.sessionId,
+          configId: resolvedConfigId,
+          value: resolvedValue,
+        })
+        .catch((e) => {
+          throw errorCause(e);
+        })) as unknown as Record<string, unknown>;
+      if (r?.['configOptions']) {
+        const nextOptions = distinctOptions(r['configOptions']);
+        if (this.info) {
+          this.info = { ...this.info, configOptions: nextOptions };
+        }
+        return { ...r, configOptions: nextOptions };
+      }
+      return r;
+    } catch (primaryErr) {
+      if (configId === 'model') {
+        const fallback = (await this.conn.agent
+          .request('session/set_model', {
+            sessionId: this.sessionId,
+            modelId: resolvedValue,
+          })
+          .catch(() => null)) as Record<string, unknown> | null;
+        if (fallback !== null) return fallback;
+      }
+      throw primaryErr;
+    }
   }
 
   ended(ms = 3000): Promise<void> {

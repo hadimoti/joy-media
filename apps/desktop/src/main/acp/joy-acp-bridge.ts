@@ -260,6 +260,7 @@ interface ConversationSessionEntry {
   activeRequestId: string | null;
   seq: number;
   inFlight: boolean;
+  cancelled: boolean;
 }
 
 /**
@@ -571,6 +572,7 @@ export function createJoyAcpBridge(options: JoyAcpBridgeOptions): JoyAcpBridge {
       activeRequestId: null,
       seq: 0,
       inFlight: false,
+      cancelled: false,
     };
 
     const info = await session.start();
@@ -732,6 +734,7 @@ export function createJoyAcpBridge(options: JoyAcpBridgeOptions): JoyAcpBridge {
       entry.activeRequestId = request.requestId;
       entry.seq = 0;
       entry.inFlight = true;
+      entry.cancelled = false;
 
       emitStream(entry, { type: 'accepted', capability: 'streaming' });
 
@@ -756,14 +759,19 @@ export function createJoyAcpBridge(options: JoyAcpBridgeOptions): JoyAcpBridge {
 
       try {
         const stopReason = await entry.session.prompt(blocks);
+        const wasCancelled = entry.cancelled || stopReason === 'cancelled';
         emitStream(
           entry,
-          stopReason === 'cancelled'
+          wasCancelled
             ? { type: 'terminal', status: 'cancelled' }
             : { type: 'terminal', status: 'completed' },
         );
-        return { accepted: true, stopReason };
+        return { accepted: true, stopReason: wasCancelled ? 'cancelled' : stopReason };
       } catch (error) {
+        if (entry.cancelled) {
+          emitStream(entry, { type: 'terminal', status: 'cancelled' });
+          return { accepted: true, stopReason: 'cancelled' };
+        }
         const message = error instanceof Error ? error.message : String(error);
         emitStream(entry, {
           type: 'terminal',
@@ -786,6 +794,7 @@ export function createJoyAcpBridge(options: JoyAcpBridgeOptions): JoyAcpBridge {
     async cancel(request: AcpCancelRequest): Promise<void> {
       const entry = conversations.get(request.conversationId);
       if (!entry) return;
+      entry.cancelled = true;
       for (const [permId, perm] of pendingPermissions) {
         if (perm.conversationId === request.conversationId) {
           pendingPermissions.delete(permId);

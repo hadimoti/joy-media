@@ -811,7 +811,7 @@ function ConnectionCategorySection({
                   </span>
                 </strong>
                 <span className="joy-settings-hint-muted">
-                  acp-cli · Connected · Local coding harness (ACP)
+                  CLI session · Connected · Local coding harness (ACP)
                 </span>
                 <span className="joy-settings-hint-muted">
                   Model:{' '}
