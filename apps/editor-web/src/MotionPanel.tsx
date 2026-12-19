@@ -1122,7 +1122,11 @@ export function MotionPanel({
           const candidateClipIds = new Set<string>();
           if (selectedClipId !== undefined) candidateClipIds.add(selectedClipId);
           const rawBindings = latestProject?.pluginData?.['joy.clipObjects'];
-          if (rawBindings !== null && typeof rawBindings === 'object' && !Array.isArray(rawBindings)) {
+          if (
+            rawBindings !== null &&
+            typeof rawBindings === 'object' &&
+            !Array.isArray(rawBindings)
+          ) {
             for (const [cid, oid] of Object.entries(rawBindings as Record<string, unknown>)) {
               if (oid === latestObject.id) candidateClipIds.add(cid);
             }

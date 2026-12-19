@@ -6727,9 +6727,7 @@ export function TimelinePanel({
               const badge =
                 stableTrackDisplayById.get(viewTrack.id)?.code ??
                 professionalTrackCode(viewTrack.family, viewTrack.familyIndex);
-              const audioBus = activeAudio.buses.find(
-                (bus) => bus.track?.trackId === viewTrack.id,
-              );
+              const audioBus = activeAudio.buses.find((bus) => bus.track?.trackId === viewTrack.id);
               return {
                 trackId: viewTrack.id,
                 badge,

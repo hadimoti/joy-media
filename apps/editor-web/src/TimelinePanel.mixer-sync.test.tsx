@@ -44,10 +44,38 @@ describe('BUG-04: TimelinePanel Audio Mixer track display parity & Mute/Solo com
         root: {
           ...comp,
           tracks: [
-            { id: 'v-low', kind: 'video' as const, family: 'visual' as const, order: 2, enabled: true, clips: [] },
-            { id: 'v-high', kind: 'video' as const, family: 'visual' as const, order: 3, enabled: true, clips: [] },
-            { id: 'a-low', kind: 'video' as const, family: 'audio' as const, order: 0, enabled: true, clips: [] },
-            { id: 'a-high', kind: 'video' as const, family: 'audio' as const, order: 1, enabled: true, clips: [] },
+            {
+              id: 'v-low',
+              kind: 'video' as const,
+              family: 'visual' as const,
+              order: 2,
+              enabled: true,
+              clips: [],
+            },
+            {
+              id: 'v-high',
+              kind: 'video' as const,
+              family: 'visual' as const,
+              order: 3,
+              enabled: true,
+              clips: [],
+            },
+            {
+              id: 'a-low',
+              kind: 'video' as const,
+              family: 'audio' as const,
+              order: 0,
+              enabled: true,
+              clips: [],
+            },
+            {
+              id: 'a-high',
+              kind: 'video' as const,
+              family: 'audio' as const,
+              order: 1,
+              enabled: true,
+              clips: [],
+            },
           ],
         },
       },
@@ -94,12 +122,7 @@ describe('BUG-04: TimelinePanel Audio Mixer track display parity & Mute/Solo com
     const strips = Array.from(
       container.querySelectorAll<HTMLElement>('.timeline-mixer-track-strip'),
     );
-    expect(strips.map((el) => el.dataset.trackId)).toEqual([
-      'v-high',
-      'v-low',
-      'a-high',
-      'a-low',
-    ]);
+    expect(strips.map((el) => el.dataset.trackId)).toEqual(['v-high', 'v-low', 'a-high', 'a-low']);
     expect(
       strips.map((el) => el.querySelector('.timeline-mixer-track-badge')?.textContent),
     ).toEqual(['V2', 'V1', 'A1', 'A2']);

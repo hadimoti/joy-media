@@ -229,10 +229,7 @@ export function TextPanel({
   );
 }
 
-function sameTextRunStyle(
-  left: TextRunV1['style'],
-  right: TextRunV1['style'],
-): boolean {
+function sameTextRunStyle(left: TextRunV1['style'], right: TextRunV1['style']): boolean {
   if (left === right) return true;
   if (left === undefined || right === undefined) return false;
   const norm = (s: NonNullable<TextRunV1['style']>) =>
@@ -549,7 +546,9 @@ export function TextEditor({
             } catch (reason) {
               const currentCanonical = textDocumentToString(document);
               const isUnmodifiedTemplateSample = TEXT_TEMPLATES.some(
-                (tpl) => tpl.sample === currentCanonical && tpl.document.blocks.some((b) => b.runs.length > 1),
+                (tpl) =>
+                  tpl.sample === currentCanonical &&
+                  tpl.document.blocks.some((b) => b.runs.length > 1),
               );
               const validUnicode = Array.from(draftText).every((ch) => {
                 const c = ch.charCodeAt(0);

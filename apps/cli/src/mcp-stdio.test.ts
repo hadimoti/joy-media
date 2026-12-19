@@ -105,7 +105,7 @@ describe('local MCP stdio handshake', () => {
       result: {
         protocolVersion: MCP_PROTOCOL_VERSION,
         capabilities: { tools: {} },
-        serverInfo: { name: 'joy-media', version: '1.2.0' },
+        serverInfo: { name: 'joy-media', version: '1.2.1' },
       },
     });
     expect(responses[1]).toEqual({ jsonrpc: '2.0', id: 'ping', result: {} });
@@ -736,11 +736,8 @@ describe('MCP stock discovery and placement', () => {
   });
 
   it('allows joy_project_open for catalog-registered .joyproj folders outside default roots while blocking unregistered paths (BUG-QA-15)', async () => {
-    const {
-      captureProjectFolderBinding,
-      createProjectFolder,
-      SqliteProjectFolderCatalog,
-    } = await import('@joy-media/project-persistence/desktop');
+    const { captureProjectFolderBinding, createProjectFolder, SqliteProjectFolderCatalog } =
+      await import('@joy-media/project-persistence/desktop');
     const root = makeTempDir();
     const sqlitePath = join(root, 'profile.sqlite');
     const customDir = join(root, 'custom-social', 'joy-projects');
@@ -820,7 +817,9 @@ describe('MCP stock discovery and placement', () => {
     );
     await s.done;
     const replies = s.responses();
-    const openCustom = JSON.parse(replies.find((r) => r.id === 10)?.result?.content?.[0]?.text ?? '{}');
+    const openCustom = JSON.parse(
+      replies.find((r) => r.id === 10)?.result?.content?.[0]?.text ?? '{}',
+    );
     const inspectCustom = JSON.parse(
       replies.find((r) => r.id === 11)?.result?.content?.[0]?.text ?? '{}',
     );

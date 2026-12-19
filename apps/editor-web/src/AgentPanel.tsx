@@ -5354,9 +5354,7 @@ export function AgentPanel({
           : undefined) ?? effectiveAcp.reasoningEffort;
 
       const acpConfigOverrides: Record<string, string> = {
-        ...(effectiveAcp.modelOptionId !== undefined
-          ? { model: effectiveAcp.modelOptionId }
-          : {}),
+        ...(effectiveAcp.modelOptionId !== undefined ? { model: effectiveAcp.modelOptionId } : {}),
         ...(explicitAcpEffort !== undefined ? { reasoningEffort: explicitAcpEffort } : {}),
         ...(effectiveAcp.writeApprovalPolicy === 'auto-apply-reversible'
           ? { writeApprovalPolicy: 'auto-apply-reversible' }
@@ -10196,10 +10194,7 @@ export function AgentPanel({
             {hasDecisionCards && (
               <div className="joy-code-decision-cards">
                 {acpPendingForActiveThread !== undefined && (
-                  <section
-                    className="joy-code-plan-card"
-                    aria-label="ACP tool permission request"
-                  >
+                  <section className="joy-code-plan-card" aria-label="ACP tool permission request">
                     <div className="joy-code-plan-head">
                       <div>
                         <span>Tool permission request</span>
@@ -10828,7 +10823,10 @@ export function AgentPanel({
                           ? activeAcpSelection.modelEfforts?.[activeModelId]
                           : undefined) ??
                         activeAcpSelection.reasoningEffort ??
-                        defaultAcpModelEffort(activeAcpSelection.agentId, activeModelId ?? undefined))
+                        defaultAcpModelEffort(
+                          activeAcpSelection.agentId,
+                          activeModelId ?? undefined,
+                        ))
                       : undefined;
                   const activeProfileId =
                     activeAcpSelection !== null

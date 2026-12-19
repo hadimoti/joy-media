@@ -62,11 +62,13 @@ it('renders unmistakable Play/Pause toggle and distinct shuttle/step SVG control
     'Play in to out (/)',
     'Loop on or off (\\)',
   ];
-  const frameButtons = names.slice(0, 6).map((name) =>
-    Array.from(container.querySelectorAll('button')).find(
-      (item) => item.getAttribute('aria-label') === name,
-    ),
-  );
+  const frameButtons = names
+    .slice(0, 6)
+    .map((name) =>
+      Array.from(container.querySelectorAll('button')).find(
+        (item) => item.getAttribute('aria-label') === name,
+      ),
+    );
   for (let i = 0; i < names.length; i += 1) {
     const name = names[i]!;
     const button = Array.from(container.querySelectorAll('button')).find(

@@ -701,10 +701,9 @@ export function createJoyAcpBridge(options: JoyAcpBridgeOptions): JoyAcpBridge {
       });
       const claudeProxy = readClaudeProxyConfig(options.listAgentsOptions?.home);
       const discoveredQwenEntry = discovered.find((a) => a.id === 'qwen' && a.cli !== null);
-      const discoveredQwenModels =
-        discoveredQwenEntry?.cli?.path
-          ? await discoverQwenCliModels(discoveredQwenEntry.cli.path)
-          : [...DEFAULT_QWEN_CLI_MODELS];
+      const discoveredQwenModels = discoveredQwenEntry?.cli?.path
+        ? await discoverQwenCliModels(discoveredQwenEntry.cli.path)
+        : [...DEFAULT_QWEN_CLI_MODELS];
       return discovered.map((agent) => {
         const extraConfigOptions: Array<
           NonNullable<AcpInstalledAgentInfo['configOptions']>[number]
@@ -845,10 +844,7 @@ export function createJoyAcpBridge(options: JoyAcpBridgeOptions): JoyAcpBridge {
 
       if (request.configOverrides) {
         const policyOverride = request.configOverrides['writeApprovalPolicy'];
-        if (
-          policyOverride === 'auto-apply-reversible' ||
-          policyOverride === 'staged-proposal'
-        ) {
+        if (policyOverride === 'auto-apply-reversible' || policyOverride === 'staged-proposal') {
           options.liveMcpBridge?.()?.setWriteApprovalPolicy(policyOverride);
         }
         for (const [configId, value] of Object.entries(request.configOverrides)) {

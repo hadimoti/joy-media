@@ -414,7 +414,9 @@ describe('AgentPanel ACP live streaming, tool/plan cards, model override, and St
     const baseInputIdx = unifiedCss.indexOf("input:not([type='checkbox']):not([type='radio'])");
     const iconInputIdx = unifiedCss.indexOf('input.unified-settings-input-with-icon');
     expect(iconInputIdx).toBeGreaterThan(baseInputIdx);
-    expect(unifiedCss).toMatch(/\.unified-runtime-row\s*>\s*button[^{]*\{[^}]*white-space:\s*nowrap/s);
+    expect(unifiedCss).toMatch(
+      /\.unified-runtime-row\s*>\s*button[^{]*\{[^}]*white-space:\s*nowrap/s,
+    );
 
     // BUG-17: Connections Hub column flex resets flex-wrap: nowrap & strong flex-basis: auto, and hides raw "acp-cli"
     const joySettingsCss = readFileSync(resolve(here, 'JoyAgentSettingsDialog.css'), 'utf8');

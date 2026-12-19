@@ -109,11 +109,7 @@ describe('professional timeline track families', () => {
   });
 
   it('reorders audio tracks atomically while keeping visual tracks at higher composition-wide order', () => {
-    const tracks = [
-      track('V1', 2, 'visual'),
-      track('A1', 1, 'audio'),
-      track('A2', 0, 'audio'),
-    ];
+    const tracks = [track('V1', 2, 'visual'), track('A1', 1, 'audio'), track('A2', 0, 'audio')];
     expect(
       buildTimelineTrackReorderTransaction({
         compositionId: 'root',

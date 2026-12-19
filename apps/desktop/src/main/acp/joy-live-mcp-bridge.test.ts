@@ -142,7 +142,7 @@ describe('JoyLiveMcpBridge (WP-1.1)', () => {
     expect(init.status).toBe(200);
     expect((init.json['result'] as Record<string, unknown>)['serverInfo']).toEqual({
       name: 'joy-media-live',
-      version: '1.2.0',
+      version: '1.2.1',
     });
 
     const list = await rpcCall(bridge, { jsonrpc: '2.0', id: 3, method: 'tools/list' });
@@ -631,7 +631,10 @@ describe('JoyLiveMcpBridge (WP-1.1)', () => {
                       id: 'b1',
                       runs: [
                         { text: 'Master ' },
-                        { text: 'stillness.', style: { fill: { kind: 'solid', color: '#F6C453' } } },
+                        {
+                          text: 'stillness.',
+                          style: { fill: { kind: 'solid', color: '#F6C453' } },
+                        },
                       ],
                     },
                   ],
@@ -717,7 +720,9 @@ describe('JoyLiveMcpBridge (WP-1.1)', () => {
     expect(beat4Clip['animations']).toEqual([
       expect.objectContaining({
         property: 'opacity',
-        keyframes: expect.arrayContaining([expect.objectContaining({ timeUs: 12_000_000, value: 0 })]),
+        keyframes: expect.arrayContaining([
+          expect.objectContaining({ timeUs: 12_000_000, value: 0 }),
+        ]),
       }),
     ]);
 

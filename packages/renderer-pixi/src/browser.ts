@@ -824,8 +824,7 @@ export async function createBrowserPixiRenderer(
     const runs = (() => {
       const maxWidth = (node.maxWidth ?? Infinity) / (Math.abs(node.transform.scaleX) || 1);
       const hasExplicitLineBreak = /[\r\n]/u.test(node.text);
-      const exceedsMaxWidth =
-        Number.isFinite(maxWidth) && measure(node.text, direction) > maxWidth;
+      const exceedsMaxWidth = Number.isFinite(maxWidth) && measure(node.text, direction) > maxWidth;
       const needsWrappedSpanLayout =
         hasExplicitLineBreak ||
         exceedsMaxWidth ||

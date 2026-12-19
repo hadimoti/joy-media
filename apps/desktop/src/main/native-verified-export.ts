@@ -21,7 +21,10 @@ export function resolveDefaultExportDirectory(input: {
   readonly downloadsDirectory: string;
 }): string {
   if (isExistingDirectory(input.lastExportDirectory)) return input.lastExportDirectory;
-  if (typeof input.activeProjectFolderRoot === 'string' && input.activeProjectFolderRoot.length > 0) {
+  if (
+    typeof input.activeProjectFolderRoot === 'string' &&
+    input.activeProjectFolderRoot.length > 0
+  ) {
     const parent = dirname(resolve(input.activeProjectFolderRoot));
     if (isExistingDirectory(parent)) return parent;
   }

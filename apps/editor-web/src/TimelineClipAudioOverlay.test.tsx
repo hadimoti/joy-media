@@ -164,7 +164,9 @@ describe('5B-09: Volume rubberband and fade handles with transient preview, canc
         />,
       );
     });
-    const gainBtn = host.querySelector<HTMLButtonElement>('[data-testid="clip-audio-gain-handle"]')!;
+    const gainBtn = host.querySelector<HTMLButtonElement>(
+      '[data-testid="clip-audio-gain-handle"]',
+    )!;
     const fadeInBtn = host.querySelector<HTMLButtonElement>(
       '[data-testid="clip-audio-fade-in-handle"]',
     )!;

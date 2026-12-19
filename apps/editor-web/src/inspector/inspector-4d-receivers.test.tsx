@@ -440,9 +440,8 @@ describe('4D-01..08 & 4B-04/08/12: Contextual Inspector Text, Caption, Transitio
   });
 
   it('auto-commits uncommitted Inspector text and numeric drafts when switching selected clips without blur (BUG-QA-12b)', async () => {
-    const { NumericPropertyControl, useTransientPropertyControl } = await import(
-      '../components/PropertyControlAdapters.js'
-    );
+    const { NumericPropertyControl, useTransientPropertyControl } =
+      await import('../components/PropertyControlAdapters.js');
     const committedObjects: Array<{ readonly id: string; readonly text: string | undefined }> = [];
     const committedNumbers: Array<{ readonly targetId: string; readonly next: number }> = [];
 

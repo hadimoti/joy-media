@@ -66,7 +66,9 @@ export function isEditableTarget(target: EventTarget | null): boolean {
 /** True when either the dispatched event target or the document's currently focused element is editable (BUG-QA-09). */
 export function isActiveOrEventTargetEditable(
   eventTarget: EventTarget | null,
-  activeElement: EventTarget | null = typeof document === 'undefined' ? null : document.activeElement,
+  activeElement: EventTarget | null = typeof document === 'undefined'
+    ? null
+    : document.activeElement,
 ): boolean {
   return isEditableTarget(eventTarget) || isEditableTarget(activeElement);
 }

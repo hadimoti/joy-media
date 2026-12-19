@@ -1331,7 +1331,10 @@ describe('shared timeline presentation preparation', () => {
       timelineWithText,
       splitTx,
     );
-    const clipMap = (prepared.project.pluginData['joy.clipObjects'] ?? {}) as Record<string, string>;
+    const clipMap = (prepared.project.pluginData['joy.clipObjects'] ?? {}) as Record<
+      string,
+      string
+    >;
     const leftObjId = clipMap[textClipId];
     const rightObjId = clipMap[rightClipId];
     expect(leftObjId).toBe(textObjId);

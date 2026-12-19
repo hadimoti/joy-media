@@ -967,7 +967,7 @@ export async function startJoyLiveMcpBridge(
         result: {
           protocolVersion: JOY_LIVE_MCP_PROTOCOL_VERSION,
           capabilities: { tools: {} },
-          serverInfo: { name: 'joy-media-live', version: '1.2.0' },
+          serverInfo: { name: 'joy-media-live', version: '1.2.1' },
         },
       });
       return;
@@ -1300,9 +1300,7 @@ export async function buildLiveProjectHeadInspection(options: {
       const boundObj = boundObjId ? visualObjects[boundObjId] : undefined;
       const resolvedText = extractBoundText(boundObj);
       const textDoc = boundObj?.['textDocument'] as Record<string, unknown> | undefined;
-      const anims = extractAnimationsForOwner(
-        boundObjId ? [clipId, boundObjId] : [clipId],
-      );
+      const anims = extractAnimationsForOwner(boundObjId ? [clipId, boundObjId] : [clipId]);
       return {
         id: clipId,
         kind: boundObj?.['kind'] ?? assetRecord?.['kind'] ?? clip['kind'] ?? 'video',
@@ -1448,7 +1446,9 @@ export function mutateLiveBundleForOperation(
   const rawKind = typeof rawOp['kind'] === 'string' ? rawOp['kind'].trim() : '';
   const idPrefix = options.idPrefix ?? randomUUID().slice(0, 8);
   const rootCompId =
-    (typeof timeline['rootCompositionId'] === 'string' ? timeline['rootCompositionId'] : undefined) ??
+    (typeof timeline['rootCompositionId'] === 'string'
+      ? timeline['rootCompositionId']
+      : undefined) ??
     (typeof visual['rootCompositionId'] === 'string' ? visual['rootCompositionId'] : undefined) ??
     'root';
   const compId =
@@ -1456,10 +1456,16 @@ export function mutateLiveBundleForOperation(
       ? rawOp['compositionId'].trim()
       : rootCompId;
 
-  const tlComps = ((timeline['compositions'] as Record<string, Record<string, unknown>> | undefined) ??
-    {}) as Record<string, Record<string, unknown>>;
-  const visComps = ((visual['compositions'] as Record<string, Record<string, unknown>> | undefined) ??
-    {}) as Record<string, Record<string, unknown>>;
+  const tlComps = ((timeline['compositions'] as
+    Record<string, Record<string, unknown>> | undefined) ?? {}) as Record<
+    string,
+    Record<string, unknown>
+  >;
+  const visComps = ((visual['compositions'] as
+    Record<string, Record<string, unknown>> | undefined) ?? {}) as Record<
+    string,
+    Record<string, unknown>
+  >;
   timeline['compositions'] = tlComps;
   visual['compositions'] = visComps;
 
@@ -1612,7 +1618,8 @@ export function mutateLiveBundleForOperation(
         : undefined;
     let placedClipId: string | undefined;
     if (requestedTrackId) {
-      const startUs = typeof rawOp['startUs'] === 'number' ? Math.max(0, Math.trunc(rawOp['startUs'])) : 0;
+      const startUs =
+        typeof rawOp['startUs'] === 'number' ? Math.max(0, Math.trunc(rawOp['startUs'])) : 0;
       const durationUs =
         typeof rawOp['durationUs'] === 'number' && rawOp['durationUs'] > 0
           ? Math.trunc(rawOp['durationUs'])
@@ -1652,7 +1659,8 @@ export function mutateLiveBundleForOperation(
         id: placedClipId,
         compositionId: compId,
         trackId: requestedTrackId,
-        elementKind: imported.kind === 'audio' ? 'audio' : imported.kind === 'image' ? 'image' : 'video',
+        elementKind:
+          imported.kind === 'audio' ? 'audio' : imported.kind === 'image' ? 'image' : 'video',
         startUs,
         durationUs,
         sourceInUs: 0,
@@ -1684,26 +1692,31 @@ export function mutateLiveBundleForOperation(
         : undefined) ?? tlTracks[0];
     if (!targetTrack) throw new Error('Target track was not found.');
     const trackId = String(targetTrack['id']);
-    const startUs = typeof rawOp['startUs'] === 'number' ? Math.max(0, Math.trunc(rawOp['startUs'])) : 0;
+    const startUs =
+      typeof rawOp['startUs'] === 'number' ? Math.max(0, Math.trunc(rawOp['startUs'])) : 0;
     const durationUs =
       typeof rawOp['durationUs'] === 'number' && rawOp['durationUs'] > 0
         ? Math.trunc(rawOp['durationUs'])
-        : (typeof asset['durationUs'] === 'number' ? asset['durationUs'] : 5_000_000);
+        : typeof asset['durationUs'] === 'number'
+          ? asset['durationUs']
+          : 5_000_000;
     const sourceInUs =
       typeof rawOp['sourceInUs'] === 'number' ? Math.max(0, Math.trunc(rawOp['sourceInUs'])) : 0;
     const clipId = `clip-${idPrefix}`;
     const clipObj = { id: clipId, kind: 'video', assetId, startUs, durationUs, sourceInUs };
     ((targetTrack['clips'] as unknown[]) ?? (targetTrack['clips'] = [])).push(clipObj);
-    const visTrack = ((visComp?.['tracks'] as Array<Record<string, unknown>> | undefined) ?? []).find(
-      (t) => t['id'] === trackId,
-    );
-    if (visTrack) ((visTrack['clips'] as unknown[]) ?? (visTrack['clips'] = [])).push({ ...clipObj });
+    const visTrack = (
+      (visComp?.['tracks'] as Array<Record<string, unknown>> | undefined) ?? []
+    ).find((t) => t['id'] === trackId);
+    if (visTrack)
+      ((visTrack['clips'] as unknown[]) ?? (visTrack['clips'] = [])).push({ ...clipObj });
     const items = ensureUniversalItems();
     items.push({
       id: clipId,
       compositionId: compId,
       trackId,
-      elementKind: asset['kind'] === 'audio' ? 'audio' : asset['kind'] === 'image' ? 'image' : 'video',
+      elementKind:
+        asset['kind'] === 'audio' ? 'audio' : asset['kind'] === 'image' ? 'image' : 'video',
       startUs,
       durationUs,
       sourceInUs,
@@ -1725,7 +1738,12 @@ export function mutateLiveBundleForOperation(
       typeof rawOp['newEndUs'] === 'number'
         ? Number(rawOp['newEndUs'])
         : Number(rawOp['newStartUs']) + Number(rawOp['durationUs']);
-    if (!clipId || !Number.isFinite(newStartUs) || !Number.isFinite(newEndUs) || newEndUs <= newStartUs) {
+    if (
+      !clipId ||
+      !Number.isFinite(newStartUs) ||
+      !Number.isFinite(newEndUs) ||
+      newEndUs <= newStartUs
+    ) {
       throw new Error('timeline.trimClip requires clipId and valid newStartUs < newEndUs.');
     }
     const durationUs = Math.trunc(newEndUs - newStartUs);
@@ -1788,7 +1806,10 @@ export function mutateLiveBundleForOperation(
       }
       if (movedClip && targetTrackId) {
         const dest = tracks.find((t) => t['id'] === targetTrackId);
-        if (dest && !((dest['clips'] as Array<Record<string, unknown>>) ?? []).some((c) => c['id'] === clipId)) {
+        if (
+          dest &&
+          !((dest['clips'] as Array<Record<string, unknown>>) ?? []).some((c) => c['id'] === clipId)
+        ) {
           ((dest['clips'] as unknown[]) ?? (dest['clips'] = [])).push(movedClip);
         }
       }
@@ -1805,7 +1826,11 @@ export function mutateLiveBundleForOperation(
     return {
       bundle,
       operationKind: 'timeline.moveClip',
-      receiptExtras: { clipId, startUs: newStartUs, ...(targetTrackId ? { trackId: targetTrackId } : {}) },
+      receiptExtras: {
+        clipId,
+        startUs: newStartUs,
+        ...(targetTrackId ? { trackId: targetTrackId } : {}),
+      },
     };
   }
 
@@ -1844,7 +1869,8 @@ export function mutateLiveBundleForOperation(
       typeof rawOp['templateId'] === 'string' && rawOp['templateId'].trim().length > 0
         ? rawOp['templateId'].trim()
         : 'hero-title';
-    const startUs = typeof rawOp['startUs'] === 'number' ? Math.max(0, Math.trunc(rawOp['startUs'])) : 0;
+    const startUs =
+      typeof rawOp['startUs'] === 'number' ? Math.max(0, Math.trunc(rawOp['startUs'])) : 0;
     const durationUs =
       typeof rawOp['durationUs'] === 'number' && rawOp['durationUs'] > 0
         ? Math.trunc(rawOp['durationUs'])
@@ -1860,8 +1886,14 @@ export function mutateLiveBundleForOperation(
     const trackId = String(targetTrack['id']);
     const clipId = `text-clip-${idPrefix}`;
     const objectId = `text-obj-${idPrefix}`;
-    const compWidth = typeof (visComp ?? tlComp)?.['width'] === 'number' ? Number((visComp ?? tlComp)!['width']) : 1080;
-    const compHeight = typeof (visComp ?? tlComp)?.['height'] === 'number' ? Number((visComp ?? tlComp)!['height']) : 1920;
+    const compWidth =
+      typeof (visComp ?? tlComp)?.['width'] === 'number'
+        ? Number((visComp ?? tlComp)!['width'])
+        : 1080;
+    const compHeight =
+      typeof (visComp ?? tlComp)?.['height'] === 'number'
+        ? Number((visComp ?? tlComp)!['height'])
+        : 1920;
     const pos = rawOp['position'] as { x?: number; y?: number } | undefined;
     const posX = typeof pos?.x === 'number' ? pos.x : Math.round(compWidth / 2);
     const posY = typeof pos?.y === 'number' ? pos.y : Math.round(compHeight * 0.22);
@@ -1918,9 +1950,9 @@ export function mutateLiveBundleForOperation(
       durationUs,
       sourceInUs: 0,
     });
-    const visTrack = ((visComp?.['tracks'] as Array<Record<string, unknown>> | undefined) ?? []).find(
-      (t) => t['id'] === trackId,
-    );
+    const visTrack = (
+      (visComp?.['tracks'] as Array<Record<string, unknown>> | undefined) ?? []
+    ).find((t) => t['id'] === trackId);
     if (visTrack && assetKeys.length > 0) {
       ((visTrack['clips'] as unknown[]) ?? (visTrack['clips'] = [])).push({
         id: clipId,
@@ -1951,8 +1983,11 @@ export function mutateLiveBundleForOperation(
   }
 
   if (rawKind === 'text.setContent') {
-    const visualObjects = ((visual['visualObjects'] as Record<string, Record<string, unknown>> | undefined) ??
-      {}) as Record<string, Record<string, unknown>>;
+    const visualObjects = ((visual['visualObjects'] as
+      Record<string, Record<string, unknown>> | undefined) ?? {}) as Record<
+      string,
+      Record<string, unknown>
+    >;
     const clipObjects = ensureClipObjects();
     const targetObjId =
       (typeof rawOp['objectId'] === 'string' && visualObjects[rawOp['objectId']]
@@ -1979,14 +2014,18 @@ export function mutateLiveBundleForOperation(
     if (typeof rawOp['fontFamily'] === 'string') style['fontFamily'] = rawOp['fontFamily'];
     if (typeof rawOp['fontSizePx'] === 'number') style['fontSizePx'] = rawOp['fontSizePx'];
     if (typeof rawOp['fontWeight'] === 'number') style['fontWeight'] = rawOp['fontWeight'];
-    if (typeof rawOp['color'] === 'string') style['fill'] = { kind: 'solid', color: rawOp['color'] };
+    if (typeof rawOp['color'] === 'string')
+      style['fill'] = { kind: 'solid', color: rawOp['color'] };
     obj['textStyle'] = style;
     if (rawOp['position'] && typeof rawOp['position'] === 'object') {
       const tf = ((obj['transform'] as Record<string, unknown> | undefined) ?? {}) as Record<
         string,
         unknown
       >;
-      tf['position'] = { ...(tf['position'] as Record<string, unknown>), ...(rawOp['position'] as object) };
+      tf['position'] = {
+        ...(tf['position'] as Record<string, unknown>),
+        ...(rawOp['position'] as object),
+      };
       obj['transform'] = tf;
     }
     visual['updatedAt'] = new Date().toISOString();
@@ -2001,7 +2040,9 @@ export function mutateLiveBundleForOperation(
     const clipObjects = ensureClipObjects();
     const ownerId =
       (typeof rawOp['objectId'] === 'string' ? rawOp['objectId'] : undefined) ??
-      (typeof rawOp['clipId'] === 'string' ? (clipObjects[rawOp['clipId']] ?? rawOp['clipId']) : undefined);
+      (typeof rawOp['clipId'] === 'string'
+        ? (clipObjects[rawOp['clipId']] ?? rawOp['clipId'])
+        : undefined);
     const property = typeof rawOp['property'] === 'string' ? rawOp['property'] : 'opacity';
     const timeUs = Math.max(0, Math.trunc(Number(rawOp['timeUs'] ?? 0)));
     if (!ownerId) throw new Error(`${rawKind} requires objectId or clipId.`);
@@ -2080,8 +2121,7 @@ export function createLiveProjectHeadRpcExecutor(deps: {
       ) => void)
     | undefined;
   readonly onHeadCommitted?:
-    | ((info: { readonly projectId: string; readonly revision: string }) => void)
-    | undefined;
+    ((info: { readonly projectId: string; readonly revision: string }) => void) | undefined;
 }): Pick<LiveEditorRpcAdapter, 'inspectProject' | 'discoverTargets' | 'applyEdit' | 'undoEdit'> {
   const undoStacks = new Map<
     string,
@@ -2132,7 +2172,9 @@ export function createLiveProjectHeadRpcExecutor(deps: {
         );
       }
       const rawOp =
-        args['operation'] && typeof args['operation'] === 'object' && !Array.isArray(args['operation'])
+        args['operation'] &&
+        typeof args['operation'] === 'object' &&
+        !Array.isArray(args['operation'])
           ? (args['operation'] as Record<string, unknown>)
           : {};
       const rawKind = typeof rawOp['kind'] === 'string' ? rawOp['kind'].trim() : '';
@@ -2205,7 +2247,9 @@ export function createLiveProjectHeadRpcExecutor(deps: {
           sha256,
           bytes: byteCount,
           mimeType,
-          ...(typeof rawOp['durationUs'] === 'number' ? { durationUs: Math.trunc(rawOp['durationUs']) } : {}),
+          ...(typeof rawOp['durationUs'] === 'number'
+            ? { durationUs: Math.trunc(rawOp['durationUs']) }
+            : {}),
           ...(typeof rawOp['width'] === 'number' ? { width: Math.trunc(rawOp['width']) } : {}),
           ...(typeof rawOp['height'] === 'number' ? { height: Math.trunc(rawOp['height']) } : {}),
         };
@@ -2257,7 +2301,11 @@ export function createLiveProjectHeadRpcExecutor(deps: {
           : (active?.projectId ?? 'local-editor-project');
       const head = await deps.heads.readHead(projectId);
       if (!head) {
-        return { ok: false, code: 'PROJECT_NOT_FOUND', message: `Project "${projectId}" not found.` };
+        return {
+          ok: false,
+          code: 'PROJECT_NOT_FOUND',
+          message: `Project "${projectId}" not found.`,
+        };
       }
       if (
         typeof args['expectedRevision'] === 'string' &&

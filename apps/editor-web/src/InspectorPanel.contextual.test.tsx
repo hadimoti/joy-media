@@ -327,10 +327,7 @@ describe('Inspector contextual Edit/Color shell & black rows (4B-01 / 4B-02)', (
             height: 1080,
             frameRate: { num: 30, den: 1 },
             durationUs: 0,
-            tracks: [
-              { clips: [{ startUs: 0, durationUs: 11_000_000 }] },
-              { clips: [] },
-            ],
+            tracks: [{ clips: [{ startUs: 0, durationUs: 11_000_000 }] }, { clips: [] }],
           }}
           allObjects={{}}
           playheadUs={0}

@@ -4,10 +4,7 @@ import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { WaveformPeakPyramidBuilder, type WaveformPeakIdentity } from '@joy-media/audio-core';
 import { TimelineElementMedia } from './TimelineElementVisual.js';
-import {
-  clearTimelineMediaCaches,
-  TimelineMediaCacheScope,
-} from './timeline-media-cache.js';
+import { clearTimelineMediaCaches, TimelineMediaCacheScope } from './timeline-media-cache.js';
 import type { ProjectWaveformWitness } from './witnessed-waveform.js';
 
 const mockDesktopPeaks = vi.hoisted(() => vi.fn());
@@ -126,7 +123,9 @@ describe('BUG-02: Timeline cross-track audio clip move (A2 -> A1) waveform reten
     expect(trackA1.querySelector('.timeline-clip-waveform.is-placeholder')).toBeNull();
     expect(trackA1.querySelector('canvas[data-waveform-canvas="true"]')).not.toBeNull();
     expect(
-      trackA1.querySelector('canvas[data-waveform-canvas="true"]')?.getAttribute('data-waveform-silence-flat'),
+      trackA1
+        .querySelector('canvas[data-waveform-canvas="true"]')
+        ?.getAttribute('data-waveform-silence-flat'),
     ).toBe('false');
 
     // 3. Invalidating the asset generation on the scope must immediately evict the cached source.

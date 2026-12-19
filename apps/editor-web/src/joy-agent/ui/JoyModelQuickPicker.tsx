@@ -174,8 +174,7 @@ export function JoyModelQuickPicker({
       ? options.find((opt) => optionKey(opt) === flyoutTargetKey)
       : undefined) ?? activeOption;
   const flyoutIsActive =
-    flyoutOption !== undefined &&
-    matchesActiveOption(flyoutOption, activeProfileId, activeModelId);
+    flyoutOption !== undefined && matchesActiveOption(flyoutOption, activeProfileId, activeModelId);
   const flyoutSelectedEffort =
     flyoutOption !== undefined
       ? resolveOptionEffort(flyoutOption, flyoutIsActive, activeEffort)

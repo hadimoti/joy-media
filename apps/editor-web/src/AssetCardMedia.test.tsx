@@ -529,7 +529,9 @@ describe('AssetCardMedia library preview', () => {
       await Promise.resolve();
       await Promise.resolve();
     });
-    const hoverVidFromThumb = container.querySelector<HTMLVideoElement>('video.asset-card-hover-video');
+    const hoverVidFromThumb = container.querySelector<HTMLVideoElement>(
+      'video.asset-card-hover-video',
+    );
     expect(hoverVidFromThumb).not.toBeNull();
     expect(hoverVidFromThumb?.getAttribute('src')).toMatch(
       /^joy-asset:\/\/library\/videos\/camera-roll\.mov\?v=/u,

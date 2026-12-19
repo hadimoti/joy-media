@@ -224,9 +224,7 @@ describe('6D-04: inline live public parts with clean collapsible conversation rh
       isLive: true,
       workingElapsedSeconds: 42,
       reasoning: { id: 'r1', summary: 'Validating 660 frames and checking dither parity.' },
-      completedTools: [
-        { id: 't1', label: 'Bash', status: 'completed', resultSummary: 'exit 0' },
-      ],
+      completedTools: [{ id: 't1', label: 'Bash', status: 'completed', resultSummary: 'exit 0' }],
       text: 'Frame capture complete. Now verifying f0 === f659 parity before encoding.',
     };
     const betweenToolsTurn: PublicConversationTurn[] = [liveAssistantTurn];
@@ -328,9 +326,9 @@ describe('6D-04: inline live public parts with clean collapsible conversation rh
     const footer = host.querySelector('[data-part-kind="turn-footer"]')!;
     expect(prose).not.toBeNull();
     expect(footer).not.toBeNull();
-    expect(
-      Boolean(prose.compareDocumentPosition(footer) & Node.DOCUMENT_POSITION_FOLLOWING),
-    ).toBe(true);
+    expect(Boolean(prose.compareDocumentPosition(footer) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(
+      true,
+    );
 
     const copyBtn = footer.querySelector<HTMLButtonElement>('button[aria-label="Copy message"]')!;
     const branchBtn = footer.querySelector<HTMLButtonElement>(

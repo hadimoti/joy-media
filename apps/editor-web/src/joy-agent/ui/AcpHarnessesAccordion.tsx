@@ -96,7 +96,9 @@ function AcpModelPicker({ agentName, options, value, onChange }: AcpModelPickerP
           </div>
           <ul className="joy-acp-model-options" role="listbox" aria-label={`${agentName} models`}>
             {visible.length === 0 ? (
-              <li className="joy-acp-model-empty">No models matching &ldquo;{query.trim()}&rdquo;</li>
+              <li className="joy-acp-model-empty">
+                No models matching &ldquo;{query.trim()}&rdquo;
+              </li>
             ) : (
               visible.map((opt) => {
                 const selected = opt.value === value;
@@ -238,9 +240,7 @@ export function getCachedAcpInstalledAgents(): readonly AcpInstalledAgentInfo[] 
   return sessionCachedAcpAgents;
 }
 
-export async function loadAcpInstalledAgents(
-  force = false,
-): Promise<{
+export async function loadAcpInstalledAgents(force = false): Promise<{
   readonly agents?: readonly AcpInstalledAgentInfo[];
   readonly error?: string;
 }> {

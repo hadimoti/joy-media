@@ -3720,7 +3720,11 @@ export function AssetCardMedia({
       const request = requestRef.current;
       if (
         loadProjectAssetBlob !== undefined &&
-        !(isDesktopHost() && typeof request.asset.relativePath === 'string' && request.asset.relativePath.length > 0)
+        !(
+          isDesktopHost() &&
+          typeof request.asset.relativePath === 'string' &&
+          request.asset.relativePath.length > 0
+        )
       ) {
         const projectBlob = await loadProjectAssetBlob(request.asset.id, abortController.signal);
         if (cancelled) return;

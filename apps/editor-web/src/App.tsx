@@ -698,10 +698,7 @@ import {
   withSpeechCaptionClipPlacement,
 } from './speech-voice-placement.js';
 import type { SpeechGenerationRequest } from './SpeechGenerationPanel.js';
-import {
-  ProjectMediaResolver,
-  shouldRetainPreviewVideoFrame,
-} from './project-media-resolver.js';
+import { ProjectMediaResolver, shouldRetainPreviewVideoFrame } from './project-media-resolver.js';
 import { createProjectColorLutResolver } from './project-color-luts.js';
 import { createObservationCache } from './media-observation/observation-cache.js';
 import { createEvidenceStore } from './media-observation/evidence-store.js';
@@ -6912,7 +6909,8 @@ function EditorWorkspace({
     // the decoder invalidates its epoch without turning that wait into Pause.
     const shouldPlay = playbackOperation.intendsToPlay;
     const epoch = playbackOperation.begin(shouldPlay);
-    void syncMediaToPlayheadRef.current(current.playheadUs, shouldPlay, epoch)
+    void syncMediaToPlayheadRef
+      .current(current.playheadUs, shouldPlay, epoch)
       .then((ready) => {
         if (ready || !playbackOperation.isCurrent(epoch)) return;
         playbackOperation.begin(false);
@@ -6942,13 +6940,7 @@ function EditorWorkspace({
       captureCanvas.height = 0;
       recordPreviewResourceReleased('primary-decoder', decoderResourceToken);
     };
-  }, [
-    abortPausedPreviewFrameWait,
-    audioHydrated,
-    handleMediaReady,
-    mediaResolver,
-    session,
-  ]);
+  }, [abortPausedPreviewFrameWait, audioHydrated, handleMediaReady, mediaResolver, session]);
   const handleProxyPlaybackChange = useCallback(
     (enabled: boolean) => {
       const epoch = playbackOperationRef.current.begin(false);

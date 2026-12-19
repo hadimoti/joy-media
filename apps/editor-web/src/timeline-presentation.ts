@@ -704,7 +704,9 @@ export function prepareTimelinePresentation(
         presentation.project,
         sourceClipId,
         targetClipId,
-        pendingEditableTextDuplicate.isSplit === true ? 0 : targetAfter.startUs - sourceBefore.startUs,
+        pendingEditableTextDuplicate.isSplit === true
+          ? 0
+          : targetAfter.startUs - sourceBefore.startUs,
       );
       if (cloned.objectId === undefined) {
         throw new Error('Placed editable text duplicate could not be independently bound.');

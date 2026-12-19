@@ -364,9 +364,9 @@ function Waveform({
     () => peekCachedProjectWaveformSource(cacheScope, assetId, sourceKey),
     [cacheScope, assetId, sourceKey],
   );
-  const [loadedProjectSource, setProjectSource] = useState<
-    CachedProjectWaveformSource | undefined
-  >(() => cachedProjectSource);
+  const [loadedProjectSource, setProjectSource] = useState<CachedProjectWaveformSource | undefined>(
+    () => cachedProjectSource,
+  );
   const projectSource =
     loadedProjectSource?.sourceKey === sourceKey ? loadedProjectSource : cachedProjectSource;
   const hasProjectSource = sourceKey !== undefined && projectSource?.sourceKey === sourceKey;
@@ -922,7 +922,9 @@ export const TimelineElementMedia = memo(function TimelineElementMedia({
   );
   const cachedFrames = useMemo(
     () =>
-      showsFilmstrip ? peekCachedFilmstripFrames(mediaCacheScope, assetId, frameTimesUs) : undefined,
+      showsFilmstrip
+        ? peekCachedFilmstripFrames(mediaCacheScope, assetId, frameTimesUs)
+        : undefined,
     [showsFilmstrip, mediaCacheScope, assetId, assetKey, frameTimesUs],
   );
 

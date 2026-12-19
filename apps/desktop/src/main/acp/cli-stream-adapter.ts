@@ -463,8 +463,7 @@ export class CliStreamSession {
           const itemId = String(item?.['id'] ?? itemType);
           if (itemType === 'agent_message' && typeof item?.['text'] === 'string') {
             const prevLen = codexTextLengths.get(itemId) ?? 0;
-            const deltaText =
-              item['text'].length > prevLen ? item['text'].slice(prevLen) : '';
+            const deltaText = item['text'].length > prevLen ? item['text'].slice(prevLen) : '';
             codexTextLengths.set(itemId, Math.max(prevLen, item['text'].length));
             if (deltaText.length > 0) {
               emittedText = true;
@@ -475,8 +474,7 @@ export class CliStreamSession {
             }
           } else if (itemType === 'reasoning' && typeof item?.['text'] === 'string') {
             const prevLen = codexReasoningLengths.get(itemId) ?? 0;
-            const deltaThought =
-              item['text'].length > prevLen ? item['text'].slice(prevLen) : '';
+            const deltaThought = item['text'].length > prevLen ? item['text'].slice(prevLen) : '';
             codexReasoningLengths.set(itemId, Math.max(prevLen, item['text'].length));
             if (deltaThought.length > 0) {
               this.opts.onUpdate?.({

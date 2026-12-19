@@ -206,9 +206,7 @@ export function buildTimelineTrackReorderTransaction(input: {
     (track) => timelineTrackFamily(track, elementKinds) !== family,
   );
   const deck =
-    family === 'visual'
-      ? [...reorderedFamily, ...displayed]
-      : [...displayed, ...reorderedFamily];
+    family === 'visual' ? [...reorderedFamily, ...displayed] : [...displayed, ...reorderedFamily];
   // Track.order remains composition-wide: index 0 is the bottom-most audio row
   // and the last index is the top-most visual row.
   const orders = deck.map((track, index) => ({

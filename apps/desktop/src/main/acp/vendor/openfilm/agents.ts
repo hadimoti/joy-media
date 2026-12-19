@@ -1022,9 +1022,9 @@ export function readQwenAuthConfig(home = homedir()): {
   let defaultModel: string | undefined;
   let hasAuth = Boolean(
     process.env['DASHSCOPE_API_KEY']?.trim() ||
-      process.env['QWEN_API_KEY']?.trim() ||
-      existsSync(join(qwenDir, 'subscription_credentials.json')) ||
-      existsSync(join(qwenDir, 'oauth_creds.json')),
+    process.env['QWEN_API_KEY']?.trim() ||
+    existsSync(join(qwenDir, 'subscription_credentials.json')) ||
+    existsSync(join(qwenDir, 'oauth_creds.json')),
   );
 
   const settingsPath = join(qwenDir, 'settings.json');
@@ -1180,8 +1180,7 @@ export function readGrokModelsConfig(home = homedir()): {
                 : key.trim();
           if (!id || seen.has(id)) continue;
           seen.add(id);
-          const name =
-            typeof info?.name === 'string' && info.name.trim() ? info.name.trim() : id;
+          const name = typeof info?.name === 'string' && info.name.trim() ? info.name.trim() : id;
           models.push({ value: id, name });
         }
       }
@@ -1197,8 +1196,8 @@ export function readGrokModelsConfig(home = homedir()): {
 
   const hasAuth = Boolean(
     existsSync(join(grokDir, 'auth.json')) ||
-      process.env['XAI_API_KEY']?.trim() ||
-      models.length > 0,
+    process.env['XAI_API_KEY']?.trim() ||
+    models.length > 0,
   );
   const defaultModel = configured ?? models[0]?.value;
   return {
@@ -1906,7 +1905,7 @@ export const CLIENT_CAPABILITIES = {
 export const CLIENT_INFO = {
   name: 'joy-media-desktop',
   title: 'JOY Media',
-  version: '1.2.0',
+  version: '1.2.1',
 } as const;
 
 const MODEL_STALL_MS = 5 * 60_000;

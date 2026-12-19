@@ -824,9 +824,7 @@ if (invalidManagedProfile) {
       readHead: async (projectId) =>
         (await folderPorts.heads.readHead(projectId)) as unknown as LiveProjectHeadLike | undefined,
       commit: async (request) =>
-        folderPorts.heads.commit(
-          request as Parameters<typeof folderPorts.heads.commit>[0],
-        ),
+        folderPorts.heads.commit(request as Parameters<typeof folderPorts.heads.commit>[0]),
     },
     resolveProjectFolderRoot: (projectId) => {
       try {

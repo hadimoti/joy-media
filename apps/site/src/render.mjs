@@ -67,7 +67,7 @@ function layout({
   body,
   lang = 'en',
   dir = 'ltr',
-  description = 'JOY Media v1.2.0 is a free, local-first video editor, headless CLI, and agentic MCP studio for Windows, macOS, and Linux CLI. Native Persian RTL, 36 local ACP coding harnesses, Point-to-Agent, and 4K UHD export.',
+  description = 'JOY Media v1.2.1 is a free, local-first video editor, headless CLI, and agentic MCP studio for Windows, macOS, and Linux CLI. Native Persian RTL, 36 local ACP coding harnesses, live MCP streaming, and 4K UHD export.',
   cssFile = CSS_FILE,
 }) {
   const navItems = lang === 'fa' ? NAV_FA : NAV;
@@ -99,7 +99,7 @@ function layout({
 <body>
   <a class="skip-link" href="#main">${lang === 'fa' ? 'پرش به محتوا' : 'Skip to content'}</a>
   <header class="site-header">
-    <a class="brand" href="${lang === 'fa' ? '/fa' : '/'}"><img src="/img/joy-media-mark.png" alt="" aria-hidden="true" width="32" height="32"><span>JOY Media</span><span class="brand-badge">v1.2.0</span></a>
+    <a class="brand" href="${lang === 'fa' ? '/fa' : '/'}"><img src="/img/joy-media-mark.png" alt="" aria-hidden="true" width="32" height="32"><span>JOY Media</span><span class="brand-badge">v1.2.1</span></a>
     <nav aria-label="${lang === 'fa' ? 'منوی اصلی' : 'Main'}">
       <ul>
 ${nav}
@@ -255,7 +255,7 @@ function homeBody(tag) {
       </figure>
     </section>
 
-    <section class="spec-strip" aria-label="v1.2.0 highlights">
+    <section class="spec-strip" aria-label="v1.2.1 highlights">
       <div class="spec-cell"><strong>36 Harnesses</strong><span>Local ACP coding agents auto-wired to Live-Editor MCP</span></div>
       <div class="spec-cell"><strong>4K UHD &amp; ProRes</strong><span>Parallel Chromium pool + ProRes 4444 alpha baking</span></div>
       <div class="spec-cell"><strong>Native EN / FA RTL</strong><span>First-class Persian typography, Vazirmatn &amp; RTL captions</span></div>
@@ -269,15 +269,15 @@ function homeBody(tag) {
         <p>Every project lives in a portable, transactional WAL SQLite <code>.joyproj</code> folder shared seamlessly between Desktop and CLI. Organize tracks with real circular color labels that recolor clips and waveforms together, preview library videos inline on hover, snap to authored duration with Fit-to-Width (<code>Shift+Z</code>), and undo any change atomically.</p>
       </div>
       <figure class="shot-frame">
-        <img class="shot" src="/img/hero.webp" width="1920" height="1038" alt="JOY Media v1.2.0 Obsidian workspace showing Create Media panel, 16:9 Program Monitor with 3D golden ribbon logo, Inspector accordions, Joy Code sidebar, and 5-color uniform multi-track timeline.">
+        <img class="shot" src="/img/hero.webp" width="1920" height="1038" alt="JOY Media v1.2.1 Obsidian workspace showing Create Media panel, 16:9 Program Monitor with 3D golden ribbon logo, Inspector accordions, Joy Code sidebar, and 5-color uniform multi-track timeline.">
       </figure>
     </section>
 
     <section class="feature feature-grid" aria-labelledby="agent-workflow">
       <div class="feature-text">
-        <p class="eyebrow">New in v1.2.0 · Agentic Editing</p>
-        <h2 id="agent-workflow">Point-to-Agent spatial context &amp; 36 local ACP harnesses</h2>
-        <p>Drag a box anywhere on the Program Monitor to attach numbered <code>[1]</code> spatial &amp; temporal context pills straight to Joy Code. Run your own local coding harness — Claude Code, Codex, Grok, Qwen, Kimi, MiniMax mcode, OpenCode, Cursor, Gemini CLI, or any of 36 supported harnesses — connected automatically to JOY's Live-Editor MCP bridge with Contextual Pause &amp; Steering and Staged Approval safety gates.</p>
+        <p class="eyebrow">New in v1.2.1 · Agentic Editing &amp; QA Polish</p>
+        <h2 id="agent-workflow">Live ACP streaming, floating model/effort flyout &amp; Point-to-Agent</h2>
+        <p>Drag a box anywhere on the Program Monitor to attach numbered <code>[1]</code> spatial &amp; temporal context pills straight to Joy Code. Run your own local coding harness with live token/tool streaming, Stop cancellation, a floating Qwen model &amp; Thinking effort flyout (<code>Off</code>/<code>Low</code>/<code>Medium</code>/<code>High</code>), completed turn footers with Copy &amp; Branch, interactive <code>joy_edit</code> MCP approval, and multi-span Canvas 2D centering polish.</p>
       </div>
       <figure class="shot-frame">
         <img class="shot" src="/img/point-to-agent.webp" width="1920" height="1038" alt="Point-to-Agent spatial selection box [1] drawn on the Program Monitor and attached as a thumbnail context pill above the Joy Code composer.">
@@ -373,7 +373,7 @@ function persianHomeBody(tag) {
       </figure>
     </section>
 
-    <section class="spec-strip" aria-label="ویژگی‌های کلیدی نسخه ۱.۲.۰">
+    <section class="spec-strip" aria-label="ویژگی‌های کلیدی نسخه ۱.۲.۱">
       <div class="spec-cell"><strong>۳۶ عامل محلی ACP</strong><span>اتصال مستقیم Claude Code، Codex، Grok، Qwen، Kimi و MiniMax به MCP</span></div>
       <div class="spec-cell"><strong>خروجی 4K و ProRes</strong><span>رندر موازی Chromium و خروجی شفاف ProRes 4444 برای نرم‌افزارهای تدوین</span></div>
       <div class="spec-cell"><strong>پشتیبانی بومی فارسی RTL</strong><span>فونت Vazirmatn، شکل‌دهی دقیق حروف و زیرنویس دوزبانه فارسی/انگلیسی</span></div>
@@ -387,15 +387,15 @@ function persianHomeBody(tag) {
         <p>تمام پروژه‌ها در پوشه مستقل <code>.joyproj</code> با SQLite WAL ذخیره می‌شوند و بین نسخه دسکتاپ و خط فرمان مشترک هستند. رنگ‌بندی دایره‌ای ترک‌ها، پیش‌نمایش زنده کارت‌های ویدیو با حرکت ماوس، تنظیم سریع عرض تایم‌لاین (<code>Shift+Z</code>) و بازگشت دقیق تغییرات همیشه در اختیار شماست.</p>
       </div>
       <figure class="shot-frame">
-        <img class="shot" src="/img/hero.webp" width="1920" height="1038" alt="نمای محیط کار JOY Media نسخه ۱.۲.۰ با مانیتور ۱۶:۹، پنل رسانه، بازرس تنظیمات، Joy Code و تایم‌لاین چندرنگ.">
+        <img class="shot" src="/img/hero.webp" width="1920" height="1038" alt="نمای محیط کار JOY Media نسخه ۱.۲.۱ با مانیتور ۱۶:۹، پنل رسانه، بازرس تنظیمات، Joy Code و تایم‌لاین چندرنگ.">
       </figure>
     </section>
 
     <section class="feature feature-grid" aria-labelledby="fa-agent">
       <div class="feature-text">
-        <p class="eyebrow">جدید در نسخه ۱.۲.۰ · تدوین عاملی</p>
-        <h2 id="fa-agent">انتخاب نقطه‌ای روی تصویر و اجرای ۳۶ عامل کدنویسی محلی</h2>
-        <p>هر ناحیه‌ای از مانیتور را انتخاب کنید تا مختصات و زمان دقیق آن به‌صورت برچسب <code>[1]</code> به Joy Code متصل شود. همچنین می‌توانید عامل‌های کدنویسی محلی خود را با پل زنده MCP، توقف و هدایت در لحظه و دروازه تأیید تغییرات اجرا کنید.</p>
+        <p class="eyebrow">جدید در نسخه ۱.۲.۱ · تدوین عاملی و بهینه‌سازی</p>
+        <h2 id="fa-agent">استریم زنده ACP، منوی شناور مدل و تلاش تفکر، و انتخاب نقطه‌ای روی تصویر</h2>
+        <p>هر ناحیه‌ای از مانیتور را انتخاب کنید تا مختصات و زمان دقیق آن به‌صورت برچسب <code>[1]</code> به Joy Code متصل شود. نسخه ۱.۲.۱ شامل استریم زنده پاسخ‌ها، منوی شناور انتخاب مدل و سطح تلاش تفکر (<code>Off</code>/<code>Low</code>/<code>Medium</code>/<code>High</code>)، دکمه‌های کپی و انشعاب گفتگو، تأیید تعاملی دستورات MCP و چیدمان دقیق متن‌های چندخطی فارسی است.</p>
       </div>
       <figure class="shot-frame">
         <img class="shot" src="/img/point-to-agent.webp" width="1920" height="1038" alt="انتخاب ناحیه روی مانیتور و اتصال برچسب زمینه [1] به Joy Code.">
@@ -812,7 +812,7 @@ export function renderSite({ tag, commit, sums = null, sumsSha256 = null }) {
       lang: 'fa',
       dir: 'rtl',
       description:
-        'JOY Media نسخه ۱.۲.۰؛ ویرایشگر ویدیو محلی و آزاد با تایپوگرافی بومی فارسی، انتخاب نقطه‌ای روی مانیتور و ۳۶ عامل کدنویسی محلی.',
+        'JOY Media نسخه ۱.۲.۱؛ ویرایشگر ویدیو محلی و آزاد با تایپوگرافی بومی فارسی، استریم زنده ACP و ۳۶ عامل کدنویسی محلی.',
       body: persianHomeBody(tag),
     }),
     'download.html': layout({

@@ -177,3 +177,7 @@ defined by ADR-0033.
 
 - `apps/site/assets/fonts/Vazirmatn-VF.woff2` — Vazirmatn Variable v33.003 by Saber Rastikerdar, licensed under the SIL Open Font License 1.1 (OFL-1.1).
 - `apps/site/assets/video/joy-media-v120-showcase.webm` soundtrack — music by Sascha Ende (`https://ende.app`), licensed under Creative Commons Attribution 4.0 International (CC BY 4.0).
+
+## Release note (`v1.2.1`)
+
+No new third-party runtime dependencies or bundled assets were introduced in JOY Media `v1.2.1`. All licenses and attributions above continue to apply.

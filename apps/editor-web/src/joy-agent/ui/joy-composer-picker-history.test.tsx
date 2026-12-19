@@ -394,17 +394,14 @@ describe('Candidate 113: 6C-02 draft/IME/bidi, 6C-03 monochrome logos & quick pi
     // Side flyout shows "Thinking effort" with checkmark on High for active Qwen4-Max.
     const flyout = picker.querySelector('[data-testid="joy-model-picker-efforts"]')!;
     expect(flyout.textContent).toContain('Thinking effort');
-    expect(
-      flyout.querySelector('[data-effort-selected="true"]')?.textContent,
-    ).toContain('High');
+    expect(flyout.querySelector('[data-effort-selected="true"]')?.textContent).toContain('High');
 
     // Focusing/hovering Qwen3.8-Max moves the Thinking effort flyout target to Qwen3.8-Max (Medium checked).
     await act(async () => {
       modelRows[1]!.focus();
     });
     expect(
-      picker
-        .querySelector('[data-testid="joy-model-picker-efforts"] [data-effort-selected="true"]')
+      picker.querySelector('[data-testid="joy-model-picker-efforts"] [data-effort-selected="true"]')
         ?.textContent,
     ).toContain('Medium');
 
