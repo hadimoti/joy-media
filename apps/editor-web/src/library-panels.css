@@ -947,12 +947,14 @@
 }
 .asset-card-audition-time {
   position: absolute;
+  z-index: 2;
   inset-inline-end: 0.35rem;
   top: 0.35rem;
-  border-radius: 0.2rem;
-  padding: 0.06rem 0.22rem;
-  background: rgb(22 22 24 / 84%);
-  color: #f5f5f5;
+  border-radius: 0.25rem;
+  border: 1px solid var(--joy-border);
+  padding: 0.08rem 0.32rem;
+  background: var(--joy-bg-input);
+  color: var(--joy-text);
   font-size: 12px;
   font-variant-numeric: tabular-nums;
   pointer-events: none;

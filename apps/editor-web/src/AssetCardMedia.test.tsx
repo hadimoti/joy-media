@@ -2,7 +2,7 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { AssetCardMedia } from './AssetLibraryPanel.js';
+import { AssetCardMedia, shouldShowLocateOriginalButton } from './AssetLibraryPanel.js';
 import { libraryMediaSourceKey, missingLibraryMediaCache } from './missing-library-media-cache.js';
 import type { BrowserAsset, BrowserDerivative } from './control-plane-client.js';
 import type { AuthorizedDerivativeResolver } from './asset-resolver.js';
@@ -412,5 +412,162 @@ describe('AssetCardMedia library preview', () => {
     expect(container.querySelector('video.asset-card-hover-video')).toBeNull();
     expect(pauseSpy).toHaveBeenCalled();
     expect(loadSpy).toHaveBeenCalled();
+  });
+
+  it('renders video preview and hover-plays for OPFS octet-stream videos and JPEG thumbnail derivatives', async () => {
+    setBridge({ channels: [], invoke: async () => undefined });
+    vi.stubGlobal('URL', {
+      createObjectURL: vi.fn(() => 'blob:opfs-video'),
+      revokeObjectURL: vi.fn(),
+    });
+    const playSpy = vi
+      .spyOn(HTMLMediaElement.prototype, 'play')
+      .mockImplementation(() => Promise.resolve());
+
+    // 1. OPFS video asset stored as generic application/octet-stream:
+    //    must still render a video preview (not dead <PlayIcon /> placeholder) and hover-play!
+    const octetVideoAsset: BrowserAsset = {
+      ...asset,
+      id: 'joylib-video-octet-1',
+      kind: 'video',
+      displayName: 'Camera Roll MOV',
+      descriptor: { mimeType: 'application/octet-stream', durationUs: 4_000_000 },
+      relativePath: 'videos/camera-roll.mov',
+    };
+    const octetOpfsCache = {
+      get: async () => new Blob(['mov-bytes'], { type: 'application/octet-stream' }),
+    } as unknown as OpfsOriginalAssetCache;
+
+    container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+
+    await act(async () => {
+      root?.render(
+        <AssetCardMedia
+          asset={octetVideoAsset}
+          derivatives={[]}
+          projectId="project-1"
+          resolverPromise={Promise.resolve(resolver)}
+          originalCachePromise={Promise.resolve(octetOpfsCache)}
+          hoverActive={false}
+        />,
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(container.querySelector('.asset-card-placeholder')).toBeNull();
+    expect(container.querySelector('video')).not.toBeNull();
+
+    await act(async () => {
+      root?.render(
+        <AssetCardMedia
+          asset={octetVideoAsset}
+          derivatives={[]}
+          projectId="project-1"
+          resolverPromise={Promise.resolve(resolver)}
+          originalCachePromise={Promise.resolve(octetOpfsCache)}
+          hoverActive
+        />,
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(container.querySelector('video.asset-card-hover-video')).not.toBeNull();
+    expect(playSpy).toHaveBeenCalled();
+
+    // 2. Video asset with a resolved JPEG thumbnail derivative still plays desktop library video on hover!
+    const thumbDerivative: BrowserDerivative = {
+      id: 'thumb-vid-1',
+      projectId: 'project-1',
+      assetId: octetVideoAsset.id,
+      kind: 'thumbnail',
+      profile: 'preview',
+      sha256: 'd'.repeat(64),
+      bytes: 512,
+      descriptor: { mimeType: 'image/jpeg' },
+      availability: 'available-local',
+      verifiedAt: 1,
+    };
+    const thumbResolver = {
+      resolve: async () => ({
+        state: 'available-local' as const,
+        url: 'blob:thumb-jpeg',
+        mimeType: 'image/jpeg',
+        revoke: () => undefined,
+      }),
+    } as unknown as AuthorizedDerivativeResolver;
+
+    await act(async () => {
+      root?.render(
+        <AssetCardMedia
+          asset={octetVideoAsset}
+          derivatives={[thumbDerivative]}
+          projectId="project-1"
+          resolverPromise={Promise.resolve(thumbResolver)}
+          originalCachePromise={Promise.resolve(originalCache)}
+          hoverActive={false}
+        />,
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(container.querySelector('img')?.getAttribute('src')).toBe('blob:thumb-jpeg');
+
+    await act(async () => {
+      root?.render(
+        <AssetCardMedia
+          asset={octetVideoAsset}
+          derivatives={[thumbDerivative]}
+          projectId="project-1"
+          resolverPromise={Promise.resolve(thumbResolver)}
+          originalCachePromise={Promise.resolve(originalCache)}
+          hoverActive
+        />,
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const hoverVidFromThumb = container.querySelector<HTMLVideoElement>('video.asset-card-hover-video');
+    expect(hoverVidFromThumb).not.toBeNull();
+    expect(hoverVidFromThumb?.getAttribute('src')).toMatch(
+      /^joy-asset:\/\/library\/videos\/camera-roll\.mov\?v=/u,
+    );
+  });
+
+  it('shows Locate original only for browser OPFS-backed video assets, never for witnessed desktop library or saved project videos (BUG-07)', () => {
+    expect(
+      shouldShowLocateOriginalButton({
+        kind: 'video',
+        isAdditional: false,
+        isProjectAsset: false,
+        hasLibraryWitness: false,
+      }),
+    ).toBe(true);
+    expect(
+      shouldShowLocateOriginalButton({
+        kind: 'video',
+        isAdditional: false,
+        isProjectAsset: false,
+        hasLibraryWitness: true,
+      }),
+    ).toBe(false);
+    expect(
+      shouldShowLocateOriginalButton({
+        kind: 'video',
+        isAdditional: false,
+        isProjectAsset: true,
+        hasLibraryWitness: false,
+      }),
+    ).toBe(false);
+    expect(
+      shouldShowLocateOriginalButton({
+        kind: 'audio',
+        isAdditional: false,
+        isProjectAsset: false,
+        hasLibraryWitness: false,
+      }),
+    ).toBe(false);
   });
 });

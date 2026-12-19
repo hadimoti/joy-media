@@ -7041,6 +7041,9 @@ function EditorWorkspace({
   const monitorTransportRef = useRef(monitorTransport);
   monitorTransportRef.current = monitorTransport;
   monitorLoopRef.current = monitorTransport.loop;
+  const toggleTransportPlayback = useCallback(() => {
+    monitorTransportRef.current.togglePlayPause();
+  }, []);
   const currentExportOwner = useCallback((): MarkedExportOwner => {
     const current = trimOwnerRef.current;
     return {
@@ -9268,7 +9271,7 @@ function EditorWorkspace({
       );
     const space = createSpaceKeyHandlers(
       monitorSpaceGesture,
-      togglePlayback,
+      toggleTransportPlayback,
       permitsTransportSpace,
     );
     const onKeyDown = (event: KeyboardEvent) => {
@@ -9310,7 +9313,7 @@ function EditorWorkspace({
         case 'playback.toggle':
           // Key-down only starts the Space gesture; key-up decides tap or hold.
           if (event.key === ' ') space.keyDown(event);
-          else togglePlayback();
+          else toggleTransportPlayback();
           break;
         case 'history.undo':
           undo();
@@ -13115,7 +13118,9 @@ function EditorWorkspace({
           : undefined;
       const objectId = resolveObjectIdForSelection(visualProject, state.selectedIds);
       const object =
-        objectId === undefined ? undefined : previewVisualProject.visualObjects[objectId];
+        selectedElementKind === 'audio' || objectId === undefined
+          ? undefined
+          : previewVisualProject.visualObjects[objectId];
       const selectedMaskAsset =
         selectedTimelineEntry?.clip?.kind === 'video'
           ? visualProject.assets[selectedTimelineEntry.clip.assetId]
@@ -13364,6 +13369,7 @@ function EditorWorkspace({
           allObjects={previewVisualProject.visualObjects}
           playheadUs={state.playheadUs}
           project={previewVisualProject}
+          timelineComposition={activeTimelineView.composition}
           {...(maskTarget === undefined
             ? {}
             : {
@@ -14570,7 +14576,7 @@ function EditorWorkspace({
           activeInstancePath={activeTimelineView.instancePath}
           onActiveCompositionChange={setActiveTimelineComposition}
           playheadUs={activeTimelinePlayheadUs}
-          playing={state.playing}
+          playing={state.playing || (context.monitorTransport?.jkl.direction ?? 0) !== 0}
           selectedIds={state.selectedIds}
           agentPreview={
             agentPreviewState.timeline?.baseRevision === context.session.projectRevisionId
@@ -14795,7 +14801,7 @@ function EditorWorkspace({
           transitions={visualProject.transitions ?? []}
           storage={context.storage}
           playheadUs={state.playheadUs}
-          playing={state.playing}
+          playing={state.playing || (context.monitorTransport?.jkl.direction ?? 0) !== 0}
           selectedClipIds={state.selectedIds}
           timelineViewport={context.timelineViewport}
           onTimelineViewportChange={context.onTimelineViewportChange}
@@ -15425,7 +15431,7 @@ function EditorWorkspace({
       dataLanes,
       artifacts: artifactsForPanel,
       dispatchArtifacts,
-      togglePlayback,
+      togglePlayback: toggleTransportPlayback,
       proxyPlayback,
       onProxyPlaybackChange: handleProxyPlaybackChange,
       seek,
@@ -15536,7 +15542,7 @@ function EditorWorkspace({
       dataLanes,
       artifactsForPanel,
       dispatchArtifacts,
-      togglePlayback,
+      toggleTransportPlayback,
       proxyPlayback,
       handleProxyPlaybackChange,
       seek,

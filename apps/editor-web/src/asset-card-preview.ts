@@ -18,14 +18,14 @@ export interface AssetThumbResult {
  * `application/octet-stream`. Preserve a verified media descriptor in that
  * case so cards render the correct element (not a checkerboard fallback).
  */
-function previewMimeType(asset: BrowserAsset, blob: Blob): string {
-  const blobType = blob.type.trim().toLowerCase();
+export function previewMimeType(asset: BrowserAsset, blob?: Pick<Blob, 'type'>): string {
+  const blobType = (blob?.type ?? '').trim().toLowerCase();
   const expectedPrefix = `${asset.kind}/`;
   if (blobType.startsWith(expectedPrefix)) return blobType;
-  const descriptorType = asset.descriptor.mimeType;
-  return asset.kind === 'audio' && !descriptorType.startsWith(expectedPrefix)
-    ? 'audio/unknown'
-    : descriptorType;
+  const descriptorType = asset.descriptor.mimeType.trim();
+  return descriptorType.toLowerCase().startsWith(expectedPrefix)
+    ? descriptorType.toLowerCase()
+    : `${asset.kind}/unknown`;
 }
 
 /**
@@ -102,12 +102,9 @@ export async function resolveAssetThumb(options: {
 
   const relativePath = asset.relativePath;
   if (libraryUrl !== undefined && typeof relativePath === 'string' && relativePath.length > 0) {
-    const expectedPrefix = `${asset.kind}/`;
     return {
       url: libraryUrl(relativePath),
-      mimeType: asset.descriptor.mimeType.startsWith(expectedPrefix)
-        ? asset.descriptor.mimeType
-        : `${asset.kind}/unknown`,
+      mimeType: previewMimeType(asset),
       source: 'library',
       revoke: () => undefined,
     };
