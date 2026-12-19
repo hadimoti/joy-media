@@ -9,6 +9,7 @@ JOY Media v1.2.1 is a live-QA and creator-workflow polish release across Joy Cod
 - **Completed Assistant Report Footer (`Copy`, `Branch`, Relative Time).** Completed Joy Code assistant messages display a clean footer with one-click `Copy`, `Branch` (persisted session fork at that message), and live relative timestamps (`just now`, `5m ago`, …) — with zero thumbs-up/down buttons.
 - **Pinned Live Turn Indicator & Floating JOY Activity Badge.** Active turns stay pinned at the bottom of the transcript with a live spinner and a floating JOY activity badge including pause control.
 - **Settings, Connections Hub & `12px` Type Floor.** Cached per-session CLI detection with full uncapped model catalogs and searchable model pickers, active-state synchronization across Settings and Composer, 29 ACP harness logos, and `12px` minimum CSS type-floor compliance.
+- **Vertical 9:16 Reel & 3D Frame-1 Guidance (PR #60).** Added built-in `joy-film-craft` and first-party content skill rules for vertical 9:16 Reels, Shorts, and 3D clips (frame-1 claim & subject, bilingual EN/FA captions keeping literal `U+200C`, safe zones, motion by ~1.5s, and honest metrics).
 
 ## Live `joy-media-live` MCP Bridge & `.joyproj` Confinement
 
