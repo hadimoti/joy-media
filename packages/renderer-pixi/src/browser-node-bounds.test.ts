@@ -764,4 +764,56 @@ describe('nodeBounds and drawing with rotation', () => {
     monitor.destroy();
     exporter.destroy();
   });
+
+  it('stacks explicit \\n line breaks and wraps maxWidth on multi-span LTR/styled titles instead of flattening onto y=0 (BUG-QA-07)', async () => {
+    const renderer = await createBrowserPixiRenderer({ width: 1080, height: 1920 });
+    const bone = { r: 245, g: 240, b: 232, a: 255 };
+    const amber = { r: 246, g: 196, b: 83, a: 255 };
+    const multilineSpanNode = {
+      ...kinds.text,
+      id: 'hero-multiline-spans',
+      text: 'Funding is a\nsmaller room.',
+      spans: [
+        { text: 'Funding is a\n', color: bone },
+        { text: 'smaller room.', color: amber },
+      ],
+    };
+    const wrappedSpanNode = {
+      ...kinds.text,
+      id: 'hero-wrapped-spans',
+      text: 'This multi span headline wraps cleanly',
+      maxWidth: 120,
+      spans: [
+        { text: 'This multi span ', color: bone },
+        { text: 'headline wraps cleanly', color: amber },
+      ],
+    };
+
+    const centeredMultilineNode = {
+      ...kinds.text,
+      id: 'hero-centered-multiline',
+      align: 'center' as const,
+      transform: { ...kinds.text.transform, translateX: 540, translateY: 385 },
+      text: 'Master stillness\nbefore size.',
+      shadow: { color: { r: 0, g: 0, b: 0, a: 140 }, offsetX: 0, offsetY: 4, blurPx: 24 },
+      spans: [
+        { text: 'Master stillness', color: amber },
+        { text: '\n', color: bone },
+        { text: 'before size.', color: bone },
+      ],
+    };
+
+    renderer.render(frame([multilineSpanNode, wrappedSpanNode, centeredMultilineNode]));
+
+    const multilineBounds = renderer.nodeBounds(multilineSpanNode.id)!;
+    expect(multilineBounds.height).toBeGreaterThan(LINE_HEIGHT);
+
+    const wrappedBounds = renderer.nodeBounds(wrappedSpanNode.id)!;
+    expect(wrappedBounds.width).toBeLessThanOrEqual(120);
+    expect(wrappedBounds.height).toBeGreaterThan(LINE_HEIGHT);
+
+    const centeredBounds = renderer.nodeBounds(centeredMultilineNode.id)!;
+    expect(centeredBounds.aabb.x + centeredBounds.aabb.width / 2).toBe(540);
+    renderer.destroy();
+  });
 });

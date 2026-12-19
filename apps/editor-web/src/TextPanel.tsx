@@ -229,6 +229,86 @@ export function TextPanel({
   );
 }
 
+function sameTextRunStyle(
+  left: TextRunV1['style'],
+  right: TextRunV1['style'],
+): boolean {
+  if (left === right) return true;
+  if (left === undefined || right === undefined) return false;
+  const norm = (s: NonNullable<TextRunV1['style']>) =>
+    JSON.stringify(
+      Object.keys(s)
+        .sort()
+        .reduce<Record<string, unknown>>((acc, k) => {
+          const val = (s as Record<string, unknown>)[k];
+          if (val !== undefined) acc[k] = val;
+          return acc;
+        }, {}),
+    );
+  return norm(left) === norm(right);
+}
+
+export function mergeAdjacentTextRuns(runs: readonly TextRunV1[]): TextRunV1[] {
+  const merged: TextRunV1[] = [];
+  for (const run of runs) {
+    const prev = merged[merged.length - 1];
+    if (prev !== undefined && sameTextRunStyle(prev.style, run.style)) {
+      merged[merged.length - 1] =
+        prev.style === undefined
+          ? { text: prev.text + run.text }
+          : { text: prev.text + run.text, style: prev.style };
+    } else {
+      merged.push(run);
+    }
+  }
+  return merged.length > 0 ? merged : [{ text: '' }];
+}
+
+export function clearTextDocumentHighlights(document: TextDocumentV1): TextDocumentV1 {
+  return {
+    ...document,
+    blocks: document.blocks.map((block) => ({
+      ...block,
+      runs: mergeAdjacentTextRuns(
+        block.runs.map((run) => {
+          if (run.style === undefined) return run;
+          const nextStyle = { ...run.style };
+          delete nextStyle.highlightColor;
+          return Object.keys(nextStyle).length > 0
+            ? ({ text: run.text, style: nextStyle } satisfies TextRunV1)
+            : ({ text: run.text } satisfies TextRunV1);
+        }),
+      ),
+    })),
+  };
+}
+
+function replaceTextDocumentMergingSpans(
+  object: VisualObjectV1,
+  draftText: string,
+): VisualObjectV1 {
+  const existing = object.textDocument;
+  const lines = draftText.split(/\r?\n/u);
+  const blocks = lines.map((line, blockIndex) => {
+    const prevBlock = existing?.blocks[blockIndex];
+    return {
+      id: prevBlock?.id ?? `text-block-${blockIndex + 1}`,
+      ...(prevBlock?.align === undefined ? {} : { align: prevBlock.align }),
+      ...(prevBlock?.direction === undefined ? {} : { direction: prevBlock.direction }),
+      runs: [{ text: line }],
+    };
+  });
+  return {
+    ...object,
+    text: draftText,
+    textDocument: {
+      ...(existing ?? { version: 1 as const }),
+      version: 1 as const,
+      blocks,
+    },
+  };
+}
+
 /** Apply a draft only when exactly one existing run can account for the change. */
 export function textObjectWithDraftText(object: VisualObjectV1, draftText: string): VisualObjectV1 {
   const currentText =
@@ -467,11 +547,38 @@ export function TextEditor({
               if (next !== object) onChange(next);
               setDraftError('');
             } catch (reason) {
+              const currentCanonical = textDocumentToString(document);
+              const isUnmodifiedTemplateSample = TEXT_TEMPLATES.some(
+                (tpl) => tpl.sample === currentCanonical && tpl.document.blocks.some((b) => b.runs.length > 1),
+              );
+              const validUnicode = Array.from(draftText).every((ch) => {
+                const c = ch.charCodeAt(0);
+                return ch.length > 1 || c < 0xd800 || c > 0xdfff;
+              });
+              if (isUnmodifiedTemplateSample && validUnicode) {
+                onChange(replaceTextDocumentMergingSpans(object, draftText));
+                setDraftError('');
+                return;
+              }
               setDraftError(reason instanceof Error ? reason.message : String(reason));
             }
           }}
         />
-        {draftError !== '' && <p role="alert">{draftError}</p>}
+        {draftError !== '' && (
+          <div className="text-draft-alert-row">
+            <p role="alert">{draftError}</p>
+            <button
+              type="button"
+              className="text-inline-action"
+              onClick={() => {
+                onChange(replaceTextDocumentMergingSpans(object, draftText));
+                setDraftError('');
+              }}
+            >
+              Apply &amp; merge spans
+            </button>
+          </div>
+        )}
         <div className="text-highlight-actions">
           <button
             type="button"
@@ -488,16 +595,10 @@ export function TextEditor({
           <button
             type="button"
             className="text-inline-action"
-            onClick={() =>
-              updateRuns((run) => {
-                if (run.style === undefined) return run;
-                const nextStyle = { ...run.style };
-                delete nextStyle.highlightColor;
-                return Object.keys(nextStyle).length > 0
-                  ? ({ text: run.text, style: nextStyle } satisfies TextRunV1)
-                  : ({ text: run.text } satisfies TextRunV1);
-              })
-            }
+            onClick={() => {
+              updateDocument(clearTextDocumentHighlights(document));
+              setDraftError('');
+            }}
           >
             Clear highlights
           </button>

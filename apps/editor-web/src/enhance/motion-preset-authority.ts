@@ -235,6 +235,10 @@ export function buildMotionPresetTransaction(
     startUs = Math.max(clipStartUs ?? 0, Math.round(endUs - durationUs));
   } else if (phase === 'in' && clipStartUs !== undefined) {
     startUs = Math.max(0, Math.round(clipStartUs));
+  } else if (clipStartUs !== undefined && clipDurationUs !== undefined && clipDurationUs > 0) {
+    const minStart = Math.max(0, Math.round(clipStartUs));
+    const maxStart = Math.max(minStart, Math.round(clipStartUs + clipDurationUs - durationUs));
+    startUs = Math.min(maxStart, Math.max(minStart, Math.round(playheadUs)));
   } else {
     startUs = Math.max(0, Math.round(playheadUs));
   }

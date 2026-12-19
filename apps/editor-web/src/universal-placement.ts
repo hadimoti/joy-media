@@ -590,18 +590,138 @@ export function updateUniversalTimelineForTransaction(
         break;
     }
   }
-  if (!changed) return syncSceneClipsForTransaction(project, transaction, timeline);
+  if (!changed) {
+    return syncVisualCompositionClipsFromTimeline(
+      syncSceneClipsForTransaction(project, transaction, timeline),
+      timeline,
+    );
+  }
   items = reindexUniversalItems(items);
   const deckProject = syncTrackDeckMetadata(project, transaction, timeline);
-  return syncSceneClipsForTransaction(
-    {
-      ...deckProject,
-      universalTimeline: { schemaVersion: UNIVERSAL_TIMELINE_SCHEMA_VERSION, items },
-      updatedAt: new Date().toISOString(),
-    },
-    transaction,
+  return syncVisualCompositionClipsFromTimeline(
+    syncSceneClipsForTransaction(
+      {
+        ...deckProject,
+        universalTimeline: { schemaVersion: UNIVERSAL_TIMELINE_SCHEMA_VERSION, items },
+        updatedAt: new Date().toISOString(),
+      },
+      transaction,
+      timeline,
+    ),
     timeline,
   );
+}
+
+/**
+ * Keeps `visual.compositions` clip timings, cross-track moves, splits, and deletions aligned
+ * with `timeline` (`SpikeProject`) so legacy readers never observe stale `5s` clip mirrors
+ * after UI timeline trims/splits/removals (`BUG-QA-04c`), while strictly preserving caption
+ * clips and `project.assets` referential integrity.
+ */
+function syncVisualCompositionClipsFromTimeline(
+  project: JoyProjectV1,
+  timeline: SpikeProject | undefined,
+): JoyProjectV1 {
+  if (timeline === undefined) return project;
+  let anyCompChanged = false;
+  const nextCompositions: Record<string, JoyProjectV1['compositions'][string]> = {};
+
+  for (const [compId, visualComp] of Object.entries(project.compositions)) {
+    const timelineComp = timeline.compositions[compId];
+    if (timelineComp === undefined) {
+      nextCompositions[compId] = visualComp;
+      continue;
+    }
+
+    const existingMirroredClips = new Map<string, TrackV1['clips'][number]>();
+    for (const vt of visualComp.tracks) {
+      for (const vc of vt.clips) {
+        if (vc.kind !== 'caption') existingMirroredClips.set(vc.id, vc);
+      }
+    }
+
+    let compTracksChanged = false;
+    const nextTracks: TrackV1[] = visualComp.tracks.map((visualTrack) => {
+      const timelineTrack = timelineComp.tracks.find((t) => t.id === visualTrack.id);
+      if (timelineTrack === undefined) {
+        return visualTrack;
+      }
+      const captionClips = visualTrack.clips.filter((c) => c.kind === 'caption');
+      const syncedClips: Array<TrackV1['clips'][number]> = [...captionClips];
+      for (const tlClip of timelineTrack.clips) {
+        const prior = existingMirroredClips.get(tlClip.id);
+        if (tlClip.kind === 'video') {
+          const validAsset =
+            Object.hasOwn(project.assets, tlClip.assetId) || prior?.kind === 'video';
+          if (!validAsset) continue;
+          const assetId = Object.hasOwn(project.assets, tlClip.assetId)
+            ? tlClip.assetId
+            : (prior as Extract<TrackV1['clips'][number], { kind: 'video' }>).assetId;
+          syncedClips.push({
+            ...(prior?.kind === 'video' ? prior : {}),
+            id: tlClip.id,
+            kind: 'video',
+            assetId,
+            startUs: tlClip.startUs,
+            durationUs: tlClip.durationUs,
+            sourceInUs: tlClip.sourceInUs,
+            ...(tlClip.playbackRate === undefined ? {} : { playbackRate: tlClip.playbackRate }),
+            ...(tlClip.reversed === undefined ? {} : { reversed: tlClip.reversed }),
+          });
+        } else if (tlClip.kind === 'composition') {
+          if (!Object.hasOwn(project.compositions, tlClip.compositionId) && prior === undefined) {
+            continue;
+          }
+          syncedClips.push({
+            ...(prior?.kind === 'composition' ? prior : {}),
+            id: tlClip.id,
+            kind: 'composition',
+            compositionId: tlClip.compositionId,
+            startUs: tlClip.startUs,
+            durationUs: tlClip.durationUs,
+            childOffsetUs: tlClip.childOffsetUs,
+          });
+        }
+      }
+
+      const unchanged =
+        syncedClips.length === visualTrack.clips.length &&
+        syncedClips.every((clip, idx) => {
+          const old = visualTrack.clips[idx];
+          return (
+            old !== undefined &&
+            old.id === clip.id &&
+            old.kind === clip.kind &&
+            old.startUs === clip.startUs &&
+            old.durationUs === clip.durationUs &&
+            (clip.kind !== 'video' ||
+              (old.kind === 'video' &&
+                old.assetId === clip.assetId &&
+                old.sourceInUs === clip.sourceInUs &&
+                old.playbackRate === clip.playbackRate &&
+                old.reversed === clip.reversed))
+          );
+        });
+      if (unchanged) return visualTrack;
+      compTracksChanged = true;
+      return {
+        ...visualTrack,
+        clips: syncedClips,
+      };
+    });
+
+    if (compTracksChanged) {
+      anyCompChanged = true;
+      nextCompositions[compId] = {
+        ...visualComp,
+        tracks: nextTracks,
+      };
+    } else {
+      nextCompositions[compId] = visualComp;
+    }
+  }
+
+  return anyCompChanged ? { ...project, compositions: nextCompositions } : project;
 }
 
 function applyUniversalRetime(

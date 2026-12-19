@@ -101,6 +101,24 @@ function cloneEditableTextBinding(
     state.animations.filter((animation) => animation.binding.ownerKind === 'visual-object'),
     { clipId: targetClipId, objectId },
   );
+  const rawKinds = nextProject.pluginData[TIMELINE_ELEMENT_KIND_PLUGIN_KEY];
+  if (
+    rawKinds !== null &&
+    typeof rawKinds === 'object' &&
+    !Array.isArray(rawKinds) &&
+    (rawKinds as Record<string, unknown>)[sourceClipId] === 'text'
+  ) {
+    nextProject = {
+      ...nextProject,
+      pluginData: {
+        ...nextProject.pluginData,
+        [TIMELINE_ELEMENT_KIND_PLUGIN_KEY]: {
+          ...(rawKinds as Record<string, JsonValue>),
+          [targetClipId]: 'text',
+        },
+      },
+    };
+  }
   return { project: nextProject, objectId };
 }
 
@@ -428,7 +446,13 @@ export function prepareTimelinePresentation(
     let duplicatedTextObjectId: string | undefined;
     let duplicatedTextClipId: string | undefined;
     let pendingEditableTextDuplicate:
-      { readonly sourceClipId: string; readonly targetClipId: string } | undefined;
+      | {
+          readonly sourceClipId: string;
+          readonly targetClipId: string;
+          readonly isSplit?: boolean;
+          readonly splitLocalUs?: number;
+        }
+      | undefined;
     const commandTransaction: CommandTransaction = {
       label: transaction.label,
       commands: [command],
@@ -491,15 +515,24 @@ export function prepareTimelinePresentation(
         const source = findClip(scratchTimeline, command.payload.clipId);
         const splitLocalUs =
           source === undefined ? undefined : command.payload.atUs - source.startUs;
-        const presentation = buildDerivedClipPresentation(
-          preparedProject,
-          preparedAudio,
-          command.payload.clipId,
-          [command.payload.newClipId],
-          splitLocalUs === undefined ? {} : { splitLocalUs },
-        );
-        preparedProject = presentation.project;
-        preparedAudio = presentation.audio;
+        if (editableTextObjectIdForClip(preparedProject, command.payload.clipId) !== undefined) {
+          pendingEditableTextDuplicate = {
+            sourceClipId: command.payload.clipId,
+            targetClipId: command.payload.newClipId,
+            isSplit: true,
+            ...(splitLocalUs === undefined ? {} : { splitLocalUs }),
+          };
+        } else {
+          const presentation = buildDerivedClipPresentation(
+            preparedProject,
+            preparedAudio,
+            command.payload.clipId,
+            [command.payload.newClipId],
+            splitLocalUs === undefined ? {} : { splitLocalUs },
+          );
+          preparedProject = presentation.project;
+          preparedAudio = presentation.audio;
+        }
         break;
       }
       case 'timeline.duplicateClip': {
@@ -663,12 +696,15 @@ export function prepareTimelinePresentation(
         preparedAudio,
         sourceClipId,
         [targetClipId],
+        pendingEditableTextDuplicate.splitLocalUs === undefined
+          ? {}
+          : { splitLocalUs: pendingEditableTextDuplicate.splitLocalUs },
       );
       const cloned = cloneEditableTextBinding(
         presentation.project,
         sourceClipId,
         targetClipId,
-        targetAfter.startUs - sourceBefore.startUs,
+        pendingEditableTextDuplicate.isSplit === true ? 0 : targetAfter.startUs - sourceBefore.startUs,
       );
       if (cloned.objectId === undefined) {
         throw new Error('Placed editable text duplicate could not be independently bound.');

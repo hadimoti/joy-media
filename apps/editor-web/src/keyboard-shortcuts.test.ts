@@ -276,4 +276,19 @@ describe('selected page text and Ctrl+C', () => {
     expect(pageTextIsSelected({ toString: () => '' })).toBe(false);
     expect(pageTextIsSelected(null)).toBe(false);
   });
+
+  it('recognizes nested descendants inside contenteditable or editable controls as editable targets so Ctrl+V never hijacks text input (BUG-QA-09)', async () => {
+    const { isActiveOrEventTargetEditable } = await import('./keyboard-shortcuts.js');
+    const textarea = { tagName: 'TEXTAREA' } as unknown as EventTarget;
+    const nestedSpanInEditable = {
+      tagName: 'SPAN',
+      isContentEditable: false,
+      parentElement: { tagName: 'DIV', isContentEditable: true, parentElement: null },
+    } as unknown as EventTarget;
+    const bodyTarget = { tagName: 'BODY', parentElement: null } as unknown as EventTarget;
+
+    expect(isActiveOrEventTargetEditable(bodyTarget, textarea)).toBe(true);
+    expect(isActiveOrEventTargetEditable(nestedSpanInEditable, null)).toBe(true);
+    expect(isActiveOrEventTargetEditable(bodyTarget, bodyTarget)).toBe(false);
+  });
 });
