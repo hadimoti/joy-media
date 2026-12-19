@@ -81,7 +81,7 @@ import {
 import { createJoyAcpBridge } from './acp/joy-acp-bridge.js';
 import {
   attachDesktopSkillWindowLifecycle,
-  buildLiveProjectHeadInspection,
+  createLiveProjectHeadRpcExecutor,
   startJoyLiveMcpBridge,
   type DesktopSkillWindowLifecycle,
   type JoyLiveMcpBridge,
@@ -126,6 +126,7 @@ import { startLocalJobApi, type LocalJobApi } from '../jobs/local-job-api.js';
 import { localWorkerEnv } from '../jobs/worker-env.js';
 import { createLocalOriginalWriter } from './local-originals.js';
 import { createMediaChannelHandlers } from './media-channel.js';
+import { resolveDefaultExportDirectory } from './native-verified-export.js';
 import { createNativeFolderPackageImport } from './native-folder-package-import.js';
 import { createDroppedMediaImportService } from './dropped-media-import.js';
 import { readFileHead, resolveLibraryAssetPath } from './library-asset-path.js';
@@ -737,6 +738,23 @@ if (invalidManagedProfile) {
       return !result.canceled && result.filePaths.length === 1 ? result.filePaths[0] : undefined;
     },
   });
+  const acpSkillCoordinator = createDesktopSkillCoordinator();
+  let lastExportDirectory: string | undefined;
+  const readActiveBoundProjectFolderRoot = (): string | undefined => {
+    const activeProjectId = acpSkillCoordinator.getActiveWindowBinding()?.projectId;
+    if (!activeProjectId) return undefined;
+    try {
+      const catalog = new SqliteProjectFolderCatalog(paths.databaseFile, { readOnly: true });
+      try {
+        const disposition = catalog.projectDisposition(activeProjectId);
+        return disposition.kind === 'bound' ? disposition.record.root : undefined;
+      } finally {
+        catalog.close();
+      }
+    } catch {
+      return undefined;
+    }
+  };
   const mediaChannel = createMediaChannelHandlers({
     nativeRestoreDatabasePath: paths.databaseFile,
     orchestrator: jobOrchestrator,
@@ -762,12 +780,20 @@ if (invalidManagedProfile) {
     chooseExportDestination: async (filename) => {
       if (testDownloadDirectory !== undefined) return join(testDownloadDirectory, filename);
       if (mainWindow === undefined || mainWindow.isDestroyed()) return undefined;
+      const defaultDir = resolveDefaultExportDirectory({
+        lastExportDirectory,
+        activeProjectFolderRoot: readActiveBoundProjectFolderRoot(),
+        configuredProjectsRoot,
+        downloadsDirectory: app.getPath('downloads'),
+      });
       const result = await dialog.showSaveDialog(mainWindow, {
         title: 'Export MP4',
-        defaultPath: join(app.getPath('downloads'), filename),
+        defaultPath: join(defaultDir, filename),
         filters: [{ name: 'MP4', extensions: ['mp4'] }],
       });
-      return result.canceled ? undefined : result.filePath;
+      if (result.canceled || !result.filePath) return undefined;
+      lastExportDirectory = dirname(result.filePath);
+      return result.filePath;
     },
     folderPackageImport,
     assets: localDatabase.localAssets,
@@ -789,39 +815,69 @@ if (invalidManagedProfile) {
       },
     },
   });
-  const acpSkillCoordinator = createDesktopSkillCoordinator();
   let skillWindowLifecycle: DesktopSkillWindowLifecycle | undefined;
   let liveMcpBridge: JoyLiveMcpBridge | undefined;
-  const inspectActiveProject = async () => {
-    const active = acpSkillCoordinator.getActiveWindowBinding();
-    return buildLiveProjectHeadInspection({
-      projectId: active?.projectId ?? 'local-editor-project',
-      title: active?.title ?? 'JOY Media',
-      workspaceState: active?.workspaceState ?? 'Writable',
-      projectsRoot: configuredProjectsRoot ?? null,
+  const liveRpc = createLiveProjectHeadRpcExecutor({
+    coordinator: acpSkillCoordinator,
+    projectsRoot: configuredProjectsRoot ?? null,
+    heads: {
       readHead: async (projectId) =>
         (await folderPorts.heads.readHead(projectId)) as unknown as LiveProjectHeadLike | undefined,
-    });
-  };
+      commit: async (request) =>
+        folderPorts.heads.commit(
+          request as Parameters<typeof folderPorts.heads.commit>[0],
+        ),
+    },
+    resolveProjectFolderRoot: (projectId) => {
+      try {
+        const disp = folderCatalog.projectDisposition(projectId);
+        return disp.kind === 'bound' ? disp.record.root : undefined;
+      } catch {
+        return undefined;
+      }
+    },
+    registerLocalAsset: (asset, filePath) => {
+      localDatabase.localAssets.registerStored(asset as never, filePath);
+    },
+    onHeadCommitted: ({ projectId, revision }) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send(ACP_STREAM_EVENT_CHANNEL, {
+          kind: 'live-project-head-updated',
+          projectId,
+          revision,
+        });
+      }
+    },
+  });
+  const acpBridge = createJoyAcpBridge({
+    cwd: () => process.cwd(),
+    appHomes: [app.getPath('userData')],
+    projectDirs: () => {
+      const dirs = configuredProjectsRoot ? [configuredProjectsRoot] : [];
+      try {
+        const catalog = new SqliteProjectFolderCatalog(paths.databaseFile, { readOnly: true });
+        try {
+          for (const rec of catalog.list()) {
+            if (rec.root && !dirs.includes(rec.root)) dirs.push(rec.root);
+          }
+        } finally {
+          catalog.close();
+        }
+      } catch {
+        /* fallback to configuredProjectsRoot */
+      }
+      return dirs;
+    },
+    liveMcpBridge: () => liveMcpBridge,
+  });
   void startJoyLiveMcpBridge({
     coordinator: acpSkillCoordinator,
     writeApprovalPolicy: 'staged-proposal',
+    requestProposalApproval: (proposal, signal) =>
+      acpBridge.requestLiveProposalApproval(proposal, signal),
     // PA-Q fail-closed spend gate: chargeable Runway/Kling jobs require explicit operator approval.
     isSpendDigestApproved: () => false,
-    rpc: {
-      inspectProject: inspectActiveProject,
-      discoverTargets: inspectActiveProject,
-      applyEdit: async () => ({
-        ok: false,
-        code: 'STAGED_APPROVAL_REQUIRED',
-        message: 'Live edits from external ACP harnesses require operator approval in Joy Code.',
-      }),
-      undoEdit: async () => ({
-        ok: false,
-        code: 'STAGED_APPROVAL_REQUIRED',
-        message: 'Undo from external ACP harnesses requires operator approval in Joy Code.',
-      }),
-    },
+    rpc: liveRpc,
   })
     .then((bridge) => {
       liveMcpBridge = bridge;
@@ -829,12 +885,6 @@ if (invalidManagedProfile) {
     .catch(() => {
       liveMcpBridge = undefined;
     });
-  const acpBridge = createJoyAcpBridge({
-    cwd: () => process.cwd(),
-    appHomes: [app.getPath('userData')],
-    projectDirs: () => (configuredProjectsRoot ? [configuredProjectsRoot] : []),
-    liveMcpBridge: () => liveMcpBridge,
-  });
   const ipcHandlers = createIpcHandlers({
     acpBridge,
     waveformPeaks,

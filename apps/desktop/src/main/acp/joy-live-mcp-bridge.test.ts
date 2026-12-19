@@ -12,9 +12,11 @@ import {
   isDestructiveTimelineEdit,
   attachDesktopSkillWindowLifecycle,
   buildLiveProjectHeadInspection,
+  createLiveProjectHeadRpcExecutor,
   startJoyLiveMcpBridge,
   type JoyLiveMcpBridge,
   type LiveEditorRpcAdapter,
+  type LiveProjectHeadLike,
 } from './joy-live-mcp-bridge.js';
 
 function createMockWindow() {
@@ -539,5 +541,323 @@ describe('JoyLiveMcpBridge (WP-1.1)', () => {
     expect(payload.isError).toBe(false);
     expect(payload.data['projectId']).toBe('qa-v121-live');
     expect(payload.data['clipsCount']).toBe(2);
+  });
+
+  it('serves Streamable HTTP GET /mcp SSE + DELETE /mcp, interactive proposal approval, rich text/fade inspection, and authored durationUs (BUG-QA-03, BUG-QA-04)', async () => {
+    const { coordinator, rpc, appliedEdits } = createHarness({ policy: 'staged-proposal' });
+    let capturedProposalSummary = '';
+    const bridge = await startJoyLiveMcpBridge({
+      coordinator,
+      writeApprovalPolicy: 'staged-proposal',
+      rpc,
+      ...({
+        requestProposalApproval: async (proposal: { summary: string }) => {
+          capturedProposalSummary = proposal.summary;
+          return 'approved';
+        },
+      } as Record<string, unknown>),
+    });
+    bridges.push(bridge);
+
+    // BUG-QA-03c: GET /mcp returns 200 text/event-stream instead of 405 Method Not Allowed
+    const sseController = new AbortController();
+    const getRes = await fetch(bridge.url, {
+      method: 'GET',
+      headers: {
+        authorization: `Bearer ${bridge.token}`,
+        accept: 'text/event-stream',
+      },
+      signal: sseController.signal,
+    });
+    expect(getRes.status).toBe(200);
+    expect(getRes.headers.get('content-type')).toContain('text/event-stream');
+    sseController.abort();
+
+    const delRes = await fetch(bridge.url, {
+      method: 'DELETE',
+      headers: { authorization: `Bearer ${bridge.token}` },
+    });
+    expect(delRes.status).toBe(204);
+
+    // BUG-QA-03a: Under staged-proposal with interactive approval handler, joy_edit executes once approved!
+    const editRes = await rpcCall(bridge, {
+      jsonrpc: '2.0',
+      id: 201,
+      method: 'tools/call',
+      params: {
+        name: 'joy_edit',
+        arguments: {
+          projectId: 'proj-live-1',
+          operation: { kind: 'timeline.addTrack', name: 'V2 Text', family: 'visual' },
+        },
+      },
+    });
+    const editPayload = parseToolPayload(editRes.json);
+    expect(editPayload.isError).toBe(false);
+    expect(capturedProposalSummary).toContain('timeline.addTrack');
+    expect(appliedEdits).toHaveLength(1);
+
+    // BUG-QA-04a & BUG-QA-04b: buildLiveProjectHeadInspection reads joy.clipObjects + universalTimeline,
+    // exposes text/spans/styles/transform/animations, and reports authored clip end (22s) instead of stale 60s!
+    const inspection = await buildLiveProjectHeadInspection({
+      projectId: 'hadii-p5',
+      title: 'JOY Media',
+      workspaceState: 'Writable',
+      projectsRoot: 'C:/Projects',
+      readHead: async () => ({
+        projectId: 'hadii-p5',
+        revision: '6a9c830f',
+        bundle: {
+          visual: {
+            title: 'hadii-p5-smaller-room-loop',
+            rootCompositionId: 'root',
+            assets: {
+              'a-v1': { kind: 'video', displayName: 'p5-hero-3d.mp4' },
+            },
+            pluginData: {
+              'joy.clipObjects': {
+                'clip-b4': 'obj-b4',
+              },
+            },
+            visualObjects: {
+              'obj-b4': {
+                id: 'obj-b4',
+                kind: 'text',
+                templateId: 'bold-stack',
+                textDocument: {
+                  version: 1,
+                  blocks: [
+                    {
+                      id: 'b1',
+                      runs: [
+                        { text: 'Master ' },
+                        { text: 'stillness.', style: { fill: { kind: 'solid', color: '#F6C453' } } },
+                      ],
+                    },
+                  ],
+                },
+                textStyle: {
+                  fontFamily: 'Inter',
+                  fontSizePx: 64,
+                  fontWeight: 800,
+                  fill: { kind: 'solid', color: '#F5F0E8' },
+                },
+                transform: {
+                  position: { x: 484, y: 385 },
+                  scale: { x: 0.8, y: 0.8 },
+                  opacity: 1,
+                },
+              },
+            },
+            propertyAnimations: [
+              {
+                id: 'anim-fade',
+                binding: { ownerKind: 'visual-object', ownerId: 'obj-b4', property: 'opacity' },
+                keyframes: [
+                  { timeUs: 12_000_000, value: 0, interpolation: 'ease-out' },
+                  { timeUs: 12_400_000, value: 1, interpolation: 'linear' },
+                ],
+              },
+            ],
+          },
+          timeline: {
+            rootCompositionId: 'root',
+            compositions: {
+              root: {
+                id: 'root',
+                name: 'Main Sequence',
+                width: 1080,
+                height: 1920,
+                frameRate: { num: 30, den: 1 },
+                durationUs: 60_000_000,
+                tracks: [
+                  {
+                    id: 'V1',
+                    name: 'V1',
+                    family: 'visual',
+                    clips: [
+                      {
+                        id: 'clip-v1',
+                        kind: 'video',
+                        assetId: 'a-v1',
+                        startUs: 0,
+                        durationUs: 22_000_000,
+                      },
+                    ],
+                  },
+                  {
+                    id: 'V2',
+                    name: 'V2 Text',
+                    family: 'visual',
+                    clips: [
+                      {
+                        id: 'clip-b4',
+                        kind: 'video',
+                        startUs: 12_000_000,
+                        durationUs: 4_000_000,
+                      },
+                    ],
+                  },
+                ],
+              },
+            },
+          },
+        },
+      }),
+    });
+
+    expect(inspection['durationUs']).toBe(22_000_000);
+    expect(inspection['canvasDurationUs']).toBe(60_000_000);
+    const tracks = inspection['tracks'] as Array<{ clips: Array<Record<string, unknown>> }>;
+    const beat4Clip = tracks[1]!.clips[0]!;
+    expect(beat4Clip['kind']).toBe('text');
+    expect(beat4Clip['objectId']).toBe('obj-b4');
+    expect(beat4Clip['text']).toBe('Master stillness.');
+    expect(beat4Clip['textStyle']).toMatchObject({ fontFamily: 'Inter', fontWeight: 800 });
+    expect(beat4Clip['animations']).toEqual([
+      expect.objectContaining({
+        property: 'opacity',
+        keyframes: expect.arrayContaining([expect.objectContaining({ timeUs: 12_000_000, value: 0 })]),
+      }),
+    ]);
+
+    // BUG-QA-03b: createLiveProjectHeadRpcExecutor applies media.import, composition.setDuration,
+    // timeline.addTrack, text.insertTemplate, text.setContent, timeline.trimClip, motion.setKeyframe, and undoEdit!
+    const { mkdtempSync, rmSync, writeFileSync } = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const tmpDir = mkdtempSync(join(tmpdir(), 'joy-live-exec-'));
+    try {
+      const sampleWav = join(tmpDir, 'p5-soundbed.wav');
+      writeFileSync(sampleWav, Buffer.from('RIFF-fake-wav-bytes'));
+      let currentHead: LiveProjectHeadLike = {
+        projectId: 'proj-live-1',
+        revision: 'rev-1',
+        bundle: {
+          visual: {
+            title: 'Live Exec Demo',
+            rootCompositionId: 'root',
+            assets: {},
+            visualObjects: {},
+            compositions: {
+              root: {
+                id: 'root',
+                width: 1080,
+                height: 1920,
+                durationUs: 60_000_000,
+                tracks: [{ id: 'V1', name: 'V1', family: 'visual', clips: [] }],
+              },
+            },
+          },
+          timeline: {
+            rootCompositionId: 'root',
+            compositions: {
+              root: {
+                id: 'root',
+                width: 1080,
+                height: 1920,
+                durationUs: 60_000_000,
+                tracks: [{ id: 'V1', name: 'V1', family: 'visual', clips: [] }],
+              },
+            },
+          },
+        },
+      };
+      let revSeq = 1;
+      const committedRevs: string[] = [];
+      const execRpc = createLiveProjectHeadRpcExecutor({
+        coordinator,
+        projectsRoot: tmpDir,
+        heads: {
+          readHead: async () => currentHead,
+          commit: async (req) => {
+            revSeq += 1;
+            const nextRev = `rev-${revSeq}`;
+            currentHead = {
+              projectId: req.projectId,
+              revision: nextRev,
+              ...(req.bundle != null
+                ? { bundle: req.bundle as NonNullable<LiveProjectHeadLike['bundle']> }
+                : {}),
+            };
+            return { resultingRevision: nextRev };
+          },
+        },
+        resolveProjectFolderRoot: () => tmpDir,
+        onHeadCommitted: ({ revision }) => committedRevs.push(revision),
+      });
+
+      const controller = new AbortController();
+      await execRpc.applyEdit(
+        { operation: { kind: 'setCompositionDuration', durationUs: 24_000_000 } },
+        controller.signal,
+      );
+      await execRpc.applyEdit(
+        { operation: { kind: 'addTrack', trackId: 'A1', name: 'A1', family: 'audio' } },
+        controller.signal,
+      );
+      const imported = await execRpc.applyEdit(
+        {
+          operation: {
+            kind: 'importMedia',
+            filePath: sampleWav,
+            trackId: 'A1',
+            startUs: 0,
+            durationUs: 24_000_000,
+          },
+        },
+        controller.signal,
+      );
+      expect(imported['ok']).toBe(true);
+      expect(imported['assetId']).toBeDefined();
+
+      const insertedText = await execRpc.applyEdit(
+        {
+          operation: {
+            kind: 'text.insertTemplate',
+            trackId: 'V1',
+            content: 'Funding is a smaller room.',
+            startUs: 0,
+            durationUs: 5_000_000,
+          },
+        },
+        controller.signal,
+      );
+      const textClipId = String(insertedText['clipId']);
+      await execRpc.applyEdit(
+        {
+          operation: {
+            kind: 'timeline.trimClip',
+            clipId: textClipId,
+            newStartUs: 0,
+            newEndUs: 3_500_000,
+          },
+        },
+        controller.signal,
+      );
+      await execRpc.applyEdit(
+        {
+          operation: {
+            kind: 'motion.setKeyframe',
+            clipId: textClipId,
+            property: 'opacity',
+            timeUs: 0,
+            value: 0,
+          },
+        },
+        controller.signal,
+      );
+
+      const liveView = await execRpc.inspectProject({}, controller.signal);
+      expect(liveView['durationUs']).toBe(24_000_000);
+      expect(liveView['tracksCount']).toBe(2);
+      expect(liveView['clipsCount']).toBe(2);
+      expect(committedRevs).toHaveLength(6);
+
+      const undone = await execRpc.undoEdit({}, controller.signal);
+      expect(undone['ok']).toBe(true);
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });

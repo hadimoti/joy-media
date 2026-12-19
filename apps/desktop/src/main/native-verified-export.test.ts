@@ -59,3 +59,47 @@ it('flags named output retained after post-publication verification fails', asyn
   expect(await readFile(target)).toEqual(changed);
   expect((await readdir(directory)).filter((entry) => entry.endsWith('.part'))).toEqual([]);
 });
+
+it('prefers last export directory or active .joyproj parent folder over Downloads for Export MP4 (BUG-QA-12a)', async () => {
+  const { directory } = await fixture();
+  const projectParent = join(directory, 'joy-projects');
+  const projectFolder = join(projectParent, 'hadii-p1.joyproj');
+  const customExportDir = join(directory, 'exports');
+  const { mkdir } = await import('node:fs/promises');
+  await mkdir(projectFolder, { recursive: true });
+  await mkdir(customExportDir, { recursive: true });
+
+  const mod = (await import('./native-verified-export.js')) as Record<string, unknown>;
+  const resolveDir = mod.resolveDefaultExportDirectory as
+    | ((input: {
+        readonly lastExportDirectory?: string | undefined;
+        readonly activeProjectFolderRoot?: string | undefined;
+        readonly configuredProjectsRoot?: string | undefined;
+        readonly downloadsDirectory: string;
+      }) => string)
+    | undefined;
+  expect(typeof resolveDir).toBe('function');
+
+  expect(
+    resolveDir!({
+      lastExportDirectory: customExportDir,
+      activeProjectFolderRoot: projectFolder,
+      configuredProjectsRoot: directory,
+      downloadsDirectory: 'C:\\Downloads',
+    }),
+  ).toBe(customExportDir);
+
+  expect(
+    resolveDir!({
+      activeProjectFolderRoot: projectFolder,
+      configuredProjectsRoot: directory,
+      downloadsDirectory: 'C:\\Downloads',
+    }),
+  ).toBe(projectParent);
+
+  expect(
+    resolveDir!({
+      downloadsDirectory: 'C:\\Downloads',
+    }),
+  ).toBe('C:\\Downloads');
+});

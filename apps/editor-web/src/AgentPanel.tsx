@@ -1360,7 +1360,7 @@ export function AgentPanel({
   const activeAcpRunControlRef = useRef<{
     readonly reqId: string;
     readonly threadId: string;
-    readonly stopNow: () => void;
+    readonly stopNow: (opts?: { readonly keepPresenceForPause?: boolean }) => void;
   } | null>(null);
   const [replyPreview, setReplyPreview] = useState<
     | {
@@ -4966,10 +4966,34 @@ export function AgentPanel({
       acpDesktop.channels.includes('desktop.acp.prompt')
     ) {
       setDraft('');
+      lastSubmittedPromptRef.current = body;
       if (options?.skipUserMessage !== true) {
         appendMessage(threadId, 'user', body);
       }
       const reqId = `acp-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      const acpLabel = activeAcp.agentName ?? activeAcp.agentId;
+      clearTrackedPresenceTimers();
+      const acpPresenceBridge = createJoyAgentPresenceBridge({
+        projectId: project.id,
+        runId: reqId,
+        store: agentPresenceStore,
+        tracker: liveActivityTrackerRef.current,
+      });
+      presenceBridgeRef.current = acpPresenceBridge;
+      acpPresenceBridge.begin(
+        latestSessionRef.current.historyCursorSequence,
+        new Date().toISOString(),
+        `Running ${acpLabel}`,
+      );
+      acpPresenceBridge.emitActivity({
+        revision: latestSessionRef.current.historyCursorSequence,
+        phase: 'planning',
+        stepLabel: `Working in ${acpLabel}`,
+        operationKind: 'acp.start',
+        targetSurface: 'composer',
+        canStop: true,
+      });
+      setAgentRunId(reqId);
       setThinkingThreadId(threadId);
       setActiveAcpThreadId(threadId);
       setAcpPendingPermission((cur) => (cur?.conversationId === threadId ? undefined : cur));
@@ -5033,7 +5057,7 @@ export function AgentPanel({
           currentCompletedTools =
             idx >= 0
               ? currentCompletedTools.map((item, i) => (i === idx ? settled : item))
-              : [...currentCompletedTools.slice(-31), settled];
+              : [...currentCompletedTools.slice(-255), settled];
         } else {
           currentActiveTool = {
             id: callId,
@@ -5041,6 +5065,42 @@ export function AgentPanel({
             status: 'running',
             ...(argsSummary !== undefined ? { argsSummary } : {}),
           };
+          const combinedProbe = `${title} ${argsSummary ?? ''}`;
+          let surface: NonNullable<
+            Parameters<JoyAgentPresenceBridge['emitActivity']>[0]['targetSurface']
+          > = 'composer';
+          let phase: JoyAgentPhase = 'inspecting';
+          if (/joy_edit|joy_undo/i.test(title)) {
+            surface = 'timeline';
+            phase = 'applying';
+          } else if (/joy_project_inspect|joy_targets_discover|timeline|track|clip/i.test(title)) {
+            surface = 'timeline';
+            phase = 'inspecting';
+          } else if (
+            /joy_scene|joy_render|3d|glb|monitor/i.test(title) ||
+            /\.glb\b|hero-3d|render/i.test(combinedProbe)
+          ) {
+            surface = 'monitor';
+            phase = 'previewing';
+          } else if (
+            /media|asset|audio|soundbed/i.test(title) ||
+            /\.(?:wav|mp3|flac|aac)\b/i.test(combinedProbe)
+          ) {
+            surface = 'media';
+            phase = 'applying';
+          } else if (/inspector|style|font/i.test(title)) {
+            surface = 'inspector';
+            phase = 'applying';
+          }
+          acpPresenceBridge.emitActivity({
+            revision: latestSessionRef.current.historyCursorSequence,
+            phase,
+            stepLabel: title.slice(0, 72),
+            operationKind: `acp.tool.${title.replace(/[^a-zA-Z0-9_.-]/g, '_').slice(0, 32)}`,
+            targetSurface: surface,
+            autoOpenTarget: false,
+            canStop: true,
+          });
         }
         syncLiveState();
       };
@@ -5137,16 +5197,24 @@ export function AgentPanel({
         if (activeAcpRunControlRef.current?.reqId === reqId) {
           activeAcpRunControlRef.current = null;
         }
+        setAgentRunId((cur) => (cur === reqId ? undefined : cur));
         setAcpLiveTurn((cur) => (cur?.reqId === reqId ? undefined : cur));
         setAcpPendingPermission((cur) => (cur?.requestId === reqId ? undefined : cur));
         setThinkingThreadId((current) => (current === threadId ? undefined : current));
         setActiveAcpThreadId((current) => (current === threadId ? undefined : current));
       };
 
-      const stopNow = () => {
+      const stopNow = (opts?: { readonly keepPresenceForPause?: boolean }) => {
         if (finalized) return;
         finalized = true;
         cleanupLiveUi();
+        if (!opts?.keepPresenceForPause) {
+          acpPresenceBridge.emitTerminal({
+            status: 'cancelled',
+            revision: latestSessionRef.current.historyCursorSequence,
+            stepLabel: `Stopped ${acpLabel}`,
+          });
+        }
         if (collectedText.trim().length > 0 || currentCompletedTools.length > 0) {
           const msgId = appendMessage(threadId, 'assistant', collectedText.trim());
           saveTurnMeta(msgId);
@@ -5155,6 +5223,12 @@ export function AgentPanel({
 
       activeAcpRunControlRef.current = { reqId, threadId, stopNow };
 
+      const acpConfigOverrides: Record<string, string> = {
+        ...(activeAcp.modelOptionId !== undefined ? { model: activeAcp.modelOptionId } : {}),
+        ...(activeAcp.writeApprovalPolicy === 'auto-apply-reversible'
+          ? { writeApprovalPolicy: 'auto-apply-reversible' }
+          : {}),
+      };
       void acpDesktop
         .invoke('desktop.acp.prompt', {
           requestId: reqId,
@@ -5162,8 +5236,8 @@ export function AgentPanel({
           agentId: activeAcp.agentId,
           promptText: body,
           ...(activePointedRefs.length > 0 ? { pointedRefs: activePointedRefs } : {}),
-          ...(activeAcp.modelOptionId !== undefined
-            ? { configOverrides: { model: activeAcp.modelOptionId } }
+          ...(Object.keys(acpConfigOverrides).length > 0
+            ? { configOverrides: acpConfigOverrides }
             : {}),
         })
         .then((res) => {
@@ -5174,12 +5248,23 @@ export function AgentPanel({
             | { readonly accepted?: boolean; readonly stopReason?: string; readonly error?: string }
             | undefined;
           if (out?.stopReason === 'cancelled') {
+            acpPresenceBridge.emitTerminal({
+              status: 'cancelled',
+              revision: latestSessionRef.current.historyCursorSequence,
+              stepLabel: `Stopped ${acpLabel}`,
+            });
             if (collectedText.trim().length > 0 || currentCompletedTools.length > 0) {
               const msgId = appendMessage(threadId, 'assistant', collectedText.trim());
               saveTurnMeta(msgId);
             }
             return;
           }
+          const hasErrorOnly = Boolean(out?.error && collectedText.trim().length === 0);
+          acpPresenceBridge.emitTerminal({
+            status: hasErrorOnly ? 'failed' : 'completed',
+            revision: latestSessionRef.current.historyCursorSequence,
+            stepLabel: hasErrorOnly ? `${acpLabel} finished with error` : `${acpLabel} finished`,
+          });
           const reply =
             collectedText.trim().length > 0
               ? collectedText.trim()
@@ -5195,6 +5280,11 @@ export function AgentPanel({
           if (finalized) return;
           finalized = true;
           cleanupLiveUi();
+          acpPresenceBridge.emitTerminal({
+            status: 'failed',
+            revision: latestSessionRef.current.historyCursorSequence,
+            stepLabel: `${acpLabel} failed`,
+          });
           appendMessage(
             threadId,
             'assistant',
@@ -6498,6 +6588,15 @@ export function AgentPanel({
     source: 'agent-menu-stop' | 'composer-stop' = 'composer-stop',
   ) {
     if (!isExpectedJoyAgentRun(expectedRunId, pending?.runId ?? activeRunId)) return;
+    if (activeAcpRunControlRef.current?.reqId === expectedRunId) {
+      const acpControl = activeAcpRunControlRef.current;
+      acpControl.stopNow();
+      void window.joyDesktop?.invoke?.('desktop.acp.cancel', {
+        conversationId: acpControl.threadId,
+        forceStop: true,
+      });
+      return;
+    }
     if (activeRevocationGuardRef.current?.runId === expectedRunId) {
       revokeActiveAgentRunPolicy(activeRevocationGuardRef.current, 'stop-pressed');
     }
@@ -8321,7 +8420,9 @@ export function AgentPanel({
 
   useEffect(() => {
     const activeStatus = joyAgentEngineClient?.getStatus();
-    const pauseRunId = activeRunId ?? agentRunId;
+    const activeAcpForPause =
+      activeAcpRunControlRef.current !== null ? acpSelectionStore.getSnapshot() : null;
+    const pauseRunId = activeRunId ?? agentRunId ?? activeAcpRunControlRef.current?.reqId;
     if ((isProcessing || hasApprovalCards) && pauseRunId !== undefined) {
       livePauseBridge.syncActiveRun({
         projectId: project.id,
@@ -8343,8 +8444,13 @@ export function AgentPanel({
         draftStore: activeComposerDraftStore,
         draftScopeKey: activeDraftScopeKey,
         storage,
-        providerId: activeStatus?.providerId ?? activeStatus?.provider ?? null,
-        modelLabel: activeStatus?.modelId ?? null,
+        providerId:
+          activeAcpForPause?.agentId ?? activeStatus?.providerId ?? activeStatus?.provider ?? null,
+        modelLabel:
+          activeAcpForPause?.modelName ??
+          activeAcpForPause?.modelOptionId ??
+          activeStatus?.modelId ??
+          null,
         reasoningEffort: activeStatus?.reasoningEffort,
         getLatestRevisionId: () => latestSessionRef.current.projectRevisionId,
         getLatestPlayheadUs: () => playheadUsRef.current,
@@ -8441,6 +8547,15 @@ export function AgentPanel({
           });
         },
         onCooperativeAbort: (runId) => {
+          const acpControl = activeAcpRunControlRef.current;
+          if (acpControl !== null && acpControl.reqId === runId) {
+            acpControl.stopNow({ keepPresenceForPause: true });
+            void window.joyDesktop?.invoke?.('desktop.acp.cancel', {
+              conversationId: acpControl.threadId,
+              forceStop: true,
+            });
+            return;
+          }
           if (activeModelRunIdRef.current === runId) activeModelRunIdRef.current = undefined;
           setThinkingThreadId(undefined);
           setAgentPhase(undefined);

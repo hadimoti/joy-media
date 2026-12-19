@@ -524,6 +524,11 @@ export class CliStreamSession {
 
       child.once('exit', (code) => {
         if (stdoutBuf.trim().length > 0) handleLine(stdoutBuf);
+        // Release pipe listeners without killing detached background grandchildren (BUG-QA-14).
+        child.stdout?.removeAllListeners();
+        child.stderr?.removeAllListeners();
+        (child.stdout as { unref?: () => void } | null)?.unref?.();
+        (child.stderr as { unref?: () => void } | null)?.unref?.();
         this.child = null;
         if (this.cancelled) {
           resolve('cancelled');

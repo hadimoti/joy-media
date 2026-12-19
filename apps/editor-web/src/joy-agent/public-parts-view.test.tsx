@@ -209,4 +209,64 @@ describe('6D-04: inline live public parts with clean collapsible conversation rh
       '"domain": "overview"',
     );
   });
+
+  it('keeps live working/active-tool spinner visible after reasoning + prose arrive and pins it at the bottom below prose (BUG-QA-01)', async () => {
+    const host = document.createElement('div');
+    document.body.append(host);
+    const root = createRoot(host);
+    activeRoots.push({ root, host });
+
+    // 1. Between tool calls after reasoning + prose have already streamed: Working spinner MUST stay visible at bottom!
+    const liveAssistantTurn: Extract<PublicConversationTurn, { role: 'assistant' }> = {
+      id: 'a-live-between',
+      role: 'assistant',
+      isLive: true,
+      workingElapsedSeconds: 42,
+      reasoning: { id: 'r1', summary: 'Validating 660 frames and checking dither parity.' },
+      completedTools: [
+        { id: 't1', label: 'Bash', status: 'completed', resultSummary: 'exit 0' },
+      ],
+      text: 'Frame capture complete. Now verifying f0 === f659 parity before encoding.',
+    };
+    const betweenToolsTurn: PublicConversationTurn[] = [liveAssistantTurn];
+
+    await act(async () => {
+      root.render(<PublicPartsConversationView turns={betweenToolsTurn} />);
+    });
+
+    const liveTurn = host.querySelector('[data-joy-live-turn="true"]')!;
+    const prose = liveTurn.querySelector('.joy-public-assistant-prose')!;
+    const workingPill = liveTurn.querySelector('[data-part-kind="working"]')!;
+    expect(prose).not.toBeNull();
+    expect(workingPill).not.toBeNull();
+    expect(workingPill.textContent).toContain('Working');
+    expect(workingPill.textContent).toContain('0:42');
+    // Chronological bottom: prose precedes the live working pill in DOM order!
+    expect(
+      Boolean(prose.compareDocumentPosition(workingPill) & Node.DOCUMENT_POSITION_FOLLOWING),
+    ).toBe(true);
+
+    // 2. When a new command starts running after prose, active-tool pill is also pinned BELOW prose!
+    await act(async () => {
+      root.render(
+        <PublicPartsConversationView
+          turns={[
+            {
+              ...liveAssistantTurn,
+              activeTool: { id: 't2', label: 'ffmpeg -i frames/%04d.png', status: 'running' },
+            },
+          ]}
+        />,
+      );
+    });
+
+    const activePill = host.querySelector('[data-part-kind="active-tool"]')!;
+    const updatedProse = host.querySelector('.joy-public-assistant-prose')!;
+    expect(activePill).not.toBeNull();
+    expect(activePill.textContent).toContain('ffmpeg -i frames/%04d.png');
+    expect(host.querySelector('[data-part-kind="working"]')).toBeNull();
+    expect(
+      Boolean(updatedProse.compareDocumentPosition(activePill) & Node.DOCUMENT_POSITION_FOLLOWING),
+    ).toBe(true);
+  });
 });

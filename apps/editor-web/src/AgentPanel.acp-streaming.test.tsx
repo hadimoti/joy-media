@@ -431,4 +431,110 @@ describe('AgentPanel ACP live streaming, tool/plan cards, model override, and St
     const timelineCanvasTsx = readFileSync(resolve(here, 'TimelineCanvas.tsx'), 'utf8');
     expect(timelineCanvasTsx).not.toContain('style={{ height: 44 }}');
   });
+
+  it('drives floating JOY presence overlay + pause binding during ACP runs and counts >32 completed actions without freezing (BUG-QA-01, BUG-QA-02)', async () => {
+    const { createAgentPresenceStore } = await import('./agent-presence.js');
+    const { getLivePauseBridgeForStore } = await import('./joy-agent/live-pause-session-bridge.js');
+    const harness = installMockAcpDesktop();
+    const presenceStore = createAgentPresenceStore();
+    acpSelectionStore.select({
+      agentId: 'qwen',
+      agentName: 'Qwen Code',
+      modelOptionId: 'qwen4-max',
+      modelName: 'Qwen4-Max',
+      writeApprovalPolicy: 'staged-proposal',
+    });
+
+    const project = buildReferenceSpikeProject();
+    const session = new EditorSession(memoryStorage(), project, INITIAL_EDITOR_PROJECT);
+    container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+    const storage = memoryStorage();
+    act(() => {
+      root?.render(
+        <AgentPanel
+          project={project}
+          selectedClipIds={[]}
+          playheadUs={0}
+          agentContext={buildEditorContext(project)}
+          onUndo={() => undefined}
+          session={session}
+          settings={DEFAULT_AGENT_POLICY}
+          storage={storage as never}
+          agentPresenceStore={presenceStore}
+          creativeBriefOptedIn
+        />,
+      );
+    });
+
+    typeAndSend('Build 3D chamber and inspect timeline');
+    const promptCall = harness.invokeCalls.find((c) => c.channel === 'desktop.acp.prompt');
+    const payload = promptCall!.payload as { requestId: string; conversationId: string };
+
+    // BUG-QA-02: Floating presence store must immediately become active with live pause binding
+    expect(presenceStore.getState().status).toBe('active');
+    expect(presenceStore.getState().runId).toBe(payload.requestId);
+    const pauseBridge = getLivePauseBridgeForStore(presenceStore);
+    expect(pauseBridge.getBinding()).toBeDefined();
+    expect(pauseBridge.getBinding()?.pauseStatus).toBe('running');
+
+    // Stream 36 completed tool actions + 1 active scene tool: count must reach 36 (not freeze at 32!)
+    act(() => {
+      for (let i = 1; i <= 36; i += 1) {
+        harness.emitUi({
+          kind: 'tool-call',
+          conversationId: payload.conversationId,
+          requestId: payload.requestId,
+          toolCall: {
+            callId: `tc-${i}`,
+            title: i === 36 ? 'joy_project_inspect' : `Bash step ${i}`,
+            kind: 'execute',
+            status: 'in_progress',
+          },
+        });
+        harness.emitUi({
+          kind: 'tool-call-update',
+          conversationId: payload.conversationId,
+          requestId: payload.requestId,
+          toolCall: {
+            callId: `tc-${i}`,
+            title: i === 36 ? 'joy_project_inspect' : `Bash step ${i}`,
+            kind: 'execute',
+            status: 'completed',
+          },
+        });
+      }
+      harness.emitUi({
+        kind: 'tool-call',
+        conversationId: payload.conversationId,
+        requestId: payload.requestId,
+        toolCall: {
+          callId: 'tc-scene',
+          title: 'joy_scene_write_html',
+          kind: 'edit',
+          status: 'in_progress',
+        },
+      });
+    });
+
+    const liveTurn = container?.querySelector('[data-joy-live-turn="true"]');
+    expect(liveTurn?.querySelector('[data-part-kind="completed-tools"]')?.textContent).toContain(
+      'Completed 36 actions',
+    );
+    // Presence target flies to Program Monitor on scene tool
+    expect(presenceStore.getState().targetSurface).toBe('monitor');
+
+    // Clicking Pause on the floating badge requests pause, holds presence active for steering, and cancels the active ACP prompt
+    await act(async () => {
+      pauseBridge.getBinding()?.onRequestPause();
+    });
+    const cancelCall = harness.invokeCalls.find((c) => c.channel === 'desktop.acp.cancel');
+    expect(cancelCall?.payload).toEqual({
+      conversationId: payload.conversationId,
+      forceStop: true,
+    });
+    expect(pauseBridge.getBinding()?.pauseStatus).toBe('paused');
+    expect(presenceStore.getState().status).toBe('active');
+  });
 });

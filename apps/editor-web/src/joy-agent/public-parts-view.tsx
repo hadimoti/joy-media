@@ -411,11 +411,7 @@ export function InlinePublicAssistantTurn({
   const completedTools = turn.completedTools ?? [];
   const taskSteps = buildLiveTaskSteps(turn.steps, completedTools, turn.activeTool, turn.isLive);
   const elapsedLabel = formatElapsed(turn.workingElapsedSeconds);
-  const showInlineWorking =
-    turn.isLive === true &&
-    !showReasoning &&
-    turn.activeTool === undefined &&
-    (turn.text === undefined || turn.text.trim().length === 0);
+  const showInlineWorking = turn.isLive === true && turn.activeTool === undefined;
 
   return (
     <div
@@ -576,6 +572,15 @@ export function InlinePublicAssistantTurn({
         </div>
       )}
 
+      {turn.text !== undefined && turn.text.trim().length > 0 && (
+        <div className="joy-public-assistant-prose" dir="auto">
+          <JoyCodeMarkdown
+            text={turn.text}
+            lang={/[\u0600-\u06ff]/u.test(turn.text) ? 'fa' : undefined}
+          />
+        </div>
+      )}
+
       {turn.activeTool && (
         <div className="joy-public-live-row">
           <div
@@ -609,15 +614,6 @@ export function InlinePublicAssistantTurn({
       )}
 
       {!turn.activeTool && !showInlineWorking && liveAction}
-
-      {turn.text !== undefined && turn.text.trim().length > 0 && (
-        <div className="joy-public-assistant-prose" dir="auto">
-          <JoyCodeMarkdown
-            text={turn.text}
-            lang={/[\u0600-\u06ff]/u.test(turn.text) ? 'fa' : undefined}
-          />
-        </div>
-      )}
 
       {turn.errorMessage !== undefined && turn.errorMessage.trim().length > 0 && (
         <div className="joy-public-turn-error" role="alert" dir="auto">

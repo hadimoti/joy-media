@@ -14,7 +14,11 @@ import type {
   AcpSessionPromptRequest,
   AcpSteerRequest,
 } from '../../ipc.js';
-import type { JoyLiveMcpBridge } from './joy-live-mcp-bridge.js';
+import type {
+  JoyLiveMcpBridge,
+  LiveEditorStagedProposal,
+  LiveProposalApprovalVerdict,
+} from './joy-live-mcp-bridge.js';
 import {
   AgentSession,
   isAgentId,
@@ -92,6 +96,11 @@ export type AcpBridgeUiEvent =
       readonly sessionId: string;
       readonly steering: boolean;
       readonly configOptions: readonly AcpConfigOption[] | null;
+    }
+  | {
+      readonly kind: 'live-project-head-updated';
+      readonly projectId: string;
+      readonly revision: string;
     };
 
 export interface AcpPromptStreamSink {
@@ -128,11 +137,15 @@ export interface JoyAcpBridge {
   steer(request: AcpSteerRequest): Promise<{ readonly steered: boolean }>;
   cancel(request: AcpCancelRequest): Promise<void>;
   resolvePermission(request: AcpPermissionResolutionRequest): Promise<void>;
+  requestLiveProposalApproval(
+    proposal: LiveEditorStagedProposal,
+    signal: AbortSignal,
+  ): Promise<LiveProposalApprovalVerdict>;
   dispose(): void;
 }
 
 const DEFAULT_SYSTEM_GUIDANCE =
-  'You are assisting inside JOY Media Desktop. Never edit .joyproj or .sqlite* files directly on disk; use the joy-media-live MCP tools (joy_project_inspect, joy_edit, joy_scene_write_html, joy_scene_inspect_frame) so edits stay transactional and undoable.';
+  'You are assisting inside JOY Media Desktop. Never edit .joyproj or .sqlite* files directly on disk; use the joy-media-live MCP tools (joy_project_inspect, joy_edit, joy_undo, joy_scene_write_html, joy_scene_inspect_frame) so edits stay transactional and undoable. Long renders or frame captures must either finish synchronously within the turn or be spawned fully detached with redirected stdio so they survive turn boundaries.';
 
 const MAX_STREAM_PART_UTF8_BYTES = 8000;
 
@@ -739,7 +752,15 @@ export function createJoyAcpBridge(options: JoyAcpBridgeOptions): JoyAcpBridge {
       emitStream(entry, { type: 'accepted', capability: 'streaming' });
 
       if (request.configOverrides) {
+        const policyOverride = request.configOverrides['writeApprovalPolicy'];
+        if (
+          policyOverride === 'auto-apply-reversible' ||
+          policyOverride === 'staged-proposal'
+        ) {
+          options.liveMcpBridge?.()?.setWriteApprovalPolicy(policyOverride);
+        }
         for (const [configId, value] of Object.entries(request.configOverrides)) {
+          if (configId === 'writeApprovalPolicy') continue;
           await entry.session.setConfigOption(configId, value).catch(() => null);
         }
       }
@@ -813,7 +834,14 @@ export function createJoyAcpBridge(options: JoyAcpBridgeOptions): JoyAcpBridge {
       const pending = pendingPermissions.get(request.permissionId);
       if (!pending) return;
       pendingPermissions.delete(request.permissionId);
-      if (request.outcome === 'allow_once') {
+      const outcome = request.outcome as string;
+      if (outcome === 'allow_always') {
+        const always =
+          pending.options.find((o) => o.kind === 'allow_always') ??
+          pending.options.find((o) => o.kind === 'allow_once') ??
+          pending.options[0];
+        pending.resolve(always?.optionId ?? null);
+      } else if (outcome === 'allow_once') {
         const allow =
           pending.options.find((o) => o.kind === 'allow_once') ??
           pending.options.find((o) => o.kind === 'allow_always') ??
@@ -823,6 +851,57 @@ export function createJoyAcpBridge(options: JoyAcpBridgeOptions): JoyAcpBridge {
         const reject = pending.options.find((o) => o.kind === 'reject_once');
         pending.resolve(reject?.optionId ?? null);
       }
+    },
+
+    async requestLiveProposalApproval(
+      proposal: LiveEditorStagedProposal,
+      signal: AbortSignal,
+    ): Promise<LiveProposalApprovalVerdict> {
+      const activeEntry = [...conversations.values()].find(
+        (entry) => entry.inFlight && entry.activeSink !== null,
+      );
+      if (!activeEntry) return 'deferred';
+      const permissionId = sanitizeStreamId(`live-prop-${proposal.proposalId}`, 'perm');
+      const callId = sanitizeStreamCallId(proposal.proposalId, 'prop');
+      const optionsList = [
+        { optionId: 'allow_once', name: 'Allow once', kind: 'allow_once' },
+        { optionId: 'allow_always', name: 'Allow for session', kind: 'allow_always' },
+        { optionId: 'reject_once', name: 'Deny', kind: 'reject_once' },
+      ];
+      return new Promise<LiveProposalApprovalVerdict>((resolveVerdict) => {
+        const onAbort = () => {
+          if (pendingPermissions.delete(permissionId)) {
+            resolveVerdict('deferred');
+          }
+        };
+        signal.addEventListener('abort', onAbort, { once: true });
+        pendingPermissions.set(permissionId, {
+          permissionId,
+          conversationId: activeEntry.conversationId,
+          options: optionsList,
+          resolve: (optionId) => {
+            signal.removeEventListener('abort', onAbort);
+            if (optionId === 'allow_always') resolveVerdict('allow-session');
+            else if (optionId === 'allow_once') resolveVerdict('approved');
+            else resolveVerdict('rejected');
+          },
+        });
+        emitStream(activeEntry, {
+          type: 'approval',
+          callId,
+          approvalId: permissionId,
+        });
+        emitUi(activeEntry, {
+          kind: 'permission-request',
+          conversationId: activeEntry.conversationId,
+          requestId: activeEntry.activeRequestId ?? 'acp-req',
+          permissionId,
+          callId,
+          title: `${proposal.toolName}: ${proposal.summary}`,
+          toolKind: 'edit',
+          options: optionsList,
+        });
+      });
     },
 
     dispose(): void {

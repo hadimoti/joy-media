@@ -79,7 +79,7 @@ import {
   toMcpGeometrySidecarCapability,
 } from '../scene-sidecar/discovery.js';
 import { getDefaultSqlitePath } from '../utils/config.js';
-import { locateFolderProject } from '../utils/project-folder-route.js';
+import { listFolderLocations, locateFolderProject } from '../utils/project-folder-route.js';
 import { CommandFailure } from '../utils/project-loader.js';
 import { HeadlessRenderError, renderSavedProjectArtifact } from './headless-project-render.js';
 
@@ -909,8 +909,25 @@ export function createNodeJoyMcpAdapter(options: JoyStdioMcpHostOptions = {}): J
       ? options.allowedOutputRoots
       : [join(dirname(sqlitePath), 'mcp-outputs')];
 
-  const allowedProjectRoots = rawProjectRoots.map((root) => canonicalRootPath(root));
+  const baseProjectRoots = rawProjectRoots.map((root) => canonicalRootPath(root));
   const allowedOutputRoots = rawOutputRoots.map((root) => canonicalRootPath(root));
+  const resolveEffectiveProjectRoots = (): readonly string[] => {
+    const roots = [...baseProjectRoots];
+    try {
+      for (const rec of listFolderLocations(sqlitePath)) {
+        if (!rec.root) continue;
+        const candidate = resolve(rec.root);
+        if (!existsSync(candidate)) continue;
+        const st = lstatSync(candidate);
+        if (st.isSymbolicLink() || !st.isDirectory()) continue;
+        const real = realpathSync.native(candidate);
+        if (!roots.includes(real)) roots.push(real);
+      }
+    } catch {
+      // Unreadable or absent catalog falls back strictly to configured roots.
+    }
+    return roots;
+  };
   const activeJobs = new Map<string, ActiveRenderJob>();
 
   interface ReadOnlyProjectHeadStore {
@@ -969,7 +986,11 @@ export function createNodeJoyMcpAdapter(options: JoyStdioMcpHostOptions = {}): J
       let projectId = query.projectId;
 
       if (query.projectPath !== undefined) {
-        const confined = resolveConfinedNodePath(query.projectPath, allowedProjectRoots, 'project');
+        const confined = resolveConfinedNodePath(
+          query.projectPath,
+          resolveEffectiveProjectRoots(),
+          'project',
+        );
         const discovered = await openProjectFolderDiscover(confined, mode);
         if (!discovered.ok) {
           throw new JoyMcpError(
@@ -1004,7 +1025,11 @@ export function createNodeJoyMcpAdapter(options: JoyStdioMcpHostOptions = {}): J
         const catalogFolder = locateFolderProject(sqlitePath, projectId);
         const candidateFolder = mapped?.folder_root ?? catalogFolder;
         if (candidateFolder !== undefined) {
-          const confined = resolveConfinedNodePath(candidateFolder, allowedProjectRoots, 'project');
+          const confined = resolveConfinedNodePath(
+            candidateFolder,
+            resolveEffectiveProjectRoots(),
+            'project',
+          );
           const opened = await openProjectFolder(confined, projectId, mode);
           if (!opened.ok) {
             throw new JoyMcpError(
@@ -1094,20 +1119,22 @@ export function createNodeJoyMcpAdapter(options: JoyStdioMcpHostOptions = {}): J
     hostVersion: options.hostVersion ?? JOY_MCP_HOST_VERSION,
     available: true,
     platform: process.platform,
-    allowedProjectRoots,
+    get allowedProjectRoots(): readonly string[] {
+      return resolveEffectiveProjectRoots();
+    },
     allowedOutputRoots,
 
     resolveConfinedPath(rawPath: string, rootKind: 'project' | 'output'): string {
       return resolveConfinedNodePath(
         rawPath,
-        rootKind === 'project' ? allowedProjectRoots : allowedOutputRoots,
+        rootKind === 'project' ? resolveEffectiveProjectRoots() : allowedOutputRoots,
         rootKind,
       );
     },
 
     async getGeometrySidecarCapability(): Promise<JoyMcpGeometrySidecarCapability> {
       const discovery = await discoverGeometrySidecar({
-        projectRoots: [...allowedProjectRoots, ...allowedOutputRoots],
+        projectRoots: [...resolveEffectiveProjectRoots(), ...allowedOutputRoots],
       });
       return toMcpGeometrySidecarCapability(discovery);
     },
@@ -1138,7 +1165,7 @@ export function createNodeJoyMcpAdapter(options: JoyStdioMcpHostOptions = {}): J
     async inspectProject(query: JoyMcpProjectQuery): Promise<JoyMcpProjectInspection> {
       try {
         const geometryDiscovery = await discoverGeometrySidecar({
-          projectRoots: [...allowedProjectRoots, ...allowedOutputRoots],
+          projectRoots: [...resolveEffectiveProjectRoots(), ...allowedOutputRoots],
         });
         const geometryCapability = toMcpGeometrySidecarCapability(geometryDiscovery);
         return await withProjectStore(query, 'read-only', ({ projectId, projectPath, store }) => {
@@ -1214,12 +1241,13 @@ export function createNodeJoyMcpAdapter(options: JoyStdioMcpHostOptions = {}): J
       try {
         if (input.operation.kind.startsWith('scene.')) {
           const op = input.operation as unknown as ScenePlacementOperationSpec;
+          const effectiveRoots = resolveEffectiveProjectRoots();
           if (op.kind === 'scene.importAndPlace') {
             if (typeof op.glbPath === 'string') {
-              validateConfinedPathSyntax(op.glbPath, allowedProjectRoots, 'project');
+              validateConfinedPathSyntax(op.glbPath, effectiveRoots, 'project');
             }
             if (typeof op.scultaSource === 'string') {
-              validateConfinedPathSyntax(op.scultaSource, allowedProjectRoots, 'project');
+              validateConfinedPathSyntax(op.scultaSource, effectiveRoots, 'project');
             }
           }
           const needsAsyncIntake =
@@ -1249,8 +1277,8 @@ export function createNodeJoyMcpAdapter(options: JoyStdioMcpHostOptions = {}): J
             }
             resolvedIntake = await resolveScenePlacementIntakeOutsideTx({
               operation: op,
-              allowedGlbRoots: allowedProjectRoots,
-              projectRoots: [...allowedProjectRoots, ...allowedOutputRoots],
+              allowedGlbRoots: effectiveRoots,
+              projectRoots: [...effectiveRoots, ...allowedOutputRoots],
             });
           }
           return await withProjectStore(
@@ -1263,7 +1291,7 @@ export function createNodeJoyMcpAdapter(options: JoyStdioMcpHostOptions = {}): J
                 headDb,
                 storageRoot: projectPath ?? dirname(sqlitePath),
                 ...(projectPath === undefined ? {} : { projectFolderRoot: projectPath }),
-                allowedGlbRoots: allowedProjectRoots,
+                allowedGlbRoots: effectiveRoots,
                 toolName: 'joy_edit',
                 idempotencyKey: input.idempotencyKey,
                 expectedRevision: input.expectedRevision,
