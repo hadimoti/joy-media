@@ -2099,7 +2099,16 @@ export function AssetLibraryPanel({
         setStatus({ error: `Failed to open preview: ${message(error)}` });
       }
     },
-    [auditionOwner, clearPreview, originalAssetCache, pendingPreviewOwner, projectId, resolver],
+    [
+      auditionOwner,
+      clearPreview,
+      loadProjectAssetBlob,
+      originalAssetCache,
+      pendingPreviewOwner,
+      projectAssets,
+      projectId,
+      resolver,
+    ],
   );
 
   const toggleSelected = useCallback((key: string) => {

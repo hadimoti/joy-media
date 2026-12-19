@@ -9556,6 +9556,7 @@ function EditorWorkspace({
     showToast,
     timelineTrackFlags,
     togglePlayback,
+    toggleTransportPlayback,
     togglePopup,
     toggleSnapping,
     undo,

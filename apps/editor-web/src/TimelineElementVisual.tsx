@@ -7,11 +7,7 @@ import {
   useSyncExternalStore,
   type RefObject,
 } from 'react';
-import type {
-  PackedWaveformPeaks,
-  WaveformBucket,
-  WaveformPeakIdentity,
-} from '@joy-media/audio-core';
+import type { WaveformBucket } from '@joy-media/audio-core';
 import type { VideoClip } from '@joy-media/project-schema';
 import { useDevicePixelRatio } from './monitor/MonitorViewport.js';
 import { WaveformPendingScheduler } from './waveform-pending-scheduler.js';
@@ -918,14 +914,14 @@ export const TimelineElementMedia = memo(function TimelineElementMedia({
       kind === 'audio' && projectWaveform === undefined
         ? peekCachedWaveformPeaks(mediaCacheScope, assetId)
         : undefined,
-    [kind, projectWaveform, mediaCacheScope, assetId, assetKey],
+    [kind, projectWaveform, mediaCacheScope, assetId],
   );
   const cachedFrames = useMemo(
     () =>
       showsFilmstrip
         ? peekCachedFilmstripFrames(mediaCacheScope, assetId, frameTimesUs)
         : undefined,
-    [showsFilmstrip, mediaCacheScope, assetId, assetKey, frameTimesUs],
+    [showsFilmstrip, mediaCacheScope, assetId, frameTimesUs],
   );
 
   if (kind === 'audio') {

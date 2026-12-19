@@ -19,6 +19,7 @@ import type {
 } from './retime/speed-curve-lifecycle.js';
 import { canRestoreConstant, editableSpeedPlacement } from './inspector-speed-curve.js';
 import { SectionAccordion } from './components/SectionAccordion.js';
+import type { InspectorTimelineCompositionSummaryInput } from './inspector-contextual-shell.js';
 import { SlidingTabFrame } from './SlidingTabFrame.js';
 import './designer-ui-polish.css';
 import { useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
@@ -264,7 +265,7 @@ interface InspectorPanelProps {
   readonly selectedClipId?: string;
   readonly savedAudioWaveform?: React.ReactNode;
   readonly compositionTiming?: React.ReactNode;
-  readonly timelineComposition?: import('./inspector-contextual-shell.js').InspectorTimelineCompositionSummaryInput;
+  readonly timelineComposition?: InspectorTimelineCompositionSummaryInput;
   readonly onMakeSampleTitleEditable?: (() => void) | undefined;
   /** Human-readable selection metadata supplied by the timeline controller. */
   readonly selectedKind?: string | undefined;
