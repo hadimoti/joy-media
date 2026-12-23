@@ -107,7 +107,7 @@ function safeEntityReference() {
 }
 
 describe('JOY Agent trusted host tool bridge', () => {
-  it('serves the six bundled Joy Code skill guides as paged, queryable, read-only context', async () => {
+  it('serves the seven bundled Joy Code skill guides as paged, queryable, read-only context', async () => {
     const prepareProposal = vi.fn(() => preparedResult());
     const methods = createJoyAgentHostRpcMethods({
       context: createJoyAgentPagedContext({ projectId: 'project-1', revision: 'revision-1' }),
@@ -137,10 +137,16 @@ describe('JOY Agent trusted host tool bridge', () => {
       cursor: 4,
       pageSize: 2,
     });
+    const fourth = await invoke(methods, 'read_project_context', {
+      domain: 'skills',
+      cursor: 6,
+      pageSize: 2,
+    });
     const all = [
       ...first.items,
       ...(second as { items: Array<Record<string, unknown>> }).items,
       ...(third as { items: Array<Record<string, unknown>> }).items,
+      ...(fourth as { items: Array<Record<string, unknown>> }).items,
     ];
     expect(all.map((guide) => guide.id)).toEqual([
       'joy-code-speech-subtitles',
@@ -149,10 +155,19 @@ describe('JOY Agent trusted host tool bridge', () => {
       'joy-code-cuts-and-motion',
       'joy-code-look-and-effects',
       'joy-code-format-and-delivery',
+      'joy-code-asset-discovery',
     ]);
     expect(
       all.every((guide) => typeof guide.guidance === 'string' && guide.operation === undefined),
     ).toBe(true);
+
+    const assetFiltered = (await invoke(methods, 'read_project_context', {
+      domain: 'skills',
+      query: 'asset',
+      cursor: 0,
+      pageSize: 4,
+    })) as { items: Array<Record<string, unknown>> };
+    expect(assetFiltered.items.map((guide) => guide.id)).toEqual(['joy-code-asset-discovery']);
 
     const filtered = (await invoke(methods, 'read_project_context', {
       domain: 'skills',
@@ -580,6 +595,72 @@ describe('JOY Agent trusted host tool bridge', () => {
     expect(JSON.stringify(page)).not.toContain('absolutePath');
     expect(JSON.stringify(page)).not.toContain('relativePath');
     expect(JSON.stringify(page)).not.toContain('sha256');
+  });
+
+  it('filters and ranks library entries by query and exposes sanitized tags without leaking paths', async () => {
+    const entries = [
+      {
+        id: 'lib-sfx-1',
+        kind: 'audio',
+        displayName: 'Cyberpunk Whoosh Hit',
+        bytes: 4096,
+        createdAt: 100,
+        tags: ['category-sfx', 'whoosh', 'C:\\secret\\path.wav', 'https://bad.example/x'],
+        relativePath: 'audio/sfx/whoosh.wav',
+        sha256: 'abc123',
+        descriptor: { mimeType: 'audio/wav', durationUs: 1_200_000 },
+      },
+      {
+        id: 'lib-vfx-fire',
+        kind: 'image',
+        displayName: 'Flame Burst Sheet',
+        bytes: 8192,
+        createdAt: 200,
+        tags: ['category-effects', 'fire'],
+        descriptor: { mimeType: 'image/png', width: 2048, height: 2048 },
+      },
+      {
+        id: 'lib-vfx-boom',
+        kind: 'image',
+        displayName: 'Big Explosion Sheet',
+        bytes: 8192,
+        createdAt: 300,
+        tags: ['category-effects', 'explosion'],
+        descriptor: { mimeType: 'image/png', width: 2048, height: 2048 },
+      },
+    ];
+    const methods = createJoyAgentHostRpcMethods({
+      context: createJoyAgentPagedContext({ projectId: 'project-1', revision: 'revision-1' }),
+      prepareProposal: () => preparedResult(),
+      readLibraryCatalog: async () => entries,
+    });
+
+    const sfxHit = (await invoke(methods, 'read_project_context', {
+      domain: 'library',
+      query: 'category-sfx whoosh',
+      cursor: 0,
+      pageSize: 8,
+    })) as { items: Array<Record<string, unknown>> };
+    expect(sfxHit.items).toHaveLength(1);
+    expect(sfxHit.items[0]).toMatchObject({
+      id: 'lib-sfx-1',
+      kind: 'audio',
+      tags: ['category-sfx', 'whoosh'],
+    });
+    expect(JSON.stringify(sfxHit)).not.toContain('relativePath');
+    expect(JSON.stringify(sfxHit)).not.toContain('secret');
+    expect(JSON.stringify(sfxHit)).not.toContain('https://');
+    expect(JSON.stringify(sfxHit)).not.toContain('sha256');
+
+    // Relaxed OR fallback when strict AND has zero matches ("fire explosion");
+    // title+tag match ("Big Explosion Sheet") ranks ahead of tag-only match ("Flame Burst Sheet").
+    const relaxed = (await invoke(methods, 'read_project_context', {
+      domain: 'library',
+      query: 'fire explosion',
+      cursor: 0,
+      pageSize: 8,
+    })) as { items: Array<Record<string, unknown>> };
+    expect(relaxed.items.map((item) => item.id)).toEqual(['lib-vfx-boom', 'lib-vfx-fire']);
   });
 
   it('returns an unavailable library page when no catalog reader is configured', async () => {

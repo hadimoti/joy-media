@@ -10,17 +10,20 @@ import {
   rational,
   validateSceneClipV1,
   validateSceneDocumentV1,
+  type AnimationCurveV1,
   type JoyProjectV1,
   type Rational,
   type SceneClipV1,
   type SceneDocumentV1,
   type SpikeProject,
+  type VisualObjectV1,
 } from '@joy-media/project-schema';
 import {
   evaluateAudioBusAtTime,
   evaluateAudioClipAtTime,
   evaluateUniversalCameraTransform,
   buildActiveTimelineRenderPlan,
+  sampleLegacyCurve,
 } from '@joy-media/evaluator';
 import {
   applyHeadlessEffects,
@@ -31,7 +34,11 @@ import {
   buildRenderFrameIRFromProject,
   clipTimesFromTracks,
 } from '@joy-media/visual-object-renderer';
-import { captionCuesAt, segmentDisplayText } from '@joy-media/captions-core';
+import {
+  captionCuesAt,
+  resolveCaptionTextDirection,
+  segmentDisplayText,
+} from '@joy-media/captions-core';
 import { spawnManagedTreeProcess } from '@joy-media/joy-agent-engine/node';
 import type { WorkprintTextCropCandidate } from './film-render-qc.js';
 import {
@@ -100,10 +107,20 @@ export interface PredecodedAssets {
   readonly sceneTextures: ReadonlyMap<string, SceneTextureImage>;
 }
 
+export interface AssOpacitySegment {
+  /** Start time in milliseconds relative to this Dialogue event's Start timestamp. */
+  readonly startMs: number;
+  /** End time in milliseconds relative to this Dialogue event's Start timestamp. */
+  readonly endMs: number;
+  /** Target opacity in [0, 1] reached at `endMs`. */
+  readonly targetOpacity: number;
+}
+
 export interface AssTextOverlayEvent {
   readonly id: string;
   readonly text: string;
   readonly direction: 'ltr' | 'rtl';
+  readonly lineDirections?: readonly ('ltr' | 'rtl')[];
   readonly startUs: number;
   readonly endUs: number;
   readonly xCenterPx: number;
@@ -112,6 +129,10 @@ export interface AssTextOverlayEvent {
   readonly widthPx: number;
   readonly heightPx: number;
   readonly colorHexBgr: string;
+  /** Initial opacity in [0, 1] at event start. Omitted when statically opaque (1). */
+  readonly initialOpacity?: number;
+  /** Time-ordered ASS `\t(t1,t2,\alpha&H..&)` opacity ramp segments relative to event start. */
+  readonly opacitySegments?: readonly AssOpacitySegment[];
 }
 
 export interface ComposedFrameOutput {
@@ -1075,6 +1096,153 @@ function renderHtmlSceneOverlays(
   }
 }
 
+function clamp01(value: number): number {
+  if (!Number.isFinite(value)) return 1;
+  return Math.max(0, Math.min(1, value));
+}
+
+function opacityToAssAlphaHex(opacity: number): string {
+  const alphaByte = Math.round((1 - clamp01(opacity)) * 255);
+  return alphaByte.toString(16).toUpperCase().padStart(2, '0');
+}
+
+const OPACITY_PROPERTY_PRECEDENCE = [
+  'visual.transform.opacity',
+  'transform.opacity',
+  'opacity',
+] as const;
+
+function resolveTextOpacityCurve(
+  visual: JoyProjectV1,
+  obj: VisualObjectV1,
+  objStartUs: number,
+  rangeStartUs: number,
+): AnimationCurveV1 | undefined {
+  const propAnims = visual.propertyAnimations;
+  if (propAnims !== undefined) {
+    let bestRank = Number.POSITIVE_INFINITY;
+    let bestCurve: AnimationCurveV1 | undefined;
+    let bestOffsetUs = 0;
+    for (const anim of Object.values(propAnims)) {
+      if (
+        anim.binding.ownerKind !== 'visual-object' ||
+        anim.binding.ownerId !== obj.id ||
+        anim.value.kind !== 'scalar' ||
+        anim.value.curve.keyframes.length === 0
+      ) {
+        continue;
+      }
+      const rank = OPACITY_PROPERTY_PRECEDENCE.indexOf(
+        anim.binding.propertyId as (typeof OPACITY_PROPERTY_PRECEDENCE)[number],
+      );
+      if (rank === -1 || rank >= bestRank) continue;
+      bestRank = rank;
+      bestCurve = anim.value.curve;
+      bestOffsetUs =
+        anim.binding.timeDomain === 'clip-local' || anim.binding.timeDomain === 'scene-local'
+          ? objStartUs
+          : anim.binding.timeDomain === 'output'
+            ? rangeStartUs
+            : 0;
+    }
+    if (bestCurve !== undefined) {
+      if (bestOffsetUs === 0) return bestCurve;
+      return {
+        keyframes: bestCurve.keyframes.map((kf) => ({ ...kf, timeUs: kf.timeUs + bestOffsetUs })),
+      };
+    }
+  }
+  const legacyCurve = obj.animations?.opacity;
+  if (legacyCurve !== undefined && legacyCurve.keyframes.length > 0) {
+    return legacyCurve;
+  }
+  return undefined;
+}
+
+function buildTextOpacityAnimation(
+  visual: JoyProjectV1,
+  obj: VisualObjectV1,
+  objStartUs: number,
+  sUs: number,
+  eUs: number,
+  rangeStartUs: number,
+): {
+  readonly initialOpacity?: number;
+  readonly opacitySegments?: readonly AssOpacitySegment[];
+} {
+  const curve = resolveTextOpacityCurve(visual, obj, objStartUs, rangeStartUs);
+  if (curve === undefined) {
+    const staticOpacity = clamp01(obj.transform.opacity);
+    return staticOpacity < 1 ? { initialOpacity: staticOpacity } : {};
+  }
+
+  // Align segment offsets to the floored centisecond ASS Dialogue Start timestamp.
+  const eventRelStartUs = sUs - rangeStartUs;
+  const assStartUs = rangeStartUs + Math.max(0, Math.floor(eventRelStartUs / 10_000)) * 10_000;
+  const initialOpacity = clamp01(sampleLegacyCurve(curve, sUs));
+  const segments: AssOpacitySegment[] = [];
+  let prevAlphaHex = opacityToAssAlphaHex(initialOpacity);
+
+  const pushSegment = (startUs: number, endUs: number, targetOpacity: number): void => {
+    const clampedTarget = clamp01(targetOpacity);
+    const nextAlphaHex = opacityToAssAlphaHex(clampedTarget);
+    if (nextAlphaHex === prevAlphaHex) return;
+    const startMs = Math.max(0, Math.round((startUs - assStartUs) / 1000));
+    const endMs = Math.max(startMs, Math.round((endUs - assStartUs) / 1000));
+    segments.push({ startMs, endMs, targetOpacity: clampedTarget });
+    prevAlphaHex = nextAlphaHex;
+  };
+
+  const keyframes = curve.keyframes;
+  for (let i = 0; i + 1 < keyframes.length; i += 1) {
+    const k0 = keyframes[i]!;
+    const k1 = keyframes[i + 1]!;
+    if (k1.timeUs <= sUs || k0.timeUs >= eUs) continue;
+    if (k0.interpolation === 'hold') {
+      if (k1.timeUs > sUs && k1.timeUs <= eUs) {
+        pushSegment(k1.timeUs, k1.timeUs, k1.value);
+      }
+      continue;
+    }
+    const segStartUs = Math.max(sUs, k0.timeUs);
+    const segEndUs = Math.min(eUs, k1.timeUs);
+    if (segEndUs <= segStartUs) continue;
+    if (k0.interpolation === 'eased' || k0.interpolation === 'bezier') {
+      const steps = Math.min(8, Math.max(2, Math.ceil((segEndUs - segStartUs) / 125_000)));
+      for (let step = 0; step < steps; step += 1) {
+        const subStartUs = segStartUs + Math.round(((segEndUs - segStartUs) * step) / steps);
+        const subEndUs = segStartUs + Math.round(((segEndUs - segStartUs) * (step + 1)) / steps);
+        pushSegment(subStartUs, subEndUs, sampleLegacyCurve(curve, subEndUs));
+      }
+    } else {
+      pushSegment(segStartUs, segEndUs, sampleLegacyCurve(curve, segEndUs));
+    }
+  }
+
+  if (segments.length > 0) {
+    return { initialOpacity, opacitySegments: segments };
+  }
+  return initialOpacity < 1 ? { initialOpacity } : {};
+}
+
+function evaluateOverlayOpacityAtUs(ev: AssTextOverlayEvent, relUs: number): number {
+  let current = ev.initialOpacity ?? 1;
+  if (ev.opacitySegments === undefined || ev.opacitySegments.length === 0) {
+    return clamp01(current);
+  }
+  const tMs = (relUs - ev.startUs) / 1000;
+  for (const seg of ev.opacitySegments) {
+    if (tMs < seg.startMs) return clamp01(current);
+    if (tMs >= seg.endMs || seg.endMs <= seg.startMs) {
+      current = seg.targetOpacity;
+      continue;
+    }
+    const frac = (tMs - seg.startMs) / (seg.endMs - seg.startMs);
+    return clamp01(current + (seg.targetOpacity - current) * frac);
+  }
+  return clamp01(current);
+}
+
 export function extractTextOverlayEvents(
   bundle: ProjectDocumentBundle,
   plan: PlannedFilmProgram,
@@ -1113,7 +1281,32 @@ export function extractTextOverlayEvents(
     const t = obj.transform;
     const rawFontSize = obj.textStyle?.fontSizePx ?? 48;
     const fontSizePx = Math.max(12, Math.round(rawFontSize * scaleY));
-    const hasRtl = /[\u0600-\u06FF\u0750-\u077F\uFB50-\uFDFF\uFE70-\uFEFF]/.test(text);
+    const baseRequestedDirection = obj.textStyle?.direction ?? 'auto';
+    const textLines = text.split(/\r\n|\n|\r/u);
+    let lineDirections: readonly ('ltr' | 'rtl')[] | undefined;
+    if (obj.textDocument !== undefined && obj.textDocument.blocks.length > 0) {
+      const resolvedBlockLines: ('ltr' | 'rtl')[] = [];
+      for (const block of obj.textDocument.blocks) {
+        const blockText = block.runs.map((run) => run.text).join('');
+        const blockRequested = block.direction ?? baseRequestedDirection;
+        for (const line of blockText.split(/\r\n|\n|\r/u)) {
+          resolvedBlockLines.push(resolveCaptionTextDirection(line, blockRequested));
+        }
+      }
+      if (resolvedBlockLines.length === textLines.length) {
+        lineDirections = resolvedBlockLines;
+      }
+    }
+    const resolvedLineDirections =
+      lineDirections ??
+      textLines.map((line) => resolveCaptionTextDirection(line, baseRequestedDirection));
+    const singleBlockDirection =
+      obj.textDocument?.blocks.length === 1 &&
+      obj.textDocument.blocks[0]?.direction !== undefined &&
+      obj.textDocument.blocks[0].direction !== 'auto'
+        ? obj.textDocument.blocks[0].direction
+        : baseRequestedDirection;
+    const direction = resolveCaptionTextDirection(text, singleBlockDirection);
     const widthPx = Math.min(
       plan.dimensions.width * 0.85,
       Math.max(fontSizePx * 4, Math.round(text.length * fontSizePx * 0.58)),
@@ -1127,10 +1320,21 @@ export function extractTextOverlayEvents(
       Math.round(heightPx / 2 + 12),
       Math.min(plan.dimensions.height - Math.round(heightPx / 2 + 12), Math.round(t.y * scaleY)),
     );
+    const opacityAnim = buildTextOpacityAnimation(
+      visual,
+      obj,
+      objStart,
+      sUs,
+      eUs,
+      plan.rangeStartUs,
+    );
     events.push({
       id: obj.id,
       text,
-      direction: hasRtl ? 'rtl' : 'ltr',
+      direction,
+      ...(resolvedLineDirections.some((lineDir) => lineDir !== direction)
+        ? { lineDirections: resolvedLineDirections }
+        : {}),
       startUs: sUs - plan.rangeStartUs,
       endUs: eUs - plan.rangeStartUs,
       xCenterPx,
@@ -1139,6 +1343,12 @@ export function extractTextOverlayEvents(
       widthPx,
       heightPx,
       colorHexBgr: 'FFFFFF',
+      ...(opacityAnim.initialOpacity === undefined
+        ? {}
+        : { initialOpacity: opacityAnim.initialOpacity }),
+      ...(opacityAnim.opacitySegments === undefined
+        ? {}
+        : { opacitySegments: opacityAnim.opacitySegments }),
     });
   }
 
@@ -1163,7 +1373,11 @@ export function extractTextOverlayEvents(
         }
         const rawFont = cue.style?.fontSize ?? 34;
         const fontSizePx = Math.max(11, Math.round(rawFont * scaleY));
-        const hasRtl = /[\u0600-\u06FF\u0750-\u077F\uFB50-\uFDFF\uFE70-\uFEFF]/.test(text);
+        const requestedDirection = cue.document.direction;
+        const direction = resolveCaptionTextDirection(text, requestedDirection);
+        const lineDirections = text
+          .split(/\r\n|\n|\r/u)
+          .map((line) => resolveCaptionTextDirection(line, requestedDirection));
         const widthPx = Math.min(
           plan.dimensions.width * 0.84,
           Math.max(fontSizePx * 4, Math.round(text.length * fontSizePx * 0.56)),
@@ -1172,7 +1386,8 @@ export function extractTextOverlayEvents(
         runs.push({
           id: runs.length === 0 ? baseId : `${baseId}#${runs.length}`,
           text,
-          direction: hasRtl ? 'rtl' : 'ltr',
+          direction,
+          ...(lineDirections.some((lineDir) => lineDir !== direction) ? { lineDirections } : {}),
           startUs: relStart,
           endUs: relEnd,
           xCenterPx: Math.round(plan.dimensions.width / 2),
@@ -1229,13 +1444,35 @@ export function buildAssSubtitleScript(
   for (const ev of events) {
     const startStr = formatAssTimestamp(ev.startUs);
     const endStr = formatAssTimestamp(Math.max(ev.startUs + 40_000, ev.endUs));
-    // Preserve literal UTF-8 & U+200C; add RLM/LRM directional mark cleanly per line for libass/fribidi.
-    const mark = ev.direction === 'rtl' ? '\u200F' : '\u200E';
+    // Preserve literal UTF-8 & U+200C; wrap each line with explicit Unicode bidi
+    // embedding (RLE+RLM...PDF for RTL, LRE+LRM...PDF for LTR) so libass/FriBidi
+    // honors explicit per-region direction even for Latin-leading Persian sentences
+    // ("JOY Media 1.2.2 را باز کن.") and English sentences quoting Persian.
     const escapedText = ev.text
-      .split(/\r?\n/)
-      .map((line) => `${mark}${line}`)
+      .split(/\r\n|\n|\r/u)
+      .map((line, index) => {
+        const lineDirection = ev.lineDirections?.[index] ?? ev.direction;
+        return lineDirection === 'rtl'
+          ? `\u202B\u200F${line}\u200F\u202C`
+          : `\u202A\u200E${line}\u200E\u202C`;
+      })
       .join('\\N');
-    const override = `{\\an5\\pos(${ev.xCenterPx},${ev.yCenterPx})\\fs${ev.fontSizePx}\\c&H00${ev.colorHexBgr}&}`;
+    const hasOpacityAnimation = ev.opacitySegments !== undefined && ev.opacitySegments.length > 0;
+    const alphaParts: string[] = [];
+    if (
+      hasOpacityAnimation ||
+      (ev.initialOpacity !== undefined && clamp01(ev.initialOpacity) < 1)
+    ) {
+      const initAlphaHex = opacityToAssAlphaHex(ev.initialOpacity ?? 1);
+      alphaParts.push(`\\alpha&H${initAlphaHex}&`);
+    }
+    if (hasOpacityAnimation) {
+      for (const seg of ev.opacitySegments) {
+        const targetAlphaHex = opacityToAssAlphaHex(seg.targetOpacity);
+        alphaParts.push(`\\t(${seg.startMs},${seg.endMs},\\alpha&H${targetAlphaHex}&)`);
+      }
+    }
+    const override = `{\\an5\\pos(${ev.xCenterPx},${ev.yCenterPx})\\fs${ev.fontSizePx}\\c&H00${ev.colorHexBgr}&${alphaParts.join('')}}`;
     lines.push(`Dialogue: 10,${startStr},${endStr},JoyText,,0,0,0,,${override}${escapedText}`);
   }
   return `${lines.join('\n')}\n`;
@@ -1537,12 +1774,15 @@ export function composeFilmFrameAtIndex(
     if (relUs < ev.startUs || relUs >= ev.endUs) continue;
     const x0 = Math.max(0, Math.round(ev.xCenterPx - ev.widthPx / 2));
     const y0 = Math.max(0, Math.round(ev.yCenterPx - ev.heightPx / 2));
-    drawFilledRect(pixels, targetW, targetH, x0, y0, ev.widthPx, ev.heightPx, {
-      r: 14,
-      g: 16,
-      b: 22,
-      a: 200,
-    });
+    const backingAlpha = Math.round(200 * evaluateOverlayOpacityAtUs(ev, relUs));
+    if (backingAlpha > 0) {
+      drawFilledRect(pixels, targetW, targetH, x0, y0, ev.widthPx, ev.heightPx, {
+        r: 14,
+        g: 16,
+        b: 22,
+        a: backingAlpha,
+      });
+    }
     if (smallestTextFontPx === undefined || ev.fontSizePx < smallestTextFontPx) {
       smallestTextFontPx = ev.fontSizePx;
     }

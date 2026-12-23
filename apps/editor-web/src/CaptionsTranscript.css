@@ -13,7 +13,7 @@
 
 .caption-source {
   display: block;
-  resize: vertical;
+  resize: none;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   overflow: auto;

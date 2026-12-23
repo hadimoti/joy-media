@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  humanWorkerCapabilityLabel,
   jobStateLabel,
   projectJobStatus,
   workerPresence,
@@ -95,6 +96,15 @@ describe('desktop Worker process state', () => {
       tone: 'disconnected',
       canRetry: true,
     });
+  });
+
+  it('maps raw worker capability tokens to plain editor-facing labels', () => {
+    expect(humanWorkerCapabilityLabel('asset.thumbnail')).toBe('Thumbnails');
+    expect(humanWorkerCapabilityLabel('media.qc')).toBe('Quality check');
+    expect(humanWorkerCapabilityLabel('render.export')).toBe('Export');
+    expect(humanWorkerCapabilityLabel('render.preview.gpu')).toBe('GPU preview');
+    expect(humanWorkerCapabilityLabel('audio.ml-denoise')).toBe('Noise removal');
+    expect(humanWorkerCapabilityLabel('custom.future')).toBe('custom.future');
   });
 });
 

@@ -1,3 +1,4 @@
+import type { JoyCodeOperationKind } from '@joy-media/agent-tools';
 import { resolveJoyAgentPolicy } from '@joy-media/joy-agent-engine';
 import {
   desktopWorkhorseCapability,
@@ -69,6 +70,12 @@ export interface JoyAgentRunHost {
    * Worker so a model is never advertised a method absent from its host.
    */
   readonly allowedToolNames?: readonly JoyAgentHostToolName[];
+  /**
+   * Optional authoritative operation-kind scope owned by the main-thread host.
+   * When set, the Worker filters both its prompt catalog and `validate_proposal`
+   * schema to this exact subset, matching main-thread staging enforcement.
+   */
+  readonly allowedOperationKinds?: readonly JoyCodeOperationKind[];
   /** Revoke any staged preview when the epoch is cancelled or abandoned. */
   readonly onCancelled?: () => void;
 }
@@ -1329,6 +1336,21 @@ export function createSingleWorkerEngineClient(
         ...(structured && runHost?.allowedToolNames !== undefined
           ? { allowedToolNames: [...runHost.allowedToolNames] }
           : {}),
+        ...(structured && runHost?.allowedOperationKinds !== undefined
+          ? { allowedOperationKinds: [...runHost.allowedOperationKinds] }
+          : {}),
+        ...(request.skillScopeVersion === undefined
+          ? {}
+          : { skillScopeVersion: request.skillScopeVersion }),
+        ...(request.compactSkillDirectory === undefined
+          ? {}
+          : { compactSkillDirectory: request.compactSkillDirectory }),
+        ...(request.activeSkillBody === undefined
+          ? {}
+          : { activeSkillBody: request.activeSkillBody }),
+        ...(request.contextWindowTokens === undefined
+          ? {}
+          : { contextWindowTokens: request.contextWindowTokens }),
         ...(request.permissionPolicy === undefined
           ? {}
           : { permissionPolicy: request.permissionPolicy }),

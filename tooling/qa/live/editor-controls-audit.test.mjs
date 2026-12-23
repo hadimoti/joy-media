@@ -72,7 +72,9 @@ test('expands every inventory family into stable independent audit rows', () => 
   }
 
   const grouped = rows.filter(
-    (row) => row.sourceIds?.includes('toolbar.play') || row.sourceIds?.includes('toolbar.pause'),
+    (row) =>
+      row.sourceIds?.includes('toolbar.snapping-enabled') ||
+      row.sourceIds?.includes('toolbar.snapping-disabled'),
   );
   assert.ok(grouped.length >= 2);
   assert.equal(new Set(grouped.map((row) => row.id)).size, grouped.length);

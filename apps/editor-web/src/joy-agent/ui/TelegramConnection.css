@@ -1,0 +1,223 @@
+/* Telegram Continuation Settings card — matches JoyAgentSettingsDialog obsidian tokens.
+ * Uses shared --joy-* variables and >= 12px readable typography (T-D09 type floor).
+ */
+
+.joy-telegram-accordion-icon {
+  background: transparent !important;
+  padding: 0;
+}
+
+.joy-telegram-brand-icon {
+  width: 18px;
+  height: 18px;
+  object-fit: contain;
+  display: block;
+  flex: none;
+}
+
+.joy-telegram-content {
+  display: flex;
+  flex-direction: column;
+  gap: var(--joy-gap-field, 12px);
+}
+
+.joy-telegram-disclosure {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--joy-border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--joy-bg-inset);
+}
+
+.joy-telegram-lead {
+  margin: 0;
+  color: var(--joy-text);
+  font-size: var(--joy-type-sm);
+  font-weight: 500;
+  line-height: 1.45;
+  text-align: left;
+}
+
+.joy-telegram-note {
+  margin: 0;
+  color: var(--joy-text-secondary);
+  font-size: var(--joy-type-xs);
+  line-height: 1.45;
+  text-align: left;
+}
+
+.joy-telegram-connect-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.joy-telegram-connect-form label {
+  display: block;
+  margin: 0;
+  color: var(--joy-text-secondary);
+  font-size: var(--joy-type-xs);
+  font-weight: 500;
+  text-align: left;
+}
+
+.joy-telegram-input-row {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+  min-width: 0;
+}
+
+.joy-telegram-input-row input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.joy-telegram-input-row button.button-primary,
+.joy-telegram-input-row button.button-secondary {
+  flex: none;
+  width: auto;
+  min-height: var(--joy-control-height, 34px);
+  padding: 0 14px;
+  white-space: nowrap;
+}
+
+.joy-telegram-connected {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.joy-telegram-summary-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--joy-border);
+  border-radius: var(--radius-sm);
+  background: var(--joy-bg-inset);
+}
+
+.joy-telegram-summary-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.joy-telegram-bot-identity-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  color: var(--joy-text);
+  font-size: var(--joy-type-sm);
+  font-weight: 600;
+}
+
+.joy-telegram-state-meta {
+  margin: 0;
+  color: var(--joy-text-secondary);
+  font-size: var(--joy-type-xs);
+  line-height: 1.45;
+  text-align: left;
+}
+
+.joy-telegram-divider-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--joy-border-subtle);
+}
+
+.joy-telegram-paired-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.joy-telegram-paired-row button {
+  flex: none;
+  width: auto;
+  white-space: nowrap;
+}
+
+.joy-telegram-pairing-box {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--joy-accent) 34%, var(--joy-border));
+  border-radius: var(--radius-sm);
+  background: var(--joy-bg-raised);
+}
+
+.joy-telegram-code-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  color: var(--joy-text-secondary);
+  font-size: var(--joy-type-xs);
+}
+
+.joy-telegram-code-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border: 1px solid color-mix(in srgb, var(--joy-accent) 42%, var(--joy-border));
+  border-radius: var(--radius-xs);
+  background: color-mix(in srgb, var(--joy-accent) 12%, transparent);
+  color: var(--joy-accent);
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: var(--joy-type-sm);
+  font-weight: 600;
+  letter-spacing: 0.06em;
+}
+
+.joy-telegram-actions-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.joy-telegram-actions-row button {
+  flex: none;
+  width: auto;
+  white-space: nowrap;
+}
+
+.joy-telegram-banner {
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--joy-border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--joy-bg-inset);
+  color: var(--joy-text-secondary);
+  font-size: var(--joy-type-xs);
+  line-height: 1.45;
+  text-align: left;
+}
+
+.joy-telegram-banner.is-warning {
+  border-color: color-mix(in srgb, var(--joy-warning) 40%, var(--joy-border));
+  color: var(--joy-warning);
+}
+
+.joy-telegram-banner.is-error {
+  border-color: color-mix(in srgb, var(--joy-danger) 42%, var(--joy-border));
+  color: var(--joy-danger);
+}
+
+.joy-telegram-banner.is-success {
+  border-color: color-mix(in srgb, var(--joy-ok) 36%, var(--joy-border));
+  color: var(--joy-ok);
+}

@@ -33,6 +33,7 @@ it('captures a binding, reports a conflict, and resets it using the dialog contr
   const reset = host.querySelector<HTMLButtonElement>('[aria-label="Reset Split clip shortcut"]')!;
   await act(async () => reset.click());
   expect(change.textContent).toBe('S');
+  expect(host.textContent).not.toContain('Choose Change');
   await act(async () => root.unmount());
   host.remove();
 });

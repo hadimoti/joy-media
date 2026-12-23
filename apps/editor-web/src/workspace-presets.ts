@@ -5,6 +5,7 @@ import {
   compactDockLayout,
   dockLayoutForReuse,
   dockLayoutKey,
+  legacyDockLayoutKeys,
   legacySeedDockLayout,
   migrateDockLayout,
   serializeDockLayout,
@@ -527,7 +528,18 @@ export function planWorkspaceLayout(
   mode: EditorViewMode,
 ): WorkspaceLayoutPlan {
   const key = workspacePresetLayoutKey(mode, preset);
-  const saved = storage.getItem(key);
+  let sourceKey = key;
+  let saved = storage.getItem(key);
+  if (saved === null && preset === 'edit') {
+    for (const legacyKey of legacyDockLayoutKeys(mode)) {
+      const candidate = storage.getItem(legacyKey);
+      if (candidate !== null) {
+        sourceKey = legacyKey;
+        saved = candidate;
+        break;
+      }
+    }
+  }
   if (saved === null)
     return { key, layout: firstRunWorkspaceLayout(preset, mode), restored: false };
 
@@ -537,7 +549,7 @@ export function planWorkspaceLayout(
   } catch {
     // If the recovery copy cannot be written, keep the original and surface
     // the storage error instead of destroying the only remaining bytes.
-    retireUnreadableWorkspaceLayout(storage, key);
+    retireUnreadableWorkspaceLayout(storage, sourceKey);
     return { key, layout: firstRunWorkspaceLayout(preset, mode), restored: false };
   }
 
@@ -546,7 +558,7 @@ export function planWorkspaceLayout(
   // Exact matching is intentionally conservative until real legacy
   // Dockview serializations have been independently characterized.
   if (preset !== 'custom' && matchesSerializedLegacyFactory(parsed, legacy, preset, mode)) {
-    const backupKey = `${key}.pre-ui01`;
+    const backupKey = `${sourceKey}.pre-ui01`;
     const previousBackup = storage.getItem(backupKey);
     if (previousBackup !== null && previousBackup !== saved)
       return { key, layout: migrateDockLayout(parsed, true), restored: true };

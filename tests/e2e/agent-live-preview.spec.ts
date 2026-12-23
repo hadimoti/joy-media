@@ -49,7 +49,9 @@ test.describe('built-in JOY Agent live visual preview', () => {
     await requestPreview(page);
     await page.getByRole('button', { name: /Approve & apply/ }).click();
     await expect(page.locator('[data-agent-preview="true"]')).toHaveCount(0);
-    const undo = page.locator('.app-header').getByRole('button', { name: 'Undo', exact: true });
+    const undo = page
+      .locator('.timeline-toolbar')
+      .getByRole('button', { name: 'Undo', exact: true });
     await expect(undo).toBeEnabled();
     await undo.click();
     await expect(page.locator('[data-agent-preview="true"]')).toHaveCount(0);
@@ -114,7 +116,9 @@ test.describe('built-in JOY Agent live visual preview', () => {
     await expect(page.locator('[data-clip-id^="clip-text-clean-title-"]')).toHaveCount(1);
     await expect(page.getByText(/JOY apply failed/i)).toHaveCount(0);
 
-    const undo = page.locator('.app-header').getByRole('button', { name: 'Undo', exact: true });
+    const undo = page
+      .locator('.timeline-toolbar')
+      .getByRole('button', { name: 'Undo', exact: true });
     await expect(undo).toBeEnabled();
     await undo.click();
     await expect(page.locator('[data-clip-id^="clip-text-clean-title-"]')).toHaveCount(0);

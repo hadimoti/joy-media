@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ColorGradeIR } from '@joy-media/render-ir';
-import { buildPixiColorGradeFilter } from './effects-pixi.js';
+import { buildPixiColorGradeFilter, disposePixiColorGradeFilter } from './effects-pixi.js';
 import { normalizeColorGradeHslBands } from './color-grade-math.js';
 import { parseCubeLut } from './lut.js';
 
@@ -194,5 +194,60 @@ describe('Pixi color-grade filter inputs', () => {
     expect((texture as { destroyed?: boolean }).destroyed).not.toBe(true);
     third.destroy();
     expect((texture as { destroyed?: boolean }).destroyed).toBe(true);
+  });
+
+  it('keeps shared curve and identity cube textures alive across live Monochrome -> Warm Cinema -> Monochrome swaps', () => {
+    const linearCurves = {
+      rgb: [
+        { x: 0, y: 0 },
+        { x: 1, y: 1 },
+      ],
+      red: [
+        { x: 0, y: 0 },
+        { x: 1, y: 1 },
+      ],
+      green: [
+        { x: 0, y: 0 },
+        { x: 1, y: 1 },
+      ],
+      blue: [
+        { x: 0, y: 0 },
+        { x: 1, y: 1 },
+      ],
+    };
+    const mono = buildPixiColorGradeFilter({
+      ...identity,
+      curves: linearCurves,
+      lut: { builtIn: 'monochrome', intensity: 1 },
+    })!;
+    const curveSource = mono.resources.uCurveTexture as { destroyed?: boolean };
+    const cubeSource = mono.resources.uCubeLutTexture as { destroyed?: boolean };
+    expect((mono.resources.colorGradeUniforms.uniforms as Record<string, number>).uLook).toBe(5);
+
+    const warm = buildPixiColorGradeFilter({
+      ...identity,
+      curves: linearCurves,
+      lut: { builtIn: 'warm-cinema', intensity: 1 },
+    })!;
+    disposePixiColorGradeFilter(mono);
+    expect(warm.resources.uCurveTexture).toBe(curveSource);
+    expect(warm.resources.uCubeLutTexture).toBe(cubeSource);
+    expect(curveSource.destroyed).not.toBe(true);
+    expect(cubeSource.destroyed).not.toBe(true);
+    expect((warm.resources.colorGradeUniforms.uniforms as Record<string, number>).uLook).toBe(3);
+
+    const undoneMono = buildPixiColorGradeFilter({
+      ...identity,
+      curves: linearCurves,
+      lut: { builtIn: 'monochrome', intensity: 1 },
+    })!;
+    disposePixiColorGradeFilter(warm);
+    expect(undoneMono.resources.uCurveTexture).toBe(curveSource);
+    expect(curveSource.destroyed).not.toBe(true);
+    expect(cubeSource.destroyed).not.toBe(true);
+    expect((undoneMono.resources.colorGradeUniforms.uniforms as Record<string, number>).uLook).toBe(
+      5,
+    );
+    disposePixiColorGradeFilter(undoneMono);
   });
 });

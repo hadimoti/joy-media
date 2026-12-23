@@ -31,7 +31,10 @@ export class DesktopSkillSessionError extends Error {
 }
 
 export interface DesktopBrowserWindowLike extends Pick<EventEmitter, 'on'> {
-  readonly webContents: Pick<EventEmitter, 'on'>;
+  readonly webContents: Pick<EventEmitter, 'on'> &
+    Partial<Pick<EventEmitter, 'off' | 'removeListener'>>;
+  readonly off?: EventEmitter['off'];
+  readonly removeListener?: EventEmitter['removeListener'];
   readonly isDestroyed?: () => boolean;
 }
 
@@ -62,6 +65,7 @@ interface InternalWindowBinding {
   active: boolean;
   readonly browserWindow: DesktopBrowserWindowLike;
   readonly registry: AgentRequestRegistry;
+  readonly retire: () => void;
 }
 
 export interface JoyMcpStdioClient {
@@ -126,13 +130,25 @@ export function createDesktopSkillCoordinator() {
 
     const existing = bindings.get(input.windowId);
     if (existing !== undefined) {
-      existing.active = false;
-      existing.workspaceState = 'Unavailable';
-      existing.registry.cancelAll();
+      existing.retire();
     }
 
     const registry = new AgentRequestRegistry();
-    cancelWhenPageGoes(registry, input.browserWindow);
+    let retired = false;
+    let detachPageListeners = (): void => {};
+
+    const markRetired = (): void => {
+      retired = true;
+      binding.active = false;
+      binding.workspaceState = 'Unavailable';
+    };
+
+    const retire = (): void => {
+      if (retired) return;
+      markRetired();
+      detachPageListeners();
+      registry.cancelAll();
+    };
 
     const binding: InternalWindowBinding = {
       windowId: input.windowId,
@@ -143,19 +159,38 @@ export function createDesktopSkillCoordinator() {
       active: true,
       browserWindow: input.browserWindow,
       registry,
+      retire,
     };
 
-    const retire = (): void => {
-      binding.active = false;
-      binding.workspaceState = 'Unavailable';
-      registry.cancelAll();
-    };
-    input.browserWindow.webContents.on('did-start-loading', retire);
-    input.browserWindow.webContents.on('render-process-gone', retire);
-    input.browserWindow.on('closed', retire);
+    detachPageListeners = cancelWhenPageGoes(registry, input.browserWindow, {
+      once: true,
+      onBeforeCancel: () => {
+        markRetired();
+      },
+    });
 
     bindings.set(input.windowId, binding);
     return snapshotOf(binding);
+  };
+
+  const unbindWindow = (
+    windowId: number,
+    expectedBrowserWindow?: DesktopBrowserWindowLike,
+  ): boolean => {
+    const existing = bindings.get(windowId);
+    if (existing === undefined) return false;
+    if (expectedBrowserWindow !== undefined && existing.browserWindow !== expectedBrowserWindow) {
+      return false;
+    }
+    const wasActive = existing.active;
+    existing.retire();
+    return wasActive;
+  };
+
+  const dispose = (): void => {
+    for (const binding of bindings.values()) {
+      binding.retire();
+    }
   };
 
   const setWorkspaceState = (
@@ -353,6 +388,8 @@ export function createDesktopSkillCoordinator() {
 
   return {
     bindWindow,
+    unbindWindow,
+    dispose,
     setWorkspaceState,
     verifyTargetWindow,
     runWindowBoundMcpCall,

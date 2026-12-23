@@ -129,6 +129,9 @@ export function runScopedCreativeSkillEditToolLoop(
     hasHostAuthority: isCurrent,
     isRunCurrent: isCurrent,
     selectedEntityReference: undefined,
+    ...(input.allowedOperationKinds === undefined
+      ? {}
+      : { allowedOperationKinds: input.allowedOperationKinds }),
     preparedChanges: deps.preparedChanges,
     currentPreparedAuthority: deps.currentPreparedAuthority,
     agentPreviewStore: deps.agentPreviewStore,
@@ -191,6 +194,9 @@ export function runScopedCreativeSkillEditToolLoop(
       qcAdapter,
     ),
     allowedToolNames: effectiveAllowList,
+    ...(input.allowedOperationKinds === undefined
+      ? {}
+      : { allowedOperationKinds: input.allowedOperationKinds }),
     onCancelled: () => revokeStaged(lastStaged),
   };
 

@@ -7,6 +7,7 @@ import {
   type LookPresetDescriptor,
   type LookTargetScope,
 } from './look-lut-controller.js';
+import { builtInLookUrl, ProjectLookThumbnail } from './LookThumbnail.js';
 import { UploadIcon } from './icons.js';
 import './LooksPanel.css';
 
@@ -19,7 +20,7 @@ export interface LooksPanelProps {
   readonly intensity: number;
   readonly bypassed?: boolean;
   readonly comparing?: boolean;
-  /** Verified downscaled Monitor sample URL; falls back to built-in tonal reference gradient (never flat swatch). */
+  /** Verified downscaled Monitor sample URL; falls back to the graded reference photograph. */
   readonly monitorSampleUrl?: string;
   readonly importedLuts?: readonly LookPresetDescriptor[];
   readonly onChangeTargetScope: (scope: LookTargetScope) => void;
@@ -170,10 +171,19 @@ export function LooksPanel({
             >
               <span
                 className={`joy-look-preview${monitorSampleUrl === undefined ? ' is-reference' : ''}`}
-                style={{ filter: look.previewFilter }}
+                style={monitorSampleUrl ? { filter: look.previewFilter } : undefined}
               >
-                {monitorSampleUrl !== undefined && (
-                  <img src={monitorSampleUrl} alt="" className="joy-look-preview-img" />
+                {monitorSampleUrl !== undefined || look.kind === 'builtin' ? (
+                  <img
+                    src={monitorSampleUrl ?? builtInLookUrl(look.id)}
+                    alt=""
+                    className="joy-look-preview-img"
+                    loading="lazy"
+                    decoding="async"
+                    draggable={false}
+                  />
+                ) : (
+                  <ProjectLookThumbnail assetId={look.lutAssetId ?? look.id} />
                 )}
               </span>
               <span className="joy-look-label">{look.label}</span>

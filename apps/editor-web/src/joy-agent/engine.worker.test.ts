@@ -1,5 +1,11 @@
 import { createJoyAgentHostRpcMethods } from './tool-bridge.js';
-import { createJoyAgentPagedContext } from './context-snapshot.js';
+import { createJoyAgentContextSnapshot, createJoyAgentPagedContext } from './context-snapshot.js';
+import { buildJoyCodeResumeContext } from './resume-context.js';
+import {
+  appendJoyCodePublicHistory,
+  type JoyCodePublicEvent,
+} from '@joy-media/joy-agent-engine/parts';
+import type { JoyCodeProjectSession } from '@joy-media/project-persistence';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   DEFAULT_JOY_AGENT_POLICY,
@@ -2550,4 +2556,446 @@ describe('private observation run revocation', () => {
       }
     },
   );
+});
+
+describe('Plan-only conversation continuity and no-tool guarantees (Task 2)', () => {
+  it('delivers project A clue exactly once in the real provider request at the 60,000-byte ceiling with zero tools', async () => {
+    const capturedBodies: Record<string, unknown>[] = [];
+    const readProjectContext = vi.fn(() => ({ domain: 'overview', records: [] }));
+    const validateProposal = vi.fn(() => ({
+      summary: 'should never run',
+      baseRevision: 'revision-1',
+      changeSetId: 'cs-1',
+      operationDigest: DIGEST_A,
+      bindingDigest: DIGEST_B,
+      operationCount: 1,
+    }));
+
+    const worker = await mountedWorker(
+      (body) => {
+        capturedBodies.push(body);
+        return providerTextResponse('Cut the blue door opener to six seconds.');
+      },
+      defaultHostMethods({
+        read_project_context: readProjectContext,
+        validate_proposal: validateProposal,
+      }),
+      undefined,
+      'plan-only',
+    );
+
+    const publicEventsA: JoyCodePublicEvent[] = [
+      {
+        version: 1,
+        projectId: 'project-a',
+        sessionId: 'shared-session',
+        runId: 'prior-run-1',
+        attemptId: 'attempt-1',
+        type: 'start',
+        sequence: 0,
+        messageId: 'pub-a-1',
+        at: '2026-12-21T01:01:00.000Z',
+      },
+      {
+        version: 1,
+        projectId: 'project-a',
+        sessionId: 'shared-session',
+        runId: 'prior-run-1',
+        attemptId: 'attempt-1',
+        type: 'part',
+        sequence: 1,
+        part: { version: 1, kind: 'text', text: 'Noted the calm blue door pacing.' },
+      },
+      {
+        version: 1,
+        projectId: 'project-a',
+        sessionId: 'shared-session',
+        runId: 'prior-run-1',
+        attemptId: 'attempt-1',
+        type: 'terminal',
+        sequence: 2,
+        status: 'completed',
+      },
+      {
+        version: 1,
+        projectId: 'project-a',
+        sessionId: 'shared-session',
+        runId: 'prior-run-interrupted',
+        attemptId: 'attempt-2',
+        type: 'start',
+        sequence: 0,
+        messageId: 'pub-a-interrupted',
+        at: '2026-12-21T01:02:00.000Z',
+      },
+      {
+        version: 1,
+        projectId: 'project-a',
+        sessionId: 'shared-session',
+        runId: 'prior-run-interrupted',
+        attemptId: 'attempt-2',
+        type: 'part',
+        sequence: 1,
+        part: { version: 1, kind: 'text', text: 'Partial broken reply that must not leak' },
+      },
+      {
+        version: 1,
+        projectId: 'project-a',
+        sessionId: 'shared-session',
+        runId: 'prior-run-interrupted',
+        attemptId: 'attempt-2',
+        type: 'terminal',
+        sequence: 2,
+        status: 'interrupted',
+      },
+    ];
+
+    const publicHistoryA = appendJoyCodePublicHistory(undefined, publicEventsA);
+    const sessionA: JoyCodeProjectSession = {
+      id: 'shared-session',
+      createdAt: '2026-12-21T01:00:00.000Z',
+      updatedAt: '2026-12-21T01:02:00.000Z',
+      draft: 'Unsent desktop draft about green gate',
+      ...(publicHistoryA === undefined ? {} : { publicHistory: publicHistoryA }),
+      conversation: {
+        version: 1,
+        id: 'shared-session',
+        status: 'completed',
+        updatedAt: '2026-12-21T01:02:00.000Z',
+        messages: [
+          {
+            id: 'legacy-u1',
+            role: 'user',
+            body: 'Our opener is the blue door',
+            createdAt: '2026-12-21T01:00:00.000Z',
+          },
+          {
+            id: 'legacy-u1',
+            role: 'user',
+            body: 'Our opener is the blue door',
+            createdAt: '2026-12-21T01:00:01.000Z',
+          },
+          {
+            id: 'legacy-fail',
+            role: 'assistant',
+            body: 'Old failure message text',
+            createdAt: '2026-12-21T01:01:30.000Z',
+            failureKey: 'network',
+          },
+        ],
+      },
+    };
+
+    const resume = buildJoyCodeResumeContext({
+      projectId: 'project-a',
+      session: sessionA,
+      currentPrompt: 'Shorten that opener.',
+    });
+
+    const snapshot = createJoyAgentContextSnapshot({
+      projectId: 'project-a',
+      revision: 'rev-1',
+      clips: Array.from({ length: 200 }, (_, i) => ({
+        id: `clip-${i}`,
+        trackId: 'track-1',
+        startUs: i * 1_000_000,
+        durationUs: 1_000_000,
+      })),
+      visualObjects: Array.from({ length: 200 }, (_, i) => ({
+        id: `vo-${i}`,
+        kind: 'text',
+        text: 'م'.repeat(420),
+        animatedProperties: ['opacity'],
+      })),
+      assets: Array.from({ length: 128 }, (_, i) => ({
+        id: `asset-${i}`,
+        kind: 'video',
+        displayName: `Asset ${i}`,
+      })),
+      conversation: resume.messages,
+    });
+
+    expect(new TextEncoder().encode(JSON.stringify(snapshot)).byteLength).toBeLessThanOrEqual(
+      60_000,
+    );
+
+    run(worker, {
+      runId: 'plan-only-follow-up',
+      runEpoch: 1,
+      taskKind: 'joy-code',
+      mode: 'plan-only',
+      baseRevision: 'rev-1',
+      prompt: 'Shorten that opener.',
+      context: snapshot,
+    });
+
+    await waitForRunFinished(worker, 'plan-only-follow-up', 1);
+
+    expect(capturedBodies).toHaveLength(1);
+    const providerBody = capturedBodies[0]!;
+    expect(providerBody.tools).toBeUndefined();
+    const serialized = JSON.stringify(providerBody);
+    expect(serialized.match(/Our opener is the blue door/g)).toHaveLength(1);
+    expect(serialized).toContain('Noted the calm blue door pacing.');
+    expect(serialized.match(/Shorten that opener\./g)).toHaveLength(1);
+    expect(serialized).not.toContain('Unsent desktop draft');
+    expect(serialized).not.toContain('Partial broken reply');
+    expect(serialized).not.toContain('Old failure message text');
+    expect(readProjectContext).not.toHaveBeenCalled();
+    expect(validateProposal).not.toHaveBeenCalled();
+    expect(worker.output).toContainEqual(
+      expect.objectContaining({
+        type: 'event',
+        event: expect.objectContaining({
+          runId: 'plan-only-follow-up',
+          phase: 'completed',
+          result: { kind: 'answer', text: 'Cut the blue door opener to six seconds.' },
+        }),
+      }),
+    );
+  });
+
+  it('refuses edit operations returned by a provider during a plan-only turn and executes zero host tools', async () => {
+    const validateProposal = vi.fn(() => ({
+      summary: 'forbidden',
+      baseRevision: 'rev-1',
+      changeSetId: 'cs-forbidden',
+      operationDigest: DIGEST_A,
+      bindingDigest: DIGEST_B,
+      operationCount: 1,
+    }));
+
+    const worker = await mountedWorker(
+      () =>
+        providerTextResponse(
+          JSON.stringify({
+            operations: [{ kind: 'timeline.trimClip', clipId: 'clip-1', durationUs: 1000 }],
+          }),
+        ),
+      defaultHostMethods({ validate_proposal: validateProposal }),
+      undefined,
+      'plan-only',
+    );
+
+    run(worker, {
+      runId: 'plan-only-edit-refusal',
+      runEpoch: 1,
+      taskKind: 'joy-code',
+      mode: 'plan-only',
+      baseRevision: 'rev-1',
+      prompt: '/apply trim clip-1 right now',
+      context: createJoyAgentContextSnapshot({ projectId: 'project-a', revision: 'rev-1' }),
+    });
+
+    await waitForRunFinished(worker, 'plan-only-edit-refusal', 1);
+
+    expect(validateProposal).not.toHaveBeenCalled();
+    expect(worker.output).toContainEqual(
+      expect.objectContaining({
+        type: 'event',
+        event: expect.objectContaining({
+          runId: 'plan-only-edit-refusal',
+          phase: 'failed',
+          errorCode: 'JOY_AGENT_INVALID_PROPOSAL',
+        }),
+      }),
+    );
+  });
+
+  it('enforces 4K and 8K serialized messages+tools+max_tokens budgets across tool exchanges and asks for a smaller task when nothing fits', async () => {
+    const capturedBodies: Array<{
+      readonly runId: string;
+      readonly inputBytes: number;
+      readonly maxTokens: number;
+      readonly systemText: string;
+      readonly toolNames: readonly string[];
+    }> = [];
+    let currentRun = '';
+    let step = 0;
+
+    const worker = await mountedWorker(
+      (body) => {
+        const inputBytes = Buffer.byteLength(
+          JSON.stringify({ messages: body.messages, ...(body.tools ? { tools: body.tools } : {}) }),
+          'utf8',
+        );
+        const maxTokens = typeof body.max_tokens === 'number' ? body.max_tokens : 0;
+        const msgs = Array.isArray(body.messages)
+          ? (body.messages as Array<{ content?: string }>)
+          : [];
+        const tools = Array.isArray(body.tools)
+          ? (body.tools as Array<{ function?: { name?: string } }>).map(
+              (t) => t.function?.name ?? '',
+            )
+          : [];
+        capturedBodies.push({
+          runId: currentRun,
+          inputBytes,
+          maxTokens,
+          systemText: typeof msgs[0]?.content === 'string' ? msgs[0].content : '',
+          toolNames: tools,
+        });
+        if (step++ === 0) {
+          return providerToolResponse('read-big', 'read_project_context', { domain: 'overview' });
+        }
+        return providerTextResponse('Done inspecting within budget.');
+      },
+      defaultHostMethods({
+        // Return a large ~8 KB tool payload on exchange 2 to verify per-exchange compaction on 4K!
+        read_project_context: () => ({
+          domain: 'overview',
+          notes: 'clip-summary '.repeat(600),
+        }),
+      }),
+      'http://127.0.0.1:8080/v1',
+      'tool-loop',
+    );
+
+    // 1. 4K folding lamp 3D request: shrinks unnecessary scopes FIRST, retains 3D skill guidance,
+    // reconciles max_tokens < 4096, and stays strictly within 4,096 tokens across BOTH exchanges!
+    currentRun = 'budget-4k-lamp';
+    step = 0;
+    run(worker, {
+      runId: 'budget-4k-lamp',
+      runEpoch: 1,
+      taskKind: '3d',
+      mode: 'tool-loop',
+      baseRevision: 'rev-1',
+      contextWindowTokens: 4_096,
+      prompt: 'Place the folding lamp 3D scene using cam-side and anim-0 with clamp playback.',
+      allowedToolNames: ['read_project_context', 'update_plan_steps', 'validate_proposal'],
+      allowedOperationKinds: [
+        'scene.placeScene',
+        'scene.placePreset',
+        'scene.importAndPlace',
+        'timeline.trimClip',
+        'timeline.moveClip',
+      ],
+      compactSkillDirectory: 'Skills: scene-3d-direction(3d).',
+      activeSkillBody:
+        '[scene-3d-direction@v1] Use scene.placeScene with verified camera and animation take. Prefer clamp for final pose hold.',
+    });
+    await waitForRunFinished(worker, 'budget-4k-lamp', 1);
+
+    const lampCalls = capturedBodies.filter((c) => c.runId === 'budget-4k-lamp');
+    expect(lampCalls.length).toBe(2);
+    for (const call of lampCalls) {
+      expect(call.maxTokens).toBeLessThanOrEqual(768);
+      expect(call.maxTokens).toBeGreaterThanOrEqual(384);
+      expect(Math.ceil(call.inputBytes / 4) + call.maxTokens).toBeLessThanOrEqual(4_096);
+      expect(call.systemText).toContain('Active creative guidance');
+      expect(call.systemText).toContain('scene-3d-direction');
+    }
+
+    // 2. 8K read-only QC inspection: fits strictly within 8,192 tokens with reconciled max_tokens.
+    currentRun = 'budget-8k-qc';
+    step = 0;
+    run(worker, {
+      runId: 'budget-8k-qc',
+      runEpoch: 1,
+      taskKind: 'joy-code',
+      mode: 'tool-loop',
+      baseRevision: 'rev-1',
+      contextWindowTokens: 8_192,
+      prompt: 'Inspect this clip for mistakes, do not add a title.',
+      allowedToolNames: [
+        'read_project_context',
+        'update_plan_steps',
+        'qc_report_read',
+        'media_frames_view',
+        'media_contact_sheet',
+      ],
+      allowedOperationKinds: [],
+    });
+    await waitForRunFinished(worker, 'budget-8k-qc', 1);
+
+    const qcCalls = capturedBodies.filter((c) => c.runId === 'budget-8k-qc');
+    expect(qcCalls.length).toBe(2);
+    for (const call of qcCalls) {
+      expect(call.maxTokens).toBeLessThanOrEqual(1_536);
+      expect(Math.ceil(call.inputBytes / 4) + call.maxTokens).toBeLessThanOrEqual(8_192);
+      expect(call.toolNames).not.toContain('validate_proposal');
+      expect(call.toolNames).not.toContain('qc_repair_run');
+    }
+
+    // 3. Impossible oversized prompt on 1,024-token budget: ZERO provider calls shipped;
+    // returns clean completed answer asking for a smaller task.
+    currentRun = 'budget-overflow';
+    step = 0;
+    run(worker, {
+      runId: 'budget-overflow',
+      runEpoch: 1,
+      taskKind: 'joy-code',
+      mode: 'tool-loop',
+      baseRevision: 'rev-1',
+      contextWindowTokens: 1_024,
+      prompt: 'Create a detailed multi-scene reel. '.repeat(220),
+      allowedToolNames: ['read_project_context', 'update_plan_steps', 'validate_proposal'],
+      allowedOperationKinds: ['timeline.trimClip'],
+    });
+    await waitForRunFinished(worker, 'budget-overflow', 1);
+
+    expect(capturedBodies.filter((c) => c.runId === 'budget-overflow')).toHaveLength(0);
+    expect(worker.output).toContainEqual(
+      expect.objectContaining({
+        type: 'event',
+        event: expect.objectContaining({
+          runId: 'budget-overflow',
+          phase: 'completed',
+          result: expect.objectContaining({
+            kind: 'answer',
+            text: expect.stringMatching(/smaller, focused task/i),
+          }),
+        }),
+      }),
+    );
+  });
+
+  it('drops assistant+tool turn groups atomically during 4K Pass-2 compaction without orphaning role: tool messages', async () => {
+    const multiTurnRoles: string[][] = [];
+    let multiStep = 0;
+    const multiWorker = await mountedWorker(
+      (body) => {
+        const msgs = Array.isArray(body.messages)
+          ? (body.messages as Array<{ role?: string }>)
+          : [];
+        multiTurnRoles.push(msgs.map((m) => String(m.role ?? '')));
+        if (multiStep < 5) {
+          return providerToolResponse(`call-${multiStep++}`, 'read_project_context', {
+            domain: 'overview',
+          });
+        }
+        return providerTextResponse('Completed multi-turn inspection cleanly.');
+      },
+      defaultHostMethods({
+        read_project_context: () => ({
+          domain: 'overview',
+          notes: 'timeline-item-detail '.repeat(260),
+        }),
+      }),
+      'http://127.0.0.1:8080/v1',
+      'tool-loop',
+    );
+    run(multiWorker, {
+      runId: 'budget-multiturn-order',
+      runEpoch: 1,
+      taskKind: 'joy-code',
+      mode: 'tool-loop',
+      baseRevision: 'rev-1',
+      contextWindowTokens: 4_096,
+      prompt: 'Inspect the timeline across multiple domains.',
+      allowedToolNames: ['read_project_context'],
+      allowedOperationKinds: [],
+    });
+    await waitForRunFinished(multiWorker, 'budget-multiturn-order', 1);
+    expect(multiTurnRoles.length).toBeGreaterThanOrEqual(2);
+    for (const roles of multiTurnRoles) {
+      expect(roles[0]).toBe('system');
+      expect(roles[1]).toBe('user');
+      for (let i = 1; i < roles.length; i += 1) {
+        if (roles[i] === 'tool') {
+          expect(roles[i - 1] === 'assistant' || roles[i - 1] === 'tool').toBe(true);
+        }
+      }
+    }
+  });
 });

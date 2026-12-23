@@ -61,6 +61,7 @@ function joyCodeProjectSessionRead(store: SqliteJoyCodeSessionStore, payload: un
           status: 'missing',
           projectId: request.projectId,
           projectRevision: request.expectedProjectRevision,
+          receiptCapacity: result.receiptCapacity,
         },
       };
     if (result.status === 'corrupt')
@@ -91,6 +92,7 @@ function joyCodeProjectSessionRead(store: SqliteJoyCodeSessionStore, payload: un
         projectRevision: result.projectRevision,
         indexRevision: result.record.revision,
         record: value,
+        receiptCapacity: result.receiptCapacity,
       },
     };
   } catch {

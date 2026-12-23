@@ -15,6 +15,8 @@ import { isAgentPreviewBundleReady } from '../agent-preview-store.js';
 import type { EditorSession } from '../editor-session.js';
 import type { JoyAgentTarget } from '../agent-presence.js';
 import type { JoyAgentContextSnapshotInput } from './context-snapshot.js';
+import { createJoyAgentContextSnapshot } from './context-snapshot.js';
+import { runCreativeBriefTask } from './entry-points.js';
 import type { JoyAgentEngineClient } from './engine-client.js';
 import type { JoyAgentObservationHostBridge } from './observation-tool-adapter.js';
 import type { JoyAgentObservationAdapterFactory } from './observation-host-factory.js';
@@ -26,7 +28,11 @@ import type {
 import type { PreparedChangeAuthority, PreparedChangeStore } from './prepared-change-store.js';
 import type { CreativeSkillRunScope } from './skill-runner.js';
 import { createDirectorVerificationReport } from './director-verifier.js';
-import type { CreativeSkillEditorPrimitiveDeps } from './creative-skill-editor-primitives.js';
+import {
+  formatCreativeBriefSummary,
+  formatCreativeBriefUncertainty,
+  type CreativeSkillEditorPrimitiveDeps,
+} from './creative-skill-editor-primitives.js';
 import {
   runScopedCreativeSkillEditToolLoop,
   type RecipeScopedEditRunDeps,
@@ -219,6 +225,26 @@ export function createCreativeSkillEditorPrimitiveDeps(
 
     runScopedToolLoop(input) {
       return runScopedCreativeSkillEditToolLoop(recipeDeps, input);
+    },
+
+    async runCreativeBrief({ scope, prompt, signal }) {
+      const contextSnapshot = createJoyAgentContextSnapshot(graph.buildContextInput(scope));
+      const brief = await runCreativeBriefTask({
+        client: graph.client,
+        projectId: scope.projectId,
+        revisionId: scope.revision,
+        request: prompt,
+        context: contextSnapshot,
+        signal,
+        isCancelled: () => !graph.isAuthorityCurrent(scope),
+      });
+      const summary = formatCreativeBriefSummary(brief);
+      const uncertainty = formatCreativeBriefUncertainty(brief);
+      return {
+        brief,
+        summary,
+        ...(uncertainty === undefined ? {} : { uncertainty }),
+      };
     },
 
     async readObservationCoverage({ scope, signal }) {

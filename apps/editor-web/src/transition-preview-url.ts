@@ -1,9 +1,9 @@
 /**
  * Transition preview strips are built by tooling/previews (T-V02): one WebP per
  * catalogue id, 24 frames side by side, held on picture 1, then the transition,
- * then held on picture 2. Frame 0 is the still shown at rest.
+ * then held on picture 2. The library uses a representative transition frame at rest.
  */
-const TRANSITION_PREVIEW_REVISION = 'strip-webp-v1';
+const TRANSITION_PREVIEW_REVISION = 'alpine-v1';
 
 export const TRANSITION_STRIP_FRAME_COUNT = 24;
 export const TRANSITION_STRIP_FRAME_WIDTH = 144;

@@ -124,12 +124,12 @@
 
 .joy-history-row {
   flex: 0 0 auto;
-  min-height: 36px;
+  min-height: 34px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 6px 8px;
+  padding: 5px 10px;
   border: 1px solid var(--joy-border, rgba(255, 255, 255, 0.08));
   border-radius: var(--radius-sm, 6px);
   background: var(--joy-bg-panel, #141415);
@@ -177,4 +177,152 @@
   background: var(--joy-bg-panel, #141415);
   color: var(--joy-text-secondary, rgba(255, 255, 255, 0.78));
   font-size: 12px;
+}
+
+.joy-history-row-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.joy-history-row-btn.is-telegram-shared {
+  color: var(--joy-accent, #f2c65a);
+}
+
+.joy-history-telegram-share-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--joy-border-strong, rgba(255, 255, 255, 0.12));
+  border-radius: var(--radius-md, 8px);
+  background: var(--joy-bg-elevated, #18181a);
+  font-size: 12px;
+}
+
+.joy-history-telegram-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.joy-history-telegram-card-title-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.joy-history-telegram-card-title {
+  color: var(--joy-text, #f4f4f5);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.joy-history-telegram-route-pill {
+  color: var(--joy-text-secondary, rgba(255, 255, 255, 0.68));
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.joy-history-telegram-meta,
+.joy-history-telegram-warning {
+  margin: 0;
+  color: var(--joy-text-secondary, rgba(255, 255, 255, 0.78));
+  line-height: 1.45;
+}
+
+.joy-history-telegram-mode-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.joy-history-telegram-mode-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border: 1px solid var(--joy-border-strong, rgba(255, 255, 255, 0.14));
+  border-radius: 999px;
+  background: var(--joy-bg-panel, #141415);
+  color: var(--joy-text, #f4f4f5);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.joy-history-telegram-mode-badge.is-exact {
+  border-color: color-mix(in srgb, var(--joy-ok, #34d399) 42%, transparent);
+  background: color-mix(in srgb, var(--joy-ok, #34d399) 10%, var(--joy-bg-panel, #141415));
+  color: var(--joy-ok, #34d399);
+}
+
+.joy-history-telegram-mode-badge.is-history {
+  border-color: color-mix(in srgb, var(--joy-accent, #f2c65a) 45%, transparent);
+  background: color-mix(in srgb, var(--joy-accent, #f2c65a) 10%, var(--joy-bg-panel, #141415));
+  color: var(--joy-accent, #f2c65a);
+}
+
+.joy-history-telegram-mode-badge.is-unavailable {
+  border-color: color-mix(in srgb, var(--joy-danger, #f87171) 45%, transparent);
+  background: color-mix(in srgb, var(--joy-danger, #f87171) 10%, var(--joy-bg-panel, #141415));
+  color: var(--joy-danger, #f87171);
+}
+
+.joy-history-telegram-opt-in {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--joy-text, #f4f4f5);
+  font-size: 12px;
+  line-height: 1.4;
+  cursor: pointer;
+}
+
+.joy-history-telegram-opt-in input[type='checkbox'] {
+  margin: 0;
+  flex: none;
+  accent-color: var(--joy-accent, #f2c65a);
+}
+
+.joy-history-telegram-error {
+  margin: 0;
+  color: var(--joy-danger, #f87171);
+  line-height: 1.4;
+}
+
+.joy-history-telegram-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-top: 2px;
+}
+
+.joy-history-toggle-btn.is-primary {
+  border-color: color-mix(in srgb, var(--joy-accent, #f2c65a) 68%, transparent);
+  background: color-mix(in srgb, var(--joy-accent, #f2c65a) 14%, var(--joy-bg-panel, #141415));
+  color: var(--joy-accent, #f2c65a);
+}
+
+.joy-history-toggle-btn.is-primary:hover:not(:disabled) {
+  border-color: var(--joy-accent, #f2c65a);
+  background: color-mix(in srgb, var(--joy-accent, #f2c65a) 22%, var(--joy-bg-panel, #141415));
+}
+
+.joy-history-toggle-btn.is-primary:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.joy-history-toggle-btn.is-danger {
+  border-color: color-mix(in srgb, var(--joy-danger, #f87171) 45%, transparent);
+  color: var(--joy-danger, #f87171);
+}
+
+.joy-history-toggle-btn.is-danger:hover:not(:disabled) {
+  border-color: var(--joy-danger, #f87171);
+  background: color-mix(in srgb, var(--joy-danger, #f87171) 12%, var(--joy-bg-panel, #141415));
 }

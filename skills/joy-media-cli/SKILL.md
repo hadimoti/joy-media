@@ -1,13 +1,13 @@
 ---
 name: joy-media-cli
-description: 'Use the JOY Media CLI v1.1.4 on Windows and Linux for source-verified headless project discovery, scoped timeline and bilingual EN/FA edits with CAS undo, offline rendering, stdio MCP serving, and independent export verification. Reach this skill when scripting CLI commands, parsing JSON/NDJSON output, or running offline video/caption/3D workflows.'
+description: 'Use the JOY Media CLI v1.2.2 on Windows and Linux for source-verified headless project discovery, local Asset Library search, scoped timeline and bilingual EN/FA edits with CAS undo, offline rendering, stdio MCP serving, and independent export verification. Reach this skill when scripting CLI commands, parsing JSON/NDJSON output, or running offline video/caption/3D workflows.'
 ---
 
-# JOY Media CLI (v1.1.4)
+# JOY Media CLI (v1.2.2)
 
 Use the installed `joy-media` executable (or `joy`) from Windows PowerShell or a POSIX shell (`bash`/`sh`). Always verify current flags with `joy-media <command> --help`. Isolate test or disposable runs with `--projects-root`, `--sqlite-path`, or `JOY_MEDIA_HOME` so live Desktop profiles (`%APPDATA%\@joy-media`, `Documents\JOY Projects`) and original media are never touched.
 
-See [RECIPES.md](./RECIPES.md) for copy-pasteable PowerShell (`$LASTEXITCODE`) and POSIX (`$?`) automation recipes. For end-to-end short-film authoring in 3 host turns + at most 1 repair, also install and follow [joy-film-craft](../joy-film-craft/SKILL.md).
+See [RECIPES.md](./RECIPES.md) for copy-pasteable PowerShell (`$LASTEXITCODE`) and POSIX (`$?`) automation recipes. For end-to-end short-film authoring in 3 host turns + at most 1 repair, also install and follow [joy-film-craft](../joy-film-craft/SKILL.md). For fast offline discovery across the 37,134-asset local library (3D GLBs, 2D graphics, PBR materials, HDRIs, LUTs, VFX, audio, video) and license/attribution checks, pair with [joy-media-assets](../joy-media-assets/SKILL.md).
 
 ## Safe discovery & offline skill installation
 
@@ -24,7 +24,7 @@ joy-media mcp [--projects-root <dir>] [--output-root <dir>] [--sqlite-path <file
 
 - PowerShell uses the identical command invocations; capture `$LASTEXITCODE` immediately after every native `joy-media` call. POSIX shells expose exit status in `$?`; capture it before running another command.
 - `capabilities list --format json` returns exact registered operations and delivery routes; `operations --json` inspects editor operation availability (`does not apply` an edit); `schema --format json` prints the `schemaVersion: 1` machine envelope schema.
-- `skills install --local --dir <workspace> [--skill joy-media-desktop|joy-media-cli|joy-film-craft] --json` installs the shipped offline skill files into `<workspace>/.agents/skills/` and returns SHA-256 receipts (rejects remote URLs, `..` traversal, and symlinks/junctions).
+- `skills install --local --dir <workspace> [--skill joy-media-desktop|joy-media-cli|joy-film-craft|joy-media-assets] --json` installs the shipped offline skill files into `<workspace>/.agents/skills/` and returns SHA-256 receipts (rejects remote URLs, `..` traversal, and symlinks/junctions).
 
 ## Studio boundary
 
@@ -41,7 +41,11 @@ The command help is `joy-media studio [--project <catalog-id>]`. Studio is an in
 ## Scoped edits, bilingual EN/FA & reversible Undo
 
 - **Never overwrite original source media.** `assets import <local.wav|local.png|local.mp4> --project <id> --sqlite-path <db> --json` hashes and stores content-addressed copies while leaving original files untouched.
-- **Stock media discovery & import (`pexels`, `pixabay`, `unsplash`, `coverr`):**
+- **Local offline Asset Library discovery (check BEFORE cloud stock):**
+  - Query the unified local asset library (`$JOY_MEDIA_ASSET_LIBRARY`, for example `~/joy-media-assets` or `%USERPROFILE%\joy-media-assets`) first via [joy-media-assets](../joy-media-assets/SKILL.md) (`node <library>/_index/find-assets.mjs search|packs|pbr|bundle|credits --json`) for all 9 domains (including 3D GLBs, HDRIs, PBR sets, LUTs, VFX, audio, 2D, video).
+  - Verify native JOY catalog entries (`audio`, `image`, `video`) directly via CLI: `joy-media assets list --library <dir> [--kind audio|image|video] [--search <text>] [--limit 1-200] [--cursor <c>] --json`.
+  - Import selected files safely into a project via `joy-media assets import <path> --project <id> --json` (or `joy-media scene import-glb` for 3D GLBs) without modifying library originals.
+- **Stock media discovery & import (`pexels`, `pixabay`, `unsplash`, `coverr` — fallback when local library has no fit):**
   - Manage keys securely without exposing them in shell history: `joy-media stock auth list [--json]` (alias `joy-media stock providers [--json]`), `printenv PEXELS_API_KEY | joy-media stock auth set pexels --key-stdin` (or `--api-key <KEY>` / `--key <KEY>`), `joy-media stock auth remove <provider>`, and `joy-media stock auth test [provider] [--json]`.
   - Search configured stock providers: `joy-media stock search <query> [--kind all|image|video] [--provider all|pexels|pixabay|unsplash|coverr] [--limit 12] [--page 1] [--json]`.
   - Download into the local Asset Library and optionally import/place into a `.joyproj` or saved project in one CAS-checked commit: `joy-media stock pull <stockId> [--library-dir <dir>] [--project <id-or-path>] [--place] [--track <trackId>] [--start <sec>] [--duration <sec>] [--json]`.
@@ -68,3 +72,13 @@ The command help is `joy-media studio [--project <catalog-id>]`. Studio is an in
 
 - **Built-in JOY verifier:** `joy-media verify export PATH_TO_EXISTING_FILE.mp4 --json` (also supports `.mov` and `--expected-frames <n>`) runs JOY's packaged local offscreen decoder to validate MP4/MOV box extents and decode every video/audio frame locally without changing the file. This is not an FFprobe command or an FFprobe compatibility wrapper.
 - **External FFprobe / FFmpeg decode check:** Independently verify stream geometry, codec, and full decode using `ffprobe -v error -select_streams v:0 -show_entries stream=codec_name,width,height,nb_frames -of json <file.mp4>` and `ffmpeg -v error -i <file.mp4> -f null -` (see [RECIPES.md](./RECIPES.md)).
+
+## v1.2.2 surfaces
+
+Confirm flags with `joy-media <command> --help`. Additional v1.2.x surfaces:
+
+- `joy-media assets list|import|inspect` + [joy-media-assets](../joy-media-assets/SKILL.md) (`_index/find-assets.mjs`) for local offline search across 37,134 categorized assets before cloud stock.
+- `joy-media agent chat|run|probe|config|provider|model|slot|models` drives the built-in Joy Agent (`run` mutates only with `--apply`; never pass API keys on the command line).
+- `joy-media worker status|speech|upscale|denoise` runs local GPU work (`--consent` for speech; `--purpose personal-noncommercial` for Persian; outputs must be new files).
+- `joy-media render cover|gif|sequence|storyboard|bus` sits beside `workprint`, `master`, `headless`, and `encode`.
+- `joy-media catalog list|show`, `joy-media job start|list|show|wait|cancel`, `joy-media qc <file>`, `joy-media doctor` / `doctor-local`, `joy-media workflow list|inspect`, and `joy-media graph inspect`.

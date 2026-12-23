@@ -310,6 +310,7 @@ describe('LocalDatabase provider profiles', () => {
         'ZW5jcnlwdGVkLXJ1bndheQ==',
       );
       first.setSecretCiphertext('joy.pa.oauth.v1:kling:pa_kling_test1', 'ZW5jcnlwdGVkLWtsaW5n');
+      first.setSecretCiphertext('joy.telegram.bot.default', 'ZW5jcnlwdGVkLXRlbGVncmFt');
       first.setSecretCiphertext('orphaned-byok-handle', 'b3JwaGFuZWQ=');
       first.close();
 
@@ -319,6 +320,9 @@ describe('LocalDatabase provider profiles', () => {
       );
       expect(reopened.getSecretCiphertext('joy.pa.oauth.v1:kling:pa_kling_test1')).toBe(
         'ZW5jcnlwdGVkLWtsaW5n',
+      );
+      expect(reopened.getSecretCiphertext('joy.telegram.bot.default')).toBe(
+        'ZW5jcnlwdGVkLXRlbGVncmFt',
       );
       expect(reopened.getSecretCiphertext('orphaned-byok-handle')).toBeUndefined();
       reopened.close();

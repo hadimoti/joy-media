@@ -127,6 +127,150 @@
   background: transparent;
 }
 
+.joy-composer-footer-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.joy-composer-remote-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  height: 22px;
+  padding: 0 7px 0 5px;
+  border: 1px solid #e5be5c;
+  border-radius: 999px;
+  background: rgba(218, 173, 78, 0.16);
+  color: #e5be5c;
+  font-family: var(--joy-font-ui, inherit);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    background var(--joy-motion-hover) var(--joy-ease),
+    border-color var(--joy-motion-hover) var(--joy-ease);
+}
+
+.joy-composer-remote-pill:hover {
+  background: rgba(218, 173, 78, 0.26);
+}
+
+.joy-composer-remote-pill:focus-visible:not([data-joy-pointer-focus]) {
+  outline: 2px solid var(--joy-accent, #e7be5d);
+  outline-offset: 1px;
+}
+
+.joy-composer-remote-icon {
+  width: 12px;
+  height: 12px;
+  object-fit: contain;
+  display: block;
+  flex: none;
+}
+
+.joy-composer-remote-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  margin-bottom: 6px;
+  border: 1px solid var(--joy-border-strong, rgba(255, 255, 255, 0.16));
+  border-radius: var(--radius-md, 8px);
+  background: var(--joy-bg-elevated, #18181a);
+  color: var(--joy-text, #f4f4f5);
+  font-size: 12px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+}
+
+.joy-composer-remote-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.joy-composer-remote-card-status-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.joy-composer-remote-card-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.joy-composer-remote-card-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--joy-text, #f4f4f5);
+}
+
+.joy-composer-remote-close-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm, 6px);
+  background: transparent;
+  color: var(--joy-text-secondary, rgba(255, 255, 255, 0.72));
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.joy-composer-remote-close-btn:hover {
+  border-color: var(--joy-border, rgba(255, 255, 255, 0.12));
+  background: var(--joy-bg-hover, rgba(255, 255, 255, 0.06));
+  color: var(--joy-text, #f4f4f5);
+}
+
+.joy-composer-remote-close-btn:focus-visible:not([data-joy-pointer-focus]) {
+  outline: 2px solid var(--joy-accent, #e7be5d);
+  outline-offset: 1px;
+}
+
+.joy-telegram-proposal-card {
+  border-color: color-mix(in srgb, var(--joy-accent, #f2c65a) 45%, transparent);
+}
+
+.joy-telegram-proposal-card.is-destructive {
+  border-color: color-mix(in srgb, var(--joy-danger, #f87171) 52%, transparent);
+}
+
+.joy-telegram-proposal-details {
+  margin: 0;
+  padding-left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  color: var(--joy-text-secondary, rgba(255, 255, 255, 0.8));
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.joy-telegram-proposal-approve-btn {
+  border-color: color-mix(in srgb, var(--joy-accent, #f2c65a) 62%, transparent);
+  color: var(--joy-accent, #f2c65a);
+}
+
+.joy-telegram-proposal-approve-btn.is-destructive {
+  border-color: color-mix(in srgb, var(--joy-danger, #f87171) 65%, transparent);
+  background: color-mix(in srgb, var(--joy-danger, #f87171) 14%, var(--joy-bg-panel, #141415));
+  color: var(--joy-danger, #f87171);
+}
+
 .joy-composer-model-trigger {
   display: inline-flex;
   align-items: center;

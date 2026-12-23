@@ -14,7 +14,7 @@ export function TimelineTrackVisibilityButton({
     <button
       type="button"
       className="icon-button"
-      aria-pressed={visible}
+      aria-pressed={!visible}
       aria-label={visible ? `Hide ${trackLabel}` : `Show ${trackLabel}`}
       title={visible ? 'Hide track' : 'Show track'}
       onClick={() => onToggle(!visible)}

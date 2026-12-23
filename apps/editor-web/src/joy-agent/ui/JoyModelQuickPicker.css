@@ -24,8 +24,12 @@
 
 .joy-composer-shell .joy-model-picker-popover {
   position: absolute;
-  bottom: 36px;
+  bottom: calc(100% + 8px);
   inset-inline-start: 0;
+}
+
+.joy-code-compose-dock:has(.joy-code-connect-card) .joy-composer-shell .joy-model-picker-popover {
+  bottom: calc(100% + 66px);
 }
 
 .joy-model-picker-header {
@@ -104,6 +108,13 @@
   max-height: 260px;
   overflow-y: auto;
   scrollbar-width: thin;
+}
+
+.joy-model-picker-empty {
+  margin: 6px 10px 10px;
+  color: var(--joy-text-secondary);
+  font-size: var(--joy-type-xs, 0.75rem);
+  line-height: 1.45;
 }
 
 .joy-model-picker-group {

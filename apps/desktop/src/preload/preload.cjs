@@ -17,6 +17,8 @@ const {
 const IPC_ENDPOINT = 'joy-desktop-ipc';
 const AGENT_STREAM_EVENT_CHANNEL = 'joy-desktop-agent-stream-v1-event';
 const ACP_STREAM_EVENT_CHANNEL = 'joy-desktop-acp-v1-event';
+const TELEGRAM_CHANNEL_REQUEST_EVENT = 'joy-desktop-telegram-v1-request';
+const TELEGRAM_STATUS_EVENT = 'joy-desktop-telegram-v1-status';
 const DROP_AUTH_WINDOW_MS = 2000;
 const TEST_API_BASE_ARGUMENT = '--joy-media-test-api-base-url=';
 const enabledChannels = Object.freeze(
@@ -193,6 +195,34 @@ contextBridge.exposeInMainWorld('joyDesktop', {
             if (!active) return;
             active = false;
             ipcRenderer.removeListener(ACP_STREAM_EVENT_CHANNEL, receive);
+          };
+        },
+        onTelegramChannelRequest(listener) {
+          if (typeof listener !== 'function')
+            throw new TypeError('Invalid Telegram channel listener');
+          let active = true;
+          const receive = (_event, message) => {
+            if (active) listener(message);
+          };
+          ipcRenderer.on(TELEGRAM_CHANNEL_REQUEST_EVENT, receive);
+          return () => {
+            if (!active) return;
+            active = false;
+            ipcRenderer.removeListener(TELEGRAM_CHANNEL_REQUEST_EVENT, receive);
+          };
+        },
+        onTelegramStatus(listener) {
+          if (typeof listener !== 'function')
+            throw new TypeError('Invalid Telegram status listener');
+          let active = true;
+          const receive = (_event, message) => {
+            if (active) listener(message);
+          };
+          ipcRenderer.on(TELEGRAM_STATUS_EVENT, receive);
+          return () => {
+            if (!active) return;
+            active = false;
+            ipcRenderer.removeListener(TELEGRAM_STATUS_EVENT, receive);
           };
         },
       }

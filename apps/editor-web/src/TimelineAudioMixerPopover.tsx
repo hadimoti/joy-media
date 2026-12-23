@@ -383,10 +383,16 @@ export function TimelineAudioMixerPopover({
                 if (Number.isFinite(db)) updateMasterBus({ gain: gainDbToLinear(db) });
               }}
             />
+            <span className="timeline-mixer-unit" aria-hidden="true">
+              dB
+            </span>
           </div>
 
           <div className="timeline-mixer-control-row">
             <span className="timeline-mixer-section-label">Pan</span>
+            <span className="timeline-mixer-unit" aria-hidden="true">
+              L
+            </span>
             <input
               type="range"
               className="timeline-mixer-slider"
@@ -403,6 +409,9 @@ export function TimelineAudioMixerPopover({
                 }
               }}
             />
+            <span className="timeline-mixer-unit" aria-hidden="true">
+              R
+            </span>
           </div>
 
           <div className="timeline-mixer-control-row">
@@ -475,6 +484,9 @@ export function TimelineAudioMixerPopover({
                 }
               }}
             />
+            <span className="timeline-mixer-unit" aria-hidden="true">
+              ms
+            </span>
           </div>
 
           <div className="timeline-mixer-control-row">
@@ -555,9 +567,14 @@ export function TimelineAudioMixerPopover({
                   >
                     <div className="timeline-mixer-track-head">
                       <span className="timeline-mixer-track-badge">{track.badge}</span>
-                      <span className="timeline-mixer-track-name" dir="auto">
-                        {track.name}
-                      </span>
+                      {track.name.trim().length > 0 &&
+                      track.name.trim().toLowerCase() !== track.badge.trim().toLowerCase() ? (
+                        <span className="timeline-mixer-track-name" dir="auto">
+                          {track.name}
+                        </span>
+                      ) : (
+                        <span className="timeline-mixer-track-spacer" aria-hidden="true" />
+                      )}
                       <button
                         type="button"
                         className="timeline-mixer-toggle-btn"
@@ -634,10 +651,16 @@ export function TimelineAudioMixerPopover({
                           }
                         }}
                       />
+                      <span className="timeline-mixer-unit" aria-hidden="true">
+                        dB
+                      </span>
                     </div>
 
                     <div className="timeline-mixer-control-row">
                       <span className="timeline-mixer-section-label">Pan</span>
+                      <span className="timeline-mixer-unit" aria-hidden="true">
+                        L
+                      </span>
                       <input
                         type="range"
                         className="timeline-mixer-slider"
@@ -654,6 +677,9 @@ export function TimelineAudioMixerPopover({
                           }
                         }}
                       />
+                      <span className="timeline-mixer-unit" aria-hidden="true">
+                        R
+                      </span>
                     </div>
                   </div>
                 );

@@ -258,6 +258,11 @@ describe('TimelineMasterMeter (5D-03 / 5D-04)', () => {
     }
     // High-scaling readable 12px channel labels.
     expect(css).toMatch(/\.timeline-master-meter-channels[\s\S]*?12px/);
+    // Keep the Mixer button strictly inside the card when Audio Mixer compresses timeline height.
+    expect(css).toMatch(/\.timeline-master-meter-rail[\s\S]*?overflow:\s*hidden/);
+    expect(css).toMatch(/\.timeline-master-meter-rail[\s\S]*?min-height:\s*0/);
+    expect(css).toMatch(/\.timeline-master-meter-body[\s\S]*?min-height:\s*0/);
+    expect(css).toMatch(/\.timeline-master-meter-body[\s\S]*?overflow:\s*hidden/);
   });
 
   it('handles AudioPathStereoMeterSnapshot with zero extra allocations in the readSnapshot consumer loop', () => {

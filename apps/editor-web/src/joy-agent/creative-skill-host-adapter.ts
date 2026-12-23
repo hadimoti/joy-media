@@ -1,5 +1,9 @@
-import type { JoyCodeOperationKind } from '@joy-media/agent-tools';
-import type { CreativeSkillManifest } from '@joy-media/agent-tools';
+import {
+  validateCreativeBrief,
+  type CreativeBriefV1,
+  type CreativeSkillManifest,
+  type JoyCodeOperationKind,
+} from '@joy-media/agent-tools';
 import type {
   CreativeSkillArtifact,
   CreativeSkillArtifactKind,
@@ -68,6 +72,12 @@ export interface CreativeSkillHostPrimitives {
         readonly repairAttempts: number;
         readonly summary: string;
       }
+    | {
+        readonly kind: 'brief';
+        readonly brief: CreativeBriefV1;
+        readonly summary: string;
+        readonly uncertainty?: string;
+      }
     | { readonly kind: 'unavailable'; readonly reason: string }
   >;
 
@@ -106,6 +116,7 @@ export interface CreativeSkillHostPrimitives {
 }
 
 const MAX_ARTIFACT_SUMMARY = 512;
+const MAX_BRIEF_ARTIFACT_SUMMARY = 2048;
 
 /**
  * Every failure code this adapter throws. `NO_PREPARED_CHANGE` carries the
@@ -159,16 +170,18 @@ export function createCreativeSkillHostAdapter(
     summary: string,
     uncertainty?: string,
     evidenceIds?: readonly string[],
-  ): CreativeSkillArtifact =>
-    Object.freeze({
+    brief?: CreativeBriefV1,
+  ): CreativeSkillArtifact => {
+    const maxLen = kind === 'brief' ? MAX_BRIEF_ARTIFACT_SUMMARY : MAX_ARTIFACT_SUMMARY;
+    return Object.freeze({
       id: `${kind}:${input.scope.runId}:${suffix}`,
       kind,
-      summary: summary.slice(0, MAX_ARTIFACT_SUMMARY),
+      summary: summary.slice(0, maxLen),
       ...(evidenceIds === undefined ? {} : { evidenceIds: Object.freeze([...evidenceIds]) }),
-      ...(uncertainty === undefined
-        ? {}
-        : { uncertainty: uncertainty.slice(0, MAX_ARTIFACT_SUMMARY) }),
+      ...(uncertainty === undefined ? {} : { uncertainty: uncertainty.slice(0, maxLen) }),
+      ...(brief === undefined ? {} : { brief: Object.freeze({ ...brief }) }),
     });
+  };
 
   const step = (artifacts: readonly CreativeSkillArtifact[]): CreativeSkillStepResult =>
     Object.freeze({ artifacts });
@@ -249,6 +262,21 @@ export function createCreativeSkillHostAdapter(
       });
       if (result.kind === 'unavailable')
         throw new CreativeSkillHostAdapterFailure('NO_PREPARED_CHANGE', result.reason);
+      if (result.kind === 'brief') {
+        if (!validateCreativeBrief(result.brief).valid)
+          throw new CreativeSkillHostAdapterFailure('NO_PREPARED_CHANGE', 'invalid-creative-brief');
+        return step([
+          artifact(
+            input,
+            input.checkpoint.id,
+            'brief',
+            result.summary,
+            result.uncertainty,
+            undefined,
+            result.brief,
+          ),
+        ]);
+      }
       preparedChangeSetId = result.changeSetId;
       const summary =
         result.repairAttempts > 0
@@ -283,6 +311,7 @@ export function createCreativeSkillHostAdapter(
         });
         const failing = result.report.checks.filter((check) => check.status === 'failed');
         const fd = result.filmDelivery;
+        const missingDeliveryEvidence = input.skill.id === 'film-craft' && fd === undefined;
         const staleRevision = fd?.revision !== undefined && fd.revision !== input.scope.revision;
         const excerptBlocked = fd?.preset === 'workprint' || fd?.excerptOnly === true;
         const partialRange =
@@ -295,12 +324,18 @@ export function createCreativeSkillHostAdapter(
         const openFindingsRemain = (fd?.openFindingsCount ?? 0) > 0;
         const canCertifyVerifiedMaster =
           result.report.overall === 'verified' &&
+          !missingDeliveryEvidence &&
           !staleRevision &&
           !excerptBlocked &&
           !partialRange &&
           !missingClosedHash &&
           !openFindingsRemain;
         const uncertaintyParts: string[] = [];
+        if (missingDeliveryEvidence) {
+          uncertaintyParts.push(
+            'Film delivery evidence is missing; cannot certify verified-master.',
+          );
+        }
         if (staleRevision) {
           uncertaintyParts.push('Delivery evidence revision does not match current revision.');
         }

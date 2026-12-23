@@ -277,4 +277,80 @@ describe('registerShutdownHooks', () => {
     await vi.waitFor(() => expect(flush).toHaveBeenCalledOnce());
     expect(onError).toHaveBeenCalledOnce();
   });
+
+  it('stops desktop channels before closing the database on shutdown', async () => {
+    const order: string[] = [];
+    const shutdown = registerShutdownHooks({
+      onAppEvent: () => undefined,
+      onProcessSignal: () => undefined,
+      stopChannels: async () => {
+        order.push('stopChannels');
+      },
+      stopWorker: () => {
+        order.push('stopWorker');
+      },
+      discardUploads: () => {
+        order.push('discardUploads');
+      },
+      flush: () => {
+        order.push('flush');
+      },
+      quit: () => undefined,
+    });
+    await shutdown();
+    expect(order).toEqual(['stopChannels', 'stopWorker', 'discardUploads', 'flush']);
+  });
+
+  it('runs storage flush, beforeShutdown recovery/ACP teardown, channel shutdown, worker stop, and DB close cleanly on quit with pending work', async () => {
+    let beforeQuit: ((event?: { preventDefault(): void }) => void) | undefined;
+    const order: string[] = [];
+    const quit = vi.fn(() => {
+      order.push('quit');
+    });
+    const onError = vi.fn();
+    registerShutdownHooks({
+      onAppEvent: (event, listener) => {
+        if (event === 'before-quit') beforeQuit = listener;
+      },
+      onProcessSignal: () => undefined,
+      beforeShutdown: async () => {
+        order.push('acpDispose+recoveryWait');
+      },
+      flushStorage: () => {
+        order.push('flushStorage');
+      },
+      stopChannels: async () => {
+        order.push('stopTelegramGateway');
+      },
+      stopWorker: async () => {
+        order.push('stopWorker');
+      },
+      discardUploads: async () => {
+        order.push('discardUploads');
+      },
+      flush: async () => {
+        order.push('closeDb');
+      },
+      quit,
+      onError,
+      platform: 'win32',
+    });
+
+    const preventDefault = vi.fn();
+    beforeQuit?.({ preventDefault });
+    // Repeated before-quit during active shutdown must not double-run teardown.
+    beforeQuit?.({ preventDefault });
+    await vi.waitFor(() => expect(quit).toHaveBeenCalledTimes(1));
+    expect(preventDefault).toHaveBeenCalled();
+    expect(onError).not.toHaveBeenCalled();
+    expect(order).toEqual([
+      'acpDispose+recoveryWait',
+      'flushStorage',
+      'stopTelegramGateway',
+      'stopWorker',
+      'discardUploads',
+      'closeDb',
+      'quit',
+    ]);
+  });
 });

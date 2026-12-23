@@ -22,6 +22,7 @@ import {
 } from '@joy-media/project-schema';
 import { PanelShell, type PanelTabSpec } from './PanelShell.js';
 import { PropertyRow, type PropertyAnimationState } from './components/PropertyRow.js';
+import { builtInLookUrl, ProjectLookThumbnail } from './LookThumbnail.js';
 import { ColorWheels } from './ColorWheels.js';
 import { ColorCurves } from './ColorCurves.js';
 import { ColorHsl } from './ColorHsl.js';
@@ -902,6 +903,7 @@ export function LooksSection({
       <h3>Looks & LUTs</h3>
       <PropertyRow
         label="Look or LUT"
+        layout="two-line"
         value={selected}
         disabled={!referenceAvailable}
         {...(!canAnimate || !referenceAvailable
@@ -923,7 +925,14 @@ export function LooksSection({
                 onCommit(next);
               }}
             >
-              <span className={`look-thumb look-thumb--${id}`} />
+              <img
+                className={`look-thumb look-thumb--${id}`}
+                src={builtInLookUrl(id)}
+                alt=""
+                loading="lazy"
+                decoding="async"
+                draggable={false}
+              />
               <span className="look-card-label">{label}</span>
               <span className="look-card-note sr-only">{LOOK_NOTES[id]}</span>
             </button>
@@ -935,13 +944,16 @@ export function LooksSection({
               className={`look-card${customId === `asset:${asset.id}` ? ' is-active' : ''}`}
               onClick={() => onSelectCube?.(asset.id)}
             >
-              {asset.displayName}
+              <ProjectLookThumbnail assetId={asset.id} />
+              <span className="look-card-label" title={asset.displayName}>
+                {asset.displayName}
+              </span>
             </button>
           ))}
           {customId !== undefined &&
             !customLuts.some((asset) => `asset:${asset.id}` === customId) && (
               <div className="look-card look-option is-active">
-                <span className="look-thumb look-thumb--custom" />
+                <span className="look-thumb look-thumb--custom">Missing LUT</span>
                 <span className="look-card-label">{customLutName ?? 'Custom LUT'}</span>
                 <span className="look-card-note sr-only">A LUT file from the project library.</span>
               </div>

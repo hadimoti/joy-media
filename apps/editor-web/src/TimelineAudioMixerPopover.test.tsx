@@ -299,4 +299,51 @@ describe('TimelineAudioMixerPopover (5D-05 / 5D-06 / 5D-07 / 5D-09)', () => {
     expect(host.querySelector('[data-testid="timeline-audio-mixer-popover"]')).toBeNull();
     expect(document.activeElement).toBe(anchor);
   });
+
+  it('omits duplicate track names when name equals badge and renders visible dB / ms / L-R unit labels (V122-06)', () => {
+    const tracks: MixerTrackDescriptor[] = [
+      {
+        trackId: 'trk-a1',
+        badge: 'A1',
+        name: 'A1',
+        kind: 'audio',
+        muted: false,
+        solo: false,
+        gain: 1,
+        pan: 0,
+      },
+      {
+        trackId: 'trk-a2',
+        badge: 'A2',
+        name: 'Voiceover',
+        kind: 'audio',
+        muted: false,
+        solo: false,
+        gain: 1,
+        pan: 0,
+      },
+    ];
+    mount(
+      <TimelineAudioMixerPopover
+        open={true}
+        projectId="proj-1"
+        audioState={structuredClone(EMPTY_AUDIO_STATE)}
+        tracks={tracks}
+        anchorEl={anchor}
+        onAudioStateChange={vi.fn()}
+        onTrackPatch={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+    const stripA1 = host.querySelector('[data-testid="timeline-mixer-track-trk-a1"]')!;
+    const stripA2 = host.querySelector('[data-testid="timeline-mixer-track-trk-a2"]')!;
+    expect(stripA1.querySelector('.timeline-mixer-track-name')).toBeNull();
+    expect(stripA2.querySelector('.timeline-mixer-track-name')?.textContent).toBe('Voiceover');
+    const masterStrip = host.querySelector('[data-testid="timeline-mixer-master-strip"]')!;
+    expect(masterStrip.textContent).toContain('dB');
+    expect(masterStrip.textContent).toContain('ms');
+    expect(stripA1.textContent).toContain('dB');
+    expect(stripA1.textContent).toContain('L');
+    expect(stripA1.textContent).toContain('R');
+  });
 });

@@ -86,6 +86,7 @@ async function openEmptyCaptionTrack(
 ): Promise<void> {
   await openDisposableWorkspace(page, title);
   await openPanel(page, 'Captions');
+  await page.getByRole('tab', { name: 'Transcript', exact: true }).click();
   if (language !== 'en-US') {
     await page.getByLabel('New caption track language').selectOption(language);
   }
@@ -118,6 +119,7 @@ async function openVideoCaptionTrack(
   await expect(page.locator('.timeline-clip[data-clip-id]')).toHaveCount(1);
   await selectFirstTimelineClip(page);
   await openPanel(page, 'Captions');
+  await page.getByRole('tab', { name: 'Transcript', exact: true }).click();
   if (language !== 'en-US') {
     await page.getByLabel('New caption track language').selectOption(language);
   }
@@ -472,7 +474,8 @@ test.describe('WP-29 R5 batch C — captions', () => {
 
     const timeline = page.locator('.timeline-panel');
     const timecode = timeline.getByRole('textbox', { name: 'Timecode' });
-    await timeline.getByRole('button', { name: 'Forward one second' }).click();
+    await timecode.fill('00:00:01:00');
+    await timecode.press('Enter');
     await expect(timecode).toHaveValue('00:00:01:00');
     await section.getByRole('button', { name: 'Seek to 0.00s' }).click();
     await expect(timecode).toHaveValue('00:00:00:00');

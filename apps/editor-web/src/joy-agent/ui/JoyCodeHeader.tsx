@@ -36,6 +36,13 @@ export const JOY_CODE_HEADER_ROUTE_LEDGER = Object.freeze([
   },
 ] as const);
 
+export interface JoyCodeTelegramHeaderState {
+  readonly linked: boolean;
+  readonly alias?: string | undefined;
+  readonly running?: boolean | undefined;
+  readonly onStopRemoteTurn?: (() => void) | undefined;
+}
+
 export interface JoyCodeHeaderProps {
   readonly title: string;
   readonly projectId: string;
@@ -51,6 +58,7 @@ export interface JoyCodeHeaderProps {
   readonly newConversationAriaLabel?: string | undefined;
   readonly newConversationDisabled?: boolean | undefined;
   readonly settingsSlot?: ReactNode | undefined;
+  readonly telegramState?: JoyCodeTelegramHeaderState | undefined;
 }
 
 export function JoyCodeHeader({
@@ -68,6 +76,7 @@ export function JoyCodeHeader({
   newConversationAriaLabel = 'New conversation',
   newConversationDisabled = false,
   settingsSlot,
+  telegramState,
 }: JoyCodeHeaderProps) {
   const [editing, setEditing] = useState(false);
   const [draftTitle, setDraftTitle] = useState(title);
@@ -152,6 +161,21 @@ export function JoyCodeHeader({
       </div>
 
       <div className="joy-code-header-actions" role="toolbar" aria-label="Joy Code actions">
+        {telegramState?.linked === true &&
+          telegramState.running === true &&
+          telegramState.onStopRemoteTurn !== undefined && (
+            <button
+              type="button"
+              className="joy-code-telegram-stop-btn"
+              data-header-action="stop-telegram-turn"
+              data-testid="joy-code-telegram-stop"
+              aria-label="Stop Telegram turn"
+              title="Stop active Telegram turn"
+              onClick={telegramState.onStopRemoteTurn}
+            >
+              Stop
+            </button>
+          )}
         <button
           type="button"
           className="joy-code-header-icon-btn"

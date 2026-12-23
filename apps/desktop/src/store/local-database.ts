@@ -10,6 +10,8 @@ import { SqliteJobDispatchStore } from '../jobs/job-dispatch.js';
 import { SqliteGenerationJobStore } from './generation-job-store.js';
 import { ensureLocalAssetSchema, SqliteLocalAssetStore } from './local-assets.js';
 import { ensureProjectDocumentSchema, SqliteProjectDocumentStore } from './project-documents.js';
+import { ensureTelegramStateSchema, SqliteTelegramStateStore } from './telegram-state.js';
+import { ensureAcpBindingsSchema, SqliteAcpBindingStore } from './acp-bindings.js';
 import { PROFILE_BINDING_TABLE_SQL, secretVersionDigest } from './profile-binding.js';
 import {
   countLibraryAssets,
@@ -149,6 +151,10 @@ export class LocalDatabase {
   readonly joyCodeSessions: SqliteJoyCodeSessionStore;
   /** Assets registered for a local render, and where their originals are stored. */
   readonly localAssets: SqliteLocalAssetStore;
+  /** Desktop-local Telegram continuation gateway state (strictly outside portable projects). */
+  readonly telegramState: SqliteTelegramStateStore;
+  /** Durable desktop-local ACP conversation bindings (strictly outside portable projects). */
+  readonly acpBindings: SqliteAcpBindingStore;
 
   constructor(options: LocalDatabaseOptions) {
     this.now = options.now ?? (() => new Date().toISOString());
@@ -159,10 +165,14 @@ export class LocalDatabase {
     this.generationJobs = new SqliteGenerationJobStore(this.db);
     ensureProjectDocumentSchema(this.db);
     ensureLocalAssetSchema(this.db);
+    ensureTelegramStateSchema(this.db);
+    ensureAcpBindingsSchema(this.db);
     this.projectDocuments = new SqliteProjectDocumentStore(this.db, this.now);
     this.projectHeads = new SqliteProjectHeadStore(options.filePath);
     this.joyCodeSessions = new SqliteJoyCodeSessionStore(this.db);
     this.localAssets = new SqliteLocalAssetStore(this.db, this.now);
+    this.telegramState = new SqliteTelegramStateStore(this.db, { now: this.now });
+    this.acpBindings = new SqliteAcpBindingStore(this.db, { now: this.now });
     this.db.exec(
       `CREATE TABLE IF NOT EXISTS media_manifest (
          ref_id TEXT PRIMARY KEY,
@@ -229,11 +239,11 @@ export class LocalDatabase {
     runMigrations(this.db, { now: this.now, ...(options.migration ?? {}) });
     // A key whose save never reached its profile row belongs to no profile. Nothing is saving while
     // the database opens, so those rows can go now (PLAN-v4 §6c).
-    // Preserve Personal AI provider OAuth tokens (`joy.pa.oauth.*`), which are indexed in
-    // `app_settings` rather than `provider_profiles`.
+    // Preserve Personal AI provider OAuth tokens (`joy.pa.oauth.*`) and Telegram bot tokens
+    // (`joy.telegram.bot.*`), which are indexed outside `provider_profiles`.
     this.db
       .prepare(
-        "DELETE FROM secrets WHERE handle_id NOT LIKE 'joy.pa.oauth.%' AND handle_id NOT IN (SELECT secret_handle_id FROM provider_profiles)",
+        "DELETE FROM secrets WHERE handle_id NOT LIKE 'joy.pa.oauth.%' AND handle_id NOT LIKE 'joy.telegram.bot.%' AND handle_id NOT IN (SELECT secret_handle_id FROM provider_profiles)",
       )
       .run();
   }

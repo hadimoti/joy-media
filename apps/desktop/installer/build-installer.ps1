@@ -1,7 +1,7 @@
 # Build script for joy-media-setup.exe using Microsoft .NET Framework C# compiler (csc.exe)
-# Usage: build-installer.ps1 [-Version 1.2.1]
+# Usage: build-installer.ps1 [-Version 1.2.2]
 param(
-    [string]$Version = "1.2.1"
+    [string]$Version = "1.2.2"
 )
 $ErrorActionPreference = "Stop"
 

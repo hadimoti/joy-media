@@ -97,6 +97,55 @@ describe('saved project export guard', () => {
     },
   );
 
+  it('allows an unbound root-DB project when project.head.inspect confirms the exact revision', async () => {
+    const f = fixture();
+    const headInspectChannel = 'desktop.media.project.head.inspect';
+    vi.stubGlobal('window', {
+      location: { origin: 'joy-media-app://renderer' },
+      joyDesktop: {
+        channels: [
+          previewChannel,
+          previewChannel + '.release',
+          inspectChannel,
+          exportChannel,
+          headInspectChannel,
+        ],
+        invoke: f.invoke,
+      },
+    });
+    f.invoke
+      .mockResolvedValueOnce({ kind: 'unbound' })
+      .mockResolvedValueOnce({ kind: 'found', revision });
+    await expect(assertSavedProjectExportCurrent(f.options)).resolves.toBeUndefined();
+    expect(f.invoke).toHaveBeenNthCalledWith(2, headInspectChannel, {
+      version: 1,
+      projectId,
+    });
+  });
+
+  it.each([{ kind: 'found', revision: 'saved-r2' }, { kind: 'missing' }, { kind: 'purged' }])(
+    'refuses an unbound project when project.head.inspect returns $kind',
+    async (rootHead) => {
+      const f = fixture();
+      const headInspectChannel = 'desktop.media.project.head.inspect';
+      vi.stubGlobal('window', {
+        location: { origin: 'joy-media-app://renderer' },
+        joyDesktop: {
+          channels: [
+            previewChannel,
+            previewChannel + '.release',
+            inspectChannel,
+            exportChannel,
+            headInspectChannel,
+          ],
+          invoke: f.invoke,
+        },
+      });
+      f.invoke.mockResolvedValueOnce({ kind: 'unbound' }).mockResolvedValueOnce(rootHead);
+      await expect(assertSavedProjectExportCurrent(f.options)).rejects.toThrow(/saved revision/);
+    },
+  );
+
   it.each(['draft', 'originals', 'head'] as const)(
     'refuses a project switch while checking %s',
     async (stage) => {

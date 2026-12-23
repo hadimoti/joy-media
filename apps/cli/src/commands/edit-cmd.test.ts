@@ -9907,9 +9907,13 @@ describe('native edit command', () => {
     ).toBe(2_000_000);
   });
 
-  it.each(['bold-stack', 'gradient-headline', 'rtl-editorial-title'])(
+  it.each([
+    ['bold-stack', 540],
+    ['gradient-headline', 540],
+    ['rtl-editorial-title', 972],
+  ] as const)(
     'inserts the desktop %s template with editable content and supports undo',
-    async (templateId) => {
+    async (templateId, expectedX) => {
       const { textTemplateById } = await loadEditorPlacementModules();
       const template = (textTemplateById as (id: string) => { style: TextStyleV1 })(templateId);
       const before = store.readHead(projectId)!;
@@ -9948,10 +9952,13 @@ describe('native edit command', () => {
           blocks: [{ id: `${objectId}-block`, runs: [{ text: 'New title / عنوان' }] }],
         },
         transform: {
-          x: before.bundle.visual.compositions.root!.width / 2,
+          x: expectedX,
           y: before.bundle.visual.compositions.root!.height * 0.72,
         },
       });
+      // Replaying the exact applied plan is idempotent and preserves the saved head.
+      expect((await invoke(['apply', planFile, '--apply'])).code).toBe(0);
+      expect(store.readHead(projectId)).toEqual(saved);
       expect((await invoke(['undo', planFile, '--apply'])).code).toBe(0);
       expect(store.readHead(projectId)?.bundle).toEqual(before.bundle);
     },

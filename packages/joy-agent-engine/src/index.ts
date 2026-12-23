@@ -1,6 +1,31 @@
 /** Stable package identity used in diagnostics and release checks. */
 export const PACKAGE_NAME = '@joy-media/joy-agent-engine' as const;
 
+export {
+  MAX_TELEGRAM_PLAN_OPERATIONS,
+  MAX_TELEGRAM_SNAPSHOT_BYTES,
+  TELEGRAM_EDIT_PLAN_VERSION,
+  TELEGRAM_EDIT_PLANNING_SYSTEM_PROMPT,
+  buildTelegramCompositionSnapshot,
+  buildTelegramEditProposalPresentation,
+  classifySingleOperationKind,
+  classifyTimelineEdit,
+  computeTimelineBundleDiff,
+  extractOperationKinds,
+  formatTelegramEditPlanningPrompt,
+  formatTimecodeUs,
+  isDestructiveTimelineOperationRequest,
+  parseTelegramEditPlanOutput,
+  validateTelegramCompositionSnapshotJson,
+  type ParseTelegramEditPlanResult,
+  type TelegramCompositionPublicSnapshotV1,
+  type TelegramEditProposalPresentation,
+  type TelegramParsedEditPlanEnvelope,
+  type TelegramTrustedCompositionSnapshot,
+  type TimelineBundleDiffMetrics,
+  type TimelineEditRiskClassification,
+  type TimelineEditRiskLevel,
+} from '@joy-media/agent-tools';
 export type {
   JoyAgentActivityEvent,
   JoyAgentCapabilityEvent,

@@ -31,8 +31,10 @@
   user-select: none;
   z-index: 3;
   box-sizing: border-box;
-  overflow: visible;
-  contain: layout style;
+  overflow: hidden;
+  min-height: 0;
+  contain: layout style paint;
+  container-type: size;
 }
 
 .timeline-master-meter-reset {
@@ -103,25 +105,27 @@
 
 .timeline-master-meter-body {
   position: relative;
-  flex: 1 1 auto;
-  min-height: 72px;
+  flex: 1 1 0;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   align-items: stretch;
   padding: 2px 1px 0;
-  gap: 4px;
+  gap: 3px;
+  overflow: hidden;
   contain: layout style paint;
 }
 
 .timeline-master-meter-canvas-wrap {
   position: relative;
-  flex: 1 1 auto;
-  min-height: 54px;
+  flex: 1 1 0;
+  min-height: 20px;
   width: 100%;
   display: flex;
   flex-direction: row;
   align-items: stretch;
   gap: 4px;
+  overflow: hidden;
   contain: layout style paint;
 }
 
@@ -148,6 +152,8 @@
 .timeline-master-meter-ticks {
   flex: 1 1 auto;
   min-width: 0;
+  min-height: 0;
+  overflow: hidden;
   pointer-events: none;
   display: flex;
   flex-direction: column;
@@ -157,6 +163,26 @@
   font: 600 9px/1 var(--font-mono, ui-monospace, 'SFMono-Regular', Consolas, monospace);
   font-variant-numeric: tabular-nums;
   color: #a1a1aa;
+}
+
+@container (max-height: 170px) {
+  .timeline-master-meter-ticks > span:nth-child(even) {
+    display: none;
+  }
+}
+
+@container (max-height: 135px) {
+  .timeline-master-meter-ticks > span:nth-child(3) {
+    display: none;
+  }
+  .timeline-master-meter-body {
+    gap: 1px;
+  }
+  .timeline-master-meter-channels {
+    min-height: 13px;
+    font-size: 12px;
+    line-height: 1;
+  }
 }
 
 .timeline-master-meter-channels {

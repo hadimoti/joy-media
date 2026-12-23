@@ -7,8 +7,8 @@
 .timeline-mixer-popover {
   width: calc(100% - 16px);
   max-width: calc(100% - 16px);
-  margin: 6px 8px 8px;
-  max-height: min(260px, 46vh);
+  margin: 4px 8px 6px;
+  max-height: min(228px, 46vh);
   flex: 0 0 auto;
   display: flex;
   flex-direction: column;
@@ -302,6 +302,17 @@
   white-space: nowrap;
   font-size: 12px;
   color: #e4e4e7;
+}
+
+.timeline-mixer-track-spacer {
+  flex: 1 1 auto;
+}
+
+.timeline-mixer-unit {
+  flex: 0 0 auto;
+  font-size: 12px;
+  color: #a1a1aa;
+  font-variant-numeric: tabular-nums;
 }
 
 .timeline-mixer-mini-meter {

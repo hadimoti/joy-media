@@ -812,4 +812,164 @@ describe('text fonts that finish loading after the first Monitor frame', () => {
       renderer.destroy();
     }
   });
+
+  it('keeps a cold Persian RTL title visible on the very first capture frame after waitForFrameTextFonts', async () => {
+    stubTextMetrics();
+    const loadedCalls: Array<{ font: string; text: string }> = [];
+    let fallbackLoaded = false;
+    const fonts = Object.assign(new EventTarget(), {
+      size: 4,
+      load: vi.fn(async (font: string, sample = '') => {
+        loadedCalls.push({ font, text: sample });
+        if (font.includes('Noto Sans Arabic') || font.includes('Noto Naskh Arabic')) {
+          await Promise.resolve();
+          fallbackLoaded = true;
+        }
+        return [] as FontFace[];
+      }),
+      // Simulate Chromium returning false for an optional fallback family even after load() settles.
+      check: vi.fn((font: string) =>
+        font.includes('Vazirmatn Variable') || !fallbackLoaded
+          ? font.includes('Vazirmatn Variable')
+          : false,
+      ),
+    });
+    vi.stubGlobal('document', {
+      createElement: () => ({ getContext: () => null }),
+      fonts,
+    });
+
+    const persianTitle = {
+      kind: 'text' as const,
+      id: 'rtl-editorial-title',
+      zIndex: 4,
+      opacity: 1,
+      transform: { translateX: 1728, translateY: 540, scaleX: 1, scaleY: 1 },
+      text: 'داستان از اینجا شروع می‌شود',
+      direction: 'rtl' as const,
+      align: 'start' as const,
+      fontFamily: 'Vazirmatn Variable',
+      fontSizePx: 96,
+      fontWeight: 700,
+      italic: false,
+      color: { r: 248, g: 242, b: 230, a: 255 },
+    };
+    const frame90 = { ...frame(1920, 1080), timeUs: 3_000_000, nodes: [persianTitle] };
+    const renderer = await createBrowserPixiRenderer({ width: 1920, height: 1080, resolution: 1 });
+    try {
+      await waitForFrameTextFonts(frame90, new AbortController().signal);
+      // Generic CSS family keywords like 'sans-serif' must not be quoted as custom font names.
+      expect(loadedCalls.some(({ font }) => font.includes('"sans-serif"'))).toBe(false);
+      // Exact weight and Persian text must be requested for both primary and RTL fallback families.
+      expect(
+        loadedCalls.some(
+          ({ font, text }) =>
+            font.includes('700 96px "Vazirmatn Variable"') && text === persianTitle.text,
+        ),
+      ).toBe(true);
+      expect(
+        loadedCalls.some(
+          ({ font, text }) =>
+            font.includes('700 96px "Noto Sans Arabic"') && text === persianTitle.text,
+        ),
+      ).toBe(true);
+
+      // First capture render (frame 90) must keep the text visual immediately visible — never hidden!
+      renderer.render(frame90);
+      const rendered = harness.renderedText.find(
+        ({ label }) => label === 'text:rtl-editorial-title',
+      );
+      expect(rendered).toBeDefined();
+      expect((rendered as unknown as { visible: boolean }).visible).toBe(true);
+
+      // Subsequent static frames (frames 91-94) hit the fast path without redundant fonts.load calls.
+      const loadCountAfterFirstFrame = loadedCalls.length;
+      await waitForFrameTextFonts({ ...frame90, timeUs: 3_033_333 }, new AbortController().signal);
+      await waitForFrameTextFonts({ ...frame90, timeUs: 3_066_666 }, new AbortController().signal);
+      expect(loadedCalls.length).toBe(loadCountAfterFirstFrame);
+
+      // If a new project font is registered later (FontFaceSet.size changes), it re-checks cleanly.
+      fonts.size = 5;
+      await waitForFrameTextFonts({ ...frame90, timeUs: 3_100_000 }, new AbortController().signal);
+      expect(loadedCalls.length).toBeGreaterThan(loadCountAfterFirstFrame);
+    } finally {
+      renderer.destroy();
+    }
+  });
+
+  it('loads multi-span mixed RTL/LTR overrides and keeps the span container visible on first capture frame', async () => {
+    stubTextMetrics();
+    const loadedCalls: Array<{ font: string; text: string }> = [];
+    const fonts = Object.assign(new EventTarget(), {
+      size: 4,
+      load: vi.fn(async (font: string, sample = '') => {
+        loadedCalls.push({ font, text: sample });
+        return [] as FontFace[];
+      }),
+      check: vi.fn(() => false),
+    });
+    vi.stubGlobal('document', {
+      createElement: () => ({ getContext: () => null }),
+      fonts,
+    });
+
+    const multiSpan = {
+      kind: 'text' as const,
+      id: 'mixed-span-export',
+      zIndex: 5,
+      opacity: 1,
+      transform: { translateX: 960, translateY: 540, scaleX: 1, scaleY: 1 },
+      text: 'داستان JOY',
+      direction: 'auto' as const,
+      align: 'center' as const,
+      fontFamily: 'Vazirmatn Variable',
+      fontSizePx: 64,
+      fontWeight: 700,
+      color: { r: 255, g: 255, b: 255, a: 255 },
+      spans: [
+        { text: 'داستان ', color: { r: 255, g: 255, b: 255, a: 255 } },
+        {
+          text: 'JOY',
+          color: { r: 67, g: 224, b: 172, a: 255 },
+          fontFamily: 'Inter Variable',
+          fontSizePx: 40,
+          fontWeight: 500,
+          italic: true,
+        },
+      ],
+    };
+    const exportFrame = { ...frame(1920, 1080), timeUs: 3_000_000, nodes: [multiSpan] };
+    const renderer = await createBrowserPixiRenderer({ width: 1920, height: 1080, resolution: 1 });
+    try {
+      await waitForFrameTextFonts(exportFrame, new AbortController().signal);
+      expect(
+        loadedCalls.some(
+          ({ font, text }) => font.includes('700 64px "Vazirmatn Variable"') && text === 'داستان ',
+        ),
+      ).toBe(true);
+      expect(
+        loadedCalls.some(
+          ({ font, text }) => font.includes('italic 500 40px "Inter Variable"') && text === 'JOY',
+        ),
+      ).toBe(true);
+      // Even the Latin span inside an RTL paragraph includes RTL script fallbacks from the parent direction.
+      expect(
+        loadedCalls.some(
+          ({ font, text }) => font.includes('"Noto Sans Arabic"') && text === 'داستان ',
+        ),
+      ).toBe(true);
+
+      renderer.render(exportFrame);
+      const renderedSpans = harness.renderedText.filter(({ label }) =>
+        label.startsWith('text:mixed-span-export:span:'),
+      );
+      expect(renderedSpans).toHaveLength(2);
+      expect(renderedSpans.every(({ visible }) => visible)).toBe(true);
+      const spanContainer = harness.stage?.getChildByLabel('text:mixed-span-export', true);
+      expect(spanContainer).toBeDefined();
+      expect(spanContainer?.visible).toBe(true);
+    } finally {
+      renderer.destroy();
+    }
+  });
 });

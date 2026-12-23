@@ -210,12 +210,19 @@ export async function startDesktopJobHarness(
     }
 
     const startWorker = (): ChildProcess => {
+      // Disposable E2E Workers must not inherit a developer machine's personal speech model
+      // paths unless the caller explicitly supplies them via `options.env`.
+      const sanitizedInheritedEnv: NodeJS.ProcessEnv = {};
+      for (const [key, value] of Object.entries(process.env)) {
+        if (key.startsWith('JOY_MEDIA_SPEECH_')) continue;
+        sanitizedInheritedEnv[key] = value;
+      }
       const child = spawn(process.execPath, [workerEntry], {
         cwd: workerDirectory,
         detached: process.platform !== 'win32',
         env: {
           ...localWorkerEnv(
-            { ...process.env, ...(options.env ?? {}) },
+            { ...sanitizedInheritedEnv, ...(options.env ?? {}) },
             { apiEnv: api.workerEnv, workerRoot },
           ),
           JOY_MEDIA_HOME: join(root, 'joy-media-home'),

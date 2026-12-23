@@ -7,6 +7,8 @@ import { DEFAULT_AGENT_POLICY } from './agent-policy-settings.js';
 import { AppDialogHost } from './AppDialogs.js';
 import { getAppDialogQueue, settleAppDialog } from './app-dialogs.js';
 import { JoyAgentSettingsDialog } from './JoyAgentSettingsDialog.js';
+import { acpSelectionStore } from './joy-agent/acp-selection-store.js';
+import { resetAcpHarnessesCacheForTests } from './joy-agent/ui/AcpHarnessesAccordion.js';
 import type { JoyAgentEngineClient } from './joy-agent/engine-client.js';
 import type { ByokSessionStatus, JoyAgentMediaCapabilityReport } from './joy-agent/protocol.js';
 import { resetCustomEndpointAcknowledgementsForTests } from './custom-endpoint-acknowledgement.js';
@@ -164,6 +166,8 @@ afterEach(async () => {
   container = undefined;
   vi.unstubAllGlobals();
   resetCustomEndpointAcknowledgementsForTests();
+  acpSelectionStore.select(null);
+  resetAcpHarnessesCacheForTests();
   delete (window as { joyDesktop?: unknown }).joyDesktop;
 });
 
@@ -2545,5 +2549,238 @@ describe('JOY Agent Settings sign-in state', () => {
     expect(rendered.querySelector('.joy-settings-active-state')?.textContent).toBe(
       'Connection failed. See the details below.',
     );
+  });
+
+  it('renders Telegram Continuation closed and off by default beside Connections Hub without browser token entry', async () => {
+    delete window.joyDesktop;
+    const rendered = await render(client(), readyStatus);
+
+    const trigger = rendered.querySelector<HTMLButtonElement>(
+      '[data-testid="telegram-accordion-trigger"]',
+    );
+    expect(trigger).not.toBeNull();
+    expect(trigger?.getAttribute('aria-expanded')).toBe('false');
+    expect(rendered.querySelector('[data-testid="telegram-connection-panel"]')).toBeNull();
+
+    await act(async () => {
+      trigger?.click();
+      await Promise.resolve();
+    });
+
+    expect(rendered.querySelector('[data-testid="telegram-desktop-only-notice"]')).not.toBeNull();
+    expect(rendered.querySelector('[data-testid="telegram-token-input"]')).toBeNull();
+  });
+
+  it('shows ACP override explanation for empty Active/Creative slots and shows active Qwen ACP route in Telegram Continuation with zero provider profiles', async () => {
+    acpSelectionStore.select({
+      agentId: 'qwen',
+      agentName: 'Qwen Code',
+      modelOptionId: 'qwen3.8-flash',
+      modelName: 'Qwen3.8-Flash',
+      writeApprovalPolicy: 'staged-proposal',
+    });
+    const emptySlots = [
+      {
+        id: 'workhorse',
+        label: 'Workhorse',
+        profileId: null,
+        profileName: null,
+        profileProvider: null,
+        model: null,
+        instructions: '',
+        settings: {},
+        ready: false,
+      },
+      {
+        id: 'creative',
+        label: 'Creative Brain',
+        profileId: null,
+        profileName: null,
+        profileProvider: null,
+        model: null,
+        instructions: '',
+        settings: {},
+        ready: false,
+      },
+    ];
+    const invoke = vi.fn().mockImplementation(async (channel: string) => {
+      if (channel === 'desktop.provider-profile.list') return [];
+      if (channel === 'desktop.agent-slots.list') return emptySlots;
+      if (channel === 'desktop.acp.list-agents') {
+        return [
+          {
+            id: 'qwen',
+            name: 'Qwen Code',
+            summary: 'Qwen Code local harness',
+            installed: true,
+            authReady: true,
+            remoteCapability: {
+              supportsRemotePlanOnly: true,
+              exactResumeSupported: true,
+              historyContinuationSupported: true,
+              reason: 'Qwen Code supports restricted replies-only Telegram continuation.',
+            },
+          },
+        ];
+      }
+      if (channel === 'desktop.telegram.status') {
+        return {
+          enabled: true,
+          paused: false,
+          connected: true,
+          polling: true,
+          localOnly: false,
+          grantGeneration: 1,
+          editorGeneration: 1,
+          editorRegistered: true,
+          bot: { id: '888', username: 'joy_acp_bot', firstName: 'JOY ACP Bot' },
+          pairing: {
+            confirmed: true,
+            pairingId: 'pair-1',
+            senderLabel: '@owner',
+            challenge: { status: 'idle' },
+          },
+          activeGrantCount: 0,
+        };
+      }
+      return undefined;
+    });
+    window.joyDesktop = {
+      channels: [
+        'desktop.provider-profile.list',
+        'desktop.agent-slots.list',
+        'desktop.acp.list-agents',
+        'desktop.telegram.status',
+      ],
+      invoke,
+      onTelegramStatus: () => () => undefined,
+    } as unknown as NonNullable<typeof window.joyDesktop>;
+
+    const rendered = await render(client(), undefined);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // Active/Creative slots stay empty ("Not set", zero fake provider slots), with subtle ACP override explanation
+    const slotCards = [...rendered.querySelectorAll<HTMLElement>('.agent-slot-card')];
+    expect(slotCards).toHaveLength(2);
+    for (const card of slotCards) {
+      expect(card.textContent).toContain('Not set');
+    }
+    const overrideNote = rendered.querySelector('[data-testid="agent-slots-acp-override-note"]');
+    expect(overrideNote?.textContent).toContain('Qwen Code (ACP)');
+    expect(overrideNote?.textContent).toContain('overrides these saved provider slots');
+
+    // Expanding Telegram Continuation displays Qwen Code · Qwen3.8-Flash (ACP · replies-only) and Ready, NOT "no tested model selected yet"
+    const tgTrigger = rendered.querySelector<HTMLButtonElement>(
+      '[data-testid="telegram-accordion-trigger"]',
+    );
+    await act(async () => {
+      tgTrigger?.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const tgPanel = rendered.querySelector('[data-testid="telegram-connection-panel"]');
+    expect(tgPanel?.textContent).toContain('Qwen Code · Qwen3.8-Flash (ACP)');
+    expect(tgPanel?.querySelector('[data-testid="telegram-active-route"]')?.textContent).toContain(
+      'Ready',
+    );
+    expect(tgPanel?.textContent).not.toContain('no tested model selected yet');
+  });
+
+  it('shows Checking readiness before ACP scan finishes and renders Unavailable with capability reason for installed signed-in unsupported harnesses', async () => {
+    acpSelectionStore.select({
+      agentId: 'grok',
+      agentName: 'Grok Build',
+      modelOptionId: 'grok-4.7',
+      modelName: 'Grok 4.7',
+      writeApprovalPolicy: 'staged-proposal',
+    });
+
+    let resolveScan!: (agents: readonly Record<string, unknown>[]) => void;
+    const scanPromise = new Promise<readonly Record<string, unknown>[]>((resolve) => {
+      resolveScan = resolve;
+    });
+
+    const invoke = vi.fn().mockImplementation(async (channel: string) => {
+      if (channel === 'desktop.provider-profile.list') return [];
+      if (channel === 'desktop.agent-slots.list') return [];
+      if (channel === 'desktop.acp.list-agents') return scanPromise;
+      if (channel === 'desktop.telegram.status') {
+        return {
+          enabled: true,
+          paused: false,
+          connected: true,
+          polling: true,
+          localOnly: false,
+          grantGeneration: 1,
+          editorGeneration: 1,
+          editorRegistered: true,
+          bot: { id: '888', username: 'joy_acp_bot', firstName: 'JOY ACP Bot' },
+          pairing: {
+            confirmed: true,
+            pairingId: 'pair-1',
+            senderLabel: '@owner',
+            challenge: { status: 'idle' },
+          },
+          activeGrantCount: 0,
+        };
+      }
+      return undefined;
+    });
+    window.joyDesktop = {
+      channels: [
+        'desktop.provider-profile.list',
+        'desktop.agent-slots.list',
+        'desktop.acp.list-agents',
+        'desktop.telegram.status',
+      ],
+      invoke,
+      onTelegramStatus: () => () => undefined,
+    } as unknown as NonNullable<typeof window.joyDesktop>;
+
+    const rendered = await render(client(), undefined);
+    const tgTrigger = rendered.querySelector<HTMLButtonElement>(
+      '[data-testid="telegram-accordion-trigger"]',
+    );
+    await act(async () => {
+      tgTrigger?.click();
+      await Promise.resolve();
+    });
+
+    // Before scan completes, never falsely report Ready
+    const routeBeforeScan = rendered.querySelector('[data-testid="telegram-active-route"]');
+    expect(routeBeforeScan?.textContent).toContain('Checking readiness');
+    expect(routeBeforeScan?.textContent).not.toContain('· Ready');
+
+    // Scan finishes: Grok is installed and authReady, but remoteCapability.supportsRemotePlanOnly is false
+    await act(async () => {
+      resolveScan([
+        {
+          id: 'grok',
+          name: 'Grok Build',
+          summary: 'Grok local harness',
+          installed: true,
+          authReady: true,
+          remoteCapability: {
+            supportsRemotePlanOnly: false,
+            exactResumeSupported: false,
+            historyContinuationSupported: false,
+            reason: 'Grok Build cannot enforce replies-only tool restriction in remote mode.',
+          },
+        },
+      ]);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const routeAfterScan = rendered.querySelector('[data-testid="telegram-active-route"]');
+    expect(routeAfterScan?.textContent).toContain('Grok Build · Grok 4.7 (ACP)');
+    expect(routeAfterScan?.textContent).toContain('Unavailable');
+    expect(routeAfterScan?.textContent).toContain(
+      'Grok Build cannot enforce replies-only tool restriction in remote mode.',
+    );
+    expect(routeAfterScan?.textContent).not.toContain('· Ready');
   });
 });

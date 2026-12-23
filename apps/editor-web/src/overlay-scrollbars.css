@@ -1,0 +1,113 @@
+/* Global smooth-fading overlay pill scrollbars (no native arrows, no reserved gutter). */
+
+html,
+body,
+* {
+  scrollbar-width: none !important;
+  scrollbar-gutter: auto !important;
+}
+
+html::-webkit-scrollbar,
+body::-webkit-scrollbar,
+*::-webkit-scrollbar,
+*::-webkit-scrollbar-button,
+*::-webkit-scrollbar-track,
+*::-webkit-scrollbar-corner {
+  display: none !important;
+  width: 0 !important;
+  height: 0 !important;
+  background: transparent !important;
+}
+
+.joy-overlay-scrollbar-layer {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 2147483000;
+  overflow: hidden;
+  user-select: none;
+}
+
+.joy-overlay-sb {
+  position: fixed;
+  top: 0;
+  left: 0;
+  opacity: 0;
+  pointer-events: none;
+  touch-action: none;
+  transition: opacity 300ms cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: opacity, transform;
+}
+
+.joy-overlay-sb.is-visible {
+  opacity: 1;
+  pointer-events: auto;
+  transition: opacity 160ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.joy-overlay-sb--y {
+  width: 12px;
+}
+
+.joy-overlay-sb--x {
+  height: 12px;
+}
+
+.joy-overlay-sb-thumb {
+  position: absolute;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.24);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.28);
+  transition:
+    background-color 140ms ease,
+    width 140ms ease,
+    height 140ms ease,
+    box-shadow 140ms ease;
+  will-change: transform;
+}
+
+.joy-overlay-sb--y .joy-overlay-sb-thumb {
+  top: 0;
+  right: 3px;
+  width: 5px;
+}
+
+.joy-overlay-sb--x .joy-overlay-sb-thumb {
+  left: 0;
+  bottom: 3px;
+  height: 5px;
+}
+
+.joy-overlay-sb--y:hover .joy-overlay-sb-thumb,
+.joy-overlay-sb--y.is-dragging .joy-overlay-sb-thumb {
+  right: 2px;
+  width: 7px;
+  background: rgba(255, 255, 255, 0.42);
+}
+
+.joy-overlay-sb--x:hover .joy-overlay-sb-thumb,
+.joy-overlay-sb--x.is-dragging .joy-overlay-sb-thumb {
+  bottom: 2px;
+  height: 7px;
+  background: rgba(255, 255, 255, 0.42);
+}
+
+.joy-overlay-sb.is-dragging .joy-overlay-sb-thumb {
+  background: var(--joy-accent, #f2c94c);
+  box-shadow: 0 0 6px color-mix(in srgb, var(--joy-accent, #f2c94c) 45%, transparent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .joy-overlay-sb,
+  .joy-overlay-sb.is-visible,
+  .joy-overlay-sb-thumb {
+    transition: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .joy-overlay-sb-thumb {
+    background: Highlight;
+    box-shadow: none;
+  }
+}

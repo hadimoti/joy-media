@@ -339,6 +339,12 @@ export interface VisualObjectV1 {
   /** Base typography/effects for `textDocument` runs. */
   readonly textStyle?: TextStyleV1;
   readonly shape?: 'rectangle' | 'ellipse';
+  /** Optional solid fill hex color (`#RGB`, `#RGBA`, `#RRGGBB`, `#RRGGBBAA`) when `kind === 'shape'`. */
+  readonly fillColor?: string;
+  /** Optional explicit width in canvas pixels when `kind === 'shape'`. */
+  readonly width?: number;
+  /** Optional explicit height in canvas pixels when `kind === 'shape'`. */
+  readonly height?: number;
   /** Present iff `kind === 'camera'` (ADR-0015). */
   readonly camera?: CameraParamsV1;
   /** Present iff `kind === 'html-scene'` — first-party or package scene id (P04). */
@@ -1955,6 +1961,55 @@ function validateVisualObject(
           path,
         ),
       );
+  }
+  if (value.kind === 'shape') {
+    if (
+      value.fillColor !== undefined &&
+      (typeof value.fillColor !== 'string' ||
+        !/^#(?:[0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/iu.test(value.fillColor.trim()))
+    ) {
+      diagnostics.push(
+        diagnostic(
+          'PROJECT_SCHEMA_V1_VISUAL_OBJECT',
+          'shape fillColor must be a valid hex color',
+          `${path}.fillColor`,
+        ),
+      );
+    }
+    if (
+      value.width !== undefined &&
+      (typeof value.width !== 'number' || !Number.isFinite(value.width) || value.width <= 0)
+    ) {
+      diagnostics.push(
+        diagnostic(
+          'PROJECT_SCHEMA_V1_VISUAL_OBJECT',
+          'shape width must be a positive finite number',
+          `${path}.width`,
+        ),
+      );
+    }
+    if (
+      value.height !== undefined &&
+      (typeof value.height !== 'number' || !Number.isFinite(value.height) || value.height <= 0)
+    ) {
+      diagnostics.push(
+        diagnostic(
+          'PROJECT_SCHEMA_V1_VISUAL_OBJECT',
+          'shape height must be a positive finite number',
+          `${path}.height`,
+        ),
+      );
+    }
+  } else {
+    if (value.fillColor !== undefined || value.width !== undefined || value.height !== undefined) {
+      diagnostics.push(
+        diagnostic(
+          'PROJECT_SCHEMA_V1_VISUAL_OBJECT',
+          'only shape objects may carry fillColor, width, or height',
+          path,
+        ),
+      );
+    }
   }
   if (value.parentId !== undefined && !isNonEmptyString(value.parentId))
     diagnostics.push(

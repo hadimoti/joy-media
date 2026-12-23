@@ -442,7 +442,7 @@ export function UnifiedSettingsDialog({
                 </div>
 
                 <div className="unified-settings-card">
-                  <p className="unified-settings-card-title">Workhorse model</p>
+                  <p className="unified-settings-card-title">Active model</p>
                   <div className="unified-settings-triplet" data-testid="settings-model-triplet">
                     <div className="unified-settings-field">
                       <label htmlFor="unified-settings-provider">Provider</label>
@@ -620,7 +620,7 @@ export function UnifiedSettingsDialog({
             {activeSection === 'agent-safety' && (
               <div className="unified-settings-section" data-settings-section="agent-safety">
                 <div className="unified-settings-section-head">
-                  <h3>Agent Safety &amp; Harness</h3>
+                  <h3>Agent Safety &amp; Limits</h3>
                   <span className="unified-settings-scope-badge">
                     Max {safetyProjection.budgetCeilings.maxExchanges} steps · Compact at{' '}
                     {safetyProjection.compactionTriggerPercent}%

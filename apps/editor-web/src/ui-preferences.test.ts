@@ -154,4 +154,23 @@ describe('the view mode from stored values (T-D12 round 2)', () => {
       ).viewMode,
     ).toBe('widescreen');
   });
+
+  it('infers vertical from v13 and v14 vertical-only layouts, and prefers widescreen when a newer widescreen layout exists', () => {
+    expect(
+      loadEditorUiPreferences(storage({ 'joy-media.dockview.vertical.v13': '{"grid":{}}' }))
+        .viewMode,
+    ).toBe('vertical');
+    expect(
+      loadEditorUiPreferences(storage({ 'joy-media.dockview.vertical.v14': '{"grid":{}}' }))
+        .viewMode,
+    ).toBe('vertical');
+    expect(
+      loadEditorUiPreferences(
+        storage({
+          'joy-media.dockview.vertical.v12': '{"grid":{}}',
+          'joy-media.dockview.widescreen.v14': '{"grid":{}}',
+        }),
+      ).viewMode,
+    ).toBe('widescreen');
+  });
 });

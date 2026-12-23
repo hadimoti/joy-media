@@ -2,20 +2,17 @@
  * TL-01 timeline control inventory for live QA.
  *
  * Inventory only: each row names one visible or conditional control on the
- * timeline surfaces (TimelinePanel toolbar, track list, track rows, track color
- * menu, track header context menu, marker row, clip row, runways). No driver is
- * implemented here; a later slice adds executable drivers by `id`.
+ * timeline surfaces (TimelinePanel toolbar and drawers, track list runways,
+ * track rows, track color menu, track header context menu, TimelineGapSlot,
+ * marker row, clip row). No driver is implemented here; a later slice adds
+ * executable drivers by `id`.
  *
  * Row shape: { id, label, scope, prerequisite, expected, evidence }, all strings.
  *   - `label` is the accessible name as rendered. `<track code>`, `<track name>`,
- *     `<clip label>`, `<marker label>`, `<duration>`, `<start>` and `<end>` are
- *     placeholders for runtime values.
- *   - `scope` is the surface a repeated label is scoped to: `toolbar.*`,
- *     `track-list.*` (the empty-track strip below the tracks) or `track-row.*`
- *     (inside one track row).
- *
- * Baseline status: every row describes the current build except
- * `toolbar.split-at-playhead`, which is absent in baseline and pending implementation.
+ *     `<track label>`, `<clip label>`, `<missing media>`, `<marker label>`,
+ *     `<duration>`, `<start>` and `<end>` are placeholders for runtime values.
+ *   - `scope` is the surface a control belongs to: `toolbar.*`,
+ *     `track-list.*` or `track-row.*` (inside one track row).
  */
 
 function row(id, label, scope, prerequisite, expected, evidence) {
@@ -23,137 +20,140 @@ function row(id, label, scope, prerequisite, expected, evidence) {
 }
 
 const PANEL = 'apps/editor-web/src/TimelinePanel.tsx';
+const GAP_SLOT = 'apps/editor-web/src/TimelineGapSlot.tsx';
 const VISIBILITY = 'apps/editor-web/src/TimelineTrackVisibilityButton.tsx';
 const COLOR_MENU = 'apps/editor-web/src/TimelineTrackColorMenu.tsx';
 const COMMANDS = 'apps/editor-web/src/commands/timeline-commands.tsx';
 
 export const timelineControlCases = Object.freeze([
-  // Transport
+  // Conditional compound navigation
   row(
-    'toolbar.play',
-    'Play',
-    'toolbar.transport',
-    'Timeline is stopped and has at least one clip. Otherwise the button is disabled and described by #timeline-play-disabled-reason.',
-    'Starts playback. Name switches to Pause while playing. Space shortcut.',
-    `${PANEL}:3276-3291`,
-  ),
-  row(
-    'toolbar.pause',
-    'Pause',
-    'toolbar.transport',
-    'Timeline is playing.',
-    'Stops playback. Name switches back to Play. Separate state of the same button as toolbar.play.',
-    `${PANEL}:3279`,
-  ),
-  row(
-    'toolbar.back-1s',
-    'Back one second',
-    'toolbar.transport',
-    'Playhead is after 0.',
-    'Seeks the playhead back by 1 s, clamped at 0. Left arrow shortcut.',
-    `${PANEL}:3297-3304`,
-  ),
-  row(
-    'toolbar.forward-1s',
-    'Forward one second',
-    'toolbar.transport',
-    'Playhead is before the timeline end.',
-    'Seeks the playhead forward by 1 s, clamped at the timeline duration. Right arrow shortcut.',
-    `${PANEL}:3305-3312`,
+    'toolbar.back-to-parent',
+    'Back to parent timeline',
+    'toolbar.navigation',
+    'Compound (merged) timeline view is open (isCompoundView && !onActiveCompositionChange).',
+    'Leaves the merged view and returns to the parent timeline.',
+    `${PANEL}:5370-5382`,
   ),
 
-  // Add
+  // Add track drawer
+  row(
+    'toolbar.add-track',
+    'Add track',
+    'toolbar.add',
+    'Always rendered in the toolbar.',
+    'Opens the Add empty track menu (aria-haspopup=menu); aria-expanded mirrors the open state.',
+    `${PANEL}:5389-5399`,
+  ),
+  row(
+    'toolbar.add-empty-track-menu',
+    'Add empty track',
+    'toolbar.add',
+    'Add track drawer is open (role=menu).',
+    'Menu container listing Add video track and Add audio track choices.',
+    `${PANEL}:5400-5429`,
+  ),
+  row(
+    'toolbar.add-video-track',
+    'Add video track',
+    'toolbar.add',
+    'Add empty track drawer is open.',
+    'Adds an empty visual track. T shortcut.',
+    `${PANEL}:5402-5414`,
+  ),
+  row(
+    'toolbar.add-audio-track',
+    'Add audio track',
+    'toolbar.add',
+    'Add empty track drawer is open.',
+    'Adds an empty audio track. A shortcut.',
+    `${PANEL}:5415-5427`,
+  ),
+
+  // Cursor mode drawer
+  row(
+    'toolbar.select-tool',
+    'Select tool',
+    'toolbar.tools',
+    'Cursor mode is Select (splitToolActive is false).',
+    'Opens the Cursor mode menu; aria-pressed reflects active Select/Split cursor mode. V shortcut.',
+    `${PANEL}:5433-5451`,
+  ),
+  row(
+    'toolbar.split-tool',
+    'Split tool',
+    'toolbar.tools',
+    'Cursor mode is Split (splitToolActive is true).',
+    'Opens the Cursor mode menu while Split mode is active. B shortcut.',
+    `${PANEL}:5433-5451`,
+  ),
+  row(
+    'toolbar.cursor-mode-menu',
+    'Cursor mode',
+    'toolbar.tools',
+    'Cursor mode drawer is open (role=menu).',
+    'Menu container listing Select and Split cursor modes.',
+    `${PANEL}:5452-5487`,
+  ),
+  row(
+    'toolbar.cursor-mode-select',
+    'Select',
+    'toolbar.tools',
+    'Cursor mode drawer is open (menuitemradio).',
+    'Activates the Select cursor mode (V) and clears edit tools.',
+    `${PANEL}:5454-5469`,
+  ),
+  row(
+    'toolbar.cursor-mode-split',
+    'Split',
+    'toolbar.tools',
+    'Cursor mode drawer is open (menuitemradio).',
+    'Activates the Split cursor mode (B) and clears edit tools.',
+    `${PANEL}:5470-5485`,
+  ),
+
+  // Marker & edit tools
   row(
     'toolbar.add-marker',
     'Add marker at playhead',
     'toolbar.add',
     'onAddMarker is wired for this timeline (conditional).',
     'Adds a marker at the playhead with the next marker label. M shortcut.',
-    `${PANEL}:3318-3328`,
+    `${PANEL}:5494-5504`,
   ),
   row(
-    'toolbar.add-video-track',
-    'Add video track',
-    'toolbar.add',
+    'toolbar.ripple-edit-tool',
+    'Ripple edit tool',
+    'toolbar.tools',
     'Always rendered in the toolbar.',
-    'Adds an empty visual track. T shortcut.',
-    `${PANEL}:3330-3339`,
+    'Toggles ripple edit mode (aria-pressed mirrors editTool === "ripple").',
+    `${PANEL}:5522-5531`,
   ),
   row(
-    'toolbar.add-audio-track',
-    'Add audio track',
-    'toolbar.add',
-    'Always rendered in the toolbar. Same label as track-list.add-empty-audio-track; the toolbar placement is the one that is scoped here.',
-    'Adds an empty audio track. A shortcut (title: "Add audio track (A)").',
-    `${PANEL}:3340-3349`,
+    'toolbar.slip-edit-tool',
+    'Slip edit tool',
+    'toolbar.tools',
+    'Always rendered in the toolbar.',
+    'Toggles slip edit mode (aria-pressed mirrors editTool === "slip").',
+    `${PANEL}:5532-5541`,
+  ),
+  row(
+    'toolbar.rate-stretch-tool',
+    'Rate Stretch tool',
+    'toolbar.tools',
+    'Always rendered in the toolbar.',
+    'Toggles Rate Stretch mode (aria-pressed mirrors editTool === "rate-stretch"). R shortcut.',
+    `${PANEL}:5542-5551`,
   ),
 
-  // Tools
-  row(
-    'toolbar.select-tool',
-    'Select tool',
-    'toolbar.tools',
-    'Always rendered.',
-    'Activates the select tool (aria-pressed=true) and deactivates the split tool. V shortcut.',
-    `${PANEL}:3355-3371`,
-  ),
-  row(
-    'toolbar.split-tool',
-    'Split tool',
-    'toolbar.tools',
-    'Always rendered.',
-    'Activates the split tool (aria-pressed=true) and deactivates the select tool. B shortcut.',
-    `${PANEL}:3372-3388`,
-  ),
-  row(
-    'toolbar.snapping-enabled',
-    'Snapping enabled',
-    'toolbar.tools',
-    'Snapping is on (aria-pressed=true).',
-    'Click turns snapping off; the label changes to Snapping disabled. N shortcut.',
-    `${PANEL}:3389-3399`,
-  ),
-  row(
-    'toolbar.snapping-disabled',
-    'Snapping disabled',
-    'toolbar.tools',
-    'Snapping is off (aria-pressed=false).',
-    'Click turns snapping on; the label changes to Snapping enabled. N shortcut.',
-    `${PANEL}:3389-3399`,
-  ),
-
-  // Edit
-  row(
-    'toolbar.copy-clip',
-    'Copy clip',
-    'toolbar.edit',
-    'A clip is selected (canCopy). Otherwise disabled.',
-    'Copies the selected clip. Ctrl+C shortcut.',
-    `${PANEL}:3405-3413`,
-  ),
-  row(
-    'toolbar.cut-clip',
-    'Cut clip',
-    'toolbar.edit',
-    'A clip is selected and its track is unlocked (canCut). Otherwise disabled.',
-    'Cuts the selected clip. Ctrl+X shortcut.',
-    `${PANEL}:3414-3422`,
-  ),
+  // Edit actions
   row(
     'toolbar.paste-clip',
     'Paste clip',
     'toolbar.edit',
     'Clipboard holds a clip and the paste target is valid (canPaste). Otherwise disabled.',
     'Pastes the clipboard clip at the playhead. Ctrl+V shortcut.',
-    `${PANEL}:3423-3431`,
-  ),
-  row(
-    'toolbar.duplicate-clip',
-    'Duplicate clip',
-    'toolbar.edit',
-    'A clip is selected and its track is unlocked (canDuplicate). Otherwise disabled.',
-    'Duplicates the selected clip. Ctrl+D shortcut (Cmd on macOS).',
-    `${PANEL}:3432-3443`,
+    `${PANEL}:5557-5565`,
   ),
   row(
     'toolbar.ripple-delete-clip',
@@ -161,7 +161,7 @@ export const timelineControlCases = Object.freeze([
     'toolbar.edit',
     'A clip is selected, its track is unlocked and no marker is selected. Shown in place of Remove marker when no marker is selected.',
     'Ripple-deletes the selected clip (clip removal, not marker removal). Delete shortcut.',
-    `${PANEL}:3444-3459`,
+    `${PANEL}:5566-5581`,
   ),
   row(
     'toolbar.remove-marker',
@@ -169,15 +169,99 @@ export const timelineControlCases = Object.freeze([
     'toolbar.edit',
     'A marker is selected. Same button as Ripple delete; the label switches when a marker is selected.',
     'Removes the selected marker only (marker removal, not clip removal). Delete shortcut.',
-    `${PANEL}:3444-3459`,
+    `${PANEL}:5566-5581`,
   ),
   row(
     'toolbar.split-at-playhead',
     'Split at playhead',
     'toolbar.edit',
     'Playhead is inside a clip on an unlocked track.',
-    'A toolbar button named Split at playhead splits the clip under the playhead once, like the S shortcut; disabled when no eligible clip, on a locked track, or at a clip edge.',
-    `Present: aria-label "Split at playhead" at ${PANEL}:3475; S shortcut at apps/editor-web/src/keyboard-shortcuts.ts:228; the same command is in the clip context menu at ${COMMANDS}:601.`,
+    'Splits the clip under the playhead once, like the S shortcut; disabled when no eligible clip, on a locked track, or at a clip edge.',
+    `Present: aria-label "Split at playhead" at ${PANEL}:5585; S shortcut at apps/editor-web/src/shortcut-reference.ts:42; clip context menu at ${COMMANDS}.`,
+  ),
+  row(
+    'toolbar.subject-masking',
+    'Subject masking',
+    'toolbar.edit',
+    'A video clip is selected. Otherwise disabled.',
+    'Opens the Subject masking workflow for the selected video clip.',
+    `${PANEL}:5595-5610`,
+  ),
+  row(
+    'toolbar.crop',
+    'Crop',
+    'toolbar.edit',
+    'Monitor crop is available for the selected picture or crop mode is active.',
+    'Toggles interactive Monitor crop mode (aria-pressed mirrors cropMode).',
+    `${PANEL}:5611-5623`,
+  ),
+  row(
+    'toolbar.undo',
+    'Undo',
+    'toolbar.edit',
+    'canUndo is true and onUndo is wired. Otherwise disabled.',
+    'Undoes the latest edit. Ctrl+Z shortcut.',
+    `${PANEL}:5625-5634`,
+  ),
+  row(
+    'toolbar.redo',
+    'Redo',
+    'toolbar.edit',
+    'canRedo is true and onRedo is wired. Otherwise disabled.',
+    'Redoes the latest undone edit. Ctrl+Shift+Z / Ctrl+Y shortcut.',
+    `${PANEL}:5635-5644`,
+  ),
+
+  // Track height density drawer
+  row(
+    'toolbar.track-height',
+    'Timeline track height',
+    'toolbar.view',
+    'Always rendered in the toolbar.',
+    'Opens the Timeline track height options menu (aria-haspopup=menu).',
+    `${PANEL}:5647-5690`,
+  ),
+  row(
+    'toolbar.track-height-menu',
+    'Timeline track height options',
+    'toolbar.view',
+    'Track height drawer is open (role=menu).',
+    'Menu container listing Large and Small track height options.',
+    `${PANEL}:5691-5751`,
+  ),
+  row(
+    'toolbar.track-height-large',
+    'Large',
+    'toolbar.view',
+    'Track height drawer is open (menuitemradio).',
+    'Sets timeline track density to large (full previews).',
+    `${PANEL}:5697-5722`,
+  ),
+  row(
+    'toolbar.track-height-small',
+    'Small',
+    'toolbar.view',
+    'Track height drawer is open (menuitemradio).',
+    'Sets timeline track density to small (50% height, previews off).',
+    `${PANEL}:5723-5749`,
+  ),
+
+  // Snapping
+  row(
+    'toolbar.snapping-enabled',
+    'Snapping enabled',
+    'toolbar.tools',
+    'Snapping is on (aria-pressed=true).',
+    'Click turns snapping off; the label changes to Snapping disabled. N shortcut.',
+    `${PANEL}:5756-5765`,
+  ),
+  row(
+    'toolbar.snapping-disabled',
+    'Snapping disabled',
+    'toolbar.tools',
+    'Snapping is off (aria-pressed=false).',
+    'Click turns snapping on; the label changes to Snapping enabled. N shortcut.',
+    `${PANEL}:5756-5765`,
   ),
 
   // Zoom
@@ -187,7 +271,7 @@ export const timelineControlCases = Object.freeze([
     'toolbar.zoom',
     'Always rendered.',
     'Divides pixels-per-second by 1.25. - shortcut.',
-    `${PANEL}:3465-3473`,
+    `${PANEL}:5771-5779`,
   ),
   row(
     'toolbar.timeline-zoom',
@@ -195,7 +279,7 @@ export const timelineControlCases = Object.freeze([
     'toolbar.zoom',
     'Always rendered.',
     'Range slider (role=slider) that sets pixels-per-second directly.',
-    `${PANEL}:3474-3483`,
+    `${PANEL}:5780-5789`,
   ),
   row(
     'toolbar.zoom-in',
@@ -203,7 +287,7 @@ export const timelineControlCases = Object.freeze([
     'toolbar.zoom',
     'Always rendered.',
     'Multiplies pixels-per-second by 1.25. = shortcut.',
-    `${PANEL}:3484-3492`,
+    `${PANEL}:5790-5798`,
   ),
   row(
     'toolbar.fit-width',
@@ -211,17 +295,25 @@ export const timelineControlCases = Object.freeze([
     'toolbar.zoom',
     'Always rendered.',
     'Fits the timeline to width; aria-pressed mirrors autoFit. Shift+Z shortcut.',
-    `${PANEL}:3493-3502`,
+    `${PANEL}:5799-5808`,
   ),
 
-  // Conditional toolbar groups
+  // Drawers
   row(
-    'toolbar.back-to-parent',
-    'Back to parent timeline',
-    'toolbar.navigation',
-    'Compound (merged) timeline view is open (isCompoundView).',
-    'Leaves the merged view and returns to the parent timeline.',
-    `${PANEL}:3254-3266`,
+    'toolbar.curves',
+    'Curves',
+    'toolbar.drawers',
+    'Always rendered in the toolbar.',
+    'Toggles the Properties and Curves drawer; aria-expanded mirrors curvesDrawerOpen.',
+    `${PANEL}:5818-5828`,
+  ),
+  row(
+    'toolbar.captions',
+    'Captions',
+    'toolbar.drawers',
+    'Always rendered in the toolbar.',
+    'Toggles the Captions drawer; aria-expanded mirrors ccDrawerOpen.',
+    `${PANEL}:5829-5839`,
   ),
   row(
     'toolbar.data-lanes',
@@ -229,25 +321,7 @@ export const timelineControlCases = Object.freeze([
     'toolbar.data-lanes',
     'Data lanes are available (dataLanes defined). Accessible name is the visible text plus the item count.',
     'Toggles the data-lanes panel; aria-expanded mirrors the open state.',
-    `${PANEL}:3508-3523`,
-  ),
-
-  // Empty-track strip below the tracks
-  row(
-    'track-list.add-empty-visual-track',
-    'Add track',
-    'track-list.add-empty-track',
-    'Always rendered below the tracks.',
-    'Adds an empty visual track (same action as toolbar.add-video-track).',
-    `${PANEL}:4326-4336`,
-  ),
-  row(
-    'track-list.add-empty-audio-track',
-    'Add audio track',
-    'track-list.add-empty-track',
-    'Always rendered below the tracks. Same label as toolbar.add-audio-track; scoped to the empty-track strip.',
-    'Adds an empty audio track (same action as toolbar.add-audio-track).',
-    `${PANEL}:4337-4346`,
+    `${PANEL}:5841-5856`,
   ),
 
   // Runways (conditional)
@@ -257,7 +331,7 @@ export const timelineControlCases = Object.freeze([
     'track-list.runway',
     'No visible, unlocked visual track exists (visualRunwayNeeded).',
     'Opens the media library (Enter or Space, or click) to add a visual layer.',
-    `${PANEL}:861-900 and 3655-3662`,
+    `${PANEL}:1458-1470`,
   ),
   row(
     'track-list.runway-audio',
@@ -265,7 +339,7 @@ export const timelineControlCases = Object.freeze([
     'track-list.runway',
     'No visible, unlocked audio track exists (audioRunwayNeeded).',
     'Opens the media library (Enter or Space, or click) to add an audio layer.',
-    `${PANEL}:2292-2294, 4316-4323`,
+    `${PANEL}:1458-1470`,
   ),
 
   // Track row header controls (one set per track; <track code> is V1, A1, etc.)
@@ -275,15 +349,23 @@ export const timelineControlCases = Object.freeze([
     'track-row.header',
     'Track row is rendered. Unnamed tracks use their track code.',
     'Opens the track color menu (aria-haspopup=menu); aria-expanded mirrors the open state.',
-    `${PANEL}:3801-3818`,
+    `${PANEL}:6123-6143`,
   ),
   row(
     'track-row.lock',
     'Lock <track code>',
     'track-row.header',
-    'Track row is rendered.',
-    'Toggles the track lock. aria-pressed mirrors locked; title switches between Lock track and Unlock track.',
-    `${PANEL}:3819-3828`,
+    'Track is unlocked (aria-pressed=false).',
+    'Locks the track. aria-pressed=true afterwards; label switches to Unlock <track code>.',
+    `${PANEL}:6144-6153`,
+  ),
+  row(
+    'track-row.unlock',
+    'Unlock <track code>',
+    'track-row.header',
+    'Track is locked (aria-pressed=true).',
+    'Unlocks the track. aria-pressed=false afterwards; label switches to Lock <track code>.',
+    `${PANEL}:6144-6153`,
   ),
   row(
     'track-row.hide',
@@ -291,7 +373,7 @@ export const timelineControlCases = Object.freeze([
     'track-row.header',
     'Track is visible (eye button shows the open eye).',
     'Hides the track. Uses TimelineTrackVisibilityButton; aria-pressed mirrors visible.',
-    `${VISIBILITY}:4-24 and ${PANEL}:3829-3833`,
+    `${VISIBILITY}:4-24 and ${PANEL}:6154-6158`,
   ),
   row(
     'track-row.show',
@@ -299,31 +381,39 @@ export const timelineControlCases = Object.freeze([
     'track-row.header',
     'Track is hidden (eye button shows the crossed-out eye).',
     'Shows the track. Uses TimelineTrackVisibilityButton; aria-pressed mirrors visible.',
-    `${VISIBILITY}:4-24 and ${PANEL}:3829-3833`,
+    `${VISIBILITY}:4-24 and ${PANEL}:6154-6158`,
   ),
   row(
     'track-row.mute',
     'Mute <track code>',
     'track-row.header',
     'Track is not muted (aria-pressed=false).',
-    'Mutes the track. aria-pressed=true afterwards; title switches to Unmute track.',
-    `${PANEL}:3834-3843`,
+    'Mutes the track. aria-pressed=true afterwards; label switches to Unmute <track code>.',
+    `${PANEL}:6159-6168`,
   ),
   row(
     'track-row.unmute',
     'Unmute <track code>',
     'track-row.header',
     'Track is muted (aria-pressed=true).',
-    'Unmutes the track. aria-pressed=false afterwards.',
-    `${PANEL}:3834-3843`,
+    'Unmutes the track. aria-pressed=false afterwards; label switches to Mute <track code>.',
+    `${PANEL}:6159-6168`,
   ),
   row(
     'track-row.solo',
     'Solo <track code>',
     'track-row.header',
-    'Track row is rendered.',
-    'Toggles solo on the track. aria-pressed mirrors solo; title switches between Solo track and Unsolo track.',
-    `${PANEL}:3844-3853`,
+    'Track is not soloed (aria-pressed=false).',
+    'Solos the track. aria-pressed=true afterwards; label switches to Unsolo <track code>.',
+    `${PANEL}:6169-6178`,
+  ),
+  row(
+    'track-row.unsolo',
+    'Unsolo <track code>',
+    'track-row.header',
+    'Track is soloed (aria-pressed=true).',
+    'Unsolos the track. aria-pressed=false afterwards; label switches to Solo <track code>.',
+    `${PANEL}:6169-6178`,
   ),
 
   // Track color menu (conditional, opened from the color button)
@@ -333,7 +423,7 @@ export const timelineControlCases = Object.freeze([
     'track-row.color-menu',
     'Track color menu is open for one track (role=menu).',
     'Menu container for the color choices. Closes on outside pointer or Escape.',
-    `${COLOR_MENU}:70 and ${PANEL}:3854-3875`,
+    `${COLOR_MENU}:70 and ${PANEL}:6179-6200`,
   ),
   row(
     'track-row.color-default',
@@ -415,7 +505,7 @@ export const timelineControlCases = Object.freeze([
     'track-row.header-context-menu',
     'Track is empty, the timeline has more than one track and the track is unlocked. Otherwise disabled.',
     'Removes the track (timeline.removeTrack).',
-    `${COMMANDS}:749-760 and ${PANEL}:3736-3759`,
+    `${COMMANDS} and ${PANEL}:6074-6099`,
   ),
   row(
     'track-row.context-hide-track',
@@ -423,7 +513,7 @@ export const timelineControlCases = Object.freeze([
     'track-row.header-context-menu',
     'Track is visible.',
     'Hides the track from the context menu (same state as track-row.hide).',
-    `${COMMANDS}:749-767 and ${PANEL}:3754`,
+    `${COMMANDS} and ${PANEL}:6074-6099`,
   ),
   row(
     'track-row.context-show-track',
@@ -431,7 +521,7 @@ export const timelineControlCases = Object.freeze([
     'track-row.header-context-menu',
     'Track is hidden.',
     'Shows the track from the context menu (same state as track-row.show).',
-    `${COMMANDS}:749-767 and ${PANEL}:3754`,
+    `${COMMANDS} and ${PANEL}:6074-6099`,
   ),
 
   // Track lane (insertion)
@@ -441,7 +531,33 @@ export const timelineControlCases = Object.freeze([
     'track-row.lane',
     'Track row is rendered. Enter or Space always opens the media library. A click opens it only on an empty lane; a populated lane click seeks.',
     'Opens the media library to insert media on this track.',
-    `${PANEL}:3878-3899`,
+    `${PANEL}:6203-6229`,
+  ),
+
+  // TimelineGapSlot (interactive empty span + context menu)
+  row(
+    'track-row.gap-slot',
+    'Empty span in <track label>, <duration>, <start>–<end>',
+    'track-row.gap',
+    'Track has an empty gap interval between clips or before the first clip.',
+    'Selects the gap interval (role=button); Delete/Backspace or right-click opens Ripple Delete Gap when unlocked.',
+    `${GAP_SLOT}:105-121`,
+  ),
+  row(
+    'track-row.gap-actions-menu',
+    'Gap actions',
+    'track-row.gap',
+    'Gap context menu is open (right-click on a TimelineGapSlot).',
+    'Menu container (role=menu) for gap actions.',
+    `${GAP_SLOT}:122-139`,
+  ),
+  row(
+    'track-row.gap-ripple-delete',
+    'Ripple Delete Gap',
+    'track-row.gap',
+    'Gap context menu is open on an unlocked track with onRippleDeleteGap wired.',
+    'Ripple-deletes the selected gap interval once.',
+    `${GAP_SLOT}:129-137`,
   ),
 
   // Markers (track row index 0)
@@ -451,7 +567,7 @@ export const timelineControlCases = Object.freeze([
     'track-row.marker',
     'At least one marker exists (rendered in the first track row).',
     'Selects the marker and seeks to it (aria-pressed mirrors selection). Right-click removes the marker. Delete shortcut removes it while selected.',
-    `${PANEL}:4124-4152`,
+    `${PANEL}:6494-6512`,
   ),
   row(
     'track-row.marker-remove',
@@ -459,7 +575,7 @@ export const timelineControlCases = Object.freeze([
     'track-row.marker',
     'At least one marker exists.',
     'Removes this marker only (marker removal, not clip removal).',
-    `${PANEL}:4153-4163`,
+    `${PANEL}:6513-6523`,
   ),
 
   // Clips (per clip in a track row)
@@ -469,22 +585,46 @@ export const timelineControlCases = Object.freeze([
     'track-row.clip',
     'At least one clip exists. Missing media adds ", media missing" to the name.',
     'Selects the clip (aria-pressed mirrors selection). Keyboard activation follows the clip role=button.',
-    `${PANEL}:513-535`,
+    `${PANEL}:876-890`,
   ),
   row(
     'track-row.clip-trim-start',
     'Trim start of <clip label>',
     'track-row.clip',
-    'Clip is not locked (trim handles render only when unlocked).',
+    'Clip is not locked and Rate Stretch tool is inactive.',
     'Trims the clip start. Arrow keys nudge 0.1 s; Shift nudges 1 s.',
-    `${PANEL}:737-762`,
+    `${PANEL}:1202-1220`,
+  ),
+  row(
+    'track-row.clip-stretch-start',
+    'Stretch start of <clip label>',
+    'track-row.clip',
+    'Clip is not locked and Rate Stretch tool is active on a rate-stretchable clip.',
+    'Rate-stretches the clip start edge while keeping the opposite edge fixed.',
+    `${PANEL}:1202-1220`,
   ),
   row(
     'track-row.clip-trim-end',
     'Trim end of <clip label>',
     'track-row.clip',
-    'Clip is not locked (trim handles render only when unlocked).',
+    'Clip is not locked and Rate Stretch tool is inactive.',
     'Trims the clip end. Arrow keys nudge 0.1 s; Shift nudges 1 s.',
-    `${PANEL}:765-775`,
+    `${PANEL}:1245-1265`,
+  ),
+  row(
+    'track-row.clip-stretch-end',
+    'Stretch end of <clip label>',
+    'track-row.clip',
+    'Clip is not locked and Rate Stretch tool is active on a rate-stretchable clip.',
+    'Rate-stretches the clip end edge while keeping the opposite edge fixed.',
+    `${PANEL}:1245-1265`,
+  ),
+  row(
+    'track-row.clip-relink-missing',
+    'Relink <missing media>',
+    'track-row.clip',
+    'Clip references missing media and onRelinkMissing is wired.',
+    'Opens the relink flow for the missing asset.',
+    `${PANEL}:1400-1415`,
   ),
 ]);

@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { createIdentityColorGrade } from '@joy-media/project-schema';
@@ -82,6 +83,14 @@ describe('Color workspace sections', () => {
       />,
     );
 
+    const thumbs = [...markup.matchAll(/src="(\/looks\/preview\/[^"?]+\.webp)/g)];
+    expect(thumbs).toHaveLength(6);
+    const images = thumbs.map(([, src]) =>
+      readFileSync(new URL('../public' + src, import.meta.url)),
+    );
+    expect(images.every((image) => image.toString('ascii', 8, 12) === 'WEBP')).toBe(true);
+    expect(new Set(images.map((image) => image.toString('base64'))).size).toBe(6);
+    expect(markup).toContain('Missing LUT');
     expect(markup).toContain('Studio look.cube');
     expect(markup).toContain('data-property-row="LUT intensity"');
     expect(markup).toContain('Add Look or LUT keyframe at playhead');

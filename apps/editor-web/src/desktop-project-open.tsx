@@ -588,52 +588,56 @@ export function DesktopProjectOpenGate({
             confirmedAssets: nativeLifecycle.confirmedAssets?.(initialRevision),
             readConfirmedRevision: () => savedRevision,
             flushSave: async () => {
-              await activeRevisionCheck;
-              if (!isWriterCurrent() || stopped || revisionCheckFailed || approvedWrite)
-                return undefined;
-              queued = true;
-              await startSave();
-              if (
-                !isWriterCurrent() ||
-                stopped ||
-                saving ||
-                queued ||
-                reconciling ||
-                approvedWrite ||
-                revisionCheckFailed
-              )
-                return undefined;
-              return savedRevision;
+              for (let attempt = 0; attempt < 8; attempt += 1) {
+                await activeRevisionCheck;
+                if (!isWriterCurrent() || stopped || revisionCheckFailed || approvedWrite)
+                  return undefined;
+                if (attempt === 0) queued = true;
+                await startSave();
+                if (!isWriterCurrent() || stopped || revisionCheckFailed || approvedWrite)
+                  return undefined;
+                if (!saving && !queued && activeSave === undefined && !reconciling) {
+                  return savedRevision;
+                }
+              }
+              return undefined;
             },
             canReopen: () => isWriterCurrent() && pairedProjection?.session.canRedo !== true,
             matchesSavedDraft: async (revision, readDraft) => {
-              if (
-                !isWriterCurrent() ||
-                stopped ||
-                saving ||
-                queued ||
-                reconciling ||
-                approvedWrite ||
-                revisionCheckFailed ||
-                revision !== savedRevision
-              )
-                return false;
-              const matches = await nativeLifecycle.matchesConfirmedDraft(
-                revision,
-                readDraft,
-                isWriterCurrent,
-              );
-              return (
-                matches &&
-                isWriterCurrent() &&
-                !stopped &&
-                !saving &&
-                !queued &&
-                !reconciling &&
-                !approvedWrite &&
-                !revisionCheckFailed &&
-                revision === savedRevision
-              );
+              for (let attempt = 0; attempt < 3; attempt += 1) {
+                await activeRevisionCheck;
+                if (
+                  !isWriterCurrent() ||
+                  stopped ||
+                  saving ||
+                  queued ||
+                  reconciling ||
+                  approvedWrite ||
+                  revisionCheckFailed ||
+                  revision !== savedRevision
+                )
+                  return false;
+                const matches = await nativeLifecycle.matchesConfirmedDraft(
+                  revision,
+                  readDraft,
+                  isWriterCurrent,
+                );
+                if (!matches) return false;
+                if (
+                  !isWriterCurrent() ||
+                  stopped ||
+                  saving ||
+                  queued ||
+                  approvedWrite ||
+                  revisionCheckFailed ||
+                  revision !== savedRevision
+                )
+                  return false;
+                if (!reconciling && activeRevisionCheck === undefined) return true;
+                // A read-only revision poll started mid-hash; await it on the next
+                // iteration and re-verify the live draft so no TOCTOU edit slips through.
+              }
+              return false;
             },
             ...(draft === undefined ? {} : { draft }),
             ...(initialNotice === undefined ? {} : { notice: initialNotice }),

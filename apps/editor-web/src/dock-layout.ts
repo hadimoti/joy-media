@@ -51,7 +51,7 @@ export type EditorViewMode = 'vertical' | 'widescreen';
 export const VIEW_MODE_KEY = 'joy-media.view-mode.v1';
 
 /** Per-mode Dockview JSON keys (bump when a seed changes). */
-export const DOCK_LAYOUT_VERSION = 12;
+export const DOCK_LAYOUT_VERSION = 14;
 export const DOCK_LAYOUT_SCHEMA_VERSION = 2;
 
 /** @deprecated Prefer `dockLayoutKey(mode)` — kept for migration of v8 saves. */
@@ -69,6 +69,8 @@ export const SUPERSEDED_DOCK_LAYOUT_KEYS: readonly string[] = [
   'joy-media.dockview.v9',
   'joy-media.dockview.v10',
   'joy-media.dockview.v11',
+  'joy-media.dockview.v12',
+  'joy-media.dockview.v13',
 ];
 
 /**
@@ -102,6 +104,21 @@ export function dockLayoutKey(mode: EditorViewMode): string {
   return `joy-media.dockview.${mode}.v${DOCK_LAYOUT_VERSION}`;
 }
 
+/** Prior per-mode Dockview layout keys inspected newest-first during upgrades. */
+export const LEGACY_DOCK_LAYOUT_VERSIONS = [13, 12] as const;
+
+export function legacyDockLayoutKeys(mode: EditorViewMode): readonly string[] {
+  return LEGACY_DOCK_LAYOUT_VERSIONS.map((version) => `joy-media.dockview.${mode}.v${version}`);
+}
+
+export function hasSavedDockLayout(
+  storage: Pick<ViewModeStorage, 'getItem'>,
+  mode: EditorViewMode,
+): boolean {
+  if (storage.getItem(dockLayoutKey(mode)) !== null) return true;
+  return legacyDockLayoutKeys(mode).some((key) => storage.getItem(key) !== null);
+}
+
 export function isEditorViewMode(value: unknown): value is EditorViewMode {
   return value === 'vertical' || value === 'widescreen';
 }
@@ -119,8 +136,22 @@ export function saveViewMode(storage: ViewModeStorage, mode: EditorViewMode): vo
   storage.setItem(VIEW_MODE_KEY, mode);
 }
 
-/** Copy legacy single-key v8 layout into the vertical per-mode slot once. */
+/**
+ * Copy legacy layouts into the current per-mode slots once without discarding
+ * original bytes or overwriting newer layouts.
+ */
 export function migrateLegacyDockLayout(storage: ViewModeStorage): void {
+  for (const mode of ['vertical', 'widescreen'] as const) {
+    const currentKey = dockLayoutKey(mode);
+    if (storage.getItem(currentKey) !== null) continue;
+    for (const legacyKey of legacyDockLayoutKeys(mode)) {
+      const legacy = storage.getItem(legacyKey);
+      if (legacy !== null) {
+        storage.setItem(currentKey, legacy);
+        break;
+      }
+    }
+  }
   const verticalKey = dockLayoutKey('vertical');
   if (storage.getItem(verticalKey) !== null) return;
   const legacy = storage.getItem(DOCK_LAYOUT_KEY);
@@ -491,7 +522,7 @@ export function compactDockLayout(
               {
                 type: 'leaf',
                 size: 450,
-                data: { views: ['timeline', 'flow'], activeView: 'timeline', id: 'timeline-row' },
+                data: { views: ['timeline'], activeView: 'timeline', id: 'timeline-row' },
               },
             ],
           },
@@ -542,7 +573,7 @@ export function verticalDockLayout(): unknown {
               {
                 type: 'leaf',
                 size: 476,
-                data: { views: ['timeline', 'flow'], activeView: 'timeline', id: 'timeline-row' },
+                data: { views: ['timeline'], activeView: 'timeline', id: 'timeline-row' },
               },
             ],
           },
@@ -602,7 +633,7 @@ export function widescreenDockLayout(): unknown {
               {
                 type: 'leaf',
                 size: 450,
-                data: { views: ['timeline', 'flow'], activeView: 'timeline', id: 'timeline-row' },
+                data: { views: ['timeline'], activeView: 'timeline', id: 'timeline-row' },
               },
             ],
           },

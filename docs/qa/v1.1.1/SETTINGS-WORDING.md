@@ -520,3 +520,10 @@ The existing global policy is now reachable under Safety and limits. It is separ
 | **Fetch models**                              | Tooltip on the refresh-models icon button in the provider API-key form.                |
 | **No models were listed for this API key.**   | Status notice when model discovery returns an empty list.                              |
 | **Could not load models from this endpoint.** | Status notice when model discovery fails.                                              |
+
+## v1.2.2 agent slot display labels
+
+| Added wording      | Location and behavior                                                                        |
+| ------------------ | -------------------------------------------------------------------------------------------- |
+| **Active model**   | Display title of the primary (`workhorse`) agent slot card and its accessible field labels.  |
+| **Creative model** | Display title of the secondary (`creative`) agent slot card and its accessible field labels. |

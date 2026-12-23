@@ -402,6 +402,14 @@ export function isOutlineTextTemplate(template: Pick<TextTemplateV1, 'style'>): 
 function TemplatePreview({ template }: { readonly template: TextTemplateV1 }) {
   const fill = template.style.fill;
   const outline = isOutlineTextTemplate(template);
+  const previewRem = Math.max(0.68, Math.min(1.2, template.style.fontSizePx / 96));
+  const previewPx = previewRem * 16;
+  const strokeScale =
+    template.style.fontSizePx > 0 ? Math.min(1, previewPx / template.style.fontSizePx) : 0.2;
+  const scaledStrokePx =
+    template.style.stroke === undefined
+      ? 0
+      : Math.max(0.75, Math.min(2, template.style.stroke.widthPx * strokeScale));
   const background =
     fill.kind === 'linear-gradient'
       ? `linear-gradient(${fill.angleDeg}deg, ${fill.stops.map((stop) => `${stop.color} ${Math.round(stop.offset * 100)}%`).join(', ')})`
@@ -411,14 +419,18 @@ function TemplatePreview({ template }: { readonly template: TextTemplateV1 }) {
       className={`text-template-preview${outline ? ' is-outline' : ''}`}
       dir={template.style.direction}
       style={{
-        color: fill.kind === 'solid' ? fill.color : fill.stops[0]?.color,
+        color: fill.kind === 'solid' ? fill.color : 'transparent',
+        WebkitTextFillColor: fill.kind === 'solid' ? fill.color : 'transparent',
         WebkitTextStroke:
           template.style.stroke === undefined
             ? undefined
-            : `${template.style.stroke.widthPx}px ${template.style.stroke.color}`,
+            : `${scaledStrokePx.toFixed(2)}px ${template.style.stroke.color}`,
+        paintOrder: 'stroke fill',
         backgroundImage: background,
+        backgroundClip: fill.kind === 'linear-gradient' ? 'text' : undefined,
+        WebkitBackgroundClip: fill.kind === 'linear-gradient' ? 'text' : undefined,
         fontFamily: resolveContentFontFamily(template.style.fontFamily),
-        fontSize: `${Math.max(0.68, Math.min(1.2, template.style.fontSizePx / 96))}rem`,
+        fontSize: `${previewRem}rem`,
         fontStyle: template.style.italic ? 'italic' : 'normal',
         fontWeight: template.style.fontWeight,
         letterSpacing: `${Math.min(2, template.style.tracking / 4)}px`,

@@ -523,10 +523,12 @@ test('every command of commands.ts SpikeCommand has a cycle row or is listed as 
   const commands = [...union.matchAll(/type: '([^']+)'/gu)].map((match) => match[1]);
   assert.equal(
     commands.length,
-    29,
-    `commands.ts:196-227 lists 29 commands, found ${commands.length}`,
+    34,
+    `commands.ts:272-315 lists 34 commands, found ${commands.length}`,
   );
-  const covered = new Set(TIMELINE_ROWS.filter((row) => row.act).map((row) => row.command));
+  const actRows = TIMELINE_ROWS.filter((row) => row.act);
+  const covered = new Set(actRows.map((row) => row.command));
+  assert.equal(actRows.length, covered.size, 'every cycle row must cover a unique SpikeCommand');
   for (const command of commands) {
     const rowCount = Number(covered.has(command)) + Number(command in NOT_REACHABLE_COMMANDS);
     assert.equal(
@@ -805,4 +807,169 @@ test('normalizeDocument treats a false track flag as no flag (Lock then Undo lea
     normalizeDocument(doc({ id: 't' })),
     normalizeDocument(doc({ id: 't', locked: true })),
   );
+});
+
+test('new SpikeCommand rows D-A06-21..24 validate solo, frame rate, retimeClip, and slipClip state transitions', () => {
+  const baseDoc = {
+    rootCompositionId: 'c',
+    compositions: {
+      c: {
+        frameRate: { num: 30, den: 1 },
+        tracks: [
+          {
+            id: 't1',
+            clips: [{ id: 'clip-1', startUs: 0, durationUs: 2_000_000, sourceInUs: 0 }],
+          },
+        ],
+      },
+    },
+  };
+
+  const soloRow = TIMELINE_ROWS_BY_ID['D-A06-21'];
+  assert.equal(soloRow.command, 'timeline.setTrackSolo');
+  assert.match(soloRow.check(baseDoc, baseDoc), /no track is soloed/u);
+  assert.equal(
+    soloRow.check(baseDoc, {
+      ...baseDoc,
+      compositions: {
+        c: {
+          ...baseDoc.compositions.c,
+          tracks: [{ ...baseDoc.compositions.c.tracks[0], solo: true }],
+        },
+      },
+    }),
+    undefined,
+  );
+
+  const fpsRow = TIMELINE_ROWS_BY_ID['D-A06-22'];
+  assert.equal(fpsRow.command, 'timeline.setCompositionFrameRate');
+  assert.match(fpsRow.check(baseDoc, baseDoc), /frame rate did not change/u);
+  assert.equal(
+    fpsRow.check(baseDoc, {
+      ...baseDoc,
+      compositions: { c: { ...baseDoc.compositions.c, frameRate: { num: 24, den: 1 } } },
+    }),
+    undefined,
+  );
+
+  const retimeRow = TIMELINE_ROWS_BY_ID['D-A06-23'];
+  assert.equal(retimeRow.command, 'timeline.retimeClip');
+  assert.match(retimeRow.check(baseDoc, baseDoc), /speedCurve/u);
+  assert.equal(
+    retimeRow.check(baseDoc, {
+      ...baseDoc,
+      compositions: {
+        c: {
+          ...baseDoc.compositions.c,
+          tracks: [
+            {
+              id: 't1',
+              clips: [
+                {
+                  ...baseDoc.compositions.c.tracks[0].clips[0],
+                  speedCurve: { presetId: 'montage' },
+                },
+              ],
+            },
+          ],
+        },
+      },
+    }),
+    undefined,
+  );
+
+  const slipRow = TIMELINE_ROWS_BY_ID['D-A06-24'];
+  assert.equal(slipRow.command, 'timeline.slipClip');
+  assert.match(slipRow.check(baseDoc, baseDoc), /sourceInUs stayed/u);
+  assert.match(
+    slipRow.check(baseDoc, {
+      ...baseDoc,
+      compositions: {
+        c: {
+          ...baseDoc.compositions.c,
+          tracks: [
+            {
+              id: 't1',
+              clips: [
+                {
+                  ...baseDoc.compositions.c.tracks[0].clips[0],
+                  startUs: 100_000,
+                  sourceInUs: 500_000,
+                },
+              ],
+            },
+          ],
+        },
+      },
+    }),
+    /slip changed placement/u,
+  );
+  assert.equal(
+    slipRow.check(baseDoc, {
+      ...baseDoc,
+      compositions: {
+        c: {
+          ...baseDoc.compositions.c,
+          tracks: [
+            {
+              id: 't1',
+              clips: [{ ...baseDoc.compositions.c.tracks[0].clips[0], sourceInUs: 500_000 }],
+            },
+          ],
+        },
+      },
+    }),
+    undefined,
+  );
+
+  assert.match(NOT_REACHABLE_COMMANDS['timeline.moveLinkedGroup'], /internalOnly/u);
+});
+
+test('D-A06-24 prepare trims >50% off end, act drags positively >1 clip length, and finally restores Slip edit tool', async (t) => {
+  const baseDoc = {
+    id: 'p',
+    rootCompositionId: 'c',
+    compositions: {
+      c: {
+        tracks: [
+          {
+            id: 't1',
+            clips: [{ id: 'clip-1', startUs: 0, durationUs: 2_000_000, sourceInUs: 0 }],
+          },
+        ],
+      },
+    },
+  };
+  const app = createFakeApp({ doc: baseDoc });
+  const ctx = makeContext(t, app);
+  const mouseMoves = [];
+  const origMove = app.page.mouse.move.bind(app.page.mouse);
+  app.page.mouse.move = async (x, y, opts) => {
+    mouseMoves.push(x);
+    return origMove(x, y, opts);
+  };
+  let slipPressed = false;
+  const origClick = app.world.onClick;
+  app.world.onClick = (key) => {
+    if (key === 'button:Slip edit tool') {
+      slipPressed = !slipPressed;
+      if (slipPressed) app.world.pressed.add(key);
+      else app.world.pressed.delete(key);
+    }
+    origClick?.(key);
+  };
+
+  const slipRow = TIMELINE_ROWS_BY_ID['D-A06-24'];
+  await slipRow.prepare(app.page, ctx);
+  // Default fake boundingBox is width 100, center x = 60 -> end trim drags left by 65 px (x ends at -5).
+  assert.ok(mouseMoves.at(-1) < mouseMoves[0], 'prepare must trim the clip end leftward');
+  assert.ok(mouseMoves[0] - mouseMoves.at(-1) > 50, 'prepare must trim >50% of clip width');
+
+  const movesBeforeAct = mouseMoves.length;
+  await slipRow.act(app.page, ctx);
+  const actMoves = mouseMoves.slice(movesBeforeAct);
+  // Positive drag >100% of trimmed clip width (100 * 1.25 = +125 px) dispatches timeline.slipClip.
+  assert.ok(actMoves.at(-1) > actMoves[0], 'act must drag positively into trimmed tail headroom');
+  assert.ok(actMoves.at(-1) - actMoves[0] > 100, 'act must drag >1 clip width for slipClip');
+  assert.equal(slipPressed, false, 'Slip edit tool must be toggled off in finally');
 });

@@ -151,7 +151,7 @@ describe('Slice 7C unified Settings host, local runtimes, preferences bridge, bl
           policy={DEFAULT_AGENT_POLICY}
           onPolicyCommit={onPolicyCommit}
           workhorseSlot={WORKHORSE_SLOT}
-          libraryDirectory="C:\\Users\\Demo\\JOY\\Library"
+          libraryDirectory="D:\\Users\\Demo\\JOY\\Library"
           onClose={onClose}
         />,
       );
@@ -308,11 +308,10 @@ describe('Slice 7C unified Settings host, local runtimes, preferences bridge, bl
     expect(container.querySelector('[data-pending-task-intent]')?.textContent).toContain(
       'Transcribe Persian interview',
     );
-    // Unavailable upscale stays disabled with actionable reason and NEVER renders a disabled download/setup invitation.
+    // Unavailable upscale shows the status badge and actionable reason without a redundant disabled button or setup invitation.
     const upscaleRow = container.querySelector('[data-runtime-id="video-upscale"]');
-    const upscaleBtn = upscaleRow?.querySelector<HTMLButtonElement>('button');
-    expect(upscaleBtn?.disabled).toBe(true);
-    expect(upscaleBtn?.textContent).toBe('Unavailable');
+    expect(upscaleRow?.querySelector('button')).toBeNull();
+    expect(upscaleRow?.textContent).toContain('Unavailable');
     expect(upscaleRow?.textContent).not.toContain('Set up locally');
     expect(upscaleRow?.textContent).toContain('No supported local GPU detected');
 

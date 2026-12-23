@@ -59,6 +59,7 @@
 
 .joy-code-header-title-input {
   box-sizing: border-box;
+  flex: 1 1 auto;
   width: 100%;
   min-width: 0;
   height: 26px;
@@ -211,6 +212,25 @@
 }
 
 .joy-code-header-popover .joy-code-capability:focus-visible:not([data-joy-pointer-focus]) {
+  outline: 2px solid var(--joy-accent, #e7be5d);
+  outline-offset: -1px;
+}
+
+.joy-code-telegram-stop-btn {
+  flex: none;
+  height: 20px;
+  padding: 0 7px;
+  border: 1px solid color-mix(in srgb, var(--joy-danger, #f87171) 60%, transparent);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--joy-danger, #f87171) 14%, transparent);
+  color: var(--joy-danger, #f87171);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.joy-code-telegram-stop-btn:focus-visible:not([data-joy-pointer-focus]) {
   outline: 2px solid var(--joy-accent, #e7be5d);
   outline-offset: -1px;
 }

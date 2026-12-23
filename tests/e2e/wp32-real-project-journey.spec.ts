@@ -253,12 +253,14 @@ test.describe('WP-32 real-project workflow acceptance', () => {
         await trimEnd.press('Shift+ArrowLeft');
         for (let step = 0; step < 5; step += 1) await trimEnd.press('ArrowLeft');
         await expect(videoClip).toHaveAttribute('aria-label', /, 0\.5s, /);
-        await page.getByRole('button', { name: 'Duplicate clip' }).click();
+        await videoClip.click({ button: 'right' });
+        await page.getByRole('menuitem', { name: /^Duplicate/ }).click();
         await expect(page.locator('.timeline-clip[data-clip-id]')).toHaveCount(4);
       });
 
       await runCheckpoint(checkpoints, 'import and render captions', async () => {
         await openPanel(page, 'Captions');
+        await page.getByRole('tab', { name: 'Transcript', exact: true }).click();
         await page.getByRole('button', { name: 'Add caption track' }).click();
         await expect(page.getByRole('button', { name: 'Add caption', exact: true })).toBeVisible();
         await page
@@ -306,7 +308,7 @@ test.describe('WP-32 real-project workflow acceptance', () => {
           await page.getByRole('button', { name: 'Export MP4' }).click();
           const exportDialog = page.getByRole('dialog', { name: 'Export', exact: true });
           await expect(exportDialog).toBeVisible();
-          await exportDialog.getByRole('button', { name: 'Export MP4', exact: true }).click();
+          await exportDialog.getByRole('button', { name: 'Start MP4 export', exact: true }).click();
           await expect(
             page.getByText(/Export failed: The project is not the confirmed saved revision/),
           ).toBeVisible();

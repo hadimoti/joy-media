@@ -1,7 +1,7 @@
 import type { BrowserAsset, BrowserDerivative } from './control-plane-client.js';
 
 /** Primary library sections. There is deliberately no global "all assets" view. */
-export type AssetCategory = BrowserAsset['kind'] | 'all';
+export type AssetCategory = BrowserAsset['kind'] | 'all' | '3d';
 export type AssetCollectionId = 'browse' | `category:${string}`;
 export type AssetAvailability = 'all' | BrowserDerivative['availability'] | 'none';
 export type AssetSort = 'recent' | 'name' | 'size' | 'tags';
@@ -98,20 +98,29 @@ const CATEGORY_PREFIX = 'category-';
 
 const COLLECTION_LABELS: Readonly<Record<string, string>> = {
   elements: 'Creative elements',
+  'creative-elements': 'Creative elements',
   review: 'Needs review',
   logo: 'Brand marks',
   arrow: 'Arrows',
+  background: 'Backgrounds',
+  cursor: 'Cursors',
   effects: 'Effects',
   icon: 'Icons',
   illustration: 'Illustrations',
   pattern: 'Patterns',
   photo: 'Photos',
   shape: 'Shapes',
+  sprite: 'Sprites',
   text: 'Text',
+  texture: 'Textures',
   transition: 'Transitions',
   ui: 'UI graphics',
   clips: 'Clips',
   tracks: 'Tracks',
+  sfx: 'Sound effects',
+  ambience: 'Ambience',
+  music: 'Music',
+  voice: 'Voice',
 };
 
 const COLLECTION_ORDER = [
@@ -220,7 +229,7 @@ export const ASSET_LIBRARY_FILTER_DISPOSITIONS = Object.freeze({
   }),
   retained: Object.freeze({
     legacyTagSearch: true,
-    mediaKindCategories: Object.freeze(['all', 'image', 'video', 'audio'] as const),
+    mediaKindCategories: Object.freeze(['all', 'image', 'video', 'audio', '3d'] as const),
     sortModes: Object.freeze(['recent', 'name', 'size', 'tags'] as const),
   }),
 });

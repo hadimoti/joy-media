@@ -580,6 +580,10 @@ input[type='checkbox']:focus-visible:not([data-joy-pointer-focus]) {
 
 /* One short line under the tabs saying why the body is idle (§3c). */
 .joy-panel-note {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
   flex-shrink: 0;
   margin: 0;
   padding: var(--space-1) 0;
@@ -588,18 +592,23 @@ input[type='checkbox']:focus-visible:not([data-joy-pointer-focus]) {
   text-align: center;
 }
 
+.joy-panel-note-text {
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
 /* A note that can be dismissed: the close icon sits in front of the text, in the theme yellow. */
 .joy-panel-note-close {
   display: inline-flex;
-  width: 1.4rem;
-  height: 1.4rem;
-  margin-inline-end: 0.35rem;
+  flex: 0 0 auto;
+  width: 1.25rem;
+  height: 1.25rem;
+  margin: 0;
   padding: 0;
   align-items: center;
   justify-content: center;
-  vertical-align: middle;
   border: 0;
-  border-radius: 0.25rem;
+  border-radius: var(--radius-xs);
   background: transparent;
   color: var(--joy-accent);
   cursor: pointer;
@@ -3635,12 +3644,18 @@ label {
   gap: 0.15rem;
 }
 
+.timeline-toolbar-group.timeline-toolbar-snap {
+  margin-left: auto;
+}
 .timeline-toolbar-group.timeline-toolbar-zoom {
   flex-wrap: wrap;
   margin-left: auto;
 }
 .timeline-toolbar-sep:has(+ .timeline-toolbar-zoom) {
   margin-left: auto;
+}
+.timeline-toolbar-snap + .timeline-toolbar-sep:has(+ .timeline-toolbar-zoom) {
+  margin-left: 0;
 }
 .timeline-toolbar-sep:has(+ .timeline-toolbar-zoom) + .timeline-toolbar-zoom {
   margin-left: 0;
@@ -3771,7 +3786,7 @@ label {
   }
 }
 
-/* Select tool: arrow cursor (hotspot near tip) over tracks/clips. */
+/* Select tool: arrow cursor (hotspot near tip) over tracks/clips; grabbing hand when holding/dragging a clip. */
 .timeline-panel.select-tool-active .timeline-lane,
 .timeline-panel.select-tool-active .timeline-clip {
   cursor:
@@ -3779,14 +3794,122 @@ label {
       3 2,
     default;
 }
+.timeline-panel.select-tool-active .timeline-clip:active:not(.locked),
 .timeline-panel.select-tool-active .timeline-clip.dragging {
-  cursor:
-    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 16 16'%3E%3Cpath fill='%23e8e8ec' stroke='%23141416' stroke-width='0.8' d='M3.5 2.5 7 13.5l2-4 4-2Z'/%3E%3C/svg%3E")
-      3 2,
-    grabbing;
+  cursor: grabbing;
 }
 .timeline-panel.select-tool-active .timeline-clip-trim {
   cursor: ew-resize;
+}
+
+.timeline-toolbar-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+}
+.timeline-toolbar .timeline-toolbar-group:not(.timeline-toolbar-zoom) .icon-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 28px;
+  height: 24px;
+  padding: 0 7px;
+  border: 1px solid var(--joy-border);
+  border-radius: 999px;
+  background: transparent;
+}
+.timeline-toolbar
+  .timeline-toolbar-group:not(.timeline-toolbar-zoom)
+  .icon-button:hover:not(:disabled),
+.timeline-toolbar
+  .timeline-toolbar-group:not(.timeline-toolbar-zoom)
+  .icon-button[aria-expanded='true'] {
+  border-color: var(--color-joy);
+  color: var(--joy-text);
+}
+.timeline-toolbar
+  .timeline-toolbar-group:not(.timeline-toolbar-zoom)
+  .icon-button[aria-pressed='true']:not(:disabled) {
+  border-color: color-mix(in srgb, var(--color-joy) 75%, var(--joy-border));
+}
+.timeline-toolbar .timeline-toolbar-group:not(.timeline-toolbar-zoom) .icon-button:disabled {
+  border-color: color-mix(in srgb, var(--joy-border) 55%, transparent);
+}
+.timeline-toolbar-drawer-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+.timeline-toolbar-drawer-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.2rem;
+  padding: 0 8px;
+  width: auto;
+}
+.timeline-toolbar-drawer-caret {
+  display: inline-flex;
+  align-items: center;
+  opacity: 0.75;
+}
+.timeline-toolbar-drawer-caret svg {
+  width: 0.7rem;
+  height: 0.7rem;
+}
+.timeline-toolbar-drawer {
+  position: absolute;
+  top: calc(100% + 0.3rem);
+  left: 0;
+  z-index: 60;
+  min-width: 11rem;
+  padding: 0.3rem;
+  border: 1px solid var(--joy-border-hover);
+  border-radius: 0.45rem;
+  background: var(--joy-bg-panel);
+  box-shadow: 0 10px 28px rgb(0 0 0 / 55%);
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+}
+.timeline-toolbar-drawer-item {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  width: 100%;
+  padding: 0.42rem 0.6rem;
+  border: 0;
+  border-radius: 0.32rem;
+  background: transparent;
+  color: var(--joy-text);
+  font-size: var(--joy-type-sm, 0.75rem);
+  line-height: 1.25;
+  text-align: left;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.timeline-toolbar-drawer-item:hover,
+.timeline-toolbar-drawer-item:focus-visible:not([data-joy-pointer-focus]) {
+  background: var(--joy-bg-hover);
+  outline: none;
+}
+.timeline-toolbar-drawer-item.is-active {
+  background: color-mix(in srgb, var(--joy-text) 14%, transparent);
+  color: var(--joy-text);
+  font-weight: 600;
+}
+.timeline-toolbar-drawer-item svg {
+  width: 0.95rem;
+  height: 0.95rem;
+  flex: none;
+}
+.timeline-toolbar-drawer-label {
+  flex: 1 1 auto;
+}
+.timeline-toolbar-drawer-shortcut {
+  flex: none;
+  font-size: var(--joy-type-xs, 0.75rem);
+  color: var(--joy-text-secondary);
+  margin-left: 0.75rem;
 }
 
 .timeline-panel.split-tool-active .timeline-tracks,
@@ -3806,11 +3929,23 @@ label {
   position: absolute;
   top: 0;
   bottom: 0;
-  width: 1px;
-  background: #fff;
-  opacity: 0.8;
+  width: 2px;
+  background: var(--joy-accent, #f2c94c);
+  box-shadow: 0 0 6px rgb(0 0 0 / 65%);
+  opacity: 0.95;
   pointer-events: none;
-  z-index: 10;
+  z-index: 12;
+}
+.timeline-split-guide::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 50%;
+  width: 8px;
+  height: 8px;
+  transform: translateX(-50%);
+  border-radius: 0 0 3px 3px;
+  background: var(--joy-accent, #f2c94c);
 }
 
 .timeline-timecode {
@@ -3925,6 +4060,13 @@ label {
    deliberate clearance so the playhead rail never obscures its timecode. */
 .timeline-ruler-tick.major.timeline-ruler-tick--origin {
   padding-inline-start: 0.85rem;
+}
+/* Right-align the final ruler label so it stays readable instead of clipping at the edge. */
+.timeline-ruler-tick.major.timeline-ruler-tick--end {
+  transform: translateX(-100%);
+  border-inline-start: 0;
+  border-inline-end: 1px solid var(--joy-text-faint);
+  padding: 1px 4px 0 0;
 }
 .timeline-tracks-grid {
   position: absolute;
@@ -4106,7 +4248,7 @@ label {
   width: 12px;
   height: 12px;
   border-radius: 50%;
-  background: var(--timeline-track-color, var(--joy-border-hover));
+  background: var(--timeline-track-color, var(--track-dot-default, var(--joy-border-hover)));
 }
 .timeline-track-color-swatch[data-color='violet'],
 .timeline-track[data-track-label-color='violet'] {
@@ -4343,10 +4485,49 @@ label {
     var(--clip-tint, var(--joy-bg-control));
 }
 .timeline-clip--comp {
+  --clip-type: #5b8def;
+  --clip-rail-fill: var(--timeline-track-color, var(--clip-type));
   background:
     linear-gradient(180deg, rgb(255 255 255 / 12%), transparent 40%, rgb(0 0 0 / 18%)),
     var(--clip-tint, var(--joy-bg-active));
   --clip-rail: var(--joy-accent);
+}
+
+/* ─── Compact (Small, 50%) Timeline Track & Clip Density ─── */
+.timeline-panel[data-track-density='small'] .timeline-track {
+  min-height: 31px !important;
+}
+.timeline-panel[data-track-density='small'] .timeline-track-header {
+  min-height: 31px !important;
+  height: 31px !important;
+  padding-block: 0;
+}
+.timeline-panel[data-track-density='small'] .timeline-lane {
+  min-height: 31px !important;
+  height: 31px !important;
+}
+.timeline-panel[data-track-density='small'] .timeline-clip-filmstrip,
+.timeline-panel[data-track-density='small'] .timeline-clip-waveform,
+.timeline-panel[data-track-density='small'] .timeline-clip-thumb,
+.timeline-panel[data-track-density='small'] .timeline-clip-thumbs,
+.timeline-panel[data-track-density='small'] .timeline-clip-kind-surface,
+.timeline-panel[data-track-density='small'] .timeline-clip-visual-preview {
+  display: none !important;
+}
+.timeline-panel[data-track-density='small'] .timeline-clip {
+  top: 2px;
+  bottom: 2px;
+  height: 27px !important;
+  min-height: 27px !important;
+  max-height: 27px !important;
+  display: flex;
+  align-items: center;
+}
+.timeline-panel[data-track-density='small'] .timeline-clip-header {
+  height: 100%;
+  min-height: 22px;
+  padding-block: 0;
+  align-items: center;
 }
 /* Text and effect take the T-D11 type tint, so they are not listed here. */
 .timeline-clip--caption,
@@ -4373,21 +4554,21 @@ label {
 }
 .timeline-clip--caption .timeline-clip-kind-surface {
   background:
-    linear-gradient(180deg, rgb(255 255 255 / 9%), transparent 48%),
-    repeating-linear-gradient(90deg, transparent 0 18px, rgb(255 255 255 / 7%) 18px 19px),
+    linear-gradient(180deg, rgb(255 255 255 / 12%), transparent 48%),
+    repeating-linear-gradient(90deg, transparent 0 18px, rgb(255 255 255 / 10%) 18px 19px),
     var(--clip-tint, var(--joy-bg-raised));
 }
 .timeline-clip--motion .timeline-clip-kind-surface {
   background:
-    linear-gradient(135deg, transparent 0 38%, rgb(255 255 255 / 8%) 39% 42%, transparent 43%),
-    linear-gradient(180deg, rgb(255 255 255 / 6%), transparent 52%),
+    linear-gradient(135deg, transparent 0 38%, rgb(255 255 255 / 12%) 39% 42%, transparent 43%),
+    linear-gradient(180deg, rgb(255 255 255 / 10%), transparent 52%),
     var(--clip-tint, var(--joy-bg-control));
 }
 .timeline-clip--filter .timeline-clip-kind-surface {
   background: linear-gradient(
     90deg,
     var(--clip-tint, var(--joy-bg-raised)),
-    color-mix(in srgb, var(--clip-tint, var(--joy-bg-active)) 80%, var(--joy-bg-active)) 50%,
+    color-mix(in srgb, var(--clip-tint, var(--joy-bg-active)) 84%, white 16%) 50%,
     var(--clip-tint, var(--joy-bg-raised))
   );
 }
@@ -4396,22 +4577,22 @@ label {
     linear-gradient(
       180deg,
       transparent 18%,
-      rgb(255 255 255 / 12%) 19% 22%,
+      rgb(255 255 255 / 14%) 19% 22%,
       transparent 23% 48%,
-      rgb(255 255 255 / 8%) 49% 52%,
+      rgb(255 255 255 / 10%) 49% 52%,
       transparent 53% 78%,
-      rgb(255 255 255 / 10%) 79% 82%,
+      rgb(255 255 255 / 12%) 79% 82%,
       transparent 83%
     ),
     var(--clip-tint, var(--joy-bg-control));
 }
 .timeline-clip--scene3d .timeline-clip-kind-surface {
   background:
-    linear-gradient(30deg, transparent 48%, rgb(255 255 255 / 8%) 49% 51%, transparent 52%) 0 0 /
+    linear-gradient(30deg, transparent 48%, rgb(255 255 255 / 11%) 49% 51%, transparent 52%) 0 0 /
       20px 12px,
-    linear-gradient(150deg, transparent 48%, rgb(255 255 255 / 6%) 49% 51%, transparent 52%) 0 0 /
+    linear-gradient(150deg, transparent 48%, rgb(255 255 255 / 9%) 49% 51%, transparent 52%) 0 0 /
       20px 12px,
-    linear-gradient(180deg, rgb(255 255 255 / 7%), transparent 58%),
+    linear-gradient(180deg, rgb(255 255 255 / 10%), transparent 58%),
     var(--clip-tint, var(--joy-bg-raised));
   perspective: 120px;
 }
@@ -4451,6 +4632,37 @@ label {
 .timeline-clip--text,
 .timeline-clip--effect {
   --clip-rail-fill: var(--clip-type);
+}
+/* Default studio colours for the 6 non-media clip types so they never blend into the dark timeline. */
+.timeline-clip--adjust {
+  --clip-type: #e88a4a;
+  --clip-rail-fill: var(--clip-type);
+  --clip-rail: var(--clip-type);
+}
+.timeline-clip--filter {
+  --clip-type: #e077c7;
+  --clip-rail-fill: var(--clip-type);
+  --clip-rail: var(--clip-type);
+}
+.timeline-clip--motion {
+  --clip-type: #2cb4e6;
+  --clip-rail-fill: var(--clip-type);
+  --clip-rail: var(--clip-type);
+}
+.timeline-clip--caption {
+  --clip-type: #8ec752;
+  --clip-rail-fill: var(--clip-type);
+  --clip-rail: var(--clip-type);
+}
+.timeline-clip--scene3d {
+  --clip-type: #38c97a;
+  --clip-rail-fill: var(--clip-type);
+  --clip-rail: var(--clip-type);
+}
+.timeline-clip--overlay {
+  --clip-type: #94a3b8;
+  --clip-rail-fill: var(--clip-type);
+  --clip-rail: var(--clip-type);
 }
 .timeline-clip--video .timeline-clip-cell {
   background: linear-gradient(145deg, rgb(255 255 255 / 13%), transparent 52%), var(--clip-tint);
@@ -4555,11 +4767,11 @@ label {
 }
 .timeline-clip--overlay .timeline-clip-filmstrip {
   bottom: 32%;
-  border-bottom: 1px solid var(--joy-border-subtle);
+  border-bottom: 1px solid color-mix(in srgb, var(--clip-type) 38%, transparent);
 }
 .timeline-clip--overlay .timeline-clip-cell {
   background:
-    linear-gradient(165deg, rgb(255 255 255 / 12%), transparent 48%),
+    linear-gradient(165deg, rgb(255 255 255 / 16%), transparent 48%),
     var(--clip-tint, var(--joy-bg-control));
 }
 .waveform-preview-canvas {
@@ -4709,6 +4921,15 @@ label {
   font-variant-numeric: tabular-nums;
   color: var(--joy-text-secondary);
   direction: ltr;
+}
+.timeline-clip.has-trailing-transition .timeline-clip-chrome {
+  padding-inline-end: 1.35rem;
+}
+.timeline-clip--video .timeline-clip-duration {
+  color: #fff;
+  text-shadow:
+    0 1px 2px rgb(0 0 0 / 85%),
+    0 0 3px rgb(0 0 0 / 70%);
 }
 /* Clips show their icon and length only; the name stays in the tooltip and the accessible name. */
 /* Where a dragged clip will land: a dashed outline in the theme colour, red when the drop is refused. */
@@ -5505,12 +5726,17 @@ label {
   gap: 0.2rem;
 }
 .caption-action-menu > summary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.25rem;
   min-height: var(--control-sm);
-  padding: 0.2rem 0.4rem;
+  padding: 0 0.45rem;
   border: 1px solid var(--joy-border-soft);
   border-radius: var(--radius-sm);
   color: var(--joy-text-secondary);
   font-size: var(--joy-type-xs);
+  line-height: 1;
   cursor: pointer;
   list-style: none;
 }
@@ -5519,7 +5745,9 @@ label {
 }
 .caption-action-menu > summary::after {
   content: '⌄';
-  margin-inline-start: 0.25rem;
+  margin-inline-start: 0;
+  line-height: 1;
+  transform: translateY(-0.14em);
 }
 .caption-action-menu[open] > summary {
   border-color: var(--joy-accent);
@@ -8528,6 +8756,7 @@ label {
   pointer-events: none;
 }
 .asset-card-media-wrap {
+  position: relative;
   display: block;
   width: 100%;
   overflow: hidden;
@@ -12330,6 +12559,24 @@ body:has(.joy-code-composer[data-agent-processing='true'])
   font-size: var(--joy-type-xs);
 }
 
+.panel-tab-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.05rem;
+  height: 1.05rem;
+  padding: 0 0.25rem;
+  margin-left: 0.25rem;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--joy-accent) 22%, transparent);
+  border: 1px solid color-mix(in srgb, var(--joy-accent) 60%, transparent);
+  color: var(--joy-accent);
+  font-size: 0.75rem;
+  font-weight: 700;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+
 @keyframes joy-agent-tab-pulse {
   0%,
   100% {
@@ -13860,7 +14107,13 @@ body:has(.joy-code-composer[data-agent-processing='true'])
 /* The cover: the whole frame at its own shape, on a neutral ground (T-D07). */
 .project-library-card-thumb {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
   height: 9rem;
+  min-width: 0;
+  min-height: 0;
+  padding: 0.35rem;
+  box-sizing: border-box;
   place-items: center;
   overflow: hidden;
   background: var(--joy-bg-elevated);
@@ -13873,6 +14126,10 @@ body:has(.joy-code-composer[data-agent-processing='true'])
 }
 .project-library-card-cover {
   display: block;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
   max-width: 100%;
   max-height: 100%;
   object-fit: contain;
@@ -14927,6 +15184,30 @@ body:has(.joy-code-composer[data-agent-processing='true'])
   font-size: var(--joy-type-xs);
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.scene3d-empty-state {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 0;
+  padding: 24px 20px;
+  text-align: center;
+  color: var(--joy-text-secondary);
+}
+.scene3d-empty-title {
+  margin: 0;
+  color: var(--joy-text);
+  font-size: var(--joy-type-sm);
+  font-weight: 600;
+}
+.scene3d-empty-copy {
+  max-width: 300px;
+  margin: 0;
+  font-size: var(--joy-type-xs);
+  line-height: 1.5;
 }
 /* T-P02 (OB-02): the scene sits in a rounded card with a 12px gutter inside the
    tab. The frame owns the padding; the viewport (which the renderer measures
@@ -16884,7 +17165,7 @@ body:has(.joy-code-composer[data-agent-processing='true'])
 }
 .looks-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(8.5rem, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(126px, 100%), 1fr));
   gap: 0.4rem;
 }
 .looks-grid button,
@@ -16914,30 +17195,37 @@ body:has(.joy-code-composer[data-agent-processing='true'])
 .looks-grid .is-active .look-card-label {
   color: #f0bd2d;
 }
+.looks-grid .look-card {
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+  padding: 4px 4px 7px;
+  border-radius: 7px;
+}
+.looks-grid .look-card-label {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  padding-inline: 3px;
+}
 .look-thumb {
-  height: 2.4rem;
-  border-radius: 0.2rem;
-  background: linear-gradient(135deg, #3e6898, #dfa92a);
-}
-.look-thumb--soft-film {
-  filter: sepia(0.35);
-}
-.look-thumb--warm-cinema {
-  background: linear-gradient(135deg, #742f2e, #e2a432);
-}
-.look-thumb--cool-fade {
-  background: linear-gradient(135deg, #314b72, #9ab8c8);
-}
-.look-thumb--monochrome {
-  background: linear-gradient(135deg, #222, #ddd);
-}
-.look-thumb--none {
-  background: linear-gradient(135deg, #3d4b66, #777);
+  display: block;
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  object-fit: cover;
+  border-radius: 4px;
+  background: var(--joy-bg-deep);
 }
 .look-thumb--custom {
-  background:
-    linear-gradient(135deg, transparent 45%, rgb(255 255 255 / 28%) 46% 54%, transparent 55%),
-    conic-gradient(from 40deg, #e96b62, #e7be3f, #65bc82, #5d9be7, #a778d6, #e96b62);
+  display: grid;
+  place-items: center;
+  font-size: 12px;
+  color: var(--joy-text-secondary);
+  overflow: hidden;
+}
+.look-thumb--custom canvas {
+  width: 100%;
+  height: auto;
 }
 .scope-canvas {
   display: block;
@@ -18624,9 +18912,28 @@ body:has(.joy-code-composer[data-agent-processing='true'])
   top: 0.38rem;
   left: 0.38rem;
   z-index: 5;
-  border: 0;
+  border: 1px solid rgb(255 255 255 / 22%);
+  border-radius: 0.25rem;
+  background: rgb(16 16 18 / 78%);
+  backdrop-filter: blur(4px);
+}
+.asset-card-duration-pill {
+  position: absolute;
+  right: 0.35rem;
+  bottom: 0.35rem;
+  z-index: 4;
+  padding: 0.1rem 0.34rem;
   border-radius: 0.2rem;
-  background: transparent;
+  background: rgb(12 12 14 / 82%);
+  color: #f4f4f5;
+  font-size: var(--joy-type-xs);
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+  line-height: 1.2;
+  pointer-events: none;
+}
+.asset-grid--list .asset-card-duration-pill {
+  display: none;
 }
 .asset-grid--large .asset-card-name,
 .asset-grid--medium .asset-card-name {
@@ -18659,6 +18966,16 @@ body:has(.joy-code-composer[data-agent-processing='true'])
 .asset-grid--medium .asset-card-source {
   padding: 0.1rem 0.4rem 0.38rem;
   font-size: var(--joy-type-xs);
+}
+.asset-grid--large
+  .asset-card:not(:has(.asset-card-source)):not(:has(.asset-card-collection))
+  .asset-card-name {
+  padding-bottom: 1.35rem;
+}
+.asset-grid--medium
+  .asset-card:not(:has(.asset-card-source)):not(:has(.asset-card-collection))
+  .asset-card-name {
+  padding-bottom: 1.28rem;
 }
 
 /* Dense transition catalog: preserve a readable 4:3 preview while showing more choices. */
@@ -19661,6 +19978,15 @@ body:has(.joy-code-composer[data-agent-processing='true'])
   color: var(--joy-text);
 }
 
+.timeline-icon-pill-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 28px;
+  height: 24px;
+  padding: 0 7px;
+}
+
 .timeline-data-lanes-count {
   padding: 0 5px;
   border-radius: 999px;
@@ -20414,6 +20740,12 @@ body:has(.joy-code-composer[data-agent-processing='true'])
   padding: 2px 6px;
   border-radius: 3px;
   border: 1px solid var(--joy-border);
+}
+.shortcut-key-button {
+  min-width: 2.1rem;
+  font-family: var(--joy-font-mono);
+  font-weight: 600;
+  text-align: center;
 }
 /* Append Motion Studio Phase 2 canvas direct manipulation styles */
 .ms-layer {

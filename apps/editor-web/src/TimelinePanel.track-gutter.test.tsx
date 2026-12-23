@@ -1,19 +1,26 @@
 // @vitest-environment jsdom
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { act } from 'react';
+import { act, useState, type CSSProperties } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fitPixelsPerSecond } from '@joy-media/timeline-engine';
 import { emptySpikeProject } from '@joy-media/test-fixtures';
 import { TimelinePanel } from './TimelinePanel.js';
-import { TIMELINE_TRACK_GUTTER_STORAGE_KEY } from './TimelineTrackGutterHandle.js';
+import {
+  TIMELINE_TRACK_GUTTER_STORAGE_KEY,
+  TimelineTrackGutterHandle,
+  readStoredTimelineTrackGutterWidthPx,
+  writeStoredTimelineTrackGutterWidthPx,
+} from './TimelineTrackGutterHandle.js';
 import { readTimelineElementKindMap } from './timeline-element-kind.js';
 import { buildTimelineElementsShowcase } from './timeline-elements-showcase.js';
 import {
   TIMELINE_AUDIO_TRACK_MIN_HEIGHT_PX,
   TIMELINE_TRACK_GUTTER_MIN_PX,
   TIMELINE_TRACK_GUTTER_WIDTH_PX,
+  clampTimelineTrackGutterWidthPx,
+  timelineTrackGutterMaxPx,
 } from './timeline-layout.js';
 
 (
@@ -145,10 +152,54 @@ describe('Timeline track titles resize', () => {
     window.localStorage.clear();
   });
 
-  it('writes the gutter width to the panel as the CSS variable and exposes the separator', async () => {
+  async function mountHandleHarness(panelWidthPx = 0): Promise<{
+    readonly container: HTMLElement;
+    readonly root: Root;
+  }> {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    function Harness() {
+      const [widthPx, setWidthPx] = useState(() =>
+        clampTimelineTrackGutterWidthPx(readStoredTimelineTrackGutterWidthPx(), panelWidthPx),
+      );
+      const maxPx = timelineTrackGutterMaxPx(panelWidthPx);
+      return (
+        <div
+          className="timeline-panel"
+          style={{ '--timeline-track-gutter-width': `${widthPx}px` } as CSSProperties}
+        >
+          <div className="timeline-tracks-frame">
+            <div className="timeline-tracks" />
+            <TimelineTrackGutterHandle
+              widthPx={widthPx}
+              maxPx={maxPx}
+              onResize={(next, commit) => {
+                const clamped = clampTimelineTrackGutterWidthPx(next, panelWidthPx);
+                setWidthPx(clamped);
+                if (commit) writeStoredTimelineTrackGutterWidthPx(clamped);
+              }}
+            />
+          </div>
+        </div>
+      );
+    }
+    await act(async () => {
+      root.render(<Harness />);
+    });
+    return { container, root };
+  }
+
+  it('writes the static gutter width to TimelinePanel without a draggable splitter and keeps the handle contract intact', async () => {
     const mounted = await mount();
     expect(gutterOf(mounted.container)).toBe('192px');
-    const handle = handleOf(mounted.container);
+    // TimelinePanel intentionally keeps a static 192px track header gutter so tracks are not accidentally resized.
+    expect(handleOf(mounted.container)).toBeNull();
+    await unmount(mounted);
+
+    const standalone = await mountHandleHarness();
+    expect(gutterOf(standalone.container)).toBe('192px');
+    const handle = handleOf(standalone.container);
     expect(handle).not.toBeNull();
     expect(handle.getAttribute('aria-orientation')).toBe('vertical');
     expect(handle.getAttribute('aria-valuenow')).toBe('192');
@@ -160,11 +211,12 @@ describe('Timeline track titles resize', () => {
     expect(handle.parentElement?.classList.contains('timeline-tracks-frame')).toBe(true);
     // Not inside a draggable track header: dragging it never starts a track reorder.
     expect(handle.closest('[draggable="true"]')).toBeNull();
-    await unmount(mounted);
+    await act(async () => standalone.root.unmount());
+    standalone.container.remove();
   });
 
   it('resizes by 8 px with the arrows, 32 px with Shift, resets with Home and holds the limits', async () => {
-    const mounted = await mount();
+    const mounted = await mountHandleHarness();
     const handle = handleOf(mounted.container);
     await press(handle, 'ArrowRight');
     expect(gutterOf(mounted.container)).toBe('200px');
@@ -181,21 +233,22 @@ describe('Timeline track titles resize', () => {
     expect(handle.getAttribute('aria-valuenow')).toBe('420');
     await press(handle, 'Home');
     expect(gutterOf(mounted.container)).toBe('192px');
-    await unmount(mounted);
+    await act(async () => mounted.root.unmount());
+    mounted.container.remove();
   });
 
   it('caps the titles at 40 percent of a narrow panel', async () => {
-    widths.panel = 600;
-    const mounted = await mount();
+    const mounted = await mountHandleHarness(600);
     const handle = handleOf(mounted.container);
     expect(handle.getAttribute('aria-valuemax')).toBe('240');
     for (let index = 0; index < 10; index += 1) await press(handle, 'ArrowRight', true);
     expect(gutterOf(mounted.container)).toBe('240px');
-    await unmount(mounted);
+    await act(async () => mounted.root.unmount());
+    mounted.container.remove();
   });
 
   it('follows a pointer drag live, remembers the width, and resets on double click', async () => {
-    const mounted = await mount();
+    const mounted = await mountHandleHarness();
     const handle = handleOf(mounted.container);
     await act(async () => {
       handle.dispatchEvent(pointer('pointerdown', 100));
@@ -223,27 +276,35 @@ describe('Timeline track titles resize', () => {
     });
     expect(gutterOf(mounted.container)).toBe('192px');
     expect(window.localStorage.getItem(TIMELINE_TRACK_GUTTER_STORAGE_KEY)).toBe('192');
-    await unmount(mounted);
+    await act(async () => mounted.root.unmount());
+    mounted.container.remove();
   });
 
-  it('restores the remembered width and works when storage is broken', async () => {
+  it('restores the remembered width in gutter storage helpers and keeps TimelinePanel static', async () => {
     window.localStorage.setItem(TIMELINE_TRACK_GUTTER_STORAGE_KEY, '260');
-    const restored = await mount();
+    const panelMounted = await mount();
+    expect(gutterOf(panelMounted.container)).toBe('192px');
+    await unmount(panelMounted);
+
+    const restored = await mountHandleHarness();
     expect(gutterOf(restored.container)).toBe('260px');
-    await unmount(restored);
+    await act(async () => restored.root.unmount());
+    restored.container.remove();
 
     window.localStorage.setItem(TIMELINE_TRACK_GUTTER_STORAGE_KEY, '120');
-    const legacy = await mount();
+    const legacy = await mountHandleHarness();
     expect(gutterOf(legacy.container)).toBe(`${TIMELINE_TRACK_GUTTER_MIN_PX}px`);
     expect(window.localStorage.getItem(TIMELINE_TRACK_GUTTER_STORAGE_KEY)).toBe(
       String(TIMELINE_TRACK_GUTTER_MIN_PX),
     );
-    await unmount(legacy);
+    await act(async () => legacy.root.unmount());
+    legacy.container.remove();
 
     window.localStorage.setItem(TIMELINE_TRACK_GUTTER_STORAGE_KEY, 'wide');
-    const garbage = await mount();
+    const garbage = await mountHandleHarness();
     expect(gutterOf(garbage.container)).toBe('192px');
-    await unmount(garbage);
+    await act(async () => garbage.root.unmount());
+    garbage.container.remove();
 
     vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
       throw new Error('blocked');
@@ -251,14 +312,15 @@ describe('Timeline track titles resize', () => {
     vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
       throw new Error('blocked');
     });
-    const blocked = await mount();
+    const blocked = await mountHandleHarness();
     expect(gutterOf(blocked.container)).toBe('192px');
     await press(handleOf(blocked.container), 'ArrowRight');
     expect(gutterOf(blocked.container)).toBe('200px');
-    await unmount(blocked);
+    await act(async () => blocked.root.unmount());
+    blocked.container.remove();
   });
 
-  it('fits the lanes to the scroll width minus the dragged gutter', async () => {
+  it('fits the lanes to the scroll width minus the static gutter', async () => {
     widths.tracks = 1_000;
     const mounted = await mount({ autoFit: true });
     const lastPps = () =>
@@ -266,10 +328,6 @@ describe('Timeline track titles resize', () => {
         .pixelsPerSecond;
     expect(lastPps()).toBeCloseTo(
       fitPixelsPerSecond(DURATION_US, 1_000 - TIMELINE_TRACK_GUTTER_WIDTH_PX),
-    );
-    await press(handleOf(mounted.container), 'ArrowRight', true);
-    expect(lastPps()).toBeCloseTo(
-      fitPixelsPerSecond(DURATION_US, 1_000 - TIMELINE_TRACK_GUTTER_WIDTH_PX - 32),
     );
     await unmount(mounted);
   });

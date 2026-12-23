@@ -1,3 +1,10 @@
+import {
+  buildCompactSkillDirectory,
+  getCreativeSkillBody,
+  renderSkillBodyForBudget,
+  resolveCreativeSkillBodyId,
+  searchSkillDirectory,
+} from '@joy-media/agent-tools';
 import type {
   JoyAgentToolBridge,
   JoyDocumentOperation,
@@ -86,6 +93,7 @@ const HOST_CONTEXT_DOMAINS = [
   'assets',
   'visual-objects',
   'titles',
+  'scenes',
   'presets',
   'skills',
   'looks',
@@ -114,21 +122,21 @@ const JOY_CODE_SKILL_GUIDES = [
     name: 'Titles and Lower Thirds',
     description: 'Openers, titles, quotes, speaker IDs, lower thirds, and end slates.',
     guidance:
-      'Use clean-title or rtl-editorial-title for an opener, and name-role or rtl-name-role for a lower third. Preserve exact supplied copy and interval. Use text.insertTemplate for new text or text.setContent/text.setTemplate for a resolved existing object only when advertised. joy.product-card is a content-template reference, not a text.insertTemplate ID. Preview copy, placement, and caption clearance.',
+      'Use clean-title or rtl-editorial-title for an opener, and name-role or rtl-name-role for a lower third. Preserve exact supplied copy and interval. Use text.insertTemplate for new text or text.setContent/text.setTemplate for a resolved existing object only when advertised. joy.product-card is a content-template reference, not a text.insertTemplate ID. Query library with category-icon, category-ui, or category-background before cloud stock when pairing badges or backdrops. Preview copy, placement, and caption clearance.',
   },
   {
     id: 'joy-code-cuts-and-motion',
     name: 'Cuts and Motion',
     description: 'Scoped rough cuts, transitions at real junctions, and bounded object motion.',
     guidance:
-      'Use build-rough-cut when available. Resolve adjacent clip IDs, the real junction, project frame rate, and clip handles before transition.addAtJunction. Use only the transition ID/operation pair marked runnable in presets; joy:dipToBlack is currently editor-only. Use motion.setKeyframe only for supported bindings, then inspect the junction or motion bounds in preview.',
+      'Use build-rough-cut when available. Resolve adjacent clip IDs, the real junction, project frame rate, and clip handles before transition.addAtJunction. Use only the transition ID/operation pair marked runnable in presets; joy:dipToBlack is currently editor-only. Use motion.setKeyframe only for supported bindings, query library with category-sfx or category-music for transition hits before cloud stock, and inspect the junction or motion bounds in preview.',
   },
   {
     id: 'joy-code-look-and-effects',
     name: 'Look and Effects',
     description: 'Living Looks, filters, text backdrops, and visual effects.',
     guidance:
-      'Read looks for compatible Living Looks and existing instances; use look_apply only when the separate tool is exposed and the target satisfies its constraints. Read presets for effect-preset IDs and status. Ordinary filter/effect presets are editor-only because Joy Code has no apply operation. Present unmatched designer targets as suggestions.',
+      'Read looks for compatible Living Looks and existing instances; use look_apply only when the separate tool is exposed and the target satisfies its constraints. Read presets for effect-preset IDs and status. Ordinary filter/effect presets are editor-only because Joy Code has no apply operation. Query library with category-texture, category-effects, or category-background for overlays and backdrops before cloud stock. Present unmatched designer targets as suggestions.',
   },
   {
     id: 'joy-code-format-and-delivery',
@@ -136,6 +144,14 @@ const JOY_CODE_SKILL_GUIDES = [
     description: 'Destination formats, crop planning, caption safe areas, and export checks.',
     guidance:
       'Recommend a native export preset by ID and use the export UI for delivery. Prepare a crop only when the host exposes that operation. Use verify-deliverable only when the recipe runtime reports it available and an encoded artifact can be read. Report preview evidence separately from decoded-export checks.',
+  },
+  {
+    id: 'joy-code-asset-discovery',
+    name: 'Asset Discovery',
+    description:
+      'Local offline Asset Library search, category tags, pack cohesion, and license checks before cloud stock.',
+    guidance:
+      'Read assets first for items already imported in the project (runnable with timeline.insertExistingAsset). Then query the local offline library domain with keywords, kind (audio, image, video), or category-* tags (category-sfx, category-ambience, category-music + mood, category-voice, category-icon, category-ui, category-sprite, category-background, category-illustration, category-photo, category-texture, category-effects, category-clips) BEFORE calling stock_search. Match orientation and durationUs, prefer cohesive pack tags, recommend exact library displayName/id for Assets-panel import without fabricating paths or import ops, note 3D GLBs/HDRIs/PBR/LUTs live in Assets/3D/Look workflows, and flag CC BY attribution or Sonniss GDC no-AI-training/no-redistribution rules.',
   },
 ] as const;
 const LOOK_INSTANCE_ID_PATTERN = /^look-[A-Za-z0-9][A-Za-z0-9-]{7,64}$/;
@@ -589,6 +605,7 @@ export interface JoyAgentLibraryEntry {
   readonly displayName: string;
   readonly bytes: number;
   readonly createdAt: number;
+  readonly tags?: readonly string[];
   readonly descriptor?: {
     readonly mimeType?: string;
     readonly width?: number;
@@ -1467,20 +1484,145 @@ function pageForContext(
   canPrepare: boolean,
 ): HostRpcJson {
   const revision = context.snapshot.revision;
+  if (input.domain === 'scenes') {
+    const query = input.query;
+    const filtered = context.scenes.filter((scene) => {
+      if (query === undefined) return true;
+      return (
+        scene.sceneId.toLowerCase().includes(query) ||
+        scene.name.toLowerCase().includes(query) ||
+        scene.cameras.some(
+          (cam) => cam.id.toLowerCase().includes(query) || cam.name.toLowerCase().includes(query),
+        ) ||
+        scene.animations.some(
+          (anim) =>
+            anim.id.toLowerCase().includes(query) || anim.name.toLowerCase().includes(query),
+        ) ||
+        scene.objects.some(
+          (obj) =>
+            obj.id.toLowerCase().includes(query) ||
+            obj.name.toLowerCase().includes(query) ||
+            obj.kind.toLowerCase().includes(query),
+        ) ||
+        scene.materials.some((material) => material.toLowerCase().includes(query)) ||
+        scene.usages.some((usage) => usage.clipId.toLowerCase().includes(query))
+      );
+    });
+    const page = nextPage(
+      filtered as unknown as readonly HostRpcJson[],
+      input.cursor,
+      input.pageSize,
+    );
+    return {
+      projectId: context.snapshot.projectId,
+      revision,
+      domain: 'scenes',
+      totalCount: filtered.length,
+      ...page,
+      ...(context.omitted.length === 0 ? {} : { omitted: [...context.omitted] }),
+    };
+  }
   if (input.domain === 'skills') {
     const query = input.query;
-    const records = JOY_CODE_SKILL_GUIDES.filter(
-      (guide) =>
-        query === undefined ||
+    const directory = buildCompactSkillDirectory();
+
+    // 1. Exact creative skill body ID, `id@v1`, or legacy `joy-code-*` alias -> return bounded single body.
+    if (query !== undefined) {
+      if (query === 'directory' || query === 'index') {
+        const indexRecords: HostRpcJson[] = directory.entries.map((entry) => ({
+          id: entry.id,
+          kind: entry.kind,
+          version: entry.version,
+          name: entry.name,
+          description: entry.purpose,
+          category: entry.category,
+          availability: entry.availability,
+          guidanceLocation: entry.guidanceLocation,
+          mode: 'guidance-only',
+        }));
+        return {
+          projectId: context.snapshot.projectId,
+          revision,
+          domain: 'skills',
+          compactDirectory: directory.compactText,
+          ...nextPage(indexRecords, input.cursor, input.pageSize),
+        };
+      }
+
+      const canonicalBodyId = resolveCreativeSkillBodyId(query);
+      if (canonicalBodyId !== undefined) {
+        const body = getCreativeSkillBody(canonicalBodyId);
+        const legacyGuide = JOY_CODE_SKILL_GUIDES.find((g) => g.id === query);
+        if (body !== undefined) {
+          const rendered = renderSkillBodyForBudget(body.id, 'standard') ?? body.compactCard;
+          const record: HostRpcJson = {
+            id: legacyGuide?.id ?? body.id,
+            canonicalId: body.id,
+            version: body.version,
+            name: body.title,
+            description: body.purpose,
+            guidance:
+              legacyGuide !== undefined
+                ? `${rendered}\n\nLegacy note: ${legacyGuide.guidance}`
+                : rendered,
+            compactCard: body.compactCard,
+            supportedOperations: [...body.supportedOperations],
+            mode: 'guidance-only',
+          };
+          return {
+            projectId: context.snapshot.projectId,
+            revision,
+            domain: 'skills',
+            items: [record],
+          };
+        }
+      }
+
+      // 2. Keyword query -> preserve legacy guide matches when present, plus ranked directory matches.
+      const legacyMatches = JOY_CODE_SKILL_GUIDES.filter((guide) =>
         [guide.id, guide.name, guide.description, guide.guidance].some((value) =>
           value.toLowerCase().includes(query),
         ),
-    ).map((guide) => ({ ...guide, mode: 'guidance-only' }));
+      ).map((guide) => ({ ...guide, mode: 'guidance-only' }));
+      const matchedEntries = searchSkillDirectory(directory, query, 3).map((entry) => ({
+        id: entry.id,
+        kind: entry.kind,
+        version: entry.version,
+        name: entry.name,
+        description: entry.purpose,
+        category: entry.category,
+        availability: entry.availability,
+        guidanceLocation: entry.guidanceLocation,
+        supportedOperations: [...entry.supportedOperations],
+        mode: 'guidance-only',
+      }));
+      const records: HostRpcJson[] =
+        legacyMatches.length > 0
+          ? (legacyMatches as unknown as HostRpcJson[])
+          : (matchedEntries as unknown as HostRpcJson[]);
+      return {
+        projectId: context.snapshot.projectId,
+        revision,
+        domain: 'skills',
+        ...(matchedEntries.length > 0 && legacyMatches.length > 0
+          ? { directoryMatches: matchedEntries as unknown as HostRpcJson[] }
+          : {}),
+        ...nextPage(records, input.cursor, input.pageSize),
+      };
+    }
+
+    // 3. Empty query -> preserve paged legacy guides AND expose compact directory overview.
+    const legacyRecords = JOY_CODE_SKILL_GUIDES.map((guide) => ({
+      ...guide,
+      mode: 'guidance-only',
+    }));
     return {
       projectId: context.snapshot.projectId,
       revision,
       domain: 'skills',
-      ...nextPage(records, input.cursor, input.pageSize),
+      compactDirectory: directory.compactText,
+      directoryCount: directory.entries.length,
+      ...nextPage(legacyRecords, input.cursor, input.pageSize),
     };
   }
   if (input.domain === 'presets') {
@@ -1577,6 +1719,7 @@ function pageForContext(
       clipCount: context.clips.length,
       assetCount: context.assets.length,
       visualObjectCount: context.visualObjects.length,
+      sceneCount: context.scenes.length,
       // A reopened project's applied Looks are discoverable from `overview`
       // alone: a non-zero count tells a fresh session to page the `looks`
       // domain for the instance ids / pinned pack + version / bindings /
@@ -1659,6 +1802,52 @@ function pageForContext(
   };
 }
 
+const SAFE_LIBRARY_TAG_PATTERN = /^[A-Za-z0-9][A-Za-z0-9 _.-]{0,47}$/;
+const MAX_LIBRARY_TAGS_PER_ENTRY = 12;
+
+function sanitizeLibraryTags(tags: readonly string[] | undefined): readonly string[] {
+  if (!Array.isArray(tags) || tags.length === 0) return [];
+  const cleaned: string[] = [];
+  for (const tag of tags) {
+    if (typeof tag !== 'string') continue;
+    const trimmed = tag.trim();
+    if (!SAFE_LIBRARY_TAG_PATTERN.test(trimmed)) continue;
+    cleaned.push(trimmed);
+    if (cleaned.length >= MAX_LIBRARY_TAGS_PER_ENTRY) break;
+  }
+  return cleaned;
+}
+
+function scoreLibraryEntry(
+  entry: {
+    readonly kind: string;
+    readonly displayName: string;
+    readonly mimeType?: string;
+    readonly tags: readonly string[];
+  },
+  tokens: readonly string[],
+): { readonly matchedTokens: number; readonly score: number } {
+  const nameLower = entry.displayName.toLowerCase();
+  const kindLower = entry.kind.toLowerCase();
+  const mimeLower = (entry.mimeType ?? '').toLowerCase();
+  const tagsLower = entry.tags.map((tag) => tag.toLowerCase());
+  const tagsJoined = tagsLower.join(' ');
+  const haystack = `${nameLower} ${kindLower} ${tagsJoined} ${mimeLower}`;
+  let matchedTokens = 0;
+  let score = 0;
+  for (const token of tokens) {
+    if (!haystack.includes(token)) continue;
+    matchedTokens += 1;
+    if (tagsLower.some((tag) => tag === token || tag === `category-${token}`)) score += 45;
+    else if (tagsJoined.includes(token)) score += 25;
+    if (nameLower.startsWith(token)) score += 35;
+    else if (nameLower.includes(token)) score += 22;
+    if (kindLower === token) score += 20;
+    if (mimeLower.includes(token)) score += 6;
+  }
+  return { matchedTokens, score };
+}
+
 async function pageForLibrary(
   context: JoyAgentPagedContext,
   input: ReturnType<typeof parseContextReadArgs>,
@@ -1670,27 +1859,66 @@ async function pageForLibrary(
     return { projectId, revision, domain: 'library', items: [], unavailable: true };
   try {
     const entries = await readLibraryCatalog();
-    const records = entries.map((entry) => ({
-      id: entry.id,
-      kind: entry.kind,
-      displayName: entry.displayName,
-      bytes: entry.bytes,
-      createdAt: entry.createdAt,
-      ...(typeof entry.descriptor?.mimeType === 'string'
-        ? { mimeType: entry.descriptor.mimeType }
-        : {}),
-      ...(typeof entry.descriptor?.width === 'number' && Number.isFinite(entry.descriptor.width)
-        ? { width: entry.descriptor.width }
-        : {}),
-      ...(typeof entry.descriptor?.height === 'number' && Number.isFinite(entry.descriptor.height)
-        ? { height: entry.descriptor.height }
-        : {}),
-      ...(typeof entry.descriptor?.durationUs === 'number' &&
-      Number.isFinite(entry.descriptor.durationUs)
-        ? { durationUs: entry.descriptor.durationUs }
-        : {}),
-    }));
-    const page = nextPage(records as readonly HostRpcJson[], input.cursor, input.pageSize);
+    const mapped = entries.map((entry) => {
+      const tags = sanitizeLibraryTags(entry.tags);
+      const mimeType =
+        typeof entry.descriptor?.mimeType === 'string' ? entry.descriptor.mimeType : undefined;
+      return {
+        record: {
+          id: entry.id,
+          kind: entry.kind,
+          displayName: entry.displayName,
+          bytes: entry.bytes,
+          createdAt: entry.createdAt,
+          ...(tags.length > 0 ? { tags } : {}),
+          ...(mimeType !== undefined ? { mimeType } : {}),
+          ...(typeof entry.descriptor?.width === 'number' && Number.isFinite(entry.descriptor.width)
+            ? { width: entry.descriptor.width }
+            : {}),
+          ...(typeof entry.descriptor?.height === 'number' &&
+          Number.isFinite(entry.descriptor.height)
+            ? { height: entry.descriptor.height }
+            : {}),
+          ...(typeof entry.descriptor?.durationUs === 'number' &&
+          Number.isFinite(entry.descriptor.durationUs)
+            ? { durationUs: entry.descriptor.durationUs }
+            : {}),
+        },
+        kind: entry.kind,
+        displayName: entry.displayName,
+        ...(mimeType === undefined ? {} : { mimeType }),
+        tags,
+      };
+    });
+
+    let records: readonly HostRpcJson[];
+    const tokens =
+      input.query === undefined
+        ? []
+        : input.query
+            .toLowerCase()
+            .replace(/[^a-z0-9\u0600-\u06ff-]+/gi, ' ')
+            .trim()
+            .split(/\s+/)
+            .filter((token) => token.length > 0);
+    if (tokens.length === 0) {
+      records = mapped.map((item) => item.record as HostRpcJson);
+    } else {
+      const scored = mapped
+        .map((item, index) => ({
+          record: item.record as HostRpcJson,
+          index,
+          ...scoreLibraryEntry(item, tokens),
+        }))
+        .filter((item) => item.matchedTokens > 0);
+      const strictAnd = scored.filter((item) => item.matchedTokens === tokens.length);
+      const pool = strictAnd.length > 0 ? strictAnd : scored;
+      pool.sort(
+        (a, b) => b.matchedTokens - a.matchedTokens || b.score - a.score || a.index - b.index,
+      );
+      records = pool.map((item) => item.record);
+    }
+    const page = nextPage(records, input.cursor, input.pageSize);
     return { projectId, revision, domain: 'library', ...page };
   } catch {
     return { projectId, revision, domain: 'library', items: [], unavailable: true };

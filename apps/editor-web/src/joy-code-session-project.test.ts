@@ -6,6 +6,7 @@ import {
 } from './joy-code-conversation.js';
 import {
   activateJoyCodeProjectSession,
+  appendJoyCodeSessionMessage,
   appendJoyCodeSessionPublicEvents,
   archiveJoyCodeProjectSession,
   branchJoyCodeProjectSession,
@@ -20,6 +21,7 @@ import {
   saveJoyCodeLocalSessionProject,
   updateJoyCodeSessionConversation,
   updateJoyCodeSessionDraft,
+  updateJoyCodeSessionDraftForSession,
 } from './joy-code-session-project.js';
 import { parseJoyCodePublicEvent } from '@joy-media/joy-agent-engine/parts';
 
@@ -331,5 +333,59 @@ describe('Browser project session fallback', () => {
 
     // Must validate cleanly against the strict persisted session contract.
     expect(() => saveJoyCodeLocalSessionProject(storage, projectId, branched)).not.toThrow();
+  });
+
+  it('rejects scoped message appends outside the verified project or active session and preserves named session drafts', () => {
+    let contract = createJoyCodeSessionProject(
+      'project-a',
+      'shared-id',
+      '2026-12-21T00:00:00.000Z',
+    );
+    contract = createJoyCodeProjectSession(
+      contract,
+      'session-b',
+      '2026-12-21T00:01:00.000Z',
+      'ev-b',
+    );
+    const msg = {
+      id: 'm-1',
+      role: 'assistant' as const,
+      body: 'Scoped message',
+      createdAt: '2026-12-21T00:02:00.000Z',
+    };
+
+    expect(() =>
+      appendJoyCodeSessionMessage(
+        contract,
+        { projectId: 'project-b', sessionId: 'session-b' },
+        msg,
+      ),
+    ).toThrow(/SCOPE_MISMATCH/);
+    expect(() =>
+      appendJoyCodeSessionMessage(
+        contract,
+        { projectId: 'project-a', sessionId: 'shared-id' },
+        msg,
+      ),
+    ).toThrow(/SCOPE_MISMATCH/);
+
+    const appended = appendJoyCodeSessionMessage(
+      contract,
+      { projectId: 'project-a', sessionId: 'session-b' },
+      msg,
+    );
+    expect(
+      appended.sessions.find((s) => s.id === 'session-b')?.conversation.messages.map((m) => m.id),
+    ).toEqual(['m-1']);
+
+    const withOutgoingDraft = updateJoyCodeSessionDraftForSession(
+      appended,
+      'shared-id',
+      'preserved outgoing draft',
+    );
+    expect(withOutgoingDraft.sessions.find((s) => s.id === 'shared-id')?.draft).toBe(
+      'preserved outgoing draft',
+    );
+    expect(withOutgoingDraft.sessions.find((s) => s.id === 'session-b')?.draft).toBe('');
   });
 });

@@ -539,4 +539,108 @@ describe('AgentPanel ACP live streaming, tool/plan cards, model override, and St
     expect(pauseBridge.getBinding()?.pauseStatus).toBe('paused');
     expect(presenceStore.getState().status).toBe('active');
   });
+
+  it('passes verified bindingScope (catalogProjectId, timelineProjectId, sessionId) and pinned model/effort on desktop ACP turns, including after session reopen', async () => {
+    const { createJoyCodeSessionCoordinator } = await import('./joy-agent/session-coordinator.js');
+    const harness = installMockAcpDesktop();
+    acpSelectionStore.select({
+      agentId: 'qwen',
+      agentName: 'Qwen Code',
+      modelOptionId: 'qwen3.8-flash',
+      modelName: 'Qwen3.8-Flash',
+      reasoningEffort: 'medium',
+      writeApprovalPolicy: 'staged-proposal',
+    });
+
+    const project = { ...buildReferenceSpikeProject(), id: 'tl-acp-bind-1' };
+    const storage = memoryStorage();
+    const session = new EditorSession(storage, project, INITIAL_EDITOR_PROJECT);
+    const coordinator = createJoyCodeSessionCoordinator({
+      browserProjectId: 'tl-acp-bind-1',
+      catalogProjectId: 'cat-acp-bind-1',
+      storage,
+      initialSessionId: 'session-acp-1',
+    });
+
+    container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+    act(() => {
+      root?.render(
+        <AgentPanel
+          project={project}
+          selectedClipIds={[]}
+          playheadUs={0}
+          agentContext={buildEditorContext(project)}
+          onUndo={() => undefined}
+          session={session}
+          settings={DEFAULT_AGENT_POLICY}
+          storage={storage as never}
+          sessionCoordinator={coordinator}
+          attachmentProjectId="cat-acp-bind-1"
+          creativeBriefOptedIn
+        />,
+      );
+    });
+
+    typeAndSend('Remember desktop fact D-901');
+    const firstCall = harness.invokeCalls.find((c) => c.channel === 'desktop.acp.prompt');
+    expect(firstCall).toBeDefined();
+    expect(firstCall!.payload).toMatchObject({
+      conversationId: 'session-acp-1',
+      agentId: 'qwen',
+      promptText: 'Remember desktop fact D-901',
+      configOverrides: {
+        model: 'qwen3.8-flash',
+        reasoningEffort: 'medium',
+      },
+      bindingScope: {
+        catalogProjectId: 'cat-acp-bind-1',
+        timelineProjectId: 'tl-acp-bind-1',
+        sessionId: 'session-acp-1',
+      },
+    });
+    await act(async () => {
+      harness.resolvePrompt({ accepted: true, stopReason: 'end_turn' });
+    });
+
+    // Simulate cold reopen after Telegram advanced the session: desktop sends follow-up with the same verified bindingScope
+    act(() => root?.unmount());
+    root = createRoot(container);
+    act(() => {
+      root?.render(
+        <AgentPanel
+          project={project}
+          selectedClipIds={[]}
+          playheadUs={0}
+          agentContext={buildEditorContext(project)}
+          onUndo={() => undefined}
+          session={session}
+          settings={DEFAULT_AGENT_POLICY}
+          storage={storage as never}
+          sessionCoordinator={coordinator}
+          attachmentProjectId="cat-acp-bind-1"
+          creativeBriefOptedIn
+        />,
+      );
+    });
+
+    typeAndSend('Recall phone fact P-404');
+    const promptCalls = harness.invokeCalls.filter((c) => c.channel === 'desktop.acp.prompt');
+    expect(promptCalls).toHaveLength(2);
+    expect(promptCalls[1]!.payload).toMatchObject({
+      conversationId: 'session-acp-1',
+      agentId: 'qwen',
+      promptText: 'Recall phone fact P-404',
+      bindingScope: {
+        catalogProjectId: 'cat-acp-bind-1',
+        timelineProjectId: 'tl-acp-bind-1',
+        sessionId: 'session-acp-1',
+      },
+    });
+    await act(async () => {
+      harness.resolvePrompt({ accepted: true, stopReason: 'end_turn' });
+    });
+    coordinator.dispose();
+  });
 });

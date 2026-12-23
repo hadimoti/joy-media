@@ -165,6 +165,18 @@ defined by ADR-0033.
   - `packages/timeline-engine/src/otio-interchange.ts` — NLE OpenTimelineIO interoperability adaptations (plain filesystem `target_url`, mirrored `Timeline.1`/`Stack.1` markers, frame-rate `RationalTime`, explicit `Stack.1.source_range`)
 - Trademark notice: JOY Media is an independent product and is neither endorsed by nor affiliated with the OpenFilm project. Protocol identifier `openfilm-0.1` is referenced strictly for scene-runtime format compatibility.
 
+## Adapted Hermes Agent patterns
+
+- Project: [NousResearch/hermes-agent](https://github.com/NousResearch/hermes-agent)
+- Source commits: `d02acbd7034a7ee0ef091ba471968e53535ae990` and `b1645bc40fa632d9a2abc3f683c8be608e53487f`
+- License: MIT License (`Copyright (c) Nous Research`)
+- Adapted locations in JOY Media (patterns re-authored in TypeScript for local-only desktop execution):
+  - `apps/desktop/src/main/coding/checkpoints.ts` — checkpointing model adapted from `agent/checkpoints/manager.py` (`rev d02acbd7034a7ee0ef091ba471968e53535ae990`)
+  - `apps/desktop/src/main/coding/coding-loop.ts` — bounded multi-step loop, segmented dispatch, guardrails, context pruning, and verification patterns adapted from `agent/conversation_loop.py`, `agent/tool_dispatch_helpers.py`, `agent/tool_call_batches.py`, `agent/tool_guardrails.py`, `agent/turn_tool_validation.py`, `agent/verification_evidence.py`, `agent/verification_stop.py`, and `agent/context_compressor_prune.py` (`rev b1645bc40fa632d9a2abc3f683c8be608e53487f`)
+  - `apps/desktop/src/main/coding/workspace-boundary.ts` — workspace-context patterns adapted from Hermes Agent (`rev d02acbd7034a7ee0ef091ba471968e53535ae990`)
+  - `apps/desktop/src/main/coding/workspace-tools.ts` — file/search/process tool designs adapted from `tools/builtin/files/`, `tools/terminal_tool.py`, and `tools/process_manage_tool.py` (`rev d02acbd7034a7ee0ef091ba471968e53535ae990`)
+  - `apps/desktop/src/main/telegram/command-registry.ts` — command registry pattern adapted from `hermes_cli/commands.py` (`rev d02acbd7034a7ee0ef091ba471968e53535ae990`)
+
 ## ACP Multi-Agent Harness dependencies
 
 - `@agentclientprotocol/sdk` 1.5.0 — Apache-2.0; Agent Client Protocol TypeScript SDK used in `apps/desktop` to communicate with local external coding agent harnesses over stdio NDJSON.
@@ -181,3 +193,7 @@ defined by ADR-0033.
 ## Release note (`v1.2.1`)
 
 No new third-party runtime dependencies or bundled assets were introduced in JOY Media `v1.2.1`. All licenses and attributions above continue to apply.
+
+## Release note (`v1.2.2`)
+
+JOY Media `v1.2.2` adds the MIT-licensed Hermes Agent pattern adaptations documented under **Adapted Hermes Agent patterns** above. No new third-party runtime dependencies or bundled font/media licenses were introduced; all licenses and attributions above continue to apply.

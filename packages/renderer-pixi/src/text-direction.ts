@@ -51,14 +51,51 @@ export async function waitForCanvasTextFonts(): Promise<void> {
   );
 }
 
+const GENERIC_CSS_FONT_FAMILIES = new Set([
+  'serif',
+  'sans-serif',
+  'monospace',
+  'cursive',
+  'fantasy',
+  'system-ui',
+  'ui-serif',
+  'ui-sans-serif',
+  'ui-monospace',
+  'ui-rounded',
+  'emoji',
+  'math',
+  'fangsong',
+]);
+
+export function isGenericCssFontFamily(family: string): boolean {
+  return GENERIC_CSS_FONT_FAMILIES.has(family.trim().toLowerCase());
+}
+
+export function canvasFontLoadFamilies(families: readonly string[]): readonly string[] {
+  return [
+    ...new Set(
+      families
+        .map((family) => family.trim())
+        .filter((family) => family.length > 0 && !isGenericCssFontFamily(family)),
+    ),
+  ];
+}
+
+export function canvasFontDescriptor(
+  request: Pick<CanvasTextFontRequest, 'italic' | 'fontWeight' | 'fontSizePx'>,
+  family: string,
+): string {
+  const style = `${request.italic ? 'italic ' : ''}${request.fontWeight} ${request.fontSizePx}px`;
+  return `${style} ${JSON.stringify(family)}`;
+}
+
 export async function waitForCanvasTextFontsForText(request: CanvasTextFontRequest): Promise<void> {
   const fonts = canvasTextFonts();
   if (fonts === undefined || request.text.length === 0) return;
-  const style = `${request.italic ? 'italic ' : ''}${request.fontWeight} ${request.fontSizePx}px`;
+  const families = canvasFontLoadFamilies(request.families);
+  if (families.length === 0) return;
   await Promise.all(
-    [...new Set(request.families)].map((family) =>
-      fonts.load(`${style} ${JSON.stringify(family)}`, request.text),
-    ),
+    families.map((family) => fonts.load(canvasFontDescriptor(request, family), request.text)),
   );
 }
 

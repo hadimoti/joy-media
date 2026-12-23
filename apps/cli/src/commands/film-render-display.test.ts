@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join, delimiter, isAbsolute, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { it, expect, vi } from 'vitest';
@@ -8,11 +8,17 @@ import {
   createProjectFolder,
   importProjectFolderAsset,
 } from '@joy-media/project-persistence/desktop';
-import { createEmptyEditorProject, emptyLookInstancesDocument } from '@joy-media/project-schema';
+import {
+  canonicalBindingKey,
+  createEmptyEditorProject,
+  emptyLookInstancesDocument,
+  type PropertyBindingV2,
+} from '@joy-media/project-schema';
 import { filmTools, resolveFilmTools } from './film-render-tools.js';
 import { compileStockMediaInsert } from './edit-cmd.js';
 import { FolderFilmMedia, reverseWindowFrames } from './film-render-folder-media.js';
 import {
+  buildAssSubtitleScript,
   composeFilmFrameAtIndex,
   planFilmProgramAndRange,
   extractTextOverlayEvents,
@@ -304,6 +310,149 @@ it('renders rotated anamorphic video using display dimensions instead of coded d
   } finally {
     if (media) await media.close();
     else await opened.value.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 30000);
+
+it('emits ASS opacity alpha and transition tags and ramps decoded text brightness across frames', () => {
+  const projectId = 'text-opacity-anim';
+  const project = createEmptyEditorProject({
+    projectId,
+    title: projectId,
+    now: '2026-01-01T00:00:00Z',
+    width: 320,
+    height: 180,
+    fps: 30,
+    durationUs: 1_000_000,
+  });
+  const animBinding: PropertyBindingV2 = {
+    ownerKind: 'visual-object',
+    ownerId: 'c8-fa-animated',
+    propertyId: 'opacity',
+    timeDomain: 'composition',
+  };
+  const bundle = {
+    ...project,
+    visual: {
+      ...project.visual,
+      visualObjects: {
+        'c8-fa-animated': {
+          id: 'c8-fa-animated',
+          kind: 'text' as const,
+          text: 'JOY FADE TEST',
+          transform: {
+            x: 160,
+            y: 90,
+            scaleX: 1,
+            scaleY: 1,
+            rotationDeg: 0,
+            opacity: 0.25,
+            crop: { left: 0, top: 0, right: 0, bottom: 0 },
+          },
+        },
+        'static-dim': {
+          id: 'static-dim',
+          kind: 'text' as const,
+          text: 'STATIC',
+          transform: {
+            x: 160,
+            y: 30,
+            scaleX: 1,
+            scaleY: 1,
+            rotationDeg: 0,
+            opacity: 0.5,
+            crop: { left: 0, top: 0, right: 0, bottom: 0 },
+          },
+        },
+      },
+      propertyAnimations: {
+        [canonicalBindingKey(animBinding)]: {
+          binding: animBinding,
+          value: {
+            kind: 'scalar' as const,
+            curve: {
+              keyframes: [
+                { timeUs: 0, value: 0.25, interpolation: 'linear' as const },
+                { timeUs: 1_000_000, value: 1.0, interpolation: 'linear' as const },
+              ],
+            },
+          },
+        },
+      },
+    },
+    lookInstances: emptyLookInstancesDocument(projectId),
+  };
+
+  const plan = planFilmProgramAndRange(bundle, {
+    preset: 'workprint',
+    quality: 'standard',
+    width: 320,
+    height: 180,
+  });
+  const events = extractTextOverlayEvents(bundle, plan);
+  const animatedEv = events.find((e) => e.id === 'c8-fa-animated');
+  const staticEv = events.find((e) => e.id === 'static-dim');
+  expect(animatedEv?.initialOpacity).toBeCloseTo(0.25, 4);
+  expect(animatedEv?.opacitySegments).toEqual([{ startMs: 0, endMs: 1000, targetOpacity: 1 }]);
+  expect(staticEv?.initialOpacity).toBeCloseTo(0.5, 4);
+  expect(staticEv?.opacitySegments).toBeUndefined();
+
+  const ass = buildAssSubtitleScript(plan, events);
+  expect(ass).toBeDefined();
+  expect(ass).toContain('\\alpha&HBF&\\t(0,1000,\\alpha&H00&)');
+  expect(ass).toContain('\\alpha&H80&');
+
+  // Render the animated event alone through ffmpeg+libass and verify decoded frames actually ramp brightness.
+  const animatedOnlyAss = buildAssSubtitleScript(plan, [animatedEv!])!;
+  const root = mkdtempSync(join(tmpdir(), 'joy-ass-opacity-'));
+  try {
+    writeFileSync(join(root, 'overlay.ass'), animatedOnlyAss, 'utf8');
+    const raw = execFileSync(
+      filmTools().ffmpeg,
+      [
+        '-v',
+        'error',
+        '-f',
+        'lavfi',
+        '-i',
+        'color=black:s=320x180:r=30:d=1',
+        '-vf',
+        'ass=overlay.ass',
+        '-f',
+        'rawvideo',
+        '-pix_fmt',
+        'rgba',
+        'pipe:1',
+      ],
+      { cwd: root, windowsHide: true, maxBuffer: 320 * 180 * 4 * 40 },
+    );
+    const frameBytes = 320 * 180 * 4;
+    expect(raw.byteLength).toBeGreaterThanOrEqual(frameBytes * 29);
+
+    const frameStats = (frameIndex: number) => {
+      const start = frameIndex * frameBytes;
+      let maxLuma = 0;
+      let brightPixels = 0;
+      let totalLuma = 0;
+      for (let off = start; off < start + frameBytes; off += 4) {
+        const luma = raw[off]!;
+        if (luma > maxLuma) maxLuma = luma;
+        if (luma >= 150) brightPixels += 1;
+        totalLuma += luma;
+      }
+      return { maxLuma, brightPixels, totalLuma };
+    };
+
+    const early = frameStats(1);
+    const mid = frameStats(15);
+    const late = frameStats(28);
+    expect(early.maxLuma).toBeGreaterThan(20);
+    expect(early.maxLuma).toBeLessThan(120);
+    expect(mid.maxLuma).toBeGreaterThan(early.maxLuma + 40);
+    expect(late.maxLuma).toBeGreaterThan(200);
+    expect(late.brightPixels).toBeGreaterThan(early.brightPixels + 200);
+    expect(late.totalLuma).toBeGreaterThan(early.totalLuma * 2.5);
+  } finally {
     rmSync(root, { recursive: true, force: true });
   }
 }, 30000);

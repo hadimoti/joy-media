@@ -136,6 +136,7 @@ import {
 } from '../preview-quality.js';
 import { timelineEffectiveDurationUs } from '../timeline-layout.js';
 import { hiddenClipIds } from '../timeline-hidden-clips.js';
+import { monitorCropBridge } from './monitor-crop-bridge.js';
 import { readVideoMaskSourceMap } from '../masking.js';
 import { missingPreviewClips } from '../missing-media.js';
 import { timelineClipOccurrencesAt } from '../timeline-nested-playback.js';
@@ -153,6 +154,7 @@ import {
 import {
   activeTransitionAt,
   applyClipGradesToTransitionBitmaps,
+  colorGradeForClipAtTime,
   findVideoClipById,
   imageSizesFromCache,
   isDecodedPreviewClipVisible,
@@ -1315,14 +1317,28 @@ function MonitorPanelContent({
       )
         ? previewVideoFrame
         : undefined;
-    const frame =
+    const decodedClip =
       decodedFrame === undefined
+        ? undefined
+        : findVideoClipById(timelineProject, decodedFrame.node.id);
+    const committedDecodedGrade =
+      decodedFrame === undefined || withoutGrade || decodedClip === undefined
+        ? undefined
+        : colorGradeForClipAtTime(gradedProject, decodedClip, state.playheadUs);
+    const baseDecodedNode =
+      decodedFrame === undefined
+        ? undefined
+        : committedDecodedGrade === undefined
+          ? withoutVideoNodeGrade(decodedFrame.node)
+          : { ...decodedFrame.node, colorGrade: committedDecodedGrade };
+    const frame =
+      decodedFrame === undefined || baseDecodedNode === undefined
         ? visualFrame
         : withVideoFrameNode(
             visualFrame,
             withPreviewVideoNode(
               withColorGradePreviewNode(
-                withoutGrade ? withoutVideoNodeGrade(decodedFrame.node) : decodedFrame.node,
+                baseDecodedNode,
                 drawnGrade,
                 gradedProject,
                 state.playheadUs,
@@ -1935,6 +1951,26 @@ function MonitorPanelContent({
     });
   }, [handlePointerDndDrop, handlePointerDndMove, programActive, programSurface]);
 
+  const toggleCrop = useCallback(() => {
+    if (cropMode) {
+      setCropMode(false);
+      setCropObjectId(undefined);
+    } else if (selectedCropOverlay !== undefined) {
+      setCropObjectId(selectedCropTarget?.objectId ?? selectedCropOverlay.elementId);
+      setCropMode(true);
+    }
+  }, [cropMode, selectedCropOverlay, selectedCropTarget]);
+
+  useEffect(() => {
+    monitorCropBridge.publish({
+      cropMode,
+      cropAvailable: selectedCropOverlay !== undefined,
+      toggle: toggleCrop,
+    });
+  }, [cropMode, selectedCropOverlay, toggleCrop]);
+
+  useEffect(() => () => monitorCropBridge.reset(), []);
+
   return createPortal(
     <>
       <p className="sr-only" role="status" aria-live="polite" data-monitor-announcement>
@@ -2126,8 +2162,6 @@ function MonitorPanelContent({
         performanceStats={performanceStats}
         viewOptions={viewOptions}
         onViewOptionsChange={setViewOptions}
-        cropMode={cropMode}
-        cropAvailable={selectedCropOverlay !== undefined}
         pointMode={pointedContext.pointMode}
         onPointToggle={() => {
           if (cropMode) {
@@ -2135,15 +2169,6 @@ function MonitorPanelContent({
             setCropObjectId(undefined);
           }
           pointedContextStore.togglePointMode();
-        }}
-        onCropToggle={() => {
-          if (cropMode) {
-            setCropMode(false);
-            setCropObjectId(undefined);
-          } else if (selectedCropOverlay !== undefined) {
-            setCropObjectId(selectedCropTarget?.objectId ?? selectedCropOverlay.elementId);
-            setCropMode(true);
-          }
         }}
       />
     </>,

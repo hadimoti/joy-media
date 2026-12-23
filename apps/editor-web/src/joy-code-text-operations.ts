@@ -70,6 +70,7 @@ export function compileJoyCodeTextOperation(
       `${input.planId}-${input.operationIndex}`,
       operation.durationUs,
       operation.placementPreset,
+      operation.content,
     );
     if (prepared === undefined)
       return {

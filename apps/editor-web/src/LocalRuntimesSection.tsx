@@ -242,17 +242,6 @@ export function LocalRuntimesSection({
                     Set up locally
                   </button>
                 )}
-                {state.status === 'unavailable' && (
-                  <button
-                    type="button"
-                    className="button-secondary button-sm"
-                    disabled
-                    aria-label={`${humanRuntimeLabel(descriptor.id)} unavailable`}
-                    title={state.reason}
-                  >
-                    Unavailable
-                  </button>
-                )}
               </div>
             </div>
           );

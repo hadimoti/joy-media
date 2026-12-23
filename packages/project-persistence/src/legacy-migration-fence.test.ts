@@ -3,7 +3,7 @@ import { once } from 'node:events';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { delimiter, dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
@@ -241,12 +241,20 @@ function releasedWrite(path: string, projectId: string): string {
   return child.stdout;
 }
 
+const FENCE_CHILD_NODE_PATH = [
+  resolve(dirname(fileURLToPath(import.meta.url)), '..', 'node_modules'),
+  resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', 'node_modules'),
+];
+
 async function crashFenceWorker(
   path: string,
   backupDir: string,
   digest: string,
   commit: boolean,
 ): Promise<void> {
+  const childNodePath = [...FENCE_CHILD_NODE_PATH, process.env.NODE_PATH]
+    .filter((entry): entry is string => typeof entry === 'string' && entry.length > 0)
+    .join(delimiter);
   const child = spawn(
     process.execPath,
     [
@@ -269,8 +277,15 @@ async function crashFenceWorker(
       TARGET,
       commit ? 'commit' : 'before-commit',
     ],
-    { stdio: ['ignore', 'pipe', 'pipe'] },
+    {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env: { ...process.env, NODE_PATH: childNodePath },
+    },
   );
+  const stderrChunks: string[] = [];
+  child.stderr.on('data', (chunk: Buffer | string) => {
+    stderrChunks.push(String(chunk));
+  });
   const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
   const exited = once(child, 'exit');
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -278,10 +293,21 @@ async function crashFenceWorker(
     const ready = await Promise.race([
       lines.next(),
       new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error('Fence worker timed out.')), 10_000);
+        timer = setTimeout(
+          () =>
+            reject(
+              new Error(
+                `Fence worker timed out.${stderrChunks.length > 0 ? ` stderr: ${stderrChunks.join('').trim()}` : ''}`,
+              ),
+            ),
+          10_000,
+        );
       }),
     ]);
-    expect(ready.value).toBe('ready');
+    expect(
+      ready.value,
+      stderrChunks.length > 0 ? `Fence worker stderr: ${stderrChunks.join('').trim()}` : undefined,
+    ).toBe('ready');
     expect(child.kill('SIGKILL')).toBe(true);
     await exited;
   } finally {

@@ -7,6 +7,8 @@ import { AppDialogHost } from './AppDialogs.js';
 import { getAppDialogQueue, settleAppDialog } from './app-dialogs.js';
 import type { DesktopAgentSlot, DesktopProviderProfile } from './desktop-client.js';
 
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
 /** Clicks the button with this text in the open confirm dialog. */
 async function answerDialog(panel: Element, text: string): Promise<void> {
   const button = Array.from(
@@ -133,15 +135,17 @@ describe('AgentSlotsSection', () => {
       invoke,
     } as unknown as NonNullable<typeof window.joyDesktop>;
     const panel = await render({ profiles: [profile], onUseSlot: vi.fn() });
-    const model = panel.querySelector<HTMLInputElement>('[aria-label="Workhorse model"]');
+    const model = panel.querySelector<HTMLInputElement>('[aria-label="Active model model"]');
     expect(model?.disabled).toBe(true);
 
     await act(async () => {
-      typeInto(panel.querySelector('[aria-label="Workhorse profile"]'), 'profile-1');
+      typeInto(panel.querySelector('[aria-label="Active model profile"]'), 'profile-1');
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
     expect(invoke).toHaveBeenCalledWith('desktop.provider.models', { id: 'profile-1' });
-    const picker = panel.querySelector<HTMLSelectElement>('select[aria-label="Workhorse model"]');
+    const picker = panel.querySelector<HTMLSelectElement>(
+      'select[aria-label="Active model model"]',
+    );
     expect([...(picker?.options ?? [])].map((option) => option.value)).toContain('model-b');
   });
 
@@ -177,14 +181,16 @@ describe('AgentSlotsSection', () => {
     const panel = await render({ ...props, onProfilesChanged });
 
     await act(async () => {
-      typeInto(panel.querySelector('[aria-label="Workhorse profile"]'), 'profile-1');
+      typeInto(panel.querySelector('[aria-label="Active model profile"]'), 'profile-1');
       await new Promise((resolve) => setTimeout(resolve, 30));
     });
 
-    const chosen = panel.querySelector<HTMLSelectElement>('select[aria-label="Workhorse profile"]');
+    const chosen = panel.querySelector<HTMLSelectElement>(
+      'select[aria-label="Active model profile"]',
+    );
     expect(chosen?.value).toBe('profile-1');
     expect(
-      panel.querySelector<HTMLSelectElement>('select[aria-label="Workhorse model"]'),
+      panel.querySelector<HTMLSelectElement>('select[aria-label="Active model model"]'),
     ).not.toBeNull();
   });
 
@@ -217,16 +223,16 @@ describe('AgentSlotsSection', () => {
     expect(panel.querySelectorAll('.agent-slot-card')).toHaveLength(2);
 
     await act(async () => {
-      typeInto(panel.querySelector('[aria-label="Workhorse profile"]'), 'profile-1');
+      typeInto(panel.querySelector('[aria-label="Active model profile"]'), 'profile-1');
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
     await act(async () => {
-      typeInto(panel.querySelector('[aria-label="Workhorse model"]'), 'llama3');
-      typeInto(panel.querySelector('[aria-label="Workhorse instructions"]'), 'Be brief.');
-      typeInto(panel.querySelector('[aria-label="Workhorse effort level"]'), 'medium');
+      typeInto(panel.querySelector('[aria-label="Active model model"]'), 'llama3');
+      typeInto(panel.querySelector('[aria-label="Active model instructions"]'), 'Be brief.');
+      typeInto(panel.querySelector('[aria-label="Active model effort level"]'), 'medium');
     });
     const save = Array.from(panel.querySelectorAll<HTMLButtonElement>('button')).find(
-      (button) => button.textContent === 'Save Workhorse',
+      (button) => button.textContent === 'Save Active model',
     );
     await act(async () => {
       save?.click();
@@ -242,7 +248,7 @@ describe('AgentSlotsSection', () => {
         settings: { temperature: 0.7, maxOutputTokens: 4096, reasoningEffort: 'medium' },
       },
     });
-    expect(panel.textContent).toContain('Workhorse saved.');
+    expect(panel.textContent).toContain('Active model saved.');
   });
 
   it('shows two empty slots on first setup and binds Workhorse to a local profile without a key', async () => {
@@ -271,26 +277,26 @@ describe('AgentSlotsSection', () => {
 
     const panel = await render({ profiles: [profile], onUseSlot: vi.fn() });
     expect(panel.querySelectorAll('.agent-slot-card')).toHaveLength(2);
-    expect(panel.querySelector('[aria-label="Workhorse profile"]')).toHaveProperty('value', '');
-    expect(panel.querySelector('[aria-label="Creative Brain profile"]')).toHaveProperty(
+    expect(panel.querySelector('[aria-label="Active model profile"]')).toHaveProperty('value', '');
+    expect(panel.querySelector('[aria-label="Creative model profile"]')).toHaveProperty(
       'value',
       '',
     );
     expect(
       Array.from(
-        (panel.querySelector('[aria-label="Workhorse profile"]') as HTMLSelectElement).options,
+        (panel.querySelector('[aria-label="Active model profile"]') as HTMLSelectElement).options,
       ).map((option) => option.value),
     ).toEqual(['', 'profile-1']);
 
     await act(async () => {
-      typeInto(panel.querySelector('[aria-label="Workhorse profile"]'), 'profile-1');
+      typeInto(panel.querySelector('[aria-label="Active model profile"]'), 'profile-1');
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
     await act(async () => {
-      typeInto(panel.querySelector('[aria-label="Workhorse model"]'), 'llama3');
+      typeInto(panel.querySelector('[aria-label="Active model model"]'), 'llama3');
     });
     const save = Array.from(panel.querySelectorAll<HTMLButtonElement>('button')).find(
-      (button) => button.textContent === 'Save Workhorse',
+      (button) => button.textContent === 'Save Active model',
     );
     await act(async () => {
       save?.click();
@@ -304,7 +310,7 @@ describe('AgentSlotsSection', () => {
     });
     expect(JSON.stringify(invoke.mock.calls).toLowerCase()).not.toContain('openrouter');
     expect(JSON.stringify(invoke.mock.calls)).not.toContain('sk-or-');
-    expect(panel.textContent).toContain('Workhorse saved.');
+    expect(panel.textContent).toContain('Active model saved.');
   });
 
   it('runs the agent in a slot only once the slot is ready, and then with its profile', async () => {
@@ -339,7 +345,7 @@ describe('AgentSlotsSection', () => {
     expect(panel.textContent).toContain('ChatGPT is connected.');
     expect(panel.textContent).not.toContain('chatgpt-profile-1');
     const options = Array.from(
-      (panel.querySelector('[aria-label="Workhorse profile"]') as HTMLSelectElement).options,
+      (panel.querySelector('[aria-label="Active model profile"]') as HTMLSelectElement).options,
     );
     expect(options.find((option) => option.value === 'chatgpt-profile-1')?.textContent).toBe(
       'ChatGPT',
@@ -525,7 +531,7 @@ describe('AgentSlotsSection', () => {
     } as unknown as NonNullable<typeof window.joyDesktop>;
     const panel = await render({ profiles: [chatGptProfile], onUseSlot: vi.fn() });
 
-    const picker = panel.querySelector('[aria-label="Workhorse model"]') as HTMLSelectElement;
+    const picker = panel.querySelector('[aria-label="Active model model"]') as HTMLSelectElement;
     expect(picker.tagName).toBe('SELECT');
     expect(Array.from(picker.options).map((option) => option.value)).toEqual([
       '',
@@ -537,7 +543,7 @@ describe('AgentSlotsSection', () => {
       typeInto(picker, 'gpt-6-luna');
     });
     await act(async () => {
-      buttonNamed(panel, 'Save Workhorse')?.click();
+      buttonNamed(panel, 'Save Active model')?.click();
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
 
@@ -564,7 +570,7 @@ describe('AgentSlotsSection', () => {
     const onProfilesChanged = vi.fn();
     const panel = await render({ profiles: [withoutList], onUseSlot: vi.fn(), onProfilesChanged });
 
-    const picker = panel.querySelector<HTMLSelectElement>('[aria-label="Workhorse model"]');
+    const picker = panel.querySelector<HTMLSelectElement>('[aria-label="Active model model"]');
     expect(picker?.tagName).toBe('SELECT');
     expect(invoke).toHaveBeenCalledWith('desktop.provider.models', { id: 'chatgpt-profile-1' });
     expect(onProfilesChanged).toHaveBeenCalled();

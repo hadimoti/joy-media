@@ -312,9 +312,16 @@ describe('asset library state', () => {
       'none',
     ]);
     expect(ASSET_LIBRARY_FILTER_DISPOSITIONS.retained.legacyTagSearch).toBe(true);
+    expect(ASSET_LIBRARY_FILTER_DISPOSITIONS.retained.mediaKindCategories).toEqual([
+      'all',
+      'image',
+      'video',
+      'audio',
+      '3d',
+    ]);
     expect(
       ASSET_LIBRARY_ICON_DISPOSITIONS.filter((d) => d.disposition === 'retained').map((d) => d.id),
-    ).toEqual(['all', 'image', 'video', 'audio']);
+    ).toEqual(['all', 'image', 'video', 'audio', '3d']);
     expect(ASSET_LIBRARY_ICON_DISPOSITIONS.filter((d) => d.disposition === 'retired')).toHaveLength(
       15,
     );

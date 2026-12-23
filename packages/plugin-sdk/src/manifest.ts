@@ -906,7 +906,7 @@ export const FIRST_PARTY_SKILL_PLUGIN_CATALOG: readonly ReviewedSkillPluginCatal
             '2. Preserve `U+200C` (zero-width non-joiner) characters inside Persian compounds when splitting lines or spans.',
             '3. Drive every keyframe strictly from `window.film.frame(t)` so scrubbing and export produce byte-identical frames.',
             '4. Keep text inside 5 percent title-safe margins and verify legibility over alpha backgrounds.',
-            '5. On JOY Media v1.2.0 a Reel is 9:16. Frame 1 is the claim, in Persian and Latin, kept in the middle band. Then burn the body captions. Stay inside this scene. Do not use Gbrain, Agent Desktop, Remotion, or a development plan.',
+            '5. On JOY Media v1.2.0 a Reel is 9:16. Frame 1 is the claim in the requested delivery language (default to English for new projects; use Persian or bilingual Persian and Latin only when requested or matching existing project content), kept in the middle band. Then burn the body captions in that language. Stay inside this scene. Do not use Gbrain, Agent Desktop, Remotion, or a development plan.',
           ].join('\n'),
         },
       ],

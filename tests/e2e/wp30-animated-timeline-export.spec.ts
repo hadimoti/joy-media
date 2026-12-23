@@ -87,7 +87,7 @@ test.describe('WP-30 animated timeline export', () => {
         await page.getByRole('button', { name: 'Export MP4' }).click();
         const exportDialog = page.getByRole('dialog', { name: 'Export', exact: true });
         await expect(exportDialog).toBeVisible();
-        await exportDialog.getByRole('button', { name: 'Export MP4', exact: true }).click();
+        await exportDialog.getByRole('button', { name: 'Start MP4 export', exact: true }).click();
         await expect(
           page.getByText(/Export failed: The project is not the confirmed saved revision/),
         ).toBeVisible();

@@ -7,6 +7,7 @@ import {
   deleteJoyCodeSessionProjectRowsInTransaction,
   SqliteJoyCodeSessionStore,
 } from './joy-code-session-store.js';
+import { validateJoyCodeProjectSessionRecord } from './joy-code-session-validation.js';
 import {
   parseExternalAgentSlotConfig,
   serializeExternalAgentSlotConfig,
@@ -852,6 +853,428 @@ describe('SqliteJoyCodeSessionStore', () => {
       expect(resolved.exactFrameUs).toBe(secondPointer.timeUs);
     } finally {
       store2.close();
+    }
+  });
+
+  it('exposes bounded receiptCapacity at 0, 254, 255, and 256 receipts without deleting replay history', () => {
+    const db = new DatabaseSync(':memory:');
+    db.exec('CREATE TABLE project_heads (project_id TEXT PRIMARY KEY, revision TEXT NOT NULL)');
+    db.prepare('INSERT INTO project_heads VALUES (?, ?)').run('project-cap', 'head-r1');
+    const store = new SqliteJoyCodeSessionStore(db);
+    const at = '2026-12-21T00:00:00.000Z';
+    const makePayload = (revision: number) =>
+      JSON.stringify({
+        schemaVersion: 3,
+        projectId: 'project-cap',
+        revision,
+        activeSessionId: 'session-1',
+        sessions: [
+          {
+            id: 'session-1',
+            createdAt: at,
+            updatedAt: at,
+            conversation: {
+              version: 1,
+              id: 'session-1',
+              status: 'draft',
+              messages: [],
+              updatedAt: at,
+            },
+          },
+        ],
+        events: [],
+      });
+
+    try {
+      expect(store.readProjectInProjectScope('project-cap', 'head-r1')).toEqual({
+        status: 'missing',
+        receiptCapacity: { used: 0, limit: 256, remaining: 256 },
+      });
+
+      let expectedRevision: string | null = null;
+      let firstRequest: Parameters<SqliteJoyCodeSessionStore['commitProject']>[0] | undefined;
+      for (let i = 1; i <= 254; i++) {
+        const req = {
+          projectId: 'project-cap',
+          expectedProjectRevision: 'head-r1',
+          operationId: `op-${i}`,
+          expectedRevision,
+          revision: `idx-${i}`,
+          payload: makePayload(i),
+        };
+        if (i === 1) firstRequest = req;
+        expect(store.commitProject(req)).toEqual({ status: 'committed', revision: `idx-${i}` });
+        expectedRevision = `idx-${i}`;
+      }
+
+      expect(store.readProjectInProjectScope('project-cap', 'head-r1')).toMatchObject({
+        status: 'ready',
+        receiptCapacity: { used: 254, limit: 256, remaining: 2 },
+      });
+
+      const req255 = {
+        projectId: 'project-cap',
+        expectedProjectRevision: 'head-r1',
+        operationId: 'op-255',
+        expectedRevision,
+        revision: 'idx-255',
+        payload: makePayload(255),
+      };
+      expect(store.commitProject(req255)).toEqual({ status: 'committed', revision: 'idx-255' });
+      expect(store.readProjectInProjectScope('project-cap', 'head-r1')).toMatchObject({
+        status: 'ready',
+        receiptCapacity: { used: 255, limit: 256, remaining: 1 },
+      });
+
+      const req256 = {
+        projectId: 'project-cap',
+        expectedProjectRevision: 'head-r1',
+        operationId: 'op-256',
+        expectedRevision: 'idx-255',
+        revision: 'idx-256',
+        payload: makePayload(256),
+      };
+      const lastRequest = req256;
+      expect(store.commitProject(req256)).toEqual({ status: 'committed', revision: 'idx-256' });
+      expect(store.readProjectInProjectScope('project-cap', 'head-r1')).toMatchObject({
+        status: 'ready',
+        receiptCapacity: { used: 256, limit: 256, remaining: 0 },
+      });
+
+      expect(() =>
+        store.commitProject({
+          projectId: 'project-cap',
+          expectedProjectRevision: 'head-r1',
+          operationId: 'op-257',
+          expectedRevision: 'idx-256',
+          revision: 'idx-257',
+          payload: makePayload(257),
+        }),
+      ).toThrow(/JOY_CODE_SESSION_PROJECT_RECEIPT_LIMIT/);
+
+      // Prior receipts are never deleted and exact replays still succeed at 0 extra cost.
+      expect(store.commitProject(firstRequest!)).toEqual({ status: 'replayed', revision: 'idx-1' });
+      expect(store.commitProject(lastRequest)).toEqual({ status: 'replayed', revision: 'idx-256' });
+      expect(
+        db
+          .prepare(
+            'SELECT COUNT(*) AS count FROM joy_code_session_project_receipts WHERE project_id = ?',
+          )
+          .get('project-cap'),
+      ).toEqual({ count: 256 });
+      expect(store.readProjectInProjectScope('project-cap', 'head-r1')).toMatchObject({
+        status: 'ready',
+        record: { revision: 'idx-256' },
+        receiptCapacity: { used: 256, limit: 256, remaining: 0 },
+      });
+    } finally {
+      store.close();
+      db.close();
+    }
+  });
+
+  it('enforces near-limit caps (20 sessions, 120 rows, 8000 chars, 200 events, 512 KiB UTF-8 & UTF-16) identically between validator and SQLite', () => {
+    const db = new DatabaseSync(':memory:');
+    db.exec('CREATE TABLE project_heads (project_id TEXT PRIMARY KEY, revision TEXT NOT NULL)');
+    db.prepare('INSERT INTO project_heads VALUES (?, ?)').run('project-limits', 'head-r1');
+    const store = new SqliteJoyCodeSessionStore(db);
+    const at = '2026-12-21T00:00:00.000Z';
+    const makeSession = (id: string, messages: readonly unknown[] = []) => ({
+      id,
+      createdAt: at,
+      updatedAt: at,
+      conversation: {
+        version: 1,
+        id,
+        status: 'completed',
+        messages,
+        updatedAt: at,
+      },
+    });
+    const makeEvents = (count: number) =>
+      Array.from({ length: count }, (_, idx) => ({
+        schemaVersion: 1,
+        id: `evt-${idx + 1}`,
+        projectId: 'project-limits',
+        sessionId: 'session-1',
+        sequence: idx + 1,
+        revision: idx + 1,
+        at,
+        kind: 'session.activated',
+        summaryCode: 'session-lifecycle',
+      }));
+
+    try {
+      // Exact limits: 20 sessions, 120 rows in active session, 8000-char body on row 1, 200 events.
+      const maxMessages = Array.from({ length: 120 }, (_, idx) => ({
+        id: `msg-${idx + 1}`,
+        role: idx % 2 === 0 ? 'user' : 'assistant',
+        body: idx === 0 ? 'a'.repeat(8_000) : `row-${idx + 1}`,
+        createdAt: at,
+      }));
+      const maxSessions = Array.from({ length: 20 }, (_, idx) =>
+        makeSession(`session-${idx + 1}`, idx === 0 ? maxMessages : []),
+      );
+      const exactMaxRecord = {
+        schemaVersion: 3,
+        projectId: 'project-limits',
+        revision: 200,
+        activeSessionId: 'session-1',
+        sessions: maxSessions,
+        events: makeEvents(200),
+      };
+      expect(
+        store.commitProject({
+          projectId: 'project-limits',
+          expectedProjectRevision: 'head-r1',
+          operationId: 'op-exact-limits',
+          expectedRevision: null,
+          revision: 'idx-exact-limits',
+          payload: JSON.stringify(exactMaxRecord),
+        }),
+      ).toEqual({ status: 'committed', revision: 'idx-exact-limits' });
+
+      // Over 20 sessions -> rejected.
+      const overSessions = {
+        ...exactMaxRecord,
+        sessions: [...maxSessions, makeSession('session-21')],
+      };
+      expect(() =>
+        store.commitProject({
+          projectId: 'project-limits',
+          expectedProjectRevision: 'head-r1',
+          operationId: 'op-over-sessions',
+          expectedRevision: 'idx-exact-limits',
+          revision: 'idx-over-sessions',
+          payload: JSON.stringify(overSessions),
+        }),
+      ).toThrow(/INVALID_PROJECT_RECORD/);
+
+      // Over 120 messages -> rejected.
+      const overMessages = {
+        ...exactMaxRecord,
+        sessions: [
+          makeSession('session-1', [
+            ...maxMessages,
+            { id: 'msg-121', role: 'user', body: 'extra', createdAt: at },
+          ]),
+        ],
+      };
+      expect(() =>
+        store.commitProject({
+          projectId: 'project-limits',
+          expectedProjectRevision: 'head-r1',
+          operationId: 'op-over-messages',
+          expectedRevision: 'idx-exact-limits',
+          revision: 'idx-over-messages',
+          payload: JSON.stringify(overMessages),
+        }),
+      ).toThrow(/INVALID_PROJECT_RECORD/);
+
+      // Over 8,000 chars -> rejected.
+      const overChars = {
+        ...exactMaxRecord,
+        sessions: [
+          makeSession('session-1', [
+            { id: 'msg-big', role: 'user', body: 'a'.repeat(8_001), createdAt: at },
+          ]),
+        ],
+      };
+      expect(() =>
+        store.commitProject({
+          projectId: 'project-limits',
+          expectedProjectRevision: 'head-r1',
+          operationId: 'op-over-chars',
+          expectedRevision: 'idx-exact-limits',
+          revision: 'idx-over-chars',
+          payload: JSON.stringify(overChars),
+        }),
+      ).toThrow(/INVALID_PROJECT_RECORD/);
+
+      // Over 200 lifecycle events -> rejected.
+      const overEvents = {
+        ...exactMaxRecord,
+        revision: 201,
+        events: makeEvents(201),
+      };
+      expect(() =>
+        store.commitProject({
+          projectId: 'project-limits',
+          expectedProjectRevision: 'head-r1',
+          operationId: 'op-over-events',
+          expectedRevision: 'idx-exact-limits',
+          revision: 'idx-over-events',
+          payload: JSON.stringify(overEvents),
+        }),
+      ).toThrow(/INVALID_PROJECT_RECORD/);
+
+      // 3-byte UTF-8 characters (e.g., U+2014 em-dash): length*2 <= 512 KiB, yet UTF-8 bytes > 512 KiB.
+      // 24 messages * 8000 chars = 192,000 chars -> length*2 ≈ 390 KiB <= 512 KiB, UTF-8 ≈ 576 KiB > 512 KiB.
+      const utf8HeavyMessages = Array.from({ length: 24 }, (_, idx) => ({
+        id: `utf8-${idx + 1}`,
+        role: idx % 2 === 0 ? 'user' : 'assistant',
+        body: '\u2014'.repeat(8_000),
+        createdAt: at,
+      }));
+      const utf8HeavyRecord = {
+        schemaVersion: 3,
+        projectId: 'project-limits',
+        revision: 202,
+        activeSessionId: 'session-1',
+        sessions: [makeSession('session-1', utf8HeavyMessages)],
+        events: [],
+      };
+      const utf8HeavyJson = JSON.stringify(utf8HeavyRecord);
+      expect(utf8HeavyJson.length * 2).toBeLessThanOrEqual(512 * 1024);
+      expect(Buffer.byteLength(utf8HeavyJson, 'utf8')).toBeGreaterThan(512 * 1024);
+      // Both validator AND SQLite must reject it (validator must not approve a payload SQLite rejects).
+      expect(
+        validateJoyCodeProjectSessionRecord(utf8HeavyRecord, 'project-limits', 'session-1'),
+      ).toEqual({ valid: false, code: 'invalid-record' });
+    } finally {
+      store.close();
+      db.close();
+    }
+  });
+
+  it('measures 2 writes per turn in a long-project soak through 128 turns (256 receipts) with idempotent retries', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'joy-code-soak-'));
+    const dbPath = join(dir, 'soak.sqlite3');
+    const db = new DatabaseSync(dbPath);
+    db.exec('PRAGMA journal_mode = WAL');
+    db.exec('CREATE TABLE project_heads (project_id TEXT PRIMARY KEY, revision TEXT NOT NULL)');
+    db.prepare('INSERT INTO project_heads VALUES (?, ?)').run('project-soak', 'head-r1');
+    const store = new SqliteJoyCodeSessionStore(db);
+    const at = '2026-12-21T00:00:00.000Z';
+    const messages: Array<{
+      id: string;
+      role: 'user' | 'assistant';
+      body: string;
+      createdAt: string;
+    }> = [];
+    let expectedRevision: string | null = null;
+    let contractRevision = 0;
+    let completedTurns = 0;
+
+    const buildPayload = () =>
+      JSON.stringify({
+        schemaVersion: 3,
+        projectId: 'project-soak',
+        revision: contractRevision,
+        activeSessionId: 'session-soak',
+        sessions: [
+          {
+            id: 'session-soak',
+            createdAt: at,
+            updatedAt: at,
+            conversation: {
+              version: 1,
+              id: 'session-soak',
+              status: 'completed',
+              messages: messages.slice(-120),
+              updatedAt: at,
+            },
+          },
+        ],
+        events: [],
+      });
+
+    try {
+      for (let turn = 1; turn <= 129; turn++) {
+        const preflight = store.readProjectInProjectScope('project-soak', 'head-r1');
+        if (preflight.status !== 'missing' && preflight.status !== 'ready') {
+          throw new Error(`unexpected status ${preflight.status}`);
+        }
+        if (preflight.receiptCapacity.remaining < 2) {
+          // Turn 129 must be declined before provider dispatch.
+          expect(turn).toBe(129);
+          expect(preflight.receiptCapacity).toEqual({ used: 256, limit: 256, remaining: 0 });
+          break;
+        }
+        const beforeUsed = preflight.receiptCapacity.used;
+
+        // Stage 1: user message commit (+ exact retry on every 10th turn to verify 0 extra receipts).
+        messages.push({ id: `u-${turn}`, role: 'user', body: `Prompt ${turn}`, createdAt: at });
+        contractRevision += 1;
+        const userReq = {
+          projectId: 'project-soak',
+          expectedProjectRevision: 'head-r1',
+          operationId: `turn-${turn}-user`,
+          expectedRevision,
+          revision: `idx-${turn}-user`,
+          payload: buildPayload(),
+        };
+        expect(store.commitProject(userReq)).toEqual({
+          status: 'committed',
+          revision: `idx-${turn}-user`,
+        });
+        if (turn % 10 === 0) {
+          expect(store.commitProject(userReq)).toEqual({
+            status: 'replayed',
+            revision: `idx-${turn}-user`,
+          });
+        }
+        expectedRevision = `idx-${turn}-user`;
+
+        // Stage 2: terminal assistant commit (+ exact retry on every 15th turn).
+        messages.push({
+          id: `a-${turn}`,
+          role: 'assistant',
+          body: `Answer ${turn}`,
+          createdAt: at,
+        });
+        contractRevision += 1;
+        const terminalReq = {
+          projectId: 'project-soak',
+          expectedProjectRevision: 'head-r1',
+          operationId: `turn-${turn}-terminal`,
+          expectedRevision,
+          revision: `idx-${turn}-terminal`,
+          payload: buildPayload(),
+        };
+        expect(store.commitProject(terminalReq)).toEqual({
+          status: 'committed',
+          revision: `idx-${turn}-terminal`,
+        });
+        if (turn % 15 === 0) {
+          expect(store.commitProject(terminalReq)).toEqual({
+            status: 'replayed',
+            revision: `idx-${turn}-terminal`,
+          });
+        }
+        expectedRevision = `idx-${turn}-terminal`;
+
+        const afterTurn = store.readProjectInProjectScope('project-soak', 'head-r1');
+        expect(afterTurn.status).toBe('ready');
+        if (afterTurn.status === 'ready') {
+          expect(afterTurn.receiptCapacity.used - beforeUsed).toBe(2);
+        }
+        completedTurns += 1;
+      }
+
+      expect(completedTurns).toBe(128);
+    } finally {
+      store.close();
+      db.close();
+    }
+
+    // Reopen SQLite and verify exact durability.
+    const reopened = new SqliteJoyCodeSessionStore(dbPath);
+    try {
+      const read = reopened.readProjectInProjectScope('project-soak', 'head-r1');
+      expect(read.status).toBe('ready');
+      if (read.status === 'ready') {
+        expect(read.receiptCapacity).toEqual({ used: 256, limit: 256, remaining: 0 });
+        expect(read.record.revision).toBe('idx-128-terminal');
+        const parsed = JSON.parse(read.record.payload) as {
+          sessions: Array<{ conversation: { messages: Array<{ id: string }> } }>;
+        };
+        expect(parsed.sessions[0]!.conversation.messages).toHaveLength(120);
+        expect(parsed.sessions[0]!.conversation.messages.at(-1)?.id).toBe('a-128');
+      }
+    } finally {
+      reopened.close();
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });

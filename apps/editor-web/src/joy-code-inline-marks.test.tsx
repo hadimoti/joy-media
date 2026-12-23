@@ -77,6 +77,31 @@ describe('parseJoyCodeInlineMarks', () => {
       { kind: 'text', text: '<script>alert(1)</script>' },
     ]);
   });
+
+  it('preserves the JoyCodeInlineNode AST across mixed bold, italic, code, and nested marks', () => {
+    const ast: JoyCodeInlineNode[] = parseJoyCodeInlineMarks(
+      'Run `trim` on **clip *one* item** and _two_ now',
+    );
+    expect(ast).toEqual([
+      { kind: 'text', text: 'Run ' },
+      { kind: 'code', text: 'trim' },
+      { kind: 'text', text: ' on ' },
+      {
+        kind: 'strong',
+        children: [
+          { kind: 'text', text: 'clip ' },
+          { kind: 'em', children: [{ kind: 'text', text: 'one' }] },
+          { kind: 'text', text: ' item' },
+        ],
+      },
+      { kind: 'text', text: ' and ' },
+      { kind: 'em', children: [{ kind: 'text', text: 'two' }] },
+      { kind: 'text', text: ' now' },
+    ]);
+    expect(html('Run `trim` on **clip *one* item** and _two_ now')).toBe(
+      'Run <code>trim</code> on <strong>clip <em>one</em> item</strong> and <em>two</em> now',
+    );
+  });
 });
 
 describe('JoyCodeInlineText', () => {

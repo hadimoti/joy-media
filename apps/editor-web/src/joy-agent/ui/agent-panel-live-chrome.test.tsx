@@ -317,7 +317,7 @@ describe('AgentPanel live JoyCodeHeader (6D-01) and JoyComposer (6C-01) wiring',
     };
 
     // 1. Commit Edit A -> live receipt card Undo button MUST be enabled!
-    await sendPrompt('Add Edit A');
+    await sendPrompt('Add title Edit A');
     await vi.waitFor(() => {
       const cards = container!.querySelectorAll('[aria-label="Committed Joy Code edit"]');
       expect(cards.length).toBe(1);
@@ -335,7 +335,7 @@ describe('AgentPanel live JoyCodeHeader (6D-01) and JoyComposer (6C-01) wiring',
     expect(undoBtnA?.disabled).toBe(false);
 
     // 2. Commit Edit B superseding Edit A -> Edit A's Undo button becomes disabled, Edit B's is enabled!
-    await sendPrompt('Add Edit B');
+    await sendPrompt('Add title Edit B');
     await vi.waitFor(() => {
       const cards = container!.querySelectorAll('[aria-label="Committed Joy Code edit"]');
       expect(cards.length).toBe(2);

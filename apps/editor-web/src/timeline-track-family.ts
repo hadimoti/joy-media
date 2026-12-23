@@ -159,12 +159,27 @@ export function professionalTrackLabel(
   trackId: string,
   elementKinds: TimelineElementKindMap = {},
 ): string | undefined {
-  const counts: Record<ProfessionalTrackFamily, number> = { visual: 0, audio: 0 };
-  for (const track of sortTracksForTimelineDisplay(tracks, elementKinds)) {
+  const sorted = sortTracksForTimelineDisplay(tracks, elementKinds);
+  // Match buildStableTimelineTrackDisplay: visual tracks count bottom-up (V1 = bottommost),
+  // audio tracks count top-down (A1 = topmost).
+  let visualTotal = 0;
+  for (const track of sorted) {
+    if (timelineTrackFamily(track, elementKinds) === 'visual') visualTotal += 1;
+  }
+  let visualSeen = 0;
+  let audioIndex = 0;
+  for (const track of sorted) {
     const family = timelineTrackFamily(track, elementKinds);
-    counts[family] += 1;
+    let numberInFamily: number;
+    if (family === 'audio') {
+      audioIndex += 1;
+      numberInFamily = audioIndex;
+    } else {
+      numberInFamily = visualTotal - visualSeen;
+      visualSeen += 1;
+    }
     if (track.id !== trackId) continue;
-    const code = professionalTrackCode(family, counts[family]);
+    const code = professionalTrackCode(family, numberInFamily);
     const name = track.name?.trim();
     return name !== undefined && name.length > 0 && !REDUNDANT_DEFAULT_TRACK_NAME_RE.test(name)
       ? name

@@ -2,7 +2,7 @@ import {
   DEFAULT_PROFILE_EDITOR_PREFERENCES,
   ProfileSettingsError,
 } from '@joy-media/project-persistence';
-import { dockLayoutKey, type EditorViewMode } from './dock-layout.js';
+import { hasSavedDockLayout, type EditorViewMode } from './dock-layout.js';
 import type { WorkspacePresetId } from './panel-metadata.js';
 import type { PreviewQuality } from './preview-quality.js';
 import type { ShellDirectionPreference } from './shell-direction.js';
@@ -113,8 +113,8 @@ export function loadEditorUiPreferences(storage: UiPreferenceStorage): EditorUiP
  * vertical. Otherwise the default (T-D12 round 2).
  */
 function inferredViewMode(storage: UiPreferenceStorage): EditorViewMode {
-  const hasVertical = storage.getItem(dockLayoutKey('vertical')) !== null;
-  const hasWidescreen = storage.getItem(dockLayoutKey('widescreen')) !== null;
+  const hasVertical = hasSavedDockLayout(storage, 'vertical');
+  const hasWidescreen = hasSavedDockLayout(storage, 'widescreen');
   return hasVertical && !hasWidescreen ? 'vertical' : DEFAULT_EDITOR_UI_PREFERENCES.viewMode;
 }
 

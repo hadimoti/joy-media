@@ -17,6 +17,18 @@ import type {
   AcpSessionPromptRequest,
   AcpSteerRequest,
 } from '../../ipc.js';
+import {
+  AcpBindingError,
+  canonicalizeAcpModelId,
+  isSyntheticOrInvalidUpstreamSessionId,
+  toAcpBindingPublicSummary,
+  type AcpAdapterKind,
+  type AcpBindingPublicSummary,
+  type AcpBindingStore,
+  type AcpBindingValidationErrorCode,
+  type AcpContinuationMode,
+  type AcpConversationBindingScope,
+} from '../../store/acp-bindings.js';
 import type {
   JoyLiveMcpBridge,
   LiveEditorStagedProposal,
@@ -24,17 +36,139 @@ import type {
 } from './joy-live-mcp-bridge.js';
 import {
   AgentSession,
+  agentStatus,
   isAgentId,
   listAgents as discoverVendorAgents,
   openAgentSignIn,
   readClaudeProxyConfig,
+  resolveAgentCli,
   stopTree,
   tryResolveAdapterScript,
   type AcpConfigOption,
   type AcpSpawnOverride,
   type ExternalAcpAgentId,
 } from './vendor/openfilm/agents.js';
-import { CliStreamSession, isCliStreamAgentId } from './cli-stream-adapter.js';
+import { OWN_AGENT_IDS } from './vendor/openfilm/agent-definitions.js';
+import {
+  CliStreamSession,
+  isCliStreamAgentId,
+  type CliStreamSpawnAuditInfo,
+} from './cli-stream-adapter.js';
+
+export type {
+  AcpAdapterKind,
+  AcpBindingPublicSummary,
+  AcpBindingStatus,
+  AcpBindingStore,
+  AcpContinuationMode,
+  AcpConversationBindingScope,
+} from '../../store/acp-bindings.js';
+
+export interface AcpAgentRemoteCapability {
+  readonly agentId: AcpAgentId;
+  readonly adapterKind: AcpAdapterKind;
+  readonly supportsRemotePlanOnly: boolean;
+  readonly exactResumeSupported: boolean;
+  readonly historyContinuationSupported: boolean;
+  readonly toolRestrictionMechanism:
+    'cli-empty-tools-and-strict-mcp' | 'acp-verified-replies-only' | 'none';
+  readonly reason: string;
+}
+
+export interface AcpBindingInspectionRequest {
+  readonly profileId: string;
+  readonly catalogProjectId: string;
+  readonly timelineProjectId: string;
+  readonly sessionId: string;
+  readonly conversationId: string;
+  readonly agentId: AcpAgentId;
+  readonly modelId?: string | undefined;
+  readonly effort?: string | undefined;
+  readonly joyCodeIndexRevision?: string | undefined;
+  readonly configGeneration?: number | undefined;
+}
+
+export interface AcpBindingInspectionResult {
+  readonly agentId: AcpAgentId;
+  readonly adapterKind: AcpAdapterKind;
+  readonly capability: AcpAgentRemoteCapability;
+  readonly availableMode: 'exact' | 'history' | 'unavailable';
+  readonly exactAvailable: boolean;
+  readonly historyAvailable: boolean;
+  readonly binding?: AcpBindingPublicSummary | undefined;
+  readonly modelId?: string | undefined;
+  readonly effort?: string | undefined;
+  readonly configGeneration?: number | undefined;
+  readonly reason: string;
+}
+
+export type AcpRemoteErrorCode =
+  | 'REMOTE_UNSUPPORTED'
+  | 'AGENT_NOT_INSTALLED'
+  | 'AGENT_NOT_AUTHENTICATED'
+  | 'BINDING_NOT_FOUND'
+  | 'BINDING_QUARANTINED'
+  | 'BINDING_REVOKED'
+  | 'BINDING_COLLISION'
+  | 'PROJECT_MISMATCH'
+  | 'AGENT_MISMATCH'
+  | 'MODEL_MISMATCH'
+  | 'STALE_GENERATION'
+  | 'EXACT_RESUME_UNSUPPORTED'
+  | 'EXACT_RESUME_FAILED'
+  | 'EXACT_RESUME_MISMATCH'
+  | 'REMOTE_POLICY_VIOLATION'
+  | 'CONCURRENT_SESSION_BUSY'
+  | 'EMPTY_ANSWER'
+  | 'CANCELLED'
+  | 'TIMEOUT'
+  | 'EXECUTION_FAILED';
+
+export interface AcpRemotePromptRequest {
+  readonly remoteRunId: string;
+  /** Optional parent coding-run ID when executing a multi-step child prompt (`${parent}_sN`). */
+  readonly parentRemoteRunId?: string | undefined;
+  readonly requestId: string;
+  readonly profileId: string;
+  readonly catalogProjectId: string;
+  readonly timelineProjectId: string;
+  readonly sessionId: string;
+  readonly conversationId: string;
+  readonly agentId: AcpAgentId;
+  readonly adapterKind: AcpAdapterKind;
+  readonly modelId: string;
+  readonly effort?: string | undefined;
+  readonly continuationMode: AcpContinuationMode;
+  readonly bindingRefId?: string | undefined;
+  readonly expectedBindingRevision?: number | undefined;
+  readonly expectedConfigGeneration?: number | undefined;
+  readonly joyCodeIndexRevision?: string | undefined;
+  readonly promptText: string;
+  readonly historyContextText?: string | undefined;
+  readonly remoteSystemPromptOverride?: string | undefined;
+  readonly timeoutMs?: number | undefined;
+  readonly maxOutputBytes?: number | undefined;
+}
+
+export interface AcpRemotePromptResult {
+  readonly ok: boolean;
+  readonly replyText?: string | undefined;
+  readonly stopReason?: 'end_turn' | 'cancelled' | 'failed' | undefined;
+  readonly errorCode?: AcpRemoteErrorCode | undefined;
+  readonly error?: string | undefined;
+  readonly bindingRefId?: string | undefined;
+  readonly bindingRevision?: number | undefined;
+  readonly continuationMode?: AcpContinuationMode | undefined;
+  readonly modelId?: string | undefined;
+  readonly upstreamStarted: boolean;
+  readonly usageKnown: false;
+}
+
+export interface AcpRemoteCancelRequest {
+  readonly remoteRunId: string;
+  readonly requestId?: string | undefined;
+  readonly conversationId?: string | undefined;
+}
 
 export interface JoyAcpPlanStep {
   readonly id: string;
@@ -108,19 +242,41 @@ export type AcpBridgeUiEvent =
 
 export interface AcpPromptStreamSink {
   readonly identity?: Partial<JoyCodeStreamIdentity> | undefined;
+  readonly bindingScope?: AcpConversationBindingScope | undefined;
   readonly publishStreamEvent: (event: JoyCodeStreamEvent) => void;
   readonly publishUiEvent?: ((event: AcpBridgeUiEvent) => void) | undefined;
 }
 
 export interface JoyAcpBridgeOptions {
   readonly cwd: () => string;
+  /** Optional explicit project-authorized workspace root resolver (preferred over default cwd). */
+  readonly resolveWorkspaceCwd?:
+    | ((scope: {
+        readonly profileId: string;
+        readonly catalogProjectId: string;
+        readonly timelineProjectId: string;
+      }) => string | undefined)
+    | undefined;
   readonly liveMcpBridge?: (() => JoyLiveMcpBridge | undefined) | undefined;
+  readonly acpBindings?: AcpBindingStore | undefined;
+  readonly profileId?: (() => string) | undefined;
   readonly systemGuidance?: string | undefined;
   readonly appHomes?: readonly string[] | undefined;
   readonly projectDirs?: (() => readonly string[]) | undefined;
   /** Optional custom launcher factory (primarily for tests or custom stdio ACP adapters). */
   readonly resolveSpawnOverride?:
     ((agentId: ExternalAcpAgentId) => AcpSpawnOverride | undefined) | undefined;
+  /** Optional allowlisted CLI path override (primarily for isolated offline tests). */
+  readonly resolveCliPath?:
+    ((agentId: ExternalAcpAgentId) => string | null | undefined) | undefined;
+  /** Optional remote capability override (primarily for testing verified native ACP peers). */
+  readonly resolveRemoteCapability?:
+    ((agentId: ExternalAcpAgentId) => AcpAgentRemoteCapability | undefined) | undefined;
+  /** Optional auth readiness override (primarily for isolated offline tests). */
+  readonly checkAgentAuth?:
+    ((agentId: ExternalAcpAgentId) => Promise<boolean> | boolean) | undefined;
+  /** Optional non-secret spawn audit observer for verification tests. */
+  readonly onRemoteSpawnAudit?: ((info: CliStreamSpawnAuditInfo) => void) | undefined;
   readonly listAgentsOptions?:
     | {
         readonly pathDirs?: readonly string[] | undefined;
@@ -144,13 +300,196 @@ export interface JoyAcpBridge {
     proposal: LiveEditorStagedProposal,
     signal: AbortSignal,
   ): Promise<LiveProposalApprovalVerdict>;
+  getRemoteCapability(agentId: AcpAgentId): AcpAgentRemoteCapability;
+  listRemoteCapabilities(): readonly AcpAgentRemoteCapability[];
+  inspectConversationBinding(
+    request: AcpBindingInspectionRequest,
+  ): Promise<AcpBindingInspectionResult>;
+  runRemotePlanOnlyPrompt(request: AcpRemotePromptRequest): Promise<AcpRemotePromptResult>;
+  cancelRemotePrompt(request: AcpRemoteCancelRequest): Promise<{ readonly cancelled: boolean }>;
   dispose(): void;
+}
+
+/**
+ * Audited remote replies-only capability matrix for installed ACP agents (2026-12-21).
+ * Every adapter fails closed unless its zero-tool, closed-MCP, and resume boundaries are verified.
+ */
+const AUDITED_REMOTE_CAPABILITIES: Readonly<
+  Partial<Record<ExternalAcpAgentId, AcpAgentRemoteCapability>>
+> = Object.freeze({
+  qwen: {
+    agentId: 'qwen',
+    adapterKind: 'cli-stream-json',
+    supportsRemotePlanOnly: true,
+    exactResumeSupported: true,
+    historyContinuationSupported: true,
+    toolRestrictionMechanism: 'cli-empty-tools-and-strict-mcp',
+    reason:
+      'Qwen Code CLI enforces replies-only execution via --tools "", --permission-mode dont_ask, --strict-mcp-config with an empty MCP config, isolated --setting-sources/--settings, and fail-closed --resume.',
+  },
+  antigravity: {
+    agentId: 'antigravity',
+    adapterKind: 'acp-stdio',
+    supportsRemotePlanOnly: false,
+    exactResumeSupported: false,
+    historyContinuationSupported: false,
+    toolRestrictionMechanism: 'none',
+    reason:
+      'Google Antigravity ACP (`agy acp`) does not expose a verified zero-tool replies-only enforcement flag; remote Telegram continuation is unavailable.',
+  },
+  grok: {
+    agentId: 'grok',
+    adapterKind: 'acp-stdio',
+    supportsRemotePlanOnly: false,
+    exactResumeSupported: false,
+    historyContinuationSupported: false,
+    toolRestrictionMechanism: 'none',
+    reason:
+      'Grok Build ACP (`grok agent stdio`) has no verified zero-tool replies-only flag or closed-MCP boundary; remote Telegram continuation is unavailable.',
+  },
+  kilo: {
+    agentId: 'kilo',
+    adapterKind: 'acp-stdio',
+    supportsRemotePlanOnly: false,
+    exactResumeSupported: false,
+    historyContinuationSupported: false,
+    toolRestrictionMechanism: 'none',
+    reason:
+      'Kilo Code ACP (`kilo acp`) exposes no built-in tool restriction or closed-MCP flag for replies-only execution; remote Telegram continuation is unavailable.',
+  },
+  cursor: {
+    agentId: 'cursor',
+    adapterKind: 'acp-stdio',
+    supportsRemotePlanOnly: false,
+    exactResumeSupported: false,
+    historyContinuationSupported: false,
+    toolRestrictionMechanism: 'none',
+    reason:
+      'Cursor CLI read-only modes still allow local inspection tools and lack a verified zero-tool closed-MCP ACP boundary; remote Telegram continuation is unavailable.',
+  },
+  deepseek: {
+    agentId: 'deepseek',
+    adapterKind: 'acp-stdio',
+    supportsRemotePlanOnly: false,
+    exactResumeSupported: false,
+    historyContinuationSupported: false,
+    toolRestrictionMechanism: 'none',
+    reason:
+      'DeepSeek Harness ACP (`dsh --profile acp`) does not provide a verified zero-tool replies-only mode; remote Telegram continuation is unavailable.',
+  },
+  hermes: {
+    agentId: 'hermes',
+    adapterKind: 'acp-stdio',
+    supportsRemotePlanOnly: false,
+    exactResumeSupported: false,
+    historyContinuationSupported: false,
+    toolRestrictionMechanism: 'none',
+    reason:
+      'Hermes Agent ACP does not provide a verified agent-side zero-tool replies-only boundary (read-only audit); remote Telegram continuation is unavailable.',
+  },
+  'mistral-vibe': {
+    agentId: 'mistral-vibe',
+    adapterKind: 'acp-stdio',
+    supportsRemotePlanOnly: false,
+    exactResumeSupported: false,
+    historyContinuationSupported: false,
+    toolRestrictionMechanism: 'none',
+    reason:
+      'Mistral Vibe ACP (`vibe-acp`) exposes no tool-restriction or closed-MCP flags for replies-only execution; remote Telegram continuation is unavailable.',
+  },
+});
+
+export function getDefaultRemoteCapability(agentId: AcpAgentId): AcpAgentRemoteCapability {
+  if (isAgentId(agentId)) {
+    const audited = AUDITED_REMOTE_CAPABILITIES[agentId];
+    if (audited) return audited;
+    const adapterKind: AcpAdapterKind =
+      isCliStreamAgentId(agentId) &&
+      (agentId === 'qwen' ||
+        (agentId === 'claude' &&
+          tryResolveAdapterScript('@agentclientprotocol/claude-agent-acp') === null) ||
+        (agentId === 'codex' && tryResolveAdapterScript('@agentclientprotocol/codex-acp') === null))
+        ? 'cli-stream-json'
+        : 'acp-stdio';
+    return {
+      agentId,
+      adapterKind,
+      supportsRemotePlanOnly: false,
+      exactResumeSupported: false,
+      historyContinuationSupported: false,
+      toolRestrictionMechanism: 'none',
+      reason: `${agentId} does not have a verified zero-tool replies-only remote execution boundary; remote Telegram continuation is unavailable.`,
+    };
+  }
+  return {
+    agentId,
+    adapterKind: 'acp-stdio',
+    supportsRemotePlanOnly: false,
+    exactResumeSupported: false,
+    historyContinuationSupported: false,
+    toolRestrictionMechanism: 'none',
+    reason: 'Unsupported ACP agent.',
+  };
+}
+
+const ACP_CREATIVE_PROMPT_RE =
+  /(?:\b(?:reel|reels|short|shorts|tiktok|vertical|9:16|creative\s+brief|storyboard|3d\s+scene|3d\s+reveal|3d\s+product|saved\s+scene|glb|gltf|folding\s+lamp|playbackmode|cam-side|animation\s+take|keyframes?|motion\s+graphics?|transitions?|dissolve|wipe|fade\s+(?:in|out|to)|titles?|headlines?|lower[\s-]?thirds?|end\s+slate|subtitles?|captions?|typography|sound\s+design|sfx|ambience|voiceover|audio\s+mix|duck(?:ing)?)\b|ریلز|شورت|زیرنویس|کپشن|تیتر|عنوان|موشن|کی‌فریم|کی\s*فریم|ترنزیشن|صداگذاری|افکت\s*صوتی|سه‌بعدی|سه\s*بعدی|بریف\s*خلاقانه)/iu;
+const ACP_EXPLICIT_FA_RE =
+  /(?:\b(?:in\s+(?:persian|farsi)|(?:casual|formal|conversational|natural|short|playful)?\s*(?:persian|farsi)\s+(?:title|titles|headline|headlines|caption|captions|subtitle|subtitles|copy|text|lower[\s-]?third|opening|hook|script|line|card|brief|output|version)|write\s+(?:a\s+|an\s+)?(?:\w+\s+)?(?:persian|farsi)|translate\s+(?:to|into)\s+(?:persian|farsi))\b|به\s*فارسی(?:\s+\S+){0,6}\s*(?:بنویس|ترجمه\s*کن|بگو|بزن|بساز|درست\s*کن|بذار|بگذار|اضافه\s*کن|اصلاح\s*کن|بهبود\s*بده|تغییر\s*بده|ویرایش\s*کن|طراحی\s*کن)|(?:تیتر|عنوان|زیرنویس|متن|شروع|قلاب|کپشن|بریف)(?:\s+\S+){0,4}\s*به\s*فارسی|فارسی\s*(?:بنویس|ترجمه\s*کن|بگو|بزن|بساز|درست\s*کن|بذار|بگذار|اضافه\s*کن|اصلاح\s*کن)|(?:تیتر|عنوان|زیرنویس|متن|شروع|قلاب|کپشن)\s+فارسی(?:\s+\S+){0,6}\s*(?:بنویس|بساز|اضافه\s*کن|درست\s*کن|طراحی\s*کن|بذار|بگذار|اصلاح\s*کن|بهبود\s*بده|تغییر\s*بده|ویرایش\s*کن|بگو)|(?:تیتر|عنوان|زیرنویس|کپشن)\s*فارسی|با\s*لحن\s*فارسی)/iu;
+const ACP_NEGATED_TRANSLATION_RE =
+  /(?:\b(?:don'?t|do\s+not|never|without|no)\s+(?:translate|rewrite|change|alter|modify)\b|ترجمه\s*(?:نکن|نش(?:ود|ه)|ننما)|بدون\s*ترجمه)/iu;
+const ACP_SCENE_3D_RE =
+  /(?:\b(?:3d|glb|gltf|saved\s+scene|cam-side|animation\s+take|playbackmode|folding\s+lamp)\b|سه‌بعدی|سه\s*بعدی)/iu;
+
+function normalizeAcpIntentCopy(text: string): string {
+  return text
+    .replace(/\u0643/gu, '\u06a9')
+    .replace(/[\u064a\u0649]/gu, '\u06cc')
+    .replace(/\u200c/gu, ' ')
+    .replace(/\s+/gu, ' ')
+    .trim();
+}
+
+/**
+ * Build an intentional, read-only per-turn ACP creative guidance block when the
+ * prompt activates creative/editing domains. Returns `undefined` on plain/trim
+ * prompts so non-creative turns carry zero extra noise.
+ */
+export function buildAcpPerTurnSkillBlock(promptText: string): string | undefined {
+  const trimmed = promptText.trim();
+  if (trimmed.length === 0) return undefined;
+  const normalized = normalizeAcpIntentCopy(trimmed);
+  if (!ACP_CREATIVE_PROMPT_RE.test(trimmed) && !ACP_CREATIVE_PROMPT_RE.test(normalized)) {
+    return undefined;
+  }
+  const hints: string[] = [
+    'Use joy_project_inspect before editing. Default new copy/design to English unless another target language is explicitly requested.',
+  ];
+  if (ACP_SCENE_3D_RE.test(trimmed) || ACP_SCENE_3D_RE.test(normalized)) {
+    hints.push(
+      '3D staging: inspect saved scene hierarchy, cameras, takes, and shared usages first; use playbackMode "clamp" to finish and hold end pose ("hold" freezes start, "loop" repeats). Never fake 3D with flat warps.',
+    );
+  }
+  const negatedTranslation =
+    ACP_NEGATED_TRANSLATION_RE.test(trimmed) || ACP_NEGATED_TRANSLATION_RE.test(normalized);
+  if (
+    !negatedTranslation &&
+    (ACP_EXPLICIT_FA_RE.test(trimmed) || ACP_EXPLICIT_FA_RE.test(normalized))
+  ) {
+    hints.push(
+      'Persian/RTL (opt-in): use natural Iranian Persian with Persian ک/ی, literal U+200C half-spaces, per-region direction (never flip app shell), zero tracking on joined script, and isolate mixed Latin tokens verbatim.',
+    );
+  }
+  return `[JOY Creative Skill Context (read-only; cannot expand MCP permissions)]\n${hints.join(' ')}`;
 }
 
 const DEFAULT_SYSTEM_GUIDANCE =
   'You are assisting inside JOY Media Desktop. Never edit .joyproj or .sqlite* files directly on disk; use the joy-media-live MCP tools (joy_project_inspect, joy_edit, joy_undo, joy_scene_write_html, joy_scene_inspect_frame) so edits stay transactional and undoable. Long renders or frame captures must either finish synchronously within the turn or be spawned fully detached with redirected stdio so they survive turn boundaries.';
 
 const MAX_STREAM_PART_UTF8_BYTES = 8000;
+const DEFAULT_REMOTE_MAX_OUTPUT_BYTES = 256 * 1024;
+const DEFAULT_REMOTE_TIMEOUT_MS = 180_000;
+const DEFAULT_PROFILE_ID = 'default';
 
 function sanitizeStreamId(raw: string, fallback: string): string {
   const cleaned = raw.replace(/[^A-Za-z0-9._-]/g, '-').slice(0, 120);
@@ -161,6 +500,49 @@ function sanitizeStreamId(raw: string, fallback: string): string {
 function sanitizeStreamCallId(raw: string, fallback: string): string {
   const cleaned = raw.replace(/[^A-Za-z0-9_.:-]/g, '-').slice(0, 120);
   return cleaned.length > 0 ? cleaned : fallback;
+}
+
+function normalizeModelSlug(agentId: AcpAgentId, raw: string): string {
+  return canonicalizeAcpModelId(agentId, raw).toLowerCase();
+}
+
+function sanitizeRemoteErrorMessage(raw: string): string {
+  const cleaned = raw
+    .replace(/[A-Za-z]:\\[^\s"'`]+/g, '[path]')
+    .replace(/\/(?:Users|home|tmp|var|etc|opt|mnt)\/[^\s"'`]+/g, '[path]')
+    .replace(/\b(?:sk-|ghp_|xai-|Bearer\s+)[A-Za-z0-9._-]{8,}/gi, '[redacted]')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return cleaned.slice(0, 240) || 'Remote ACP execution failed.';
+}
+
+function mapBindingValidationCodeToRemoteError(
+  code: AcpBindingValidationErrorCode,
+): AcpRemoteErrorCode {
+  switch (code) {
+    case 'BINDING_NOT_FOUND':
+      return 'BINDING_NOT_FOUND';
+    case 'BINDING_QUARANTINED':
+      return 'BINDING_QUARANTINED';
+    case 'BINDING_REVOKED':
+      return 'BINDING_REVOKED';
+    case 'BINDING_COLLISION':
+      return 'BINDING_COLLISION';
+    case 'PROJECT_MISMATCH':
+    case 'SESSION_MISMATCH':
+      return 'PROJECT_MISMATCH';
+    case 'AGENT_MISMATCH':
+    case 'ADAPTER_MISMATCH':
+      return 'AGENT_MISMATCH';
+    case 'MODEL_MISMATCH':
+    case 'EFFORT_MISMATCH':
+      return 'MODEL_MISMATCH';
+    case 'STALE_GENERATION':
+    case 'STALE_REVISION':
+      return 'STALE_GENERATION';
+    default:
+      return 'EXACT_RESUME_FAILED';
+  }
 }
 
 function splitUtf8Chunks(text: string, maxBytes = MAX_STREAM_PART_UTF8_BYTES): string[] {
@@ -355,6 +737,8 @@ interface PendingPermissionEntry {
 interface ConversationSessionEntry {
   readonly conversationId: string;
   readonly agentId: ExternalAcpAgentId;
+  readonly adapterKind: AcpAdapterKind;
+  readonly workspaceCwd: string;
   readonly session: AgentSession | CliStreamSession;
   readonly toolCalls: Map<string, AcpToolCallRecord>;
   activeSink: AcpPromptStreamSink | null;
@@ -365,14 +749,101 @@ interface ConversationSessionEntry {
   cancelled: boolean;
 }
 
+interface ActiveRemoteRunEntry {
+  readonly remoteRunId: string;
+  readonly parentRemoteRunId?: string | undefined;
+  readonly requestId: string;
+  readonly conversationId: string;
+  session: AgentSession | CliStreamSession | null;
+  cancelled: boolean;
+}
+
 /**
- * Main-process bridge connecting vendored OpenFilm `AgentSession` (ACP stdio processes) to JOY
- * Media's `joy-desktop-agent-stream-v1-event` contract, `update_plan_steps`, permission cards, and
- * `JoyLiveMcpBridge`.
+ * Main-process bridge connecting vendored OpenFilm `AgentSession` (ACP stdio processes) and
+ * `CliStreamSession` to JOY Media's desktop stream contract, durable local ACP bindings, and
+ * isolated replies-only remote Telegram continuation.
  */
 export function createJoyAcpBridge(options: JoyAcpBridgeOptions): JoyAcpBridge {
   const conversations = new Map<string, ConversationSessionEntry>();
   const pendingPermissions = new Map<string, PendingPermissionEntry>();
+  const activeRemoteRuns = new Map<string, ActiveRemoteRunEntry>();
+  const activeRemoteByConversation = new Map<string, string>();
+
+  const resolveCapability = (agentId: AcpAgentId): AcpAgentRemoteCapability => {
+    if (isAgentId(agentId)) {
+      const override = options.resolveRemoteCapability?.(agentId);
+      if (override) return override;
+    }
+    return getDefaultRemoteCapability(agentId);
+  };
+
+  const resolveCliForAgent = (agentId: ExternalAcpAgentId): string | null => {
+    const override = options.resolveCliPath?.(agentId);
+    if (override !== undefined) {
+      return override && existsSync(override) ? override : null;
+    }
+    const cli = resolveAgentCli(agentId, {
+      ...(options.listAgentsOptions?.pathDirs
+        ? { pathDirs: options.listAgentsOptions.pathDirs }
+        : {}),
+      ...(options.listAgentsOptions?.home ? { home: options.listAgentsOptions.home } : {}),
+    });
+    return cli?.path ?? null;
+  };
+
+  const verifyAgentInstalledAndAuthed = async (
+    agentId: ExternalAcpAgentId,
+    adapterKind: AcpAdapterKind,
+  ): Promise<
+    | { readonly ok: true; readonly cliPath?: string | undefined }
+    | {
+        readonly ok: false;
+        readonly code: 'AGENT_NOT_INSTALLED' | 'AGENT_NOT_AUTHENTICATED';
+        readonly reason: string;
+      }
+  > => {
+    const spawnOverride = options.resolveSpawnOverride?.(agentId);
+    const cliPath = resolveCliForAgent(agentId);
+    if (adapterKind === 'cli-stream-json') {
+      if (!cliPath) {
+        return {
+          ok: false,
+          code: 'AGENT_NOT_INSTALLED',
+          reason: `${agentId} CLI is not installed on this computer.`,
+        };
+      }
+    } else if (!spawnOverride && !cliPath) {
+      return {
+        ok: false,
+        code: 'AGENT_NOT_INSTALLED',
+        reason: `${agentId} CLI is not installed on this computer.`,
+      };
+    }
+
+    if (options.checkAgentAuth) {
+      const authed = await options.checkAgentAuth(agentId);
+      if (!authed) {
+        return {
+          ok: false,
+          code: 'AGENT_NOT_AUTHENTICATED',
+          reason: `${agentId} is not signed in. Sign in under Joy Code Connections and try again.`,
+        };
+      }
+      return { ok: true, ...(cliPath ? { cliPath } : {}) };
+    }
+
+    if (!spawnOverride && cliPath) {
+      const status = await agentStatus(agentId, cliPath, options.listAgentsOptions?.home);
+      if (status.signedIn === false) {
+        return {
+          ok: false,
+          code: 'AGENT_NOT_AUTHENTICATED',
+          reason: `${agentId} is not signed in. Sign in under Joy Code Connections and try again.`,
+        };
+      }
+    }
+    return { ok: true, ...(cliPath ? { cliPath } : {}) };
+  };
 
   const emitStream = (entry: ConversationSessionEntry, payload: Record<string, unknown>): void => {
     if (!entry.activeSink || !entry.activeIdentity) return;
@@ -387,6 +858,13 @@ export function createJoyAcpBridge(options: JoyAcpBridgeOptions): JoyAcpBridge {
 
   const emitUi = (entry: ConversationSessionEntry, event: AcpBridgeUiEvent): void => {
     entry.activeSink?.publishUiEvent?.(event);
+  };
+
+  const invalidateDesktopSessionCache = (conversationId: string): void => {
+    const cached = conversations.get(conversationId);
+    if (!cached || cached.inFlight) return;
+    conversations.delete(conversationId);
+    cached.session.close({ now: true });
   };
 
   const handleSessionUpdate = (
@@ -547,6 +1025,7 @@ export function createJoyAcpBridge(options: JoyAcpBridgeOptions): JoyAcpBridge {
   const ensureSession = async (
     conversationId: string,
     agentId: ExternalAcpAgentId,
+    bindingScope?: AcpConversationBindingScope,
   ): Promise<ConversationSessionEntry> => {
     const existing = conversations.get(conversationId);
     if (
@@ -575,26 +1054,73 @@ export function createJoyAcpBridge(options: JoyAcpBridgeOptions): JoyAcpBridge {
         (agentId === 'codex' &&
           tryResolveAdapterScript('@agentclientprotocol/codex-acp') === null));
 
+    const adapterKind: AcpAdapterKind = useBuiltInCliStream ? 'cli-stream-json' : 'acp-stdio';
+
+    // Restore verified durable upstream binding if present (handles cold restart & post-Telegram turns).
+    let restoredResumeId: string | null = null;
+    const authorizedWorkspaceCwd =
+      bindingScope !== undefined ? options.resolveWorkspaceCwd?.(bindingScope) : undefined;
+    let workspaceCwd =
+      authorizedWorkspaceCwd && existsSync(authorizedWorkspaceCwd)
+        ? authorizedWorkspaceCwd
+        : options.cwd();
+    if (options.acpBindings) {
+      const persisted = bindingScope
+        ? options.acpBindings.findLatestForScope({
+            profileId: bindingScope.profileId,
+            catalogProjectId: bindingScope.catalogProjectId,
+            timelineProjectId: bindingScope.timelineProjectId,
+            sessionId: bindingScope.sessionId,
+            conversationId: bindingScope.conversationId,
+            agentId,
+            adapterKind,
+          })
+        : options.acpBindings.findLatestVerifiedForConversation(
+            options.profileId?.() ?? DEFAULT_PROFILE_ID,
+            conversationId,
+            agentId,
+            adapterKind,
+          );
+      if (
+        persisted &&
+        persisted.status === 'verified' &&
+        !isSyntheticOrInvalidUpstreamSessionId(persisted.upstreamSessionId, agentId)
+      ) {
+        restoredResumeId = persisted.upstreamSessionId;
+        if (persisted.workspaceCwd && existsSync(persisted.workspaceCwd)) {
+          workspaceCwd = persisted.workspaceCwd;
+        }
+      }
+    }
+
+    const cliOverride = options.resolveCliPath?.(agentId) ?? undefined;
     let entryRef: ConversationSessionEntry | null = null;
     const session: AgentSession | CliStreamSession = useBuiltInCliStream
       ? new CliStreamSession({
           agent: agentId,
-          cwd: options.cwd(),
+          cwd: workspaceCwd,
           mcpServers,
           systemGuidance: options.systemGuidance ?? DEFAULT_SYSTEM_GUIDANCE,
           ...(options.appHomes ? { appHomes: options.appHomes } : {}),
           ...(options.projectDirs ? { projectDirs: options.projectDirs() } : {}),
+          ...(restoredResumeId ? { resumeSessionId: restoredResumeId } : {}),
+          ...(cliOverride ? { cliPathOverride: cliOverride } : {}),
+          ...(options.listAgentsOptions?.pathDirs
+            ? { pathDirs: options.listAgentsOptions.pathDirs }
+            : {}),
+          ...(options.listAgentsOptions?.home ? { home: options.listAgentsOptions.home } : {}),
           onUpdate: (update) => {
             if (entryRef) handleSessionUpdate(entryRef, update);
           },
         })
       : new AgentSession({
           agent: agentId,
-          cwd: options.cwd(),
+          cwd: workspaceCwd,
           mcpServers,
           systemGuidance: options.systemGuidance ?? DEFAULT_SYSTEM_GUIDANCE,
           ...(options.appHomes ? { appHomes: options.appHomes } : {}),
           ...(options.projectDirs ? { projectDirs: options.projectDirs() } : {}),
+          ...(restoredResumeId ? { resume: restoredResumeId } : {}),
           ...(spawnOverride ? { spawnOverride } : {}),
           onUpdate: (update) => {
             if (entryRef) handleSessionUpdate(entryRef, update);
@@ -616,7 +1142,7 @@ export function createJoyAcpBridge(options: JoyAcpBridgeOptions): JoyAcpBridge {
             });
           },
           onPermission: async (params) => {
-            if (!entryRef) return null;
+            if (!entryRef || entryRef.cancelled) return null;
             const rawOptions = Array.isArray(params['options'])
               ? (params['options'] as Array<Record<string, unknown>>).map((o) => ({
                   optionId: String(o['optionId'] ?? ''),
@@ -667,6 +1193,8 @@ export function createJoyAcpBridge(options: JoyAcpBridgeOptions): JoyAcpBridge {
     entryRef = {
       conversationId,
       agentId,
+      adapterKind,
+      workspaceCwd,
       session,
       toolCalls: new Map(),
       activeSink: null,
@@ -759,12 +1287,19 @@ export function createJoyAcpBridge(options: JoyAcpBridgeOptions): JoyAcpBridge {
             options: agent.models.map((m) => ({ value: m.value, name: m.name })),
           });
         }
+        const remoteCap = resolveCapability(agent.id as AcpAgentId);
         return {
           id: agent.id as AcpAgentId,
           name: agent.label,
           summary: agent.summary,
           installed: agent.cli !== null,
           authReady: agent.signedIn === true,
+          remoteCapability: {
+            supportsRemotePlanOnly: remoteCap.supportsRemotePlanOnly,
+            exactResumeSupported: remoteCap.exactResumeSupported,
+            historyContinuationSupported: remoteCap.historyContinuationSupported,
+            reason: remoteCap.reason,
+          },
           ...(agent.account?.plan
             ? {
                 authLabel: agent.account.org
@@ -793,6 +1328,162 @@ export function createJoyAcpBridge(options: JoyAcpBridgeOptions): JoyAcpBridge {
       });
     },
 
+    getRemoteCapability(agentId: AcpAgentId): AcpAgentRemoteCapability {
+      return resolveCapability(agentId);
+    },
+
+    listRemoteCapabilities(): readonly AcpAgentRemoteCapability[] {
+      return OWN_AGENT_IDS.map((id) => resolveCapability(id));
+    },
+
+    async inspectConversationBinding(
+      request: AcpBindingInspectionRequest,
+    ): Promise<AcpBindingInspectionResult> {
+      const capability = resolveCapability(request.agentId);
+      if (!isAgentId(request.agentId) || !capability.supportsRemotePlanOnly) {
+        return {
+          agentId: request.agentId,
+          adapterKind: capability.adapterKind,
+          capability,
+          availableMode: 'unavailable',
+          exactAvailable: false,
+          historyAvailable: false,
+          reason: capability.reason,
+        };
+      }
+
+      const readiness = await verifyAgentInstalledAndAuthed(
+        request.agentId,
+        capability.adapterKind,
+      );
+      if (!readiness.ok) {
+        return {
+          agentId: request.agentId,
+          adapterKind: capability.adapterKind,
+          capability,
+          availableMode: 'unavailable',
+          exactAvailable: false,
+          historyAvailable: false,
+          reason: readiness.reason,
+        };
+      }
+
+      const existing = options.acpBindings?.findLatestForScope({
+        profileId: request.profileId,
+        catalogProjectId: request.catalogProjectId,
+        timelineProjectId: request.timelineProjectId,
+        sessionId: request.sessionId,
+        conversationId: request.conversationId,
+        agentId: request.agentId,
+        adapterKind: capability.adapterKind,
+      });
+
+      const historyAvailable = capability.historyContinuationSupported;
+
+      if (!existing) {
+        return {
+          agentId: request.agentId,
+          adapterKind: capability.adapterKind,
+          capability,
+          availableMode: historyAvailable ? 'history' : 'unavailable',
+          exactAvailable: false,
+          historyAvailable,
+          configGeneration:
+            request.configGeneration !== undefined &&
+            Number.isInteger(request.configGeneration) &&
+            request.configGeneration >= 1
+              ? request.configGeneration
+              : 1,
+          reason: historyAvailable
+            ? 'No verified native ACP handle is recorded for this conversation. You can explicitly continue from saved JoyCode history in a new replies-only context.'
+            : 'No verified native ACP handle is recorded for this conversation.',
+        };
+      }
+
+      const summary = toAcpBindingPublicSummary(existing);
+      if (existing.status === 'quarantined') {
+        return {
+          agentId: request.agentId,
+          adapterKind: capability.adapterKind,
+          capability,
+          availableMode: historyAvailable ? 'history' : 'unavailable',
+          exactAvailable: false,
+          historyAvailable,
+          binding: summary,
+          configGeneration: summary.configGeneration,
+          reason:
+            existing.quarantineReason ??
+            'The previous native ACP binding was quarantined after an interrupted turn. Continue from saved JoyCode history or run a desktop turn to re-verify.',
+        };
+      }
+
+      if (
+        request.modelId !== undefined &&
+        normalizeModelSlug(request.agentId, existing.modelId) !==
+          normalizeModelSlug(request.agentId, request.modelId)
+      ) {
+        return {
+          agentId: request.agentId,
+          adapterKind: capability.adapterKind,
+          capability,
+          availableMode: historyAvailable ? 'history' : 'unavailable',
+          exactAvailable: false,
+          historyAvailable,
+          binding: summary,
+          configGeneration: summary.configGeneration,
+          reason: `The recorded conversation binding used model "${existing.modelId}", which differs from the currently selected model "${request.modelId}".`,
+        };
+      }
+
+      if (request.effort !== undefined && (existing.effort ?? '') !== request.effort.trim()) {
+        return {
+          agentId: request.agentId,
+          adapterKind: capability.adapterKind,
+          capability,
+          availableMode: historyAvailable ? 'history' : 'unavailable',
+          exactAvailable: false,
+          historyAvailable,
+          binding: summary,
+          configGeneration: summary.configGeneration,
+          reason: 'The selected reasoning effort differs from the recorded conversation binding.',
+        };
+      }
+
+      if (
+        request.configGeneration !== undefined &&
+        existing.configGeneration !== request.configGeneration
+      ) {
+        return {
+          agentId: request.agentId,
+          adapterKind: capability.adapterKind,
+          capability,
+          availableMode: historyAvailable ? 'history' : 'unavailable',
+          exactAvailable: false,
+          historyAvailable,
+          binding: summary,
+          configGeneration: summary.configGeneration,
+          reason: 'The recorded ACP binding belongs to an older configuration generation.',
+        };
+      }
+
+      const exactAvailable = capability.exactResumeSupported && existing.status === 'verified';
+      return {
+        agentId: request.agentId,
+        adapterKind: capability.adapterKind,
+        capability,
+        availableMode: exactAvailable ? 'exact' : historyAvailable ? 'history' : 'unavailable',
+        exactAvailable,
+        historyAvailable,
+        binding: summary,
+        modelId: summary.modelId,
+        ...(summary.effort !== undefined ? { effort: summary.effort } : {}),
+        configGeneration: summary.configGeneration,
+        reason: exactAvailable
+          ? 'Verified native conversation binding is ready for exact resume.'
+          : 'Exact native resume is unavailable; saved JoyCode history continuation can be enabled explicitly.',
+      };
+    },
+
     async prompt(
       request: AcpSessionPromptRequest,
       sink: AcpPromptStreamSink,
@@ -815,9 +1506,42 @@ export function createJoyAcpBridge(options: JoyAcpBridgeOptions): JoyAcpBridge {
         requestId: sanitizeStreamId(sink.identity?.requestId ?? request.requestId, 'req'),
       };
 
+      if (activeRemoteByConversation.has(request.conversationId)) {
+        const message = 'A remote Telegram turn is currently active on this conversation.';
+        sink.publishStreamEvent(
+          parseJoyCodeStreamEvent({
+            ...identity,
+            version: JOY_CODE_STREAM_VERSION,
+            seq: 0,
+            type: 'terminal',
+            status: 'failed',
+            code: 'JOY_AGENT_PROVIDER_INCOMPATIBLE',
+          }),
+        );
+        return { accepted: false, error: message };
+      }
+
+      const bindingScope: AcpConversationBindingScope | undefined =
+        sink.bindingScope ??
+        (request.bindingScope
+          ? {
+              profileId: options.profileId?.() ?? DEFAULT_PROFILE_ID,
+              catalogProjectId: request.bindingScope.catalogProjectId,
+              timelineProjectId: request.bindingScope.timelineProjectId,
+              sessionId: request.bindingScope.sessionId,
+              conversationId: request.conversationId,
+              ...(request.bindingScope.joyCodeIndexRevision !== undefined
+                ? { joyCodeIndexRevision: request.bindingScope.joyCodeIndexRevision }
+                : {}),
+              ...(request.bindingScope.configGeneration !== undefined
+                ? { configGeneration: request.bindingScope.configGeneration }
+                : {}),
+            }
+          : undefined);
+
       let entry: ConversationSessionEntry;
       try {
-        entry = await ensureSession(request.conversationId, request.agentId);
+        entry = await ensureSession(request.conversationId, request.agentId, bindingScope);
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         sink.publishStreamEvent(
@@ -840,6 +1564,22 @@ export function createJoyAcpBridge(options: JoyAcpBridgeOptions): JoyAcpBridge {
       entry.inFlight = true;
       entry.cancelled = false;
 
+      const existingBinding =
+        options.acpBindings && bindingScope
+          ? options.acpBindings.findLatestForScope({
+              profileId: bindingScope.profileId,
+              catalogProjectId: bindingScope.catalogProjectId,
+              timelineProjectId: bindingScope.timelineProjectId,
+              sessionId: bindingScope.sessionId,
+              conversationId: bindingScope.conversationId,
+              agentId: request.agentId,
+              adapterKind: entry.adapterKind,
+            })
+          : undefined;
+      if (existingBinding && existingBinding.status === 'verified') {
+        options.acpBindings?.markTurnInFlight(existingBinding.bindingRefId);
+      }
+
       emitStream(entry, { type: 'accepted', capability: 'streaming' });
 
       if (request.configOverrides) {
@@ -854,7 +1594,13 @@ export function createJoyAcpBridge(options: JoyAcpBridgeOptions): JoyAcpBridge {
       }
 
       const supportsImages = entry.session.info?.promptCapabilities?.['image'] === true;
+      // Keep session systemGuidance stable; route compact creative skill context
+      // per turn as a delimited text block only when creative/editing skills activate.
+      const perTurnSkillText = buildAcpPerTurnSkillBlock(request.promptText);
+      const skillGuidanceBlock =
+        perTurnSkillText !== undefined ? [{ type: 'text', text: perTurnSkillText }] : [];
       const blocks: Record<string, unknown>[] = [
+        ...skillGuidanceBlock,
         ...buildPointedRefBlocks(request.pointedRefs, supportsImages),
         { type: 'text', text: request.promptText },
       ];
@@ -869,6 +1615,65 @@ export function createJoyAcpBridge(options: JoyAcpBridgeOptions): JoyAcpBridge {
       try {
         const stopReason = await entry.session.prompt(blocks);
         const wasCancelled = entry.cancelled || stopReason === 'cancelled';
+
+        if (!wasCancelled && options.acpBindings && bindingScope) {
+          const verifiedUpstreamId = entry.session.getVerifiedUpstreamSessionId();
+          if (
+            verifiedUpstreamId &&
+            !isSyntheticOrInvalidUpstreamSessionId(verifiedUpstreamId, request.agentId)
+          ) {
+            const observedCliModel =
+              entry.session instanceof CliStreamSession
+                ? (entry.session.getObservedModel() ?? entry.session.getSelectedModel())
+                : entry.session.info?.configOptions?.find(
+                    (opt) => opt.id === 'model' || opt.category === 'model',
+                  )?.currentValue;
+            const rawEffectiveModel =
+              request.configOverrides?.['model']?.trim() || observedCliModel?.trim() || 'default';
+            const effectiveModel =
+              canonicalizeAcpModelId(request.agentId, rawEffectiveModel) || 'default';
+            const effectiveEffort =
+              request.configOverrides?.['reasoningEffort']?.trim() ||
+              request.configOverrides?.['reasoning_effort']?.trim() ||
+              request.configOverrides?.['effort']?.trim() ||
+              (entry.session instanceof CliStreamSession
+                ? (entry.session.getSelectedReasoningEffort() ?? undefined)
+                : undefined);
+            try {
+              options.acpBindings.upsertVerifiedBinding({
+                profileId: bindingScope.profileId,
+                catalogProjectId: bindingScope.catalogProjectId,
+                timelineProjectId: bindingScope.timelineProjectId,
+                sessionId: bindingScope.sessionId,
+                conversationId: bindingScope.conversationId,
+                agentId: request.agentId,
+                adapterKind: entry.adapterKind,
+                upstreamSessionId: verifiedUpstreamId,
+                modelId: effectiveModel,
+                ...(effectiveEffort ? { effort: effectiveEffort } : {}),
+                workspaceCwd: entry.workspaceCwd,
+                ...(bindingScope.joyCodeIndexRevision
+                  ? { joyCodeIndexRevision: bindingScope.joyCodeIndexRevision }
+                  : {}),
+                continuationMode: 'exact',
+                configGeneration: bindingScope.configGeneration ?? 1,
+                ...(existingBinding && existingBinding.upstreamSessionId === verifiedUpstreamId
+                  ? { expectedBindingRefId: existingBinding.bindingRefId }
+                  : {}),
+              });
+            } catch {
+              // Collision or invalid scope: keep existing verified bindings protected and do not crash the desktop turn.
+              if (existingBinding) {
+                options.acpBindings.markTurnIdle(existingBinding.bindingRefId);
+              }
+            }
+          } else if (existingBinding) {
+            options.acpBindings.markTurnIdle(existingBinding.bindingRefId);
+          }
+        } else if (existingBinding) {
+          options.acpBindings?.markTurnIdle(existingBinding.bindingRefId);
+        }
+
         emitStream(
           entry,
           wasCancelled
@@ -878,8 +1683,17 @@ export function createJoyAcpBridge(options: JoyAcpBridgeOptions): JoyAcpBridge {
         return { accepted: true, stopReason: wasCancelled ? 'cancelled' : stopReason };
       } catch (error) {
         if (entry.cancelled) {
+          if (existingBinding) {
+            options.acpBindings?.markTurnIdle(existingBinding.bindingRefId);
+          }
           emitStream(entry, { type: 'terminal', status: 'cancelled' });
           return { accepted: true, stopReason: 'cancelled' };
+        }
+        if (existingBinding) {
+          options.acpBindings?.quarantineBinding(
+            existingBinding.bindingRefId,
+            'Desktop turn failed before upstream state could be verified.',
+          );
         }
         const message = error instanceof Error ? error.message : String(error);
         emitStream(entry, {
@@ -891,6 +1705,740 @@ export function createJoyAcpBridge(options: JoyAcpBridgeOptions): JoyAcpBridge {
       } finally {
         entry.inFlight = false;
       }
+    },
+
+    async runRemotePlanOnlyPrompt(request: AcpRemotePromptRequest): Promise<AcpRemotePromptResult> {
+      if (!isAgentId(request.agentId)) {
+        return {
+          ok: false,
+          stopReason: 'failed',
+          errorCode: 'REMOTE_UNSUPPORTED',
+          error: 'Unsupported ACP agent.',
+          upstreamStarted: false,
+          usageKnown: false,
+        };
+      }
+
+      const capability = resolveCapability(request.agentId);
+      if (!capability.supportsRemotePlanOnly || capability.adapterKind !== request.adapterKind) {
+        return {
+          ok: false,
+          stopReason: 'failed',
+          errorCode: 'REMOTE_UNSUPPORTED',
+          error: capability.reason,
+          upstreamStarted: false,
+          usageKnown: false,
+        };
+      }
+
+      if (request.continuationMode === 'exact' && !capability.exactResumeSupported) {
+        return {
+          ok: false,
+          stopReason: 'failed',
+          errorCode: 'EXACT_RESUME_UNSUPPORTED',
+          error: capability.reason,
+          upstreamStarted: false,
+          usageKnown: false,
+        };
+      }
+
+      if (request.continuationMode === 'history' && !capability.historyContinuationSupported) {
+        return {
+          ok: false,
+          stopReason: 'failed',
+          errorCode: 'REMOTE_UNSUPPORTED',
+          error: capability.reason,
+          upstreamStarted: false,
+          usageKnown: false,
+        };
+      }
+
+      if (request.promptText.trim().length === 0) {
+        return {
+          ok: false,
+          stopReason: 'failed',
+          errorCode: 'EMPTY_ANSWER',
+          error: 'Remote prompt text is empty.',
+          upstreamStarted: false,
+          usageKnown: false,
+        };
+      }
+
+      // Single-writer fence: never overlap a desktop turn or another remote turn on the same conversation.
+      if (
+        conversations.get(request.conversationId)?.inFlight === true ||
+        activeRemoteByConversation.has(request.conversationId) ||
+        activeRemoteRuns.has(request.remoteRunId)
+      ) {
+        return {
+          ok: false,
+          stopReason: 'failed',
+          errorCode: 'CONCURRENT_SESSION_BUSY',
+          error: 'Another turn is already active on this conversation.',
+          upstreamStarted: false,
+          usageKnown: false,
+        };
+      }
+
+      const runEntry: ActiveRemoteRunEntry = {
+        remoteRunId: request.remoteRunId,
+        ...(request.parentRemoteRunId !== undefined
+          ? { parentRemoteRunId: request.parentRemoteRunId }
+          : {}),
+        requestId: request.requestId,
+        conversationId: request.conversationId,
+        session: null,
+        cancelled: false,
+      };
+      activeRemoteRuns.set(request.remoteRunId, runEntry);
+      activeRemoteByConversation.set(request.conversationId, request.remoteRunId);
+
+      let remoteSession: AgentSession | CliStreamSession | null = null;
+      let trackedBindingRefId: string | undefined;
+      let acpUpstreamStarted = false;
+
+      try {
+        const readiness = await verifyAgentInstalledAndAuthed(request.agentId, request.adapterKind);
+        if (runEntry.cancelled) {
+          return {
+            ok: false,
+            stopReason: 'cancelled',
+            errorCode: 'CANCELLED',
+            error: 'Turn cancelled.',
+            upstreamStarted: false,
+            usageKnown: false,
+          };
+        }
+        if (!readiness.ok) {
+          return {
+            ok: false,
+            stopReason: 'failed',
+            errorCode: readiness.code,
+            error: readiness.reason,
+            upstreamStarted: false,
+            usageKnown: false,
+          };
+        }
+
+        let verifiedBindingUpstreamId: string | null = null;
+        let targetCwd = options.cwd();
+
+        if (request.continuationMode === 'exact') {
+          if (!options.acpBindings || !request.bindingRefId) {
+            return {
+              ok: false,
+              stopReason: 'failed',
+              errorCode: 'BINDING_NOT_FOUND',
+              error: 'Exact resume requires a verified durable conversation binding.',
+              upstreamStarted: false,
+              usageKnown: false,
+            };
+          }
+          const verification = options.acpBindings.verifyBindingForRemote({
+            bindingRefId: request.bindingRefId,
+            profileId: request.profileId,
+            catalogProjectId: request.catalogProjectId,
+            timelineProjectId: request.timelineProjectId,
+            sessionId: request.sessionId,
+            conversationId: request.conversationId,
+            agentId: request.agentId,
+            adapterKind: request.adapterKind,
+            expectedModelId: request.modelId,
+            ...(request.effort !== undefined ? { expectedEffort: request.effort } : {}),
+            ...(request.expectedConfigGeneration !== undefined
+              ? { expectedConfigGeneration: request.expectedConfigGeneration }
+              : {}),
+            ...(request.expectedBindingRevision !== undefined
+              ? { expectedBindingRevision: request.expectedBindingRevision }
+              : {}),
+          });
+          if (!verification.ok) {
+            return {
+              ok: false,
+              stopReason: 'failed',
+              errorCode: mapBindingValidationCodeToRemoteError(verification.code),
+              error: verification.reason,
+              upstreamStarted: false,
+              usageKnown: false,
+            };
+          }
+          verifiedBindingUpstreamId = verification.binding.upstreamSessionId;
+          trackedBindingRefId = verification.binding.bindingRefId;
+          if (verification.binding.workspaceCwd && existsSync(verification.binding.workspaceCwd)) {
+            targetCwd = verification.binding.workspaceCwd;
+          }
+        } else {
+          const authorizedRemoteCwd = options.resolveWorkspaceCwd?.({
+            profileId: request.profileId,
+            catalogProjectId: request.catalogProjectId,
+            timelineProjectId: request.timelineProjectId,
+          });
+          if (authorizedRemoteCwd && existsSync(authorizedRemoteCwd)) {
+            targetCwd = authorizedRemoteCwd;
+          }
+        }
+
+        const basePromptText =
+          request.continuationMode === 'history' &&
+          request.historyContextText &&
+          request.historyContextText.trim().length > 0
+            ? `${request.historyContextText.trim()}\n\n${request.promptText.trim()}`
+            : request.promptText.trim();
+        const effectivePromptText =
+          request.adapterKind === 'acp-stdio' &&
+          request.remoteSystemPromptOverride !== undefined &&
+          request.remoteSystemPromptOverride.trim().length > 0
+            ? `${request.remoteSystemPromptOverride.trim()}\n\n${basePromptText}`
+            : basePromptText;
+
+        const maxOutputBytes = request.maxOutputBytes ?? DEFAULT_REMOTE_MAX_OUTPUT_BYTES;
+        const timeoutMs = request.timeoutMs ?? DEFAULT_REMOTE_TIMEOUT_MS;
+
+        let acpCollectedText = '';
+        let acpCollectedBytes = 0;
+        let acpOutputOverflow = false;
+        let acpSawUnexpectedTool = false;
+        let acpSawModelDrift = false;
+
+        if (request.adapterKind === 'cli-stream-json') {
+          if (!isCliStreamAgentId(request.agentId)) {
+            return {
+              ok: false,
+              stopReason: 'failed',
+              errorCode: 'REMOTE_UNSUPPORTED',
+              error: 'CLI stream adapter is not supported for this agent.',
+              upstreamStarted: false,
+              usageKnown: false,
+            };
+          }
+          remoteSession = new CliStreamSession({
+            agent: request.agentId,
+            cwd: targetCwd,
+            remotePlanOnly: true,
+            ...(request.remoteSystemPromptOverride !== undefined
+              ? { remoteSystemPromptOverride: request.remoteSystemPromptOverride }
+              : {}),
+            requireExactResume: request.continuationMode === 'exact',
+            ...(verifiedBindingUpstreamId ? { resumeSessionId: verifiedBindingUpstreamId } : {}),
+            ...(readiness.cliPath ? { cliPathOverride: readiness.cliPath } : {}),
+            ...(options.listAgentsOptions?.pathDirs
+              ? { pathDirs: options.listAgentsOptions.pathDirs }
+              : {}),
+            ...(options.listAgentsOptions?.home ? { home: options.listAgentsOptions.home } : {}),
+            timeoutMs,
+            maxOutputBytes,
+            ...(options.onRemoteSpawnAudit ? { onSpawnAudit: options.onRemoteSpawnAudit } : {}),
+          });
+        } else {
+          const spawnOverride = options.resolveSpawnOverride?.(request.agentId);
+          const expectedModelSlug = normalizeModelSlug(request.agentId, request.modelId);
+          const acpSession = new AgentSession({
+            agent: request.agentId,
+            cwd: targetCwd,
+            mcpServers: [],
+            remotePlanOnly: true,
+            answerOnly: true,
+            allowNewFallback: false,
+            ...(verifiedBindingUpstreamId ? { resume: verifiedBindingUpstreamId } : {}),
+            ...(spawnOverride ? { spawnOverride } : {}),
+            stallMs: timeoutMs,
+            onUpdate: (update) => {
+              const kind = String(update['sessionUpdate'] ?? '');
+              if (kind === 'tool_call' || kind === 'tool_call_update') {
+                acpSawUnexpectedTool = true;
+                stopTree(acpSession.child);
+                return;
+              }
+              if (kind === 'config_option_update' && Array.isArray(update['configOptions'])) {
+                const modelOpt = (
+                  update['configOptions'] as readonly Record<string, unknown>[]
+                ).find((o) => o?.['id'] === 'model' || o?.['category'] === 'model');
+                const val =
+                  typeof modelOpt?.['currentValue'] === 'string'
+                    ? modelOpt['currentValue'].trim()
+                    : '';
+                if (
+                  expectedModelSlug.length > 0 &&
+                  (val.length === 0 ||
+                    normalizeModelSlug(request.agentId, val) !== expectedModelSlug)
+                ) {
+                  acpSawModelDrift = true;
+                  stopTree(acpSession.child);
+                  return;
+                }
+              }
+              if (kind === 'agent_message_chunk') {
+                const content = update['content'] as Record<string, unknown> | undefined;
+                if (content?.['type'] === 'text' && typeof content['text'] === 'string') {
+                  const chunk = content['text'];
+                  acpCollectedBytes += Buffer.byteLength(chunk, 'utf8');
+                  if (acpCollectedBytes > maxOutputBytes) {
+                    acpOutputOverflow = true;
+                    stopTree(acpSession.child);
+                    return;
+                  }
+                  acpCollectedText += chunk;
+                }
+              }
+              // Intentionally ignore agent_thought_chunk, plan, notice, etc. (assistant text ONLY).
+            },
+          });
+          remoteSession = acpSession;
+        }
+
+        runEntry.session = remoteSession;
+        if (runEntry.cancelled) {
+          return {
+            ok: false,
+            stopReason: 'cancelled',
+            errorCode: 'CANCELLED',
+            error: 'Turn cancelled.',
+            upstreamStarted: false,
+            usageKnown: false,
+          };
+        }
+
+        if (trackedBindingRefId) {
+          options.acpBindings?.markTurnInFlight(trackedBindingRefId);
+        }
+
+        await remoteSession.start();
+
+        if (runEntry.cancelled) {
+          if (trackedBindingRefId) {
+            options.acpBindings?.markTurnIdle(trackedBindingRefId);
+          }
+          return {
+            ok: false,
+            stopReason: 'cancelled',
+            errorCode: 'CANCELLED',
+            error: 'Turn cancelled.',
+            upstreamStarted: false,
+            usageKnown: false,
+          };
+        }
+
+        const expectedModelSlug = normalizeModelSlug(request.agentId, request.modelId);
+        if (
+          request.modelId.trim().length === 0 ||
+          expectedModelSlug.length === 0 ||
+          expectedModelSlug === 'default' ||
+          expectedModelSlug === 'unknown'
+        ) {
+          if (trackedBindingRefId) options.acpBindings?.markTurnIdle(trackedBindingRefId);
+          return {
+            ok: false,
+            stopReason: 'failed',
+            errorCode: 'MODEL_MISMATCH',
+            error: 'Pinned remote ACP route requires an explicit, non-empty model identifier.',
+            upstreamStarted: false,
+            usageKnown: false,
+          };
+        }
+
+        if (remoteSession instanceof CliStreamSession) {
+          await remoteSession.setConfigOption('model', request.modelId);
+        } else {
+          const hasModelConfig = remoteSession.info?.configOptions?.some(
+            (o) => o.id === 'model' || o.category === 'model',
+          );
+          if (!hasModelConfig) {
+            if (trackedBindingRefId) options.acpBindings?.markTurnIdle(trackedBindingRefId);
+            return {
+              ok: false,
+              stopReason: 'failed',
+              errorCode: 'MODEL_MISMATCH',
+              error: 'ACP agent did not expose affirmative model selection evidence.',
+              upstreamStarted: false,
+              usageKnown: false,
+            };
+          }
+          await remoteSession.setConfigOption('model', request.modelId);
+          const updatedModel = remoteSession.info?.configOptions?.find(
+            (o) => o.id === 'model' || o.category === 'model',
+          )?.currentValue;
+          if (
+            typeof updatedModel !== 'string' ||
+            updatedModel.trim().length === 0 ||
+            normalizeModelSlug(request.agentId, updatedModel) !== expectedModelSlug
+          ) {
+            if (trackedBindingRefId) options.acpBindings?.markTurnIdle(trackedBindingRefId);
+            return {
+              ok: false,
+              stopReason: 'failed',
+              errorCode: 'MODEL_MISMATCH',
+              error: 'ACP agent could not affirmatively confirm the pinned model.',
+              upstreamStarted: false,
+              usageKnown: false,
+            };
+          }
+        }
+        if (request.effort && request.effort.trim().length > 0) {
+          if (remoteSession instanceof CliStreamSession) {
+            await remoteSession.setConfigOption('reasoningEffort', request.effort);
+          } else {
+            await remoteSession
+              .setConfigOption('reasoningEffort', request.effort)
+              .catch(() => null);
+          }
+        }
+
+        let stopReason: string;
+        if (remoteSession instanceof CliStreamSession) {
+          stopReason = await remoteSession.prompt([{ type: 'text', text: effectivePromptText }]);
+        } else {
+          // Reset answer buffers immediately before prompt() so any replay or greeting chunks
+          // emitted during initialize / session/resume / session/load / setConfigOption can never
+          // leak into the phone reply.
+          acpCollectedText = '';
+          acpCollectedBytes = 0;
+          acpOutputOverflow = false;
+          acpSawUnexpectedTool = false;
+          acpUpstreamStarted = true;
+          stopReason = await remoteSession.prompt([{ type: 'text', text: effectivePromptText }]);
+        }
+
+        const upstreamStarted =
+          remoteSession instanceof CliStreamSession
+            ? remoteSession.wasUpstreamStarted()
+            : acpUpstreamStarted;
+
+        if (runEntry.cancelled || stopReason === 'cancelled') {
+          if (trackedBindingRefId) {
+            options.acpBindings?.markTurnIdle(trackedBindingRefId);
+          }
+          return {
+            ok: false,
+            stopReason: 'cancelled',
+            errorCode: 'CANCELLED',
+            error: 'Turn cancelled.',
+            upstreamStarted,
+            usageKnown: false,
+          };
+        }
+
+        if (acpOutputOverflow) {
+          if (trackedBindingRefId) options.acpBindings?.markTurnIdle(trackedBindingRefId);
+          return {
+            ok: false,
+            stopReason: 'failed',
+            errorCode: 'EXECUTION_FAILED',
+            error: 'Remote reply exceeded maximum allowed length.',
+            upstreamStarted,
+            usageKnown: false,
+          };
+        }
+
+        if (acpSawUnexpectedTool) {
+          const unexpectedToolMsg =
+            request.remoteSystemPromptOverride !== undefined
+              ? 'Remote Telegram turns cannot execute agent tools directly. No agent tools were allowed.'
+              : 'Agent attempted a tool call during a replies-only turn.';
+          if (trackedBindingRefId) {
+            options.acpBindings?.quarantineBinding(trackedBindingRefId, unexpectedToolMsg);
+          }
+          return {
+            ok: false,
+            stopReason: 'failed',
+            errorCode: 'REMOTE_POLICY_VIOLATION',
+            error: unexpectedToolMsg,
+            upstreamStarted,
+            usageKnown: false,
+          };
+        }
+
+        if (acpSawModelDrift) {
+          if (trackedBindingRefId) {
+            options.acpBindings?.quarantineBinding(
+              trackedBindingRefId,
+              'ACP agent drifted away from the pinned model during the remote turn.',
+            );
+          }
+          return {
+            ok: false,
+            stopReason: 'failed',
+            errorCode: 'MODEL_MISMATCH',
+            error: 'ACP agent drifted away from the pinned Telegram model route.',
+            upstreamStarted,
+            usageKnown: false,
+          };
+        }
+
+        if (remoteSession instanceof CliStreamSession) {
+          if (!remoteSession.didReceiveValidInit()) {
+            if (trackedBindingRefId) {
+              options.acpBindings?.quarantineBinding(
+                trackedBindingRefId,
+                'Agent exited without verified initialization evidence.',
+              );
+            }
+            return {
+              ok: false,
+              stopReason: 'failed',
+              errorCode: 'REMOTE_POLICY_VIOLATION',
+              error: 'ACP agent completed without verified initialization.',
+              upstreamStarted,
+              usageKnown: false,
+            };
+          }
+          const observedInitModel = remoteSession.getObservedInitModel();
+          const observedModels = remoteSession.getObservedModels();
+          const allModelsMatch =
+            observedInitModel !== null &&
+            observedModels.length > 0 &&
+            !remoteSession.didObserveAmbiguousModel() &&
+            observedModels.every(
+              (m) => normalizeModelSlug(request.agentId, m) === expectedModelSlug,
+            );
+          if (!allModelsMatch) {
+            if (trackedBindingRefId) {
+              options.acpBindings?.quarantineBinding(
+                trackedBindingRefId,
+                'Agent lacked affirmative matching effective model identity.',
+              );
+            }
+            return {
+              ok: false,
+              stopReason: 'failed',
+              errorCode: 'MODEL_MISMATCH',
+              error: 'ACP agent did not affirmatively confirm the pinned Telegram model.',
+              upstreamStarted,
+              usageKnown: false,
+            };
+          }
+        } else {
+          // Re-verify affirmative model identity after native ACP prompt completes.
+          const finalModel = remoteSession.info?.configOptions?.find(
+            (o) => o.id === 'model' || o.category === 'model',
+          )?.currentValue;
+          if (
+            typeof finalModel !== 'string' ||
+            finalModel.trim().length === 0 ||
+            normalizeModelSlug(request.agentId, finalModel) !== expectedModelSlug
+          ) {
+            if (trackedBindingRefId) {
+              options.acpBindings?.quarantineBinding(
+                trackedBindingRefId,
+                'Native ACP agent lacked affirmative matching effective model identity.',
+              );
+            }
+            return {
+              ok: false,
+              stopReason: 'failed',
+              errorCode: 'MODEL_MISMATCH',
+              error: 'ACP agent did not affirmatively confirm the pinned Telegram model.',
+              upstreamStarted,
+              usageKnown: false,
+            };
+          }
+        }
+
+        const replyText = (
+          remoteSession instanceof CliStreamSession
+            ? remoteSession.getCollectedText()
+            : acpCollectedText
+        ).trim();
+
+        if (replyText.length === 0) {
+          if (trackedBindingRefId) options.acpBindings?.markTurnIdle(trackedBindingRefId);
+          return {
+            ok: false,
+            stopReason: 'failed',
+            errorCode: 'EMPTY_ANSWER',
+            error: 'ACP agent returned an empty reply.',
+            upstreamStarted,
+            usageKnown: false,
+          };
+        }
+
+        const finalUpstreamId = remoteSession.getVerifiedUpstreamSessionId();
+        let persistedRefId = trackedBindingRefId;
+        let persistedRevision = request.expectedBindingRevision;
+
+        if (
+          options.acpBindings &&
+          finalUpstreamId &&
+          !isSyntheticOrInvalidUpstreamSessionId(finalUpstreamId, request.agentId)
+        ) {
+          try {
+            const saved = options.acpBindings.upsertVerifiedBinding({
+              profileId: request.profileId,
+              catalogProjectId: request.catalogProjectId,
+              timelineProjectId: request.timelineProjectId,
+              sessionId: request.sessionId,
+              conversationId: request.conversationId,
+              agentId: request.agentId,
+              adapterKind: request.adapterKind,
+              upstreamSessionId: finalUpstreamId,
+              modelId: canonicalizeAcpModelId(request.agentId, request.modelId),
+              ...(request.effort ? { effort: request.effort } : {}),
+              workspaceCwd: targetCwd,
+              ...(request.joyCodeIndexRevision
+                ? { joyCodeIndexRevision: request.joyCodeIndexRevision }
+                : {}),
+              continuationMode: 'exact',
+              configGeneration:
+                request.expectedConfigGeneration !== undefined &&
+                Number.isInteger(request.expectedConfigGeneration) &&
+                request.expectedConfigGeneration >= 1
+                  ? request.expectedConfigGeneration
+                  : 1,
+              ...(trackedBindingRefId ? { expectedBindingRefId: trackedBindingRefId } : {}),
+            });
+            persistedRefId = saved.bindingRefId;
+            persistedRevision = saved.bindingRevision;
+          } catch (bindingErr) {
+            if (bindingErr instanceof AcpBindingError && bindingErr.code === 'BINDING_COLLISION') {
+              return {
+                ok: false,
+                stopReason: 'failed',
+                errorCode: 'BINDING_COLLISION',
+                error: 'Upstream session handle conflicted with another project or conversation.',
+                upstreamStarted,
+                usageKnown: false,
+              };
+            }
+            if (trackedBindingRefId) options.acpBindings.markTurnIdle(trackedBindingRefId);
+          }
+        } else if (trackedBindingRefId) {
+          options.acpBindings?.markTurnIdle(trackedBindingRefId);
+        }
+
+        // Invalidate any stale in-memory desktop session cache so the next desktop turn
+        // restores the newly advanced upstream session seamlessly.
+        invalidateDesktopSessionCache(request.conversationId);
+
+        return {
+          ok: true,
+          replyText,
+          stopReason: 'end_turn',
+          ...(persistedRefId ? { bindingRefId: persistedRefId } : {}),
+          ...(persistedRevision !== undefined ? { bindingRevision: persistedRevision } : {}),
+          continuationMode: request.continuationMode,
+          modelId: canonicalizeAcpModelId(request.agentId, request.modelId),
+          upstreamStarted,
+          usageKnown: false,
+        };
+      } catch (error) {
+        const upstreamStarted =
+          remoteSession instanceof CliStreamSession
+            ? remoteSession.wasUpstreamStarted()
+            : acpUpstreamStarted;
+        if (runEntry.cancelled) {
+          if (trackedBindingRefId) options.acpBindings?.markTurnIdle(trackedBindingRefId);
+          return {
+            ok: false,
+            stopReason: 'cancelled',
+            errorCode: 'CANCELLED',
+            error: 'Turn cancelled.',
+            upstreamStarted,
+            usageKnown: false,
+          };
+        }
+        const rawCode = String((error as { code?: unknown } | null)?.code ?? '');
+        const sawRuntimeToolsBreach =
+          rawCode === 'remote-policy-breach' ||
+          (remoteSession instanceof CliStreamSession && remoteSession.didSeeNonEmptyRemoteTools());
+        const sawInitProtocolBreach =
+          rawCode === 'init-missing' ||
+          rawCode === 'init-invalid' ||
+          rawCode === 'duplicate-init' ||
+          rawCode === 'premature-output';
+        const sawModelBreach =
+          rawCode === 'invalid-model' ||
+          rawCode === 'model-mismatch' ||
+          rawCode === 'model-identity-missing';
+        let errorCode: AcpRemoteErrorCode = 'EXECUTION_FAILED';
+        if (rawCode === 'not-installed') errorCode = 'AGENT_NOT_INSTALLED';
+        else if (rawCode === 'sign-in') errorCode = 'AGENT_NOT_AUTHENTICATED';
+        else if (rawCode === 'remote-policy-unsupported') errorCode = 'REMOTE_UNSUPPORTED';
+        else if (
+          sawRuntimeToolsBreach ||
+          sawInitProtocolBreach ||
+          rawCode === 'remote-policy-violation'
+        ) {
+          errorCode = 'REMOTE_POLICY_VIOLATION';
+        } else if (rawCode === 'exact-resume-unsupported') errorCode = 'EXACT_RESUME_UNSUPPORTED';
+        else if (rawCode === 'exact-resume-failed') errorCode = 'EXACT_RESUME_FAILED';
+        else if (rawCode === 'exact-resume-mismatch') errorCode = 'EXACT_RESUME_MISMATCH';
+        else if (sawModelBreach) errorCode = 'MODEL_MISMATCH';
+        else if (rawCode === 'empty-turn') errorCode = 'EMPTY_ANSWER';
+        else if (rawCode === 'timeout' || rawCode === 'agent-stalled') errorCode = 'TIMEOUT';
+
+        if (trackedBindingRefId) {
+          if (
+            errorCode === 'EXACT_RESUME_MISMATCH' ||
+            sawRuntimeToolsBreach ||
+            rawCode === 'remote-policy-violation' ||
+            sawInitProtocolBreach ||
+            (sawModelBreach && upstreamStarted)
+          ) {
+            options.acpBindings?.quarantineBinding(
+              trackedBindingRefId,
+              sanitizeRemoteErrorMessage(error instanceof Error ? error.message : String(error)),
+            );
+          } else {
+            options.acpBindings?.markTurnIdle(trackedBindingRefId);
+          }
+        }
+
+        const safeErrorMessage =
+          rawCode === 'remote-policy-violation' && !sawRuntimeToolsBreach
+            ? request.remoteSystemPromptOverride !== undefined
+              ? 'Remote Telegram turns cannot execute agent tools directly. No agent tools were allowed.'
+              : 'Telegram runs in replies-only mode — tool or edit requests stay on desktop.'
+            : sanitizeRemoteErrorMessage(error instanceof Error ? error.message : String(error));
+
+        return {
+          ok: false,
+          stopReason: 'failed',
+          errorCode,
+          error: safeErrorMessage,
+          upstreamStarted,
+          usageKnown: false,
+        };
+      } finally {
+        if (remoteSession) {
+          remoteSession.close({ now: true });
+          await remoteSession.ended(2000);
+        }
+        activeRemoteRuns.delete(request.remoteRunId);
+        if (activeRemoteByConversation.get(request.conversationId) === request.remoteRunId) {
+          activeRemoteByConversation.delete(request.conversationId);
+        }
+      }
+    },
+
+    async cancelRemotePrompt(
+      request: AcpRemoteCancelRequest,
+    ): Promise<{ readonly cancelled: boolean }> {
+      const matched: ActiveRemoteRunEntry[] = [];
+      for (const entry of activeRemoteRuns.values()) {
+        const idMatches =
+          entry.remoteRunId === request.remoteRunId ||
+          (entry.parentRemoteRunId !== undefined &&
+            entry.parentRemoteRunId === request.remoteRunId);
+        if (!idMatches) continue;
+        if (request.requestId && entry.requestId !== request.requestId) {
+          continue;
+        }
+        if (request.conversationId && entry.conversationId !== request.conversationId) {
+          continue;
+        }
+        matched.push(entry);
+      }
+      if (matched.length === 0) return { cancelled: false };
+
+      for (const entry of matched) {
+        entry.cancelled = true;
+        const session = entry.session;
+        if (session) {
+          await session.cancel().catch(() => {});
+          stopTree(session.child);
+          await session.ended(2000);
+        }
+      }
+      return { cancelled: true };
     },
 
     async steer(request: AcpSteerRequest): Promise<{ readonly steered: boolean }> {
@@ -910,7 +2458,7 @@ export function createJoyAcpBridge(options: JoyAcpBridgeOptions): JoyAcpBridge {
           perm.resolve(null);
         }
       }
-      await entry.session.cancel();
+      await entry.session.cancel().catch(() => {});
       if (request.forceStop === true) {
         stopTree(entry.session.child);
         entry.session.close({ now: true });
@@ -948,7 +2496,7 @@ export function createJoyAcpBridge(options: JoyAcpBridgeOptions): JoyAcpBridge {
       const activeEntry = [...conversations.values()].find(
         (entry) => entry.inFlight && entry.activeSink !== null,
       );
-      if (!activeEntry) return 'deferred';
+      if (!activeEntry || signal.aborted || activeEntry.cancelled) return 'deferred';
       const permissionId = sanitizeStreamId(`live-prop-${proposal.proposalId}`, 'perm');
       const callId = sanitizeStreamCallId(proposal.proposalId, 'prop');
       const optionsList = [
@@ -957,21 +2505,30 @@ export function createJoyAcpBridge(options: JoyAcpBridgeOptions): JoyAcpBridge {
         { optionId: 'reject_once', name: 'Deny', kind: 'reject_once' },
       ];
       return new Promise<LiveProposalApprovalVerdict>((resolveVerdict) => {
+        let settled = false;
+        const finish = (verdict: LiveProposalApprovalVerdict): void => {
+          if (settled) return;
+          settled = true;
+          signal.removeEventListener('abort', onAbort);
+          pendingPermissions.delete(permissionId);
+          resolveVerdict(verdict);
+        };
         const onAbort = () => {
-          if (pendingPermissions.delete(permissionId)) {
-            resolveVerdict('deferred');
-          }
+          finish('deferred');
         };
         signal.addEventListener('abort', onAbort, { once: true });
+        if (signal.aborted || activeEntry.cancelled) {
+          finish('deferred');
+          return;
+        }
         pendingPermissions.set(permissionId, {
           permissionId,
           conversationId: activeEntry.conversationId,
           options: optionsList,
           resolve: (optionId) => {
-            signal.removeEventListener('abort', onAbort);
-            if (optionId === 'allow_always') resolveVerdict('allow-session');
-            else if (optionId === 'allow_once') resolveVerdict('approved');
-            else resolveVerdict('rejected');
+            if (optionId === 'allow_always') finish('allow-session');
+            else if (optionId === 'allow_once') finish('approved');
+            else finish('rejected');
           },
         });
         emitStream(activeEntry, {
@@ -997,6 +2554,12 @@ export function createJoyAcpBridge(options: JoyAcpBridgeOptions): JoyAcpBridge {
         pendingPermissions.delete(permId);
         perm.resolve(null);
       }
+      for (const [remoteRunId, remote] of activeRemoteRuns) {
+        remote.cancelled = true;
+        activeRemoteRuns.delete(remoteRunId);
+        remote.session?.close({ now: true });
+      }
+      activeRemoteByConversation.clear();
       for (const [conversationId, entry] of conversations) {
         conversations.delete(conversationId);
         entry.session.close({ now: true });

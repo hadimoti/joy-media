@@ -6,6 +6,7 @@ import {
   DEFAULT_VIEW_MODE,
   dockLayoutKey,
   legacySeedDockLayout,
+  migrateLegacyDockLayout,
   seedDockLayout,
   serializeDockLayout,
   verticalDockLayout,
@@ -27,7 +28,11 @@ import {
   workspacePresetLayoutKey,
   workspacePresetLayout,
 } from './workspace-presets.js';
-import { DEFAULT_EDITOR_UI_PREFERENCES, EDITOR_UI_PREFERENCES_KEY } from './ui-preferences.js';
+import {
+  DEFAULT_EDITOR_UI_PREFERENCES,
+  EDITOR_UI_PREFERENCES_KEY,
+  loadEditorUiPreferences,
+} from './ui-preferences.js';
 import { PANEL_IDS } from './workspace.js';
 
 function leafIds(layout: unknown): string[] {
@@ -961,8 +966,8 @@ describe('workspace preset layout persistence', () => {
     storage.setItem(workspacePresetLayoutKey('vertical', 'automate'), automateVertical);
     storage.setItem(workspacePresetLayoutKey('widescreen', 'automate'), automateWidescreen);
 
-    expect(workspacePresetLayoutKey('vertical', 'edit')).toBe('joy-media.dockview.vertical.v12');
-    expect(storage.getItem('joy-media.dockview.vertical.v12')).toBe(editVertical);
+    expect(workspacePresetLayoutKey('vertical', 'edit')).toBe('joy-media.dockview.vertical.v14');
+    expect(storage.getItem('joy-media.dockview.vertical.v14')).toBe(editVertical);
     expect(storage.getItem('joy-media.workspace.automate.vertical.v2')).toBe(automateVertical);
     expect(storage.getItem('joy-media.workspace.automate.widescreen.v2')).toBe(automateWidescreen);
     expect(
@@ -977,6 +982,89 @@ describe('workspace preset layout persistence', () => {
       (planWorkspaceLayout(storage, 'automate', 'widescreen').layout as { layoutMarker: string })
         .layoutMarker,
     ).toBe('saved automate widescreen');
+  });
+
+  it('upgrades a disposable v12/v13 profile cleanly without losing raw bytes, overwriting v14, or reviving Flow', async () => {
+    const fixture = JSON.parse(
+      await readFile(new URL('./__fixtures__/ui01-host-workspaces.json', import.meta.url), 'utf8'),
+    ) as {
+      captures: { preset: string; mode: string; capture_set?: string; layout_raw: string }[];
+    };
+    const v12WideFactory = fixture.captures.find(
+      (row) => row.preset === 'edit' && row.mode === 'widescreen' && !row.capture_set,
+    )!;
+    const v13VerticalManual = JSON.parse(
+      fixture.captures.find(
+        (row) => row.preset === 'edit' && row.mode === 'vertical' && !row.capture_set,
+      )!.layout_raw,
+    );
+    v13VerticalManual.grid.root.data[0].data[0].size += 23;
+    v13VerticalManual.grid.root.data[0].data[1].size -= 23;
+    const v13VerticalManualRaw = JSON.stringify(v13VerticalManual);
+
+    const compactFullRaw = serializeDockLayout(verticalDockLayout());
+    const compactSavedRaw = serializeDockLayout(compactDockLayout('vertical', 'media', false));
+    const compactKeys = compactWorkspaceKeys('vertical', 'edit');
+
+    // Disposable old profile: v12 widescreen factory, v13 vertical manual sash, compact backup, and no readable prefs.
+    const profile = memoryStorage({
+      'joy-media.dockview.widescreen.v12': v12WideFactory.layout_raw,
+      'joy-media.dockview.vertical.v13': v13VerticalManualRaw,
+      [compactKeys.backup]: compactFullRaw,
+      [compactKeys.saved]: compactSavedRaw,
+    });
+
+    // Startup upgrade copies legacy slots into v14 once while leaving original v12/v13 bytes intact.
+    migrateLegacyDockLayout(profile);
+    expect(profile.getItem('joy-media.dockview.widescreen.v14')).toBe(v12WideFactory.layout_raw);
+    expect(profile.getItem('joy-media.dockview.vertical.v14')).toBe(v13VerticalManualRaw);
+    expect(profile.getItem('joy-media.dockview.widescreen.v12')).toBe(v12WideFactory.layout_raw);
+    expect(profile.getItem('joy-media.dockview.vertical.v13')).toBe(v13VerticalManualRaw);
+
+    // Widescreen factory upgrades to v14 without reviving retired Flow tab, backing up exact bytes.
+    const widePlan = planWorkspaceLayout(profile, 'edit', 'widescreen');
+    expect(widePlan.restored).toBe(true);
+    expect(leafViews(widePlan.layout, 'timeline-row')).toEqual(['timeline']);
+    expect(profile.getItem('joy-media.dockview.widescreen.v14.pre-ui01')).toBe(
+      v12WideFactory.layout_raw,
+    );
+
+    // Vertical manual sash is respected and NOT overwritten with factory seed.
+    const verticalPlan = planWorkspaceLayout(profile, 'edit', 'vertical');
+    expect(verticalPlan.restored).toBe(true);
+    expect(verticalPlan.layout).toEqual(v13VerticalManual);
+    expect(profile.getItem('joy-media.dockview.vertical.v14.pre-ui01')).toBeNull();
+
+    // Compact backup remains intact and restorable into the v14 slot.
+    expect(isCompactWorkspace(profile, 'edit', 'vertical')).toBe(true);
+    expect(leaveCompactWorkspace(profile, 'edit', 'vertical', JSON.parse(compactSavedRaw))).toBe(
+      true,
+    );
+    expect(profile.getItem('joy-media.dockview.vertical.v14')).toBe(compactFullRaw);
+
+    // Repeat migration never overwrites an existing v14 layout.
+    migrateLegacyDockLayout(profile);
+    expect(profile.getItem('joy-media.dockview.vertical.v14')).toBe(compactFullRaw);
+
+    // Vertical-only v13 profile with no readable prefs infers vertical mode.
+    const verticalOnlyProfile = memoryStorage({
+      'joy-media.dockview.vertical.v13': v13VerticalManualRaw,
+    });
+    expect(loadEditorUiPreferences(verticalOnlyProfile).viewMode).toBe('vertical');
+
+    // Storage failure during upgrade leaves v12 bytes intact for recovery.
+    const failingProfile = memoryStorage({
+      'joy-media.dockview.widescreen.v12': v12WideFactory.layout_raw,
+    });
+    const origSet = failingProfile.setItem;
+    failingProfile.setItem = (name, value) => {
+      if (name === 'joy-media.dockview.widescreen.v14') throw new Error('disk full');
+      origSet(name, value);
+    };
+    expect(() => migrateLegacyDockLayout(failingProfile)).toThrow('disk full');
+    expect(failingProfile.getItem('joy-media.dockview.widescreen.v12')).toBe(
+      v12WideFactory.layout_raw,
+    );
   });
 
   it('keeps the first-run Edit layout after visiting Automate', () => {

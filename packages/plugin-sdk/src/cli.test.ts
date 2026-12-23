@@ -60,6 +60,7 @@ describe('joy-plugin CLI', () => {
     expect(plugin.description).toContain('joy-media-desktop');
     expect(plugin.description).toContain('joy-media-cli');
     expect(plugin.description).toContain('joy-film-craft');
+    expect(plugin.description).toContain('joy-media-assets');
     expect(plugin.description).toContain('joy-media-local');
     expect(plugin.description).not.toContain('discovery-only');
     expect(plugin).not.toHaveProperty('mcpServer');
@@ -85,6 +86,7 @@ describe('joy-plugin CLI', () => {
       { name: 'joy-media-desktop', companion: 'TOOLS.md' },
       { name: 'joy-media-cli', companion: 'RECIPES.md' },
       { name: 'joy-film-craft', companion: 'NOTICE.md' },
+      { name: 'joy-media-assets', companion: 'TAXONOMY.md' },
     ] as const;
     for (const entry of skillExpectations) {
       const skillPath = resolve(repoRoot, plugin.skills, entry.name, 'SKILL.md');
@@ -133,11 +135,17 @@ describe('joy-plugin CLI', () => {
     expect(installReceipt.action).toBe('bundle-install');
     expect(installReceipt.version).toBe('1.1.4');
     expect(installReceipt.clients).toEqual(['codex', 'claude', 'cursor']);
-    expect(installReceipt.skills).toEqual(['joy-media-desktop', 'joy-media-cli', 'joy-film-craft']);
+    expect(installReceipt.skills).toEqual([
+      'joy-media-desktop',
+      'joy-media-cli',
+      'joy-film-craft',
+      'joy-media-assets',
+    ]);
     expect(installReceipt.skillDocs).toEqual({
       'joy-media-desktop': ['SKILL.md', 'TOOLS.md'],
       'joy-media-cli': ['SKILL.md', 'RECIPES.md'],
       'joy-film-craft': ['SKILL.md', 'NOTICE.md'],
+      'joy-media-assets': ['SKILL.md', 'TAXONOMY.md'],
     });
     expect(installReceipt.mcpServer.name).toBe('joy-media-local');
     expect(resolve(installReceipt.mcpServer.args[0] ?? '')).toBe(
@@ -155,6 +163,8 @@ describe('joy-plugin CLI', () => {
       'skills/joy-media-cli/RECIPES.md',
       'skills/joy-film-craft/SKILL.md',
       'skills/joy-film-craft/NOTICE.md',
+      'skills/joy-media-assets/SKILL.md',
+      'skills/joy-media-assets/TAXONOMY.md',
     ]) {
       expect(existsSync(join(targetDir, relPath))).toBe(true);
     }
@@ -184,6 +194,7 @@ describe('joy-plugin CLI', () => {
       'joy-media-desktop',
       'joy-media-cli',
       'joy-film-craft',
+      'joy-media-assets',
     ]);
     expect(uninstallReceipt.updatedFiles).toContain('.mcp.json');
 
@@ -193,6 +204,7 @@ describe('joy-plugin CLI', () => {
     expect(existsSync(join(targetDir, 'skills', 'joy-media-desktop'))).toBe(false);
     expect(existsSync(join(targetDir, 'skills', 'joy-media-cli'))).toBe(false);
     expect(existsSync(join(targetDir, 'skills', 'joy-film-craft'))).toBe(false);
+    expect(existsSync(join(targetDir, 'skills', 'joy-media-assets'))).toBe(false);
     expect(existsSync(unrelatedFile)).toBe(true);
     expect(readFileSync(unrelatedFile, 'utf8')).toBe('keep-me-intact\n');
     expect(existsSync(unrelatedSkill)).toBe(true);

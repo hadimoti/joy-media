@@ -62,6 +62,8 @@ export interface CreativeBriefPanelProps {
    * standalone panel; this component never reaches for global localStorage.
    */
   readonly storage?: CreativeBriefStorage;
+  /** Optional validated brief injected from an external flow (such as the Creative Brief recipe). */
+  readonly externalBrief?: CreativeBriefV1;
   /** Hands a generated brief to the guarded Joy Code composer; never executes it. */
   readonly onHandOff?: (brief: CreativeBriefV1) => void;
   /** Notifies an embedding Composer when a validated artifact is ready. */
@@ -113,6 +115,7 @@ export function CreativeBriefPanel({
   onRunTerminal,
   embedded = false,
   storage,
+  externalBrief,
   noModelConnected = false,
   onConnectModel,
   onStop,
@@ -205,6 +208,13 @@ export function CreativeBriefPanel({
       }
     }
   }, [onBriefHydrated, revisionId, storage, storageProjectId]);
+
+  useEffect(() => {
+    if (externalBrief === undefined) return;
+    if (!validateCreativeBrief(externalBrief).valid) return;
+    dispatch({ type: 'hydrate', brief: externalBrief, revisionId });
+    setRequestText(externalBrief.request);
+  }, [externalBrief, revisionId]);
 
   // Track previous revision to detect changes
   const [previousRevisionId, setPreviousRevisionId] = useState<ProjectRevisionId | null>(null);

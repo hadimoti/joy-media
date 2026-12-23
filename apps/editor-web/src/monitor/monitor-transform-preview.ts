@@ -79,20 +79,34 @@ export function withTransformPatches(
   return visualObjects === undefined ? project : { ...project, visualObjects };
 }
 
+function sameRenderTransform(
+  a: VideoFrameNode['transform'],
+  b: VideoFrameNode['transform'],
+): boolean {
+  return (
+    a.translateX === b.translateX &&
+    a.translateY === b.translateY &&
+    a.scaleX === b.scaleX &&
+    a.scaleY === b.scaleY &&
+    (a.rotationDeg ?? 0) === (b.rotationDeg ?? 0) &&
+    (a.origin?.x ?? 0.5) === (b.origin?.x ?? 0.5) &&
+    (a.origin?.y ?? 0.5) === (b.origin?.y ?? 0.5)
+  );
+}
+
 /**
- * The video picture's node with the live values (a video is keyed by its clip
- * id and drawn from its bound object), through the same conversion as the
- * frame builder. The node itself when its object is not being dragged.
+ * The video picture's node with the current visual object transform (both during
+ * a live Monitor drag and after commit, so a cached decoded video frame never
+ * snaps back to its pre-drag position).
  */
 export function withPreviewVideoNode(
   node: VideoFrameNode,
   previewProject: JoyProjectV1,
-  patches: TransformPatches | undefined,
+  _patches: TransformPatches | undefined,
   timeUs: number,
 ): VideoFrameNode {
-  if (patches === undefined) return node;
   const objectId = clipIdToObjectId(previewProject, node.id);
-  if (objectId === undefined || !patches.has(objectId)) return node;
+  if (objectId === undefined || previewProject.visualObjects[objectId] === undefined) return node;
   const composition = previewProject.compositions[previewProject.rootCompositionId];
   const world = evaluateCameraExpressionTransform(
     objectId,
@@ -102,5 +116,7 @@ export function withPreviewVideoNode(
     composition?.height ?? 1920,
     previewProject.propertyAnimations,
   ).transform;
-  return { ...node, transform: transformToRenderTransform(world) };
+  const nextTransform = transformToRenderTransform(world);
+  if (sameRenderTransform(node.transform, nextTransform)) return node;
+  return { ...node, transform: nextTransform };
 }

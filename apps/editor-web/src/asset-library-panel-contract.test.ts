@@ -168,21 +168,24 @@ describe('AssetLibraryPanel successful import contract', () => {
     expect(panelSource).toContain('timelineAddRef.current.delete(addTrackingKey);');
   });
 
-  it('defines all four media categories with icons and wires tab selection', () => {
+  it('defines all five media categories with icons and wires tab selection', () => {
     expect(panelSource).toContain("{ id: 'all', label: 'All' }");
     expect(panelSource).toContain("{ id: 'image', label: 'Images' }");
     expect(panelSource).toContain("{ id: 'video', label: 'Video' }");
     expect(panelSource).toContain("{ id: 'audio', label: 'Audio' }");
+    expect(panelSource).toContain("{ id: '3d', label: '3D' }");
     expect(iconSource).toContain('all: BrowseIcon');
     expect(iconSource).toContain('image: ImageIcon');
     expect(iconSource).toContain('video: FilmIcon');
     expect(iconSource).toContain('audio: SpeakerOnIcon');
+    expect(iconSource).toContain("'3d': CubeIcon");
     expect(panelSource).toContain('label: entry.label');
     expect(panelSource).toContain('count,');
     expect(panelSource).toContain('icon: ASSET_CATEGORY_ICONS[entry.id]');
     expect(panelSource).toContain('ariaLabel:');
     expect(panelSource).toContain('tooltip:');
     expect(panelSource).toMatch(/entry\.id === 'all'\s*\?\s*sourceItems\.length/);
+    expect(panelSource).toMatch(/entry\.id === '3d'\s*\?\s*models3d\.length/);
     expect(panelSource).toContain(
       'sourceItems.filter(({ asset }) => asset.kind === entry.id).length',
     );
@@ -190,11 +193,10 @@ describe('AssetLibraryPanel successful import contract', () => {
     expect(panelSource).toContain('setCategory(nextCategory)');
   });
 
-  it('retires the 15-bucket VPS collection sidebar and dead availability filter UI (1A-04)', () => {
+  it('retires the 15-bucket VPS collection sidebar and dead availability filter UI while keeping compact SVG category rails (1A-04)', () => {
     for (const retired of [
       'asset-library-sidebar',
       'assetCollectionIconUrl',
-      'assetCollectionsForCategory',
       'Filter by availability',
       'Cached locally',
       'Cache evicted',
@@ -204,6 +206,9 @@ describe('AssetLibraryPanel successful import contract', () => {
     ]) {
       expect(panelSource, retired).not.toContain(retired);
     }
+    expect(panelSource).toContain('className="asset-category-rail"');
+    expect(panelSource).toContain('renderCategoryRailIcon');
+    expect(panelSource).toContain("if (mediaCollections.length <= 2) return 'browse';");
     expect(iconSource).toContain('ASSET_LIBRARY_ICON_DISPOSITIONS');
     expect(iconSource).not.toContain('assetCollectionIconUrl');
   });

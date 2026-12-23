@@ -129,13 +129,14 @@ it('moves the tools to the header once and restores focus on Escape', () => {
   expect(footer.querySelector('.monitor-transport-end')).toBeNull();
   for (const selector of [
     'select[aria-label="Preview quality"]',
-    'button[aria-label="Crop"]',
     '.monitor-performance-readout',
     'button[aria-label="Preview scale (Fit)"]',
   ]) {
     expect(header.querySelectorAll(selector)).toHaveLength(1);
     expect(footer.querySelector(selector)).toBeNull();
   }
+  // Crop moved to the Timeline toolbar via monitorCropBridge so Monitor chrome does not duplicate it.
+  expect(panel.querySelector('button[aria-label="Crop"]')).toBeNull();
   expect(header.querySelector('.monitor-view-root')).not.toBeNull();
   const selector = 'button[aria-label="Preview scale (Fit)"]';
   const trigger = panel.querySelector<HTMLButtonElement>(`.monitor-header-scale ${selector}`)!;

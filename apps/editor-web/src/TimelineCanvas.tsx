@@ -255,6 +255,7 @@ function InspectClip({
   item,
   viewport,
   selected,
+  hasTrailingTransition = false,
   onSelect,
   onSeek,
   loadAssetBlob,
@@ -264,6 +265,7 @@ function InspectClip({
   readonly item: TimelineCanvasItem;
   readonly viewport: TimelineViewport;
   readonly selected: boolean;
+  readonly hasTrailingTransition?: boolean;
   readonly onSelect: () => void;
   readonly onSeek: (timeUs: number) => void;
   readonly loadAssetBlob?: (assetId: string) => Promise<Blob | undefined>;
@@ -283,7 +285,7 @@ function InspectClip({
   return (
     <button
       type="button"
-      className={`timeline-clip timeline-clip--${elementKind} timeline-clip--lane-0`}
+      className={`timeline-clip timeline-clip--${elementKind} timeline-clip--lane-0${hasTrailingTransition ? ' has-trailing-transition' : ''}`}
       data-element-kind={elementKind}
       aria-pressed={item.clipId === undefined ? undefined : selected}
       title={
@@ -621,12 +623,21 @@ export function TimelineCanvas({
                     );
                   }
                   const selected = item.clipId !== undefined && selectedClipIds.has(item.clipId);
+                  const hasTrailingTransition =
+                    item.clipId !== undefined &&
+                    transitions.some(
+                      (transition) =>
+                        transition.trackId === track.controls?.trackId &&
+                        transition.leftClipId === item.clipId &&
+                        track.items.some((other) => other.clipId === transition.rightClipId),
+                    );
                   return (
                     <InspectClip
                       key={item.id}
                       item={item}
                       viewport={viewport}
                       selected={selected}
+                      hasTrailingTransition={hasTrailingTransition}
                       onSelect={() => {
                         if (item.clipId !== undefined) onSelectClips([item.clipId]);
                       }}

@@ -5,6 +5,7 @@ import { timelineControlCases } from './timeline-control-cases.mjs';
 
 const read = (rel) => readFileSync(new URL(`../../../${rel}`, import.meta.url), 'utf8');
 const PANEL = 'apps/editor-web/src/TimelinePanel.tsx';
+const GAP_SLOT = 'apps/editor-web/src/TimelineGapSlot.tsx';
 const VISIBILITY = 'apps/editor-web/src/TimelineTrackVisibilityButton.tsx';
 const COLOR_MENU = 'apps/editor-web/src/TimelineTrackColorMenu.tsx';
 const COMMANDS = 'apps/editor-web/src/commands/timeline-commands.tsx';
@@ -20,13 +21,22 @@ const SCOPE_PREFIXES = ['toolbar.', 'track-list.', 'track-row.'];
  */
 const SOURCE_CLAIMS = {
   [PANEL]: [
-    { fragment: 'aria-label={`Gap in ', static: 'role="note" gap marker, not interactive' },
     {
       fragment: 'aria-label={`${label}, ${durationLabel}',
       labels: ['<clip label>, <duration>, <start>–<end>'],
     },
-    { fragment: 'aria-label={`Trim start of ${label}`}', labels: ['Trim start of <clip label>'] },
-    { fragment: 'aria-label={`Trim end of ${label}`}', labels: ['Trim end of <clip label>'] },
+    {
+      fragment: "aria-label={`${rateStretch ? 'Stretch' : 'Trim'} start of ${label}`}",
+      labels: ['Trim start of <clip label>', 'Stretch start of <clip label>'],
+    },
+    {
+      fragment: "aria-label={`${rateStretch ? 'Stretch' : 'Trim'} end of ${label}`}",
+      labels: ['Trim end of <clip label>', 'Stretch end of <clip label>'],
+    },
+    {
+      fragment: 'aria-label={`Relink ${missingName}`}',
+      labels: ['Relink <missing media>'],
+    },
     {
       fragment: "aria-label={`${family === 'audio' ? 'Audio' : 'Visual'} runway.",
       labels: [
@@ -34,45 +44,51 @@ const SOURCE_CLAIMS = {
         'Audio runway. Open media library to add a layer.',
       ],
     },
-    { fragment: 'aria-label="Merged timeline navigation"', static: 'role-less group wrapper' },
     { fragment: 'aria-label="Back to parent timeline"', labels: ['Back to parent timeline'] },
-    { fragment: "aria-label={playing ? 'Pause' : 'Play'}", labels: ['Play', 'Pause'] },
-    { fragment: 'aria-label="Back one second"', labels: ['Back one second'] },
-    { fragment: 'aria-label="Forward one second"', labels: ['Forward one second'] },
-    { fragment: 'aria-label="Add marker at playhead"', labels: ['Add marker at playhead'] },
-    { fragment: 'aria-label="Add video track"', labels: ['Add video track'] },
-    { fragment: 'aria-label="Add audio track"', labels: ['Add audio track'] },
-    { fragment: 'aria-label="Select tool"', labels: ['Select tool'] },
-    { fragment: 'aria-label="Split tool"', labels: ['Split tool'] },
-    { fragment: 'aria-label="Split at playhead"', labels: ['Split at playhead'] },
+    { fragment: 'aria-label="Add track"', labels: ['Add track'] },
+    { fragment: 'aria-label="Add empty track"', labels: ['Add empty track'] },
     {
-      fragment: "aria-label={snapping ? 'Snapping enabled' : 'Snapping disabled'}",
-      labels: ['Snapping enabled', 'Snapping disabled'],
+      fragment: "aria-label={splitToolActive ? 'Split tool' : 'Select tool'}",
+      labels: ['Select tool', 'Split tool'],
     },
-    { fragment: 'aria-label="Copy clip"', labels: ['Copy clip'] },
-    { fragment: 'aria-label="Cut clip"', labels: ['Cut clip'] },
+    { fragment: 'aria-label="Cursor mode"', labels: ['Cursor mode'] },
+    { fragment: 'aria-label="Add marker at playhead"', labels: ['Add marker at playhead'] },
+    { fragment: 'aria-label="Ripple edit tool"', labels: ['Ripple edit tool'] },
+    { fragment: 'aria-label="Slip edit tool"', labels: ['Slip edit tool'] },
+    { fragment: 'aria-label="Rate Stretch tool"', labels: ['Rate Stretch tool'] },
     { fragment: 'aria-label="Paste clip"', labels: ['Paste clip'] },
-    { fragment: 'aria-label="Duplicate clip"', labels: ['Duplicate clip'] },
     {
       fragment: "aria-label={selectedMarkerId !== undefined ? 'Remove marker' : 'Ripple delete'}",
       labels: ['Remove marker', 'Ripple delete'],
+    },
+    { fragment: 'aria-label="Split at playhead"', labels: ['Split at playhead'] },
+    { fragment: 'aria-label="Subject masking"', labels: ['Subject masking'] },
+    { fragment: 'aria-label="Crop"', labels: ['Crop'] },
+    { fragment: 'aria-label="Undo"', labels: ['Undo'] },
+    { fragment: 'aria-label="Redo"', labels: ['Redo'] },
+    { fragment: 'aria-label="Timeline track height"', labels: ['Timeline track height'] },
+    {
+      fragment: 'aria-label="Timeline track height options"',
+      labels: ['Timeline track height options'],
+    },
+    {
+      fragment: "aria-label={snapping ? 'Snapping enabled' : 'Snapping disabled'}",
+      labels: ['Snapping enabled', 'Snapping disabled'],
     },
     { fragment: 'aria-label="Zoom out"', labels: ['Zoom out'] },
     { fragment: 'aria-label="Timeline zoom"', labels: ['Timeline zoom'] },
     { fragment: 'aria-label="Zoom in"', labels: ['Zoom in'] },
     { fragment: 'aria-label="Fit timeline to width"', labels: ['Fit timeline to width'] },
+    { fragment: 'aria-label="Follow mode"', static: 'zoom mode status span' },
+    { fragment: 'aria-label="Curves"', labels: ['Curves'] },
+    { fragment: 'aria-label="Captions"', labels: ['Captions'] },
     {
-      fragment: "aria-label={autoFit ? 'Fit mode' : 'Follow mode'}",
-      static: 'zoom mode status span',
-    },
-    {
-      fragment: 'aria-label={`${trackCode} ${trackName} track`}',
+      fragment: 'aria-label={`${trackLabel} track`}',
       static: 'role=group track container',
     },
-    { fragment: 'aria-label="Noise reduction (DeepFilterNet) active"', static: 'status pill span' },
     {
-      fragment: 'aria-label="Loudness normalization (EBU R128) active"',
-      static: 'status pill span',
+      fragment: 'aria-label={`${trackCode} has active DSP`}',
+      static: 'active DSP status dot span',
     },
     {
       fragment: 'aria-label={`${trackCode} track controls`}',
@@ -82,12 +98,18 @@ const SOURCE_CLAIMS = {
       fragment: 'aria-label={`Change label color for ${trackName}`}',
       labels: ['Change label color for <track name>'],
     },
-    { fragment: 'aria-label={`Lock ${trackCode}`}', labels: ['Lock <track code>'] },
+    {
+      fragment: "aria-label={`${track.locked ? 'Unlock' : 'Lock'} ${trackCode}`}",
+      labels: ['Lock <track code>', 'Unlock <track code>'],
+    },
     {
       fragment: "aria-label={`${track.muted ? 'Unmute' : 'Mute'} ${trackCode}`}",
       labels: ['Mute <track code>', 'Unmute <track code>'],
     },
-    { fragment: 'aria-label={`Solo ${trackCode}`}', labels: ['Solo <track code>'] },
+    {
+      fragment: "aria-label={`${track.solo ? 'Unsolo' : 'Solo'} ${trackCode}`}",
+      labels: ['Solo <track code>', 'Unsolo <track code>'],
+    },
     {
       fragment: 'aria-label={`Insert media on ${trackCode} track`}',
       labels: ['Insert media on <track code> track'],
@@ -97,12 +119,13 @@ const SOURCE_CLAIMS = {
       labels: ['<marker label>. Delete to remove.'],
     },
     { fragment: 'aria-label={`Remove ${marker.label}`}', labels: ['Remove <marker label>'] },
+  ],
+  [GAP_SLOT]: [
     {
-      fragment: 'aria-label="Add an empty track"',
-      static: 'role=group wrapper for add-track buttons',
+      fragment: 'aria-label={`Empty span in ${trackLabel}, ${durationLabel}',
+      labels: ['Empty span in <track label>, <duration>, <start>–<end>'],
     },
-    { fragment: 'aria-label="Add track"', labels: ['Add track'] },
-    { fragment: 'aria-label="Add audio track"', labels: ['Add audio track'] },
+    { fragment: 'aria-label="Gap actions"', labels: ['Gap actions'] },
   ],
   [VISIBILITY]: [
     {
@@ -117,9 +140,36 @@ const SOURCE_CLAIMS = {
   ],
 };
 
-/** Buttons named by visible text (no aria-label attribute), anchored on a unique attribute. */
+/** Buttons / menuitems named by visible text (no aria-label attribute), anchored on a unique fragment. */
 const TEXT_NAMED_CONTROLS = [
   { file: PANEL, fragment: 'aria-expanded={dataLanesOpen}', label: 'Data Lanes' },
+  {
+    file: PANEL,
+    fragment: '<span className="timeline-toolbar-drawer-label">Add video track</span>',
+    label: 'Add video track',
+  },
+  {
+    file: PANEL,
+    fragment: '<span className="timeline-toolbar-drawer-label">Add audio track</span>',
+    label: 'Add audio track',
+  },
+  {
+    file: PANEL,
+    fragment: '<span className="timeline-toolbar-drawer-label">Select</span>',
+    label: 'Select',
+  },
+  {
+    file: PANEL,
+    fragment: '<span className="timeline-toolbar-drawer-label">Split</span>',
+    label: 'Split',
+  },
+  { file: PANEL, fragment: '<span>Large</span>', label: 'Large' },
+  { file: PANEL, fragment: '<span>Small</span>', label: 'Small' },
+  {
+    file: GAP_SLOT,
+    fragment: 'className="timeline-gap-context-action"',
+    label: 'Ripple Delete Gap',
+  },
 ];
 
 const CONTEXT_MENU_LABELS = {
@@ -174,22 +224,26 @@ test('repeated labels have distinct scopes', () => {
     byLabel.set(c.label, [...(byLabel.get(c.label) ?? []), c]);
   }
   const repeated = [...byLabel.entries()].filter(([, rows]) => rows.length > 1);
-  assert.ok(repeated.length > 0, 'expected at least one repeated label (Add audio track)');
   for (const [label, rows] of repeated) {
     const scopes = rows.map((r) => r.scope);
     assert.equal(new Set(scopes).size, scopes.length, `"${label}" repeats in one scope: ${scopes}`);
   }
-  // The toolbar and track-list copies of "Add audio track" are the known repeat.
-  const addAudio = byLabel
-    .get('Add audio track')
-    .map((r) => r.scope)
-    .sort();
-  assert.deepEqual(addAudio, ['toolbar.add', 'track-list.add-empty-track']);
 });
 
-test('separate Play and Pause rows, and marker vs clip removal are separate rows', () => {
+test('dual-state toolbar controls, marker vs clip removal, and TimelineGapSlot controls have separate rows', () => {
   const labels = new Set(caseLabels);
-  for (const label of ['Play', 'Pause', 'Ripple delete', 'Remove marker']) {
+  for (const label of [
+    'Select tool',
+    'Split tool',
+    'Rate Stretch tool',
+    'Snapping enabled',
+    'Snapping disabled',
+    'Ripple delete',
+    'Remove marker',
+    'Empty span in <track label>, <duration>, <start>–<end>',
+    'Gap actions',
+    'Ripple Delete Gap',
+  ]) {
     assert.ok(labels.has(label), `missing row for "${label}"`);
   }
   const ripple = timelineControlCases.find((c) => c.label === 'Ripple delete');
@@ -203,26 +257,23 @@ test('track eye, color, lock, mute, solo and insertion each have a row per state
   for (const label of [
     'Change label color for <track name>',
     'Lock <track code>',
+    'Unlock <track code>',
     'Hide <track code>',
     'Show <track code>',
     'Mute <track code>',
     'Unmute <track code>',
     'Solo <track code>',
+    'Unsolo <track code>',
     'Insert media on <track code> track',
   ]) {
     assert.ok(labels.has(label), `missing track-row control "${label}"`);
   }
 });
 
-test('both Add audio track placements and the Add video track placements are inventoried', () => {
-  const addAudio = timelineControlCases.filter((c) => c.label === 'Add audio track');
-  assert.equal(addAudio.length, 2);
-  assert.deepEqual(addAudio.map((c) => c.scope).sort(), [
-    'toolbar.add',
-    'track-list.add-empty-track',
-  ]);
-  assert.ok(caseLabels.includes('Add video track'));
-  assert.ok(caseLabels.includes('Add track'));
+test('toolbar Add track drawer and its visual/audio track entries are inventoried', () => {
+  for (const label of ['Add track', 'Add empty track', 'Add video track', 'Add audio track']) {
+    assert.ok(caseLabels.includes(label), `missing "${label}"`);
+  }
 });
 
 test('the color menu lists every COLOR_LABELS choice plus Default', () => {

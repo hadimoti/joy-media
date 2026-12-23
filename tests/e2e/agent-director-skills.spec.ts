@@ -354,7 +354,9 @@ test.describe('JOY Live Director creative recipes', () => {
     await preview.getByRole('button', { name: /Approve & apply/ }).click();
     await expect(introClip).toHaveAttribute('title', /0\.0s–1\.5s/, { timeout: 20_000 });
 
-    const undo = page.locator('.app-header').getByRole('button', { name: 'Undo', exact: true });
+    const undo = page
+      .locator('.timeline-toolbar')
+      .getByRole('button', { name: 'Undo', exact: true });
     await expect(undo).toBeEnabled();
     await undo.click();
     await expect(introClip).toHaveAttribute('title', /0\.0s–3\.0s/, { timeout: 20_000 });
@@ -487,5 +489,59 @@ test.describe('JOY Live Director creative recipes', () => {
     await expect(page.getByRole('region', { name: 'JOY Agent live proposal' })).toHaveCount(0);
     await expect(page.locator('[data-agent-preview="true"]')).toHaveCount(0);
     expect(provider.stages).toContain('structured-validate');
+  });
+
+  test('keeps source observation disabled when a direct composer trim negates inspection with a typographic apostrophe', async ({
+    page,
+  }) => {
+    await installJoyProviderHost(page, {}, [await createMediaImportHandler(page)]);
+    await authenticate(page);
+    const clipId = await openImportedVideoWorkspace(
+      page,
+      `JOY-E2E-NEGATED-OBS-${test.info().parallelIndex}`,
+    );
+    await openPanel(page, 'Joy Code');
+    const provider = await installFakeOpenAIProvider(page, {
+      proposal: {
+        ...ROUGH_CUT_PROPOSAL,
+        operations: [{ ...ROUGH_CUT_PROPOSAL.operations[0], clipId }],
+      },
+    });
+    const dialog = await configureJoyAgent(page, 'JOY_E2E_NEGATED_OBS_KEY');
+    const mediaCheckToggle = dialog.locator('button.joy-accordion-trigger', {
+      hasText: /Media support check/i,
+    });
+    if ((await mediaCheckToggle.getAttribute('aria-expanded')) !== 'true') {
+      await mediaCheckToggle.click();
+    }
+    await dialog.getByRole('button', { name: 'Check media support', exact: true }).click();
+    await expect(
+      dialog.locator('.agent-media-capability-result').getByText('Supported').first(),
+    ).toBeVisible({ timeout: 20_000 });
+    await dialog.getByRole('button', { name: 'Done' }).click();
+
+    const imagesBeforePrompt = provider.imageRequests;
+    const introClip = page.locator(`.timeline-clip[data-clip-id="${clipId}"]`);
+    await expect(introClip).toHaveAttribute('title', /0\.0s–3\.0s/);
+
+    const composer = page.getByLabel('Message Joy Code');
+    await composer.fill('Don\u2019t inspect the source video. Trim two seconds.');
+    await composer.press('Enter');
+
+    const preview = page.getByRole('region', { name: 'JOY Agent live proposal' });
+    await expect(preview).toHaveAttribute('data-agent-preview-ready', 'true', {
+      timeout: 40_000,
+    });
+    await expect(page.getByRole('region', { name: 'Optional image evidence review' })).toHaveCount(
+      0,
+    );
+    expect(provider.imageRequests).toBe(imagesBeforePrompt);
+
+    await preview.getByRole('button', { name: /Approve & apply/ }).click();
+    await expect(introClip).toHaveAttribute('title', /0\.0s–1\.5s/, { timeout: 20_000 });
+    await expect(page.getByRole('region', { name: 'Optional image evidence review' })).toHaveCount(
+      0,
+    );
+    expect(provider.imageRequests).toBe(imagesBeforePrompt);
   });
 });

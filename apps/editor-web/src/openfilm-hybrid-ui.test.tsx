@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { pointedContextStore } from './joy-agent/pointed-context-store.js';
 import { PointedContextPills } from './joy-agent/ui/PointedContextPills.js';
-import { AcpHarnessesAccordion } from './joy-agent/ui/AcpHarnessesAccordion.js';
+import { AcpHarnessesAccordion, sortAcpAgents } from './joy-agent/ui/AcpHarnessesAccordion.js';
 import { SceneOverridesSection } from './inspector/SceneOverridesSection.js';
 import { resolveProviderLogoKind } from './joy-agent/ui/ProviderLogo.js';
 import { ExtensionsCatalogModal } from './ExtensionsCatalogModal.js';
@@ -54,6 +54,20 @@ describe('Post-v1.1.6 OpenFilm hybrid UI surfaces', () => {
     expect(resolveProviderLogoKind('opencode')).toBe('opencode');
     expect(resolveProviderLogoKind('autodev')).toBe('autodev');
     expect(resolveProviderLogoKind('crush')).toBe('crush');
+  });
+
+  it('sorts ACP harnesses with active first, then ready, then installed, then unavailable', () => {
+    const sorted = sortAcpAgents(
+      [
+        { id: 'grok', name: 'Grok', summary: '', installed: false, authReady: false },
+        { id: 'gemini', name: 'Gemini', summary: '', installed: true, authReady: false },
+        { id: 'qwen', name: 'Qwen', summary: '', installed: true, authReady: true },
+        { id: 'codex', name: 'Codex', summary: '', installed: true, authReady: true },
+      ],
+      'gemini',
+      false,
+    );
+    expect(sorted.map((item) => item.id)).toEqual(['gemini', 'qwen', 'codex', 'grok']);
   });
 
   it('renders SceneOverridesSection closed by default with override count', () => {

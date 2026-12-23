@@ -8,14 +8,19 @@
 
 import './JoySlashMenu.css';
 
-export type JoySlashCommandId = 'brief' | 'recipe' | 'look' | 'qc' | 'compact';
+export type JoySlashCommandId = 'brief' | 'recipe' | 'look' | 'qc' | 'compact' | 'rc';
 
 export interface JoySlashCommandSpec {
   readonly id: JoySlashCommandId;
   readonly command: `/${JoySlashCommandId}`;
   readonly label: string;
   readonly description: string;
-  readonly boundary: 'studio-tool' | 'reviewed-recipe' | 'local-qc' | 'bounded-compaction';
+  readonly boundary:
+    | 'studio-tool'
+    | 'reviewed-recipe'
+    | 'local-qc'
+    | 'bounded-compaction'
+    | 'telegram-remote-control';
 }
 
 export const JOY_SLASH_COMMANDS: readonly JoySlashCommandSpec[] = Object.freeze([
@@ -53,6 +58,13 @@ export const JOY_SLASH_COMMANDS: readonly JoySlashCommandSpec[] = Object.freeze(
     label: 'Compact Context',
     description: 'Compact closed conversation chains safely',
     boundary: 'bounded-compaction',
+  },
+  {
+    id: 'rc',
+    command: '/rc',
+    label: 'Remote Control',
+    description: 'Activate or stop Telegram remote control for this session',
+    boundary: 'telegram-remote-control',
   },
 ]);
 

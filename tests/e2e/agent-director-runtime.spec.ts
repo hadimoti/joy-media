@@ -100,7 +100,9 @@ test.describe('JOY Live Director runtime boundary', () => {
     await requestPreview(page, 'Apply the repaired caption style.');
     expect(await page.locator('.timeline-clip').count()).toBe(canonicalClipCount);
     await page.getByRole('button', { name: /Approve & apply/ }).click();
-    const undo = page.locator('.app-header').getByRole('button', { name: 'Undo', exact: true });
+    const undo = page
+      .locator('.timeline-toolbar')
+      .getByRole('button', { name: 'Undo', exact: true });
     await expect(undo).toBeEnabled();
     await undo.click();
     await expect(page.locator('[data-agent-preview="true"]')).toHaveCount(0);

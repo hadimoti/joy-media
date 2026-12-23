@@ -2814,6 +2814,15 @@ describe('AssetLibraryPanel folder-bound .joyproj placement & drag-and-drop', ()
     await act(async () => {
       getAdditionalAddBtn().click();
       await flushAsync(12);
+      const deadline = Date.now() + 5_000;
+      while (
+        setup.session.timelineProject.compositions['comp-unbound-nested']!.tracks[0]!.clips
+          .length === 0 &&
+        Date.now() < deadline
+      ) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        await flushAsync(4, 1);
+      }
     });
 
     const nestedClips =

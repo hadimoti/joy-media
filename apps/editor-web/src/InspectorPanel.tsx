@@ -1048,6 +1048,14 @@ export function InspectorPanel({
     });
     ctx.setShellMode(resolvedRoute.mode);
     setContextualSectionOpen(resolvedRoute.section, true);
+    if (resolvedRoute.section === 'mask' && typeof document !== 'undefined') {
+      requestAnimationFrame(() => {
+        const maskSection = document.getElementById('inspector-mask');
+        if (typeof maskSection?.scrollIntoView === 'function') {
+          maskSection.scrollIntoView({ block: 'nearest' });
+        }
+      });
+    }
     onTabRequestApplied?.(tabRequest.serial);
   }, [tabRequest, onTabRequestApplied]);
 
@@ -1737,9 +1745,14 @@ export function InspectorPanel({
                 {title}
               </h2>
             </div>
-            <p className="inspector-playhead-meta" dir="ltr" title="Playhead">
-              {(timeUs / 1_000_000).toFixed(2)}s
-            </p>
+            <span className="inspector-playhead-readout" title="Playhead">
+              <span className="inspector-playhead-label" aria-hidden="true">
+                Playhead{' '}
+              </span>
+              <p className="inspector-playhead-meta" dir="ltr" title="Playhead">
+                {(timeUs / 1_000_000).toFixed(2)}s
+              </p>
+            </span>
           </div>
           <div className="inspector-selection-summary" aria-label="Selection details">
             <div className="inspector-selection-detail">

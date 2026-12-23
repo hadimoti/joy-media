@@ -2,7 +2,13 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { isAcpAgentId, type AcpAgentId } from '@joy-media/joy-agent-engine';
+import {
+  formatTelegramEditPlanningPrompt,
+  isAcpAgentId,
+  TELEGRAM_EDIT_PLANNING_SYSTEM_PROMPT,
+  validateTelegramCompositionSnapshotJson,
+  type AcpAgentId,
+} from '@joy-media/joy-agent-engine';
 import {
   parseJoyCodeStreamCommand,
   parseJoyCodeStreamEvent,
@@ -10,8 +16,18 @@ import {
   type JoyCodeStreamEvent,
   type JoyCodeStreamIdentity,
 } from '@joy-media/joy-agent-engine/desktop-stream';
-import type { AcpBridgeUiEvent, JoyAcpBridge } from './acp/joy-acp-bridge.js';
-import type { AcpSessionPromptRequest } from '../ipc.js';
+import type { AcpBridgeUiEvent, AcpRemoteErrorCode, JoyAcpBridge } from './acp/joy-acp-bridge.js';
+import type { CodingSessionManager } from './coding/index.js';
+import type {
+  AcpBindingInspectRequest,
+  AcpBindingInspectionResult,
+  AcpPromptBindingScope,
+  AcpSessionPromptRequest,
+  TelegramRemoteAcpCancelRequest,
+  TelegramRemoteAcpExecuteErrorCode,
+  TelegramRemoteAcpExecuteRequest,
+  TelegramRemoteAcpExecuteResult,
+} from '../ipc.js';
 import {
   isAllowedIpcRequest,
   isApprovedProjectHeadChannel,
@@ -44,7 +60,9 @@ import {
   ASSET_LIBRARY_IDENTITY_UNAVAILABLE,
   ASSET_LIBRARY_IDENTITY_UNSUPPORTED,
   ASSET_LIBRARY_ROOT_CHANGED,
+  readAssetLibrary3dIndex,
   readAssetLibraryCatalog,
+  readVerifiedAssetLibrary3dModel,
   readVerifiedAssetLibraryOriginal,
   type AssetLibraryCatalogWitnesses,
 } from '../store/asset-library.js';
@@ -131,6 +149,23 @@ import {
   clearElectronSecretRevocation,
   recordElectronSecretRevocation,
 } from './secrets/electron-secret-store.js';
+import type { EditorSenderIdentity, TelegramGateway } from './telegram/gateway.js';
+import {
+  isSafeIdentifier,
+  isTrustedHostCodingSummary,
+  isValidChannelOutcome,
+  MAX_ALIAS_LENGTH,
+  MAX_HOST_SUMMARY_LENGTH,
+  MAX_PROMPT_TEXT_LENGTH,
+  stripTelegramSecrets,
+  type ChannelRequest,
+} from './telegram/types.js';
+import { parseApprovedModelRoute, type ApprovedModelRoute } from '../store/telegram-state.js';
+import type {
+  AcpAdapterKind,
+  AcpBindingPublicSummary,
+  AcpContinuationMode,
+} from '../store/acp-bindings.js';
 import {
   endpointBindingDigest,
   OPENAI_COMPATIBLE_SPEECH_VOICES,
@@ -153,6 +188,78 @@ export type ProbeMedia = (path: string) => Promise<{
   readonly byteSize: number;
   readonly kind: MediaKind;
 }>;
+
+/**
+ * Narrow main-process ACP broker interface used by IPC handlers to inspect durable
+ * local bindings and run main-authorized replies-only remote ACP turns.
+ */
+export interface TelegramAcpBroker {
+  inspectConversationBinding(request: {
+    readonly profileId: string;
+    readonly catalogProjectId: string;
+    readonly timelineProjectId: string;
+    readonly sessionId: string;
+    readonly conversationId: string;
+    readonly agentId: AcpAgentId;
+    readonly modelId?: string | undefined;
+    readonly effort?: string | undefined;
+    readonly joyCodeIndexRevision?: string | undefined;
+  }): Promise<{
+    readonly agentId: AcpAgentId;
+    readonly adapterKind?: AcpAdapterKind | undefined;
+    readonly capability: {
+      readonly supportsRemotePlanOnly: boolean;
+      readonly exactResumeSupported: boolean;
+      readonly historyContinuationSupported: boolean;
+      readonly reason?: string | undefined;
+    };
+    readonly availableMode: 'exact' | 'history' | 'unavailable';
+    readonly binding?: AcpBindingPublicSummary | undefined;
+    readonly modelId?: string | undefined;
+    readonly effort?: string | undefined;
+    readonly configGeneration?: number | undefined;
+    readonly reason?: string | undefined;
+  }>;
+  runRemotePlanOnlyPrompt(request: {
+    readonly remoteRunId: string;
+    readonly parentRemoteRunId?: string | undefined;
+    readonly requestId: string;
+    readonly profileId: string;
+    readonly catalogProjectId: string;
+    readonly timelineProjectId: string;
+    readonly sessionId: string;
+    readonly conversationId: string;
+    readonly agentId: AcpAgentId;
+    readonly adapterKind: AcpAdapterKind;
+    readonly modelId: string;
+    readonly effort?: string | undefined;
+    readonly continuationMode: AcpContinuationMode;
+    readonly bindingRefId?: string | undefined;
+    readonly expectedBindingRevision?: number | undefined;
+    readonly expectedConfigGeneration?: number | undefined;
+    readonly joyCodeIndexRevision?: string | undefined;
+    readonly promptText: string;
+    readonly historyContextText?: string | undefined;
+    readonly remoteSystemPromptOverride?: string | undefined;
+  }): Promise<{
+    readonly ok: boolean;
+    readonly replyText?: string | undefined;
+    readonly stopReason?: 'end_turn' | 'cancelled' | 'failed' | undefined;
+    readonly errorCode?: AcpRemoteErrorCode | undefined;
+    readonly error?: string | undefined;
+    readonly bindingRefId?: string | undefined;
+    readonly bindingRevision?: number | undefined;
+    readonly continuationMode?: AcpContinuationMode | undefined;
+    readonly modelId?: string | undefined;
+    readonly upstreamStarted: boolean;
+    readonly usageKnown: false;
+  }>;
+  cancelRemotePrompt(request: {
+    readonly remoteRunId: string;
+    readonly requestId?: string | undefined;
+    readonly conversationId?: string | undefined;
+  }): Promise<{ readonly cancelled: boolean }>;
+}
 
 export interface IpcHandlerDeps {
   readonly fileRegistry: FileRegistry;
@@ -189,6 +296,14 @@ export interface IpcHandlerDeps {
   readonly personalGenerationOrchestrator?: PersonalGenerationOrchestrator;
   /** External ACP coding-agent harness bridge (WP-1.2). Absent means ACP harness is unavailable. */
   readonly acpBridge?: JoyAcpBridge;
+  /** Desktop-local Telegram continuation gateway (off by default). Absent means unavailable. */
+  readonly telegramGateway?: TelegramGateway;
+  /** Main-process ACP binding inspector & replies-only remote turn executor. */
+  readonly telegramAcpBroker?: TelegramAcpBroker;
+  /** Shared desktop coding workspace & loop manager. */
+  readonly codingSessions?: CodingSessionManager;
+  /** Local profile identifier derived in main (never supplied by renderer). */
+  readonly profileId?: string;
   /** Runs a sign-in (oauth/sign-in.ts). Absent means sign-in is refused. The result is saved as a profile. */
   readonly providerSignIn?: (
     provider: SignInProvider,
@@ -237,6 +352,10 @@ interface IpcHandlerContext {
     readonly page: object;
     readonly publish: (event: JoyCodeStreamEvent) => void;
     readonly publishUiEvent?: (event: AcpBridgeUiEvent) => void;
+  };
+  /** Verified main-frame sender identity and channel push hook for Telegram IPC. */
+  readonly telegramSender?: EditorSenderIdentity & {
+    readonly sendRequest: (request: ChannelRequest) => void;
   };
 }
 
@@ -1180,6 +1299,10 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
       ) {
         return { ok: false, error: 'Invalid ACP prompt request.' };
       }
+      const bindingScope = asAcpPromptBindingScope(payload['bindingScope']);
+      if (payload['bindingScope'] !== undefined && bindingScope === undefined) {
+        return { ok: false, error: 'Invalid ACP binding scope.' };
+      }
       const promptReq: AcpSessionPromptRequest = {
         requestId: payload['requestId'],
         conversationId: payload['conversationId'],
@@ -1194,14 +1317,38 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
         ...(isRecord(payload['configOverrides'])
           ? { configOverrides: payload['configOverrides'] as Record<string, string> }
           : {}),
+        ...(bindingScope !== undefined ? { bindingScope } : {}),
       };
+      const resolvedBindingScope =
+        bindingScope !== undefined
+          ? {
+              profileId: deps.profileId ?? 'default',
+              conversationId: promptReq.conversationId,
+              catalogProjectId: bindingScope.catalogProjectId,
+              timelineProjectId: bindingScope.timelineProjectId,
+              sessionId: bindingScope.sessionId,
+              ...(bindingScope.joyCodeIndexRevision !== undefined
+                ? { joyCodeIndexRevision: bindingScope.joyCodeIndexRevision }
+                : {}),
+              ...(bindingScope.configGeneration !== undefined
+                ? { configGeneration: bindingScope.configGeneration }
+                : {}),
+            }
+          : undefined;
       try {
-        const result = await deps.acpBridge.prompt(promptReq, {
-          publishStreamEvent: (event) => context?.acpStream?.publish(event),
-          ...(context?.acpStream?.publishUiEvent
-            ? { publishUiEvent: context.acpStream.publishUiEvent }
-            : {}),
-        });
+        const result = await deps.acpBridge.prompt(
+          {
+            ...promptReq,
+            ...(resolvedBindingScope !== undefined ? { bindingScope: resolvedBindingScope } : {}),
+          },
+          {
+            ...(resolvedBindingScope !== undefined ? { bindingScope: resolvedBindingScope } : {}),
+            publishStreamEvent: (event) => context?.acpStream?.publish(event),
+            ...(context?.acpStream?.publishUiEvent
+              ? { publishUiEvent: context.acpStream.publishUiEvent }
+              : {}),
+          },
+        );
         return { ok: true, data: result };
       } catch (error) {
         return {
@@ -1287,6 +1434,88 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
         };
       }
     },
+    'desktop.acp.bindings.inspect': async (payload, context): Promise<IpcResult> => {
+      if (context?.telegramSender !== undefined && !context.telegramSender.isMainFrame) {
+        return { ok: false, error: 'Blocked IPC request' };
+      }
+      const parsed = asAcpBindingInspectPayload(payload);
+      if (parsed === undefined) {
+        return { ok: false, error: 'Invalid ACP binding inspection request.' };
+      }
+      if (deps.telegramAcpBroker === undefined) {
+        const unavailable: AcpBindingInspectionResult = {
+          agentId: parsed.agentId,
+          continuationMode: 'unavailable',
+          configGeneration: 0,
+          reason: 'ACP remote continuation inspection is unavailable in this build.',
+          supportsRemotePlanOnly: false,
+          exactResumeSupported: false,
+          historyContinuationSupported: false,
+        };
+        return { ok: true, data: unavailable };
+      }
+      try {
+        const raw = await deps.telegramAcpBroker.inspectConversationBinding({
+          profileId: deps.profileId ?? 'default',
+          catalogProjectId: parsed.catalogProjectId,
+          timelineProjectId: parsed.timelineProjectId,
+          sessionId: parsed.sessionId,
+          conversationId: parsed.conversationId,
+          agentId: parsed.agentId,
+          ...(parsed.modelId !== undefined ? { modelId: parsed.modelId } : {}),
+          ...(parsed.effort !== undefined ? { effort: parsed.effort } : {}),
+          ...(parsed.joyCodeIndexRevision !== undefined
+            ? { joyCodeIndexRevision: parsed.joyCodeIndexRevision }
+            : {}),
+        });
+        // Strip any unexpected fields; expose ONLY opaque safe metadata (never upstreamSessionId or cwd).
+        const rawConfigGeneration = raw.binding?.configGeneration ?? raw.configGeneration;
+        const safeResult: AcpBindingInspectionResult = {
+          agentId: raw.agentId,
+          ...(raw.adapterKind !== undefined ? { adapterKind: raw.adapterKind } : {}),
+          continuationMode: raw.availableMode,
+          ...(raw.binding !== undefined
+            ? {
+                bindingRefId: raw.binding.bindingRefId,
+                bindingRevision: raw.binding.bindingRevision,
+                binding: raw.binding,
+              }
+            : {}),
+          configGeneration:
+            rawConfigGeneration !== undefined &&
+            Number.isSafeInteger(rawConfigGeneration) &&
+            rawConfigGeneration >= 1
+              ? rawConfigGeneration
+              : 1,
+          ...(raw.binding?.modelId !== undefined
+            ? { modelId: raw.binding.modelId }
+            : raw.modelId !== undefined
+              ? { modelId: raw.modelId }
+              : {}),
+          ...(raw.binding?.effort !== undefined
+            ? { effort: raw.binding.effort }
+            : raw.effort !== undefined
+              ? { effort: raw.effort }
+              : {}),
+          ...(raw.reason !== undefined
+            ? { reason: raw.reason }
+            : raw.capability.reason !== undefined
+              ? { reason: raw.capability.reason }
+              : {}),
+          supportsRemotePlanOnly: raw.capability.supportsRemotePlanOnly,
+          exactResumeSupported: raw.capability.exactResumeSupported,
+          historyContinuationSupported: raw.capability.historyContinuationSupported,
+        };
+        return { ok: true, data: safeResult };
+      } catch (error) {
+        return {
+          ok: false,
+          error: stripTelegramSecrets(
+            error instanceof Error ? error.message : 'ACP binding inspection failed.',
+          ),
+        };
+      }
+    },
     'desktop.agent-slots.list': (): IpcResult => ({
       ok: true,
       data: readAgentSlots(deps.localDatabase).map((slot) =>
@@ -1322,11 +1551,930 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
       joyCodeSessionRead(deps.localDatabase, payload),
     'desktop.joy-code.session.commit': (payload): IpcResult =>
       joyCodeSessionCommit(deps.localDatabase, payload),
-    'desktop.joy-code.project.read': (payload) => projectSession('read', payload),
+    'desktop.joy-code.project.read': async (payload) => {
+      const res = await projectSession('read', payload);
+      const id = (payload as { projectId?: unknown } | null)?.projectId;
+      if (typeof id === 'string' && id.length > 0 && deps.telegramGateway !== undefined) {
+        void deps.telegramGateway
+          .reconcileProjectJournal({ catalogProjectId: id })
+          .catch(() => undefined);
+      }
+      return res;
+    },
     'desktop.joy-code.project.commit': (payload) => projectSession('commit', payload),
     'desktop.joy-code.project.inspect-corruption': (payload) =>
       projectSession('inspect-corruption', payload),
     'desktop.joy-code.project.recover': (payload) => projectSession('recover', payload),
+    'desktop.telegram.status': (_payload, context): IpcResult => {
+      if (deps.telegramGateway === undefined) {
+        return { ok: false, error: 'Telegram continuation is unavailable in this environment' };
+      }
+      if (context?.telegramSender !== undefined && !context.telegramSender.isMainFrame) {
+        return { ok: false, error: 'Blocked IPC request' };
+      }
+      return { ok: true, data: deps.telegramGateway.getStatus() };
+    },
+    'desktop.telegram.connect': async (payload, context): Promise<IpcResult> => {
+      if (deps.telegramGateway === undefined) {
+        return { ok: false, error: 'Telegram continuation is unavailable in this environment' };
+      }
+      if (context?.telegramSender !== undefined && !context.telegramSender.isMainFrame) {
+        return { ok: false, error: 'Blocked IPC request' };
+      }
+      const parsed = asTelegramConnectPayload(payload);
+      if (parsed === undefined) {
+        return { ok: false, error: 'Invalid Telegram bot token payload' };
+      }
+      try {
+        const result = await deps.telegramGateway.connectBot({ token: parsed.token });
+        return { ok: true, data: result };
+      } catch (error) {
+        const safeMsg = stripTelegramSecrets(
+          error instanceof Error ? error.message : 'Unable to connect Telegram bot',
+          [parsed.token],
+        );
+        return { ok: false, error: safeMsg };
+      }
+    },
+    'desktop.telegram.pause': (_payload, context): IpcResult => {
+      if (deps.telegramGateway === undefined) {
+        return { ok: false, error: 'Telegram continuation is unavailable in this environment' };
+      }
+      if (context?.telegramSender !== undefined && !context.telegramSender.isMainFrame) {
+        return { ok: false, error: 'Blocked IPC request' };
+      }
+      deps.telegramGateway.pause();
+      return { ok: true, data: deps.telegramGateway.getStatus() };
+    },
+    'desktop.telegram.resume': async (_payload, context): Promise<IpcResult> => {
+      if (deps.telegramGateway === undefined) {
+        return { ok: false, error: 'Telegram continuation is unavailable in this environment' };
+      }
+      if (context?.telegramSender !== undefined && !context.telegramSender.isMainFrame) {
+        return { ok: false, error: 'Blocked IPC request' };
+      }
+      const result = await deps.telegramGateway.resume();
+      return { ok: true, data: { ...result, status: deps.telegramGateway.getStatus() } };
+    },
+    'desktop.telegram.disconnect': async (_payload, context): Promise<IpcResult> => {
+      if (deps.telegramGateway === undefined) {
+        return { ok: false, error: 'Telegram continuation is unavailable in this environment' };
+      }
+      if (context?.telegramSender !== undefined && !context.telegramSender.isMainFrame) {
+        return { ok: false, error: 'Blocked IPC request' };
+      }
+      await deps.telegramGateway.disconnect();
+      return { ok: true, data: deps.telegramGateway.getStatus() };
+    },
+    'desktop.telegram.set-local-only': (payload, context): IpcResult => {
+      if (deps.telegramGateway === undefined) {
+        return { ok: false, error: 'Telegram continuation is unavailable in this environment' };
+      }
+      if (context?.telegramSender !== undefined && !context.telegramSender.isMainFrame) {
+        return { ok: false, error: 'Blocked IPC request' };
+      }
+      const rec = asPlainObject(payload);
+      if (
+        rec === undefined ||
+        !hasOnlyAllowedKeys(rec, ['localOnly']) ||
+        typeof rec['localOnly'] !== 'boolean'
+      ) {
+        return { ok: false, error: 'Invalid local-only policy payload' };
+      }
+      deps.telegramGateway.setLocalOnlyPolicy(rec['localOnly']);
+      return { ok: true, data: deps.telegramGateway.getStatus() };
+    },
+    'desktop.telegram.pairing.begin': (_payload, context): IpcResult => {
+      if (deps.telegramGateway === undefined) {
+        return { ok: false, error: 'Telegram continuation is unavailable in this environment' };
+      }
+      if (context?.telegramSender !== undefined && !context.telegramSender.isMainFrame) {
+        return { ok: false, error: 'Blocked IPC request' };
+      }
+      return { ok: true, data: deps.telegramGateway.beginPairing() };
+    },
+    'desktop.telegram.pairing.confirm': (payload, context): IpcResult => {
+      if (deps.telegramGateway === undefined) {
+        return { ok: false, error: 'Telegram continuation is unavailable in this environment' };
+      }
+      if (context?.telegramSender !== undefined && !context.telegramSender.isMainFrame) {
+        return { ok: false, error: 'Blocked IPC request' };
+      }
+      const rec = asPlainObject(payload);
+      if (
+        rec === undefined ||
+        !hasOnlyAllowedKeys(rec, ['challengeId', 'confirmationCode']) ||
+        !isSafeIdentifier(rec['challengeId']) ||
+        typeof rec['confirmationCode'] !== 'string' ||
+        !/^\d{3}-\d{3}$/.test(rec['confirmationCode'].trim())
+      ) {
+        return { ok: false, error: 'Invalid pairing confirmation payload' };
+      }
+      return {
+        ok: true,
+        data: deps.telegramGateway.confirmPairing({
+          challengeId: rec['challengeId'],
+          confirmationCode: rec['confirmationCode'].trim(),
+        }),
+      };
+    },
+    'desktop.telegram.pairing.cancel': (_payload, context): IpcResult => {
+      if (deps.telegramGateway === undefined) {
+        return { ok: false, error: 'Telegram continuation is unavailable in this environment' };
+      }
+      if (context?.telegramSender !== undefined && !context.telegramSender.isMainFrame) {
+        return { ok: false, error: 'Blocked IPC request' };
+      }
+      deps.telegramGateway.cancelPairing();
+      return { ok: true, data: deps.telegramGateway.getStatus() };
+    },
+    'desktop.telegram.pairing.revoke': (_payload, context): IpcResult => {
+      if (deps.telegramGateway === undefined) {
+        return { ok: false, error: 'Telegram continuation is unavailable in this environment' };
+      }
+      if (context?.telegramSender !== undefined && !context.telegramSender.isMainFrame) {
+        return { ok: false, error: 'Blocked IPC request' };
+      }
+      const revoked = deps.telegramGateway.revokePairing();
+      return { ok: true, data: { revoked, status: deps.telegramGateway.getStatus() } };
+    },
+    'desktop.telegram.grants.list': (payload, context): IpcResult => {
+      if (deps.telegramGateway === undefined) {
+        return { ok: false, error: 'Telegram continuation is unavailable in this environment' };
+      }
+      if (context?.telegramSender !== undefined && !context.telegramSender.isMainFrame) {
+        return { ok: false, error: 'Blocked IPC request' };
+      }
+      if (payload === undefined || payload === null) {
+        return { ok: true, data: deps.telegramGateway.listSessionGrants() };
+      }
+      const rec = asPlainObject(payload);
+      if (
+        rec === undefined ||
+        !hasOnlyAllowedKeys(rec, ['catalogProjectId', 'timelineProjectId'])
+      ) {
+        return { ok: false, error: 'Invalid grant list payload' };
+      }
+      if (rec['catalogProjectId'] === undefined && rec['timelineProjectId'] === undefined) {
+        return { ok: true, data: deps.telegramGateway.listSessionGrants() };
+      }
+      if (
+        !isSafeIdentifier(rec['catalogProjectId']) ||
+        !isSafeIdentifier(rec['timelineProjectId'])
+      ) {
+        return { ok: false, error: 'Invalid project scope for Telegram grants' };
+      }
+      return {
+        ok: true,
+        data: deps.telegramGateway.listSessionGrants({
+          catalogProjectId: rec['catalogProjectId'],
+          timelineProjectId: rec['timelineProjectId'],
+        }),
+      };
+    },
+    'desktop.telegram.grants.share': (payload, context): IpcResult => {
+      if (deps.telegramGateway === undefined) {
+        return { ok: false, error: 'Telegram continuation is unavailable in this environment' };
+      }
+      if (context?.telegramSender !== undefined && !context.telegramSender.isMainFrame) {
+        return { ok: false, error: 'Blocked IPC request' };
+      }
+      const parsed = asTelegramShareGrantPayload(payload);
+      if (parsed === undefined) {
+        return { ok: false, error: 'Invalid Telegram session share payload' };
+      }
+      try {
+        const grant = deps.telegramGateway.shareSession(parsed);
+        return { ok: true, data: grant };
+      } catch (error) {
+        return {
+          ok: false,
+          error:
+            error instanceof Error
+              ? error.message
+              : 'Pair a Telegram account before sharing a conversation',
+        };
+      }
+    },
+    'desktop.telegram.grants.revoke': (payload, context): IpcResult => {
+      if (deps.telegramGateway === undefined) {
+        return { ok: false, error: 'Telegram continuation is unavailable in this environment' };
+      }
+      if (context?.telegramSender !== undefined && !context.telegramSender.isMainFrame) {
+        return { ok: false, error: 'Blocked IPC request' };
+      }
+      const rec = asPlainObject(payload);
+      if (
+        rec === undefined ||
+        !hasOnlyAllowedKeys(rec, ['grantId']) ||
+        !isSafeIdentifier(rec['grantId'])
+      ) {
+        return { ok: false, error: 'Invalid Telegram grant ID' };
+      }
+      const revoked = deps.telegramGateway.revokeSessionGrant(rec['grantId']);
+      return { ok: true, data: { revoked, status: deps.telegramGateway.getStatus() } };
+    },
+    'desktop.telegram.editor.register': (_payload, context): IpcResult => {
+      if (deps.telegramGateway === undefined) {
+        return { ok: false, error: 'Telegram continuation is unavailable in this environment' };
+      }
+      const sender = context?.telegramSender;
+      if (sender === undefined) {
+        return {
+          ok: false,
+          error: 'Telegram editor registration requires the trusted desktop frame',
+        };
+      }
+      const result = deps.telegramGateway.registerEditor(sender);
+      if (!result.ok) {
+        return { ok: false, error: result.message };
+      }
+      return { ok: true, data: result };
+    },
+    'desktop.telegram.editor.unregister': (_payload, context): IpcResult => {
+      if (deps.telegramGateway === undefined) {
+        return { ok: false, error: 'Telegram continuation is unavailable in this environment' };
+      }
+      if (context?.telegramSender !== undefined && !context.telegramSender.isMainFrame) {
+        return { ok: false, error: 'Blocked IPC request' };
+      }
+      deps.telegramGateway.unregisterEditor(context?.telegramSender?.windowId);
+      return { ok: true, data: { ok: true } };
+    },
+    'desktop.telegram.editor.local-switch': (_payload, context): IpcResult => {
+      if (deps.telegramGateway === undefined) {
+        return { ok: false, error: 'Telegram continuation is unavailable in this environment' };
+      }
+      if (context?.telegramSender !== undefined && !context.telegramSender.isMainFrame) {
+        return { ok: false, error: 'Blocked IPC request' };
+      }
+      deps.telegramGateway.onLocalSessionSwitched();
+      return { ok: true, data: { ok: true } };
+    },
+    'desktop.telegram.channel.outcome': (payload, context): IpcResult => {
+      if (deps.telegramGateway === undefined) {
+        return { ok: false, error: 'Telegram continuation is unavailable in this environment' };
+      }
+      const sender = context?.telegramSender;
+      if (sender === undefined) {
+        return { ok: false, error: 'Telegram channel outcomes require the trusted desktop frame' };
+      }
+      if (!isValidChannelOutcome(payload)) {
+        return { ok: false, error: 'Invalid Telegram channel outcome payload' };
+      }
+      const accepted = deps.telegramGateway.receiveEditorOutcome(sender, payload);
+      return { ok: true, data: { accepted } };
+    },
+    'desktop.telegram.acp.execute': async (payload, context): Promise<IpcResult> => {
+      if (deps.telegramGateway === undefined || deps.telegramAcpBroker === undefined) {
+        return { ok: false, error: 'Telegram ACP continuation is unavailable in this environment' };
+      }
+      const sender = context?.telegramSender;
+      if (sender === undefined) {
+        return { ok: false, error: 'Telegram ACP execution requires the trusted desktop frame' };
+      }
+      if (!sender.isMainFrame) {
+        return { ok: false, error: 'Blocked IPC request' };
+      }
+      const parsed = asTelegramRemoteAcpExecutePayload(payload);
+      if (parsed === undefined) {
+        return { ok: false, error: 'Invalid Telegram ACP execution payload' };
+      }
+      const auth = deps.telegramGateway.authorizeRemoteAcpExecution(sender, parsed);
+      if (!auth.ok) {
+        const refused: TelegramRemoteAcpExecuteResult = {
+          ok: false,
+          code: auth.code,
+          message: auth.message,
+          dispatchStarted: false,
+        };
+        return { ok: true, data: refused };
+      }
+      const exec = auth.execution;
+      const isTimelineEditing = exec.approvedRoute.policy === 'timeline-editing';
+      const isBtwTurn = exec.promptText.startsWith('[BTW side question');
+      const isPlanOnlyTurn = exec.promptText.startsWith('[PLAN ONLY');
+      if (isTimelineEditing && !isBtwTurn && exec.compositionSnapshotJson === undefined) {
+        const missingSnap: TelegramRemoteAcpExecuteResult = {
+          ok: false,
+          code: 'UNAUTHORIZED',
+          message: 'Timeline editing ACP turn requires a verified composition snapshot.',
+          dispatchStarted: false,
+        };
+        return { ok: true, data: missingSnap };
+      }
+      const codingScope = {
+        profileId: exec.profileId,
+        catalogProjectId: exec.catalogProjectId,
+        timelineProjectId: exec.timelineProjectId,
+      };
+      const authorizedWorkspace =
+        !isBtwTurn && deps.codingSessions !== undefined
+          ? deps.codingSessions.getWorkspace(codingScope)
+          : undefined;
+
+      try {
+        if (authorizedWorkspace !== undefined && deps.codingSessions !== undefined) {
+          let progressMessageId: number | undefined;
+          let stepSeq = 0;
+          let currentBindingRefId = exec.approvedRoute.bindingRefId;
+          let currentBindingRevision = exec.approvedRoute.bindingRevision;
+          let currentContinuationMode = exec.approvedRoute.continuationMode;
+          let lastStepUpstreamStarted = false;
+
+          const loopOutcome = await deps.codingSessions.runWorkspaceCodingTurn({
+            scope: codingScope,
+            bindingId: exec.bindingId,
+            conversationKey: exec.sessionId,
+            conversationId: exec.conversationId,
+            remoteRunId: exec.runId,
+            requestId: exec.requestId,
+            userPrompt: exec.promptText,
+            allowTimelineEditPlan: isTimelineEditing && !isPlanOnlyTurn,
+            planOnly: isPlanOnlyTurn,
+            surface: 'telegram',
+            getApprovalMode: () => deps.telegramGateway!.getApprovalModeForBinding(exec.bindingId),
+            sendTelegramApprovalCard: async (req) =>
+              deps.telegramGateway!.sendCodingApprovalCard({
+                bindingId: exec.bindingId,
+                grantId: exec.grantId,
+                request: req,
+              }),
+            onTasksUpdated: (tasks) => {
+              deps.telegramGateway!.updateLiveTasks(exec.grantId, tasks);
+            },
+            onProgress: (progress) => {
+              const taskSummary =
+                progress.tasks.length > 0
+                  ? `\n${progress.tasks
+                      .map(
+                        (t) =>
+                          `${t.status === 'done' ? '✓' : t.status === 'in_progress' ? '▶' : '○'} ${t.title}`,
+                      )
+                      .join('\n')}`
+                  : '';
+              const toolLines =
+                progress.recentToolResults.length > 0
+                  ? `\n\n${progress.recentToolResults
+                      .slice(-3)
+                      .map((r) => `• ${r.ok ? '✓' : '✗'} ${r.summary}`)
+                      .join('\n')}`
+                  : '';
+              const plain = `${progress.summary}${taskSummary}${toolLines}`;
+              void deps
+                .telegramGateway!.updateCodingProgress({
+                  bindingId: exec.bindingId,
+                  ...(progressMessageId !== undefined ? { messageId: progressMessageId } : {}),
+                  text: plain,
+                  includeStopButton: progress.phase !== 'completed',
+                })
+                .then((msgId) => {
+                  if (msgId !== undefined) progressMessageId = msgId;
+                });
+            },
+            runModelStep: async ({ step, promptText, systemPrompt, signal }) => {
+              stepSeq = step;
+              if (signal?.aborted) {
+                return {
+                  ok: false,
+                  code: 'CANCELLED',
+                  message: 'Coding task was stopped.',
+                  cancelled: true,
+                };
+              }
+              if (!exec.isStillAuthorized()) {
+                return {
+                  ok: false,
+                  code: 'GRANT_REVOKED',
+                  message: 'Telegram authorization changed during coding turn.',
+                };
+              }
+              const stepPrompt =
+                step === 1 && isTimelineEditing && exec.compositionSnapshotJson !== undefined
+                  ? formatTelegramEditPlanningPrompt(exec.compositionSnapshotJson, promptText)
+                  : promptText;
+              const combinedSystem =
+                isTimelineEditing && !isPlanOnlyTurn
+                  ? `${systemPrompt}\n\n---\nONLY if the user asks to edit the JOY Media video timeline (clips, tracks, markers, titles, deletes), follow the JOY timeline edit_plan v1 JSON schema below instead of coding joy_actions (ignore any statement below saying coding/file tools are disabled when the user is asking for a repository coding task):\n${TELEGRAM_EDIT_PLANNING_SYSTEM_PROMPT}`
+                  : systemPrompt;
+              const childRemoteRunId = `${exec.runId}_s${step}`;
+              const onAbortChild = (): void => {
+                void deps
+                  .telegramAcpBroker!.cancelRemotePrompt({
+                    remoteRunId: childRemoteRunId,
+                    requestId: exec.requestId,
+                    conversationId: exec.conversationId,
+                  })
+                  .catch(() => {});
+              };
+              signal?.addEventListener('abort', onAbortChild, { once: true });
+              if (signal?.aborted) {
+                signal.removeEventListener('abort', onAbortChild);
+                onAbortChild();
+                return {
+                  ok: false,
+                  code: 'CANCELLED',
+                  message: 'Coding task was stopped.',
+                  cancelled: true,
+                };
+              }
+              let stepRes;
+              try {
+                stepRes = await deps.telegramAcpBroker!.runRemotePlanOnlyPrompt({
+                  remoteRunId: childRemoteRunId,
+                  parentRemoteRunId: exec.runId,
+                  requestId: exec.requestId,
+                  profileId: exec.profileId,
+                  catalogProjectId: exec.catalogProjectId,
+                  timelineProjectId: exec.timelineProjectId,
+                  sessionId: exec.sessionId,
+                  conversationId: exec.conversationId,
+                  agentId: exec.approvedRoute.acpAgentId,
+                  adapterKind: exec.approvedRoute.adapterKind,
+                  modelId: exec.approvedRoute.modelId,
+                  ...(exec.approvedRoute.effort !== undefined
+                    ? { effort: exec.approvedRoute.effort }
+                    : {}),
+                  continuationMode: currentContinuationMode,
+                  ...(currentBindingRefId !== undefined
+                    ? { bindingRefId: currentBindingRefId }
+                    : {}),
+                  ...(currentBindingRevision !== undefined
+                    ? { expectedBindingRevision: currentBindingRevision }
+                    : {}),
+                  expectedConfigGeneration: exec.approvedRoute.configGeneration,
+                  promptText: stepPrompt,
+                  ...(step === 1 &&
+                  currentContinuationMode === 'history' &&
+                  exec.historyContextText !== undefined
+                    ? { historyContextText: exec.historyContextText }
+                    : {}),
+                  remoteSystemPromptOverride: combinedSystem,
+                });
+              } finally {
+                signal?.removeEventListener('abort', onAbortChild);
+              }
+              if (signal?.aborted) {
+                return {
+                  ok: false,
+                  code: 'CANCELLED',
+                  message: 'Coding task was stopped.',
+                  cancelled: true,
+                };
+              }
+              lastStepUpstreamStarted = lastStepUpstreamStarted || stepRes.upstreamStarted;
+              if (!stepRes.ok) {
+                return {
+                  ok: false,
+                  code: mapAcpBrokerErrorCode(stepRes.errorCode, stepRes.stopReason),
+                  message: stripTelegramSecrets(stepRes.error ?? 'ACP coding step failed.'),
+                  cancelled: stepRes.stopReason === 'cancelled',
+                };
+              }
+              if (
+                stepRes.bindingRefId !== undefined &&
+                stepRes.bindingRevision !== undefined &&
+                Number.isSafeInteger(stepRes.bindingRevision) &&
+                stepRes.bindingRevision >= 1
+              ) {
+                currentBindingRefId = stepRes.bindingRefId;
+                currentBindingRevision = stepRes.bindingRevision;
+                if (currentContinuationMode === 'history') {
+                  const promoted = deps.telegramGateway!.promoteAcpGrantToExact(exec.grantId, {
+                    bindingRefId: stepRes.bindingRefId,
+                    bindingRevision: stepRes.bindingRevision,
+                    ...(stepRes.modelId !== undefined ? { modelId: stepRes.modelId } : {}),
+                  });
+                  if (promoted !== undefined) currentContinuationMode = 'exact';
+                }
+              }
+              return {
+                ok: true,
+                text: (stepRes.replyText ?? '').trim(),
+                ...(stepRes.modelId !== undefined ? { modelId: stepRes.modelId } : {}),
+                ...(stepRes.bindingRefId !== undefined
+                  ? { bindingRefId: stepRes.bindingRefId }
+                  : {}),
+                ...(stepRes.bindingRevision !== undefined
+                  ? { bindingRevision: stepRes.bindingRevision }
+                  : {}),
+                continuationMode: currentContinuationMode,
+              };
+            },
+          });
+
+          if (!exec.isStillAuthorized()) {
+            const revokedResult: TelegramRemoteAcpExecuteResult = {
+              ok: false,
+              code: 'GRANT_REVOKED',
+              message: 'Telegram authorization changed during coding turn.',
+              dispatchStarted: lastStepUpstreamStarted,
+            };
+            return { ok: true, data: revokedResult };
+          }
+          const extractTrustedHostSummary = (raw: string | undefined): string | undefined => {
+            if (typeof raw !== 'string') return undefined;
+            const firstLine = stripTelegramSecrets((raw.split(/\r?\n/)[0] ?? '').trim());
+            if (firstLine.length > MAX_HOST_SUMMARY_LENGTH) return undefined;
+            return isTrustedHostCodingSummary(firstLine) ? firstLine : undefined;
+          };
+
+          if (!loopOutcome.ok) {
+            const isCancelledOutcome =
+              loopOutcome.cancelled === true || loopOutcome.code === 'CANCELLED';
+            const isAuthoritativeHostOutcome =
+              loopOutcome.code === 'VERIFICATION_FAILED' ||
+              loopOutcome.code === 'PARTIAL_EDIT_FAILED' ||
+              loopOutcome.code === 'UNVERIFIED_CLAIM';
+            const trustedHostSummary = isAuthoritativeHostOutcome
+              ? extractTrustedHostSummary(loopOutcome.message)
+              : undefined;
+            const failedResult: TelegramRemoteAcpExecuteResult = {
+              ok: false,
+              code: (isCancelledOutcome
+                ? 'CANCELLED'
+                : 'INTERNAL_ERROR') as TelegramRemoteAcpExecuteErrorCode,
+              message: stripTelegramSecrets(loopOutcome.message),
+              ...(trustedHostSummary !== undefined ? { hostSummary: trustedHostSummary } : {}),
+              dispatchStarted: lastStepUpstreamStarted || stepSeq > 0,
+            };
+            return { ok: true, data: failedResult };
+          }
+          // Defense-in-depth at IPC boundary: if verificationStatus is 'failed' (regardless of
+          // loopOutcome.kind), or verification was explicitly requested with zero evidence run,
+          // NEVER forward model prose as success — route bounded host execution summary instead.
+          const screenedReplyText = stripTelegramSecrets(loopOutcome.text);
+          const unrunRequestedVerification =
+            (loopOutcome.kind !== 'timeline-edit-plan' || loopOutcome.changedFiles.length > 0) &&
+            ((loopOutcome.executionReport?.verificationRequested === true &&
+              loopOutcome.executionReport.verificationScope === 'none') ||
+              (loopOutcome.executionReport?.missingRequestedChecks.length ?? 0) > 0 ||
+              loopOutcome.executionReport?.noTestsFound === true);
+          if (loopOutcome.verificationStatus === 'failed' || unrunRequestedVerification) {
+            const fallbackSummary = extractTrustedHostSummary(
+              loopOutcome.executionReport?.summary ?? loopOutcome.verificationSummary,
+            );
+            const failedResult: TelegramRemoteAcpExecuteResult = {
+              ok: false,
+              code: 'INTERNAL_ERROR',
+              message: fallbackSummary ?? 'Verification failed.',
+              ...(fallbackSummary !== undefined ? { hostSummary: fallbackSummary } : {}),
+              dispatchStarted: lastStepUpstreamStarted || stepSeq > 0,
+            };
+            return { ok: true, data: failedResult };
+          }
+          const okLoopResult: TelegramRemoteAcpExecuteResult = {
+            ok: true,
+            text: screenedReplyText,
+            kindDetail: 'answer',
+            continuationMode: currentContinuationMode,
+            ...(currentBindingRefId !== undefined ? { bindingRefId: currentBindingRefId } : {}),
+            ...(currentBindingRevision !== undefined
+              ? { bindingRevision: currentBindingRevision }
+              : {}),
+            ...(loopOutcome.modelId !== undefined ? { modelId: loopOutcome.modelId } : {}),
+            usageKind: 'unknown',
+          };
+          return { ok: true, data: okLoopResult };
+        }
+
+        const btwWorkspaceSnapshot =
+          isBtwTurn && deps.codingSessions !== undefined
+            ? await deps.codingSessions.getBtwReadOnlySnapshot(
+                codingScope,
+                exec.promptText,
+                exec.sessionId,
+              )
+            : undefined;
+        const effectiveHistoryContext =
+          isBtwTurn && btwWorkspaceSnapshot !== undefined
+            ? [exec.historyContextText, btwWorkspaceSnapshot].filter(Boolean).join('\n\n')
+            : exec.historyContextText;
+        const effectiveRemotePrompt =
+          !isBtwTurn && isTimelineEditing && exec.compositionSnapshotJson !== undefined
+            ? formatTelegramEditPlanningPrompt(exec.compositionSnapshotJson, exec.promptText)
+            : exec.promptText;
+        const result = await deps.telegramAcpBroker.runRemotePlanOnlyPrompt({
+          remoteRunId: exec.runId,
+          requestId: exec.requestId,
+          profileId: exec.profileId,
+          catalogProjectId: exec.catalogProjectId,
+          timelineProjectId: exec.timelineProjectId,
+          sessionId: exec.sessionId,
+          conversationId: isBtwTurn
+            ? `${exec.conversationId}::btw::${exec.runId}`
+            : exec.conversationId,
+          agentId: exec.approvedRoute.acpAgentId,
+          adapterKind: exec.approvedRoute.adapterKind,
+          modelId: exec.approvedRoute.modelId,
+          ...(exec.approvedRoute.effort !== undefined ? { effort: exec.approvedRoute.effort } : {}),
+          continuationMode: isBtwTurn ? 'history' : exec.approvedRoute.continuationMode,
+          ...(!isBtwTurn && exec.approvedRoute.bindingRefId !== undefined
+            ? { bindingRefId: exec.approvedRoute.bindingRefId }
+            : {}),
+          ...(!isBtwTurn && exec.approvedRoute.bindingRevision !== undefined
+            ? { expectedBindingRevision: exec.approvedRoute.bindingRevision }
+            : {}),
+          expectedConfigGeneration: exec.approvedRoute.configGeneration,
+          promptText: effectiveRemotePrompt,
+          ...(effectiveHistoryContext !== undefined
+            ? { historyContextText: effectiveHistoryContext }
+            : {}),
+          ...(isBtwTurn
+            ? {
+                remoteSystemPromptOverride:
+                  'Answer this quick side question concisely in plain text from the provided read-only snapshot. Do not propose or apply edits and do not use tools.',
+              }
+            : isTimelineEditing
+              ? { remoteSystemPromptOverride: TELEGRAM_EDIT_PLANNING_SYSTEM_PROMPT }
+              : {}),
+        });
+        if (!exec.isStillAuthorized()) {
+          const revokedResult: TelegramRemoteAcpExecuteResult = {
+            ok: false,
+            code: 'GRANT_REVOKED',
+            message: 'Telegram authorization changed during ACP execution.',
+            dispatchStarted: result.upstreamStarted,
+          };
+          return { ok: true, data: revokedResult };
+        }
+        if (!result.ok) {
+          const errorCode = mapAcpBrokerErrorCode(result.errorCode, result.stopReason);
+          const failedResult: TelegramRemoteAcpExecuteResult = {
+            ok: false,
+            code: errorCode,
+            message: stripTelegramSecrets(result.error ?? 'ACP remote continuation failed.'),
+            dispatchStarted: result.upstreamStarted,
+          };
+          return { ok: true, data: failedResult };
+        }
+        const replyText = (result.replyText ?? '').trim();
+        if (replyText.length === 0) {
+          const emptyResult: TelegramRemoteAcpExecuteResult = {
+            ok: false,
+            code: 'EMPTY_RESPONSE',
+            message: 'ACP agent returned an empty reply.',
+            dispatchStarted: result.upstreamStarted,
+          };
+          return { ok: true, data: emptyResult };
+        }
+        let resolvedContinuationMode =
+          result.continuationMode ?? exec.approvedRoute.continuationMode;
+        if (
+          exec.approvedRoute.continuationMode === 'history' &&
+          result.bindingRefId !== undefined &&
+          result.bindingRevision !== undefined &&
+          Number.isSafeInteger(result.bindingRevision) &&
+          result.bindingRevision >= 1
+        ) {
+          const promoted = deps.telegramGateway.promoteAcpGrantToExact(exec.grantId, {
+            bindingRefId: result.bindingRefId,
+            bindingRevision: result.bindingRevision,
+            ...(result.modelId !== undefined ? { modelId: result.modelId } : {}),
+          });
+          if (promoted !== undefined) {
+            resolvedContinuationMode = 'exact';
+          }
+        }
+        const okResult: TelegramRemoteAcpExecuteResult = {
+          ok: true,
+          text: replyText,
+          kindDetail: 'answer',
+          continuationMode: resolvedContinuationMode,
+          ...(result.bindingRefId !== undefined ? { bindingRefId: result.bindingRefId } : {}),
+          ...(result.bindingRevision !== undefined
+            ? { bindingRevision: result.bindingRevision }
+            : {}),
+          ...(result.modelId !== undefined ? { modelId: result.modelId } : {}),
+          usageKind: 'unknown',
+        };
+        return { ok: true, data: okResult };
+      } catch (error) {
+        const failedResult: TelegramRemoteAcpExecuteResult = {
+          ok: false,
+          code: 'INTERNAL_ERROR',
+          message: stripTelegramSecrets(
+            error instanceof Error ? error.message : 'ACP remote continuation failed.',
+          ),
+          dispatchStarted: true,
+        };
+        return { ok: true, data: failedResult };
+      } finally {
+        deps.telegramGateway.completeRemoteAcpExecution(exec.requestId);
+      }
+    },
+    'desktop.telegram.acp.cancel': async (payload, context): Promise<IpcResult> => {
+      if (deps.telegramGateway === undefined || deps.telegramAcpBroker === undefined) {
+        return { ok: false, error: 'Telegram ACP continuation is unavailable in this environment' };
+      }
+      const sender = context?.telegramSender;
+      if (sender === undefined) {
+        return { ok: false, error: 'Telegram ACP cancellation requires the trusted desktop frame' };
+      }
+      if (!sender.isMainFrame) {
+        return { ok: false, error: 'Blocked IPC request' };
+      }
+      const parsed = asTelegramRemoteAcpCancelPayload(payload);
+      if (parsed === undefined) {
+        return { ok: false, error: 'Invalid Telegram ACP cancel payload' };
+      }
+      const run = deps.telegramGateway.authorizeRemoteAcpCancel(sender, parsed);
+      if (run === undefined) {
+        return { ok: true, data: { cancelled: false } };
+      }
+      const codingCancel = deps.codingSessions?.cancelRemoteRun({
+        remoteRunId: run.runId,
+        requestId: run.requestId,
+        bindingId: run.bindingId,
+        conversationId: run.conversationId,
+        reason: 'Stopped by user.',
+      });
+      let acpCancelled = false;
+      try {
+        const res = await deps.telegramAcpBroker.cancelRemotePrompt({
+          remoteRunId: run.runId,
+          requestId: run.requestId,
+          conversationId: run.conversationId,
+        });
+        acpCancelled = res.cancelled === true;
+      } catch {
+        acpCancelled = false;
+      }
+      return {
+        ok: true,
+        data: { cancelled: acpCancelled || codingCancel?.cancelled === true },
+      };
+    },
+    'desktop.telegram.proposals.decide': async (payload, context): Promise<IpcResult> => {
+      if (deps.telegramGateway === undefined) {
+        return { ok: false, error: 'Telegram continuation is unavailable in this environment' };
+      }
+      const sender = context?.telegramSender;
+      if (sender === undefined || !sender.isMainFrame) {
+        return { ok: false, error: 'Blocked IPC request' };
+      }
+      const rec = asPlainObject(payload);
+      if (
+        rec === undefined ||
+        !hasOnlyAllowedKeys(rec, ['proposalId', 'decision']) ||
+        !isSafeIdentifier(rec['proposalId']) ||
+        (rec['decision'] !== 'approve' && rec['decision'] !== 'reject')
+      ) {
+        return { ok: false, error: 'Invalid Telegram proposal decision payload' };
+      }
+      const result = await deps.telegramGateway.decideEditProposalFromDesktop({
+        proposalId: rec['proposalId'],
+        decision: rec['decision'],
+      });
+      return { ok: true, data: result };
+    },
+    'desktop.coding.get-workspace': async (payload): Promise<IpcResult> => {
+      if (deps.codingSessions === undefined || deps.profileId === undefined) {
+        return { ok: true, data: null };
+      }
+      if (
+        !isRecord(payload) ||
+        typeof payload['catalogProjectId'] !== 'string' ||
+        typeof payload['timelineProjectId'] !== 'string'
+      ) {
+        return { ok: false, error: 'Invalid project scope for workspace lookup.' };
+      }
+      const ws = deps.codingSessions.getWorkspace({
+        profileId: deps.profileId,
+        catalogProjectId: payload['catalogProjectId'],
+        timelineProjectId: payload['timelineProjectId'],
+      });
+      return {
+        ok: true,
+        data: ws
+          ? { displayName: ws.displayName, rootPath: ws.rootPath, authorizedAt: ws.authorizedAt }
+          : null,
+      };
+    },
+    'desktop.coding.select-workspace': async (payload): Promise<IpcResult> => {
+      if (
+        deps.codingSessions === undefined ||
+        deps.profileId === undefined ||
+        deps.showOpenDirectoryDialog === undefined
+      ) {
+        return {
+          ok: false,
+          error: 'Workspace folder selection is unavailable in this environment.',
+        };
+      }
+      if (
+        !isRecord(payload) ||
+        typeof payload['catalogProjectId'] !== 'string' ||
+        typeof payload['timelineProjectId'] !== 'string'
+      ) {
+        return { ok: false, error: 'Invalid project scope for workspace selection.' };
+      }
+      const picked = await deps.showOpenDirectoryDialog();
+      if (picked.canceled || !picked.path) {
+        return { ok: true, data: { canceled: true } };
+      }
+      const scope = {
+        profileId: deps.profileId,
+        catalogProjectId: payload['catalogProjectId'],
+        timelineProjectId: payload['timelineProjectId'],
+      };
+      const prevRoot = deps.codingSessions.getWorkspace(scope)?.rootPath;
+      const res = deps.codingSessions.setWorkspace(scope, picked.path);
+      if (!res.ok) return { ok: false, error: res.message };
+      if (prevRoot !== undefined && prevRoot !== res.record.rootPath) {
+        deps.telegramGateway?.clearLiveTasksForProject?.({
+          catalogProjectId: scope.catalogProjectId,
+          timelineProjectId: scope.timelineProjectId,
+        });
+      }
+      return {
+        ok: true,
+        data: {
+          canceled: false,
+          displayName: res.record.displayName,
+          rootPath: res.record.rootPath,
+          authorizedAt: res.record.authorizedAt,
+        },
+      };
+    },
+    'desktop.coding.set-workspace': async (payload): Promise<IpcResult> => {
+      if (deps.codingSessions === undefined || deps.profileId === undefined) {
+        return { ok: false, error: 'Coding workspace manager is unavailable.' };
+      }
+      if (
+        !isRecord(payload) ||
+        typeof payload['catalogProjectId'] !== 'string' ||
+        typeof payload['timelineProjectId'] !== 'string' ||
+        typeof payload['rootPath'] !== 'string'
+      ) {
+        return { ok: false, error: 'Invalid workspace payload.' };
+      }
+      const scope = {
+        profileId: deps.profileId,
+        catalogProjectId: payload['catalogProjectId'],
+        timelineProjectId: payload['timelineProjectId'],
+      };
+      const prevRoot = deps.codingSessions.getWorkspace(scope)?.rootPath;
+      const res = deps.codingSessions.setWorkspace(scope, payload['rootPath']);
+      if (!res.ok) return { ok: false, error: res.message };
+      if (prevRoot !== undefined && prevRoot !== res.record.rootPath) {
+        deps.telegramGateway?.clearLiveTasksForProject?.({
+          catalogProjectId: scope.catalogProjectId,
+          timelineProjectId: scope.timelineProjectId,
+        });
+      }
+      return {
+        ok: true,
+        data: {
+          displayName: res.record.displayName,
+          rootPath: res.record.rootPath,
+          authorizedAt: res.record.authorizedAt,
+        },
+      };
+    },
+    'desktop.coding.clear-workspace': async (payload): Promise<IpcResult> => {
+      if (deps.codingSessions === undefined || deps.profileId === undefined) {
+        return { ok: true, data: { cleared: false } };
+      }
+      if (
+        !isRecord(payload) ||
+        typeof payload['catalogProjectId'] !== 'string' ||
+        typeof payload['timelineProjectId'] !== 'string'
+      ) {
+        return { ok: false, error: 'Invalid project scope.' };
+      }
+      const cleared = deps.codingSessions.clearWorkspace({
+        profileId: deps.profileId,
+        catalogProjectId: payload['catalogProjectId'],
+        timelineProjectId: payload['timelineProjectId'],
+      });
+      deps.telegramGateway?.clearLiveTasksForProject?.({
+        catalogProjectId: payload['catalogProjectId'],
+        timelineProjectId: payload['timelineProjectId'],
+      });
+      return { ok: true, data: { cleared } };
+    },
+    'desktop.coding.diff': async (payload): Promise<IpcResult> => {
+      if (deps.codingSessions === undefined || deps.profileId === undefined) {
+        return { ok: true, data: { ok: false, diff: '', changedFiles: [] } };
+      }
+      if (
+        !isRecord(payload) ||
+        typeof payload['catalogProjectId'] !== 'string' ||
+        typeof payload['timelineProjectId'] !== 'string'
+      ) {
+        return { ok: false, error: 'Invalid project scope.' };
+      }
+      const res = await deps.codingSessions.getDiff(
+        {
+          profileId: deps.profileId,
+          catalogProjectId: payload['catalogProjectId'],
+          timelineProjectId: payload['timelineProjectId'],
+        },
+        typeof payload['path'] === 'string' ? payload['path'] : undefined,
+      );
+      return { ok: true, data: res };
+    },
     'desktop.agent.cancel': (payload): IpcResult => {
       const requestId = asAgentRequestId(
         typeof payload === 'object' && payload !== null
@@ -1553,6 +2701,64 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
         return {
           ok: false,
           error: err instanceof Error ? err.message : 'Failed to read asset catalog',
+        };
+      }
+    },
+    'desktop.asset-library.get-3d-index': async (payload) => {
+      if (
+        payload !== undefined &&
+        (typeof payload !== 'object' ||
+          payload === null ||
+          Array.isArray(payload) ||
+          Object.keys(payload).length !== 1 ||
+          typeof (payload as { directory?: unknown }).directory !== 'string')
+      ) {
+        return { ok: false, error: 'Invalid library root.' };
+      }
+      const dir =
+        payload === undefined
+          ? deps.localDatabase.getAssetLibraryDirectory()
+          : (payload as { directory: string }).directory;
+      if (!deps.localDatabase.getAssetLibraryDirectories().includes(dir)) {
+        return { ok: false, error: 'Library root is not configured.' };
+      }
+      try {
+        const index = await readAssetLibrary3dIndex(dir);
+        if (typeof index === 'object' && index !== null && !Array.isArray(index)) {
+          return { ok: true, data: { ...(index as Record<string, unknown>), libraryRoot: dir } };
+        }
+        return { ok: true, data: { version: 2, total: 0, models: [], libraryRoot: dir } };
+      } catch (err: unknown) {
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : 'Failed to read 3D asset index',
+        };
+      }
+    },
+    'desktop.asset-library.read-3d-model': async (payload) => {
+      if (
+        typeof payload !== 'object' ||
+        payload === null ||
+        Array.isArray(payload) ||
+        typeof (payload as { relativePath?: unknown }).relativePath !== 'string'
+      ) {
+        return { ok: false, error: 'Invalid 3D model request.' };
+      }
+      const req = payload as { relativePath: string; directory?: unknown };
+      const dir =
+        typeof req.directory === 'string'
+          ? req.directory
+          : deps.localDatabase.getAssetLibraryDirectory();
+      if (!deps.localDatabase.getAssetLibraryDirectories().includes(dir)) {
+        return { ok: false, error: 'Library root is not configured.' };
+      }
+      try {
+        const result = await readVerifiedAssetLibrary3dModel(dir, req.relativePath);
+        return { ok: true, data: result };
+      } catch (err: unknown) {
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : 'Failed to read 3D model',
         };
       }
     },
@@ -3186,6 +4392,304 @@ function asStockOpenAttributionPayload(
     return undefined;
   }
   return { provider, url: url.trim() };
+}
+
+function asTelegramConnectPayload(value: unknown): { readonly token: string } | undefined {
+  const rec = asPlainObject(value);
+  if (
+    rec === undefined ||
+    !hasOnlyAllowedKeys(rec, ['token']) ||
+    typeof rec['token'] !== 'string'
+  ) {
+    return undefined;
+  }
+  const token = rec['token'].trim();
+  if (token.length === 0 || token.length > 256) return undefined;
+  return { token };
+}
+
+function asAcpPromptBindingScope(value: unknown): AcpPromptBindingScope | undefined {
+  const rec = asPlainObject(value);
+  if (
+    rec === undefined ||
+    !hasOnlyAllowedKeys(rec, [
+      'catalogProjectId',
+      'timelineProjectId',
+      'sessionId',
+      'joyCodeIndexRevision',
+      'configGeneration',
+    ]) ||
+    !isSafeIdentifier(rec['catalogProjectId']) ||
+    !isSafeIdentifier(rec['timelineProjectId']) ||
+    !isSafeIdentifier(rec['sessionId'])
+  ) {
+    return undefined;
+  }
+  const rev = rec['joyCodeIndexRevision'];
+  if (rev !== undefined && !isSafeIdentifier(rev)) return undefined;
+  const gen = rec['configGeneration'];
+  if (gen !== undefined && (typeof gen !== 'number' || !Number.isSafeInteger(gen) || gen < 0)) {
+    return undefined;
+  }
+  return {
+    catalogProjectId: rec['catalogProjectId'],
+    timelineProjectId: rec['timelineProjectId'],
+    sessionId: rec['sessionId'],
+    ...(rev !== undefined ? { joyCodeIndexRevision: rev } : {}),
+    ...(gen !== undefined ? { configGeneration: gen } : {}),
+  };
+}
+
+function asAcpBindingInspectPayload(value: unknown): AcpBindingInspectRequest | undefined {
+  const rec = asPlainObject(value);
+  if (
+    rec === undefined ||
+    !hasOnlyAllowedKeys(rec, [
+      'catalogProjectId',
+      'timelineProjectId',
+      'sessionId',
+      'conversationId',
+      'agentId',
+      'modelId',
+      'effort',
+      'joyCodeIndexRevision',
+    ]) ||
+    !isSafeIdentifier(rec['catalogProjectId']) ||
+    !isSafeIdentifier(rec['timelineProjectId']) ||
+    !isSafeIdentifier(rec['sessionId']) ||
+    !isSafeIdentifier(rec['conversationId']) ||
+    !isAcpAgentId(rec['agentId'])
+  ) {
+    return undefined;
+  }
+  const modelId = rec['modelId'];
+  if (
+    modelId !== undefined &&
+    (typeof modelId !== 'string' || modelId.trim().length === 0 || modelId.length > 128)
+  ) {
+    return undefined;
+  }
+  const effort = rec['effort'];
+  if (
+    effort !== undefined &&
+    (typeof effort !== 'string' || effort.trim().length === 0 || effort.length > 32)
+  ) {
+    return undefined;
+  }
+  const rev = rec['joyCodeIndexRevision'];
+  if (rev !== undefined && !isSafeIdentifier(rev)) return undefined;
+  return {
+    catalogProjectId: rec['catalogProjectId'],
+    timelineProjectId: rec['timelineProjectId'],
+    sessionId: rec['sessionId'],
+    conversationId: rec['conversationId'],
+    agentId: rec['agentId'],
+    ...(modelId !== undefined ? { modelId: modelId.trim() } : {}),
+    ...(effort !== undefined ? { effort: effort.trim() } : {}),
+    ...(rev !== undefined ? { joyCodeIndexRevision: rev } : {}),
+  };
+}
+
+function asTelegramRemoteAcpExecutePayload(
+  value: unknown,
+): TelegramRemoteAcpExecuteRequest | undefined {
+  const rec = asPlainObject(value);
+  if (
+    rec === undefined ||
+    !hasOnlyAllowedKeys(rec, [
+      'version',
+      'requestId',
+      'editorGeneration',
+      'grantGeneration',
+      'grantId',
+      'bindingId',
+      'runId',
+      'epoch',
+      'catalogProjectId',
+      'timelineProjectId',
+      'sessionId',
+      'conversationId',
+      'promptText',
+      'historyContextText',
+      'compositionSnapshotJson',
+    ]) ||
+    rec['version'] !== 1 ||
+    !isSafeIdentifier(rec['requestId']) ||
+    typeof rec['editorGeneration'] !== 'number' ||
+    !Number.isSafeInteger(rec['editorGeneration']) ||
+    rec['editorGeneration'] < 1 ||
+    typeof rec['grantGeneration'] !== 'number' ||
+    !Number.isSafeInteger(rec['grantGeneration']) ||
+    rec['grantGeneration'] < 1 ||
+    !isSafeIdentifier(rec['grantId']) ||
+    !isSafeIdentifier(rec['bindingId']) ||
+    !isSafeIdentifier(rec['runId']) ||
+    typeof rec['epoch'] !== 'number' ||
+    !Number.isSafeInteger(rec['epoch']) ||
+    rec['epoch'] < 0 ||
+    !isSafeIdentifier(rec['catalogProjectId']) ||
+    !isSafeIdentifier(rec['timelineProjectId']) ||
+    !isSafeIdentifier(rec['sessionId']) ||
+    !isSafeIdentifier(rec['conversationId']) ||
+    typeof rec['promptText'] !== 'string' ||
+    rec['promptText'].trim().length === 0 ||
+    rec['promptText'].length > MAX_PROMPT_TEXT_LENGTH
+  ) {
+    return undefined;
+  }
+  const historyContextText = rec['historyContextText'];
+  if (
+    historyContextText !== undefined &&
+    (typeof historyContextText !== 'string' || historyContextText.length > 60_000)
+  ) {
+    return undefined;
+  }
+  const rawSnapshotJson = rec['compositionSnapshotJson'];
+  let compositionSnapshotJson: string | undefined;
+  if (rawSnapshotJson !== undefined) {
+    const validatedSnap = validateTelegramCompositionSnapshotJson(rawSnapshotJson);
+    if (validatedSnap === undefined) return undefined;
+    compositionSnapshotJson = validatedSnap;
+  }
+  return {
+    version: 1,
+    requestId: rec['requestId'],
+    editorGeneration: rec['editorGeneration'],
+    grantGeneration: rec['grantGeneration'],
+    grantId: rec['grantId'],
+    bindingId: rec['bindingId'],
+    runId: rec['runId'],
+    epoch: rec['epoch'],
+    catalogProjectId: rec['catalogProjectId'],
+    timelineProjectId: rec['timelineProjectId'],
+    sessionId: rec['sessionId'],
+    conversationId: rec['conversationId'],
+    promptText: rec['promptText'],
+    ...(historyContextText !== undefined ? { historyContextText } : {}),
+    ...(compositionSnapshotJson !== undefined ? { compositionSnapshotJson } : {}),
+  };
+}
+
+function asTelegramRemoteAcpCancelPayload(
+  value: unknown,
+): TelegramRemoteAcpCancelRequest | undefined {
+  const rec = asPlainObject(value);
+  if (
+    rec === undefined ||
+    !hasOnlyAllowedKeys(rec, [
+      'version',
+      'requestId',
+      'editorGeneration',
+      'bindingId',
+      'runId',
+      'epoch',
+    ]) ||
+    rec['version'] !== 1 ||
+    !isSafeIdentifier(rec['requestId']) ||
+    typeof rec['editorGeneration'] !== 'number' ||
+    !Number.isSafeInteger(rec['editorGeneration']) ||
+    rec['editorGeneration'] < 1 ||
+    !isSafeIdentifier(rec['bindingId']) ||
+    !isSafeIdentifier(rec['runId']) ||
+    typeof rec['epoch'] !== 'number' ||
+    !Number.isSafeInteger(rec['epoch']) ||
+    rec['epoch'] < 0
+  ) {
+    return undefined;
+  }
+  return {
+    version: 1,
+    requestId: rec['requestId'],
+    editorGeneration: rec['editorGeneration'],
+    bindingId: rec['bindingId'],
+    runId: rec['runId'],
+    epoch: rec['epoch'],
+  };
+}
+
+function mapAcpBrokerErrorCode(
+  errorCode: AcpRemoteErrorCode | undefined,
+  stopReason: 'end_turn' | 'cancelled' | 'failed' | undefined,
+): TelegramRemoteAcpExecuteErrorCode {
+  if (stopReason === 'cancelled') return 'CANCELLED';
+  if (errorCode === undefined) return 'INTERNAL_ERROR';
+  switch (errorCode) {
+    case 'EXACT_RESUME_FAILED':
+    case 'EXACT_RESUME_MISMATCH':
+    case 'EXACT_RESUME_UNSUPPORTED':
+    case 'BINDING_COLLISION':
+    case 'BINDING_NOT_FOUND':
+    case 'BINDING_QUARANTINED':
+    case 'BINDING_REVOKED':
+    case 'PROJECT_MISMATCH':
+      return 'RESUME_FAILED';
+    case 'EMPTY_ANSWER':
+      return 'EMPTY_RESPONSE';
+    case 'REMOTE_UNSUPPORTED':
+    case 'AGENT_NOT_INSTALLED':
+    case 'AGENT_NOT_AUTHENTICATED':
+    case 'REMOTE_POLICY_VIOLATION':
+    case 'MODEL_MISMATCH':
+    case 'AGENT_MISMATCH':
+      return 'MODEL_UNAVAILABLE';
+    case 'CONCURRENT_SESSION_BUSY':
+      return 'BUSY';
+    case 'STALE_GENERATION':
+      return 'STALE_GENERATION';
+    case 'CANCELLED':
+      return 'CANCELLED';
+    case 'TIMEOUT':
+      return 'TIMED_OUT';
+    case 'EXECUTION_FAILED':
+      return 'INTERNAL_ERROR';
+    default: {
+      const _exhaustive: never = errorCode;
+      return _exhaustive;
+    }
+  }
+}
+
+function asTelegramShareGrantPayload(value: unknown):
+  | {
+      readonly grantId: string;
+      readonly catalogProjectId: string;
+      readonly timelineProjectId: string;
+      readonly sessionId: string;
+      readonly alias: string;
+      readonly approvedRoute: ApprovedModelRoute;
+    }
+  | undefined {
+  const rec = asPlainObject(value);
+  if (
+    rec === undefined ||
+    !hasOnlyAllowedKeys(rec, [
+      'grantId',
+      'catalogProjectId',
+      'timelineProjectId',
+      'sessionId',
+      'alias',
+      'approvedRoute',
+    ]) ||
+    !isSafeIdentifier(rec['grantId']) ||
+    !isSafeIdentifier(rec['catalogProjectId']) ||
+    !isSafeIdentifier(rec['timelineProjectId']) ||
+    !isSafeIdentifier(rec['sessionId']) ||
+    typeof rec['alias'] !== 'string'
+  ) {
+    return undefined;
+  }
+  const alias = rec['alias'].replace(/[\r\n\t\0]/g, ' ').trim();
+  if (alias.length === 0 || alias.length > MAX_ALIAS_LENGTH) return undefined;
+  const approvedRoute = parseApprovedModelRoute(rec['approvedRoute']);
+  if (approvedRoute === undefined) return undefined;
+  return {
+    grantId: rec['grantId'],
+    catalogProjectId: rec['catalogProjectId'],
+    timelineProjectId: rec['timelineProjectId'],
+    sessionId: rec['sessionId'],
+    alias,
+    approvedRoute,
+  };
 }
 
 export type { WorkerStatus };

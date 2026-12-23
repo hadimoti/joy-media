@@ -1,4 +1,5 @@
 import { PROFILE_BINDING_TABLE_SQL } from './profile-binding.js';
+import { ensureTelegramStateSchema } from './telegram-state.js';
 import type { DatabaseSync } from 'node:sqlite';
 
 /**
@@ -68,6 +69,21 @@ const ONE_TIME_STEPS: readonly OneTimeStep[] = [
     // Nothing to write. Update settings from v1.0.x are ignored by v1.1.0 and are not deleted,
     // so this step only records that the rule has been applied (§9c).
     run: () => undefined,
+  },
+  {
+    id: 'v122.telegram-state-tables',
+    // Additive v1.2.2 Telegram gateway local-profile tables (outside portable projects).
+    run: (db) => {
+      ensureTelegramStateSchema(db);
+    },
+  },
+  {
+    id: 'v122.telegram-state-v2-hardening',
+    // Additive R1/R5/R6 schema hardening: pairing-bound grants, update activity timestamp,
+    // pause reason, and invalidation of legacy unowned active grants.
+    run: (db) => {
+      ensureTelegramStateSchema(db);
+    },
   },
 ];
 

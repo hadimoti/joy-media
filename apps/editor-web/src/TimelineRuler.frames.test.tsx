@@ -46,6 +46,28 @@ it('uses transport shortcuts in the overview and exact frame stepping at detail 
     const labels = Array.from(container.querySelectorAll('.major'), (el) => el.textContent);
     expect(labels.slice(0, 3)).toEqual(['0:00:00', '0:00:15', '0:01:00']);
     expect(new Set(labels).size).toBe(labels.length);
+    await display(30, 0);
+    const endTicks = buildRulerTicks({
+      durationUs: 30_000_000,
+      frameRate: { num: 30, den: 1 },
+      pixelsPerSecond: 30,
+      minMajorPx: 96,
+    });
+    await act(async () =>
+      root.render(
+        <TimelineRuler
+          durationUs={30_000_000}
+          playheadUs={0}
+          viewport={{ originUs: 0, pixelsPerSecond: 30 }}
+          widthPx={900}
+          frameRate={{ num: 30, den: 1 }}
+          ticks={endTicks}
+          onSeek={seek}
+        />,
+      ),
+    );
+    const lastMajor = Array.from(container.querySelectorAll('.timeline-ruler-tick.major')).at(-1);
+    expect(lastMajor?.classList.contains('timeline-ruler-tick--end')).toBe(true);
     await display(3357, 100_100);
     press('ArrowLeft');
     expect(seek).toHaveBeenLastCalledWith(66_734);

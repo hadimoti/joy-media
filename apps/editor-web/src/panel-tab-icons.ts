@@ -87,7 +87,20 @@ export const PANEL_TAB_SVG_ICONS: Readonly<Partial<Record<PanelId, ComponentType
   'shot-board': ScenesIcon,
 };
 
+export const COMPOUND_TIMELINE_PANEL_PREFIX = 'timeline-compound-';
+
+export function isCompoundTimelinePanelId(panelId: string): boolean {
+  return panelId.startsWith(COMPOUND_TIMELINE_PANEL_PREFIX);
+}
+
+export function compoundTimelineBadge(panelId: string): string | undefined {
+  if (!isCompoundTimelinePanelId(panelId)) return undefined;
+  const suffix = panelId.slice(COMPOUND_TIMELINE_PANEL_PREFIX.length);
+  return suffix.length > 0 ? suffix : undefined;
+}
+
 export function panelLabel(panelId: string): string {
+  if (isCompoundTimelinePanelId(panelId)) return PANEL_LABELS.timeline;
   return PANEL_LABELS[panelId as PanelId] ?? panelId;
 }
 
@@ -96,5 +109,6 @@ export function panelTabIconUrl(panelId: string): string | undefined {
 }
 
 export function panelTabSvgIcon(panelId: string): ComponentType | undefined {
+  if (isCompoundTimelinePanelId(panelId)) return PANEL_TAB_SVG_ICONS.timeline;
   return PANEL_TAB_SVG_ICONS[panelId as PanelId];
 }

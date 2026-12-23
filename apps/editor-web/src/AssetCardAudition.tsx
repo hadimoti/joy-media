@@ -55,6 +55,11 @@ function timeLabel(seconds: number): string {
   return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, '0')}`;
 }
 
+function durationLabel(seconds: number): string {
+  if (seconds > 0 && seconds < 1) return '< 0:01';
+  return timeLabel(seconds);
+}
+
 export function AssetCardAudition({
   source,
   name,
@@ -216,8 +221,8 @@ export function AssetCardAudition({
       ) : duration > 0 ? (
         <span className="asset-card-audition-time">
           {state === undefined
-            ? timeLabel(duration)
-            : `${timeLabel(state.position)} / ${timeLabel(duration)}`}
+            ? durationLabel(duration)
+            : `${timeLabel(state.position)} / ${durationLabel(duration)}`}
         </span>
       ) : null}
     </div>

@@ -111,6 +111,7 @@
 }
 
 .transitions-panel .transition-type-picker.library-card-grid {
+  grid-template-columns: repeat(auto-fill, minmax(min(126px, 100%), 1fr));
   padding: 0;
   gap: 6px;
 }
@@ -120,7 +121,7 @@
 }
 
 .transitions-panel .transition-card .library-card-preview {
-  aspect-ratio: 16 / 9;
+  aspect-ratio: 4 / 3;
   background: #131417;
   padding: 0;
 }

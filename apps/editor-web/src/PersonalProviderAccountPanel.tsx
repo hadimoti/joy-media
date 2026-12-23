@@ -403,6 +403,13 @@ export function PersonalProviderAccountPanel({
                     className="pa-account-btn"
                     data-primary="true"
                     data-testid={`pa-provider-connect-${provider.providerId}`}
+                    aria-label={
+                      isHoldOrUnsupported
+                        ? `${provider.displayName} unavailable`
+                        : isBusy
+                          ? `Connecting ${provider.displayName}`
+                          : `Connect ${provider.displayName}`
+                    }
                     disabled={isHoldOrUnsupported || isBusy}
                     onClick={() => {
                       if (!isHoldOrUnsupported && !isBusy) onConnect(provider.providerId);

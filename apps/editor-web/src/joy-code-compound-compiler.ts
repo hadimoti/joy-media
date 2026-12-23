@@ -10,14 +10,20 @@ import {
 } from '@joy-media/commands';
 import {
   canonicalBindingKey,
+  DEFAULT_TEXT_STYLE_V1,
+  normalizeUniversalTimeline,
+  textDocumentFromString,
+  UNIVERSAL_TIMELINE_SCHEMA_VERSION,
   type GlbImportResult,
   type AssetRecordV1,
   type JoyProjectV1,
   type LookInstancesDocument,
+  type MarkerV1,
   type PropertyBindingV2,
   type SpikeProject,
+  type VisualObjectV1,
 } from '@joy-media/project-schema';
-import type { JoyCodePlanOperationV1 } from '@joy-media/agent-tools';
+import type { JoyCodeCompoundOperationV1, JoyCodePlanOperationV1 } from '@joy-media/agent-tools';
 import {
   VISUAL_INSPECTOR,
   applyPropertyAnimationCommand,
@@ -34,6 +40,8 @@ import { audioStateFromProject } from './timeline-presentation.js';
 import { buildMediaPlacementDocument } from './place-timeline-element.js';
 import { readClipObjectMap, writeClipMediaKind } from './sticker-bindings.js';
 import { prepareTimelinePresentation } from './timeline-presentation.js';
+import { nextProfessionalTrackId } from './timeline-track-family.js';
+import { withTimelineElementKinds } from './timeline-element-kind.js';
 
 export interface JoyCodeCompoundCompilerInput {
   readonly planId: string;
@@ -48,7 +56,7 @@ export interface JoyCodeCompoundCompilerInput {
   readonly registeredAssetIds?: readonly string[];
   /** Host-only originals verified for the current run. Never sourced from model arguments. */
   readonly stockAssets?: ReadonlyMap<string, { readonly record: AssetRecordV1 }>;
-  readonly operations: readonly JoyCodePlanOperationV1[];
+  readonly operations: readonly JoyCodeCompoundOperationV1[];
   /**
    * The full next Look Instances document to persist atomically with these
    * operations (R2 / GAP 1b). Set only by the Living Look apply / update /
@@ -173,13 +181,20 @@ export function compileJoyCodeCompoundDraft(
     ? { ...input.visualProject, assets: { ...input.visualProject.assets, ...additions } }
     : input.visualProject;
   const registeredAssets = joyCodeAssetDescriptorsFromProject(document);
-  const resolvedReferences = resolveJoyCodeOperationReferences(input.planId, input.operations);
+  const standardOps = input.operations.filter(
+    (op): op is JoyCodePlanOperationV1 =>
+      op.kind !== 'marker.add' && op.kind !== 'marker.remove' && op.kind !== 'title.insertCard',
+  );
+  const resolvedReferences = resolveJoyCodeOperationReferences(input.planId, standardOps);
   if (!resolvedReferences.ok) return { ok: false, error: resolvedReferences.error };
-  const operations = resolvedReferences.operations;
+  const resolvedStandardById = new Map(resolvedReferences.operations.map((op) => [op.id, op]));
+  const operations: readonly JoyCodeCompoundOperationV1[] = input.operations.map(
+    (op) => resolvedStandardById.get(op.id) ?? op,
+  );
   const byId = new Map(operations.map((operation) => [operation.id, operation]));
   const visiting = new Set<string>();
   const visited = new Set<string>();
-  const ordered: JoyCodePlanOperationV1[] = [];
+  const ordered: JoyCodeCompoundOperationV1[] = [];
   const visit = (id: string): string | undefined => {
     if (visiting.has(id)) return 'JOY_CODE_COMPOUND_DEPENDENCY_CYCLE';
     if (visited.has(id)) return undefined;
@@ -220,7 +235,7 @@ export function compileJoyCodeCompoundDraft(
       const result = compileJoyCodeTimelineOperations({
         planId: input.planId,
         project: timeline,
-        operations: [operation],
+        operations: [{ ...(operation as JoyCodePlanOperationV1), dependsOn: [] }],
         registeredAssets,
         operationIndex,
       });
@@ -284,6 +299,397 @@ export function compileJoyCodeCompoundDraft(
         input.stockAssets?.has(operation.assetId)
           ? { insertedStockAssetId: operation.assetId }
           : {}),
+      });
+      continue;
+    }
+    if (operation.kind === 'marker.add') {
+      const rootComp = timeline.compositions[timeline.rootCompositionId];
+      if (rootComp === undefined) {
+        return {
+          ok: false,
+          error: {
+            code: 'JOY_CODE_MARKER_REJECTED',
+            message: 'Root composition is missing.',
+            operationId: operation.id,
+          },
+        };
+      }
+      if (
+        !Number.isSafeInteger(operation.timeUs) ||
+        operation.timeUs < 0 ||
+        operation.timeUs > rootComp.durationUs
+      ) {
+        return {
+          ok: false,
+          error: {
+            code: 'JOY_CODE_MARKER_OUT_OF_RANGE',
+            message: `Marker time ${formatSecondsLabel(operation.timeUs)} is outside composition duration.`,
+            operationId: operation.id,
+          },
+        };
+      }
+      const cleanLabel = operation.label.trim();
+      if (cleanLabel.length === 0 || cleanLabel.length > 120) {
+        return {
+          ok: false,
+          error: {
+            code: 'JOY_CODE_MARKER_INVALID_LABEL',
+            message: 'Marker label must be between 1 and 120 characters.',
+            operationId: operation.id,
+          },
+        };
+      }
+      const markerId = `marker-${input.planId}-${operationIndex}`;
+      const marker: MarkerV1 = {
+        id: markerId,
+        timeUs: operation.timeUs,
+        label: cleanLabel,
+        ...(operation.color !== undefined ? { color: operation.color } : {}),
+        kind: operation.markerKind ?? 'marker',
+      };
+      const nextMarkers = [...document.markers, marker].sort((a, b) => a.timeUs - b.timeUs);
+      document = {
+        ...document,
+        markers: nextMarkers,
+      };
+      groups.push({
+        kind: 'timeline',
+        operationId: operation.id,
+        summary: `Add marker "${cleanLabel}" at ${formatSecondsLabel(operation.timeUs)}`,
+        affectedIds: [markerId],
+      });
+      continue;
+    }
+    if (operation.kind === 'marker.remove') {
+      const existing = document.markers.find((m) => m.id === operation.markerId);
+      if (existing === undefined) {
+        return {
+          ok: false,
+          error: {
+            code: 'JOY_CODE_MARKER_NOT_FOUND',
+            message: `Marker "${operation.markerId}" does not exist.`,
+            operationId: operation.id,
+          },
+        };
+      }
+      document = {
+        ...document,
+        markers: document.markers.filter((m) => m.id !== operation.markerId),
+      };
+      groups.push({
+        kind: 'timeline',
+        operationId: operation.id,
+        summary: `Remove marker "${existing.label}"`,
+        affectedIds: [operation.markerId],
+      });
+      continue;
+    }
+    if (operation.kind === 'title.insertCard') {
+      const rootComp = timeline.compositions[timeline.rootCompositionId];
+      const visualComp = document.compositions[document.rootCompositionId];
+      if (rootComp === undefined || visualComp === undefined) {
+        return {
+          ok: false,
+          error: {
+            code: 'JOY_CODE_TITLE_CARD_REJECTED',
+            message: 'Root composition is missing.',
+            operationId: operation.id,
+          },
+        };
+      }
+      const cleanText = operation.text.trim();
+      if (cleanText.length === 0 || cleanText.length > 500) {
+        return {
+          ok: false,
+          error: {
+            code: 'JOY_CODE_TITLE_CARD_INVALID_TEXT',
+            message: 'Title card text must be non-empty and at most 500 characters.',
+            operationId: operation.id,
+          },
+        };
+      }
+      if (
+        !Number.isSafeInteger(operation.startUs) ||
+        operation.startUs < 0 ||
+        !Number.isSafeInteger(operation.durationUs) ||
+        operation.durationUs < 200_000 ||
+        operation.durationUs > 600_000_000 ||
+        operation.startUs + operation.durationUs > rootComp.durationUs
+      ) {
+        return {
+          ok: false,
+          error: {
+            code: 'JOY_CODE_TITLE_CARD_RANGE_INVALID',
+            message: 'Title card start time and duration must fit within the composition.',
+            operationId: operation.id,
+          },
+        };
+      }
+      const startUs = operation.startUs;
+      const durationUs = operation.durationUs;
+      const overlapsRange = (track: (typeof rootComp.tracks)[number]) =>
+        track.clips.some(
+          (clip) => startUs < clip.startUs + clip.durationUs && startUs + durationUs > clip.startUs,
+        );
+      const freeVisualTracks = rootComp.tracks
+        .filter(
+          (track) =>
+            track.kind === 'video' &&
+            track.family !== 'audio' &&
+            track.enabled &&
+            track.locked !== true &&
+            !overlapsRange(track),
+        )
+        .sort((a, b) => a.order - b.order);
+
+      const cardCommands: SpikeCommand[] = [];
+      let workingTracks = [...rootComp.tracks];
+      let highestOrder = workingTracks.reduce((max, t) => Math.max(max, t.order), -1);
+
+      const bgTrack = freeVisualTracks[0];
+      let bgTrackId: string;
+      let bgTrackOrder: number;
+      if (bgTrack !== undefined) {
+        bgTrackId = bgTrack.id;
+        bgTrackOrder = bgTrack.order;
+      } else {
+        bgTrackId = nextProfessionalTrackId(workingTracks, 'visual');
+        highestOrder += 1;
+        bgTrackOrder = highestOrder;
+        const newBgTrack = {
+          id: bgTrackId,
+          kind: 'video' as const,
+          family: 'visual' as const,
+          name: 'Title Background',
+          order: bgTrackOrder,
+          enabled: true,
+          clips: [],
+        };
+        workingTracks = [...workingTracks, newBgTrack];
+        cardCommands.push({
+          type: 'timeline.addTrack',
+          payload: { compositionId: rootComp.id, track: newBgTrack },
+        });
+      }
+
+      const upperTrack = freeVisualTracks.find((t) => t.id !== bgTrackId && t.order > bgTrackOrder);
+      let textTrackId: string;
+      let textTrackOrder: number;
+      if (upperTrack !== undefined) {
+        textTrackId = upperTrack.id;
+        textTrackOrder = upperTrack.order;
+      } else {
+        textTrackId = nextProfessionalTrackId(workingTracks, 'visual');
+        highestOrder = Math.max(highestOrder, bgTrackOrder) + 1;
+        textTrackOrder = highestOrder;
+        const newTextTrack = {
+          id: textTrackId,
+          kind: 'video' as const,
+          family: 'visual' as const,
+          name: 'Title',
+          order: textTrackOrder,
+          enabled: true,
+          clips: [],
+        };
+        workingTracks = [...workingTracks, newTextTrack];
+        cardCommands.push({
+          type: 'timeline.addTrack',
+          payload: { compositionId: rootComp.id, track: newTextTrack },
+        });
+      }
+
+      const idBase = `${input.planId}-${operationIndex}`;
+      const bgObjectId = `title-bg-${idBase}`;
+      const bgClipId = `clip-${bgObjectId}`;
+      const textObjectId = `title-text-${idBase}`;
+      const textClipId = `clip-${textObjectId}`;
+
+      const bgClip = {
+        id: bgClipId,
+        kind: 'video' as const,
+        assetId: `joy.solid:${operation.backgroundColor.slice(1).toLowerCase()}`,
+        startUs,
+        durationUs,
+        sourceInUs: 0,
+      };
+      const textClip = {
+        id: textClipId,
+        kind: 'video' as const,
+        assetId: 'joy.text:title-card',
+        startUs,
+        durationUs,
+        sourceInUs: 0,
+      };
+      cardCommands.push(
+        {
+          type: 'timeline.insertClip',
+          payload: { compositionId: rootComp.id, trackId: bgTrackId, clip: bgClip },
+        },
+        {
+          type: 'timeline.insertClip',
+          payload: { compositionId: rootComp.id, trackId: textTrackId, clip: textClip },
+        },
+      );
+
+      const placement = operation.placementPreset ?? 'center';
+      const fontSizePx =
+        operation.fontSizePx ??
+        Math.max(48, Math.round(Math.min(visualComp.width, visualComp.height) * 0.085));
+      const bgObject: VisualObjectV1 = {
+        id: bgObjectId,
+        kind: 'shape',
+        shape: 'rectangle',
+        fillColor: operation.backgroundColor,
+        width: visualComp.width,
+        height: visualComp.height,
+        transform: {
+          x: 0,
+          y: 0,
+          scaleX: 1,
+          scaleY: 1,
+          rotationDeg: 0,
+          opacity: 1,
+          crop: { left: 0, top: 0, right: 0, bottom: 0 },
+        },
+      };
+      const textObject: VisualObjectV1 = {
+        id: textObjectId,
+        kind: 'text',
+        text: cleanText,
+        textDocument: textDocumentFromString(cleanText, `${textObjectId}-block`),
+        textStyle: {
+          ...DEFAULT_TEXT_STYLE_V1,
+          fontSizePx,
+          align: 'center',
+          fill: { kind: 'solid', color: operation.textColor },
+        },
+        transform: {
+          x: visualComp.width / 2,
+          y:
+            placement === 'top'
+              ? visualComp.height * 0.2
+              : placement === 'bottom'
+                ? visualComp.height * 0.8
+                : placement === 'lower-third'
+                  ? visualComp.height * 0.72
+                  : visualComp.height / 2,
+          scaleX: 1,
+          scaleY: 1,
+          rotationDeg: 0,
+          opacity: 1,
+          crop: { left: 0, top: 0, right: 0, bottom: 0 },
+        },
+      };
+
+      try {
+        const cardTx: CommandTransaction = {
+          label: `Add title card "${cleanText}"`,
+          commands: cardCommands,
+        };
+        timeline = applyTransaction(timeline, cardTx).project;
+      } catch (error) {
+        return {
+          ok: false,
+          error: {
+            code: 'JOY_CODE_TITLE_CARD_REJECTED',
+            message: error instanceof Error ? error.message : 'Title card command rejected.',
+            operationId: operation.id,
+          },
+        };
+      }
+      commands.push(...cardCommands);
+
+      let nextVisualTracks = [...visualComp.tracks];
+      const ensureVisualTrack = (
+        id: string,
+        name: string,
+        order: number,
+        clipToAdd: typeof bgClip,
+      ) => {
+        if (nextVisualTracks.some((t) => t.id === id)) {
+          nextVisualTracks = nextVisualTracks.map((t) =>
+            t.id === id ? { ...t, clips: [...t.clips, clipToAdd] } : t,
+          );
+        } else {
+          nextVisualTracks = [
+            ...nextVisualTracks,
+            {
+              id,
+              kind: 'video' as const,
+              name,
+              order,
+              enabled: true,
+              locked: false,
+              clips: [clipToAdd],
+            },
+          ];
+        }
+      };
+      ensureVisualTrack(bgTrackId, 'Title Background', bgTrackOrder, bgClip);
+      ensureVisualTrack(textTrackId, 'Title', textTrackOrder, textClip);
+
+      const nextClipMap = {
+        ...readClipObjectMap(document),
+        [bgClipId]: bgObjectId,
+        [textClipId]: textObjectId,
+      };
+      const normalizedUt = normalizeUniversalTimeline(document);
+      const existingUtItems = normalizedUt.document.items.filter(
+        (item) => item.id !== bgClipId && item.id !== textClipId,
+      );
+      const nextOrderForTrack = (trackId: string) =>
+        existingUtItems
+          .filter((item) => item.compositionId === visualComp.id && item.trackId === trackId)
+          .reduce((highest, item) => Math.max(highest, item.withinTrackOrder), -1) + 1;
+
+      document = withTimelineElementKinds(
+        {
+          ...document,
+          visualObjects: {
+            ...document.visualObjects,
+            [bgObjectId]: bgObject,
+            [textObjectId]: textObject,
+          },
+          compositions: {
+            ...document.compositions,
+            [document.rootCompositionId]: { ...visualComp, tracks: nextVisualTracks },
+          },
+          pluginData: { ...document.pluginData, ['joy.clipObjects']: nextClipMap },
+          universalTimeline: {
+            schemaVersion: UNIVERSAL_TIMELINE_SCHEMA_VERSION,
+            items: [
+              ...existingUtItems,
+              {
+                id: bgClipId,
+                compositionId: visualComp.id,
+                trackId: bgTrackId,
+                elementKind: 'shape' as const,
+                startUs,
+                durationUs,
+                source: { kind: 'object' as const, id: bgObjectId },
+                withinTrackOrder: nextOrderForTrack(bgTrackId),
+              },
+              {
+                id: textClipId,
+                compositionId: visualComp.id,
+                trackId: textTrackId,
+                elementKind: 'text' as const,
+                startUs,
+                durationUs,
+                source: { kind: 'object' as const, id: textObjectId },
+                withinTrackOrder: nextOrderForTrack(textTrackId),
+              },
+            ],
+          },
+        },
+        { [bgClipId]: 'overlay', [textClipId]: 'text' },
+      );
+
+      groups.push({
+        kind: 'text',
+        operationId: operation.id,
+        summary: `Add ${formatSecondsLabel(durationUs)} title card "${cleanText}" (${operation.backgroundColor} background, ${operation.textColor} text) at ${formatSecondsLabel(startUs)}`,
+        affectedIds: [bgObjectId, bgClipId, textObjectId, textClipId],
       });
       continue;
     }

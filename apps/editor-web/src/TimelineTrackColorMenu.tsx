@@ -14,6 +14,39 @@ export const TRACK_LABEL_COLORS: readonly (TimelineTrackLabelColor | undefined)[
   'mango',
 ];
 
+/** Default studio dot colors mirroring `.timeline-clip--*` `--clip-type` rules in `app.css`. */
+export const CLIP_KIND_DEFAULT_COLORS: Readonly<Record<string, string>> = {
+  video: '#5b8def',
+  image: '#a5b4fc',
+  audio: '#3cc8b4',
+  text: '#c4b5fd',
+  effect: '#fb7185',
+  adjust: '#e88a4a',
+  filter: '#e077c7',
+  motion: '#2cb4e6',
+  caption: '#8ec752',
+  scene3d: '#38c97a',
+  overlay: '#94a3b8',
+};
+
+/** Returns the dominant clip-type default color for an uncolored track, or undefined if empty. */
+export function dominantTrackClipColor(kinds: readonly string[]): string | undefined {
+  if (kinds.length === 0) return undefined;
+  const counts = new Map<string, number>();
+  let bestKind: string | undefined;
+  let bestCount = 0;
+  for (const kind of kinds) {
+    if (!(kind in CLIP_KIND_DEFAULT_COLORS)) continue;
+    const next = (counts.get(kind) ?? 0) + 1;
+    counts.set(kind, next);
+    if (next > bestCount) {
+      bestKind = kind;
+      bestCount = next;
+    }
+  }
+  return bestKind === undefined ? undefined : CLIP_KIND_DEFAULT_COLORS[bestKind];
+}
+
 const COLOR_LABELS: Record<TimelineTrackLabelColor, string> = {
   violet: 'Violet',
   iris: 'Iris',

@@ -5,6 +5,7 @@ import {
   type BrowserWorker,
 } from './control-plane-client.js';
 import {
+  humanWorkerCapabilityLabel,
   jobStateLabel,
   projectJobStatus,
   workerPresence,
@@ -178,11 +179,17 @@ export function JobsPanel({
                     <div className="jobs-worker-row">
                       <div className="jobs-worker-copy">
                         <div className="jobs-row-main">
-                          <strong title={worker.id}>{shortId(worker.id)}</strong>
+                          <strong title={worker.id}>
+                            {sortedWorkers.length > 1
+                              ? `Local Render Worker (${shortId(worker.id)})`
+                              : 'Local Render Worker'}
+                          </strong>
                           <span className={`jobs-pill jobs-pill--${presence}`}>{presence}</span>
                         </div>
                         {worker.capabilities.length > 0 && (
-                          <p className="jobs-caps">{worker.capabilities.join(' · ')}</p>
+                          <p className="jobs-caps" title={worker.capabilities.join(' · ')}>
+                            {worker.capabilities.map(humanWorkerCapabilityLabel).join(' · ')}
+                          </p>
                         )}
                       </div>
                     </div>

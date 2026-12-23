@@ -108,6 +108,12 @@ describe('MotionPanel quiet cards and direct preset application (2B-02, 2B-03)',
 
     const cards = [...container.querySelectorAll<HTMLElement>('.motion-card.is-quiet')];
     expect(cards.length).toBeGreaterThanOrEqual(24);
+    for (const card of cards) {
+      expect(card.querySelector('.motion-card-live img')?.getAttribute('src')).toBe(
+        '/assets/motion-plane.webp',
+      );
+      expect(card.style.getPropertyValue('--joy-motion-preview-anim')).toMatch(/^m-/);
+    }
     // Idle cards NEVER animate continuously at rest.
     expect(cards.every((c) => c.getAttribute('data-preview-animating') === 'false')).toBe(true);
 
@@ -127,6 +133,7 @@ describe('MotionPanel quiet cards and direct preset application (2B-02, 2B-03)',
       durationSelect.dispatchEvent(new Event('change', { bubbles: true }));
     });
 
+    expect(fadeInCard.style.getPropertyValue('--joy-motion-preview-anim')).toMatch(/500ms .* 1$/);
     // Click Fade In card -> applies through shared authority, shows subtle active hairline
     const applyFadeIn = fadeInCard.querySelector<HTMLButtonElement>('.motion-card-apply-surface')!;
     await act(async () => applyFadeIn.click());

@@ -17,11 +17,13 @@ import {
   ipcMain,
   Menu,
   net,
+  powerMonitor,
   protocol,
   safeStorage,
   session,
   shell,
 } from 'electron';
+import { createHash } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import path, { dirname, extname, join } from 'node:path';
 import {
@@ -41,6 +43,7 @@ import { createFolderSpeechSource } from '../jobs/folder-speech-source.js';
 import { spawn } from 'node:child_process';
 import { parseProjectDeepLink } from '../deep-link.js';
 import { createFileRegistry } from './file-registry.js';
+import { buildContextMenuDescriptors } from './context-menu-builder.js';
 import { createHostHealth, createWorkerSupervisor } from './worker-supervisor.js';
 import { resolveWorkerEntry } from './worker-entry.js';
 import { HEADLESS_RENDER_ARGUMENT, startHeadlessRender } from './headless-render.js';
@@ -73,11 +76,21 @@ import {
   isApprovedProjectHeadChannel,
   isJoyCodeSessionChannel,
   isStockChannel,
+  isTelegramChannel,
   PAIRED_TITLE_CHANNEL,
   SAVED_FOLDER_ORIGINAL_CHANNEL,
+  TELEGRAM_CHANNEL_REQUEST_EVENT,
+  TELEGRAM_STATUS_EVENT,
   WAVEFORM_PEAK_READ_CHANNEL,
   WAVEFORM_PEAK_CANCEL_CHANNEL,
 } from '../ipc.js';
+import { createTelegramGateway } from './telegram/gateway.js';
+import { CodingSessionManager } from './coding/index.js';
+import {
+  attachTelegramEditorWindowLifecycle,
+  createTrustedMainWindowDelivery,
+  isElectronObjectDestroyedError,
+} from './trusted-window-delivery.js';
 import { createJoyAcpBridge } from './acp/joy-acp-bridge.js';
 import {
   attachDesktopSkillWindowLifecycle,
@@ -357,6 +370,7 @@ if (invalidManagedProfile) {
   // Anything still `queued`/`running` from a previous process is stale by definition: the
   // Worker that would have finished it is gone. Do this before any new job can be enqueued.
   localDatabase.recoverInterrupted();
+  localDatabase.acpBindings.recoverInterruptedBindings();
 
   const fileRegistry = createFileRegistry();
   const jobOrchestrator = createJobOrchestrator({ store: localDatabase.jobDispatch });
@@ -367,6 +381,10 @@ if (invalidManagedProfile) {
   let localJobApi: LocalJobApi | undefined;
   let localJobApiStart: Promise<LocalJobApi> | undefined;
   let shuttingDown = false;
+  const mainWindowDelivery = createTrustedMainWindowDelivery({
+    isShuttingDown: () => shuttingDown,
+    packagedOnlyOrigins: !isDev,
+  });
   const voiceoverPermission = createVoiceoverPermission({
     currentWindow: () => mainWindow,
     shuttingDown: () => shuttingDown,
@@ -393,6 +411,188 @@ if (invalidManagedProfile) {
           },
   });
   const secretStore = createElectronSecretStore(localDatabase, safeStorage);
+  const telegramProfileId = `profile_${createHash('sha256').update(userData).digest('hex').slice(0, 16)}`;
+  const codingSessions = new CodingSessionManager({
+    storeFilePath: path.join(userData, 'coding-workspaces.json'),
+    forbiddenRoots: [app.getAppPath(), process.resourcesPath, process.cwd()],
+  });
+  const acpBridgeHolder: { current?: ReturnType<typeof createJoyAcpBridge> } = {};
+  const telegramGateway = createTelegramGateway({
+    profileId: telegramProfileId,
+    stateStore: localDatabase.telegramState,
+    secretStore,
+    safeStorage,
+    packagedOnlyOrigins: !isDev,
+    codingHost: codingSessions.createTelegramBridge((grantId) => {
+      const grant = localDatabase.telegramState.getSessionGrant(grantId);
+      if (grant === undefined) return undefined;
+      return {
+        profileId: grant.profileId,
+        catalogProjectId: grant.catalogProjectId,
+        timelineProjectId: grant.timelineProjectId,
+        conversationKey: grant.sessionId,
+      };
+    }),
+    onStatusChange: (status) => {
+      mainWindowDelivery.sendToCurrentMainFrame(TELEGRAM_STATUS_EVENT, status);
+    },
+    onCancelRemoteAcpRun: (run) => {
+      codingSessions.cancelRemoteRun({
+        remoteRunId: run.runId,
+        requestId: run.requestId,
+        bindingId: run.bindingId,
+        conversationId: run.conversationId,
+        reason: 'Stopped by user.',
+      });
+      return acpBridgeHolder.current
+        ?.cancelRemotePrompt({
+          remoteRunId: run.runId,
+          requestId: run.requestId,
+          conversationId: run.conversationId,
+        })
+        .then(() => undefined);
+    },
+    inspectProjectSession: async ({ catalogProjectId, timelineProjectId, sessionId }) => {
+      const extractSessionMessages = (rawPayload: string) => {
+        try {
+          const parsed = JSON.parse(rawPayload) as {
+            readonly sessions?: ReadonlyArray<{
+              readonly id?: unknown;
+              readonly projectId?: unknown;
+              readonly conversation?: {
+                readonly messages?: ReadonlyArray<{
+                  readonly id?: unknown;
+                  readonly role?: unknown;
+                  readonly body?: unknown;
+                }>;
+              };
+            }>;
+          };
+          const match = parsed.sessions?.find(
+            (s) =>
+              s.id === sessionId &&
+              (s.projectId === undefined || s.projectId === timelineProjectId),
+          );
+          if (!match) return { status: 'session-missing' as const };
+          const msgs = (match.conversation?.messages ?? [])
+            .filter(
+              (
+                m,
+              ): m is {
+                readonly id: string;
+                readonly role: 'user' | 'assistant';
+                readonly body: string;
+              } =>
+                typeof m.id === 'string' &&
+                (m.role === 'user' || m.role === 'assistant') &&
+                typeof m.body === 'string',
+            )
+            .map((m) => ({ id: m.id, role: m.role, body: m.body }));
+          return { status: 'found' as const, messages: msgs };
+        } catch {
+          return { status: 'unavailable' as const };
+        }
+      };
+
+      // 1. Check bound `.joyproj` folder project worker first (if currently bound in catalog).
+      if (folderWorker !== undefined) {
+        let isFolderBound = false;
+        try {
+          const catalogCheck = new SqliteProjectFolderCatalog(paths.databaseFile, {
+            readOnly: true,
+          });
+          try {
+            isFolderBound = catalogCheck.projectDisposition(catalogProjectId).kind === 'bound';
+          } finally {
+            catalogCheck.close();
+          }
+        } catch {
+          isFolderBound = false;
+        }
+        if (isFolderBound) {
+          try {
+            const headResp = await folderWorker.request(catalogProjectId, 'head.read', {
+              projectId: catalogProjectId,
+            });
+            if (headResp.ok && typeof headResp.value === 'object' && headResp.value !== null) {
+              const headRecord = headResp.value as {
+                readonly revision?: unknown;
+                readonly head?: { readonly revision?: unknown };
+              };
+              const rev =
+                typeof headRecord.revision === 'string'
+                  ? headRecord.revision
+                  : typeof headRecord.head?.revision === 'string'
+                    ? headRecord.head.revision
+                    : undefined;
+              if (typeof rev === 'string' && rev.length > 0) {
+                const readResp = await folderWorker.request(
+                  catalogProjectId,
+                  'joy-code.project-session',
+                  {
+                    action: 'read',
+                    request: {
+                      schemaVersion: 1,
+                      projectId: catalogProjectId,
+                      expectedProjectRevision: rev,
+                    },
+                  },
+                );
+                if (!readResp.ok) {
+                  return { status: 'unavailable' as const };
+                }
+                const readScope = readResp.value as
+                  | {
+                      readonly kind?: unknown;
+                      readonly value?: {
+                        readonly ok?: boolean;
+                        readonly data?: {
+                          readonly status?: string;
+                          readonly record?: { readonly payload?: string };
+                        };
+                      };
+                    }
+                  | undefined;
+                if (readScope?.kind === 'bound') {
+                  const recordPayload = readScope.value?.data?.record?.payload;
+                  if (
+                    readScope.value?.data?.status === 'ready' &&
+                    typeof recordPayload === 'string'
+                  ) {
+                    return extractSessionMessages(recordPayload);
+                  }
+                  if (readScope.value?.data?.status === 'missing') {
+                    return { status: 'session-missing' as const };
+                  }
+                  return { status: 'unavailable' as const };
+                }
+              }
+            }
+          } catch {
+            return { status: 'unavailable' as const };
+          }
+          return { status: 'unavailable' as const };
+        }
+      }
+
+      // 2. Fallback to catalog SQLite store if this project head exists in the local catalog.
+      const head = localDatabase.projectHeads.readHead(catalogProjectId);
+      if (head === undefined) {
+        return { status: 'unavailable' as const };
+      }
+      const read = localDatabase.joyCodeSessions.readProjectInProjectScope(
+        catalogProjectId,
+        head.revision,
+      );
+      if (read.status === 'ready') {
+        return extractSessionMessages(read.record.payload);
+      }
+      if (read.status === 'missing') {
+        return { status: 'session-missing' as const };
+      }
+      return { status: 'unavailable' as const };
+    },
+  });
   // Public custom endpoints are reached only at the addresses vetted before each request (S8 item 4).
   const publicHostPins = new Map<string, readonly string[]>();
   const providerBroker = createProviderBroker({
@@ -514,10 +714,7 @@ if (invalidManagedProfile) {
     originals,
     library: assetLibrary,
     onProgress: (progress) => {
-      const win = mainWindow;
-      if (win !== undefined && !win.isDestroyed()) {
-        win.webContents.send(DROPPED_IMPORT_PROGRESS_CHANNEL, progress);
-      }
+      mainWindowDelivery.sendToCurrentMainFrame(DROPPED_IMPORT_PROGRESS_CHANNEL, progress);
     },
   });
   // The sign-in runner and its attempt registry (T-J03). Created before the IPC dependencies that use them.
@@ -838,18 +1035,19 @@ if (invalidManagedProfile) {
       localDatabase.localAssets.registerStored(asset as never, filePath);
     },
     onHeadCommitted: ({ projectId, revision }) => {
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.webContents.send(ACP_STREAM_EVENT_CHANNEL, {
-          kind: 'live-project-head-updated',
-          projectId,
-          revision,
-        });
-      }
+      mainWindowDelivery.sendToCurrentMainFrame(ACP_STREAM_EVENT_CHANNEL, {
+        kind: 'live-project-head-updated',
+        projectId,
+        revision,
+      });
     },
   });
   const acpBridge = createJoyAcpBridge({
     cwd: () => process.cwd(),
+    resolveWorkspaceCwd: (scope) => codingSessions.getWorkspace(scope)?.rootPath,
     appHomes: [app.getPath('userData')],
+    acpBindings: localDatabase.acpBindings,
+    profileId: () => telegramProfileId,
     projectDirs: () => {
       const dirs = configuredProjectsRoot ? [configuredProjectsRoot] : [];
       try {
@@ -868,6 +1066,7 @@ if (invalidManagedProfile) {
     },
     liveMcpBridge: () => liveMcpBridge,
   });
+  acpBridgeHolder.current = acpBridge;
   void startJoyLiveMcpBridge({
     coordinator: acpSkillCoordinator,
     writeApprovalPolicy: 'staged-proposal',
@@ -885,6 +1084,10 @@ if (invalidManagedProfile) {
     });
   const ipcHandlers = createIpcHandlers({
     acpBridge,
+    telegramGateway,
+    telegramAcpBroker: acpBridge,
+    codingSessions,
+    profileId: telegramProfileId,
     waveformPeaks,
     agentRequests,
     folderWorker,
@@ -1163,56 +1366,73 @@ if (invalidManagedProfile) {
       return { ok: false, error: 'Blocked IPC request' };
     }
     if (agentStream) {
-      const frame = event.senderFrame;
-      if (
-        frame === null ||
-        senderOrigin === undefined ||
-        senderOrigin !== request.origin ||
-        !isAllowedEditorOrigin(senderOrigin, !isDev) ||
-        !isProfileSettingsMainFrame(event, mainWindow)
-      )
-        return { ok: false, error: 'Blocked IPC request' };
+      const boundFrame =
+        senderOrigin === undefined || senderOrigin !== request.origin
+          ? undefined
+          : mainWindowDelivery.bindMainFrame(event, {
+              expectedOrigin: senderOrigin,
+              packagedOnlyOrigins: !isDev,
+            });
+      if (boundFrame === undefined) return { ok: false, error: 'Blocked IPC request' };
       const page = agentStreamPage;
       return dispatchIpcRequest(ipcHandlers, request, {
         agentStream: {
           page,
           publish(message) {
-            if (
-              page === agentStreamPage &&
-              !shuttingDown &&
-              originOfPageUrl(frame.url) === senderOrigin &&
-              isProfileSettingsMainFrame(event, mainWindow)
-            )
-              frame.send(AGENT_STREAM_EVENT_CHANNEL, message);
+            if (page === agentStreamPage) {
+              boundFrame.send(AGENT_STREAM_EVENT_CHANNEL, message);
+            }
           },
         },
       });
     }
     if (isAcpChannel(request?.channel ?? '')) {
-      const frame = event.senderFrame;
-      if (
-        frame === null ||
-        senderOrigin === undefined ||
-        senderOrigin !== request.origin ||
-        !isAllowedEditorOrigin(senderOrigin, !isDev) ||
-        !isProfileSettingsMainFrame(event, mainWindow)
-      ) {
+      const boundFrame =
+        senderOrigin === undefined || senderOrigin !== request.origin
+          ? undefined
+          : mainWindowDelivery.bindMainFrame(event, {
+              expectedOrigin: senderOrigin,
+              packagedOnlyOrigins: !isDev,
+            });
+      if (boundFrame === undefined) {
         return { ok: false, error: 'Blocked IPC request' };
       }
       const page = agentStreamPage;
-      const canPublish = () =>
-        page === agentStreamPage &&
-        !shuttingDown &&
-        originOfPageUrl(frame.url) === senderOrigin &&
-        isProfileSettingsMainFrame(event, mainWindow);
       return dispatchIpcRequest(ipcHandlers, request, {
         acpStream: {
           page,
           publish(message) {
-            if (canPublish()) frame.send(AGENT_STREAM_EVENT_CHANNEL, message);
+            if (page === agentStreamPage) {
+              boundFrame.send(AGENT_STREAM_EVENT_CHANNEL, message);
+            }
           },
           publishUiEvent(uiEvent) {
-            if (canPublish()) frame.send(ACP_STREAM_EVENT_CHANNEL, uiEvent);
+            if (page === agentStreamPage) {
+              boundFrame.send(ACP_STREAM_EVENT_CHANNEL, uiEvent);
+            }
+          },
+        },
+      });
+    }
+    if (isTelegramChannel(request?.channel ?? '')) {
+      const boundFrame =
+        senderOrigin === undefined || senderOrigin !== request.origin
+          ? undefined
+          : mainWindowDelivery.bindMainFrame(event, {
+              expectedOrigin: senderOrigin,
+              packagedOnlyOrigins: !isDev,
+            });
+      if (boundFrame === undefined) {
+        return { ok: false, error: 'Blocked IPC request' };
+      }
+      return dispatchIpcRequest(ipcHandlers, request, {
+        telegramSender: {
+          windowId: boundFrame.windowId,
+          frameId: boundFrame.frameId,
+          origin: boundFrame.origin,
+          isMainFrame: boundFrame.isMainFrame,
+          sendRequest(channelRequest) {
+            return boundFrame.send(TELEGRAM_CHANNEL_REQUEST_EVENT, channelRequest);
           },
         },
       });
@@ -1338,6 +1558,8 @@ if (invalidManagedProfile) {
     onProcessSignal: (signalName, listener) => process.on(signalName, listener),
     beforeShutdown: async () => {
       shuttingDown = true;
+      skillWindowLifecycle?.dispose();
+      skillWindowLifecycle = undefined;
       acpBridge.dispose();
       if (liveMcpBridge) {
         const bridgeToClose = liveMcpBridge;
@@ -1349,6 +1571,9 @@ if (invalidManagedProfile) {
       storageFlush.flushNow();
       droppedMediaImports.cancelFolderImports();
       await Promise.all([folderControl.waitForRecoveryPublications(), folderPackageImport.stop()]);
+    },
+    stopChannels: async () => {
+      await telegramGateway.shutdown();
     },
     stopWorker: async () => {
       shuttingDown = true;
@@ -1410,6 +1635,14 @@ if (invalidManagedProfile) {
     // Marks, but never deletes, any profile whose stored key cannot be read (PLAN-v4 §9c).
     // Keys are read only after ready: safeStorage is not guaranteed to work before it.
     void checkProfileCredentials(localDatabase, secretStore).catch(() => undefined);
+    // Telegram gateway stays OFF by default (zero network calls unless explicitly enabled in this profile).
+    if (!isSmokeMode) {
+      powerMonitor.on('suspend', () => telegramGateway.onSystemSuspend());
+      powerMonitor.on('resume', () => {
+        void telegramGateway.onSystemResume().catch(() => undefined);
+      });
+      void telegramGateway.startIfEnabled().catch(() => undefined);
+    }
     // The drive-type question (a Windows query that can take seconds) is asked once now, in the background, so the
     // Asset Library Storage dialog finds the answer cached and opens with the folder shown at once.
     void classifyDriveOfDirectory(localDatabase.getAssetLibraryInfo().directory).catch(
@@ -1682,17 +1915,58 @@ if (invalidManagedProfile) {
       ...windowIconOption(),
     });
     mainWindow = win;
+    const mainWindowHandle = mainWindowDelivery.attachWindow(win);
     if (isDev && !isSmokeMode) presentMainWindow(win);
-    win.webContents.on('render-process-gone', () => hostHealth.record('renderer-gone'));
+    const rendererGoneHandlers: Array<
+      (event: Electron.Event, details: Electron.RenderProcessGoneDetails) => void
+    > = [];
+    const didStartLoadingHandlers: Array<() => void> = [];
+    const windowClosedHandlers: Array<() => void> = [];
+    win.webContents.on('render-process-gone', (event, details) => {
+      for (const handler of rendererGoneHandlers) handler(event, details);
+    });
+    win.webContents.on('did-start-loading', () => {
+      for (const handler of didStartLoadingHandlers) handler();
+    });
+    win.on('closed', () => {
+      for (const handler of windowClosedHandlers) handler();
+    });
+    rendererGoneHandlers.push(() => hostHealth.record('renderer-gone'));
     win.webContents.on('did-finish-load', () => hostHealth.record('renderer-loaded'));
+    win.webContents.on('context-menu', (_event, params) => {
+      const descriptors = buildContextMenuDescriptors({
+        isEditable: params.isEditable,
+        selectionText: params.selectionText,
+        linkURL: params.linkURL,
+        editFlags: params.editFlags,
+      });
+      const template: Electron.MenuItemConstructorOptions[] = descriptors.map((item) => {
+        if ('type' in item) return { type: 'separator' };
+        if ('action' in item) {
+          return {
+            label: item.label,
+            enabled: item.enabled,
+            click: () => {
+              clipboard.writeText(item.copyText);
+            },
+          };
+        }
+        return {
+          label: item.label,
+          role: item.role,
+          enabled: item.enabled,
+        };
+      });
+      Menu.buildFromTemplate(template).popup({ window: win });
+    });
     const revokeVoiceover = () => {
       if (mainWindow === win) voiceoverPermission.revoke();
     };
     win.webContents.on('did-start-navigation', revokeVoiceover);
-    win.webContents.on('did-start-loading', revokeVoiceover);
-    win.webContents.on('render-process-gone', revokeVoiceover);
+    didStartLoadingHandlers.push(revokeVoiceover);
+    rendererGoneHandlers.push(revokeVoiceover);
     win.on('close', revokeVoiceover);
-    win.on('closed', revokeVoiceover);
+    windowClosedHandlers.push(revokeVoiceover);
     // Alt+F4 and the taskbar close button skip the window control, so every close flushes too.
     let closeAfterRecovery = false;
     win.on('close', (event) => {
@@ -1709,39 +1983,60 @@ if (invalidManagedProfile) {
     cancelWhenPageGoes(agentRequests, win);
     skillWindowLifecycle = attachDesktopSkillWindowLifecycle({
       coordinator: acpSkillCoordinator,
-      windowId: win.id,
+      windowId: mainWindowHandle.windowId,
       browserWindow: win,
       initialProjectId: skillWindowLifecycle?.getActiveProjectId() ?? 'local-editor-project',
       isAllowedLoadedPage: () => {
-        if (win.isDestroyed()) return false;
-        const loadedOrigin = originOfPageUrl(win.webContents.getURL());
-        return loadedOrigin !== undefined && isAllowedEditorOrigin(loadedOrigin, !isDev);
+        if (!mainWindowHandle.isCurrentWindow()) return false;
+        try {
+          if (win.isDestroyed() || win.webContents.isDestroyed()) return false;
+          const loadedOrigin = originOfPageUrl(win.webContents.getURL());
+          return loadedOrigin !== undefined && isAllowedEditorOrigin(loadedOrigin, !isDev);
+        } catch (error) {
+          if (isElectronObjectDestroyedError(error)) return false;
+          throw error;
+        }
       },
     });
     const replaceAgentStreamPage = (): void => {
+      if (!mainWindowHandle.isCurrentWindow()) return;
       agentStreamPage = {};
       waveformPeaks.revoke(waveformPage);
       waveformPage = {};
     };
-    win.webContents.on('did-start-loading', replaceAgentStreamPage);
-    win.webContents.on('render-process-gone', replaceAgentStreamPage);
-    win.on('closed', replaceAgentStreamPage);
+    didStartLoadingHandlers.push(replaceAgentStreamPage);
+    rendererGoneHandlers.push(replaceAgentStreamPage);
+    windowClosedHandlers.push(replaceAgentStreamPage);
     const cancelPairedTitle = () => {
       if (mainWindow === win) pairedTitle.cancel();
     };
-    const pairedTitleWindowKey = win.webContents.id;
+    const pairedTitleWindowKey = mainWindowHandle.webContentsId;
     const forgetPairedTitle = () => {
       pairedTitle.forgetWindow(pairedTitleWindowKey);
     };
-    win.webContents.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
-      if (isMainFrame && !isInPlace) forgetPairedTitle();
+    attachTelegramEditorWindowLifecycle({
+      win,
+      handle: mainWindowHandle,
+      delivery: mainWindowDelivery,
+      gateway: telegramGateway,
+      statusEventChannel: TELEGRAM_STATUS_EVENT,
+      onWindowTeardown: () => {
+        if (mainWindow === win) {
+          mainWindow = undefined;
+        }
+      },
     });
-    win.webContents.on('render-process-gone', forgetPairedTitle);
+    win.webContents.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
+      if (isMainFrame && !isInPlace) {
+        forgetPairedTitle();
+      }
+    });
+    rendererGoneHandlers.push(forgetPairedTitle);
     win.webContents.on('destroyed', forgetPairedTitle);
-    win.webContents.on('did-start-loading', cancelPairedTitle);
-    win.webContents.on('render-process-gone', cancelPairedTitle);
+    didStartLoadingHandlers.push(cancelPairedTitle);
+    rendererGoneHandlers.push(cancelPairedTitle);
     win.on('close', cancelPairedTitle);
-    win.on('closed', cancelPairedTitle);
+    windowClosedHandlers.push(cancelPairedTitle);
     // Media snapshot tokens belong to this renderer lifetime, not to a reloaded page.
     const revokePreviews = () => {
       if (mainWindow === win) {
@@ -1750,9 +2045,9 @@ if (invalidManagedProfile) {
         void folderControl.revokePreviewStreams();
       }
     };
-    win.webContents.on('did-start-loading', revokePreviews);
-    win.webContents.on('render-process-gone', revokePreviews);
-    win.on('closed', revokePreviews);
+    didStartLoadingHandlers.push(revokePreviews);
+    rendererGoneHandlers.push(revokePreviews);
+    windowClosedHandlers.push(revokePreviews);
     win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
     if (!isDev && !isSmokeMode) showPackagedWindowWhenLoaded(win);
     void win.loadURL(resolveRendererTarget(isDev));
@@ -1784,7 +2079,7 @@ if (invalidManagedProfile) {
             .catch(() => undefined);
         }, DEV_RENDERER_RETRY_MS);
       };
-      win.on('closed', stopPolling);
+      windowClosedHandlers.push(stopPolling);
       win.webContents.on(
         'did-fail-load',
         (_event, errorCode, _errorDescription, _validatedUrl, isMainFrame) => {
@@ -1821,7 +2116,7 @@ if (invalidManagedProfile) {
       win.webContents.on('preload-error', (_event, preloadPath, error) => {
         failureReason ??= `preload-error: ${preloadPath}: ${error.message}`;
       });
-      win.webContents.on('render-process-gone', (_event, details) => {
+      rendererGoneHandlers.push((_event, details) => {
         failureReason ??= `render-process-gone: ${details.reason}`;
       });
       const finishSmoke = () => {

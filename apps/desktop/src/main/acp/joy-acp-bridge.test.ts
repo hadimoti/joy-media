@@ -6,6 +6,7 @@ import { pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { JoyCodeStreamEvent } from '@joy-media/joy-agent-engine/desktop-stream';
 import {
+  buildAcpPerTurnSkillBlock,
   createJoyAcpBridge,
   mapAcpPlanToJoySteps,
   type AcpBridgeUiEvent,
@@ -475,7 +476,11 @@ describe('JoyAcpBridge + vendored OpenFilm ACP harness (WP-1.2)', () => {
   });
 
   it('enforces keyFileRules denying direct writes to .joyproj and .sqlite* files with MCP guidance', () => {
-    const rules = keyFileRules(['C:\\Users\\Test\\.joy-media'], ['C:\\Projects\\MyFilm'], 'win32');
+    const rules = keyFileRules(
+      ['D:\\Users\\Example\\.joy-media'],
+      ['D:\\Projects\\MyFilm'],
+      'win32',
+    );
     expect(rules).toEqual(
       expect.arrayContaining([
         'Write(**/*.joyproj)',
@@ -1022,6 +1027,60 @@ describe('JoyAcpBridge + vendored OpenFilm ACP harness (WP-1.2)', () => {
       expect(offArgs).toContain('--thinking disabled');
     } finally {
       process.env['PATH'] = origPath;
+    }
+  });
+
+  it('builds intentional read-only ACP per-turn creative guidance with English default, opt-in Persian/RTL, 3D clamp/hold/loop, and zero noise on trims', () => {
+    const persianTitle = buildAcpPerTurnSkillBlock('Add a Persian title.');
+    expect(persianTitle).toContain(
+      '[JOY Creative Skill Context (read-only; cannot expand MCP permissions)]',
+    );
+    expect(persianTitle).toContain('Default new copy/design to English');
+    expect(persianTitle).toContain('Persian/RTL (opt-in)');
+    expect(persianTitle).not.toContain('3D staging:');
+
+    const persianSov = buildAcpPerTurnSkillBlock('به فارسی یک تیتر بنویس');
+    expect(persianSov).toContain('Default new copy/design to English');
+    expect(persianSov).toContain('Persian/RTL (opt-in)');
+
+    const persianPromptDefaultEn = buildAcpPerTurnSkillBlock('برای ویدیو یک تیتر بنویس.');
+    expect(persianPromptDefaultEn).toContain('Default new copy/design to English');
+    expect(persianPromptDefaultEn).not.toContain('Persian/RTL (opt-in)');
+
+    const persianSubs = buildAcpPerTurnSkillBlock('Improve the Persian subtitles.');
+    expect(persianSubs).toContain('Persian/RTL (opt-in)');
+
+    const keyframePrompt = buildAcpPerTurnSkillBlock('Add a keyframe to the selected clip');
+    expect(keyframePrompt).toContain('Use joy_project_inspect before editing.');
+    expect(keyframePrompt).not.toContain('Persian/RTL (opt-in)');
+    expect(keyframePrompt).not.toContain('3D staging:');
+
+    const soundPrompt = buildAcpPerTurnSkillBlock('Add sound design to this video');
+    expect(soundPrompt).toContain('Use joy_project_inspect before editing.');
+    expect(soundPrompt).not.toContain('Persian/RTL (opt-in)');
+    expect(soundPrompt).not.toContain('3D staging:');
+
+    const scene3dPrompt = buildAcpPerTurnSkillBlock(
+      'Place the folding lamp 3D scene using cam-side and anim-0 with clamp playback.',
+    );
+    expect(scene3dPrompt).toContain('3D staging:');
+    expect(scene3dPrompt).toContain('playbackMode "clamp"');
+    expect(scene3dPrompt).toContain('"hold"');
+    expect(scene3dPrompt).toContain('"loop"');
+    expect(scene3dPrompt).not.toContain('Persian/RTL (opt-in)');
+
+    for (const plainPrompt of [
+      '',
+      'Trim this clip by two seconds.',
+      'Trim this video clip by two seconds.',
+      'Trim the 3D clip by 2 seconds',
+      'Make the selected clip two seconds shorter',
+      'این کلیپ رو ۲ ثانیه کوتاه کن',
+      'Explain this code.',
+      'Inspect this clip',
+      'این کلیپ را بررسی کن',
+    ]) {
+      expect(buildAcpPerTurnSkillBlock(plainPrompt)).toBeUndefined();
     }
   });
 });

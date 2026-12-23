@@ -1,4 +1,10 @@
-import { getCreativeSkill, type CreativeSkillManifest } from '@joy-media/agent-tools';
+import {
+  getCreativeSkill,
+  validateCreativeBrief,
+  type CreativeBriefV1,
+  type CreativeSkillManifest,
+  type JoyCodeOperationKind,
+} from '@joy-media/agent-tools';
 import type { JoyAgentHostToolName } from './host-tool-contract.js';
 import { QC_HOST_TOOL_NAMES } from './qc-request-intent.js';
 import type { CreativeSkillRunScope } from './skill-runner.js';
@@ -32,6 +38,7 @@ export interface CreativeSkillScopedToolLoopInput {
   readonly scope: CreativeSkillRunScope;
   readonly signal: AbortSignal;
   readonly allowedToolNames: readonly JoyAgentHostToolName[];
+  readonly allowedOperationKinds?: readonly JoyCodeOperationKind[];
   readonly prompt: string;
   readonly maxRepairProposals: number;
 }
@@ -52,6 +59,20 @@ export interface CreativeSkillEditorPrimitiveDeps {
   runScopedToolLoop(
     input: CreativeSkillScopedToolLoopInput,
   ): Promise<CreativeSkillScopedToolLoopResult>;
+
+  /**
+   * Optional read-only Creative Brief service (reuses `runCreativeBriefTask`).
+   * Produces a validated brief artifact with zero timeline mutations.
+   */
+  runCreativeBrief?(input: {
+    readonly scope: CreativeSkillRunScope;
+    readonly prompt: string;
+    readonly signal: AbortSignal;
+  }): Promise<{
+    readonly brief: CreativeBriefV1;
+    readonly summary: string;
+    readonly uncertainty?: string;
+  }>;
 
   /** Reads the coverage the scoped tool-loop's observation produced. */
   readObservationCoverage(input: {
@@ -110,7 +131,7 @@ const RECIPE_PROMPTS: Readonly<Record<CreativeSkillManifest['id'], string>> = Ob
   'verify-deliverable':
     'Capture the frozen composed output and verify the final encoded media timing and tracks against explicit predicates. Make no editor change.',
   'film-craft':
-    'Say the film in two causal sentences, inspect revision, tracks, capabilities, and fonts once, then prepare one reversible placement, camera, lighting, motion, audio, and bilingual EN/FA title-and-caption staging plan keeping U+200C literal. Preview the workprint and verify decoded delivery with at most one batched repair.',
+    'Say the film in two causal sentences, inspect revision, tracks, capabilities, and fonts once, then prepare one reversible placement, camera, lighting, motion, audio, and title-and-caption staging plan in the requested delivery language (English by default; Persian or bilingual only when requested, keeping U+200C literal when Persian is used). Preview the workprint and verify decoded delivery with at most one batched repair.',
 });
 
 export const CREATIVE_SKILL_RECIPE_PROMPTS = RECIPE_PROMPTS;
@@ -177,6 +198,7 @@ export function createCreativeSkillEditorPrimitives(
         scope,
         signal,
         allowedToolNames: buildCreativeSkillToolAllowList(skill),
+        allowedOperationKinds: skill.requiredOperationKinds,
         prompt: buildCreativeSkillPrompt(skill, priorForPrompt),
         maxRepairProposals: skill.budget.maxRepairProposals,
       });
@@ -214,6 +236,53 @@ export function createCreativeSkillEditorPrimitives(
 
     async prepareChange(input) {
       const skill = manifestFor(input.skillId);
+      if (skill.id === 'creative-brief') {
+        if (deps.runCreativeBrief !== undefined) {
+          const briefResult = await deps.runCreativeBrief({
+            scope: input.scope,
+            prompt: buildCreativeSkillPrompt(skill, priorForPrompt),
+            signal: input.signal,
+          });
+          if (!validateCreativeBrief(briefResult.brief).valid) {
+            return { kind: 'unavailable', reason: 'invalid-creative-brief' };
+          }
+          const summary =
+            briefResult.summary.trim().length > 0
+              ? briefResult.summary.trim()
+              : formatCreativeBriefSummary(briefResult.brief);
+          if (summary.length === 0) {
+            return { kind: 'unavailable', reason: 'empty-creative-brief' };
+          }
+          const uncertainty =
+            briefResult.uncertainty ?? formatCreativeBriefUncertainty(briefResult.brief);
+          return {
+            kind: 'brief',
+            brief: briefResult.brief,
+            summary: summary.slice(0, MAX_BRIEF_SUMMARY),
+            ...(uncertainty === undefined
+              ? {}
+              : { uncertainty: uncertainty.slice(0, MAX_BRIEF_SUMMARY) }),
+          };
+        }
+        const briefLoop = await ensureToolLoop(skill, input.signal);
+        if (briefLoop.kind === 'failed')
+          throw new CreativeSkillToolLoopFailure(briefLoop.message, briefLoop.code);
+        if (briefLoop.kind === 'answer' && briefLoop.text.trim().length > 0) {
+          const parsedBrief = parseValidatedCreativeBriefJson(briefLoop.text);
+          if (parsedBrief === undefined) {
+            return { kind: 'unavailable', reason: 'invalid-creative-brief' };
+          }
+          const summary = formatCreativeBriefSummary(parsedBrief);
+          const uncertainty = formatCreativeBriefUncertainty(parsedBrief);
+          return {
+            kind: 'brief',
+            brief: parsedBrief,
+            summary,
+            ...(uncertainty === undefined ? {} : { uncertainty }),
+          };
+        }
+        return { kind: 'unavailable', reason: 'invalid-creative-brief' };
+      }
       const result = await ensureToolLoop(skill, input.signal);
       if (result.kind === 'failed')
         throw new CreativeSkillToolLoopFailure(result.message, result.code);
@@ -253,6 +322,60 @@ export function createCreativeSkillEditorPrimitives(
       });
     },
   };
+}
+
+const MAX_BRIEF_SUMMARY = 2048;
+
+/**
+ * Format a validated Creative Brief into a rich human-readable summary that
+ * preserves the resolved goal alongside concrete recommendations and
+ * assumptions text (never collapsing them to bare counts).
+ */
+export function formatCreativeBriefSummary(brief: CreativeBriefV1): string {
+  const parts: string[] = [brief.interpretedGoal.resolvedGoal.trim()];
+  if (brief.recommendations.length > 0) {
+    const recItems = brief.recommendations.map((rec, index) => {
+      const rationale = rec.rationale.trim();
+      const intent = rec.proposedIntent?.trim();
+      const detail =
+        intent && intent.length > 0 && !rationale.includes(intent)
+          ? `${rationale} — ${intent}`
+          : rationale;
+      return `${index + 1}. [${rec.kind}] ${detail}`;
+    });
+    parts.push(`Recommendations: ${recItems.join('; ')}`);
+  } else {
+    parts.push('Read-only brief validated with zero timeline edits.');
+  }
+  if (brief.assumptions.length > 0) {
+    const assumptionItems = brief.assumptions.map(
+      (assumption, index) => `${index + 1}. ${assumption.statement.trim()}`,
+    );
+    parts.push(`Assumptions: ${assumptionItems.join('; ')}`);
+  }
+  return parts.join('\n').slice(0, MAX_BRIEF_SUMMARY);
+}
+
+/** Format concrete inferred assumptions for review, or undefined when none exist. */
+export function formatCreativeBriefUncertainty(brief: CreativeBriefV1): string | undefined {
+  if (brief.assumptions.length === 0) return undefined;
+  const statements = brief.assumptions.map((assumption) => assumption.statement.trim());
+  return `Assumptions to review: ${statements.join('; ')}`.slice(0, MAX_BRIEF_SUMMARY);
+}
+
+function parseValidatedCreativeBriefJson(text: string): CreativeBriefV1 | undefined {
+  const trimmed = text.trim();
+  if (trimmed.length === 0) return undefined;
+  const fenced = /^```(?:json)?\s*\r?\n([\s\S]*?)\r?\n```$/i.exec(trimmed);
+  const candidate = fenced?.[1]?.trim() ?? trimmed;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(candidate);
+  } catch {
+    return undefined;
+  }
+  if (!validateCreativeBrief(parsed).valid) return undefined;
+  return parsed as CreativeBriefV1;
 }
 
 function manifestFor(skillId: CreativeSkillManifest['id']): CreativeSkillManifest {
