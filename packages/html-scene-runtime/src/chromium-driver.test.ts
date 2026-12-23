@@ -159,8 +159,10 @@ describe.runIf(chromiumAvailable)('Chromium scene capture driver', () => {
         `<div style="width:100%;height:100%;background:#111;color:#fff;font-family:sans-serif;font-size:28px;line-height:40px;padding:16px;box-sizing:border-box">${text}</div>`;
       const driver = createChromiumSceneDriver({ timeoutMs: CHROMIUM_TIMEOUT_MS });
       const base = {
-        width: 480,
-        height: 96,
+        // Keep viewport >= 640x200 so Linux Chrome --headless=new does not clip
+        // the text band out of frame below the minimum browser window height.
+        width: 640,
+        height: 200,
         transparent: false,
         timeUs: 0,
         frameRate: rational(30, 1),
