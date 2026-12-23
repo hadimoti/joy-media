@@ -28,12 +28,14 @@ import {
   sharedVideoPosterExtractor,
 } from './video-poster-extractor.js';
 import {
+  assetCollectionsForCategory,
   assetLibraryItemKey,
   filterAssetLibrary,
   includeOwnedAsset,
   indexAssetLibraryCatalogs,
   importedAssetRevealState,
   type AssetCategory,
+  type AssetCollectionId,
   type AssetLibraryItem,
   type AssetLibrarySource,
   type AssetSort,
@@ -78,6 +80,7 @@ import {
   AudioIcon,
   CloseIcon,
   CloudSearchIcon,
+  CubeIcon,
   DownloadIcon,
   ImageIcon,
   PlayIcon,
@@ -100,13 +103,16 @@ import {
   downloadDesktopStockAsset,
   isDesktopHost,
   hasDesktopStockBridge,
+  getDesktopAssetLibrary3dIndex,
   getDesktopAssetLibraryCatalog,
   getDesktopAssetLibrarySettings,
   listDesktopStockProviders,
+  normalizeDesktop3dModelIndex,
   openDesktopStockAttribution,
   readDesktopLibraryOriginal,
   resolveDesktopAssetUrl,
   searchDesktopStockPage,
+  type Desktop3dModelEntry,
   type DesktopStockAssetItem,
   type DesktopStockProviderError,
   type DesktopStockProviderStatus,
@@ -125,6 +131,8 @@ import {
   missingLibraryMediaCache,
 } from './missing-library-media-cache.js';
 import { ASSET_CATEGORY_ICONS } from './asset-library-icons.js';
+import { renderCategoryRailIcon } from './asset-category-rail-icons.js';
+import { request3dModelThumbnail } from './three-d-thumbnail-renderer.js';
 import { beginEditorPointerDrag } from './editor-pointer-dnd.js';
 import {
   LIBRARY_CATALOG_ASSET_ID_PATTERN,
@@ -168,7 +176,15 @@ const categories: readonly {
   { id: 'image', label: 'Images' },
   { id: 'video', label: 'Video' },
   { id: 'audio', label: 'Audio' },
+  { id: '3d', label: '3D' },
 ];
+
+type Library3dModelItem = Desktop3dModelEntry & { readonly libraryRoot?: string };
+const MODELS_3D_PAGE_SIZE = 120;
+
+function format3dCategoryLabel(slug: string): string {
+  return slug.replace(/[-_]+/g, ' ').replace(/\b\w/g, (letter) => letter.toUpperCase());
+}
 
 interface Preview {
   readonly derivativeId: string;
@@ -236,6 +252,7 @@ export function AssetLibraryPanel({
   storage,
   onAddSticker: _onAddSticker,
   onAddToTimeline,
+  onAdd3dModelToTimeline,
   onEditWithAi,
   onOpenAssetSettings,
   onImportFiles,
@@ -272,6 +289,10 @@ export function AssetLibraryPanel({
     },
     fence?: LibraryPlacementFence,
   ) => void | Promise<void>;
+  /** Place a local 3D GLB model from the Asset Library onto the timeline. */
+  readonly onAdd3dModelToTimeline?: (
+    model: Desktop3dModelEntry & { readonly libraryRoot?: string },
+  ) => void | Promise<unknown>;
   /** Add image/video to the active Joy Code draft. False means its session is unavailable. */
   readonly onEditWithAi?: (asset: {
     readonly assetId: string;
@@ -374,9 +395,17 @@ export function AssetLibraryPanel({
   const [libraryIdentityError, setLibraryIdentityError] = useState<string | undefined>();
   const initialUiPreferences = useRef(loadEditorUiPreferences(storage));
   const [selectedAssetKeys, setSelectedAssetKeys] = useState<ReadonlySet<string>>(() => new Set());
+  const [models3d, setModels3d] = useState<readonly Library3dModelItem[]>([]);
+  const [category3d, setCategory3d] = useState<string>('all');
+  const [mediaCollection, setMediaCollection] = useState<AssetCollectionId>('browse');
+  const [page3d, setPage3d] = useState<number>(1);
+  const [busy3dId, setBusy3dId] = useState<string | undefined>(undefined);
   const [category, setCategory] = useState<AssetCategory>(() => {
     const scopeKind = readAssetScope(initialUiPreferences.current.assetLibrary).mediaKind;
-    return scopeKind === 'image' || scopeKind === 'video' || scopeKind === 'audio'
+    return scopeKind === 'image' ||
+      scopeKind === 'video' ||
+      scopeKind === 'audio' ||
+      scopeKind === '3d'
       ? scopeKind
       : 'all';
   });
@@ -464,7 +493,12 @@ export function AssetLibraryPanel({
         ...(previous.cloudOpen !== cloudOpen
           ? { location: cloudOpen ? ('stock' as const) : ('library' as const) }
           : {}),
-        ...(previous.category !== category ? { category } : {}),
+        ...(previous.category !== category
+          ? {
+              mediaKind: category,
+              ...(category !== '3d' ? { category } : {}),
+            }
+          : {}),
         ...(previous.viewMode !== viewMode ? { view: viewMode } : {}),
         ...(previous.sort !== sort ? { sort } : {}),
       },
@@ -509,17 +543,26 @@ export function AssetLibraryPanel({
         selectionContextRef.current = undefined;
         activeCatalogSnapshotRef.current = undefined;
         setSelectedAssetKeys(new Set());
+        setModels3d([]);
         setCatalogView({ context: undefined, items: [], generation: requestId });
         setStatus('The asset library needs the JOY Media desktop app.');
         return;
       }
       try {
-        const [catalog, librarySettings] = await Promise.all([
+        const [catalog, librarySettings, index3d] = await Promise.all([
           getDesktopAssetLibraryCatalog(),
           getDesktopAssetLibrarySettings().catch(() => undefined),
+          getDesktopAssetLibrary3dIndex().catch(() => undefined),
         ]);
         const assets = catalog.assets as readonly BrowserAsset[];
         if (requestId !== refreshSeqRef.current) return;
+        const safeIndex3d = normalizeDesktop3dModelIndex(index3d);
+        const root3d = safeIndex3d.libraryRoot;
+        setModels3d(
+          safeIndex3d.models.map((entry) =>
+            root3d !== undefined ? { ...entry, libraryRoot: root3d } : entry,
+          ),
+        );
         const catalogRoot =
           typeof catalog.libraryRoot === 'string' && catalog.libraryRoot.trim().length > 0
             ? catalog.libraryRoot
@@ -698,6 +741,7 @@ export function AssetLibraryPanel({
         activeCatalogSnapshotRef.current = undefined;
         selectionContextRef.current = undefined;
         setSelectedAssetKeys(new Set());
+        setModels3d([]);
         setCatalogView({ context: undefined, items: [], generation: requestId });
         setStatus({ error: `Failed to load media catalog: ${detail}`, catalogFailed: true });
       }
@@ -974,9 +1018,23 @@ export function AssetLibraryPanel({
   const sourceItems = useMemo(() => [...projectItems, ...items], [items, projectItems]);
   // 1A-04: Obsolete VPS bucket collections and cache-only availability filters are retired;
   // always browse the full scope while keeping legacy `category-*` tags searchable via `query`.
+  const mediaCollections = useMemo(
+    () =>
+      category === 'image' || category === 'video' || category === 'audio'
+        ? assetCollectionsForCategory(sourceItems, category)
+        : [],
+    [sourceItems, category],
+  );
+  const activeMediaCollection: AssetCollectionId = useMemo(() => {
+    if (mediaCollections.length <= 2) return 'browse';
+    return mediaCollections.some((entry) => entry.id === mediaCollection)
+      ? mediaCollection
+      : 'browse';
+  }, [mediaCollections, mediaCollection]);
   const visible = useMemo(
-    () => filterAssetLibrary(sourceItems, category, 'browse', deferredQuery, 'all', sort),
-    [sourceItems, category, deferredQuery, sort],
+    () =>
+      filterAssetLibrary(sourceItems, category, activeMediaCollection, deferredQuery, 'all', sort),
+    [sourceItems, category, activeMediaCollection, deferredQuery, sort],
   );
   /** Imports one media file directly into the local library. */
   const importFile = useCallback(
@@ -2361,13 +2419,67 @@ export function AssetLibraryPanel({
   ).length;
   const outsideResultsCount = selectedAssetKeys.size - selectedCount;
 
+  const categories3d = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const model of models3d) {
+      counts.set(model.category, (counts.get(model.category) ?? 0) + 1);
+    }
+    return [...counts.entries()].sort((left, right) => right[1] - left[1]);
+  }, [models3d]);
+
+  const filteredModels3d = useMemo(() => {
+    const searchTerms = deferredQuery
+      .normalize('NFC')
+      .trim()
+      .toLocaleLowerCase()
+      .split(/\s+/)
+      .filter(Boolean);
+    const list = models3d.filter((model) => {
+      if (category3d !== 'all' && model.category !== category3d) return false;
+      if (searchTerms.length === 0) return true;
+      const searchable =
+        `${model.title} ${model.category} ${model.subcategory ?? ''} ${model.pack ?? ''} ${model.source ?? ''} ${(model.tags ?? []).join(' ')}`
+          .normalize('NFC')
+          .toLocaleLowerCase();
+      return searchTerms.every((term) => searchable.includes(term));
+    });
+    if (sort === 'size') return [...list].sort((a, b) => b.bytes - a.bytes);
+    if (sort === 'tags')
+      return [...list].sort(
+        (a, b) => a.category.localeCompare(b.category) || a.title.localeCompare(b.title),
+      );
+    return list;
+  }, [category3d, deferredQuery, models3d, sort]);
+
+  useEffect(() => {
+    setPage3d(1);
+  }, [category3d, deferredQuery, sort]);
+
+  const handleAdd3dModel = useCallback(
+    async (model: Library3dModelItem) => {
+      if (!onAdd3dModelToTimeline || busy3dId !== undefined) return;
+      setBusy3dId(model.id);
+      setStatus(undefined);
+      try {
+        await onAdd3dModelToTimeline(model);
+      } catch (error) {
+        setStatus({ error: `Failed to add 3D model "${model.title}": ${message(error)}` });
+      } finally {
+        if (mountedRef.current) setBusy3dId(undefined);
+      }
+    },
+    [busy3dId, onAdd3dModelToTimeline],
+  );
+
   // The top level is intentionally media-specific. Collections below it are
   // driven by category-* tags, so future videos and audio inherit the same UI.
   const categoryTabs: readonly PanelTabSpec[] = categories.map((entry) => {
     const count =
       entry.id === 'all'
-        ? sourceItems.length
-        : sourceItems.filter(({ asset }) => asset.kind === entry.id).length;
+        ? sourceItems.length + models3d.length
+        : entry.id === '3d'
+          ? models3d.length
+          : sourceItems.filter(({ asset }) => asset.kind === entry.id).length;
     return {
       id: entry.id,
       label: entry.label,
@@ -2391,6 +2503,7 @@ export function AssetLibraryPanel({
         }
         const nextCategory = id as AssetCategory;
         setCategory(nextCategory);
+        setMediaCollection('browse');
       }}
       search={{ value: query, onChange: setQuery, placeholder: 'Search media…' }}
       note={status}
@@ -2516,9 +2629,79 @@ export function AssetLibraryPanel({
     >
       <AgentPreviewBadge surface="Assets" />
       <div
-        className={`asset-library-content${cloudOpen ? ' asset-library-content--cloud' : ''}`}
+        className={`asset-library-content${cloudOpen ? ' asset-library-content--cloud' : ''}${
+          !cloudOpen &&
+          ((category === '3d' && categories3d.length > 0) || mediaCollections.length > 2)
+            ? ' asset-library-content--with-rail'
+            : ''
+        }`}
         ref={assetLibraryContentRef}
       >
+        {!cloudOpen && category === '3d' && categories3d.length > 0 && (
+          <nav
+            className="asset-category-rail"
+            role="tablist"
+            aria-orientation="vertical"
+            aria-label="3D model categories"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={category3d === 'all'}
+              className={`asset-category-rail-btn${category3d === 'all' ? ' is-active' : ''}`}
+              aria-label={`All 3D models (${models3d.length})`}
+              title={`All 3D models (${models3d.length})`}
+              onClick={() => setCategory3d('all')}
+            >
+              {renderCategoryRailIcon('all')}
+            </button>
+            {categories3d.map(([slug, count]) => {
+              const label = format3dCategoryLabel(slug);
+              return (
+                <button
+                  key={slug}
+                  type="button"
+                  role="tab"
+                  aria-selected={category3d === slug}
+                  className={`asset-category-rail-btn${category3d === slug ? ' is-active' : ''}`}
+                  aria-label={`${label} (${count})`}
+                  title={`${label} (${count})`}
+                  onClick={() => setCategory3d(slug)}
+                >
+                  {renderCategoryRailIcon(slug)}
+                </button>
+              );
+            })}
+          </nav>
+        )}
+        {!cloudOpen && category !== '3d' && mediaCollections.length > 2 && (
+          <nav
+            className="asset-category-rail"
+            role="tablist"
+            aria-orientation="vertical"
+            aria-label={`${category} categories`}
+          >
+            {mediaCollections.map((entry) => {
+              const slug = entry.id === 'browse' ? 'browse' : entry.id.slice('category:'.length);
+              const label = entry.id === 'browse' ? 'All' : entry.label;
+              const selected = activeMediaCollection === entry.id;
+              return (
+                <button
+                  key={entry.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={selected}
+                  className={`asset-category-rail-btn${selected ? ' is-active' : ''}`}
+                  aria-label={`${label} (${entry.count})`}
+                  title={`${label} (${entry.count})`}
+                  onClick={() => setMediaCollection(entry.id)}
+                >
+                  {renderCategoryRailIcon(slug)}
+                </button>
+              );
+            })}
+          </nav>
+        )}
         <div
           className={`asset-library-main${dropActive ? ' is-file-drop-target' : ''}`}
           onDragOver={handleDropOver}
@@ -2835,9 +3018,11 @@ export function AssetLibraryPanel({
                           : `${item.width}×${item.height}`;
                   const durationLabel =
                     item.durationSec !== undefined && item.durationSec > 0
-                      ? `${Math.floor(item.durationSec / 60)}:${String(
-                          Math.round(item.durationSec) % 60,
-                        ).padStart(2, '0')}`
+                      ? item.durationSec < 1
+                        ? '< 0:01'
+                        : `${Math.floor(item.durationSec / 60)}:${String(
+                            Math.round(item.durationSec) % 60,
+                          ).padStart(2, '0')}`
                       : undefined;
                   const badgeText =
                     durationLabel === undefined
@@ -3025,7 +3210,47 @@ export function AssetLibraryPanel({
               {cloudLoading ? 'Loading more…' : 'Load more'}
             </button>
           )}
+          {!cloudOpen && category === '3d' && (
+            <div className="asset-3d-browser">
+              {filteredModels3d.length === 0 ? (
+                <div className="asset-library-empty">
+                  <p>
+                    {models3d.length === 0
+                      ? 'No local 3D models found in your Asset Library.'
+                      : 'No 3D models match the current search.'}
+                  </p>
+                </div>
+              ) : (
+                <div className="asset-3d-scroll">
+                  <ul className={`asset-3d-grid asset-3d-grid--${viewMode}`} aria-label="3D models">
+                    {filteredModels3d.slice(0, page3d * MODELS_3D_PAGE_SIZE).map((model) => (
+                      <Asset3dModelCard
+                        key={model.id}
+                        model={model}
+                        busy={busy3dId === model.id}
+                        disabled={busy3dId === model.id || onAdd3dModelToTimeline === undefined}
+                        onSelect={() => void handleAdd3dModel(model)}
+                      />
+                    ))}
+                  </ul>
+                  {filteredModels3d.length > page3d * MODELS_3D_PAGE_SIZE && (
+                    <div className="asset-3d-load-more-wrap">
+                      <button
+                        type="button"
+                        className="button-secondary asset-3d-load-more"
+                        onClick={() => setPage3d((current) => current + 1)}
+                      >
+                        Load more ({filteredModels3d.length - page3d * MODELS_3D_PAGE_SIZE}{' '}
+                        remaining)
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
           {!cloudOpen &&
+            category !== '3d' &&
             (visible.length === 0 ? (
               <div className="asset-library-empty">
                 {isDesktopHost() && typeof status === 'object' && status.catalogFailed ? (
@@ -3088,6 +3313,7 @@ export function AssetLibraryPanel({
                     projectId,
                     libraryRoot,
                     category,
+                    activeMediaCollection,
                     deferredQuery,
                     sort,
                     importRevealVersion,
@@ -3436,6 +3662,17 @@ export function AssetLibraryPanel({
                                   : {})}
                             />
                           )}
+                          {asset.kind === 'video' && (asset.descriptor.durationUs ?? 0) > 0 && (
+                            <span className="asset-card-duration-pill" aria-hidden="true">
+                              {(asset.descriptor.durationUs ?? 0) < 1_000_000
+                                ? '< 0:01'
+                                : `${Math.floor((asset.descriptor.durationUs ?? 0) / 60_000_000)}:${String(
+                                    Math.round(
+                                      ((asset.descriptor.durationUs ?? 0) / 1_000_000) % 60,
+                                    ),
+                                  ).padStart(2, '0')}`}
+                            </span>
+                          )}
                         </div>
                         <strong className="asset-card-name" dir="auto" title={asset.displayName}>
                           {asset.displayName}
@@ -3547,6 +3784,87 @@ export function AssetLibraryPanel({
         />
       )}
     </PanelShell>
+  );
+}
+
+function Asset3dModelCard({
+  model,
+  busy,
+  disabled,
+  onSelect,
+}: {
+  readonly model: Library3dModelItem;
+  readonly busy: boolean;
+  readonly disabled: boolean;
+  readonly onSelect: () => void;
+}) {
+  const cardRef = useRef<HTMLLIElement | null>(null);
+  const [thumbUrl, setThumbUrl] = useState<string | null>(null);
+
+  useEffect(() => {
+    const node = cardRef.current;
+    if (!node) return;
+    let cancelled = false;
+    let requested = false;
+
+    const trigger = () => {
+      if (requested || cancelled) return;
+      requested = true;
+      void request3dModelThumbnail(model).then((url) => {
+        if (!cancelled && url !== null) setThumbUrl(url);
+      });
+    };
+
+    if (typeof IntersectionObserver === 'undefined') {
+      trigger();
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          observer.disconnect();
+          trigger();
+        }
+      },
+      { rootMargin: '220px' },
+    );
+    observer.observe(node);
+    return () => {
+      cancelled = true;
+      observer.disconnect();
+    };
+  }, [model]);
+
+  return (
+    <li ref={cardRef} className="asset-3d-card">
+      <button
+        type="button"
+        className="asset-3d-card-btn"
+        disabled={disabled}
+        aria-label={`Add 3D model ${model.title} to timeline`}
+        title={`${model.title} (${model.pack || model.category}) · ${formatBytes(model.bytes)} · ${model.license}`}
+        onClick={onSelect}
+      >
+        <div className="asset-3d-thumb">
+          {thumbUrl !== null ? (
+            <img className="asset-3d-preview" src={thumbUrl} alt="" loading="lazy" />
+          ) : (
+            <CubeIcon />
+          )}
+          <span className="asset-3d-badge">{busy ? 'Adding…' : 'GLB'}</span>
+        </div>
+        <strong className="asset-3d-title" dir="auto">
+          {model.title}
+        </strong>
+        <span className="asset-3d-meta">
+          <span>{format3dCategoryLabel(model.subcategory || model.category)}</span>
+          <bdi>{formatBytes(model.bytes)}</bdi>
+        </span>
+      </button>
+    </li>
   );
 }
 

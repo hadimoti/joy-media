@@ -146,7 +146,7 @@ describe('the AI models page layout', () => {
       return mark === undefined ? '' : mark[1](element);
     });
 
-    expect(order.slice(0, 4)).toEqual(['status', 'Workhorse', 'Creative Brain', 'saved']);
+    expect(order.slice(0, 4)).toEqual(['status', 'Active model', 'Creative model', 'saved']);
     // Media check appears on the models page as a closed-by-default accordion.
     expect(order.some((item) => item.includes(SETTINGS_MEDIA_CHECK.modelsTitle))).toBe(true);
     // All AI model cards start collapsed by default (closed-by-default accordion law).

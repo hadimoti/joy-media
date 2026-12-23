@@ -1342,7 +1342,7 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
   skills: {
     summary: 'List and install shipped offline JOY Media agent skills',
     usage:
-      'joy-media skills install --local [--dir <workspace>] [--skill joy-media-desktop|joy-media-cli|joy-film-craft] [--json] | joy-media skills list [--json]',
+      'joy-media skills install --local [--dir <workspace>] [--skill joy-media-desktop|joy-media-cli|joy-film-craft|joy-media-assets] [--json] | joy-media skills list [--json]',
     subcommands: [
       ['list', 'List shipped offline agent skills and documentation files'],
       ['install --local', 'Install shipped skills offline into <workspace>/.agents/skills/'],
@@ -1352,7 +1352,7 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
       ['--dir <workspace>', 'Target workspace root (default: current working directory)'],
       [
         '--skill <name>',
-        'Install only joy-media-desktop, joy-media-cli, or joy-film-craft (default: all)',
+        'Install only joy-media-desktop, joy-media-cli, joy-film-craft, or joy-media-assets (default: all)',
       ],
       ['--json', 'Machine-readable receipt with destination paths and SHA-256 hashes'],
     ],

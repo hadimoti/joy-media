@@ -676,6 +676,7 @@ describe('app menu bar on the popup manager', () => {
   it.each([
     ['File', 'Projects Library', 'file.projects'],
     ['File', 'Import Editable Project', 'file.projectImport'],
+    ['Window', 'Focus next panel', 'window.focusNextPanel'],
     ['Window', 'Close Window', 'window.close'],
   ])('retains a deliberate focus handoff from %s > %s', async (group, label, actionId) => {
     const onAction = vi.fn(() => {

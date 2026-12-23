@@ -1,6 +1,8 @@
 import {
   getCreativeSkill,
   resolveCreativeSkillAvailability,
+  validateCreativeBrief,
+  type CreativeBriefV1,
   type CreativeSkillAvailability,
   type CreativeSkillCapability,
   type CreativeSkillManifest,
@@ -29,6 +31,8 @@ export interface CreativeSkillArtifact {
   /** Opaque evidence IDs returned by the scoped host observation. */
   readonly evidenceIds?: readonly string[];
   readonly uncertainty?: string;
+  /** Full validated Creative Brief payload when `kind === 'brief'`. */
+  readonly brief?: CreativeBriefV1;
 }
 
 export interface CreativeSkillStepResult {
@@ -321,13 +325,16 @@ function normalizeArtifacts(value: unknown): readonly CreativeSkillArtifact[] | 
     )
       return undefined;
     const record = candidate as Record<string, unknown>;
+    const maxTextLength = record.kind === 'brief' ? 2048 : 512;
     if (
       !isSafeId(record.id) ||
       typeof record.kind !== 'string' ||
       !ARTIFACT_KINDS.has(record.kind as CreativeSkillArtifactKind) ||
-      !isSafeText(record.summary, 512) ||
+      !isSafeText(record.summary, maxTextLength) ||
       (record.evidenceIds !== undefined && !isSafeEvidenceIds(record.evidenceIds)) ||
-      (record.uncertainty !== undefined && !isSafeText(record.uncertainty, 512)) ||
+      (record.uncertainty !== undefined && !isSafeText(record.uncertainty, maxTextLength)) ||
+      (record.brief !== undefined &&
+        (record.kind !== 'brief' || !validateCreativeBrief(record.brief).valid)) ||
       ids.has(record.id)
     )
       return undefined;
@@ -341,6 +348,9 @@ function normalizeArtifacts(value: unknown): readonly CreativeSkillArtifact[] | 
           ? {}
           : { evidenceIds: Object.freeze([...(record.evidenceIds as readonly string[])]) }),
         ...(record.uncertainty === undefined ? {} : { uncertainty: record.uncertainty as string }),
+        ...(record.brief === undefined
+          ? {}
+          : { brief: Object.freeze({ ...(record.brief as CreativeBriefV1) }) }),
       }),
     );
   }
@@ -384,6 +394,7 @@ function hasArtifactFields(value: Record<string, unknown>): boolean {
     'summary',
     ...(value.evidenceIds === undefined ? [] : ['evidenceIds']),
     ...(value.uncertainty === undefined ? [] : ['uncertainty']),
+    ...(value.brief === undefined ? [] : ['brief']),
   ]);
   return keys.length === expected.size && keys.every((key) => expected.has(key));
 }

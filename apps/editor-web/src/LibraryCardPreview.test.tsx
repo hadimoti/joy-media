@@ -170,14 +170,14 @@ describe('library card hover and focus play', () => {
 });
 
 describe('transition strip preview', () => {
-  it('shows the still first frame at rest and loads the 24-frame WebP strip', () => {
+  it('shows a representative transition frame at rest and loads the 24-frame WebP strip', () => {
     const view = render(cardWithStrip());
     const image = view.querySelector<HTMLImageElement>('img.transition-strip-image')!;
 
-    expect(frameOf(strip())).toBe(0);
+    expect(frameOf(strip())).toBe(11);
     expect(activeOf(strip())).toBe('false');
     expect(image.getAttribute('src')).toMatch(/^\/transitions\/preview\/gl-fade\.webp\?v=/);
-    expect(image.style.transform).toBe('translateX(-0%)');
+    expect(image.style.transform).toBe(`translateX(-${(11 / 24) * 100}%)`);
     expect(view.querySelector('canvas')).toBeNull();
     expect(image.getAttribute('src')).not.toContain('.svg');
   });
@@ -202,7 +202,7 @@ describe('transition strip preview', () => {
     act(() => {
       card.dispatchEvent(new MouseEvent('mouseout', { bubbles: true }));
     });
-    expect(frameOf(strip())).toBe(0);
+    expect(frameOf(strip())).toBe(11);
     expect(activeOf(strip())).toBe('false');
   });
 
@@ -235,7 +235,7 @@ describe('transition strip preview', () => {
     act(() => {
       vi.advanceTimersByTime(1000);
     });
-    expect(frameOf(strip())).toBe(0);
+    expect(frameOf(strip())).toBe(11);
     expect(activeOf(strip())).toBe('false');
 
     const scrub = view.querySelector<HTMLInputElement>('input.transition-strip-scrub')!;

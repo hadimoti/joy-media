@@ -3,7 +3,13 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
-import { AGENT_STREAM_EVENT_CHANNEL, IPC_CHANNELS, PAIRED_TITLE_CHANNEL } from '../ipc.js';
+import {
+  AGENT_STREAM_EVENT_CHANNEL,
+  IPC_CHANNELS,
+  PAIRED_TITLE_CHANNEL,
+  TELEGRAM_CHANNEL_REQUEST_EVENT,
+  TELEGRAM_STATUS_EVENT,
+} from '../ipc.js';
 
 const require = createRequire(import.meta.url);
 
@@ -61,6 +67,8 @@ function loadPreloadForTest(argv: string[] = [], isMainFrame = true) {
       claimFreshAgentPolicy(): boolean;
       invoke(channel: string, payload?: unknown): Promise<unknown>;
       onAgentStreamV1?: (listener: (event: unknown) => void) => () => void;
+      onTelegramChannelRequest?: (listener: (event: unknown) => void) => () => void;
+      onTelegramStatus?: (listener: (event: unknown) => void) => () => void;
       signInChatGptChrome(id?: string): Promise<boolean>;
       copyChatGptSignInLink(): Promise<boolean>;
       copySupportReport(text: string): Promise<boolean>;
@@ -298,6 +306,53 @@ describe('preload channel allow-list', () => {
         'desktop.media.project.head.retire-approved',
         'desktop.media.project.head.receipt',
         'desktop.media.project.head.purge',
+      ]),
+    );
+  });
+
+  it('exposes Telegram channel/status listeners only to the main frame, keeps parity, and exposes no token getter or arbitrary send channel', () => {
+    const { api, ipcRenderer } = loadPreloadForTest();
+    const reqListener = vi.fn();
+    const statusListener = vi.fn();
+    const disposeReq = api.onTelegramChannelRequest?.(reqListener);
+    const disposeStatus = api.onTelegramStatus?.(statusListener);
+
+    const reqReceive = (
+      ipcRenderer.on.mock.calls as unknown as [string, (...args: unknown[]) => void][]
+    ).find(([ch]) => ch === TELEGRAM_CHANNEL_REQUEST_EVENT)?.[1];
+    const statusReceive = (
+      ipcRenderer.on.mock.calls as unknown as [string, (...args: unknown[]) => void][]
+    ).find(([ch]) => ch === TELEGRAM_STATUS_EVENT)?.[1];
+
+    expect(reqReceive).toBeTypeOf('function');
+    expect(statusReceive).toBeTypeOf('function');
+    reqReceive?.({}, { version: 1, requestId: 'req-1' });
+    statusReceive?.({}, { enabled: false });
+    expect(reqListener).toHaveBeenCalledWith({ version: 1, requestId: 'req-1' });
+    expect(statusListener).toHaveBeenCalledWith({ enabled: false });
+
+    disposeReq?.();
+    disposeStatus?.();
+    expect(ipcRenderer.removeListener).toHaveBeenCalledWith(
+      TELEGRAM_CHANNEL_REQUEST_EVENT,
+      reqReceive,
+    );
+    expect(ipcRenderer.removeListener).toHaveBeenCalledWith(TELEGRAM_STATUS_EVENT, statusReceive);
+
+    // Subframes must NOT receive Telegram subscriptions
+    const subframe = loadPreloadForTest([], false).api;
+    expect(subframe.onTelegramChannelRequest).toBeUndefined();
+    expect(subframe.onTelegramStatus).toBeUndefined();
+
+    // No token getter and no arbitrary send-to-recipient channel may ever exist in IPC_CHANNELS
+    expect(IPC_CHANNELS.some((ch) => /telegram.*token|telegram.*send/i.test(ch))).toBe(false);
+
+    // Priority 2 ACP inspection and remote Telegram ACP broker channels are allow-listed
+    expect(IPC_CHANNELS).toEqual(
+      expect.arrayContaining([
+        'desktop.acp.bindings.inspect',
+        'desktop.telegram.acp.execute',
+        'desktop.telegram.acp.cancel',
       ]),
     );
   });

@@ -998,7 +998,7 @@ export async function readAssetLibraryCatalog(directory: string): Promise<unknow
   const catalogPath = path.join(directory, 'catalog.json');
   const bytes = await readBoundedLibraryFile(
     catalogPath,
-    8 * 1024 * 1024,
+    64 * 1024 * 1024,
     'Invalid asset library catalog.',
   );
   try {
@@ -1006,6 +1006,164 @@ export async function readAssetLibraryCatalog(directory: string): Promise<unknow
   } catch {
     throw new Error('Invalid asset library catalog.');
   }
+}
+
+/** Read and parse 3d-index.json from a configured asset library root (returns empty index if absent). */
+export async function readAssetLibrary3dIndex(directory: string): Promise<unknown> {
+  const indexPath = path.join(directory, '3d-index.json');
+  try {
+    await stat(indexPath);
+  } catch {
+    return { version: 2, total: 0, models: [] };
+  }
+  const bytes = await readBoundedLibraryFile(
+    indexPath,
+    64 * 1024 * 1024,
+    'Invalid 3D asset library index.',
+  );
+  try {
+    return JSON.parse(Buffer.from(bytes).toString('utf8')) as unknown;
+  } catch {
+    throw new Error('Invalid 3D asset library index.');
+  }
+}
+
+/** Read a confined .glb/.gltf model under `3d/` inside a configured asset library root. */
+export async function readVerifiedAssetLibrary3dModel(
+  directory: string,
+  relativePath: string,
+): Promise<{ readonly data: Uint8Array; readonly bytes: number; readonly relativePath: string }> {
+  const normalized = relativePath.replace(/\\/gu, '/').replace(/^\/+/u, '');
+  if (
+    !normalized.startsWith('3d/') ||
+    normalized.includes('..') ||
+    !/\.(glb|gltf)$/iu.test(normalized)
+  ) {
+    throw new Error('Invalid 3D asset path.');
+  }
+  const realRoot = await realpath(directory);
+  const candidate = path.resolve(realRoot, normalized);
+  const realTarget = await realpath(candidate);
+  const rel = path.relative(realRoot, realTarget);
+  if (rel.startsWith('..') || path.isAbsolute(rel)) {
+    throw new Error('3D asset escapes configured library root.');
+  }
+  const data = await readBoundedLibraryFile(
+    realTarget,
+    64 * 1024 * 1024,
+    '3D asset exceeds maximum supported size.',
+  );
+  return { data, bytes: data.byteLength, relativePath: normalized };
+}
+
+interface ResolvedCatalogAssetLocation {
+  readonly sourcePath: string;
+  readonly parent: string;
+  readonly ancestors: readonly {
+    readonly dirPath: string;
+    readonly dev: bigint;
+    readonly ino: bigint;
+  }[];
+}
+
+function sameNormalizedPath(left: string, right: string): boolean {
+  const normalizedLeft = path.normalize(left);
+  const normalizedRight = path.normalize(right);
+  return process.platform === 'win32'
+    ? normalizedLeft.toLowerCase() === normalizedRight.toLowerCase()
+    : normalizedLeft === normalizedRight;
+}
+
+function isContainedInRoot(root: string, candidate: string): boolean {
+  const rel = path.relative(root, candidate);
+  return rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
+}
+
+function parseCatalogRelativeSegments(
+  entry: Record<string, unknown>,
+  kind: 'image' | 'audio' | 'video',
+  id: string,
+): readonly string[] {
+  const raw = entry['relativePath'];
+  if (raw === undefined) {
+    return [kind === 'image' ? 'images' : kind, id];
+  }
+  if (
+    typeof raw !== 'string' ||
+    raw.length === 0 ||
+    raw.includes('\0') ||
+    path.isAbsolute(raw) ||
+    /^[A-Za-z]:/u.test(raw) ||
+    raw.startsWith('/') ||
+    raw.startsWith('\\')
+  ) {
+    throw new Error('Invalid library entry.');
+  }
+  const segments = raw.replaceAll('\\', '/').split('/');
+  if (
+    segments.length < 1 ||
+    segments.some(
+      (segment) =>
+        segment.length === 0 ||
+        segment === '.' ||
+        segment === '..' ||
+        segment.includes(':') ||
+        Array.from(segment, (character) => character.charCodeAt(0)).some(
+          (code) => code < 32 || code === 127,
+        ),
+    )
+  ) {
+    throw new Error('Invalid library entry.');
+  }
+  return segments;
+}
+
+async function resolveCatalogAssetLocation(
+  root: string,
+  entry: Record<string, unknown>,
+  kind: 'image' | 'audio' | 'video',
+  id: string,
+): Promise<ResolvedCatalogAssetLocation> {
+  const segments = parseCatalogRelativeSegments(entry, kind, id);
+  const ancestors: { dirPath: string; dev: bigint; ino: bigint }[] = [];
+  let current = root;
+  for (const segment of segments.slice(0, -1)) {
+    current = path.join(current, segment);
+    const info = await lstat(current, { bigint: true });
+    if (!info.isDirectory() || info.isSymbolicLink()) {
+      throw new Error('Invalid library folder.');
+    }
+    ancestors.push({ dirPath: current, dev: info.dev, ino: info.ino });
+  }
+  const parent = current;
+  const realParent = await realpath(parent);
+  if (!sameNormalizedPath(realParent, parent) || !isContainedInRoot(root, realParent)) {
+    throw new Error('Invalid library folder.');
+  }
+  const sourcePath = path.join(parent, segments.at(-1)!);
+  if (!isContainedInRoot(root, sourcePath)) {
+    throw new Error('Invalid library entry.');
+  }
+  return { sourcePath, parent, ancestors };
+}
+
+async function verifyCatalogAncestorsUnchanged(
+  root: string,
+  location: ResolvedCatalogAssetLocation,
+): Promise<boolean> {
+  for (const ancestor of location.ancestors) {
+    const after = await lstat(ancestor.dirPath, { bigint: true });
+    if (
+      !after.isDirectory() ||
+      after.isSymbolicLink() ||
+      after.dev !== ancestor.dev ||
+      after.ino !== ancestor.ino
+    ) {
+      return false;
+    }
+  }
+  const realParent = await realpath(location.parent);
+  return sameNormalizedPath(realParent, location.parent) && isContainedInRoot(root, realParent);
 }
 
 /** Read only a catalog-declared content-addressed original from a witnessed root. */
@@ -1041,22 +1199,10 @@ export async function readVerifiedAssetLibraryOriginal(
     Number(entry['bytes']) > 32 * 1024 * 1024
   )
     throw new Error('Invalid library entry.');
-  const folder = kind === 'image' ? 'images' : kind;
-  const parent = path.join(root, folder);
-  const parentInfo = await lstat(parent, { bigint: true });
+  const location = await resolveCatalogAssetLocation(root, entry, kind, id);
+  const data = await readBoundedLibraryFile(location.sourcePath, 32 * 1024 * 1024);
   if (
-    !parentInfo.isDirectory() ||
-    parentInfo.isSymbolicLink() ||
-    (await realpath(parent)) !== parent
-  )
-    throw new Error('Invalid library folder.');
-  const data = await readBoundedLibraryFile(path.join(parent, id), 32 * 1024 * 1024);
-  const parentAfter = await lstat(parent, { bigint: true });
-  if (
-    !parentAfter.isDirectory() ||
-    parentAfter.isSymbolicLink() ||
-    parentAfter.dev !== parentInfo.dev ||
-    parentAfter.ino !== parentInfo.ino ||
+    !(await verifyCatalogAncestorsUnchanged(root, location)) ||
     data.byteLength !== entry['bytes'] ||
     createHash('sha256').update(data).digest('hex') !== match[1]
   )
@@ -1121,19 +1267,15 @@ export async function resolveLibraryFolderSource(
     !mimeType.toLowerCase().startsWith(`${kind}/`)
   )
     throw new Error('Invalid library entry.');
-  const parent = path.join(root, kind === 'image' ? 'images' : kind);
-  const parentInfo = await lstat(parent, { bigint: true });
-  if (
-    !parentInfo.isDirectory() ||
-    parentInfo.isSymbolicLink() ||
-    (await realpath(parent)) !== parent
-  )
-    throw new Error('Invalid library folder.');
-  const sourcePath = path.join(parent, id);
+  const location = await resolveCatalogAssetLocation(root, entry, kind, id);
+  const { sourcePath } = location;
   const sourceInfo = await lstat(sourcePath, { bigint: true });
+  const realSourcePath = await realpath(sourcePath);
   if (
     !sourceInfo.isFile() ||
     sourceInfo.isSymbolicLink() ||
+    !sameNormalizedPath(realSourcePath, sourcePath) ||
+    !isContainedInRoot(root, realSourcePath) ||
     sourceInfo.size !== BigInt(Number(entry['bytes']))
   )
     throw new Error('Library original changed.');
@@ -1153,25 +1295,25 @@ export async function resolveLibraryFolderSource(
     async valid() {
       try {
         await requireRootBinding(binding);
-        const [currentParent, currentFile, latest] = await Promise.all([
-          lstat(parent, { bigint: true }),
+        const [ancestorsUnchanged, currentFile, currentRealSource, latest] = await Promise.all([
+          verifyCatalogAncestorsUnchanged(root, location),
           lstat(sourcePath, { bigint: true }),
+          realpath(sourcePath),
           resolveLibraryFolderSource(binding, id),
         ]);
         return (
+          latest.sourcePath === sourcePath &&
           latest.sha256 === match[1] &&
           latest.bytes === Number(entry['bytes']) &&
           latest.kind === kind &&
           latest.mimeType === mimeType &&
           latest.displayName === displayName &&
           binding.isValid?.() === true &&
-          currentParent.isDirectory() &&
-          !currentParent.isSymbolicLink() &&
-          currentParent.dev === parentInfo.dev &&
-          currentParent.ino === parentInfo.ino &&
-          (await realpath(parent)) === parent &&
+          ancestorsUnchanged &&
           currentFile.isFile() &&
           !currentFile.isSymbolicLink() &&
+          sameNormalizedPath(currentRealSource, sourcePath) &&
+          isContainedInRoot(root, currentRealSource) &&
           currentFile.dev === sourceInfo.dev &&
           currentFile.ino === sourceInfo.ino &&
           currentFile.size === sourceInfo.size &&

@@ -15,6 +15,8 @@ export interface ShutdownDeps {
   /** An already-submitted publication may be non-interruptible. Drain that
    * operation before starting the generic bounded shutdown deadline. */
   readonly beforeShutdown?: () => void | Promise<void>;
+  /** Stops external desktop channels (e.g. Telegram long-polling gateway) before closing persistence. */
+  readonly stopChannels?: () => void | Promise<void>;
   readonly stopWorker: () => void | Promise<void>;
   /** Drops unfinished chunked uploads and their temporary files. */
   readonly discardUploads: () => void | Promise<void>;
@@ -47,6 +49,7 @@ export function registerShutdownHooks(deps: ShutdownDeps): () => Promise<void> {
       // slow Worker stop cannot skip it.
       const steps = [
         ...(deps.flushStorage === undefined ? [] : [deps.flushStorage]),
+        ...(deps.stopChannels === undefined ? [] : [deps.stopChannels]),
         deps.stopWorker,
         deps.discardUploads,
         deps.flush,

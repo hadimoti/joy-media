@@ -61,7 +61,7 @@ export interface ResolvedSettingsRoute {
 
 const SECTION_LABELS: Readonly<Record<UnifiedSettingsSectionId, string>> = Object.freeze({
   'ai-models': 'AI Models & Providers',
-  'agent-safety': 'Agent Safety & Harness',
+  'agent-safety': 'Agent Safety & Limits',
   'media-stock': 'Media & Stock APIs',
   'local-runtimes': 'Local Models & Runtimes',
   diagnostics: 'Diagnostics & Media Check',

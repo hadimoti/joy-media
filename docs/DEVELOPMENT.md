@@ -64,7 +64,7 @@ joy-media/
 │   └── ui-kit/              # Shared UI component primitives and styling
 ├── deploy/                  # Deployment scripts and server configs
 ├── docs/                    # User handbook, architectural specifications, and RFCs
-│   ├── USER-GUIDE-v1.1.3.md # Windows and terminal guide for this release
+│   ├── USER-GUIDE-v1.2.2.md # Windows and terminal guide for this release
 │   └── DEVELOPMENT.md       # Developer build guide (this document)
 ├── scripts/                 # Monorepo build and automation utilities
 └── tests/                   # End-to-end integration and Playwright test suites
@@ -166,14 +166,14 @@ Windows setup script then compiles the C# installer and embeds that ZIP.
 
 ```powershell
 pnpm --filter @joy-media/desktop package:installer
-.\apps\desktop\installer\build-installer.ps1 -Version 1.1.4
+.\apps\desktop\installer\build-installer.ps1 -Version 1.2.2
 ```
 
 The CLI bundle build emits a fresh `apps/cli/dist/joy-media-cli-sbom-*` directory from the same esbuild output graph and hashes the exact bundle and discovered license files. The normal Windows packager validates and stages that generated evidence before assembling the portable package. `JOY_MEDIA_CLI_SBOM_DIR` optionally selects a separately reviewed evidence directory; it must match the newly built bundle and all listed license hashes and is checked before package staging. Missing licenses, unclassified inputs, external imports and license closure remain explicitly unresolved until reviewed. Preserve mode refuses to replace an existing bundle.
 Find these artifacts in `apps/desktop/dist/releases/`.
 
 - `joy-media-setup.exe` is the native Windows x64 installer.
-- `joy-media-windows-x64-v1.1.4.zip` is the portable archive.
+- `joy-media-windows-x64-v1.2.2.zip` is the portable archive.
 - `SHA256SUMS.txt` records the release file checksums.
 
 ---
@@ -197,5 +197,5 @@ Find these artifacts in `apps/desktop/dist/releases/`.
 
 ## Documentation Links
 
-- [v1.1.3 Windows and terminal guide](USER-GUIDE-v1.1.3.md)
-- [v1.1.3 release notes](../RELEASE_NOTES_v1.1.3.md)
+- [v1.2.2 Windows and terminal guide](USER-GUIDE-v1.2.2.md)
+- [v1.2.2 release notes](../RELEASE_NOTES_v1.2.2.md)

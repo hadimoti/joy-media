@@ -30,6 +30,22 @@ export function hasAiCapability(worker: BrowserWorker): boolean {
   return AI_CAPS.some((cap) => worker.capabilities.includes(cap));
 }
 
+const WORKER_CAPABILITY_LABELS: Readonly<Record<string, string>> = {
+  'asset.thumbnail': 'Thumbnails',
+  'media.qc': 'Quality check',
+  'render.export': 'Export',
+  'render.preview.gpu': 'GPU preview',
+  'text.lm-studio': 'Local AI',
+  'text.openrouter': 'OpenRouter',
+  'image.comfy': 'Image generation',
+  'audio.ml-denoise': 'Noise removal',
+};
+
+/** Maps raw worker capability tokens to plain editor-facing labels (V122-12). */
+export function humanWorkerCapabilityLabel(capability: string): string {
+  return WORKER_CAPABILITY_LABELS[capability] ?? capability;
+}
+
 export function projectJobStatus(
   projectMissing: boolean,
   workers: readonly BrowserWorker[],

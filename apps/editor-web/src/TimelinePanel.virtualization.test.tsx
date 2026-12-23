@@ -84,6 +84,7 @@ describe('TimelinePanel virtualization focus behavior', () => {
     const project = emptySpikeProject({ trackCount: 1, durationUs: 30_000_000 });
     const root: Root = createRoot(container);
     const onOpenAssetLibrary = vi.fn();
+    const onTogglePlayback = vi.fn();
     await act(async () => {
       root.render(
         <TimelinePanel
@@ -95,7 +96,7 @@ describe('TimelinePanel virtualization focus behavior', () => {
           onViewportChange={vi.fn()}
           autoFit={false}
           onAutoFitChange={vi.fn()}
-          onTogglePlayback={vi.fn()}
+          onTogglePlayback={onTogglePlayback}
           onSeek={vi.fn()}
           onToggleSelection={vi.fn()}
           onClearSelection={vi.fn()}
@@ -105,13 +106,8 @@ describe('TimelinePanel virtualization focus behavior', () => {
       );
     });
 
-    expect(container.querySelector<HTMLButtonElement>('[aria-label="Play"]')?.disabled).toBe(true);
-    expect(container.querySelector<HTMLButtonElement>('[aria-label="Play"]')?.title).toContain(
-      'before playing',
-    );
-    expect(container.querySelector('[id="timeline-play-disabled-reason"]')?.textContent).toContain(
-      'before playing',
-    );
+    // Playback transport moved to Program Monitor (MonitorTimeControls); Timeline toolbar does not duplicate Play.
+    expect(container.querySelector<HTMLButtonElement>('[aria-label="Play"]')).toBeNull();
     // Owner UI Review (0af4b1cb) retired the redundant empty-timeline strip in favor of direct insertion lanes.
     const emptyState = container.querySelector<HTMLElement>('[aria-label^="Empty timeline"]');
     expect(emptyState).toBeNull();
@@ -121,11 +117,13 @@ describe('TimelinePanel virtualization focus behavior', () => {
       lane!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
     });
     expect(onOpenAssetLibrary).toHaveBeenCalledTimes(1);
+    expect(onTogglePlayback).not.toHaveBeenCalled();
     expect(lane?.getAttribute('aria-keyshortcuts')).toBe('Enter Space');
     const audioRunway = container.querySelector<HTMLElement>('[aria-label^="Audio runway"]');
     expect(audioRunway?.getAttribute('role')).toBe('button');
     await act(async () => audioRunway?.click());
     expect(onOpenAssetLibrary).toHaveBeenCalledTimes(2);
+    expect(onTogglePlayback).not.toHaveBeenCalled();
     await act(async () => root.unmount());
     container.remove();
     vi.unstubAllGlobals();

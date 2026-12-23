@@ -822,7 +822,14 @@ function runCommandSafe(
  * `codex login`, etc.). Never strip user `ANTHROPIC_*` / `CLAUDE_CODE_*` proxy settings so CCSwitch
  * and custom Anthropic-compatible gateways continue to work seamlessly.
  */
-const STRIPPED_ENV_PREFIXES = ['JOY_BYOK_', 'JOY_OAUTH_', 'JOY_SECRET_', 'ELECTRON_'];
+const STRIPPED_ENV_PREFIXES = [
+  'JOY_BYOK_',
+  'JOY_OAUTH_',
+  'JOY_SECRET_',
+  'JOY_TELEGRAM_',
+  'TELEGRAM_',
+  'ELECTRON_',
+];
 const STRIPPED_CLAUDE_ENV_PREFIXES = ['CLAUDECODE'];
 
 export function sanitizeChildEnv(
@@ -1902,10 +1909,18 @@ export const CLIENT_CAPABILITIES = {
   },
 } as const;
 
+/** Restricted client capabilities for remote replies-only sessions (no fs, terminal, elicitation, or auth terminal). */
+export const REMOTE_PLAN_ONLY_CLIENT_CAPABILITIES = {
+  fs: { readTextFile: false, writeTextFile: false },
+  terminal: false,
+  auth: { terminal: false },
+  session: { notices: {} },
+} as const;
+
 export const CLIENT_INFO = {
   name: 'joy-media-desktop',
   title: 'JOY Media',
-  version: '1.2.1',
+  version: '1.2.2',
 } as const;
 
 const MODEL_STALL_MS = 5 * 60_000;
@@ -2195,6 +2210,22 @@ export interface AgentSessionOptions {
   readonly stallMs?: number | undefined;
   readonly answerOnly?: boolean | undefined;
   readonly forget?: boolean | undefined;
+  /**
+   * When false, `resume` MUST succeed via `session/resume` or `session/load` and MUST NOT fall
+   * back to `session/new`. Defaults to true for backwards-compatible desktop behavior.
+   */
+  readonly allowNewFallback?: boolean | undefined;
+  /**
+   * Strict remote replies-only mode: negotiates minimal client capabilities, denies all permission
+   * and elicitation callbacks, attaches zero MCP servers, and requires verified agent-side tool
+   * restriction (failing closed otherwise).
+   */
+  readonly remotePlanOnly?: boolean | undefined;
+  /**
+   * Set true only when the caller has verified that the launched CLI/adapter enforces zero-tool
+   * replies-only execution via CLI flags; otherwise `initialize` must advertise it.
+   */
+  readonly verifiedAgentToolRestriction?: boolean | undefined;
 }
 
 export interface AgentSessionInfo {
@@ -2204,6 +2235,8 @@ export interface AgentSessionInfo {
   readonly configOptions: readonly AcpConfigOption[] | null;
   readonly promptCapabilities: Record<string, unknown> | null;
   readonly steering: boolean;
+  readonly agentCapabilities?: Record<string, unknown> | null | undefined;
+  readonly sessionCapabilities?: Record<string, unknown> | null | undefined;
 }
 
 /**
@@ -2382,6 +2415,10 @@ export class AgentSession {
     return this.open();
   }
 
+  getVerifiedUpstreamSessionId(): string | null {
+    return this.sessionId;
+  }
+
   async open(): Promise<AgentSessionInfo> {
     const launch = this.resolveLaunch();
     const extraEnv: Record<string, string> = {
@@ -2422,190 +2459,317 @@ export class AgentSession {
     child.once('error', () => {});
 
     if (!child.stdin || !child.stdout) {
+      this.close({ now: true });
       throw new Error(`${this.spec.label} did not attach stdio pipes.`);
     }
 
-    const stream = acp.ndJsonStream(
-      Writable.toWeb(child.stdin) as WritableStream<Uint8Array>,
-      Readable.toWeb(child.stdout) as ReadableStream<Uint8Array>,
-    );
+    const remotePlanOnly = this.opts.remotePlanOnly === true;
 
-    this.conn = acp
-      .client({ name: CLIENT_INFO.name })
-      .onRequest(acp.methods.client.fs.writeTextFile, async (ctx) => {
-        const target = String((ctx.params as { path?: unknown })?.path ?? '');
-        const verdict = evaluateProtectedProjectFileAccess(target, 'write');
-        if (verdict.blocked) {
-          this.opts.onProtectedFileRejected?.({
-            target,
-            reason: verdict.reason ?? PROTECTED_PROJECT_FILE_GUIDANCE,
+    try {
+      const stream = acp.ndJsonStream(
+        Writable.toWeb(child.stdin) as WritableStream<Uint8Array>,
+        Readable.toWeb(child.stdout) as ReadableStream<Uint8Array>,
+      );
+
+      this.conn = acp
+        .client({ name: CLIENT_INFO.name })
+        .onRequest(acp.methods.client.fs.writeTextFile, async (ctx) => {
+          if (remotePlanOnly) {
+            throw acp.RequestError.methodNotFound(acp.methods.client.fs.writeTextFile);
+          }
+          const target = String((ctx.params as { path?: unknown })?.path ?? '');
+          const verdict = evaluateProtectedProjectFileAccess(target, 'write');
+          if (verdict.blocked) {
+            this.opts.onProtectedFileRejected?.({
+              target,
+              reason: verdict.reason ?? PROTECTED_PROJECT_FILE_GUIDANCE,
+            });
+            throw acp.RequestError.invalidParams(
+              { code: verdict.code, target, recommendedTools: verdict.recommendedTools },
+              verdict.reason ?? PROTECTED_PROJECT_FILE_GUIDANCE,
+            );
+          }
+          throw acp.RequestError.methodNotFound(acp.methods.client.fs.writeTextFile);
+        })
+        .onRequest(acp.methods.client.session.requestPermission, async (ctx) => {
+          if (remotePlanOnly || this.opts.answerOnly) {
+            return { outcome: { outcome: 'cancelled' } };
+          }
+          const params = ctx.params as unknown as Record<string, unknown>;
+          const protectedTarget = findProtectedStorageInPermission(params);
+          if (protectedTarget !== null) {
+            this.opts.onProtectedFileRejected?.({
+              target: protectedTarget,
+              reason: PROTECTED_PROJECT_FILE_GUIDANCE,
+            });
+            return { outcome: { outcome: 'cancelled' } };
+          }
+          const optionId =
+            this.opts.onPermission !== undefined
+              ? await this.opts.onPermission(params)
+              : this.spec.approve
+                ? allowOption(
+                    params as { options?: readonly { kind?: string; optionId: string }[] },
+                  )
+                : null;
+          return optionId
+            ? { outcome: { outcome: 'selected', optionId } }
+            : { outcome: { outcome: 'cancelled' } };
+        })
+        .onRequest(acp.methods.client.elicitation.create, async (ctx) => {
+          if (remotePlanOnly) return { action: 'decline' };
+          const params = ctx.params as unknown as Record<string, unknown>;
+          const questions = formQuestions(params);
+          if (!questions || !this.opts.onQuestion) return { action: 'decline' };
+          const answers = await this.opts.onQuestion({
+            message: typeof params['message'] === 'string' ? params['message'] : '',
+            toolCallId: typeof params['toolCallId'] === 'string' ? params['toolCallId'] : null,
+            questions,
           });
-          throw acp.RequestError.invalidParams(
-            { code: verdict.code, target, recommendedTools: verdict.recommendedTools },
-            verdict.reason ?? PROTECTED_PROJECT_FILE_GUIDANCE,
+          return answers
+            ? { action: 'accept', content: formContent(questions, answers) }
+            : { action: 'decline' };
+        })
+        .onNotification(acp.methods.client.session.update, (ctx) => {
+          const rawUpdate = ctx.params.update as unknown as Record<string, unknown>;
+          const update = withToolKind(rawUpdate, this.spec.toolKinds);
+          const updateKind = String(update['sessionUpdate'] ?? '');
+          this.heard = Date.now();
+          if (this.replaying) return;
+          if (SPOKE.has(updateKind)) this.spoke = true;
+          const phase = agentPhase(update);
+          if (phase) this.phase = phase;
+          if (updateKind === 'compaction_update') return;
+          if (isCodex) {
+            const refused = codexServiceError(update);
+            if (refused) {
+              this.refused = refused;
+              return;
+            }
+          }
+          const outUpdate = update['configOptions']
+            ? { ...update, configOptions: distinctOptions(update['configOptions']) }
+            : update;
+          this.opts.onUpdate?.(outUpdate);
+          if (isCodex) {
+            const notice = codexNotice(update);
+            if (notice && notice['title'] !== this.lastNotice) {
+              this.lastNotice = String(notice['title']);
+              this.opts.onUpdate?.(notice);
+            }
+          }
+        })
+        .connect(stream);
+
+      const init = (await this.conn.agent
+        .request(acp.methods.agent.initialize, {
+          protocolVersion: acp.PROTOCOL_VERSION,
+          clientCapabilities: (remotePlanOnly
+            ? REMOTE_PLAN_ONLY_CLIENT_CAPABILITIES
+            : CLIENT_CAPABILITIES) as unknown as acp.ClientCapabilities,
+          clientInfo: CLIENT_INFO,
+        })
+        .catch((e) => {
+          throw signInError(this.spec.label, e, { own: this.spec.login === null });
+        })) as unknown as Record<string, unknown>;
+
+      const caps = (init['agentCapabilities'] as Record<string, unknown> | undefined) ?? {};
+      const sessionCaps =
+        (caps['sessionCapabilities'] as Record<string, unknown> | undefined) ?? {};
+
+      if (remotePlanOnly) {
+        const capsMeta = (caps['_meta'] as Record<string, unknown> | undefined) ?? {};
+        const initMetaObj = (init['_meta'] as Record<string, unknown> | undefined) ?? {};
+        const joyMeta = (capsMeta['joyMedia'] ?? initMetaObj['joyMedia']) as
+          Record<string, unknown> | undefined;
+        const agentEnforcesRepliesOnly =
+          this.opts.verifiedAgentToolRestriction === true ||
+          caps['toolsDisabled'] === true ||
+          joyMeta?.['repliesOnlyEnforced'] === true ||
+          initMetaObj['repliesOnlyEnforced'] === true;
+        if (!agentEnforcesRepliesOnly) {
+          throw Object.assign(
+            new Error(
+              `${this.spec.label} does not advertise verified agent-side tool restriction for replies-only remote execution.`,
+            ),
+            { code: 'remote-policy-unsupported' },
           );
         }
-        throw acp.RequestError.methodNotFound(acp.methods.client.fs.writeTextFile);
-      })
-      .onRequest(acp.methods.client.session.requestPermission, async (ctx) => {
-        const params = ctx.params as unknown as Record<string, unknown>;
-        const protectedTarget = findProtectedStorageInPermission(params);
-        if (protectedTarget !== null) {
-          this.opts.onProtectedFileRejected?.({
-            target: protectedTarget,
-            reason: PROTECTED_PROJECT_FILE_GUIDANCE,
-          });
-          return { outcome: { outcome: 'cancelled' } };
-        }
-        if (this.opts.answerOnly) {
-          return { outcome: { outcome: 'cancelled' } };
-        }
-        const optionId =
-          this.opts.onPermission !== undefined
-            ? await this.opts.onPermission(params)
-            : this.spec.approve
-              ? allowOption(params as { options?: readonly { kind?: string; optionId: string }[] })
-              : null;
-        return optionId
-          ? { outcome: { outcome: 'selected', optionId } }
-          : { outcome: { outcome: 'cancelled' } };
-      })
-      .onRequest(acp.methods.client.elicitation.create, async (ctx) => {
-        const params = ctx.params as unknown as Record<string, unknown>;
-        const questions = formQuestions(params);
-        if (!questions || !this.opts.onQuestion) return { action: 'decline' };
-        const answers = await this.opts.onQuestion({
-          message: typeof params['message'] === 'string' ? params['message'] : '',
-          toolCallId: typeof params['toolCallId'] === 'string' ? params['toolCallId'] : null,
-          questions,
-        });
-        return answers
-          ? { action: 'accept', content: formContent(questions, answers) }
-          : { action: 'decline' };
-      })
-      .onNotification(acp.methods.client.session.update, (ctx) => {
-        const rawUpdate = ctx.params.update as unknown as Record<string, unknown>;
-        const update = withToolKind(rawUpdate, this.spec.toolKinds);
-        const updateKind = String(update['sessionUpdate'] ?? '');
-        if (SPOKE.has(updateKind)) this.spoke = true;
-        this.heard = Date.now();
-        const phase = agentPhase(update);
-        if (phase) this.phase = phase;
-        if (this.replaying) return;
-        if (updateKind === 'compaction_update') return;
-        if (isCodex) {
-          const refused = codexServiceError(update);
-          if (refused) {
-            this.refused = refused;
-            return;
-          }
-        }
-        const outUpdate = update['configOptions']
-          ? { ...update, configOptions: distinctOptions(update['configOptions']) }
-          : update;
-        this.opts.onUpdate?.(outUpdate);
-        if (isCodex) {
-          const notice = codexNotice(update);
-          if (notice && notice['title'] !== this.lastNotice) {
-            this.lastNotice = String(notice['title']);
-            this.opts.onUpdate?.(notice);
-          }
-        }
-      })
-      .connect(stream);
+      }
 
-    const init = (await this.conn.agent
-      .request(acp.methods.agent.initialize, {
-        protocolVersion: acp.PROTOCOL_VERSION,
-        clientCapabilities: CLIENT_CAPABILITIES as unknown as acp.ClientCapabilities,
-        clientInfo: CLIENT_INFO,
-      })
-      .catch((e) => {
-        throw signInError(this.spec.label, e, { own: this.spec.login === null });
-      })) as unknown as Record<string, unknown>;
+      const denyRules = keyFileRules(
+        [...(this.opts.appHomes ?? []), join(homedir(), '.joy-media')],
+        [this.opts.cwd, ...(this.opts.projectDirs ?? [])],
+      );
 
-    const denyRules = keyFileRules(
-      [...(this.opts.appHomes ?? []), join(homedir(), '.joy-media')],
-      [this.opts.cwd, ...(this.opts.projectDirs ?? [])],
-    );
-
-    const sessionParams: Record<string, unknown> = {
-      cwd: this.opts.cwd,
-      mcpServers: this.opts.mcpServers ? [...this.opts.mcpServers] : [],
-      ...(isClaude
-        ? {
-            _meta: {
-              ...(this.opts.systemGuidance
+      const baseMeta: Record<string, unknown> = {
+        ...(isClaude
+          ? {
+              ...(this.opts.systemGuidance && !remotePlanOnly
                 ? { systemPrompt: { append: this.opts.systemGuidance } }
                 : {}),
               claudeCode: {
                 options: {
                   ...(this.opts.forget ? { persistSession: false } : {}),
-                  settings: { permissions: { deny: denyRules } },
+                  settings: {
+                    permissions: { deny: remotePlanOnly ? ['*'] : denyRules },
+                  },
                 },
               },
-            },
+            }
+          : {}),
+        ...(remotePlanOnly ? { joyMedia: { policy: 'replies-only', toolsDisabled: true } } : {}),
+      };
+
+      const sessionParams: Record<string, unknown> = {
+        cwd: this.opts.cwd,
+        mcpServers: remotePlanOnly ? [] : this.opts.mcpServers ? [...this.opts.mcpServers] : [],
+        ...(Object.keys(baseMeta).length > 0 ? { _meta: baseMeta } : {}),
+      };
+
+      const authMethods = (init['authMethods'] as Array<{ id?: string }> | undefined) ?? [];
+      if (
+        !remotePlanOnly &&
+        this.spec.authenticate &&
+        authMethods.some((m) => m.id === this.spec.authenticate)
+      ) {
+        await this.conn.agent
+          .request(acp.methods.agent.authenticate, { methodId: this.spec.authenticate })
+          .catch((e) => {
+            throw signInError(this.spec.label, e, { own: this.spec.login === null });
+          });
+      }
+
+      const allowNewFallback = this.opts.allowNewFallback ?? true;
+      let session: Record<string, unknown> | null = null;
+      if (this.opts.resume) {
+        const requestedResumeId = this.opts.resume;
+        if (sessionCaps['resume']) {
+          this.replaying = true;
+          let resumeResult:
+            | { readonly ok: true; readonly value: Record<string, unknown> }
+            | { readonly ok: false; readonly error: unknown };
+          try {
+            resumeResult = await this.conn.agent
+              .request(acp.methods.agent.session.resume, {
+                ...sessionParams,
+                sessionId: requestedResumeId,
+              } as unknown as acp.ResumeSessionRequest)
+              .then(
+                (r) => ({ ok: true as const, value: r as unknown as Record<string, unknown> }),
+                (err) => ({ ok: false as const, error: err }),
+              );
+          } finally {
+            this.replaying = false;
           }
-        : {}),
-    };
+          if (resumeResult.ok) {
+            const returnedId =
+              typeof resumeResult.value?.['sessionId'] === 'string' &&
+              resumeResult.value['sessionId'].trim().length > 0
+                ? resumeResult.value['sessionId'].trim()
+                : requestedResumeId;
+            if (returnedId !== requestedResumeId) {
+              if (!allowNewFallback) {
+                throw Object.assign(
+                  new Error(`${this.spec.label} resumed a different session than requested.`),
+                  { code: 'exact-resume-mismatch' },
+                );
+              }
+              session = null;
+            } else {
+              session = { ...resumeResult.value, sessionId: requestedResumeId };
+            }
+          } else if (!allowNewFallback) {
+            throw Object.assign(
+              new Error(`${this.spec.label} declined to resume the pinned session.`),
+              { code: 'exact-resume-failed', cause: resumeResult.error },
+            );
+          }
+        } else if (caps['loadSession']) {
+          this.replaying = true;
+          let loadResult:
+            | { readonly ok: true; readonly value: Record<string, unknown> }
+            | { readonly ok: false; readonly error: unknown };
+          try {
+            loadResult = await this.conn.agent
+              .request(acp.methods.agent.session.load, {
+                ...sessionParams,
+                sessionId: requestedResumeId,
+              } as unknown as acp.LoadSessionRequest)
+              .then(
+                (r) => ({ ok: true as const, value: r as unknown as Record<string, unknown> }),
+                (err) => ({ ok: false as const, error: err }),
+              );
+          } finally {
+            this.replaying = false;
+          }
+          if (loadResult.ok) {
+            const returnedId =
+              typeof loadResult.value?.['sessionId'] === 'string' &&
+              loadResult.value['sessionId'].trim().length > 0
+                ? loadResult.value['sessionId'].trim()
+                : requestedResumeId;
+            if (returnedId !== requestedResumeId) {
+              if (!allowNewFallback) {
+                throw Object.assign(
+                  new Error(`${this.spec.label} loaded a different session than requested.`),
+                  { code: 'exact-resume-mismatch' },
+                );
+              }
+              session = null;
+            } else {
+              session = { ...loadResult.value, sessionId: requestedResumeId };
+            }
+          } else if (!allowNewFallback) {
+            throw Object.assign(
+              new Error(`${this.spec.label} declined to load the pinned session.`),
+              { code: 'exact-resume-failed', cause: loadResult.error },
+            );
+          }
+        } else if (!allowNewFallback) {
+          throw Object.assign(
+            new Error(
+              `${this.spec.label} does not advertise session/resume or loadSession capability.`,
+            ),
+            { code: 'exact-resume-unsupported' },
+          );
+        }
+      }
 
-    const authMethods = (init['authMethods'] as Array<{ id?: string }> | undefined) ?? [];
-    if (this.spec.authenticate && authMethods.some((m) => m.id === this.spec.authenticate)) {
-      await this.conn.agent
-        .request(acp.methods.agent.authenticate, { methodId: this.spec.authenticate })
-        .catch((e) => {
-          throw signInError(this.spec.label, e, { own: this.spec.login === null });
-        });
+      const resumed = Boolean(session);
+      if (!session) {
+        if (this.opts.resume && !allowNewFallback) {
+          throw Object.assign(
+            new Error(`${this.spec.label} could not restore the exact session.`),
+            { code: 'exact-resume-failed' },
+          );
+        }
+        session = (await this.conn.agent
+          .request(acp.methods.agent.session.new, sessionParams as unknown as acp.NewSessionRequest)
+          .catch((e) => {
+            throw signInError(this.spec.label, e, { own: this.spec.login === null });
+          })) as unknown as Record<string, unknown>;
+      }
+
+      this.sessionId = String(session['sessionId']);
+      this.deletable = Boolean(sessionCaps['delete']);
+      const initMeta = init['_meta'] as { steering?: { supported?: boolean } } | undefined;
+
+      this.info = {
+        sessionId: this.sessionId,
+        resumed,
+        agentInfo: (init['agentInfo'] as Record<string, unknown> | null) ?? null,
+        configOptions: distinctOptions(session['configOptions']),
+        promptCapabilities: (caps['promptCapabilities'] as Record<string, unknown> | null) ?? null,
+        steering: initMeta?.steering?.supported === true,
+        agentCapabilities: caps,
+        sessionCapabilities: sessionCaps,
+      };
+      return this.info;
+    } catch (error) {
+      this.close({ now: true });
+      throw error;
     }
-
-    const caps = (init['agentCapabilities'] as Record<string, unknown> | undefined) ?? {};
-    const sessionCaps = (caps['sessionCapabilities'] as Record<string, unknown> | undefined) ?? {};
-    let session: Record<string, unknown> | null = null;
-    if (this.opts.resume && sessionCaps['resume']) {
-      session = await this.conn.agent
-        .request(acp.methods.agent.session.resume, {
-          ...sessionParams,
-          sessionId: this.opts.resume,
-        } as unknown as acp.ResumeSessionRequest)
-        .then(
-          (r) => ({ ...(r as unknown as Record<string, unknown>), sessionId: this.opts.resume }),
-          () => null,
-        );
-    } else if (this.opts.resume && caps['loadSession']) {
-      this.replaying = true;
-      session = await this.conn.agent
-        .request(acp.methods.agent.session.load, {
-          ...sessionParams,
-          sessionId: this.opts.resume,
-        } as unknown as acp.LoadSessionRequest)
-        .then(
-          (r) => ({ ...(r as unknown as Record<string, unknown>), sessionId: this.opts.resume }),
-          () => null,
-        );
-      this.replaying = false;
-    }
-    const resumed = Boolean(session);
-    if (!session) {
-      session = (await this.conn.agent
-        .request(acp.methods.agent.session.new, sessionParams as unknown as acp.NewSessionRequest)
-        .catch((e) => {
-          throw signInError(this.spec.label, e, { own: this.spec.login === null });
-        })) as unknown as Record<string, unknown>;
-    }
-
-    this.sessionId = String(session['sessionId']);
-    this.deletable = Boolean(sessionCaps['delete']);
-    const initMeta = init['_meta'] as { steering?: { supported?: boolean } } | undefined;
-
-    this.info = {
-      sessionId: this.sessionId,
-      resumed,
-      agentInfo: (init['agentInfo'] as Record<string, unknown> | null) ?? null,
-      configOptions: distinctOptions(session['configOptions']),
-      promptCapabilities: (caps['promptCapabilities'] as Record<string, unknown> | null) ?? null,
-      steering: initMeta?.steering?.supported === true,
-    };
-    return this.info;
   }
 
   async prompt(blocks: readonly Record<string, unknown>[]): Promise<string> {

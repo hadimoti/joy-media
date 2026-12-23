@@ -2990,6 +2990,90 @@ describe('Desktop project open adoption', () => {
     },
   );
 
+  it('waits for an in-flight read-only revision poll before deciding matchesSavedDraft and still fails closed on external changes, errors, or concurrent edits', async () => {
+    vi.useFakeTimers();
+    const fixture = await mountRevisionObservation();
+    const readDraft = () => readCompleteEditorSessionBundle(fixture.session);
+
+    // (a) Unchanged head -> returns true after poll settles.
+    let finishRead!: (value: ProjectHeadReadResult) => void;
+    fixture.setPendingRead(
+      new Promise<ProjectHeadReadResult>((resolve) => {
+        finishRead = resolve;
+      }),
+    );
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2000);
+    });
+    const okPromise = fixture.getStatus().matchesSavedDraft?.('rev-1', readDraft);
+    await act(async () => {
+      finishRead(fixture.getHead());
+      await Promise.resolve();
+    });
+    await expect(okPromise).resolves.toBe(true);
+
+    // (b) Concurrent in-memory edit while revision poll is in flight -> fails closed (false).
+    fixture.setPendingRead(
+      new Promise<ProjectHeadReadResult>((resolve) => {
+        finishRead = resolve;
+      }),
+    );
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2000);
+    });
+    const editedPromise = fixture.getStatus().matchesSavedDraft?.('rev-1', readDraft);
+    await act(async () => {
+      fixture.session.replaceVisualProject({
+        ...fixture.session.visualProject,
+        title: 'Mutated during revision poll',
+      });
+      finishRead(fixture.getHead());
+      await Promise.resolve();
+    });
+    await expect(editedPromise).resolves.toBe(false);
+
+    // (c) Poll transport error -> fails closed (false).
+    fixture.setPendingRead(
+      new Promise<ProjectHeadReadResult>((resolve) => {
+        finishRead = resolve;
+      }),
+    );
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2000);
+    });
+    const errPromise = fixture.getStatus().matchesSavedDraft?.('rev-1', readDraft);
+    await act(async () => {
+      finishRead({ kind: 'error', reason: 'transport' });
+      await Promise.resolve();
+    });
+    await expect(errPromise).resolves.toBe(false);
+
+    // (d) Poll observes newer external revision -> fails closed (false).
+    fixture.setPendingRead(
+      new Promise<ProjectHeadReadResult>((resolve) => {
+        finishRead = resolve;
+      }),
+    );
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2000);
+    });
+    const stalePromise = fixture.getStatus().matchesSavedDraft?.('rev-1', readDraft);
+    await act(async () => {
+      const head = fixture.getHead();
+      finishRead(
+        head.kind === 'found'
+          ? {
+              ...head,
+              revision: 'rev-external',
+              bundle: { ...head.bundle, visual: { ...head.bundle.visual, title: 'External' } },
+            }
+          : head,
+      );
+      await Promise.resolve();
+    });
+    await expect(stalePromise).resolves.toBe(false);
+  });
+
   it('cancels the export while a native save is pending and still commits the edit', async () => {
     const fixture = await mountRevisionObservation();
     const save = fixture.getStatus();

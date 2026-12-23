@@ -102,7 +102,7 @@
   font-size: 12px;
 }
 
-/* Quiet cards: geometric preview stays completely static at rest; animates only on hover or focus. */
+/* Preview motion is opt-in through hover or keyboard focus. */
 .motion-card.is-quiet {
   position: relative;
   border: 1px solid var(--joy-border-subtle, #26262a);
@@ -133,19 +133,66 @@
   border-radius: 5px;
 }
 
-.motion-card-geometric-glyph {
-  width: 28px;
-  height: 18px;
-  border-radius: 4px;
-  border: 1.5px solid var(--joy-text-secondary, #b2b2b8);
-  background: rgba(255, 213, 104, 0.14);
+.motion-card.is-quiet .motion-card-preview {
+  width: 100%;
+  aspect-ratio: 5 / 4;
+  background: radial-gradient(ellipse at 50% 30%, #254153, #101923);
+}
+.motion-card[data-motion-phase='out'] .motion-card-preview {
+  background: radial-gradient(ellipse at 50% 30%, #473555, #1d152d);
+}
+.motion-card[data-motion-phase='emphasis'] .motion-card-preview {
+  background: radial-gradient(ellipse at 50% 30%, #254941, #10211f);
+}
+.motion-card-trail {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  color: rgb(255 255 255 / 42%);
+}
+.motion-card.is-quiet .motion-card-live img {
+  width: 48%;
+  height: auto;
+  margin-bottom: 10%;
+  filter: drop-shadow(0 3px 4px #0005);
+}
+.motion-card.is-quiet .motion-card-duration {
+  font-size: 12px;
+  color: #eee;
+  background: #080a0f99;
+  font-variant-numeric: tabular-nums;
+  left: 4px;
+  bottom: 4px;
+  padding: 1px 4px;
+  transform: none;
+}
+.motion-card.is-quiet .motion-card-actions {
+  position: absolute;
+  inset: 3px 3px auto auto;
+  padding: 0;
+}
+.motion-card.is-quiet .motion-card-body {
   box-sizing: border-box;
+  width: 100%;
+  padding: 6px;
+  text-align: left;
 }
-
-.motion-card.is-active .motion-card-geometric-glyph {
-  border-color: var(--joy-accent, #ffd568);
+.motion-card.is-quiet .motion-card-name {
+  font-size: 12px;
 }
-
+.motion-card .motion-fav-btn {
+  background: #090b1085;
+  color: #ededf1;
+}
+.motion-card .motion-fav-btn.favored {
+  color: var(--joy-accent);
+}
+@media (hover: hover) {
+  .motion-card:not(:hover):not(:focus-within) .motion-fav-btn:not(.favored) {
+    opacity: 0;
+  }
+}
 .motion-card.is-quiet .motion-card-live,
 .motion-card.is-quiet[data-preview-animating='false'] .motion-card-live {
   animation: none !important;

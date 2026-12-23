@@ -144,6 +144,19 @@ export function createFirstPartySceneBundleUrl(scene: FirstPartyScenePackage): s
   return `data:text/javascript,${encodeURIComponent(source)}`;
 }
 
+function mountScenePreviewIframe(
+  parent: HTMLElement,
+  iframe: HTMLIFrameElement,
+  inline: boolean,
+): void {
+  parent.appendChild(iframe);
+  if (!inline && typeof iframe.getBoundingClientRect === 'function') {
+    // Commit the offscreen iframe's viewport box once on mount so the first
+    // cold capture never races a 0x0 initial containing block inside the iframe.
+    void iframe.getBoundingClientRect();
+  }
+}
+
 export function createScenePreviewHost(options: {
   readonly instanceId: string;
   readonly scene: FirstPartyScenePackage;
@@ -183,7 +196,7 @@ export function createScenePreviewHost(options: {
         'border:0',
       ].join(';');
   const parent = options.parent ?? document.body;
-  parent.appendChild(iframe);
+  mountScenePreviewIframe(parent, iframe, inline);
 
   const sessionEndpoint = {
     postMessage(message: ScenePreviewMessage, _targetOrigin: '*'): void {
@@ -351,7 +364,7 @@ export function createOpenFilmScenePreviewHost(options: {
         'border:0',
       ].join(';');
   const parent = options.parent ?? document.body;
-  parent.appendChild(iframe);
+  mountScenePreviewIframe(parent, iframe, inline);
 
   const session = new ScenePreviewSession(options.instanceId, {
     postMessage(message: ScenePreviewMessage, _targetOrigin: '*'): void {

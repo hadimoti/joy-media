@@ -61,12 +61,147 @@ test('shortcut labels expand into every individual key chord', () => {
 
 test('every app shortcut-reference action has a state check', () => {
   const source = readFileSync(
-    new URL('../../../apps/editor-web/src/keyboard-shortcuts.ts', import.meta.url),
+    new URL('../../../apps/editor-web/src/shortcut-reference.ts', import.meta.url),
     'utf8',
   );
   const labels = [...source.matchAll(/action:\s*'([^']+)'/gu)].map((match) => match[1]);
-  assert.ok(labels.length > 0);
+  assert.equal(labels.length, 38, `shortcut-reference.ts lists 38 rows, found ${labels.length}`);
   for (const label of labels) assert.ok(SHORTCUT_ACTIONS.has(label), `${label} has no state check`);
+  assert.deepEqual(parseShortcutAlternatives('V / B / R'), ['V', 'B', 'R']);
+  assert.deepEqual(SHORTCUT_ACTIONS.get('Select / Split / Rate Stretch tool (Timeline)'), {
+    fields: ['selectTool', 'splitTool', 'rateStretchTool'],
+  });
+});
+
+test('view.keyboardShortcuts, window.focusNextPanel, and window.resetWorkspace checks assert actual state transitions and reject no-op/wrong states', async () => {
+  // 1. view.keyboardShortcuts: opens, waits for lazy groups, verifies groups, and closes; rejects empty groups.
+  let shortcutsOpen = false;
+  let shortcutGroups = [
+    { title: 'Playback', rows: [{ keys: 'Space', action: 'Toggle playback' }] },
+  ];
+  const shortcutsPage = createFakePage({
+    answers: ({ method, fn, path }) => {
+      if (method === 'evaluate' && fn === 'readEditorSnapshot') {
+        return { shortcutsOpen, focusedElement: 'BODY::' };
+      }
+      if (method === 'evaluate' && fn === 'readShortcutsDialog') {
+        return { open: shortcutsOpen, groups: shortcutsOpen ? shortcutGroups : [] };
+      }
+      if (path.includes('Close shortcuts') && method === 'click') {
+        shortcutsOpen = false;
+      }
+      return undefined;
+    },
+  });
+  const ksMsg = await ACTION_CHECKS['view.keyboardShortcuts']({
+    page: shortcutsPage,
+    ctx: {},
+    rowId: 'D-071',
+    surface: 'menu',
+    fire: async () => {
+      shortcutsOpen = true;
+    },
+  });
+  assert.match(ksMsg, /opened 1 groups and closed/u);
+  shortcutGroups = [];
+  await assert.rejects(
+    ACTION_CHECKS['view.keyboardShortcuts']({
+      page: shortcutsPage,
+      ctx: {},
+      rowId: 'D-071',
+      surface: 'menu',
+      fire: async () => {
+        shortcutsOpen = true;
+      },
+    }),
+    /showed no shortcut groups/u,
+  );
+
+  // 2. window.focusNextPanel: passes only when focus enters the next visible dock panel;
+  // rejects unchanged panel, BODY, app-menu-trigger, or any arbitrary non-dock control.
+  let focused = 'BUTTON:Timeline:timeline-btn';
+  let focusedPanel = 'Timeline';
+  const focusPage = createFakePage({
+    answers: ({ method, fn }) => {
+      if (method === 'evaluate' && fn === 'readEditorSnapshot') {
+        return { focusedElement: focused, focusedPanel };
+      }
+      return undefined;
+    },
+  });
+  const focusMsg = await ACTION_CHECKS['window.focusNextPanel']({
+    page: focusPage,
+    ctx: {},
+    rowId: 'D-071',
+    surface: 'menu',
+    fire: async () => {
+      focused = 'DIV:Program Monitor:monitor-canvas-wrap';
+      focusedPanel = 'Program Monitor';
+    },
+  });
+  assert.match(focusMsg, /moved focus.*Timeline -> Program Monitor/u);
+  for (const [badTarget, badPanel] of [
+    ['BUTTON:Timeline:timeline-btn', 'Timeline'],
+    ['BUTTON:Add track:icon-button', 'Timeline'],
+    ['BODY::', null],
+    ['BUTTON::app-menu-trigger', null],
+    ['BUTTON:Export:header-export-btn', null],
+  ]) {
+    focused = 'BUTTON:Timeline:timeline-btn';
+    focusedPanel = 'Timeline';
+    await assert.rejects(
+      ACTION_CHECKS['window.focusNextPanel']({
+        page: focusPage,
+        ctx: {},
+        rowId: 'D-071',
+        surface: 'menu',
+        fire: async () => {
+          focused = badTarget;
+          focusedPanel = badPanel;
+        },
+      }),
+      /did not move focus into the next visible panel/u,
+    );
+  }
+
+  // 3. window.resetWorkspace: switches to Enhance, fires reset, verifies Edit + restored panels; rejects stuck workspace.
+  let activeWorkspace = 'Edit';
+  const resetPage = createFakePage({
+    answers: ({ method, fn, path }) => {
+      if (path.includes('menuitemradio') && path.includes('Enhance') && method === 'click') {
+        activeWorkspace = 'Enhance';
+      }
+      if (path.includes('Workspace:') && method === 'textContent') {
+        return `Workspace: ${activeWorkspace}`;
+      }
+      if (method === 'evaluate' && fn === 'readPanelOpen') {
+        return { shown: activeWorkspace === 'Edit', tabCount: 1, tabActive: true, focused: false };
+      }
+      return undefined;
+    },
+  });
+  const resetMsg = await ACTION_CHECKS['window.resetWorkspace']({
+    page: resetPage,
+    ctx: {},
+    rowId: 'D-071',
+    surface: 'menu',
+    fire: async () => {
+      activeWorkspace = 'Edit';
+    },
+  });
+  assert.match(resetMsg, /restored the Edit workspace/u);
+  await assert.rejects(
+    ACTION_CHECKS['window.resetWorkspace']({
+      page: resetPage,
+      ctx: {},
+      rowId: 'D-071',
+      surface: 'menu',
+      fire: async () => {
+        // intentionally leaves Enhance active
+      },
+    }),
+    /Reset Workspace left Workspace: Enhance/u,
+  );
 });
 
 test('editor snapshots report missing Monitor focus as false', () => {
@@ -83,7 +218,10 @@ test('editor snapshots report missing Monitor focus as false', () => {
     querySelectorAll: () => [],
   };
   try {
-    assert.equal(readEditorSnapshot().monitorFocus, false);
+    const snap = readEditorSnapshot();
+    assert.equal(snap.monitorFocus, false);
+    assert.equal(snap.rateStretchTool, null);
+    assert.equal(snap.focusedPanel, null);
   } finally {
     if (original === undefined) delete globalThis.document;
     else globalThis.document = original;

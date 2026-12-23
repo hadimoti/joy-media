@@ -14,6 +14,11 @@ import type {
   JoyAgentLookInstanceContext,
 } from './context-snapshot.js';
 import type { JoyAgentConversationEntityReference } from './conversation-entity-references.js';
+import {
+  buildJoyCodeResumeContext,
+  type BuildJoyCodeResumeContextInput,
+} from './resume-context.js';
+import { buildPagedSceneFacts } from './scene-facts.js';
 
 export interface BuildJoyAgentContextInput {
   readonly session: EditorSession;
@@ -24,6 +29,15 @@ export interface BuildJoyAgentContextInput {
     readonly role: 'user' | 'assistant';
     readonly body: string;
   }[];
+  /**
+   * Optional verified saved JoyCode session from which to derive the prior-turn
+   * window before appending new input. Used when `conversationMessages` is not
+   * supplied directly.
+   */
+  readonly joyCodeSession?: Pick<
+    BuildJoyCodeResumeContextInput,
+    'projectId' | 'session' | 'currentPrompt' | 'excludeMessageIds'
+  >;
   /** Re-resolved, currently valid durable entity references. */
   readonly recentEntityReferences?: readonly JoyAgentConversationEntityReference[];
   /** A single conversation follow-up target, if the prompt named one. */
@@ -72,6 +86,18 @@ export function buildJoyAgentContextInput(
       createdEntityIds: instance.createdEntityIds,
     };
   });
+
+  const resolvedConversationMessages =
+    input.conversationMessages ??
+    (input.joyCodeSession === undefined
+      ? undefined
+      : buildJoyCodeResumeContext(input.joyCodeSession).messages);
+
+  const sceneFacts = buildPagedSceneFacts({
+    visualProject: session.visualProject,
+    timelineProject: session.timelineProject,
+    pageSize: 32,
+  }).scenes;
 
   return {
     projectId: session.visualProject.id,
@@ -125,13 +151,14 @@ export function buildJoyAgentContextInput(
           .map((animation) => animation.binding.propertyId),
       ],
     })),
-    ...(input.conversationMessages === undefined
+    ...(resolvedConversationMessages === undefined
       ? {}
-      : { conversation: input.conversationMessages }),
+      : { conversation: resolvedConversationMessages }),
     ...(input.recentEntityReferences === undefined || input.recentEntityReferences.length === 0
       ? {}
       : { recentEntityReferences: input.recentEntityReferences }),
     ...(lookInstances.length === 0 ? {} : { lookInstances }),
+    ...(sceneFacts.length === 0 ? {} : { scenes: sceneFacts }),
     ...(input.creativeBrief === undefined ? {} : { creativeBrief: input.creativeBrief }),
   };
 }

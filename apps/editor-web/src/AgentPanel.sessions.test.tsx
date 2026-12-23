@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act } from 'react';
+import { act, StrictMode, useCallback, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DatabaseSync } from 'node:sqlite';
@@ -47,6 +47,16 @@ import {
   type ByokSessionStatus,
   type MainToWorkerMessage,
 } from './joy-agent/protocol.js';
+import {
+  createJoyCodeSessionCoordinator,
+  type JoyCodeSessionCoordinator,
+} from './joy-agent/session-coordinator.js';
+import {
+  createJoyCodeTelegramChannelBridge,
+  type JoyCodeTelegramChannelBridge,
+  type JoyCodeTelegramChannelTransport,
+} from './joy-agent/channel-bridge.js';
+import { useOwnedLifecycleResource } from './joy-agent/ui/use-owned-resource.js';
 
 (
   globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -72,6 +82,7 @@ function mount(
   factory?: () => Promise<JoyCodeProjectSessionNativeHost | undefined>,
   onIdentity?: (sessionId: string) => void,
   client?: JoyAgentEngineClient,
+  sessionCoordinator?: JoyCodeSessionCoordinator,
 ) {
   const project = buildReferenceSpikeProject();
   const session = new EditorSession(storage, project, INITIAL_EDITOR_PROJECT);
@@ -91,6 +102,7 @@ function mount(
         storage={storage as never}
         {...(onIdentity === undefined ? {} : { onJoyCodeSessionIdentityChange: onIdentity })}
         {...(factory === undefined ? {} : { nativeProjectSessionHostFactory: factory })}
+        {...(sessionCoordinator === undefined ? {} : { sessionCoordinator })}
         {...(client === undefined
           ? {}
           : {
@@ -1534,5 +1546,618 @@ describe('AgentPanel project sessions', () => {
     expect(container?.querySelector('.joy-code-session-notice')?.textContent).toContain(
       '256-receipt project limit',
     );
+  });
+
+  it('survives dock remount with one coordinator writer and blocks late callback after project switch even with identical session IDs', async () => {
+    const storage = memoryStorage();
+    const projectA = buildReferenceSpikeProject();
+    const sharedSessionId = 'identical-session-id';
+    let hostFactoryCalls = 0;
+    let storedA: JoyCodeProjectSessionContract | undefined;
+    let indexRevA: string | null = null;
+    const hostA: JoyCodeProjectSessionNativeHost = {
+      browserProjectId: projectA.id,
+      catalogProjectId: 'catalog-project-a',
+      async readProject() {
+        return storedA === undefined
+          ? {
+              schemaVersion: 1,
+              status: 'missing',
+              projectId: 'catalog-project-a',
+              projectRevision: 'head-a',
+            }
+          : {
+              schemaVersion: 1,
+              status: 'ready',
+              projectId: 'catalog-project-a',
+              projectRevision: 'head-a',
+              indexRevision: indexRevA,
+              record: storedA,
+            };
+      },
+      async inspectCorruption() {
+        throw new Error('not used');
+      },
+      async recoverProject() {
+        throw new Error('not used');
+      },
+      async commitProject(request) {
+        storedA = request.record;
+        indexRevA = request.indexRevision;
+        return { schemaVersion: 1, status: 'committed', indexRevision: request.indexRevision };
+      },
+    };
+    const factoryA = vi.fn(async () => {
+      hostFactoryCalls += 1;
+      return hostA;
+    });
+    const coordinatorA = createJoyCodeSessionCoordinator({
+      browserProjectId: projectA.id,
+      catalogProjectId: 'catalog-project-a',
+      storage,
+      initialSessionId: sharedSessionId,
+      nativeProjectSessionHostFactory: factoryA,
+    });
+    await coordinatorA.waitForNativeReady();
+    await coordinatorA.flushNativeCommits();
+
+    // Mount panel 1 -> start a turn via coordinator -> hide (unmount) panel -> remount panel.
+    mount(storage, undefined, undefined, undefined, coordinatorA);
+    expect(sessionSelect().value).toBe(sharedSessionId);
+
+    const scopeA = coordinatorA.getVerifiedScope(sharedSessionId)!;
+    let turnA!: ReturnType<JoyCodeSessionCoordinator['beginTurn']>;
+    act(() => {
+      turnA = coordinatorA.beginTurn(scopeA, 'desktop', 'req-a-1', { runId: 'run-a-1' });
+    });
+    expect(turnA.ok).toBe(true);
+    if (!turnA.ok) throw new Error('expected turnA');
+
+    // Dock remount: unmount and remount against the SAME project-lifetime coordinator.
+    act(() => root?.unmount());
+    container?.remove();
+    root = undefined;
+    container = undefined;
+    expect(hostFactoryCalls).toBe(1);
+
+    // Late message arrives while dock is hidden -> committed safely to A.
+    const hiddenAppend = coordinatorA.append(turnA.lease, {
+      id: 'msg-while-hidden',
+      role: 'assistant',
+      body: 'Completed while panel was hidden',
+    });
+    expect(hiddenAppend.ok).toBe(true);
+    if (hiddenAppend.ok) await hiddenAppend.committed;
+
+    mount(storage, undefined, undefined, undefined, coordinatorA);
+    expect(hostFactoryCalls).toBe(1);
+    expect(document.body.textContent).toContain('Completed while panel was hidden');
+
+    // Switch to Project B which uses the IDENTICAL sessionId! Dispose coordinator A.
+    const coordinatorB = createJoyCodeSessionCoordinator({
+      browserProjectId: 'project-b-browser',
+      catalogProjectId: 'catalog-project-b',
+      storage,
+      initialSessionId: sharedSessionId,
+    });
+    act(() => {
+      coordinatorA.dispose();
+    });
+
+    // Late callback from turnA must append ZERO rows to either A or B.
+    expect(
+      coordinatorA.append(turnA.lease, { role: 'assistant', body: 'Stale after dispose' }),
+    ).toEqual({ ok: false, reason: 'disposed' });
+    expect(
+      coordinatorB.append(turnA.lease, { role: 'assistant', body: 'Cross-project stale' }),
+    ).toMatchObject({ ok: false });
+    expect(coordinatorB.getSnapshot().activeConversation.messages).toHaveLength(0);
+    coordinatorB.dispose();
+  });
+
+  it('admits only one winner for two simultaneous desktop submissions and keeps remote requests busy without disturbing local draft', async () => {
+    const storage = memoryStorage();
+    const project = buildReferenceSpikeProject();
+    const coordinator = createJoyCodeSessionCoordinator({
+      browserProjectId: project.id,
+      catalogProjectId: 'catalog-simultaneous',
+      storage,
+      initialSessionId: 'session-one',
+    });
+    const posts: MainToWorkerMessage[] = [];
+    const worker = {
+      onmessage: null as ((event: { data: unknown }) => void) | null,
+      postMessage(message: MainToWorkerMessage) {
+        posts.push(message);
+        if (message.type === 'configure') {
+          queueMicrotask(() =>
+            this.onmessage?.({
+              data: {
+                type: 'configured',
+                protocolVersion: JOY_AGENT_PROTOCOL_VERSION,
+                status: {
+                  provider: 'openai-compatible',
+                  modelId: 'local-fixture',
+                  capability: 'tool-loop',
+                },
+              },
+            }),
+          );
+        }
+      },
+      terminate() {},
+    };
+    const client = createSingleWorkerEngineClient(() => worker as unknown as Worker);
+    try {
+      await client.configure({
+        provider: 'openai-compatible',
+        profileId: 'local-profile',
+        baseUrl: 'http://127.0.0.1:8080/v1',
+        modelId: 'local-fixture',
+      });
+      mount(storage, undefined, undefined, client, coordinator);
+      typeDraft('First simultaneous prompt');
+      const sendButton = container!.querySelector<HTMLButtonElement>(
+        '[aria-label="Send message"]',
+      )!;
+      await act(async () => {
+        sendButton.click();
+        sendButton.click();
+      });
+      expect(posts.filter((m) => m.type === 'run')).toHaveLength(1);
+      expect(coordinator.getSnapshot().activeTurn?.origin).toBe('desktop');
+
+      // Type a new draft while the desktop turn is active; a remote request must return busy
+      // without cancelling the desktop turn or clearing the draft.
+      typeDraft('New draft while running');
+      const scope = coordinator.getVerifiedScope('session-one')!;
+      expect(coordinator.beginTurn(scope, 'remote', 'remote-req-1')).toMatchObject({
+        ok: false,
+        reason: 'busy',
+      });
+      expect(messageBox().value).toBe('New draft while running');
+      expect(coordinator.getSnapshot().activeTurn?.origin).toBe('desktop');
+    } finally {
+      act(() => {
+        coordinator.dispose();
+      });
+      client.dispose();
+    }
+  });
+
+  it('completes a hidden-panel remote turn and exposes both saved rows to a subsequent desktop turn on reopen', async () => {
+    const storage = memoryStorage();
+    const project = buildReferenceSpikeProject();
+    const editorSession = new EditorSession(storage, project, INITIAL_EDITOR_PROJECT);
+    const at = '2026-12-21T00:00:00.000Z';
+    let conv = createJoyCodeConversation('session-milestone-a', at);
+    conv = addJoyCodeConversationMessage(conv, {
+      id: 'desk-seed-u1',
+      role: 'user',
+      body: 'Our opener is the blue door.',
+      createdAt: at,
+    });
+    conv = addJoyCodeConversationMessage(conv, {
+      id: 'desk-seed-a1',
+      role: 'assistant',
+      body: 'Got it, blue door opener.',
+      createdAt: '2026-12-21T00:00:05.000Z',
+    });
+    const seeded = {
+      ...createJoyCodeSessionProject(project.id, 'session-milestone-a', at),
+      sessions: [
+        {
+          id: 'session-milestone-a',
+          createdAt: at,
+          updatedAt: '2026-12-21T00:00:05.000Z',
+          draft: 'desktop unfinished draft',
+          conversation: conv,
+        },
+      ],
+    };
+    storage.setItem(joyCodeLocalSessionIndexKey(project.id), JSON.stringify(seeded));
+
+    const coordinator = createJoyCodeSessionCoordinator({
+      browserProjectId: project.id,
+      catalogProjectId: 'catalog-milestone-a',
+      storage,
+      initialSessionId: 'session-milestone-a',
+    });
+
+    const runRequests: Array<{
+      readonly mode: string;
+      readonly context?: unknown;
+      readonly prompt: string;
+      readonly hasHost: boolean;
+      readonly hostMethods?: Readonly<Record<string, (...args: unknown[]) => unknown>>;
+    }> = [];
+    const status: ByokSessionStatus = {
+      provider: 'openai-compatible',
+      modelId: 'local-fixture',
+      capability: 'tool-loop',
+    };
+    const fakeClient: JoyAgentEngineClient = {
+      async configure() {
+        return status;
+      },
+      async testConnection() {
+        return status;
+      },
+      async probeMediaCapabilities() {
+        return {
+          modelId: status.modelId,
+          image: 'unavailable',
+          audio: 'unavailable',
+          video: 'unavailable',
+          modalities: [],
+        };
+      },
+      getConfiguredProfileId: () => 'profile-local',
+      getStatus: () => status,
+      getMediaCapabilities: () => undefined,
+      startRun(request, host) {
+        runRequests.push({
+          mode: request.mode ?? 'tool-loop',
+          context: request.context,
+          prompt: request.prompt,
+          hasHost: host !== undefined,
+          ...(host?.methods === undefined
+            ? {}
+            : {
+                hostMethods: host.methods as unknown as Readonly<
+                  Record<string, (...args: unknown[]) => unknown>
+                >,
+              }),
+        });
+        const iterator = (async function* () {
+          yield {
+            protocolVersion: JOY_AGENT_PROTOCOL_VERSION,
+            runId: request.runId,
+            runEpoch: 1,
+            seq: 1,
+            at: '2026-12-21T00:05:00.000Z',
+            phase: 'completed' as const,
+            result: {
+              kind: 'answer' as const,
+              text:
+                runRequests.length === 1
+                  ? 'Trim the blue door opener to six seconds.'
+                  : 'Confirmed the six-second blue door opener.',
+            },
+          };
+        })();
+        return Object.assign(iterator, { run: { runId: request.runId, epoch: 1 } });
+      },
+      async cancel() {},
+      clear() {},
+      dispose() {},
+      async registerObservationReviewLease() {
+        return undefined;
+      },
+      async sendApprovedImageObservation() {
+        throw new Error('not used');
+      },
+    };
+
+    try {
+      // Panel is hidden (not mounted): run remote follow-up via coordinator.
+      const scope = coordinator.getVerifiedScope('session-milestone-a')!;
+      const remoteOutcome = await coordinator.runRemoteTextTurn({
+        scope,
+        requestId: 'remote-hidden-1',
+        prompt: 'Shorten that opener.',
+        editorSession,
+        engineClient: fakeClient,
+        settings: DEFAULT_AGENT_POLICY,
+        approvedRoute: {
+          provider: 'openai-compatible',
+          profileId: 'profile-local',
+          modelId: 'local-fixture',
+          category: 'local-endpoint',
+          routeKind: 'local-loopback',
+          baseUrl: 'http://127.0.0.1:8080/v1',
+        },
+        activeConnectionRoute: {
+          category: 'local-endpoint',
+          routeKind: 'local-loopback',
+          baseUrl: 'http://127.0.0.1:8080/v1',
+        },
+        acpSelection: null,
+      });
+      expect(remoteOutcome.ok).toBe(true);
+      expect(runRequests).toHaveLength(1);
+      expect(JSON.stringify(runRequests[0]!.context)).toContain('Our opener is the blue door.');
+      expect(JSON.stringify(runRequests[0]!.context)).not.toContain('desktop unfinished draft');
+
+      // Mount AgentPanel on desktop: both remote rows and the prior draft are intact.
+      mount(storage, undefined, undefined, fakeClient, coordinator);
+      expect(document.body.textContent).toContain('Shorten that opener.');
+      expect(document.body.textContent).toContain('Trim the blue door opener to six seconds.');
+      expect(messageBox().value).toBe('desktop unfinished draft');
+
+      // Desktop sends a return turn -> dispatches cleanly in the same session and its
+      // bounded host context sees the saved remote exchange!
+      typeDraft('Confirm that six-second plan.');
+      await act(async () => {
+        container!.querySelector<HTMLButtonElement>('[aria-label="Send message"]')!.click();
+        await new Promise((resolve) => window.setTimeout(resolve, 20));
+      });
+      expect(runRequests).toHaveLength(2);
+      expect(runRequests[0]).toMatchObject({ mode: 'plan-only', hasHost: false });
+      expect(runRequests[1]).toMatchObject({
+        mode: 'tool-loop',
+        hasHost: true,
+        prompt: 'Confirm that six-second plan.',
+      });
+      expect(coordinator.getSnapshot().activeConversation.messages.map((m) => m.body)).toEqual([
+        'Our opener is the blue door.',
+        'Got it, blue door opener.',
+        'Shorten that opener.',
+        'Trim the blue door opener to six seconds.',
+        'Confirm that six-second plan.',
+        'Confirmed the six-second blue door opener.',
+      ]);
+    } finally {
+      act(() => {
+        coordinator.dispose();
+      });
+    }
+  });
+
+  it('R4: restores New session creation, unflushed draft preservation, and restart restore under React StrictMode for panel-owned coordinator', async () => {
+    const storage = memoryStorage();
+    const project = buildReferenceSpikeProject();
+    const renderStrictPanel = () => {
+      container = document.createElement('div');
+      document.body.append(container);
+      root = createRoot(container);
+      const editorSession = new EditorSession(storage, project, INITIAL_EDITOR_PROJECT);
+      act(() => {
+        root?.render(
+          <StrictMode>
+            <AgentPanel
+              project={project}
+              selectedClipIds={[]}
+              playheadUs={0}
+              agentContext={buildEditorContext(project)}
+              onUndo={() => undefined}
+              session={editorSession}
+              settings={DEFAULT_AGENT_POLICY}
+              storage={storage}
+            />
+          </StrictMode>,
+        );
+      });
+    };
+
+    renderStrictPanel();
+    const first = sessionSelect().value;
+    const createBtn = [...container!.querySelectorAll('button')].find(
+      (b) => b.getAttribute('aria-label') === 'New session',
+    )!;
+    await act(async () => createBtn.click());
+    const second = sessionSelect().value;
+    expect(second).not.toBe(first);
+
+    // Unflushed draft survives session switch in StrictMode
+    typeDraft('strictmode unflushed draft');
+    await act(async () => {
+      sessionSelect().value = first;
+      sessionSelect().dispatchEvent(new window.Event('change', { bubbles: true }));
+    });
+    expect(messageBox().value).toBe('');
+    await act(async () => {
+      sessionSelect().value = second;
+      sessionSelect().dispatchEvent(new window.Event('change', { bubbles: true }));
+    });
+    expect(messageBox().value).toBe('strictmode unflushed draft');
+
+    // Unmount and remount in StrictMode restores session two + draft
+    act(() => root?.unmount());
+    container?.remove();
+    root = undefined;
+    container = undefined;
+    renderStrictPanel();
+    expect(sessionSelect().value).toBe(second);
+    expect(messageBox().value).toBe('strictmode unflushed draft');
+  });
+
+  it('R4: keeps project-owned coordinator and channel bridge StrictMode-safe with one native load, one registration, hidden-dock remote continuity, and clean disposal', async () => {
+    const storage = memoryStorage();
+    const project = buildReferenceSpikeProject();
+    const editorSession = new EditorSession(storage, project, INITIAL_EDITOR_PROJECT);
+    const createdCoordinators: JoyCodeSessionCoordinator[] = [];
+    const createdBridges: JoyCodeTelegramChannelBridge[] = [];
+    let hostFactoryCalls = 0;
+    let commitCalls = 0;
+    let storedContract = createJoyCodeSessionProject(
+      project.id,
+      'session-project-1',
+      '2026-12-21T01:00:00.000Z',
+    );
+    let indexRev = 'idx-0';
+
+    const hostFactory = vi.fn(async (): Promise<JoyCodeProjectSessionNativeHost> => {
+      hostFactoryCalls += 1;
+      return {
+        catalogProjectId: 'cat-strict-1',
+        browserProjectId: project.id,
+        async readProject() {
+          return {
+            status: 'ready',
+            projectId: 'cat-strict-1',
+            projectRevision: 'rev-1',
+            indexRevision: indexRev,
+            record: { ...storedContract, projectId: 'cat-strict-1' },
+            receiptCapacity: { used: commitCalls, limit: 256, remaining: 256 - commitCalls },
+          };
+        },
+        async commitProject(input) {
+          commitCalls += 1;
+          storedContract = { ...input.record, projectId: project.id };
+          indexRev = input.indexRevision;
+          return {
+            status: 'committed',
+            projectId: 'cat-strict-1',
+            projectRevision: 'rev-1',
+            indexRevision: indexRev,
+            receiptCapacity: { used: commitCalls, limit: 256, remaining: 256 - commitCalls },
+          };
+        },
+        async inspectCorruption() {
+          return { projectRevision: 'rev-1', result: { status: 'missing' } };
+        },
+        async recoverProject(input) {
+          indexRev = input.indexRevision;
+          return { status: 'recovered', indexRevision: indexRev };
+        },
+      };
+    });
+
+    const registerEditor = vi.fn(async () => ({ ok: true as const, editorGeneration: 1 }));
+    const unregisterEditor = vi.fn(async () => true);
+    let activeStatusListeners = 0;
+    let activeRequestListeners = 0;
+    const fakeTransport: JoyCodeTelegramChannelTransport = {
+      isAvailable: () => true,
+      getStatus: vi.fn(async () => ({
+        enabled: true,
+        paused: false,
+        connected: true,
+        polling: true,
+        localOnly: false,
+        grantGeneration: 1,
+        editorGeneration: 0,
+        editorRegistered: false,
+        bot: { id: '999', username: 'joy_bot', firstName: 'Joy' },
+        pairing: {
+          confirmed: true,
+          pairingId: 'pair-strict-1',
+          senderLabel: 'Hadi',
+          challenge: { status: 'idle' as const },
+        },
+        activeGrantCount: 0,
+      })),
+      subscribeStatus: () => {
+        activeStatusListeners += 1;
+        return () => {
+          activeStatusListeners -= 1;
+        };
+      },
+      subscribeRequests: () => {
+        activeRequestListeners += 1;
+        return () => {
+          activeRequestListeners -= 1;
+        };
+      },
+      registerEditor,
+      unregisterEditor,
+      notifyLocalSwitch: vi.fn(async () => true),
+      sendOutcome: vi.fn(async () => true),
+      listGrants: vi.fn(async () => []),
+      shareSession: vi.fn(async () => null),
+      revokeGrant: vi.fn(async () => null),
+      setLocalOnly: vi.fn(async () => null),
+    };
+
+    let toggleDock!: (visible: boolean) => void;
+    function ProjectOwnerHarness() {
+      const [dockVisible, setDockVisible] = useState(true);
+      toggleDock = setDockVisible;
+      const createCoord = useCallback(() => {
+        const c = createJoyCodeSessionCoordinator({
+          browserProjectId: project.id,
+          catalogProjectId: 'cat-strict-1',
+          storage,
+          nativeProjectSessionHostFactory: hostFactory,
+          autoStart: false,
+        });
+        createdCoordinators.push(c);
+        return c;
+      }, []);
+      const coord = useOwnedLifecycleResource<JoyCodeSessionCoordinator>(true, createCoord)!;
+      const createBridge = useCallback(() => {
+        const b = createJoyCodeTelegramChannelBridge({
+          coordinator: coord,
+          getEditorSession: () => editorSession,
+          getEngineClient: () => undefined,
+          getSettings: () => DEFAULT_AGENT_POLICY,
+          transport: fakeTransport,
+          autoStart: false,
+        });
+        createdBridges.push(b);
+        return b;
+      }, [coord]);
+      const bridge = useOwnedLifecycleResource<JoyCodeTelegramChannelBridge>(true, createBridge)!;
+
+      return dockVisible ? (
+        <AgentPanel
+          project={project}
+          selectedClipIds={[]}
+          playheadUs={0}
+          agentContext={buildEditorContext(project)}
+          onUndo={() => undefined}
+          session={editorSession}
+          settings={DEFAULT_AGENT_POLICY}
+          storage={storage}
+          sessionCoordinator={coord}
+          telegramChannelBridge={bridge}
+        />
+      ) : null;
+    }
+
+    container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+
+    await act(async () => {
+      root?.render(
+        <StrictMode>
+          <ProjectOwnerHarness />
+        </StrictMode>,
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const activeCoord = createdCoordinators.at(-1)!;
+    const activeBridge = createdBridges.at(-1)!;
+    await activeCoord.waitForNativeReady();
+    await vi.waitFor(() => expect(activeBridge.getSnapshot().registered).toBe(true));
+
+    // Strictly ONE native load, ONE editor registration, ONE active listener pair, and prior StrictMode probe instance is permanently disposed!
+    expect(hostFactoryCalls).toBe(1);
+    expect(registerEditor).toHaveBeenCalledTimes(1);
+    expect(activeStatusListeners).toBe(1);
+    expect(activeRequestListeners).toBe(1);
+    expect(createdCoordinators[0]!.getSnapshot().disposed).toBe(true);
+    expect(activeCoord.getSnapshot().disposed).toBe(false);
+
+    // New session works on the active project-owned coordinator in StrictMode
+    const beforeId = sessionSelect().value;
+    const createBtn = [...container.querySelectorAll('button')].find(
+      (b) => b.getAttribute('aria-label') === 'New session',
+    )!;
+    await act(async () => createBtn.click());
+    expect(sessionSelect().value).not.toBe(beforeId);
+
+    // Hiding the dock preserves the active project-owned coordinator & bridge (no disposal, no extra registration)
+    await act(async () => toggleDock(false));
+    expect(activeCoord.getSnapshot().disposed).toBe(false);
+    expect(activeBridge.getSnapshot().disposed).toBe(false);
+    expect(registerEditor).toHaveBeenCalledTimes(1);
+
+    // Full unmount disposes active coordinator & bridge and leaves zero leaked listeners
+    await act(async () => root?.unmount());
+    expect(activeCoord.getSnapshot().disposed).toBe(true);
+    expect(activeBridge.getSnapshot().disposed).toBe(true);
+    expect(activeStatusListeners).toBe(0);
+    expect(activeRequestListeners).toBe(0);
+    expect(unregisterEditor).toHaveBeenCalledTimes(1);
+    // Disposed coordinator refuses late appends
+    expect(activeCoord.getVerifiedScope()).toBeUndefined();
+    container.remove();
+    root = undefined;
+    container = undefined;
   });
 });

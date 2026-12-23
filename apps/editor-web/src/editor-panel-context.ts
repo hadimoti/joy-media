@@ -218,6 +218,17 @@ export interface EditorPanelContextValue {
   /** A pending request to show an Inspector tab (Clip > Speed), cleared once applied. */
   readonly inspectorTabRequest: InspectorTabRequest | null;
   readonly onInspectorTabRequestApplied: (serial: number) => void;
+  readonly openSubjectMasking?: () => void;
+  readonly openCompoundTabs?: readonly {
+    readonly panelId: string;
+    readonly badge: number;
+    readonly compositionId: string;
+    readonly instancePath: readonly string[];
+  }[];
+  readonly openCompoundTimelineTab?: (
+    compositionId: string,
+    instancePath: readonly string[],
+  ) => void;
   readonly creativeBriefOptedIn: boolean;
   readonly creativeBriefRunner: (requestText: string) => Promise<CreativeBriefV1>;
   readonly onCreativeBriefOptIn: () => Promise<void>;

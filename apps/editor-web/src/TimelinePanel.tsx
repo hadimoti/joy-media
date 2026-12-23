@@ -6,6 +6,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type CSSProperties,
   type MouseEvent,
   type PointerEvent,
@@ -15,6 +16,7 @@ import type { TimelineSurfaceAnchors } from './timeline-surface-anchors.js';
 import { trimGestureKey } from './timeline-trim-gesture.js';
 import { trimSourceAuthority } from './timeline-trim-authority.js';
 import { readVideoMaskSourceMap } from './masking.js';
+import { monitorCropBridge } from './monitor/monitor-crop-bridge.js';
 import { canTrimStill, hasStaticTiming, staticTrimCommands } from './timeline-static-trim.js';
 import {
   buildRulerTicks,
@@ -55,21 +57,24 @@ import { frameIndexAtUs, frameStartUs, normalizePlaybackRate } from '@joy-media/
 import type { VisualObjectTransaction } from '@joy-media/property-system';
 import type { TimelineTrackView } from '@joy-media/timeline-engine';
 import {
-  DuplicateIcon,
+  CaptionsBubbleIcon,
+  DrawCurveIcon,
   FitWidthIcon,
   LockIcon,
   UnlockIcon,
   MuteIcon,
-  PauseIcon,
-  PlayIcon,
   ScissorsIcon,
-  SkipBackIcon,
-  SkipForwardIcon,
   SoloIcon,
   SpeakerOnIcon,
-  TrackAddIcon,
-  AudioTrackAddIcon,
   TrashIcon,
+  UndoIcon,
+  RedoIcon,
+  VideoIcon,
+  AudioIcon,
+  ChevronDownIcon,
+  ChevronUpIcon,
+  SubjectMaskIcon,
+  CropIcon,
   ZoomInIcon,
   ZoomOutIcon,
   MarkerIcon,
@@ -79,8 +84,6 @@ import {
   SelectIcon,
   LayersIcon,
   ChevronLeftIcon,
-  CopyIcon,
-  CutIcon,
   PasteIcon,
   WarningIcon,
   EffectsUiIcon,
@@ -134,21 +137,15 @@ import {
 } from './timeline-track-family.js';
 import {
   TIMELINE_END_PADDING_PX,
+  TIMELINE_TRACK_GUTTER_WIDTH_PX,
   TIMELINE_TRACK_MIN_HEIGHT_PX,
-  clampTimelineTrackGutterWidthPx,
   timelineContentWidthPx,
   timelineEffectiveDurationUs,
   timelineFollowScrollLeft,
   timelineMinWidthStyle,
   timelineOriginStyle,
-  timelineTrackGutterMaxPx,
   timelineTrackRowHeightPx,
 } from './timeline-layout.js';
-import {
-  TimelineTrackGutterHandle,
-  readStoredTimelineTrackGutterWidthPx,
-  writeStoredTimelineTrackGutterWidthPx,
-} from './TimelineTrackGutterHandle.js';
 import { TimecodeField } from './TimecodeField.js';
 import { monitorFrameRate } from './monitor/monitor-timecode.js';
 import { useTimelineMarkerSelection } from './useTimelineMarkerSelection.js';
@@ -234,7 +231,7 @@ import {
 } from './timeline-element-kind.js';
 import { readClipObjectMap } from './sticker-bindings.js';
 import { TimelineTransitionJunction } from './TimelineTransitionJunction.js';
-import { TimelineTrackColorMenu } from './TimelineTrackColorMenu.js';
+import { TimelineTrackColorMenu, dominantTrackClipColor } from './TimelineTrackColorMenu.js';
 import { createTimelineEdgeAutoScrollLoop } from './timeline-edge-autoscroll.js';
 import type { TimelineMediaPlacement } from './timeline-media-placement.js';
 import type { TimelineTrackLabelColor } from '@joy-media/project-schema';
@@ -504,6 +501,7 @@ function TimelineClip({
   clipFadeOutUs = 0,
   clipMuted = false,
   onClipAudioOverlayCommit,
+  compactDensity = false,
 }: {
   readonly clip: Clip;
   readonly trimAsset?: JoyProjectV1['assets'][string] | undefined;
@@ -569,6 +567,7 @@ function TimelineClip({
   readonly clipFadeOutUs?: number | undefined;
   readonly clipMuted?: boolean | undefined;
   readonly onClipAudioOverlayCommit?: ((edit: ClipAudioOverlayCommit) => void) | undefined;
+  readonly compactDensity?: boolean | undefined;
 }) {
   const mediaSource = useMemo<TimelineElementMediaSource | undefined>(() => {
     if (clip.kind !== 'video') return undefined;
@@ -811,9 +810,16 @@ function TimelineClip({
   const layoutWidthPx = Math.max(6, widthPx - gapPx);
   // The clip's name is its file name without the extension; ids are never shown.
   const label = cleanTimelineClipDisplayName(clipNameWithoutExtension(displayName ?? ''), 'Clip');
-  const clipGeometry = timelineClipGeometryForKind(
+  const baseClipGeometry = timelineClipGeometryForKind(
     clip.kind === 'composition' ? 'composition' : elementKind,
   );
+  const clipGeometry = compactDensity
+    ? {
+        ...baseClipGeometry,
+        heightPx: Math.max(20, Math.round(baseClipGeometry.heightPx * 0.5)),
+        previewMode: 'none' as const,
+      }
+    : baseClipGeometry;
   const flagCount =
     (effectFlags?.effects === true ? 1 : 0) + (effectFlags?.transition === true ? 1 : 0);
   const headerVisibility = computeClipHeaderVisibility(layoutWidthPx, {
@@ -1287,18 +1293,20 @@ function TimelineClip({
           />
         </>
       )}
-      <TimelineElementMedia
-        cacheScope={cacheScope}
-        kind={elementKind}
-        widthPx={layoutWidthPx}
-        pixelsPerSecond={viewport.pixelsPerSecond}
-        {...(mediaSource === undefined ? {} : { media: mediaSource })}
-        {...(loadAssetBlob === undefined ? {} : { loadAssetBlob })}
-        projectWaveform={projectWaveform}
-        {...(elementKind === 'audio'
-          ? { waveformRenderer: 'canvas' as const, muted: clipMuted }
-          : {})}
-      />
+      {!compactDensity && (
+        <TimelineElementMedia
+          cacheScope={cacheScope}
+          kind={elementKind}
+          widthPx={layoutWidthPx}
+          pixelsPerSecond={viewport.pixelsPerSecond}
+          {...(mediaSource === undefined ? {} : { media: mediaSource })}
+          {...(loadAssetBlob === undefined ? {} : { loadAssetBlob })}
+          projectWaveform={projectWaveform}
+          {...(elementKind === 'audio'
+            ? { waveformRenderer: 'canvas' as const, muted: clipMuted }
+            : {})}
+        />
+      )}
       {elementKind === 'audio' && onClipAudioOverlayCommit !== undefined && (
         <TimelineClipAudioOverlay
           clipId={clip.id}
@@ -1578,7 +1586,7 @@ export function TimelinePanel({
   onViewportChange,
   autoFit,
   onAutoFitChange,
-  onTogglePlayback,
+  onTogglePlayback: _onTogglePlayback,
   onSeek,
   onSelectClips,
   onToggleSelection,
@@ -1629,6 +1637,11 @@ export function TimelinePanel({
   agentPreviewSurfaceVisible = true,
   surfaceAnchors,
   onAgentPreviewRendered,
+  canUndo = false,
+  canRedo = false,
+  onUndo,
+  onRedo,
+  onOpenSubjectMasking,
 }: {
   readonly project: SpikeProject;
   readonly editTool?: TimelineEditTool | undefined;
@@ -1764,8 +1777,18 @@ export function TimelinePanel({
   readonly surfaceAnchors?: TimelineSurfaceAnchors;
   /** Called after this mounted timeline surface has committed an immutable preview bundle. */
   readonly onAgentPreviewRendered?: (runId: string, bundleVersion: number) => void;
+  readonly canUndo?: boolean;
+  readonly canRedo?: boolean;
+  readonly onUndo?: () => void;
+  readonly onRedo?: () => void;
+  readonly onOpenSubjectMasking?: () => void;
 }) {
   const panelContext = useContext(EditorPanelContext);
+  const monitorCropState = useSyncExternalStore(
+    monitorCropBridge.subscribe,
+    monitorCropBridge.getSnapshot,
+    monitorCropBridge.getServerSnapshot,
+  );
   // A new project must get a fresh cache scope even when this panel stays mounted.
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const standaloneMediaCacheScope = useMemo(() => new TimelineMediaCacheScope(), [project.id]);
@@ -1794,6 +1817,71 @@ export function TimelinePanel({
   const setTrackFlags = onTrackFlagsChange ?? setLocalTrackFlags;
   const [selectToolRequested, setSelectToolActive] = useState(true);
   const [splitToolRequested, setSplitToolActive] = useState(false);
+  const [addTrackDrawerOpen, setAddTrackDrawerOpen] = useState(false);
+  const [cursorDrawerOpen, setCursorDrawerOpen] = useState(false);
+  const [trackDensityDrawerOpen, setTrackDensityDrawerOpen] = useState(false);
+  const [timelineTrackDensity, setTimelineTrackDensity] = useState<'large' | 'small'>('large');
+  const addTrackDrawerRef = useRef<HTMLDivElement | null>(null);
+  const cursorDrawerRef = useRef<HTMLDivElement | null>(null);
+  const trackDensityDrawerRef = useRef<HTMLDivElement | null>(null);
+  const handleToggleAddTrackDrawer = useCallback(() => {
+    setCursorDrawerOpen(false);
+    setTrackDensityDrawerOpen(false);
+    setAddTrackDrawerOpen((open) => !open);
+  }, []);
+  const handleToggleCursorDrawer = useCallback(() => {
+    setAddTrackDrawerOpen(false);
+    setTrackDensityDrawerOpen(false);
+    setCursorDrawerOpen((open) => !open);
+  }, []);
+  const handleToggleTrackDensityDrawer = useCallback(() => {
+    setAddTrackDrawerOpen(false);
+    setCursorDrawerOpen(false);
+    setTrackDensityDrawerOpen((open) => !open);
+  }, []);
+  useEffect(() => {
+    if (!addTrackDrawerOpen && !cursorDrawerOpen && !trackDensityDrawerOpen) return;
+    const onPointerDown = (event: globalThis.PointerEvent) => {
+      const target = event.target as Node | null;
+      if (
+        addTrackDrawerOpen &&
+        addTrackDrawerRef.current !== null &&
+        target !== null &&
+        !addTrackDrawerRef.current.contains(target)
+      ) {
+        setAddTrackDrawerOpen(false);
+      }
+      if (
+        cursorDrawerOpen &&
+        cursorDrawerRef.current !== null &&
+        target !== null &&
+        !cursorDrawerRef.current.contains(target)
+      ) {
+        setCursorDrawerOpen(false);
+      }
+      if (
+        trackDensityDrawerOpen &&
+        trackDensityDrawerRef.current !== null &&
+        target !== null &&
+        !trackDensityDrawerRef.current.contains(target)
+      ) {
+        setTrackDensityDrawerOpen(false);
+      }
+    };
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setAddTrackDrawerOpen(false);
+        setCursorDrawerOpen(false);
+        setTrackDensityDrawerOpen(false);
+      }
+    };
+    document.addEventListener('pointerdown', onPointerDown, true);
+    document.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown, true);
+      document.removeEventListener('keydown', onKeyDown, true);
+    };
+  }, [addTrackDrawerOpen, cursorDrawerOpen, trackDensityDrawerOpen]);
   const [curvesDrawerOpen, setCurvesDrawerOpen] = useState(false);
   const [curvesDrawerMode, setCurvesDrawerMode] = useState<TimelineCurvesDrawerMode>('dopesheet');
   const [curvesChannel, setCurvesChannel] = useState<TimelineCurvesChannel>('x');
@@ -1808,30 +1896,6 @@ export function TimelinePanel({
   const setEditTool = onEditToolChange ?? setLocalEditTool;
   const selectToolActive = editTool === undefined && selectToolRequested;
   const splitToolActive = editTool === undefined && splitToolRequested;
-  const handleSelectToolClick = useCallback(() => {
-    setEditTool(undefined);
-    setSelectToolActive((active) => {
-      if (editTool !== undefined) {
-        setSplitToolActive(false);
-        return true;
-      }
-      if (active) return false;
-      setSplitToolActive(false);
-      return true;
-    });
-  }, [editTool, setEditTool]);
-  const handleSplitToolClick = useCallback(() => {
-    setEditTool(undefined);
-    setSplitToolActive((active) => {
-      if (editTool !== undefined) {
-        setSelectToolActive(false);
-        return true;
-      }
-      if (active) return false;
-      setSelectToolActive(false);
-      return true;
-    });
-  }, [editTool, setEditTool]);
   const toggleEditTool = (tool: TimelineEditTool) => {
     const next = editTool === tool ? undefined : tool;
     setEditTool(next);
@@ -1851,25 +1915,9 @@ export function TimelinePanel({
   const [movePreview, setMovePreview] = useState<MovePreview | undefined>(undefined);
   const [tracksViewportWidthPx, setTracksViewportWidthPx] = useState(0);
   const [tracksScrollLeft, setTracksScrollLeft] = useState(0);
-  // The track titles column width the user asked for (remembered per profile)
-  // and the panel width that caps it at 40 %. The drawn width is the clamp of both.
-  const [preferredTrackGutterPx, setPreferredTrackGutterPx] = useState(
-    readStoredTimelineTrackGutterWidthPx,
-  );
-  const [panelWidthPx, setPanelWidthPx] = useState(0);
-  const trackGutterWidthPx = clampTimelineTrackGutterWidthPx(
-    preferredTrackGutterPx,
-    panelWidthPx > 0 ? panelWidthPx : undefined,
-  );
-  const trackGutterMaxPx = timelineTrackGutterMaxPx(panelWidthPx > 0 ? panelWidthPx : undefined);
-  const panelWidthRef = useRef(panelWidthPx);
-  panelWidthRef.current = panelWidthPx;
-  const resizeTrackGutter = useCallback((widthPx: number, commit: boolean) => {
-    const panelWidth = panelWidthRef.current;
-    const next = clampTimelineTrackGutterWidthPx(widthPx, panelWidth > 0 ? panelWidth : undefined);
-    setPreferredTrackGutterPx(next);
-    if (commit) writeStoredTimelineTrackGutterWidthPx(next);
-  }, []);
+  // Static track header gutter width (not draggable/expandable).
+  const [, setPanelWidthPx] = useState(0);
+  const trackGutterWidthPx = TIMELINE_TRACK_GUTTER_WIDTH_PX;
   const [showAnimatedProperties, setShowAnimatedProperties] = useState(true);
   /** Clip being dragged over by an effect or transition — shows amber highlight. */
   const [dragEffectOverClipId, setDragEffectOverClipId] = useState<string | null>(null);
@@ -1937,7 +1985,6 @@ export function TimelinePanel({
   }, [surfaceAnchors, agentPreviewSurfaceVisible, activeCompositionId, instancePath]);
   if (composition === undefined) throw new Error('timeline root composition is unavailable');
   const isCompoundView = activeCompositionId !== project.rootCompositionId;
-  const canPlayTimeline = composition.tracks.some((track) => track.clips.length > 0);
   // Keep the moved Monitor field on its shared root-composition transport,
   // including when the Timeline is showing a nested composition.
   const rootComposition = project.compositions[project.rootCompositionId] ?? composition;
@@ -2553,9 +2600,6 @@ export function TimelinePanel({
   const canDuplicate = selected !== undefined && !selectedLocked;
   const canDelete = selected !== undefined && !selectedLocked;
 
-  const hasSelection = selected !== undefined || selectedIds.length > 0;
-  const canCopy = hasSelection;
-  const canCut = hasSelection && !selectedLocked;
   const clipboardData = getTimelineClipClipboard();
   const canPaste = clipboardData !== undefined && clipboardData.items.length > 0;
 
@@ -2590,14 +2634,6 @@ export function TimelinePanel({
     } else {
       showToast?.(plan.reason, 'info');
     }
-  };
-  const handleCopy = () => {
-    const ids = selectedIds.length > 0 ? selectedIds : selected ? [selected.clip.id] : [];
-    copyClipIds(ids);
-  };
-  const handleCut = () => {
-    const ids = selectedIds.length > 0 ? selectedIds : selected ? [selected.clip.id] : [];
-    cutClipIds(ids);
   };
   // Paste is owned by the App: it binds pasted media and copies clip state in one undo step.
   const handlePaste = () => {
@@ -5327,68 +5363,129 @@ export function TimelinePanel({
             ? 'timeline-panel select-tool-active'
             : 'timeline-panel'
       }
+      data-track-density={timelineTrackDensity}
       style={{ '--timeline-track-gutter-width': `${trackGutterWidthPx}px` } as CSSProperties}
     >
       <div className="timeline-toolbar">
-        {isCompoundView && (
+        {isCompoundView && onActiveCompositionChange === undefined && (
           <>
-            <div className="timeline-toolbar-group" aria-label="Merged timeline navigation">
+            <div className="timeline-toolbar-group timeline-toolbar-compound">
               <button
                 type="button"
-                className="timeline-data-lanes-toggle"
-                onClick={closeCompoundComposition}
+                className="icon-button"
                 aria-label="Back to parent timeline"
                 title="Back to parent timeline"
+                onClick={closeCompoundComposition}
               >
                 <ChevronLeftIcon />
-                Back
               </button>
-              <span className="timeline-timecode-label" title={composition.name}>
-                <LayersIcon />
-                Main / {composition.name}
-              </span>
+              <span className="timeline-compound-name">{composition.name}</span>
             </div>
             <span className="timeline-toolbar-sep" aria-hidden="true" />
           </>
         )}
-        <div className="timeline-toolbar-group timeline-toolbar-transport">
-          <button
-            className="icon-button"
-            onClick={onTogglePlayback}
-            aria-label={playing ? 'Pause' : 'Play'}
-            title={
-              canPlayTimeline
-                ? playing
-                  ? 'Pause (Space)'
-                  : 'Play (Space)'
-                : 'Add media to the timeline before playing'
-            }
-            {...(!canPlayTimeline ? { 'aria-describedby': 'timeline-play-disabled-reason' } : {})}
-            disabled={!canPlayTimeline}
-          >
-            {playing ? <PauseIcon /> : <PlayIcon />}
-          </button>
-          {!canPlayTimeline && (
-            <span id="timeline-play-disabled-reason" className="sr-only">
-              Add media to the timeline before playing.
-            </span>
-          )}
-          <button
-            className="icon-button"
-            onClick={() => onSeek(Math.max(0, playheadUs - 1_000_000))}
-            aria-label="Back one second"
-            title="Back 1s (←)"
-          >
-            <SkipBackIcon />
-          </button>
-          <button
-            className="icon-button"
-            onClick={() => onSeek(Math.min(timelineDurationUs, playheadUs + 1_000_000))}
-            aria-label="Forward one second"
-            title="Forward 1s (→)"
-          >
-            <SkipForwardIcon />
-          </button>
+        <div className="timeline-toolbar-group timeline-toolbar-primary">
+          <div className="timeline-toolbar-drawer-wrap" ref={addTrackDrawerRef}>
+            <button
+              type="button"
+              className="icon-button"
+              aria-label="Add track"
+              aria-haspopup="menu"
+              aria-expanded={addTrackDrawerOpen}
+              title="Add track"
+              onClick={handleToggleAddTrackDrawer}
+            >
+              <PlusIcon />
+            </button>
+            {addTrackDrawerOpen && (
+              <div className="timeline-toolbar-drawer" role="menu" aria-label="Add empty track">
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="timeline-toolbar-drawer-item"
+                  onClick={() => {
+                    addTrack('visual');
+                    setAddTrackDrawerOpen(false);
+                  }}
+                >
+                  <VideoIcon />
+                  <span className="timeline-toolbar-drawer-label">Add video track</span>
+                  <span className="timeline-toolbar-drawer-shortcut">T</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="timeline-toolbar-drawer-item"
+                  onClick={() => {
+                    addTrack('audio');
+                    setAddTrackDrawerOpen(false);
+                  }}
+                >
+                  <AudioIcon />
+                  <span className="timeline-toolbar-drawer-label">Add audio track</span>
+                  <span className="timeline-toolbar-drawer-shortcut">A</span>
+                </button>
+              </div>
+            )}
+          </div>
+          <span className="timeline-toolbar-sep" aria-hidden="true" />
+          <div className="timeline-toolbar-drawer-wrap" ref={cursorDrawerRef}>
+            <button
+              type="button"
+              className="icon-button timeline-toolbar-drawer-trigger"
+              aria-label={splitToolActive ? 'Split tool' : 'Select tool'}
+              aria-haspopup="menu"
+              aria-expanded={cursorDrawerOpen}
+              aria-pressed={selectToolActive || splitToolActive}
+              title={
+                splitToolActive
+                  ? 'Cursor mode: Split (B) — click to switch'
+                  : 'Cursor mode: Select (V) — click to switch'
+              }
+              onClick={handleToggleCursorDrawer}
+            >
+              {splitToolActive ? <ScissorsIcon /> : <SelectIcon />}
+              <span className="timeline-toolbar-drawer-caret" aria-hidden="true">
+                {cursorDrawerOpen ? <ChevronUpIcon /> : <ChevronDownIcon />}
+              </span>
+            </button>
+            {cursorDrawerOpen && (
+              <div className="timeline-toolbar-drawer" role="menu" aria-label="Cursor mode">
+                <button
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={selectToolActive}
+                  className={`timeline-toolbar-drawer-item${selectToolActive ? ' is-active' : ''}`}
+                  onClick={() => {
+                    setEditTool(undefined);
+                    setSplitToolActive(false);
+                    setSelectToolActive(true);
+                    setCursorDrawerOpen(false);
+                  }}
+                >
+                  <SelectIcon />
+                  <span className="timeline-toolbar-drawer-label">Select</span>
+                  <span className="timeline-toolbar-drawer-shortcut">V</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={splitToolActive}
+                  className={`timeline-toolbar-drawer-item${splitToolActive ? ' is-active' : ''}`}
+                  onClick={() => {
+                    setEditTool(undefined);
+                    setSelectToolActive(false);
+                    setSplitToolActive(true);
+                    setCursorDrawerOpen(false);
+                  }}
+                >
+                  <ScissorsIcon />
+                  <span className="timeline-toolbar-drawer-label">Split</span>
+                  <span className="timeline-toolbar-drawer-shortcut">B</span>
+                </button>
+              </div>
+            )}
+          </div>
         </div>
 
         <span className="timeline-toolbar-sep" aria-hidden="true" />
@@ -5400,32 +5497,11 @@ export function TimelinePanel({
               className="icon-button"
               aria-label="Add marker at playhead"
               title="Add marker at playhead (M)"
-              data-guide="Add marker"
               onClick={() => onAddMarker(playheadUs, nextTimelineMarkerLabel(markers))}
             >
               <MarkerIcon />
             </button>
           )}
-          <button
-            type="button"
-            className="icon-button"
-            aria-label="Add video track"
-            title="Add video track (T)"
-            data-guide="Add video track"
-            onClick={() => addTrack('visual')}
-          >
-            <PlusIcon />
-          </button>
-          <button
-            type="button"
-            className="icon-button"
-            aria-label="Add audio track"
-            title="Add audio track (A)"
-            data-guide="Add audio track"
-            onClick={() => addTrack('audio')}
-          >
-            <SpeakerOnIcon />
-          </button>
         </div>
         {onBeginMediaImport !== undefined &&
           typeof window !== 'undefined' &&
@@ -5446,29 +5522,6 @@ export function TimelinePanel({
           <button
             type="button"
             className="icon-button"
-            data-guide="Select"
-            aria-label="Select tool"
-            title="Select tool (V)"
-            aria-pressed={selectToolActive}
-            onClick={handleSelectToolClick}
-          >
-            <SelectIcon />
-          </button>
-          <button
-            type="button"
-            className="icon-button"
-            data-guide="Split"
-            aria-label="Split tool"
-            title="Split tool (B)"
-            aria-pressed={splitToolActive}
-            onClick={handleSplitToolClick}
-          >
-            <ScissorsIcon />
-          </button>
-          <button
-            type="button"
-            className="icon-button"
-            data-guide="Ripple"
             aria-label="Ripple edit tool"
             title="Ripple edit tool: drag a clip edge and later clips follow (Shift-drag an edge with any tool)"
             aria-pressed={editTool === 'ripple'}
@@ -5479,7 +5532,6 @@ export function TimelinePanel({
           <button
             type="button"
             className="icon-button"
-            data-guide="Slip"
             aria-label="Slip edit tool"
             title="Slip edit tool: drag a clip to change its source in/out (Alt-drag a clip with any tool)"
             aria-pressed={editTool === 'slip'}
@@ -5490,24 +5542,12 @@ export function TimelinePanel({
           <button
             type="button"
             className="icon-button"
-            data-guide="Rate Stretch"
             aria-label="Rate Stretch tool"
             title="Rate Stretch tool (R)"
             aria-pressed={editTool === 'rate-stretch'}
             onClick={() => toggleEditTool('rate-stretch')}
           >
             <RateStretchToolIcon />
-          </button>
-          <button
-            type="button"
-            className="icon-button"
-            data-guide="Snapping"
-            aria-label={snapping ? 'Snapping enabled' : 'Snapping disabled'}
-            title={snapping ? 'Disable snapping (N)' : 'Enable snapping (N)'}
-            aria-pressed={snapping}
-            onClick={handleToggleSnapping}
-          >
-            <MagnetIcon />
           </button>
         </div>
 
@@ -5516,42 +5556,12 @@ export function TimelinePanel({
         <div className="timeline-toolbar-group timeline-toolbar-secondary timeline-toolbar-edit">
           <button
             className="icon-button"
-            disabled={!canCopy}
-            aria-label="Copy clip"
-            title="Copy (Ctrl+C)"
-            onClick={handleCopy}
-          >
-            <CopyIcon />
-          </button>
-          <button
-            className="icon-button"
-            disabled={!canCut}
-            aria-label="Cut clip"
-            title="Cut (Ctrl+X)"
-            onClick={handleCut}
-          >
-            <CutIcon />
-          </button>
-          <button
-            className="icon-button"
             disabled={!canPaste}
             aria-label="Paste clip"
             title="Paste (Ctrl+V)"
             onClick={handlePaste}
           >
             <PasteIcon />
-          </button>
-          <button
-            className="icon-button"
-            disabled={!canDuplicate}
-            aria-label="Duplicate clip"
-            title="Duplicate (⌘/Ctrl+D)"
-            onClick={() => {
-              if (selected === undefined) return;
-              dispatchDuplicate(selected.track.id, selected.clip);
-            }}
-          >
-            <DuplicateIcon />
           </button>
           <button
             className="icon-button"
@@ -5581,6 +5591,177 @@ export function TimelinePanel({
             }}
           >
             <ScissorsIcon />
+          </button>
+          <button
+            type="button"
+            className="icon-button"
+            aria-label="Subject masking"
+            title="Subject masking"
+            disabled={selected === undefined || selected.clip.kind !== 'video'}
+            onClick={() => {
+              if (onOpenSubjectMasking !== undefined) {
+                onOpenSubjectMasking();
+              } else {
+                panelContext?.openSubjectMasking?.();
+              }
+            }}
+          >
+            <SubjectMaskIcon />
+          </button>
+          <button
+            type="button"
+            className="icon-button"
+            aria-label="Crop"
+            aria-pressed={monitorCropState.cropMode}
+            disabled={!monitorCropState.cropAvailable && !monitorCropState.cropMode}
+            title={
+              monitorCropState.cropMode ? 'Leave crop mode (Esc)' : 'Crop the selected picture'
+            }
+            onClick={() => monitorCropState.toggle?.()}
+          >
+            <CropIcon />
+          </button>
+          <span className="timeline-toolbar-sep" aria-hidden="true" />
+          <button
+            type="button"
+            className="icon-button"
+            disabled={!canUndo || onUndo === undefined}
+            aria-label="Undo"
+            title="Undo (Ctrl+Z)"
+            onClick={() => onUndo?.()}
+          >
+            <UndoIcon />
+          </button>
+          <button
+            type="button"
+            className="icon-button"
+            disabled={!canRedo || onRedo === undefined}
+            aria-label="Redo"
+            title="Redo (Ctrl+Shift+Z)"
+            onClick={() => onRedo?.()}
+          >
+            <RedoIcon />
+          </button>
+          <span className="timeline-toolbar-sep" aria-hidden="true" />
+          <div className="timeline-toolbar-drawer-wrap" ref={trackDensityDrawerRef}>
+            <button
+              type="button"
+              className="icon-button timeline-toolbar-drawer-trigger"
+              aria-label="Timeline track height"
+              aria-haspopup="menu"
+              aria-expanded={trackDensityDrawerOpen}
+              aria-pressed={timelineTrackDensity === 'small' || trackDensityDrawerOpen}
+              title={
+                timelineTrackDensity === 'small'
+                  ? 'Track height: Small (50%, previews off)'
+                  : 'Track height: Large (full previews)'
+              }
+              onClick={handleToggleTrackDensityDrawer}
+            >
+              <svg
+                width="15"
+                height="15"
+                viewBox="0 0 16 16"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.4"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <rect
+                  x="2"
+                  y="2.5"
+                  width="12"
+                  height={timelineTrackDensity === 'small' ? '3.5' : '4.5'}
+                  rx="1"
+                />
+                <rect
+                  x="2"
+                  y={timelineTrackDensity === 'small' ? '8' : '9'}
+                  width="12"
+                  height={timelineTrackDensity === 'small' ? '3.5' : '4.5'}
+                  rx="1"
+                />
+              </svg>
+              <span className="timeline-toolbar-drawer-caret" aria-hidden="true">
+                <ChevronDownIcon />
+              </span>
+            </button>
+            {trackDensityDrawerOpen && (
+              <div
+                className="timeline-toolbar-drawer"
+                role="menu"
+                aria-label="Timeline track height options"
+              >
+                <button
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={timelineTrackDensity === 'large'}
+                  className={`timeline-toolbar-drawer-item${timelineTrackDensity === 'large' ? ' is-active' : ''}`}
+                  onClick={() => {
+                    setTimelineTrackDensity('large');
+                    setTrackDensityDrawerOpen(false);
+                  }}
+                >
+                  <svg
+                    width="15"
+                    height="15"
+                    viewBox="0 0 16 16"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.4"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
+                  >
+                    <rect x="2" y="2" width="12" height="5" rx="1" />
+                    <rect x="2" y="9" width="12" height="5" rx="1" />
+                  </svg>
+                  <span>Large</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={timelineTrackDensity === 'small'}
+                  className={`timeline-toolbar-drawer-item${timelineTrackDensity === 'small' ? ' is-active' : ''}`}
+                  onClick={() => {
+                    setTimelineTrackDensity('small');
+                    setTrackDensityDrawerOpen(false);
+                  }}
+                >
+                  <svg
+                    width="15"
+                    height="15"
+                    viewBox="0 0 16 16"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.4"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
+                  >
+                    <rect x="2" y="3" width="12" height="2.6" rx="0.8" />
+                    <rect x="2" y="6.7" width="12" height="2.6" rx="0.8" />
+                    <rect x="2" y="10.4" width="12" height="2.6" rx="0.8" />
+                  </svg>
+                  <span>Small</span>
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+
+        <div className="timeline-toolbar-group timeline-toolbar-snap">
+          <button
+            type="button"
+            className="icon-button"
+            aria-label={snapping ? 'Snapping enabled' : 'Snapping disabled'}
+            title={snapping ? 'Disable snapping (N)' : 'Enable snapping (N)'}
+            aria-pressed={snapping}
+            onClick={handleToggleSnapping}
+          >
+            <MagnetIcon />
           </button>
         </div>
 
@@ -5636,23 +5817,25 @@ export function TimelinePanel({
         <div className="timeline-toolbar-group timeline-toolbar-secondary">
           <button
             type="button"
-            className="timeline-data-lanes-toggle"
+            className="timeline-data-lanes-toggle timeline-icon-pill-toggle"
             data-testid="timeline-toggle-curves"
+            aria-label="Curves"
             aria-expanded={curvesDrawerOpen}
             title="Toggle Properties and Curves drawer"
             onClick={() => setCurvesDrawerOpen((open) => !open)}
           >
-            Curves
+            <DrawCurveIcon size={18} />
           </button>
           <button
             type="button"
-            className="timeline-data-lanes-toggle"
+            className="timeline-data-lanes-toggle timeline-icon-pill-toggle"
             data-testid="timeline-toggle-cc"
+            aria-label="Captions"
             aria-expanded={ccDrawerOpen}
             title="Toggle Captions drawer"
             onClick={() => setCcDrawerOpen((open) => !open)}
           >
-            CC
+            <CaptionsBubbleIcon size={14} />
           </button>
         </div>
         {dataLanes !== undefined && (
@@ -5794,6 +5977,22 @@ export function TimelinePanel({
                 if (source === undefined) return null;
                 // The deck row follows every colour change and Undo; a local override here kept the old colour after Undo.
                 const trackLabelColor = trackLabelColors?.[track.id] ?? source.labelColor;
+                const trackDotDefaultColor =
+                  trackLabelColor === undefined
+                    ? dominantTrackClipColor(
+                        source.clips.map((clip) => {
+                          const kind = timelineElementKindForClip(clip, elementKinds);
+                          if (
+                            kind === 'video' &&
+                            clip.kind === 'video' &&
+                            visualProject?.assets[clip.assetId]?.kind === 'image'
+                          ) {
+                            return 'image';
+                          }
+                          return kind;
+                        }),
+                      )
+                    : undefined;
                 const trackDisplay = stableTrackDisplayById.get(track.id);
                 const trackCode =
                   trackDisplay?.code ?? professionalTrackCode(track.family, track.familyIndex);
@@ -5819,7 +6018,12 @@ export function TimelinePanel({
                     role="group"
                     aria-roledescription="timeline track"
                     aria-label={`${trackLabel} track`}
-                    style={{ height: timelineTrackRowHeightPx(track) }}
+                    style={{
+                      height:
+                        timelineTrackDensity === 'small'
+                          ? Math.round(timelineTrackRowHeightPx(track) * 0.5)
+                          : timelineTrackRowHeightPx(track),
+                    }}
                   >
                     <div
                       className="timeline-track-header"
@@ -5929,6 +6133,11 @@ export function TimelinePanel({
                           <span
                             className="timeline-track-color-swatch timeline-track-color-trigger-dot"
                             data-color={trackLabelColor ?? 'default'}
+                            style={
+                              trackDotDefaultColor !== undefined
+                                ? ({ '--track-dot-default': trackDotDefaultColor } as CSSProperties)
+                                : undefined
+                            }
                             aria-hidden="true"
                           />
                         </button>
@@ -6353,6 +6562,7 @@ export function TimelinePanel({
                       {source.clips.map((clip) => (
                         <TimelineClip
                           key={clip.id}
+                          compactDensity={timelineTrackDensity === 'small'}
                           cacheScope={mediaCacheScope}
                           clip={clip}
                           projectWaveform={
@@ -6581,29 +6791,6 @@ export function TimelinePanel({
                 />
               )}
 
-              <div className="timeline-add-track-row" role="group" aria-label="Add an empty track">
-                <button
-                  type="button"
-                  className="icon-button timeline-add-track-button timeline-add-track-compact"
-                  aria-label="Add track"
-                  data-guide="Add empty visual track"
-                  title="Add an empty track for pictures, overlays and clips: drag assets into it"
-                  onClick={() => addTrack('visual')}
-                >
-                  <TrackAddIcon />
-                </button>
-                <button
-                  type="button"
-                  className="icon-button timeline-add-track-button timeline-add-track-compact"
-                  aria-label="Add audio track"
-                  data-guide="Add empty audio track"
-                  title="Add an empty audio track: drag sounds into it"
-                  onClick={() => addTrack('audio')}
-                >
-                  <AudioTrackAddIcon />
-                </button>
-              </div>
-
               {fileDropIndicator?.newTrack && (
                 <div
                   className="timeline-file-new-track-drop"
@@ -6689,11 +6876,6 @@ export function TimelinePanel({
                 )}
             </div>
           </div>
-          <TimelineTrackGutterHandle
-            widthPx={trackGutterWidthPx}
-            maxPx={trackGutterMaxPx}
-            onResize={resizeTrackGutter}
-          />
         </div>
         <TimelineMasterMeter
           readSnapshot={() =>
@@ -6722,23 +6904,35 @@ export function TimelinePanel({
           tracks={(() => {
             const activeAudio =
               panelContext?.audioState ?? audioStateFromProject(visualProject ?? {});
-            return tracks.map<MixerTrackDescriptor>((viewTrack) => {
-              const source = composition.tracks.find((item) => item.id === viewTrack.id);
-              const badge =
-                stableTrackDisplayById.get(viewTrack.id)?.code ??
-                professionalTrackCode(viewTrack.family, viewTrack.familyIndex);
-              const audioBus = activeAudio.buses.find((bus) => bus.track?.trackId === viewTrack.id);
-              return {
-                trackId: viewTrack.id,
-                badge,
-                name: source?.name ?? badge,
-                kind: viewTrack.family === 'audio' ? 'audio' : 'embedded-video',
-                muted: viewTrack.muted,
-                solo: viewTrack.solo,
-                gain: audioBus?.gain ?? 1,
-                pan: audioBus?.pan ?? 0,
-              };
-            });
+            return tracks
+              .filter((viewTrack) => {
+                if (viewTrack.family === 'audio') return true;
+                const source = composition.tracks.find((item) => item.id === viewTrack.id);
+                return (
+                  source?.clips.some((clip) => {
+                    const kind = timelineElementKindForClip(clip, elementKinds);
+                    return kind === 'video' || kind === 'audio';
+                  }) ?? false
+                );
+              })
+              .map<MixerTrackDescriptor>((viewTrack) => {
+                const display = stableTrackDisplayById.get(viewTrack.id);
+                const badge =
+                  display?.code ?? professionalTrackCode(viewTrack.family, viewTrack.familyIndex);
+                const audioBus = activeAudio.buses.find(
+                  (bus) => bus.track?.trackId === viewTrack.id,
+                );
+                return {
+                  trackId: viewTrack.id,
+                  badge,
+                  name: display?.customName ?? badge,
+                  kind: viewTrack.family === 'audio' ? 'audio' : 'embedded-video',
+                  muted: viewTrack.muted,
+                  solo: viewTrack.solo,
+                  gain: audioBus?.gain ?? 1,
+                  pan: audioBus?.pan ?? 0,
+                };
+              });
           })()}
           anchorEl={mixerAnchorRef.current}
           onAudioStateChange={(next) => {

@@ -113,6 +113,29 @@ describe('TimelinePanel clip interaction semantics', () => {
 
     expect(markup).toContain('Back to parent timeline');
     expect(markup).toContain('Merged intro');
+
+    // When the host manages Timeline / Timeline 2 tabs via onActiveCompositionChange,
+    // no duplicate toolbar Back button is rendered.
+    const tabbedMarkup = renderToStaticMarkup(
+      <TimelinePanel
+        project={project}
+        activeCompositionId="compound-1"
+        onActiveCompositionChange={() => undefined}
+        playheadUs={0}
+        playing={false}
+        selectedIds={[]}
+        viewport={{ originUs: 0, pixelsPerSecond: 20 }}
+        onViewportChange={() => undefined}
+        autoFit={false}
+        onAutoFitChange={() => undefined}
+        onTogglePlayback={() => undefined}
+        onSeek={() => undefined}
+        onToggleSelection={() => undefined}
+        onClearSelection={() => undefined}
+        onDispatch={() => undefined}
+      />,
+    );
+    expect(tabbedMarkup).not.toContain('Back to parent timeline');
   });
 
   it('renders merge and open-compound actions after their separator instead of dropping them', () => {

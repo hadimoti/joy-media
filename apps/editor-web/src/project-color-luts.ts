@@ -64,13 +64,7 @@ export function createProjectColorLutResolver(
 
     const request = (async () => {
       const blob = await options.loadProjectAssetBlob(reference.assetId);
-      if (blob === undefined) throw new Error('the project asset could not be read');
-      if (blob.size > MAX_CUBE_LUT_BYTES)
-        throw new Error(`the file exceeds the ${MAX_CUBE_LUT_BYTES / (1024 * 1024)} MiB limit`);
-      const bytes = new Uint8Array(await blob.arrayBuffer());
-      if ((await sha256Hex(bytes)) !== reference.sha256)
-        throw new Error('the file SHA-256 does not match the project reference');
-      ready.set(key, parseCubeLut(bytes));
+      ready.set(key, await parseVerifiedColorLut(blob, reference.sha256));
       options.onReady?.();
     })()
       .catch((error: unknown) => {
@@ -165,6 +159,19 @@ function collectProjectColorLutReferences(project: JoyProjectV1): CustomLutRefer
 
 function referenceKey(reference: CustomLutReference): string {
   return JSON.stringify([reference.assetId, reference.sha256]);
+}
+
+export async function parseVerifiedColorLut(
+  blob: Blob | undefined,
+  expectedSha256: string,
+): Promise<ParsedCubeLut> {
+  if (blob === undefined) throw new Error('the project asset could not be read');
+  if (blob.size > MAX_CUBE_LUT_BYTES)
+    throw new Error(`the file exceeds the ${MAX_CUBE_LUT_BYTES / (1024 * 1024)} MiB limit`);
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  if ((await sha256Hex(bytes)) !== expectedSha256)
+    throw new Error('the file SHA-256 does not match the project reference');
+  return parseCubeLut(bytes);
 }
 
 async function sha256Hex(bytes: Uint8Array): Promise<string> {

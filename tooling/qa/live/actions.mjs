@@ -734,6 +734,72 @@ export const ACTION_CHECKS = {
     return `full screen went ${before} -> ${!before} -> ${before}`;
   },
 
+  'view.keyboardShortcuts': async (t) => {
+    if ((await snapshot(t.page)).shortcutsOpen) {
+      await closeDialogByButton(t.page, 'Close shortcuts');
+      await waitForSnapshot(
+        t.page,
+        (s) => !s.shortcutsOpen,
+        'Keyboard Shortcuts setup did not close the open shortcuts dialog',
+      );
+    }
+    await t.fire();
+    await waitForSnapshot(
+      t.page,
+      (s) => s.shortcutsOpen,
+      'Keyboard Shortcuts did not open the shortcuts dialog',
+    );
+    const inventory = await waitShortcutsDialog(t.page);
+    if (!inventory.open || inventory.groups.length === 0) {
+      throw new Error('Keyboard Shortcuts dialog showed no shortcut groups');
+    }
+    await closeDialogByButton(t.page, 'Close shortcuts');
+    await waitForSnapshot(
+      t.page,
+      (s) => !s.shortcutsOpen,
+      'Keyboard Shortcuts dialog did not close',
+    );
+    return `Keyboard Shortcuts opened ${inventory.groups.length} groups and closed`;
+  },
+
+  'window.focusNextPanel': async (t) => {
+    const before = await snapshot(t.page);
+    await t.fire();
+    const after = await waitForSnapshot(
+      t.page,
+      (s) =>
+        s.focusedPanel !== null &&
+        s.focusedPanel !== '' &&
+        s.focusedPanel !== before.focusedPanel &&
+        s.focusedElement !== before.focusedElement &&
+        s.focusedElement !== '' &&
+        !s.focusedElement.startsWith('BODY:') &&
+        !s.focusedElement.includes('app-menu-trigger'),
+      'Focus next panel did not move focus into the next visible panel',
+    );
+    return `Focus next panel moved focus (${before.focusedPanel ?? (before.focusedElement || 'none')} -> ${after.focusedPanel}: ${after.focusedElement})`;
+  },
+
+  'window.resetWorkspace': async (t) => {
+    await chooseWorkspace(t.page, 'Enhance');
+    await t.fire();
+    let label = '';
+    for (let attempt = 0; attempt < 20; attempt += 1) {
+      label = String(
+        (await t.page.getByRole('button', { name: /^Workspace:/u }).textContent()) ?? '',
+      );
+      if (label.includes('Edit')) break;
+      await t.page.waitForTimeout(150);
+    }
+    if (!label.includes('Edit')) {
+      throw new Error(`Reset Workspace left ${label.trim() || '(empty)'}`);
+    }
+    for (const panel of ['Create', 'Program Monitor', 'Inspector', 'Timeline']) {
+      await waitPanel(t.page, panel);
+    }
+    return 'Reset Workspace restored the Edit workspace and its panels';
+  },
+
   'window.minimize': async (t) => {
     const tools = await windowStateTools(t).catch(() => undefined);
     let before;
@@ -909,19 +975,34 @@ async function runMenuAndPalette(page, ctx) {
   return outcome;
 }
 
-/** Page-side: the exact shortcut groups and rows shown in the dialog. */
+/** Polls readShortcutsDialog so lazy-loaded <ShortcutEditor> inside React <Suspense> has mounted. */
+async function waitShortcutsDialog(page) {
+  let inventory = { open: false, groups: [] };
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    inventory = await page.evaluate(readShortcutsDialog);
+    if (inventory.open && inventory.groups.length > 0) return inventory;
+    await page.waitForTimeout(150);
+  }
+  return inventory;
+}
+
+/** Page-side: the exact shortcut reference groups and rows shown in the dialog. */
 export function readShortcutsDialog() {
   const dialog = document.querySelector('.shortcuts-overlay[role="dialog"]');
   if (dialog === null) return { open: false, groups: [] };
   return {
     open: true,
-    groups: [...dialog.querySelectorAll('.shortcut-group')].map((group) => ({
-      title: group.querySelector('.shortcut-group-heading')?.textContent?.trim() ?? '',
-      rows: [...group.querySelectorAll('.shortcut-row')].map((row) => ({
-        keys: row.querySelector('.shortcut-keys')?.textContent?.trim() ?? '',
-        action: row.querySelector('.shortcut-action')?.textContent?.trim() ?? '',
-      })),
-    })),
+    groups: [...dialog.querySelectorAll('.shortcut-group')]
+      .map((group) => ({
+        title: group.querySelector('.shortcut-group-heading')?.textContent?.trim() ?? '',
+        rows: [...group.querySelectorAll('.shortcut-row')]
+          .map((row) => ({
+            keys: row.querySelector('.shortcut-keys')?.textContent?.trim() ?? '',
+            action: row.querySelector('.shortcut-action')?.textContent?.trim() ?? '',
+          }))
+          .filter((row) => row.keys !== ''),
+      }))
+      .filter((group) => group.rows.length > 0),
   };
 }
 
@@ -952,7 +1033,10 @@ export const SHORTCUT_ACTIONS = new Map([
   ['Delete selected clip or marker', { menuAction: 'clip.delete', requiresClip: true }],
   ['Split clip at playhead', { menuAction: 'clip.split', requiresClip: true, fresh: true }],
   ['Toggle timeline snapping', { menuAction: 'snapping.toggle' }],
-  ['Select tool / Split tool (Timeline)', { fields: ['selectTool', 'splitTool'] }],
+  [
+    'Select / Split / Rate Stretch tool (Timeline)',
+    { fields: ['selectTool', 'splitTool', 'rateStretchTool'] },
+  ],
   ['Add a marker at the playhead (Timeline)', { field: 'markers' }],
   ['Add a visual / audio track (Timeline)', { field: 'tracks' }],
   ['Zoom the Timeline in / out', { field: 'zoom' }],
@@ -1071,10 +1155,6 @@ async function checkShortcut(page, ctx, rowId, row, chord) {
     await page.keyboard.press('Escape');
     throw notReachable(rowId, `${row.keys}: needs --media to import a fixture`);
   }
-  if (rule?.fields && rule.fields.includes('selectTool')) {
-    const opposite = chord === 'KeyV' ? 'Split tool' : 'Select tool';
-    await page.getByRole('button', { name: opposite }).click();
-  }
   if (rule?.scope === 'monitor') {
     const monitor = page.locator('.monitor-canvas-wrap').first();
     if (!(await monitor.isVisible().catch(() => false))) {
@@ -1158,6 +1238,15 @@ async function checkShortcut(page, ctx, rowId, row, chord) {
     await page.keyboard.press('o');
   }
   for (const key of rule.prepKeys ?? []) await page.keyboard.press(key);
+  if (rule.fields?.includes('rateStretchTool')) {
+    // Establish a deterministic opposite tool state before pressing V, B, or R:
+    // V is idempotent (always activates Select), while B toggles Split, so V -> B guarantees Split before V.
+    await pressChord(page, 'V');
+    if (chord === 'V') {
+      await pressChord(page, 'B');
+    }
+    await page.waitForTimeout(120);
+  }
   // K stops playback, so it needs something playing first.
   if (row.action.startsWith('Reverse / stop / forward') && chord === 'K') {
     if (!(await snapshot(page)).playing) {
@@ -1186,6 +1275,22 @@ async function checkShortcut(page, ctx, rowId, row, chord) {
       `${row.keys} did not change the expected editor state (${row.action}); ${rule.field ?? rule.fields.join('/')} stayed ${JSON.stringify(after[rule.field ?? rule.fields[0]])}`,
     );
   }
+  if (rule.fields?.includes('rateStretchTool')) {
+    const toolOk =
+      chord === 'V'
+        ? after.selectTool === true && !after.splitTool && !after.rateStretchTool
+        : chord === 'B'
+          ? after.splitTool === true && !after.selectTool && !after.rateStretchTool
+          : chord === 'R'
+            ? after.rateStretchTool === true && !after.selectTool && !after.splitTool
+            : true;
+    if (!toolOk) {
+      throw new Error(
+        `${chord} landed on unexpected tool state (selectTool=${after.selectTool}, splitTool=${after.splitTool}, rateStretchTool=${after.rateStretchTool})`,
+      );
+    }
+    if (chord === 'R') await pressChord(page, 'V');
+  }
   if (after.paletteOpen) await page.keyboard.press('Escape');
   if (after.shortcutsOpen) await closeDialogByButton(page, 'Close shortcuts');
   if (rule.field === 'fullscreen' && after.fullscreen) {
@@ -1208,7 +1313,7 @@ async function shortcutsDialog(page, ctx) {
   const rowId = 'D-072';
   const trigger = page.getByRole('button', { name: 'Keyboard shortcuts' });
   await trigger.click();
-  const inventory = await page.evaluate(readShortcutsDialog);
+  const inventory = await waitShortcutsDialog(page);
   if (!inventory.open || inventory.groups.length === 0) {
     throw new Error('the Keyboard Shortcuts dialog did not show its groups');
   }

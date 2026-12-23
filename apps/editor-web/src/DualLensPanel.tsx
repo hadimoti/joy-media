@@ -185,7 +185,7 @@ export function DualLensPanel({
       hideHeader
     >
       <div className="dual-lens-trace" aria-live="polite">
-        <span>Frame-to-Flow Trace</span>
+        <span>Flow Trace</span>
         <div className="dual-lens-modes" role="tablist" aria-label="Dual Lens mode">
           {(['time', 'flow', 'split'] as const).map((candidate) => (
             <button

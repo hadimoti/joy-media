@@ -1,7 +1,7 @@
 /* global document */
 /**
  * T-A06 matrix rows D-A06-xx: every timeline command of packages/commands/src/commands.ts
- * (SpikeCommand, lines 196-227) that has a UI path is done through the UI, read back through
+ * (SpikeCommand, lines 272-315) that has a UI path is done through the UI, read back through
  * `desktop.media.project.document.get`, undone, checked back, and redone. Then the Inspector
  * tabs, keyframes, track controls and a multi-select move.
  *
@@ -33,8 +33,10 @@ import { ensureProject } from './desktop-projects-import-steps.mjs';
 const MEDIA_FILE = 'h264-16x9-audio.mp4';
 const INSPECTOR = '.inspector-panel';
 
-/** The commands of commands.ts:196-227 with no UI path found in the editor source. */
+/** The commands of commands.ts:272-315 with no UI path found in the editor source. */
 export const NOT_REACHABLE_COMMANDS = Object.freeze({
+  'timeline.moveLinkedGroup':
+    'internalOnly command in commands.ts; no editor-web UI path dispatches it (only scene-placement)',
   'timeline.joinClips':
     'only the workflow runner and agent tools dispatch it; no menu, button or key',
   'timeline.setClipAsset':
@@ -534,6 +536,136 @@ commandRow({
   },
   check: (_before, after) =>
     tracksOf(after).some((track) => track.enabled === false) ? undefined : 'no track is disabled',
+});
+
+commandRow({
+  id: 'D-A06-21',
+  command: 'timeline.setTrackSolo',
+  title: 'The Solo button solos the track',
+  async act(page) {
+    await (await trackButton(page, /^Solo /u)).click();
+  },
+  check: (_before, after) =>
+    tracksOf(after).some((track) => track.solo === true) ? undefined : 'no track is soloed',
+});
+
+commandRow({
+  id: 'D-A06-22',
+  command: 'timeline.setCompositionFrameRate',
+  title: 'The Inspector composition frame rate picker changes the frame rate',
+  async act(page) {
+    const picker = page
+      .locator(INSPECTOR)
+      .locator('select[aria-label="Composition frame rate"]')
+      .first();
+    if (!(await picker.isVisible().catch(() => false))) {
+      await openMenu(page, 'View');
+      await page.getByRole('menuitem', { name: 'Inspector', exact: true }).click();
+    }
+    if (!(await picker.isVisible().catch(() => false))) {
+      // Composition frame rate lives in Inspector Sequence ("Stage & Frame Rate") when no clip is selected;
+      // Control-clicking any selected clip clears selection deterministically.
+      const selectedClips = page.locator('.timeline-clip[aria-pressed="true"]');
+      for (let i = (await selectedClips.count()) - 1; i >= 0; i -= 1) {
+        await selectedClips.nth(i).click({ modifiers: ['Control'] });
+      }
+      const stageHeader = page
+        .locator(INSPECTOR)
+        .getByRole('button', { name: /Stage & Frame Rate/u })
+        .first();
+      if ((await stageHeader.getAttribute('aria-expanded').catch(() => null)) === 'false') {
+        await stageHeader.click();
+      }
+    }
+    const current = await picker.inputValue();
+    await picker.selectOption(current === '24/1' ? '60/1' : '24/1');
+  },
+  check: (before, after) =>
+    JSON.stringify(rootComposition(before)?.frameRate) !==
+    JSON.stringify(rootComposition(after)?.frameRate)
+      ? undefined
+      : 'the composition frame rate did not change',
+});
+
+commandRow({
+  id: 'D-A06-23',
+  command: 'timeline.retimeClip',
+  title: 'Applying a speed curve preset in the Inspector retimes the clip',
+  async act(page, ctx) {
+    const { clip } = await firstClip(page, ctx);
+    await selectClip(page, clip.id);
+    const curveBtn = page.locator(INSPECTOR).getByRole('button', { name: 'Curve', exact: true });
+    if (!(await curveBtn.isVisible().catch(() => false))) {
+      await openInspectorTab(page, 'Speed');
+    }
+    await curveBtn.click();
+    await page
+      .locator(INSPECTOR)
+      .locator('section[aria-label="Speed curve"] select')
+      .first()
+      .selectOption('montage');
+  },
+  check: (_before, after) =>
+    clipsOf(after).some(({ clip }) => clip.speedCurve !== undefined)
+      ? undefined
+      : 'no clip carries a speedCurve after retimeClip',
+});
+
+commandRow({
+  id: 'D-A06-24',
+  command: 'timeline.slipClip',
+  title: 'Dragging a trimmed clip with Slip edit tool shifts its source window',
+  async prepare(page, ctx) {
+    const { clip } = await firstClip(page, ctx);
+    await selectClip(page, clip.id);
+    const clipBox = await clipLocator(page, clip.id).boundingBox();
+    if (clipBox === null || clipBox.width <= 0) {
+      throw new Error('the clip to slip is not on screen');
+    }
+    // Trim off >50% from the end so remaining durationUs < 0.5 * mediaDurationUs
+    // (headroom > clip.durationUs, required for applySlipEdit to emit timeline.slipClip).
+    await dragBy(
+      page,
+      page.getByRole('button', { name: /^Trim end of/u }).first(),
+      -Math.max(40, Math.round(clipBox.width * 0.65)),
+    );
+  },
+  async act(page, ctx) {
+    const { clip } = await firstClip(page, ctx);
+    await selectClip(page, clip.id);
+    const slipButton = page.getByRole('button', { name: 'Slip edit tool', exact: true });
+    if ((await slipButton.getAttribute('aria-pressed').catch(() => null)) !== 'true') {
+      await slipButton.click();
+    }
+    try {
+      const trimmedBox = await clipLocator(page, clip.id).boundingBox();
+      if (trimmedBox === null || trimmedBox.width <= 0) {
+        throw new Error('the trimmed clip is not on screen');
+      }
+      // Positive drag increases sourceInUs (from 0 into trimmed tail headroom) by >1 clip length
+      // so applySlipEdit takes the atomic timeline.slipClip path.
+      await dragBy(
+        page,
+        clipLocator(page, clip.id),
+        Math.max(40, Math.round(trimmedBox.width * 1.25)),
+      );
+    } finally {
+      if ((await slipButton.getAttribute('aria-pressed').catch(() => null)) === 'true') {
+        await slipButton.click().catch(() => undefined);
+      }
+    }
+  },
+  check(before, after) {
+    const a = clipsOf(before)[0];
+    const b = findClip(after, a.clip.id);
+    if (!b) return 'the slipped clip is gone';
+    if (b.clip.startUs !== a.clip.startUs || b.clip.durationUs !== a.clip.durationUs) {
+      return `slip changed placement (${a.clip.startUs}/${a.clip.durationUs} -> ${b.clip.startUs}/${b.clip.durationUs})`;
+    }
+    return b.clip.sourceInUs !== a.clip.sourceInUs
+      ? undefined
+      : `sourceInUs stayed at ${a.clip.sourceInUs}`;
+  },
 });
 
 for (const [index, command] of Object.keys(NOT_REACHABLE_COMMANDS).entries()) {

@@ -23,6 +23,7 @@ import {
   createAssetLibrary,
   createAssetLibraryCatalogWitnesses,
   readVerifiedAssetLibraryOriginal,
+  resolveLibraryFolderSource,
   type AssetLibraryRootBinding,
 } from './asset-library.js';
 import type { LocalAsset } from './local-assets.js';
@@ -1270,6 +1271,120 @@ describe('multi-root catalog witnesses and verified originals', () => {
       displayName: 'cover.png',
     });
     await writeFile(path.join(imageDirectory, id), Buffer.from('modified original bytes'));
+    await expect(readVerifiedAssetLibraryOriginal(binding, id)).rejects.toThrow(/changed/i);
+  });
+
+  it('resolves nested catalog relativePath originals (such as pack SVGs) while rejecting traversal and symlink escapes', async () => {
+    const parent = await temporaryDirectory();
+    const directory = path.join(parent, 'library');
+    const relativePath =
+      '2d/icons/game-icons-svg/svg-white-transparent/icons/ffffff/transparent/1x1/delapouite/abacus.svg';
+    const svgPath = path.join(directory, ...relativePath.split('/'));
+    const bytes = Buffer.from(
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><path d="M0 0h512v512H0z"/></svg>',
+    );
+    const sha256 = createHash('sha256').update(bytes).digest('hex');
+    const id = `joylib-${sha256}`;
+    const displayName = 'Abacus — Game-Icons Vector Icon SVG (by Delapouite)';
+    await mkdir(path.dirname(svgPath), { recursive: true });
+    await writeFile(svgPath, bytes);
+
+    const outsidePath = path.join(parent, 'outside.svg');
+    await writeFile(outsidePath, bytes);
+    const traversalSha = createHash('sha256').update(Buffer.from('<svg/>')).digest('hex');
+    const traversalId = `joylib-${traversalSha}`;
+    const absoluteId = `joylib-${'b'.repeat(64)}`;
+    const symlinkId = `joylib-${'c'.repeat(64)}`;
+    const symlinkDir = path.join(directory, '2d', 'linked-dir');
+    let symlinkCreated = false;
+    try {
+      await symlink(parent, symlinkDir, process.platform === 'win32' ? 'junction' : 'dir');
+      symlinkCreated = true;
+    } catch {
+      symlinkCreated = false;
+    }
+
+    await writeFile(
+      path.join(directory, 'catalog.json'),
+      JSON.stringify({
+        version: 1,
+        assets: [
+          {
+            id,
+            kind: 'image',
+            sha256,
+            bytes: bytes.byteLength,
+            displayName,
+            relativePath,
+            descriptor: { mimeType: 'image/svg+xml', width: 512, height: 512 },
+          },
+          {
+            id: traversalId,
+            kind: 'image',
+            sha256: traversalSha,
+            bytes: 6,
+            displayName: 'escape.svg',
+            relativePath: '../outside.svg',
+            descriptor: { mimeType: 'image/svg+xml' },
+          },
+          {
+            id: absoluteId,
+            kind: 'image',
+            sha256: 'b'.repeat(64),
+            bytes: bytes.byteLength,
+            displayName: 'absolute.svg',
+            relativePath: outsidePath,
+            descriptor: { mimeType: 'image/svg+xml' },
+          },
+          {
+            id: symlinkId,
+            kind: 'image',
+            sha256: 'c'.repeat(64),
+            bytes: bytes.byteLength,
+            displayName: 'symlink.svg',
+            relativePath: '2d/linked-dir/outside.svg',
+            descriptor: { mimeType: 'image/svg+xml' },
+          },
+        ],
+      }),
+    );
+
+    const witnesses = createAssetLibraryCatalogWitnesses(() => [directory]);
+    const token = await witnesses.finishRead(await witnesses.beginRead(directory));
+    const binding = witnesses.resolve(token)!;
+
+    await expect(readVerifiedAssetLibraryOriginal(binding, id)).resolves.toMatchObject({
+      data: new Uint8Array(bytes),
+      sha256,
+      kind: 'image',
+      mimeType: 'image/svg+xml',
+      displayName,
+    });
+
+    const folderSource = await resolveLibraryFolderSource(binding, id);
+    expect(folderSource).toMatchObject({
+      id,
+      sha256,
+      bytes: bytes.byteLength,
+      kind: 'image',
+      mimeType: 'image/svg+xml',
+      displayName,
+    });
+    expect(await folderSource.valid()).toBe(true);
+
+    // Traversal, absolute path, and symlinked ancestor directory must all stay rejected.
+    await expect(readVerifiedAssetLibraryOriginal(binding, traversalId)).rejects.toThrow();
+    await expect(resolveLibraryFolderSource(binding, traversalId)).rejects.toThrow();
+    await expect(readVerifiedAssetLibraryOriginal(binding, absoluteId)).rejects.toThrow();
+    await expect(resolveLibraryFolderSource(binding, absoluteId)).rejects.toThrow();
+    if (symlinkCreated) {
+      await expect(readVerifiedAssetLibraryOriginal(binding, symlinkId)).rejects.toThrow();
+      await expect(resolveLibraryFolderSource(binding, symlinkId)).rejects.toThrow();
+    }
+
+    // Mutating the underlying SVG invalidates both the existing folder source and future reads.
+    await writeFile(svgPath, Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"></svg>'));
+    expect(await folderSource.valid()).toBe(false);
     await expect(readVerifiedAssetLibraryOriginal(binding, id)).rejects.toThrow(/changed/i);
   });
 });

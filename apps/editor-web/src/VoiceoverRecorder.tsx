@@ -207,7 +207,6 @@ export function VoiceoverRecorder({
         className={status === 'recording' ? undefined : 'icon-button'}
         aria-label={recordLabel}
         title={recordLabel}
-        data-guide="Record voiceover"
         data-joy-voiceover-record={status === 'idle' ? 'true' : undefined}
         disabled={status === 'requesting' || status === 'saving'}
         onClick={() => {

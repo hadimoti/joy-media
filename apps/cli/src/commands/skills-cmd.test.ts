@@ -66,6 +66,29 @@ describe('local skill installer', () => {
       expect(
         readFileSync(join(workspace, '.agents', 'skills', 'joy-film-craft', 'NOTICE.md'), 'utf8'),
       ).toContain('Apache-2.0');
+
+      const assetsCode = await handleSkillsCommand(['install'], {
+        local: true,
+        dir: workspace,
+        skill: 'joy-media-assets',
+        json: true,
+      });
+      expect(assetsCode).toBe(0);
+      const assetsReceipt = JSON.parse(String(log.mock.calls.at(-1)?.[0])) as typeof receipt;
+      expect(assetsReceipt.installed[0]?.skill).toBe('joy-media-assets');
+      expect(assetsReceipt.installed[0]?.files.map((f) => f.name)).toEqual([
+        'SKILL.md',
+        'TAXONOMY.md',
+      ]);
+      expect(
+        readFileSync(join(workspace, '.agents', 'skills', 'joy-media-assets', 'SKILL.md'), 'utf8'),
+      ).toContain('name: joy-media-assets');
+      expect(
+        readFileSync(
+          join(workspace, '.agents', 'skills', 'joy-media-assets', 'TAXONOMY.md'),
+          'utf8',
+        ),
+      ).toContain('Sonniss GDC');
     } finally {
       log.mockRestore();
     }

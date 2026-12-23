@@ -427,4 +427,27 @@ describe('Candidate 113: 6C-02 draft/IME/bidi, 6C-03 monochrome logos & quick pi
     expect(manageBtn.textContent).toContain('Manage providers');
     expect(picker.textContent).not.toContain('View Usage');
   });
+
+  it('shows a helpful empty-state message when no models are connected', async () => {
+    container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+
+    await act(async () => {
+      root?.render(
+        <JoyModelQuickPicker
+          open
+          options={[]}
+          activeRunInFlight={false}
+          onSelectForNextRun={vi.fn()}
+          onManageProviders={vi.fn()}
+          onClose={vi.fn()}
+        />,
+      );
+    });
+
+    const empty = container.querySelector('.joy-model-picker-empty');
+    expect(empty?.textContent).toContain('No connected models yet');
+    expect(empty?.textContent).toContain('Manage providers');
+  });
 });

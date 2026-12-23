@@ -1,4 +1,4 @@
-const EFFECT_PREVIEW_REVISION = 'pixi-webp-v2';
+const EFFECT_PREVIEW_REVISION = 'alpine-v1';
 
 export function effectPreviewUrl(effectId: string): string {
   return `/effects/preview/${encodeURIComponent(effectId)}.webp?v=${EFFECT_PREVIEW_REVISION}`;

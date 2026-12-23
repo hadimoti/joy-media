@@ -197,14 +197,28 @@ async function getRenderer(width, height) {
 
 window.__joyRenderEffect = async ({ width, height, sourceKey, sourceUrl, effectId, params }) => {
   const renderer = await getRenderer(width, height);
-  const bitmap = await getSourceBitmap(sourceKey, sourceUrl);
+  const source = await getSourceBitmap(sourceKey, sourceUrl);
+  const keyed = effectId === 'chroma-key';
+  const shadow = effectId === 'drop-shadow';
+  const glow = effectId === 'glow';
+  const bitmap = keyed ? { ...source, data: source.data.slice() } : source;
+  if (keyed) {
+    // Give the real keyer a studio green backing instead of keying skin tones.
+    for (let i=0; i<bitmap.data.length; i+=4) {
+      const alpha = bitmap.data[i+3]/255;
+      bitmap.data[i] *= alpha;
+      bitmap.data[i+1] = bitmap.data[i+1]*alpha+220*(1-alpha);
+      bitmap.data[i+2] *= alpha;
+      bitmap.data[i+3] = 255;
+    }
+  }
   const bitmaps = new Map([['clip-main', bitmap]]);
   const frame = {
     version: 1,
     compositionId: 'preview-still',
     timeUs: 0,
     viewport: { width, height, dpr: 1 },
-    background: { r: 24, g: 24, b: 24, a: 255 },
+    background: shadow ? { r: 143, g: 191, b: 232, a: 255 } : { r: 22, g: 25, b: 42, a: 255 },
     nodes: [
       {
         kind: 'video-frame',
@@ -222,12 +236,24 @@ window.__joyRenderEffect = async ({ width, height, sourceKey, sourceUrl, effectI
       },
     ],
   };
+  // Shadow and glow are filtered underlays. Keep the unfiltered subject above them.
+  if (shadow || glow) {
+    const subject = frame.nodes[0];
+    bitmaps.set('subject', source);
+    frame.nodes.push({ ...subject, id:'subject', zIndex:1, effects:undefined });
+    if (shadow) subject.transform = { ...subject.transform, translateX:13, translateY:14 };
+  }
   await renderer.render(frame, bitmaps);
   const out = document.createElement('canvas');
   out.width = width;
   out.height = height;
   const ctx = out.getContext('2d');
   ctx.drawImage(renderer.canvas, 0, 0, width, height);
+  if (keyed) {
+    // Preserve a slice of the green plate to show the change.
+    const plate = new ImageData(new Uint8ClampedArray(bitmap.data),width,height);
+    ctx.putImageData(plate,0,0,0,0,Math.round(width*0.39),height);
+  }
   return out.toDataURL('image/png');
 };
 
@@ -321,8 +347,7 @@ async function main() {
   }
 
   const ownerCrop = `crop=${PREVIEW_CROP.width}:${PREVIEW_CROP.height}:${PREVIEW_CROP.x}:${PREVIEW_CROP.y}`;
-  // Autumn path is 1672x941 landscape: center 4:3 crop is 1252x939 at x=210, y=1.
-  const photoCrop = 'crop=1252:939:210:1';
+  const photoCrop = 'crop=640:480:0:0';
 
   const croppedPngs = new Map([
     [
@@ -505,6 +530,62 @@ async function main() {
         const beforeAbsPath = resolve(REPO_ROOT, beforeRelPath);
         encodePngToWebp(decodeDataUrlPng(beforeDataUrl), beforeAbsPath, EFFECT_STILL_SPEC.quality);
         const beforeWebp = readFileSync(beforeAbsPath);
+        // Precompute the six built-in LUT thumbnails with the production CPU grade.
+        const { applyColorGradeToPixels } = await server.ssrLoadModule(
+          '/packages/renderer-pixi/src/effects-cpu.ts',
+        );
+        const { BUILTIN_LOOK_PRESETS } = await server.ssrLoadModule(
+          '/apps/editor-web/src/look-lut-controller.ts',
+        );
+        const pixels = execFileSync('ffmpeg', [
+          '-v',
+          'error',
+          '-i',
+          beforeAbsPath,
+          '-f',
+          'rawvideo',
+          '-pix_fmt',
+          'rgba',
+          'pipe:1',
+        ]);
+        const outDir = resolve(REPO_ROOT, 'apps/editor-web/public/looks/preview');
+        mkdirSync(outDir, { recursive: true });
+        for (const { id } of BUILTIN_LOOK_PRESETS) {
+          const graded = Buffer.from(pixels);
+          applyColorGradeToPixels(graded, {
+            version: 2,
+            lift: 0,
+            gamma: 1,
+            gain: 1,
+            saturation: 1,
+            lut: { builtIn: id, intensity: 1 },
+          });
+          if (!graded.some((byte, index) => index % 4 !== 3 && byte > 128))
+            throw new Error('Empty grade preview ' + id);
+          const { width, height } = EFFECT_STILL_SPEC;
+          execFileSync(
+            'ffmpeg',
+            [
+              '-v',
+              'error',
+              '-y',
+              '-f',
+              'rawvideo',
+              '-s',
+              width + 'x' + height,
+              '-pix_fmt',
+              'rgba',
+              '-i',
+              'pipe:0',
+              '-c:v',
+              'libwebp',
+              '-quality',
+              '80',
+              resolve(outDir, id + '.webp'),
+            ],
+            { input: graded },
+          );
+        }
         beforeEntry = {
           outputPath: beforeRelPath,
           width: EFFECT_STILL_SPEC.width,

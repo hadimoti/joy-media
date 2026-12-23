@@ -150,6 +150,13 @@ export interface AcpAgentConfigOption {
   readonly options: ReadonlyArray<{ readonly value: string; readonly name: string }>;
 }
 
+export interface AcpInstalledAgentRemoteCapability {
+  readonly supportsRemotePlanOnly: boolean;
+  readonly exactResumeSupported: boolean;
+  readonly historyContinuationSupported: boolean;
+  readonly reason: string;
+}
+
 export interface AcpInstalledAgentInfo {
   readonly id: AcpAgentId;
   readonly name: string;
@@ -158,6 +165,7 @@ export interface AcpInstalledAgentInfo {
   readonly authReady: boolean;
   readonly authLabel?: string | undefined;
   readonly configOptions?: readonly AcpAgentConfigOption[] | undefined;
+  readonly remoteCapability?: AcpInstalledAgentRemoteCapability | undefined;
 }
 
 export interface AcpSelectionState {
@@ -184,6 +192,7 @@ export interface AcpHarnessesAccordionProps {
   readonly activeAcpSelection?: AcpSelectionState | null | undefined;
   readonly onSelectAcpAgent?: ((selection: AcpSelectionState) => void) | undefined;
   readonly onUpdateAcpSelection?: ((selection: AcpSelectionState) => void) | undefined;
+  readonly onAgentsLoaded?: ((agents: readonly AcpInstalledAgentInfo[]) => void) | undefined;
 }
 
 const FEATURED_ORDER: readonly AcpAgentId[] = [
@@ -201,6 +210,30 @@ const FEATURED_ORDER: readonly AcpAgentId[] = [
   'cursor',
   'gemini',
 ];
+
+/** Sorts ACP harnesses so the active and ready agents appear first (V122-10). */
+export function sortAcpAgents(
+  agents: readonly AcpInstalledAgentInfo[],
+  activeAgentId: AcpAgentId | null | undefined,
+  showAll: boolean,
+): readonly AcpInstalledAgentInfo[] {
+  const order = new Map<string, number>(FEATURED_ORDER.map((id, idx) => [id, idx]));
+  const readinessRank = (agent: AcpInstalledAgentInfo): number => {
+    if (agent.id === activeAgentId) return -1;
+    if (agent.installed && agent.authReady) return 0;
+    if (agent.installed) return 1;
+    return 2;
+  };
+  const list = [...agents].sort((a, b) => {
+    const rankDiff = readinessRank(a) - readinessRank(b);
+    if (rankDiff !== 0) return rankDiff;
+    const aFeat = order.get(a.id) ?? 99;
+    const bFeat = order.get(b.id) ?? 99;
+    if (aFeat !== bFeat) return aFeat - bFeat;
+    return a.name.localeCompare(b.name);
+  });
+  return showAll ? list : list.filter((item) => order.has(item.id) || item.installed);
+}
 
 function getDesktopAcpInvoke():
   ((channel: string, payload?: unknown) => Promise<unknown>) | undefined {
@@ -286,9 +319,11 @@ export function AcpHarnessesAccordion({
   activeAcpSelection,
   onSelectAcpAgent,
   onUpdateAcpSelection,
+  onAgentsLoaded,
 }: AcpHarnessesAccordionProps) {
   const effectiveActiveAgentId = activeAcpSelection?.agentId ?? activeAcpAgentId;
   const [open, setOpen] = useState(false);
+  const accordionRef = useRef<HTMLDivElement>(null);
   const [agents, setAgents] = useState<readonly AcpInstalledAgentInfo[]>(
     () => sessionCachedAcpAgents ?? [],
   );
@@ -305,6 +340,8 @@ export function AcpHarnessesAccordion({
   );
 
   const desktopInvoke = getDesktopAcpInvoke();
+  const onAgentsLoadedRef = useRef(onAgentsLoaded);
+  onAgentsLoadedRef.current = onAgentsLoaded;
 
   const refreshAgents = useCallback(async (force = false) => {
     const invoke = getDesktopAcpInvoke();
@@ -350,6 +387,7 @@ export function AcpHarnessesAccordion({
         setNotice(outcome.error);
       } else if (outcome.agents !== undefined) {
         setAgents(outcome.agents);
+        onAgentsLoadedRef.current?.(outcome.agents);
       }
     } catch (error) {
       setNotice(error instanceof Error ? error.message : 'Could not scan local ACP agents.');
@@ -362,22 +400,16 @@ export function AcpHarnessesAccordion({
     if (!open || desktopInvoke === undefined) return;
     if (sessionCachedAcpAgents !== null) {
       setAgents(sessionCachedAcpAgents);
+      onAgentsLoadedRef.current?.(sessionCachedAcpAgents);
       return;
     }
     void refreshAgents(false);
   }, [open, desktopInvoke, refreshAgents]);
 
-  const sortedAgents = useMemo(() => {
-    const order = new Map<string, number>(FEATURED_ORDER.map((id, idx) => [id, idx]));
-    const list = [...agents].sort((a, b) => {
-      const aFeat = order.get(a.id) ?? 99;
-      const bFeat = order.get(b.id) ?? 99;
-      if (aFeat !== bFeat) return aFeat - bFeat;
-      if (a.installed !== b.installed) return a.installed ? -1 : 1;
-      return a.name.localeCompare(b.name);
-    });
-    return showAll ? list : list.filter((item) => order.has(item.id) || item.installed);
-  }, [agents, showAll]);
+  const sortedAgents = useMemo(
+    () => sortAcpAgents(agents, effectiveActiveAgentId, showAll),
+    [agents, effectiveActiveAgentId, showAll],
+  );
 
   const installedCount = agents.filter((item) => item.installed).length;
 
@@ -408,6 +440,7 @@ export function AcpHarnessesAccordion({
 
   return (
     <div
+      ref={accordionRef}
       className={`agent-settings-section joy-accordion-item joy-acp-accordion${open ? ' is-open' : ''}`}
       data-testid="joy-acp-harnesses-accordion"
     >
@@ -415,7 +448,20 @@ export function AcpHarnessesAccordion({
         type="button"
         className="button-secondary joy-accordion-trigger"
         aria-expanded={open}
-        onClick={() => setOpen((prev) => !prev)}
+        onClick={() =>
+          setOpen((prev) => {
+            const next = !prev;
+            if (next) {
+              requestAnimationFrame(() => {
+                const el = accordionRef.current;
+                if (el !== null && typeof el.scrollIntoView === 'function') {
+                  el.scrollIntoView({ block: 'nearest' });
+                }
+              });
+            }
+            return next;
+          })
+        }
       >
         <div className="joy-accordion-trigger-title">
           <span className="joy-accordion-icon" aria-hidden="true">
@@ -632,6 +678,7 @@ export function AcpHarnessesAccordion({
                                 setSelectedModels((prev) => ({ ...prev, [agent.id]: nextVal }));
                                 if (isActive && onUpdateAcpSelection !== undefined) {
                                   onUpdateAcpSelection({
+                                    ...(activeAcpSelection ?? {}),
                                     agentId: agent.id,
                                     agentName: agent.name,
                                     modelOptionId: nextVal,
@@ -642,33 +689,40 @@ export function AcpHarnessesAccordion({
                               }}
                             />
                           ) : (
-                            <select
-                              className="joy-acp-select"
-                              aria-label={`${agent.name} model`}
-                              value={chosenModel ?? ''}
-                              onChange={(event) => {
-                                const nextVal = event.currentTarget.value;
-                                const nextName =
-                                  modelOption.options.find((opt) => opt.value === nextVal)?.name ??
-                                  nextVal;
-                                setSelectedModels((prev) => ({ ...prev, [agent.id]: nextVal }));
-                                if (isActive && onUpdateAcpSelection !== undefined) {
-                                  onUpdateAcpSelection({
-                                    agentId: agent.id,
-                                    agentName: agent.name,
-                                    modelOptionId: nextVal,
-                                    modelName: nextName,
-                                    writeApprovalPolicy: writePolicy,
-                                  });
-                                }
-                              }}
-                            >
-                              {modelOption.options.map((opt) => (
-                                <option key={opt.value} value={opt.value}>
-                                  {opt.name}
-                                </option>
-                              ))}
-                            </select>
+                            <>
+                              <select
+                                className="joy-acp-select"
+                                aria-label={`${agent.name} model`}
+                                value={chosenModel ?? ''}
+                                onChange={(event) => {
+                                  const nextVal = event.currentTarget.value;
+                                  const nextName =
+                                    modelOption.options.find((opt) => opt.value === nextVal)
+                                      ?.name ?? nextVal;
+                                  setSelectedModels((prev) => ({ ...prev, [agent.id]: nextVal }));
+                                  if (isActive && onUpdateAcpSelection !== undefined) {
+                                    onUpdateAcpSelection({
+                                      ...(activeAcpSelection ?? {}),
+                                      agentId: agent.id,
+                                      agentName: agent.name,
+                                      modelOptionId: nextVal,
+                                      modelName: nextName,
+                                      writeApprovalPolicy: writePolicy,
+                                    });
+                                  }
+                                }}
+                              >
+                                {modelOption.options.map((opt) => (
+                                  <option key={opt.value} value={opt.value}>
+                                    {opt.name}
+                                  </option>
+                                ))}
+                              </select>
+                              <span className="joy-acp-model-count" aria-hidden="true">
+                                {modelOption.options.length}{' '}
+                                {modelOption.options.length === 1 ? 'model' : 'models'}
+                              </span>
+                            </>
                           )}
                         </div>
                       )}

@@ -2,6 +2,7 @@ import { eligibleCaptionWordIds } from './caption-word-ripple.js';
 import {
   lazy,
   Suspense,
+  useEffect,
   useId,
   useLayoutEffect,
   useMemo,
@@ -144,6 +145,7 @@ export function CaptionsPanel({
   onAuditionSpeechReference,
   onOpenLocalAssets,
   getImportProject,
+  initialTab = 'transcript',
 }: {
   readonly project: JoyProjectV1;
   readonly playheadUs: number;
@@ -180,10 +182,14 @@ export function CaptionsPanel({
   readonly onOpenLocalAssets?: () => void;
   /** Returns the live project only while this editor still owns the selection. */
   readonly getImportProject?: () => JoyProjectV1 | undefined;
+  readonly initialTab?: CaptionsTab;
 }) {
   const generatedSpeechStartUsRef = useRef<number | undefined>(undefined);
   const [query, setQuery] = useState('');
-  const [activeTab, setActiveTab] = useState<CaptionsTab>('transcript');
+  const [activeTab, setActiveTab] = useState<CaptionsTab>(initialTab);
+  useEffect(() => {
+    setActiveTab(initialTab);
+  }, [initialTab]);
   const [newTrackLanguage, setNewTrackLanguage] = useState<'en-US' | 'fa-IR'>('en-US');
   const composition = project.compositions[project.rootCompositionId];
   if (composition === undefined) throw new Error('captions root composition is unavailable');
@@ -203,11 +209,19 @@ export function CaptionsPanel({
         onChange: setQuery,
         placeholder: activeTab === 'transcript' ? 'Search caption text…' : 'Search…',
       }}
-      tabs={[
-        { id: 'transcript', label: 'Transcript' },
-        { id: 'style', label: 'Style' },
-        { id: 'generate', label: 'Generate' },
-      ]}
+      tabs={
+        initialTab === 'generate'
+          ? [
+              { id: 'generate', label: 'Generate' },
+              { id: 'transcript', label: 'Transcript' },
+              { id: 'style', label: 'Style' },
+            ]
+          : [
+              { id: 'transcript', label: 'Transcript' },
+              { id: 'style', label: 'Style' },
+              { id: 'generate', label: 'Generate' },
+            ]
+      }
       activeTab={activeTab}
       onTabChange={(id) => setActiveTab(id as CaptionsTab)}
       // Keep the empty-state CTA interactive; PanelShell's inactive body uses

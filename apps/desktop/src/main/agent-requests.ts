@@ -140,23 +140,86 @@ export class AgentRequestRegistry {
     for (const call of this.#calls.values()) {
       call.retired = true;
       call.retiredReason = 'reloaded';
-      call.controller.abort();
+      if (!call.controller.signal.aborted) call.controller.abort();
     }
     this.#calls.clear();
     this.#settled.clear();
   }
 }
 
+export type PageGoneReason = 'did-start-loading' | 'render-process-gone' | 'closed';
+
+export type PageLifecycleEmitterLike = Pick<EventEmitter, 'on'> &
+  Partial<Pick<EventEmitter, 'off' | 'removeListener'>>;
+
+export type PageLifecycleWindowLike = PageLifecycleEmitterLike & {
+  readonly webContents: PageLifecycleEmitterLike;
+};
+
+export interface CancelWhenPageGoesOptions {
+  /** Optional hook invoked right before `registry.cancelAll()` when the page goes away. */
+  readonly onBeforeCancel?: (reason: PageGoneReason) => void;
+  /** Optional hook invoked right after `registry.cancelAll()` when the page goes away. */
+  readonly onCancel?: (reason: PageGoneReason) => void;
+  /** Detach all owned listeners after the first page-gone event instead of staying attached until close. */
+  readonly once?: boolean;
+}
+
+function detachOwnedListener(
+  emitter: PageLifecycleEmitterLike | undefined,
+  event: string,
+  listener: (...args: unknown[]) => void,
+): void {
+  if (!emitter) return;
+  try {
+    if (typeof emitter.off === 'function') {
+      emitter.off(event, listener);
+    } else if (typeof emitter.removeListener === 'function') {
+      emitter.removeListener(event, listener);
+    }
+  } catch {
+    // Electron BrowserWindow/WebContents can already be destroyed during teardown.
+  }
+}
+
 /**
  * Ends every call in progress when the page is about to load again, its renderer crashes, or the window
  * closes. The page that started a call can no longer receive its reply, so the call is cancelled instead.
+ * Returns an idempotent disposer that detaches only the listeners registered by this call.
  */
 export function cancelWhenPageGoes(
   registry: AgentRequestRegistry,
-  browserWindow: { readonly webContents: Pick<EventEmitter, 'on'> } & Pick<EventEmitter, 'on'>,
-): void {
-  const cancelAll = (): void => registry.cancelAll();
-  browserWindow.webContents.on('did-start-loading', cancelAll);
-  browserWindow.webContents.on('render-process-gone', cancelAll);
-  browserWindow.on('closed', cancelAll);
+  browserWindow: PageLifecycleWindowLike,
+  options?: CancelWhenPageGoesOptions,
+): () => void {
+  const webContents = browserWindow.webContents;
+  let disposed = false;
+
+  const dispose = (): void => {
+    if (disposed) return;
+    disposed = true;
+    detachOwnedListener(webContents, 'did-start-loading', onDidStartLoading);
+    detachOwnedListener(webContents, 'render-process-gone', onRenderProcessGone);
+    detachOwnedListener(browserWindow, 'closed', onClosed);
+  };
+
+  const handlePageGone = (reason: PageGoneReason): void => {
+    if (disposed) return;
+    if (options?.once === true || reason === 'closed') {
+      dispose();
+    }
+    options?.onBeforeCancel?.(reason);
+    registry.cancelAll();
+    options?.onCancel?.(reason);
+  };
+
+  const onDidStartLoading = (): void => handlePageGone('did-start-loading');
+  const onRenderProcessGone = (): void => handlePageGone('render-process-gone');
+  const onClosed = (): void => handlePageGone('closed');
+
+  webContents.on('did-start-loading', onDidStartLoading);
+  webContents.on('render-process-gone', onRenderProcessGone);
+  browserWindow.on('closed', onClosed);
+
+  return dispose;
 }

@@ -8,7 +8,35 @@ export const JOY_CODE_SESSION_CONTRACT_VERSION = 3 as const;
 export const JOY_CODE_SESSION_VALIDATION_MAX_BYTES = 512 * 1024;
 export const JOY_CODE_SESSION_VALIDATION_MAX_SESSIONS = 20;
 export const JOY_CODE_SESSION_VALIDATION_MAX_EVENTS = 200;
-const MAX_MESSAGES = 120;
+export const JOY_CODE_SESSION_VALIDATION_MAX_MESSAGES = 120;
+export const JOY_CODE_SESSION_VALIDATION_MAX_BODY_CHARS = 8_000;
+export const JOY_CODE_SESSION_RECEIPT_LIMIT = 256 as const;
+const MAX_MESSAGES = JOY_CODE_SESSION_VALIDATION_MAX_MESSAGES;
+const UTF8_ENCODER = new TextEncoder();
+
+export interface JoyCodeSessionReceiptCapacity {
+  readonly used: number;
+  readonly limit: number;
+  readonly remaining: number;
+}
+
+export function isJoyCodeSessionReceiptCapacity(
+  value: unknown,
+): value is JoyCodeSessionReceiptCapacity {
+  if (!isRecord(value) || !hasExactKeys(value, ['used', 'limit', 'remaining'])) return false;
+  const { used, limit, remaining } = value;
+  return (
+    typeof used === 'number' &&
+    typeof limit === 'number' &&
+    typeof remaining === 'number' &&
+    Number.isSafeInteger(used) &&
+    Number.isSafeInteger(limit) &&
+    Number.isSafeInteger(remaining) &&
+    limit === JOY_CODE_SESSION_RECEIPT_LIMIT &&
+    used >= 0 &&
+    remaining === Math.max(0, limit - used)
+  );
+}
 
 export type JoyCodeSessionEventKind =
   | 'session.created'
@@ -311,7 +339,11 @@ export function isJoyCodeProjectSessionContract(
     (events.length > 0 && events[events.length - 1]!.revision > (value.revision as number))
   )
     return false;
-  return JSON.stringify(value).length * 2 <= JOY_CODE_SESSION_VALIDATION_MAX_BYTES;
+  const serialized = JSON.stringify(value);
+  return (
+    serialized.length * 2 <= JOY_CODE_SESSION_VALIDATION_MAX_BYTES &&
+    UTF8_ENCODER.encode(serialized).byteLength <= JOY_CODE_SESSION_VALIDATION_MAX_BYTES
+  );
 }
 
 export function isJoyCodeSessionEvent(

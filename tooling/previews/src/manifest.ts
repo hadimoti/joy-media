@@ -23,37 +23,44 @@ export const PREVIEW_PARAM_OVERRIDES: Readonly<Record<string, Readonly<Record<st
   };
 
 /**
- * Showcase preview overrides for effects whose non-zero builtin defaults still leave the
- * default preview picture unchanged (e.g. chroma-key green screen on a dark orange logo).
+ * Showcase values chosen for legibility at card size. Never change clip defaults.
  */
 export const PREVIEW_FORCE_PARAM_OVERRIDES: Readonly<
   Record<string, Readonly<Record<string, unknown>>>
 > = {
-  'chroma-key': { similarity: 0.62, blend: 0.12 },
+  'chroma-key': { similarity: 0.18, blend: 0.08 },
+  'rectangle-mask': { width: 0.72, height: 0.82, feather: 0.035 },
+  'bezier-mask': { width: 0.79, height: 0.87 },
+  'drop-shadow': { distance: 14, opacity: 0.78 },
+  glow: { amount: 0.94 },
+  posterize: { levels: 4 },
+  noise: { amount: 0.44 },
+  'tilt-shift': { amount: 14 },
+  halftone: { cellSize: 7 },
 };
 
 /** Bump whenever cropping, framing, encoding, or strip layout changes. */
-export const BUILDER_VERSION = 't-v02-v1';
+export const BUILDER_VERSION = 'alpine-v1';
 
-/** Fixed 4:3 crop centered on the fox and "O" in the 1457x904 owner source images. */
+/** Use the entire 4:3 photograph so every reference keeps its original framing. */
 export const PREVIEW_CROP = {
-  x: 281,
-  y: 144,
-  width: 920,
-  height: 690,
+  x: 0,
+  y: 0,
+  width: 1448,
+  height: 1086,
 } as const;
 
 export const EFFECT_STILL_SPEC = {
   width: 320,
   height: 240,
-  quality: 82,
+  quality: 74,
 } as const;
 
 export const TRANSITION_STRIP_SPEC = {
   frameCount: 24,
   frameWidth: 144,
   frameHeight: 108,
-  quality: 60,
+  quality: 34,
   holdStartFrames: 3,
   holdEndFrames: 4,
 } as const;
@@ -69,13 +76,17 @@ export const PREVIEW_SOURCES_DIR = 'apps/editor-web/preview-sources';
 export const EFFECT_PREVIEW_PUBLIC_DIR = 'apps/editor-web/public/effects/preview';
 export const TRANSITION_PREVIEW_PUBLIC_DIR = 'apps/editor-web/public/transitions/preview';
 
-export const DEFAULT_EFFECT_SOURCE = 'filter-preview-source-2.jpg';
-export const SECOND_SOURCE_PHOTO = 'autumn-path.png';
-export const TRANSITION_PIC1_SOURCE = 'transition-preview-pic1.jpg';
-export const TRANSITION_PIC2_SOURCE = 'transition-preview-pic2.jpg';
+export const DEFAULT_EFFECT_SOURCE = 'alpine.jpg';
+export const SECOND_SOURCE_PHOTO = 'flight.webp';
+export const TRANSITION_PIC1_SOURCE = 'balloon.jpg';
+export const TRANSITION_PIC2_SOURCE = 'moon.jpg';
 
-/** Default list of effect IDs rendered from the photo source instead of flat art (populated in T-V04). */
-export const DEFAULT_SECOND_SOURCE_EFFECT_IDS: readonly string[] = [];
+/** Transparency effects need an isolated subject. */
+export const DEFAULT_SECOND_SOURCE_EFFECT_IDS: readonly string[] = [
+  'chroma-key',
+  'drop-shadow',
+  'glow',
+];
 
 export interface EffectDescriptorInput {
   readonly id: string;

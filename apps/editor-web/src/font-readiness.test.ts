@@ -56,4 +56,19 @@ describe('content font readiness', () => {
       }),
     ).rejects.toBeInstanceOf(FontReadinessError);
   });
+
+  it('aborts promptly when the caller signal is cancelled while waiting for a font load', async () => {
+    const controller = new AbortController();
+    const pending = waitForContentFonts(['Vazirmatn Variable'], {
+      timeoutMs: 3_000,
+      signal: controller.signal,
+      platform: {
+        load: () => new Promise(() => undefined),
+        check: () => false,
+        ready: new Promise(() => undefined),
+      },
+    } as Parameters<typeof waitForContentFonts>[1]);
+    controller.abort(new DOMException('Export cancelled', 'AbortError'));
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+  });
 });

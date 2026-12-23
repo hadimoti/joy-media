@@ -29,7 +29,8 @@ import {
   GridLargeIcon,
   ListIcon,
   MoreVerticalIcon,
-  PlusIcon,
+  OpenFileIcon,
+  PlusLargeIcon,
   TrashIcon,
   WarningIcon,
 } from './icons.js';
@@ -661,7 +662,7 @@ export function ProjectLibrary({
                         disabled={creationBusy || pendingFolderCreate !== undefined}
                         onClick={startCreate}
                       >
-                        <PlusIcon />
+                        <PlusLargeIcon />
                         <span>New project</span>
                       </button>
                     </li>
@@ -689,7 +690,7 @@ export function ProjectLibrary({
                           void chooseSavedProject();
                         }}
                       >
-                        <FolderIcon />
+                        <OpenFileIcon />
                         <span>Open saved project</span>
                       </button>
                     </li>

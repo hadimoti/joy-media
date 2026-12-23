@@ -18,7 +18,7 @@ import {
   settingsForEffort,
   type AgentSlotEffort,
 } from './agent-slot-effort.js';
-import { SETTINGS_AGENT_SLOTS } from './settings-wording.js';
+import { acpEmptySlotsOverrideExplanation, SETTINGS_AGENT_SLOTS } from './settings-wording.js';
 import { ChevronDownIcon, RefreshIcon } from './icons.js';
 import { ProviderLogo } from './joy-agent/ui/ProviderLogo.js';
 import { formatAcpSlotOverrideTitle } from './joy-agent/acp-selection-store.js';
@@ -261,6 +261,12 @@ export function AgentSlotsSection({
           acpOverrideLabel={acpOverrideLabel}
         />
       ))}
+      {acpOverrideActive &&
+        (slots.length === 0 || slots.some((slot) => slot.profileId === null)) && (
+          <p className="agent-slots-note" role="status" data-testid="agent-slots-acp-override-note">
+            {acpEmptySlotsOverrideExplanation(acpOverrideLabel)}
+          </p>
+        )}
       {renderConnections(connectionsTitle, connectionsAction, accountElement, children)}
     </section>
   );
@@ -307,7 +313,12 @@ function AgentSlotCard({
   readonly acpOverrideActive: boolean;
   readonly acpOverrideLabel?: string | undefined;
 }) {
-  const label = slot.label;
+  const label =
+    slot.id === 'workhorse'
+      ? SETTINGS_AGENT_SLOTS.workhorseSlotLabel
+      : slot.id === 'creative'
+        ? SETTINGS_AGENT_SLOTS.creativeSlotLabel
+        : slot.label;
   const [profileId, setProfileId] = useState(slot.profileId ?? '');
   const [model, setModel] = useState(slot.model ?? '');
   const [instructions, setInstructions] = useState(slot.instructions);

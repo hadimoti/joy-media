@@ -437,6 +437,105 @@ export function createProviderBrokerHandler(
   };
 }
 
+interface StoredProjectDocument {
+  readonly projectId: string;
+  readonly revisionId: string;
+  readonly document: unknown;
+  readonly lookInstances?: unknown;
+}
+
+interface ProjectDocumentReadRequest {
+  readonly projectId: string;
+  readonly revisionId?: string | undefined;
+}
+
+interface ProjectDocumentWriteRequest {
+  readonly projectId: string;
+  readonly baseRevisionId: string;
+  readonly revisionId: string;
+  readonly document: unknown;
+  readonly lookInstances?: unknown;
+}
+
+function asProjectDocumentRead(value: unknown): ProjectDocumentReadRequest | undefined {
+  if (!isRecord(value)) return undefined;
+  const projectId = value['projectId'];
+  if (typeof projectId !== 'string' || projectId.length === 0) return undefined;
+  const revisionId = value['revisionId'];
+  if (revisionId !== undefined && (typeof revisionId !== 'string' || revisionId.length === 0)) {
+    return undefined;
+  }
+  return {
+    projectId,
+    ...(revisionId === undefined ? {} : { revisionId }),
+  };
+}
+
+function asProjectDocumentWrite(value: unknown): ProjectDocumentWriteRequest | undefined {
+  if (!isRecord(value)) return undefined;
+  const projectId = value['projectId'];
+  const baseRevisionId = value['baseRevisionId'];
+  const revisionId = value['revisionId'];
+  if (typeof projectId !== 'string' || projectId.length === 0) return undefined;
+  if (typeof baseRevisionId !== 'string') return undefined;
+  if (typeof revisionId !== 'string' || revisionId.length === 0) return undefined;
+  if (value['document'] === undefined) return undefined;
+  return {
+    projectId,
+    baseRevisionId,
+    revisionId,
+    document: value['document'],
+    ...(value['lookInstances'] === undefined ? {} : { lookInstances: value['lookInstances'] }),
+  };
+}
+
+/**
+ * Per-page revision-aware fallback store for `desktop.media.project.document.get` / `.put`.
+ * Installed after caller `extraHandlers` so real media/job handlers still win when present.
+ */
+export function createProjectDocumentStoreHandler(): ChannelHandler {
+  const latestByProject = new Map<string, StoredProjectDocument>();
+  const revisionsByProject = new Map<string, Map<string, StoredProjectDocument>>();
+  return (channel, payload) => {
+    if (channel === 'desktop.media.project.document.get') {
+      const request = asProjectDocumentRead(payload);
+      if (request === undefined) {
+        throw new Error('The project document read request is not valid.');
+      }
+      if (request.revisionId !== undefined) {
+        return revisionsByProject.get(request.projectId)?.get(request.revisionId) ?? null;
+      }
+      return latestByProject.get(request.projectId) ?? null;
+    }
+    if (channel === 'desktop.media.project.document.put') {
+      const write = asProjectDocumentWrite(payload);
+      if (write === undefined) {
+        throw new Error('The project document write request is not valid.');
+      }
+      const prev = latestByProject.get(write.projectId);
+      if (prev !== undefined && prev.revisionId !== write.baseRevisionId) {
+        return { kind: 'conflict', revisionId: prev.revisionId };
+      }
+      const lookInstances = write.lookInstances ?? prev?.lookInstances;
+      const stored: StoredProjectDocument = {
+        projectId: write.projectId,
+        revisionId: write.revisionId,
+        document: write.document,
+        ...(lookInstances === undefined ? {} : { lookInstances }),
+      };
+      latestByProject.set(write.projectId, stored);
+      let revisions = revisionsByProject.get(write.projectId);
+      if (revisions === undefined) {
+        revisions = new Map<string, StoredProjectDocument>();
+        revisionsByProject.set(write.projectId, revisions);
+      }
+      revisions.set(write.revisionId, stored);
+      return { kind: 'saved', projectId: write.projectId, revisionId: write.revisionId };
+    }
+    return UNHANDLED;
+  };
+}
+
 /**
  * The desktop-only reads the editor makes on start-up once the bridge is installed. They answer
  * with the desktop's own empty answers, so the harness stays quiet and deterministic.
@@ -447,6 +546,15 @@ export function createDesktopHostReadHandler(): ChannelHandler {
     if (channel === 'desktop.agent-slots.list') return [];
     if (channel === 'desktop.provider.models') {
       return [{ id: 'fixture/joy-agent', name: 'fixture/joy-agent' }];
+    }
+    if (channel === 'desktop.asset-library.get-catalog') {
+      return {
+        version: 1,
+        libraryRoot: 'empty',
+        libraryWitness: 'empty',
+        counts: { total: 0, audio: 0, image: 0, video: 0 },
+        assets: [],
+      };
     }
     return UNHANDLED;
   };
@@ -468,6 +576,7 @@ export async function installJoyProviderHost(
       createProviderProfileHandler(store),
       createProviderBrokerHandler(store, page, options),
       ...extraHandlers,
+      createProjectDocumentStoreHandler(),
       createDesktopHostReadHandler(),
     ],
     {
@@ -480,6 +589,9 @@ export async function installJoyProviderHost(
         'desktop.agent.cancel',
         'desktop.agent-slots.list',
         'desktop.window-is-maximized',
+        'desktop.media.project.document.get',
+        'desktop.media.project.document.put',
+        'desktop.asset-library.get-catalog',
       ],
     },
   );

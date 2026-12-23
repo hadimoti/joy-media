@@ -4,8 +4,16 @@
 
 export const REPOSITORY_URL = 'https://github.com/hadimoti/joy-media';
 
+/** Current release tag described by the site when SITE_RELEASE_TAG is unset. */
+export const DEFAULT_RELEASE_TAG = 'v1.2.2';
+
+/** Historical tagged releases whose committed SHA256SUMS.txt records must remain intact. */
+export const HISTORICAL_RELEASE_TAGS = ['v1.1.0', 'v1.1.1', 'v1.2.0', 'v1.2.1'];
+
 /** Shown in place of a hash until a tag's SHA256SUMS.txt is supplied. It is never a real digest. */
 export const PLACEHOLDER_HASH = 'PENDING';
+
+const PERSIAN_DIGITS = ['۰', '۱', '۲', '۳', '۴', '۵', '۶', '۷', '۸', '۹'];
 
 /**
  * @param {string} tag
@@ -20,10 +28,26 @@ export function assertReleaseTag(tag) {
 
 /**
  * @param {string} tag
+ * @returns {string} numeric version without the leading "v" (e.g. "1.2.2")
+ */
+export function versionNumber(tag) {
+  return assertReleaseTag(tag).slice(1);
+}
+
+/**
+ * @param {string} value
+ * @returns {string} string with ASCII digits mapped to Persian digits (۰-۹)
+ */
+export function toPersianDigits(value) {
+  return String(value).replace(/[0-9]/g, (digit) => PERSIAN_DIGITS[Number(digit)] ?? digit);
+}
+
+/**
+ * @param {string} tag
  * @returns {string[]} the payload file names for a tag, in display order
  */
 export function payloadNames(tag) {
-  const version = assertReleaseTag(tag).slice(1);
+  const version = versionNumber(tag);
   return [
     'joy-media-setup.exe',
     `joy-media-windows-x64-v${version}.zip`,

@@ -1,9 +1,16 @@
 import { validateCreativeBrief, type CreativeBriefV1 } from '@joy-media/agent-tools';
+import type { Scene3DFact } from './scene-facts.js';
 import {
   isJoyAgentConversationEntityReference,
   JOY_AGENT_CONVERSATION_ENTITY_REFERENCE_MAX_COUNT,
   type JoyAgentConversationEntityReference,
 } from './conversation-entity-references.js';
+import {
+  containsUnsafeResumeContextText,
+  JOY_AGENT_RESUME_MAX_ROW_CHARS,
+  JOY_AGENT_RESUME_MAX_ROWS,
+  selectNewestCompleteExchanges,
+} from './resume-context.js';
 
 export interface JoyAgentContextSnapshot {
   readonly projectId: string;
@@ -121,7 +128,11 @@ const UNSAFE_CONTEXT_TEXT =
 function safeText(value: unknown, maxLength: number): string | undefined {
   if (typeof value !== 'string') return undefined;
   const normalized = value.trim().slice(0, maxLength);
-  return normalized.length === 0 || UNSAFE_CONTEXT_TEXT.test(normalized) ? undefined : normalized;
+  return normalized.length === 0 ||
+    UNSAFE_CONTEXT_TEXT.test(normalized) ||
+    containsUnsafeResumeContextText(normalized)
+    ? undefined
+    : normalized;
 }
 
 /**
@@ -238,6 +249,11 @@ export interface JoyAgentContextSnapshotInput {
    * in `omitted`.
    */
   readonly lookInstances?: readonly JoyAgentLookInstanceContext[];
+  /**
+   * Optional bounded, path-free 3D scene facts kept on the main-thread paged
+   * context only (`domain: "scenes"`). Never serialized into plan-only prompts.
+   */
+  readonly scenes?: readonly Scene3DFact[];
   /** Optional validated brief context; bounded before crossing into the Worker. */
   readonly creativeBrief?: CreativeBriefV1;
 }
@@ -512,11 +528,12 @@ export function createJoyAgentContextSnapshot(
       };
     })
     .filter((object): object is NonNullable<typeof object> => object !== undefined);
-  const conversation = (input.conversation ?? [])
-    .slice(-12)
+  const rawConversation = input.conversation ?? [];
+  const boundedConversationInput = rawConversation.slice(-12);
+  const conversation = boundedConversationInput
     .map((message) => {
       if (message.role !== 'user' && message.role !== 'assistant') return undefined;
-      const body = safeText(message.body, 1_000);
+      const body = safeText(message.body, JOY_AGENT_RESUME_MAX_ROW_CHARS);
       return body === undefined ? undefined : { role: message.role, body };
     })
     .filter((message): message is NonNullable<typeof message> => message !== undefined);
@@ -541,8 +558,7 @@ export function createJoyAgentContextSnapshot(
     (input.visualObjects?.length ?? 0) > MAX_VISUAL_OBJECTS
   )
     omitted.add('visualObjects');
-  if (conversation.length !== (input.conversation?.slice(-12).length ?? 0))
-    omitted.add('conversation');
+  if (conversation.length !== rawConversation.length) omitted.add('conversation');
   const creativeBrief =
     input.creativeBrief === undefined
       ? undefined
@@ -644,13 +660,34 @@ export function createJoyAgentContextSnapshot(
     }
     snapshot = { ...snapshot, [key]: kept } as typeof snapshot;
   };
+  // Reserve room for up to 8 recent conversation rows (preferring newest complete
+  // exchanges in chronological order) BEFORE optional heavy project/media detail
+  // can crowd them out of the 60,000-byte snapshot budget.
+  if (conversation.length > 0) {
+    const reservedConversation = selectNewestCompleteExchanges(conversation, {
+      maxRows: JOY_AGENT_RESUME_MAX_ROWS,
+      maxBytes: MAX_CONTEXT_BYTES,
+      measureBytes: (candidateConversation) =>
+        byteLength({
+          ...snapshot,
+          conversation: candidateConversation,
+          omitted: [...new Set([...omitted, ...RESERVED_OMISSION_LABELS, 'conversation'])],
+        }),
+    });
+    if (reservedConversation.omittedCount > 0 || reservedConversation.budgetExceeded) {
+      omitted.add('conversation');
+    }
+    snapshot = {
+      ...snapshot,
+      conversation: [...reservedConversation.messages],
+    } as typeof snapshot;
+  }
+  append('recentEntityReferences', recentEntityReferences, 'recentEntityReferences');
   append('trackIds', trackIds, 'trackIds');
   append('clips', boundedClips, 'clips');
   append('visualObjects', boundedVisualObjects, 'visualObjects');
   append('assets', assets, 'assets');
   append('lookInstances', lookInstances, 'lookInstances');
-  append('recentEntityReferences', recentEntityReferences, 'recentEntityReferences');
-  append('conversation', conversation, 'conversation');
   const {
     conversation: packedConversation,
     recentEntityReferences: packedRecentEntityReferences,
@@ -692,6 +729,7 @@ export interface JoyAgentPagedContext {
   readonly assets: JoyAgentContextSnapshot['assets'];
   readonly visualObjects: NonNullable<JoyAgentContextSnapshot['visualObjects']>;
   readonly lookInstances: NonNullable<JoyAgentContextSnapshot['lookInstances']>;
+  readonly scenes: readonly Scene3DFact[];
   readonly trackIds: readonly string[];
   readonly omitted: readonly string[];
 }
@@ -781,6 +819,13 @@ export function createJoyAgentPagedContext(
   if (normalizeLookInstances.length > JOY_AGENT_HOST_CONTEXT_MAX_RECORDS)
     omitted.push('host-look-instances-cap');
 
+  const scenes = Array.isArray(input.scenes)
+    ? input.scenes.slice(0, JOY_AGENT_HOST_CONTEXT_MAX_RECORDS)
+    : [];
+  if (Array.isArray(input.scenes) && input.scenes.length > JOY_AGENT_HOST_CONTEXT_MAX_RECORDS) {
+    omitted.push('host-scenes-cap');
+  }
+
   return Object.freeze({
     snapshot,
     clips: freezeRecords(clips),
@@ -789,6 +834,7 @@ export function createJoyAgentPagedContext(
       freezeRecords<NonNullable<JoyAgentContextSnapshot['visualObjects']>[number]>(visualObjects),
     lookInstances:
       freezeRecords<NonNullable<JoyAgentContextSnapshot['lookInstances']>[number]>(lookInstances),
+    scenes: freezeRecords(scenes),
     trackIds: Object.freeze([...trackIds]),
     omitted: uniqueOmitted([...snapshot.omitted, ...omitted]),
   });

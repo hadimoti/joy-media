@@ -1,22 +1,37 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { PAGE_FILES, renderSite } from './render.mjs';
-import { REPOSITORY_URL, downloadUrl, parseSha256Sums, payloadNames } from './release.mjs';
+import {
+  DEFAULT_RELEASE_TAG,
+  HISTORICAL_RELEASE_TAGS,
+  PLACEHOLDER_HASH,
+  REPOSITORY_URL,
+  downloadUrl,
+  parseSha256Sums,
+  payloadNames,
+  toPersianDigits,
+  versionNumber,
+} from './release.mjs';
 
-const TAG = 'v1.2.1';
+const TAG = DEFAULT_RELEASE_TAG;
 const NAMES = payloadNames(TAG);
+const HERE = dirname(fileURLToPath(import.meta.url));
+const SITE_DIR = join(HERE, '..');
+const BUILD_SCRIPT = join(SITE_DIR, 'scripts', 'build.mjs');
 
-/** A SHA256SUMS.txt with distinct, valid hashes for the payload set. */
+/** A SHA256SUMS.txt with distinct, valid hashes for the payload set (unit-test fixture only). */
 function sumsText(names: string[] = NAMES): string {
   return names.map((name, index) => `${String(index + 1).repeat(64)}  ${name}`).join('\n') + '\n';
 }
 
-function build(sums?: string) {
-  if (sums === undefined) return renderSite({ tag: TAG, commit: 'abc123' });
-  const parsed = parseSha256Sums(sums, TAG);
-  return renderSite({ tag: TAG, commit: 'abc123', sums: parsed, sumsSha256: 'f'.repeat(64) });
+function build(sums?: string, tag: string = TAG, commit = 'abc123def456') {
+  if (sums === undefined) return renderSite({ tag, commit });
+  const parsed = parseSha256Sums(sums, tag);
+  return renderSite({ tag, commit, sums: parsed, sumsSha256: 'f'.repeat(64) });
 }
 
 function hrefs(html: string): string[] {
@@ -55,9 +70,22 @@ describe('parseSha256Sums (PLAN-v4 7b)', () => {
     const text = sumsText() + sumsText().split('\n')[0] + '\n';
     expect(() => parseSha256Sums(text, TAG)).toThrow(/more than once/);
   });
+
+  it('rejects historical v1.2.1 SHA256SUMS.txt when validated against v1.2.2', () => {
+    const v121Sums = readFileSync(join(SITE_DIR, 'release', 'v1.2.1', 'SHA256SUMS.txt'), 'utf8');
+    expect(() => parseSha256Sums(v121Sums, 'v1.2.2')).toThrow(/do not match/);
+  });
 });
 
 describe('release tag and download links', () => {
+  it('defaults to the version in apps/site/package.json (v1.2.2)', () => {
+    const pkg = JSON.parse(readFileSync(join(SITE_DIR, 'package.json'), 'utf8')) as {
+      version: string;
+    };
+    expect(DEFAULT_RELEASE_TAG).toBe(`v${pkg.version}`);
+    expect(DEFAULT_RELEASE_TAG).toBe('v1.2.2');
+  });
+
   it('rejects tags that are not vX.Y.Z', () => {
     expect(() => renderSite({ tag: 'latest', commit: 'x' })).toThrow(/v1\.2\.3/);
     expect(() => renderSite({ tag: '1.1.0', commit: 'x' })).toThrow(/v1\.2\.3/);
@@ -70,6 +98,20 @@ describe('release tag and download links', () => {
       expect(url).not.toContain('/latest/');
     }
   });
+
+  it('renders the target tag dynamically across English and Persian markup with zero stale v1.2.1 leakage', () => {
+    const files = build();
+    const faVersion = toPersianDigits(versionNumber(TAG));
+    for (const [path, html] of Object.entries(files).filter(([key]) => key.endsWith('.html'))) {
+      expect(html, `${path} brand badge`).toContain(`<span class="brand-badge">${TAG}</span>`);
+      expect(html, `${path} must not leak v1.2.1`).not.toContain('v1.2.1');
+      expect(html, `${path} must not leak ۱.۲.۱`).not.toContain('۱.۲.۱');
+    }
+    expect(files['index.html']).toContain(`Release ${TAG}`);
+    expect(files['index.html']).toContain(`aria-label="${TAG} highlights"`);
+    expect(files['fa.html']).toContain(`نسخه ${TAG}`);
+    expect(files['fa.html']).toContain(`نسخه ${faVersion}`);
+  });
 });
 
 describe('placeholder build (no SHA256SUMS.txt supplied)', () => {
@@ -79,13 +121,15 @@ describe('placeholder build (no SHA256SUMS.txt supplied)', () => {
     const html = files['download.html'];
     expect(html.match(/data-sha256-state="placeholder"/g)).toHaveLength(NAMES.length);
     expect(html).not.toMatch(/data-sha256-state="published"/);
+    expect(html).toContain(`${PLACEHOLDER_HASH}: available after ${TAG} is tagged`);
     expect(html).toContain('not published yet');
+    expect(html).toContain('checksums pending release publication');
   });
 
-  it('records hash_source=placeholder and the release tag in build.txt', () => {
+  it('records hash_source=placeholder, explicit release tag, and explicit commit in build.txt', () => {
     expect(files['build.txt']).toContain('hash_source=placeholder');
     expect(files['build.txt']).toContain(`release_tag=${TAG}`);
-    expect(files['build.txt']).toContain('site_commit=abc123');
+    expect(files['build.txt']).toContain('site_commit=abc123def456');
     expect(files['build.txt']).not.toContain('sha256sums_sha256=');
   });
 
@@ -110,6 +154,7 @@ describe('published build (SHA256SUMS.txt supplied)', () => {
       );
     }
     expect(files['download.html']).not.toContain('data-sha256-state="placeholder"');
+    expect(files['download.html']).toContain(`Verified payload files in ${TAG}`);
   });
 
   it('records the SHA256SUMS.txt digest in build.txt', () => {
@@ -124,17 +169,97 @@ describe('published build (SHA256SUMS.txt supplied)', () => {
   });
 });
 
-describe('joyst.ir web root (apps/account-web)', () => {
-  const here = dirname(fileURLToPath(import.meta.url));
-
-  it('has the published SHA256SUMS.txt of the tag committed, and it matches the payload set', () => {
-    const text = readFileSync(join(here, '..', 'release', TAG, 'SHA256SUMS.txt'), 'utf8');
-    expect([...parseSha256Sums(text, TAG).keys()].sort()).toEqual([...NAMES].sort());
+describe('release records and build script truthfulness', () => {
+  it('keeps all historical release SHA256SUMS.txt records intact and valid', () => {
+    for (const historicalTag of HISTORICAL_RELEASE_TAGS) {
+      const sumsFile = join(SITE_DIR, 'release', historicalTag, 'SHA256SUMS.txt');
+      expect(existsSync(sumsFile), `${historicalTag} SHA256SUMS.txt exists`).toBe(true);
+      const text = readFileSync(sumsFile, 'utf8');
+      expect([...parseSha256Sums(text, historicalTag).keys()].sort()).toEqual(
+        [...payloadNames(historicalTag)].sort(),
+      );
+    }
   });
 
-  it('builds the landing page, never the old account page, so a VPS deploy cannot bring it back', () => {
+  it('handles current release target honestly (pre-release placeholder or verified distinct hashes)', () => {
+    const currentSumsFile = join(SITE_DIR, 'release', TAG, 'SHA256SUMS.txt');
+    if (existsSync(currentSumsFile)) {
+      const currentText = readFileSync(currentSumsFile, 'utf8');
+      const currentMap = parseSha256Sums(currentText, TAG);
+      expect([...currentMap.keys()].sort()).toEqual([...NAMES].sort());
+      // Guard against accidentally copying v1.2.1 hashes into v1.2.2.
+      const prevText = readFileSync(join(SITE_DIR, 'release', 'v1.2.1', 'SHA256SUMS.txt'), 'utf8');
+      const prevHashes = new Set(parseSha256Sums(prevText, 'v1.2.1').values());
+      for (const [name, hash] of currentMap.entries()) {
+        expect(prevHashes.has(hash), `${name} must not reuse a v1.2.1 hash`).toBe(false);
+      }
+      return;
+    }
+
+    // Pre-release state: build script must emit explicit placeholder state and never fall back to v1.2.1.
+    const outDir = mkdtempSync(join(tmpdir(), 'joy-site-v122-'));
+    try {
+      execFileSync(process.execPath, [BUILD_SCRIPT, '--out', outDir], {
+        cwd: SITE_DIR,
+        env: {
+          ...process.env,
+          SITE_RELEASE_TAG: TAG,
+          SITE_COMMIT: 'deadbeef1234',
+        },
+        stdio: 'pipe',
+      });
+      const buildTxt = readFileSync(join(outDir, 'build.txt'), 'utf8');
+      expect(buildTxt).toContain(`release_tag=${TAG}`);
+      expect(buildTxt).toContain('site_commit=deadbeef1234');
+      expect(buildTxt).toContain('hash_source=placeholder');
+      expect(buildTxt).not.toContain('sha256sums_sha256=');
+
+      const downloadHtml = readFileSync(join(outDir, 'download.html'), 'utf8');
+      expect(downloadHtml.match(/data-sha256-state="placeholder"/g)).toHaveLength(NAMES.length);
+      expect(downloadHtml).not.toContain('v1.2.1');
+
+      // Publish guard must fail closed when checksums are required but not yet published.
+      expect(() =>
+        execFileSync(process.execPath, [BUILD_SCRIPT, '--out', outDir, '--require-sums'], {
+          cwd: SITE_DIR,
+          env: {
+            ...process.env,
+            SITE_RELEASE_TAG: TAG,
+            SITE_COMMIT: 'deadbeef1234',
+          },
+          stdio: 'pipe',
+        }),
+      ).toThrow();
+    } finally {
+      rmSync(outDir, { recursive: true, force: true });
+    }
+  });
+
+  it('builds a historical tagged release with explicit tag/commit and its published checksums', () => {
+    const outDir = mkdtempSync(join(tmpdir(), 'joy-site-v121-'));
+    try {
+      execFileSync(process.execPath, [BUILD_SCRIPT, '--out', outDir, '--require-sums'], {
+        cwd: SITE_DIR,
+        env: {
+          ...process.env,
+          SITE_RELEASE_TAG: 'v1.2.1',
+          SITE_COMMIT: 'cafebabe5678',
+        },
+        stdio: 'pipe',
+      });
+      const buildTxt = readFileSync(join(outDir, 'build.txt'), 'utf8');
+      expect(buildTxt).toContain('release_tag=v1.2.1');
+      expect(buildTxt).toContain('site_commit=cafebabe5678');
+      expect(buildTxt).toContain('hash_source=SHA256SUMS.txt');
+      expect(buildTxt).toMatch(/^sha256sums_sha256=[0-9a-f]{64}$/m);
+    } finally {
+      rmSync(outDir, { recursive: true, force: true });
+    }
+  });
+
+  it('builds the landing page from apps/account-web, never the retired account page', () => {
     const pkg = JSON.parse(
-      readFileSync(join(here, '..', '..', 'account-web', 'package.json'), 'utf8'),
+      readFileSync(join(SITE_DIR, '..', 'account-web', 'package.json'), 'utf8'),
     ) as { scripts: Record<string, string> };
     expect(pkg.scripts.build).toContain('site/scripts/build.mjs');
     expect(pkg.scripts.build).not.toContain('vite');
@@ -157,7 +282,7 @@ describe('static checks (PLAN-v4 7e, source and build)', () => {
   });
 
   it('loads only same-site images from /img/ and videos from /video/ with appropriate alt/poster attributes', () => {
-    const assets = join(dirname(fileURLToPath(import.meta.url)), '..', 'assets');
+    const assets = join(SITE_DIR, 'assets');
     for (const [path, html] of markup) {
       for (const tagText of html.match(/<[a-z]+[^>]*\ssrc=[^>]*>/gi) ?? []) {
         const src = /\ssrc="([^"]+)"/.exec(tagText)?.[1] ?? '';
@@ -206,7 +331,7 @@ describe('static checks (PLAN-v4 7e, source and build)', () => {
 
   it('allows only GitHub-repository links externally, and internal links resolve', () => {
     const served = new Set(Object.keys(files));
-    const assets = join(dirname(fileURLToPath(import.meta.url)), '..', 'assets');
+    const assets = join(SITE_DIR, 'assets');
     for (const [path, html] of markup) {
       for (const href of hrefs(html)) {
         if (href.startsWith('#')) {
@@ -238,10 +363,11 @@ describe('static checks (PLAN-v4 7e, source and build)', () => {
   });
 
   it('includes a static Persian RTL landing page at /fa with self-hosted Vazirmatn font and hero logo', () => {
-    const assets = join(dirname(fileURLToPath(import.meta.url)), '..', 'assets');
+    const assets = join(SITE_DIR, 'assets');
     expect(files['fa.html']).toContain('<html lang="fa" dir="rtl">');
     expect(files['fa.html']).toContain('/video/joy-media-v120-showcase.webm');
     expect(files['fa.html']).toContain('class="hero-logo"');
+    expect(files['fa.html']).toContain('همه نسخه‌ها');
     expect(files['index.html']).toContain('class="hero-logo"');
     expect(files['site.css']).toContain('/fonts/Vazirmatn-VF.woff2');
     expect(existsSync(join(assets, 'fonts', 'Vazirmatn-VF.woff2'))).toBe(true);
@@ -249,5 +375,55 @@ describe('static checks (PLAN-v4 7e, source and build)', () => {
 
   it('has a 404 page that is not the home page', () => {
     expect(files['404.html']).toContain('Page not found');
+  });
+
+  it('rejects misleading Telegram privacy/capability claims and states accurate transport, ACP/Qwen limits, and /approve modes in EN and FA', () => {
+    const misleadingPatterns = [
+      /local-only Telegram/i,
+      /strictly replies-only/i,
+      /replies-only session continuation/i,
+      /zero project mutation access/i,
+      /cannot (?:approve|mutate|change) (?:a )?project/i,
+      /auto-apply non-destructive edits in this session/i,
+      /فقط پاسخ‌گو/u,
+      /بدون اجازه تغییر پروژه/u,
+    ];
+    for (const [path, html] of markup) {
+      for (const pattern of misleadingPatterns) {
+        expect(html, `${path} must not contain misleading claim ${pattern}`).not.toMatch(pattern);
+      }
+    }
+
+    // English pages accurately disclose Telegram transport, Qwen/ACP limits, and /approve all destructive timeline vs coding exclusion
+    expect(files['index.html']).toContain('/rc');
+    expect(files['index.html']).toContain('Telegram servers');
+    expect(files['index.html']).toContain('destructive timeline edits');
+    expect(files['index.html']).toContain('destructive coding actions still require approval');
+    expect(files['index.html']).toContain('/undo');
+
+    expect(files['providers.html']).toContain('Qwen Code');
+    expect(files['providers.html']).toContain('fail closed');
+    expect(files['providers.html']).toContain('/approve off');
+    expect(files['providers.html']).toContain('/approve auto');
+    expect(files['providers.html']).toContain('/approve all');
+    expect(files['providers.html']).toContain('destructive timeline edits');
+    expect(files['providers.html']).toContain('destructive coding actions remain excluded');
+    expect(files['providers.html']).toContain('/undo');
+
+    expect(files['privacy.html']).toContain('api.telegram.org');
+    expect(files['privacy.html']).toContain('OS-encrypted local vault');
+    expect(files['privacy.html']).toContain('Telegram servers');
+    expect(files['privacy.html']).toContain('diffs, action summaries, and approval details');
+
+    // Persian RTL page accurately discloses Telegram transport, Qwen/ACP limits, and /approve modes
+    expect(files['fa.html']).toContain('/rc');
+    expect(files['fa.html']).toContain('سرورهای تلگرام');
+    expect(files['fa.html']).toContain('Qwen Code');
+    expect(files['fa.html']).toContain('/approve off');
+    expect(files['fa.html']).toContain('/approve auto');
+    expect(files['fa.html']).toContain('/approve all');
+    expect(files['fa.html']).toContain('ویرایش‌های مخرب تایم‌لاین');
+    expect(files['fa.html']).toContain('اقدامات مخرب کدنویسی همچنان نیازمند تأیید هستند');
+    expect(files['fa.html']).toContain('/undo');
   });
 });

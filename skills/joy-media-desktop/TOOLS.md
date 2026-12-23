@@ -1,6 +1,6 @@
 # JOY Media Local Stdio MCP Tool Reference (`KIT-01` / v1.1.4)
 
-Complete reference for external coding agents connecting to JOY Media's local stdio MCP server (`joy-media mcp`). See also [joy-film-craft](../joy-film-craft/SKILL.md) for end-to-end short-film authoring rules.
+Complete reference for external coding agents connecting to JOY Media's local stdio MCP server (`joy-media mcp`). See also [joy-film-craft](../joy-film-craft/SKILL.md) for end-to-end short-film authoring rules and [joy-media-assets](../joy-media-assets/SKILL.md) for local offline Asset Library discovery before cloud stock.
 
 ## Startup, CLI Flags & Transport
 

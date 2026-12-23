@@ -91,6 +91,7 @@ export interface JoyComposerProps {
   readonly onOpenAttach?: (() => void) | undefined;
   readonly attachmentsSlot?: ReactNode | undefined;
   readonly popoverSlot?: ReactNode | undefined;
+  readonly footerAccessorySlot?: ReactNode | undefined;
   readonly textareaRef?: React.RefObject<HTMLTextAreaElement | null> | undefined;
   readonly textareaRole?: string | undefined;
   readonly textareaAriaAutocomplete?: 'none' | 'inline' | 'list' | 'both' | undefined;
@@ -147,6 +148,7 @@ export function JoyComposer({
   onOpenAttach,
   attachmentsSlot,
   popoverSlot,
+  footerAccessorySlot,
   textareaRef: externalRef,
   textareaRole,
   textareaAriaAutocomplete,
@@ -364,38 +366,43 @@ export function JoyComposer({
       </div>
 
       <div className="joy-composer-footer" data-testid="joy-composer-footer">
-        <button
-          type="button"
-          className="joy-composer-model-trigger"
-          aria-label={`Model selector: ${providerName} ${displayModel}`}
-          aria-haspopup="menu"
-          aria-expanded={modelPickerOpen}
-          data-composer-provider-id={providerId ?? ''}
-          data-composer-effort={reasoningEffort ?? ''}
-          onClick={() => onOpenModelPicker?.()}
-        >
-          {providerIcon ?? <ProviderLogo providerId={providerId} modelId={modelLabel} size={15} />}
-          <span>{displayModel}</span>
-          {reasoningEffort !== undefined && (
-            <span className="joy-composer-effort-tag">
-              {COMPOSER_EFFORT_LABELS[reasoningEffort]}
-            </span>
-          )}
-          <svg
-            className="joy-composer-model-chevron"
-            viewBox="0 0 12 12"
-            fill="none"
-            aria-hidden="true"
+        <div className="joy-composer-footer-left">
+          <button
+            type="button"
+            className="joy-composer-model-trigger"
+            aria-label={`Model selector: ${providerName} ${displayModel}`}
+            aria-haspopup="menu"
+            aria-expanded={modelPickerOpen}
+            data-composer-provider-id={providerId ?? ''}
+            data-composer-effort={reasoningEffort ?? ''}
+            onClick={() => onOpenModelPicker?.()}
           >
-            <path
-              d="M3 4.5L6 7.5L9 4.5"
-              stroke="currentColor"
-              strokeWidth="1.3"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            />
-          </svg>
-        </button>
+            {providerIcon ?? (
+              <ProviderLogo providerId={providerId} modelId={modelLabel} size={15} />
+            )}
+            <span>{displayModel}</span>
+            {reasoningEffort !== undefined && (
+              <span className="joy-composer-effort-tag">
+                {COMPOSER_EFFORT_LABELS[reasoningEffort]}
+              </span>
+            )}
+            <svg
+              className="joy-composer-model-chevron"
+              viewBox="0 0 12 12"
+              fill="none"
+              aria-hidden="true"
+            >
+              <path
+                d="M3 4.5L6 7.5L9 4.5"
+                stroke="currentColor"
+                strokeWidth="1.3"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
+          </button>
+          {footerAccessorySlot}
+        </div>
 
         <button
           type="button"

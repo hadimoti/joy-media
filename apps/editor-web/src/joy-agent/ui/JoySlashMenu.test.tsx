@@ -52,19 +52,24 @@ describe('6C-06 / 6C-07 / 6D-03 / 6D-04 / 6D-05 / 6D-07: JoySlashMenu, JoyReceip
     vi.restoreAllMocks();
   });
 
-  it('matches all 5 canonical slash commands (/brief, /recipe, /look, /qc, /compact) and consumes cleanly', () => {
+  it('matches all 6 canonical slash commands (/brief, /recipe, /look, /qc, /compact, /rc) and consumes cleanly', () => {
     expect(JOY_SLASH_COMMANDS.map((c) => c.command)).toEqual([
       '/brief',
       '/recipe',
       '/look',
       '/qc',
       '/compact',
+      '/rc',
     ]);
     expect(JOY_COMPOSER_REUSABLE_CONTRACT.supportedVariants).toEqual(['docked', 'floating']);
     expect(JOY_COMPOSER_REUSABLE_CONTRACT.singleReusableComponent).toBe('JoyComposer');
 
     const allMatch = matchActiveSlashQuery('/', 1);
-    expect(allMatch?.matches.length).toBe(5);
+    expect(allMatch?.matches.length).toBe(6);
+
+    const rcMatch = matchActiveSlashQuery('/rc', 3);
+    expect(rcMatch?.matches.map((m) => m.id)).toEqual(['rc']);
+    expect(consumeSlashQueryFromDraft('/rc Opening Cut', rcMatch!)).toBe('Opening Cut');
 
     const briefMatch = matchActiveSlashQuery('/br', 3);
     expect(briefMatch?.matches.map((m) => m.id)).toEqual(['brief']);
@@ -88,7 +93,7 @@ describe('6C-06 / 6C-07 / 6D-03 / 6D-04 / 6D-05 / 6D-07: JoySlashMenu, JoyReceip
     });
 
     const options = container!.querySelectorAll('[role="option"]');
-    expect(options.length).toBe(5);
+    expect(options.length).toBe(6);
     expect(options[1]?.getAttribute('aria-selected')).toBe('true');
 
     await act(async () => {
@@ -202,7 +207,7 @@ describe('6C-06 / 6C-07 / 6D-03 / 6D-04 / 6D-05 / 6D-07: JoySlashMenu, JoyReceip
     expect(container!.querySelector('[data-testid="joy-slash-menu"]')).not.toBeNull();
     expect(
       container!.querySelectorAll('[data-testid="joy-slash-menu"] [role="option"]').length,
-    ).toBe(5);
+    ).toBe(6);
 
     // 2. Clicking '/brief' via .click() routes cleanly to Creative Brief with Back-to-Chat pill (6C-06 / 6D-03).
     const briefOption = container!.querySelector<HTMLElement>('[data-slash-command="/brief"]');

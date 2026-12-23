@@ -112,6 +112,7 @@ export type {
   JoyCodeSessionProjectCommitRequest,
   JoyCodeSessionProjectReadResult,
   JoyCodeSessionProjectRecord,
+  JoyCodeSessionReceiptCapacity,
   JoyCodeSessionRecord,
   JoyCodeSessionScopedReadResult,
 } from './joy-code-session-store.js';

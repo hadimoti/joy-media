@@ -123,11 +123,17 @@ export function readEditorSnapshot() {
     snapping: pressed('button[data-guide="Snapping"]'),
     selectTool: pressed('button[aria-label="Select tool"]'),
     splitTool: pressed('button[aria-label="Split tool"]'),
+    rateStretchTool: pressed('button[aria-label="Rate Stretch tool"]'),
     loop: pressed('button[aria-label^="Loop on or off"]'),
     rangeSignature: `${sign('.timeline-ruler')}|${sign('.monitor-transport')}`,
     monitorSignature: sign('.monitor-selection-overlay') + sign('.monitor-transform-box'),
     monitorFocus: Boolean(document.activeElement?.closest?.('.monitor-canvas-wrap')),
     focusedElement: `${document.activeElement?.tagName ?? ''}:${document.activeElement?.getAttribute?.('aria-label') ?? ''}:${document.activeElement?.className?.toString?.() ?? ''}`,
+    focusedPanel:
+      document.activeElement
+        ?.closest?.('.dv-groupview')
+        ?.querySelector?.('.dv-active-tab')
+        ?.textContent?.trim() ?? null,
     fullscreen: document.fullscreenElement !== null,
     paletteOpen: visible(document.querySelector('section.palette[role="dialog"]')),
     shortcutsOpen: visible(document.querySelector('.shortcuts-overlay[role="dialog"]')),

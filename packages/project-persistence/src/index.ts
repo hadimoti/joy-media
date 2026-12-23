@@ -25,11 +25,15 @@ export type {
 } from './project-package.js';
 export {
   JOY_CODE_SESSION_CONTRACT_VERSION,
+  JOY_CODE_SESSION_RECEIPT_LIMIT,
+  JOY_CODE_SESSION_VALIDATION_MAX_BODY_CHARS,
   JOY_CODE_SESSION_VALIDATION_MAX_BYTES,
   JOY_CODE_SESSION_VALIDATION_MAX_EVENTS,
+  JOY_CODE_SESSION_VALIDATION_MAX_MESSAGES,
   JOY_CODE_SESSION_VALIDATION_MAX_SESSIONS,
   isJoyCodeProjectSessionContract,
   isJoyCodeSessionEvent,
+  isJoyCodeSessionReceiptCapacity,
   recoverJoyCodeSessionMessages,
   validateJoyCodeProjectSessionRecord,
 } from './joy-code-session-validation.js';
@@ -44,6 +48,7 @@ export type {
   JoyCodeSessionEvent,
   JoyCodeSessionEventKind,
   JoyCodeSessionMessage,
+  JoyCodeSessionReceiptCapacity,
   JoyCodeSessionSummaryCode,
   JoyCodeSessionValidationResult,
 } from './joy-code-session-validation.js';

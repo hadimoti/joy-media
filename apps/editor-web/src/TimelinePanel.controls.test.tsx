@@ -300,10 +300,10 @@ describe('TimelinePanel toolbar and track controls', () => {
     )!;
     const stableControls = new Set(
       panel.container.querySelectorAll<HTMLButtonElement>(
-        '.timeline-track-kind-button, button[aria-label="Select tool"], button[aria-label="Split tool"]',
+        '.timeline-track-kind-button, button[aria-label="Select tool"]',
       ),
     );
-    expect(stableControls.size).toBe(5);
+    expect(stableControls.size).toBe(4);
 
     const writes = vi.spyOn(HTMLElement.prototype, 'onclick', 'set');
     for (const revision of ['revision-b', 'revision-c', 'revision-d']) {
@@ -315,18 +315,20 @@ describe('TimelinePanel toolbar and track controls', () => {
     writes.mockRestore();
     expect(writesToStableControls).toHaveLength(0);
 
-    const select = panel.container.querySelector<HTMLButtonElement>(
-      'button[aria-label="Select tool"]',
-    )!;
-    const split = panel.container.querySelector<HTMLButtonElement>(
-      'button[aria-label="Split tool"]',
-    )!;
-    await click(split);
-    expect(split.getAttribute('aria-pressed')).toBe('true');
-    expect(select.getAttribute('aria-pressed')).toBe('false');
-    await click(select);
-    expect(split.getAttribute('aria-pressed')).toBe('false');
-    expect(select.getAttribute('aria-pressed')).toBe('true');
+    const cursorTrigger = () =>
+      panel.container.querySelector<HTMLButtonElement>('.timeline-toolbar-drawer-trigger')!;
+    await click(cursorTrigger());
+    const splitOption = [
+      ...panel.container.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]'),
+    ].find((el) => el.textContent?.includes('Split'))!;
+    await click(splitOption);
+    expect(cursorTrigger().getAttribute('aria-label')).toBe('Split tool');
+    await click(cursorTrigger());
+    const selectOption = [
+      ...panel.container.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]'),
+    ].find((el) => el.textContent?.includes('Select'))!;
+    await click(selectOption);
+    expect(cursorTrigger().getAttribute('aria-label')).toBe('Select tool');
 
     expect(trackTrigger.querySelector('svg')).toBeNull();
     const colorDot = trackTrigger.querySelector<HTMLElement>('.timeline-track-color-trigger-dot')!;
@@ -1043,46 +1045,49 @@ describe('TimelinePanel toolbar and track controls', () => {
     const button = (label: string) =>
       mounted!.container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!;
 
-    await click(button('Play'));
-    expect(mounted.callbacks.togglePlayback).toHaveBeenCalledOnce();
-    await click(button('Back one second'));
-    expect(mounted.callbacks.seek).toHaveBeenLastCalledWith(2 * SECOND_US);
-    await click(button('Forward one second'));
-    expect(mounted.callbacks.seek).toHaveBeenLastCalledWith(4 * SECOND_US);
     await click(button('Add marker at playhead'));
     expect(mounted.callbacks.addMarker).toHaveBeenCalledWith(3 * SECOND_US, expect.any(String));
 
-    await click(button('Add video track'));
+    const menuItem = (text: string) =>
+      [
+        ...mounted!.container.querySelectorAll<HTMLButtonElement>(
+          '[role="menuitem"], [role="menuitemradio"]',
+        ),
+      ].find((el) => el.textContent?.includes(text))!;
+    const cursorTrigger = () =>
+      mounted!.container.querySelector<HTMLButtonElement>('.timeline-toolbar-drawer-trigger')!;
+
+    await click(button('Add track'));
+    await click(menuItem('Add video track'));
     expect(mounted.dispatch.mock.calls.at(-1)?.[0].commands[0]?.type).toBe('timeline.addTrack');
     expect(mounted.dispatch.mock.calls.at(-1)?.[0].commands[0]?.payload).toMatchObject({
       track: { family: 'visual' },
     });
-    await click(button('Add audio track'));
+    await click(button('Add track'));
+    await click(menuItem('Add audio track'));
     expect(mounted.dispatch.mock.calls.at(-1)?.[0].commands[0]?.payload).toMatchObject({
       track: { family: 'audio' },
     });
 
-    await click(button('Split tool'));
-    expect(button('Split tool').getAttribute('aria-pressed')).toBe('true');
-    expect(button('Select tool').getAttribute('aria-pressed')).toBe('false');
-    await click(button('Select tool'));
-    expect(button('Select tool').getAttribute('aria-pressed')).toBe('true');
-    expect(button('Split tool').getAttribute('aria-pressed')).toBe('false');
+    await click(cursorTrigger());
+    await click(menuItem('Split'));
+    expect(cursorTrigger().getAttribute('aria-label')).toBe('Split tool');
+    expect(cursorTrigger().getAttribute('aria-pressed')).toBe('true');
+    await click(cursorTrigger());
+    await click(menuItem('Select'));
+    expect(cursorTrigger().getAttribute('aria-label')).toBe('Select tool');
+    expect(cursorTrigger().getAttribute('aria-pressed')).toBe('true');
     await click(button('Rate Stretch tool'));
     expect(button('Rate Stretch tool').getAttribute('aria-pressed')).toBe('true');
-    expect(button('Select tool').getAttribute('aria-pressed')).toBe('false');
-    await click(button('Select tool'));
+    expect(cursorTrigger().getAttribute('aria-pressed')).toBe('false');
+    await click(cursorTrigger());
+    await click(menuItem('Select'));
     expect(button('Rate Stretch tool').getAttribute('aria-pressed')).toBe('false');
-    expect(button('Select tool').getAttribute('aria-pressed')).toBe('true');
+    expect(cursorTrigger().getAttribute('aria-pressed')).toBe('true');
     expect(mounted.dispatch).toHaveBeenCalledTimes(2);
 
     await click(button('Snapping enabled'));
     expect(mounted.callbacks.snappingChange).toHaveBeenCalledWith(false);
-
-    await unmount(mounted);
-    mounted = await mount({ playing: true });
-    await click(mounted.container.querySelector<HTMLButtonElement>('button[aria-label="Pause"]')!);
-    expect(mounted.callbacks.togglePlayback).toHaveBeenCalledOnce();
   });
 
   it('reflects externally controlled Rate Stretch and requests Select on exit', async () => {
@@ -1097,6 +1102,10 @@ describe('TimelinePanel toolbar and track controls', () => {
     expect(rate.getAttribute('aria-pressed')).toBe('true');
     expect(select.getAttribute('aria-pressed')).toBe('false');
     await click(select);
+    const selectItem = [
+      ...mounted.container.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]'),
+    ].find((el) => el.textContent?.includes('Select'))!;
+    await click(selectItem);
     expect(change).toHaveBeenCalledWith(undefined);
   });
 
@@ -1292,13 +1301,14 @@ describe('TimelinePanel toolbar and track controls', () => {
     }
   });
 
-  it('keeps clip copy and viewport controls outside project dispatch history', async () => {
+  it('keeps viewport controls outside project dispatch history and omits redundant Copy/Cut/Duplicate toolbar buttons', async () => {
     mounted = await mount();
     const button = (label: string) =>
       mounted!.container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!;
 
-    await click(button('Copy clip'));
-    expect(mounted.dispatch).not.toHaveBeenCalled();
+    expect(mounted.container.querySelector('button[aria-label="Copy clip"]')).toBeNull();
+    expect(mounted.container.querySelector('button[aria-label="Cut clip"]')).toBeNull();
+    expect(mounted.container.querySelector('button[aria-label="Duplicate clip"]')).toBeNull();
     await click(button('Zoom out'));
     expect(mounted.callbacks.viewportChange).toHaveBeenCalledOnce();
     expect(mounted.callbacks.autoFitChange).toHaveBeenCalledWith(false);
@@ -1333,14 +1343,26 @@ describe('TimelinePanel toolbar and track controls', () => {
     expect(mounted.dispatch).not.toHaveBeenCalled();
   });
 
-  it('dispatches cut and duplicate actions for the selected unlocked clip', async () => {
+  it('dispatches cut and duplicate actions from the clip context menu', async () => {
     mounted = await mount();
-    const button = (label: string) =>
-      mounted!.container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!;
+    const clip = mounted.container.querySelector<HTMLElement>('.timeline-clip')!;
+    const openMenu = async () => {
+      await act(async () => {
+        clip.dispatchEvent(
+          new MouseEvent('contextmenu', { bubbles: true, clientX: 60, clientY: 60 }),
+        );
+      });
+    };
+    const menuItem = (text: string) =>
+      [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((el) =>
+        el.textContent?.includes(text),
+      )!;
 
-    await click(button('Cut clip'));
+    await openMenu();
+    await click(menuItem('Cut clip'));
     expect(mounted.dispatch.mock.calls[0]?.[0].commands[0]?.type).toBe('timeline.removeClip');
-    await click(button('Duplicate clip'));
+    await openMenu();
+    await click(menuItem('Duplicate'));
     expect(mounted.dispatch.mock.calls[1]?.[0].commands[0]?.type).toBe('timeline.duplicateClip');
   });
 
@@ -1436,11 +1458,13 @@ describe('TimelinePanel toolbar and track controls', () => {
       type: 'timeline.setTrackLocked',
       payload: { locked: false },
     });
+    expect(button('Hide V1').getAttribute('aria-pressed')).toBe('false');
     await click(button('Hide V1'));
     expect(mounted.dispatch.mock.calls.at(-1)?.[0].commands[0]).toMatchObject({
       type: 'property.setTrackEnabled',
       payload: { enabled: false },
     });
+    expect(button('Show V1').getAttribute('aria-pressed')).toBe('true');
     expect(button('Show V1').querySelector('svg')?.innerHTML).not.toBe(visibleEye);
     await click(button('Show V1'));
     expect(mounted.dispatch.mock.calls.at(-1)?.[0].commands[0]).toMatchObject({
@@ -1485,15 +1509,20 @@ describe('TimelinePanel toolbar and track controls', () => {
     });
 
     await click(button('Add track'));
+    const addVideoItem = [
+      ...mounted.container.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'),
+    ].find((el) => el.textContent?.includes('Add video track'))!;
+    await click(addVideoItem);
     expect(mounted.dispatch.mock.calls.at(-1)?.[0].commands[0]?.type).toBe('timeline.addTrack');
-    await click(
-      mounted.container.querySelector<HTMLButtonElement>(
-        '.timeline-add-track-row button[aria-label="Add audio track"]',
-      )!,
-    );
+    await click(button('Add track'));
+    const addAudioItem = [
+      ...mounted.container.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'),
+    ].find((el) => el.textContent?.includes('Add audio track'))!;
+    await click(addAudioItem);
     expect(mounted.dispatch.mock.calls.at(-1)?.[0].commands[0]?.payload).toMatchObject({
       track: { family: 'audio' },
     });
+    expect(mounted.container.querySelector('.timeline-add-track-row')).toBeNull();
   });
 
   it('executes the disabled-snapping and Data Lanes toolbar states', async () => {
@@ -1551,12 +1580,61 @@ describe('TimelinePanel toolbar and track controls', () => {
       compositions: { ...base.compositions, root: parent, 'compound-a': child },
     };
     mounted = await mount({ customProject: compoundProject, activeCompositionId: 'compound-a' });
-    const back = mounted.container.querySelector<HTMLButtonElement>(
-      'button[aria-label="Back to parent timeline"]',
-    )!;
-    await click(back);
-    expect(mounted.callbacks.activeCompositionChange).toHaveBeenCalledWith('root', []);
+    // Merged composition navigation lives in Timeline / Timeline 2 tabs, not a toolbar Back breadcrumb.
+    expect(
+      mounted.container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Back to parent timeline"]',
+      ),
+    ).toBeNull();
     expect(mounted.dispatch).not.toHaveBeenCalled();
+
+    // Standalone TimelinePanel without host tab navigation provides an interactive Back recovery control.
+    const standaloneHost = document.createElement('div');
+    document.body.appendChild(standaloneHost);
+    const standaloneRoot = createRoot(standaloneHost);
+    await act(async () => {
+      standaloneRoot.render(
+        <TimelinePanel
+          project={compoundProject}
+          playheadUs={0}
+          playing={false}
+          selectedIds={[]}
+          viewport={{ originUs: 0, pixelsPerSecond: 20 }}
+          onViewportChange={() => undefined}
+          autoFit={false}
+          onAutoFitChange={() => undefined}
+          onTogglePlayback={() => undefined}
+          onSeek={() => undefined}
+          onToggleSelection={() => undefined}
+          onClearSelection={() => undefined}
+          onDispatch={() => undefined}
+        />,
+      );
+    });
+    const compoundClip = standaloneHost.querySelector<HTMLElement>(
+      '[data-clip-id="compound-clip"]',
+    )!;
+    await act(async () => {
+      compoundClip.dispatchEvent(
+        new MouseEvent('dblclick', { bubbles: true, cancelable: true, detail: 2 }),
+      );
+    });
+    const backBtn = standaloneHost.querySelector<HTMLButtonElement>(
+      'button[aria-label="Back to parent timeline"]',
+    );
+    expect(backBtn).not.toBeNull();
+    expect(standaloneHost.textContent).toContain('Merged intro');
+    await act(async () => {
+      backBtn!.click();
+    });
+    expect(
+      standaloneHost.querySelector<HTMLButtonElement>(
+        'button[aria-label="Back to parent timeline"]',
+      ),
+    ).toBeNull();
+    expect(standaloneHost.querySelector('[data-clip-id="compound-clip"]')).not.toBeNull();
+    await act(async () => standaloneRoot.unmount());
+    standaloneHost.remove();
   });
 
   it('opens the clicked occurrence of a reused composition rather than the first', async () => {
@@ -2629,8 +2707,10 @@ describe('TimelinePanel toolbar and track controls', () => {
     expect(split).not.toBeNull();
     expect(split?.disabled).toBe(false);
     expect(
-      mounted.container.querySelector('[aria-label="Split tool"]')?.getAttribute('aria-pressed'),
-    ).toBe('false');
+      mounted.container
+        .querySelector('.timeline-toolbar-drawer-trigger')
+        ?.getAttribute('aria-label'),
+    ).toBe('Select tool');
 
     await click(split!);
 
@@ -2646,8 +2726,10 @@ describe('TimelinePanel toolbar and track controls', () => {
       },
     });
     expect(
-      mounted.container.querySelector('[aria-label="Split tool"]')?.getAttribute('aria-pressed'),
-    ).toBe('false');
+      mounted.container
+        .querySelector('.timeline-toolbar-drawer-trigger')
+        ?.getAttribute('aria-label'),
+    ).toBe('Select tool');
   });
 
   it.each([2 * SECOND_US, 6 * SECOND_US])('does not split at clip edge %s', async (playheadUs) => {
@@ -2675,8 +2757,12 @@ describe('TimelinePanel toolbar and track controls', () => {
   it('keeps Split tool as a separate mode and prevents a split without a selection', async () => {
     mounted = await mount();
     await click(
-      mounted.container.querySelector<HTMLButtonElement>('button[aria-label="Split tool"]')!,
+      mounted.container.querySelector<HTMLButtonElement>('.timeline-toolbar-drawer-trigger')!,
     );
+    const splitItem = [
+      ...mounted.container.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]'),
+    ].find((el) => el.textContent?.includes('Split'))!;
+    await click(splitItem);
 
     expect(
       mounted.container.querySelector('[aria-label="Split tool"]')?.getAttribute('aria-pressed'),

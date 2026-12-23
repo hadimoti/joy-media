@@ -2,6 +2,7 @@ import {
   createModelVisibleJoyCodeProposalParameters,
   listModelVisibleJoyCodeOperationKinds,
   validateJoyCodeModelPlan,
+  type JoyCodeOperationKind,
 } from '@joy-media/agent-tools';
 import {
   CEILING_JOY_AGENT_POLICY,
@@ -214,7 +215,15 @@ function validateAllowedToolNames(
   return Object.freeze(names);
 }
 
-export function validateBrowserProposal(value: unknown) {
+export function validateBrowserProposal(
+  value: unknown,
+  allowedOperationKinds?: readonly JoyCodeOperationKind[],
+) {
+  const modelVisible = listModelVisibleJoyCodeOperationKinds();
+  const effectiveAllowed =
+    allowedOperationKinds === undefined
+      ? modelVisible
+      : modelVisible.filter((kind) => allowedOperationKinds.includes(kind));
   const plan = value as { summary?: unknown; operations?: unknown } | null;
   const result = validateJoyCodeModelPlan(
     {
@@ -227,7 +236,7 @@ export function validateBrowserProposal(value: unknown) {
       requiresHumanDecision: [],
     },
     {
-      allowedOperationKinds: listModelVisibleJoyCodeOperationKinds(),
+      allowedOperationKinds: effectiveAllowed,
       textTemplateIds: TEXT_TEMPLATES.map((template) => template.id),
       captionTemplateIds: JOY_CAPTION_TEMPLATES.map((template) => template.id),
       transitionIds: ['dissolve', 'wipe', 'slide'],
@@ -243,7 +252,7 @@ const READ_PROJECT_CONTEXT_TOOL: BrowserAgentToolDefinition = {
   function: {
     name: 'read_project_context',
     description:
-      'Read one frozen, paged project context domain. Use overview first; then query tracks, clips, assets, visual-objects, titles, presets, skills, looks, the read-only asset library, or the attached Creative Brief with a cursor and optional query. When the user asks for subtitle, caption, title, cut, motion, look, effect, format, or delivery work, query skills for the matching guidance; query presets for current catalog IDs and runnable status. Skill guides are read-only guidance and do not grant operations. The looks domain lists the reopened project’s applied Living Look instances — instance id, pinned pack id + version, entity bindings, missing/orphaned targets, hand-edited overrides — which is how you discover what look_update / look_reset_overrides / look_detach must target when there is no prior chat context. overview reports lookInstanceCount and orphanedLookInstanceCount.',
+      'Read one frozen, paged project context domain. Start with overview; then query tracks, clips, assets, visual-objects, titles, scenes, presets, skills, looks, library, or brief with optional cursor/query. When additional guidance beyond host-attached skills is needed, query skills for the matching guidance (by id, id@v1, or keywords), query presets for current catalog IDs and runnable status, query scenes for read-only 3D hierarchy/cameras/takes/bounds/usages, query library before stock_search, and query looks for applied Living Look instances.',
     parameters: {
       type: 'object',
       properties: {
@@ -257,6 +266,7 @@ const READ_PROJECT_CONTEXT_TOOL: BrowserAgentToolDefinition = {
             'assets',
             'visual-objects',
             'titles',
+            'scenes',
             'presets',
             'skills',
             'looks',
@@ -1112,6 +1122,8 @@ export async function runBoundedToolExchange(
      * `createBrowserAgentToolCatalog` when preparing the provider request.
      */
     readonly allowedToolNames?: readonly JoyAgentHostToolName[];
+    /** Authoritative host operation-kind scope enforced before proposal dispatch. */
+    readonly allowedOperationKinds?: readonly JoyCodeOperationKind[];
     readonly onToolCall?: (name: JoyAgentHostToolName) => void;
     readonly reserveToolSlots?: (count: number) => void;
     readonly onRepairAttempt?: () => void;
@@ -1492,6 +1504,9 @@ export async function runBoundedToolExchange(
             continue;
           }
           generationCardsRaised[kind] += 1;
+        }
+        if (name === 'validate_proposal' && options.allowedOperationKinds !== undefined) {
+          validateBrowserProposal(args, options.allowedOperationKinds);
         }
         const hostResult = await callHost(name, args);
         options.signal?.throwIfAborted();

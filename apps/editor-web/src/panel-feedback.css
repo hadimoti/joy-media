@@ -36,6 +36,23 @@
   scrollbar-width: thin;
 }
 
+.joy-panel-note[data-tone='error'] {
+  display: flex;
+  align-items: flex-start;
+  justify-content: flex-start;
+  gap: var(--space-2);
+  background: color-mix(in srgb, var(--joy-danger) 8%, var(--joy-bg-inset));
+}
+
+.joy-panel-note[data-tone='error'] .joy-panel-note-text {
+  flex: 1 1 auto;
+}
+
+.joy-panel-note[data-tone='error'] .joy-panel-note-close {
+  margin-block-start: 1px;
+  color: var(--joy-danger);
+}
+
 .joy-code-session-notice {
   --notice-border: var(--joy-border-strong);
 }

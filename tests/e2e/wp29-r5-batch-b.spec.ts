@@ -39,7 +39,8 @@ test.describe('WP-29 R5 batch B — shell and timeline gestures', () => {
     page,
   }, testInfo) => {
     await openReferenceWorkspace(page);
-    await page.getByRole('button', { name: 'Add video track' }).click();
+    await page.getByRole('button', { name: 'Add track', exact: true }).click();
+    await page.getByRole('menuitem', { name: /^Add video track/ }).click();
     const tracks = page.locator('.timeline-track[data-track-id]');
     await expect(tracks).toHaveCount(3);
     const clip = page.locator('.timeline-clip[data-clip-id]').first();

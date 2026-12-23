@@ -655,10 +655,12 @@ describe('JOY Media CLI (@joy-media/cli)', () => {
           'joy-media-desktop',
           'joy-media-cli',
           'joy-film-craft',
+          'joy-media-assets',
         ]);
         expect(payload.skills[0]?.files).toEqual(['SKILL.md', 'TOOLS.md']);
         expect(payload.skills[1]?.files).toEqual(['RECIPES.md', 'SKILL.md']);
         expect(payload.skills[2]?.files).toEqual(['NOTICE.md', 'SKILL.md']);
+        expect(payload.skills[3]?.files).toEqual(['SKILL.md', 'TAXONOMY.md']);
       } finally {
         log.mockRestore();
       }
@@ -688,6 +690,7 @@ describe('JOY Media CLI (@joy-media/cli)', () => {
           'joy-media-desktop',
           'joy-media-cli',
           'joy-film-craft',
+          'joy-media-assets',
         ]);
 
         const desktopSkillPath = join(
@@ -720,12 +723,28 @@ describe('JOY Media CLI (@joy-media/cli)', () => {
           'joy-film-craft',
           'NOTICE.md',
         );
+        const assetsSkillPath = join(
+          workspace,
+          '.agents',
+          'skills',
+          'joy-media-assets',
+          'SKILL.md',
+        );
+        const assetsTaxonomyPath = join(
+          workspace,
+          '.agents',
+          'skills',
+          'joy-media-assets',
+          'TAXONOMY.md',
+        );
         expect(existsSync(desktopSkillPath)).toBe(true);
         expect(existsSync(desktopToolsPath)).toBe(true);
         expect(existsSync(cliSkillPath)).toBe(true);
         expect(existsSync(cliRecipesPath)).toBe(true);
         expect(existsSync(filmCraftSkillPath)).toBe(true);
         expect(existsSync(filmCraftNoticePath)).toBe(true);
+        expect(existsSync(assetsSkillPath)).toBe(true);
+        expect(existsSync(assetsTaxonomyPath)).toBe(true);
         expect(readFileSync(desktopSkillPath, 'utf8')).toContain('joy_edit');
         expect(readFileSync(desktopToolsPath, 'utf8')).toContain('joy_render');
 

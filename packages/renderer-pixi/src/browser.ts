@@ -79,7 +79,9 @@ import { registerPixiTextDirection } from './pixi-text-direction.js';
 export { pixiTextDirectionOf } from './pixi-text-direction.js';
 import { layoutTextSpanOffsets, layoutWrappedTextSpans } from './text-span-layout.js';
 import {
+  canvasFontDescriptor,
   canvasFontFamilyStack,
+  canvasFontLoadFamilies,
   canvasTextFonts,
   countTextGraphemes,
   resolveCanvasTextAlign,
@@ -101,14 +103,20 @@ type TextSpanFontStyle = NonNullable<TextNode['spans']>[number];
 const textFontRequest = (node: TextNode, span?: TextSpanFontStyle) => {
   const text = span?.text ?? node.text;
   const direction = node.direction ?? 'auto';
-  const paragraphDirections = resolveParagraphDirections(text, direction);
+  const nodeParagraphDirections = resolveParagraphDirections(node.text, direction);
+  const paragraphDirections =
+    span === undefined ? nodeParagraphDirections : resolveParagraphDirections(text, direction);
   const usesRtlRendering =
     node.direction === 'rtl' ||
+    nodeParagraphDirections.some((lineDirection) => lineDirection === 'rtl') ||
     paragraphDirections.some((lineDirection) => lineDirection === 'rtl');
   const fontFamily = span?.fontFamily ?? node.fontFamily;
+  const rawFamilies = usesRtlRendering
+    ? canvasFontFamilyStack(text, fontFamily)
+    : [fontFamily ?? 'Arial'];
   return {
     text,
-    families: usesRtlRendering ? canvasFontFamilyStack(text, fontFamily) : [fontFamily ?? 'Arial'],
+    families: canvasFontLoadFamilies(rawFamilies),
     fontSizePx: span?.fontSizePx ?? node.fontSizePx ?? 16,
     fontWeight: span?.fontWeight ?? node.fontWeight ?? 400,
     italic: span?.italic ?? node.italic ?? false,
@@ -120,6 +128,41 @@ const textFontRequests = (node: TextNode) =>
     ? node.spans.map((span) => textFontRequest(node, span))
     : [textFontRequest(node)];
 
+const settledFrameTextFontKeys = new WeakMap<FontFaceSet, Map<string, number>>();
+
+const fontFaceSetSize = (fonts: FontFaceSet): number => {
+  const size = (fonts as FontFaceSet & { readonly size?: unknown }).size;
+  return typeof size === 'number' ? size : 0;
+};
+
+const hasSettledTextFontKey = (fonts: FontFaceSet | undefined, key: string): boolean => {
+  if (fonts === undefined) return false;
+  return settledFrameTextFontKeys.get(fonts)?.get(key) === fontFaceSetSize(fonts);
+};
+
+const markSettledTextFontKey = (fonts: FontFaceSet | undefined, key: string): void => {
+  if (fonts === undefined) return;
+  let settled = settledFrameTextFontKeys.get(fonts);
+  if (settled === undefined) {
+    settled = new Map<string, number>();
+    settledFrameTextFontKeys.set(fonts, settled);
+  }
+  settled.set(key, fontFaceSetSize(fonts));
+};
+
+const areTextFontRequestsAvailable = (
+  fonts: FontFaceSet | undefined,
+  requests: readonly ReturnType<typeof textFontRequest>[],
+): boolean =>
+  fonts?.check !== undefined &&
+  requests.every(
+    (request) =>
+      request.text.length === 0 ||
+      request.families.every((family) =>
+        fonts.check(canvasFontDescriptor(request, family), request.text),
+      ),
+  );
+
 /** Waits for the frame's actual Pixi text requests before a one-shot capture reads its canvas. */
 export async function waitForFrameTextFonts(
   frame: RenderFrameIR,
@@ -129,10 +172,23 @@ export async function waitForFrameTextFonts(
   signal.throwIfAborted();
   if (!Number.isFinite(timeoutMs) || timeoutMs <= 0)
     throw new RangeError('Frame text font timeout must be a positive finite number.');
-  const requests = flattenRenderNodes(frame.nodes)
+  const fonts = canvasTextFonts();
+  const pendingNodes = flattenRenderNodes(frame.nodes)
     .filter((node): node is TextNode => node.kind === 'text')
-    .flatMap(textFontRequests);
-  if (requests.length === 0) return;
+    .map((node) => {
+      const requests = textFontRequests(node);
+      return { key: JSON.stringify(requests), requests };
+    })
+    .filter(({ key, requests }) => {
+      if (requests.every((request) => request.text.length === 0 || request.families.length === 0))
+        return false;
+      if (areTextFontRequestsAvailable(fonts, requests)) {
+        markSettledTextFontKey(fonts, key);
+        return false;
+      }
+      return !hasSettledTextFontKey(fonts, key);
+    });
+  if (pendingNodes.length === 0) return;
 
   let timer: ReturnType<typeof setTimeout> | undefined;
   let onAbort: (() => void) | undefined;
@@ -153,7 +209,12 @@ export async function waitForFrameTextFonts(
   });
   try {
     await Promise.race([
-      Promise.all(requests.map(waitForCanvasTextFontsForText)),
+      Promise.all(
+        pendingNodes.map(async ({ key, requests }) => {
+          await Promise.all(requests.map(waitForCanvasTextFontsForText));
+          if (!signal.aborted) markSettledTextFontKey(fonts, key);
+        }),
+      ),
       aborted,
       timedOut,
     ]);
@@ -1006,15 +1067,11 @@ export async function createBrowserPixiRenderer(
     layer.textFontKey = key;
 
     // One-shot captures read the canvas immediately after render, so don't hide text
-    // for an async load/redraw when the browser already has every requested font.
+    // for an async load/redraw when the browser already has every requested font or
+    // waitForFrameTextFonts already settled this exact request set.
     const alreadyAvailable =
-      canvasFonts?.check !== undefined &&
-      requests.every((request) => {
-        const fontStyle = `${request.italic ? 'italic ' : ''}${request.fontWeight} ${request.fontSizePx}px`;
-        return request.families.every((family) =>
-          canvasFonts.check(`${fontStyle} ${JSON.stringify(family)}`, request.text),
-        );
-      });
+      areTextFontRequestsAvailable(canvasFonts, requests) ||
+      hasSettledTextFontKey(canvasFonts, key);
     if (alreadyAvailable) loadedTextFontKeys.add(key);
 
     if (canvasFonts?.load === undefined || loadedTextFontKeys.has(key)) {

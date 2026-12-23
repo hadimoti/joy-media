@@ -36,6 +36,17 @@ describe('outline text templates (T-D15)', () => {
     const body = ruleBody('.text-template-preview.is-outline');
     expect(body).toMatch(/background:\s*#7d7f89/);
   });
+
+  it('scales outline stroke width proportionally to preview font size and clips gradient fills to glyphs (V122-09)', () => {
+    const textPanel = readFileSync(new URL('./TextPanel.tsx', import.meta.url), 'utf8');
+    expect(textPanel).toContain("paintOrder: 'stroke fill'");
+    expect(textPanel).toContain(
+      "WebkitBackgroundClip: fill.kind === 'linear-gradient' ? 'text' : undefined",
+    );
+    expect(textPanel).not.toContain(
+      '`${template.style.stroke.widthPx}px ${template.style.stroke.color}`',
+    );
+  });
 });
 
 describe('template thumbnails (1B-07 16:9)', () => {

@@ -167,6 +167,7 @@ import {
   type MediaObjectUrlConsumer,
 } from './media-object-url.js';
 import { createExportUrlRetention } from './export-url-retention.js';
+import { useOwnedLifecycleResource } from './joy-agent/ui/use-owned-resource.js';
 import {
   activePreparedExportClipsAt,
   hasRenderableExportMedia,
@@ -507,12 +508,13 @@ import {
 import { AudioPanel, type AudioEnhanceScopeOption } from './AudioPanel.js';
 import { EffectsPanel } from './EffectsPanel.js';
 import { ColorPanel } from './ColorPanel.js';
-import type { LookGradeAssignment, LookTargetScope } from './look-lut-controller.js';
+import { EnhanceLooksHost } from './EnhanceLooksHost.js';
+import {
+  buildGradeForLookAssignment,
+  buildGradeForLookBypassToggle,
+} from './enhance-looks-grade.js';
 import { TransitionsPanel } from './TransitionsPanel.js';
 
-const LazyLooksPanel = lazy(() =>
-  import('./LooksPanel.js').then((module) => ({ default: module.LooksPanel })),
-);
 const LazyAudioEnhancementPanel = lazy(() =>
   import('./AudioEnhancementPanel.js').then((module) => ({
     default: module.AudioEnhancementPanel,
@@ -627,6 +629,18 @@ import { DesktopProjectOpenGate, type DesktopProjectSaveStatus } from './desktop
 import { EditPlanStatus, runApplyCliEditPlan } from './apply-cli-edit-plan.js';
 import { PairedTitleProjectAction } from './PairedTitleProjectAction.js';
 import { waitForProjectContentFonts } from './font-readiness.js';
+import {
+  buildProjectTextFontPreloadFrame,
+  renderExportFrameWithFonts,
+} from './export-frame-fonts.js';
+import {
+  MAX_PAUSED_PREVIEW_REVISION_RETRIES,
+  mediaResolverAssetsSignature,
+  needsPausedPreviewVideoResync,
+  resolveRetainedPreviewClipId,
+  shouldRetryPausedPreviewSync,
+  shouldTreatMonitorOriginalCheckFailureAsChanged,
+} from './preview-video-sync.js';
 import type { AdoptedNativeDraftSession } from './native-editor-draft-adoption.js';
 import type { ProjectHeadClient, ProjectHeadWriteRequest } from './project-head-client.js';
 import { isProjectCreationLocationToken } from './project-directory-picker.js';
@@ -657,6 +671,16 @@ import {
   createJoyAgentRunController,
   type JoyAgentRunController,
 } from './joy-agent/run-controller.js';
+import {
+  createJoyCodeSessionCoordinator,
+  type JoyCodeSessionCoordinator,
+} from './joy-agent/session-coordinator.js';
+import {
+  createJoyCodeTelegramChannelBridge,
+  type JoyCodeTelegramChannelBridge,
+} from './joy-agent/channel-bridge.js';
+import { acpSelectionStore } from './joy-agent/acp-selection-store.js';
+import { AgentRunUsageLedger } from './joy-agent/transfer-controls.js';
 import {
   createJoyAgentRunStore,
   joyAgentRunCheckpointStorageKey,
@@ -729,10 +753,8 @@ import { StoryboardEditor } from './StoryboardEditor.js';
 import { usePopup, usePopupManager, usePopupsClosedWhile } from './popup-manager.js';
 import { POPUP_IDS } from './popup-ids.js';
 import {
-  enterCompactWorkspace,
   firstRunWorkspaceLayout,
   isCompactWorkspace,
-  leaveCompactWorkspace,
   joyCodeWidthKey,
   planWorkspaceLayout,
   persistWorkspacePresetLayout,
@@ -760,7 +782,12 @@ import {
   resolveCustomShortcut,
   type ShortcutOverrides,
 } from './custom-shortcuts.js';
-import { panelLabel, panelTabIconUrl } from './panel-tab-icons.js';
+import {
+  COMPOUND_TIMELINE_PANEL_PREFIX,
+  isCompoundTimelinePanelId,
+  panelLabel,
+  panelTabIconUrl,
+} from './panel-tab-icons.js';
 import { focusPanelEntry } from './panel-tab-keyboard.js';
 import { PanelShell } from './PanelShell.js';
 import {
@@ -780,19 +807,19 @@ import {
   hasKeyModifier,
   monitorSpaceGesture,
 } from './monitor/monitor-tools.js';
+import { createLiveDesktopRuntimeAuthority } from './desktop-runtime-authority.js';
 import {
   AspectRatioIcon,
   ChevronDownIcon,
   CloseIcon,
-  CommandIcon,
+  CommandPaletteIcon,
+  JoyCodeToggleIcon,
   DownloadIcon,
   HistoryIcon,
   ExportIcon,
   ImageIcon,
   PngMaskIcon,
-  RedoIcon,
   SettingsGearIcon,
-  UndoIcon,
   VerticalViewIcon,
   WideViewIcon,
 } from './icons.js';
@@ -885,7 +912,7 @@ import './app.css';
 import 'dockview/dist/styles/dockview.css';
 import { JOY_COLORS } from './theme.js';
 import { JOY_MEDIA_NAME } from './product-identity.js';
-import { videoClipSpecAt } from './video-clip-spec.js';
+import { compareVideoClipTrackOrder, videoClipSpecAt } from './video-clip-spec.js';
 import {
   buildTreatmentLayerInsertion,
   type TreatmentLayerEffectSeed,
@@ -1046,7 +1073,7 @@ function activeVideoClipAt(
       const rightKind = timelineElementKindForClip(right, elementKinds);
       const leftPriority = leftKind === 'video' ? 0 : 1;
       const rightPriority = rightKind === 'video' ? 0 : 1;
-      return leftPriority - rightPriority;
+      return leftPriority - rightPriority || compareVideoClipTrackOrder(project, right, left);
     });
   return preferredInstanceVideoClip(active, preferredClipIds, instancePath);
 }
@@ -3467,6 +3494,7 @@ function EditorWorkspace({
   }, []);
   const [agentSettingsOpen, setAgentSettingsOpen] = useState(false);
   const [agentSettingsTab, setAgentSettingsTab] = useState<JoyAgentSettingsTab>('models');
+  const desktopRuntimeAuthority = useMemo(() => createLiveDesktopRuntimeAuthority(), []);
   const [unifiedSettingsEntry, setUnifiedSettingsEntry] = useState<
     | 'header-settings'
     | 'file-settings'
@@ -3565,6 +3593,14 @@ function EditorWorkspace({
   const [followRetryVersion, setFollowRetryVersion] = useState(0);
   const workbenchFocusRequest = useRef(0);
   const workbenchHandoffUntil = useRef(0);
+  const pendingPanelFocusCycleRef = useRef<
+    | {
+        readonly request: number;
+        readonly reverse: boolean;
+        readonly closingPopupId: string;
+      }
+    | undefined
+  >(undefined);
   const workbenchPopupRef = useRef(openPopupId);
   workbenchPopupRef.current = openPopupId;
 
@@ -3640,7 +3676,10 @@ function EditorWorkspace({
   const dockFocusDialogRef = useRef(dockFocusDialogOpen);
   dockFocusDialogRef.current = dockFocusDialogOpen;
   useLayoutEffect(() => {
-    if (dockFocusDialogOpen) workbenchFocusRequest.current += 1;
+    if (dockFocusDialogOpen) {
+      pendingPanelFocusCycleRef.current = undefined;
+      workbenchFocusRequest.current += 1;
+    }
   }, [dockFocusDialogOpen]);
   usePopupsClosedWhile(dockFocusDialogOpen);
   const [viewMode, setViewMode] = useState<EditorViewMode>(initialUiPreferences.viewMode);
@@ -3757,6 +3796,8 @@ function EditorWorkspace({
   const [previewVideoFrame, setPreviewVideoFrame] = useState<DecodedPreviewFrame | undefined>(
     undefined,
   );
+  const previewVideoFrameRef = useRef<DecodedPreviewFrame | undefined>(previewVideoFrame);
+  previewVideoFrameRef.current = previewVideoFrame;
   const [, setRevision] = useState(0);
   const [pluginHost] = useState(() => createEditorPluginHost(storage));
   const [, setPluginRevision] = useState(0);
@@ -3801,7 +3842,6 @@ function EditorWorkspace({
   const dockviewApiRef = useRef<DockviewApi | null>(null);
   const dockviewDisposablesRef = useRef<Array<{ dispose(): void }>>([]);
   const playbackSnapshotRef = useRef<PlaybackDiagnosticsSnapshot | undefined>(undefined);
-  const [compactWorkspaceActive, setCompactWorkspaceActive] = useState(false);
   const [joyCodeVisible, setJoyCodeVisible] = useState(false);
   const joyCodeLauncherRef = useRef<HTMLElement | null>(null);
   const joyCodeToggleRef = useRef<HTMLButtonElement | null>(null);
@@ -4176,9 +4216,21 @@ function EditorWorkspace({
     [allowLegacyAudio, projectId, session, storage],
   );
   const requestNativeSave = nativeSave?.requestSave;
+  const flushNativeSave = nativeSave?.flushSave;
+  const [saveSettledNonce, setSaveSettledNonce] = useState(0);
   useEffect(() => {
+    if (flushNativeSave !== undefined) {
+      let cancelled = false;
+      void flushNativeSave().finally(() => {
+        if (!cancelled) setSaveSettledNonce((current) => current + 1);
+      });
+      return () => {
+        cancelled = true;
+      };
+    }
     requestNativeSave?.();
-  }, [requestNativeSave, session.projectRevisionId]);
+    return undefined;
+  }, [flushNativeSave, requestNativeSave, session.projectRevisionId]);
   const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
   const [savingProjectTitle, setSavingProjectTitle] = useState(false);
   const activeProjectTitleIdRef = useRef(projectId);
@@ -4275,6 +4327,7 @@ function EditorWorkspace({
     nativeSave,
     nativeSaveHasNotice,
     projectId,
+    saveSettledNonce,
     session,
   ]);
   const handleInlineProjectRename = useCallback(
@@ -4383,8 +4436,15 @@ function EditorWorkspace({
   }, [nativeApprovalRequired, projectId, session, showToast, storage, writer]);
   const latestNativeSessionRef = useRef(session);
   latestNativeSessionRef.current = session;
+  const hasUnsavedChangesRef = useRef(hasUnsavedChanges);
+  hasUnsavedChangesRef.current = hasUnsavedChanges;
+  const nativeConfirmedRevisionRef = useRef(nativeConfirmedRevision);
+  nativeConfirmedRevisionRef.current = nativeConfirmedRevision;
+  const exportStatusRef = useRef(exportStatus);
+  exportStatusRef.current = exportStatus;
   useEffect(() => {
     const reopen = nativeSave?.reopen;
+    const matchesSavedDraft = nativeSave?.matchesSavedDraft;
     const onAcpStreamEvent = (
       window as unknown as {
         readonly joyDesktop?: {
@@ -4396,11 +4456,47 @@ function EditorWorkspace({
     ).joyDesktop?.onAcpStreamEvent;
     if (reopen === undefined || typeof onAcpStreamEvent !== 'function') return;
     return onAcpStreamEvent((ev) => {
-      if (ev['kind'] === 'live-project-head-updated' && ev['projectId'] === projectId) {
-        reopen();
+      if (ev['kind'] !== 'live-project-head-updated' || ev['projectId'] !== projectId) return;
+      const incomingRevision = typeof ev['revision'] === 'string' ? ev['revision'] : undefined;
+      // Already projected in this editor session (e.g. via atomic Telegram / JoyCode native commit).
+      if (
+        incomingRevision !== undefined &&
+        incomingRevision === nativeConfirmedRevisionRef.current
+      ) {
+        return;
       }
+      // Never blindly reopen over unsaved edits or an active export.
+      const isExportActive =
+        exportStatusRef.current !== undefined &&
+        /preparing|exporting|rendering|encoding|choose where/i.test(exportStatusRef.current);
+      if (hasUnsavedChangesRef.current || isExportActive) {
+        showToast(
+          'Project head updated while local work is active. Save or reload when ready without overwriting unsaved edits.',
+          'info',
+        );
+        return;
+      }
+      const confirmedRev = nativeConfirmedRevisionRef.current;
+      if (matchesSavedDraft !== undefined && confirmedRev !== undefined) {
+        void matchesSavedDraft(confirmedRev, () =>
+          readCompleteEditorSessionBundle(latestNativeSessionRef.current),
+        )
+          .then((clean) => {
+            if (clean) {
+              reopen();
+            } else {
+              showToast(
+                'Project head updated while unsaved edits are present. Reload manually to sync.',
+                'info',
+              );
+            }
+          })
+          .catch(() => undefined);
+        return;
+      }
+      reopen();
     });
-  }, [nativeSave?.reopen, projectId]);
+  }, [nativeSave?.matchesSavedDraft, nativeSave?.reopen, projectId, showToast]);
   const browserProjectId = session.timelineProject.id;
   const restoreNativeOriginal = useCallback<NativeRelink>(
     async (entry, file, stillWanted) => {
@@ -4477,6 +4573,137 @@ function EditorWorkspace({
     window.joyDesktop?.channels.includes('desktop.joy-code.project.read') === true &&
     window.joyDesktop.channels.includes('desktop.joy-code.project.commit') &&
     window.joyDesktop.channels.includes('desktop.media.project.head.inspect');
+  // One project-lifetime JoyCode session coordinator owned by the active project
+  // writer. Dock remounts and hidden panels reuse this single writer/queue.
+  // Uses useOwnedLifecycleResource so React StrictMode setup -> cleanup -> setup
+  // never reuses a disposed coordinator or executes side effects during render.
+  const createProjectSessionCoordinator = useCallback(
+    () =>
+      createJoyCodeSessionCoordinator({
+        browserProjectId,
+        catalogProjectId: projectId,
+        storage,
+        writer,
+        initialSessionId: initialJoyCodeAttachmentOwner.sessionId,
+        ...(nativeProjectSessionChannelsAvailable ? { nativeProjectSessionHostFactory } : {}),
+        autoStart: false,
+      }),
+    [
+      browserProjectId,
+      initialJoyCodeAttachmentOwner.sessionId,
+      nativeProjectSessionChannelsAvailable,
+      nativeProjectSessionHostFactory,
+      projectId,
+      storage,
+      writer,
+    ],
+  );
+  const joyCodeSessionCoordinator = useOwnedLifecycleResource<JoyCodeSessionCoordinator>(
+    true,
+    createProjectSessionCoordinator,
+  )!;
+  useEffect(() => {
+    const syncSessionId = () => {
+      const nextId = joyCodeSessionCoordinator.getSnapshot().activeSessionId;
+      setJoyCodeSessionId((current) => (current === nextId ? current : nextId));
+    };
+    syncSessionId();
+    return joyCodeSessionCoordinator.subscribe(syncSessionId);
+  }, [joyCodeSessionCoordinator]);
+  const latestAgentPolicyRef = useRef(agentPolicy);
+  latestAgentPolicyRef.current = agentPolicy;
+  const latestActiveAgentRouteRef = useRef(activeAgentRoute);
+  latestActiveAgentRouteRef.current = activeAgentRoute;
+  const latestJoyAgentRunControllerRef = useRef(joyAgentRunController);
+  latestJoyAgentRunControllerRef.current = joyAgentRunController;
+  const latestJoyAgentEngineClientRef = useRef(joyAgentEngineClient);
+  latestJoyAgentEngineClientRef.current = joyAgentEngineClient;
+  const latestNativeApprovalBridgeRef = useRef({
+    nativeSave,
+    nativeApprovalHost,
+  });
+  latestNativeApprovalBridgeRef.current = {
+    nativeSave,
+    nativeApprovalHost,
+  };
+  const telegramUsageLedger = useMemo(() => new AgentRunUsageLedger(storage), [storage]);
+  const latestUndoTimelineRef = useRef<() => void>(() => undefined);
+  // One project-lifetime Telegram channel bridge sharing the coordinator and
+  // project writer lifetime; stays dormant with zero IPC when disabled/web-only.
+  const createProjectTelegramChannelBridge = useCallback(
+    () =>
+      createJoyCodeTelegramChannelBridge({
+        coordinator: joyCodeSessionCoordinator,
+        getEditorSession: () => latestNativeSessionRef.current,
+        getEngineClient: () => latestJoyAgentEngineClientRef.current,
+        getSettings: () => latestAgentPolicyRef.current,
+        getActiveConnectionRoute: () => {
+          const route = latestActiveAgentRouteRef.current;
+          const configuredProfileId =
+            latestJoyAgentEngineClientRef.current.getConfiguredProfileId?.();
+          if (
+            route === undefined ||
+            configuredProfileId === undefined ||
+            route.connectionId !== configuredProfileId
+          ) {
+            return undefined;
+          }
+          return route;
+        },
+        getAcpSelection: () => acpSelectionStore.getSnapshot(),
+        subscribeAcpSelection: acpSelectionStore.subscribe,
+        getUsageLedger: () => telegramUsageLedger,
+        getRunController: () => latestJoyAgentRunControllerRef.current,
+        getConfiguredProfileId: () =>
+          latestJoyAgentEngineClientRef.current.getConfiguredProfileId?.(),
+        getNativeApproval: () => {
+          const current = latestNativeApprovalBridgeRef.current;
+          if (current.nativeSave === undefined || current.nativeApprovalHost === undefined) {
+            return undefined;
+          }
+          return {
+            host: current.nativeApprovalHost,
+            catalogProjectId: projectId,
+            observedRevision: current.nativeSave.confirmedRevision,
+            beginApprovedWrite: current.nativeSave.beginApprovedWrite,
+            acceptProjectedHead: current.nativeSave.acceptProjectedHead,
+          };
+        },
+        isEditorDirty: () => hasUnsavedChangesRef.current,
+        isExportActive: () =>
+          exportStatusRef.current !== undefined &&
+          /preparing|exporting|rendering|encoding|choose where/i.test(exportStatusRef.current),
+        onUndoTimeline: async () => {
+          const nativeSaveCurrent = latestNativeApprovalBridgeRef.current.nativeSave;
+          const revBefore = latestNativeSessionRef.current.projectRevisionId;
+          latestUndoTimelineRef.current();
+          if (latestNativeSessionRef.current.projectRevisionId === revBefore) {
+            return { ok: false, error: 'Undo made no change to the timeline.' };
+          }
+          if (nativeSaveCurrent?.flushSave !== undefined) {
+            const savedRevision = await nativeSaveCurrent.flushSave();
+            if (savedRevision === undefined) {
+              return { ok: false, error: 'Timeline undo could not be saved to disk.' };
+            }
+            return { ok: true, savedRevision };
+          }
+          return { ok: true };
+        },
+        autoStart: false,
+      }),
+    [joyCodeSessionCoordinator, projectId, telegramUsageLedger],
+  );
+  const joyCodeTelegramChannelBridge = useOwnedLifecycleResource<JoyCodeTelegramChannelBridge>(
+    true,
+    createProjectTelegramChannelBridge,
+  )!;
+  useEffect(() => {
+    if (joyCodeTelegramChannelBridge.getSnapshot().available) {
+      void joyCodeTelegramChannelBridge.syncLocalOnlyPolicy(
+        agentPolicy.privacyMode === 'local-only',
+      );
+    }
+  }, [agentPolicy.privacyMode, joyCodeTelegramChannelBridge]);
   // Dockview keeps the panel component type stable across workspace renders.
   // Its cached PanelContent therefore cannot close over changing host props;
   // keep the live Native approval capability behind a stable ref instead.
@@ -4487,6 +4714,8 @@ function EditorWorkspace({
     nativeProjectSessionHostFactory: nativeProjectSessionChannelsAvailable
       ? nativeProjectSessionHostFactory
       : undefined,
+    sessionCoordinator: joyCodeSessionCoordinator,
+    telegramChannelBridge: joyCodeTelegramChannelBridge,
   });
   nativeApprovalPanelPropsRef.current = {
     nativeSave,
@@ -4495,6 +4724,8 @@ function EditorWorkspace({
     nativeProjectSessionHostFactory: nativeProjectSessionChannelsAvailable
       ? nativeProjectSessionHostFactory
       : undefined,
+    sessionCoordinator: joyCodeSessionCoordinator,
+    telegramChannelBridge: joyCodeTelegramChannelBridge,
   };
   // Missing project media for the timeline, the Inspector and the monitor (T-R03). The list comes
   // from the same host as the Assets panel, so every surface agrees with the Review dialog.
@@ -4609,6 +4840,16 @@ function EditorWorkspace({
     compositionId: session.timelineProject.rootCompositionId,
     instancePath: [] as readonly string[],
   }));
+  const [openCompoundTabs, setOpenCompoundTabs] = useState<
+    readonly {
+      readonly panelId: string;
+      readonly badge: number;
+      readonly compositionId: string;
+      readonly instancePath: readonly string[];
+    }[]
+  >([]);
+  const openCompoundTabsRef = useRef(openCompoundTabs);
+  openCompoundTabsRef.current = openCompoundTabs;
   const activeTimelineCompositionId = activeTimelineLocation.compositionId;
   const activeTimelineInstancePath = activeTimelineLocation.instancePath;
   const activeTimelineInstancePathRef = useRef(activeTimelineInstancePath);
@@ -4981,13 +5222,21 @@ function EditorWorkspace({
   }, [creativeBriefOptedIn]);
   const visualProjectId = session.visualProject.id;
   const visualProjectAssets = session.visualProject.assets;
-  const mediaResolverProject = useMemo(
-    () => ({ ...session.visualProject, id: visualProjectId, assets: visualProjectAssets }),
-    // ProjectMediaResolver only consults project.id and project.assets; keeping this
-    // snapshot stable across text/transform/keyframe edits prevents tearing down <video>.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [visualProjectId, visualProjectAssets],
-  );
+  const visualProjectAssetsKey = mediaResolverAssetsSignature(visualProjectId, visualProjectAssets);
+  // ProjectMediaResolver only consults project.id and project.assets; retaining the previous
+  // reference while the structural asset signature is unchanged avoids `<video>` teardown on
+  // text/transform/post-export snapshot replacements without suppressing hook lint rules.
+  const [mediaResolverState, setMediaResolverState] = useState<{
+    readonly key: string;
+    readonly project: JoyProjectV1;
+  }>(() => ({ key: visualProjectAssetsKey, project: session.visualProject }));
+  const mediaResolverProject =
+    mediaResolverState.key === visualProjectAssetsKey
+      ? mediaResolverState.project
+      : session.visualProject;
+  if (mediaResolverState.key !== visualProjectAssetsKey) {
+    setMediaResolverState({ key: visualProjectAssetsKey, project: session.visualProject });
+  }
   const mediaResolver = useMemo(
     () =>
       new ProjectMediaResolver({
@@ -5474,7 +5723,15 @@ function EditorWorkspace({
     };
   const previewOriginalLeasesRef = useRef(new PreviewOriginalLeases());
   const activePreviewOriginalRef = useRef<
-    { assetId: string; key: string; check(): Promise<void> } | undefined
+    | {
+        projectId: string;
+        assetId: string;
+        key: string;
+        ownerRevision: string;
+        savedRevision: string;
+        check(): Promise<void>;
+      }
+    | undefined
   >(undefined);
   const stopChangedMonitorOriginal = useCallback(
     (assetId: string) => {
@@ -5499,18 +5756,33 @@ function EditorWorkspace({
     },
     [invalidateMediaResolver, releaseMonitorProxy, showToast],
   );
+  const stopChangedMonitorOriginalRef = useRef(stopChangedMonitorOriginal);
+  stopChangedMonitorOriginalRef.current = stopChangedMonitorOriginal;
+  const readNativeConfirmedRevision = nativeSave?.readConfirmedRevision;
   useLayoutEffect(() => {
     const leases = previewOriginalLeasesRef.current;
     let checking = false;
+    const isCheckStillOwned = (
+      active: NonNullable<typeof activePreviewOriginalRef.current>,
+    ): boolean =>
+      shouldTreatMonitorOriginalCheckFailureAsChanged({
+        activeStillCurrent: activePreviewOriginalRef.current === active,
+        activeProjectId: active.projectId,
+        currentProjectId: proxyOwnerRef.current.projectId,
+        activeOwnerRevision: active.ownerRevision,
+        currentOwnerRevision: session.projectRevisionId,
+        activeSavedRevision: active.savedRevision,
+        currentSavedRevision: proxyOwnerRef.current.revision,
+        liveConfirmedRevision: readNativeConfirmedRevision?.(),
+      });
     const timer = setInterval(() => {
       const active = activePreviewOriginalRef.current;
-      if (!active || checking) return;
+      if (!active || checking || !isCheckStillOwned(active)) return;
       checking = true;
       void active
         .check()
         .catch(() => {
-          if (activePreviewOriginalRef.current === active)
-            stopChangedMonitorOriginal(active.assetId);
+          if (isCheckStillOwned(active)) stopChangedMonitorOriginalRef.current(active.assetId);
         })
         .finally(() => {
           checking = false;
@@ -5521,7 +5793,13 @@ function EditorWorkspace({
       activePreviewOriginalRef.current = undefined;
       leases.clear();
     };
-  }, [projectId, session, nativeSave?.confirmedRevision, stopChangedMonitorOriginal]);
+  }, [
+    projectId,
+    session,
+    session.projectRevisionId,
+    nativeSave?.confirmedRevision,
+    readNativeConfirmedRevision,
+  ]);
   useLayoutEffect(() => {
     const operation = playbackOperationRef.current;
     if (proxyInterruptedRef.current) {
@@ -5547,7 +5825,12 @@ function EditorWorkspace({
   ]);
 
   const syncMediaToPlayhead = useCallback(
-    async (playheadUs: number, play: boolean, epoch: number): Promise<boolean> => {
+    async (
+      playheadUs: number,
+      play: boolean,
+      epoch: number,
+      revisionRetryAttempt = 0,
+    ): Promise<boolean> => {
       const video = videoRef.current;
       const replacementAudio = replacementAudioRef.current;
       const clock = clockRef.current;
@@ -5764,8 +6047,54 @@ function EditorWorkspace({
         session.projectRevisionId === ownerRevision &&
         proxyOwnerRef.current.projectId === projectId &&
         proxyOwnerRef.current.session === session &&
-        proxyOwnerRef.current.revision === savedRevision;
-      let activeOriginal: { assetId: string; key: string; check(): Promise<void> } | undefined;
+        proxyOwnerRef.current.revision === savedRevision &&
+        (savedRevision === undefined ||
+          (nativeSave?.readConfirmedRevision() ?? savedRevision) === savedRevision);
+      let activeOriginal:
+        | {
+            projectId: string;
+            assetId: string;
+            key: string;
+            ownerRevision: string;
+            savedRevision: string;
+            check(): Promise<void>;
+          }
+        | undefined;
+      const retryIfPausedRevisionChanged = (): void => {
+        if (
+          !shouldRetryPausedPreviewSync({
+            play,
+            epochCurrent: operation.isCurrent(epoch),
+            sameProjectAndSession:
+              proxyOwnerRef.current.projectId === projectId &&
+              proxyOwnerRef.current.session === session,
+            ownerRevisionChanged: session.projectRevisionId !== ownerRevision,
+            savedRevisionChanged:
+              proxyOwnerRef.current.revision !== savedRevision ||
+              (savedRevision !== undefined &&
+                (nativeSave?.readConfirmedRevision() ?? savedRevision) !== savedRevision),
+            activeOriginalClearedByRevisionChange:
+              activeOriginal !== undefined && activePreviewOriginalRef.current !== activeOriginal,
+            originalMarkedChanged: changedOriginalsRef.current.assets.has(activeAssetId),
+            attempt: revisionRetryAttempt,
+            maxAttempts: MAX_PAUSED_PREVIEW_REVISION_RETRIES,
+          })
+        )
+          return;
+        queueMicrotask(() => {
+          if (
+            !operation.isCurrent(epoch) ||
+            operation.intendsToPlay ||
+            proxyOwnerRef.current.projectId !== projectId ||
+            proxyOwnerRef.current.session !== session
+          )
+            return;
+          const retryEpoch = operation.begin(false);
+          void syncMediaToPlayheadRef
+            .current(stateRef.current.playheadUs, false, retryEpoch, revisionRetryAttempt + 1)
+            .catch(() => undefined);
+        });
+      };
       let verifiedLocalPreview:
         Awaited<ReturnType<typeof mediaResolver.resolvePreview>> | undefined;
       if (
@@ -5814,20 +6143,33 @@ function EditorWorkspace({
               },
             );
           });
-          if (!originalOwnerCurrent()) return false;
+          if (!originalOwnerCurrent()) {
+            retryIfPausedRevisionChanged();
+            return false;
+          }
           if (lease !== undefined) {
             changedOriginalsRef.current.witnessedFolder = true;
-            activeOriginal = { assetId: activeAssetId, key, check: lease.check };
+            activeOriginal = {
+              projectId,
+              assetId: activeAssetId,
+              key,
+              ownerRevision,
+              savedRevision,
+              check: lease.check,
+            };
             activePreviewOriginalRef.current = activeOriginal;
             await activeOriginal.check();
-            if (!originalOwnerCurrent() || activePreviewOriginalRef.current !== activeOriginal)
+            if (!originalOwnerCurrent() || activePreviewOriginalRef.current !== activeOriginal) {
+              retryIfPausedRevisionChanged();
               return false;
+            }
           } else if (changedOriginalsRef.current.assets.has(activeAssetId)) {
             stopChangedMonitorOriginal(activeAssetId);
             return false;
           }
         } catch {
           if (originalOwnerCurrent()) stopChangedMonitorOriginal(activeAssetId);
+          else retryIfPausedRevisionChanged();
           return false;
         }
       }
@@ -5872,6 +6214,7 @@ function EditorWorkspace({
         await verifyMonitorOriginal();
       } catch {
         if (originalOwnerCurrent()) stopChangedMonitorOriginal(activeAssetId);
+        else retryIfPausedRevisionChanged();
         return false;
       }
       if (activeOriginal !== undefined) changedOriginalsRef.current.assets.delete(activeAssetId);
@@ -5972,6 +6315,7 @@ function EditorWorkspace({
         await verifyMonitorOriginal();
       } catch {
         if (originalOwnerCurrent()) stopChangedMonitorOriginal(activeAssetId);
+        else retryIfPausedRevisionChanged();
         return false;
       }
       if (!operation.isCurrent(epoch) || videoRef.current !== video) return false;
@@ -6277,6 +6621,7 @@ function EditorWorkspace({
           await verifyMonitorOriginal();
         } catch {
           if (originalOwnerCurrent()) stopChangedMonitorOriginal(activeAssetId);
+          else retryIfPausedRevisionChanged();
           return false;
         }
         if (
@@ -6308,6 +6653,7 @@ function EditorWorkspace({
               },
             );
             rememberClipFrame(clip.id, frame.bitmap);
+            decoderActiveClipIdRef.current = node.id;
             setPreviewVideoFrame({ node, bitmap: frame.bitmap });
           }
         }
@@ -6569,6 +6915,7 @@ function EditorWorkspace({
             playbackDiagnostics.current.recordDecodeMiss();
           } else {
             rememberClipFrame(clip.id, frame.bitmap);
+            decoderActiveClipIdRef.current = node.id;
             setPreviewVideoFrame({ node, bitmap: frame.bitmap });
             scheduler.current.recordDecodedFrame(token, true, true);
             playbackDiagnostics.current.recordFrame(undefined, sourceTimeUs, performance.now());
@@ -6663,6 +7010,7 @@ function EditorWorkspace({
         playbackDiagnostics.current.recordDecodeMiss();
       } else {
         rememberClipFrame(clip.id, frame.bitmap);
+        decoderActiveClipIdRef.current = node.id;
         setPreviewVideoFrame({ node, bitmap: frame.bitmap });
         const previous = lastMediaTimeUsRef.current;
         if (previous === undefined) scheduler.current.recordDecodedFrame(token, true, true);
@@ -6897,7 +7245,10 @@ function EditorWorkspace({
       !shouldRetainPreviewVideoFrame({
         previousProjectId: decoderProjectIdRef.current,
         nextProjectId,
-        previousClipId: decoderActiveClipIdRef.current,
+        previousClipId: resolveRetainedPreviewClipId(
+          previewVideoFrameRef.current?.node.id,
+          decoderActiveClipIdRef.current,
+        ),
         nextClipId,
       })
     ) {
@@ -6941,6 +7292,64 @@ function EditorWorkspace({
       recordPreviewResourceReleased('primary-decoder', decoderResourceToken);
     };
   }, [abortPausedPreviewFrameWait, audioHydrated, handleMediaReady, mediaResolver, session]);
+  const pausedResyncKeyRef = useRef<string | undefined>(undefined);
+  const pausedActiveClip = activeVideoClipAt(
+    session.timelineProject,
+    state.playheadUs,
+    state.selectedIds,
+    session.visualProject,
+    activeTimelineInstancePath,
+  );
+  const pausedActiveAssetId =
+    pausedActiveClip === undefined
+      ? undefined
+      : playbackAssetId(session.visualProject, pausedActiveClip);
+  const pausedActiveClipId = pausedActiveClip?.id;
+  const pausedAssetOffline =
+    pausedActiveAssetId !== undefined &&
+    (confirmedMissingAssetIds ?? missingAssetIds).has(pausedActiveAssetId);
+  useEffect(() => {
+    const needsResync = needsPausedPreviewVideoResync({
+      playing: state.playing,
+      audioHydrated,
+      hasDecoder: videoRef.current !== null && decoderRef.current !== null,
+      activeClipId: pausedActiveClipId,
+      activeAssetId: pausedActiveAssetId,
+      displayedClipId: previewVideoFrame?.node.id,
+      isAssetOffline: pausedAssetOffline,
+      isOriginalChanged:
+        pausedActiveAssetId !== undefined &&
+        changedOriginalsRef.current.assets.has(pausedActiveAssetId),
+    });
+    if (!needsResync) {
+      pausedResyncKeyRef.current = undefined;
+      return;
+    }
+    const key = JSON.stringify([
+      projectId,
+      session.projectRevisionId,
+      nativeSave?.confirmedRevision ?? '',
+      state.playheadUs,
+      pausedActiveClipId,
+      mediaReadyRevision,
+    ]);
+    if (pausedResyncKeyRef.current === key) return;
+    pausedResyncKeyRef.current = key;
+    resyncTimelineMedia();
+  }, [
+    audioHydrated,
+    mediaReadyRevision,
+    nativeSave?.confirmedRevision,
+    pausedActiveAssetId,
+    pausedActiveClipId,
+    pausedAssetOffline,
+    previewVideoFrame?.node.id,
+    projectId,
+    resyncTimelineMedia,
+    session.projectRevisionId,
+    state.playheadUs,
+    state.playing,
+  ]);
   const handleProxyPlaybackChange = useCallback(
     (enabled: boolean) => {
       const epoch = playbackOperationRef.current.begin(false);
@@ -8527,6 +8936,7 @@ function EditorWorkspace({
     reconcileWorkerResultOperations();
     setRevision((revision) => revision + 1);
   }, [readProjectAudio, reconcileSelection, reconcileWorkerResultOperations, session]);
+  latestUndoTimelineRef.current = undo;
   const redo = useCallback(() => {
     session.redo();
     reconcileSelection();
@@ -8640,6 +9050,58 @@ function EditorWorkspace({
       return route;
     },
     [resolvePanelDestination, storage],
+  );
+
+  const openSubjectMasking = useCallback(() => {
+    activatePanel('inspector');
+    setInspectorTabRequest((current) => ({
+      tab: 'mask',
+      serial: (current?.serial ?? 0) + 1,
+    }));
+  }, [activatePanel]);
+
+  const openCompoundTimelineTab = useCallback(
+    (compositionId: string, instancePath: readonly string[]) => {
+      const api = dockviewApiRef.current;
+      const existing = openCompoundTabsRef.current.find(
+        (entry) =>
+          entry.compositionId === compositionId &&
+          entry.instancePath.length === instancePath.length &&
+          entry.instancePath.every((id, index) => id === instancePath[index]),
+      );
+      if (existing !== undefined) {
+        api?.getPanel(existing.panelId)?.api.setActive();
+        setActiveTimelineCompositionId(compositionId, instancePath);
+        return;
+      }
+      const usedBadges = new Set(openCompoundTabsRef.current.map((entry) => entry.badge));
+      let badge = 2;
+      while (usedBadges.has(badge)) badge += 1;
+      const panelId = `${COMPOUND_TIMELINE_PANEL_PREFIX}${badge}`;
+      const nextEntry = { panelId, badge, compositionId, instancePath: [...instancePath] };
+      const nextTabs = [...openCompoundTabsRef.current, nextEntry];
+      openCompoundTabsRef.current = nextTabs;
+      setOpenCompoundTabs(nextTabs);
+      if (api !== null) {
+        const existingPanel = api.getPanel(panelId);
+        if (existingPanel !== undefined) {
+          existingPanel.api.setActive();
+        } else {
+          const timelinePanel = api.getPanel('timeline');
+          api.addPanel({
+            id: panelId,
+            component: 'editor-panel',
+            tabComponent: 'props.defaultTabComponent',
+            title: 'Timeline',
+            ...(timelinePanel !== undefined
+              ? { position: { referencePanel: timelinePanel, direction: 'within' } }
+              : {}),
+          });
+        }
+      }
+      setActiveTimelineCompositionId(compositionId, instancePath);
+    },
+    [setActiveTimelineCompositionId],
   );
 
   const dualLensProjection = useMemo(
@@ -8872,9 +9334,9 @@ function EditorWorkspace({
     };
 
     for (const panel of CORE_WORKSPACE_PANELS) {
-      // Joy Code is optional: a layout without its group keeps it out of the
-      // dock until the user opens it from the menu.
-      if (panel === 'agent' && api.getPanel('agent') === undefined) continue;
+      // Joy Code and Flow are optional: a layout without them keeps them out of
+      // the dock until the user opens them from the menu or Reveal in Flow.
+      if ((panel === 'agent' || panel === 'flow') && api.getPanel(panel) === undefined) continue;
       addPanel(panel, {
         inactive: true,
         ...(panel === 'flow' && api.getPanel('timeline') !== undefined
@@ -8936,7 +9398,6 @@ function EditorWorkspace({
         if (!restoredSavedLayout) ensureDockPanels(api);
         persistWorkspacePresetLayout(storage, preset, mode, api.toJSON());
         setJoyCodeVisible(api.getPanel('agent') !== undefined);
-        setCompactWorkspaceActive(isCompactWorkspace(storage, preset, mode));
         if (focused !== null)
           requestAnimationFrame(() => {
             if (
@@ -9017,27 +9478,6 @@ function EditorWorkspace({
     viewModeRef.current = target.mode;
     const api = dockviewApiRef.current;
     if (api !== null) applyDockLayout(api, target.mode, target.preset);
-  }, [applyDockLayout, invalidateMediaImports, storage]);
-
-  const toggleCompactWorkspace = useCallback(() => {
-    const api = dockviewApiRef.current;
-    if (api === null) return;
-    invalidateMediaImports();
-    const preset = workspacePresetRef.current;
-    const mode = viewModeRef.current;
-    if (isCompactWorkspace(storage, preset, mode)) {
-      if (!leaveCompactWorkspace(storage, preset, mode, api.toJSON())) return;
-      applyDockLayout(api, mode, preset);
-    } else {
-      enterCompactWorkspace(
-        storage,
-        preset,
-        mode,
-        api.toJSON(),
-        api.getPanel('agent') !== undefined,
-      );
-      applyDockLayout(api, mode, preset);
-    }
   }, [applyDockLayout, invalidateMediaImports, storage]);
 
   const toggleJoyCode = useCallback(
@@ -9841,9 +10281,6 @@ function EditorWorkspace({
         showToast(dimensionValidation.reason, 'error');
         setExportStatus(`Export failed: ${dimensionValidation.reason}`);
         setExportProgress(undefined);
-        exportToastTimerRef.current = window.setTimeout(() => {
-          setExportStatus(undefined);
-        }, 8_000);
         return;
       }
       const missingLuts = missingColorLutExportDependencies(exportVisualProject);
@@ -9933,9 +10370,6 @@ function EditorWorkspace({
         window.clearTimeout(exportToastTimerRef.current);
         setExportStatus(`Export failed: ${message}`);
         setExportProgress(undefined);
-        exportToastTimerRef.current = window.setTimeout(() => {
-          setExportStatus(undefined);
-        }, 8_000);
         return;
       }
       // T-R04: claim the export before the first await, so a second click cannot start another
@@ -10055,9 +10489,6 @@ function EditorWorkspace({
         window.clearTimeout(exportToastTimerRef.current);
         setExportStatus(`Export failed: ${message}`);
         setExportProgress(undefined);
-        exportToastTimerRef.current = window.setTimeout(() => {
-          setExportStatus(undefined);
-        }, 8_000);
         return;
       }
       if (missingClips.length > 0 && options?.allowMissing !== true) {
@@ -10929,7 +11360,8 @@ function EditorWorkspace({
           recorderAudio = { source: mixedAudioSource, track: exportAudioTrack };
         }
         await exportColorLutResolver.prepareProjectColorLuts();
-        const { createBrowserPixiRenderer } = await import('@joy-media/renderer-pixi/browser');
+        const { createBrowserPixiRenderer, waitForFrameTextFonts } =
+          await import('@joy-media/renderer-pixi/browser');
         abortController.signal.throwIfAborted();
         const renderer = await createBrowserPixiRenderer({
           width,
@@ -11204,7 +11636,13 @@ function EditorWorkspace({
               exportColorLutResolver.resolveColorLut,
             );
             const frame = buildFrame(timeUs, visibleObjects, nestedTransition);
-            renderer.render(withVideoFrameNodes(frame, nodes), bitmaps);
+            await renderExportFrameWithFonts({
+              renderer,
+              frame: withVideoFrameNodes(frame, nodes),
+              bitmaps,
+              signal: abortController.signal,
+              waitForFrameTextFonts,
+            });
             // CanvasCaptureMediaStreamTrack can sample a WebGL surface before
             // its GPU work is committed on cold/software renderers. Copying
             // into a 2D staging canvas synchronizes the exact painted frame.
@@ -11229,14 +11667,24 @@ function EditorWorkspace({
         };
         // A failed offline export is reported, never silently redone with the recorder: the
         // recorder is only used when the offline encoder was not available at the start.
+        const exportTextPreloadFrame = buildProjectTextFontPreloadFrame(exportVisualProject);
+        const waitForExportFonts = async (families: readonly string[]): Promise<void> => {
+          await waitForProjectContentFonts(families, exportVisualProject, {
+            signal: abortController.signal,
+          });
+          if (exportTextPreloadFrame !== undefined) {
+            await waitForFrameTextFonts(exportTextPreloadFrame, abortController.signal);
+          }
+        };
         let browserExportResult: BrowserExportResult;
         if (offlineCapability.ok) {
           const [{ exportOfflineMp4 }, { createOfflineAacTrack }] = await Promise.all([
             import('./offline-mp4-export.js'),
             import('./offline-aac-track.js'),
           ]);
-          // The same font gate the recorder applies before its first frame.
-          await waitForProjectContentFonts(requiredFontFamilies, exportVisualProject);
+          // The same font gate the recorder applies before its first frame, plus exact
+          // project text/span/fallback subsets so static titles are ready before frame 0.
+          await waitForExportFonts(requiredFontFamilies);
           browserExportResult = await exportOfflineMp4({
             ...encodeSource,
             capability: offlineCapability,
@@ -11257,7 +11705,7 @@ function EditorWorkspace({
             audioTrack: exportAudioTrack,
             mimeType: selectedMimeType,
             requiredFontFamilies,
-            fontReadiness: (families) => waitForProjectContentFonts(families, exportVisualProject),
+            fontReadiness: waitForExportFonts,
             onRecordingStart: () => {
               mixedAudioSource.start(0);
               mixedAudioStarted = true;
@@ -11581,9 +12029,11 @@ function EditorWorkspace({
             // Preserve the original failure and continue releasing the new partial output.
           }
         setExportProgress(undefined);
-        exportToastTimerRef.current = window.setTimeout(() => {
-          setExportStatus(undefined);
-        }, 8_000);
+        if (cancelled) {
+          exportToastTimerRef.current = window.setTimeout(() => {
+            setExportStatus(undefined);
+          }, 8_000);
+        }
       } finally {
         options?.batch?.signal.removeEventListener('abort', abortBatchItem);
         exportImageCache?.clear();
@@ -11908,6 +12358,7 @@ function EditorWorkspace({
       }
     };
     const cancelPendingFocus = () => {
+      pendingPanelFocusCycleRef.current = undefined;
       workbenchFocusRequest.current += 1;
     };
     document.addEventListener('focusin', entered);
@@ -11915,6 +12366,7 @@ function EditorWorkspace({
     document.addEventListener('pointerdown', cancelPendingFocus, true);
     document.addEventListener('keydown', cancelPendingFocus, true);
     return () => {
+      pendingPanelFocusCycleRef.current = undefined;
       workbenchFocusRequest.current += 1;
       document.removeEventListener('focusin', entered);
       document.removeEventListener('focusout', left);
@@ -12112,6 +12564,7 @@ function EditorWorkspace({
       // A deferred keyboard handoff must not override a newer owner action,
       // popup, workspace, or panel activation. Dockview may synchronously
       // transfer focus while activating the panel, so capture it afterwards.
+      workbenchHandoffUntil.current = performance.now() + 110;
       const request = ++workbenchFocusRequest.current;
       const focusAfterActivation = document.activeElement;
       focusPanelContent(
@@ -12133,6 +12586,39 @@ function EditorWorkspace({
     },
     [dockFocusInputOwned, focusPanelContent],
   );
+  // Menu and command-palette invocations run while their popup still owns input.
+  // Arm a guarded handoff and execute it once React commits the popup dismissal.
+  const requestPanelFocusCycle = useCallback(
+    (reverse: boolean): boolean => {
+      const openPopup = workbenchPopupRef.current;
+      if (openPopup !== null) {
+        if (dockFocusDialogRef.current || dockviewApiRef.current === null) return false;
+        const request = ++workbenchFocusRequest.current;
+        pendingPanelFocusCycleRef.current = {
+          request,
+          reverse,
+          closingPopupId: openPopup,
+        };
+        return true;
+      }
+      pendingPanelFocusCycleRef.current = undefined;
+      return cyclePanelFocus(reverse);
+    },
+    [cyclePanelFocus],
+  );
+  useEffect(() => {
+    const pending = pendingPanelFocusCycleRef.current;
+    if (pending === undefined) return;
+    if (openPopupId !== null) {
+      if (openPopupId !== pending.closingPopupId) {
+        pendingPanelFocusCycleRef.current = undefined;
+      }
+      return;
+    }
+    pendingPanelFocusCycleRef.current = undefined;
+    if (workbenchFocusRequest.current !== pending.request) return;
+    cyclePanelFocus(pending.reverse);
+  }, [openPopupId, cyclePanelFocus]);
 
   useEffect(() => {
     const onFocusCycle = (event: KeyboardEvent) => {
@@ -12495,8 +12981,7 @@ function EditorWorkspace({
           toggleKeyboardShortcuts();
           break;
         case 'window.focusNextPanel':
-          cyclePanelFocus(false);
-          break;
+          return requestPanelFocusCycle(false) ? 'preserve-focus' : undefined;
         case 'window.resetWorkspace':
           resetWorkspace();
           break;
@@ -12536,7 +13021,7 @@ function EditorWorkspace({
       toggleFollowAgentTarget,
       toggleKeyboardShortcuts,
       toggleSnapping,
-      cyclePanelFocus,
+      requestPanelFocusCycle,
       resetWorkspace,
       undo,
       showAgentTarget,
@@ -12544,6 +13029,13 @@ function EditorWorkspace({
   );
   const runPaletteAction = useCallback(
     (id: AppMenuActionId) => {
+      if (id === 'window.focusNextPanel') {
+        const result = runMenuAction(id);
+        closePopup(POPUP_IDS.commandPalette, {
+          restoreFocus: result !== 'preserve-focus',
+        });
+        return;
+      }
       closePopup(POPUP_IDS.commandPalette);
       runMenuAction(id);
     },
@@ -12595,7 +13087,29 @@ function EditorWorkspace({
         event.api.onDidAddPanel((panel) => {
           if (panel.id === 'agent') setJoyCodeVisible(true);
         }),
+        event.api.onDidActivePanelChange((panel) => {
+          if (panel === undefined) return;
+          if (panel.id === 'timeline') {
+            setActiveTimelineCompositionId(session.timelineProject.rootCompositionId, []);
+            return;
+          }
+          if (isCompoundTimelinePanelId(panel.id)) {
+            const tab = openCompoundTabsRef.current.find((entry) => entry.panelId === panel.id);
+            if (tab !== undefined) {
+              setActiveTimelineCompositionId(tab.compositionId, tab.instancePath);
+            }
+          }
+        }),
         event.api.onDidRemovePanel((panel) => {
+          if (isCompoundTimelinePanelId(panel.id)) {
+            const remaining = openCompoundTabsRef.current.filter(
+              (entry) => entry.panelId !== panel.id,
+            );
+            openCompoundTabsRef.current = remaining;
+            setOpenCompoundTabs(remaining);
+            setActiveTimelineCompositionId(session.timelineProject.rootCompositionId, []);
+            return;
+          }
           if (panel.id !== 'agent' || applyingDockLayoutRef.current) return;
           setJoyCodeVisible(false);
           const launcher = joyCodeLauncherRef.current?.isConnected
@@ -12612,7 +13126,12 @@ function EditorWorkspace({
         }),
       );
     },
-    [applyDockLayout, storage],
+    [
+      applyDockLayout,
+      session.timelineProject.rootCompositionId,
+      setActiveTimelineCompositionId,
+      storage,
+    ],
   );
   useEffect(
     () => () => {
@@ -12818,14 +13337,6 @@ function EditorWorkspace({
         index,
       );
     };
-    const activeTimelineDurationUs = timelineEffectiveDurationUs(activeTimelineView.composition);
-    const activeTimelineMarkers = visualProject.markers
-      .filter(
-        (marker) =>
-          marker.timeUs >= activeTimelineView.rootOffsetUs &&
-          marker.timeUs <= activeTimelineView.rootOffsetUs + activeTimelineDurationUs,
-      )
-      .map((marker) => ({ ...marker, timeUs: marker.timeUs - activeTimelineView.rootOffsetUs }));
     const setActiveTimelineComposition = (
       compositionId: string,
       instancePath: readonly string[],
@@ -13909,14 +14420,44 @@ function EditorWorkspace({
             selectedTimelineVideo.clip.id);
       return withFeatureHub(
         <EnhanceLooksHost
+          project={visualProject}
           revisionId={context.session.projectRevisionId}
           {...(targetClipId === undefined ? {} : { selectedClipId: targetClipId })}
           {...(targetClipLabel === undefined ? {} : { selectedClipLabel: targetClipLabel })}
           onApplied={(assignment) => {
+            const update = buildGradeForLookAssignment(visualProject, assignment);
+            if (update === undefined) return;
+            context.dispatchProject({
+              label: `${update.target.scope === 'clip' ? 'Clip' : 'Output'} look`,
+              commands: [
+                {
+                  type: 'color.setGrade',
+                  payload: { target: update.target, grade: update.grade },
+                },
+              ],
+            });
             context.showToast(
               `Applied look ${assignment.lookId} to ${assignment.targetScope === 'clip' ? 'clip' : 'Output'}.`,
               'success',
             );
+          }}
+          onToggleBypass={(scope, nextBypassed) => {
+            const update = buildGradeForLookBypassToggle(
+              visualProject,
+              scope,
+              nextBypassed,
+              targetClipId,
+            );
+            if (update === undefined) return;
+            context.dispatchProject({
+              label: `${update.target.scope === 'clip' ? 'Clip' : 'Output'} look bypass`,
+              commands: [
+                {
+                  type: 'color.setGrade',
+                  payload: { target: update.target, grade: update.grade },
+                },
+              ],
+            });
           }}
           onOpenColorInspector={() => context.activatePanel('inspector')}
         />,
@@ -13944,6 +14485,7 @@ function EditorWorkspace({
     if (effectivePanelId === 'captions' || effectivePanelId === 'voices')
       return withFeatureHub(
         <SpeechCaptionsPanel
+          initialTab={effectivePanelId === 'voices' ? 'generate' : 'transcript'}
           project={visualProject}
           getImportProject={() =>
             importOwnerIsCurrent() ? context.session.visualProject : undefined
@@ -14670,7 +15212,31 @@ function EditorWorkspace({
         },
       );
     };
-    if (api.id === 'timeline') {
+    if (api.id === 'timeline' || isCompoundTimelinePanelId(api.id)) {
+      const compoundTab = isCompoundTimelinePanelId(api.id)
+        ? context.openCompoundTabs?.find((entry) => entry.panelId === api.id)
+        : undefined;
+      const panelTimelineView =
+        (compoundTab !== undefined
+          ? timelineCompositionView(
+              context.timelineProject,
+              compoundTab.compositionId,
+              compoundTab.instancePath,
+            )
+          : timelineCompositionView(
+              context.timelineProject,
+              context.timelineProject.rootCompositionId,
+              [],
+            )) ?? activeTimelineView;
+      const panelPlayheadUs = timelineViewLocalTime(panelTimelineView, state.playheadUs);
+      const panelDurationUs = timelineEffectiveDurationUs(panelTimelineView.composition);
+      const panelMarkers = visualProject.markers
+        .filter(
+          (marker) =>
+            marker.timeUs >= panelTimelineView.rootOffsetUs &&
+            marker.timeUs <= panelTimelineView.rootOffsetUs + panelDurationUs,
+        )
+        .map((marker) => ({ ...marker, timeUs: marker.timeUs - panelTimelineView.rootOffsetUs }));
       const selectedObjectId = resolveObjectIdForSelection(visualProject, state.selectedIds);
       const selectedObject =
         selectedObjectId === undefined ? undefined : visualProject.visualObjects[selectedObjectId];
@@ -14678,19 +15244,47 @@ function EditorWorkspace({
         <TimelinePanel
           editTool={context.editTool}
           {...(context.setEditTool ? { onEditToolChange: context.setEditTool } : {})}
+          canUndo={context.canUndo}
+          canRedo={context.canRedo}
+          onUndo={context.undo}
+          onRedo={context.redo}
+          {...(context.openSubjectMasking
+            ? { onOpenSubjectMasking: context.openSubjectMasking }
+            : {})}
           surfaceAnchors={timelineAnchors}
           project={context.timelineProject}
           elementKinds={timelineElementKinds}
           transitions={visualProject.transitions ?? []}
           trackLabelColors={Object.fromEntries(
             (visualProject.timelineTrackDeck?.rows ?? [])
-              .filter((row) => row.compositionId === activeTimelineView.composition.id)
+              .filter((row) => row.compositionId === panelTimelineView.composition.id)
               .map((row) => [row.trackId, row.labelColor]),
           )}
-          activeCompositionId={activeTimelineView.composition.id}
-          activeInstancePath={activeTimelineView.instancePath}
-          onActiveCompositionChange={setActiveTimelineComposition}
-          playheadUs={activeTimelinePlayheadUs}
+          activeCompositionId={panelTimelineView.composition.id}
+          activeInstancePath={panelTimelineView.instancePath}
+          onActiveCompositionChange={(compositionId, instancePath) => {
+            if (instancePath.length > 0 && context.openCompoundTimelineTab !== undefined) {
+              context.openCompoundTimelineTab(compositionId, instancePath);
+              const nextView = timelineCompositionView(
+                context.timelineProject,
+                compositionId,
+                instancePath,
+              );
+              if (
+                nextView !== undefined &&
+                !timelineViewContainsNavigationTime(nextView, state.playheadUs) &&
+                nextView.playableRootStartUs < nextView.playableRootEndUs
+              ) {
+                context.seek(nextView.playableRootStartUs, []);
+              }
+              return;
+            }
+            if (instancePath.length === 0) {
+              context.activatePanel('timeline');
+            }
+            setActiveTimelineComposition(compositionId, instancePath);
+          }}
+          playheadUs={panelPlayheadUs}
           playing={state.playing || (context.monitorTransport?.jkl.direction ?? 0) !== 0}
           selectedIds={state.selectedIds}
           agentPreview={
@@ -14710,7 +15304,7 @@ function EditorWorkspace({
           onSnappingChange={context.onTimelineSnappingChange}
           onPasteClips={pasteClipsAtPlayhead}
           visualProject={visualProject}
-          markers={activeTimelineMarkers}
+          markers={panelMarkers}
           onRevealInFlow={context.revealInFlow}
           {...(context.dataLanes === undefined || context.artifacts === undefined
             ? {}
@@ -14751,7 +15345,7 @@ function EditorWorkspace({
           }
           onResolveHtmlDraggedAssetForPlacement={resolveHtmlDraggedAssetForPlacement}
           onTogglePlayback={context.togglePlayback}
-          onSeek={(timeUs) => context.seek(timelineViewRootTime(activeTimelineView, timeUs))}
+          onSeek={(timeUs) => context.seek(timelineViewRootTime(panelTimelineView, timeUs))}
           onSelectClips={context.selectClips}
           onToggleSelection={context.toggleSelection}
           onClearSelection={context.clearSelection}
@@ -14779,7 +15373,7 @@ function EditorWorkspace({
             ? {}
             : { selectedObject, onPropertyDispatch: context.dispatchProject })}
           onAddMarker={(timeUs, label) => {
-            const rootTimeUs = timelineViewRootTime(activeTimelineView, timeUs);
+            const rootTimeUs = timelineViewRootTime(panelTimelineView, timeUs);
             const markerLabel = nextTimelineMarkerLabel(session.visualProject.markers, label);
             context.dispatchProject({
               label: `Add ${markerLabel}`,
@@ -15017,6 +15611,28 @@ function EditorWorkspace({
             }
             addAssetToTimeline(asset);
           }}
+          onAdd3dModelToTimeline={async (model) => {
+            const [
+              { readDesktopLibrary3dModel },
+              { importGlbToSceneDocument },
+              { addEditableSceneClipWithUndo },
+            ] = await Promise.all([
+              import('./desktop-client.js'),
+              import('@joy-media/project-schema'),
+              import('./scene-clip-runtime.js'),
+            ]);
+            const { data } = await readDesktopLibrary3dModel(model.relativePath, model.libraryRoot);
+            const { scene } = importGlbToSceneDocument(data);
+            const namedScene = { ...scene, name: model.title };
+            const insertion = addEditableSceneClipWithUndo(session, {
+              scene: namedScene,
+              playheadUs: stateRef.current.playheadUs,
+              token: `lib3d-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`,
+            });
+            setRevision((current) => current + 1);
+            context.showToast(`Added 3D model "${model.title}" to timeline.`, 'info');
+            return insertion.clipId;
+          }}
           folderProjectBound={isFolderProjectBound()}
           onCapturePlacementFence={() => libraryPlacementController.captureFence()}
           onResolveLibraryAssetForPlacement={(source, commitInQueue, surfaceGuard, fence) =>
@@ -15116,6 +15732,8 @@ function EditorWorkspace({
       return (
         <AgentPanel
           storage={context.storage}
+          sessionCoordinator={nativeApprovalProps.sessionCoordinator}
+          telegramChannelBridge={nativeApprovalProps.telegramChannelBridge}
           {...(nativeApprovalProps.nativeProjectSessionHostFactory === undefined
             ? {}
             : {
@@ -15596,6 +16214,9 @@ function EditorWorkspace({
       agentPanelCommand,
       inspectorTabRequest,
       onInspectorTabRequestApplied,
+      openSubjectMasking,
+      openCompoundTabs,
+      openCompoundTimelineTab,
       creativeBriefOptedIn,
       creativeBriefRunner,
       onCreativeBriefOptIn,
@@ -15704,6 +16325,9 @@ function EditorWorkspace({
       agentPanelCommand,
       inspectorTabRequest,
       onInspectorTabRequestApplied,
+      openSubjectMasking,
+      openCompoundTabs,
+      openCompoundTimelineTab,
       creativeBriefOptedIn,
       creativeBriefRunner,
       onCreativeBriefOptIn,
@@ -15863,24 +16487,6 @@ function EditorWorkspace({
             <div className="header-group" role="group" aria-label="Edit">
               <button
                 className="icon-button"
-                disabled={!session.canUndo}
-                onClick={undo}
-                aria-label="Undo"
-                title="Undo (Ctrl+Z)"
-              >
-                <UndoIcon />
-              </button>
-              <button
-                className="icon-button"
-                disabled={!session.canRedo}
-                onClick={redo}
-                aria-label="Redo"
-                title="Redo (Ctrl+Y)"
-              >
-                <RedoIcon />
-              </button>
-              <button
-                className="icon-button"
                 aria-haspopup="dialog"
                 aria-expanded={paletteOpen}
                 data-popup-trigger={POPUP_IDS.commandPalette}
@@ -15888,7 +16494,7 @@ function EditorWorkspace({
                 aria-label="Command palette"
                 title="Command palette (Ctrl+K)"
               >
-                <CommandIcon />
+                <CommandPaletteIcon />
               </button>
               <button
                 className="icon-button"
@@ -15916,23 +16522,13 @@ function EditorWorkspace({
               <button
                 type="button"
                 className="icon-button"
-                aria-pressed={compactWorkspaceActive}
-                aria-label={compactWorkspaceActive ? 'Restore full layout' : 'Compact layout'}
-                onClick={toggleCompactWorkspace}
-                title={compactWorkspaceActive ? 'Restore full layout' : 'Compact layout'}
-              >
-                <span aria-hidden="true">{compactWorkspaceActive ? '−' : '+'}</span>
-              </button>
-              <button
-                type="button"
-                className="icon-button"
                 ref={joyCodeToggleRef}
                 aria-pressed={joyCodeVisible}
                 aria-label={joyCodeVisible ? 'Hide Joy Code' : 'Show Joy Code'}
                 title={joyCodeVisible ? 'Hide Joy Code' : 'Show Joy Code'}
                 onClick={(event) => toggleJoyCode(event.currentTarget)}
               >
-                <span aria-hidden="true">JC</span>
+                <JoyCodeToggleIcon />
               </button>
               <button
                 type="button"
@@ -16619,6 +17215,7 @@ function EditorWorkspace({
                   onPolicyCommit={setAgentPolicy}
                   workhorseSlot={unifiedWorkhorseSlot}
                   onWorkhorseEffortCommit={handleWorkhorseEffortCommit}
+                  runtimeAuthority={desktopRuntimeAuthority}
                   onOpenProviderVault={() => {
                     setUnifiedSettingsEntry(null);
                     setAgentSettingsOpen(true);
@@ -16849,50 +17446,4 @@ function fallbackSha256Hex(bytes: Uint8Array): string {
 
 function rotr(x: number, n: number): number {
   return (x >>> n) | (x << (32 - n));
-}
-
-function EnhanceLooksHost({
-  revisionId,
-  selectedClipId,
-  selectedClipLabel,
-  onApplied,
-  onOpenColorInspector,
-}: {
-  readonly revisionId: string;
-  readonly selectedClipId?: string;
-  readonly selectedClipLabel?: string;
-  readonly onApplied: (assignment: LookGradeAssignment) => void;
-  readonly onOpenColorInspector: () => void;
-}) {
-  const [targetScope, setTargetScope] = useState<LookTargetScope>(
-    selectedClipId !== undefined ? 'clip' : 'output',
-  );
-  const [activeLookId, setActiveLookId] = useState('none');
-  const [intensity, setIntensity] = useState(1);
-  const [bypassed, setBypassed] = useState(false);
-  const [comparing, setComparing] = useState(false);
-
-  return (
-    <Suspense fallback={null}>
-      <LazyLooksPanel
-        targetScope={targetScope}
-        {...(selectedClipId === undefined ? {} : { selectedClipId })}
-        {...(selectedClipLabel === undefined ? {} : { selectedClipLabel })}
-        revisionId={revisionId}
-        activeLookId={activeLookId}
-        intensity={intensity}
-        bypassed={bypassed}
-        comparing={comparing}
-        onChangeTargetScope={setTargetScope}
-        onApplyLook={(assignment) => {
-          setActiveLookId(assignment.lookId);
-          setIntensity(assignment.intensity);
-          onApplied(assignment);
-        }}
-        onToggleBypass={() => setBypassed((prev) => !prev)}
-        onToggleCompare={() => setComparing((prev) => !prev)}
-        onOpenColorInspector={onOpenColorInspector}
-      />
-    </Suspense>
-  );
 }

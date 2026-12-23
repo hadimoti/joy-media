@@ -59,7 +59,7 @@ describe('JOY Agent context snapshot', () => {
       selectedClipIds: ['clip-safe', 'https://example.invalid/secret'],
       clips: [
         { id: 'clip-safe', trackId: 'track-safe', startUs: 0, durationUs: 1 },
-        { id: 'C:\\Users\\owner\\private', trackId: 'track-safe', startUs: 1, durationUs: 1 },
+        { id: 'D:\\Users\\example\\private', trackId: 'track-safe', startUs: 1, durationUs: 1 },
       ],
       assets: [
         { id: 'asset-safe', kind: 'image', displayName: 'Poster' },
@@ -285,5 +285,65 @@ describe('JOY Agent context snapshot', () => {
     expect(paged.assets.at(-1)).toMatchObject({ id: 'asset-4095' });
     expect(paged.omitted).toContain('host-assets-cap');
     expect(paged.snapshot.assets).toHaveLength(128);
+  });
+
+  it('reserves up to 8 recent conversation rows before heavy timeline and media detail at the 60,000-byte ceiling', () => {
+    const conversation = Array.from({ length: 10 }, (_, index) => ({
+      role: (index % 2 === 0 ? 'user' : 'assistant') as 'user' | 'assistant',
+      body:
+        index === 2
+          ? 'Our opener is the blue door'
+          : `Turn ${Math.floor(index / 2) + 1} ${index % 2 === 0 ? 'prompt' : 'reply'}`,
+    }));
+
+    const source = {
+      projectId: 'p-full',
+      revision: 'r-full',
+      selectedClipIds: ['clip-0'],
+      selectedVisualObjectIds: ['heavy-0'],
+      clips: Array.from({ length: 200 }, (_, index) => ({
+        id: `clip-${index}`,
+        trackId: 'track-1',
+        startUs: index * 1_000_000,
+        durationUs: 1_000_000,
+      })),
+      visualObjects: Array.from({ length: 200 }, (_, index) => ({
+        id: `heavy-${index}`,
+        kind: 'text',
+        text: 'م'.repeat(450),
+        transform: { x: index, y: index, opacity: 1 },
+        animatedProperties: ['opacity'],
+      })),
+      assets: Array.from({ length: 200 }, (_, index) => ({
+        id: `asset-${index}`,
+        kind: 'video',
+        displayName: `Clip asset ${index}`,
+      })),
+      conversation,
+    };
+
+    const snapshot = createJoyAgentContextSnapshot(source);
+    const paged = createJoyAgentPagedContext(source);
+
+    expect(new TextEncoder().encode(JSON.stringify(snapshot)).byteLength).toBeLessThanOrEqual(
+      60_000,
+    );
+    // Must keep the newest 4 complete exchanges (8 rows) in chronological order despite full timeline
+    expect(snapshot.conversation).toHaveLength(8);
+    expect(snapshot.conversation?.[0]).toEqual({
+      role: 'user',
+      body: 'Our opener is the blue door',
+    });
+    expect(snapshot.conversation?.at(-1)).toEqual({
+      role: 'assistant',
+      body: 'Turn 5 reply',
+    });
+    expect(snapshot.omitted).toContain('visualObjects');
+    expect(snapshot.omitted).toContain('conversation');
+    // Desktop paged context stays consistent with the reserved snapshot
+    expect(paged.snapshot.conversation).toEqual(snapshot.conversation);
+    expect(paged.clips).toHaveLength(200);
+    expect(paged.visualObjects.length).toBeGreaterThan(snapshot.visualObjects?.length ?? 0);
+    expect(paged.assets).toHaveLength(200);
   });
 });

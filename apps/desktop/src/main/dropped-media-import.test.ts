@@ -711,6 +711,74 @@ describe.skipIf(process.platform !== 'win32')('dropped media import', () => {
     }
   });
 
+  it('streams a nested relativePath SVG pack asset from the asset library into a folder project', async () => {
+    const base = await mkdtemp(path.join(tmpdir(), 'joy-library-svg-stream-'));
+    const root = path.join(base, 'library');
+    try {
+      const relativePath =
+        '2d/icons/game-icons-svg/svg-white-transparent/icons/ffffff/transparent/1x1/delapouite/abacus.svg';
+      const source = path.join(root, ...relativePath.split('/'));
+      await mkdir(path.dirname(source), { recursive: true });
+      const bytes = Buffer.from(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><circle cx="256" cy="256" r="120"/></svg>',
+      );
+      const sha256 = createHash('sha256').update(bytes).digest('hex');
+      const id = `joylib-${sha256}`;
+      const displayName = 'Abacus — Game-Icons Vector Icon SVG (by Delapouite)';
+      await writeFile(source, bytes);
+      await writeFile(
+        path.join(root, 'catalog.json'),
+        JSON.stringify({
+          version: 1,
+          assets: [
+            {
+              id,
+              kind: 'image',
+              sha256,
+              bytes: bytes.length,
+              displayName,
+              relativePath,
+              descriptor: { mimeType: 'image/svg+xml', width: 512, height: 512 },
+            },
+          ],
+        }),
+      );
+
+      const witnesses = createAssetLibraryCatalogWitnesses(() => [root]);
+      const token = await witnesses.finishRead(await witnesses.beginRead(root));
+      const binding = witnesses.resolve(token)!;
+      const harness = makeHarness();
+      harness.files.set(source, { kind: 'file', bytes });
+
+      const ticket = await harness.service.prepareLibraryFolderSource(binding, id, 'native');
+      expect(ticket).toMatchObject({
+        kind: 'local-file',
+        mediaKind: 'image',
+        mimeType: 'image/svg+xml',
+        displayName,
+      });
+
+      const target = folderTarget();
+      expect(
+        await harness.service.importTicket(ticket.id, { width: 512, height: 512 }, target),
+      ).toMatchObject({
+        ok: true,
+        data: {
+          id: ticket.folderAssetId,
+          kind: 'image',
+          displayName,
+          sha256,
+          bytes: bytes.length,
+          descriptor: { mimeType: 'image/svg+xml', width: 512, height: 512 },
+          folderRevision: 'r1',
+        },
+      });
+      expect(target.request.mock.calls.at(-1)?.[0].action).toBe('finish');
+    } finally {
+      await rm(base, { recursive: true, force: true });
+    }
+  });
+
   it('folder-ticket imports direct files and immediate directory children without shared storage', async () => {
     const harness = makeHarness();
     const direct = dropPath('clip.wav'),

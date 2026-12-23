@@ -45,8 +45,10 @@ describe('TimelineCanvas track visibility controls', () => {
 
     // Names come from the track label, never from the track id.
     expect(markup).toContain('aria-label="Hide Visible track"');
+    expect(markup).toContain('aria-pressed="false"');
     expect(markup).toContain('title="Hide track"');
     expect(markup).toContain('aria-label="Show Hidden track"');
+    expect(markup).toContain('aria-pressed="true"');
     expect(markup).not.toContain('visible-track');
     expect(markup).not.toContain('hidden-track');
     expect(markup).toContain('title="Show track"');
@@ -100,5 +102,62 @@ describe('TimelineCanvas track visibility controls', () => {
     for (const kind of kinds) expect(markup).toContain(`data-element-kind="${kind}"`);
     expect(markup).toContain('timeline-clip--adjust');
     expect(markup).not.toContain('data-element-kind="sticker"');
+  });
+
+  it('adds trailing transition clearance when a transition starts at the clip right edge', () => {
+    const markup = renderToStaticMarkup(
+      <TimelineCanvas
+        durationUs={10_000_000}
+        playheadUs={0}
+        viewport={{ originUs: 0, pixelsPerSecond: 40 }}
+        onViewportChange={() => undefined}
+        autoFit={false}
+        tracks={[
+          {
+            id: 'v1',
+            label: 'V1 Main Video',
+            controls: {
+              trackId: 'track-v1',
+              locked: false,
+              visible: true,
+              solo: false,
+              onToggle: () => undefined,
+            },
+            items: [
+              {
+                id: 'left',
+                clipId: 'clip-left',
+                label: 'Left',
+                startUs: 0,
+                endUs: 4_000_000,
+                elementKind: 'video',
+              },
+              {
+                id: 'right',
+                clipId: 'clip-right',
+                label: 'Right',
+                startUs: 4_000_000,
+                endUs: 8_000_000,
+                elementKind: 'video',
+              },
+            ],
+          },
+        ]}
+        transitions={[
+          {
+            id: 'tr-1',
+            type: 'crossfade',
+            trackId: 'track-v1',
+            leftClipId: 'clip-left',
+            rightClipId: 'clip-right',
+            durationUs: 500_000,
+          },
+        ]}
+        selectedClipIds={new Set()}
+        onSeek={() => undefined}
+        onSelectClips={() => undefined}
+      />,
+    );
+    expect(markup).toContain('has-trailing-transition');
   });
 });

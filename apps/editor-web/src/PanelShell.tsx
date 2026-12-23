@@ -329,7 +329,9 @@ export function PanelShell({
               <CloseIcon />
             </button>
           )}
-          {typeof note === 'string' ? note : note.error}
+          <span className="joy-panel-note-text">
+            {typeof note === 'string' ? note : note.error}
+          </span>
         </p>
       )}
 

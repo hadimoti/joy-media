@@ -147,7 +147,7 @@ export function TimelineRuler({
           key={`${tick.timeUs}-${tick.major ? 'M' : 'm'}`}
           className={
             tick.major
-              ? `timeline-ruler-tick major${tick.timeUs === 0 ? ' timeline-ruler-tick--origin' : ''}`
+              ? `timeline-ruler-tick major${tick.timeUs === 0 ? ' timeline-ruler-tick--origin' : tick.xPx >= widthPx - 40 ? ' timeline-ruler-tick--end' : ''}`
               : 'timeline-ruler-tick'
           }
           style={{ left: `${tick.xPx}px` }}

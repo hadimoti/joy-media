@@ -6,6 +6,10 @@ const ORIGIN = 'joy-media-app://renderer';
 const TOKEN = /^[a-f0-9]{48}$/u;
 const HASH = /^[a-f0-9]{64}$/u;
 const MAX_BYTES = 5 * 1024 ** 3;
+// Allow a single in-flight folder preview materialization on slow/loaded disks
+// without falsely classifying a live original as changed, while still failing
+// closed if the desktop worker hangs.
+export const SAVED_ORIGINAL_LIVE_CHECK_TIMEOUT_MS = 10_000;
 export class SavedOriginalTransientError extends Error {}
 
 export interface SavedFolderExportOriginal {
@@ -105,7 +109,7 @@ export async function openSavedFolderExportOriginal(
       let timer: number | undefined;
       let onAbort: (() => void) | undefined;
       const timeout = new Promise<undefined>((resolve) => {
-        timer = setTimeout(resolve, 2000);
+        timer = setTimeout(resolve, SAVED_ORIGINAL_LIVE_CHECK_TIMEOUT_MS);
         if (signal) {
           onAbort = () => resolve(undefined);
           signal.addEventListener('abort', onAbort, { once: true });

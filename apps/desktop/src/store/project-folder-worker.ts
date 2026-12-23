@@ -114,20 +114,64 @@ import {
 type Handler = (request: ProjectFolderWorkerRequest) => Promise<unknown>;
 type Handlers = Partial<Record<ProjectFolderOperation, Handler>>;
 
-function createProjectFolderQueue() {
-  const queues = new Map<string, Promise<void>>();
-  return <T>(projectId: string, work: () => Promise<T>): Promise<T> => {
-    const result = (queues.get(projectId) ?? Promise.resolve()).then(work);
-    const settled = result.then(
-      () => undefined,
-      () => undefined,
-    );
-    queues.set(projectId, settled);
-    void settled.then(() => {
-      if (queues.get(projectId) === settled) queues.delete(projectId);
-    });
-    return result;
+type ProjectFolderQueueClass = 'normal' | 'deferrable-preview' | 'fast-read';
+
+export function createProjectFolderQueue() {
+  interface QueueState {
+    running: boolean;
+    readonly pending: Array<{
+      readonly queueClass: ProjectFolderQueueClass;
+      readonly run: () => void;
+    }>;
+  }
+  const queues = new Map<string, QueueState>();
+  const pump = (projectId: string, state: QueueState) => {
+    if (state.running) return;
+    const next = state.pending.shift();
+    if (next === undefined) {
+      if (queues.get(projectId) === state) queues.delete(projectId);
+      return;
+    }
+    state.running = true;
+    next.run();
   };
+  return <T>(
+    projectId: string,
+    work: () => Promise<T>,
+    queueClass: ProjectFolderQueueClass = 'normal',
+  ): Promise<T> =>
+    new Promise<T>((resolve, reject) => {
+      let state = queues.get(projectId);
+      if (state === undefined) {
+        state = { running: false, pending: [] };
+        queues.set(projectId, state);
+      }
+      const item = {
+        queueClass,
+        run: () => {
+          void Promise.resolve()
+            .then(work)
+            .then(resolve, reject)
+            .finally(() => {
+              state.running = false;
+              pump(projectId, state);
+            });
+        },
+      };
+      if (queueClass === 'fast-read') {
+        // Read-only head and original verification may precede queued read-only
+        // preview materializations without ever reordering ahead of writes,
+        // releases, or other non-preview operations.
+        let insertAt = state.pending.length;
+        while (insertAt > 0 && state.pending[insertAt - 1]!.queueClass === 'deferrable-preview') {
+          insertAt -= 1;
+        }
+        state.pending.splice(insertAt, 0, item);
+      } else {
+        state.pending.push(item);
+      }
+      pump(projectId, state);
+    });
 }
 
 /**
@@ -145,48 +189,70 @@ export function createProjectFolderWorkerDispatcher(
     if (handler === undefined) {
       return { version: 1, requestId: value.requestId, ok: false, code: 'unavailable' };
     }
+    const isReadOnlyJoyCodeSession =
+      value.operation === 'joy-code.project-session' &&
+      typeof value.payload === 'object' &&
+      value.payload !== null &&
+      !Array.isArray(value.payload) &&
+      (value.payload as { action?: unknown }).action === 'read';
+    const queueClass: ProjectFolderQueueClass =
+      value.operation === 'media.preview' || value.operation === 'media.preview.access'
+        ? 'deferrable-preview'
+        : value.operation === 'head.read' ||
+            value.operation === 'head.inspect' ||
+            value.operation === 'lifecycle.read' ||
+            value.operation === 'media.export.original' ||
+            value.operation === 'media.export.original.access' ||
+            value.operation === 'media.export.original.live' ||
+            isReadOnlyJoyCodeSession
+          ? 'fast-read'
+          : 'normal';
 
-    return enqueue(value.projectId, async (): Promise<ProjectFolderWorkerResponse> => {
-      try {
-        const response = await handler(value);
-        return { version: 1, requestId: value.requestId, ok: true, value: response };
-      } catch (error) {
-        // Return only known domain classifications, never filesystem exception text or paths.
-        if (error instanceof ProjectFolderShutdownError)
-          return {
-            version: 1,
-            requestId: value.requestId,
-            ok: false,
-            code: 'shutdown-failed',
-            failures: error.failures,
-          };
-        if (error instanceof StaleProjectHeadError)
-          return {
-            version: 1,
-            requestId: value.requestId,
-            ok: false,
-            code: 'stale',
-            currentRevision: error.currentRevision,
-          };
-        const code =
-          error instanceof ProjectFolderServiceError
-            ? error.code
-            : error instanceof ProjectHeadRequestConflictError
-              ? 'request-conflict'
-              : error instanceof ProjectHeadRequestRetiredError
-                ? 'request-retired'
-                : error instanceof ProjectHeadTrashedError
-                  ? 'trashed'
-                  : error instanceof ProjectHeadPublicationInProgressError
-                    ? 'publication-in-progress'
-                    : error instanceof ProjectLifecycleConflictError
-                      ? 'lifecycle-conflict'
-                      : error instanceof InvalidProjectHeadInputError
-                        ? 'invalid-input'
-                        : 'operation-failed';
-        return { version: 1, requestId: value.requestId, ok: false, code };
-      }
-    });
+    return enqueue(
+      value.projectId,
+      async (): Promise<ProjectFolderWorkerResponse> => {
+        try {
+          const response = await handler(value);
+          return { version: 1, requestId: value.requestId, ok: true, value: response };
+        } catch (error) {
+          // Return only known domain classifications, never filesystem exception text or paths.
+          if (error instanceof ProjectFolderShutdownError)
+            return {
+              version: 1,
+              requestId: value.requestId,
+              ok: false,
+              code: 'shutdown-failed',
+              failures: error.failures,
+            };
+          if (error instanceof StaleProjectHeadError)
+            return {
+              version: 1,
+              requestId: value.requestId,
+              ok: false,
+              code: 'stale',
+              currentRevision: error.currentRevision,
+            };
+          const code =
+            error instanceof ProjectFolderServiceError
+              ? error.code
+              : error instanceof ProjectHeadRequestConflictError
+                ? 'request-conflict'
+                : error instanceof ProjectHeadRequestRetiredError
+                  ? 'request-retired'
+                  : error instanceof ProjectHeadTrashedError
+                    ? 'trashed'
+                    : error instanceof ProjectHeadPublicationInProgressError
+                      ? 'publication-in-progress'
+                      : error instanceof ProjectLifecycleConflictError
+                        ? 'lifecycle-conflict'
+                        : error instanceof InvalidProjectHeadInputError
+                          ? 'invalid-input'
+                          : 'operation-failed';
+          return { version: 1, requestId: value.requestId, ok: false, code };
+        }
+      },
+      queueClass,
+    );
   };
 }
 

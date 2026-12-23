@@ -114,4 +114,66 @@ describe('6D-01 single-row 34px JoyCodeHeader', () => {
     expect(onToggleStudioTools).toHaveBeenCalledTimes(1);
     expect(onOpenSettings).toHaveBeenCalledTimes(1);
   });
+
+  it('keeps the top header free of Telegram badges/icons when idle and only shows the compact desktop Stop button during an active remote turn', async () => {
+    const onStopRemoteTurn = vi.fn();
+    container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+
+    // 1. Linked idle state: header stays completely clean (no Telegram badge, no telegram.svg, no Stop button).
+    await act(async () => {
+      root?.render(
+        <JoyCodeHeader
+          title="Rough cut"
+          projectId="proj-1"
+          onNewConversation={vi.fn()}
+          onToggleHistory={vi.fn()}
+          onToggleStudioTools={vi.fn()}
+          telegramState={{
+            linked: true,
+            alias: 'Rough cut',
+            running: false,
+            onStopRemoteTurn,
+          }}
+        />,
+      );
+    });
+
+    expect(container.querySelector('[data-testid="joy-code-telegram-indicator"]')).toBeNull();
+    expect(container.querySelector('img[src*="telegram.svg"]')).toBeNull();
+    expect(container.querySelector('[data-testid="joy-code-telegram-stop"]')).toBeNull();
+    expect(container.querySelector('.joy-code-header-title-btn')?.textContent).toBe('Rough cut');
+
+    // 2. Running remote turn state: shows compact desktop Stop control without adding a badge or icon to the header.
+    await act(async () => {
+      root?.render(
+        <JoyCodeHeader
+          title="Rough cut"
+          projectId="proj-1"
+          onNewConversation={vi.fn()}
+          onToggleHistory={vi.fn()}
+          onToggleStudioTools={vi.fn()}
+          telegramState={{
+            linked: true,
+            alias: 'Rough cut',
+            running: true,
+            onStopRemoteTurn,
+          }}
+        />,
+      );
+    });
+
+    expect(container.querySelector('[data-testid="joy-code-telegram-indicator"]')).toBeNull();
+    expect(container.querySelector('img[src*="telegram.svg"]')).toBeNull();
+    const stopBtn = container.querySelector<HTMLButtonElement>(
+      '[data-header-action="stop-telegram-turn"]',
+    );
+    expect(stopBtn).not.toBeNull();
+    expect(stopBtn?.getAttribute('data-testid')).toBe('joy-code-telegram-stop');
+    await act(async () => {
+      stopBtn?.click();
+    });
+    expect(onStopRemoteTurn).toHaveBeenCalledTimes(1);
+  });
 });

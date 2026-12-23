@@ -5,7 +5,11 @@
  */
 import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import { isJoyCodeProjectSessionContract } from './joy-code-session-validation.js';
+import {
+  isJoyCodeProjectSessionContract,
+  JOY_CODE_SESSION_RECEIPT_LIMIT,
+  type JoyCodeSessionReceiptCapacity,
+} from './joy-code-session-validation.js';
 import {
   EXTERNAL_AGENT_SLOT_IDS,
   validateExternalAgentSlotBinding,
@@ -16,7 +20,8 @@ import {
 export const JOY_CODE_SESSION_RECORD_VERSION = 1 as const;
 export const JOY_CODE_SESSION_MAX_PAYLOAD_BYTES = 512 * 1024;
 export const JOY_CODE_SESSION_MAX_SESSIONS_PER_PROJECT = 20;
-export const JOY_CODE_SESSION_MAX_RECEIPTS_PER_PROJECT = 256;
+export const JOY_CODE_SESSION_MAX_RECEIPTS_PER_PROJECT = JOY_CODE_SESSION_RECEIPT_LIMIT;
+export type { JoyCodeSessionReceiptCapacity };
 
 /** True only for the store's fixed, non-content corruption sentinel. */
 export function isJoyCodeSessionStoreCorruption(error: unknown): boolean {
@@ -140,7 +145,7 @@ export type ExternalAgentSlotReadResult =
     };
 
 export type JoyCodeSessionProjectReadResult =
-  | { readonly status: 'missing' }
+  | { readonly status: 'missing'; readonly receiptCapacity: JoyCodeSessionReceiptCapacity }
   | { readonly status: 'project-missing' }
   | { readonly status: 'corrupt' }
   | { readonly status: 'stale-project'; readonly currentProjectRevision: string }
@@ -148,6 +153,7 @@ export type JoyCodeSessionProjectReadResult =
       readonly status: 'ready';
       readonly projectRevision: string;
       readonly record: JoyCodeSessionProjectRecord;
+      readonly receiptCapacity: JoyCodeSessionReceiptCapacity;
     };
 
 interface SessionRow {
@@ -559,13 +565,15 @@ export class SqliteJoyCodeSessionStore {
             revision: row.revision,
             payload: row.payload,
           },
+          receiptCapacity: this.readProjectReceiptCapacity(projectId),
         } as const;
       }
 
       const legacy = this.readLegacyProjectContract(projectId);
       if (legacy.status === 'corrupt') return { status: 'corrupt' } as const;
+      const receiptCapacity = this.readProjectReceiptCapacity(projectId);
       return legacy.record === undefined
-        ? ({ status: 'missing' } as const)
+        ? ({ status: 'missing', receiptCapacity } as const)
         : ({
             status: 'ready',
             projectRevision: head.revision,
@@ -575,8 +583,24 @@ export class SqliteJoyCodeSessionStore {
               revision: null,
               payload: legacy.record,
             },
+            receiptCapacity,
           } as const);
     });
+  }
+
+  private readProjectReceiptCapacity(projectId: string): JoyCodeSessionReceiptCapacity {
+    const row = this.db
+      .prepare(
+        'SELECT COUNT(*) AS count FROM joy_code_session_project_receipts WHERE project_id = ?',
+      )
+      .get(projectId) as { readonly count: number };
+    const used = row.count;
+    const limit = JOY_CODE_SESSION_MAX_RECEIPTS_PER_PROJECT;
+    return {
+      used,
+      limit,
+      remaining: Math.max(0, limit - used),
+    };
   }
 
   /** Atomic project-wide CAS for session headers, active ID, and bounded event pages. */

@@ -61,10 +61,16 @@ test.describe('Timeline editing features — aspect ratio, merge, and speed', ()
     // clip after that remount (Playwright's atomic dblclick cannot).
     await compound.click();
     await compound.click();
-    const back = page.getByRole('button', { name: 'Back to parent timeline' });
-    await expect(back).toBeVisible();
-    await back.click();
-    await expect(back).toHaveCount(0);
+    // Controlled drill-in opens the child composition in a selected Timeline 2 tab;
+    // only standalone timelines render a Back to parent timeline button.
+    const parent = page.getByRole('tab', { name: 'Timeline', exact: true });
+    const child = page.getByRole('tab', { name: 'Timeline 2', exact: true });
+    await expect(child).toHaveAttribute('aria-selected', 'true');
+    await expect(page.getByRole('heading', { name: 'Merged 2 clips' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Back to parent timeline' })).toHaveCount(0);
+    await parent.click();
+    await expect(parent).toHaveAttribute('aria-selected', 'true');
+    await expect(compound).toHaveCount(1);
   });
 
   test('changes speed manually, reverses, and applies an undoable source-continuous ramp', async ({
@@ -100,6 +106,15 @@ test.describe('Timeline editing features — aspect ratio, merge, and speed', ()
       speedAccordion.getByTestId('speed-curve-editor-surface').locator('circle.joy-speed-node'),
     ).toHaveCount(3);
     await speedAccordion.getByRole('tab', { name: 'Constant', exact: true }).click();
-    await page.locator('.app-header').getByRole('button', { name: 'Undo', exact: true }).click();
+    const undo = page
+      .locator('.timeline-toolbar')
+      .getByRole('button', { name: 'Undo', exact: true });
+    await expect(undo).toBeEnabled();
+    await undo.click();
+    await expect(page.getByRole('button', { name: 'Set speed to reverse' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    await expect(rate).toHaveValue('-1.25');
   });
 });

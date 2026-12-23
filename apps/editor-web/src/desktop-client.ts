@@ -14,6 +14,7 @@ import {
 import {
   beginScopedStream,
   parseJoyCodeStreamCancelAck,
+  type AcpAgentId,
   type JoyCodeStreamEvent,
   type JoyCodeStreamIdentity,
 } from '@joy-media/joy-agent-engine';
@@ -50,6 +51,8 @@ export interface DesktopJoyBridge {
   readonly channels: readonly string[];
   invoke(channel: string, payload?: unknown): Promise<unknown>;
   onAgentStreamV1?(listener: (event: unknown) => void): () => void;
+  onTelegramChannelRequest?(listener: (request: DesktopTelegramChannelRequest) => void): () => void;
+  onTelegramStatus?(listener: (status: DesktopTelegramStatus) => void): () => void;
   importDroppedFiles?(files: readonly File[]): Promise<DesktopDroppedFileBatch>;
   onDroppedImportProgress?(listener: (progress: DesktopDroppedImportProgress) => void): () => void;
 }
@@ -809,6 +812,134 @@ export async function resetDesktopAssetLibraryDirectory(): Promise<DesktopAssetL
   )) as DesktopAssetLibrarySettings;
 }
 
+export interface Desktop3dModelEntry {
+  readonly id: string;
+  readonly sha256: string;
+  readonly category: string;
+  readonly subcategory?: string;
+  readonly pack?: string;
+  readonly title: string;
+  readonly relativePath: string;
+  readonly bytes: number;
+  readonly source?: string;
+  readonly license?: string;
+  readonly tags?: readonly string[];
+  readonly libraryRoot?: string;
+}
+
+export interface Desktop3dModelIndex {
+  readonly version?: number;
+  readonly total: number;
+  readonly models: readonly Desktop3dModelEntry[];
+  readonly libraryRoot?: string;
+}
+
+const EMPTY_DESKTOP_3D_MODEL_INDEX: Desktop3dModelIndex = Object.freeze({
+  version: 2,
+  total: 0,
+  models: Object.freeze([]),
+});
+
+function normalizeDesktop3dModelEntry(value: unknown): Desktop3dModelEntry | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const entry = value as Record<string, unknown>;
+  if (
+    typeof entry.id !== 'string' ||
+    entry.id.trim().length === 0 ||
+    typeof entry.category !== 'string' ||
+    typeof entry.title !== 'string' ||
+    typeof entry.relativePath !== 'string' ||
+    entry.relativePath.trim().length === 0 ||
+    typeof entry.bytes !== 'number' ||
+    !Number.isFinite(entry.bytes) ||
+    entry.bytes < 0
+  ) {
+    return undefined;
+  }
+  const sha256 = typeof entry.sha256 === 'string' ? entry.sha256 : '';
+  const tags = Array.isArray(entry.tags)
+    ? entry.tags.filter((tag): tag is string => typeof tag === 'string')
+    : undefined;
+  return {
+    id: entry.id,
+    sha256,
+    category: entry.category,
+    title: entry.title,
+    relativePath: entry.relativePath,
+    bytes: entry.bytes,
+    ...(typeof entry.subcategory === 'string' ? { subcategory: entry.subcategory } : {}),
+    ...(typeof entry.pack === 'string' ? { pack: entry.pack } : {}),
+    ...(typeof entry.source === 'string' ? { source: entry.source } : {}),
+    ...(typeof entry.license === 'string' ? { license: entry.license } : {}),
+    ...(tags !== undefined ? { tags } : {}),
+    ...(typeof entry.libraryRoot === 'string' && entry.libraryRoot.trim().length > 0
+      ? { libraryRoot: entry.libraryRoot }
+      : {}),
+  };
+}
+
+/** Validates an optional 3D index payload, returning an empty index when missing or malformed. */
+export function normalizeDesktop3dModelIndex(raw: unknown): Desktop3dModelIndex {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return EMPTY_DESKTOP_3D_MODEL_INDEX;
+  }
+  const value = raw as Record<string, unknown>;
+  if (!Array.isArray(value.models)) {
+    return EMPTY_DESKTOP_3D_MODEL_INDEX;
+  }
+  const models: Desktop3dModelEntry[] = [];
+  for (const item of value.models) {
+    const normalized = normalizeDesktop3dModelEntry(item);
+    if (normalized !== undefined) models.push(normalized);
+  }
+  const version =
+    typeof value.version === 'number' && Number.isFinite(value.version) ? value.version : undefined;
+  const libraryRoot =
+    typeof value.libraryRoot === 'string' && value.libraryRoot.trim().length > 0
+      ? value.libraryRoot
+      : undefined;
+  const total =
+    typeof value.total === 'number' && Number.isFinite(value.total) && value.total >= models.length
+      ? value.total
+      : models.length;
+  return {
+    ...(version !== undefined ? { version } : {}),
+    total,
+    models,
+    ...(libraryRoot !== undefined ? { libraryRoot } : {}),
+  };
+}
+
+/** Loads optional 3d-index.json from the configured local asset library folder. */
+export async function getDesktopAssetLibrary3dIndex(
+  directory?: string,
+): Promise<Desktop3dModelIndex> {
+  const bridge = requireBridge();
+  try {
+    const result =
+      directory === undefined
+        ? bridge.invoke('desktop.asset-library.get-3d-index')
+        : bridge.invoke('desktop.asset-library.get-3d-index', { directory });
+    return normalizeDesktop3dModelIndex(await result);
+  } catch {
+    return EMPTY_DESKTOP_3D_MODEL_INDEX;
+  }
+}
+
+/** Reads a verified .glb/.gltf model under 3d/ from the configured local asset library folder. */
+export async function readDesktopLibrary3dModel(
+  relativePath: string,
+  directory?: string,
+): Promise<{ readonly data: Uint8Array; readonly bytes: number; readonly relativePath: string }> {
+  const bridge = requireBridge();
+  const payload = directory === undefined ? { relativePath } : { relativePath, directory };
+  return (await bridge.invoke('desktop.asset-library.read-3d-model', payload)) as {
+    readonly data: Uint8Array;
+    readonly bytes: number;
+    readonly relativePath: string;
+  };
+}
+
 /**
  * Loads the local catalog.json from the configured local asset library folder.
  */
@@ -1377,4 +1508,1055 @@ export async function reconcileDesktopPersonalGenerationJob(
   return (await requireBridge().invoke('desktop.personal-generation.reconcile', {
     durableJobId,
   })) as DesktopPersonalGenerationJob;
+}
+
+// ===== Desktop Telegram Continuation Bridge (v1, Desktop-only, OFF by default) =====
+
+export const DESKTOP_TELEGRAM_CONTRACT_VERSION = 1 as const;
+
+export type DesktopTelegramApprovalMode = 'off' | 'auto-safe' | 'auto-all';
+export type DesktopTelegramEditRiskLevel = 'safe-addition' | 'review-required' | 'destructive';
+
+export interface DesktopTelegramEditProposalPublicSummary {
+  readonly proposalId: string;
+  readonly bindingId: string;
+  readonly grantId: string;
+  readonly sessionId: string;
+  readonly alias: string;
+  readonly compositionId: string;
+  readonly planDigest: string;
+  readonly riskLevel: DesktopTelegramEditRiskLevel;
+  readonly destructive: boolean;
+  readonly summary: string;
+  readonly details: readonly string[];
+  readonly approveLabel: string;
+  readonly status:
+    | 'pending'
+    | 'approved'
+    | 'rejected'
+    | 'expired'
+    | 'stale'
+    | 'cancelled'
+    | 'committed'
+    | 'failed';
+  readonly expiresAtMs: number;
+  readonly createdAt: string;
+}
+
+export type DesktopTelegramProposalDecisionResult =
+  | {
+      readonly ok: true;
+      readonly outcome: 'committed' | 'rejected';
+      readonly messageId?: string;
+      readonly commitReceiptId?: string;
+      readonly resultingRevision?: string;
+      readonly text: string;
+    }
+  | {
+      readonly ok: false;
+      readonly code: 'ALREADY_DECIDED' | 'EXPIRED' | 'STALE' | 'UNAUTHORIZED' | 'FAILED';
+      readonly message: string;
+    };
+
+export type DesktopTelegramIntent =
+  | { readonly kind: 'list' }
+  | { readonly kind: 'select'; readonly grantId: string }
+  | {
+      readonly kind: 'prompt';
+      readonly bindingId: string;
+      readonly text: string;
+      readonly approvalModeAtReceipt?: DesktopTelegramApprovalMode;
+    }
+  | { readonly kind: 'status'; readonly bindingId: string }
+  | { readonly kind: 'detach'; readonly bindingId: string }
+  | {
+      readonly kind: 'stop';
+      readonly bindingId: string;
+      readonly runId: string;
+      readonly epoch: number;
+    }
+  | {
+      readonly kind: 'commit-proposal';
+      readonly bindingId: string;
+      readonly proposalId: string;
+      readonly planDigest: string;
+      readonly baseBrowserRevision: string;
+      readonly baseNativeRevision: string;
+      readonly decisionSurface: 'telegram' | 'desktop';
+      readonly autoApplied?: boolean;
+    }
+  | {
+      readonly kind: 'reject-proposal';
+      readonly bindingId: string;
+      readonly proposalId: string;
+      readonly reason: 'rejected' | 'expired' | 'stale' | 'cancelled' | 'stopped' | 'detached';
+      readonly decisionSurface: 'telegram' | 'desktop' | 'system';
+    }
+  | {
+      readonly kind: 'control';
+      readonly bindingId: string;
+      readonly action:
+        | 'list-models'
+        | 'set-model'
+        | 'list-efforts'
+        | 'set-effort'
+        | 'compact'
+        | 'compact-reset-acp'
+        | 'set-goal'
+        | 'get-goal'
+        | 'clear-goal'
+        | 'btw'
+        | 'history'
+        | 'rename'
+        | 'branch'
+        | 'context'
+        | 'usage'
+        | 'undo-preview'
+        | 'undo-apply';
+      readonly value?: string;
+      readonly expectedValue?: string;
+      readonly previousValue?: string | null;
+      readonly rollbackToken?: string;
+    }
+  | {
+      readonly kind: 'control';
+      readonly bindingId: string;
+      readonly action: 'rename-rollback';
+      readonly value?: string;
+      readonly expectedValue?: string;
+      readonly previousValue?: string | null;
+      readonly rollbackToken: string;
+    };
+
+export interface DesktopTelegramChannelRequest {
+  readonly version: typeof DESKTOP_TELEGRAM_CONTRACT_VERSION;
+  readonly requestId: string;
+  readonly editorGeneration: number;
+  readonly grantGeneration: number;
+  readonly intent: DesktopTelegramIntent;
+}
+
+export type DesktopTelegramChannelRefusalCode =
+  | 'NO_OPEN_PROJECT'
+  | 'NOT_REGISTERED'
+  | 'STALE_GENERATION'
+  | 'GRANT_NOT_FOUND'
+  | 'GRANT_REVOKED'
+  | 'SESSION_ARCHIVED'
+  | 'SESSION_MISSING'
+  | 'PROJECT_MISMATCH'
+  | 'DESKTOP_BUSY'
+  | 'REMOTE_BUSY'
+  | 'NO_ACTIVE_BINDING'
+  | 'BINDING_MISMATCH'
+  | 'RUN_NOT_OWNED'
+  | 'NO_ACTIVE_RUN'
+  | 'LOCAL_ONLY_POLICY'
+  | 'MODEL_UNAVAILABLE'
+  | 'CAPACITY_EXHAUSTED'
+  | 'UNSAFE_INPUT'
+  | 'PROPOSAL_NOT_FOUND'
+  | 'PROPOSAL_STALE'
+  | 'EDITOR_DIRTY'
+  | 'EXPORT_IN_PROGRESS'
+  | 'EDIT_NOT_PERMITTED'
+  | 'INTERNAL_ERROR';
+
+export interface DesktopTelegramAuthorizedSessionAlias {
+  readonly grantId: string;
+  readonly alias: string;
+  readonly modelLabel: string;
+  readonly routeKind?: 'provider' | 'acp';
+  readonly continuationMode?: DesktopAcpContinuationMode;
+  readonly policy?: DesktopTelegramRoutePolicy;
+  readonly allowAutoSafeAdditions?: boolean;
+}
+
+export type DesktopTelegramChannelOutcome =
+  | {
+      readonly version: typeof DESKTOP_TELEGRAM_CONTRACT_VERSION;
+      readonly requestId: string;
+      readonly editorGeneration: number;
+      readonly kind: 'session-list';
+      readonly sessions: readonly DesktopTelegramAuthorizedSessionAlias[];
+    }
+  | {
+      readonly version: typeof DESKTOP_TELEGRAM_CONTRACT_VERSION;
+      readonly requestId: string;
+      readonly editorGeneration: number;
+      readonly kind: 'selected';
+      readonly bindingId: string;
+      readonly grantId: string;
+      readonly alias: string;
+      readonly modelLabel: string;
+      readonly routeKind?: 'provider' | 'acp';
+      readonly continuationMode?: DesktopAcpContinuationMode;
+      readonly policy?: DesktopTelegramRoutePolicy;
+      readonly allowAutoSafeAdditions?: boolean;
+    }
+  | {
+      readonly version: typeof DESKTOP_TELEGRAM_CONTRACT_VERSION;
+      readonly requestId: string;
+      readonly editorGeneration: number;
+      readonly kind: 'status';
+      readonly state: 'idle' | 'running' | 'paused' | 'detached';
+      readonly alias?: string;
+      readonly runId?: string;
+      readonly epoch?: number;
+    }
+  | {
+      readonly version: typeof DESKTOP_TELEGRAM_CONTRACT_VERSION;
+      readonly requestId: string;
+      readonly editorGeneration: number;
+      readonly kind: 'detached';
+      readonly bindingId: string;
+    }
+  | {
+      readonly version: typeof DESKTOP_TELEGRAM_CONTRACT_VERSION;
+      readonly requestId: string;
+      readonly editorGeneration: number;
+      readonly kind: 'stopped';
+      readonly bindingId: string;
+      readonly runId: string;
+    }
+  | {
+      readonly version: typeof DESKTOP_TELEGRAM_CONTRACT_VERSION;
+      readonly requestId: string;
+      readonly editorGeneration: number;
+      readonly kind: 'prompt-accepted';
+      readonly bindingId: string;
+      readonly runId: string;
+      readonly epoch: number;
+      readonly userMessageId: string;
+      readonly assistantMessageId: string;
+      readonly stage: 'user-saved' | 'dispatch-started' | 'reply-saved';
+      readonly savedOutcomeKind?: 'answer' | 'refusal' | 'interruption' | 'committed-edit';
+      readonly terminalOperationId?: string;
+      readonly commitReceiptId?: string;
+      readonly savedReplyHash?: string;
+    }
+  | {
+      readonly version: typeof DESKTOP_TELEGRAM_CONTRACT_VERSION;
+      readonly requestId: string;
+      readonly editorGeneration: number;
+      readonly kind: 'prompt-completed';
+      readonly bindingId: string;
+      readonly runId: string;
+      readonly messageId: string;
+      readonly text: string;
+      readonly kindDetail: 'answer' | 'clarification';
+    }
+  | {
+      readonly version: typeof DESKTOP_TELEGRAM_CONTRACT_VERSION;
+      readonly requestId: string;
+      readonly editorGeneration: number;
+      readonly kind: 'edit-proposed';
+      readonly bindingId: string;
+      readonly runId: string;
+      readonly proposalId: string;
+      readonly compositionId: string;
+      readonly baseBrowserRevision: string;
+      readonly baseNativeRevision: string;
+      readonly planDigest: string;
+      readonly riskLevel: DesktopTelegramEditRiskLevel;
+      readonly destructive: boolean;
+      readonly summary: string;
+      readonly details: readonly string[];
+      readonly approveLabel: string;
+      readonly expiresAtMs: number;
+      readonly userMessageId: string;
+    }
+  | {
+      readonly version: typeof DESKTOP_TELEGRAM_CONTRACT_VERSION;
+      readonly requestId: string;
+      readonly editorGeneration: number;
+      readonly kind: 'edit-committed';
+      readonly bindingId: string;
+      readonly runId: string;
+      readonly proposalId: string;
+      readonly messageId: string;
+      readonly commitReceiptId: string;
+      readonly resultingRevision: string;
+      readonly receiptText: string;
+      readonly autoApplied: boolean;
+    }
+  | {
+      readonly version: typeof DESKTOP_TELEGRAM_CONTRACT_VERSION;
+      readonly requestId: string;
+      readonly editorGeneration: number;
+      readonly kind: 'edit-rejected';
+      readonly bindingId: string;
+      readonly proposalId: string;
+      readonly messageId?: string;
+      readonly reason:
+        'rejected' | 'expired' | 'stale' | 'cancelled' | 'stopped' | 'detached' | 'conflict';
+      readonly text: string;
+    }
+  | {
+      readonly version: typeof DESKTOP_TELEGRAM_CONTRACT_VERSION;
+      readonly requestId: string;
+      readonly editorGeneration: number;
+      readonly kind: 'control-result';
+      readonly bindingId: string;
+      readonly action: string;
+      readonly text: string;
+      readonly updatedModelId?: string;
+      readonly updatedModelLabel?: string;
+      readonly updatedEffort?: string;
+      readonly updatedContinuationMode?: 'exact' | 'history';
+      readonly updatedAlias?: string;
+      readonly previousDesktopTitle?: string | null;
+      readonly renameRollbackToken?: string;
+      readonly rollbackStatus?: 'reverted' | 'skipped-newer-rename';
+      readonly activeGoal?: string | null;
+      readonly canCompactResetAcp?: boolean;
+      readonly undoAvailable?: boolean;
+      readonly undoSummary?: string;
+      readonly undoToken?: string;
+      readonly options?: readonly {
+        readonly id: string;
+        readonly label: string;
+        readonly active?: boolean;
+      }[];
+    }
+  | {
+      readonly version: typeof DESKTOP_TELEGRAM_CONTRACT_VERSION;
+      readonly requestId: string;
+      readonly editorGeneration: number;
+      readonly kind: 'refused';
+      readonly code: DesktopTelegramChannelRefusalCode;
+      readonly message: string;
+      readonly hostSummary?: string;
+    };
+
+export interface DesktopTelegramPendingSender {
+  readonly chatId: string;
+  readonly senderId: string;
+  readonly senderLabel: string;
+}
+
+export interface DesktopTelegramPairingChallengeSnapshot {
+  readonly status: 'idle' | 'challenge-active' | 'awaiting-confirmation';
+  readonly challengeId?: string;
+  readonly confirmationCode?: string;
+  readonly expiresAtMs?: number;
+  readonly pendingSender?: DesktopTelegramPendingSender;
+}
+
+export interface DesktopTelegramStatus {
+  readonly enabled: boolean;
+  readonly paused: boolean;
+  readonly pauseReason?: 'manual' | 'local-only';
+  readonly connected: boolean;
+  readonly polling: boolean;
+  readonly localOnly: boolean;
+  readonly grantGeneration: number;
+  readonly editorGeneration: number;
+  readonly editorRegistered: boolean;
+  readonly bot?: {
+    readonly id: string;
+    readonly username?: string;
+    readonly firstName: string;
+  };
+  readonly pairing: {
+    readonly confirmed: boolean;
+    readonly pairingId?: string;
+    readonly senderLabel?: string;
+    readonly pairedAt?: string;
+    readonly challenge: DesktopTelegramPairingChallengeSnapshot;
+  };
+  readonly activeBinding?: {
+    readonly bindingId: string;
+    readonly grantId: string;
+    readonly alias: string;
+    readonly modelLabel: string;
+    readonly running: boolean;
+    readonly policy?: DesktopTelegramRoutePolicy;
+    readonly allowAutoSafeAdditions?: boolean;
+    readonly approvalMode?: DesktopTelegramApprovalMode;
+  };
+  readonly pendingProposals?: readonly DesktopTelegramEditProposalPublicSummary[];
+  readonly activeGrantCount: number;
+  readonly lastError?: {
+    readonly code: string;
+    readonly message: string;
+  };
+}
+
+export type DesktopTelegramConnectErrorCode =
+  | 'ENCRYPTION_UNAVAILABLE'
+  | 'LOCAL_ONLY_POLICY'
+  | 'INVALID_TOKEN'
+  | 'UNAUTHORIZED'
+  | 'WEBHOOK_PRESENT'
+  | 'BOT_MISSING_USERNAME'
+  | 'BOT_ALREADY_OWNED'
+  | 'NETWORK_ERROR'
+  | 'UNAVAILABLE';
+
+export type DesktopTelegramConnectResult =
+  | {
+      readonly ok: true;
+      readonly bot: { readonly id: string; readonly username: string; readonly firstName: string };
+      readonly tokenReplaced: boolean;
+    }
+  | {
+      readonly ok: false;
+      readonly code: DesktopTelegramConnectErrorCode;
+      readonly message: string;
+    };
+
+export type DesktopTelegramBeginPairingResult =
+  | {
+      readonly ok: true;
+      readonly challengeId: string;
+      readonly startToken: string;
+      readonly deepLinkUrl: string;
+      readonly confirmationCode: string;
+      readonly expiresAtMs: number;
+    }
+  | {
+      readonly ok: false;
+      readonly code: 'INVALID_BOT_USERNAME' | 'CHALLENGE_RATE_LIMITED' | 'UNAVAILABLE';
+      readonly message: string;
+    };
+
+export type DesktopTelegramConfirmPairingResult =
+  | {
+      readonly ok: true;
+      readonly pairing: {
+        readonly chatId: string;
+        readonly senderId: string;
+        readonly senderLabel: string;
+        readonly confirmedAtMs: number;
+      };
+    }
+  | {
+      readonly ok: false;
+      readonly code: 'NO_PENDING_PAIRING' | 'CHALLENGE_EXPIRED' | 'CODE_MISMATCH' | 'UNAVAILABLE';
+      readonly message: string;
+    };
+
+export type DesktopAcpAdapterKind = 'cli-stream-json' | 'acp-stdio';
+export type DesktopAcpContinuationMode = 'exact' | 'history';
+export type DesktopAcpBindingStatus = 'verified' | 'quarantined' | 'revoked';
+export type DesktopTelegramRoutePolicy = 'replies-only' | 'timeline-editing';
+
+export interface DesktopAcpPromptBindingScope {
+  readonly catalogProjectId: string;
+  readonly timelineProjectId: string;
+  readonly sessionId: string;
+  readonly joyCodeIndexRevision?: string | undefined;
+  readonly configGeneration?: number | undefined;
+}
+
+/** Opaque renderer-safe summary of a durable main-process ACP binding (never exposes upstreamSessionId or paths). */
+export interface DesktopAcpBindingPublicSummary {
+  readonly bindingRefId: string;
+  readonly bindingRevision: number;
+  readonly agentId: AcpAgentId;
+  readonly adapterKind: DesktopAcpAdapterKind;
+  readonly modelId: string;
+  readonly effort?: string | undefined;
+  readonly joyCodeIndexRevision?: string | undefined;
+  readonly continuationMode: DesktopAcpContinuationMode;
+  readonly status: DesktopAcpBindingStatus;
+  readonly quarantineReason?: string | undefined;
+  readonly configGeneration: number;
+  readonly updatedAt: string;
+  readonly lastVerifiedAt?: string | undefined;
+}
+
+export interface DesktopAcpBindingInspectRequest {
+  readonly catalogProjectId: string;
+  readonly timelineProjectId: string;
+  readonly sessionId: string;
+  readonly conversationId: string;
+  readonly agentId: AcpAgentId;
+  readonly modelId?: string | undefined;
+  readonly effort?: string | undefined;
+  readonly joyCodeIndexRevision?: string | undefined;
+}
+
+export interface DesktopAcpBindingInspectionResult {
+  readonly agentId: AcpAgentId;
+  readonly adapterKind?: DesktopAcpAdapterKind | undefined;
+  readonly continuationMode: 'exact' | 'history' | 'unavailable';
+  /** Opaque handle safe outside main; never a raw upstream session ID or path. */
+  readonly bindingRefId?: string | undefined;
+  readonly bindingRevision?: number | undefined;
+  readonly configGeneration: number;
+  readonly modelId?: string | undefined;
+  readonly effort?: string | undefined;
+  readonly reason?: string | undefined;
+  readonly supportsRemotePlanOnly: boolean;
+  readonly exactResumeSupported: boolean;
+  readonly historyContinuationSupported: boolean;
+  readonly binding?: DesktopAcpBindingPublicSummary | undefined;
+}
+
+export interface DesktopTelegramApprovedProviderRoute {
+  /** Optional for legacy persisted engine grants; never inferred as ACP. */
+  readonly engineKind?: 'provider';
+  readonly connectionId: string;
+  readonly profileId?: string;
+  readonly provider: string;
+  readonly modelId: string;
+  readonly modelLabel: string;
+  readonly policy?: DesktopTelegramRoutePolicy;
+  readonly allowAutoSafeAdditions?: boolean;
+}
+
+export interface DesktopTelegramApprovedAcpRoute {
+  readonly engineKind: 'acp';
+  readonly acpAgentId: AcpAgentId;
+  readonly adapterKind: DesktopAcpAdapterKind;
+  readonly modelId: string;
+  readonly modelLabel: string;
+  readonly effort?: string;
+  readonly configGeneration: number;
+  /** Opaque binding reference from main (required in 'exact' mode; optional in 'history' mode). */
+  readonly bindingRefId?: string;
+  readonly bindingRevision?: number;
+  readonly continuationMode: DesktopAcpContinuationMode;
+  readonly policy: DesktopTelegramRoutePolicy;
+  readonly allowAutoSafeAdditions?: boolean;
+}
+
+export type DesktopTelegramApprovedRoute =
+  DesktopTelegramApprovedProviderRoute | DesktopTelegramApprovedAcpRoute;
+
+export function isDesktopTelegramApprovedAcpRoute(
+  route: DesktopTelegramApprovedRoute | undefined,
+): route is DesktopTelegramApprovedAcpRoute {
+  return route !== undefined && route.engineKind === 'acp';
+}
+
+export function isDesktopTelegramApprovedProviderRoute(
+  route: DesktopTelegramApprovedRoute | undefined,
+): route is DesktopTelegramApprovedProviderRoute {
+  return (
+    route !== undefined &&
+    (route.engineKind === undefined || route.engineKind === 'provider') &&
+    'connectionId' in route &&
+    'provider' in route
+  );
+}
+
+export interface DesktopTelegramRemoteAcpExecuteRequest {
+  readonly version: typeof DESKTOP_TELEGRAM_CONTRACT_VERSION;
+  readonly requestId: string;
+  readonly editorGeneration: number;
+  readonly grantGeneration: number;
+  readonly grantId: string;
+  readonly bindingId: string;
+  readonly runId: string;
+  readonly epoch: number;
+  readonly catalogProjectId: string;
+  readonly timelineProjectId: string;
+  readonly sessionId: string;
+  readonly conversationId: string;
+  readonly promptText: string;
+  /** Screened bounded history text; allowed ONLY when the pinned grant uses continuationMode: 'history'. */
+  readonly historyContextText?: string | undefined;
+  /** Minimal read-only opaque-handle composition snapshot JSON; allowed ONLY when policy === 'timeline-editing'. */
+  readonly compositionSnapshotJson?: string | undefined;
+}
+
+export type DesktopTelegramRemoteAcpExecuteErrorCode =
+  | 'UNAUTHORIZED'
+  | 'STALE_GENERATION'
+  | 'LOCAL_ONLY_POLICY'
+  | 'GRANT_REVOKED'
+  | 'MODEL_UNAVAILABLE'
+  | 'RESUME_FAILED'
+  | 'BUSY'
+  | 'CANCELLED'
+  | 'TIMED_OUT'
+  | 'TIMEOUT'
+  | 'EMPTY_RESPONSE'
+  | 'INTERNAL_ERROR';
+
+export type DesktopTelegramRemoteAcpExecuteResult =
+  | {
+      readonly ok: true;
+      readonly text: string;
+      readonly kindDetail: 'answer' | 'clarification';
+      readonly continuationMode: DesktopAcpContinuationMode;
+      readonly bindingRefId?: string | undefined;
+      readonly bindingRevision?: number | undefined;
+      readonly modelId?: string | undefined;
+      readonly usageKind: 'unknown';
+    }
+  | {
+      readonly ok: false;
+      readonly code: DesktopTelegramRemoteAcpExecuteErrorCode;
+      readonly message: string;
+      /** Bounded, single-line, host-generated factual summary for completion/verification failures. */
+      readonly hostSummary?: string | undefined;
+      /** True if upstream execution was started before failure/cancel (ambiguous state/usage). */
+      readonly dispatchStarted: boolean;
+    };
+
+export interface DesktopTelegramRemoteAcpCancelRequest {
+  readonly version: typeof DESKTOP_TELEGRAM_CONTRACT_VERSION;
+  readonly requestId: string;
+  readonly editorGeneration: number;
+  readonly bindingId: string;
+  readonly runId: string;
+  readonly epoch: number;
+}
+
+export interface DesktopTelegramRemoteAcpCancelResult {
+  readonly cancelled: boolean;
+}
+
+export interface DesktopTelegramSessionGrant {
+  readonly grantId: string;
+  readonly profileId: string;
+  readonly botId?: string;
+  readonly pairingId?: string;
+  readonly catalogProjectId: string;
+  readonly timelineProjectId: string;
+  readonly sessionId: string;
+  readonly alias: string;
+  readonly approvedRoute: DesktopTelegramApprovedRoute;
+  readonly grantGeneration: number;
+  readonly status: 'active' | 'revoked';
+  readonly createdAt: string;
+  readonly updatedAt: string;
+  readonly revokedAt?: string;
+}
+
+export interface DesktopTelegramShareGrantInput {
+  readonly grantId: string;
+  readonly catalogProjectId: string;
+  readonly timelineProjectId: string;
+  readonly sessionId: string;
+  readonly alias: string;
+  readonly approvedRoute: DesktopTelegramApprovedRoute;
+}
+
+function getTelegramBridge(channel?: string): DesktopJoyBridge | undefined {
+  if (typeof window === 'undefined') return undefined;
+  const bridge = window.joyDesktop;
+  if (bridge === undefined || !Array.isArray(bridge.channels)) return undefined;
+  const required = channel ?? 'desktop.telegram.status';
+  return bridge.channels.includes(required) ? bridge : undefined;
+}
+
+function scrubTelegramTokenFromText(text: string, token?: string): string {
+  let out = text
+    .replace(
+      /https?:\/\/api\.telegram\.org\/bot[^\s/?#]+/gi,
+      'https://api.telegram.org/bot[REDACTED]',
+    )
+    .replace(/\b\d{5,15}(?::|%3A)[A-Za-z0-9_-]{12,128}\b/gi, '[REDACTED]');
+  if (token !== undefined && token.length > 0) {
+    out = out.split(token).join('[REDACTED]');
+    const encoded = encodeURIComponent(token);
+    if (encoded !== token) out = out.split(encoded).join('[REDACTED]');
+  }
+  return out;
+}
+
+/** True only inside JOY Media Desktop when the closed Telegram IPC channels are exposed. */
+export function isDesktopTelegramAvailable(): boolean {
+  return getTelegramBridge('desktop.telegram.status') !== undefined;
+}
+
+export async function getDesktopTelegramStatus(): Promise<DesktopTelegramStatus | null> {
+  const bridge = getTelegramBridge('desktop.telegram.status');
+  if (bridge === undefined) return null;
+  try {
+    return (await bridge.invoke('desktop.telegram.status')) as DesktopTelegramStatus;
+  } catch {
+    return null;
+  }
+}
+
+export async function connectDesktopTelegramBot(
+  token: string,
+): Promise<DesktopTelegramConnectResult> {
+  const bridge = getTelegramBridge('desktop.telegram.connect');
+  if (bridge === undefined) {
+    return {
+      ok: false,
+      code: 'UNAVAILABLE',
+      message: 'Telegram continuation is only available in JOY Media Desktop.',
+    };
+  }
+  const trimmed = token.trim();
+  try {
+    const result = (await bridge.invoke('desktop.telegram.connect', {
+      token: trimmed,
+    })) as DesktopTelegramConnectResult;
+    if (!result.ok) {
+      return {
+        ...result,
+        message: scrubTelegramTokenFromText(result.message, trimmed),
+      };
+    }
+    return result;
+  } catch (error) {
+    const raw = error instanceof Error ? error.message : 'Unable to connect Telegram bot.';
+    return {
+      ok: false,
+      code: 'NETWORK_ERROR',
+      message: scrubTelegramTokenFromText(raw, trimmed),
+    };
+  }
+}
+
+export async function pauseDesktopTelegram(): Promise<DesktopTelegramStatus | null> {
+  const bridge = getTelegramBridge('desktop.telegram.pause');
+  if (bridge === undefined) return null;
+  return (await bridge.invoke('desktop.telegram.pause')) as DesktopTelegramStatus;
+}
+
+export async function resumeDesktopTelegram(): Promise<{
+  readonly ok: boolean;
+  readonly message?: string;
+  readonly status: DesktopTelegramStatus;
+} | null> {
+  const bridge = getTelegramBridge('desktop.telegram.resume');
+  if (bridge === undefined) return null;
+  return (await bridge.invoke('desktop.telegram.resume')) as {
+    readonly ok: boolean;
+    readonly message?: string;
+    readonly status: DesktopTelegramStatus;
+  };
+}
+
+export async function disconnectDesktopTelegram(): Promise<DesktopTelegramStatus | null> {
+  const bridge = getTelegramBridge('desktop.telegram.disconnect');
+  if (bridge === undefined) return null;
+  return (await bridge.invoke('desktop.telegram.disconnect')) as DesktopTelegramStatus;
+}
+
+export async function setDesktopTelegramLocalOnly(
+  localOnly: boolean,
+): Promise<DesktopTelegramStatus | null> {
+  const bridge = getTelegramBridge('desktop.telegram.set-local-only');
+  if (bridge === undefined) return null;
+  return (await bridge.invoke('desktop.telegram.set-local-only', {
+    localOnly,
+  })) as DesktopTelegramStatus;
+}
+
+export async function beginDesktopTelegramPairing(): Promise<DesktopTelegramBeginPairingResult | null> {
+  const bridge = getTelegramBridge('desktop.telegram.pairing.begin');
+  if (bridge === undefined) return null;
+  return (await bridge.invoke(
+    'desktop.telegram.pairing.begin',
+  )) as DesktopTelegramBeginPairingResult;
+}
+
+export async function confirmDesktopTelegramPairing(input: {
+  readonly challengeId: string;
+  readonly confirmationCode: string;
+}): Promise<DesktopTelegramConfirmPairingResult | null> {
+  const bridge = getTelegramBridge('desktop.telegram.pairing.confirm');
+  if (bridge === undefined) return null;
+  return (await bridge.invoke(
+    'desktop.telegram.pairing.confirm',
+    input,
+  )) as DesktopTelegramConfirmPairingResult;
+}
+
+export async function cancelDesktopTelegramPairing(): Promise<DesktopTelegramStatus | null> {
+  const bridge = getTelegramBridge('desktop.telegram.pairing.cancel');
+  if (bridge === undefined) return null;
+  return (await bridge.invoke('desktop.telegram.pairing.cancel')) as DesktopTelegramStatus;
+}
+
+export async function revokeDesktopTelegramPairing(): Promise<{
+  readonly revoked: boolean;
+  readonly status: DesktopTelegramStatus;
+} | null> {
+  const bridge = getTelegramBridge('desktop.telegram.pairing.revoke');
+  if (bridge === undefined) return null;
+  return (await bridge.invoke('desktop.telegram.pairing.revoke')) as {
+    readonly revoked: boolean;
+    readonly status: DesktopTelegramStatus;
+  };
+}
+
+export async function listDesktopTelegramGrants(scope?: {
+  readonly catalogProjectId: string;
+  readonly timelineProjectId: string;
+}): Promise<readonly DesktopTelegramSessionGrant[]> {
+  const bridge = getTelegramBridge('desktop.telegram.grants.list');
+  if (bridge === undefined) return [];
+  const data = await bridge.invoke('desktop.telegram.grants.list', scope);
+  return Array.isArray(data) ? (data as readonly DesktopTelegramSessionGrant[]) : [];
+}
+
+export async function shareDesktopTelegramSession(
+  input: DesktopTelegramShareGrantInput,
+): Promise<DesktopTelegramSessionGrant | null> {
+  const bridge = getTelegramBridge('desktop.telegram.grants.share');
+  if (bridge === undefined) return null;
+  return (await bridge.invoke(
+    'desktop.telegram.grants.share',
+    input,
+  )) as DesktopTelegramSessionGrant;
+}
+
+export async function revokeDesktopTelegramGrant(grantId: string): Promise<{
+  readonly revoked: boolean;
+  readonly status: DesktopTelegramStatus;
+} | null> {
+  const bridge = getTelegramBridge('desktop.telegram.grants.revoke');
+  if (bridge === undefined) return null;
+  return (await bridge.invoke('desktop.telegram.grants.revoke', { grantId })) as {
+    readonly revoked: boolean;
+    readonly status: DesktopTelegramStatus;
+  };
+}
+
+export async function registerDesktopTelegramEditor(): Promise<{
+  readonly ok: true;
+  readonly editorGeneration: number;
+} | null> {
+  const bridge = getTelegramBridge('desktop.telegram.editor.register');
+  if (bridge === undefined) return null;
+  return (await bridge.invoke('desktop.telegram.editor.register')) as {
+    readonly ok: true;
+    readonly editorGeneration: number;
+  };
+}
+
+export async function unregisterDesktopTelegramEditor(): Promise<boolean> {
+  const bridge = getTelegramBridge('desktop.telegram.editor.unregister');
+  if (bridge === undefined) return false;
+  try {
+    await bridge.invoke('desktop.telegram.editor.unregister');
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function notifyDesktopTelegramLocalSwitch(): Promise<boolean> {
+  const bridge = getTelegramBridge('desktop.telegram.editor.local-switch');
+  if (bridge === undefined) return false;
+  try {
+    await bridge.invoke('desktop.telegram.editor.local-switch');
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function sendDesktopTelegramChannelOutcome(
+  outcome: DesktopTelegramChannelOutcome,
+): Promise<boolean> {
+  const bridge = getTelegramBridge('desktop.telegram.channel.outcome');
+  if (bridge === undefined) return false;
+  try {
+    const result = (await bridge.invoke('desktop.telegram.channel.outcome', outcome)) as {
+      readonly accepted?: boolean;
+    };
+    return result?.accepted === true;
+  } catch {
+    return false;
+  }
+}
+
+export function subscribeDesktopTelegramChannelRequests(
+  listener: (request: DesktopTelegramChannelRequest) => void,
+): () => void {
+  const bridge = getTelegramBridge('desktop.telegram.channel.outcome');
+  if (bridge?.onTelegramChannelRequest === undefined) return () => {};
+  return bridge.onTelegramChannelRequest(listener);
+}
+
+export function subscribeDesktopTelegramStatus(
+  listener: (status: DesktopTelegramStatus) => void,
+): () => void {
+  const bridge = getTelegramBridge('desktop.telegram.status');
+  if (bridge?.onTelegramStatus === undefined) return () => {};
+  return bridge.onTelegramStatus(listener);
+}
+
+/** True when desktop main exposes durable ACP binding inspection (`desktop.acp.bindings.inspect`). */
+export function isDesktopAcpBindingsAvailable(): boolean {
+  return getTelegramBridge('desktop.acp.bindings.inspect') !== undefined;
+}
+
+/** Inspects opaque durable ACP binding and remote continuation mode for one saved conversation. */
+export async function inspectDesktopAcpBinding(
+  request: DesktopAcpBindingInspectRequest,
+): Promise<DesktopAcpBindingInspectionResult | null> {
+  const bridge = getTelegramBridge('desktop.acp.bindings.inspect');
+  if (bridge === undefined) return null;
+  try {
+    return (await bridge.invoke(
+      'desktop.acp.bindings.inspect',
+      request,
+    )) as DesktopAcpBindingInspectionResult;
+  } catch {
+    return null;
+  }
+}
+
+/** True when desktop main exposes the authorized Telegram remote ACP broker channels. */
+export function isDesktopTelegramAcpAvailable(): boolean {
+  return (
+    getTelegramBridge('desktop.telegram.acp.execute') !== undefined &&
+    getTelegramBridge('desktop.telegram.acp.cancel') !== undefined
+  );
+}
+
+/**
+ * Executes one single-use, main-authorized replies-only remote ACP turn correlated to a real
+ * pending Telegram gateway prompt ticket. Never invokes unrestricted `desktop.acp.prompt`.
+ */
+export async function executeDesktopTelegramAcpTurn(
+  request: DesktopTelegramRemoteAcpExecuteRequest,
+): Promise<DesktopTelegramRemoteAcpExecuteResult> {
+  const bridge = getTelegramBridge('desktop.telegram.acp.execute');
+  if (bridge === undefined) {
+    return {
+      ok: false,
+      code: 'MODEL_UNAVAILABLE',
+      message: 'Telegram ACP continuation is unavailable in this environment.',
+      dispatchStarted: false,
+    };
+  }
+  try {
+    const raw = (await bridge.invoke('desktop.telegram.acp.execute', request)) as
+      DesktopTelegramRemoteAcpExecuteResult | undefined;
+    if (raw === undefined || typeof raw !== 'object' || typeof raw.ok !== 'boolean') {
+      return {
+        ok: false,
+        code: 'INTERNAL_ERROR',
+        message: 'Unexpected response from desktop ACP continuation broker.',
+        dispatchStarted: true,
+      };
+    }
+    return raw;
+  } catch (error) {
+    const rawMsg =
+      error instanceof Error ? error.message : 'Unable to execute remote ACP continuation.';
+    return {
+      ok: false,
+      code: 'INTERNAL_ERROR',
+      message: scrubTelegramTokenFromText(rawMsg),
+      dispatchStarted: true,
+    };
+  }
+}
+
+/** Cancels ONLY the phone-owned active remote ACP run matching `(requestId, bindingId, runId, epoch)`. */
+export async function cancelDesktopTelegramAcpTurn(
+  request: DesktopTelegramRemoteAcpCancelRequest,
+): Promise<DesktopTelegramRemoteAcpCancelResult> {
+  const bridge = getTelegramBridge('desktop.telegram.acp.cancel');
+  if (bridge === undefined) return { cancelled: false };
+  try {
+    const raw = (await bridge.invoke('desktop.telegram.acp.cancel', request)) as
+      DesktopTelegramRemoteAcpCancelResult | undefined;
+    return { cancelled: raw?.cancelled === true };
+  } catch {
+    return { cancelled: false };
+  }
+}
+
+/** Authoritative desktop-surface Approve once / Reject for a pending Telegram edit proposal. */
+export async function decideDesktopTelegramEditProposal(input: {
+  readonly proposalId: string;
+  readonly decision: 'approve' | 'reject';
+}): Promise<DesktopTelegramProposalDecisionResult | null> {
+  const bridge = getTelegramBridge('desktop.telegram.proposals.decide');
+  if (bridge === undefined) return null;
+  try {
+    return (await bridge.invoke(
+      'desktop.telegram.proposals.decide',
+      input,
+    )) as DesktopTelegramProposalDecisionResult;
+  } catch (error) {
+    return {
+      ok: false,
+      code: 'FAILED',
+      message: error instanceof Error ? error.message : 'Unable to decide edit proposal.',
+    };
+  }
+}
+
+export interface DesktopAcpAgentOptionSnapshot {
+  readonly id: string;
+  readonly name: string;
+  readonly installed?: boolean;
+  readonly authReady?: boolean;
+  readonly configOptions?: readonly {
+    readonly id: string;
+    readonly category?: string;
+    readonly currentValue?: string;
+    readonly options?: readonly { readonly value: string; readonly name: string }[];
+  }[];
+}
+
+export async function listDesktopAcpAgentsRaw(): Promise<readonly DesktopAcpAgentOptionSnapshot[]> {
+  const bridge = getTelegramBridge('desktop.acp.list-agents');
+  if (bridge === undefined) return [];
+  try {
+    const raw = await bridge.invoke('desktop.acp.list-agents');
+    return Array.isArray(raw) ? (raw as readonly DesktopAcpAgentOptionSnapshot[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+export interface DesktopCodingWorkspaceInfo {
+  readonly displayName: string;
+  readonly rootPath: string;
+  readonly authorizedAt: string;
+}
+
+export async function getDesktopCodingWorkspace(scope: {
+  readonly catalogProjectId: string;
+  readonly timelineProjectId: string;
+}): Promise<DesktopCodingWorkspaceInfo | null> {
+  const bridge = getTelegramBridge('desktop.coding.get-workspace');
+  if (bridge === undefined) return null;
+  try {
+    const raw = await bridge.invoke('desktop.coding.get-workspace', scope);
+    return raw && typeof raw === 'object' ? (raw as DesktopCodingWorkspaceInfo) : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function selectDesktopCodingWorkspace(scope: {
+  readonly catalogProjectId: string;
+  readonly timelineProjectId: string;
+}): Promise<
+  ({ readonly canceled: true } | ({ readonly canceled: false } & DesktopCodingWorkspaceInfo)) | null
+> {
+  const bridge = getTelegramBridge('desktop.coding.select-workspace');
+  if (bridge === undefined) return null;
+  try {
+    return (await bridge.invoke('desktop.coding.select-workspace', scope)) as
+      { readonly canceled: true } | ({ readonly canceled: false } & DesktopCodingWorkspaceInfo);
+  } catch {
+    return null;
+  }
+}
+
+export async function clearDesktopCodingWorkspace(scope: {
+  readonly catalogProjectId: string;
+  readonly timelineProjectId: string;
+}): Promise<boolean> {
+  const bridge = getTelegramBridge('desktop.coding.clear-workspace');
+  if (bridge === undefined) return false;
+  try {
+    const raw = (await bridge.invoke('desktop.coding.clear-workspace', scope)) as {
+      readonly cleared?: boolean;
+    };
+    return raw?.cleared === true;
+  } catch {
+    return false;
+  }
 }

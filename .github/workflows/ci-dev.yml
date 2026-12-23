@@ -57,6 +57,7 @@ jobs:
           pnpm --version
           sudo apt-get update -qq
           sudo apt-get install -y -qq ffmpeg
+          sudo apt-get install -y -qq fonts-dejavu-core fonts-liberation fonts-noto-core
           ffmpeg -version
           ffprobe -version
       - run: pnpm install --frozen-lockfile
@@ -120,6 +121,7 @@ jobs:
           pnpm --version
           sudo apt-get update -qq
           sudo apt-get install -y -qq ffmpeg
+          sudo apt-get install -y -qq fonts-dejavu-core fonts-liberation fonts-noto-core
           ffmpeg -version
           ffprobe -version
       - run: pnpm install --frozen-lockfile

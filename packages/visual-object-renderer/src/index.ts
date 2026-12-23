@@ -274,16 +274,35 @@ export function visualObjectToRenderNode(
     };
   }
 
-  // shape (or image without pixels) → sprite placeholder
-  const color = shapeColor(object.kind === 'image' ? 'image' : 'shape', object.shape);
+  // shape (or image without pixels) → sprite surface
+  const color =
+    object.kind === 'shape' &&
+    typeof object.fillColor === 'string' &&
+    object.fillColor.trim().length > 0
+      ? parseTextColor(object.fillColor)
+      : shapeColor(object.kind === 'image' ? 'image' : 'shape', object.shape);
+  const width =
+    object.kind === 'shape' &&
+    typeof object.width === 'number' &&
+    Number.isFinite(object.width) &&
+    object.width > 0
+      ? object.width
+      : 100;
+  const height =
+    object.kind === 'shape' &&
+    typeof object.height === 'number' &&
+    Number.isFinite(object.height) &&
+    object.height > 0
+      ? object.height
+      : 100;
   return {
     kind: 'sprite',
     id: object.id,
     zIndex: 0,
     opacity,
     transform: renderTransform,
-    width: 100,
-    height: 100,
+    width,
+    height,
     color,
     ...(effectList ? { effects: effectList } : {}),
   };

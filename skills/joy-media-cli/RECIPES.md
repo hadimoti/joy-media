@@ -246,3 +246,30 @@ if ($LASTEXITCODE -ne 0) { throw "render master failed ($LASTEXITCODE)" }
 $delivery = joy-media render status --job $job.jobId --deliver --sqlite-path $db --json | ConvertFrom-Json
 if ($LASTEXITCODE -ne 0) { throw "render status --deliver failed ($LASTEXITCODE)" }
 ```
+
+---
+
+## Recipe 7 — Local Offline Asset Discovery & License Audit (`joy-media-assets`)
+
+Search the local Asset Library (`$env:JOY_MEDIA_ASSET_LIBRARY`, e.g. `$HOME\joy-media-assets`) first before calling `joy-media stock search`. Pair with [joy-media-assets](../joy-media-assets/SKILL.md).
+
+```powershell
+$library = if ($env:JOY_MEDIA_ASSET_LIBRARY) { $env:JOY_MEDIA_ASSET_LIBRARY } else { Join-Path $HOME 'joy-media-assets' }
+$finder = Join-Path $library '_index\find-assets.mjs'
+
+# 1. One-shot creative kit across 3D, HDRI, PBR, 2D, VFX, music, SFX, and LUTs
+$kit = node $finder bundle cyberpunk --mood driving --light night --lut film --per-domain 3 --json | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0) { throw "bundle query failed ($LASTEXITCODE)" }
+
+# 2. Targeted search + license/attribution audit
+$sfx = node $finder search "whoosh transition" --domain audio --category sfx --max-dur 3 --limit 5 --json | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0) { throw "sfx search failed ($LASTEXITCODE)" }
+$credits = node $finder credits $sfx.items[0].relativePath --json | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0) { throw "credits check failed ($LASTEXITCODE)" }
+
+# 3. Verify native JOY catalog visibility & safely import into project (originals untouched)
+joy-media assets list --library $library --kind audio --search whoosh --limit 5 --json
+if ($LASTEXITCODE -ne 0) { throw "assets list failed ($LASTEXITCODE)" }
+joy-media assets import $sfx.items[0].absolutePath --project $projectId --sqlite-path $db --json
+if ($LASTEXITCODE -ne 0) { throw "assets import failed ($LASTEXITCODE)" }
+```

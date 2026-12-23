@@ -414,6 +414,7 @@
   text-align: start;
 }
 
+.inspector-panel .inspector-selection-row > .inspector-playhead-readout,
 .inspector-panel .inspector-selection-row > .inspector-playhead-meta {
   flex: none;
 }

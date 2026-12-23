@@ -36,6 +36,7 @@ function editorChunk(id: string): string | undefined {
     moduleId.endsWith('/apps/editor-web/src/WorkspaceDock.tsx')
   )
     return 'dockview';
+  if (moduleId.includes('/node_modules/zod/')) return 'joy-agent-parts';
   if (
     moduleId.includes('/node_modules/pixi.js/') ||
     moduleId.includes('/node_modules/earcut/') ||
@@ -127,6 +128,13 @@ function editorChunk(id: string): string | undefined {
   if (/\/apps\/editor-web\/src\/joy-agent\/(look-|living-look-)/.test(moduleId)) {
     return 'joy-agent-looks';
   }
+  if (
+    /\/apps\/editor-web\/src\/joy-agent\/(turn-lease|session-coordinator|resume-context|conversation-turn|channel-bridge)\.ts$/.test(
+      moduleId,
+    )
+  ) {
+    return 'joy-agent-session';
+  }
   if (moduleId.includes('/apps/editor-web/src/AgentPanel')) return 'joy-panels-agent';
   if (moduleId.includes('/apps/editor-web/src/WorkflowsPanel')) return 'joy-panels-workflows';
   if (
@@ -210,6 +218,12 @@ function editorChunk(id: string): string | undefined {
     return 'joy-editing';
   }
   if (packageName === 'html-scene-runtime') return 'joy-scenes';
+  if (
+    moduleId.includes('/packages/joy-agent-engine/') &&
+    /\/(parts|contracts)\.[cm]?[jt]s(?:\?|$)/.test(moduleId)
+  ) {
+    return 'joy-agent-parts';
+  }
   if (packageName === 'joy-agent-engine') return 'joy-agent-runtime';
   if (packageName === 'agent-tools' || packageName === 'workflow-engine') {
     return 'joy-automation';

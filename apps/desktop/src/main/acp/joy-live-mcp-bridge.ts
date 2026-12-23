@@ -2,7 +2,10 @@ import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypt
 import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, statSync } from 'node:fs';
 import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import { basename, extname, join, resolve } from 'node:path';
-import type { AcpWriteApprovalPolicy } from '@joy-media/joy-agent-engine';
+import {
+  isDestructiveTimelineOperationRequest,
+  type AcpWriteApprovalPolicy,
+} from '@joy-media/joy-agent-engine';
 import {
   DesktopSkillSessionError,
   isVerifiedJoyWindowTitle,
@@ -113,41 +116,23 @@ export interface JoyLiveMcpBridgeOptions {
   readonly nowMs?: (() => number) | undefined;
 }
 
-const DESTRUCTIVE_OPERATION_KINDS: ReadonlySet<string> = new Set([
-  'delete_clip',
-  'remove_clip',
-  'delete_track',
-  'remove_track',
-  'clear_timeline',
-  'replace_timeline',
-  'ripple_delete',
-  'batch_delete',
-  'purge_project',
-  'delete_scene',
-  'delete_asset',
-]);
+function readOperationKind(op: unknown): string {
+  if (!op || typeof op !== 'object' || Array.isArray(op)) return '';
+  const record = op as Record<string, unknown>;
+  const raw =
+    typeof record['kind'] === 'string' && record['kind'].trim().length > 0
+      ? record['kind']
+      : typeof record['type'] === 'string' && record['type'].trim().length > 0
+        ? record['type']
+        : '';
+  return raw.trim();
+}
 
 export function isDestructiveTimelineEdit(
   toolName: string,
   args: Readonly<Record<string, unknown>>,
 ): boolean {
-  if (args['destructive'] === true) return true;
-  if (toolName !== 'joy_edit') return false;
-  const op = args['operation'];
-  if (op && typeof op === 'object' && !Array.isArray(op)) {
-    const kind = String((op as Record<string, unknown>)['kind'] ?? '').toLowerCase();
-    if (DESTRUCTIVE_OPERATION_KINDS.has(kind)) return true;
-    if (/^(?:delete|remove|clear|purge|ripple_delete|replace_timeline)/i.test(kind)) return true;
-  }
-  const opKind =
-    typeof args['operationKind'] === 'string' ? args['operationKind'].toLowerCase() : '';
-  if (
-    opKind &&
-    (DESTRUCTIVE_OPERATION_KINDS.has(opKind) || /^(?:delete|remove|clear|purge)/i.test(opKind))
-  ) {
-    return true;
-  }
-  return false;
+  return isDestructiveTimelineOperationRequest(toolName, args);
 }
 
 export interface PaQSpendGateVerdict {
@@ -307,14 +292,24 @@ const LIVE_MCP_TOOLS = Object.freeze([
   {
     name: 'joy_edit',
     description:
-      'Apply or stage a transactional, undoable timeline/project edit in the live JOY Media Desktop window.',
+      'Apply or stage a transactional, undoable timeline/project edit in the live JOY Media Desktop window. Pass operation.kind from supportedOperations returned by joy_project_inspect (e.g. timeline.addMarker, marker.remove, timeline.trimClip, text.setContent).',
     inputSchema: {
       type: 'object',
       properties: {
         projectId: { type: 'string' },
         expectedRevision: { type: 'string' },
         idempotencyKey: { type: 'string' },
-        operation: { type: 'object' },
+        operation: {
+          type: 'object',
+          description: 'Edit operation payload. Must include "kind" (e.g. "timeline.addMarker").',
+          properties: {
+            kind: {
+              type: 'string',
+              description: 'Operation kind from joy_project_inspect.supportedOperations.',
+            },
+          },
+          required: ['kind'],
+        },
         approvedProposalId: { type: 'string' },
       },
       required: ['operation'],
@@ -726,12 +721,7 @@ export async function startJoyLiveMcpBridge(
 
       if (mustStage) {
         const proposalId = `prop-${randomUUID().slice(0, 12)}`;
-        const opKind =
-          rawArgs['operation'] &&
-          typeof rawArgs['operation'] === 'object' &&
-          typeof (rawArgs['operation'] as Record<string, unknown>)['kind'] === 'string'
-            ? String((rawArgs['operation'] as Record<string, unknown>)['kind'])
-            : name;
+        const opKind = readOperationKind(rawArgs['operation']) || name;
         const proposal: LiveEditorStagedProposal = {
           proposalId,
           toolName: name,
@@ -967,7 +957,7 @@ export async function startJoyLiveMcpBridge(
         result: {
           protocolVersion: JOY_LIVE_MCP_PROTOCOL_VERSION,
           capabilities: { tools: {} },
-          serverInfo: { name: 'joy-media-live', version: '1.2.1' },
+          serverInfo: { name: 'joy-media-live', version: '1.2.2' },
         },
       });
       return;
@@ -1092,12 +1082,30 @@ export interface DesktopSkillWindowLifecycle {
   readonly getActiveProjectId: () => string;
   readonly setActiveProjectId: (nextProjectId: string) => void;
   readonly rebindIfAllowed: () => void;
+  readonly dispose: () => void;
+}
+
+function detachOwnedWindowListener(
+  emitter: Partial<Pick<DesktopBrowserWindowLike, 'off' | 'removeListener'>> | undefined,
+  event: string,
+  listener: (...args: unknown[]) => void,
+): void {
+  if (!emitter) return;
+  try {
+    if (typeof emitter.off === 'function') {
+      emitter.off(event, listener);
+    } else if (typeof emitter.removeListener === 'function') {
+      emitter.removeListener(event, listener);
+    }
+  } catch {
+    // Electron BrowserWindow/WebContents can already be destroyed during teardown.
+  }
 }
 
 /**
  * Keeps `DesktopSkillCoordinator` bound across Chromium's initial `loadURL` (`did-start-loading`
  * retires any pre-load binding, so `did-finish-load` must re-bind) and updates `projectId`
- * whenever the active editor project changes without cancelling in-flight calls unnecessarily.
+ * whenever the active editor project changes without accumulating window listeners.
  */
 export function attachDesktopSkillWindowLifecycle(
   options: AttachDesktopSkillWindowLifecycleOptions,
@@ -1106,6 +1114,8 @@ export function attachDesktopSkillWindowLifecycle(
     options.initialProjectId && options.initialProjectId.trim().length > 0
       ? options.initialProjectId.trim()
       : 'local-editor-project';
+  const webContents = options.browserWindow.webContents;
+  let disposed = options.browserWindow.isDestroyed?.() === true;
 
   const resolveSafeJoyTitle = (): string => {
     const raw = options.browserWindow.getTitle?.() ?? '';
@@ -1113,7 +1123,7 @@ export function attachDesktopSkillWindowLifecycle(
   };
 
   const bindNow = (): void => {
-    if (options.browserWindow.isDestroyed?.() === true) return;
+    if (disposed || options.browserWindow.isDestroyed?.() === true) return;
     options.coordinator.bindWindow({
       windowId: options.windowId,
       title: resolveSafeJoyTitle(),
@@ -1123,17 +1133,34 @@ export function attachDesktopSkillWindowLifecycle(
     });
   };
 
-  bindNow();
-
-  options.browserWindow.webContents.on('did-finish-load', () => {
-    if (options.browserWindow.isDestroyed?.() === true) return;
+  const onDidFinishLoad = (): void => {
+    if (disposed || options.browserWindow.isDestroyed?.() === true) return;
     if (!options.isAllowedLoadedPage()) return;
     bindNow();
-  });
+  };
+
+  const dispose = (): void => {
+    if (disposed) return;
+    disposed = true;
+    detachOwnedWindowListener(webContents, 'did-finish-load', onDidFinishLoad);
+    detachOwnedWindowListener(options.browserWindow, 'closed', onClosed);
+    options.coordinator.unbindWindow(options.windowId, options.browserWindow);
+  };
+
+  const onClosed = (): void => {
+    dispose();
+  };
+
+  if (!disposed) {
+    bindNow();
+    webContents.on('did-finish-load', onDidFinishLoad);
+    options.browserWindow.on('closed', onClosed);
+  }
 
   return {
     getActiveProjectId: () => activeProjectId,
     setActiveProjectId: (nextProjectId: string) => {
+      if (disposed) return;
       const trimmed = nextProjectId.trim();
       if (trimmed.length === 0) return;
       const current = options.coordinator.getWindowBinding(options.windowId);
@@ -1144,10 +1171,12 @@ export function attachDesktopSkillWindowLifecycle(
       }
     },
     rebindIfAllowed: () => {
+      if (disposed) return;
       if (options.isAllowedLoadedPage()) {
         bindNow();
       }
     },
+    dispose,
   };
 }
 
@@ -1371,6 +1400,7 @@ export async function buildLiveProjectHeadInspection(options: {
     tracksCount: tracks.length,
     clipsCount,
     tracks,
+    markers: Array.isArray(visualDoc?.['markers']) ? visualDoc['markers'] : [],
     visualObjects: visualObjectList,
     assets: Object.entries(assets).map(([id, asset]) => ({
       id,
@@ -1398,6 +1428,10 @@ export const LIVE_EDIT_SUPPORTED_OPERATIONS = Object.freeze([
   'text.setContent',
   'motion.setKeyframe',
   'motion.removeKeyframe',
+  'marker.add',
+  'timeline.addMarker',
+  'marker.remove',
+  'timeline.removeMarker',
 ]);
 
 export interface LiveImportedAssetMetadata {
@@ -1443,7 +1477,7 @@ export function mutateLiveBundleForOperation(
   bundle['timeline'] = timeline;
   bundle['visual'] = visual;
 
-  const rawKind = typeof rawOp['kind'] === 'string' ? rawOp['kind'].trim() : '';
+  const rawKind = readOperationKind(rawOp);
   const idPrefix = options.idPrefix ?? randomUUID().slice(0, 8);
   const rootCompId =
     (typeof timeline['rootCompositionId'] === 'string'
@@ -2085,6 +2119,83 @@ export function mutateLiveBundleForOperation(
     };
   }
 
+  if (rawKind === 'marker.add' || rawKind === 'timeline.addMarker') {
+    const rawMarker =
+      rawOp['marker'] && typeof rawOp['marker'] === 'object' && !Array.isArray(rawOp['marker'])
+        ? (rawOp['marker'] as Record<string, unknown>)
+        : rawOp;
+    const rawTimeUs =
+      typeof rawMarker['timeUs'] === 'number' && Number.isFinite(rawMarker['timeUs'])
+        ? Math.max(0, Math.round(rawMarker['timeUs']))
+        : typeof rawMarker['timeSec'] === 'number' && Number.isFinite(rawMarker['timeSec'])
+          ? Math.max(0, Math.round(rawMarker['timeSec'] * 1_000_000))
+          : typeof rawMarker['timeSeconds'] === 'number' &&
+              Number.isFinite(rawMarker['timeSeconds'])
+            ? Math.max(0, Math.round(rawMarker['timeSeconds'] * 1_000_000))
+            : undefined;
+    if (rawTimeUs === undefined) {
+      throw new Error('marker.add requires a non-negative timeUs (or timeSec) value.');
+    }
+    const existingMarkers = Array.isArray(visual['markers'])
+      ? ([...(visual['markers'] as Record<string, unknown>[])] as Record<string, unknown>[])
+      : [];
+    const markerId =
+      typeof rawMarker['id'] === 'string' && rawMarker['id'].trim().length > 0
+        ? rawMarker['id'].trim()
+        : `marker-${idPrefix}-${existingMarkers.length + 1}`;
+    if (existingMarkers.some((m) => m?.['id'] === markerId)) {
+      throw new Error(`Marker "${markerId}" already exists.`);
+    }
+    const label =
+      typeof rawMarker['label'] === 'string' && rawMarker['label'].trim().length > 0
+        ? rawMarker['label'].trim().slice(0, 160)
+        : `Marker ${existingMarkers.length + 1}`;
+    const kind = rawMarker['kind'] === 'chapter' ? 'chapter' : 'marker';
+    const color =
+      typeof rawMarker['color'] === 'string' &&
+      /^#[0-9a-fA-F]{3,8}$/.test(rawMarker['color'].trim())
+        ? rawMarker['color'].trim()
+        : '#f2c94c';
+    const marker: Record<string, unknown> = {
+      id: markerId,
+      timeUs: rawTimeUs,
+      label,
+      kind,
+      color,
+    };
+    visual['markers'] = [...existingMarkers, marker];
+    return {
+      bundle,
+      operationKind: 'marker.add',
+      receiptExtras: { markerId, marker },
+    };
+  }
+
+  if (rawKind === 'marker.remove' || rawKind === 'timeline.removeMarker') {
+    const markerId =
+      typeof rawOp['markerId'] === 'string' && rawOp['markerId'].trim().length > 0
+        ? rawOp['markerId'].trim()
+        : typeof rawOp['id'] === 'string' && rawOp['id'].trim().length > 0
+          ? rawOp['id'].trim()
+          : '';
+    if (!markerId) {
+      throw new Error('marker.remove requires a markerId.');
+    }
+    const existingMarkers = Array.isArray(visual['markers'])
+      ? (visual['markers'] as Record<string, unknown>[])
+      : [];
+    const nextMarkers = existingMarkers.filter((m) => m?.['id'] !== markerId);
+    if (nextMarkers.length === existingMarkers.length) {
+      throw new Error(`Marker "${markerId}" was not found.`);
+    }
+    visual['markers'] = nextMarkers;
+    return {
+      bundle,
+      operationKind: 'marker.remove',
+      receiptExtras: { markerId },
+    };
+  }
+
   throw new Error(
     `Unsupported live joy_edit operation "${rawKind}". Supported: ${LIVE_EDIT_SUPPORTED_OPERATIONS.join(', ')}`,
   );
@@ -2177,7 +2288,7 @@ export function createLiveProjectHeadRpcExecutor(deps: {
         !Array.isArray(args['operation'])
           ? (args['operation'] as Record<string, unknown>)
           : {};
-      const rawKind = typeof rawOp['kind'] === 'string' ? rawOp['kind'].trim() : '';
+      const rawKind = readOperationKind(rawOp);
 
       let importedAsset: LiveImportedAssetMetadata | undefined;
       if (rawKind === 'media.import' || rawKind === 'importMedia') {

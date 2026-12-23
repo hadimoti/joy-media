@@ -167,8 +167,7 @@ const LIBRARY_SUBTABS: readonly {
 
 /**
  * Card preview per built-in motion: the `@keyframes` name in `app.css` plus its
- * timing function. Every card runs the same logo PNG — the loop alternates, so
- * an intro reads as enter-then-leave and an outro as leave-then-return.
+ * timing function. Play forward so the direction of an exit stays unambiguous.
  */
 const MOTION_CARD_PREVIEWS: Readonly<Record<string, readonly [string, string]>> = {
   'joy-fade-in': ['m-fade-in', 'ease-in'],
@@ -203,11 +202,27 @@ const MOTION_CARD_PREVIEWS: Readonly<Record<string, readonly [string, string]>> 
   'joy-fly-through-out': ['m-fly-through-out', 'cubic-bezier(0.5, 0, 0.9, 0.4)'],
 };
 
-function previewAnimationValue(motion: MotionDescriptor): string | undefined {
+function motionTrail(id: string): string {
+  if (id.includes('bounce')) return 'M0 16 Q21 96 39 48 T69 47 Q77 58 99 32';
+  if (id.includes('spin') || id.includes('roll'))
+    return 'M7 68 C87 101 107 7 51 18 S15 81 59 64 Q74 56 74 40';
+  if (id.includes('swing') || id.includes('arc')) return 'M3 31 Q54 107 97 25';
+  if (id.includes('flip-in-x')) return 'M50 4 C93 4 93 71 50 71 S9 4 50 4';
+  if (id.includes('flip')) return 'M5 43 C5 18 95 18 95 43 S5 68 5 43';
+  if (id.includes('slide') && /up|down/.test(id)) return 'M50 2 V78';
+  if (id.includes('slide')) return 'M2 42 H98';
+  if (id.includes('rubber')) return 'M1 43 Q12 19 24 43 T48 43 T72 43 T99 43';
+  if (/zoom|depth|punch|pop|fly/.test(id)) return 'M14 9 L86 75 M14 75 L86 9';
+  return 'M4 64 Q40 64 79 16';
+}
+
+function previewAnimationValue(motion: MotionDescriptor, durationUs?: number): string | undefined {
   const preview = MOTION_CARD_PREVIEWS[motion.id];
   if (preview === undefined) return undefined;
   const [keyframes, easing] = preview;
-  return `${keyframes} ${motion.durationMs}ms ${easing} infinite alternate`;
+  const ms = durationUs === undefined ? motion.durationMs : durationUs / 1000;
+  // Avoid rapid flashing on the shortest overrides. Replay on the next hover.
+  return `${keyframes} ${ms}ms ${easing} ${ms < 650 ? 1 : 'infinite'}`;
 }
 
 function MotionCard({
@@ -228,7 +243,7 @@ function MotionCard({
   readonly onToggleFavorite: (id: string) => void;
 }) {
   const [previewActive, setPreviewActive] = useState(false);
-  const animValue = previewAnimationValue(motion);
+  const animValue = previewAnimationValue(motion, chosenDurationUs);
   const phase = classifyMotionPresetPhase(motion.id);
   const cardStyle =
     animValue === undefined
@@ -273,10 +288,26 @@ function MotionCard({
         onClick={() => onApply(motion)}
       >
         <div className="motion-card-preview" aria-hidden="true">
+          <svg className="motion-card-trail" viewBox="0 0 100 80" fill="none" focusable="false">
+            <path
+              d={motionTrail(motion.id)}
+              stroke="currentColor"
+              strokeDasharray="2 4"
+              strokeLinecap="round"
+            />
+          </svg>
           <div className="motion-card-live">
-            <span className="motion-card-geometric-glyph" />
+            <img
+              src="/assets/motion-plane.webp"
+              alt=""
+              draggable={false}
+              width="192"
+              height="192"
+            />
           </div>
-          <span className="motion-card-duration">{(motion.durationMs / 1000).toFixed(1)}s</span>
+          <span className="motion-card-duration">
+            {((chosenDurationUs ?? motion.durationMs * 1000) / 1000000).toFixed(1)}s
+          </span>
         </div>
         <div className="motion-card-body">
           <span className="motion-card-name" title={motion.name}>

@@ -194,6 +194,28 @@ export function CommandIcon() {
   );
 }
 
+/** Platform-neutral Command Palette icon (`>_`) used in top chrome instead of macOS `⌘`. */
+export function CommandPaletteIcon() {
+  return (
+    <Svg>
+      <rect x="2" y="3" width="12" height="10" rx="2" />
+      <path d="m5 6.5 2 1.75L5 10" />
+      <path d="M8.5 10H11" />
+    </Svg>
+  );
+}
+
+/** Crisp Joy Code toggle icon replacing raw `JC` shorthand in top chrome. */
+export function JoyCodeToggleIcon() {
+  return (
+    <Svg>
+      <rect x="2" y="2.5" width="12" height="11" rx="2" />
+      <path d="M10 2.5v11" />
+      <path d="M6.2 5.4c.25 1.05.75 1.55 1.8 1.8-1.05.25-1.55.75-1.8 1.8-.25-1.05-.75-1.55-1.8-1.8 1.05-.25 1.55-.75 1.8-1.8Z" />
+    </Svg>
+  );
+}
+
 export function LockIcon() {
   return (
     <Svg>
@@ -302,6 +324,36 @@ export function InfoIcon() {
 
 export function PlusIcon() {
   return <PngMaskIcon src={UI_ICONS.add} />;
+}
+
+/** Crisp 16px stroke plus matching FolderIcon on Projects Library action tiles (V122-05). */
+export function PlusLargeIcon() {
+  return (
+    <Svg>
+      <path d="M8 2.75v10.5M2.75 8h10.5" />
+    </Svg>
+  );
+}
+
+/** Saved project document icon distinguishing Open saved project from Open project folder (V122-05). */
+export function OpenFileIcon() {
+  return (
+    <Svg>
+      <path d="M4 2.5h5.25L12.5 5.75v7.75a1 1 0 0 1-1 1h-7.5a1 1 0 0 1-1-1v-10a1 1 0 0 1 1-1Z" />
+      <path d="M9 2.5V6h3.5" />
+      <path d="M6 9.5h4M8.25 7.75 10 9.5l-1.75 1.75" />
+    </Svg>
+  );
+}
+
+/** Layout toggle glyph for Compact layout (never an ambiguous bare + sign, V122-12). */
+export function CompactLayoutIcon({ active }: { readonly active: boolean }) {
+  return (
+    <Svg>
+      <rect x="2.25" y="2.75" width="11.5" height="10.5" rx="1.5" />
+      <path d={active ? 'M5.5 2.75v10.5M2.25 8h11.5' : 'M2.25 9.25h11.5'} />
+    </Svg>
+  );
 }
 
 /** A shelf of books — the Library panel. Drawn on the app's 16 px grid with
@@ -1246,6 +1298,33 @@ export function TrackMaskIcon() {
   );
 }
 
+export function SubjectMaskIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <rect
+        x="2.25"
+        y="2.25"
+        width="19.5"
+        height="19.5"
+        rx="3.2"
+        stroke="currentColor"
+        strokeWidth="1.6"
+      />
+      <rect x="4" y="4" width="3.2" height="3.2" fill="currentColor" fillOpacity="0.34" />
+      <rect x="10.4" y="4" width="3.2" height="3.2" fill="currentColor" fillOpacity="0.34" />
+      <rect x="16.8" y="4" width="3.2" height="3.2" fill="currentColor" fillOpacity="0.34" />
+      <rect x="7.2" y="7.2" width="3.2" height="3.2" fill="currentColor" fillOpacity="0.34" />
+      <rect x="13.6" y="7.2" width="3.2" height="3.2" fill="currentColor" fillOpacity="0.34" />
+      <rect x="4" y="10.4" width="3.2" height="3.2" fill="currentColor" fillOpacity="0.34" />
+      <rect x="16.8" y="10.4" width="3.2" height="3.2" fill="currentColor" fillOpacity="0.34" />
+      <rect x="4" y="16.8" width="3.2" height="3.2" fill="currentColor" fillOpacity="0.34" />
+      <rect x="16.8" y="16.8" width="3.2" height="3.2" fill="currentColor" fillOpacity="0.34" />
+      <circle cx="12" cy="8.9" r="3.1" fill="currentColor" />
+      <path d="M6.8 20.6v-1.7a5.2 5.2 0 0 1 10.4 0v1.7H6.8Z" fill="currentColor" />
+    </svg>
+  );
+}
+
 /** Isometric scene glyph shared by Joy Code and both timeline lenses. */
 export function CubeIcon() {
   return (
@@ -1601,6 +1680,43 @@ export function CloudSearchIcon({ size = 14 }: { readonly size?: number }) {
       strokeLinejoin="round"
     >
       <path d="M13.5 14.5l1 1M14 12.5a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0ZM8.4 19C5.42 19 3 16.6 3 13.65 3 11.2 4.8 8.94 7.5 8.5 8.35 6.49 10.35 5 12.69 5c2.99 0 5.44 2.32 5.61 5.25 1.59.69 2.7 2.4 2.7 4.25A4.5 4.5 0 0 1 16.5 19Z" />
+    </svg>
+  );
+}
+
+/** Captions speech-bubble glyph for the Timeline toolbar CC toggle (captions-bubble-.svg). */
+export function CaptionsBubbleIcon({ size = 14 }: { readonly size?: number }) {
+  return (
+    <svg
+      aria-hidden="true"
+      focusable="false"
+      width={size}
+      height={size}
+      viewBox="0 0 56 56"
+      fill="currentColor"
+    >
+      <path d="M 16.5860 52.2461 C 17.7579 52.2461 18.5548 51.6367 19.9610 50.3711 L 28.0704 43.1758 L 43.0938 43.1758 C 50.0783 43.1758 53.8280 39.3086 53.8280 32.4414 L 53.8280 14.4883 C 53.8280 7.6211 50.0783 3.7539 43.0938 3.7539 L 12.9064 3.7539 C 5.9454 3.7539 2.1720 7.5976 2.1720 14.4883 L 2.1720 32.4414 C 2.1720 39.3320 5.9454 43.1758 12.9064 43.1758 L 14.0313 43.1758 L 14.0313 49.2695 C 14.0313 51.0742 14.9688 52.2461 16.5860 52.2461 Z M 17.5469 47.9570 L 17.5469 41.1602 C 17.5469 39.8945 17.0782 39.4023 15.7891 39.4023 L 12.9298 39.4023 C 8.1720 39.4023 5.9454 36.9883 5.9454 32.4180 L 5.9454 14.4883 C 5.9454 9.9180 8.1720 7.5273 12.9298 7.5273 L 43.0938 7.5273 C 47.8280 7.5273 50.0548 9.9180 50.0548 14.4883 L 50.0548 32.4180 C 50.0548 36.9883 47.8280 39.4023 43.0938 39.4023 L 27.9064 39.4023 C 26.6173 39.4023 25.9376 39.5898 25.0469 40.5039 Z M 13.3282 26.6758 L 23.0079 26.6758 C 23.7579 26.6758 24.3438 26.0898 24.3438 25.3164 C 24.3438 24.5898 23.7579 23.9571 23.0079 23.9571 L 13.3282 23.9571 C 12.5782 23.9571 11.9923 24.5898 11.9923 25.3164 C 11.9923 26.0898 12.5782 26.6758 13.3282 26.6758 Z M 27.8360 26.6758 L 43.0001 26.6758 C 43.7501 26.6758 44.3596 26.0898 44.3596 25.3164 C 44.3596 24.5898 43.7501 23.9571 43.0001 23.9571 L 27.8360 23.9571 C 27.0860 23.9571 26.5001 24.5898 26.5001 25.3164 C 26.5001 26.0898 27.0860 26.6758 27.8360 26.6758 Z M 13.3282 32.8164 L 17.3126 32.8164 C 18.0626 32.8164 18.6720 32.2305 18.6720 31.4805 C 18.6720 30.7071 18.0626 30.0976 17.3126 30.0976 L 13.3282 30.0976 C 12.5782 30.0976 11.9923 30.7071 11.9923 31.4805 C 11.9923 32.2305 12.5782 32.8164 13.3282 32.8164 Z M 22.1642 32.8164 L 33.9064 32.8164 C 34.6564 32.8164 35.2423 32.2305 35.2423 31.4805 C 35.2423 30.7071 34.6564 30.0976 33.9064 30.0976 L 22.1642 30.0976 C 21.4142 30.0976 20.8048 30.7071 20.8048 31.4805 C 20.8048 32.2305 21.4142 32.8164 22.1642 32.8164 Z M 38.7344 32.8164 L 43.0001 32.8164 C 43.7501 32.8164 44.3596 32.2305 44.3596 31.4805 C 44.3596 30.7071 43.7501 30.0976 43.0001 30.0976 L 38.7344 30.0976 C 37.9844 30.0976 37.3985 30.7071 37.3985 31.4805 C 37.3985 32.2305 37.9844 32.8164 38.7344 32.8164 Z" />
+    </svg>
+  );
+}
+
+/** Bezier draw-curve glyph for the Timeline toolbar Curves toggle (draw-curve-icon.svg). */
+export function DrawCurveIcon({ size = 18 }: { readonly size?: number }) {
+  return (
+    <svg
+      aria-hidden="true"
+      focusable="false"
+      width={size}
+      height={Math.round((size * 306.65) / 512)}
+      viewBox="0 0 512 306.65"
+      fill="currentColor"
+      fillRule="evenodd"
+      clipRule="evenodd"
+    >
+      <path
+        fillRule="nonzero"
+        d="M81.23 35.4h131.08V10.28c0-5.68 4.6-10.28 10.28-10.28h76.81c5.68 0 10.28 4.6 10.28 10.28V35.4h121.11a41.899 41.899 0 0 1 9.9-15.73l.08-.08c7.57-7.54 17.99-12.21 29.46-12.21 11.47 0 21.9 4.68 29.49 12.24l.07.08C507.34 27.28 512 37.69 512 49.16c0 11.5-4.68 21.93-12.24 29.49l-.02.02.02.03c-7.56 7.55-18 12.23-29.53 12.23-11.54 0-21.98-4.68-29.54-12.23l-.74-.81a42.047 42.047 0 0 1-9.16-14.97h-58.16a225.789 225.789 0 0 1 51.47 40.78c30.38 32.31 51.62 74.02 59.38 121.94h15.63c6.82 0 12.34 5.53 12.34 12.35v56.32c0 6.81-5.52 12.34-12.34 12.34h-55.67c-6.82 0-12.35-5.53-12.35-12.34v-56.32c0-6.82 5.53-12.35 12.35-12.35h12.23c-7.4-40.43-25.74-75.65-51.57-103.12-25.34-26.95-57.9-46.46-94.42-56.13v21.65c0 5.67-4.6 10.28-10.28 10.28h-76.81c-5.68 0-10.28-4.61-10.28-10.28V66.45c-37.36 10.05-70.53 30.37-96.07 58.47-24.65 27.09-42.2 61.42-49.61 100.72h11.93c6.81 0 12.34 5.53 12.34 12.35v56.32c0 6.81-5.53 12.34-12.34 12.34H22.89c-6.82 0-12.35-5.53-12.35-12.34v-56.32c0-6.82 5.53-12.35 12.35-12.35h15.89c7.79-46.64 28.13-87.33 57.13-119.22a225.7 225.7 0 0 1 53.95-43.5H81.21a41.899 41.899 0 0 1-9.9 15.73l-.07.07c-7.58 7.55-18 12.21-29.46 12.21-11.48 0-21.91-4.67-29.5-12.24l-.07-.07C4.66 71.04 0 60.62 0 49.16c0-11.48 4.67-21.91 12.24-29.49l.07-.08c7.58-7.54 18-12.21 29.47-12.21 11.48 0 21.93 4.69 29.51 12.26l.02-.02c4.4 4.4 7.82 9.78 9.92 15.78z"
+      />
     </svg>
   );
 }

@@ -41,7 +41,16 @@ import {
 } from './icons.js';
 import { confirmDialog } from './app-dialogs.js';
 import { AgentSlotsSection } from './AgentSlotsSection.js';
-import { AcpHarnessesAccordion } from './joy-agent/ui/AcpHarnessesAccordion.js';
+import {
+  AcpHarnessesAccordion,
+  getCachedAcpInstalledAgents,
+  loadAcpInstalledAgents,
+  type AcpInstalledAgentInfo,
+} from './joy-agent/ui/AcpHarnessesAccordion.js';
+import {
+  TelegramConnection,
+  type TelegramActiveRouteSummary,
+} from './joy-agent/ui/TelegramConnection.js';
 import {
   ACP_ACTIVE_BANNER_STATUS,
   acpSelectionStore,
@@ -91,6 +100,8 @@ import {
   budgetTag,
   canMakeLabel,
   connectionFailedMessage,
+  formatTelegramAcpRouteDetail,
+  formatTelegramAcpRouteLabel,
   mediaCheckComplete,
   missingItemsMessage,
   modelsReadyTag,
@@ -296,6 +307,9 @@ export function JoyAgentSettingsDialog({
 
   const [activeTab, setActiveTab] = useState<JoyAgentSettingsTab>(initialTab);
   const activeAcpSelection = useAcpSelection();
+  const [scannedAcpAgents, setScannedAcpAgents] = useState<readonly AcpInstalledAgentInfo[]>(
+    () => getCachedAcpInstalledAgents() ?? [],
+  );
   const [qualityCheckBudgetDrafts, setQualityCheckBudgetDrafts] = useState<
     Partial<Record<QualityCheckBudgetKey, string>>
   >({});
@@ -531,6 +545,26 @@ export function JoyAgentSettingsDialog({
   useEffect(() => {
     void loadProfiles();
   }, []);
+
+  useEffect(() => {
+    if (activeAcpSelection === null) return;
+    const cached = getCachedAcpInstalledAgents();
+    if (cached !== null) {
+      setScannedAcpAgents(cached);
+      return;
+    }
+    let cancelled = false;
+    void loadAcpInstalledAgents(false)
+      .then((outcome) => {
+        if (!cancelled && mountedRef.current && outcome.agents !== undefined) {
+          setScannedAcpAgents(outcome.agents);
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [activeAcpSelection]);
 
   useEffect(() => {
     setConnectionStatus(status);
@@ -1203,6 +1237,54 @@ export function JoyAgentSettingsDialog({
       ? `${activeAcpDisplayName} · ${activeAcpSelection.modelName ?? activeAcpSelection.modelOptionId}`
       : activeAcpDisplayName
     : undefined;
+
+  const activeAcpInstalledInfo = activeAcpSelection
+    ? (getCachedAcpInstalledAgents() ?? scannedAcpAgents).find(
+        (item) => item.id === activeAcpSelection.agentId,
+      )
+    : undefined;
+
+  const telegramActiveRoute: TelegramActiveRouteSummary | undefined = (() => {
+    if (activeAcpSelection !== null && activeAcpBannerModel !== undefined) {
+      const remoteCapability = activeAcpInstalledInfo?.remoteCapability;
+      let readiness: 'ready' | 'needs-auth' | 'unavailable' | 'unverified';
+      let reason: string | undefined;
+      if (activeAcpInstalledInfo === undefined) {
+        readiness = 'unverified';
+      } else if (!activeAcpInstalledInfo.installed) {
+        readiness = 'unavailable';
+        reason = remoteCapability?.reason;
+      } else if (remoteCapability?.supportsRemotePlanOnly === false) {
+        readiness = 'unavailable';
+        reason = remoteCapability.reason;
+      } else if (!activeAcpInstalledInfo.authReady) {
+        readiness = 'needs-auth';
+      } else if (remoteCapability?.supportsRemotePlanOnly !== true) {
+        readiness = 'unverified';
+        reason = remoteCapability?.reason;
+      } else {
+        readiness = 'ready';
+      }
+      return {
+        kind: 'acp',
+        label: formatTelegramAcpRouteLabel(activeAcpBannerModel),
+        readiness,
+        detail: formatTelegramAcpRouteDetail({ readiness, reason }),
+      };
+    }
+    const effectiveStatus = connectionStatus ?? status;
+    if (
+      effectiveStatus?.modelId &&
+      (effectiveStatus.capability === 'tool-loop' || effectiveStatus.capability === 'plan-only')
+    ) {
+      return {
+        kind: 'provider',
+        label: effectiveStatus.modelId,
+        readiness: 'ready',
+      };
+    }
+    return undefined;
+  })();
 
   const disconnectActive = () => {
     if (activeAcpSelection !== null) {
@@ -1965,10 +2047,18 @@ export function JoyAgentSettingsDialog({
                   {/* Connections Hub: closed-by-default obsidian accordion for BYOK/OAuth/Local endpoints, transfer controls & run usage */}
                   <ConnectionsHubView {...connectionsHub} />
 
+                  {/* Telegram session continuation: closed-by-default desktop-only accordion */}
+                  <TelegramConnection
+                    activeModelLabel={activeAcpBannerModel ?? (connectionStatus ?? status)?.modelId}
+                    activeRoute={telegramActiveRoute}
+                    localOnly={policy.privacyMode === 'local-only'}
+                  />
+
                   {/* Local Coding Harnesses (ACP): closed-by-default obsidian accordion */}
                   <AcpHarnessesAccordion
                     activeAcpAgentId={activeAcpSelection?.agentId}
                     activeAcpSelection={activeAcpSelection}
+                    onAgentsLoaded={setScannedAcpAgents}
                     onSelectAcpAgent={(sel) =>
                       acpSelectionStore.select(
                         activeAcpSelection?.agentId === sel.agentId ? null : sel,

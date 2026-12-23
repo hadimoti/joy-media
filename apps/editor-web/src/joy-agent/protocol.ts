@@ -1,3 +1,4 @@
+import { JOY_CODE_OPERATION_KINDS, type JoyCodeOperationKind } from '@joy-media/agent-tools';
 import {
   REGISTRY_PROVIDER_IDS,
   parseAgentReasoningEffort,
@@ -209,6 +210,20 @@ export interface JoyAgentRunRequest {
    * host method that the mounted RPC host did not expose.
    */
   readonly allowedToolNames?: readonly JoyAgentHostToolName[];
+  /**
+   * Optional authoritative operation-kind allowlist derived by the host router
+   * or creative skill manifest. Enforced identically in prompt, schema, worker
+   * validation, and main-thread staging.
+   */
+  readonly allowedOperationKinds?: readonly JoyCodeOperationKind[];
+  /** Schema/routing version stamp for host-scoped creative skills. */
+  readonly skillScopeVersion?: number;
+  /** Compact skill directory overview (~468 bytes) supplied by the host. */
+  readonly compactSkillDirectory?: string;
+  /** Active on-demand skill guidance body supplied by the host for this phase. */
+  readonly activeSkillBody?: string;
+  /** Optional known or configured model context window in tokens for worker request-boundary fitting. */
+  readonly contextWindowTokens?: number;
   /** Explicit 5-class permission policy enforced by the Worker tool loop. */
   readonly permissionPolicy?: JoyAgentPermissionPolicy;
   /** Optional bounded budget overrides clamped to `CEILING_JOY_AGENT_POLICY` in the Worker. */
@@ -634,6 +649,28 @@ function isSafeAllowedToolNames(value: unknown): value is readonly JoyAgentHostT
   return seen.has('read_project_context');
 }
 
+const VALID_JOY_CODE_OPERATION_KIND_SET: ReadonlySet<string> = new Set(JOY_CODE_OPERATION_KINDS);
+
+function isSafeAllowedOperationKinds(value: unknown): value is readonly JoyCodeOperationKind[] {
+  if (!Array.isArray(value) || value.length > JOY_CODE_OPERATION_KINDS.length) return false;
+  const seen = new Set<string>();
+  for (const kind of value) {
+    if (typeof kind !== 'string' || !VALID_JOY_CODE_OPERATION_KIND_SET.has(kind) || seen.has(kind))
+      return false;
+    seen.add(kind);
+  }
+  return true;
+}
+
+function isSafeSkillGuidanceText(value: unknown, maxBytes: number): value is string {
+  return (
+    typeof value === 'string' &&
+    value.length > 0 &&
+    new TextEncoder().encode(value).byteLength <= maxBytes &&
+    !UNSAFE_CONTEXT_VALUE.test(value)
+  );
+}
+
 function isSafePermissionPolicy(value: unknown): value is JoyAgentPermissionPolicy {
   if (
     !isRecord(value) ||
@@ -822,6 +859,21 @@ export function isMainToWorkerMessage(value: unknown): value is MainToWorkerMess
         (request.mode === 'tool-loop' &&
           request.taskKind !== 'creative-brief' &&
           isSafeAllowedToolNames(request.allowedToolNames))) &&
+      (request.allowedOperationKinds === undefined ||
+        isSafeAllowedOperationKinds(request.allowedOperationKinds)) &&
+      (request.skillScopeVersion === undefined ||
+        (typeof request.skillScopeVersion === 'number' &&
+          Number.isSafeInteger(request.skillScopeVersion) &&
+          request.skillScopeVersion >= 1)) &&
+      (request.compactSkillDirectory === undefined ||
+        isSafeSkillGuidanceText(request.compactSkillDirectory, 1_536)) &&
+      (request.activeSkillBody === undefined ||
+        isSafeSkillGuidanceText(request.activeSkillBody, 16_384)) &&
+      (request.contextWindowTokens === undefined ||
+        (typeof request.contextWindowTokens === 'number' &&
+          Number.isSafeInteger(request.contextWindowTokens) &&
+          request.contextWindowTokens >= 1_024 &&
+          request.contextWindowTokens <= 2_000_000)) &&
       (request.permissionPolicy === undefined ||
         isSafePermissionPolicy(request.permissionPolicy)) &&
       (request.budgetPolicy === undefined || isSafeBudgetPolicyInput(request.budgetPolicy)) &&
@@ -835,6 +887,11 @@ export function isMainToWorkerMessage(value: unknown): value is MainToWorkerMess
           'context',
           'mode',
           'allowedToolNames',
+          'allowedOperationKinds',
+          'skillScopeVersion',
+          'compactSkillDirectory',
+          'activeSkillBody',
+          'contextWindowTokens',
           'streamVersion',
           'permissionPolicy',
           'budgetPolicy',

@@ -310,6 +310,19 @@ export function Scene3DPanel({
           )}
         </div>
       )}
+      {workspace !== undefined &&
+        !active &&
+        workspace.selected === undefined &&
+        draft === undefined && (
+          <div className="scene3d-empty-state" role="status">
+            <p className="scene3d-empty-title">No 3D scene open</p>
+            <p className="scene3d-empty-copy">
+              {unplacedIds.length > 0
+                ? 'Select a 3D clip on the timeline, open a saved draft above, or choose New Scene to build a scene and export .glb or rendered clips.'
+                : 'Select a 3D clip on the timeline or choose New Scene above to build a scene, place .glb/.gltf models, and render to the timeline.'}
+            </p>
+          </div>
+        )}
       {(workspace === undefined || draft !== undefined) && (
         <div className="scene3d-controls" hidden={!active}>
           <Suspense fallback={active ? <p role="status">Loading 3D scene…</p> : null}>

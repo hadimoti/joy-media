@@ -1,4 +1,4 @@
-import type { JoyCodeOperationKind } from '@joy-media/agent-tools';
+import { createSafeBriefSlug, type JoyCodeOperationKind } from '@joy-media/agent-tools';
 import { MAX_JOY_AGENT_RUN_BUDGET_V1, type JoyAgentRunBudgetV1 } from './run-budget.js';
 import {
   computeQcFindingEvidenceDigest,
@@ -543,15 +543,7 @@ export interface OpenBriefFilmStagingPlan {
 }
 
 function normalizeBriefSlug(brief: string): string {
-  const words = brief
-    .toLowerCase()
-    .replace(/[^a-z0-9\s]+/gu, ' ')
-    .trim()
-    .split(/\s+/u)
-    .filter((w) => w.length >= 3)
-    .slice(0, 4);
-  if (words.length === 0) return 'subject-film';
-  return words.join('-');
+  return createSafeBriefSlug(brief);
 }
 
 /**

@@ -1,11 +1,11 @@
 ---
 name: joy-media-desktop
-description: Operate JOY Media v1.1.4 on Windows Desktop via local stdio MCP (`joy-media mcp`) and native UI with strict window/workspace verification, CAS revision safety, bilingual EN/FA RTL support, original-media preservation, and independent export verification.
+description: Operate JOY Media v1.2.2 on Windows Desktop via local stdio MCP (`joy-media mcp`) and native UI with strict window/workspace verification, offline-first asset discovery, CAS revision safety, bilingual EN/FA RTL support, original-media preservation, and independent export verification.
 ---
 
 # JOY Media Desktop
 
-Use this skill when driving JOY Media v1.1.4 on Windows Desktop through the local stdio MCP server (`joy-media mcp`) or bounded Desktop IPC workflows. Read [TOOLS.md](./TOOLS.md) for full tool schemas, `joy_edit` operation payloads, protocol framing, and error codes. For making an open-brief short film end to end in three host turns plus at most one batched repair, pair this guide with [joy-film-craft](../joy-film-craft/SKILL.md).
+Use this skill when driving JOY Media on Windows Desktop through the local stdio MCP server (`joy-media mcp`) or bounded Desktop IPC workflows. Read [TOOLS.md](./TOOLS.md) for full tool schemas, `joy_edit` operation payloads, protocol framing, and error codes. For making an open-brief short film end to end in three host turns plus at most one batched repair, pair this guide with [joy-film-craft](../joy-film-craft/SKILL.md). For finding local offline assets (3D GLBs, HDRIs, PBR textures, LUTs, VFX, 2D graphics, SFX/ambience/music) before using cloud stock, pair with [joy-media-assets](../joy-media-assets/SKILL.md).
 
 ## 1. Window & Workspace Identification
 
@@ -62,10 +62,18 @@ See [TOOLS.md](./TOOLS.md) for complete schemas, arguments, and error handling.
 ## 6. Original Media Safety & Honest Output Verification
 
 - **Preserve originals:** Never overwrite, rename, or delete imported source media or project-owned originals. `joy_render` outputs are confined to `--output-root` and strictly refused inside `.joyproj` directories (`MCP_PATH_CONFINEMENT_VIOLATION`).
-- **Offline / scoped stock network boundary:** Project opens, edits, and renders run offline with zero external network requests; only explicit stock actions (`joy_targets_discover` with `kind: "stock"`, `joy_edit` with `stock.importAndPlace`, or `joy-media stock ...`) contact configured stock providers (`pexels`, `pixabay`, `unsplash`, `coverr`).
+- **Offline-first Asset Library & scoped stock network boundary:** Project opens, edits, and renders run offline with zero external network requests. Check the local offline Asset Library first via [joy-media-assets](../joy-media-assets/SKILL.md) (and `joy-media assets list --library <dir> --search <term> --json`) before calling cloud stock actions (`joy_targets_discover` with `kind: "stock"`, `joy_edit` with `stock.importAndPlace`, or `joy-media stock ...`), which contact configured stock providers (`pexels`, `pixabay`, `unsplash`, `coverr`). Never modify or overwrite files inside the local Asset Library.
 - **Honest verification:** Separate each claim in your final report:
   1. Handshake (`initialize` / `ping` / `tools/list`)
   2. Window binding + observed `projectId` and `revision`
   3. Edit/undo receipt (`previousRevision` -> `revision`, `idempotencyKey`)
   4. Render receipt (`outputPath`, `bytes`, `sha256`)
   5. **Independent decode verification:** Probe/decode delivered artifacts with `ffprobe`, full PNG/MP4 frame decode, or `joy-media verify export <file.mp4> --json` (and compare pre/post pixels or hashes) before claiming delivery.
+
+## v1.2.2 surfaces
+
+Confirm flags with `joy-media <command> --help`. Additional v1.2.x surfaces:
+
+- `joy-media assets list|import|inspect` + [joy-media-assets](../joy-media-assets/SKILL.md) (`_index/find-assets.mjs`) for local offline discovery across 37,134 categorized assets before cloud stock.
+- `joy-media agent chat|run|probe|config|provider|model|slot|models` drives the built-in Joy Agent (`run` mutates only with `--apply`; never pass API keys on the command line).
+- `joy-media stock auth|search|pull`, `joy-media worker status|speech|upscale|denoise`, `joy-media render cover|gif|sequence|storyboard|bus`, `joy-media catalog list|show`, `joy-media job start|list|show|wait|cancel`, `joy-media qc <file>`, `joy-media doctor` / `doctor-local`, `joy-media workflow list|inspect`, and `joy-media graph inspect`.

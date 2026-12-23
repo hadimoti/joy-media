@@ -11,10 +11,31 @@ const FRAME_STEP_MS = 42;
 const LAST_FRAME = TRANSITION_STRIP_FRAME_COUNT - 1;
 
 /**
- * Plays a pre-rendered 24-frame transition strip: the still first frame at rest,
+ * A representative still at rest, playback from the beginning on hover,
  * frame stepping while `playing` (hover or focus on the card, never with reduced
  * motion), and a scrub bar that works with the mouse and the arrow keys at any time.
  */
+const POSTER_FRAME: Readonly<Record<string, number>> = {
+  'joy:dipToBlack': 7,
+  'joy:dipToWhite': 7,
+  'joy:dipToColour': 8,
+  'gl:CircleCrop': 7,
+  'gl:Kaleidoscope': 8,
+  'gl:SimpleZoom': 7,
+  'gl:Overexposure': 8,
+  'gl:EdgeGlow': 8,
+  'gl:TvStatic': 6,
+  'gl:Directional': 9,
+  'gl:SlideAwayRight': 9,
+  'gl:LeftRight': 9,
+  'gl:TopBottom': 9,
+  'gl:ZoomInCircles': 13,
+  'gl:WhipSpin': 8,
+  'gl:GlitchMemories': 9,
+  'gl:Dreamy': 13,
+  'gl:morph': 14,
+};
+
 export function TransitionStripPreview({
   transitionId,
   label,
@@ -24,8 +45,9 @@ export function TransitionStripPreview({
   readonly label: string;
   readonly playing: boolean;
 }) {
-  const [frame, setFrame] = useState(0);
+  const [playhead, setFrame] = useState(0);
   const [scrubbed, setScrubbed] = useState(false);
+  const frame = playing || scrubbed ? playhead : (POSTER_FRAME[transitionId] ?? 11);
   const [failed, setFailed] = useState(false);
   const wasPlaying = useRef(false);
 

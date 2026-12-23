@@ -180,9 +180,9 @@ describe('Worker runtime', () => {
   });
 
   it('escapes a Windows RNNoise path for ffmpeg filter syntax', () => {
-    const path = 'C:\\Users\\JOY Media\\models\\rnnoise\\mp.rnnn';
-    expect(ffmpegFilterPath(path)).toBe("'C\\:/Users/JOY Media/models/rnnoise/mp.rnnn'");
-    expect(rnnoiseFilter(path)).toBe("arnndn=m='C\\:/Users/JOY Media/models/rnnoise/mp.rnnn'");
+    const path = 'D:\\Users\\Example User\\models\\rnnoise\\mp.rnnn';
+    expect(ffmpegFilterPath(path)).toBe("'D\\:/Users/Example User/models/rnnoise/mp.rnnn'");
+    expect(rnnoiseFilter(path)).toBe("arnndn=m='D\\:/Users/Example User/models/rnnoise/mp.rnnn'");
   });
 
   it('bounds retained GPU references for project-scoped job IDs', () => {
@@ -193,20 +193,37 @@ describe('Worker runtime', () => {
   });
 
   it('persists device identity and advertises only detected capabilities', () => {
-    let saved: ReturnType<typeof getDeviceIdentity> | undefined;
-    const store = {
-      load: () => saved,
-      save: (value: ReturnType<typeof getDeviceIdentity>) => {
-        saved = value;
-      },
-    };
-    const first = getDeviceIdentity(store, new Date('2026-01-01'));
-    expect(getDeviceIdentity(store)).toEqual(first);
-    const runtime = new WorkerRuntime(
-      first,
-      detectMediaTools((tool) => tool === 'ffmpeg' || tool === 'ffprobe'),
-    );
-    expect(runtime.hello('win32', 'x64').capabilities).toEqual(['asset.thumbnail', 'media.qc']);
+    const controlledEnvKeys = [
+      'JOY_MEDIA_LOCAL_COMFY_URL',
+      'JOY_MEDIA_LOCAL_ML_DENOISE',
+      ...Object.keys(process.env).filter((key) => key.startsWith('JOY_MEDIA_SPEECH_')),
+    ];
+    const savedEnv = new Map<string, string | undefined>();
+    for (const key of controlledEnvKeys) {
+      savedEnv.set(key, process.env[key]);
+      delete process.env[key];
+    }
+    try {
+      let saved: ReturnType<typeof getDeviceIdentity> | undefined;
+      const store = {
+        load: () => saved,
+        save: (value: ReturnType<typeof getDeviceIdentity>) => {
+          saved = value;
+        },
+      };
+      const first = getDeviceIdentity(store, new Date('2026-01-01'));
+      expect(getDeviceIdentity(store)).toEqual(first);
+      const runtime = new WorkerRuntime(
+        first,
+        detectMediaTools((tool) => tool === 'ffmpeg' || tool === 'ffprobe'),
+      );
+      expect(runtime.hello('win32', 'x64').capabilities).toEqual(['asset.thumbnail', 'media.qc']);
+    } finally {
+      for (const [key, value] of savedEnv) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
   });
   it('bounds logs and cooperatively cancels jobs', async () => {
     const log = new BoundedLog(2);

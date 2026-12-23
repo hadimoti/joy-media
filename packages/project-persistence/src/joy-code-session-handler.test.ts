@@ -225,6 +225,7 @@ describe('Joy Code native session handlers', () => {
     try {
       expect(store.readProjectInProjectScope('project-a', 'head-r1')).toEqual({
         status: 'missing',
+        receiptCapacity: { used: 0, limit: 256, remaining: 256 },
       });
       expect(store.readProjectInProjectScope('project-a', 'stale-head')).toEqual({
         status: 'stale-project',
@@ -249,6 +250,7 @@ describe('Joy Code native session handlers', () => {
           revision: 'index-r1',
           payload,
         },
+        receiptCapacity: { used: 1, limit: 256, remaining: 255 },
       });
       expect(
         secondWriter.commitProject({
@@ -316,6 +318,7 @@ describe('Joy Code native session handlers', () => {
         status: 'ready',
         projectRevision: 'head-r1',
         record: { schemaVersion: 1, projectId: 'project-a', revision: null, payload },
+        receiptCapacity: { used: 0, limit: 256, remaining: 256 },
       });
     } finally {
       store.close();

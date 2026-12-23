@@ -154,8 +154,12 @@ test.describe('JOY Live Director lifecycle evidence', () => {
     await configureFixtureAgent(page, 'JOY_E2E_LIFECYCLE_HIDDEN_TIMELINE_KEY');
 
     // Flow and Timeline intentionally share one Dockview group. Switching to
-    // Flow leaves Timeline mounted but makes it non-owner-visible.
-    await page.locator('.panel-tab[aria-label="Flow"]').first().click();
+    // Flow via View -> Flow leaves Timeline mounted but makes it non-owner-visible.
+    await page
+      .locator('.app-menubar button.app-menu-trigger')
+      .getByText('View', { exact: true })
+      .click();
+    await page.getByRole('menuitem', { name: 'Flow', exact: true }).click();
     await expect(page.getByRole('article', { name: 'Dual Lens', exact: true })).toBeVisible();
     await expect(page.locator('.timeline-panel')).not.toBeVisible();
 
@@ -365,7 +369,9 @@ test.describe('JOY Live Director lifecycle evidence', () => {
     await expect(proposal).toHaveCount(0);
     await expect(page.locator('[data-clip-id^="clip-text-clean-title-"]')).toHaveCount(1);
 
-    const undo = page.locator('.app-header').getByRole('button', { name: 'Undo', exact: true });
+    const undo = page
+      .locator('.timeline-toolbar')
+      .getByRole('button', { name: 'Undo', exact: true });
     await expect(undo).toBeEnabled();
     await undo.click();
     await expect(page.locator('[data-clip-id^="clip-text-clean-title-"]')).toHaveCount(0);
@@ -382,5 +388,144 @@ test.describe('JOY Live Director lifecycle evidence', () => {
     ).toBeVisible();
     expect(provider.requests).toBe(requestsBeforeFollowUp);
     await expect(page.getByRole('region', { name: 'JOY Agent live proposal' })).toHaveCount(0);
+  });
+
+  test('does not stage a scale preview when a follow-up negates resizing with a typographic apostrophe', async ({
+    page,
+  }) => {
+    await openJoyCode(page);
+    const provider = await installFakeOpenAIProvider(page, {
+      proposalForContext: (context) => {
+        const title = context.recentEntityReferences.find(
+          (reference) => reference.entityKind === 'visual-text',
+        );
+        if (title === undefined) return TITLE_AND_KEYFRAME_PROPOSAL;
+        return {
+          summary: 'Make the referenced title smaller',
+          operations: [
+            {
+              id: 'shrink-referenced-title',
+              dependsOn: [],
+              kind: 'motion.setKeyframe',
+              binding: {
+                ownerKind: 'visual-object',
+                ownerId: title.entityId,
+                propertyId: 'scaleX',
+                timeDomain: 'composition',
+              },
+              key: { kind: 'scalar', timeUs: 0, value: 0.8, interpolation: 'linear' },
+            },
+          ],
+        };
+      },
+    });
+    const dialog = await configureJoyAgent(page, 'JOY_E2E_LIFECYCLE_NEGATED_CURLY_KEY');
+    await dialog.getByRole('button', { name: 'Done' }).click();
+
+    const firstProposal = await requestTitlePreview(page);
+    await expect(firstProposal).toHaveAttribute('data-agent-preview-ready', 'true', {
+      timeout: 20_000,
+    });
+    await firstProposal.getByRole('button', { name: 'Approve & apply' }).click();
+    await expect(firstProposal).toHaveCount(0);
+
+    const requestsBeforeNegatedTurn = provider.requests;
+    const composer = page.getByLabel('Message Joy Code');
+    await composer.fill('Don\u2019t resize the title.');
+    await composer.press('Enter');
+
+    await expect
+      .poll(() => provider.requests, { timeout: 20_000 })
+      .toBeGreaterThan(requestsBeforeNegatedTurn);
+    await expect(page.getByRole('region', { name: 'Joy Code composer' })).toHaveAttribute(
+      'data-agent-phase',
+      /^(?:completed|failed)$/,
+      { timeout: 20_000 },
+    );
+    await expect(page.getByRole('region', { name: 'JOY Agent live proposal' })).toHaveCount(0);
+    await expect(page.locator('[data-agent-preview="true"]')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Approve & apply' })).toHaveCount(0);
+  });
+
+  test('rejects forbidden text rewrite while allowing lawful scale edit when resizing text without changing words', async ({
+    page,
+  }) => {
+    await openJoyCode(page);
+    let followUpTurn = 0;
+    const provider = await installFakeOpenAIProvider(page, {
+      proposalForContext: (context) => {
+        const title = context.recentEntityReferences.find(
+          (reference) => reference.entityKind === 'visual-text',
+        );
+        if (title === undefined) return TITLE_AND_KEYFRAME_PROPOSAL;
+        followUpTurn += 1;
+        if (followUpTurn === 1) {
+          return {
+            summary: 'Change the title content',
+            operations: [
+              {
+                id: 'rewrite-title',
+                dependsOn: [],
+                kind: 'text.setContent',
+                objectId: title.entityId,
+                content: 'REWRITTEN BY FIXTURE',
+              },
+            ],
+          };
+        }
+        return {
+          summary: 'Make the referenced text bigger',
+          operations: [
+            {
+              id: 'enlarge-referenced-title',
+              dependsOn: [],
+              kind: 'motion.setKeyframe',
+              binding: {
+                ownerKind: 'visual-object',
+                ownerId: title.entityId,
+                propertyId: 'scaleX',
+                timeDomain: 'composition',
+              },
+              key: { kind: 'scalar', timeUs: 0, value: 1.25, interpolation: 'linear' },
+            },
+          ],
+        };
+      },
+    });
+    const dialog = await configureJoyAgent(page, 'JOY_E2E_LIFECYCLE_NO_REWRITE_KEY');
+    await dialog.getByRole('button', { name: 'Done' }).click();
+
+    const firstProposal = await requestTitlePreview(page);
+    await expect(firstProposal).toHaveAttribute('data-agent-preview-ready', 'true', {
+      timeout: 20_000,
+    });
+    await firstProposal.getByRole('button', { name: 'Approve & apply' }).click();
+    await expect(firstProposal).toHaveCount(0);
+
+    const composer = page.getByLabel('Message Joy Code');
+    const phase = page.getByRole('region', { name: 'Joy Code composer' });
+
+    // Turn 2: Scripted wrong text.setContent rewrite MUST be rejected and never reach ready preview.
+    const requestsBeforeRewrite = provider.requests;
+    await composer.fill('Make the text bigger without changing the words.');
+    await composer.press('Enter');
+    await expect
+      .poll(() => provider.requests, { timeout: 20_000 })
+      .toBeGreaterThan(requestsBeforeRewrite);
+    await expect(phase).toHaveAttribute('data-agent-phase', 'failed', { timeout: 20_000 });
+    await expect(page.getByRole('region', { name: 'JOY Agent live proposal' })).toHaveCount(0);
+    await expect(page.locator('[data-agent-preview="true"]')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Approve & apply' })).toHaveCount(0);
+
+    // Turn 3: Same prompt with lawful motion.setKeyframe scale edit MUST succeed and apply.
+    await composer.fill('Make the text bigger without changing the words.');
+    await composer.press('Enter');
+    const scaleProposal = page.getByRole('region', { name: 'JOY Agent live proposal' });
+    await expect(scaleProposal).toHaveAttribute('data-agent-preview-ready', 'true', {
+      timeout: 20_000,
+    });
+    await scaleProposal.getByRole('button', { name: 'Approve & apply' }).click();
+    await expect(scaleProposal).toHaveCount(0);
+    await expect(page.locator('[data-agent-preview="true"]')).toHaveCount(0);
   });
 });

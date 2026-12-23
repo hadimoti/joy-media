@@ -76,6 +76,10 @@ The Desktop ACP bridge imports `@agentclientprotocol/sdk` 1.5.0 for connecting l
 
 JOY Media v1.2.1 adapts and vendors selected MIT-licensed runtime modules from OpenFilm (commit `da6c2f0`, MIT License, Copyright (c) OpenFilm contributors) for the ACP local-harness bridge, Point-to-Agent marks, `openfilm-0.1` offline HTML scene host, `SKILL.md` frontmatter parser, and NLE ProRes alpha baking helpers. Each adapted module retains its original MIT license header.
 
+## Adapted Hermes Agent patterns
+
+JOY Media v1.2.2 adapts MIT-licensed patterns from [NousResearch/hermes-agent](https://github.com/NousResearch/hermes-agent) (commits `d02acbd7034a7ee0ef091ba471968e53535ae990` and `b1645bc40fa632d9a2abc3f683c8be608e53487f`, MIT License, Copyright (c) Nous Research) for local-only desktop coding checkpoints (`checkpoints.ts`), bounded coding-loop dispatch/guardrails/verification (`coding-loop.ts`), workspace boundaries (`workspace-boundary.ts`), workspace tools (`workspace-tools.ts`), and Telegram command registration (`command-registry.ts`). Each adapted module retains its MIT attribution header.
+
 ## Showcase video soundtrack
 
 The JOY Media website showcase video (`apps/site/assets/video/joy-media-v120-showcase.webm`) uses background music by Sascha Ende (`ende.app`), licensed under Creative Commons Attribution 4.0 International (CC BY 4.0).

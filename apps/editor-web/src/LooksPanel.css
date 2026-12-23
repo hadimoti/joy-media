@@ -120,9 +120,7 @@
 }
 
 .joy-look-preview.is-reference {
-  background:
-    radial-gradient(circle at 30% 35%, #d6b89c 0%, #7d5b44 42%, #24262c 100%),
-    linear-gradient(120deg, #1b222a 0%, #4c5864 55%, #c9a77d 100%);
+  aspect-ratio: 4 / 3;
 }
 
 .joy-look-preview-img {

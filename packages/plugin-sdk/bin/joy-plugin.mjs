@@ -27,6 +27,7 @@ const BUNDLE_SKILLS = /** @type {const} */ ({
   'joy-media-desktop': ['SKILL.md', 'TOOLS.md'],
   'joy-media-cli': ['SKILL.md', 'RECIPES.md'],
   'joy-film-craft': ['SKILL.md', 'NOTICE.md'],
+  'joy-media-assets': ['SKILL.md', 'TAXONOMY.md'],
 });
 const SUPPORTED_CLIENTS = /** @type {const} */ (['codex', 'claude', 'cursor']);
 const URL_SCHEME_RE = /(?:https?|wss?|ftp|file):\/\/|^(?:data|javascript):/iu;
@@ -590,6 +591,7 @@ function runBundleUninstall(argv) {
         join('skills', 'joy-media-desktop'),
         join('skills', 'joy-media-cli'),
         join('skills', 'joy-film-craft'),
+        join('skills', 'joy-media-assets'),
         'skills',
         '.codex-plugin',
         '.claude-plugin',

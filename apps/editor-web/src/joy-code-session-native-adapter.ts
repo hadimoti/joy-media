@@ -1,8 +1,16 @@
 import {
+  isJoyCodeSessionReceiptCapacity,
+  JOY_CODE_SESSION_RECEIPT_LIMIT,
   validateJoyCodeProjectSessionRecord,
   type BrowserKeyValueStore,
   type JoyCodeProjectSessionContract,
+  type JoyCodeSessionReceiptCapacity,
 } from '@joy-media/project-persistence';
+
+export { JOY_CODE_SESSION_RECEIPT_LIMIT, type JoyCodeSessionReceiptCapacity };
+
+/** Two-stage saved turns consume one receipt for the user row and one for the terminal row. */
+export const JOY_CODE_TURN_REQUIRED_RECEIPTS = 2 as const;
 import type { ProjectWriterHandle, ProjectWriterStorage } from './project-writer.js';
 import { joyCodeConversationKey, parseJoyCodeConversation } from './joy-code-conversation.js';
 import type {
@@ -79,9 +87,95 @@ export interface JoyCodeProjectSessionNativeHost {
     request: Omit<
       JoyCodeProjectSessionNativeCommitRequest,
       'schemaVersion' | 'projectId' | 'expectedProjectRevision'
-    >,
+    > & {
+      readonly expectedProjectRevision?: string;
+    },
   ): Promise<unknown>;
 }
+
+export type JoyCodeProjectSessionNativeReadResult =
+  | {
+      readonly status: 'ready';
+      readonly projectId: string;
+      readonly projectRevision: string;
+      readonly indexRevision: string | null;
+      readonly record: JoyCodeProjectSessionContract;
+      readonly receiptCapacity?: JoyCodeSessionReceiptCapacity;
+    }
+  | {
+      readonly status: 'missing';
+      readonly projectId: string;
+      readonly projectRevision: string;
+      readonly receiptCapacity?: JoyCodeSessionReceiptCapacity;
+    }
+  | { readonly status: 'stale-project'; readonly currentProjectRevision: string }
+  | { readonly status: 'project-missing' }
+  | { readonly status: 'corrupt' }
+  | { readonly status: 'unavailable' };
+
+export type JoyCodeProjectReceiptCapacityCheck =
+  | {
+      readonly ok: true;
+      readonly status: 'ready' | 'missing';
+      readonly projectRevision: string;
+      readonly indexRevision: string | null;
+      readonly record?: JoyCodeProjectSessionContract;
+      readonly receiptCapacity: JoyCodeSessionReceiptCapacity;
+    }
+  | {
+      readonly ok: false;
+      readonly reason:
+        | 'insufficient-capacity'
+        | 'missing-capacity'
+        | 'corrupt'
+        | 'stale-project'
+        | 'project-missing'
+        | 'unavailable';
+      readonly receiptCapacity?: JoyCodeSessionReceiptCapacity;
+      readonly currentProjectRevision?: string;
+    };
+
+export interface JoyCodeTurnPersistenceIds {
+  readonly turnId: string;
+  readonly userMessageId: string;
+  readonly terminalMessageId: string;
+  readonly userOperationId: string;
+  readonly userIndexRevision: string;
+  readonly terminalOperationId: string;
+  readonly terminalIndexRevision: string;
+}
+
+export interface JoyCodeProjectExactCommitOptions {
+  readonly host: Pick<
+    JoyCodeProjectSessionNativeHost,
+    'browserProjectId' | 'catalogProjectId' | 'readProject' | 'commitProject'
+  >;
+  readonly expectedProjectRevision?: string;
+  readonly expectedIndexRevision: string | null;
+  readonly indexRevision: string;
+  readonly operationId: string;
+  readonly record: JoyCodeProjectSessionContract;
+  readonly isCurrent?: () => boolean;
+}
+
+export type JoyCodeProjectExactCommitResult =
+  | {
+      readonly status: 'committed' | 'replayed';
+      readonly indexRevision: string;
+      readonly recoveredByReadback: boolean;
+      readonly receiptCapacity?: JoyCodeSessionReceiptCapacity;
+    }
+  | { readonly status: 'stale'; readonly currentIndexRevision: string | null }
+  | { readonly status: 'stale-project'; readonly currentProjectRevision: string }
+  | { readonly status: 'conflict' }
+  | { readonly status: 'corrupt' }
+  | { readonly status: 'project-missing' }
+  | { readonly status: 'receipt-limit-reached' }
+  | {
+      readonly status: 'uncertain';
+      readonly reason:
+        'scope-changed' | 'readback-unavailable' | 'retry-failed' | 'unexpected-response';
+    };
 
 export interface JoyCodeSessionDesktopBridge {
   invoke(channel: string, payload?: unknown): Promise<unknown>;
@@ -155,15 +249,34 @@ export function createDesktopJoyCodeProjectSessionNativeHost(options: {
           response.projectRevision !== head.projectRevision)
       )
         throw new Error('Native Joy Code session readback is outside the verified project head.');
+      if (
+        isRecord(response) &&
+        (response.status === 'ready' || response.status === 'missing') &&
+        Object.hasOwn(response, 'receiptCapacity') &&
+        response.receiptCapacity !== undefined &&
+        !isJoyCodeSessionReceiptCapacity(response.receiptCapacity)
+      )
+        throw new Error('Native Joy Code session receipt capacity is invalid.');
       return response;
     },
     async commitProject(request) {
       const head = await resolveHead();
+      if (
+        request.expectedProjectRevision !== undefined &&
+        head.projectRevision !== request.expectedProjectRevision
+      ) {
+        return {
+          schemaVersion: 1,
+          status: 'stale-project',
+          currentProjectRevision: head.projectRevision,
+        };
+      }
+      const { expectedProjectRevision: _expectedProjectRevision, ...commitFields } = request;
       return transport.commitProject({
         schemaVersion: 1,
         projectId: head.catalogProjectId,
         expectedProjectRevision: head.projectRevision,
-        ...request,
+        ...commitFields,
         record: mapContractProjectId(request.record, head.catalogProjectId),
       });
     },
@@ -200,6 +313,279 @@ export function createDesktopJoyCodeProjectSessionNativeHost(options: {
       });
     },
   };
+}
+
+export function hasSufficientReceiptCapacity(
+  capacity: JoyCodeSessionReceiptCapacity | undefined,
+  requiredCommits: number = JOY_CODE_TURN_REQUIRED_RECEIPTS,
+): boolean {
+  if (
+    capacity === undefined ||
+    !isJoyCodeSessionReceiptCapacity(capacity) ||
+    !Number.isSafeInteger(requiredCommits) ||
+    requiredCommits < 1
+  ) {
+    return false;
+  }
+  return capacity.remaining >= requiredCommits;
+}
+
+export function parseJoyCodeProjectReadResult(
+  response: unknown,
+  expectedCatalogProjectId?: string,
+): JoyCodeProjectSessionNativeReadResult {
+  if (!isRecord(response)) return { status: 'unavailable' };
+  if (response.schemaVersion !== undefined && response.schemaVersion !== 1)
+    return { status: 'unavailable' };
+  if (response.status === 'corrupt') return { status: 'corrupt' };
+  if (response.status === 'project-missing') return { status: 'project-missing' };
+  if (response.status === 'stale-project') {
+    return isRevision(response.currentProjectRevision)
+      ? { status: 'stale-project', currentProjectRevision: response.currentProjectRevision }
+      : { status: 'unavailable' };
+  }
+  if (response.status !== 'ready' && response.status !== 'missing')
+    return { status: 'unavailable' };
+  if (
+    !isProjectId(response.projectId) ||
+    (expectedCatalogProjectId !== undefined && response.projectId !== expectedCatalogProjectId) ||
+    !isRevision(response.projectRevision)
+  )
+    return { status: 'unavailable' };
+
+  let receiptCapacity: JoyCodeSessionReceiptCapacity | undefined;
+  if (Object.hasOwn(response, 'receiptCapacity') && response.receiptCapacity !== undefined) {
+    if (!isJoyCodeSessionReceiptCapacity(response.receiptCapacity))
+      return { status: 'unavailable' };
+    receiptCapacity = response.receiptCapacity;
+  }
+
+  if (response.status === 'missing') {
+    return {
+      status: 'missing',
+      projectId: response.projectId,
+      projectRevision: response.projectRevision,
+      ...(receiptCapacity === undefined ? {} : { receiptCapacity }),
+    };
+  }
+
+  const indexRevision = response.indexRevision;
+  if (indexRevision !== null && !isRevision(indexRevision)) return { status: 'corrupt' };
+  if (!isRecord(response.record) || typeof response.record.activeSessionId !== 'string')
+    return { status: 'corrupt' };
+  const valid = validateJoyCodeProjectSessionRecord(
+    response.record,
+    response.projectId,
+    response.record.activeSessionId,
+  );
+  if (!valid.valid) return { status: 'corrupt' };
+  return {
+    status: 'ready',
+    projectId: response.projectId,
+    projectRevision: response.projectRevision,
+    indexRevision,
+    record: valid.record,
+    ...(receiptCapacity === undefined ? {} : { receiptCapacity }),
+  };
+}
+
+/**
+ * Bounded preflight check before admitting a saved turn. Declines when fewer than
+ * `requiredCommits` project receipts remain (default 2: user save + terminal save).
+ */
+export async function checkJoyCodeProjectTurnCapacity(
+  host: Pick<JoyCodeProjectSessionNativeHost, 'readProject' | 'catalogProjectId'> | undefined,
+  requiredCommits: number = JOY_CODE_TURN_REQUIRED_RECEIPTS,
+): Promise<JoyCodeProjectReceiptCapacityCheck> {
+  if (host === undefined) return { ok: false, reason: 'unavailable' };
+  let raw: unknown;
+  try {
+    raw = await host.readProject();
+  } catch {
+    return { ok: false, reason: 'unavailable' };
+  }
+  const parsed = parseJoyCodeProjectReadResult(raw, host.catalogProjectId);
+  if (parsed.status === 'corrupt') return { ok: false, reason: 'corrupt' };
+  if (parsed.status === 'project-missing') return { ok: false, reason: 'project-missing' };
+  if (parsed.status === 'stale-project') {
+    return {
+      ok: false,
+      reason: 'stale-project',
+      currentProjectRevision: parsed.currentProjectRevision,
+    };
+  }
+  if (parsed.status === 'unavailable') return { ok: false, reason: 'unavailable' };
+  if (parsed.receiptCapacity === undefined) return { ok: false, reason: 'missing-capacity' };
+  if (!hasSufficientReceiptCapacity(parsed.receiptCapacity, requiredCommits)) {
+    return {
+      ok: false,
+      reason: 'insufficient-capacity',
+      receiptCapacity: parsed.receiptCapacity,
+    };
+  }
+  return {
+    ok: true,
+    status: parsed.status,
+    projectRevision: parsed.projectRevision,
+    indexRevision: parsed.status === 'ready' ? parsed.indexRevision : null,
+    ...(parsed.status === 'ready' ? { record: parsed.record } : {}),
+    receiptCapacity: parsed.receiptCapacity,
+  };
+}
+
+/** Assign stable random message IDs and distinct CAS operation/revision IDs per turn stage. */
+export function createJoyCodeTurnPersistenceIds(
+  options: {
+    readonly randomId?: () => string;
+    readonly turnId?: string;
+  } = {},
+): JoyCodeTurnPersistenceIds {
+  const nextToken = (): string => {
+    const raw =
+      options.randomId?.() ??
+      globalThis.crypto?.randomUUID?.() ??
+      `${Date.now().toString(16)}-${Array.from({ length: 16 }, () =>
+        Math.floor(Math.random() * 16).toString(16),
+      ).join('')}`;
+    const sanitized = raw.replace(/[^A-Za-z0-9._:-]/g, '').slice(0, 64);
+    return sanitized.length > 0 ? sanitized : `${Date.now().toString(16)}`;
+  };
+  const turnId = options.turnId ?? `turn-${nextToken()}`;
+  return {
+    turnId,
+    userMessageId: `msg-user-${nextToken()}`,
+    terminalMessageId: `msg-reply-${nextToken()}`,
+    userOperationId: `op-turn-user-${nextToken()}`,
+    userIndexRevision: `idx-turn-user-${nextToken()}`,
+    terminalOperationId: `op-turn-terminal-${nextToken()}`,
+    terminalIndexRevision: `idx-turn-terminal-${nextToken()}`,
+  };
+}
+
+/**
+ * Commits a project session snapshot and, on an uncertain transport outcome, re-reads
+ * the authoritative native state before attempting at most one exact idempotent retry
+ * reusing the original revision, operation ID, and immutable payload.
+ */
+export async function commitJoyCodeProjectWithExactRetry(
+  options: JoyCodeProjectExactCommitOptions,
+): Promise<JoyCodeProjectExactCommitResult> {
+  if (options.isCurrent !== undefined && options.isCurrent() !== true) {
+    return { status: 'uncertain', reason: 'scope-changed' };
+  }
+  const expectedCatalogRecord = mapContractProjectId(options.record, options.host.catalogProjectId);
+  const expectedStablePayload = stableJson(expectedCatalogRecord);
+  const baseRequest = {
+    expectedIndexRevision: options.expectedIndexRevision,
+    indexRevision: options.indexRevision,
+    operationId: options.operationId,
+    record: options.record,
+    ...(options.expectedProjectRevision === undefined
+      ? {}
+      : { expectedProjectRevision: options.expectedProjectRevision }),
+  };
+
+  const classifyResponse = (response: unknown): JoyCodeProjectExactCommitResult | undefined => {
+    if (!isRecord(response)) return undefined;
+    if (response.schemaVersion !== undefined && response.schemaVersion !== 1) return undefined;
+    if (
+      (response.status === 'committed' || response.status === 'replayed') &&
+      response.indexRevision === options.indexRevision
+    ) {
+      return {
+        status: response.status,
+        indexRevision: options.indexRevision,
+        recoveredByReadback: false,
+      };
+    }
+    if (response.status === 'stale') {
+      const current = response.currentIndexRevision;
+      return {
+        status: 'stale',
+        currentIndexRevision: current === null || isRevision(current) ? current : null,
+      };
+    }
+    if (response.status === 'stale-project' && isRevision(response.currentProjectRevision)) {
+      return {
+        status: 'stale-project',
+        currentProjectRevision: response.currentProjectRevision,
+      };
+    }
+    if (response.status === 'conflict') return { status: 'conflict' };
+    if (response.status === 'corrupt') return { status: 'corrupt' };
+    if (response.status === 'project-missing') return { status: 'project-missing' };
+    if (response.status === 'unavailable' && response.code === 'RECEIPT_LIMIT_REACHED') {
+      return { status: 'receipt-limit-reached' };
+    }
+    return undefined;
+  };
+
+  try {
+    const first = await options.host.commitProject(baseRequest);
+    const classified = classifyResponse(first);
+    if (classified !== undefined) return classified;
+  } catch {
+    // Transport dropped or timed out; reconcile via authoritative native readback below.
+  }
+
+  if (options.isCurrent !== undefined && options.isCurrent() !== true) {
+    return { status: 'uncertain', reason: 'scope-changed' };
+  }
+  let readRaw: unknown;
+  try {
+    readRaw = await options.host.readProject();
+  } catch {
+    return { status: 'uncertain', reason: 'readback-unavailable' };
+  }
+  const read = parseJoyCodeProjectReadResult(readRaw, options.host.catalogProjectId);
+  if (read.status === 'corrupt') return { status: 'corrupt' };
+  if (read.status === 'project-missing') return { status: 'project-missing' };
+  if (read.status === 'stale-project') {
+    return { status: 'stale-project', currentProjectRevision: read.currentProjectRevision };
+  }
+  if (read.status === 'unavailable') {
+    return { status: 'uncertain', reason: 'readback-unavailable' };
+  }
+
+  if (
+    read.status === 'ready' &&
+    read.indexRevision === options.indexRevision &&
+    stableJson(read.record) === expectedStablePayload
+  ) {
+    return {
+      status: 'committed',
+      indexRevision: options.indexRevision,
+      recoveredByReadback: true,
+      ...(read.receiptCapacity === undefined ? {} : { receiptCapacity: read.receiptCapacity }),
+    };
+  }
+
+  const observedIndexRevision = read.status === 'ready' ? read.indexRevision : null;
+  if (observedIndexRevision !== options.expectedIndexRevision) {
+    return { status: 'stale', currentIndexRevision: observedIndexRevision };
+  }
+
+  if (options.isCurrent !== undefined && options.isCurrent() !== true) {
+    return { status: 'uncertain', reason: 'scope-changed' };
+  }
+  if (
+    options.expectedProjectRevision !== undefined &&
+    read.projectRevision !== options.expectedProjectRevision
+  ) {
+    return { status: 'stale-project', currentProjectRevision: read.projectRevision };
+  }
+
+  try {
+    const retry = await options.host.commitProject({
+      ...baseRequest,
+      expectedProjectRevision: options.expectedProjectRevision ?? read.projectRevision,
+    });
+    const classified = classifyResponse(retry);
+    if (classified !== undefined) return classified;
+    return { status: 'uncertain', reason: 'unexpected-response' };
+  } catch {
+    return { status: 'uncertain', reason: 'retry-failed' };
+  }
 }
 
 export interface JoyCodeSessionNativeMigrationAdapterOptions {

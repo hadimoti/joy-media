@@ -125,10 +125,18 @@
 .joy-acp-model-row {
   display: flex;
   align-items: center;
+  gap: 8px;
 }
 
 .joy-acp-model-row .joy-acp-select {
-  width: 100%;
+  flex: 1 1 auto;
+  min-width: 0;
+  width: auto;
+}
+
+.joy-acp-model-row .joy-acp-model-count {
+  flex: none;
+  white-space: nowrap;
 }
 
 .joy-acp-toggle-all {

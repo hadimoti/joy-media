@@ -790,7 +790,7 @@ describe('reduced-motion stationary presence & multi-run/project fencing (AI-03-
       });
     };
 
-    await sendPrompt('Trim the opening clip and animate opacity');
+    await sendPrompt('Trim the opening clip, animate opacity, and add an opening title');
     // Acknowledge preview render so the approval card & button transition cleanly.
     const bundle = previewStore.getBundle();
     expect(bundle).toBeDefined();

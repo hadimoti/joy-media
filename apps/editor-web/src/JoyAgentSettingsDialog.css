@@ -1465,7 +1465,7 @@
 }
 
 .agent-slot-field textarea {
-  resize: vertical;
+  resize: none;
 }
 
 .agent-slot-field input:disabled,

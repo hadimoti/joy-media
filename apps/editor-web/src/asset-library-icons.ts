@@ -1,5 +1,5 @@
 import type { ComponentType } from 'react';
-import { BrowseIcon, FilmIcon, ImageIcon, SpeakerOnIcon } from './icons.js';
+import { BrowseIcon, CubeIcon, FilmIcon, ImageIcon, SpeakerOnIcon } from './icons.js';
 import type { AssetCategory } from './asset-library-state.js';
 
 /**
@@ -12,6 +12,7 @@ export const ASSET_CATEGORY_ICONS: Readonly<Record<AssetCategory, ComponentType>
   image: ImageIcon,
   video: FilmIcon,
   audio: SpeakerOnIcon,
+  '3d': CubeIcon,
 };
 
 export interface AssetLibraryIconDisposition {
@@ -32,6 +33,7 @@ export const ASSET_LIBRARY_ICON_DISPOSITIONS: readonly AssetLibraryIconDispositi
     { id: 'image', disposition: 'retained', reason: 'Primary Images media tab (ImageIcon SVG)' },
     { id: 'video', disposition: 'retained', reason: 'Primary Video media tab (FilmIcon SVG)' },
     { id: 'audio', disposition: 'retained', reason: 'Primary Audio media tab (SpeakerOnIcon SVG)' },
+    { id: '3d', disposition: 'retained', reason: 'Primary 3D media tab (CubeIcon SVG)' },
     {
       id: 'browse',
       disposition: 'retired',

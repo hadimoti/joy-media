@@ -151,18 +151,62 @@ export function compileTitleInsertion(
     );
   }
 
+  const scaledTextStyle = textTemplateStyleForCanvas(
+    template.style,
+    visualComposition.width,
+    visualComposition.height,
+  );
+  // Match @joy-media/render-ir resolveTextDirection (first-strong-letter detection).
+  const resolveFirstStrongDirection = (
+    text: string,
+    requested: 'ltr' | 'rtl' | 'auto' | undefined,
+  ): 'ltr' | 'rtl' => {
+    if (requested === 'ltr' || requested === 'rtl') return requested;
+    const rtlLetter =
+      /[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufeff\u{10800}-\u{10fff}\u{1e800}-\u{1efff}]/u;
+    const unicodeLetter = /\p{Letter}/u;
+    const rtlDigit = /[\u0660-\u0669\u06f0-\u06f9\u{10e60}-\u{10e7f}]/u;
+    let hasRtlDigit = false;
+    for (const ch of text) {
+      if (unicodeLetter.test(ch)) return rtlLetter.test(ch) ? 'rtl' : 'ltr';
+      if (rtlDigit.test(ch)) hasRtlDigit = true;
+    }
+    return hasRtlDigit ? 'rtl' : 'ltr';
+  };
+  const effectiveDirection = resolveFirstStrongDirection(
+    operation.content,
+    scaledTextStyle.direction,
+  );
+  const rawAlign: string | undefined = scaledTextStyle.align;
+  const physicalAlign =
+    rawAlign === 'center'
+      ? 'center'
+      : rawAlign === 'right'
+        ? 'right'
+        : rawAlign === 'left'
+          ? 'left'
+          : rawAlign === 'end'
+            ? effectiveDirection === 'rtl'
+              ? 'left'
+              : 'right'
+            : rawAlign === 'start'
+              ? effectiveDirection === 'rtl'
+                ? 'right'
+                : 'left'
+              : 'center';
   const object = {
     id: objectId,
     kind: 'text' as const,
     text: operation.content,
     textDocument: textDocumentFromString(operation.content, `${objectId}-block`),
-    textStyle: textTemplateStyleForCanvas(
-      template.style,
-      visualComposition.width,
-      visualComposition.height,
-    ),
+    textStyle: scaledTextStyle,
     transform: {
-      x: visualComposition.width / 2,
+      x:
+        physicalAlign === 'right'
+          ? Math.round(visualComposition.width * 0.9)
+          : physicalAlign === 'left'
+            ? Math.round(visualComposition.width * 0.1)
+            : visualComposition.width / 2,
       y:
         operation.placementPreset === 'top'
           ? visualComposition.height * 0.2

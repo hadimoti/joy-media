@@ -176,8 +176,17 @@ describe('EDIT-01-T4 rational edits from timeline pointer gestures', () => {
       await act(async () => middle.dispatchEvent(pointer('pointermove', distance, modifiers)));
       if (change === 'tool') {
         await act(async () =>
-          host.querySelector<HTMLButtonElement>('[aria-label="Split tool"]')!.click(),
+          host.querySelector<HTMLButtonElement>('.timeline-toolbar-drawer-trigger')!.click(),
         );
+        const splitOption = [
+          ...host.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]'),
+        ].find((el) => el.textContent?.includes('Split'))!;
+        await act(async () => splitOption.click());
+        expect(
+          host
+            .querySelector<HTMLButtonElement>('.timeline-toolbar-drawer-trigger')
+            ?.getAttribute('aria-label'),
+        ).toBe('Split tool');
       } else {
         const target = { compositionId: 'root', trackId: 'track-0' };
         session.dispatchTimeline({

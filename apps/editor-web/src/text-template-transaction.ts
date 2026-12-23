@@ -7,6 +7,7 @@ import {
   type SpikeProject,
   type VisualObjectV1,
 } from '@joy-media/project-schema';
+import { resolveLogicalTextAlign, resolveTextDirection } from '@joy-media/render-ir';
 import type { EditorSession } from './editor-session.js';
 import { readClipObjectMap } from './sticker-bindings.js';
 import type { TextTemplateV1 } from './text-template-catalog.js';
@@ -34,6 +35,19 @@ export function joyCodeInsertedTextObjectId(
   return `text-${templateId}-${planId}-${operationIndex}`;
 }
 
+function initialTextTemplateAnchorX(
+  width: number,
+  align: 'left' | 'center' | 'right' | 'start' | 'end' | undefined,
+  direction: 'ltr' | 'rtl' | 'auto' | undefined,
+  textContent: string,
+): number {
+  const effectiveDirection = resolveTextDirection(textContent, direction ?? 'auto');
+  const physicalAlign = resolveLogicalTextAlign(align ?? 'center', effectiveDirection);
+  if (physicalAlign === 'right') return Math.round(width * 0.9);
+  if (physicalAlign === 'left') return Math.round(width * 0.1);
+  return width / 2;
+}
+
 /** Pure, deterministic preparation seam used by Joy Code and the manual wrapper. */
 export function prepareTextTemplateInsertion(
   timeline: SpikeProject,
@@ -43,6 +57,7 @@ export function prepareTextTemplateInsertion(
   idSuffix: string,
   durationOverrideUs?: number,
   placement: 'center' | 'top' | 'bottom' | 'lower-third' = 'center',
+  contentOverride?: string,
 ): PreparedTextTemplateInsertion | undefined {
   const composition = timeline.compositions[timeline.rootCompositionId];
   const visualComposition = visualProject.compositions[visualProject.rootCompositionId];
@@ -57,18 +72,25 @@ export function prepareTextTemplateInsertion(
   );
   const durationUs = Math.min(requestedDurationUs, composition.durationUs - startUs);
   if (durationUs <= 0) return undefined;
+  const scaledTextStyle = textTemplateStyleForCanvas(
+    template.style,
+    visualComposition.width,
+    visualComposition.height,
+  );
+  const resolvedText = contentOverride ?? template.sample;
   const object: VisualObjectV1 = {
     id: objectId,
     kind: 'text',
     text: template.sample,
     textDocument: template.document,
-    textStyle: textTemplateStyleForCanvas(
-      template.style,
-      visualComposition.width,
-      visualComposition.height,
-    ),
+    textStyle: scaledTextStyle,
     transform: {
-      x: visualComposition.width / 2,
+      x: initialTextTemplateAnchorX(
+        visualComposition.width,
+        scaledTextStyle.align,
+        scaledTextStyle.direction,
+        resolvedText,
+      ),
       y:
         placement === 'top'
           ? visualComposition.height * 0.2

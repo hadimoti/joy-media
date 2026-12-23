@@ -21,7 +21,7 @@ test('skill examples match the source-defined CLI help', () => {
     ['joy-media schema --format json', "usage: 'joy-media schema [--format json]'"],
     [
       'joy-media skills install --local --dir <workspace> --json',
-      "'joy-media skills install --local [--dir <workspace>] [--skill joy-media-desktop|joy-media-cli|joy-film-craft] [--json] | joy-media skills list [--json]'",
+      "'joy-media skills install --local [--dir <workspace>] [--skill joy-media-desktop|joy-media-cli|joy-film-craft|joy-media-assets] [--json] | joy-media skills list [--json]'",
     ],
     [
       'joy-media mcp [--projects-root <dir>] [--output-root <dir>] [--sqlite-path <file>]',

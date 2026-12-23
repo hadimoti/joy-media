@@ -366,6 +366,8 @@ export const SETTINGS_AGENT_SLOTS = {
   logInAgain: 'Sign in again',
   logOut: 'Sign out',
   slotLabel: '{label} slot',
+  workhorseSlotLabel: 'Active model',
+  creativeSlotLabel: 'Creative model',
   profileLabel: 'Provider profile',
   profileAriaLabel: '{label} profile',
   notSet: 'Not set',
@@ -587,4 +589,41 @@ export function framePrivacyNoticeWithModel(
     .replace('{perRun}', () => String(perRun))
     .replace('{provider}', () => provider)
     .replace('{model}', () => model);
+}
+
+/** Subtle explanation shown under empty Active/Creative slots while a local ACP harness is active. */
+export function acpEmptySlotsOverrideExplanation(acpLabel?: string): string {
+  const harness = acpLabel?.trim() || 'Your active local coding harness';
+  return `${harness} (ACP) is active and overrides these saved provider slots. You can leave them empty while using ACP, or save provider presets here without changing ACP.`;
+}
+
+/** Formats the active local ACP route label shown in Telegram Continuation settings. */
+export function formatTelegramAcpRouteLabel(routeLabel: string): string {
+  return `${routeLabel} (ACP)`;
+}
+
+/** Explains readiness and usage implications for an active ACP route in Telegram Continuation settings. */
+export function formatTelegramAcpRouteDetail(options: {
+  readonly readiness: 'ready' | 'needs-auth' | 'unavailable' | 'unverified';
+  readonly reason?: string | undefined;
+}): string {
+  if (options.readiness === 'needs-auth') {
+    return (
+      options.reason?.trim() ||
+      'Sign in to this local coding harness before sharing conversations to Telegram.'
+    );
+  }
+  if (options.readiness === 'unavailable') {
+    return (
+      options.reason?.trim() ||
+      'This local coding harness cannot run Telegram continuation right now.'
+    );
+  }
+  if (options.readiness === 'unverified') {
+    return options.reason?.trim() || 'Checking local coding harness sign-in and Telegram support.';
+  }
+  return (
+    options.reason?.trim() ||
+    'Ready for Telegram continuation and timeline editing. Control edit approvals with /approve in Telegram.'
+  );
 }

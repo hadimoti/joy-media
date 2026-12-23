@@ -1,4 +1,5 @@
-import type { JoyCodeHistoryStorage } from './joy-code-history.js';
+import type { JoyCodeHistoryStorage, JoyCodeMessage } from './joy-code-history.js';
+import { addJoyCodeConversationMessage } from './joy-code-conversation.js';
 import {
   appendJoyCodePublicHistory,
   readJoyCodePublicHistory,
@@ -148,6 +149,21 @@ export function updateJoyCodeSessionConversation(
   };
 }
 
+/** Append one message only when both projectId and active sessionId match the verified target. */
+export function appendJoyCodeSessionMessage(
+  record: JoyCodeProjectSessionContract,
+  target: { readonly projectId: string; readonly sessionId: string },
+  message: JoyCodeMessage,
+): JoyCodeProjectSessionContract {
+  if (record.projectId !== target.projectId || record.activeSessionId !== target.sessionId)
+    throw new Error('JOY_CODE_SESSION_SCOPE_MISMATCH');
+  const active = record.sessions.find((session) => session.id === target.sessionId);
+  if (active === undefined || active.conversation.id !== target.sessionId)
+    throw new Error('JOY_CODE_SESSION_SCOPE_MISMATCH');
+  const nextConversation = addJoyCodeConversationMessage(active.conversation, message);
+  return updateJoyCodeSessionConversation(record, nextConversation);
+}
+
 /** Apply public events to the same active project record as drafts and legacy rows. */
 export function appendJoyCodeSessionPublicEvents(
   record: JoyCodeProjectSessionContract,
@@ -204,11 +220,22 @@ export function updateJoyCodeSessionDraft(
   record: JoyCodeProjectSessionContract,
   draft: string,
 ): JoyCodeProjectSessionContract {
+  return updateJoyCodeSessionDraftForSession(record, record.activeSessionId, draft);
+}
+
+/** Update the saved composer draft for a specific session (for example, preserving an outgoing draft during switch). */
+export function updateJoyCodeSessionDraftForSession(
+  record: JoyCodeProjectSessionContract,
+  sessionId: string,
+  draft: string,
+): JoyCodeProjectSessionContract {
   if (draft.length > MAX_DRAFT_CHARS) throw new Error('The Joy Code draft is too long.');
+  if (!record.sessions.some((session) => session.id === sessionId))
+    throw new Error('JOY_CODE_SESSION_MISSING');
   return {
     ...record,
     sessions: record.sessions.map((session) =>
-      session.id === record.activeSessionId ? { ...session, draft } : session,
+      session.id === sessionId ? { ...session, draft } : session,
     ),
   };
 }
@@ -353,6 +380,30 @@ export function renameJoyCodeProjectSession(
     sessions: record.sessions.map((session) =>
       session.id === sessionId ? { ...session, title: normalizedTitle, updatedAt: now } : session,
     ),
+  };
+  return appendLifecycleEvent(next, sessionId, 'session.renamed', now, eventId);
+}
+
+/** Restores a prior desktop session title verbatim, including clearing back to untitled (`undefined`). */
+export function restoreJoyCodeProjectSessionTitle(
+  record: JoyCodeProjectSessionContract,
+  sessionId: string,
+  previousTitle: string | undefined,
+  now: string,
+  eventId: string,
+): JoyCodeProjectSessionContract {
+  if (previousTitle !== undefined) {
+    return renameJoyCodeProjectSession(record, sessionId, previousTitle, now, eventId);
+  }
+  if (!record.sessions.some((session) => session.id === sessionId))
+    throw new Error('JOY_CODE_SESSION_MISSING');
+  const next = {
+    ...record,
+    sessions: record.sessions.map((session) => {
+      if (session.id !== sessionId) return session;
+      const { title: _cleared, ...rest } = session;
+      return { ...rest, updatedAt: now };
+    }),
   };
   return appendLifecycleEvent(next, sessionId, 'session.renamed', now, eventId);
 }

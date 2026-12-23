@@ -23,8 +23,8 @@ export function ShortcutEditor({
       <section className="shortcut-group" aria-label="Customize global shortcuts">
         <h3 className="shortcut-group-heading">Customize global shortcuts</h3>
         <p>
-          Choose Change, then press a Latin letter or number with Ctrl; Shift is available for
-          letters. Escape cancels.
+          Click a shortcut key, then press a Latin letter or number with Ctrl; Shift is available
+          for letters. Escape cancels.
         </p>
         <p role="status" aria-live="polite">
           {message}
@@ -45,6 +45,7 @@ export function ShortcutEditor({
             <span>
               <button
                 type="button"
+                className="shortcut-key-button"
                 aria-label={`Change ${label} shortcut`}
                 onClick={() => {
                   setEditing(id);

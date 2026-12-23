@@ -73,6 +73,8 @@ describe('v1.1.0 migrations', () => {
     expect(runMigrations(db, { now: NOW })).toEqual([
       'v110.reset-profile-bindings',
       'v110.update-settings-ignored',
+      'v122.telegram-state-tables',
+      'v122.telegram-state-v2-hardening',
       'v110.legacy-profiles',
     ]);
     const before = listProfileStates(db);
@@ -114,6 +116,8 @@ describe('v1.1.0 migrations', () => {
     expect(db.prepare('SELECT step FROM migration_state').all()).toEqual([
       { step: 'v110.reset-profile-bindings' },
       { step: 'v110.update-settings-ignored' },
+      { step: 'v122.telegram-state-tables' },
+      { step: 'v122.telegram-state-v2-hardening' },
     ]);
 
     // The next start runs the whole step again and finishes it.
@@ -229,5 +233,65 @@ describe('v1.1.0 migrations', () => {
 
     expect(await checkProfileCredentials(local, store)).toEqual([]);
     expect(local.listProfileStates()).toEqual([]);
+  });
+
+  it('upgrades a pre-hardening v1.2.2 database and revokes legacy unowned active Telegram grants (R1)', () => {
+    const db = new DatabaseSync(':memory:');
+    createV10Schema(db);
+    db.exec(
+      `CREATE TABLE migration_state (step TEXT PRIMARY KEY, done_at TEXT NOT NULL);
+       INSERT INTO migration_state (step, done_at) VALUES
+         ('v110.reset-profile-bindings', '2026-12-21T00:00:00.000Z'),
+         ('v110.update-settings-ignored', '2026-12-21T00:00:00.000Z'),
+         ('v122.telegram-state-tables', '2026-12-21T00:00:00.000Z');
+       CREATE TABLE telegram_bot_config (
+         profile_id TEXT PRIMARY KEY,
+         enabled INTEGER NOT NULL DEFAULT 0,
+         paused INTEGER NOT NULL DEFAULT 0,
+         bot_id TEXT,
+         grant_generation INTEGER NOT NULL DEFAULT 1,
+         next_offset INTEGER,
+         last_poll_at TEXT,
+         updated_at TEXT NOT NULL
+       );
+       CREATE TABLE telegram_pairing (
+         profile_id TEXT PRIMARY KEY,
+         bot_id TEXT NOT NULL,
+         chat_id TEXT NOT NULL,
+         sender_id TEXT NOT NULL,
+         sender_label TEXT NOT NULL,
+         status TEXT NOT NULL,
+         paired_at TEXT NOT NULL,
+         revoked_at TEXT
+       );
+       CREATE TABLE telegram_session_grants (
+         grant_id TEXT PRIMARY KEY,
+         profile_id TEXT NOT NULL,
+         catalog_project_id TEXT NOT NULL,
+         timeline_project_id TEXT NOT NULL,
+         session_id TEXT NOT NULL,
+         alias TEXT NOT NULL,
+         approved_route_json TEXT NOT NULL,
+         grant_generation INTEGER NOT NULL,
+         status TEXT NOT NULL,
+         created_at TEXT NOT NULL,
+         updated_at TEXT NOT NULL,
+         revoked_at TEXT
+       );
+       INSERT INTO telegram_bot_config (profile_id, enabled, paused, bot_id, grant_generation, updated_at)
+         VALUES ('default', 1, 0, '123', 1, '2026-12-21T00:00:00.000Z');
+       INSERT INTO telegram_session_grants
+         (grant_id, profile_id, catalog_project_id, timeline_project_id, session_id, alias, approved_route_json, grant_generation, status, created_at, updated_at)
+         VALUES ('legacy-grant-1', 'default', 'c1', 't1', 's1', 'Legacy', '{"connectionId":"c","provider":"openai","modelId":"m","modelLabel":"m"}', 1, 'active', '2026-12-21T00:00:00.000Z', '2026-12-21T00:00:00.000Z');`,
+    );
+
+    const ran = runMigrations(db, { now: NOW });
+    expect(ran).toContain('v122.telegram-state-v2-hardening');
+
+    const row = db
+      .prepare('SELECT status, revoked_at FROM telegram_session_grants WHERE grant_id = ?')
+      .get('legacy-grant-1') as { status: string; revoked_at: string | null };
+    expect(row.status).toBe('revoked');
+    expect(row.revoked_at).not.toBeNull();
   });
 });

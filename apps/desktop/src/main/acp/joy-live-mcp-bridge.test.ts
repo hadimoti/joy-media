@@ -142,7 +142,7 @@ describe('JoyLiveMcpBridge (WP-1.1)', () => {
     expect(init.status).toBe(200);
     expect((init.json['result'] as Record<string, unknown>)['serverInfo']).toEqual({
       name: 'joy-media-live',
-      version: '1.2.1',
+      version: '1.2.2',
     });
 
     const list = await rpcCall(bridge, { jsonrpc: '2.0', id: 3, method: 'tools/list' });
@@ -864,5 +864,209 @@ describe('JoyLiveMcpBridge (WP-1.1)', () => {
     } finally {
       rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+
+  it('supports marker.add, timeline.addMarker, marker.remove, and exposes markers in joy_project_inspect (V122-17)', async () => {
+    const controller = new AbortController();
+    const coordinator = createDesktopSkillCoordinator();
+    coordinator.bindWindow({
+      windowId: 101,
+      title: 'JOY Media — Marker Test',
+      projectId: 'proj-markers',
+      workspaceState: 'Writable',
+      browserWindow: createMockWindow(),
+    });
+    let currentHead: LiveProjectHeadLike = {
+      projectId: 'proj-markers',
+      revision: 'rev-1',
+      bundle: {
+        visual: {
+          title: 'Marker Test',
+          rootCompositionId: 'root',
+          markers: [],
+          assets: {},
+          visualObjects: {},
+          compositions: {
+            root: {
+              id: 'root',
+              width: 1080,
+              height: 1920,
+              frameRate: { num: 30, den: 1 },
+              durationUs: 30_000_000,
+              tracks: [],
+            },
+          },
+        },
+        timeline: {
+          rootCompositionId: 'root',
+          compositions: {
+            root: {
+              id: 'root',
+              name: 'Main',
+              width: 1080,
+              height: 1920,
+              frameRate: { num: 30, den: 1 },
+              durationUs: 30_000_000,
+              tracks: [],
+            },
+          },
+        },
+      },
+    };
+    const execRpc = createLiveProjectHeadRpcExecutor({
+      coordinator,
+      projectsRoot: null,
+      heads: {
+        readHead: async () => currentHead,
+        commit: async (req) => {
+          const rev = `rev-${Number(currentHead.revision.split('-')[1]) + 1}`;
+          currentHead = {
+            projectId: req.projectId,
+            revision: rev,
+            bundle: req.bundle as Record<string, unknown>,
+          };
+          return { resultingRevision: rev };
+        },
+      },
+    });
+    const added = await execRpc.applyEdit(
+      {
+        operation: {
+          kind: 'timeline.addMarker',
+          timeSec: 5,
+          label: 'QA-Test',
+        },
+      },
+      controller.signal,
+    );
+    expect(added['ok']).toBe(true);
+    expect(added['operationKind']).toBe('marker.add');
+    const markerId = String(added['markerId']);
+    const inspected = await execRpc.inspectProject({}, controller.signal);
+    expect(inspected['supportedOperations']).toContain('marker.add');
+    expect(inspected['supportedOperations']).toContain('timeline.addMarker');
+    expect(inspected['markers']).toEqual([
+      expect.objectContaining({
+        id: markerId,
+        timeUs: 5_000_000,
+        label: 'QA-Test',
+        kind: 'marker',
+      }),
+    ]);
+
+    const addedByType = await execRpc.applyEdit(
+      {
+        operation: {
+          type: 'timeline.addMarker',
+          timeUs: 8_000_000,
+          label: 'Alias-Test',
+        },
+      },
+      controller.signal,
+    );
+    expect(addedByType['ok']).toBe(true);
+    expect(addedByType['operationKind']).toBe('marker.add');
+    const removedAlias = await execRpc.applyEdit(
+      { operation: { kind: 'marker.remove', markerId: String(addedByType['markerId']) } },
+      controller.signal,
+    );
+    expect(removedAlias['ok']).toBe(true);
+
+    const removed = await execRpc.applyEdit(
+      { operation: { kind: 'marker.remove', markerId } },
+      controller.signal,
+    );
+    expect(removed['ok']).toBe(true);
+    const afterRemove = await execRpc.inspectProject({}, controller.signal);
+    expect(afterRemove['markers']).toEqual([]);
+  });
+
+  it('bounds BrowserWindow/WebContents listeners across 20+ project switches, 5+ reloads, crash, dispose, and close while preserving unrelated listeners', async () => {
+    const coordinator = createDesktopSkillCoordinator();
+    const win = createMockWindow() as ReturnType<typeof createMockWindow> & {
+      getTitle: () => string;
+    };
+    win.getTitle = () => 'JOY Media';
+
+    const unrelatedClosed = vi.fn();
+    const unrelatedLoad = vi.fn();
+    const unrelatedFinish = vi.fn();
+    const unrelatedGone = vi.fn();
+    win.on('closed', unrelatedClosed);
+    win.webContents.on('did-start-loading', unrelatedLoad);
+    win.webContents.on('did-finish-load', unrelatedFinish);
+    win.webContents.on('render-process-gone', unrelatedGone);
+
+    const lifecycle = attachDesktopSkillWindowLifecycle({
+      coordinator,
+      windowId: 17,
+      browserWindow: win,
+      isAllowedLoadedPage: () => true,
+    });
+
+    const ownedCounts = () => ({
+      close: win.listenerCount('closed') - 1,
+      load: win.webContents.listenerCount('did-start-loading') - 1,
+      finish: win.webContents.listenerCount('did-finish-load') - 1,
+      gone: win.webContents.listenerCount('render-process-gone') - 1,
+      active: coordinator.getWindowBinding(17)?.active,
+    });
+
+    expect(ownedCounts()).toEqual({ close: 2, load: 1, finish: 1, gone: 1, active: true });
+
+    for (let i = 0; i < 25; i += 1) {
+      lifecycle.setActiveProjectId(`disposable-${i}`);
+    }
+    expect(ownedCounts()).toEqual({ close: 2, load: 1, finish: 1, gone: 1, active: true });
+    expect(coordinator.getWindowBinding(17)?.projectId).toBe('disposable-24');
+
+    for (let i = 0; i < 6; i += 1) {
+      win.webContents.emit('did-start-loading');
+      expect(ownedCounts()).toEqual({ close: 1, load: 0, finish: 1, gone: 0, active: false });
+      win.webContents.emit('did-finish-load');
+      expect(ownedCounts()).toEqual({ close: 2, load: 1, finish: 1, gone: 1, active: true });
+    }
+
+    // Crash invalidates active binding and detaches coordinator listeners; reload re-binds cleanly.
+    win.webContents.emit('render-process-gone');
+    expect(ownedCounts()).toEqual({ close: 1, load: 0, finish: 1, gone: 0, active: false });
+    win.webContents.emit('did-finish-load');
+    expect(ownedCounts()).toEqual({ close: 2, load: 1, finish: 1, gone: 1, active: true });
+
+    // Window close detaches ALL owned listeners and blocks any late rebind attempts.
+    win.emit('closed');
+    expect(ownedCounts()).toEqual({ close: 0, load: 0, finish: 0, gone: 0, active: false });
+
+    lifecycle.setActiveProjectId('late-project-after-close');
+    lifecycle.rebindIfAllowed();
+    win.webContents.emit('did-finish-load');
+    expect(ownedCounts()).toEqual({ close: 0, load: 0, finish: 0, gone: 0, active: false });
+
+    // Unrelated listeners were never touched and fired normally.
+    expect(unrelatedLoad).toHaveBeenCalledTimes(6);
+    expect(unrelatedFinish).toHaveBeenCalledTimes(8);
+    expect(unrelatedGone).toHaveBeenCalledTimes(1);
+    expect(unrelatedClosed).toHaveBeenCalledTimes(1);
+
+    // Explicit dispose() also detaches all owned listeners cleanly before window close.
+    const win2 = createMockWindow() as ReturnType<typeof createMockWindow> & {
+      getTitle: () => string;
+    };
+    win2.getTitle = () => 'JOY Media';
+    const lifecycle2 = attachDesktopSkillWindowLifecycle({
+      coordinator,
+      windowId: 18,
+      browserWindow: win2,
+      isAllowedLoadedPage: () => true,
+    });
+    expect(win2.listenerCount('closed')).toBe(2);
+    expect(win2.webContents.listenerCount('did-finish-load')).toBe(1);
+    lifecycle2.dispose();
+    lifecycle2.dispose();
+    expect(win2.listenerCount('closed')).toBe(0);
+    expect(win2.webContents.listenerCount('did-start-loading')).toBe(0);
+    expect(win2.webContents.listenerCount('did-finish-load')).toBe(0);
+    expect(win2.webContents.listenerCount('render-process-gone')).toBe(0);
+    expect(coordinator.getWindowBinding(18)?.active).toBe(false);
   });
 });

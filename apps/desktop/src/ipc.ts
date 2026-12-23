@@ -1,4 +1,5 @@
 import type { AcpAgentId } from '@joy-media/joy-agent-engine';
+import type { AcpAdapterKind, AcpBindingPublicSummary } from './store/acp-bindings.js';
 import { assertAllowedEditorOrigin } from './origin-policy.js';
 export const PAIRED_TITLE_CHANNEL = 'desktop.media.project.folder.paired-title';
 export const SAVED_FOLDER_ORIGINAL_CHANNEL = 'desktop.media.project.folder.export-original';
@@ -6,6 +7,8 @@ export const WAVEFORM_PEAK_READ_CHANNEL = 'desktop.media.get-waveform-peaks';
 export const WAVEFORM_PEAK_CANCEL_CHANNEL = 'desktop.media.get-waveform-peaks.cancel';
 export const AGENT_STREAM_EVENT_CHANNEL = 'joy-desktop-agent-stream-v1-event';
 export const ACP_STREAM_EVENT_CHANNEL = 'joy-desktop-acp-v1-event';
+export const TELEGRAM_CHANNEL_REQUEST_EVENT = 'joy-desktop-telegram-v1-request';
+export const TELEGRAM_STATUS_EVENT = 'joy-desktop-telegram-v1-status';
 
 export interface AcpInstalledAgentInfo {
   readonly id: AcpAgentId;
@@ -15,6 +18,14 @@ export interface AcpInstalledAgentInfo {
   readonly authReady: boolean;
   readonly authLabel?: string | undefined;
   readonly installUrl?: string | undefined;
+  readonly remoteCapability?:
+    | {
+        readonly supportsRemotePlanOnly: boolean;
+        readonly exactResumeSupported: boolean;
+        readonly historyContinuationSupported: boolean;
+        readonly reason: string;
+      }
+    | undefined;
   readonly configOptions?: ReadonlyArray<{
     readonly id: string;
     readonly name: string;
@@ -73,6 +84,14 @@ export type AcpPointedContextRef =
       readonly timeUs: number;
     };
 
+export interface AcpPromptBindingScope {
+  readonly catalogProjectId: string;
+  readonly timelineProjectId: string;
+  readonly sessionId: string;
+  readonly joyCodeIndexRevision?: string | undefined;
+  readonly configGeneration?: number | undefined;
+}
+
 export interface AcpSessionPromptRequest {
   readonly requestId: string;
   readonly conversationId: string;
@@ -82,6 +101,103 @@ export interface AcpSessionPromptRequest {
   readonly attachments?:
     ReadonlyArray<{ readonly mimeType: string; readonly dataBase64: string }> | undefined;
   readonly configOverrides?: Readonly<Record<string, string>> | undefined;
+  /** Verified JoyCode project/session scope so main can record durable local ACP bindings. */
+  readonly bindingScope?: AcpPromptBindingScope | undefined;
+}
+
+export interface AcpBindingInspectRequest {
+  readonly catalogProjectId: string;
+  readonly timelineProjectId: string;
+  readonly sessionId: string;
+  readonly conversationId: string;
+  readonly agentId: AcpAgentId;
+  readonly modelId?: string | undefined;
+  readonly effort?: string | undefined;
+  readonly joyCodeIndexRevision?: string | undefined;
+}
+
+export interface AcpBindingInspectionResult {
+  readonly agentId: AcpAgentId;
+  readonly adapterKind?: AcpAdapterKind | undefined;
+  readonly continuationMode: 'exact' | 'history' | 'unavailable';
+  /** Opaque handle safe outside main; never a raw upstream session ID or path. */
+  readonly bindingRefId?: string | undefined;
+  readonly bindingRevision?: number | undefined;
+  readonly configGeneration: number;
+  readonly modelId?: string | undefined;
+  readonly effort?: string | undefined;
+  readonly reason?: string | undefined;
+  readonly supportsRemotePlanOnly: boolean;
+  readonly exactResumeSupported: boolean;
+  readonly historyContinuationSupported: boolean;
+  readonly binding?: AcpBindingPublicSummary | undefined;
+}
+
+export interface TelegramRemoteAcpExecuteRequest {
+  readonly version: 1;
+  readonly requestId: string;
+  readonly editorGeneration: number;
+  readonly grantGeneration: number;
+  readonly grantId: string;
+  readonly bindingId: string;
+  readonly runId: string;
+  readonly epoch: number;
+  readonly catalogProjectId: string;
+  readonly timelineProjectId: string;
+  readonly sessionId: string;
+  readonly conversationId: string;
+  readonly promptText: string;
+  /** Screened bounded history text; allowed ONLY when the pinned grant uses continuationMode: 'history'. */
+  readonly historyContextText?: string | undefined;
+  /** Minimal read-only opaque-handle composition snapshot JSON; allowed ONLY when grant policy === 'timeline-editing'. */
+  readonly compositionSnapshotJson?: string | undefined;
+}
+
+export type TelegramRemoteAcpExecuteErrorCode =
+  | 'UNAUTHORIZED'
+  | 'STALE_GENERATION'
+  | 'LOCAL_ONLY_POLICY'
+  | 'GRANT_REVOKED'
+  | 'MODEL_UNAVAILABLE'
+  | 'RESUME_FAILED'
+  | 'BUSY'
+  | 'CANCELLED'
+  | 'TIMED_OUT'
+  | 'EMPTY_RESPONSE'
+  | 'INTERNAL_ERROR';
+
+export type TelegramRemoteAcpExecuteResult =
+  | {
+      readonly ok: true;
+      readonly text: string;
+      readonly kindDetail: 'answer' | 'clarification';
+      readonly continuationMode: 'exact' | 'history';
+      readonly bindingRefId?: string | undefined;
+      readonly bindingRevision?: number | undefined;
+      readonly modelId?: string | undefined;
+      readonly usageKind: 'unknown';
+    }
+  | {
+      readonly ok: false;
+      readonly code: TelegramRemoteAcpExecuteErrorCode;
+      readonly message: string;
+      /** Bounded, single-line, host-generated factual summary for completion/verification failures. */
+      readonly hostSummary?: string | undefined;
+      /** True if upstream execution was started before failure/cancel (ambiguous state/usage). */
+      readonly dispatchStarted: boolean;
+    };
+
+export interface TelegramRemoteAcpCancelRequest {
+  readonly version: 1;
+  readonly requestId: string;
+  readonly editorGeneration: number;
+  readonly bindingId: string;
+  readonly runId: string;
+  readonly epoch: number;
+}
+
+export interface TelegramRemoteAcpCancelResult {
+  readonly cancelled: boolean;
 }
 
 export interface AcpSteerRequest {
@@ -148,6 +264,7 @@ export const IPC_CHANNELS = [
   'desktop.acp.steer',
   'desktop.acp.cancel',
   'desktop.acp.permission',
+  'desktop.acp.bindings.inspect',
   'desktop.agent-slots.list',
   'desktop.agent-slots.save',
   'desktop.agent-capability',
@@ -157,6 +274,31 @@ export const IPC_CHANNELS = [
   'desktop.joy-code.project.commit',
   'desktop.joy-code.project.inspect-corruption',
   'desktop.joy-code.project.recover',
+  'desktop.telegram.status',
+  'desktop.telegram.connect',
+  'desktop.telegram.pause',
+  'desktop.telegram.resume',
+  'desktop.telegram.disconnect',
+  'desktop.telegram.set-local-only',
+  'desktop.telegram.pairing.begin',
+  'desktop.telegram.pairing.confirm',
+  'desktop.telegram.pairing.cancel',
+  'desktop.telegram.pairing.revoke',
+  'desktop.telegram.grants.list',
+  'desktop.telegram.grants.share',
+  'desktop.telegram.grants.revoke',
+  'desktop.telegram.editor.register',
+  'desktop.telegram.editor.unregister',
+  'desktop.telegram.editor.local-switch',
+  'desktop.telegram.channel.outcome',
+  'desktop.telegram.acp.execute',
+  'desktop.telegram.acp.cancel',
+  'desktop.telegram.proposals.decide',
+  'desktop.coding.get-workspace',
+  'desktop.coding.select-workspace',
+  'desktop.coding.set-workspace',
+  'desktop.coding.clear-workspace',
+  'desktop.coding.diff',
   'desktop.window-minimize',
   'desktop.window-maximize',
   'desktop.window-fullscreen',
@@ -169,6 +311,8 @@ export const IPC_CHANNELS = [
   'desktop.asset-library.add-directory',
   'desktop.asset-library.remove-directory',
   'desktop.asset-library.get-catalog',
+  'desktop.asset-library.get-3d-index',
+  'desktop.asset-library.read-3d-model',
   'desktop.asset-library.read-original',
   'desktop.asset-library.reset-directory',
   'desktop.asset-library.remove-entry',
@@ -306,6 +450,11 @@ export function isAcpChannel(channel: string): boolean {
     channel === 'desktop.acp.prompt' ||
     channel === 'desktop.acp.steer' ||
     channel === 'desktop.acp.cancel' ||
-    channel === 'desktop.acp.permission'
+    channel === 'desktop.acp.permission' ||
+    channel === 'desktop.acp.bindings.inspect'
   );
+}
+
+export function isTelegramChannel(channel: string): boolean {
+  return channel.startsWith('desktop.telegram.');
 }

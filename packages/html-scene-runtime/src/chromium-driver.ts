@@ -36,6 +36,44 @@ export function findChromiumExecutable(): string | undefined {
   return CHROMIUM_CANDIDATES.find((candidate) => existsSync(candidate));
 }
 
+export interface ChromiumCapturePaths {
+  readonly profileDirectory: string;
+  readonly documentPath: string;
+  readonly screenshotPath: string;
+}
+
+/** Builds the exact headless Chromium CLI arguments for a single scene capture. */
+export function buildChromiumCaptureArgs(
+  request: HeadlessCaptureRequest,
+  paths: ChromiumCapturePaths,
+): readonly string[] {
+  return [
+    '--headless=new',
+    '--no-sandbox',
+    '--disable-gpu',
+    // Wait for every compositor stage (commit, tile rasterization, activation) before
+    // `--screenshot` reads back the frame; otherwise software compositing on large viewports
+    // can draw an unrasterized tile as solid backgroundColor.
+    '--run-all-compositor-stages-before-draw',
+    '--disable-background-networking',
+    '--disable-component-update',
+    '--disable-default-apps',
+    '--disable-extensions',
+    '--disable-sync',
+    '--no-first-run',
+    // A private profile per capture. A shared profile can hand this run to a Chrome that is still exiting
+    // (the same profile lock), and the spawn then waits until the timeout.
+    `--user-data-dir=${paths.profileDirectory}`,
+    '--hide-scrollbars',
+    '--force-device-scale-factor=1',
+    '--host-resolver-rules=MAP * 0.0.0.0, EXCLUDE localhost',
+    `--default-background-color=${request.transparent ? '00000000' : '000000ff'}`,
+    `--window-size=${request.width},${request.height}`,
+    `--screenshot=${paths.screenshotPath}`,
+    pathToFileURL(paths.documentPath).href,
+  ];
+}
+
 /**
  * Creates the production headless driver. The generated document is offline:
  * it accepts only resolver-provided data/blob resources and never executes
@@ -63,31 +101,17 @@ export function createChromiumSceneDriver(
       const screenshotPath = join(temporaryDirectory, 'scene.png');
       try {
         writeFileSync(documentPath, captureDocument(request), 'utf8');
-        const browser = spawnSync(
-          executablePath,
-          [
-            '--headless=new',
-            '--no-sandbox',
-            '--disable-gpu',
-            '--disable-background-networking',
-            '--disable-component-update',
-            '--disable-default-apps',
-            '--disable-extensions',
-            '--disable-sync',
-            '--no-first-run',
-            // A private profile per capture. A shared profile can hand this run to a Chrome that is still exiting
-            // (the same profile lock), and the spawn then waits until the timeout.
-            `--user-data-dir=${join(temporaryDirectory, 'chrome-profile')}`,
-            '--hide-scrollbars',
-            '--force-device-scale-factor=1',
-            '--host-resolver-rules=MAP * 0.0.0.0, EXCLUDE localhost',
-            `--default-background-color=${request.transparent ? '00000000' : '000000ff'}`,
-            `--window-size=${request.width},${request.height}`,
-            `--screenshot=${screenshotPath}`,
-            pathToFileURL(documentPath).href,
-          ],
-          { encoding: 'utf8', timeout: timeoutMs, windowsHide: true, shell: false },
-        );
+        const args = buildChromiumCaptureArgs(request, {
+          profileDirectory: join(temporaryDirectory, 'chrome-profile'),
+          documentPath,
+          screenshotPath,
+        });
+        const browser = spawnSync(executablePath, args, {
+          encoding: 'utf8',
+          timeout: timeoutMs,
+          windowsHide: true,
+          shell: false,
+        });
         if (browser.error !== undefined || browser.status !== 0 || !existsSync(screenshotPath)) {
           const detail = browser.error?.message ?? browser.stderr ?? `status ${browser.status}`;
           throw new Error(`Chromium scene capture failed: ${detail}`);
@@ -106,10 +130,12 @@ export function createChromiumSceneDriver(
   };
 }
 
-function captureDocument(request: HeadlessCaptureRequest): string {
+/** Builds the offline capture HTML document written as UTF-8 for Chromium. */
+export function captureDocument(request: HeadlessCaptureRequest): string {
   const background = request.transparent ? 'transparent' : '#000';
   return [
     '<!doctype html><html><head>',
+    '<meta charset="utf-8">',
     `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data: blob:; font-src data: blob:; style-src 'unsafe-inline'; script-src 'none'; connect-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'">`,
     `<style>html,body,#joy-scene-root{margin:0;width:${request.width}px;height:${request.height}px;overflow:hidden;background:${background};}#joy-scene-root{position:relative;}</style>`,
     '</head><body><div id="joy-scene-root">',

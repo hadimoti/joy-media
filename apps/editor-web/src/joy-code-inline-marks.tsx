@@ -28,7 +28,7 @@ interface Rule {
 interface Found {
   readonly index: number;
   readonly end: number;
-  readonly node: JoyCodeInlineNode;
+  readonly mark: JoyCodeInlineNode;
 }
 
 function rulesFor(context: InlineContext): readonly Rule[] {
@@ -67,12 +67,12 @@ function nextMatch(text: string, from: number, context: InlineContext): Found | 
     const end = match.index + match[0].length;
     const content = match[1] ?? '';
     if (rule.kind === 'code') {
-      best = { index: match.index, end, node: { kind: 'code', text: content } };
+      best = { index: match.index, end, mark: { kind: 'code', text: content } };
     } else if (rule.kind === 'strong') {
       best = {
         index: match.index,
         end,
-        node: {
+        mark: {
           kind: 'strong',
           children: parseInline(content, { inStrong: true, inEm: context.inEm }),
         },
@@ -81,7 +81,7 @@ function nextMatch(text: string, from: number, context: InlineContext): Found | 
       best = {
         index: match.index,
         end,
-        node: {
+        mark: {
           kind: 'em',
           children: parseInline(content, { inStrong: context.inStrong, inEm: true }),
         },
@@ -107,7 +107,7 @@ function parseInline(text: string, context: InlineContext): JoyCodeInlineNode[] 
     const found = nextMatch(text, cursor, context);
     if (found === undefined) break;
     pushText(text.slice(cursor, found.index));
-    nodes.push(found.node);
+    nodes.push(found.mark);
     cursor = found.end;
   }
   pushText(text.slice(cursor));

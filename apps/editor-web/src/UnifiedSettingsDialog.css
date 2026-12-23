@@ -238,6 +238,11 @@
   padding-left: 32px;
 }
 
+.unified-settings-dialog input[readonly] {
+  cursor: default;
+  color: var(--joy-text-secondary);
+}
+
 .unified-settings-dialog select option,
 .unified-settings-dialog .joy-accessible-select-option,
 .unified-settings-dialog input:disabled,

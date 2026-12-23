@@ -684,7 +684,12 @@ describe('KIT-04-T2 external-agent plugin + MCP + Desktop UI 6-step creator jour
       mcpServer: { command: string; args: string[] };
     };
     expect(installReceipt.ok).toBe(true);
-    expect(installReceipt.skills).toEqual(['joy-media-desktop', 'joy-media-cli', 'joy-film-craft']);
+    expect(installReceipt.skills).toEqual([
+      'joy-media-desktop',
+      'joy-media-cli',
+      'joy-film-craft',
+      'joy-media-assets',
+    ]);
     const installedPluginJson = JSON.parse(
       readFileSync(join(pluginHome, '.codex-plugin', 'plugin.json'), 'utf8'),
     ) as { name: string; version: string; skills: string; mcpServers: string };
@@ -714,6 +719,12 @@ describe('KIT-04-T2 external-agent plugin + MCP + Desktop UI 6-step creator jour
     expect(
       readFileSync(join(pluginHome, 'skills', 'joy-film-craft', 'NOTICE.md'), 'utf8'),
     ).toContain('Apache-2.0');
+    expect(
+      readFileSync(join(pluginHome, 'skills', 'joy-media-assets', 'SKILL.md'), 'utf8'),
+    ).toContain('name: joy-media-assets');
+    expect(
+      readFileSync(join(pluginHome, 'skills', 'joy-media-assets', 'TAXONOMY.md'), 'utf8'),
+    ).toContain('Sonniss GDC');
 
     // Seed disposable .joyproj folder via real CLI (320x180 deterministic dimensions)
     const createRes = await env.run(
@@ -945,7 +956,7 @@ describe('KIT-04-T2 external-agent plugin + MCP + Desktop UI 6-step creator jour
       });
       expect(initRes.result).toMatchObject({
         protocolVersion: '2025-03-26',
-        serverInfo: { name: 'joy-media', version: '1.2.1' },
+        serverInfo: { name: 'joy-media', version: '1.2.2' },
       });
       child.stdin.write(
         `${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })}\n`,

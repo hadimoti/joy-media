@@ -176,8 +176,8 @@ export function anchorPointForSurface(
   surface: JoyAgentRunTargetSurface,
 ): Point2D {
   if (surface === 'composer') {
-    const x = rect.left + Math.min(rect.width * 0.5, Math.max(24, rect.width - 24));
-    const y = rect.top + Math.min(rect.height * 0.5, Math.max(20, rect.height * 0.35));
+    const x = rect.left + Math.max(24, rect.width - 26);
+    const y = Math.max(16, rect.top - 16);
     return { x, y };
   }
   const x = rect.left + rect.width * 0.5;

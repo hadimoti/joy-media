@@ -12,6 +12,7 @@ import { EditorSession } from './editor-session.js';
 import { trimSourceAuthority } from './timeline-trim-authority.js';
 import { TEXT_TEMPLATES } from './text-template-catalog.js';
 import { insertTextTemplate, prepareTextTemplateInsertion } from './text-template-transaction.js';
+import { compileJoyCodeTextOperation } from './joy-code-text-operations.js';
 
 function memoryStorage() {
   const values = new Map<string, string>();
@@ -267,5 +268,126 @@ describe('text template insertion', () => {
     expect(pruneOrphanedTextPresentations(session.timelineProject, session.visualProject)).toBe(
       session.visualProject,
     );
+  });
+
+  it('anchors RTL start-aligned templates inside the right safe margin while keeping centered titles centered', () => {
+    const session = new EditorSession(
+      memoryStorage(),
+      emptySpikeProject({ trackCount: 1, durationUs: 30_000_000 }),
+      INITIAL_EDITOR_PROJECT,
+    );
+    const width =
+      session.visualProject.compositions[session.visualProject.rootCompositionId]!.width;
+
+    for (const id of ['rtl-editorial-title', 'rtl-name-role', 'rtl-quote-focus'] as const) {
+      const template = TEXT_TEMPLATES.find((entry) => entry.id === id)!;
+      const prepared = prepareTextTemplateInsertion(
+        session.timelineProject,
+        session.visualProject,
+        template,
+        0,
+        id,
+      );
+      expect(prepared).toBeDefined();
+      const obj = prepared!.document.visualObjects[prepared!.inserted.objectId];
+      expect(obj?.transform.x).toBe(Math.round(width * 0.9));
+    }
+
+    const clean = TEXT_TEMPLATES.find((entry) => entry.id === 'clean-title')!;
+    const cleanPrepared = prepareTextTemplateInsertion(
+      session.timelineProject,
+      session.visualProject,
+      clean,
+      0,
+      'clean',
+    );
+    expect(
+      cleanPrepared?.document.visualObjects[cleanPrepared.inserted.objectId]?.transform.x,
+    ).toBe(width / 2);
+
+    // Joy Code inserting Persian copy into an auto-direction start-aligned template must anchor on the right margin,
+    // while Latin-leading mixed text ("JOY Media 1.2.2 را باز کن.") follows first-strong-letter LTR (left margin).
+    const verticalVisual = {
+      ...session.visualProject,
+      compositions: {
+        ...session.visualProject.compositions,
+        [session.visualProject.rootCompositionId]: {
+          ...session.visualProject.compositions[session.visualProject.rootCompositionId]!,
+          width: 1080,
+          height: 1920,
+        },
+      },
+    };
+    const persianInAuto = compileJoyCodeTextOperation({
+      planId: 'plan-fa',
+      operationIndex: 0,
+      timeline: session.timelineProject,
+      visualProject: verticalVisual,
+      operation: {
+        id: 'op-1',
+        dependsOn: [],
+        kind: 'text.insertTemplate',
+        templateId: 'name-role',
+        content: 'هادی متین',
+        startUs: 0,
+        durationUs: 3_000_000,
+        placementPreset: 'lower-third',
+      },
+    });
+    expect(persianInAuto.ok).toBe(true);
+    if (persianInAuto.ok) {
+      expect(
+        persianInAuto.document.visualObjects[persianInAuto.inserted.objectId]?.transform.x,
+      ).toBe(Math.round(1080 * 0.9));
+    }
+
+    const latinLeadingInAuto = compileJoyCodeTextOperation({
+      planId: 'plan-mixed',
+      operationIndex: 0,
+      timeline: session.timelineProject,
+      visualProject: verticalVisual,
+      operation: {
+        id: 'op-2',
+        dependsOn: [],
+        kind: 'text.insertTemplate',
+        templateId: 'name-role',
+        content: 'JOY Media 1.2.2 را باز کن.',
+        startUs: 0,
+        durationUs: 3_000_000,
+        placementPreset: 'lower-third',
+      },
+    });
+    expect(latinLeadingInAuto.ok).toBe(true);
+    if (latinLeadingInAuto.ok) {
+      expect(
+        latinLeadingInAuto.document.visualObjects[latinLeadingInAuto.inserted.objectId]?.transform
+          .x,
+      ).toBe(Math.round(1080 * 0.1));
+    }
+
+    const latinLeadingInExplicitRtl = compileJoyCodeTextOperation({
+      planId: 'plan-explicit-rtl',
+      operationIndex: 0,
+      timeline: session.timelineProject,
+      visualProject: verticalVisual,
+      operation: {
+        id: 'op-3',
+        dependsOn: [],
+        kind: 'text.insertTemplate',
+        templateId: 'rtl-editorial-title',
+        content: 'JOY Media 1.2.2 را باز کن.',
+        startUs: 0,
+        durationUs: 3_000_000,
+        placementPreset: 'center',
+      },
+    });
+    expect(latinLeadingInExplicitRtl.ok).toBe(true);
+    if (latinLeadingInExplicitRtl.ok) {
+      expect(
+        latinLeadingInExplicitRtl.document.visualObjects[
+          latinLeadingInExplicitRtl.inserted.objectId
+        ]?.transform.x,
+      ).toBe(Math.round(1080 * 0.9));
+    }
   });
 });

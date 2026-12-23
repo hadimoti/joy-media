@@ -169,6 +169,7 @@ async function assembleUnpacked() {
   );
 
   for (const skill of [
+    'joy-code-asset-discovery',
     'joy-code-caption-styling',
     'joy-code-cuts-and-motion',
     'joy-code-format-and-delivery',
@@ -184,7 +185,12 @@ async function assembleUnpacked() {
     );
   }
 
-  for (const shippedSkill of ['joy-media-desktop', 'joy-media-cli', 'joy-film-craft']) {
+  for (const shippedSkill of [
+    'joy-media-desktop',
+    'joy-media-cli',
+    'joy-film-craft',
+    'joy-media-assets',
+  ]) {
     const sourceSkillDir = resolve(repoRoot, 'skills', shippedSkill);
     const destinationSkillDir = resolve(unpackedDir, 'skills', shippedSkill);
     await mkdir(destinationSkillDir, { recursive: true });

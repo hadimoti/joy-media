@@ -126,6 +126,19 @@
   white-space: nowrap;
 }
 
+.inspector-panel .inspector-playhead-readout {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+}
+
+.inspector-panel .inspector-playhead-label {
+  font-size: 12px;
+  color: var(--joy-text-faint);
+  white-space: nowrap;
+}
+
 .inspector-panel .inspector-playhead-meta {
   margin: 0;
   flex: none;

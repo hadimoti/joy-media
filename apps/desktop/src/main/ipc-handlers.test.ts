@@ -5,7 +5,12 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createIpcHandlers, dispatchIpcRequest, DRIVE_TYPE_WAIT_MS } from './ipc-handlers.js';
+import {
+  createIpcHandlers,
+  dispatchIpcRequest,
+  DRIVE_TYPE_WAIT_MS,
+  type TelegramAcpBroker,
+} from './ipc-handlers.js';
 import { createFileRegistry } from './file-registry.js';
 import { createWorkerSupervisor } from './worker-supervisor.js';
 import type { SupervisedChild } from './worker-supervisor.js';
@@ -20,6 +25,8 @@ import {
 import { createMemorySecretStore, findRegistryProvider } from '@joy-media/provider-sdk';
 import { createProviderBroker } from './providers/provider-broker.js';
 import { createElectronSecretStore } from './secrets/electron-secret-store.js';
+import { createTelegramGateway } from './telegram/gateway.js';
+import type { TelegramHttpTransport } from './telegram/bot-client.js';
 import { encodeTokenRecord, type ChatGptTokenRecord } from './oauth/chatgpt.js';
 import { encodeXaiTokenRecord } from './oauth/xai.js';
 import type { GenerationJobs } from './generation-jobs.js';
@@ -462,6 +469,7 @@ describe('IPC dispatch', () => {
           status: 'missing',
           projectId,
           projectRevision: head.revision,
+          receiptCapacity: { used: 0, limit: 256, remaining: 256 },
         },
       });
       const record = {
@@ -583,6 +591,7 @@ describe('IPC dispatch', () => {
           projectRevision: head.revision,
           indexRevision: null,
           record,
+          receiptCapacity: { used: 0, limit: 256, remaining: 256 },
         },
       });
       const projectCommitRequest = {
@@ -656,6 +665,7 @@ describe('IPC dispatch', () => {
           projectRevision: head.revision,
           indexRevision: 'index-revision-1',
           record: projectCommitRequest.record,
+          receiptCapacity: { used: 1, limit: 256, remaining: 255 },
         },
       });
       expect(
@@ -2615,7 +2625,7 @@ describe('asset library catalog', () => {
       fs.mkdirSync(oversizedLibrary);
       const oversizedCatalog = path.join(oversizedLibrary, 'catalog.json');
       fs.writeFileSync(oversizedCatalog, '');
-      fs.truncateSync(oversizedCatalog, 8 * 1024 * 1024 + 1);
+      fs.truncateSync(oversizedCatalog, 64 * 1024 * 1024 + 1);
       d.localDatabase.addAssetLibraryDirectory(oversizedLibrary);
       const finishRead = vi.spyOn(witnesses, 'finishRead');
       const oversized = await handlers['desktop.asset-library.get-catalog']({
@@ -3831,7 +3841,7 @@ describe('IPC failures', () => {
     const d = deps();
     const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     vi.spyOn(d.providerBroker, 'probe').mockRejectedValueOnce(
-      new Error('EACCES: C:\\Users\\HadiMoti\\secret-path'),
+      new Error('EACCES: D:\\Users\\example\\secret-path'),
     );
     const handlers = createIpcHandlers(d);
 
@@ -4709,5 +4719,1411 @@ describe('Phase 6A IPC page scoping, probe cancel acks, and effort identity (6A-
       thinking?: { type: string };
     };
     expect(sentProbe.thinking).toEqual({ type: 'disabled' });
+  });
+
+  it('gates Telegram IPC channels by trusted main frame, validates payloads, redacts tokens, and correlates outcomes', async () => {
+    const d = deps();
+    const syntheticToken = '123456789:AAFakeTelegramIpcToken_0123456789abcXYZ';
+    const fakeSafeStorage = {
+      isEncryptionAvailable: () => true,
+      encryptString: (plainText: string) => Buffer.from(`enc:${plainText}`, 'utf8'),
+      decryptString: (encrypted: Buffer) => encrypted.toString('utf8').replace(/^enc:/, ''),
+    };
+    const telegramSecretStore = createElectronSecretStore(d.localDatabase, fakeSafeStorage);
+    const transport = vi.fn<TelegramHttpTransport>(async (req) => {
+      if (req.url.endsWith('/getMe')) {
+        return {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            ok: true,
+            result: { id: 123456789, is_bot: true, first_name: 'JoyBot', username: 'joy_ipc_bot' },
+          }),
+        };
+      }
+      if (req.url.endsWith('/getWebhookInfo')) {
+        return {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            ok: true,
+            result: { url: '', has_custom_certificate: false, pending_update_count: 0 },
+          }),
+        };
+      }
+      if (req.url.endsWith('/sendMessage')) {
+        const body = JSON.parse(req.body) as { chat_id?: string | number };
+        return {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            ok: true,
+            result: {
+              message_id: 101,
+              date: Math.floor(Date.now() / 1000),
+              chat: { id: Number(body.chat_id ?? 555666), type: 'private' },
+            },
+          }),
+        };
+      }
+      return await new Promise((_, reject) => {
+        req.signal?.addEventListener(
+          'abort',
+          () => reject(new DOMException('Aborted', 'AbortError')),
+          { once: true },
+        );
+      });
+    });
+
+    const telegramGateway = createTelegramGateway({
+      profileId: 'ipc_test',
+      stateStore: d.localDatabase.telegramState,
+      secretStore: telegramSecretStore,
+      safeStorage: fakeSafeStorage,
+      transport,
+      sleep: async () => undefined,
+    });
+
+    const handlers = createIpcHandlers({ ...d, telegramGateway });
+    const origin = 'joy-media-app://renderer';
+    const mainSender = {
+      windowId: 1,
+      frameId: 1,
+      origin,
+      isMainFrame: true,
+      sendRequest: vi.fn(),
+    };
+    const subframeSender = {
+      windowId: 1,
+      frameId: 9,
+      origin,
+      isMainFrame: false,
+      sendRequest: vi.fn(),
+    };
+
+    // Subframe blocked on status & connect
+    expect(
+      await dispatchIpcRequest(
+        handlers,
+        { origin, channel: 'desktop.telegram.status' },
+        { telegramSender: subframeSender },
+      ),
+    ).toMatchObject({ ok: false });
+
+    // Off by default, zero network calls
+    const initialStatus = await dispatchIpcRequest(
+      handlers,
+      { origin, channel: 'desktop.telegram.status' },
+      { telegramSender: mainSender },
+    );
+    expect(initialStatus).toMatchObject({
+      ok: true,
+      data: { enabled: false, connected: false, polling: false },
+    });
+    expect(transport).not.toHaveBeenCalled();
+
+    // Connect bot & verify status never leaks token
+    const connected = await dispatchIpcRequest(
+      handlers,
+      { origin, channel: 'desktop.telegram.connect', payload: { token: syntheticToken } },
+      { telegramSender: mainSender },
+    );
+    expect(connected.ok).toBe(true);
+    expect(JSON.stringify(connected)).not.toContain(syntheticToken);
+    expect(JSON.stringify(connected)).not.toContain(encodeURIComponent(syntheticToken));
+
+    // Begin pairing & reject invalid confirmation payload
+    const pairingBegin = await dispatchIpcRequest(
+      handlers,
+      { origin, channel: 'desktop.telegram.pairing.begin' },
+      { telegramSender: mainSender },
+    );
+    expect(pairingBegin).toMatchObject({ ok: true, data: { ok: true } });
+
+    const badConfirm = await dispatchIpcRequest(
+      handlers,
+      {
+        origin,
+        channel: 'desktop.telegram.pairing.confirm',
+        payload: { challengeId: 'pair_1', confirmationCode: 'not-a-code' },
+      },
+      { telegramSender: mainSender },
+    );
+    expect(badConfirm.ok).toBe(false);
+
+    // Sharing before pairing is confirmed must be rejected
+    const shareBeforePair = await dispatchIpcRequest(
+      handlers,
+      {
+        origin,
+        channel: 'desktop.telegram.grants.share',
+        payload: {
+          grantId: 'grant-ipc-unpaired',
+          catalogProjectId: 'cat-1',
+          timelineProjectId: 'tl-1',
+          sessionId: 'sess-1',
+          alias: 'Rough cut',
+          approvedRoute: {
+            connectionId: 'conn-1',
+            profileId: 'conn-1',
+            provider: 'openai',
+            modelId: 'gpt-4o-mini',
+            modelLabel: 'GPT-4o mini',
+          },
+        },
+      },
+      { telegramSender: mainSender },
+    );
+    expect(shareBeforePair.ok).toBe(false);
+
+    // Complete pairing so a confirmed owner exists, then share & revoke grant
+    const challengeData = (
+      pairingBegin as {
+        ok: true;
+        data: { ok: true; challengeId: string; startToken: string; confirmationCode: string };
+      }
+    ).data;
+    await telegramGateway.processUpdateForTesting({
+      update_id: 1,
+      message: {
+        message_id: 1,
+        date: Math.floor(Date.now() / 1000),
+        chat: { id: '555666', type: 'private' },
+        from: { id: '555666', is_bot: false, first_name: 'Hadi' },
+        text: `/start ${challengeData.startToken}`,
+      },
+    });
+    const confirmed = await dispatchIpcRequest(
+      handlers,
+      {
+        origin,
+        channel: 'desktop.telegram.pairing.confirm',
+        payload: {
+          challengeId: challengeData.challengeId,
+          confirmationCode: challengeData.confirmationCode,
+        },
+      },
+      { telegramSender: mainSender },
+    );
+    expect(confirmed).toMatchObject({ ok: true, data: { ok: true } });
+
+    const shared = await dispatchIpcRequest(
+      handlers,
+      {
+        origin,
+        channel: 'desktop.telegram.grants.share',
+        payload: {
+          grantId: 'grant-ipc-1',
+          catalogProjectId: 'cat-1',
+          timelineProjectId: 'tl-1',
+          sessionId: 'sess-1',
+          alias: 'Rough cut',
+          approvedRoute: {
+            connectionId: 'conn-1',
+            profileId: 'conn-1',
+            provider: 'openai',
+            modelId: 'gpt-4o-mini',
+            modelLabel: 'GPT-4o mini',
+          },
+        },
+      },
+      { telegramSender: mainSender },
+    );
+    expect(shared).toMatchObject({ ok: true, data: { grantId: 'grant-ipc-1', status: 'active' } });
+
+    // Register editor & reject malformed channel outcome
+    const reg = await dispatchIpcRequest(
+      handlers,
+      { origin, channel: 'desktop.telegram.editor.register' },
+      { telegramSender: mainSender },
+    );
+    expect(reg).toMatchObject({ ok: true, data: { ok: true, editorGeneration: 1 } });
+
+    const invalidOutcome = await dispatchIpcRequest(
+      handlers,
+      {
+        origin,
+        channel: 'desktop.telegram.channel.outcome',
+        payload: { version: 1, requestId: 'r1', editorGeneration: 1, kind: 'bogus', chatId: '123' },
+      },
+      { telegramSender: mainSender },
+    );
+    expect(invalidOutcome.ok).toBe(false);
+
+    // Disconnect wipes token and disables gateway
+    const disconnected = await dispatchIpcRequest(
+      handlers,
+      { origin, channel: 'desktop.telegram.disconnect' },
+      { telegramSender: mainSender },
+    );
+    expect(disconnected).toMatchObject({
+      ok: true,
+      data: { enabled: false, connected: false, polling: false },
+    });
+    expect(await telegramSecretStore.get('joy.telegram.bot.ipc_test')).toBeNull();
+  });
+
+  it('Priority 2: inspects ACP bindings opaquely, forwards validated bindingScope, and brokers single-use authorized remote Telegram ACP execution & cancel', async () => {
+    const d = deps();
+    const syntheticToken = '123456789:AAFakeTelegramAcpToken_0123456789abcXYZ';
+    const fakeSafeStorage = {
+      isEncryptionAvailable: () => true,
+      encryptString: (plainText: string) => Buffer.from(`enc:${plainText}`, 'utf8'),
+      decryptString: (encrypted: Buffer) => encrypted.toString('utf8').replace(/^enc:/, ''),
+    };
+    const telegramSecretStore = createElectronSecretStore(d.localDatabase, fakeSafeStorage);
+    let nowMs = 1_734_740_000_000;
+    let sentMsgId = 200;
+    const sentMessages: Array<{ text: string; replyMarkup?: unknown }> = [];
+    const transport = vi.fn<TelegramHttpTransport>(async (req) => {
+      if (req.url.endsWith('/getMe')) {
+        return {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            ok: true,
+            result: { id: 123456789, is_bot: true, first_name: 'JoyBot', username: 'joy_acp_bot' },
+          }),
+        };
+      }
+      if (req.url.endsWith('/getWebhookInfo')) {
+        return {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            ok: true,
+            result: { url: '', has_custom_certificate: false, pending_update_count: 0 },
+          }),
+        };
+      }
+      if (req.url.endsWith('/sendMessage')) {
+        const body = JSON.parse(req.body) as {
+          chat_id?: string | number;
+          text?: string;
+          reply_markup?: unknown;
+        };
+        sentMessages.push({ text: String(body.text ?? ''), replyMarkup: body.reply_markup });
+        return {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            ok: true,
+            result: {
+              message_id: ++sentMsgId,
+              date: Math.floor(nowMs / 1000),
+              chat: { id: Number(body.chat_id ?? 555666), type: 'private' },
+            },
+          }),
+        };
+      }
+      if (req.url.endsWith('/answerCallbackQuery')) {
+        return {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ ok: true, result: true }),
+        };
+      }
+      return await new Promise((_, reject) => {
+        req.signal?.addEventListener(
+          'abort',
+          () => reject(new DOMException('Aborted', 'AbortError')),
+          { once: true },
+        );
+      });
+    });
+
+    const telegramGateway = createTelegramGateway({
+      profileId: 'ipc_acp_profile',
+      stateStore: d.localDatabase.telegramState,
+      secretStore: telegramSecretStore,
+      safeStorage: fakeSafeStorage,
+      transport,
+      nowMs: () => nowMs,
+      sleep: async () => undefined,
+    });
+
+    const promptSession = vi.fn(async () => ({ stopReason: 'end_turn' as const }));
+    const acpBridge = {
+      listAgents: vi.fn(async () => []),
+      signIn: vi.fn(),
+      prompt: promptSession,
+      steer: vi.fn(),
+      cancel: vi.fn(async () => undefined),
+      resolvePermission: vi.fn(),
+      shutdown: vi.fn(async () => undefined),
+    };
+
+    const inspectConversationBinding = vi.fn<TelegramAcpBroker['inspectConversationBinding']>(
+      async (req) => ({
+        agentId: req.agentId,
+        adapterKind: 'cli-stream-json',
+        capability: {
+          supportsRemotePlanOnly: true,
+          exactResumeSupported: true,
+          historyContinuationSupported: true,
+        },
+        availableMode: 'exact',
+        binding: {
+          bindingRefId: 'bind-ref-opaque-1',
+          bindingRevision: 3,
+          agentId: req.agentId,
+          adapterKind: 'cli-stream-json',
+          modelId: 'qwen3.8-flash',
+          continuationMode: 'exact',
+          status: 'verified',
+          configGeneration: 2,
+          updatedAt: 'T0',
+        },
+        modelId: 'qwen3.8-flash',
+        configGeneration: 2,
+      }),
+    );
+    const runRemotePlanOnlyPrompt = vi.fn<TelegramAcpBroker['runRemotePlanOnlyPrompt']>(
+      async (req) => ({
+        ok: true,
+        replyText: `ACP reply to: ${req.promptText}`,
+        stopReason: 'end_turn',
+        bindingRefId: req.bindingRefId,
+        bindingRevision: (req.expectedBindingRevision ?? 0) + 1,
+        continuationMode: req.continuationMode,
+        modelId: req.modelId,
+        upstreamStarted: true,
+        usageKnown: false,
+      }),
+    );
+    const cancelRemotePrompt = vi.fn<TelegramAcpBroker['cancelRemotePrompt']>(async () => ({
+      cancelled: true,
+    }));
+    const telegramAcpBroker: TelegramAcpBroker = {
+      inspectConversationBinding,
+      runRemotePlanOnlyPrompt,
+      cancelRemotePrompt,
+    };
+
+    const handlers = createIpcHandlers({
+      ...d,
+      profileId: 'ipc_acp_profile',
+      acpBridge: acpBridge as unknown as NonNullable<
+        Parameters<typeof createIpcHandlers>[0]['acpBridge']
+      >,
+      telegramGateway,
+      telegramAcpBroker,
+    });
+
+    const origin = 'joy-media-app://renderer';
+    const capturedRequests: Array<{
+      requestId: string;
+      editorGeneration: number;
+      grantGeneration: number;
+      intent: { kind: string; grantId?: string };
+    }> = [];
+    const mainSender = {
+      windowId: 7,
+      frameId: 1,
+      origin,
+      isMainFrame: true,
+      sendRequest: vi.fn((req: unknown) => {
+        const typed = req as {
+          requestId: string;
+          editorGeneration: number;
+          grantGeneration: number;
+          intent: { kind: string; grantId?: string };
+        };
+        capturedRequests.push(typed);
+        if (typed.intent.kind === 'list') {
+          telegramGateway.receiveEditorOutcome(mainSender, {
+            version: 1,
+            requestId: typed.requestId,
+            editorGeneration: typed.editorGeneration,
+            kind: 'session-list',
+            sessions: [
+              {
+                grantId: 'grant-acp-ipc-1',
+                alias: 'Color Pass',
+                modelLabel: 'Qwen Code · Qwen3.8-Flash',
+                routeKind: 'acp',
+                continuationMode: 'exact',
+              },
+            ],
+          });
+        } else if (typed.intent.kind === 'select') {
+          telegramGateway.receiveEditorOutcome(mainSender, {
+            version: 1,
+            requestId: typed.requestId,
+            editorGeneration: typed.editorGeneration,
+            kind: 'selected',
+            bindingId: 'bind-ipc-acp-1',
+            grantId: 'grant-acp-ipc-1',
+            alias: 'Color Pass',
+            modelLabel: 'Qwen Code · Qwen3.8-Flash',
+            routeKind: 'acp',
+            continuationMode: 'exact',
+          });
+        }
+        return true;
+      }),
+    };
+    const subframeSender = {
+      windowId: 7,
+      frameId: 9,
+      origin,
+      isMainFrame: false,
+      sendRequest: vi.fn(),
+    };
+
+    // 1. desktop.acp.bindings.inspect: subframe blocked, invalid payload rejected, valid returns opaque metadata ONLY
+    expect(
+      await dispatchIpcRequest(
+        handlers,
+        {
+          origin,
+          channel: 'desktop.acp.bindings.inspect',
+          payload: {
+            catalogProjectId: 'cat-1',
+            timelineProjectId: 'tl-1',
+            sessionId: 'sess-acp-1',
+            conversationId: 'conv-acp-1',
+            agentId: 'qwen',
+          },
+        },
+        { telegramSender: subframeSender },
+      ),
+    ).toMatchObject({ ok: false });
+
+    expect(
+      await dispatchIpcRequest(
+        handlers,
+        {
+          origin,
+          channel: 'desktop.acp.bindings.inspect',
+          payload: { catalogProjectId: '', timelineProjectId: 'tl-1', sessionId: 'sess-acp-1' },
+        },
+        { telegramSender: mainSender },
+      ),
+    ).toMatchObject({ ok: false });
+
+    const inspected = await dispatchIpcRequest(
+      handlers,
+      {
+        origin,
+        channel: 'desktop.acp.bindings.inspect',
+        payload: {
+          catalogProjectId: 'cat-1',
+          timelineProjectId: 'tl-1',
+          sessionId: 'sess-acp-1',
+          conversationId: 'conv-acp-1',
+          agentId: 'qwen',
+        },
+      },
+      { telegramSender: mainSender },
+    );
+    expect(inspected).toMatchObject({
+      ok: true,
+      data: {
+        agentId: 'qwen',
+        adapterKind: 'cli-stream-json',
+        continuationMode: 'exact',
+        bindingRefId: 'bind-ref-opaque-1',
+        bindingRevision: 3,
+        configGeneration: 2,
+        supportsRemotePlanOnly: true,
+        exactResumeSupported: true,
+      },
+    });
+    expect(inspectConversationBinding).toHaveBeenCalledWith(
+      expect.objectContaining({ profileId: 'ipc_acp_profile', agentId: 'qwen' }),
+    );
+    expect(JSON.stringify(inspected)).not.toContain('upstreamSessionId');
+    expect(JSON.stringify(inspected)).not.toContain('workspaceCwd');
+
+    // Legacy thread with no binding yet defaults configGeneration to 1 (matching 1-based acp-bindings.ts)
+    inspectConversationBinding.mockResolvedValueOnce({
+      agentId: 'qwen',
+      adapterKind: 'cli-stream-json',
+      capability: {
+        supportsRemotePlanOnly: true,
+        exactResumeSupported: true,
+        historyContinuationSupported: true,
+      },
+      availableMode: 'history',
+      modelId: 'qwen3.8-flash',
+    });
+    const inspectedLegacy = await dispatchIpcRequest(
+      handlers,
+      {
+        origin,
+        channel: 'desktop.acp.bindings.inspect',
+        payload: {
+          catalogProjectId: 'cat-1',
+          timelineProjectId: 'tl-1',
+          sessionId: 'sess-legacy-1',
+          conversationId: 'conv-legacy-1',
+          agentId: 'qwen',
+        },
+      },
+      { telegramSender: mainSender },
+    );
+    expect(inspectedLegacy).toMatchObject({
+      ok: true,
+      data: {
+        agentId: 'qwen',
+        continuationMode: 'history',
+        configGeneration: 1,
+      },
+    });
+
+    // 2. desktop.acp.prompt forwards validated bindingScope and rejects malformed bindingScope
+    const promptWithScope = await dispatchIpcRequest(handlers, {
+      origin,
+      channel: 'desktop.acp.prompt',
+      payload: {
+        requestId: 'acp-req-1',
+        conversationId: 'conv-1',
+        agentId: 'qwen',
+        promptText: 'Check cuts',
+        bindingScope: {
+          catalogProjectId: 'cat-1',
+          timelineProjectId: 'tl-1',
+          sessionId: 'sess-acp-1',
+        },
+      },
+    });
+    expect(promptWithScope).toEqual({ ok: true, data: { stopReason: 'end_turn' } });
+    expect(promptSession).toHaveBeenCalledWith(
+      expect.objectContaining({
+        requestId: 'acp-req-1',
+        conversationId: 'conv-1',
+        agentId: 'qwen',
+        promptText: 'Check cuts',
+        bindingScope: {
+          profileId: 'ipc_acp_profile',
+          conversationId: 'conv-1',
+          catalogProjectId: 'cat-1',
+          timelineProjectId: 'tl-1',
+          sessionId: 'sess-acp-1',
+        },
+      }),
+      expect.objectContaining({
+        bindingScope: {
+          profileId: 'ipc_acp_profile',
+          conversationId: 'conv-1',
+          catalogProjectId: 'cat-1',
+          timelineProjectId: 'tl-1',
+          sessionId: 'sess-acp-1',
+        },
+      }),
+    );
+
+    const badScopePrompt = await dispatchIpcRequest(handlers, {
+      origin,
+      channel: 'desktop.acp.prompt',
+      payload: {
+        requestId: 'acp-req-2',
+        conversationId: 'conv-1',
+        agentId: 'qwen',
+        promptText: 'Check cuts',
+        bindingScope: { catalogProjectId: 'cat-1' },
+      },
+    });
+    expect(badScopePrompt.ok).toBe(false);
+
+    // 3. Connect, pair, register editor, and share an ACP exact grant (rejecting invalid ACP route first)
+    await dispatchIpcRequest(
+      handlers,
+      { origin, channel: 'desktop.telegram.connect', payload: { token: syntheticToken } },
+      { telegramSender: mainSender },
+    );
+    const begin = await dispatchIpcRequest(
+      handlers,
+      { origin, channel: 'desktop.telegram.pairing.begin' },
+      { telegramSender: mainSender },
+    );
+    const chData = (
+      begin as {
+        ok: true;
+        data: { ok: true; challengeId: string; startToken: string; confirmationCode: string };
+      }
+    ).data;
+    await telegramGateway.processUpdateForTesting({
+      update_id: 1,
+      message: {
+        message_id: 1,
+        date: Math.floor(nowMs / 1000),
+        chat: { id: '555666', type: 'private' },
+        from: { id: '555666', is_bot: false, first_name: 'Hadi' },
+        text: `/start ${chData.startToken}`,
+      },
+    });
+    await dispatchIpcRequest(
+      handlers,
+      {
+        origin,
+        channel: 'desktop.telegram.pairing.confirm',
+        payload: { challengeId: chData.challengeId, confirmationCode: chData.confirmationCode },
+      },
+      { telegramSender: mainSender },
+    );
+    await dispatchIpcRequest(
+      handlers,
+      { origin, channel: 'desktop.telegram.editor.register' },
+      { telegramSender: mainSender },
+    );
+
+    // Invalid ACP grant (missing bindingRefId in exact mode) is rejected
+    const badAcpGrant = await dispatchIpcRequest(
+      handlers,
+      {
+        origin,
+        channel: 'desktop.telegram.grants.share',
+        payload: {
+          grantId: 'grant-acp-bad',
+          catalogProjectId: 'cat-1',
+          timelineProjectId: 'tl-1',
+          sessionId: 'sess-acp-1',
+          alias: 'Bad',
+          approvedRoute: {
+            engineKind: 'acp',
+            acpAgentId: 'qwen',
+            adapterKind: 'cli-stream-json',
+            modelId: 'qwen3.8-flash',
+            modelLabel: 'Qwen Code',
+            configGeneration: 1,
+            continuationMode: 'exact',
+            policy: 'replies-only',
+          },
+        },
+      },
+      { telegramSender: mainSender },
+    );
+    expect(badAcpGrant.ok).toBe(false);
+
+    // Valid ACP exact grant succeeds
+    const goodAcpGrant = await dispatchIpcRequest(
+      handlers,
+      {
+        origin,
+        channel: 'desktop.telegram.grants.share',
+        payload: {
+          grantId: 'grant-acp-ipc-1',
+          catalogProjectId: 'cat-1',
+          timelineProjectId: 'tl-1',
+          sessionId: 'sess-acp-1',
+          alias: 'Color Pass',
+          approvedRoute: {
+            engineKind: 'acp',
+            acpAgentId: 'qwen',
+            adapterKind: 'cli-stream-json',
+            modelId: 'qwen3.8-flash',
+            modelLabel: 'Qwen Code · Qwen3.8-Flash',
+            configGeneration: 2,
+            continuationMode: 'exact',
+            bindingRefId: 'bind-ref-opaque-1',
+            bindingRevision: 3,
+            policy: 'replies-only',
+          },
+        },
+      },
+      { telegramSender: mainSender },
+    );
+    expect(goodAcpGrant).toMatchObject({ ok: true, data: { grantId: 'grant-acp-ipc-1' } });
+    const grantGen = telegramGateway.getStatus().grantGeneration;
+    const editorGen = telegramGateway.getStatus().editorGeneration;
+
+    // 4. desktop.telegram.acp.execute: subframe refused & fabricated requestId refused with 0 broker calls
+    expect(
+      await dispatchIpcRequest(
+        handlers,
+        {
+          origin,
+          channel: 'desktop.telegram.acp.execute',
+          payload: {
+            version: 1,
+            requestId: 'forged-req-1',
+            editorGeneration: editorGen,
+            grantGeneration: grantGen,
+            grantId: 'grant-acp-ipc-1',
+            bindingId: 'bind-ipc-acp-1',
+            runId: 'run-forged',
+            epoch: 1,
+            catalogProjectId: 'cat-1',
+            timelineProjectId: 'tl-1',
+            sessionId: 'sess-acp-1',
+            conversationId: 'conv-acp-1',
+            promptText: 'Run unauthorized',
+          },
+        },
+        { telegramSender: subframeSender },
+      ),
+    ).toMatchObject({ ok: false });
+
+    const forgedExec = await dispatchIpcRequest(
+      handlers,
+      {
+        origin,
+        channel: 'desktop.telegram.acp.execute',
+        payload: {
+          version: 1,
+          requestId: 'forged-req-1',
+          editorGeneration: editorGen,
+          grantGeneration: grantGen,
+          grantId: 'grant-acp-ipc-1',
+          bindingId: 'bind-ipc-acp-1',
+          runId: 'run-forged',
+          epoch: 1,
+          catalogProjectId: 'cat-1',
+          timelineProjectId: 'tl-1',
+          sessionId: 'sess-acp-1',
+          conversationId: 'conv-acp-1',
+          promptText: 'Run unauthorized',
+        },
+      },
+      { telegramSender: mainSender },
+    );
+    expect(forgedExec).toMatchObject({
+      ok: true,
+      data: { ok: false, code: 'UNAUTHORIZED', dispatchStarted: false },
+    });
+    expect(runRemotePlanOnlyPrompt).not.toHaveBeenCalled();
+
+    // 5. Bind via /sessions + button, send real Telegram prompt, execute ONCE via desktop.telegram.acp.execute, verify replay blocked
+    await telegramGateway.processUpdateForTesting({
+      update_id: 2,
+      message: {
+        message_id: 2,
+        date: Math.floor(nowMs / 1000),
+        chat: { id: '555666', type: 'private' },
+        from: { id: '555666', is_bot: false, first_name: 'Hadi' },
+        text: '/sessions',
+      },
+    });
+    const cbData = (
+      sentMessages.at(-1)?.replyMarkup as {
+        inline_keyboard: Array<Array<{ callback_data: string }>>;
+      }
+    ).inline_keyboard[0]![0]!.callback_data;
+    await telegramGateway.processUpdateForTesting({
+      update_id: 3,
+      callback_query: {
+        id: 'cbq-ipc-1',
+        from: { id: '555666', is_bot: false, first_name: 'Hadi' },
+        message: {
+          message_id: sentMsgId,
+          date: Math.floor(nowMs / 1000),
+          chat: { id: '555666', type: 'private' },
+          from: { id: '123456789', is_bot: true, first_name: 'JoyBot' },
+          text: 'Choose a shared conversation:',
+        },
+        data: cbData,
+      },
+    });
+
+    nowMs += 2_000;
+    const promptTurnPromise = telegramGateway.processUpdateForTesting({
+      update_id: 4,
+      message: {
+        message_id: 4,
+        date: Math.floor(nowMs / 1000),
+        chat: { id: '555666', type: 'private' },
+        from: { id: '555666', is_bot: false, first_name: 'Hadi' },
+        text: 'Suggest color grade tweak',
+      },
+    });
+    const promptReq = capturedRequests.find((r) => r.intent.kind === 'prompt')!;
+    expect(promptReq).toBeDefined();
+
+    // Scoped cancel for unowned runId does NOT invoke broker
+    const unownedCancel = await dispatchIpcRequest(
+      handlers,
+      {
+        origin,
+        channel: 'desktop.telegram.acp.cancel',
+        payload: {
+          version: 1,
+          requestId: promptReq.requestId,
+          editorGeneration: promptReq.editorGeneration,
+          bindingId: 'bind-ipc-acp-1',
+          runId: 'run-unknown',
+          epoch: 1,
+        },
+      },
+      { telegramSender: mainSender },
+    );
+    expect(unownedCancel).toEqual({ ok: true, data: { cancelled: false } });
+    expect(cancelRemotePrompt).not.toHaveBeenCalled();
+
+    // Correlated single-use execution succeeds
+    const execPayload = {
+      version: 1,
+      requestId: promptReq.requestId,
+      editorGeneration: promptReq.editorGeneration,
+      grantGeneration: promptReq.grantGeneration,
+      grantId: 'grant-acp-ipc-1',
+      bindingId: 'bind-ipc-acp-1',
+      runId: 'run-ipc-1',
+      epoch: 1,
+      catalogProjectId: 'cat-1',
+      timelineProjectId: 'tl-1',
+      sessionId: 'sess-acp-1',
+      conversationId: 'conv-acp-1',
+      promptText: 'Suggest color grade tweak',
+    };
+    const execResult = await dispatchIpcRequest(
+      handlers,
+      {
+        origin,
+        channel: 'desktop.telegram.acp.execute',
+        payload: execPayload,
+      },
+      { telegramSender: mainSender },
+    );
+    expect(execResult).toEqual({
+      ok: true,
+      data: {
+        ok: true,
+        text: 'ACP reply to: Suggest color grade tweak',
+        kindDetail: 'answer',
+        continuationMode: 'exact',
+        bindingRefId: 'bind-ref-opaque-1',
+        bindingRevision: 4,
+        modelId: 'qwen3.8-flash',
+        usageKind: 'unknown',
+      },
+    });
+    expect(runRemotePlanOnlyPrompt).toHaveBeenCalledTimes(1);
+
+    // Replay of the same requestId is refused without a second broker call
+    const replayExec = await dispatchIpcRequest(
+      handlers,
+      {
+        origin,
+        channel: 'desktop.telegram.acp.execute',
+        payload: execPayload,
+      },
+      { telegramSender: mainSender },
+    );
+    expect(replayExec).toMatchObject({
+      ok: true,
+      data: { ok: false, code: 'UNAUTHORIZED', dispatchStarted: false },
+    });
+    expect(runRemotePlanOnlyPrompt).toHaveBeenCalledTimes(1);
+
+    telegramGateway.receiveEditorOutcome(mainSender, {
+      version: 1,
+      requestId: promptReq.requestId,
+      editorGeneration: promptReq.editorGeneration,
+      kind: 'prompt-completed',
+      bindingId: 'bind-ipc-acp-1',
+      runId: 'run-ipc-1',
+      messageId: 'msg-acp-1',
+      text: 'ACP reply to: Suggest color grade tweak',
+      kindDetail: 'answer',
+    });
+    await promptTurnPromise;
+
+    // 6. Mid-turn revocation cancels via scoped broker and returns GRANT_REVOKED
+    let releaseInFlight: (() => void) | undefined;
+    runRemotePlanOnlyPrompt.mockImplementationOnce(
+      async (req) =>
+        await new Promise((resolve) => {
+          releaseInFlight = () => {
+            resolve({
+              ok: true,
+              replyText: `Late reply for ${req.promptText}`,
+              stopReason: 'end_turn',
+              continuationMode: req.continuationMode,
+              modelId: req.modelId,
+              upstreamStarted: true,
+              usageKnown: false,
+            });
+          };
+        }),
+    );
+
+    nowMs += 2_000;
+    const turn2Promise = telegramGateway.processUpdateForTesting({
+      update_id: 5,
+      message: {
+        message_id: 5,
+        date: Math.floor(nowMs / 1000),
+        chat: { id: '555666', type: 'private' },
+        from: { id: '555666', is_bot: false, first_name: 'Hadi' },
+        text: 'Second ACP turn',
+      },
+    });
+    const promptReq2 = capturedRequests.filter((r) => r.intent.kind === 'prompt').at(-1)!;
+    const exec2Promise = dispatchIpcRequest(
+      handlers,
+      {
+        origin,
+        channel: 'desktop.telegram.acp.execute',
+        payload: {
+          version: 1,
+          requestId: promptReq2.requestId,
+          editorGeneration: promptReq2.editorGeneration,
+          grantGeneration: promptReq2.grantGeneration,
+          grantId: 'grant-acp-ipc-1',
+          bindingId: 'bind-ipc-acp-1',
+          runId: 'run-ipc-2',
+          epoch: 2,
+          catalogProjectId: 'cat-1',
+          timelineProjectId: 'tl-1',
+          sessionId: 'sess-acp-1',
+          conversationId: 'conv-acp-1',
+          promptText: 'Second ACP turn',
+        },
+      },
+      { telegramSender: mainSender },
+    );
+
+    // Scoped cancel for the owned active run succeeds and invokes broker
+    const ownedCancel = await dispatchIpcRequest(
+      handlers,
+      {
+        origin,
+        channel: 'desktop.telegram.acp.cancel',
+        payload: {
+          version: 1,
+          requestId: promptReq2.requestId,
+          editorGeneration: promptReq2.editorGeneration,
+          bindingId: 'bind-ipc-acp-1',
+          runId: 'run-ipc-2',
+          epoch: 2,
+        },
+      },
+      { telegramSender: mainSender },
+    );
+    expect(ownedCancel).toEqual({ ok: true, data: { cancelled: true } });
+    expect(cancelRemotePrompt).toHaveBeenCalledWith({
+      remoteRunId: 'run-ipc-2',
+      requestId: promptReq2.requestId,
+      conversationId: 'conv-acp-1',
+    });
+
+    // Revoke grant while turn 2 is in flight -> main-side post-check refuses returning late reply!
+    telegramGateway.revokeSessionGrant('grant-acp-ipc-1');
+    releaseInFlight?.();
+    const exec2Res = await exec2Promise;
+    expect(exec2Res).toMatchObject({
+      ok: true,
+      data: { ok: false, code: 'GRANT_REVOKED', dispatchStarted: true },
+    });
+
+    await telegramGateway.shutdown();
+    await turn2Promise;
+  });
+
+  it('P1-1 & P2-1: maps all AcpRemoteErrorCode values exhaustively and promotes history grants to exact in place on desktop.telegram.acp.execute', async () => {
+    const d = deps();
+    const syntheticToken = '123456789:AAFakeTelegramMapToken_0123456789abcXYZ';
+    const fakeSafeStorage = {
+      isEncryptionAvailable: () => true,
+      encryptString: (plainText: string) => Buffer.from(`enc:${plainText}`, 'utf8'),
+      decryptString: (encrypted: Buffer) => encrypted.toString('utf8').replace(/^enc:/, ''),
+    };
+    const telegramSecretStore = createElectronSecretStore(d.localDatabase, fakeSafeStorage);
+    let nowMs = 1_734_750_000_000;
+    let sentMsgId = 300;
+    const sentMessages: Array<{ text: string; replyMarkup?: unknown }> = [];
+    const transport = vi.fn<TelegramHttpTransport>(async (req) => {
+      if (req.url.endsWith('/getMe')) {
+        return {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            ok: true,
+            result: { id: 123456789, is_bot: true, first_name: 'JoyBot', username: 'joy_map_bot' },
+          }),
+        };
+      }
+      if (req.url.endsWith('/getWebhookInfo')) {
+        return {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            ok: true,
+            result: { url: '', has_custom_certificate: false, pending_update_count: 0 },
+          }),
+        };
+      }
+      if (req.url.endsWith('/sendMessage')) {
+        const body = JSON.parse(req.body) as {
+          chat_id?: string | number;
+          text?: string;
+          reply_markup?: unknown;
+        };
+        sentMessages.push({ text: String(body.text ?? ''), replyMarkup: body.reply_markup });
+        return {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            ok: true,
+            result: {
+              message_id: ++sentMsgId,
+              date: Math.floor(nowMs / 1000),
+              chat: { id: Number(body.chat_id ?? 555666), type: 'private' },
+            },
+          }),
+        };
+      }
+      if (req.url.endsWith('/answerCallbackQuery')) {
+        return {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ ok: true, result: true }),
+        };
+      }
+      return await new Promise((_, reject) => {
+        req.signal?.addEventListener(
+          'abort',
+          () => reject(new DOMException('Aborted', 'AbortError')),
+          { once: true },
+        );
+      });
+    });
+
+    const telegramGateway = createTelegramGateway({
+      profileId: 'ipc_map_profile',
+      stateStore: d.localDatabase.telegramState,
+      secretStore: telegramSecretStore,
+      safeStorage: fakeSafeStorage,
+      transport,
+      nowMs: () => nowMs,
+      sleep: async () => undefined,
+    });
+
+    const runRemotePlanOnlyPrompt = vi.fn<TelegramAcpBroker['runRemotePlanOnlyPrompt']>();
+    const telegramAcpBroker: TelegramAcpBroker = {
+      inspectConversationBinding: vi.fn(),
+      runRemotePlanOnlyPrompt,
+      cancelRemotePrompt: vi.fn(async () => ({ cancelled: true })),
+    };
+
+    const handlers = createIpcHandlers({
+      ...d,
+      profileId: 'ipc_map_profile',
+      telegramGateway,
+      telegramAcpBroker,
+    });
+
+    const origin = 'joy-media-app://renderer';
+    const capturedRequests: Array<{
+      requestId: string;
+      editorGeneration: number;
+      grantGeneration: number;
+      intent: { kind: string };
+    }> = [];
+    const mainSender = {
+      windowId: 19,
+      frameId: 1,
+      origin,
+      isMainFrame: true,
+      sendRequest: vi.fn((req: unknown) => {
+        const typed = req as {
+          requestId: string;
+          editorGeneration: number;
+          grantGeneration: number;
+          intent: { kind: string };
+        };
+        capturedRequests.push(typed);
+        if (typed.intent.kind === 'list') {
+          telegramGateway.receiveEditorOutcome(mainSender, {
+            version: 1,
+            requestId: typed.requestId,
+            editorGeneration: typed.editorGeneration,
+            kind: 'session-list',
+            sessions: [
+              {
+                grantId: 'grant-map-1',
+                alias: 'Legacy Qwen',
+                modelLabel: 'Qwen Code · Qwen4-Max',
+                routeKind: 'acp',
+                continuationMode: 'history',
+              },
+            ],
+          });
+        } else if (typed.intent.kind === 'select') {
+          telegramGateway.receiveEditorOutcome(mainSender, {
+            version: 1,
+            requestId: typed.requestId,
+            editorGeneration: typed.editorGeneration,
+            kind: 'selected',
+            bindingId: 'bind-map-1',
+            grantId: 'grant-map-1',
+            alias: 'Legacy Qwen',
+            modelLabel: 'Qwen Code · Qwen4-Max',
+            routeKind: 'acp',
+            continuationMode: 'history',
+          });
+        }
+        return true;
+      }),
+    };
+
+    // Connect, pair, register editor, share history grant, and bind
+    await dispatchIpcRequest(
+      handlers,
+      { origin, channel: 'desktop.telegram.connect', payload: { token: syntheticToken } },
+      { telegramSender: mainSender },
+    );
+    const begin = await dispatchIpcRequest(
+      handlers,
+      { origin, channel: 'desktop.telegram.pairing.begin' },
+      { telegramSender: mainSender },
+    );
+    const chData = (
+      begin as {
+        ok: true;
+        data: { ok: true; challengeId: string; startToken: string; confirmationCode: string };
+      }
+    ).data;
+    await telegramGateway.processUpdateForTesting({
+      update_id: 1,
+      message: {
+        message_id: 1,
+        date: Math.floor(nowMs / 1000),
+        chat: { id: '555666', type: 'private' },
+        from: { id: '555666', is_bot: false, first_name: 'Hadi' },
+        text: `/start ${chData.startToken}`,
+      },
+    });
+    await dispatchIpcRequest(
+      handlers,
+      {
+        origin,
+        channel: 'desktop.telegram.pairing.confirm',
+        payload: { challengeId: chData.challengeId, confirmationCode: chData.confirmationCode },
+      },
+      { telegramSender: mainSender },
+    );
+    await dispatchIpcRequest(
+      handlers,
+      { origin, channel: 'desktop.telegram.editor.register' },
+      { telegramSender: mainSender },
+    );
+    await dispatchIpcRequest(
+      handlers,
+      {
+        origin,
+        channel: 'desktop.telegram.grants.share',
+        payload: {
+          grantId: 'grant-map-1',
+          catalogProjectId: 'cat-1',
+          timelineProjectId: 'tl-1',
+          sessionId: 'sess-map-1',
+          alias: 'Legacy Qwen',
+          approvedRoute: {
+            engineKind: 'acp',
+            acpAgentId: 'qwen',
+            adapterKind: 'cli-stream-json',
+            modelId: 'qwen4-max',
+            modelLabel: 'Qwen Code · Qwen4-Max',
+            configGeneration: 1,
+            continuationMode: 'history',
+            policy: 'replies-only',
+          },
+        },
+      },
+      { telegramSender: mainSender },
+    );
+    await telegramGateway.processUpdateForTesting({
+      update_id: 2,
+      message: {
+        message_id: 2,
+        date: Math.floor(nowMs / 1000),
+        chat: { id: '555666', type: 'private' },
+        from: { id: '555666', is_bot: false, first_name: 'Hadi' },
+        text: '/sessions',
+      },
+    });
+    const cbData = (
+      sentMessages.at(-1)?.replyMarkup as {
+        inline_keyboard: Array<Array<{ callback_data: string }>>;
+      }
+    ).inline_keyboard[0]![0]!.callback_data;
+    await telegramGateway.processUpdateForTesting({
+      update_id: 3,
+      callback_query: {
+        id: 'cbq-map-1',
+        from: { id: '555666', is_bot: false, first_name: 'Hadi' },
+        message: {
+          message_id: sentMsgId,
+          date: Math.floor(nowMs / 1000),
+          chat: { id: '555666', type: 'private' },
+          from: { id: '123456789', is_bot: true, first_name: 'JoyBot' },
+          text: 'Choose a shared conversation:',
+        },
+        data: cbData,
+      },
+    });
+
+    // 1. P1-1: verify all key AcpRemoteErrorCode mappings
+    const errorMappings: ReadonlyArray<{
+      readonly brokerCode:
+        | 'EXACT_RESUME_FAILED'
+        | 'EXACT_RESUME_MISMATCH'
+        | 'EMPTY_ANSWER'
+        | 'AGENT_NOT_AUTHENTICATED'
+        | 'REMOTE_UNSUPPORTED'
+        | 'CONCURRENT_SESSION_BUSY';
+      readonly expectedCode: string;
+    }> = [
+      { brokerCode: 'EXACT_RESUME_FAILED', expectedCode: 'RESUME_FAILED' },
+      { brokerCode: 'EXACT_RESUME_MISMATCH', expectedCode: 'RESUME_FAILED' },
+      { brokerCode: 'EMPTY_ANSWER', expectedCode: 'EMPTY_RESPONSE' },
+      { brokerCode: 'AGENT_NOT_AUTHENTICATED', expectedCode: 'MODEL_UNAVAILABLE' },
+      { brokerCode: 'REMOTE_UNSUPPORTED', expectedCode: 'MODEL_UNAVAILABLE' },
+      { brokerCode: 'CONCURRENT_SESSION_BUSY', expectedCode: 'BUSY' },
+    ];
+
+    let updateCounter = 4;
+    for (const { brokerCode, expectedCode } of errorMappings) {
+      nowMs += 2_000;
+      const uId = updateCounter++;
+      runRemotePlanOnlyPrompt.mockResolvedValueOnce({
+        ok: false,
+        stopReason: 'failed',
+        errorCode: brokerCode,
+        error: `Simulated ${brokerCode}`,
+        upstreamStarted: false,
+        usageKnown: false,
+      });
+      const turnPromise = telegramGateway.processUpdateForTesting({
+        update_id: uId,
+        message: {
+          message_id: uId,
+          date: Math.floor(nowMs / 1000),
+          chat: { id: '555666', type: 'private' },
+          from: { id: '555666', is_bot: false, first_name: 'Hadi' },
+          text: `Trigger ${brokerCode}`,
+        },
+      });
+      const promptReq = capturedRequests.filter((r) => r.intent.kind === 'prompt').at(-1)!;
+      const execRes = await dispatchIpcRequest(
+        handlers,
+        {
+          origin,
+          channel: 'desktop.telegram.acp.execute',
+          payload: {
+            version: 1,
+            requestId: promptReq.requestId,
+            editorGeneration: promptReq.editorGeneration,
+            grantGeneration: promptReq.grantGeneration,
+            grantId: 'grant-map-1',
+            bindingId: 'bind-map-1',
+            runId: `run-${uId}`,
+            epoch: uId,
+            catalogProjectId: 'cat-1',
+            timelineProjectId: 'tl-1',
+            sessionId: 'sess-map-1',
+            conversationId: 'conv-map-1',
+            promptText: `Trigger ${brokerCode}`,
+          },
+        },
+        { telegramSender: mainSender },
+      );
+      expect(execRes).toMatchObject({
+        ok: true,
+        data: { ok: false, code: expectedCode, dispatchStarted: false },
+      });
+      telegramGateway.receiveEditorOutcome(mainSender, {
+        version: 1,
+        requestId: promptReq.requestId,
+        editorGeneration: promptReq.editorGeneration,
+        kind: 'refused',
+        code: 'INTERNAL_ERROR',
+        message: `Refused ${brokerCode}`,
+      });
+      await turnPromise;
+    }
+
+    // 2. P2-1: history-mode turn returning verified binding promotes grant in place to exact without bumping grantGeneration
+    const genBefore = telegramGateway.getStatus().grantGeneration;
+    nowMs += 2_000;
+    const promoId = updateCounter++;
+    runRemotePlanOnlyPrompt.mockResolvedValueOnce({
+      ok: true,
+      replyText: 'Promoted reply text',
+      stopReason: 'end_turn',
+      bindingRefId: 'bind-ref-new-exact',
+      bindingRevision: 1,
+      continuationMode: 'history',
+      modelId: 'qwen4-max',
+      upstreamStarted: true,
+      usageKnown: false,
+    });
+    const promoTurn = telegramGateway.processUpdateForTesting({
+      update_id: promoId,
+      message: {
+        message_id: promoId,
+        date: Math.floor(nowMs / 1000),
+        chat: { id: '555666', type: 'private' },
+        from: { id: '555666', is_bot: false, first_name: 'Hadi' },
+        text: 'Promote me to exact',
+      },
+    });
+    const promoReq = capturedRequests.filter((r) => r.intent.kind === 'prompt').at(-1)!;
+    const promoExec = await dispatchIpcRequest(
+      handlers,
+      {
+        origin,
+        channel: 'desktop.telegram.acp.execute',
+        payload: {
+          version: 1,
+          requestId: promoReq.requestId,
+          editorGeneration: promoReq.editorGeneration,
+          grantGeneration: promoReq.grantGeneration,
+          grantId: 'grant-map-1',
+          bindingId: 'bind-map-1',
+          runId: `run-${promoId}`,
+          epoch: promoId,
+          catalogProjectId: 'cat-1',
+          timelineProjectId: 'tl-1',
+          sessionId: 'sess-map-1',
+          conversationId: 'conv-map-1',
+          promptText: 'Promote me to exact',
+          historyContextText: 'Previous saved JoyCode turns...',
+        },
+      },
+      { telegramSender: mainSender },
+    );
+    expect(promoExec).toEqual({
+      ok: true,
+      data: {
+        ok: true,
+        text: 'Promoted reply text',
+        kindDetail: 'answer',
+        continuationMode: 'exact',
+        bindingRefId: 'bind-ref-new-exact',
+        bindingRevision: 1,
+        modelId: 'qwen4-max',
+        usageKind: 'unknown',
+      },
+    });
+    expect(telegramGateway.getStatus().grantGeneration).toBe(genBefore);
+    expect(telegramGateway.getStatus().activeBinding?.bindingId).toBe('bind-map-1');
+    const storedGrant = d.localDatabase.telegramState.getActiveGrantForCurrentPairing(
+      'ipc_map_profile',
+      'grant-map-1',
+    );
+    expect(storedGrant?.approvedRoute).toMatchObject({
+      engineKind: 'acp',
+      continuationMode: 'exact',
+      bindingRefId: 'bind-ref-new-exact',
+      bindingRevision: 1,
+    });
+
+    telegramGateway.receiveEditorOutcome(mainSender, {
+      version: 1,
+      requestId: promoReq.requestId,
+      editorGeneration: promoReq.editorGeneration,
+      kind: 'prompt-completed',
+      bindingId: 'bind-map-1',
+      runId: `run-${promoId}`,
+      messageId: 'msg-promo-1',
+      text: 'Promoted reply text',
+      kindDetail: 'answer',
+    });
+    await promoTurn;
+    await telegramGateway.shutdown();
   });
 });

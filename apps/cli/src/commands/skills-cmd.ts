@@ -16,7 +16,12 @@ import {
 import { dirname, isAbsolute, join, parse, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-export const SHIPPED_SKILLS = ['joy-media-desktop', 'joy-media-cli', 'joy-film-craft'] as const;
+export const SHIPPED_SKILLS = [
+  'joy-media-desktop',
+  'joy-media-cli',
+  'joy-film-craft',
+  'joy-media-assets',
+] as const;
 export type ShippedSkillName = (typeof SHIPPED_SKILLS)[number];
 
 export interface CliBundledSkillDocument {
@@ -639,7 +644,7 @@ export async function handleSkillsCommand(
       if (args.length !== 1 || options.local === true || options.dir !== undefined) {
         throw new SkillInstallerError(
           'USAGE_ERROR',
-          'Usage: joy-media skills list [--skill joy-media-desktop|joy-media-cli|joy-film-craft] [--json]',
+          'Usage: joy-media skills list [--skill joy-media-desktop|joy-media-cli|joy-film-craft|joy-media-assets] [--json]',
           2,
         );
       }
@@ -721,7 +726,7 @@ export async function handleSkillsCommand(
       if (args.length !== 1) {
         throw new SkillInstallerError(
           'USAGE_ERROR',
-          'Usage: joy-media skills install --local [--dir <workspace>] [--skill joy-media-desktop|joy-media-cli|joy-film-craft] [--json]',
+          'Usage: joy-media skills install --local [--dir <workspace>] [--skill joy-media-desktop|joy-media-cli|joy-film-craft|joy-media-assets] [--json]',
           2,
         );
       }
@@ -788,7 +793,7 @@ export async function handleSkillsCommand(
 
     throw new SkillInstallerError(
       'USAGE_ERROR',
-      'Usage: joy-media skills install --local [--dir <workspace>] [--skill joy-media-desktop|joy-media-cli|joy-film-craft] [--json] | joy-media skills list [--json]',
+      'Usage: joy-media skills install --local [--dir <workspace>] [--skill joy-media-desktop|joy-media-cli|joy-film-craft|joy-media-assets] [--json] | joy-media skills list [--json]',
       2,
     );
   } catch (error) {

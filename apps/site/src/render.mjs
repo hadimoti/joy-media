@@ -9,6 +9,8 @@ import {
   assertReleaseTag,
   downloadUrl,
   payloadNames,
+  toPersianDigits,
+  versionNumber,
 } from './release.mjs';
 
 /** Links in the page header. Everything else is in the footer. */
@@ -35,6 +37,14 @@ const FOOTER_NAV = [
   [`${REPOSITORY_URL}/releases`, 'All releases'],
 ];
 
+const FOOTER_NAV_FA = [
+  ['/providers', 'هوش مصنوعی و ACP'],
+  ['/privacy', 'حریم خصوصی'],
+  ['/source', 'سورس و مجوز'],
+  ['/', 'English'],
+  [`${REPOSITORY_URL}/releases`, 'همه نسخه‌ها'],
+];
+
 /** Clean path to output file. */
 export const PAGE_FILES = {
   '/': 'index.html',
@@ -58,16 +68,17 @@ function esc(value) {
 }
 
 /**
- * @param {{ title: string, active?: string, body: string, lang?: 'en' | 'fa', dir?: 'ltr' | 'rtl', description?: string }} options
+ * @param {{ tag: string, title: string, active?: string, body: string, lang?: 'en' | 'fa', dir?: 'ltr' | 'rtl', description?: string, cssFile?: string }} options
  * @returns {string} a complete HTML document
  */
 function layout({
+  tag,
   title,
   active,
   body,
   lang = 'en',
   dir = 'ltr',
-  description = 'JOY Media v1.2.1 is a free, local-first video editor, headless CLI, and agentic MCP studio for Windows, macOS, and Linux CLI. Native Persian RTL, 36 local ACP coding harnesses, live MCP streaming, and 4K UHD export.',
+  description = `JOY Media ${tag} is a free, local-first video editor, headless CLI, and agentic MCP studio for Windows, macOS, and Linux CLI. Native Persian RTL, 36 local ACP coding harnesses, scoped Joy Code creative skills, and 4K UHD export.`,
   cssFile = CSS_FILE,
 }) {
   const navItems = lang === 'fa' ? NAV_FA : NAV;
@@ -77,15 +88,20 @@ function layout({
         `        <li><a href="${href}"${href === active ? ' aria-current="page"' : ''}>${esc(label)}</a></li>`,
     )
     .join('\n');
-  const footerNav = FOOTER_NAV.map(
-    ([href, label]) => `        <li><a href="${href}">${esc(label)}</a></li>`,
-  ).join('\n');
+  const footerItems = lang === 'fa' ? FOOTER_NAV_FA : FOOTER_NAV;
+  const footerNav = footerItems
+    .map(([href, label]) => `        <li><a href="${href}">${esc(label)}</a></li>`)
+    .join('\n');
   const docTitle =
     lang === 'fa'
       ? 'JOY Media | استودیو ویدیو محلی و آزاد با پشتیبانی بومی فارسی'
       : title === 'Home'
         ? 'JOY Media — Local-First Video Editor & Agentic Studio'
         : `${title} | JOY Media`;
+  const footerCredit =
+    lang === 'fa'
+      ? `JOY Media نرم‌افزار آزاد و متن‌باز تحت <a href="${REPOSITORY_URL}/blob/main/LICENSE">مجوز MIT</a> است. موسیقی فیلم معرفی: Sascha Ende، ende.app (CC BY 4.0).`
+      : `JOY Media is free and open-source software under the <a href="${REPOSITORY_URL}/blob/main/LICENSE">MIT License</a>. Showcase film music: Sascha Ende, ende.app (CC BY 4.0).`;
   return `<!doctype html>
 <html lang="${lang}" dir="${dir}">
 <head>
@@ -99,7 +115,7 @@ function layout({
 <body>
   <a class="skip-link" href="#main">${lang === 'fa' ? 'پرش به محتوا' : 'Skip to content'}</a>
   <header class="site-header">
-    <a class="brand" href="${lang === 'fa' ? '/fa' : '/'}"><img src="/img/joy-media-mark.png" alt="" aria-hidden="true" width="32" height="32"><span>JOY Media</span><span class="brand-badge">v1.2.1</span></a>
+    <a class="brand" href="${lang === 'fa' ? '/fa' : '/'}"><img src="/img/joy-media-mark.png" alt="" aria-hidden="true" width="32" height="32"><span>JOY Media</span><span class="brand-badge">${esc(tag)}</span></a>
     <nav aria-label="${lang === 'fa' ? 'منوی اصلی' : 'Main'}">
       <ul>
 ${nav}
@@ -115,7 +131,7 @@ ${body}
 ${footerNav}
       </ul>
     </nav>
-    <p>JOY Media is free and open-source software under the <a href="${REPOSITORY_URL}/blob/main/LICENSE">MIT License</a>. Showcase film music: Sascha Ende, ende.app (CC BY 4.0).</p>
+    <p>${footerCredit}</p>
   </footer>
 </body>
 </html>
@@ -132,7 +148,7 @@ function downloadBody(tag, sums) {
       const hash = sums?.get(name);
       const hashCell = hash
         ? `<code data-sha256-state="published">${hash}</code>`
-        : `<code data-sha256-state="placeholder">${PLACEHOLDER_HASH}: available after ${tag} is tagged</code>`;
+        : `<code data-sha256-state="placeholder">${PLACEHOLDER_HASH}: available after ${esc(tag)} is tagged</code>`;
       return `          <tr>
             <th scope="row"><code>${esc(name)}</code></th>
             <td>${hashCell}</td>
@@ -144,11 +160,14 @@ function downloadBody(tag, sums) {
   const note = sums
     ? ''
     : `
-      <p class="notice" role="status">Checksums for ${tag} are not published yet. The hash cells are placeholders and must not be trusted.</p>`;
+      <p class="notice" role="status">Checksums for ${esc(tag)} are not published yet. Final immutable release artifacts are pending, so the hash cells below are placeholders and must not be trusted.</p>`;
+  const tableCaption = sums
+    ? `Verified payload files in ${esc(tag)}`
+    : `Planned payload files in ${esc(tag)} (checksums pending release publication)`;
   return `    <section class="page-head">
-      <p class="eyebrow">Release ${tag}</p>
+      <p class="eyebrow">Release ${esc(tag)}</p>
       <h1>Download JOY Media</h1>
-      <p class="lead">Version <strong>${tag}</strong> for Windows x64 — free, MIT open source, with zero cloud upload and zero telemetry.</p>${note}
+      <p class="lead">Version <strong>${esc(tag)}</strong> for Windows x64 — free, MIT open source, with zero cloud upload and zero telemetry.</p>${note}
     </section>
 
     <div class="cards">
@@ -156,7 +175,7 @@ function downloadBody(tag, sums) {
         <h2 id="installer">Windows Installer <span class="tag">recommended</span></h2>
         <p>Installs JOY Media for your Windows user, adds Desktop and Start Menu shortcuts, and puts <code>joy</code> &amp; <code>joy-media</code> on your PATH. Your projects and vault keys stay intact on upgrade or uninstall.</p>
         <p><a class="button" href="${downloadUrl(tag, installer)}">Download ${esc(installer)}</a></p>
-        <p class="small">Windows 10 / 11 x64 · Includes Electron desktop studio, CLI, and 9-tool stdio MCP server.</p>
+        <p class="small">Windows 10 / 11 x64 · Includes Electron desktop studio, CLI, and 11-tool stdio MCP server.</p>
       </section>
       <section class="card" aria-labelledby="portable">
         <h2 id="portable">Portable ZIP</h2>
@@ -169,14 +188,14 @@ function downloadBody(tag, sums) {
     <section class="callout" aria-labelledby="signing">
       <h2 id="signing">Verify your SHA-256 before launching</h2>
       <p>The Windows binaries are not code-signed yet, so Windows SmartScreen may prompt before first launch. Verify your download in PowerShell first:</p>
-      <pre><code>Get-FileHash .\\${installer} -Algorithm SHA256</code></pre>
+      <pre><code>Get-FileHash .\\${esc(installer)} -Algorithm SHA256</code></pre>
       <p>Continue only if the hash matches the exact SHA-256 entry for that file in the table below.</p>
     </section>
 
     <section class="section-block" aria-labelledby="checksums">
-      <h2 id="checksums">All ${tag} release files &amp; SHA-256 checksums</h2>
+      <h2 id="checksums">All ${esc(tag)} release files &amp; SHA-256 checksums</h2>
       <table>
-        <caption>Verified payload files in ${tag}</caption>
+        <caption>${tableCaption}</caption>
         <thead>
           <tr><th scope="col">File</th><th scope="col">SHA-256</th><th scope="col">Link</th></tr>
         </thead>
@@ -235,11 +254,11 @@ function homeBody(tag) {
       <div class="hero-mark">
         <img class="hero-logo" src="/img/joy-media-mark.png" alt="" aria-hidden="true" width="76" height="76">
       </div>
-      <p class="eyebrow">Open-Source MIT · Release ${tag}</p>
+      <p class="eyebrow">Open-Source MIT · Release ${esc(tag)}</p>
       <h1>The local-first video editor built for creators &amp; coding agents.</h1>
-      <p class="lead">Transactional SQLite NLE, native Persian RTL typography, Point-to-Agent spatial context, and 36 local ACP coding harnesses — with zero cloud upload.</p>
+      <p class="lead">Transactional SQLite NLE, native Persian RTL typography, Point-to-Agent spatial context, scoped Joy Code creative skills, and 36 local ACP coding harnesses — with zero cloud upload.</p>
       <p class="actions">
-        <a class="button" href="/download">Download for Windows (${tag})</a>
+        <a class="button" href="/download">Download for Windows (${esc(tag)})</a>
         <a class="button button-quiet" href="${REPOSITORY_URL}">View source on GitHub</a>
         <a class="button button-quiet" href="/fa">نسخه فارسی</a>
       </p>
@@ -251,33 +270,33 @@ function homeBody(tag) {
             <source src="/video/joy-media-v120-showcase.webm" type="video/webm">
           </video>
         </div>
-        <figcaption class="media-caption">JOY Media ${tag} launch film — edited, staged, and verified locally. Watch with sound for the full tour.</figcaption>
+        <figcaption class="media-caption">JOY Media showcase film — edited, staged, and verified locally. Watch with sound for the studio tour.</figcaption>
       </figure>
     </section>
 
-    <section class="spec-strip" aria-label="v1.2.1 highlights">
+    <section class="spec-strip" aria-label="${esc(tag)} highlights">
       <div class="spec-cell"><strong>36 Harnesses</strong><span>Local ACP coding agents auto-wired to Live-Editor MCP</span></div>
-      <div class="spec-cell"><strong>4K UHD &amp; ProRes</strong><span>Parallel Chromium pool + ProRes 4444 alpha baking</span></div>
-      <div class="spec-cell"><strong>Native EN / FA RTL</strong><span>First-class Persian typography, Vazirmatn &amp; RTL captions</span></div>
+      <div class="spec-cell"><strong>Scoped Skills</strong><span>Deterministic EN/FA creative routing with read-only QC isolation</span></div>
+      <div class="spec-cell"><strong>Native EN / FA RTL</strong><span>Safe-margin RTL title anchoring, Vazirmatn &amp; ZWNJ preservation</span></div>
       <div class="spec-cell"><strong>100% Local Vault</strong><span>SQLite WAL <code>.joyproj</code> folders, DPAPI-encrypted keys</span></div>
     </section>
 
     <section class="feature" aria-labelledby="workspace">
       <div class="feature-text">
         <p class="eyebrow">Obsidian Studio Workspace</p>
-        <h2 id="workspace">Precision multi-color timeline. Instant hover video previews.</h2>
-        <p>Every project lives in a portable, transactional WAL SQLite <code>.joyproj</code> folder shared seamlessly between Desktop and CLI. Organize tracks with real circular color labels that recolor clips and waveforms together, preview library videos inline on hover, snap to authored duration with Fit-to-Width (<code>Shift+Z</code>), and undo any change atomically.</p>
+        <h2 id="workspace">Precision multi-color timeline. Instant hover previews &amp; immediate export.</h2>
+        <p>Every project lives in a portable, transactional WAL SQLite <code>.joyproj</code> folder shared seamlessly between Desktop and CLI. Organize tracks with circular color labels, deterministic multi-track video z-order across Program Monitor and MP4 export, safe-margin Persian RTL title anchoring, Fit-to-Width (<code>Shift+Z</code>), and settled revision checks so immediate MP4 export works right after live edits.</p>
       </div>
       <figure class="shot-frame">
-        <img class="shot" src="/img/hero.webp" width="1920" height="1038" alt="JOY Media v1.2.1 Obsidian workspace showing Create Media panel, 16:9 Program Monitor with 3D golden ribbon logo, Inspector accordions, Joy Code sidebar, and 5-color uniform multi-track timeline.">
+        <img class="shot" src="/img/hero.webp" width="1920" height="1038" alt="JOY Media ${esc(tag)} Obsidian workspace showing Create Media panel, 16:9 Program Monitor with 3D golden ribbon logo, Inspector accordions, Joy Code sidebar, and 5-color uniform multi-track timeline.">
       </figure>
     </section>
 
     <section class="feature feature-grid" aria-labelledby="agent-workflow">
       <div class="feature-text">
-        <p class="eyebrow">New in v1.2.1 · Agentic Editing &amp; QA Polish</p>
-        <h2 id="agent-workflow">Live ACP streaming, floating model/effort flyout &amp; Point-to-Agent</h2>
-        <p>Drag a box anywhere on the Program Monitor to attach numbered <code>[1]</code> spatial &amp; temporal context pills straight to Joy Code. Run your own local coding harness with live token/tool streaming, Stop cancellation, a floating Qwen model &amp; Thinking effort flyout (<code>Off</code>/<code>Low</code>/<code>Medium</code>/<code>High</code>), completed turn footers with Copy &amp; Branch, interactive <code>joy_edit</code> MCP approval, and multi-span Canvas 2D centering polish.</p>
+        <p class="eyebrow">New in ${esc(tag)} · Scoped Joy Code Skills &amp; Optional Telegram Remote Control</p>
+        <h2 id="agent-workflow">Zero-LLM skill routing, read-only QC isolation &amp; 36 ACP harnesses</h2>
+        <p>Drag a box on the Program Monitor to attach numbered <code>[1]</code> spatial &amp; temporal context pills to Joy Code. ${esc(tag)} introduces a deterministic EN/FA creative skill router with host-enforced operation scoping, strict read-only QC inspection, exact target/direction trim safety, a local-only checkpointed coding loop, and optional desktop-hosted Telegram remote control (<code>/rc</code>, off by default). When enabled and paired with your own BotFather bot (token stored in OS-encrypted local storage), Telegram traffic reaches Telegram servers and model calls go to your selected provider or audited ACP harness (currently Qwen Code; unverified harnesses fail closed), supporting remote timeline editing, authorized <code>/workspace</code> coding controls, and session-scoped approval modes (<code>/approve off</code>, <code>/approve auto</code>, and <code>/approve all</code> — where <code>/approve all</code> includes destructive timeline edits while destructive coding actions still require approval; use <code>/undo</code> or <code>/approve off</code>).</p>
       </div>
       <figure class="shot-frame">
         <img class="shot" src="/img/point-to-agent.webp" width="1920" height="1038" alt="Point-to-Agent spatial selection box [1] drawn on the Program Monitor and attached as a thumbnail context pill above the Joy Code composer.">
@@ -292,8 +311,8 @@ function homeBody(tag) {
     <section class="feature feature-grid" aria-labelledby="finishing">
       <div class="feature-text">
         <p class="eyebrow">Full-Stack Finishing</p>
-        <h2 id="finishing">Studio Audio Console, GPU Effects, 3D Stage &amp; Personal AI</h2>
-        <p>Mix every track in the full-width Audio Mixer console with Master Bus Limiter and LUFS normalization. Layer GPU effects, Living Looks, gl-transitions, rigged MIT 3D humanoids, and freeform <code>openfilm-0.1</code> HTML scenes with non-destructive <code>domOverrides</code>. Connect your own Runway or Kling personal AI media plans through Chrome OAuth 2.1 + PKCE with explicit spend approval.</p>
+        <h2 id="finishing">Studio Audio Console, Live Looks, GPU Effects &amp; Personal AI</h2>
+        <p>Mix every track in the full-width Audio Mixer console with Master Bus Limiter and LUFS normalization. Audition rebuilt photographic previews for 37 GPU effects, 38 animated GL transition strips, and live clip/output Looks with instant compare, alongside rigged MIT 3D humanoids and freeform <code>openfilm-0.1</code> HTML scenes with non-destructive <code>domOverrides</code>. Connect your own Runway or Kling personal AI media plans through Chrome OAuth 2.1 + PKCE with explicit spend approval.</p>
       </div>
       <figure class="shot-frame">
         <img class="shot" src="/img/audio-mixer.webp" width="1920" height="1038" alt="Full-width Studio Audio Mixer console below the timeline with Master Bus fader, pan, limiter, LUFS normalize, and per-track mute, solo, gain, and pan strips.">
@@ -301,7 +320,7 @@ function homeBody(tag) {
       </figure>
       <figure class="shot-frame">
         <img class="shot" src="/img/enhance-effects.webp" width="1920" height="1038" alt="Enhance panel showing live GPU effects thumbnails including Gaussian Blur, Zoom Blur, Radial Blur, Tilt Shift, Bloom, and Glow alongside the Program Monitor.">
-        <figcaption>Real-time GPU effects, transitions, looks, and 3D lighting — all offline.</figcaption>
+        <figcaption>Rebuilt previews for 37 GPU effects, 38 GL transitions, live Looks, and 3D lighting — all offline.</figcaption>
       </figure>
       <figure class="shot-frame shot-frame-wide">
         <img class="shot" src="/img/personal-ai.webp" width="1920" height="1038" alt="Unified Settings dialog showing AI Models & Providers with Runway and Kling Personal AI OAuth cards and local encrypted vault status.">
@@ -331,8 +350,8 @@ function homeBody(tag) {
 
     <section class="feature feature-plain" aria-labelledby="cli">
       <p class="eyebrow">Headless Automation &amp; MCP</p>
-      <h2 id="cli">One command line &amp; stdio MCP server for every script</h2>
-      <p>The Windows installer puts <code>joy</code> and <code>joy-media</code> on your PATH. Inspect projects, apply CAS-protected timeline operations, render decode-verified 4K masters, or attach external coding agents over stdio MCP.</p>
+      <h2 id="cli">One command line &amp; 11-tool stdio MCP server for every script</h2>
+      <p>The Windows installer puts <code>joy</code> and <code>joy-media</code> on your PATH. Inspect projects, apply CAS-protected timeline operations, write and inspect offline HTML scenes, render decode-verified 4K masters, or attach external coding agents over stdio MCP.</p>
       <pre><code>joy-media project list --json
 joy-media inspect --project ./Launch.joyproj --json
 joy-media render master --project ./Launch.joyproj --out release.mp4
@@ -341,23 +360,24 @@ joy-media mcp --project ./Launch.joyproj</code></pre>
     </section>
 
     <section class="callout" aria-labelledby="start">
-      <h2 id="start">Ready to edit locally with JOY Media ${tag}?</h2>
-      <p>Free forever under the MIT License. No login wall, no cloud lock-in, and full SHA-256 verification on every release artifact.</p>
-      <p><a class="button" href="/download">Go to Downloads (${tag})</a></p>
+      <h2 id="start">Ready to edit locally with JOY Media ${esc(tag)}?</h2>
+      <p>Free forever under the MIT License. No login wall, no cloud lock-in, and full SHA-256 verification on every tagged release artifact.</p>
+      <p><a class="button" href="/download">Go to Downloads (${esc(tag)})</a></p>
     </section>`;
 }
 
 /** @param {string} tag */
 function persianHomeBody(tag) {
+  const faVersion = toPersianDigits(versionNumber(tag));
   return `    <section class="hero">
       <div class="hero-mark">
         <img class="hero-logo" src="/img/joy-media-mark.png" alt="" aria-hidden="true" width="76" height="76">
       </div>
-      <p class="eyebrow">متن‌باز تحت مجوز MIT · نسخه ${tag}</p>
-      <h1>ویرایشگر ویدیو محلی و آزاد؛ ساخته‌شده برای تدوین‌گران و عامل‌های هوشمند</h1>
-      <p class="lead">تایم‌لاین دقیق میکروثانیه‌ای با پایگاه‌داده SQLite، تایپوگرافی بومی فارسی و راست‌به‌چپ، انتخاب نقطه‌ای روی مانیتور (Point-to-Agent) و پشتیبانی از ۳۶ عامل کدنویسی محلی (ACP) — بدون آپلود ابری.</p>
+      <p class="eyebrow">متن‌باز تحت مجوز MIT · نسخه ${esc(tag)}</p>
+      <h1>ویرایشگر ویدیوی محلی و آزاد؛ ساخته‌شده برای تدوین‌گران و عامل‌های هوشمند</h1>
+      <p class="lead">تایم‌لاین دقیق میکروثانیه‌ای با پایگاه‌داده SQLite، تایپوگرافی بومی فارسی و راست‌به‌چپ، انتخاب نقطه‌ای روی مانیتور (Point-to-Agent)، مسیریابی هوشمند مهارت‌های Joy Code و پشتیبانی از ۳۶ عامل کدنویسی محلی (ACP) — بدون آپلود ابری.</p>
       <p class="actions">
-        <a class="button" href="/download">دانلود برای ویندوز (${tag})</a>
+        <a class="button" href="/download">دانلود برای ویندوز (${esc(tag)})</a>
         <a class="button button-quiet" href="${REPOSITORY_URL}">مشاهده کد در گیت‌هاب</a>
         <a class="button button-quiet" href="/">English Version</a>
       </p>
@@ -369,33 +389,33 @@ function persianHomeBody(tag) {
             <source src="/video/joy-media-v120-showcase.webm" type="video/webm">
           </video>
         </div>
-        <figcaption class="media-caption">ویدیوی معرفی نسخه ${tag} — تدوین و رندر محلی روی دسکتاپ بدون سرور واسط.</figcaption>
+        <figcaption class="media-caption">ویدیوی معرفی JOY Media — تدوین و رندر محلی روی دسکتاپ بدون سرور واسط.</figcaption>
       </figure>
     </section>
 
-    <section class="spec-strip" aria-label="ویژگی‌های کلیدی نسخه ۱.۲.۱">
+    <section class="spec-strip" aria-label="ویژگی‌های کلیدی نسخه ${faVersion}">
       <div class="spec-cell"><strong>۳۶ عامل محلی ACP</strong><span>اتصال مستقیم Claude Code، Codex، Grok، Qwen، Kimi و MiniMax به MCP</span></div>
-      <div class="spec-cell"><strong>خروجی 4K و ProRes</strong><span>رندر موازی Chromium و خروجی شفاف ProRes 4444 برای نرم‌افزارهای تدوین</span></div>
-      <div class="spec-cell"><strong>پشتیبانی بومی فارسی RTL</strong><span>فونت Vazirmatn، شکل‌دهی دقیق حروف و زیرنویس دوزبانه فارسی/انگلیسی</span></div>
-      <div class="spec-cell"><strong>صددرصد محلی و امن</strong><span>ذخیره‌سازی امن کلیدها با رمزنگاری سیستم‌عامل و بدون هیچ سرور واسط</span></div>
+      <div class="spec-cell"><strong>مسیریابی مهارتی Joy Code</strong><span>محدودسازی دقیق ابزارها در میزبان و جداسازی کامل بررسی کیفیت فقط‌خواندنی</span></div>
+      <div class="spec-cell"><strong>پشتیبانی بومی فارسی RTL</strong><span>تراز ایمن تیترهای فارسی، فونت Vazirmatn و حفظ نیم‌فاصله در رندر و زیرنویس</span></div>
+      <div class="spec-cell"><strong>صددرصد محلی و امن</strong><span>پوشه‌های SQLite WAL با رمزنگاری کلیدها در گاوصندوق سیستم‌عامل</span></div>
     </section>
 
     <section class="feature" aria-labelledby="fa-workspace">
       <div class="feature-text">
         <p class="eyebrow">محیط کار ابسیدین</p>
-        <h2 id="fa-workspace">تایم‌لاین چندرنگ دقیق و پیش‌نمایش زنده ویدیو با هاور</h2>
-        <p>تمام پروژه‌ها در پوشه مستقل <code>.joyproj</code> با SQLite WAL ذخیره می‌شوند و بین نسخه دسکتاپ و خط فرمان مشترک هستند. رنگ‌بندی دایره‌ای ترک‌ها، پیش‌نمایش زنده کارت‌های ویدیو با حرکت ماوس، تنظیم سریع عرض تایم‌لاین (<code>Shift+Z</code>) و بازگشت دقیق تغییرات همیشه در اختیار شماست.</p>
+        <h2 id="fa-workspace">تایم‌لاین چندرنگ دقیق، همگامی لایه‌های ویدیو و خروجی فوری</h2>
+        <p>تمام پروژه‌ها در پوشه مستقل <code>.joyproj</code> با SQLite WAL ذخیره می‌شوند و بین نسخه دسکتاپ و خط فرمان مشترک هستند. در نسخه ${faVersion} ترتیب لایه‌های چندترکی ویدیو بین مانیتور زنده و خروجی MP4 کاملاً همسان شده، تیترهای راست‌به‌چپ فارسی بدون بریدگی در حاشیه امن قرار می‌گیرند و خروجی MP4 بلافاصله پس از ویرایش بدون نیاز به بازگشایی مجدد پروژه اجرا می‌شود.</p>
       </div>
       <figure class="shot-frame">
-        <img class="shot" src="/img/hero.webp" width="1920" height="1038" alt="نمای محیط کار JOY Media نسخه ۱.۲.۱ با مانیتور ۱۶:۹، پنل رسانه، بازرس تنظیمات، Joy Code و تایم‌لاین چندرنگ.">
+        <img class="shot" src="/img/hero.webp" width="1920" height="1038" alt="نمای محیط کار JOY Media نسخه ${faVersion} با مانیتور ۱۶:۹، پنل رسانه، بازرس تنظیمات، Joy Code و تایم‌لاین چندرنگ.">
       </figure>
     </section>
 
     <section class="feature feature-grid" aria-labelledby="fa-agent">
       <div class="feature-text">
-        <p class="eyebrow">جدید در نسخه ۱.۲.۱ · تدوین عاملی و بهینه‌سازی</p>
-        <h2 id="fa-agent">استریم زنده ACP، منوی شناور مدل و تلاش تفکر، و انتخاب نقطه‌ای روی تصویر</h2>
-        <p>هر ناحیه‌ای از مانیتور را انتخاب کنید تا مختصات و زمان دقیق آن به‌صورت برچسب <code>[1]</code> به Joy Code متصل شود. نسخه ۱.۲.۱ شامل استریم زنده پاسخ‌ها، منوی شناور انتخاب مدل و سطح تلاش تفکر (<code>Off</code>/<code>Low</code>/<code>Medium</code>/<code>High</code>)، دکمه‌های کپی و انشعاب گفتگو، تأیید تعاملی دستورات MCP و چیدمان دقیق متن‌های چندخطی فارسی است.</p>
+        <p class="eyebrow">جدید در نسخه ${faVersion} · مهارت‌های محدودشده و کنترل از راه دور اختیاری تلگرام</p>
+        <h2 id="fa-agent">مسیریابی بدون فراخوانی اضافی مدل، ایمنی بررسی کیفیت و کنترل اختیاری در تلگرام</h2>
+        <p>هر ناحیه‌ای از مانیتور را انتخاب کنید تا مختصات و زمان دقیق آن به‌صورت برچسب <code>[1]</code> به Joy Code متصل شود. نسخه ${faVersion} مسیریابی دوزبانه فارسی/انگلیسی مهارت‌ها با محدودسازی ابزار در میزبان، جداسازی کامل درخواست‌های فقط‌خواندنی بررسی کیفیت، حفاظت دقیق برش هدف و کنترل از راه دور اختیاری در تلگرام (<code>/rc</code>، به‌صورت پیش‌فرض خاموش با دروازه روی دسکتاپ) را اضافه می‌کند. با اتصال و جفت‌سازی ربات شخصی BotFather روی دسکتاپ (توکن در حافظه رمزنگاری‌شده سیستم‌عامل می‌ماند)، پیام‌ها، پاسخ‌ها، دیف‌ها، خلاصه عملیات و جزئیات تأیید از سرورهای تلگرام عبور می‌کنند و درخواست‌های مدل مستقیماً به ارائه‌دهنده ابری/محلی انتخابی شما یا عامل ACP تأییدشده (فعلاً Qwen Code؛ سایر عامل‌های تأییدنشده در تلگرام مسدود می‌مانند) ارسال می‌شوند. این قابلیت از ویرایش تایم‌لاین از راه دور، کنترل پوشه کدنویسی مجاز <code>/workspace</code> و حالت‌های تأیید <code>/approve off</code> (پرسش برای هر تغییر)، <code>/approve auto</code> (افزودنی‌های ایمن تایم‌لاین؛ تغییرات مخرب و کدنویسی نیازمند تأیید) و <code>/approve all</code> (اجرای خودکار ویرایش‌های تایم‌لاین در همان نشست از جمله ویرایش‌های مخرب تایم‌لاین با قابلیت بازگشت با <code>/undo</code> و بازنشانی با <code>/approve off</code> یا خروج/ریستارت، در حالی که اقدامات مخرب کدنویسی همچنان نیازمند تأیید هستند) پشتیبانی می‌کند.</p>
       </div>
       <figure class="shot-frame">
         <img class="shot" src="/img/point-to-agent.webp" width="1920" height="1038" alt="انتخاب ناحیه روی مانیتور و اتصال برچسب زمینه [1] به Joy Code.">
@@ -410,8 +430,8 @@ function persianHomeBody(tag) {
     <section class="feature feature-grid" aria-labelledby="fa-finishing">
       <div class="feature-text">
         <p class="eyebrow">تکمیل و خروجی استودیویی</p>
-        <h2 id="fa-finishing">میکسر صوتی، افکت‌های GPU، صحنه سه‌بعدی و سرویس‌های هوش مصنوعی شخصی</h2>
-        <p>صدا را با میکسر کامل، لیمیتر مستر و استانداردسازی LUFS تنظیم کنید. افکت‌های زنده GPU، صحنه‌های HTML آزاد <code>openfilm-0.1</code> با <code>domOverrides</code> و حساب‌های شخصی Runway و Kling را با تأیید صریح هزینه مدیریت کنید.</p>
+        <h2 id="fa-finishing">میکسر صوتی، پیش‌نمایش‌های بازسازی‌شده افکت و رنگ، صحنه سه‌بعدی و هوش مصنوعی شخصی</h2>
+        <p>صدا را با میکسر تمام‌عرض، لیمیتر مستر و استانداردسازی LUFS تنظیم کنید. پیش‌نمایش‌های جدید برای ۳۷ افکت GPU، ۳۸ ترنزیشن متحرک GL و استایل‌های رنگ زنده (Looks) با مقایسه لحظه‌ای در دسترس هستند؛ در کنار صحنه‌های HTML آزاد <code>openfilm-0.1</code> با <code>domOverrides</code> و اتصال امن حساب‌های شخصی Runway و Kling با تأیید صریح هزینه.</p>
       </div>
       <figure class="shot-frame">
         <img class="shot" src="/img/audio-mixer.webp" width="1920" height="1038" alt="میکسر صوتی تمام‌عرض زیر تایم‌لاین با فیدر مستر، لیمیتر، LUFS و کنترل جداگانه هر ترک.">
@@ -419,7 +439,7 @@ function persianHomeBody(tag) {
       </figure>
       <figure class="shot-frame">
         <img class="shot" src="/img/enhance-effects.webp" width="1920" height="1038" alt="پنل افکت‌های زنده GPU شامل بلور، بلوم، گلو و تنظیمات رنگ در کنار مانیتور برنامه.">
-        <figcaption>افکت‌های زنده GPU، ترنزیشن‌ها و نورپردازی سه‌بعدی به‌صورت کاملاً آفلاین.</figcaption>
+        <figcaption>پیش‌نمایش ۳۷ افکت زنده GPU، ۳۸ ترنزیشن GL، استایل‌های رنگ و نورپردازی سه‌بعدی به‌صورت کاملاً آفلاین.</figcaption>
       </figure>
       <figure class="shot-frame shot-frame-wide">
         <img class="shot" src="/img/personal-ai.webp" width="1920" height="1038" alt="بخش اتصال حساب‌های شخصی Runway و Kling در تنظیمات با احراز هویت امن محلی OAuth.">
@@ -428,9 +448,9 @@ function persianHomeBody(tag) {
     </section>
 
     <section class="callout" aria-labelledby="fa-download">
-      <h2 id="fa-download">شروع کار با JOY Media ${tag}</h2>
-      <p>رایگان و متن‌باز تحت مجوز MIT. فایل‌های نسخه ویندوز به همراه کد بررسی اصالت SHA-256 در صفحه دانلود در دسترس هستند.</p>
-      <p><a class="button" href="/download">ورود به صفحه دانلود (${tag})</a></p>
+      <h2 id="fa-download">شروع کار با JOY Media ${esc(tag)}</h2>
+      <p>رایگان و متن‌باز تحت مجوز MIT. فایل‌های نسخه ویندوز به همراه وضعیت کد بررسی اصالت SHA-256 در صفحه دانلود قرار دارند.</p>
+      <p><a class="button" href="/download">ورود به صفحه دانلود (${esc(tag)})</a></p>
     </section>`;
 }
 
@@ -451,8 +471,9 @@ ${providerRows()}
     </table>
 
     <section class="section-block" aria-labelledby="acp-safety">
-      <h2 id="acp-safety">Staged Approval &amp; Spend Gates</h2>
-      <p>External coding harnesses run over stdio ACP and connect automatically to JOY Media's Live-Editor MCP bridge. Protected SQLite project files and secret files are blocked from direct shell writes, while timeline edits and personal media generation (Runway &amp; Kling) default to explicit approval.</p>
+      <h2 id="acp-safety">Staged Approval, Scoped Skills &amp; Optional Telegram Remote Control</h2>
+      <p>External coding harnesses run locally over stdio ACP and connect to JOY Media's Live-Editor MCP bridge. Protected SQLite project files and secret files are blocked from direct shell writes, Joy Code creative skills enforce host-owned operation scopes with read-only QC isolation, and desktop timeline edits or personal media generation (Runway &amp; Kling) default to explicit approval.</p>
+      <p>Optional desktop-hosted Telegram remote control (<code>/rc</code>) is off by default with zero startup network traffic. You connect and pair your own BotFather bot on desktop, share a conversation with <code>/rc</code>, select it via <code>/sessions</code> if needed, and detach or revoke anytime. Telegram remote editing and authorized <code>/workspace</code> coding controls work with configured providers and audited ACP harnesses that enforce a verified zero-tool boundary — currently Qwen Code (<code>qwen</code>) built-in (other local ACP harnesses without a verified boundary fail closed on Telegram; legacy replies-only grants do not define new shares). Approval mode always starts at <code>/approve off</code> (asks every time): <code>/approve auto</code> permits safe timeline additions only while keeping destructive and coding confirmation; <code>/approve all</code> enables session-scoped automatic timeline edits including destructive timeline edits (and non-destructive coding actions) while destructive coding actions remain excluded and still require approval. <code>/approve all</code> resets on <code>/approve off</code>, session switch, <code>/detach</code>, revocation, or restart, and edits/checkpoints can be reverted with <code>/undo</code>.</p>
     </section>
 
     <section class="section-block" aria-labelledby="local-models">
@@ -469,8 +490,9 @@ const PRIVACY_BODY = `    <section class="page-head">
       <li><strong>No sign-up wall.</strong> JOY Media never asks you to register or log into a JOY service.</li>
       <li><strong>No telemetry.</strong> Zero usage tracking, analytics, or crash pings leave your computer.</li>
       <li><strong>No JOY server in the loop.</strong> Core editing, 3D rendering, HTML scenes, and 4K encoding run completely offline.</li>
-      <li><strong>OS-encrypted local vault.</strong> Optional AI keys and OAuth tokens are encrypted via Windows DPAPI / OS secure storage.</li>
-      <li><strong>Direct provider traffic only when invoked.</strong> Network calls go strictly to the AI provider or local harness you explicitly configure.</li>
+      <li><strong>OS-encrypted local vault (storage only).</strong> Optional AI keys, OAuth tokens, and optional personal Telegram bot tokens are stored locally using Windows DPAPI / OS secure storage with fail-closed encryption checks and no plaintext fallback.</li>
+      <li><strong>Direct model provider calls when invoked.</strong> Prompts and bounded context go directly from your machine to the cloud or local model provider or local ACP harness you select — never through a JOY server.</li>
+      <li><strong>Opt-in Telegram server transport.</strong> Telegram remote control (<code>/rc</code>) is off by default and runs its gateway on desktop, not on a JOY server. When you explicitly enable and pair your bot, Telegram traffic reaches Telegram servers (<code>api.telegram.org</code>), carrying your messages, session label, status, screened replies, diffs, action summaries, and approval details; messages already delivered to Telegram remain outside JOY's control. Turning on Local-only mode blocks Telegram traffic and remote turns.</li>
     </ul>
     <p>This website itself is 100% static HTML and CSS with zero JavaScript, zero cookies, zero forms, and zero analytics.</p>`;
 
@@ -804,30 +826,38 @@ export function renderSite({ tag, commit, sums = null, sumsSha256 = null }) {
   if (sums && !sumsSha256) {
     throw new Error('sumsSha256 must be given when sums are supplied');
   }
+  const faVersion = toPersianDigits(versionNumber(tag));
   const files = {
-    'index.html': layout({ title: 'Home', active: '/', body: homeBody(tag) }),
+    'index.html': layout({ tag, title: 'Home', active: '/', body: homeBody(tag) }),
     'fa.html': layout({
+      tag,
       title: 'خانه',
       active: '/fa',
       lang: 'fa',
       dir: 'rtl',
-      description:
-        'JOY Media نسخه ۱.۲.۱؛ ویرایشگر ویدیو محلی و آزاد با تایپوگرافی بومی فارسی، استریم زنده ACP و ۳۶ عامل کدنویسی محلی.',
+      description: `JOY Media نسخه ${faVersion}؛ ویرایشگر ویدیوی محلی و آزاد با تایپوگرافی بومی فارسی، مهارت‌های محدودشده Joy Code و ۳۶ عامل کدنویسی محلی ACP.`,
       body: persianHomeBody(tag),
     }),
     'download.html': layout({
+      tag,
       title: 'Download',
       active: '/download',
       body: downloadBody(tag, sums),
     }),
     'providers.html': layout({
+      tag,
       title: 'AI & ACP Harnesses',
       active: '/providers',
       body: PROVIDERS_BODY,
     }),
-    'privacy.html': layout({ title: 'Privacy', active: '/privacy', body: PRIVACY_BODY }),
-    'source.html': layout({ title: 'Source and licence', active: '/source', body: SOURCE_BODY }),
-    '404.html': layout({ title: 'Page not found', body: NOT_FOUND_BODY }),
+    'privacy.html': layout({ tag, title: 'Privacy', active: '/privacy', body: PRIVACY_BODY }),
+    'source.html': layout({
+      tag,
+      title: 'Source and licence',
+      active: '/source',
+      body: SOURCE_BODY,
+    }),
+    '404.html': layout({ tag, title: 'Page not found', body: NOT_FOUND_BODY }),
     [CSS_FILE]: CSS_TEXT,
     'site.css': CSS_TEXT,
     _headers: [

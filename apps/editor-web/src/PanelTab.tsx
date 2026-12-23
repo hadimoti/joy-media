@@ -1,6 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import type { IDockviewPanelHeaderProps } from 'dockview';
-import { panelLabel, panelTabIconUrl, panelTabSvgIcon } from './panel-tab-icons.js';
+import {
+  compoundTimelineBadge,
+  panelLabel,
+  panelTabIconUrl,
+  panelTabSvgIcon,
+} from './panel-tab-icons.js';
 import { useAgentPanelPresence } from './agent-presence.js';
 import { JoyCodeProcessingIcon } from './JoyCodeProcessingIcon.js';
 import { navigatePanelTabs } from './panel-tab-keyboard.js';
@@ -53,6 +58,8 @@ function CloseGlyph() {
  */
 export function PanelTab({ api }: IDockviewPanelHeaderProps) {
   const label = panelLabel(api.id);
+  const compoundBadge = compoundTimelineBadge(api.id);
+  const accessibleLabel = compoundBadge !== undefined ? `${label} ${compoundBadge}` : label;
   const SvgIcon = panelTabSvgIcon(api.id);
   const iconUrl = panelTabIconUrl(api.id);
   const presence = useAgentPanelPresence(api.id as PanelId);
@@ -131,8 +138,8 @@ export function PanelTab({ api }: IDockviewPanelHeaderProps) {
     <div
       ref={tabRef}
       className={`panel-tab${api.id !== 'agent' && presence.active ? ' is-agent-active' : ''}${api.id !== 'agent' && presence.awaitingApproval ? ' is-agent-awaiting' : ''}`}
-      title={label}
-      aria-label={label}
+      title={accessibleLabel}
+      aria-label={accessibleLabel}
       data-labelled={namesItsTab ? 'true' : undefined}
       data-panel-id={api.id}
       data-agent-active={presence.active ? 'true' : undefined}
@@ -148,7 +155,7 @@ export function PanelTab({ api }: IDockviewPanelHeaderProps) {
         type="button"
         role="tab"
         className="panel-tab-activate"
-        aria-label={label}
+        aria-label={accessibleLabel}
         aria-selected={selected}
         tabIndex={selected ? 0 : -1}
         onKeyDown={navigatePanelTabs}
@@ -190,6 +197,11 @@ export function PanelTab({ api }: IDockviewPanelHeaderProps) {
             <span className="panel-tab-fallback">{label}</span>
           ))}
         <span className="panel-tab-label">{label}</span>
+        {compoundBadge !== undefined && (
+          <span className="panel-tab-badge" aria-hidden="true">
+            {compoundBadge}
+          </span>
+        )}
       </button>
       {/* The close button is the only way to close a tab (it is not in the group menu, and a click or a middle-click on the tab never closes it). */}
       {

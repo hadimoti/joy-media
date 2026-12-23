@@ -134,26 +134,31 @@ describe('professional timeline track families', () => {
     });
   });
 
-  it('labels a row by its name or its code, never by its id (Inspector, T-D16)', () => {
+  it('labels a row bottom-up matching TimelinePanel display order, never by its id (Inspector, T-D16 / V122-01)', () => {
     const tracks = [
       track('track-0', 0, 'visual'),
       { ...track('track-1', 1, 'visual'), name: 'B-roll' },
-      track('track-2', 2, 'audio'),
+      track('track-2', 2, 'visual'),
+      track('track-3', 3, 'audio'),
     ];
-    // Display order is top visual first, so track-1 (order 1) is V1 and named.
+    // Visual tracks count bottom-up (matching buildStableTimelineTrackDisplay):
+    // order 0 = V1, order 1 = V2 (custom name B-roll), order 2 = V3; audio counts top-down (A1).
+    expect(professionalTrackLabel(tracks, 'track-0')).toBe('V1');
     expect(professionalTrackLabel(tracks, 'track-1')).toBe('B-roll');
-    expect(professionalTrackLabel(tracks, 'track-0')).toBe('V2');
-    expect(professionalTrackLabel(tracks, 'track-2')).toBe('A1');
+    expect(professionalTrackLabel(tracks, 'track-2')).toBe('V3');
+    expect(professionalTrackLabel(tracks, 'track-3')).toBe('A1');
     expect(professionalTrackLabel(tracks, 'missing')).toBeUndefined();
   });
 
-  it('ignores stale auto-generated default names like "Audio 2" or "Visual 1" when reordered to A1/V1 (BUG-10)', () => {
+  it('ignores stale auto-generated default names like "Audio 2" or "Visual 1" when reordered to A1/V1 (BUG-10 / V122-01)', () => {
     const tracks = [
-      { ...track('V1', 2, 'visual'), name: 'Visual 1' },
+      { ...track('Vtop', 3, 'visual'), name: 'Visual 1' },
+      { ...track('Vmid', 2, 'visual'), name: 'Visual 2' },
       { ...track('A2', 1, 'audio'), name: 'Audio 2' },
       { ...track('A1', 0, 'audio'), name: 'Audio 1' },
     ];
-    expect(professionalTrackLabel(tracks, 'V1')).toBe('V1');
+    expect(professionalTrackLabel(tracks, 'Vmid')).toBe('V1');
+    expect(professionalTrackLabel(tracks, 'Vtop')).toBe('V2');
     expect(professionalTrackLabel(tracks, 'A2')).toBe('A1');
     expect(professionalTrackLabel(tracks, 'A1')).toBe('A2');
   });

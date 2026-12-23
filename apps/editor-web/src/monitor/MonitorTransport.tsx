@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from 
 import { createPortal } from 'react-dom';
 import type { PopupControl } from '../popup-manager.js';
 import { previewQualityLabel, type PreviewQuality } from '../preview-quality.js';
-import { CropIcon, CloseIcon, FullscreenIcon, MonitorIcon, ZoomInIcon } from '../icons.js';
+import { CloseIcon, FullscreenIcon, MonitorIcon, ZoomInIcon } from '../icons.js';
 import type { MonitorPerformanceStats } from './monitor-performance.js';
 import { MonitorViewMenu } from './MonitorViewMenu.js';
 import { MonitorTimeControls } from './MonitorTimeControls.js';
@@ -30,9 +30,6 @@ export interface MonitorTransportProps {
   /** The Monitor View options (safe areas, guides, background, preview overlay). */
   readonly viewOptions: MonitorViewOptions;
   readonly onViewOptionsChange: (next: MonitorViewOptions) => void;
-  readonly cropMode?: boolean;
-  readonly cropAvailable?: boolean;
-  readonly onCropToggle?: () => void;
   readonly pointMode?: boolean;
   readonly onPointToggle?: () => void;
 }
@@ -53,9 +50,6 @@ export function MonitorTransport({
   performanceStats,
   viewOptions,
   onViewOptionsChange,
-  cropMode = false,
-  cropAvailable = false,
-  onCropToggle = () => undefined,
   pointMode = false,
   onPointToggle,
 }: MonitorTransportProps) {
@@ -122,17 +116,6 @@ export function MonitorTransport({
           })}
         </select>
       </label>
-      <button
-        type="button"
-        className="monitor-transport-btn monitor-crop-toggle"
-        aria-label="Crop"
-        aria-pressed={cropMode}
-        disabled={!cropAvailable && !cropMode}
-        title={cropMode ? 'Leave crop mode (Esc)' : 'Crop the selected picture'}
-        onClick={onCropToggle}
-      >
-        <CropIcon />
-      </button>
       {onPointToggle !== undefined && (
         <button
           type="button"

@@ -241,4 +241,21 @@ describe('1C.2-03: singleton inline audition shared by Media and Voices', () => 
     expect(audition.activeState()?.position).toBeCloseTo(5, 3);
     audition.stopAll();
   });
+
+  it('displays < 0:01 instead of 0:00 for sub-second audio assets (V122-08)', async () => {
+    const shortSource: AuditionSource = {
+      owner: Symbol('sfx'),
+      key: 'media:sfx-click',
+      duration: 0.35,
+      resolve: async () => ({ url: 'blob:sfx-click', revoke: () => {} }),
+    };
+    const host = document.createElement('div');
+    document.body.append(host);
+    const root = createRoot(host);
+    mounted.push({ root, host });
+    await act(async () => {
+      root.render(<AssetCardAudition name="SFX Click" assetId="sfx-1" source={shortSource} />);
+    });
+    expect(host.querySelector('.asset-card-audition-time')?.textContent).toBe('< 0:01');
+  });
 });

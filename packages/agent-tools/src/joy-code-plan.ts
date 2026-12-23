@@ -333,6 +333,39 @@ export interface JoyCodeScenePlacePresetOperationV1 extends JoyCodeOperationBase
   readonly newTrackName?: string;
 }
 
+export interface JoyCodeAddMarkerOperationV1 {
+  readonly id: string;
+  readonly dependsOn: readonly string[];
+  readonly kind: 'marker.add';
+  readonly timeUs: number;
+  readonly label: string;
+  readonly color?: string;
+  readonly markerKind?: 'marker' | 'chapter';
+}
+
+export interface JoyCodeRemoveMarkerOperationV1 {
+  readonly id: string;
+  readonly dependsOn: readonly string[];
+  readonly kind: 'marker.remove';
+  readonly markerId: string;
+}
+
+export interface JoyCodeInsertTitleCardOperationV1 {
+  readonly id: string;
+  readonly dependsOn: readonly string[];
+  readonly kind: 'title.insertCard';
+  readonly text: string;
+  readonly startUs: number;
+  readonly durationUs: number;
+  readonly backgroundColor: string;
+  readonly textColor: string;
+  readonly fontSizePx?: number;
+  readonly placementPreset?: JoyCodePlacementPreset;
+}
+
+export type JoyCodeRemoteExtendedOperationV1 =
+  JoyCodeAddMarkerOperationV1 | JoyCodeRemoveMarkerOperationV1 | JoyCodeInsertTitleCardOperationV1;
+
 export interface JoyStockImportAndPlaceOperationV1 {
   readonly id: string;
   readonly dependsOn: readonly string[];
@@ -363,6 +396,8 @@ export type JoyCodePlanOperationV1 =
   | JoyCodeSceneImportAndPlaceOperationV1
   | JoyCodeScenePlaceExistingOperationV1
   | JoyCodeScenePlacePresetOperationV1;
+
+export type JoyCodeCompoundOperationV1 = JoyCodePlanOperationV1 | JoyCodeRemoteExtendedOperationV1;
 
 export type JoyMcpOperation = JoyCodePlanOperationV1 | JoyStockImportAndPlaceOperationV1;
 

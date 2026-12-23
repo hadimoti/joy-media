@@ -8,10 +8,15 @@ import { migrateJoyCodeSessionToAdapter } from './joy-code-session-contract.js';
 import { createJoyCodeSessionProject } from './joy-code-session-project.js';
 import type { ProjectWriterStorage } from './project-writer.js';
 import {
+  checkJoyCodeProjectTurnCapacity,
+  commitJoyCodeProjectWithExactRetry,
   createDesktopJoyCodeProjectSessionNativeHost,
   createDesktopJoyCodeProjectSessionNativeTransport,
   createDesktopJoyCodeSessionNativeTransport,
   createJoyCodeSessionNativeMigrationAdapter,
+  createJoyCodeTurnPersistenceIds,
+  hasSufficientReceiptCapacity,
+  JOY_CODE_TURN_REQUIRED_RECEIPTS,
   type JoyCodeNativeProjectHead,
   type JoyCodeSessionNativeTransport,
 } from './joy-code-session-native-adapter.js';
@@ -663,5 +668,446 @@ describe('native Joy Code session migration adapter', () => {
         record: { projectId: 'catalog-id' },
       },
     });
+  });
+
+  it('checks receipt capacity for 254 (admit), 255 (decline), 256 (decline), and rejects tampered capacity', async () => {
+    expect(JOY_CODE_TURN_REQUIRED_RECEIPTS).toBe(2);
+    expect(hasSufficientReceiptCapacity({ used: 254, limit: 256, remaining: 2 })).toBe(true);
+    expect(hasSufficientReceiptCapacity({ used: 255, limit: 256, remaining: 1 })).toBe(false);
+    expect(hasSufficientReceiptCapacity({ used: 256, limit: 256, remaining: 0 })).toBe(false);
+    expect(hasSufficientReceiptCapacity({ used: 255, limit: 256, remaining: 1 }, 1)).toBe(true);
+    expect(hasSufficientReceiptCapacity(undefined)).toBe(false);
+
+    // Missing host fails closed
+    await expect(checkJoyCodeProjectTurnCapacity(undefined)).resolves.toEqual({
+      ok: false,
+      reason: 'unavailable',
+    });
+
+    const record = createJoyCodeSessionProject(
+      'catalog-id',
+      'session-a',
+      '2026-12-21T00:00:00.000Z',
+    );
+    const makeHostWithRead = (response: unknown) =>
+      createDesktopJoyCodeProjectSessionNativeHost({
+        bridge: {
+          async invoke() {
+            return response;
+          },
+        },
+        browserProjectId: 'browser-id',
+        catalogProjectId: 'catalog-id',
+        resolveNativeHead: async () => ({
+          browserProjectId: 'browser-id',
+          catalogProjectId: 'catalog-id',
+          projectRevision: 'head-1',
+          mappingVerified: true,
+        }),
+      });
+
+    // 254 used -> admitted (remaining: 2)
+    await expect(
+      checkJoyCodeProjectTurnCapacity(
+        makeHostWithRead({
+          schemaVersion: 1,
+          status: 'ready',
+          projectId: 'catalog-id',
+          projectRevision: 'head-1',
+          indexRevision: 'idx-254',
+          record,
+          receiptCapacity: { used: 254, limit: 256, remaining: 2 },
+        }),
+      ),
+    ).resolves.toMatchObject({
+      ok: true,
+      status: 'ready',
+      indexRevision: 'idx-254',
+      receiptCapacity: { used: 254, limit: 256, remaining: 2 },
+    });
+
+    // 255 used -> declined before dispatch (remaining: 1 < 2)
+    await expect(
+      checkJoyCodeProjectTurnCapacity(
+        makeHostWithRead({
+          schemaVersion: 1,
+          status: 'ready',
+          projectId: 'catalog-id',
+          projectRevision: 'head-1',
+          indexRevision: 'idx-255',
+          record,
+          receiptCapacity: { used: 255, limit: 256, remaining: 1 },
+        }),
+      ),
+    ).resolves.toEqual({
+      ok: false,
+      reason: 'insufficient-capacity',
+      receiptCapacity: { used: 255, limit: 256, remaining: 1 },
+    });
+
+    // 256 used -> declined before dispatch (remaining: 0)
+    await expect(
+      checkJoyCodeProjectTurnCapacity(
+        makeHostWithRead({
+          schemaVersion: 1,
+          status: 'ready',
+          projectId: 'catalog-id',
+          projectRevision: 'head-1',
+          indexRevision: 'idx-256',
+          record,
+          receiptCapacity: { used: 256, limit: 256, remaining: 0 },
+        }),
+      ),
+    ).resolves.toEqual({
+      ok: false,
+      reason: 'insufficient-capacity',
+      receiptCapacity: { used: 256, limit: 256, remaining: 0 },
+    });
+
+    // Corrupt / missing-capacity / project-missing fail closed
+    await expect(
+      checkJoyCodeProjectTurnCapacity(
+        makeHostWithRead({ schemaVersion: 1, status: 'corrupt', code: 'INVALID_STORED_RECORD' }),
+      ),
+    ).resolves.toEqual({ ok: false, reason: 'corrupt' });
+    await expect(
+      checkJoyCodeProjectTurnCapacity(
+        makeHostWithRead({ schemaVersion: 1, status: 'project-missing' }),
+      ),
+    ).resolves.toEqual({ ok: false, reason: 'project-missing' });
+    await expect(
+      checkJoyCodeProjectTurnCapacity(
+        makeHostWithRead({
+          schemaVersion: 1,
+          status: 'missing',
+          projectId: 'catalog-id',
+          projectRevision: 'head-1',
+        }),
+      ),
+    ).resolves.toEqual({ ok: false, reason: 'missing-capacity' });
+
+    // Tampered receiptCapacity throws on host.readProject()
+    const tamperedHost = makeHostWithRead({
+      schemaVersion: 1,
+      status: 'missing',
+      projectId: 'catalog-id',
+      projectRevision: 'head-1',
+      receiptCapacity: { used: 256, limit: 256, remaining: 99 },
+    });
+    await expect(tamperedHost.readProject()).rejects.toThrow(/receipt capacity/i);
+  });
+
+  it('assigns stable random message IDs and distinct operation/revision IDs per turn stage', () => {
+    let counter = 0;
+    const ids = createJoyCodeTurnPersistenceIds({
+      randomId: () => `rand-${++counter}`,
+    });
+    expect(ids.userMessageId).not.toBe(ids.terminalMessageId);
+    expect(ids.userOperationId).not.toBe(ids.terminalOperationId);
+    expect(ids.userIndexRevision).not.toBe(ids.terminalIndexRevision);
+    expect(ids.userOperationId).toMatch(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/);
+    expect(ids.terminalOperationId).toMatch(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/);
+  });
+
+  it('recovers from uncertain commits via re-read or exact retry reusing original revision, operation, and immutable payload', async () => {
+    const baseRecord = createJoyCodeSessionProject(
+      'browser-id',
+      'session-a',
+      '2026-12-21T00:00:00.000Z',
+    );
+    const nextRecord = {
+      ...baseRecord,
+      revision: 1,
+      sessions: [
+        {
+          ...baseRecord.sessions[0]!,
+          conversation: {
+            ...baseRecord.sessions[0]!.conversation,
+            messages: [
+              {
+                id: 'msg-user-1',
+                role: 'user' as const,
+                body: 'Saved user turn',
+                createdAt: '2026-12-21T00:00:01.000Z',
+              },
+            ],
+          },
+        },
+      ],
+    };
+
+    // Case 1: Commit succeeded in SQLite, IPC reply lost, AND project head advanced before re-read.
+    // Re-read detects committed indexRevision + exact payload -> zero extra commits, zero receipt conflict!
+    let head = 'head-1';
+    let storedRevision: string | null = null;
+    let storedRecord: unknown;
+    let commitCalls = 0;
+    const hostCommittedThenDropped = createDesktopJoyCodeProjectSessionNativeHost({
+      browserProjectId: 'browser-id',
+      catalogProjectId: 'catalog-id',
+      resolveNativeHead: async () => ({
+        browserProjectId: 'browser-id',
+        catalogProjectId: 'catalog-id',
+        projectRevision: head,
+        mappingVerified: true,
+      }),
+      bridge: {
+        async invoke(channel, payload) {
+          if (channel === 'desktop.joy-code.project.commit') {
+            commitCalls += 1;
+            const req = payload as { indexRevision: string; record: unknown };
+            storedRevision = req.indexRevision;
+            storedRecord = req.record;
+            head = 'head-2'; // autosave moved head after commit landed
+            throw new Error('ipc channel timeout');
+          }
+          const req = payload as { expectedProjectRevision: string };
+          if (req.expectedProjectRevision !== head) {
+            return { schemaVersion: 1, status: 'stale-project', currentProjectRevision: head };
+          }
+          return {
+            schemaVersion: 1,
+            status: 'ready',
+            projectId: 'catalog-id',
+            projectRevision: head,
+            indexRevision: storedRevision,
+            record: storedRecord,
+            receiptCapacity: { used: 1, limit: 256, remaining: 255 },
+          };
+        },
+      },
+    });
+
+    const recovered = await commitJoyCodeProjectWithExactRetry({
+      host: hostCommittedThenDropped,
+      expectedIndexRevision: null,
+      indexRevision: 'idx-user-1',
+      operationId: 'op-user-1',
+      record: nextRecord,
+    });
+    expect(recovered).toEqual({
+      status: 'committed',
+      indexRevision: 'idx-user-1',
+      recoveredByReadback: true,
+      receiptCapacity: { used: 1, limit: 256, remaining: 255 },
+    });
+    expect(commitCalls).toBe(1);
+
+    // Case 2: Transport threw BEFORE SQLite committed -> re-read sees expectedIndexRevision -> exact retry succeeds
+    // reusing exact original operationId, indexRevision, expectedIndexRevision, and payload.
+    const seenCommits: Array<Record<string, unknown>> = [];
+    let committed = false;
+    const hostDroppedBeforeCommit = createDesktopJoyCodeProjectSessionNativeHost({
+      browserProjectId: 'browser-id',
+      catalogProjectId: 'catalog-id',
+      resolveNativeHead: async () => ({
+        browserProjectId: 'browser-id',
+        catalogProjectId: 'catalog-id',
+        projectRevision: 'head-1',
+        mappingVerified: true,
+      }),
+      bridge: {
+        async invoke(channel, payload) {
+          if (channel === 'desktop.joy-code.project.commit') {
+            seenCommits.push(payload as Record<string, unknown>);
+            if (seenCommits.length === 1) throw new Error('transient ipc failure');
+            committed = true;
+            return {
+              schemaVersion: 1,
+              status: 'committed',
+              projectRevision: 'head-1',
+              indexRevision: (payload as { indexRevision: string }).indexRevision,
+            };
+          }
+          return committed
+            ? {
+                schemaVersion: 1,
+                status: 'ready',
+                projectId: 'catalog-id',
+                projectRevision: 'head-1',
+                indexRevision: 'idx-user-2',
+                record: (seenCommits[0] as { record: unknown }).record,
+                receiptCapacity: { used: 1, limit: 256, remaining: 255 },
+              }
+            : {
+                schemaVersion: 1,
+                status: 'missing',
+                projectId: 'catalog-id',
+                projectRevision: 'head-1',
+                receiptCapacity: { used: 0, limit: 256, remaining: 256 },
+              };
+        },
+      },
+    });
+
+    const retried = await commitJoyCodeProjectWithExactRetry({
+      host: hostDroppedBeforeCommit,
+      expectedIndexRevision: null,
+      indexRevision: 'idx-user-2',
+      operationId: 'op-user-2',
+      record: nextRecord,
+    });
+    expect(retried).toEqual({
+      status: 'committed',
+      indexRevision: 'idx-user-2',
+      recoveredByReadback: false,
+    });
+    expect(seenCommits).toHaveLength(2);
+    expect(seenCommits[1]).toEqual(seenCommits[0]);
+
+    // Case 3: Transport threw and re-read reveals a different writer's revision -> stale (no overwrite)
+    const hostStaleAfterDrop = createDesktopJoyCodeProjectSessionNativeHost({
+      browserProjectId: 'browser-id',
+      catalogProjectId: 'catalog-id',
+      resolveNativeHead: async () => ({
+        browserProjectId: 'browser-id',
+        catalogProjectId: 'catalog-id',
+        projectRevision: 'head-1',
+        mappingVerified: true,
+      }),
+      bridge: {
+        async invoke(channel) {
+          if (channel === 'desktop.joy-code.project.commit') throw new Error('dropped');
+          return {
+            schemaVersion: 1,
+            status: 'ready',
+            projectId: 'catalog-id',
+            projectRevision: 'head-1',
+            indexRevision: 'idx-other-writer',
+            record: { ...baseRecord, projectId: 'catalog-id' },
+            receiptCapacity: { used: 5, limit: 256, remaining: 251 },
+          };
+        },
+      },
+    });
+    await expect(
+      commitJoyCodeProjectWithExactRetry({
+        host: hostStaleAfterDrop,
+        expectedIndexRevision: null,
+        indexRevision: 'idx-user-3',
+        operationId: 'op-user-3',
+        record: nextRecord,
+      }),
+    ).resolves.toEqual({
+      status: 'stale',
+      currentIndexRevision: 'idx-other-writer',
+    });
+
+    // Case 4: Transport threw and re-read also fails -> uncertain (blocks automatic resubmission)
+    const hostDoubleFailure = createDesktopJoyCodeProjectSessionNativeHost({
+      browserProjectId: 'browser-id',
+      catalogProjectId: 'catalog-id',
+      resolveNativeHead: async () => ({
+        browserProjectId: 'browser-id',
+        catalogProjectId: 'catalog-id',
+        projectRevision: 'head-1',
+        mappingVerified: true,
+      }),
+      bridge: {
+        async invoke() {
+          throw new Error('storage disconnected');
+        },
+      },
+    });
+    await expect(
+      commitJoyCodeProjectWithExactRetry({
+        host: hostDoubleFailure,
+        expectedIndexRevision: null,
+        indexRevision: 'idx-user-4',
+        operationId: 'op-user-4',
+        record: nextRecord,
+      }),
+    ).resolves.toEqual({
+      status: 'uncertain',
+      reason: 'readback-unavailable',
+    });
+
+    // Case 5: Scope/writer changes before re-read completes -> uncertain ('scope-changed'), zero retry
+    let scopeCurrent = true;
+    let retryDispatched = 0;
+    const hostScopeLost = createDesktopJoyCodeProjectSessionNativeHost({
+      browserProjectId: 'browser-id',
+      catalogProjectId: 'catalog-id',
+      resolveNativeHead: async () => ({
+        browserProjectId: 'browser-id',
+        catalogProjectId: 'catalog-id',
+        projectRevision: 'head-1',
+        mappingVerified: true,
+      }),
+      bridge: {
+        async invoke(channel) {
+          if (channel === 'desktop.joy-code.project.commit') {
+            retryDispatched += 1;
+            scopeCurrent = false;
+            throw new Error('dropped during switch');
+          }
+          return {
+            schemaVersion: 1,
+            status: 'missing',
+            projectId: 'catalog-id',
+            projectRevision: 'head-1',
+            receiptCapacity: { used: 0, limit: 256, remaining: 256 },
+          };
+        },
+      },
+    });
+    await expect(
+      commitJoyCodeProjectWithExactRetry({
+        host: hostScopeLost,
+        expectedIndexRevision: null,
+        indexRevision: 'idx-user-5',
+        operationId: 'op-user-5',
+        record: nextRecord,
+        isCurrent: () => scopeCurrent,
+      }),
+    ).resolves.toEqual({
+      status: 'uncertain',
+      reason: 'scope-changed',
+    });
+    expect(retryDispatched).toBe(1);
+
+    // Case 6: Project head changes before uncommitted retry -> stale-project (never reuses operationId across head)
+    let fenceHead = 'head-1';
+    let fencedCommitCalls = 0;
+    const hostHeadChangedBeforeRetry = createDesktopJoyCodeProjectSessionNativeHost({
+      browserProjectId: 'browser-id',
+      catalogProjectId: 'catalog-id',
+      resolveNativeHead: async () => ({
+        browserProjectId: 'browser-id',
+        catalogProjectId: 'catalog-id',
+        projectRevision: fenceHead,
+        mappingVerified: true,
+      }),
+      bridge: {
+        async invoke(channel) {
+          if (channel === 'desktop.joy-code.project.commit') {
+            fencedCommitCalls += 1;
+            fenceHead = 'head-2';
+            throw new Error('dropped before write');
+          }
+          return {
+            schemaVersion: 1,
+            status: 'missing',
+            projectId: 'catalog-id',
+            projectRevision: fenceHead,
+            receiptCapacity: { used: 0, limit: 256, remaining: 256 },
+          };
+        },
+      },
+    });
+    await expect(
+      commitJoyCodeProjectWithExactRetry({
+        host: hostHeadChangedBeforeRetry,
+        expectedProjectRevision: 'head-1',
+        expectedIndexRevision: null,
+        indexRevision: 'idx-user-6',
+        operationId: 'op-user-6',
+        record: nextRecord,
+      }),
+    ).resolves.toEqual({
+      status: 'stale-project',
+      currentProjectRevision: 'head-2',
+    });
+    expect(fencedCommitCalls).toBe(1);
   });
 });

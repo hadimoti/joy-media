@@ -74,4 +74,26 @@ describe('Clip colour by type (T-D11)', () => {
       'outline: 2px solid var(--joy-accent);',
     );
   });
+
+  it.each([
+    { kind: 'adjust', colour: '#e88a4a' },
+    { kind: 'filter', colour: '#e077c7' },
+    { kind: 'motion', colour: '#2cb4e6' },
+    { kind: 'caption', colour: '#8ec752' },
+    { kind: 'scene3d', colour: '#38c97a' },
+    { kind: 'overlay', colour: '#94a3b8' },
+  ] as const)(
+    '$kind clips carry a distinct non-black $colour type colour and rail (V122)',
+    ({ kind, colour }) => {
+      const escaped = `.timeline-clip--${kind}`.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const blocks = [
+        ...appCss.matchAll(new RegExp(`(?:^|\\n)${escaped} \\{([\\s\\S]*?)\\n\\}`, 'g')),
+      ]
+        .map((match) => match[1]?.trim() ?? '')
+        .join('\n');
+      expect(blocks).toContain(`--clip-type: ${colour};`);
+      expect(blocks).toContain('--clip-rail-fill: var(--clip-type);');
+      expect(blocks).toContain('--clip-rail: var(--clip-type);');
+    },
+  );
 });

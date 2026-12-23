@@ -315,24 +315,38 @@ export function ExportDialog({
                       readonly id: ExportRangeMode;
                       readonly label: string;
                     }[]
-                  ).map((mode) => (
-                    <button
-                      key={mode.id}
-                      type="button"
-                      role="radio"
-                      className="export-dialog-segment"
-                      data-testid={`export-dialog-range-${mode.id}`}
-                      aria-checked={draft.rangeMode === mode.id}
-                      disabled={isDisabled}
-                      onClick={() => setDraft((c) => updateExportDraft(c, { rangeMode: mode.id }))}
-                    >
-                      {mode.label}
-                    </button>
-                  ))}
+                  ).map((mode) => {
+                    const unavailableReason =
+                      mode.id === 'in-out' && !hasMarks
+                        ? 'Set In and Out points on the timeline first'
+                        : mode.id === 'selected' && selectedCount === 0
+                          ? 'Select one or more clips on the timeline first'
+                          : undefined;
+                    return (
+                      <button
+                        key={mode.id}
+                        type="button"
+                        role="radio"
+                        className="export-dialog-segment"
+                        data-testid={`export-dialog-range-${mode.id}`}
+                        aria-checked={draft.rangeMode === mode.id}
+                        disabled={isDisabled || unavailableReason !== undefined}
+                        title={unavailableReason}
+                        onClick={() =>
+                          setDraft((c) => updateExportDraft(c, { rangeMode: mode.id }))
+                        }
+                      >
+                        {mode.label}
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
 
-              <label className="export-dialog-checkbox-row">
+              <label
+                className="export-dialog-checkbox-row"
+                title="EBU R128 broadcast loudness target (−23 LUFS)"
+              >
                 <input
                   type="checkbox"
                   className="export-dialog-checkbox"
@@ -421,6 +435,9 @@ export function ExportDialog({
               type="button"
               className="export-dialog-btn export-dialog-btn--primary"
               data-testid="export-dialog-submit"
+              aria-label={
+                draft.targetKind === 'still-png' ? 'Start PNG export' : 'Start MP4 export'
+              }
               disabled={isDisabled}
               onClick={() => void handleSubmit()}
             >

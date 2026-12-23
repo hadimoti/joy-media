@@ -13,6 +13,7 @@
  * the observation tools, and the surrounding run-consumption loop.
  */
 
+import type { JoyCodeOperationKind } from '@joy-media/agent-tools';
 import type { VerifiedStockAsset } from './desktop-stock-host.js';
 import type { LookInstancesDocument } from '@joy-media/project-schema';
 import { DEFAULT_JOY_AGENT_POLICY, evaluateJoyAgentPermission } from '@joy-media/joy-agent-engine';
@@ -33,6 +34,7 @@ import {
   JOY_AGENT_CONVERSATION_TARGET_MISMATCH,
 } from './conversation-target-constraint.js';
 import type { JoyAgentConversationEntityReference } from './conversation-entity-references.js';
+import { buildSceneFactById, evaluateScenePlacementSafety } from './scene-facts.js';
 
 export interface JoyAgentProposalStagingDeps {
   /** Identifies this run; only used to derive the epoch-qualified host plan id. */
@@ -56,6 +58,12 @@ export interface JoyAgentProposalStagingDeps {
   readonly isRunCurrent: () => boolean;
   /** A conversation follow-up constrains which entity the proposal may touch. */
   readonly selectedEntityReference: JoyAgentConversationEntityReference | undefined;
+  /**
+   * Optional authoritative operation-kind allowlist for this run.
+   * Rejects any proposal containing an operation outside this scope BEFORE
+   * compiling or staging (host enforcement parity with prompt & tool schema).
+   */
+  readonly allowedOperationKinds?: readonly JoyCodeOperationKind[];
   /** Session-scoped prepared-change store. */
   readonly preparedChanges: PreparedChangeStore;
   /** Builds the prepared-change authority for a host plan id. */
@@ -139,6 +147,38 @@ export function createJoyAgentProposalStagingHandler(
           JOY_AGENT_CONVERSATION_TARGET_MISMATCH,
           false,
         );
+    }
+    if (deps.allowedOperationKinds !== undefined) {
+      const allowedSet = new Set<string>(deps.allowedOperationKinds);
+      const outOfScope = proposal.operations.find((operation) => !allowedSet.has(operation.kind));
+      if (outOfScope !== undefined) {
+        throw reject(`operations.${outOfScope.id}`, 'JOY_AGENT_OPERATION_OUT_OF_SCOPE', false);
+      }
+    }
+    const scenePlacementOps = proposal.operations.filter(
+      (operation) => operation.kind === 'scene.placeScene',
+    );
+    if (scenePlacementOps.length > 0) {
+      for (const operation of scenePlacementOps) {
+        const sceneFact = buildSceneFactById(
+          {
+            visualProject: session.visualProject,
+            timelineProject: session.timelineProject,
+          },
+          operation.sceneId,
+        );
+        const safety = evaluateScenePlacementSafety(sceneFact !== undefined ? [sceneFact] : [], {
+          sceneId: operation.sceneId,
+          ...(operation.activeCameraNodeId === undefined
+            ? {}
+            : { activeCameraNodeId: operation.activeCameraNodeId }),
+          ...(operation.take === undefined ? {} : { take: operation.take }),
+          ...(operation.playbackMode === undefined ? {} : { playbackMode: operation.playbackMode }),
+        });
+        if (!safety.safe) {
+          throw reject(`operations.${operation.id}`, 'JOY_AGENT_SCENE_SAFETY_VIOLATION', false);
+        }
+      }
     }
     const assets = new Map<string, VerifiedStockAsset>();
     const byLibraryId = new Map<string, VerifiedStockAsset>();

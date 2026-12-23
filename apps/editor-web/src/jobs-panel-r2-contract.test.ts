@@ -78,8 +78,24 @@ describe('JobsPanel in the local build', () => {
     expect(tabs).toEqual(['Local services', 'Queue']);
     expect(panel.querySelector('[aria-label="One-time pairing code"]')).toBeNull();
     expect(panel.querySelector('[aria-label="Revoke Worker worker-1"]')).toBeNull();
-    expect(panel.textContent).toContain('worker-1');
+    expect(panel.textContent).toContain('Local Render Worker');
+    expect(panel.querySelector('strong[title="worker-1"]')).not.toBeNull();
     expect(panel.textContent).toContain('connected');
+  });
+
+  it('disambiguates multiple local workers by short id while keeping their full id on title', async () => {
+    vi.spyOn(BrowserControlPlaneClient.prototype, 'workers').mockResolvedValue([
+      worker({ id: 'worker-1', lastSeenAt: Date.now() }),
+      worker({ id: 'worker-2', lastSeenAt: Date.now() }),
+    ]);
+    vi.spyOn(BrowserControlPlaneClient.prototype, 'ensureProject').mockResolvedValue();
+    vi.spyOn(BrowserControlPlaneClient.prototype, 'jobs').mockResolvedValue([]);
+    const panel = await renderPanel('project-a');
+
+    expect(panel.textContent).toContain('Local Render Worker (worker-1)');
+    expect(panel.textContent).toContain('Local Render Worker (worker-2)');
+    expect(panel.querySelector('strong[title="worker-1"]')).not.toBeNull();
+    expect(panel.querySelector('strong[title="worker-2"]')).not.toBeNull();
   });
 
   it('offers no denoise, thumbnail or retry action for a failed render job', async () => {

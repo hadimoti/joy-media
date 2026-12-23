@@ -222,6 +222,12 @@ export function JoyModelQuickPicker({
       )}
 
       <div className="joy-model-picker-scroll">
+        {options.length === 0 && (
+          <p className="joy-model-picker-empty">
+            No connected models yet. Choose Manage providers below to connect an AI provider or
+            local coding agent.
+          </p>
+        )}
         {[...grouped.entries()].map(([providerGroupLabel, items]) => (
           <div key={providerGroupLabel} className="joy-model-picker-group">
             {showGroupHeadings ? (
