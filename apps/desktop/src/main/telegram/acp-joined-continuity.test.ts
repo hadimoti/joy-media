@@ -404,7 +404,7 @@ write({ type: 'result', session_id: sessionId, is_error: false, result: reply })
   const shPath = path.join(dir, 'qwen');
   fs.writeFileSync(
     shPath,
-    `#!/usr/bin/env node\nimport(${JSON.stringify(pathToFileURL(scriptPath).href)});\n`,
+    `#!/usr/bin/env node\nif (process.argv.includes('--version')) { console.log('1.0.0-preview.2'); process.exit(0); }\nimport(${JSON.stringify(pathToFileURL(scriptPath).href)});\n`,
     { mode: 0o755 },
   );
   return { cliPath: shPath, auditLogPath, readAudit };

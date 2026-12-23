@@ -278,7 +278,7 @@ describe('command output opening excerpt + true rolling tail across 100KB+ runs'
         'const chunk = "NOISE_LINE_" + "x".repeat(88) + "\\n";',
         'for (let i = 0; i < 1050; i += 1) { process.stdout.write(chunk); }',
         "console.error('FINAL_DIAGNOSTIC_ERROR: AssertionError expected 80 to equal 120');",
-        'process.exit(1);',
+        'process.exitCode = 1;',
       ].join('\n'),
       'utf8',
     );

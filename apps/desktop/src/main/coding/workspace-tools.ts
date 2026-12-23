@@ -117,8 +117,10 @@ export interface OwnedCodingJobSummary {
 export class BoundedRollingOutputBuffer {
   private readonly headMaxChars: number;
   private readonly tailMaxChars: number;
+  private readonly stderrTailMaxChars = 4_000;
   private head = '';
   private tail = '';
+  private stderrTail = '';
   private totalCharsCount = 0;
   private omittedCharsCount = 0;
 
@@ -164,15 +166,35 @@ export class BoundedRollingOutputBuffer {
     }
   }
 
+  appendStderr(text: string): void {
+    if (text.length === 0) return;
+    this.append(text);
+    const combined = this.stderrTail + text;
+    this.stderrTail =
+      combined.length > this.stderrTailMaxChars
+        ? combined.slice(-this.stderrTailMaxChars)
+        : combined;
+  }
+
+  private getMissingStderrTail(): string {
+    if (this.omittedCharsCount === 0) return '';
+    const trimmed = this.stderrTail.trim();
+    if (trimmed.length === 0) return '';
+    if (this.head.includes(trimmed) || this.tail.includes(trimmed)) return '';
+    return trimmed;
+  }
+
   format(): string {
     if (this.omittedCharsCount === 0) {
       return this.head + this.tail;
     }
     const separator = `\n[... ${this.omittedCharsCount} chars omitted ...]\n`;
+    const missingStderr = this.getMissingStderrTail();
+    const stderrSection = missingStderr.length > 0 ? `\n[stderr tail]\n${missingStderr}` : '';
     if (this.head.length === 0) {
-      return `${separator.trimStart()}${this.tail}`;
+      return `${separator.trimStart()}${this.tail}${stderrSection}`;
     }
-    return `${this.head}${separator}${this.tail}`;
+    return `${this.head}${separator}${this.tail}${stderrSection}`;
   }
 
   getTail(maxChars: number): string {
@@ -187,7 +209,12 @@ export class BoundedRollingOutputBuffer {
 
   getTailLines(maxLines: number): { readonly text: string; readonly linesShown: number } {
     const n = Math.max(1, maxLines);
-    const source = this.omittedCharsCount === 0 ? this.head + this.tail : this.tail;
+    const baseSource = this.omittedCharsCount === 0 ? this.head + this.tail : this.tail;
+    const missingStderr = this.getMissingStderrTail();
+    const source =
+      missingStderr.length > 0
+        ? `${baseSource}${baseSource.length > 0 ? '\n' : ''}[stderr tail]\n${missingStderr}`
+        : baseSource;
     if (source.length === 0) {
       return { text: '', linesShown: 0 };
     }
@@ -1753,7 +1780,7 @@ export class WorkspaceToolExecutor {
         job.output.append(stdoutDecoder.write(chunk));
       });
       child.stderr?.on('data', (chunk: Buffer) => {
-        job.output.append(stderrDecoder.write(chunk));
+        job.output.appendStderr(stderrDecoder.write(chunk));
       });
 
       const timer = setTimeout(() => {
@@ -1786,7 +1813,7 @@ export class WorkspaceToolExecutor {
         const flushedOut = stdoutDecoder.end();
         if (flushedOut.length > 0) job.output.append(flushedOut);
         const flushedErr = stderrDecoder.end();
-        if (flushedErr.length > 0) job.output.append(flushedErr);
+        if (flushedErr.length > 0) job.output.appendStderr(flushedErr);
 
         const durationMs = Date.now() - startedAtMs;
         job.finishedAt = new Date().toISOString();
