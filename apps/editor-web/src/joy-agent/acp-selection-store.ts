@@ -46,6 +46,16 @@ class AcpSelectionStore {
     }
     for (const listener of this.#listeners) listener();
   }
+
+  setAutoApprove(enabled: boolean): void {
+    const current = this.#selection;
+    if (current === null) return;
+    this.select({
+      ...current,
+      autoApprove: enabled,
+      writeApprovalPolicy: enabled ? 'auto-apply-reversible' : 'staged-proposal',
+    });
+  }
 }
 
 export const acpSelectionStore = new AcpSelectionStore();

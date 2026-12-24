@@ -212,7 +212,7 @@ export interface AcpCancelRequest {
 
 export interface AcpPermissionResolutionRequest {
   readonly permissionId: string;
-  readonly outcome: 'allow_once' | 'reject_once';
+  readonly outcome: 'allow_once' | 'allow_always' | 'reject_once';
 }
 export const IPC_CHANNELS = [
   'desktop.select-file',

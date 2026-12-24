@@ -99,6 +99,9 @@ describe('AssetLibraryPanel bulk deletion', () => {
 
   it('restores focus to the actual child opener after Escape', async () => {
     const fixture = await mountSyntheticCatalog([video]);
+    await act(async () =>
+      fixture.rendered.querySelector<HTMLButtonElement>('button[data-panel-tab-id="video"]')!.click(),
+    );
     const card = fixture.rendered.querySelector<HTMLElement>(`[data-asset-id="${video.id}"]`)!;
     const child = card.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
     await act(async () => child.focus());
@@ -332,6 +335,9 @@ describe('AssetLibraryPanel bulk deletion', () => {
     const checkbox = (label: string) =>
       rendered.querySelector<HTMLInputElement>(`input[type="checkbox"][aria-label="${label}"]`)!;
     await act(async () => {
+      rendered.querySelector<HTMLButtonElement>('button[data-panel-tab-id="video"]')!.click();
+    });
+    await act(async () => {
       checkbox('Select scene.mp4').click();
       rendered.querySelector<HTMLButtonElement>('button[data-panel-tab-id="image"]')!.click();
       rendered.querySelector<HTMLButtonElement>('button[aria-label="List view"]')!.click();
@@ -365,13 +371,16 @@ describe('AssetLibraryPanel bulk deletion', () => {
   it('cancels a filtered deletion when the library changes during confirmation, even while reload is pending', async () => {
     const fixture = await mountSyntheticCatalog([asset, video]);
     await act(async () => {
-      for (const entry of [asset, video]) {
-        fixture.rendered
-          .querySelector<HTMLInputElement>(`input[aria-label="Select ${entry.displayName}"]`)!
-          .click();
-      }
+      fixture.rendered
+        .querySelector<HTMLInputElement>(`input[aria-label="Select ${asset.displayName}"]`)!
+        .click();
       fixture.rendered
         .querySelector<HTMLButtonElement>('button[data-panel-tab-id="video"]')!
+        .click();
+    });
+    await act(async () => {
+      fixture.rendered
+        .querySelector<HTMLInputElement>(`input[aria-label="Select ${video.displayName}"]`)!
         .click();
     });
     await act(async () =>
@@ -608,12 +617,18 @@ describe('AssetLibraryPanel bulk deletion', () => {
     const firstMayFinish = new Promise<void>((resolve) => {
       release = resolve;
     });
-    const fixture = await mountSyntheticCatalog([asset, video], async () => {
+    const secondImage: BrowserAsset = {
+      ...asset,
+      id: `joylib-${'d'.repeat(64)}`,
+      displayName: 'second.png',
+      sha256: 'd'.repeat(64),
+    };
+    const fixture = await mountSyntheticCatalog([asset, secondImage], async () => {
       started();
       await firstMayFinish;
     });
     await act(async () => {
-      for (const entry of [asset, video]) {
+      for (const entry of [asset, secondImage]) {
         fixture.rendered
           .querySelector<HTMLInputElement>(`input[aria-label="Select ${entry.displayName}"]`)!
           .click();
@@ -646,7 +661,7 @@ describe('AssetLibraryPanel bulk deletion', () => {
       await Promise.resolve();
     });
     expect(fixture.removeEntry).toHaveBeenCalledTimes(1);
-    expect(fixture.catalog('other-root')).toEqual([asset, video]);
+    expect(fixture.catalog('other-root')).toEqual([asset, secondImage]);
     expect(
       fixture.rendered.querySelector<HTMLInputElement>(
         `input[aria-label="Select ${asset.displayName}"]`,
@@ -656,10 +671,16 @@ describe('AssetLibraryPanel bulk deletion', () => {
 
   it('stops the batch when IPC detects an unannounced root switch between items', async () => {
     let switchRoot = () => {};
-    const fixture = await mountSyntheticCatalog([asset, video], async () => switchRoot());
+    const secondImage: BrowserAsset = {
+      ...asset,
+      id: `joylib-${'e'.repeat(64)}`,
+      displayName: 'second.png',
+      sha256: 'e'.repeat(64),
+    };
+    const fixture = await mountSyntheticCatalog([asset, secondImage], async () => switchRoot());
     switchRoot = () => fixture.setRoot('other-root');
     await act(async () => {
-      for (const entry of [asset, video]) {
+      for (const entry of [asset, secondImage]) {
         fixture.rendered
           .querySelector<HTMLInputElement>(`input[aria-label="Select ${entry.displayName}"]`)!
           .click();
@@ -684,7 +705,7 @@ describe('AssetLibraryPanel bulk deletion', () => {
         ([channel]) => channel === 'desktop.asset-library.remove-entry',
       ),
     ).toHaveLength(2);
-    expect(fixture.catalog('other-root')).toEqual([asset, video]);
+    expect(fixture.catalog('other-root')).toEqual([asset, secondImage]);
     expect(fixture.rendered.textContent).toContain('asset library folder changed');
   });
 
@@ -718,11 +739,20 @@ describe('AssetLibraryPanel bulk deletion', () => {
       rendered
         .querySelector<HTMLInputElement>(`input[aria-label="Select ${asset.displayName}"]`)!
         .click();
+      rendered.querySelector<HTMLButtonElement>('button[data-panel-tab-id="video"]')!.click();
+    });
+    await act(async () => {
       rendered
         .querySelector<HTMLInputElement>(`input[aria-label="Select ${video.displayName}"]`)!
         .click();
     });
-    expect(rendered.querySelector('.asset-bulk-count')?.textContent).toBe('2');
+    expect(rendered.querySelector('.asset-bulk-count')?.textContent).toBe('1');
+    expect(rendered.querySelector('[aria-label="Bulk asset actions"]')?.textContent).toContain(
+      '1 outside current results',
+    );
+    await act(async () =>
+      rendered.querySelector<HTMLButtonElement>('button[data-panel-tab-id="image"]')!.click(),
+    );
     await act(async () =>
       rendered.querySelector<HTMLButtonElement>('button[aria-label="Search Assets"]')!.click(),
     );
@@ -763,7 +793,7 @@ describe('AssetLibraryPanel bulk deletion', () => {
         ?.disabled,
     ).toBe(true);
     await setQuery('');
-    expect(rendered.querySelector('.asset-bulk-count')?.textContent).toBe('2');
+    expect(rendered.querySelector('.asset-bulk-count')?.textContent).toBe('1');
     await act(async () =>
       rendered.querySelector<HTMLButtonElement>('button[data-panel-tab-id="video"]')!.click(),
     );
@@ -777,15 +807,15 @@ describe('AssetLibraryPanel bulk deletion', () => {
         .click(),
     );
     expect(rendered.querySelector('[aria-label="Bulk asset actions"]')).toBeNull();
+    expect(
+      rendered.querySelector<HTMLInputElement>(`input[aria-label="Select ${video.displayName}"]`)
+        ?.checked,
+    ).toBe(false);
     await act(async () =>
-      rendered.querySelector<HTMLButtonElement>('button[data-panel-tab-id="all"]')!.click(),
+      rendered.querySelector<HTMLButtonElement>('button[data-panel-tab-id="image"]')!.click(),
     );
     expect(
       rendered.querySelector<HTMLInputElement>(`input[aria-label="Select ${asset.displayName}"]`)
-        ?.checked,
-    ).toBe(false);
-    expect(
-      rendered.querySelector<HTMLInputElement>(`input[aria-label="Select ${video.displayName}"]`)
         ?.checked,
     ).toBe(false);
     expect(rendered.querySelector('[aria-label="Bulk asset actions"]')).toBeNull();
@@ -846,7 +876,7 @@ describe('AssetLibraryPanel bulk deletion', () => {
     expect(removeEntry).toHaveBeenCalledOnce();
     expect(removeEntry).toHaveBeenCalledWith(video.id);
     await act(async () =>
-      rendered.querySelector<HTMLButtonElement>('button[data-panel-tab-id="all"]')!.click(),
+      rendered.querySelector<HTMLButtonElement>('button[data-panel-tab-id="image"]')!.click(),
     );
     expect(
       rendered.querySelector<HTMLInputElement>(`input[aria-label="Select ${asset.displayName}"]`)
@@ -866,12 +896,17 @@ describe('AssetLibraryPanel bulk deletion', () => {
       if (id === failedVideo.id) throw new Error('synthetic failure');
     });
     await act(async () => {
-      for (const entry of [asset, video, failedVideo]) {
+      rendered
+        .querySelector<HTMLInputElement>(`input[aria-label="Select ${asset.displayName}"]`)!
+        .click();
+      rendered.querySelector<HTMLButtonElement>('button[data-panel-tab-id="video"]')!.click();
+    });
+    await act(async () => {
+      for (const entry of [video, failedVideo]) {
         rendered
           .querySelector<HTMLInputElement>(`input[aria-label="Select ${entry.displayName}"]`)!
           .click();
       }
-      rendered.querySelector<HTMLButtonElement>('button[data-panel-tab-id="video"]')!.click();
     });
     expect(rendered.querySelector('.asset-bulk-count')?.textContent).toBe('2');
     await act(async () =>
@@ -899,13 +934,19 @@ describe('AssetLibraryPanel bulk deletion', () => {
       ).toBe(true);
     });
     expect(rendered.querySelector('.asset-bulk-count')?.textContent).toBe('1');
+    expect(rendered.querySelector('[aria-label="Bulk asset actions"]')?.textContent).toContain(
+      '1 outside current results',
+    );
     await act(async () =>
-      rendered.querySelector<HTMLButtonElement>('button[data-panel-tab-id="all"]')!.click(),
+      rendered.querySelector<HTMLButtonElement>('button[data-panel-tab-id="image"]')!.click(),
     );
     expect(
       rendered.querySelector<HTMLInputElement>(`input[aria-label="Select ${asset.displayName}"]`)
         ?.checked,
     ).toBe(true);
-    expect(rendered.querySelector('.asset-bulk-count')?.textContent).toBe('2');
+    expect(rendered.querySelector('.asset-bulk-count')?.textContent).toBe('1');
+    expect(rendered.querySelector('[aria-label="Bulk asset actions"]')?.textContent).toContain(
+      '1 outside current results',
+    );
   });
 });

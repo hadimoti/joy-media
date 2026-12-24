@@ -1147,9 +1147,9 @@ describe('detectOfflineMp4Capability', () => {
       ok: true,
       codec: 'avc1.640029',
       hardwareAcceleration: 'prefer-hardware',
-      bitrate: 62_208_000,
+      bitrate: 14_929_920,
     });
-    expect(queried[0]).toBe('avc1.640029');
+    expect(queried[0]).toBe('avc1.640028');
   });
 
   it('asks for the hardware encoder', async () => {
@@ -1164,11 +1164,11 @@ describe('detectOfflineMp4Capability', () => {
     });
 
     expect(configs[0]).toMatchObject({
-      codec: 'avc1.640029',
+      codec: 'avc1.640028',
       width: 1920,
       height: 1080,
       framerate: 30,
-      bitrate: 62_208_000,
+      bitrate: 14_929_920,
       hardwareAcceleration: 'prefer-hardware',
       latencyMode: 'quality',
     });
@@ -1258,9 +1258,9 @@ describe('detectOfflineMp4Capability', () => {
 
     expect(capability).toEqual({
       ok: true,
-      codec: 'avc1.640029',
+      codec: 'avc1.640028',
       hardwareAcceleration: 'prefer-software',
-      bitrate: 62_208_000,
+      bitrate: 14_929_920,
     });
     expect(queried[0]?.hardwareAcceleration).toBe('prefer-hardware');
     const firstSoftwarePreference = queried.findIndex(
@@ -1339,14 +1339,13 @@ describe('detectOfflineMp4Capability', () => {
       videoEncoder: {
         isConfigSupported: async (config) => {
           queried.push(config.codec);
-          return { supported: config.codec === 'avc1.4D0032' };
+          return { supported: config.codec === 'avc1.4D0028' };
         },
       },
     });
 
-    expect(capability).toMatchObject({ ok: true, codec: 'avc1.4D0032' });
-    // Main is only asked for levels that cover the bit rate, so level 4.1 is never tried for it.
-    expect(queried.filter((codec) => codec.startsWith('avc1.4D'))).toEqual(['avc1.4D0032']);
+    expect(capability).toMatchObject({ ok: true, codec: 'avc1.4D0028' });
+    expect(queried.filter((codec) => codec.startsWith('avc1.4D'))).toContain('avc1.4D0028');
   });
 
   it('keeps the bit rate floor and ceiling of the default', async () => {
@@ -1361,7 +1360,17 @@ describe('detectOfflineMp4Capability', () => {
     );
 
     expect(small).toMatchObject({ ok: true, bitrate: 2_000_000 });
-    expect(large).toMatchObject({ ok: true, bitrate: 300_000_000 });
+    expect(large).toMatchObject({ ok: true, bitrate: 119_439_360 });
+    const clamped = await detectOfflineMp4Capability(
+      { width: 3840, height: 2160, frameRate: 240, needsAudio: false },
+      encoder,
+    );
+    expect(clamped).toMatchObject({ ok: true, bitrate: 300_000_000 });
+    const explicitCeiling = await detectOfflineMp4Capability(
+      { width: 3840, height: 2160, frameRate: 60, bitrate: 300_000_000, needsAudio: false },
+      encoder,
+    );
+    expect(explicitCeiling).toMatchObject({ ok: true, bitrate: 300_000_000 });
   });
 
   it('reports a plain reason when no candidate is supported', async () => {

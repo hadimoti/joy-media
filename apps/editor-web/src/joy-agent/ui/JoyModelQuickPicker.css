@@ -47,6 +47,11 @@
   line-height: 1.25;
 }
 
+.joy-model-picker-header-harness {
+  color: var(--joy-text-secondary, #d4d4dc);
+  font-weight: 600;
+}
+
 .joy-model-picker-refresh-btn {
   display: inline-flex;
   align-items: center;

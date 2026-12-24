@@ -184,7 +184,7 @@ it('retains a confirmed creation revision or original refusal with the fixed cle
   });
 });
 
-it('retains explicit native creation and rejects a conflicting folder root', async () => {
+it('retains explicit native creation and routes --native --projects-root to native .joyproj folder creation', async () => {
   const root = mkdtempSync(join(tmpdir(), 'joy-cli-native-create-'));
   fixtures.push(root);
   const profile = join(root, 'profile.sqlite');
@@ -202,7 +202,7 @@ it('retains explicit native creation and rejects a conflicting folder root', asy
     await runCli([
       'project',
       'create',
-      'Invalid',
+      'FolderNative',
       '--native',
       '--projects-root',
       root,
@@ -210,8 +210,12 @@ it('retains explicit native creation and rejects a conflicting folder root', asy
       profile,
       '--json',
     ]),
-  ).toBe(2);
-  expect(readdirSync(root).filter((name) => name.endsWith('.joyproj'))).toHaveLength(0);
+  ).toBe(0);
+  expect(JSON.parse(String(output.mock.calls[0]?.[0]))).toMatchObject({
+    kind: 'project-created',
+    title: 'FolderNative',
+  });
+  expect(readdirSync(root).filter((name) => name.endsWith('.joyproj'))).toHaveLength(1);
 });
 
 it('rejects the previously ignored output flag without creating anything', async () => {

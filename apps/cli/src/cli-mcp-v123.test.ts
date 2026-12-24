@@ -1,0 +1,393 @@
+import { spawnSync } from 'node:child_process';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { printCommandHelp, printHelp, runCli } from './cli.js';
+import {
+  buildCliHostDependencyReport,
+} from './commands/render-cmd.js';
+import {
+  parseVideoBitrateFlag,
+  SUPPORTED_ENCODE_PRESET_IDS,
+} from './commands/render-encode.js';
+import { readColorLutPatch } from './commands/appearance-lut.js';
+import { parseScopedAppearanceOperation } from './commands/appearance-scoped-edit.js';
+import { createNodeJoyMcpAdapter } from './mcp/stdio-mcp-host.js';
+
+const tempDirs: string[] = [];
+function makeTempDir(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  while (tempDirs.length > 0) {
+    rmSync(tempDirs.pop()!, { recursive: true, force: true });
+  }
+});
+
+async function runCliJson(args: string[]): Promise<{ code: number; json: Record<string, unknown> }> {
+  const lines: string[] = [];
+  const logSpy = vi.spyOn(console, 'log').mockImplementation((...parts: unknown[]) => {
+    lines.push(parts.map(String).join(' '));
+  });
+  const writeSpy = vi.spyOn(process.stdout, 'write').mockImplementation((chunk: unknown) => {
+    lines.push(String(chunk));
+    return true;
+  });
+  vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  try {
+    const code = await runCli(args);
+    const raw = lines.join('\n').trim();
+    return { code, json: raw ? (JSON.parse(raw) as Record<string, unknown>) : {} };
+  } finally {
+    logSpy.mockRestore();
+    writeSpy.mockRestore();
+  }
+}
+
+function captureHelp(fn: () => unknown): string {
+  const lines: string[] = [];
+  const spy = vi.spyOn(console, 'log').mockImplementation((...parts: unknown[]) => {
+    lines.push(parts.join(' '));
+  });
+  try {
+    fn();
+    return lines.join('\n');
+  } finally {
+    spy.mockRestore();
+  }
+}
+
+describe('BUG-CLIMCP-v123-06: render encode --bitrate, --crf, and preset list', () => {
+  it('parses integer bps and shorthand bitrate suffixes', () => {
+    expect(parseVideoBitrateFlag('15000000')).toBe(15_000_000);
+    expect(parseVideoBitrateFlag('15M')).toBe(15_000_000);
+    expect(parseVideoBitrateFlag('15Mbps')).toBe(15_000_000);
+    expect(parseVideoBitrateFlag('12.5m')).toBe(12_500_000);
+    expect(parseVideoBitrateFlag('8000k')).toBe(8_000_000);
+    expect(() => parseVideoBitrateFlag('0')).toThrow(/between/u);
+    expect(() => parseVideoBitrateFlag('fast')).toThrow(/Invalid --bitrate/u);
+  });
+
+  it('documents --bitrate, --crf, and every supported encode preset in render --help', () => {
+    const text = captureHelp(() => printCommandHelp('render'));
+    expect(text).toContain('--bitrate');
+    expect(text).toContain('--crf');
+    for (const preset of SUPPORTED_ENCODE_PRESET_IDS) {
+      expect(text).toContain(preset);
+    }
+  });
+});
+
+describe('BUG-CLIMCP-v123-08: .cube LUT import & color.setOutputGrade --lut diagnostics', () => {
+  it('accepts reference: builtin:<id> and lists all valid built-in IDs on invalid input', () => {
+    expect(readColorLutPatch({ reference: 'builtin:warm-cinema', intensity: 0.35 })).toEqual({
+      builtIn: 'warm-cinema',
+      intensity: 0.35,
+    });
+    expect(() =>
+      parseScopedAppearanceOperation(['prepare', 'color.setOutputGrade'], {
+        lut: JSON.stringify({ reference: 'builtin:cinematic', intensity: 0.35 }),
+      } as never),
+    ).toThrow(/EDIT_APPEARANCE_ARGUMENT_INVALID|builtin:warm-cinema/u);
+    try {
+      parseScopedAppearanceOperation(['prepare', 'color.setOutputGrade'], {
+        lut: JSON.stringify({ reference: 'builtin:cinematic', intensity: 0.35 }),
+      } as never);
+    } catch (err) {
+      expect((err as { code?: string }).code).toBe('EDIT_APPEARANCE_ARGUMENT_INVALID');
+      const msg = (err as Error).message;
+      expect(msg).toContain('reference');
+      expect(msg).toContain('builtin:clean-contrast');
+      expect(msg).toContain('builtin:warm-cinema');
+      expect(msg).toContain('builtin:monochrome');
+    }
+  });
+
+  it('imports a valid 3D .cube LUT into a project and rejects a malformed .cube file', async () => {
+    const root = makeTempDir('joy-v123-cube-');
+    const sqlitePath = join(root, 'catalog.sqlite');
+    const projectsRoot = join(root, 'projects');
+    mkdirSync(projectsRoot, { recursive: true });
+    const created = await runCliJson([
+      'project',
+      'create',
+      'LUT Test',
+      '--native',
+      '--width',
+      '1080',
+      '--height',
+      '1920',
+      '--fps',
+      '30',
+      '--duration',
+      '6',
+      '--projects-root',
+      projectsRoot,
+      '--sqlite-path',
+      sqlitePath,
+      '--idempotency-key',
+      'v123-cube-create',
+      '--json',
+    ]);
+    expect(created.code).toBe(0);
+    const projectId = String(created.json.projectId);
+
+    const validCubePath = join(root, 'test.cube');
+    writeFileSync(
+      validCubePath,
+      'TITLE "Test"\nLUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n',
+    );
+    const imported = await runCliJson([
+      'assets',
+      'import',
+      validCubePath,
+      '--project',
+      projectId,
+      '--sqlite-path',
+      sqlitePath,
+      '--json',
+    ]);
+    expect(imported.code).toBe(0);
+    expect(imported.json.mediaKind).toBe('lut');
+    expect(imported.json.descriptor).toEqual({ mimeType: 'application/x-cube' });
+    expect(String(imported.json.lutReference)).toBe(
+      `asset:${String(imported.json.assetId)}:${String(imported.json.sha256)}`,
+    );
+
+    const badCubePath = join(root, 'bad.cube');
+    writeFileSync(badCubePath, 'LUT_3D_SIZE 2\n0 0 0\n');
+    const badImport = await runCliJson([
+      'assets',
+      'import',
+      badCubePath,
+      '--project',
+      projectId,
+      '--sqlite-path',
+      sqlitePath,
+      '--json',
+    ]);
+    expect(badImport.code).toBe(1);
+    expect(badImport.json.code).toBe('ASSET_MEDIA_INVALID');
+  });
+});
+
+describe('BUG-CLIMCP-v123-09 & 10: project create --native --projects-root, list --native, tracksCount', () => {
+  it('creates native .joyproj with --native --projects-root, lists it via list --native, and counts audio+visual tracks', async () => {
+    const root = makeTempDir('joy-v123-proj-');
+    const sqlitePath = join(root, 'catalog.sqlite');
+    const projectsRoot = join(root, 'projects');
+    const outputRoot = join(root, 'outputs');
+    mkdirSync(projectsRoot, { recursive: true });
+    mkdirSync(outputRoot, { recursive: true });
+
+    const created = await runCliJson([
+      'project',
+      'create',
+      'Native Folder Probe',
+      '--native',
+      '--width',
+      '1080',
+      '--height',
+      '1920',
+      '--fps',
+      '30',
+      '--duration',
+      '6',
+      '--projects-root',
+      projectsRoot,
+      '--sqlite-path',
+      sqlitePath,
+      '--idempotency-key',
+      'v123-native-folder-1',
+      '--json',
+    ]);
+    expect(created.code).toBe(0);
+    const projectId = String(created.json.projectId);
+
+    const listed = await runCliJson([
+      'project',
+      'list',
+      '--native',
+      '--sqlite-path',
+      sqlitePath,
+      '--json',
+    ]);
+    expect(listed.code).toBe(0);
+    const items = listed.json.items as Array<Record<string, unknown>>;
+    expect(items.some((item) => item.projectId === projectId && item.sourceKind === 'joyproj-folder')).toBe(true);
+
+    const inspected = await runCliJson([
+      'project',
+      'inspect',
+      projectId,
+      '--sqlite-path',
+      sqlitePath,
+      '--json',
+    ]);
+    expect(inspected.code).toBe(0);
+    const tracks = inspected.json.tracks as Array<{ family: string }>;
+    const summary = inspected.json.summary as {
+      tracksCount: number;
+      visualTracksCount: number;
+      audioTracksCount: number;
+    };
+    expect(summary.tracksCount).toBe(tracks.length);
+    expect(summary.visualTracksCount + summary.audioTracksCount).toBe(tracks.length);
+    expect(summary.audioTracksCount).toBeGreaterThanOrEqual(1);
+
+    const adapter = createNodeJoyMcpAdapter({
+      sqlitePath,
+      allowedProjectRoots: [projectsRoot],
+      allowedOutputRoots: [outputRoot],
+    });
+    const opened = await adapter.openProject({ projectId });
+    const mcpInspect = await adapter.inspectProject({ projectId });
+    expect(opened.summary.tracksCount).toBe(mcpInspect.tracks.length);
+    expect(mcpInspect.summary.tracksCount).toBe(mcpInspect.tracks.length);
+    expect(mcpInspect.summary.visualTracksCount! + mcpInspect.summary.audioTracksCount!).toBe(
+      mcpInspect.tracks.length,
+    );
+  });
+});
+
+describe('BUG-CLIMCP-v123-11: host-report resolves packaged companions cleanly', () => {
+  it('reports installed win32-x64 companions without false RENDER_HOST_COMPANION_ABSENT', () => {
+    const root = makeTempDir('joy-v123-pkg-');
+    const cliDir = join(root, 'resources', 'app', 'cli');
+    const binDir = join(root, 'bin');
+    mkdirSync(cliDir, { recursive: true });
+    mkdirSync(binDir, { recursive: true });
+    const cliBundle = join(cliDir, 'joy-media-bundle.mjs');
+    const cliNode = join(binDir, 'joy-cli-node.exe');
+    const renderHost = join(root, 'joy-media.exe');
+    writeFileSync(cliBundle, '// bundle');
+    writeFileSync(cliNode, 'node');
+    writeFileSync(renderHost, 'host');
+    const report = buildCliHostDependencyReport({
+      platform: 'win32',
+      arch: 'x64',
+      nodeVersion: '24.22.3',
+      cliBundlePath: cliBundle,
+      companionNodePath: cliNode,
+      renderHostPath: renderHost,
+      probeTool: (tool) => ({ available: true, version: `${tool} 8.0` }),
+    });
+    expect(report.companions.renderHost.exists).toBe(true);
+    expect(report.companions.cliNode.exists).toBe(true);
+    expect(report.companions.cliBundle.exists).toBe(true);
+    expect(report.diagnostics.map((d) => d.code)).not.toContain('RENDER_HOST_COMPANION_ABSENT');
+  });
+});
+
+describe('BUG-CLIMCP-v123-12 & 13: mcp --help exit 0 and clean command help surfaces', () => {
+  it('exits 0 on mcp --help without starting/stopping the server', async () => {
+    const lines: string[] = [];
+    vi.spyOn(console, 'log').mockImplementation((...parts: unknown[]) => {
+      lines.push(parts.join(' '));
+    });
+    const stderrSpy = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    const code = await runCli(['mcp', '--help']);
+    expect(code).toBe(0);
+    expect(lines.join('\n')).toContain('joy-media mcp');
+    expect(stderrSpy).not.toHaveBeenCalled();
+  });
+
+  it('lists one subcommand per line in root help and includes inspect/text/timeline ops', () => {
+    const rootHelp = captureHelp(() => printHelp());
+    expect(rootHelp).not.toMatch(/studio.*graph inspect/u);
+    expect(rootHelp).not.toMatch(/operations.*capabilities list/u);
+
+    const projectHelp = captureHelp(() => printCommandHelp('project'));
+    expect(projectHelp).toContain('inspect <id|file.json>');
+
+    const editHelp = captureHelp(() => printCommandHelp('edit'));
+    expect(editHelp).toContain('text.insertTemplate');
+    expect(editHelp).toContain('text.setStyle');
+    expect(editHelp).toContain('timeline.insertExistingAsset');
+  });
+});
+
+describe.skipIf(process.platform !== 'win32')('BUG-CLIMCP-v123-16: space-safe Windows joy-media.cmd', () => {
+  it('invokes generated joy-media.cmd from a space-containing folder with quoted space args', () => {
+    const base = makeTempDir('joy-v123-shim-');
+    const installRoot = join(base, 'JOY Media');
+    const binDir = join(installRoot, 'bin');
+    const cliDir = join(installRoot, 'resources', 'app', 'cli');
+    mkdirSync(binDir, { recursive: true });
+    mkdirSync(cliDir, { recursive: true });
+
+    const installerSrc = readFileSync(
+      resolve(process.cwd(), 'apps/desktop/scripts/package-installer.mjs'),
+      'utf8',
+    );
+    expect(installerSrc).toContain('setlocal DisableDelayedExpansion');
+    expect(installerSrc).toContain('set "JOY_BIN_DIR=%~dp0"');
+    expect(installerSrc).toContain("resolve(cliBinDir, 'joy-media.ps1')");
+
+    copyFileSync(process.execPath, join(binDir, 'joy-cli-node.exe'));
+    writeFileSync(
+      join(cliDir, 'joy-media-bundle.mjs'),
+      'console.log(JSON.stringify(process.argv.slice(2)));\n',
+    );
+    const cmdPath = join(binDir, 'joy-media.cmd');
+    writeFileSync(
+      cmdPath,
+      [
+        '@echo off',
+        'setlocal DisableDelayedExpansion',
+        'set "ELECTRON_RUN_AS_NODE="',
+        'set "JOY_BIN_DIR=%~dp0"',
+        '"%JOY_BIN_DIR%joy-cli-node.exe" "%JOY_BIN_DIR%..\\resources\\app\\cli\\joy-media-bundle.mjs" %*',
+        'exit /b %ERRORLEVEL%',
+        '',
+      ].join('\r\n'),
+      'utf8',
+    );
+    const ps1Path = join(binDir, 'joy-media.ps1');
+    writeFileSync(
+      ps1Path,
+      [
+        '$ErrorActionPreference = "Stop"',
+        'Remove-Item Env:ELECTRON_RUN_AS_NODE -ErrorAction SilentlyContinue',
+        '$joyBin = $PSScriptRoot',
+        '& (Join-Path $joyBin "joy-cli-node.exe") (Join-Path $joyBin "..\\resources\\app\\cli\\joy-media-bundle.mjs") @args',
+        'exit $LASTEXITCODE',
+        '',
+      ].join('\r\n'),
+      'utf8',
+    );
+    const argWithSpaces = join(base, 'My Projects Root');
+
+    // 1. cmd.exe /d /s /c with windowsVerbatimArguments preserves outer quotes for space-containing cmd & arg
+    const cmdRes = spawnSync(
+      'cmd.exe',
+      ['/d', '/s', '/c', `""${cmdPath}" --projects-root "${argWithSpaces}""`],
+      { windowsVerbatimArguments: true, encoding: 'utf8' },
+    );
+    expect(cmdRes.status, cmdRes.stderr).toBe(0);
+    expect(JSON.parse(cmdRes.stdout.trim())).toEqual(['--projects-root', argWithSpaces]);
+
+    // 2. PowerShell wrapper avoids cmd.exe quote stripping completely
+    const psRes = spawnSync(
+      'powershell.exe',
+      ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ps1Path, '--projects-root', argWithSpaces],
+      { encoding: 'utf8' },
+    );
+    expect(psRes.status, psRes.stderr).toBe(0);
+    expect(JSON.parse(psRes.stdout.trim())).toEqual(['--projects-root', argWithSpaces]);
+
+    // 3. Direct joy-cli-node.exe invocation (shell: false) works without any shell wrapper
+    const directRes = spawnSync(
+      join(binDir, 'joy-cli-node.exe'),
+      [join(cliDir, 'joy-media-bundle.mjs'), '--projects-root', argWithSpaces],
+      { shell: false, encoding: 'utf8' },
+    );
+    expect(directRes.status, directRes.stderr).toBe(0);
+    expect(JSON.parse(directRes.stdout.trim())).toEqual(['--projects-root', argWithSpaces]);
+  });
+});

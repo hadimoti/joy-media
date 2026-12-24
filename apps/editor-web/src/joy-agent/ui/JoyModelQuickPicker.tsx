@@ -30,6 +30,7 @@ export interface JoyModelQuickPickerProps {
   readonly activeProfileId?: string | null | undefined;
   readonly activeModelId?: string | null | undefined;
   readonly activeEffort?: AgentReasoningEffort | undefined;
+  readonly activeHarnessLabel?: string | null | undefined;
   readonly activeRunInFlight?: boolean | undefined;
   readonly refreshingModels?: boolean | undefined;
   readonly onRefreshModels?: (() => void) | undefined;
@@ -79,6 +80,7 @@ export function JoyModelQuickPicker({
   activeProfileId,
   activeModelId,
   activeEffort,
+  activeHarnessLabel,
   activeRunInFlight = false,
   refreshingModels = false,
   onRefreshModels,
@@ -181,16 +183,27 @@ export function JoyModelQuickPicker({
       : undefined;
   const supportedEfforts = flyoutOption?.supportedEfforts ?? [];
 
+  const resolvedHeaderHarness =
+    activeHarnessLabel?.trim() ||
+    activeOption?.providerLabel?.trim() ||
+    (grouped.size === 1 ? [...grouped.keys()][0] : undefined);
+
   return (
     <div
       ref={popoverRef}
+      id="joy-model-quick-picker"
       className="joy-model-picker-popover"
       role="menu"
       aria-label="Model and effort picker"
       data-testid="joy-model-quick-picker"
     >
       <div className="joy-model-picker-header">
-        <span className="joy-model-picker-header-title">Model</span>
+        <span className="joy-model-picker-header-title">
+          Model
+          {resolvedHeaderHarness !== undefined && resolvedHeaderHarness.length > 0 && (
+            <span className="joy-model-picker-header-harness"> · {resolvedHeaderHarness}</span>
+          )}
+        </span>
         <button
           type="button"
           className={`joy-model-picker-refresh-btn${refreshingModels ? ' is-spinning' : ''}`}
@@ -230,9 +243,13 @@ export function JoyModelQuickPicker({
         )}
         {[...grouped.entries()].map(([providerGroupLabel, items]) => (
           <div key={providerGroupLabel} className="joy-model-picker-group">
-            {showGroupHeadings ? (
+            {showGroupHeadings || items[0]?.profileName ? (
               <div className="joy-model-picker-group-label">
-                <span>{providerGroupLabel}</span>
+                <span>
+                  {items[0]?.profileName && !showGroupHeadings
+                    ? items[0].profileName
+                    : providerGroupLabel}
+                </span>
               </div>
             ) : (
               <span className="sr-only">

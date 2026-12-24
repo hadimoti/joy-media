@@ -339,9 +339,12 @@ export type {
   TextRunV1,
   TextBlockV1,
   TextDocumentV1,
+  TextHighlightSpanV1,
+  TextHighlightOptionsV1,
 } from './text-style.js';
 export {
   DEFAULT_TEXT_STYLE_V1,
+  buildTextDocumentWithHighlights,
   textGradientAnchors,
   textDocumentFromString,
   textDocumentToString,

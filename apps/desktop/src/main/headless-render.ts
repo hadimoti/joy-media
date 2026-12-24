@@ -133,6 +133,9 @@ interface RenderRequest {
   readonly expectedRevision: string;
   readonly preset: string;
   readonly range?: RenderRangeSeconds;
+  readonly videoBitrate?: number;
+  readonly crf?: number;
+  readonly durationMode?: 'active' | 'composition';
   readonly busId?: string;
 }
 
@@ -372,6 +375,28 @@ function readRequest(requestPath: string): HeadlessRequest {
     throw new Error('Invalid offscreen render request.');
   const folder = 'folder' in request ? parseRenderFolderScope(request.folder) : undefined;
   const range = 'range' in request ? parseRenderRangeSeconds(request.range) : undefined;
+  const rawVideoBitrate = 'videoBitrate' in request ? request.videoBitrate : undefined;
+  if (
+    rawVideoBitrate !== undefined &&
+    (typeof rawVideoBitrate !== 'number' ||
+      !Number.isSafeInteger(rawVideoBitrate) ||
+      rawVideoBitrate <= 0 ||
+      rawVideoBitrate > 300_000_000)
+  )
+    throw new Error('Invalid offscreen render videoBitrate.');
+  const rawCrf = 'crf' in request ? request.crf : undefined;
+  if (
+    rawCrf !== undefined &&
+    (typeof rawCrf !== 'number' || !Number.isFinite(rawCrf) || rawCrf < 0 || rawCrf > 51)
+  )
+    throw new Error('Invalid offscreen render crf.');
+  const rawDurationMode = 'durationMode' in request ? request.durationMode : undefined;
+  if (
+    rawDurationMode !== undefined &&
+    rawDurationMode !== 'active' &&
+    rawDurationMode !== 'composition'
+  )
+    throw new Error('Invalid offscreen render durationMode.');
   const rawBusId = 'busId' in request ? request.busId : undefined;
   const busId = typeof rawBusId === 'string' ? rawBusId : undefined;
   if (
@@ -389,6 +414,9 @@ function readRequest(requestPath: string): HeadlessRequest {
     expectedRevision: request.expectedRevision,
     preset: request.preset,
     ...(range === undefined ? {} : { range }),
+    ...(rawVideoBitrate === undefined ? {} : { videoBitrate: rawVideoBitrate }),
+    ...(rawCrf === undefined ? {} : { crf: rawCrf }),
+    ...(rawDurationMode === undefined ? {} : { durationMode: rawDurationMode }),
     ...(busId === undefined ? {} : { busId }),
   };
 }
@@ -1135,6 +1163,9 @@ export function startHeadlessRender(requestArgument: string, rendererRoot: strin
           bundle: head.bundle,
           preset: request.preset,
           ...(request.range === undefined ? {} : { range: request.range }),
+          ...(request.videoBitrate === undefined ? {} : { videoBitrate: request.videoBitrate }),
+          ...(request.crf === undefined ? {} : { crf: request.crf }),
+          ...(request.durationMode === undefined ? {} : { durationMode: request.durationMode }),
           ...(request.preset === 'audio-bus' && request.busId !== undefined
             ? { busId: request.busId }
             : {}),

@@ -168,11 +168,12 @@ if (typeof window !== 'undefined') {
 
 type AssetLibraryStorage = UiPreferenceStorage & { removeItem(key: string): void };
 
+type ConcreteAssetCategory = Exclude<AssetCategory, 'all'>;
+
 const categories: readonly {
-  readonly id: AssetCategory;
+  readonly id: ConcreteAssetCategory;
   readonly label: string;
 }[] = [
-  { id: 'all', label: 'All' },
   { id: 'image', label: 'Images' },
   { id: 'video', label: 'Video' },
   { id: 'audio', label: 'Audio' },
@@ -182,8 +183,39 @@ const categories: readonly {
 type Library3dModelItem = Desktop3dModelEntry & { readonly libraryRoot?: string };
 const MODELS_3D_PAGE_SIZE = 120;
 
+const GENERIC_3D_PACK_TITLE_RE =
+  /^all\s+(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty)\s+(?:models?|vehicles?|assets?|items?|props?|characters?|objects?|pieces?|buildings?|trees?|animations?)$/i;
+
 function format3dCategoryLabel(slug: string): string {
   return slug.replace(/[-_]+/g, ' ').replace(/\b\w/g, (letter) => letter.toUpperCase());
+}
+
+/** Formats large tab counts compactly so all media tabs fit comfortably in the dock. */
+export function formatCompactTabCount(count: number): string {
+  if (count >= 1_000_000) {
+    const value = count / 1_000_000;
+    return `${value >= 100 ? Math.round(value) : value.toFixed(1).replace(/\.0$/, '')}M`;
+  }
+  if (count >= 1_000) {
+    const value = count / 1_000;
+    return `${value >= 100 ? Math.round(value) : value.toFixed(1).replace(/\.0$/, '')}K`;
+  }
+  return String(count);
+}
+
+/** Replaces generic pack-count titles like "All eight models" with a humanized model basename. */
+export function format3dModelDisplayTitle(
+  model: Pick<Desktop3dModelEntry, 'title' | 'relativePath'>,
+): string {
+  const trimmed = model.title.trim();
+  if (trimmed.length > 0 && !GENERIC_3D_PACK_TITLE_RE.test(trimmed)) {
+    return trimmed;
+  }
+  const normalizedPath = model.relativePath.replace(/\\/g, '/');
+  const basename = normalizedPath.slice(normalizedPath.lastIndexOf('/') + 1);
+  const stem = basename.replace(/\.(?:glb|gltf)$/i, '').trim();
+  if (stem.length === 0) return trimmed;
+  return format3dCategoryLabel(stem);
 }
 
 interface Preview {
@@ -400,14 +432,14 @@ export function AssetLibraryPanel({
   const [mediaCollection, setMediaCollection] = useState<AssetCollectionId>('browse');
   const [page3d, setPage3d] = useState<number>(1);
   const [busy3dId, setBusy3dId] = useState<string | undefined>(undefined);
-  const [category, setCategory] = useState<AssetCategory>(() => {
+  const [category, setCategory] = useState<ConcreteAssetCategory>(() => {
     const scopeKind = readAssetScope(initialUiPreferences.current.assetLibrary).mediaKind;
     return scopeKind === 'image' ||
       scopeKind === 'video' ||
       scopeKind === 'audio' ||
       scopeKind === '3d'
       ? scopeKind
-      : 'all';
+      : 'image';
   });
   const [query, setQuery] = useState('');
   const deferredQuery = useDeferredValue(query);
@@ -465,13 +497,7 @@ export function AssetLibraryPanel({
   const assetLibraryContentRef = useRef<HTMLDivElement | null>(null);
   const stockBridgeAvailable = hasDesktopStockBridge();
   const cloudKind: StockSearchKind | undefined =
-    category === 'image'
-      ? 'image'
-      : category === 'video'
-        ? 'video'
-        : category === 'all'
-          ? 'all'
-          : undefined;
+    category === 'image' ? 'image' : category === 'video' ? 'video' : undefined;
   const filterActive = sort !== 'name';
 
   const lastSavedAssetView = useRef({ category, sort, viewMode, cloudOpen });
@@ -1056,7 +1082,7 @@ export function AssetLibraryPanel({
           items: includeOwnedAsset(current.items, new Set(), imported).items,
         }));
         const reveal = importedAssetRevealState(imported);
-        setCategory(reveal.category);
+        setCategory(reveal.category === 'all' ? 'image' : reveal.category);
         setQuery(reveal.query);
         setSort(reveal.sort);
         setImportRevealVersion((version) => version + 1);
@@ -2437,8 +2463,9 @@ export function AssetLibraryPanel({
     const list = models3d.filter((model) => {
       if (category3d !== 'all' && model.category !== category3d) return false;
       if (searchTerms.length === 0) return true;
+      const displayTitle = format3dModelDisplayTitle(model);
       const searchable =
-        `${model.title} ${model.category} ${model.subcategory ?? ''} ${model.pack ?? ''} ${model.source ?? ''} ${(model.tags ?? []).join(' ')}`
+        `${displayTitle} ${model.title} ${model.relativePath} ${model.category} ${model.subcategory ?? ''} ${model.pack ?? ''} ${model.source ?? ''} ${(model.tags ?? []).join(' ')}`
           .normalize('NFC')
           .toLocaleLowerCase();
       return searchTerms.every((term) => searchable.includes(term));
@@ -2446,7 +2473,9 @@ export function AssetLibraryPanel({
     if (sort === 'size') return [...list].sort((a, b) => b.bytes - a.bytes);
     if (sort === 'tags')
       return [...list].sort(
-        (a, b) => a.category.localeCompare(b.category) || a.title.localeCompare(b.title),
+        (a, b) =>
+          a.category.localeCompare(b.category) ||
+          format3dModelDisplayTitle(a).localeCompare(format3dModelDisplayTitle(b)),
       );
     return list;
   }, [category3d, deferredQuery, models3d, sort]);
@@ -2463,7 +2492,9 @@ export function AssetLibraryPanel({
       try {
         await onAdd3dModelToTimeline(model);
       } catch (error) {
-        setStatus({ error: `Failed to add 3D model "${model.title}": ${message(error)}` });
+        setStatus({
+          error: `Failed to add 3D model "${format3dModelDisplayTitle(model)}": ${message(error)}`,
+        });
       } finally {
         if (mountedRef.current) setBusy3dId(undefined);
       }
@@ -2475,15 +2506,14 @@ export function AssetLibraryPanel({
   // driven by category-* tags, so future videos and audio inherit the same UI.
   const categoryTabs: readonly PanelTabSpec[] = categories.map((entry) => {
     const count =
-      entry.id === 'all'
-        ? sourceItems.length + models3d.length
-        : entry.id === '3d'
-          ? models3d.length
-          : sourceItems.filter(({ asset }) => asset.kind === entry.id).length;
+      entry.id === '3d'
+        ? models3d.length
+        : sourceItems.filter(({ asset }) => asset.kind === entry.id).length;
     return {
       id: entry.id,
       label: entry.label,
       count,
+      countLabel: formatCompactTabCount(count),
       icon: ASSET_CATEGORY_ICONS[entry.id],
       ariaLabel: `${entry.label}, ${count} ${count === 1 ? 'asset' : 'assets'}`,
       tooltip: `${entry.label}: ${count} ${count === 1 ? 'asset' : 'assets'}`,
@@ -2498,10 +2528,10 @@ export function AssetLibraryPanel({
       tabs={categoryTabs}
       activeTab={category}
       onTabChange={(id) => {
-        if ((id as AssetCategory) !== category) {
+        if (id !== category) {
           invalidateCloudResults();
         }
-        const nextCategory = id as AssetCategory;
+        const nextCategory = id as ConcreteAssetCategory;
         setCategory(nextCategory);
         setMediaCollection('browse');
       }}
@@ -2802,8 +2832,7 @@ export function AssetLibraryPanel({
               </div>
               {cloudKind === undefined && (
                 <p className="asset-cloud-stock-hint">
-                  Cloud stock supports Images &amp; Video. Switch to All, Images, or Video to
-                  search.
+                  Cloud stock supports Images &amp; Video. Switch to Images or Video to search.
                 </p>
               )}
               {cloudSearchError && (
@@ -2986,7 +3015,7 @@ export function AssetLibraryPanel({
               <div className="asset-cloud-stock-empty">
                 <p>
                   {cloudKind === undefined
-                    ? 'Switch to All, Images, or Video to search cloud stock.'
+                    ? 'Switch to Images or Video to search cloud stock.'
                     : cloudProvider === 'unsplash' && cloudKind === 'video'
                       ? 'Unsplash provides images only. Switch to Images or choose another provider.'
                       : cloudProvider === 'coverr' && cloudKind === 'image'
@@ -3838,14 +3867,16 @@ function Asset3dModelCard({
     };
   }, [model]);
 
+  const displayTitle = format3dModelDisplayTitle(model);
+
   return (
     <li ref={cardRef} className="asset-3d-card">
       <button
         type="button"
         className="asset-3d-card-btn"
         disabled={disabled}
-        aria-label={`Add 3D model ${model.title} to timeline`}
-        title={`${model.title} (${model.pack || model.category}) · ${formatBytes(model.bytes)} · ${model.license}`}
+        aria-label={`Add 3D model ${displayTitle} to timeline`}
+        title={`${displayTitle} (${model.pack || model.category}) · ${formatBytes(model.bytes)} · ${model.license}`}
         onClick={onSelect}
       >
         <div className="asset-3d-thumb">
@@ -3857,7 +3888,7 @@ function Asset3dModelCard({
           <span className="asset-3d-badge">{busy ? 'Adding…' : 'GLB'}</span>
         </div>
         <strong className="asset-3d-title" dir="auto">
-          {model.title}
+          {displayTitle}
         </strong>
         <span className="asset-3d-meta">
           <span>{format3dCategoryLabel(model.subcategory || model.category)}</span>

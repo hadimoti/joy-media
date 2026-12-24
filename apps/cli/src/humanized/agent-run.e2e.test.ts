@@ -1359,16 +1359,16 @@ describe('KIT-04-T2 external-agent plugin + MCP + Desktop UI 6-step creator jour
       expect(probedStream.codec_name).toBe('h264');
       expect(probedStream.width).toBe(320);
       expect(probedStream.height).toBe(180);
-      expect(Number(probedStream.nb_frames)).toBe(4);
+      expect(Number(probedStream.nb_frames)).toBe(75);
 
       const decodeRes = spawnSync(
         'ffmpeg',
         ['-v', 'error', '-i', finalMp4Path, '-f', 'rawvideo', '-pix_fmt', 'rgba', '-'],
-        { encoding: 'buffer', maxBuffer: 8 * 1024 * 1024, shell: false },
+        { encoding: 'buffer', maxBuffer: 32 * 1024 * 1024, shell: false },
       );
       expect(decodeRes.status, decodeRes.stderr?.toString('utf8')).toBe(0);
       const decodedRgba = decodeRes.stdout;
-      expect(decodedRgba.byteLength).toBe(320 * 180 * 4 * 4);
+      expect(decodedRgba.byteLength).toBe(320 * 180 * 4 * 75);
       let nonBlackPixels = 0;
       for (let i = 0; i < decodedRgba.byteLength; i += 4) {
         if ((decodedRgba[i]! | decodedRgba[i + 1]! | decodedRgba[i + 2]!) > 16) {

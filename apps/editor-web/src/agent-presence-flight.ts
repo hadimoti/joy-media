@@ -180,8 +180,66 @@ export function anchorPointForSurface(
     const y = Math.max(16, rect.top - 16);
     return { x, y };
   }
+  if (surface === 'monitor') {
+    // BUG-DESKTOP-v123-07: Never park the floating activity pill over the Program Monitor center.
+    // Keep it tucked into the top-right chrome edge outside the video frame.
+    const x = rect.left + Math.max(24, rect.width - 72);
+    const y = Math.max(16, rect.top + 16);
+    return { x, y };
+  }
   const x = rect.left + rect.width * 0.5;
   const y = rect.top + Math.min(Math.max(20, rect.height * 0.28), Math.max(20, rect.height - 16));
+  return { x, y };
+}
+
+/**
+ * Clamp an overlay pill position so it never obstructs the Program Monitor video
+ * frame center or overlaps an active Joy Code approval card (`BUG-DESKTOP-v123-07`).
+ */
+export function clampOverlayPointToSafeArea(
+  point: Point2D,
+  root: ParentNode | null | undefined,
+): Point2D {
+  if (!root || typeof root.querySelector !== 'function') return point;
+  let { x, y } = point;
+
+  const monitorEl = root.querySelector<HTMLElement>('.monitor-canvas, [data-joy-surface="monitor"]');
+  if (monitorEl && typeof monitorEl.getBoundingClientRect === 'function') {
+    const mr = monitorEl.getBoundingClientRect();
+    const insideMonitorBody =
+      mr.width > 120 &&
+      mr.height > 120 &&
+      x >= mr.left + 8 &&
+      x <= mr.right - 8 &&
+      y >= mr.top + 32 &&
+      y <= mr.bottom - 8;
+    if (insideMonitorBody) {
+      const composerAnchor = resolveSemanticSurfaceAnchor(root, 'composer');
+      if (composerAnchor.verified) {
+        x = composerAnchor.anchor.x;
+        y = composerAnchor.anchor.y;
+      } else {
+        x = Math.max(mr.left + 24, mr.right - 72);
+        y = Math.max(16, mr.top + 16);
+      }
+    }
+  }
+
+  const approvalCard = root.querySelector<HTMLElement>('.joy-code-approval-card, [aria-label="ACP tool permission request"]');
+  if (approvalCard && typeof approvalCard.getBoundingClientRect === 'function') {
+    const ar = approvalCard.getBoundingClientRect();
+    if (
+      ar.width > 0 &&
+      ar.height > 0 &&
+      x >= ar.left - 24 &&
+      x <= ar.right + 24 &&
+      y >= ar.top - 20 &&
+      y <= ar.bottom + 20
+    ) {
+      y = Math.max(16, ar.top - 28);
+    }
+  }
+
   return { x, y };
 }
 

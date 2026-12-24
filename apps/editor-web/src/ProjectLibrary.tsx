@@ -959,11 +959,25 @@ export function ProjectLibrary({
                 <div className="new-project-field new-project-location-field">
                   <label htmlFor="new-project-location-input">Location</label>
                   <div className="new-project-location-control">
-                    <input
+                    <button
+                      type="button"
                       id="new-project-location-input"
-                      value={location?.path ?? 'Default project folder'}
-                      readOnly
-                    />
+                      className="new-project-location-display"
+                      aria-describedby="new-project-location-hint"
+                      title={
+                        location?.path !== undefined
+                          ? `${location.path} — Click or use Browse… to choose a project folder.`
+                          : 'Default project folder — Click or use Browse… to choose a project folder.'
+                      }
+                      disabled={creationBusy}
+                      onClick={() => void chooseProjectLocation()}
+                    >
+                      <span dir="auto">{location?.path ?? 'Default project folder'}</span>
+                    </button>
+                    <span id="new-project-location-hint" className="sr-only">
+                      Uses the native folder picker. Activate this field or click Browse… to choose
+                      a different folder.
+                    </span>
                     <button
                       type="button"
                       className="new-project-browse-btn"
@@ -991,26 +1005,47 @@ export function ProjectLibrary({
 
             <fieldset className="new-project-formats" disabled={creationBusy}>
               <legend>Format</legend>
-              <div className="new-project-format-grid">
-                {NEW_PROJECT_FORMATS.map((choice) => {
+              <div className="new-project-format-grid" role="radiogroup" aria-label="Format">
+                {NEW_PROJECT_FORMATS.map((choice, index) => {
                   const selected = choice.id === formatId;
                   const isCustom = choice.size === undefined;
                   const shape = choice.size ?? CUSTOM_DEFAULT_CANVAS;
                   return (
-                    <label
+                    <button
                       key={choice.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={selected}
+                      data-format-id={choice.id}
+                      tabIndex={selected ? 0 : -1}
+                      disabled={creationBusy}
                       className={selected ? 'new-project-format is-selected' : 'new-project-format'}
+                      onClick={() => {
+                        setFormatId(choice.id);
+                        setCreateError(undefined);
+                      }}
+                      onKeyDown={(event) => {
+                        const delta =
+                          event.key === 'ArrowRight' || event.key === 'ArrowDown'
+                            ? 1
+                            : event.key === 'ArrowLeft' || event.key === 'ArrowUp'
+                              ? -1
+                              : 0;
+                        if (delta === 0) return;
+                        event.preventDefault();
+                        const next =
+                          NEW_PROJECT_FORMATS[
+                            (index + delta + NEW_PROJECT_FORMATS.length) %
+                              NEW_PROJECT_FORMATS.length
+                          ]!;
+                        setFormatId(next.id);
+                        setCreateError(undefined);
+                        event.currentTarget.parentElement
+                          ?.querySelector<HTMLButtonElement>(`[data-format-id="${next.id}"]`)
+                          ?.focus();
+                      }}
                     >
-                      <input
-                        type="radio"
-                        name="new-project-format"
-                        value={choice.id}
-                        checked={selected}
-                        onChange={() => {
-                          setFormatId(choice.id);
-                          setCreateError(undefined);
-                        }}
-                      />
+                      <span className="new-project-format-indicator" aria-hidden="true" />
                       <span className="new-project-format-frame" aria-hidden="true">
                         <span
                           className={
@@ -1027,7 +1062,7 @@ export function ProjectLibrary({
                           ? 'Set your own size'
                           : `${shape.width}×${shape.height} · ${newProjectPresetLabel(choice)}`}
                       </span>
-                    </label>
+                    </button>
                   );
                 })}
               </div>

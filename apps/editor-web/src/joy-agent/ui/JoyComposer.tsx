@@ -83,6 +83,7 @@ export interface JoyComposerProps {
   readonly draftScopeKey?: string | undefined;
   /** Active provider/model/effort identity rendered in the bottom-left picker trigger. */
   readonly providerId?: string | null | undefined;
+  readonly harnessLabel?: string | null | undefined;
   readonly modelLabel?: string | null | undefined;
   readonly reasoningEffort?: AgentReasoningEffort | undefined;
   readonly providerIcon?: ReactNode | undefined;
@@ -140,6 +141,7 @@ export function JoyComposer({
   draftStore,
   draftScopeKey,
   providerId,
+  harnessLabel,
   modelLabel,
   reasoningEffort,
   providerIcon,
@@ -268,6 +270,7 @@ export function JoyComposer({
           className="joy-composer-textarea"
           dir={textDirection}
           rows={1}
+          spellCheck={false}
           aria-label={textareaAriaLabel}
           placeholder={placeholder}
           value={value}
@@ -371,14 +374,23 @@ export function JoyComposer({
             type="button"
             className="joy-composer-model-trigger"
             aria-label={`Model selector: ${providerName} ${displayModel}`}
-            aria-haspopup="menu"
-            aria-expanded={modelPickerOpen}
+            aria-controls={modelPickerOpen ? 'joy-model-quick-picker' : undefined}
             data-composer-provider-id={providerId ?? ''}
+            data-composer-harness={harnessLabel ?? ''}
             data-composer-effort={reasoningEffort ?? ''}
             onClick={() => onOpenModelPicker?.()}
+            onKeyDown={(event) => {
+              if (event.key === 'ArrowUp' && !modelPickerOpen) {
+                event.preventDefault();
+                onOpenModelPicker?.();
+              }
+            }}
           >
             {providerIcon ?? (
               <ProviderLogo providerId={providerId} modelId={modelLabel} size={15} />
+            )}
+            {harnessLabel !== undefined && harnessLabel !== null && harnessLabel.trim().length > 0 && (
+              <span className="joy-composer-harness-tag">{harnessLabel.trim()}</span>
             )}
             <span>{displayModel}</span>
             {reasoningEffort !== undefined && (

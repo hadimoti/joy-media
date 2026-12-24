@@ -176,6 +176,7 @@ export interface AcpSelectionState {
   readonly reasoningEffort?: AgentReasoningEffort | undefined;
   readonly modelEfforts?: Readonly<Record<string, AgentReasoningEffort>> | undefined;
   readonly writeApprovalPolicy: AcpWriteApprovalPolicy;
+  readonly autoApprove?: boolean | undefined;
 }
 
 export const DEFAULT_QWEN_ACP_MODELS: ReadonlyArray<{

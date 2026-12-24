@@ -178,6 +178,12 @@ const MCP_ONLY_OPERATION_EVIDENCE: Readonly<
     source: 'apps/cli/src/mcp/stdio-mcp-host.ts',
     tests: ['apps/cli/src/mcp-stdio.test.ts'],
   },
+  'text.setStyle': {
+    id: 'joy-mcp.text-set-style',
+    status: 'verified',
+    source: 'apps/cli/src/commands/edit-cmd.ts',
+    tests: ['apps/cli/src/mcp-stdio.test.ts'],
+  },
 };
 
 function createOperationInputSchema(
@@ -274,6 +280,66 @@ function createSceneCommonProperties(): Readonly<Record<string, JsonSchema>> {
   };
 }
 
+function createTextShadowSchema(): JsonSchema {
+  return {
+    type: 'object',
+    properties: {
+      color: { type: 'string', minLength: 4, maxLength: 7 },
+      offsetX: { type: 'number', minimum: -512, maximum: 512 },
+      offsetY: { type: 'number', minimum: -512, maximum: 512 },
+      blurPx: { type: 'number', minimum: 0, maximum: 512 },
+      opacity: { type: 'number', minimum: 0, maximum: 1 },
+    },
+    required: ['color', 'offsetX', 'offsetY', 'blurPx', 'opacity'],
+    additionalProperties: false,
+  };
+}
+
+function createTextHighlightSpansSchema(): JsonSchema {
+  return {
+    type: 'array',
+    maxItems: 64,
+    items: {
+      oneOf: [
+        {
+          type: 'object',
+          properties: {
+            word: { type: 'string', minLength: 1, maxLength: 200 },
+            color: { type: 'string', minLength: 4, maxLength: 7 },
+          },
+          required: ['word', 'color'],
+          additionalProperties: false,
+        },
+        {
+          type: 'object',
+          properties: {
+            start: { type: 'integer', minimum: 0 },
+            end: { type: 'integer', minimum: 1 },
+            color: { type: 'string', minLength: 4, maxLength: 7 },
+          },
+          required: ['start', 'end', 'color'],
+          additionalProperties: false,
+        },
+      ],
+    },
+  };
+}
+
+function createTextStyleProperties(): Readonly<Record<string, JsonSchema>> {
+  return {
+    fontFamily: { type: 'string', minLength: 1, maxLength: 128 },
+    fontWeight: { type: 'integer', minimum: 100, maximum: 900 },
+    fontSizePx: { type: 'integer', minimum: 8, maximum: 512 },
+    color: { type: 'string', minLength: 4, maxLength: 7 },
+    maxWidthPx: { type: 'number', minimum: 16, maximum: 8192 },
+    shadow: createTextShadowSchema(),
+    textShadow: createTextShadowSchema(),
+    accentWord: { type: 'string', minLength: 1, maxLength: 200 },
+    accentColor: { type: 'string', minLength: 4, maxLength: 7 },
+    highlightSpans: createTextHighlightSpansSchema(),
+  };
+}
+
 const OPERATION_INPUT_SCHEMAS = {
   'timeline.trimClip': createOperationInputSchema(
     'timeline.trimClip',
@@ -334,8 +400,9 @@ const OPERATION_INPUT_SCHEMAS = {
       content: { type: 'string', minLength: 1, maxLength: 500 },
       startUs: { type: 'integer', minimum: 0 },
       durationUs: { type: 'integer', minimum: 1 },
-      placementPreset: { enum: ['center', 'top', 'bottom', 'lower-third'] },
+      placementPreset: { enum: ['center', 'top', 'upper', 'bottom', 'lower-third'] },
       outputRef: createVisualObjectRefSchema(),
+      ...createTextStyleProperties(),
     },
     ['templateId', 'content', 'startUs', 'durationUs', 'placementPreset'],
   ),
@@ -503,6 +570,14 @@ const MCP_ONLY_OPERATION_INPUT_SCHEMAS = {
     },
     ['stockId'],
   ),
+  'text.setStyle': createOperationInputSchema(
+    'text.setStyle',
+    {
+      objectId: { type: 'string', minLength: 1, maxLength: 256 },
+      ...createTextStyleProperties(),
+    },
+    ['objectId'],
+  ),
 } satisfies Readonly<Record<JoyMcpOnlyOperationKind, JoyEditorOperationModelInputSchema>>;
 
 const seeds = [
@@ -661,6 +736,14 @@ const mcpOnlySeeds = [
     'Download a stock media asset from a configured provider into the local library, import it into the project, and place a clip onto the timeline in one CAS-fenced commit.',
     ['stockId'],
     ['assetId', 'clipId'],
+  ],
+  [
+    'text.setStyle',
+    'text',
+    'inspector',
+    'Update typography, font family/weight, color, drop shadow, wrap width, and per-word/span highlights on an existing text object.',
+    ['objectId'],
+    ['objectId'],
   ],
 ] satisfies readonly DefinitionSeed<JoyMcpOnlyOperationKind>[];
 

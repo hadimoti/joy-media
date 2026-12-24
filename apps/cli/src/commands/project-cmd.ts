@@ -50,7 +50,7 @@ import {
   normalizeUniversalTimeline,
   type JoyProjectV1,
 } from '@joy-media/project-schema';
-import { JOY_CODE_OPERATION_KINDS } from '@joy-media/agent-tools';
+import { JOY_MCP_OPERATION_KINDS } from '@joy-media/agent-tools';
 import {
   discoverGeometrySidecar,
   toMcpGeometrySidecarCapability,
@@ -222,6 +222,7 @@ export async function handleProjectCommand(args: string[], flags: CliFlags): Pro
         sub === 'archive-unpack');
     if (
       flags.projectsRoot !== undefined &&
+      sub !== 'list' &&
       sub !== 'create' &&
       sub !== 'duplicate' &&
       sub !== 'migrate' &&
@@ -231,7 +232,7 @@ export async function handleProjectCommand(args: string[], flags: CliFlags): Pro
       !folderImport
     )
       throw usageFailure(
-        '--projects-root is only valid for project create, duplicate, migrate, package unpack, archive-pack, archive-unpack, show, inspect or interchange import.',
+        '--projects-root is only valid for project list, create, duplicate, migrate, package unpack, archive-pack, archive-unpack, show, inspect or interchange import.',
       );
     if (folderImport && flags.native)
       throw usageFailure('--projects-root cannot be combined with --native.');
@@ -2508,6 +2509,8 @@ async function runOpen(args: string[], flags: CliFlags, json: boolean): Promise<
   const head = lifecycle.head;
   const { timeline, visual, lookInstances, artifacts, graph } = head.bundle;
   const tracks = Object.values(timeline.compositions).flatMap((composition) => composition.tracks);
+  const audioTracks = tracks.filter((track) => track.family === 'audio').length;
+  const visualTracks = tracks.length - audioTracks;
   const summary = {
     version: 1,
     kind: 'project-head',
@@ -2516,6 +2519,8 @@ async function runOpen(args: string[], flags: CliFlags, json: boolean): Promise<
     title: visual.title,
     counts: {
       tracks: tracks.length,
+      visualTracks,
+      audioTracks,
       clips: tracks.reduce((count, track) => count + track.clips.length, 0),
       visualObjects: Object.keys(visual.visualObjects).length,
       assets: Object.keys(visual.assets).length,
@@ -2533,7 +2538,7 @@ async function runOpen(args: string[], flags: CliFlags, json: boolean): Promise<
   return 0;
 }
 
-function runListNative(flags: CliFlags, json: boolean): number {
+async function runListNative(flags: CliFlags, json: boolean): Promise<number> {
   if (flags.apply) throw usageFailure('Listing projects is a read-only operation.');
   const database = resolve(flags.sqlitePath ?? getDefaultSqlitePath({ provision: false }));
   const limit = flags.limit ?? 50;
@@ -2557,15 +2562,92 @@ function runListNative(flags: CliFlags, json: boolean): number {
       throw usageFailure('Use a cursor from the same saved-project catalog.');
     }
   }
-  let page: ReturnType<typeof listSavedProjectHeads>;
+  type NativeListedItem = {
+    readonly projectId: string;
+    readonly title: string;
+    readonly revision: string;
+    readonly lifecycleState: 'active' | 'trashed' | 'trashed-changed' | 'unsupported';
+    readonly lifecycleGeneration: number;
+    readonly sourceKind?: 'sqlite-native' | 'joyproj-folder';
+    readonly path?: string;
+  };
+  const merged = new Map<string, NativeListedItem>();
   try {
-    page = listSavedProjectHeads(database, cursor, limit + 1);
+    let headCursor: string | undefined = cursor;
+    for (;;) {
+      const batch = listSavedProjectHeads(database, headCursor, 200);
+      for (const entry of batch) {
+        merged.set(entry.projectId, {
+          ...entry,
+          sourceKind: 'sqlite-native',
+        });
+      }
+      if (batch.length < 200) break;
+      headCursor = batch.at(-1)!.projectId;
+    }
   } catch {
     throw new CommandFailure(
       'PROJECT_HEAD_UNREADABLE',
       'The saved project catalog could not be read.',
     );
   }
+  const catalogPath = folderProfile(flags.sqlitePath).catalogPath;
+  for (const location of listFolderLocations(catalogPath)) {
+    if (cursor !== undefined && location.projectId <= cursor) continue;
+    let folder;
+    try {
+      const readLifecycle = (db: DatabaseSync) =>
+        readSavedProjectLifecycleFromDatabase(db, location.projectId);
+      let result;
+      try {
+        folder = await openLocatedFolder(catalogPath, location.projectId, 'read-only');
+        if (!folder) throw new Error('Folder locator was removed');
+        result = await withProjectFolderOperation(folder, location.projectId, false, readLifecycle);
+      } catch (error) {
+        if (
+          !(error instanceof CommandFailure) ||
+          error.code !== 'PROJECT_FOLDER_BUSY' ||
+          location.binding === undefined
+        )
+          throw error;
+        result = readBoundProjectFolderWalSnapshot(
+          location.root,
+          location.projectId,
+          location.binding,
+          readLifecycle,
+        );
+      }
+      if (!result.ok || result.value.kind !== 'found') {
+        continue;
+      }
+      const { head, state, generation } = result.value;
+      merged.set(location.projectId, {
+        projectId: location.projectId,
+        title: head.bundle.visual.title,
+        revision: head.revision,
+        lifecycleState: state,
+        lifecycleGeneration: generation,
+        sourceKind: 'joyproj-folder',
+        path: folder?.root ?? location.root,
+      });
+    } catch {
+      merged.set(location.projectId, {
+        projectId: location.projectId,
+        title: location.projectId,
+        revision: '',
+        lifecycleState: 'unsupported',
+        lifecycleGeneration: 0,
+        sourceKind: 'joyproj-folder',
+        path: location.root,
+      });
+    } finally {
+      if (folder) await folder.close();
+    }
+  }
+  const sorted = [...merged.values()].sort((a, b) =>
+    a.projectId < b.projectId ? -1 : a.projectId > b.projectId ? 1 : 0,
+  );
+  const page = sorted.slice(0, limit + 1);
   const items = page.slice(0, limit);
   const nextCursor =
     page.length <= limit
@@ -2588,7 +2670,7 @@ function runListNative(flags: CliFlags, json: boolean): number {
 }
 
 async function runList(flags: CliFlags, json: boolean): Promise<number> {
-  if (flags.native) return runListNative(flags, json);
+  if (flags.native) return await runListNative(flags, json);
   if (flags.limit !== undefined || flags.cursor !== undefined)
     throw usageFailure('Project paging requires project list --native.');
   const legacy = listProjects(flags.sqlitePath, (id, why) =>
@@ -2724,8 +2806,6 @@ async function runCreate(args: string[], flags: CliFlags, json: boolean): Promis
   const title = named ?? positional ?? 'Untitled Project';
   if (flags.output !== undefined)
     throw usageFailure('--output is not supported for project create; use project export.');
-  if (flags.native && flags.projectsRoot !== undefined)
-    throw usageFailure('--projects-root cannot be combined with legacy --native creation.');
   if (flags.machine !== undefined) {
     if (flags.project !== undefined)
       throw usageFailure('--project is not supported for project create.');
@@ -2737,7 +2817,9 @@ async function runCreate(args: string[], flags: CliFlags, json: boolean): Promis
         2,
       );
   }
-  if (flags.native) return runCreateNative(title, flags, json);
+  // `--projects-root` always creates a native `.joyproj` folder project, so
+  // `--native --projects-root` is compatible and routes directly to folder create.
+  if (flags.native && flags.projectsRoot === undefined) return runCreateNative(title, flags, json);
   return await runCreateFolder(title, flags, json);
 }
 
@@ -3243,6 +3325,8 @@ async function runShow(
   }
 
   if (json) {
+    const audioTracksCount = tracks.filter((track) => track.family === 'audio').length;
+    const visualTracksCount = tracks.length - audioTracksCount;
     const basePayload = {
       id: res.project.id,
       title: res.project.title,
@@ -3260,6 +3344,13 @@ async function runShow(
       emitJson(basePayload);
       return 0;
     }
+    const summary = {
+      tracksCount: tracks.length,
+      visualTracksCount,
+      audioTracksCount,
+      clipsCount: tracks.reduce((sum, track) => sum + track.clips.length, 0),
+      assetsCount: Object.keys(res.project.assets ?? {}).length,
+    };
     const compositionFps = root ? root.frameRate.num / root.frameRate.den : 30;
     const compositionId = root?.id ?? res.project.rootCompositionId;
     const clips = (root?.tracks ?? []).flatMap((track) =>
@@ -3299,6 +3390,7 @@ async function runShow(
     const geometryCapability = toMcpGeometrySidecarCapability(geometryDiscovery);
     emitJson({
       ...basePayload,
+      summary,
       composition: {
         id: compositionId,
         width: root?.width ?? 1080,
@@ -3310,7 +3402,7 @@ async function runShow(
       scenes,
       assets,
       capabilities: {
-        supportedOperations: [...JOY_CODE_OPERATION_KINDS],
+        supportedOperations: [...JOY_MCP_OPERATION_KINDS],
         renderPresets: ['png', 'rgba', 'mp4', 'prores'],
         supports3dScenes: true,
         supportsHtmlScenes: true,

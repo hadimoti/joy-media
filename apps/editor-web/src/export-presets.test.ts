@@ -88,26 +88,26 @@ describe('export format presets', () => {
       shape: '9:16',
       size: { width: 1080, height: 1920 },
       frameRate: 30,
-      videoBitrate: 62_208_000,
+      videoBitrate: 15_000_000,
       audio: { codec: 'aac', sampleRate: 48_000, channels: 2, bitrate: 128_000 },
     });
     expect(EXPORT_PRESETS['instagram-feed-4x5']).toMatchObject({
       shape: '4:5',
       size: { width: 1080, height: 1350 },
       frameRate: 30,
-      videoBitrate: 43_740_000,
+      videoBitrate: 12_000_000,
     });
     expect(EXPORT_PRESETS['square-1080']).toMatchObject({
       shape: '1:1',
       size: { width: 1080, height: 1080 },
       frameRate: 30,
-      videoBitrate: 34_992_000,
+      videoBitrate: 10_000_000,
     });
     expect(EXPORT_PRESETS['landscape-4k']).toMatchObject({
       shape: '16:9',
       size: { width: 3840, height: 2160 },
       frameRate: 30,
-      videoBitrate: 248_832_000,
+      videoBitrate: 45_000_000,
     });
   });
 
@@ -123,11 +123,14 @@ describe('export format presets', () => {
       width: 1080,
       height: 1080,
       frameRate: 30,
-      videoBitrate: 34_992_000,
+      videoBitrate: 10_000_000,
       audio: { codec: 'aac', sampleRate: 48_000, channels: 2, bitrate: 128_000 },
     });
     expect(resolveExportSettings('custom', { width: 640, height: 360 }).videoBitrate).toBe(
-      6_912_000,
+      2_000_000,
+    );
+    expect(resolveExportSettings('custom', { width: 1080, height: 1920 }).videoBitrate).toBe(
+      14_929_920,
     );
   });
 });

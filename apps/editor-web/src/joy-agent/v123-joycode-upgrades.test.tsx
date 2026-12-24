@@ -1,0 +1,635 @@
+// @vitest-environment jsdom
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { buildEditorContext } from '@joy-media/agent-tools';
+import { buildReferenceSpikeProject } from '@joy-media/test-fixtures';
+import { AgentPanel } from '../AgentPanel.js';
+import { DEFAULT_AGENT_POLICY } from '../agent-policy-settings.js';
+import {
+  anchorPointForSurface,
+  clampOverlayPointToSafeArea,
+} from '../agent-presence-flight.js';
+import { EditorSession } from '../editor-session.js';
+import { INITIAL_EDITOR_PROJECT } from '../editor-project.js';
+import {
+  createJoyCodeSessionProject,
+  joyCodeLocalSessionIndexKey,
+} from '../joy-code-session-project.js';
+import type { JoyCodeProjectSessionNativeHost } from '../joy-code-session-native-adapter.js';
+import { acpLiveTurnStore } from './acp-live-turn-store.js';
+import { acpSelectionStore } from './acp-selection-store.js';
+import { createJoyCodeSessionCoordinator } from './session-coordinator.js';
+import {
+  deriveCleanConversationTitle,
+  formatPermissionRequestSummary,
+  formatToolStep,
+} from './tool-step-formatter.js';
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+Element.prototype.scrollIntoView = vi.fn();
+
+function memoryStorage() {
+  const map = new Map<string, string>();
+  return {
+    getItem: (key: string) => map.get(key) ?? null,
+    setItem: (key: string, value: string) => {
+      map.set(key, value);
+    },
+    removeItem: (key: string) => {
+      map.delete(key);
+    },
+  };
+}
+
+function installAcpBridgeMock() {
+  const invokeCalls: Array<{ channel: string; payload: unknown }> = [];
+  const streamListeners = new Set<(ev: Record<string, unknown>) => void>();
+  const uiListeners = new Set<(ev: Record<string, unknown>) => void>();
+  let resolvePromptFn: ((res: Record<string, unknown>) => void) | null = null;
+
+  (window as unknown as { joyDesktop?: unknown }).joyDesktop = {
+    channels: [
+      'desktop.acp.list-agents',
+      'desktop.acp.prompt',
+      'desktop.acp.cancel',
+      'desktop.acp.permission',
+      'desktop.acp.steer',
+    ],
+    invoke: vi.fn((channel: string, payload?: unknown) => {
+      invokeCalls.push({ channel, payload });
+      if (channel === 'desktop.acp.prompt') {
+        return new Promise<Record<string, unknown>>((resolvePrompt) => {
+          resolvePromptFn = resolvePrompt;
+        });
+      }
+      return Promise.resolve({ ok: true });
+    }),
+    onAgentStreamV1: (listener: (ev: Record<string, unknown>) => void) => {
+      streamListeners.add(listener);
+      return () => streamListeners.delete(listener);
+    },
+    onAcpStreamEvent: (listener: (ev: Record<string, unknown>) => void) => {
+      uiListeners.add(listener);
+      return () => uiListeners.delete(listener);
+    },
+  };
+
+  return {
+    invokeCalls,
+    emitStream: (ev: Record<string, unknown>) => {
+      for (const l of [...streamListeners]) l(ev);
+    },
+    emitUi: (ev: Record<string, unknown>) => {
+      for (const l of [...uiListeners]) l(ev);
+    },
+    resolvePrompt: (res: Record<string, unknown>) => {
+      const fn = resolvePromptFn;
+      resolvePromptFn = null;
+      fn?.(res);
+    },
+  };
+}
+
+function typeAndSend(container: HTMLElement, text: string): void {
+  const textarea = container.querySelector<HTMLTextAreaElement>(
+    'textarea[aria-label="Message Joy Code"]',
+  )!;
+  const setValue = Object.getOwnPropertyDescriptor(
+    window.HTMLTextAreaElement.prototype,
+    'value',
+  )!.set!;
+  act(() => {
+    setValue.call(textarea, text);
+    textarea.dispatchEvent(new window.Event('input', { bubbles: true }));
+  });
+  act(() => {
+    container.querySelector<HTMLButtonElement>('button.joy-code-send')!.click();
+  });
+}
+
+let activeRoot: Root | undefined;
+let activeContainer: HTMLDivElement | undefined;
+
+afterEach(() => {
+  act(() => activeRoot?.unmount());
+  activeContainer?.remove();
+  activeRoot = undefined;
+  activeContainer = undefined;
+  acpSelectionStore.select(null);
+  acpLiveTurnStore.resetForTest();
+  delete (window as unknown as { joyDesktop?: unknown }).joyDesktop;
+});
+
+describe('JOY Media v1.2.3 Joy Code upgrades & desktop bug fixes', () => {
+  it('formats raw ACP/MCP tool steps into Hermes-Agent-style human titles, targets, line ranges, and exit badges (UI Upgrade #1, BUG-08)', () => {
+    expect(
+      formatToolStep({
+        label: 'Read',
+        status: 'completed',
+        argsSummary: JSON.stringify({
+          file_path: 'C:/Users/HadiMoti/Desktop/project5/BRIEF.md',
+          offset: 1,
+          limit: 120,
+        }),
+      }),
+    ).toMatchObject({
+      kind: 'read',
+      verb: 'Read',
+      target: 'project5/BRIEF.md',
+      badge: 'L1–L120',
+    });
+
+    expect(
+      formatToolStep({
+        label: 'Bash',
+        status: 'completed',
+        argsSummary: JSON.stringify({ command: 'ffmpeg -af ebur128 -i out.mp4 -f null -' }),
+        resultSummary: JSON.stringify({ exitCode: 0 }),
+      }),
+    ).toMatchObject({
+      kind: 'run',
+      verb: 'Run',
+      target: 'ffmpeg -af ebur128 -i out.mp4 -f null -',
+      badge: 'exit 0',
+      badgeTone: 'ok',
+    });
+
+    expect(
+      formatToolStep({
+        label: 'Bash',
+        status: 'failed',
+        argsSummary: JSON.stringify({ command: 'node render.mjs' }),
+        errorDetail: 'exited with code 1',
+      }),
+    ).toMatchObject({
+      kind: 'error',
+      badge: 'exit 1',
+      badgeTone: 'fail',
+    });
+
+    expect(
+      formatToolStep({
+        label: 'Grep',
+        status: 'completed',
+        argsSummary: JSON.stringify({ pattern: 'joy_edit', path: 'apps/editor-web' }),
+      }),
+    ).toMatchObject({
+      kind: 'search',
+      verb: 'Search',
+      target: '"joy_edit" in apps/editor-web',
+    });
+
+    expect(
+      formatToolStep({
+        label: 'TaskCreate',
+        status: 'completed',
+        argsSummary: JSON.stringify({ subject: 'Render 3D scene' }),
+      }),
+    ).toMatchObject({
+      kind: 'task',
+      verb: 'Create task',
+      target: 'Render 3D scene',
+    });
+
+    expect(
+      formatToolStep({
+        label: 'TaskUpdate',
+        status: 'completed',
+        argsSummary: JSON.stringify({ subject: 'Timeline assembly', status: 'completed' }),
+      }),
+    ).toMatchObject({
+      kind: 'task',
+      verb: 'Update task',
+      target: 'Timeline assembly',
+      badge: 'completed',
+      badgeTone: 'ok',
+    });
+
+    expect(
+      formatToolStep({
+        label: 'CodeMode',
+        status: 'completed',
+        argsSummary: JSON.stringify({ code: '// comment\nassembleTimeline(project5)' }),
+      }),
+    ).toMatchObject({
+      kind: 'run',
+      verb: 'Execute timeline script',
+      target: 'assembleTimeline(project5)',
+    });
+
+    expect(
+      formatToolStep({
+        label: 'CodeModeWait',
+        status: 'running',
+        argsSummary: JSON.stringify({ taskId: 'bg-render-1' }),
+      }),
+    ).toMatchObject({
+      kind: 'wait',
+      verb: 'Wait for background task',
+      target: 'bg-render-1',
+    });
+
+    expect(
+      formatToolStep({
+        label: 'joy_edit',
+        status: 'completed',
+        argsSummary: JSON.stringify({
+          operation: { kind: 'composition.setDuration', durationUs: 22_000_000 },
+        }),
+      }),
+    ).toMatchObject({
+      kind: 'timeline',
+      verb: 'Timeline edit',
+      target: 'composition.setDuration · 22.0s',
+    });
+
+    expect(formatToolStep({ label: 'joy_project_inspect', status: 'running' })).toMatchObject({
+      kind: 'read',
+      verb: 'Inspect live project',
+    });
+  });
+
+  it('builds structured permission summaries with payload details and cleans auto-titles (BUG-05, BUG-11)', () => {
+    const summary = formatPermissionRequestSummary({
+      title: 'joy_edit: Staged destructive edit (composition.setDuration) awaiting operator approval',
+      toolKind: 'edit',
+      toolName: 'joy_edit',
+      destructive: true,
+      arguments: {
+        expectedRevision: 'rev-local-001',
+        operation: {
+          kind: 'composition.setDuration',
+          previousDurationUs: 60_000_000,
+          durationUs: 22_000_000,
+        },
+      },
+    });
+    expect(summary.heading).toBe('Timeline edit · composition.setDuration');
+    expect(summary.isDestructive).toBe(true);
+    expect(summary.riskLabel).toBe('Destructive edit');
+    expect(summary.rows.some((r) => r.label === 'Duration' && r.value.includes('22.0s (22,000,000 µs)'))).toBe(true);
+    expect(summary.rows.some((r) => r.label === 'CAS revision' && r.value === 'rev-local-001')).toBe(true);
+    expect(summary.jsonPreview).toContain('"durationUs": 22000000');
+
+    expect(
+      deriveCleanConversationTitle(undefined, [
+        {
+          role: 'user',
+          body: 'Read `C:/Users/HadiMoti/Desktop/social-posts/Instagram.com/project5/BRIEF.md` and check **3D Vault**',
+        },
+      ]),
+    ).toBe('Read project5/BRIEF.md and check 3D Vault');
+  });
+
+  it('keeps floating overlay anchored outside Program Monitor center and above approval cards (BUG-07)', () => {
+    const monitorAnchor = anchorPointForSurface(
+      { left: 200, top: 80, width: 600, height: 700 },
+      'monitor',
+    );
+    // Must stay at top-right safe chrome edge, never horizontally centered at x=500.
+    expect(monitorAnchor.x).toBeGreaterThan(700);
+    expect(monitorAnchor.y).toBe(96);
+
+    const root = document.createElement('div');
+    const monitor = document.createElement('div');
+    monitor.className = 'monitor-canvas';
+    monitor.getBoundingClientRect = () =>
+      ({ left: 200, top: 80, right: 800, bottom: 780, width: 600, height: 700 } as DOMRect);
+    const approval = document.createElement('div');
+    approval.className = 'joy-code-approval-card';
+    approval.getBoundingClientRect = () =>
+      ({ left: 900, top: 500, right: 1200, bottom: 680, width: 300, height: 180 } as DOMRect);
+    root.append(monitor, approval);
+
+    const safeFromMonitor = clampOverlayPointToSafeArea({ x: 500, y: 400 }, root);
+    expect(safeFromMonitor.x).toBeGreaterThanOrEqual(700);
+
+    const safeFromApproval = clampOverlayPointToSafeArea({ x: 1180, y: 660 }, root);
+    expect(safeFromApproval.y).toBeLessThan(500);
+  });
+
+  it('renders right-aligned Approval card with payload, enables persistent Auto Approve across subsequent requests, and shows composer pill + harness + spellCheck=false + rendered user markdown (UI Upgrade #2, BUG-01, BUG-05, BUG-06, BUG-11)', async () => {
+    const harness = installAcpBridgeMock();
+    acpSelectionStore.select({
+      agentId: 'qwen',
+      agentName: 'Qwen Code',
+      modelOptionId: 'qwen4-max',
+      modelName: 'Qwen4-Max',
+      reasoningEffort: 'high',
+      writeApprovalPolicy: 'staged-proposal',
+    });
+
+    const project = buildReferenceSpikeProject();
+    const session = new EditorSession(memoryStorage(), project, INITIAL_EDITOR_PROJECT);
+    activeContainer = document.createElement('div');
+    document.body.append(activeContainer);
+    activeRoot = createRoot(activeContainer);
+
+    act(() => {
+      activeRoot!.render(
+        <AgentPanel
+          project={project}
+          selectedClipIds={[]}
+          playheadUs={0}
+          agentContext={buildEditorContext(project)}
+          onUndo={() => undefined}
+          session={session}
+          settings={DEFAULT_AGENT_POLICY}
+          storage={memoryStorage() as never}
+          creativeBriefOptedIn
+        />,
+      );
+    });
+
+    // BUG-05: spellCheck=false on composer textarea
+    const textarea = activeContainer.querySelector<HTMLTextAreaElement>(
+      'textarea[aria-label="Message Joy Code"]',
+    )!;
+    expect(textarea.getAttribute('spellcheck')).toBe('false');
+
+    // BUG-01 & BUG-06: model selector stays a plain ControlType.Button (no aria-haspopup/aria-expanded menubutton trap in Windows Chromium UIA), opens on click, shows Qwen Code visibly
+    const modelTrigger = activeContainer.querySelector<HTMLButtonElement>(
+      'button[aria-label^="Model selector"]',
+    )!;
+    expect(modelTrigger.getAttribute('aria-haspopup')).toBeNull();
+    expect(modelTrigger.getAttribute('aria-expanded')).toBeNull();
+    expect(modelTrigger.textContent).toContain('Qwen Code');
+    act(() => modelTrigger.click());
+    expect(modelTrigger.getAttribute('aria-controls')).toBe('joy-model-quick-picker');
+    const picker = activeContainer.querySelector('[data-testid="joy-model-quick-picker"]');
+    expect(picker).not.toBeNull();
+    expect(picker?.textContent).toContain('Model · Qwen Code');
+    act(() => modelTrigger.click());
+
+    // CSS contract: right-aligned approval actions
+    const here = dirname(fileURLToPath(import.meta.url));
+    const panelCss = readFileSync(resolve(here, '../AgentPanel.css'), 'utf8');
+    expect(panelCss).toMatch(/\.joy-code-approval-actions\s*\{[^}]*justify-content:\s*flex-end/s);
+
+    // Send prompt containing markdown tokens -> user bubble renders <strong> and <code> cleanly
+    typeAndSend(activeContainer, 'Check **3D Vault** with `ffprobe`');
+    const userBubble = activeContainer.querySelector('.joy-public-user-bubble')!;
+    expect(userBubble.querySelector('strong')?.textContent).toBe('3D Vault');
+    expect(userBubble.querySelector('code')?.textContent).toBe('ffprobe');
+
+    const promptCall = harness.invokeCalls.find((c) => c.channel === 'desktop.acp.prompt')!;
+    const payload = promptCall.payload as { requestId: string; conversationId: string };
+
+    // Emit destructive joy_edit permission request with full arguments
+    act(() => {
+      harness.emitUi({
+        kind: 'permission-request',
+        conversationId: payload.conversationId,
+        requestId: payload.requestId,
+        permissionId: 'perm-1',
+        callId: 'tc-1',
+        title: 'joy_edit: Staged destructive edit (composition.setDuration) awaiting operator approval',
+        toolKind: 'edit',
+        toolName: 'joy_edit',
+        destructive: true,
+        arguments: {
+          expectedRevision: 'rev-42',
+          operation: { kind: 'composition.setDuration', durationUs: 22_000_000 },
+        },
+      });
+    });
+
+    const card = activeContainer.querySelector('.joy-code-approval-card')!;
+    expect(card).not.toBeNull();
+    expect(card.textContent).toContain('Timeline edit · composition.setDuration');
+    expect(card.textContent).toContain('22.0s (22,000,000 µs)');
+    expect(card.textContent).toContain('rev-42');
+
+    const actionButtons = [...card.querySelectorAll<HTMLButtonElement>('.joy-code-approval-actions button')];
+    expect(actionButtons.map((b) => b.textContent?.trim())).toEqual([
+      'Auto Approve',
+      'Reject',
+      'Allow',
+    ]);
+
+    // Clicking Auto Approve allows immediately + enables persistent autoApprove
+    act(() => {
+      actionButtons[0]!.click();
+    });
+    expect(acpSelectionStore.getSnapshot()?.autoApprove).toBe(true);
+    expect(
+      harness.invokeCalls.filter((c) => c.channel === 'desktop.acp.permission').at(-1)?.payload,
+    ).toEqual({ permissionId: 'perm-1', outcome: 'allow_always' });
+
+    // Visible Auto Approve pill renders in composer footer
+    const autoPill = activeContainer.querySelector<HTMLButtonElement>(
+      '[data-testid="joy-auto-approve-pill"]',
+    )!;
+    expect(autoPill).not.toBeNull();
+    expect(autoPill.getAttribute('aria-pressed')).toBe('true');
+
+    // Subsequent permission request auto-approves immediately without pausing/rendering card
+    act(() => {
+      harness.emitUi({
+        kind: 'permission-request',
+        conversationId: payload.conversationId,
+        requestId: payload.requestId,
+        permissionId: 'perm-2',
+        callId: 'tc-2',
+        title: 'joy_edit: Staged destructive edit (clip.remove)',
+        toolKind: 'edit',
+      });
+    });
+    expect(activeContainer.querySelector('.joy-code-approval-card')).toBeNull();
+    expect(
+      harness.invokeCalls.filter((c) => c.channel === 'desktop.acp.permission').at(-1)?.payload,
+    ).toEqual({ permissionId: 'perm-2', outcome: 'allow_always' });
+
+    // Clicking composer Auto Approve pill disables it with one click
+    act(() => autoPill.click());
+    expect(acpSelectionStore.getSnapshot()?.autoApprove).toBe(false);
+    expect(activeContainer.querySelector('[data-testid="joy-auto-approve-pill"]')).toBeNull();
+  });
+
+  it('survives AgentPanel unmount/remount (live-head reopen) without wiping the active ACP turn or dropping completion (BUG-12)', async () => {
+    const harness = installAcpBridgeMock();
+    acpSelectionStore.select({
+      agentId: 'qwen',
+      agentName: 'Qwen Code',
+      modelOptionId: 'qwen4-max',
+      writeApprovalPolicy: 'staged-proposal',
+    });
+
+    const storage = memoryStorage();
+    const project = buildReferenceSpikeProject();
+    const session = new EditorSession(storage, project, INITIAL_EDITOR_PROJECT);
+    activeContainer = document.createElement('div');
+    document.body.append(activeContainer);
+    activeRoot = createRoot(activeContainer);
+
+    const mountPanel = () => {
+      act(() => {
+        activeRoot!.render(
+          <AgentPanel
+            project={project}
+            selectedClipIds={[]}
+            playheadUs={0}
+            agentContext={buildEditorContext(project)}
+            onUndo={() => undefined}
+            session={session}
+            settings={DEFAULT_AGENT_POLICY}
+            storage={storage as never}
+            creativeBriefOptedIn
+          />,
+        );
+      });
+    };
+
+    mountPanel();
+    typeAndSend(activeContainer, 'Assemble live timeline');
+    const promptCall = harness.invokeCalls.find((c) => c.channel === 'desktop.acp.prompt')!;
+    const payload = promptCall.payload as { requestId: string; conversationId: string };
+
+    act(() => {
+      harness.emitUi({
+        kind: 'tool-call',
+        conversationId: payload.conversationId,
+        requestId: payload.requestId,
+        toolCall: { callId: 't1', title: 'joy_project_inspect', status: 'completed' },
+      });
+      harness.emitStream({
+        requestId: payload.requestId,
+        type: 'part',
+        kind: 'text',
+        text: 'Duration updated; now importing clips.',
+      });
+    });
+
+    // Simulate App.tsx reopen() unmounting and remounting AgentPanel at the new revision!
+    act(() => activeRoot!.unmount());
+    activeRoot = createRoot(activeContainer);
+    mountPanel();
+
+    const liveTurn = activeContainer.querySelector('[data-joy-live-turn="true"]');
+    expect(liveTurn).not.toBeNull();
+    expect(liveTurn?.textContent).toContain('Completed 1 action');
+    expect(liveTurn?.textContent).toContain('Duration updated; now importing clips.');
+    expect(activeContainer.querySelector('button[aria-label*="Stop"]')).not.toBeNull();
+
+    // Prompt completes AFTER remount -> reply + actions land cleanly in the remounted panel!
+    await act(async () => {
+      harness.resolvePrompt({ accepted: true, stopReason: 'end_turn' });
+    });
+
+    expect(activeContainer.querySelector('[data-joy-live-turn="true"]')).toBeNull();
+    const assistant = activeContainer.querySelector('[data-turn-role="assistant"]');
+    expect(assistant?.textContent).toContain('Duration updated; now importing clips.');
+    expect(assistant?.textContent).toContain('Completed 1 action');
+  });
+
+  it('retries stale-project commits automatically, preserves unsaved replies locally on stale index conflict, and recovers cleanly via retryNativeSync (BUG-10)', async () => {
+    const storage = memoryStorage();
+    const project = buildReferenceSpikeProject();
+    const seeded = createJoyCodeSessionProject(project.id, 's1', '2026-12-23T00:00:00.000Z');
+    let serverRecord = seeded;
+    let serverIndexRev = 'idx-1';
+    let commitMode: 'stale-project-once' | 'stale-index' | 'ok' = 'stale-project-once';
+    let commitCalls = 0;
+
+    const host: JoyCodeProjectSessionNativeHost = {
+      browserProjectId: project.id,
+      catalogProjectId: 'cat-1',
+      async readProject() {
+        return {
+          schemaVersion: 1,
+          status: 'ready',
+          projectId: 'cat-1',
+          projectRevision: 'head-2',
+          indexRevision: serverIndexRev,
+          record: { ...serverRecord, projectId: 'cat-1' },
+        };
+      },
+      async inspectCorruption() {
+        throw new Error('unused');
+      },
+      async recoverProject() {
+        throw new Error('unused');
+      },
+      async commitProject(req) {
+        commitCalls += 1;
+        if (commitMode === 'stale-project-once') {
+          commitMode = 'ok';
+          return { schemaVersion: 1, status: 'stale-project', currentProjectRevision: 'head-2' };
+        }
+        if (commitMode === 'stale-index') {
+          return { schemaVersion: 1, status: 'stale', currentIndexRevision: serverIndexRev };
+        }
+        serverRecord = { ...req.record, projectId: project.id };
+        serverIndexRev = req.indexRevision;
+        return {
+          schemaVersion: 1,
+          status: 'committed',
+          projectRevision: 'head-2',
+          indexRevision: req.indexRevision,
+        };
+      },
+    };
+
+    const coord = createJoyCodeSessionCoordinator({
+      browserProjectId: project.id,
+      catalogProjectId: 'cat-1',
+      storage,
+      nativeProjectSessionHostFactory: async () => host,
+    });
+    await coord.waitForNativeReady();
+
+    // 1. stale-project retries transparently without blocking writes!
+    const t1 = coord.beginTurn(coord.getVerifiedScope('s1')!, 'desktop', 'r1');
+    if (!t1.ok) throw new Error('expected t1');
+    const a1 = coord.append(t1.lease, { role: 'user', body: 'First prompt' });
+    if (!a1.ok) throw new Error('expected a1');
+    expect((await a1.committed).ok).toBe(true);
+    expect(commitCalls).toBe(2);
+    expect(coord.getSnapshot().nativeWritesBlocked).toBe(false);
+    coord.finish(t1.lease, 'completed');
+
+    // 2. Real stale index conflict preserves unsaved reply locally (nativeMirror=false).
+    commitMode = 'stale-index';
+    const t2 = coord.beginTurn(coord.getVerifiedScope('s1')!, 'desktop', 'r2');
+    if (!t2.ok) throw new Error('expected t2');
+    const a2 = coord.append(t2.lease, { role: 'assistant', body: 'Final Turn 2 summary!' });
+    if (!a2.ok) throw new Error('expected a2');
+    expect((await a2.committed).ok).toBe(false);
+    coord.finish(t2.lease, 'completed');
+    expect(coord.getSnapshot().nativeWritesBlocked).toBe(true);
+
+    const localRaw = storage.getItem(joyCodeLocalSessionIndexKey(project.id));
+    expect(localRaw).toContain('Final Turn 2 summary!');
+
+    // 3. Reopening a fresh coordinator merges the additive unsaved Turn 2 reply instead of dropping it!
+    commitMode = 'ok';
+    const reopened = createJoyCodeSessionCoordinator({
+      browserProjectId: project.id,
+      catalogProjectId: 'cat-1',
+      storage,
+      nativeProjectSessionHostFactory: async () => host,
+    });
+    await reopened.waitForNativeReady();
+    await reopened.flushNativeCommits();
+    expect(
+      reopened.getSnapshot().activeConversation.messages.some((m) =>
+        m.body.includes('Final Turn 2 summary!'),
+      ),
+    ).toBe(true);
+    expect(reopened.getSnapshot().nativeWritesBlocked).toBe(false);
+
+    // 4. Explicit retryNativeSync clears deadlock and unblocks Send / New session cleanly.
+    const retryRes = await coord.retryNativeSync();
+    expect(retryRes.ok).toBe(true);
+    expect(coord.getSnapshot().nativeWritesBlocked).toBe(false);
+    const created = await coord.createSession(coord.getVerifiedScope('s1')!, 'desktop');
+    expect(created.ok).toBe(true);
+
+    reopened.dispose();
+    coord.dispose();
+  });
+});

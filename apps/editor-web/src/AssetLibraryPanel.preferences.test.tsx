@@ -2,7 +2,11 @@
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
-import { AssetLibraryPanel } from './AssetLibraryPanel.js';
+import {
+  AssetLibraryPanel,
+  format3dModelDisplayTitle,
+  formatCompactTabCount,
+} from './AssetLibraryPanel.js';
 import { DEFAULT_EDITOR_UI_PREFERENCES, EDITOR_UI_PREFERENCES_KEY } from './ui-preferences.js';
 (
   globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -269,17 +273,31 @@ it('recovers unsupported saved mediaKind without blanking, preserves legacy tag 
       await Promise.resolve();
     });
 
-    // No blank panel, no obsolete VPS bucket sidebar, no dead availability filter.
+    // No blank panel, no obsolete VPS bucket sidebar, no dead availability filter, no "All" tab.
+    // Unsupported saved mediaKind falls back safely to the first concrete tab ("Images").
     expect(container.querySelector('.asset-library-sidebar')).toBeNull();
     expect(container.querySelector('[aria-label="Filter by availability"]')).toBeNull();
-    expect(container.textContent).toContain('صدا intro.wav');
+    expect(container.querySelector('[data-panel-tab-id="all"]')).toBeNull();
+    expect(
+      container.querySelector('[data-panel-tab-id="image"]')?.getAttribute('aria-selected'),
+    ).toBe('true');
     expect(container.textContent).toContain('Brand Mark');
+    expect(container.textContent).not.toContain('صدا intro.wav');
 
     // User-authored asset names use dir="auto" and byte sizes are wrapped in <bdi>.
-    const names = Array.from(container.querySelectorAll<HTMLElement>('.asset-card-name'));
-    expect(names.length).toBeGreaterThanOrEqual(2);
-    expect(names.every((el) => el.getAttribute('dir') === 'auto')).toBe(true);
+    const imageNames = Array.from(container.querySelectorAll<HTMLElement>('.asset-card-name'));
+    expect(imageNames.length).toBeGreaterThanOrEqual(1);
+    expect(imageNames.every((el) => el.getAttribute('dir') === 'auto')).toBe(true);
     expect(container.querySelector('.asset-card-meta bdi')).not.toBeNull();
+
+    // Switch to Audio tab: user-authored RTL/mixed names and legacy tag search still match cleanly.
+    const audioTab = container.querySelector<HTMLButtonElement>('[data-panel-tab-id="audio"]');
+    expect(audioTab).not.toBeNull();
+    await act(async () => audioTab!.click());
+    expect(container.textContent).toContain('صدا intro.wav');
+    expect(container.textContent).not.toContain('Brand Mark');
+    const names = Array.from(container.querySelectorAll<HTMLElement>('.asset-card-name'));
+    expect(names.every((el) => el.getAttribute('dir') === 'auto')).toBe(true);
 
     // Searching by legacy `category-*` tag and Persian text still matches cleanly.
     const searchToggle = container.querySelector<HTMLButtonElement>('button[aria-label*="Search"]');
@@ -397,9 +415,17 @@ it('hydrates saved 3d mediaKind with valid 3D index data, filters by category ra
     expect(container.querySelector('[aria-label="3D model categories"]')).not.toBeNull();
     expect(container.textContent).toContain('Sports Car');
     expect(container.textContent).toContain('Lounge Chair');
-    const allTab = container.querySelector<HTMLButtonElement>('[aria-label="All, 3 assets"]');
+    const tabs = Array.from(container.querySelectorAll<HTMLButtonElement>('[role="tab"]')).filter(
+      (el) => el.hasAttribute('data-panel-tab-id'),
+    );
+    expect(tabs.map((el) => el.getAttribute('data-panel-tab-id'))).toEqual([
+      'image',
+      'video',
+      'audio',
+      '3d',
+    ]);
     const tab3d = container.querySelector<HTMLButtonElement>('[aria-label="3D, 2 assets"]');
-    expect(allTab).not.toBeNull();
+    expect(container.querySelector('[data-panel-tab-id="all"]')).toBeNull();
     expect(tab3d?.getAttribute('aria-selected')).toBe('true');
 
     const vehiclesTab = container.querySelector<HTMLButtonElement>('[aria-label="Vehicles (1)"]');
@@ -609,6 +635,145 @@ it('keeps 2D catalog healthy when optional 3D index is missing, malformed, or re
       container.remove();
     }
   } finally {
+    if (prior) Object.defineProperty(window, 'joyDesktop', prior);
+    else Reflect.deleteProperty(window, 'joyDesktop');
+  }
+});
+
+it('removes the All tab, normalizes saved "all" to Images without overwriting storage, compacts large counts, and humanizes generic 3D pack titles', async () => {
+  expect(formatCompactTabCount(0)).toBe('0');
+  expect(formatCompactTabCount(10)).toBe('10');
+  expect(formatCompactTabCount(999)).toBe('999');
+  expect(formatCompactTabCount(3985)).toBe('4K');
+  expect(formatCompactTabCount(16214)).toBe('16.2K');
+  expect(formatCompactTabCount(14026)).toBe('14K');
+  expect(formatCompactTabCount(1_250_000)).toBe('1.3M');
+
+  expect(
+    format3dModelDisplayTitle({
+      title: 'All eight models',
+      relativePath: '3d/cities/americas-cities/havana-old-town.glb',
+    }),
+  ).toBe('Havana Old Town');
+  expect(
+    format3dModelDisplayTitle({
+      title: 'All 12 models',
+      relativePath: '3d/packs/wizard-tower/crooked-wizard-tower.glb',
+    }),
+  ).toBe('Crooked Wizard Tower');
+  expect(
+    format3dModelDisplayTitle({
+      title: 'All 12 vehicles',
+      relativePath: '3d/vehicles/cargo-van.glb',
+    }),
+  ).toBe('Cargo Van');
+  expect(
+    format3dModelDisplayTitle({
+      title: 'All-in-One Computer',
+      relativePath: '3d/tech/aio-pc.glb',
+    }),
+  ).toBe('All-in-One Computer');
+
+  const saved = {
+    ...DEFAULT_EDITOR_UI_PREFERENCES,
+    assetLibrary: {
+      ...DEFAULT_EDITOR_UI_PREFERENCES.assetLibrary,
+      category: 'all',
+      mediaKind: 'all',
+    },
+  };
+  const values = new Map([[EDITOR_UI_PREFERENCES_KEY, JSON.stringify(saved)]]);
+  const storage = {
+    getItem: (key: string) => values.get(key) ?? null,
+    setItem: vi.fn((key: string, value: string) => void values.set(key, value)),
+    removeItem: vi.fn(),
+  };
+  const prior = Object.getOwnPropertyDescriptor(window, 'joyDesktop');
+  Object.defineProperty(window, 'joyDesktop', {
+    configurable: true,
+    value: {
+      channels: ['desktop.asset-library.get-catalog', 'desktop.asset-library.get-3d-index'],
+      invoke: vi.fn(async (channel: string) => {
+        if (channel === 'desktop.asset-library.get-catalog') {
+          return {
+            libraryRoot: 'C:/library',
+            libraryWitness: 'witness-1',
+            assets: [
+              {
+                id: 'img-1',
+                kind: 'image',
+                displayName: 'Banner.png',
+                bytes: 1024,
+                createdAt: 1,
+                projectId: 'p',
+                descriptor: { mimeType: 'image/png' },
+              },
+            ],
+          };
+        }
+        if (channel === 'desktop.asset-library.get-3d-index') {
+          return {
+            version: 2,
+            total: 2,
+            libraryRoot: 'C:/library',
+            models: [
+              {
+                id: 'mdl-havana',
+                sha256: 'a'.repeat(64),
+                category: 'environments',
+                title: 'All eight models',
+                pack: 'cities-americas-cities',
+                relativePath: '3d/cities/americas-cities/havana-old-town.glb',
+                bytes: 4096,
+              },
+              {
+                id: 'mdl-aio',
+                sha256: 'b'.repeat(64),
+                category: 'electronics',
+                title: 'All-in-One Computer',
+                relativePath: '3d/tech/aio-pc.glb',
+                bytes: 2048,
+              },
+            ],
+          };
+        }
+        return undefined;
+      }),
+    },
+  });
+  const container = document.createElement('div');
+  document.body.append(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => {
+      root.render(<AssetLibraryPanel projectId="p" storage={storage} />);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const sectionTabs = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('[data-panel-tab-id]'),
+    );
+    expect(sectionTabs.map((tab) => tab.getAttribute('data-panel-tab-id'))).toEqual([
+      'image',
+      'video',
+      'audio',
+      '3d',
+    ]);
+    expect(sectionTabs[0]?.getAttribute('aria-selected')).toBe('true');
+    expect(container.textContent).toContain('Banner.png');
+    expect(storage.setItem).not.toHaveBeenCalled();
+
+    await act(async () => sectionTabs[3]!.click());
+    expect(container.textContent).toContain('Havana Old Town');
+    expect(container.textContent).not.toContain('All eight models');
+    expect(container.textContent).toContain('All-in-One Computer');
+    expect(
+      container.querySelector('[aria-label="Add 3D model Havana Old Town to timeline"]'),
+    ).not.toBeNull();
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
     if (prior) Object.defineProperty(window, 'joyDesktop', prior);
     else Reflect.deleteProperty(window, 'joyDesktop');
   }

@@ -371,9 +371,9 @@ describe('Candidate 113: 6C-02 draft/IME/bidi, 6C-03 monochrome logos & quick pi
     const picker = container.querySelector('[data-testid="joy-model-quick-picker"]')!;
     expect(picker).not.toBeNull();
 
-    // Header shows "Model" and a working Refresh models button.
+    // Header shows "Model · Qwen Code" (BUG-DESKTOP-v123-06) and a working Refresh models button.
     const headerTitle = picker.querySelector('.joy-model-picker-header-title');
-    expect(headerTitle?.textContent).toBe('Model');
+    expect(headerTitle?.textContent).toBe('Model · Qwen Code');
     const refreshBtn = picker.querySelector<HTMLButtonElement>(
       'button[aria-label="Refresh models"]',
     )!;

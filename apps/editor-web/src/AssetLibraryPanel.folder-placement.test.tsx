@@ -1450,6 +1450,10 @@ describe('AssetLibraryPanel folder-bound .joyproj placement & drag-and-drop', ()
       await flushAsync();
     });
 
+    await act(async () => {
+      container!.querySelector<HTMLButtonElement>('button[data-panel-tab-id="audio"]')?.click();
+      await flushAsync();
+    });
     const card = container.querySelector<HTMLElement>('.asset-card')!;
     const videoTrackEl = container.querySelector<HTMLElement>(
       `[data-editor-pointer-dnd-target="timeline-track"][data-track-id="${initialTrackId}"]`,
@@ -1832,6 +1836,10 @@ describe('AssetLibraryPanel folder-bound .joyproj placement & drag-and-drop', ()
       await flushAsync();
     });
 
+    await act(async () => {
+      container!.querySelector<HTMLButtonElement>('button[data-panel-tab-id="video"]')?.click();
+      await flushAsync();
+    });
     const cards = Array.from(container.querySelectorAll<HTMLElement>('.asset-card'));
     const additionalVideoCard = cards.find((el) => el.textContent?.includes('B-Roll.mp4'))!;
     expect(additionalVideoCard).toBeDefined();
@@ -1860,6 +1868,10 @@ describe('AssetLibraryPanel folder-bound .joyproj placement & drag-and-drop', ()
     ).toHaveLength(0);
 
     // 2) Primary + click succeeds even when Additional root has a duplicate joylib-<BADGE_SHA256> (#6):
+    await act(async () => {
+      container!.querySelector<HTMLButtonElement>('button[data-panel-tab-id="image"]')?.click();
+      await flushAsync();
+    });
     const primaryBadgeAddBtn = container.querySelector<HTMLButtonElement>(
       'button[aria-label="Add 24 Badge to timeline"]',
     )!;
@@ -1883,6 +1895,10 @@ describe('AssetLibraryPanel folder-bound .joyproj placement & drag-and-drop', ()
     );
 
     // 3) Additional + click on B-Roll.mp4 probes real 11s duration via witness (#9) & places at local 2s (#8):
+    await act(async () => {
+      container!.querySelector<HTMLButtonElement>('button[data-panel-tab-id="video"]')?.click();
+      await flushAsync();
+    });
     const additionalVideoAddBtn = container.querySelector<HTMLButtonElement>(
       `button[aria-label="Add B-Roll.mp4 from ${ADDITIONAL_ROOT} to timeline"]`,
     )!;
@@ -2803,6 +2819,10 @@ describe('AssetLibraryPanel folder-bound .joyproj placement & drag-and-drop', ()
       renderAssetsPanel(true);
       await flushAsync();
     });
+    await act(async () => {
+      container!.querySelector<HTMLButtonElement>('button[data-panel-tab-id="video"]')?.click();
+      await flushAsync();
+    });
 
     // 1) Successful Additional + click in an explicitly 'unbound' Desktop project:
     const getAdditionalAddBtn = () =>
@@ -2893,6 +2913,10 @@ describe('AssetLibraryPanel folder-bound .joyproj placement & drag-and-drop', ()
     blockBeginImportAsset = true;
     await act(async () => {
       renderAssetsPanel(true);
+      await flushAsync();
+    });
+    await act(async () => {
+      container!.querySelector<HTMLButtonElement>('button[data-panel-tab-id="video"]')?.click();
       await flushAsync();
     });
     await act(async () => {
@@ -3335,6 +3359,12 @@ describe('AssetLibraryPanel folder-bound .joyproj placement & drag-and-drop', ()
         renderWithTimeline(initialTimeline);
         await flushAsync();
       });
+      if (container.querySelector('.asset-card') === null) {
+        await act(async () => {
+          container!.querySelector<HTMLButtonElement>('button[data-panel-tab-id="video"]')?.click();
+          await flushAsync();
+        });
+      }
 
       const cards = container.querySelectorAll<HTMLElement>('.asset-card');
       const badgeCard = cards[0]!;
@@ -3934,6 +3964,10 @@ describe('AssetLibraryPanel folder-bound .joyproj placement & drag-and-drop', ()
               }
             />,
           );
+          await flushAsync();
+        });
+        await act(async () => {
+          container!.querySelector<HTMLButtonElement>('button[data-panel-tab-id="video"]')?.click();
           await flushAsync();
         });
       };
@@ -5050,6 +5084,10 @@ describe('AssetLibraryPanel folder-bound .joyproj placement & drag-and-drop', ()
         );
         await flushAsync(8);
       });
+      await act(async () => {
+        container!.querySelector<HTMLButtonElement>('button[data-panel-tab-id="video"]')?.click();
+        await flushAsync();
+      });
 
       const addAdditionalBtn = container.querySelector<HTMLButtonElement>(
         `button[aria-label="Add B-Roll.mp4 from ${ADDITIONAL_ROOT} to timeline"]`,
@@ -5452,6 +5490,10 @@ describe('AssetLibraryPanel folder-bound .joyproj placement & drag-and-drop', ()
         renderWorkspace();
         await flushAsync(8);
       });
+      await act(async () => {
+        container!.querySelector<HTMLButtonElement>('button[data-panel-tab-id="video"]')?.click();
+        await flushAsync();
+      });
 
       // --- Part A (Round 8 #5): Mounted Additional + rejects equal-length corrupt OPFS copy and re-imports verified bytes ---
       const addAdditionalBtn = container.querySelector<HTMLButtonElement>(
@@ -5503,6 +5545,10 @@ describe('AssetLibraryPanel folder-bound .joyproj placement & drag-and-drop', ()
       ]!.tracks.flatMap((track) => track.clips).length;
 
       failJoyAssetFetch = true;
+      await act(async () => {
+        container!.querySelector<HTMLButtonElement>('button[data-panel-tab-id="image"]')?.click();
+        await flushAsync();
+      });
       const addPrimaryBadgeBtn = container.querySelector<HTMLButtonElement>(
         'button[aria-label="Add 24 Badge to timeline"]',
       )!;
@@ -5837,6 +5883,10 @@ describe('AssetLibraryPanel folder-bound .joyproj placement & drag-and-drop', ()
     };
 
     // 1) Round 9 #3a: > 32 MiB Primary card dropped onto TimelinePanel when joy-asset:// is 404 -> 0 clips attached!
+    await act(async () => {
+      container!.querySelector<HTMLButtonElement>('button[data-panel-tab-id="video"]')?.click();
+      await flushAsync();
+    });
     const oversizeCard = [...container.querySelectorAll<HTMLElement>('.asset-card')].find((node) =>
       node.textContent?.includes('Oversize-Primary.mp4'),
     )!;
@@ -5860,6 +5910,10 @@ describe('AssetLibraryPanel folder-bound .joyproj placement & drag-and-drop', ()
 
     // 2) Round 9 #3b: Small Primary card dropped onto TimelinePanel when OPFS write fails and Primary root changes right before placement -> 0 clips attached!
     failOpfsCacheWrites = true;
+    await act(async () => {
+      container!.querySelector<HTMLButtonElement>('button[data-panel-tab-id="image"]')?.click();
+      await flushAsync();
+    });
     const smallCard = [...container.querySelectorAll<HTMLElement>('.asset-card')].find((node) =>
       node.textContent?.includes('Repairable-Badge'),
     )!;
@@ -6120,6 +6174,10 @@ describe('AssetLibraryPanel folder-bound .joyproj placement & drag-and-drop', ()
       restorePoints = undefined;
     };
 
+    await act(async () => {
+      container!.querySelector<HTMLButtonElement>('button[data-panel-tab-id="video"]')?.click();
+      await flushAsync();
+    });
     const largeCard = [...container.querySelectorAll<HTMLElement>('.asset-card')].find((node) =>
       node.textContent?.includes('CancelDuringPrepare33M.mp4'),
     )!;

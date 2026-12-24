@@ -1,9 +1,13 @@
 import { applyTransaction, type SpikeCommand } from '@joy-media/commands';
 import {
-  textDocumentFromString,
+  buildTextDocumentWithHighlights,
+  canonicalizeContentFontFamily,
+  isContentFontFamily,
   textTemplateById,
   textTemplateStyleForCanvas,
   universalTimelineForProject,
+  type TextHighlightSpanV1,
+  type TextShadowV1,
 } from '@joy-media/project-schema';
 import type { ProjectDocumentBundle } from './index.js';
 import type { ProjectHead } from './project-head-store.js';
@@ -15,7 +19,16 @@ export interface TextInsertTemplateOperation {
   readonly content: string;
   readonly startUs: number;
   readonly durationUs: number;
-  readonly placementPreset: 'center' | 'top' | 'bottom' | 'lower-third';
+  readonly placementPreset: 'center' | 'top' | 'upper' | 'bottom' | 'lower-third';
+  readonly fontFamily?: string;
+  readonly fontWeight?: number;
+  readonly fontSizePx?: number;
+  readonly color?: string;
+  readonly maxWidthPx?: number;
+  readonly shadow?: TextShadowV1;
+  readonly accentWord?: string;
+  readonly accentColor?: string;
+  readonly highlightSpans?: readonly TextHighlightSpanV1[];
 }
 
 export function compileTitleInsertion(
@@ -151,11 +164,87 @@ export function compileTitleInsertion(
     );
   }
 
-  const scaledTextStyle = textTemplateStyleForCanvas(
+  const baseScaledStyle = textTemplateStyleForCanvas(
     template.style,
     visualComposition.width,
     visualComposition.height,
   );
+  if (operation.fontFamily !== undefined) {
+    const canonicalFont = canonicalizeContentFontFamily(operation.fontFamily);
+    if (!isContentFontFamily(canonicalFont)) {
+      throw new PreparedEditError(
+        'EDIT_TEXT_STYLE_INVALID',
+        `Unsupported fontFamily "${operation.fontFamily}". Use a bundled font family (e.g., "Inter Variable", "Vazirmatn Variable", "Noto Sans Arabic", "Noto Naskh Arabic", or "system-ui").`,
+      );
+    }
+  }
+  if (
+    operation.fontWeight !== undefined &&
+    (!Number.isInteger(operation.fontWeight) ||
+      operation.fontWeight < 100 ||
+      operation.fontWeight > 900)
+  ) {
+    throw new PreparedEditError(
+      'EDIT_TEXT_STYLE_INVALID',
+      'fontWeight must be an integer between 100 and 900.',
+    );
+  }
+  if (
+    operation.fontSizePx !== undefined &&
+    (!Number.isInteger(operation.fontSizePx) ||
+      operation.fontSizePx < 8 ||
+      operation.fontSizePx > 512)
+  ) {
+    throw new PreparedEditError(
+      'EDIT_TEXT_STYLE_INVALID',
+      'fontSizePx must be an integer between 8 and 512.',
+    );
+  }
+  if (
+    operation.color !== undefined &&
+    !/^#(?:[\da-f]{3}|[\da-f]{6})$/iu.test(operation.color)
+  ) {
+    throw new PreparedEditError('EDIT_TEXT_STYLE_INVALID', 'color must be #RGB or #RRGGBB.');
+  }
+  if (
+    operation.maxWidthPx !== undefined &&
+    (!Number.isFinite(operation.maxWidthPx) ||
+      operation.maxWidthPx < 16 ||
+      operation.maxWidthPx > 8192)
+  ) {
+    throw new PreparedEditError(
+      'EDIT_TEXT_STYLE_INVALID',
+      'maxWidthPx must be a number between 16 and 8192.',
+    );
+  }
+  const scaledTextStyle = {
+    ...baseScaledStyle,
+    ...(operation.fontFamily === undefined
+      ? {}
+      : { fontFamily: canonicalizeContentFontFamily(operation.fontFamily) }),
+    ...(operation.fontWeight === undefined ? {} : { fontWeight: operation.fontWeight }),
+    ...(operation.fontSizePx === undefined ? {} : { fontSizePx: operation.fontSizePx }),
+    ...(operation.color === undefined
+      ? {}
+      : { fill: { kind: 'solid' as const, color: operation.color } }),
+    ...(operation.maxWidthPx === undefined ? {} : { maxWidth: operation.maxWidthPx }),
+    ...(operation.shadow === undefined ? {} : { shadow: operation.shadow }),
+  };
+  let textDocument;
+  try {
+    textDocument = buildTextDocumentWithHighlights(operation.content, `${objectId}-block`, {
+      ...(operation.accentWord === undefined ? {} : { accentWord: operation.accentWord }),
+      ...(operation.accentColor === undefined ? {} : { accentColor: operation.accentColor }),
+      ...(operation.highlightSpans === undefined
+        ? {}
+        : { highlightSpans: operation.highlightSpans }),
+    });
+  } catch (error) {
+    throw new PreparedEditError(
+      'EDIT_TEXT_STYLE_INVALID',
+      error instanceof Error ? error.message : 'Invalid text highlight options.',
+    );
+  }
   // Match @joy-media/render-ir resolveTextDirection (first-strong-letter detection).
   const resolveFirstStrongDirection = (
     text: string,
@@ -198,7 +287,7 @@ export function compileTitleInsertion(
     id: objectId,
     kind: 'text' as const,
     text: operation.content,
-    textDocument: textDocumentFromString(operation.content, `${objectId}-block`),
+    textDocument,
     textStyle: scaledTextStyle,
     transform: {
       x:
@@ -208,13 +297,15 @@ export function compileTitleInsertion(
             ? Math.round(visualComposition.width * 0.1)
             : visualComposition.width / 2,
       y:
-        operation.placementPreset === 'top'
-          ? visualComposition.height * 0.2
-          : operation.placementPreset === 'bottom'
-            ? visualComposition.height * 0.8
-            : operation.placementPreset === 'lower-third'
-              ? visualComposition.height * 0.72
-              : visualComposition.height / 2,
+        operation.placementPreset === 'upper'
+          ? Math.round(visualComposition.height * 0.2)
+          : operation.placementPreset === 'top'
+            ? visualComposition.height * 0.2
+            : operation.placementPreset === 'bottom'
+              ? visualComposition.height * 0.8
+              : operation.placementPreset === 'lower-third'
+                ? visualComposition.height * 0.72
+                : visualComposition.height / 2,
       scaleX: 1,
       scaleY: 1,
       rotationDeg: 0,

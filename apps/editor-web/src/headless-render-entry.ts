@@ -20,6 +20,9 @@ type HeadlessRequest =
       readonly preset: string;
       readonly nativeAac: boolean;
       readonly range?: { readonly startSeconds: number; readonly endSeconds: number };
+      readonly videoBitrate?: number;
+      readonly crf?: number;
+      readonly durationMode?: 'active' | 'composition';
       readonly busId?: string;
       readonly ownerRevision?: string;
       readonly verifiedFolderMedia?: boolean;

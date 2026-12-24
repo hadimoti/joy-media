@@ -124,6 +124,10 @@ describe('AssetLibraryPanel multiple library roots', () => {
       onImportFilesToTimeline: importSmall,
       onImportLibraryToTimeline: importLarge,
     });
+    await act(async () => {
+      container?.querySelector<HTMLButtonElement>('button[data-panel-tab-id="video"]')?.click();
+      await flush();
+    });
 
     expect(container?.querySelectorAll('.asset-card-name')).toHaveLength(2);
     expect(

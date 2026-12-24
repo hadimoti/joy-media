@@ -848,6 +848,80 @@ describe('JoyAcpBridge + vendored OpenFilm ACP harness (WP-1.2)', () => {
     expect(streamEvents.at(-1)).toMatchObject({ type: 'terminal', status: 'cancelled' });
   });
 
+  it('preserves verified upstream session_id across forceStop cancel so the next turn passes --resume (BUG-DESKTOP-v123-09)', async () => {
+    const binDir = makeTempDir();
+    const argsLogFile = join(binDir, 'spawn-args.jsonl');
+    const mockQwenJs = join(binDir, 'mock-qwen-resume.js');
+    const sessionUuid = '11111111-2222-4333-8444-555555555555';
+    writeFileSync(
+      mockQwenJs,
+      [
+        'const fs = require("node:fs");',
+        'const args = process.argv.slice(2);',
+        `fs.appendFileSync(${JSON.stringify(argsLogFile)}, JSON.stringify(args) + "\\n");`,
+        'const resumeIdx = args.indexOf("--resume");',
+        'const resumedId = resumeIdx >= 0 ? args[resumeIdx + 1] : null;',
+        'const write = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");',
+        `write({ type: "system", subtype: "init", session_id: resumedId || ${JSON.stringify(sessionUuid)} });`,
+        'if (!resumedId) {',
+        '  write({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text: "Built v122" } } });',
+        '  setTimeout(() => process.exit(0), 15000);',
+        '} else {',
+        '  write({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text: "Reused " + resumedId } } });',
+        '  write({ type: "result", subtype: "success", is_error: false, result: "Reused " + resumedId });',
+        '}',
+      ].join('\n'),
+      'utf8',
+    );
+    const cliEntry =
+      process.platform === 'win32' ? join(binDir, 'qwen.cmd') : join(binDir, 'qwen');
+    if (process.platform === 'win32') {
+      writeFileSync(
+        cliEntry,
+        `@echo off\r\n"%~dp0\\mock-qwen-resume.js" %*\r\n`,
+        'utf8',
+      );
+    } else {
+      writeFileSync(
+        cliEntry,
+        `#!/usr/bin/env node\nimport(${JSON.stringify(pathToFileURL(mockQwenJs).href)});\n`,
+        { mode: 0o755 },
+      );
+    }
+    const bridge = createJoyAcpBridge({
+      cwd: () => binDir,
+      resolveCliPath: (id) => (id === 'qwen' ? cliEntry : null),
+    });
+    bridges.push(bridge);
+
+    // Turn 1 starts, emits session_id, then user clicks Stop (forceStop: true)
+    const t1 = bridge.prompt(
+      { requestId: 'r1', conversationId: 'conv-keep-ctx', agentId: 'qwen', promptText: 'Build v122' },
+      {
+        publishStreamEvent: (ev) => {
+          if (ev.type === 'part' && ev.kind === 'text') {
+            void bridge.cancel({ conversationId: 'conv-keep-ctx', forceStop: true });
+          }
+        },
+      },
+    );
+    const r1 = await t1;
+    expect(r1).toEqual({ accepted: true, stopReason: 'cancelled' });
+
+    // Turn 2 in same thread must resume sessionUuid instead of cold-resetting
+    const t2Text: string[] = [];
+    const r2 = await bridge.prompt(
+      { requestId: 'r2', conversationId: 'conv-keep-ctx', agentId: 'qwen', promptText: 'Reuse build/v122' },
+      {
+        publishStreamEvent: (ev) => {
+          if (ev.type === 'part' && ev.kind === 'text') t2Text.push(ev.text);
+        },
+      },
+    );
+    expect(r2).toEqual({ accepted: true, stopReason: 'end_turn' });
+    expect(t2Text.join('')).toContain(`Reused ${sessionUuid}`);
+  });
+
   it('streams partial stream_event deltas live in CliStreamSession with --include-partial-messages and --model without duplicate assistant text', async () => {
     const binDir = makeTempDir();
     const mockQwenJs = join(binDir, 'mock-qwen.js');

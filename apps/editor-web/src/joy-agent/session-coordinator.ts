@@ -445,6 +445,17 @@ export interface JoyCodeSessionCoordinator {
       readonly onBeforeRecover?: () => void;
     },
   ): Promise<JoyCodeNativeRecoveryResult>;
+  /**
+   * Re-reads the latest native session head, merges any unsaved local messages
+   * preserved in memory/storage, rebases `nativeIndexRevision`, commits cleanly,
+   * and clears save-conflict deadlocks (`BUG-DESKTOP-v123-10`).
+   */
+  retryNativeSync(): Promise<JoyCodeNativeRecoveryResult>;
+  /**
+   * Reloads the native session record while preserving any unsaved local
+   * messages not yet present on the server (`BUG-DESKTOP-v123-10`).
+   */
+  reloadNativeSessions(): Promise<JoyCodeNativeRecoveryResult>;
 
   /** Idempotently activates initial storage persistence and native hydration (no-op if disposed). */
   start(): void;
@@ -683,15 +694,25 @@ export function createJoyCodeSessionCoordinator(
           throw new Error('native session index is not loaded');
         }
         const nextIndexRevision = makeIndexRevision();
-        const response = await host.commitProject({
-          expectedIndexRevision,
-          indexRevision: nextIndexRevision,
-          operationId: commitOptions?.operationId ?? makeOperationId(),
-          record,
-        });
-        if (disposed || !isWriterActive() || nativeSessionHost !== host) {
-          result = { ok: false, code: 'SCOPE_CHANGED' };
-          throw new Error('native session scope changed');
+        const opId = commitOptions?.operationId ?? makeOperationId();
+        let response: unknown;
+        // BUG-DESKTOP-v123-10: A live joy_edit or autosave can advance projectRevision
+        // without changing indexRevision; retry stale-project against the fresh head.
+        for (let attempt = 0; attempt < 3; attempt += 1) {
+          response = await host.commitProject({
+            expectedIndexRevision,
+            indexRevision: nextIndexRevision,
+            operationId: opId,
+            record,
+          });
+          if (disposed || !isWriterActive() || nativeSessionHost !== host) {
+            result = { ok: false, code: 'SCOPE_CHANGED' };
+            throw new Error('native session scope changed');
+          }
+          if (isRecord(response) && response.status === 'stale-project' && attempt < 2) {
+            continue;
+          }
+          break;
         }
         const nextCapacity = extractReceiptCapacity(response);
         if (nextCapacity !== undefined) receiptCapacity = nextCapacity;
@@ -744,6 +765,20 @@ export function createJoyCodeSessionCoordinator(
       () => result,
       (error: unknown) => {
         if (!disposed && nativeSessionHost === host && isWriterActive()) {
+          // BUG-DESKTOP-v123-10: Persist the active in-memory contract (which includes
+          // already-appended unsaved assistant replies, without committing aborted
+          // speculative session switches/creations) locally with nativeMirror=false.
+          try {
+            localSessionIndexRaw = saveJoyCodeLocalSessionProject(
+              storage,
+              browserProjectId,
+              contract,
+              undefined,
+              false,
+            );
+          } catch {
+            // Keep preserved in memory if browser storage is unavailable.
+          }
           nativeWritesBlocked = true;
           persistenceNotice =
             error instanceof Error && error.message === 'JOY_CODE_SESSION_RECEIPT_LIMIT_REACHED'
@@ -971,6 +1006,8 @@ export function createJoyCodeSessionCoordinator(
         }
 
         const browserRecord = mapContractProjectId(response.record, host.browserProjectId);
+        let hydratedRecord = browserRecord;
+        let hydratedHasUnsavedLocal = false;
         if (
           localSessionIndexRaw !== null &&
           JSON.stringify(contract) !== JSON.stringify(browserRecord)
@@ -981,7 +1018,14 @@ export function createJoyCodeSessionCoordinator(
             local.status === 'ready' &&
             local.nativeMirror === true &&
             readLocalSessionIndexRaw(storage, browserProjectId) === localSessionIndexRaw;
-          if (!acknowledgedMirror) {
+          const additiveMerged =
+            !acknowledgedMirror && local.status === 'ready' && local.nativeMirror !== true
+              ? mergeAdditiveSessions(browserRecord, contract)
+              : undefined;
+          if (additiveMerged !== undefined) {
+            hydratedRecord = additiveMerged;
+            hydratedHasUnsavedLocal = true;
+          } else if (!acknowledgedMirror) {
             nativeSessionHost = undefined;
             nativeHostId = undefined;
             nativeMode = 'conflict';
@@ -1009,11 +1053,11 @@ export function createJoyCodeSessionCoordinator(
         nativeIndexRevision = response.indexRevision;
         nativeMode = 'ready';
         nativeReady = true;
-        contract = browserRecord;
-        const selected = getActiveSession(browserRecord, storage, browserProjectId, now);
+        contract = hydratedRecord;
+        const selected = getActiveSession(hydratedRecord, storage, browserProjectId, now);
         liveDraft = selected.draft ?? '';
         persistenceNotice = undefined;
-        if (response.indexRevision !== null) {
+        if (response.indexRevision !== null && !hydratedHasUnsavedLocal) {
           const serialized = JSON.stringify(browserRecord);
           nativeLastCommitted = serialized;
           if (serialized !== localSessionIndexRaw) {
@@ -1024,12 +1068,14 @@ export function createJoyCodeSessionCoordinator(
                 'The native session was saved. The local session copy could not be updated and is preserved.';
             }
           }
+        } else if (response.indexRevision !== null && hydratedHasUnsavedLocal) {
+          nativeLastCommitted = JSON.stringify(browserRecord);
         }
         resolveNativeReady();
         publish();
-        if (response.indexRevision === null) {
-          // Adopt an unindexed previously-native conversation once.
-          void commitNativeSessionContract(browserRecord, { mirrorIfCurrent: true });
+        if (response.indexRevision === null || hydratedHasUnsavedLocal) {
+          // Adopt an unindexed previously-native conversation or flush preserved unsaved local messages.
+          void commitNativeSessionContract(hydratedRecord, { mirrorIfCurrent: true });
         }
       })
       .catch(() => {
@@ -2966,6 +3012,14 @@ export function createJoyCodeSessionCoordinator(
       }
     },
 
+    async retryNativeSync() {
+      return reconcileNativeSessions('retry');
+    },
+
+    async reloadNativeSessions() {
+      return reconcileNativeSessions('reload');
+    },
+
     start,
 
     dispose() {
@@ -2993,6 +3047,138 @@ export function createJoyCodeSessionCoordinator(
       publish();
     },
   };
+
+  async function reconcileNativeSessions(
+    mode: 'retry' | 'reload',
+  ): Promise<JoyCodeNativeRecoveryResult> {
+    if (disposed || !isWriterActive() || transitioning) return Object.freeze({ ok: false });
+    if (nativeProjectSessionHostFactory === undefined) {
+      nativeWritesBlocked = false;
+      autoResubmitBlocked = false;
+      persistenceNotice = undefined;
+      recoveryNotice = undefined;
+      publish();
+      return Object.freeze({ ok: true });
+    }
+    let host = nativeSessionHost ?? nativeRecoveryHost;
+    if (host === undefined) {
+      try {
+        host = await nativeProjectSessionHostFactory();
+      } catch {
+        host = undefined;
+      }
+    }
+    if (host === undefined || disposed || !isWriterActive()) {
+      persistenceNotice = 'Native sessions are unavailable. Your local session copy is preserved.';
+      publish();
+      return Object.freeze({ ok: false, notice: persistenceNotice });
+    }
+    if (
+      host.browserProjectId !== browserProjectId ||
+      (options.catalogProjectId !== undefined && host.catalogProjectId !== options.catalogProjectId)
+    ) {
+      return Object.freeze({ ok: false, notice: 'Native session scope mismatch.' });
+    }
+    try {
+      const response = await host.readProject();
+      if (disposed || !isWriterActive()) return Object.freeze({ ok: false });
+      if (!isRecord(response)) throw new Error('Invalid native session read');
+      const readCapacity = extractReceiptCapacity(response);
+      if (readCapacity !== undefined) receiptCapacity = readCapacity;
+
+      verifiedCatalogProjectId = host.catalogProjectId;
+      nativeSessionHost = host;
+      if (nativeHostId === undefined) {
+        nextNativeHostSerial += 1;
+        nativeHostId = `native-host-${nextNativeHostSerial}`;
+      }
+
+      if (response.status === 'missing') {
+        nativeIndexRevision = null;
+        nativeWritesBlocked = false;
+        autoResubmitBlocked = false;
+        nativeMode = 'ready';
+        persistenceNotice = undefined;
+        recoveryNotice = undefined;
+        publish();
+        if (mode === 'retry') {
+          const saved = await commitNativeSessionContract(contract, { mirrorIfCurrent: true });
+          return saved.ok
+            ? Object.freeze({ ok: true })
+            : Object.freeze({ ok: false, ...(persistenceNotice ? { notice: persistenceNotice } : {}) });
+        }
+        return Object.freeze({ ok: true });
+      }
+
+      if (
+        response.status !== 'ready' ||
+        response.projectId !== host.catalogProjectId ||
+        (response.indexRevision !== null && typeof response.indexRevision !== 'string') ||
+        !isJoyCodeProjectSessionContract(response.record, host.catalogProjectId)
+      ) {
+        persistenceNotice =
+          'Native session reload could not verify the stored record. Your local session copy is preserved.';
+        publish();
+        return Object.freeze({ ok: false, notice: persistenceNotice });
+      }
+
+      const browserRecord = mapContractProjectId(response.record, host.browserProjectId);
+      const localRecord = contractWithCurrentDraft();
+      const merged =
+        mergeSessionsPreservingLocalMessages(browserRecord, localRecord) ?? browserRecord;
+
+      nativeIndexRevision = response.indexRevision;
+      nativeLastCommitted = JSON.stringify(browserRecord);
+      nativeWritesBlocked = false;
+      autoResubmitBlocked = false;
+      nativeMode = 'ready';
+      nativeRecoveryAvailable = false;
+      contract = merged;
+      const selected = getActiveSession(merged, storage, browserProjectId, now);
+      liveDraft = selected.draft ?? '';
+      persistenceNotice = undefined;
+      recoveryNotice = undefined;
+
+      const needsCommit = JSON.stringify(merged) !== JSON.stringify(browserRecord);
+      if (needsCommit) {
+        try {
+          localSessionIndexRaw = saveJoyCodeLocalSessionProject(
+            storage,
+            browserProjectId,
+            merged,
+            undefined,
+            false,
+          );
+        } catch {
+          // Keep merged record in memory.
+        }
+        publish();
+        const saved = await commitNativeSessionContract(merged, { mirrorIfCurrent: true });
+        return saved.ok
+          ? Object.freeze({ ok: true })
+          : Object.freeze({ ok: false, ...(persistenceNotice ? { notice: persistenceNotice } : {}) });
+      }
+
+      try {
+        localSessionIndexRaw = saveJoyCodeLocalSessionProject(
+          storage,
+          browserProjectId,
+          browserRecord,
+          undefined,
+          true,
+        );
+      } catch {
+        // Keep reloaded record in memory.
+      }
+      publish();
+      return Object.freeze({ ok: true });
+    } catch {
+      persistenceNotice =
+        'Native session reload failed. Your local session copy is preserved; retry when ready.';
+      publish();
+      return Object.freeze({ ok: false, notice: persistenceNotice });
+    }
+  }
 
   async function runManageMutation(
     action: 'archive' | 'restore' | 'delete',
@@ -3078,6 +3264,110 @@ export function createJoyCodeSessionCoordinator(
       }
     }
   }
+}
+
+function mergeAdditiveSessions(
+  nativeRecord: JoyCodeProjectSessionContract,
+  localRecord: JoyCodeProjectSessionContract,
+): JoyCodeProjectSessionContract | undefined {
+  if (nativeRecord.projectId !== localRecord.projectId) return undefined;
+  let sawAddition = false;
+  const nativeById = new Map(nativeRecord.sessions.map((s) => [s.id, s]));
+  const mergedSessions: JoyCodeProjectSession[] = [];
+  for (const localSession of localRecord.sessions) {
+    const nativeSession = nativeById.get(localSession.id);
+    if (nativeSession === undefined) {
+      sawAddition = true;
+      mergedSessions.push(localSession);
+      continue;
+    }
+    nativeById.delete(localSession.id);
+    const nativeMessages = nativeSession.conversation.messages;
+    const localMessages = localSession.conversation.messages;
+    if (localMessages.length < nativeMessages.length) return undefined;
+    for (let i = 0; i < nativeMessages.length; i += 1) {
+      if (
+        localMessages[i]?.id !== nativeMessages[i]?.id ||
+        localMessages[i]?.body !== nativeMessages[i]?.body ||
+        localMessages[i]?.role !== nativeMessages[i]?.role
+      ) {
+        return undefined;
+      }
+    }
+    if (localMessages.length > nativeMessages.length) {
+      sawAddition = true;
+      const nextDraft = localSession.draft ?? nativeSession.draft;
+      mergedSessions.push({
+        ...nativeSession,
+        updatedAt:
+          localSession.updatedAt > nativeSession.updatedAt
+            ? localSession.updatedAt
+            : nativeSession.updatedAt,
+        ...(nextDraft === undefined ? {} : { draft: nextDraft }),
+        conversation: {
+          ...nativeSession.conversation,
+          messages: localMessages,
+          updatedAt: localSession.conversation.updatedAt,
+        },
+      });
+    } else {
+      mergedSessions.push(nativeSession);
+    }
+  }
+  if (!sawAddition) return undefined;
+  // Append any native sessions missing from local so nothing from the server is dropped.
+  for (const remaining of nativeById.values()) {
+    mergedSessions.push(remaining);
+  }
+  return {
+    ...nativeRecord,
+    activeSessionId: mergedSessions.some((s) => s.id === localRecord.activeSessionId)
+      ? localRecord.activeSessionId
+      : nativeRecord.activeSessionId,
+    sessions: mergedSessions,
+  };
+}
+
+function mergeSessionsPreservingLocalMessages(
+  nativeRecord: JoyCodeProjectSessionContract,
+  localRecord: JoyCodeProjectSessionContract,
+): JoyCodeProjectSessionContract | undefined {
+  if (nativeRecord.projectId !== localRecord.projectId) return undefined;
+  const localById = new Map(localRecord.sessions.map((s) => [s.id, s]));
+  const mergedSessions: JoyCodeProjectSession[] = nativeRecord.sessions.map((nativeSession) => {
+    const localSession = localById.get(nativeSession.id);
+    if (localSession === undefined) return nativeSession;
+    localById.delete(nativeSession.id);
+    const seenIds = new Set(nativeSession.conversation.messages.map((m) => m.id));
+    const extraLocalMessages = localSession.conversation.messages.filter((m) => !seenIds.has(m.id));
+    if (extraLocalMessages.length === 0) return nativeSession;
+    return {
+      ...nativeSession,
+      updatedAt:
+        localSession.updatedAt > nativeSession.updatedAt
+          ? localSession.updatedAt
+          : nativeSession.updatedAt,
+      conversation: {
+        ...nativeSession.conversation,
+        messages: [...nativeSession.conversation.messages, ...extraLocalMessages],
+        updatedAt:
+          localSession.conversation.updatedAt > nativeSession.conversation.updatedAt
+            ? localSession.conversation.updatedAt
+            : nativeSession.conversation.updatedAt,
+      },
+    };
+  });
+  for (const extraSession of localById.values()) {
+    mergedSessions.unshift(extraSession);
+  }
+  const activeSessionId = mergedSessions.some((s) => s.id === localRecord.activeSessionId)
+    ? localRecord.activeSessionId
+    : nativeRecord.activeSessionId;
+  return {
+    ...nativeRecord,
+    activeSessionId,
+    sessions: mergedSessions,
+  };
 }
 
 function loadInitialContract(

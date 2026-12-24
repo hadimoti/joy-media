@@ -345,8 +345,8 @@ describe('ProjectLibrary New project asks for the format first', () => {
     await click(newButton);
   }
 
-  function formatRadio(value: string): HTMLInputElement {
-    const radio = query<HTMLInputElement>(`input[name="new-project-format"][value="${value}"]`);
+  function formatRadio(value: string): HTMLButtonElement {
+    const radio = query<HTMLButtonElement>(`button[role="radio"][data-format-id="${value}"]`);
     if (radio === null) throw new Error(`missing format ${value}`);
     return radio;
   }
@@ -389,14 +389,12 @@ describe('ProjectLibrary New project asks for the format first', () => {
     await renderCreate(onCreate);
     await openNewProjectForm();
     const browse = query<HTMLButtonElement>('button[aria-label="Browse…"]')!;
-    const location = Array.from(container!.querySelectorAll('input')).find(
-      (input) => input.readOnly,
-    )!;
-    expect(location.value).toBe('Default project folder');
+    const location = query<HTMLButtonElement>('#new-project-location-input')!;
+    expect(location.textContent).toBe('Default project folder');
     await click(browse);
-    expect(location.value).toBe(path);
+    expect(location.textContent).toBe(path);
     await click(browse);
-    expect(location.value).toBe(path);
+    expect(location.textContent).toBe(path);
     await typeName('Custom folder project');
     await submit();
     expect(invoke).toHaveBeenCalledWith('desktop.media.project.folder.pick', { kind: 'location' });
@@ -416,16 +414,16 @@ describe('ProjectLibrary New project asks for the format first', () => {
     expect(dialog?.getAttribute('aria-modal')).toBe('true');
 
     const radios = Array.from(
-      container?.querySelectorAll<HTMLInputElement>('input[name="new-project-format"]') ?? [],
+      container?.querySelectorAll<HTMLButtonElement>('button[role="radio"][data-format-id]') ?? [],
     );
-    expect(radios.map((input) => input.value)).toEqual([
+    expect(radios.map((btn) => btn.getAttribute('data-format-id'))).toEqual([
       'youtube-16-9',
       'reels-9-16',
       'square-1-1',
       'feed-4-5',
       'custom',
     ]);
-    expect(formatRadio('youtube-16-9').checked).toBe(true);
+    expect(formatRadio('youtube-16-9').getAttribute('aria-checked')).toBe('true');
 
     const nameInput = query<HTMLInputElement>('input[placeholder="Project name"]');
     if (nameInput === null) throw new Error('missing project name input');
@@ -494,5 +492,53 @@ describe('ProjectLibrary New project asks for the format first', () => {
     expect(query('#project-create-error')?.textContent).toBe(
       'Enter a project name before creating it.',
     );
+  });
+
+  it('exposes full-card accessible format radio inputs with decorative indicators and renders Location as a non-textfield picker trigger', async () => {
+    const token = '22222222-2222-4222-8222-222222222222';
+    const path = 'C:/jgp/custom-root';
+    const invoke = vi.fn(async () => ({ kind: 'selected', token, path }));
+    Object.defineProperty(window, 'joyDesktop', {
+      configurable: true,
+      value: {
+        channels: ['desktop.media.project.folder.pick'],
+        invoke,
+      },
+    });
+    await renderCreate(vi.fn());
+    await openNewProjectForm();
+
+    const cards = Array.from(
+      container?.querySelectorAll<HTMLButtonElement>('button.new-project-format[role="radio"]') ??
+        [],
+    );
+    expect(cards).toHaveLength(5);
+    for (const card of cards) {
+      expect(card.querySelector('input[type="radio"]')).toBeNull();
+      expect(card.querySelector('.new-project-format-indicator')?.getAttribute('aria-hidden')).toBe(
+        'true',
+      );
+    }
+
+    const reels = formatRadio('reels-9-16');
+    expect(reels.getAttribute('aria-checked')).toBe('false');
+    await click(reels);
+    expect(reels.getAttribute('aria-checked')).toBe('true');
+    expect(reels.classList.contains('is-selected')).toBe(true);
+
+    const location = query<HTMLButtonElement>('#new-project-location-input');
+    expect(location).not.toBeNull();
+    expect(location?.tagName).toBe('BUTTON');
+    expect(location?.type).toBe('button');
+    const describedBy = location?.getAttribute('aria-describedby');
+    expect(describedBy).toBeTruthy();
+    expect(query(`#${describedBy}`)?.textContent).toContain('Browse…');
+    expect(location?.textContent).toBe('Default project folder');
+
+    await click(location!);
+    expect(invoke).toHaveBeenCalledWith('desktop.media.project.folder.pick', { kind: 'location' });
+    expect(location?.textContent).toBe(path);
+    await click(query<HTMLButtonElement>('.new-project-reset-location-btn')!);
+    expect(location?.textContent).toBe('Default project folder');
   });
 });

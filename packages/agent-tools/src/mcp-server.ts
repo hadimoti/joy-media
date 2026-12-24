@@ -63,6 +63,8 @@ export interface JoyMcpProjectSnapshot {
     readonly fps: number;
     readonly durationUs: number;
     readonly tracksCount: number;
+    readonly visualTracksCount?: number;
+    readonly audioTracksCount?: number;
     readonly clipsCount: number;
     readonly captionsCount: number;
     readonly scenesCount: number;
@@ -474,8 +476,8 @@ export interface JoyMcpHostAdapter {
   }) => Promise<JoyMcpUndoReceipt>;
   readonly renderProject: (input: {
     readonly projectId: string;
-    readonly expectedRevision: string;
-    readonly idempotencyKey: string;
+    readonly expectedRevision?: string;
+    readonly idempotencyKey?: string;
     readonly preset: JoyMcpRenderPreset;
     readonly format: JoyMcpRenderFormat;
     readonly outputPath: string;
@@ -808,11 +810,22 @@ function validateAgainstJsonSchema(
       ? null
       : `${path} must be one of ${schema.enum.map((v) => JSON.stringify(v)).join(', ')}`;
   }
+  if ('anyOf' in schema && Array.isArray(schema.anyOf)) {
+    const branchErrors = schema.anyOf.map((sub) => validateAgainstJsonSchema(value, sub, path));
+    if (branchErrors.every((err) => err !== null)) {
+      return `${path} did not satisfy any valid schema branch (${branchErrors.join(' OR ')})`;
+    }
+  }
   if ('oneOf' in schema && Array.isArray(schema.oneOf)) {
-    const matches = schema.oneOf.filter(
-      (sub) => validateAgainstJsonSchema(value, sub, path) === null,
-    );
-    if (matches.length !== 1) return `${path} must match one valid schema branch`;
+    const branchErrors = schema.oneOf.map((sub) => validateAgainstJsonSchema(value, sub, path));
+    const matches = branchErrors.filter((err) => err === null);
+    if (matches.length !== 1) {
+      if (matches.length > 1) {
+        return `${path} matched multiple mutually exclusive schema branches`;
+      }
+      const uniqueErrors = [...new Set(branchErrors.filter((e): e is string => e !== null))];
+      return `${path} must match one valid schema branch (${uniqueErrors.slice(0, 3).join('; ')})`;
+    }
   }
   if (schema.type === 'string') {
     if (typeof value !== 'string') return `${path} must be a string`;
@@ -934,11 +947,49 @@ export function validateJoyMcpOperation(
     ...(Object.hasOwn(rawOperation, 'dependsOn') ? {} : { dependsOn: [] }),
     ...rawOperation,
   };
+  // Normalize unambiguous motion binding shorthand `{ objectId, property }` -> canonical binding.
+  if (
+    (candidate.kind === 'motion.setKeyframe' || candidate.kind === 'motion.removeKeyframe') &&
+    isPlainRecord(candidate.binding)
+  ) {
+    const rawBinding = candidate.binding;
+    const hasShorthand =
+      Object.hasOwn(rawBinding, 'objectId') || Object.hasOwn(rawBinding, 'property');
+    const hasCanonicalOwner =
+      Object.hasOwn(rawBinding, 'ownerId') || Object.hasOwn(rawBinding, 'ownerRef');
+    if (hasShorthand && !hasCanonicalOwner && !Object.hasOwn(rawBinding, 'ownerKind')) {
+      const normalizedBinding: JsonObject = {};
+      if (typeof rawBinding.objectId === 'string') {
+        normalizedBinding.ownerKind = 'visual-object';
+        normalizedBinding.ownerId = rawBinding.objectId;
+      }
+      if (typeof rawBinding.propertyId === 'string') {
+        normalizedBinding.propertyId = rawBinding.propertyId;
+      } else if (typeof rawBinding.property === 'string') {
+        normalizedBinding.propertyId = rawBinding.property;
+      }
+      normalizedBinding.timeDomain =
+        typeof rawBinding.timeDomain === 'string' ? rawBinding.timeDomain : 'composition';
+      // Copy any unexpected keys through so strict validation still rejects them.
+      for (const [key, val] of Object.entries(rawBinding)) {
+        if (!['objectId', 'property', 'propertyId', 'timeDomain'].includes(key)) {
+          normalizedBinding[key] = val;
+        }
+      }
+      candidate.binding = normalizedBinding;
+    }
+  }
   const schemaErr = validateAgainstJsonSchema(candidate, definition.modelInputSchema, 'operation');
   if (schemaErr !== null) {
+    const hint =
+      candidate.kind === 'motion.setKeyframe'
+        ? ' Expected binding: { ownerKind: "visual-object", ownerId: "<id>", propertyId: "<opacity|x|y|scaleX|scaleY|rotationDeg>", timeDomain: "composition" } and key: { kind: "scalar"|"angle"|"hue", timeUs: <int>=0, value: <number>, interpolation: "hold"|"linear"|"eased"|"bezier" }.'
+        : candidate.kind === 'motion.removeKeyframe'
+          ? ' Expected binding: { ownerKind: "visual-object", ownerId: "<id>", propertyId: "<opacity|x|y|scaleX|scaleY|rotationDeg>", timeDomain: "composition" } and timeUs: <int>=0.'
+          : '';
     throw new JoyMcpError(
       JOY_MCP_ERROR_CODES.OPERATION_VALIDATION_FAILED,
-      schemaErr,
+      `${schemaErr}${hint}`,
       'protocol',
       -32602,
     );
@@ -1372,7 +1423,14 @@ const TOOL_DEFINITIONS: readonly JoyMcpToolDefinition[] = [
         expectedRevision: { type: 'string', minLength: 1, maxLength: 256 },
         idempotencyKey: { type: 'string', minLength: 1, maxLength: 256 },
       },
-      required: ['projectId', 'expectedRevision', 'idempotencyKey'],
+      anyOf: [
+        { required: ['projectId', 'expectedRevision', 'idempotencyKey'] },
+        {
+          properties: { deliver: { const: true } },
+          required: ['projectId', 'deliver', 'jobId'],
+        },
+      ],
+      required: ['projectId'],
       additionalProperties: false,
     },
     annotations: {
@@ -1420,7 +1478,14 @@ const TOOL_DEFINITIONS: readonly JoyMcpToolDefinition[] = [
         jobId: { type: 'string', minLength: 1, maxLength: 256 },
         maxWaitMs: { type: 'integer', minimum: 1, maximum: 600000 },
       },
-      required: ['projectId', 'expectedRevision', 'idempotencyKey'],
+      anyOf: [
+        { required: ['projectId', 'expectedRevision', 'idempotencyKey'] },
+        {
+          properties: { deliver: { const: true } },
+          required: ['projectId', 'deliver', 'jobId'],
+        },
+      ],
+      required: ['projectId'],
       additionalProperties: false,
     },
     annotations: {
@@ -1665,6 +1730,15 @@ function buildListOperationsPayload() {
         ...(operation.preparedCli === undefined ? {} : { preparedCli: operation.preparedCli }),
       };
     }),
+    mcpOperations: listModelVisibleJoyMcpOperationDefinitions(
+      JOY_MCP_ONLY_OPERATION_DEFINITIONS,
+    ).map((op) => ({
+      id: op.kind,
+      domain: op.domain,
+      description: op.description,
+      registryEvidenceStatus: op.evidence.status,
+      mcpExecution: 'supported',
+    })),
     nativeOnlyCli: descriptor.nativeOnlyCli.map((route) => ({
       ...route,
       mcpExecution: 'not-supported',
@@ -2141,19 +2215,46 @@ export function createJoyMcpServer(
       }
       case 'joy_render': {
         const projectId = args.projectId as string;
-        const expectedRevision = args.expectedRevision as string;
-        const idempotencyKey = args.idempotencyKey as string;
+        const expectedRevision = args.expectedRevision as string | undefined;
+        const idempotencyKey = args.idempotencyKey as string | undefined;
         const rawOutputPath = args.outputPath as string | undefined;
         const deliver = args.deliver === true;
         const jobId = args.jobId as string | undefined;
-        if (
-          !isSafeId(projectId) ||
+        const isDeliverCall = deliver && jobId !== undefined;
+        if (!isSafeId(projectId)) {
+          throw new JoyMcpError(
+            JOY_MCP_ERROR_CODES.MCP_INVALID_ARGUMENTS,
+            'joy_render requires a valid projectId.',
+            'protocol',
+            -32602,
+          );
+        }
+        if (isDeliverCall) {
+          if (expectedRevision !== undefined && expectedRevision.trim().length === 0) {
+            throw new JoyMcpError(
+              JOY_MCP_ERROR_CODES.MCP_INVALID_ARGUMENTS,
+              'joy_render expectedRevision must be non-empty when provided.',
+              'protocol',
+              -32602,
+            );
+          }
+          if (idempotencyKey !== undefined && idempotencyKey.trim().length === 0) {
+            throw new JoyMcpError(
+              JOY_MCP_ERROR_CODES.MCP_INVALID_ARGUMENTS,
+              'joy_render idempotencyKey must be non-empty when provided.',
+              'protocol',
+              -32602,
+            );
+          }
+        } else if (
+          typeof expectedRevision !== 'string' ||
           expectedRevision.trim().length === 0 ||
+          typeof idempotencyKey !== 'string' ||
           idempotencyKey.trim().length === 0
         ) {
           throw new JoyMcpError(
             JOY_MCP_ERROR_CODES.MCP_INVALID_ARGUMENTS,
-            'joy_render requires valid projectId, expectedRevision, and idempotencyKey.',
+            'joy_render requires valid projectId, expectedRevision, and idempotencyKey unless deliver=true with jobId.',
             'protocol',
             -32602,
           );
@@ -2165,7 +2266,7 @@ export function createJoyMcpServer(
           outputPath = adapter.resolveConfinedPath
             ? await adapter.resolveConfinedPath(rawOutputPath, 'output')
             : rawOutputPath;
-        } else if (!deliver || jobId === undefined) {
+        } else if (!isDeliverCall) {
           throw new JoyMcpError(
             JOY_MCP_ERROR_CODES.MCP_INVALID_ARGUMENTS,
             'joy_render requires outputPath unless deliver=true with jobId.',
@@ -2186,8 +2287,8 @@ export function createJoyMcpServer(
         const maxWaitMs = args.maxWaitMs as number | undefined;
         const receipt = await adapter.renderProject({
           projectId,
-          expectedRevision,
-          idempotencyKey,
+          ...(expectedRevision === undefined ? {} : { expectedRevision }),
+          ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
           preset,
           format,
           outputPath: outputPath ?? '',

@@ -161,10 +161,8 @@ const AUDIO_CHANNEL_COUNT = 2;
 const AUDIO_BITRATE = 128_000;
 
 /**
- * The bitrate bounds of the derived default. The floor and the formula match the real-time recorder
- * (`max(2 Mbps, width x height x frameRate)`), so an offline export encodes at the recorder's bit
- * rate. The recorder has no ceiling; the offline export stops at the H.264 High profile limit of
- * level 5.2 (300 Mbps).
+ * The bitrate bounds of the derived default. Targets ~0.24 bpp (15 Mbps at 1080p30) with a
+ * 2 Mbps floor and the H.264 High profile level 5.2 ceiling (300 Mbps).
  */
 const MIN_BITRATE = 2_000_000;
 const MAX_BITRATE = 300_000_000;
@@ -341,7 +339,7 @@ async function querySupport(
 
 /** The bitrate used when the caller does not ask for one: the recorder's, within bounds. */
 function defaultOfflineMp4Bitrate(width: number, height: number, frameRate: number): number {
-  const raw = width * height * frameRate;
+  const raw = Math.round(width * height * frameRate * 0.24);
   return Math.round(Math.min(Math.max(raw, MIN_BITRATE), MAX_BITRATE));
 }
 

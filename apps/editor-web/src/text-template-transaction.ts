@@ -56,7 +56,7 @@ export function prepareTextTemplateInsertion(
   playheadUs: number,
   idSuffix: string,
   durationOverrideUs?: number,
-  placement: 'center' | 'top' | 'bottom' | 'lower-third' = 'center',
+  placement: 'center' | 'top' | 'upper' | 'bottom' | 'lower-third' = 'center',
   contentOverride?: string,
 ): PreparedTextTemplateInsertion | undefined {
   const composition = timeline.compositions[timeline.rootCompositionId];
@@ -92,7 +92,7 @@ export function prepareTextTemplateInsertion(
         resolvedText,
       ),
       y:
-        placement === 'top'
+        placement === 'top' || placement === 'upper'
           ? visualComposition.height * 0.2
           : placement === 'bottom'
             ? visualComposition.height * 0.8

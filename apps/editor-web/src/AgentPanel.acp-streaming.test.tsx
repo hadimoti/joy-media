@@ -9,6 +9,7 @@ import { DEFAULT_AGENT_POLICY } from './agent-policy-settings.js';
 import { EditorSession } from './editor-session.js';
 import { INITIAL_EDITOR_PROJECT } from './editor-project.js';
 import { acpSelectionStore } from './joy-agent/acp-selection-store.js';
+import { acpLiveTurnStore } from './joy-agent/acp-live-turn-store.js';
 
 (
   globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -90,6 +91,7 @@ afterEach(() => {
   root = undefined;
   container = undefined;
   acpSelectionStore.select(null);
+  acpLiveTurnStore.resetForTest();
   delete (window as unknown as { joyDesktop?: unknown }).joyDesktop;
 });
 
@@ -206,7 +208,7 @@ describe('AgentPanel ACP live streaming, tool/plan cards, model override, and St
       'Thought',
     );
     expect(liveTurn?.querySelector('[data-part-kind="active-tool"]')?.textContent).toContain(
-      'joy_project_inspect',
+      'Inspect live project',
     );
 
     // 2. Complete tool call and stream token deltas while prompt is STILL pending

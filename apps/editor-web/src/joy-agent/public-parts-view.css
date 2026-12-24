@@ -44,6 +44,27 @@
   line-height: 1.55;
   text-align: start;
   unicode-bidi: plaintext;
+  white-space: pre-wrap;
+}
+
+.joy-public-user-bubble code {
+  padding: 0.06rem 0.3rem;
+  border: 1px solid var(--joy-border-subtle, rgba(255, 255, 255, 0.09));
+  border-radius: 4px;
+  background: var(--joy-bg-surface, #161618);
+  color: var(--joy-accent, #f2c65a);
+  font-family: var(--joy-font-mono, monospace);
+  font-size: 0.8rem;
+}
+
+.joy-public-user-bubble strong {
+  color: var(--joy-text, #f4f4f5);
+  font-weight: 650;
+}
+
+.joy-public-user-bubble em {
+  color: var(--joy-text, #f4f4f5);
+  font-style: italic;
 }
 
 .joy-public-assistant-prose {
@@ -490,6 +511,54 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  max-width: 24ch;
+}
+
+.joy-public-tool-badge {
+  flex: none;
+  padding: 0.04rem 0.36rem;
+  border-radius: 999px;
+  border: 1px solid var(--joy-border, rgba(255, 255, 255, 0.12));
+  background: var(--joy-bg-surface, #17171a);
+  color: var(--joy-text-faint, #9c9ca6);
+  font-family: var(--joy-font-mono, monospace);
+  font-size: 0.75rem;
+  font-weight: 500;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
+.joy-public-tool-badge.is-ok {
+  border-color: rgba(74, 222, 128, 0.32);
+  color: #86efac;
+  background: rgba(20, 83, 45, 0.25);
+}
+
+.joy-public-tool-badge.is-fail {
+  border-color: rgba(248, 113, 113, 0.4);
+  color: #fca5a5;
+  background: rgba(127, 29, 29, 0.28);
+}
+
+.joy-public-active-verb {
+  color: var(--joy-text, #f4f4f5);
+  font-weight: 500;
+}
+
+.joy-public-active-details {
+  width: 100%;
+  margin-top: 0.15rem;
+}
+
+.joy-public-active-details-toggle {
+  cursor: pointer;
+  color: var(--joy-text-faint, #90909a);
+  font-size: 0.75rem;
+  user-select: none;
+}
+
+.joy-public-active-details-toggle:hover {
+  color: var(--joy-accent, #f2c65a);
 }
 
 .joy-public-tool-subchevron {

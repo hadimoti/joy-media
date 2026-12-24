@@ -551,7 +551,8 @@ export async function downloadBrowserMp4(
     sink = await createBrowserMp4Sink();
     recorder = new MediaRecorder(stream, {
       mimeType: selectedMimeType,
-      videoBitsPerSecond: manifest.videoBitrate ?? Math.max(2_000_000, width * height * frameRate),
+      videoBitsPerSecond:
+        manifest.videoBitrate ?? Math.max(2_000_000, Math.round(width * height * frameRate * 0.24)),
       audioBitsPerSecond: manifest.audio?.bitrate ?? 128_000,
     });
     const recorderMimeType = recorder.mimeType || selectedMimeType;

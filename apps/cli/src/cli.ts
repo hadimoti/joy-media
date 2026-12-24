@@ -130,6 +130,13 @@ export interface CliFlags {
   mute?: boolean | undefined;
   unmute?: boolean | undefined;
   fontSize?: number | undefined;
+  fontFamily?: string | undefined;
+  fontWeight?: number | undefined;
+  textShadow?: string | undefined;
+  maxWidth?: number | undefined;
+  accentWord?: string | undefined;
+  accentColor?: string | undefined;
+  highlightSpans?: string | undefined;
   color?: string | undefined;
   lift?: number | undefined;
   gamma?: number | undefined;
@@ -156,6 +163,8 @@ export interface CliFlags {
   restoreDb?: string | undefined;
   expectedBackupDigest?: string | undefined;
   preset: string | undefined;
+  bitrate?: string | undefined;
+  crf?: number | undefined;
   points?: string | undefined;
   targetDuration?: string | undefined;
   targetTime?: string | undefined;
@@ -294,6 +303,13 @@ export const CLI_OPTIONS = {
   mute: { type: 'boolean' },
   unmute: { type: 'boolean' },
   'font-size': { type: 'string', numeric: true },
+  'font-family': { type: 'string' },
+  'font-weight': { type: 'string', numeric: true },
+  'text-shadow': { type: 'string' },
+  'max-width': { type: 'string', numeric: true },
+  'accent-word': { type: 'string' },
+  'accent-color': { type: 'string' },
+  'highlight-spans': { type: 'string' },
   color: { type: 'string' },
   lift: { type: 'string', numeric: true },
   gamma: { type: 'string', numeric: true },
@@ -324,6 +340,8 @@ export const CLI_OPTIONS = {
   'expected-profile-revision': { type: 'string' },
   'frame-extent': { type: 'string', numeric: true },
   preset: { type: 'string' },
+  bitrate: { type: 'string' },
+  crf: { type: 'string', numeric: true },
   points: { type: 'string' },
   'target-duration': { type: 'string' },
   'target-time': { type: 'string' },
@@ -532,6 +550,7 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
       ['list', 'List local projects (default)'],
       ['create <title...>', 'Create a project'],
       ['show <id|file.json>', 'Show tracks and clips'],
+      ['inspect <id|file.json>', 'Inspect tracks, clips, capabilities, and project summary'],
       ['open <catalog-id>', 'Read the saved Desktop project revision and summary'],
       [
         'rename <catalog-id> <title...>',
@@ -911,7 +930,15 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
       ],
       [
         '--preset <id>',
-        'Plan: mp4, webm, prores. Headless: png, rgba, mp4, prores. Encode: mp4, a fixed MP4 preset, or prores (.mov, alpha).',
+        'Plan: mp4, webm, prores. Headless: png, rgba, mp4, prores. Encode: mp4, custom, social-h264-aac, reels-1080, shorts-1080, youtube-1080, high-bitrate, tiktok-1080, instagram-feed-4x5, square-1080, landscape-4k, or prores (.mov, alpha).',
+      ],
+      [
+        '--bitrate <bps|15M|15Mbps>',
+        'Encode only (H.264 MP4): override target video bitrate (100000..300000000 bps)',
+      ],
+      [
+        '--crf <0-51>',
+        'Encode only (H.264 MP4): constant rate factor quality override',
       ],
       [
         '--out <dir|file>',
@@ -960,8 +987,7 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
   },
   verify: {
     summary: 'Independent local MP4 and ProRes MOV verification',
-    usage:
-      'joy-media verify export <file.mp4|file.mov> [--expected-frames <positive-integer>] [--json]',
+    usage: 'joy-media verify export <file.mp4|file.mov> [--expected-frames <positive-integer>] [--json]',
     subcommands: [
       [
         'export <file.mp4|file.mov>',
@@ -1041,7 +1067,7 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
     usage: 'joy-media assets <list|show|path|import|inspect> [options]',
     subcommands: [
       [
-        'relink <id> <file.wav|file.png|file.mp4> --project <catalog-id>',
+        'relink <id> <file.wav|file.png|file.mp4|file.cube> --project <catalog-id>',
         'Restore an attached original from matching bytes',
       ],
       ['inspect <id> --project <catalog-id>', 'Check the saved asset and its bound original bytes'],
@@ -1049,12 +1075,12 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
       ['show <id>', 'Show an asset record'],
       ['path <id>', 'Print an asset path'],
       [
-        'import <local.wav|local.png|local.mp4>',
-        'Import PCM WAV, supported PNG, or verified H.264 MP4 into a saved Desktop project',
+        'import <local.wav|local.png|local.mp4|local.cube>',
+        'Import PCM WAV, supported PNG, verified H.264 MP4, or 3D .cube LUT into a saved Desktop project',
       ],
     ],
     options: [
-      ['--kind <image|audio|video>', 'Filter assets by media kind'],
+      ['--kind <image|audio|video|lut>', 'Filter assets by media kind'],
       ['--limit <1-200>', 'Return a bounded asset page'],
       ['--cursor <cursor>', 'Continue an unchanged asset listing'],
       ['--search <text>', 'Filter asset names and IDs'],
@@ -1290,8 +1316,16 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
         'Prepare a scoped clip removal',
       ],
       [
-        'prepare text.setStyle <object-id> [--font-size <8..512>] [--color <#RGB|#RRGGBB>]',
-        'Prepare bounded title font size and/or solid color',
+        'prepare text.insertTemplate <template-id> <text> --start <seconds> --duration <seconds> [--preset center|top|upper|bottom|lower-third] [--font-family <name>] [--font-weight <100..900>] [--font-size <8..512>] [--color <#RGB|#RRGGBB>] [--max-width <16..8192>] [--text-shadow <JSON>] [--accent-word <word>] [--accent-color <#RGB|#RRGGBB>] [--highlight-spans <JSON>]',
+        'Insert a styled title object from a catalog template with optional typography and word highlights',
+      ],
+      [
+        'prepare text.setStyle <object-id> [--font-size <8..512>] [--color <#RGB|#RRGGBB>] [--font-family <name>] [--font-weight <100..900>] [--max-width <16..8192>] [--text-shadow <JSON|none>] [--accent-word <word>] [--accent-color <#RGB|#RRGGBB>] [--highlight-spans <JSON>]',
+        'Update title typography, color, shadow, wrap width, and per-word/span highlights',
+      ],
+      [
+        'prepare timeline.insertExistingAsset --track <id> --asset <id> --start <seconds> --duration <seconds>',
+        'Place a registered project asset on a compatible timeline track',
       ],
       ['prepare caption.setBurnIn <true|false>', 'Prepare a project-wide caption burn-in change'],
       [
@@ -1431,25 +1465,35 @@ export function printHelp(): void {
   console.log(`  ${c('Commands:', 'bold')}`);
   console.log(
     `    ${c('studio', 'cyan')} --project <catalog-id>              Model-free interactive local editor`,
+  );
+  console.log(
     `    ${c('graph', 'cyan')} inspect --project <catalog-id>       Inspect saved workflow topology`,
+  );
+  console.log(
     `    ${c('scene', 'cyan')} inspect --project <catalog-id>      Inspect a saved 3D scene`,
+  );
+  console.log(
     `    ${c('workflow', 'cyan')} list | inspect <workflow-id>       Inspect bundled first-party workflows`,
   );
   console.log(
     `    ${c('agent', 'cyan')} [chat|run|probe|config|provider|model]  Full-power Joy Agent AI editing commands`,
   );
   console.log(
-    `    ${c('project', 'cyan')} [list|create|show|open|rename|duplicate|trash|restore|status|export|package|import] Local projects and saved Desktop revisions`,
+    `    ${c('project', 'cyan')} [list|create|show|inspect|open|rename|duplicate|trash|restore|status|export|package|import] Local projects and saved Desktop revisions`,
   );
   console.log(
-    `    ${c('assets', 'cyan')} [list|show|path|import]         Read and import local assets`,
+    `    ${c('assets', 'cyan')} [list|show|path|import|relink|inspect] Read and import local assets (.wav, .png, .mp4, .cube)`,
   );
   console.log(
     `    ${c('stock', 'cyan')} [auth|providers|search|pull]   Search and pull stock photos & videos`,
   );
   console.log(
     `    ${c('operations', 'cyan')} [--json]                          Read editor operation availability`,
+  );
+  console.log(
     `    ${c('capabilities', 'cyan')} list | show <id>                Discover command scope and availability`,
+  );
+  console.log(
     `    ${c('schema', 'cyan')} [--format json]                        Print the machine response schema`,
   );
   console.log(
@@ -1619,6 +1663,13 @@ function parseFlags(v: Record<string, string | boolean | undefined>): CliFlags {
     mute: v.mute === true,
     unmute: v.unmute === true,
     fontSize: parseIntFlag('font-size', v['font-size'], { min: 8, max: 512 }),
+    fontFamily: str('font-family'),
+    fontWeight: parseIntFlag('font-weight', v['font-weight'], { min: 100, max: 900 }),
+    textShadow: str('text-shadow'),
+    maxWidth: parseFloatFlag('max-width', v['max-width'], { min: 16, max: 8192 }),
+    accentWord: str('accent-word'),
+    accentColor: str('accent-color'),
+    highlightSpans: str('highlight-spans'),
     color: str('color'),
     lift: parseFloatFlag('lift', v.lift, { min: -1, max: 1 }),
     gamma: parseFloatFlag('gamma', v.gamma, { min: 0.1, max: 4 }),
@@ -1650,6 +1701,8 @@ function parseFlags(v: Record<string, string | boolean | undefined>): CliFlags {
     expectedProfileRevision: str('expected-profile-revision'),
     frameExtent: parseFloatFlag('frame-extent', v['frame-extent']),
     preset: str('preset'),
+    bitrate: str('bitrate'),
+    crf: parseIntFlag('crf', v.crf, { min: 0, max: 51 }),
     points: str('points'),
     targetDuration: str('target-duration'),
     targetTime: str('target-time'),
@@ -2043,7 +2096,8 @@ async function dispatchParsed(
     ) &&
     !(
       command === 'project' &&
-      (subArgs[0] === 'create' ||
+      (subArgs[0] === 'list' ||
+        subArgs[0] === 'create' ||
         subArgs[0] === 'duplicate' ||
         subArgs[0] === 'migrate' ||
         subArgs[0] === 'show' ||
@@ -2056,7 +2110,7 @@ async function dispatchParsed(
   ) {
     reportUsageError(
       command,
-      '--projects-root is only valid for project create, duplicate, migrate, package unpack, archive-pack, archive-unpack or interchange import.',
+      '--projects-root is only valid for project list, create, duplicate, migrate, package unpack, archive-pack, archive-unpack or interchange import.',
       flags.json,
     );
     return 2;

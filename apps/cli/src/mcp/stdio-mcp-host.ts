@@ -492,9 +492,14 @@ function buildSnapshot(
   head: ProjectHead,
   sourceKind: JoyMcpProjectSnapshot['sourceKind'],
 ): JoyMcpProjectSnapshot {
-  const { visual } = head.bundle;
+  const { visual, timeline } = head.bundle;
   const rootComp = visual.compositions[visual.rootCompositionId];
-  const tracks = rootComp?.tracks ?? [];
+  const tlComp = timeline.compositions[timeline.rootCompositionId];
+  const tracks = tlComp?.tracks ?? rootComp?.tracks ?? [];
+  const audioTracksCount = tracks.filter(
+    (track) => track.family === 'audio' || track.kind === 'audio',
+  ).length;
+  const visualTracksCount = tracks.length - audioTracksCount;
   const clipsCount = tracks.reduce((sum, track) => sum + track.clips.length, 0);
   const fps =
     rootComp && rootComp.frameRate.den > 0
@@ -511,6 +516,8 @@ function buildSnapshot(
       fps,
       durationUs: rootComp?.durationUs ?? 0,
       tracksCount: tracks.length,
+      visualTracksCount,
+      audioTracksCount,
       clipsCount,
       captionsCount: Object.keys(visual.captionDocuments).length,
       scenesCount: Object.keys(visual.sceneDocuments ?? {}).length,
@@ -1702,7 +1709,10 @@ export function createNodeJoyMcpAdapter(options: JoyStdioMcpHostOptions = {}): J
                   -32002,
                 );
               }
-              if (head.revision !== input.expectedRevision) {
+              if (
+                input.expectedRevision !== undefined &&
+                head.revision !== input.expectedRevision
+              ) {
                 throw new JoyMcpError(
                   JOY_MCP_ERROR_CODES.REVISION_CONFLICT,
                   `Expected revision "${input.expectedRevision}", but current saved revision is "${head.revision}".`,
@@ -1718,7 +1728,9 @@ export function createNodeJoyMcpAdapter(options: JoyStdioMcpHostOptions = {}): J
             jobId: input.jobId,
             deliver: true,
             ...(input.maxWaitMs === undefined ? {} : { maxWaitMs: input.maxWaitMs }),
-            expectedRevision: input.expectedRevision,
+            ...(input.expectedRevision === undefined
+              ? {}
+              : { expectedRevision: input.expectedRevision }),
           });
           if (delivered.projectId !== input.projectId) {
             throw new JoyMcpError(
@@ -1795,6 +1807,17 @@ export function createNodeJoyMcpAdapter(options: JoyStdioMcpHostOptions = {}): J
           );
         }
 
+        if (input.expectedRevision === undefined || input.idempotencyKey === undefined) {
+          throw new JoyMcpError(
+            JOY_MCP_ERROR_CODES.MCP_INVALID_ARGUMENTS,
+            'joy_render requires expectedRevision and idempotencyKey unless deliver=true with jobId.',
+            'protocol',
+            -32602,
+          );
+        }
+        const expectedRevision = input.expectedRevision;
+        const idempotencyKey = input.idempotencyKey;
+
         const confinedOut = resolveConfinedNodePath(
           input.outputPath ?? '',
           allowedOutputRoots,
@@ -1805,7 +1828,7 @@ export function createNodeJoyMcpAdapter(options: JoyStdioMcpHostOptions = {}): J
           stableJson(
             isFilmPreset
               ? {
-                  expectedRevision: input.expectedRevision,
+                  expectedRevision,
                   preset: input.preset,
                   format: input.format,
                   outputPath: confinedOut,
@@ -1819,7 +1842,7 @@ export function createNodeJoyMcpAdapter(options: JoyStdioMcpHostOptions = {}): J
                   strictRange: input.strictRange === true,
                 }
               : {
-                  expectedRevision: input.expectedRevision,
+                  expectedRevision,
                   preset: input.preset,
                   format: input.format,
                   outputPath: confinedOut,
@@ -1837,7 +1860,7 @@ export function createNodeJoyMcpAdapter(options: JoyStdioMcpHostOptions = {}): J
                 `SELECT status, request_digest, receipt_json, error_code, error_message
                  FROM mcp_render_jobs WHERE project_id = ? AND idempotency_key = ?`,
               )
-              .get(projectId, input.idempotencyKey) as
+              .get(projectId, idempotencyKey) as
               | {
                   readonly status: string;
                   readonly request_digest: string;
@@ -1923,7 +1946,7 @@ export function createNodeJoyMcpAdapter(options: JoyStdioMcpHostOptions = {}): J
               .run(
                 jobId,
                 projectId,
-                input.idempotencyKey,
+                idempotencyKey,
                 requestDigest,
                 JSON.stringify(initialReceipt),
                 Date.now(),
@@ -2005,7 +2028,7 @@ export function createNodeJoyMcpAdapter(options: JoyStdioMcpHostOptions = {}): J
             ).run(
               wpReceipt.jobId,
               loaded.head.projectId,
-              input.idempotencyKey,
+              idempotencyKey,
               requestDigest,
               JSON.stringify(wpReceipt),
               Date.now(),
@@ -2023,7 +2046,7 @@ export function createNodeJoyMcpAdapter(options: JoyStdioMcpHostOptions = {}): J
             ...(loaded.projectPath === undefined ? {} : { projectFolder: loaded.projectPath }),
             outputPath: confinedOut,
             expectedRevision: loaded.head.revision,
-            idempotencyKey: input.idempotencyKey,
+            idempotencyKey,
             ...(input.startUs === undefined ? {} : { startSec: input.startUs / 1_000_000 }),
             ...(input.endUs === undefined ? {} : { endSec: input.endUs / 1_000_000 }),
             ...(input.width === undefined ? {} : { width: input.width }),
@@ -2057,7 +2080,7 @@ export function createNodeJoyMcpAdapter(options: JoyStdioMcpHostOptions = {}): J
             ).run(
               masterReceipt.jobId,
               loaded.head.projectId,
-              input.idempotencyKey,
+              idempotencyKey,
               requestDigest,
               masterReceipt.status,
               JSON.stringify(masterReceipt),
@@ -2080,7 +2103,7 @@ export function createNodeJoyMcpAdapter(options: JoyStdioMcpHostOptions = {}): J
           return masterReceipt;
         }
 
-        const { head, jobId, initialReceipt } = loaded;
+        const { head, projectPath, jobId, initialReceipt } = loaded;
         const controller = new AbortController();
 
         const updateJobRow = (
@@ -2105,6 +2128,8 @@ export function createNodeJoyMcpAdapter(options: JoyStdioMcpHostOptions = {}): J
           try {
             const result = await renderSavedProjectArtifact({
               project: head.bundle.visual,
+              bundle: head.bundle,
+              ...(projectPath === undefined ? {} : { projectFolderRoot: projectPath }),
               projectId: head.projectId,
               revision: head.revision,
               preset: input.preset,

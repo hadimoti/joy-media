@@ -1749,7 +1749,7 @@ button:disabled {
   cursor: not-allowed;
   opacity: 0.55;
 }
-input:not([type='range']):not([type='file']):not([type='checkbox']),
+input:not([type='range']):not([type='file']):not([type='checkbox']):not([type='radio']),
 select,
 textarea {
   padding: 0.3rem 0.45rem;
@@ -13798,13 +13798,49 @@ body:has(.joy-code-composer[data-agent-processing='true'])
   border-color: var(--joy-accent);
 }
 .new-project-input-control input,
-.new-project-location-control input {
+.new-project-location-control input,
+.new-project-location-control .new-project-location-display {
   flex: 1 1 0;
   min-width: 0;
 }
 .new-project-location-control input {
   color: var(--joy-text-secondary);
   text-overflow: ellipsis;
+}
+.new-project-location-display {
+  display: flex;
+  align-items: center;
+  height: 2.35rem;
+  margin: 0;
+  padding: 0.45rem 0.7rem;
+  box-sizing: border-box;
+  border: 1px solid var(--joy-border-input);
+  border-radius: var(--radius-sm);
+  background: var(--joy-bg-input);
+  color: var(--joy-text-secondary);
+  font: inherit;
+  font-size: var(--joy-type-sm);
+  text-align: start;
+  cursor: pointer;
+}
+.new-project-location-display > span {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.new-project-location-display:hover:not(:disabled) {
+  border-color: var(--joy-border-input-hover);
+  color: var(--joy-text);
+}
+.new-project-location-display:focus-visible:not([data-joy-pointer-focus]) {
+  outline: 2px solid var(--joy-accent);
+  outline-offset: 1px;
+  border-color: var(--joy-accent);
+}
+.new-project-location-display:disabled {
+  cursor: not-allowed;
+  opacity: 0.65;
 }
 .new-project-browse-btn {
   display: inline-grid;
@@ -13890,49 +13926,49 @@ body:has(.joy-code-composer[data-agent-processing='true'])
   gap: 0.4rem;
   justify-items: center;
   align-content: start;
+  width: 100%;
+  margin: 0;
   padding: 0.7rem 0.55rem 0.65rem;
   border: 1px solid var(--joy-border);
   border-radius: var(--radius-md);
   background: var(--joy-bg-surface);
   color: var(--joy-text);
+  font: inherit;
   text-align: center;
   cursor: pointer;
   transition:
     border-color var(--joy-motion-hover) var(--joy-ease),
     background var(--joy-motion-hover) var(--joy-ease);
 }
-.new-project-format:hover {
+.new-project-format:hover:not(:disabled) {
   border-color: var(--joy-border-hover);
   background: var(--joy-bg-hover);
+}
+.new-project-format:disabled {
+  cursor: not-allowed;
 }
 .new-project-format.is-selected {
   border-color: var(--joy-accent);
   background: color-mix(in srgb, var(--joy-accent) 9%, var(--joy-bg-surface));
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--joy-accent) 65%, transparent);
 }
-/* Custom subtle radio indicator so dark theme cards never show stark white native circles. */
-.new-project-format input[type='radio'] {
+.new-project-format-indicator {
   position: absolute;
   top: 0.48rem;
   left: 0.48rem;
-  appearance: none;
-  -webkit-appearance: none;
   width: 0.9rem;
   height: 0.9rem;
-  min-width: 0;
-  min-height: 0;
-  margin: 0;
-  padding: 0;
+  box-sizing: border-box;
   border: 1.5px solid var(--joy-border-strong);
   border-radius: 999px;
   background: var(--joy-bg-inset);
-  cursor: pointer;
+  pointer-events: none;
 }
-.new-project-format input[type='radio']:checked {
+.new-project-format.is-selected .new-project-format-indicator {
   border-color: var(--joy-accent);
   background: radial-gradient(circle, var(--joy-accent) 42%, var(--joy-bg-inset) 48%);
 }
-.new-project-format:has(input[type='radio']:focus-visible:not([data-joy-pointer-focus])) {
+.new-project-format:focus-visible:not([data-joy-pointer-focus]) {
   outline: 2px solid var(--joy-accent);
   outline-offset: 2px;
 }
@@ -18542,14 +18578,14 @@ body:has(.joy-code-composer[data-agent-processing='true'])
 /* Assets: media sections above, semantic collections below, and distinct views. */
 .asset-library > .joy-panel-tabs {
   justify-content: space-evenly;
-  gap: 0.25rem;
-  padding: 0.1rem var(--space-3) 0;
+  gap: 0.15rem;
+  padding: 0.1rem var(--space-2) 0;
   border-bottom: 1px solid color-mix(in srgb, var(--joy-border) 72%, transparent);
 }
 .asset-library > .joy-panel-tabs .joy-panel-tab {
   flex: 1 1 0;
   min-width: 0;
-  padding: 0.38rem 0.35rem 0.5rem;
+  padding: 0.38rem 0.25rem 0.5rem;
   color: var(--joy-text-secondary);
   font-size: var(--joy-type-xs);
   font-weight: 560;

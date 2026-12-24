@@ -14,6 +14,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import joyCodeStateGifUrl from '../brand-assets/joycode-state.gif';
 import joyCodeStateStaticUrl from '../brand-assets/joycode-state-static.png';
 import { JoyCodeMarkdown } from '../joy-code-inline-marks.js';
+import { formatToolStep, type FormattedToolStep, type ToolStepKind } from './tool-step-formatter.js';
 import './public-parts-view.css';
 
 function prefersReducedMotionNow(): boolean {
@@ -127,54 +128,17 @@ function redactFullToolPayload(raw: string | undefined): string | undefined {
   }
 }
 
-interface FormattedToolRow {
-  readonly kind: 'read' | 'search' | 'run' | 'error';
-  readonly verb: string;
-  readonly subject?: string;
+function formatPublicToolRow(tool: PublicToolPartItem): FormattedToolStep {
+  return formatToolStep({
+    label: tool.label,
+    status: tool.status,
+    argsSummary: tool.argsSummary,
+    resultSummary: tool.resultSummary,
+    errorDetail: tool.errorDetail,
+  });
 }
 
-function tryParseArgsRecord(raw: string | undefined): Record<string, unknown> | undefined {
-  if (raw === undefined) return undefined;
-  const trimmed = raw.trim();
-  if (!trimmed.startsWith('{')) return undefined;
-  try {
-    const parsed: unknown = JSON.parse(trimmed);
-    return parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)
-      ? (parsed as Record<string, unknown>)
-      : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-function formatPublicToolRow(tool: PublicToolPartItem): FormattedToolRow {
-  const args = tryParseArgsRecord(tool.argsSummary);
-  if (tool.status === 'failed') {
-    return { kind: 'error', verb: tool.label };
-  }
-  if (args !== undefined && typeof args.domain === 'string' && args.domain.trim().length > 0) {
-    const domain = args.domain.trim();
-    const query = typeof args.query === 'string' ? args.query.trim() : '';
-    if (query.length > 0) {
-      return { kind: 'search', verb: 'Searched', subject: `${domain} · "${query}"` };
-    }
-    return { kind: 'read', verb: 'Analyzed', subject: domain };
-  }
-  const lower = tool.label.toLowerCase();
-  if (
-    lower.startsWith('reading ') ||
-    lower.startsWith('inspecting ') ||
-    lower.startsWith('checked ')
-  ) {
-    return { kind: 'read', verb: tool.label };
-  }
-  if (lower.startsWith('searching ') || lower.startsWith('finding ')) {
-    return { kind: 'search', verb: tool.label };
-  }
-  return { kind: 'run', verb: tool.label };
-}
-
-function PublicToolIcon({ kind }: { readonly kind: FormattedToolRow['kind'] }) {
+function PublicToolIcon({ kind }: { readonly kind: ToolStepKind }) {
   if (kind === 'search') {
     return (
       <svg className="joy-public-tool-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
@@ -206,6 +170,56 @@ function PublicToolIcon({ kind }: { readonly kind: FormattedToolRow['kind'] }) {
           strokeWidth="1.25"
           strokeLinecap="round"
         />
+      </svg>
+    );
+  }
+  if (kind === 'write') {
+    return (
+      <svg className="joy-public-tool-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+        <path
+          d="M3 11.5L10.7 3.8a1.4 1.4 0 0 1 2 2L5 13.5H3v-2Z"
+          stroke="currentColor"
+          strokeWidth="1.3"
+          strokeLinejoin="round"
+        />
+      </svg>
+    );
+  }
+  if (kind === 'task') {
+    return (
+      <svg className="joy-public-tool-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+        <rect x="2.5" y="2.5" width="11" height="11" rx="2" stroke="currentColor" strokeWidth="1.3" />
+        <path
+          d="M5.3 8.1L7.1 9.9L10.7 6.2"
+          stroke="currentColor"
+          strokeWidth="1.35"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      </svg>
+    );
+  }
+  if (kind === 'timeline') {
+    return (
+      <svg className="joy-public-tool-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+        <rect x="2" y="4" width="12" height="3" rx="1" stroke="currentColor" strokeWidth="1.25" />
+        <rect x="4" y="9" width="10" height="3" rx="1" stroke="currentColor" strokeWidth="1.25" />
+      </svg>
+    );
+  }
+  if (kind === 'render' || kind === 'web') {
+    return (
+      <svg className="joy-public-tool-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+        <circle cx="8" cy="8" r="5.5" stroke="currentColor" strokeWidth="1.3" />
+        <path d="M2.5 8h11M8 2.5c1.8 1.6 1.8 9.4 0 11" stroke="currentColor" strokeWidth="1.2" />
+      </svg>
+    );
+  }
+  if (kind === 'wait') {
+    return (
+      <svg className="joy-public-tool-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+        <circle cx="8" cy="8" r="5.5" stroke="currentColor" strokeWidth="1.3" />
+        <path d="M8 4.8V8.2L10.4 9.7" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
       </svg>
     );
   }
@@ -320,19 +334,17 @@ function buildLiveTaskSteps(
   if (isLive === true && completedTools.length + (activeTool !== undefined ? 1 : 0) >= 2) {
     const synthesized: PublicTaskStepItem[] = completedTools.slice(-6).map((tool) => {
       const row = formatPublicToolRow(tool);
-      const title = row.subject ? `${row.verb} ${row.subject}` : row.verb;
       return {
         id: tool.id,
-        title,
+        title: row.fullTitle,
         status: tool.status === 'failed' ? 'failed' : 'done',
       };
     });
     if (activeTool !== undefined) {
       const row = formatPublicToolRow(activeTool);
-      const title = row.subject ? `${row.verb} ${row.subject}` : row.verb;
       synthesized.push({
         id: activeTool.id,
-        title,
+        title: row.fullTitle,
         status: 'in_progress',
       });
     }
@@ -513,8 +525,15 @@ export function InlinePublicAssistantTurn({
                         <summary className="joy-public-tool-summary" dir="auto">
                           <PublicToolIcon kind={row.kind} />
                           <span className="joy-public-tool-verb">{row.verb}</span>
-                          {row.subject && (
-                            <span className="joy-public-tool-subject">{row.subject}</span>
+                          {row.target && (
+                            <span className="joy-public-tool-subject">{row.target}</span>
+                          )}
+                          {row.badge && (
+                            <span
+                              className={`joy-public-tool-badge${row.badgeTone === 'ok' ? ' is-ok' : row.badgeTone === 'fail' ? ' is-fail' : ''}`}
+                            >
+                              {row.badge}
+                            </span>
                           )}
                           <svg
                             className="joy-public-tool-subchevron"
@@ -562,8 +581,15 @@ export function InlinePublicAssistantTurn({
                       >
                         <PublicToolIcon kind={row.kind} />
                         <span className="joy-public-tool-verb">{row.verb}</span>
-                        {row.subject && (
-                          <span className="joy-public-tool-subject">{row.subject}</span>
+                        {row.target && (
+                          <span className="joy-public-tool-subject">{row.target}</span>
+                        )}
+                        {row.badge && (
+                          <span
+                            className={`joy-public-tool-badge${row.badgeTone === 'ok' ? ' is-ok' : row.badgeTone === 'fail' ? ' is-fail' : ''}`}
+                          >
+                            {row.badge}
+                          </span>
                         )}
                       </div>
                     )}
@@ -584,21 +610,47 @@ export function InlinePublicAssistantTurn({
         </div>
       )}
 
-      {turn.activeTool && (
-        <div className="joy-public-live-row">
-          <div
-            className="joy-public-live-pill"
-            data-part-kind="active-tool"
-            role="status"
-            aria-live="polite"
-          >
-            <JoyThinkingSpinner />
-            <span dir="auto">{turn.activeTool.label}</span>
-            {elapsedLabel && <span className="joy-public-elapsed">{elapsedLabel}</span>}
+      {turn.activeTool && (() => {
+        const activeRow = formatPublicToolRow(turn.activeTool);
+        const safeActiveArgs = redactFullToolPayload(turn.activeTool.argsSummary);
+        return (
+          <div className="joy-public-live-row">
+            <div
+              className="joy-public-live-pill"
+              data-part-kind="active-tool"
+              role="status"
+              aria-live="polite"
+            >
+              <JoyThinkingSpinner />
+              <span className="joy-public-active-verb" dir="auto">
+                {activeRow.verb}
+              </span>
+              {activeRow.target && (
+                <span className="joy-public-tool-subject" dir="auto">
+                  {activeRow.target}
+                </span>
+              )}
+              {activeRow.badge && (
+                <span
+                  className={`joy-public-tool-badge${activeRow.badgeTone === 'ok' ? ' is-ok' : activeRow.badgeTone === 'fail' ? ' is-fail' : ''}`}
+                >
+                  {activeRow.badge}
+                </span>
+              )}
+              {elapsedLabel && <span className="joy-public-elapsed">{elapsedLabel}</span>}
+            </div>
+            {safeActiveArgs && (
+              <details className="joy-public-active-details">
+                <summary className="joy-public-active-details-toggle">Details</summary>
+                <pre className="joy-public-tool-pre" dir="ltr">
+                  <code>{safeActiveArgs}</code>
+                </pre>
+              </details>
+            )}
+            {liveAction}
           </div>
-          {liveAction}
-        </div>
-      )}
+        );
+      })()}
 
       {showInlineWorking && (
         <div className="joy-public-live-row">

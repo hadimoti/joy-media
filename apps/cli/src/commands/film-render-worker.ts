@@ -34,8 +34,13 @@ import {
   mixOfflineAudioRange,
   planFilmProgramAndRange,
   predecodeMediaAssetsAndAudio,
+  resolveOccludedTextEventIds,
+  type AssTextOverlayEvent,
+  type DecodedMediaAsset,
+  type FilmDurationMode,
   type FilmPreset,
   type FilmTimelineSeamInventoryEntry,
+  type PlannedFilmProgram,
   type WorkprintQuality,
 } from './film-render-compositor.js';
 import {
@@ -71,6 +76,9 @@ export interface FilmWorkerJobSpec {
   readonly rateSpec?: string;
   readonly proofFrameIndex?: number;
   readonly strictRange?: boolean;
+  readonly videoBitrate?: number;
+  readonly crf?: number;
+  readonly durationMode?: FilmDurationMode;
   readonly deadlineMs: number;
   readonly simulateWriteErrorCode?: string;
   readonly bundle: ProjectDocumentBundle;
@@ -348,6 +356,64 @@ function estimateMotionDelta(prev: Buffer | undefined, curr: Buffer): number {
   return count === 0 ? 0 : sum / count;
 }
 
+async function renderAssEventToRgbaWithFfmpeg(
+  stageDir: string,
+  plan: PlannedFilmProgram,
+  ev: AssTextOverlayEvent,
+  index: number,
+  signal: AbortSignal,
+): Promise<DecodedMediaAsset | undefined> {
+  const assText = buildAssSubtitleScript(plan, [ev], { staticZeroBased: true });
+  if (assText === undefined) return undefined;
+  const relAss = `layer-${index}.ass`;
+  writeFileSync(join(stageDir, relAss), assText, 'utf8');
+  const w = plan.dimensions.width;
+  const h = plan.dimensions.height;
+  const managed = spawnManagedTreeProcess(
+    filmTools().ffmpeg,
+    [
+      '-v',
+      'error',
+      '-f',
+      'lavfi',
+      '-i',
+      `color=c=black@0.0:s=${w}x${h}:d=0.1:r=10,format=rgba`,
+      '-vf',
+      `ass=${relAss}:alpha=1`,
+      '-frames:v',
+      '1',
+      '-f',
+      'rawvideo',
+      '-pix_fmt',
+      'rgba',
+      'pipe:1',
+    ],
+    { cwd: stageDir, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true },
+  );
+  const chunks: Buffer[] = [];
+  const onAbort = () => void managed.terminate({ graceMs: 300 });
+  signal.addEventListener('abort', onAbort, { once: true });
+  managed.child.stdout?.on('data', (c: Buffer) => chunks.push(c));
+  try {
+    const out = await managed.exitPromise;
+    if (out.code !== 0) return undefined;
+    const raw = Buffer.concat(chunks);
+    if (raw.byteLength < w * h * 4) return undefined;
+    return {
+      width: w,
+      height: h,
+      rgba: new Uint8Array(raw.subarray(0, w * h * 4)),
+    };
+  } finally {
+    signal.removeEventListener('abort', onAbort);
+    try {
+      unlinkSync(join(stageDir, relAss));
+    } catch {
+      // ignore temp cleanup
+    }
+  }
+}
+
 export async function executeFilmRenderPipeline(
   spec: FilmWorkerJobSpec,
   hooks: ExecuteFilmRenderHooks = {},
@@ -476,6 +542,7 @@ export async function executeFilmRenderPipeline(
       ...(spec.height === undefined ? {} : { height: spec.height }),
       ...(spec.rateSpec === undefined ? {} : { rateSpec: spec.rateSpec }),
       ...(spec.strictRange === undefined ? {} : { strictRange: spec.strictRange }),
+      ...(spec.durationMode === undefined ? {} : { durationMode: spec.durationMode }),
     });
 
     if (spec.projectFolderRoot !== undefined) {
@@ -507,18 +574,50 @@ export async function executeFilmRenderPipeline(
       );
     }
     const expectedVisibleFrames = new Set<number>();
-    const predecoded = await predecodeMediaAssetsAndAudio(
+    const basePredecoded = await predecodeMediaAssetsAndAudio(
       spec.bundle,
       spec.projectFolderRoot,
       localAbort.signal,
     );
+    const folderAudio = await folderMedia?.decodeAudioAssets();
+    const mergedAudio =
+      folderAudio !== undefined && folderAudio.size > 0
+        ? new Map([...basePredecoded.audioStereo, ...folderAudio])
+        : basePredecoded.audioStereo;
+    const predecoded =
+      mergedAudio === basePredecoded.audioStereo
+        ? basePredecoded
+        : { ...basePredecoded, audioStereo: mergedAudio };
 
     const audio = mixOfflineAudioRange(spec.bundle, predecoded, plan);
     const audioPath = join(stageDir, 'audio.f32');
     writeFileSync(audioPath, audio.pcmInterleavedF32);
 
     const textEvents = extractTextOverlayEvents(spec.bundle, plan);
-    const assText = buildAssSubtitleScript(plan, textEvents);
+    const occludedTextIds = resolveOccludedTextEventIds(spec.bundle, plan, textEvents);
+    const textEventLayers = new Map<string, DecodedMediaAsset>();
+    if (occludedTextIds.size > 0) {
+      let layerIdx = 0;
+      for (const ev of textEvents) {
+        if (!occludedTextIds.has(ev.id)) continue;
+        localAbort.signal.throwIfAborted();
+        const layer = await renderAssEventToRgbaWithFfmpeg(
+          stageDir,
+          plan,
+          ev,
+          layerIdx++,
+          localAbort.signal,
+        );
+        if (layer !== undefined) {
+          textEventLayers.set(ev.id, layer);
+        }
+      }
+    }
+    const postPassTextEvents =
+      textEventLayers.size > 0
+        ? textEvents.filter((ev) => !textEventLayers.has(ev.id))
+        : textEvents;
+    const assText = buildAssSubtitleScript(plan, postPassTextEvents);
     const assRelPath = 'overlay.ass';
     if (assText !== undefined) {
       writeFileSync(join(stageDir, assRelPath), assText, 'utf8');
@@ -548,18 +647,49 @@ export async function executeFilmRenderPipeline(
       '-i',
       'audio.f32',
     ];
+    const vfParts: string[] = [];
     if (assText !== undefined) {
-      ffmpegArgs.push('-vf', `ass=${assRelPath}`);
+      vfParts.push(`ass=${assRelPath}`);
     }
+    vfParts.push('scale=out_color_matrix=bt709:out_range=tv');
+    ffmpegArgs.push('-vf', vfParts.join(','));
+    const validVideoBitrate =
+      typeof spec.videoBitrate === 'number' &&
+      Number.isSafeInteger(spec.videoBitrate) &&
+      spec.videoBitrate > 0 &&
+      spec.videoBitrate <= 300_000_000;
+    const validCrf =
+      typeof spec.crf === 'number' &&
+      Number.isFinite(spec.crf) &&
+      spec.crf >= 0 &&
+      spec.crf <= 51;
     ffmpegArgs.push(
       '-c:v',
       'libx264',
       '-preset',
       spec.preset === 'workprint' ? 'veryfast' : 'medium',
-      '-crf',
-      spec.preset === 'workprint' ? '23' : '18',
+      ...(validVideoBitrate
+        ? ['-b:v', String(spec.videoBitrate)]
+        : [
+            '-crf',
+            validCrf
+              ? String(Math.round(spec.crf!))
+              : spec.preset === 'workprint'
+                ? '23'
+                : '18',
+          ]),
       '-pix_fmt',
       'yuv420p',
+      '-color_primaries',
+      'bt709',
+      '-color_trc',
+      'bt709',
+      '-colorspace',
+      'bt709',
+      '-color_range',
+      'tv',
+      '-x264-params',
+      'colorprim=bt709:transfer=bt709:colormatrix=bt709:fullrange=off',
       '-r',
       plan.rateString,
       '-vsync',
@@ -665,6 +795,7 @@ export async function executeFilmRenderPipeline(
             textEvents,
             frameIndex,
             folderFrames,
+            textEventLayers.size > 0 ? textEventLayers : undefined,
           );
           if (frameIndex > 0) {
             const delta = estimateMotionDelta(prevFrameSample, composed.rgba);

@@ -1417,7 +1417,9 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
         !isRecord(payload) ||
         typeof payload['permissionId'] !== 'string' ||
         payload['permissionId'].trim().length === 0 ||
-        (payload['outcome'] !== 'allow_once' && payload['outcome'] !== 'reject_once')
+        (payload['outcome'] !== 'allow_once' &&
+          payload['outcome'] !== 'allow_always' &&
+          payload['outcome'] !== 'reject_once')
       ) {
         return { ok: false, error: 'Invalid ACP permission resolution request.' };
       }

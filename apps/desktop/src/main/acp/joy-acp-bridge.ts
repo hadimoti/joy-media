@@ -213,6 +213,10 @@ export type AcpBridgeUiEvent =
       readonly callId: string;
       readonly title: string;
       readonly toolKind: string;
+      readonly toolName?: string | undefined;
+      readonly summary?: string | undefined;
+      readonly destructive?: boolean | undefined;
+      readonly arguments?: unknown;
       readonly options: ReadonlyArray<{
         readonly optionId: string;
         readonly name: string;
@@ -765,6 +769,14 @@ interface ActiveRemoteRunEntry {
  */
 export function createJoyAcpBridge(options: JoyAcpBridgeOptions): JoyAcpBridge {
   const conversations = new Map<string, ConversationSessionEntry>();
+  const lastUpstreamByConversation = new Map<
+    string,
+    {
+      readonly agentId: ExternalAcpAgentId;
+      readonly upstreamSessionId: string;
+      readonly workspaceCwd: string;
+    }
+  >();
   const pendingPermissions = new Map<string, PendingPermissionEntry>();
   const activeRemoteRuns = new Map<string, ActiveRemoteRunEntry>();
   const activeRemoteByConversation = new Map<string, string>();
@@ -1064,6 +1076,17 @@ export function createJoyAcpBridge(options: JoyAcpBridgeOptions): JoyAcpBridge {
       authorizedWorkspaceCwd && existsSync(authorizedWorkspaceCwd)
         ? authorizedWorkspaceCwd
         : options.cwd();
+    const cachedUpstream = lastUpstreamByConversation.get(conversationId);
+    if (
+      cachedUpstream &&
+      cachedUpstream.agentId === agentId &&
+      !isSyntheticOrInvalidUpstreamSessionId(cachedUpstream.upstreamSessionId, agentId)
+    ) {
+      restoredResumeId = cachedUpstream.upstreamSessionId;
+      if (cachedUpstream.workspaceCwd && existsSync(cachedUpstream.workspaceCwd)) {
+        workspaceCwd = cachedUpstream.workspaceCwd;
+      }
+    }
     if (options.acpBindings) {
       const persisted = bindingScope
         ? options.acpBindings.findLatestForScope({
@@ -1176,6 +1199,8 @@ export function createJoyAcpBridge(options: JoyAcpBridgeOptions): JoyAcpBridge {
                 callId,
                 title: String(toolCall['title'] ?? 'Tool permission request'),
                 toolKind: String(toolCall['kind'] ?? 'other'),
+                ...(typeof toolCall['name'] === 'string' ? { toolName: toolCall['name'] } : {}),
+                ...(toolCall['rawInput'] !== undefined ? { arguments: toolCall['rawInput'] } : {}),
                 options: rawOptions,
               });
             });
@@ -1616,8 +1641,21 @@ export function createJoyAcpBridge(options: JoyAcpBridgeOptions): JoyAcpBridge {
         const stopReason = await entry.session.prompt(blocks);
         const wasCancelled = entry.cancelled || stopReason === 'cancelled';
 
-        if (!wasCancelled && options.acpBindings && bindingScope) {
-          const verifiedUpstreamId = entry.session.getVerifiedUpstreamSessionId();
+        // BUG-DESKTOP-v123-09: Persist verified upstream session handle even when a turn is
+        // cancelled/stopped so follow-up messages in the same thread keep working context.
+        const verifiedUpstreamId = entry.session.getVerifiedUpstreamSessionId();
+        if (
+          verifiedUpstreamId &&
+          !isSyntheticOrInvalidUpstreamSessionId(verifiedUpstreamId, request.agentId)
+        ) {
+          lastUpstreamByConversation.set(request.conversationId, {
+            agentId: request.agentId,
+            upstreamSessionId: verifiedUpstreamId,
+            workspaceCwd: entry.workspaceCwd,
+          });
+        }
+
+        if (options.acpBindings && bindingScope) {
           if (
             verifiedUpstreamId &&
             !isSyntheticOrInvalidUpstreamSessionId(verifiedUpstreamId, request.agentId)
@@ -2452,6 +2490,17 @@ export function createJoyAcpBridge(options: JoyAcpBridgeOptions): JoyAcpBridge {
       const entry = conversations.get(request.conversationId);
       if (!entry) return;
       entry.cancelled = true;
+      const observedUpstreamId = entry.session.getVerifiedUpstreamSessionId();
+      if (
+        observedUpstreamId &&
+        !isSyntheticOrInvalidUpstreamSessionId(observedUpstreamId, entry.agentId)
+      ) {
+        lastUpstreamByConversation.set(request.conversationId, {
+          agentId: entry.agentId,
+          upstreamSessionId: observedUpstreamId,
+          workspaceCwd: entry.workspaceCwd,
+        });
+      }
       for (const [permId, perm] of pendingPermissions) {
         if (perm.conversationId === request.conversationId) {
           pendingPermissions.delete(permId);
@@ -2544,6 +2593,10 @@ export function createJoyAcpBridge(options: JoyAcpBridgeOptions): JoyAcpBridge {
           callId,
           title: `${proposal.toolName}: ${proposal.summary}`,
           toolKind: 'edit',
+          toolName: proposal.toolName,
+          summary: proposal.summary,
+          destructive: proposal.destructive,
+          arguments: proposal.arguments,
           options: optionsList,
         });
       });

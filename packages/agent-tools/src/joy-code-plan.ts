@@ -1,5 +1,10 @@
 import { containsForbiddenPattern, deepCheckForbiddenPatterns } from './creative-brief.js';
-import { PROPERTY_OWNER_KINDS, PROPERTY_TIME_DOMAINS } from '@joy-media/project-schema';
+import {
+  PROPERTY_OWNER_KINDS,
+  PROPERTY_TIME_DOMAINS,
+  type TextHighlightSpanV1,
+  type TextShadowV1,
+} from '@joy-media/project-schema';
 
 export const JOY_CODE_PLAN_SCHEMA_VERSION = 1 as const;
 
@@ -27,7 +32,7 @@ export const JOY_CODE_OPERATION_KINDS = [
 
 export type JoyCodeOperationKind = (typeof JOY_CODE_OPERATION_KINDS)[number];
 
-export const JOY_MCP_ONLY_OPERATION_KINDS = ['stock.importAndPlace'] as const;
+export const JOY_MCP_ONLY_OPERATION_KINDS = ['stock.importAndPlace', 'text.setStyle'] as const;
 export type JoyMcpOnlyOperationKind = (typeof JOY_MCP_ONLY_OPERATION_KINDS)[number];
 export const JOY_MCP_OPERATION_KINDS = [
   ...JOY_CODE_OPERATION_KINDS,
@@ -35,7 +40,13 @@ export const JOY_MCP_OPERATION_KINDS = [
 ] as const;
 export type JoyMcpOperationKind = (typeof JOY_MCP_OPERATION_KINDS)[number];
 
-export const JOY_CODE_PLACEMENT_PRESETS = ['center', 'top', 'bottom', 'lower-third'] as const;
+export const JOY_CODE_PLACEMENT_PRESETS = [
+  'center',
+  'top',
+  'upper',
+  'bottom',
+  'lower-third',
+] as const;
 
 export type JoyCodePlacementPreset = (typeof JOY_CODE_PLACEMENT_PRESETS)[number];
 
@@ -157,6 +168,16 @@ export interface JoyCodeInsertTemplateOperationV1 extends JoyCodeOperationBase {
   readonly durationUs: number;
   readonly placementPreset: JoyCodePlacementPreset;
   readonly outputRef?: JoyCodeVisualObjectOutputRefV1;
+  readonly fontFamily?: string;
+  readonly fontWeight?: number;
+  readonly fontSizePx?: number;
+  readonly color?: string;
+  readonly maxWidthPx?: number;
+  readonly shadow?: TextShadowV1;
+  readonly textShadow?: TextShadowV1;
+  readonly accentWord?: string;
+  readonly accentColor?: string;
+  readonly highlightSpans?: readonly TextHighlightSpanV1[];
 }
 
 export interface JoyCodeSetTextContentOperationV1 extends JoyCodeOperationBase {
@@ -376,6 +397,23 @@ export interface JoyStockImportAndPlaceOperationV1 {
   readonly durationUs?: number;
 }
 
+export interface JoyMcpSetTextStyleOperationV1 {
+  readonly id: string;
+  readonly dependsOn: readonly string[];
+  readonly kind: 'text.setStyle';
+  readonly objectId: string;
+  readonly fontFamily?: string;
+  readonly fontWeight?: number;
+  readonly fontSizePx?: number;
+  readonly color?: string;
+  readonly maxWidthPx?: number;
+  readonly shadow?: TextShadowV1;
+  readonly textShadow?: TextShadowV1;
+  readonly accentWord?: string;
+  readonly accentColor?: string;
+  readonly highlightSpans?: readonly TextHighlightSpanV1[];
+}
+
 export type JoyCodePlanOperationV1 =
   | JoyCodeTrimClipOperationV1
   | JoyCodeSplitClipOperationV1
@@ -399,7 +437,8 @@ export type JoyCodePlanOperationV1 =
 
 export type JoyCodeCompoundOperationV1 = JoyCodePlanOperationV1 | JoyCodeRemoteExtendedOperationV1;
 
-export type JoyMcpOperation = JoyCodePlanOperationV1 | JoyStockImportAndPlaceOperationV1;
+export type JoyMcpOperation =
+  JoyCodePlanOperationV1 | JoyStockImportAndPlaceOperationV1 | JoyMcpSetTextStyleOperationV1;
 
 export interface JoyCodeModelPlanV1 {
   readonly schemaVersion: typeof JOY_CODE_PLAN_SCHEMA_VERSION;
@@ -816,6 +855,16 @@ function parseOperation(
         'durationUs',
         'placementPreset',
         'outputRef',
+        'fontFamily',
+        'fontWeight',
+        'fontSizePx',
+        'color',
+        'maxWidthPx',
+        'shadow',
+        'textShadow',
+        'accentWord',
+        'accentColor',
+        'highlightSpans',
       ],
       errors,
       path,

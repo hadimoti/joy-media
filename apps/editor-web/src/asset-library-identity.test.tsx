@@ -407,6 +407,11 @@ describe('AssetLibraryPanel root-aware async lifecycles (1B-02 mounted)', () => 
       await flush();
     });
 
+    await act(async () => {
+      container?.querySelector<HTMLButtonElement>('button[data-panel-tab-id="video"]')?.click();
+      await flush();
+    });
+
     // Both identical-bytes cards appear with distinct names
     expect([...container.querySelectorAll('.asset-card-name')].map((el) => el.textContent)).toEqual(
       ['Alpha Take.mp4', 'Beta Take.mp4'],
@@ -490,6 +495,11 @@ describe('AssetLibraryPanel root-aware async lifecycles (1B-02 mounted)', () => 
         root?.render(
           <AssetLibraryPanel projectId="proj-1" storage={storage} onEditWithAi={onEditWithAi} />,
         );
+        await flush();
+      });
+
+      await act(async () => {
+        container?.querySelector<HTMLButtonElement>('button[data-panel-tab-id="video"]')?.click();
         await flush();
       });
 
@@ -616,6 +626,11 @@ describe('AssetLibraryPanel root-aware async lifecycles (1B-02 mounted)', () => 
 
     await act(async () => {
       root?.render(<AssetLibraryPanel projectId="proj-1" storage={storage} />);
+      await flush();
+    });
+
+    await act(async () => {
+      container?.querySelector<HTMLButtonElement>('button[data-panel-tab-id="video"]')?.click();
       await flush();
     });
 

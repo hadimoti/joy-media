@@ -116,6 +116,116 @@ function isNonSymlinkDirectory(dirPath: string): boolean {
   }
 }
 
+export interface PackagedCompanionBinaries {
+  readonly root: string | null;
+  readonly cliBundlePath: string | undefined;
+  readonly companionNodePath: string | undefined;
+  readonly renderHostPath: string | undefined;
+}
+
+function resolveCandidateRoot(
+  moduleUrl: string,
+  platform: NodeJS.Platform,
+): {
+  readonly root: string;
+  readonly cliBundlePath: string;
+  readonly companionNodePath: string;
+  readonly renderHostPath: string;
+} | undefined {
+  const isWin = platform === 'win32';
+  const nodeName = isWin ? 'joy-cli-node.exe' : 'joy-cli-node';
+  const hostName = isWin ? 'joy-media.exe' : 'joy-render-host';
+  const candidates = new Set<string>();
+  try {
+    const modDir = dirname(fileURLToPath(moduleUrl));
+    const application = dirname(modDir);
+    candidates.add(dirname(dirname(application)));
+  } catch {
+    // Ignore malformed module URLs and inspect process paths below.
+  }
+  if (typeof process.argv[1] === 'string' && process.argv[1].length > 0) {
+    try {
+      const cliDir = dirname(process.argv[1]);
+      const application = dirname(cliDir);
+      candidates.add(dirname(dirname(application)));
+    } catch {
+      // Ignore invalid argv[1].
+    }
+  }
+  if (typeof process.execPath === 'string' && process.execPath.length > 0) {
+    const execDir = dirname(process.execPath);
+    if (basename(execDir).toLowerCase() === 'bin') {
+      candidates.add(dirname(execDir));
+    } else {
+      candidates.add(execDir);
+    }
+  }
+  for (const root of candidates) {
+    const cliBundlePath = join(root, 'resources', 'app', 'cli', 'joy-media-bundle.mjs');
+    const companionNodePath = join(root, 'bin', nodeName);
+    const renderHostPath = join(root, hostName);
+    if (
+      existsSync(renderHostPath) ||
+      existsSync(companionNodePath) ||
+      existsSync(cliBundlePath)
+    ) {
+      return { root, cliBundlePath, companionNodePath, renderHostPath };
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Unified companion discovery shared by `render --host-report` and packaged CLI launches.
+ * Inspects installed (`<root>/bin/joy-cli-node.exe`, `<root>/joy-media.exe`,
+ * `<root>/resources/app/cli/joy-media-bundle.mjs`) and unpacked layouts without symlinks.
+ */
+export function resolvePackagedCompanionBinaries(
+  moduleUrl: string,
+  platform: NodeJS.Platform = process.platform,
+): PackagedCompanionBinaries {
+  const testApplication = process.env.JOY_MEDIA_TEST_RENDER_APP;
+  const testExecutable = process.env.JOY_MEDIA_TEST_RENDER_ELECTRON;
+  if (
+    testApplication &&
+    testExecutable &&
+    isAbsolute(testApplication) &&
+    isAbsolute(testExecutable) &&
+    isRegularNonSymlinkFile(testExecutable, platform === 'linux')
+  ) {
+    const candidateBundle = join(testApplication, 'cli', 'joy-media-bundle.mjs');
+    const root = dirname(dirname(testApplication));
+    const candidateNode = join(
+      root,
+      'bin',
+      platform === 'win32' ? 'joy-cli-node.exe' : 'joy-cli-node',
+    );
+    return {
+      root,
+      cliBundlePath: isRegularNonSymlinkFile(candidateBundle) ? candidateBundle : undefined,
+      companionNodePath: isRegularNonSymlinkFile(candidateNode, platform === 'linux')
+        ? candidateNode
+        : undefined,
+      renderHostPath: testExecutable,
+    };
+  }
+  const found = resolveCandidateRoot(moduleUrl, platform);
+  if (found === undefined) {
+    return {
+      root: null,
+      cliBundlePath: undefined,
+      companionNodePath: undefined,
+      renderHostPath: undefined,
+    };
+  }
+  return {
+    root: found.root,
+    cliBundlePath: existsSync(found.cliBundlePath) ? found.cliBundlePath : undefined,
+    companionNodePath: existsSync(found.companionNodePath) ? found.companionNodePath : undefined,
+    renderHostPath: existsSync(found.renderHostPath) ? found.renderHostPath : undefined,
+  };
+}
+
 /** A packaged CLI uses its sibling application for the hidden Chromium renderer. */
 export function resolveWindowsRenderRuntime(moduleUrl: string): WindowsRenderRuntime | undefined {
   const testApplication = process.env.JOY_MEDIA_TEST_RENDER_APP;

@@ -62,6 +62,9 @@ interface HeadlessRenderInput {
   readonly bundle: ProjectDocumentBundle;
   readonly preset: string;
   readonly range?: { readonly startSeconds: number; readonly endSeconds: number };
+  readonly videoBitrate?: number;
+  readonly crf?: number;
+  readonly durationMode?: 'active' | 'composition';
   readonly loadAsset: (id: string, signal: AbortSignal) => Promise<Blob | undefined>;
   readonly signal: AbortSignal;
   readonly ownerRevision?: string;
@@ -122,6 +125,9 @@ export async function renderHeadlessMp4({
   bundle,
   preset,
   range,
+  videoBitrate,
+  crf,
+  durationMode,
   loadAsset,
   signal,
   ownerRevision,
@@ -153,7 +159,34 @@ export async function renderHeadlessMp4({
     presetSettings.frameRate,
     timeline.compositions[timeline.rootCompositionId]?.frameRate,
   );
-  const settings = { ...presetSettings, frameRate: rate.num / rate.den };
+  const validVideoBitrate =
+    typeof videoBitrate === 'number' &&
+    Number.isSafeInteger(videoBitrate) &&
+    videoBitrate > 0 &&
+    videoBitrate <= 300_000_000;
+  const validCrf = typeof crf === 'number' && Number.isFinite(crf) && crf >= 0 && crf <= 51;
+  const effectiveBitrate = validVideoBitrate
+    ? videoBitrate
+    : validCrf
+      ? Math.round(
+          Math.min(
+            300_000_000,
+            Math.max(
+              2_000_000,
+              presetSettings.width *
+                presetSettings.height *
+                (rate.num / rate.den) *
+                0.24 *
+                Math.pow(2, (20 - crf) / 6),
+            ),
+          ),
+        )
+      : presetSettings.videoBitrate;
+  const settings = {
+    ...presetSettings,
+    frameRate: rate.num / rate.den,
+    videoBitrate: effectiveBitrate,
+  };
   const clips = flattenRootTimelineVideoClips(timeline, undefined, visual);
   assertLegacyExportOccurrencesUnambiguous(indexExportOccurrences(clips, undefined));
   const elementKinds = readTimelineElementKindMap(visual);
@@ -171,7 +204,10 @@ export async function renderHeadlessMp4({
     Object.values(visual.captionDocuments).some((document) => document.segments.length > 0);
   if (contentEndUs === 0 && !hasDocumentVisual)
     throw new Error('The project has no playable media or visible objects.');
-  const fullDurationUs = contentEndUs || root.durationUs;
+  const fullDurationUs =
+    durationMode === 'composition'
+      ? Math.max(root.durationUs, contentEndUs)
+      : contentEndUs || root.durationUs;
   if (fullDurationUs <= 0)
     throw new Error('The offscreen renderer requires a positive program duration.');
   const { firstFrame, frameCount, durationUs, sourceRange } = planHeadlessFrames(

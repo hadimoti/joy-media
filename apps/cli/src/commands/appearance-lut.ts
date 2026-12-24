@@ -24,7 +24,7 @@ export interface ColorLutPatch {
   readonly sha256?: string;
   readonly intensity?: number;
 }
-const BUILT_INS = [
+export const BUILTIN_LUT_IDS = [
   'none',
   'clean-contrast',
   'soft-film',
@@ -32,6 +32,8 @@ const BUILT_INS = [
   'cool-fade',
   'monochrome',
 ] as const;
+const BUILT_INS = BUILTIN_LUT_IDS;
+const VALID_BUILTIN_REFS = BUILTIN_LUT_IDS.map((id) => `builtin:${id}`).join(', ');
 function fail(code: string, message: string): never {
   throw new CommandFailure(code, message, 2);
 }
@@ -41,15 +43,20 @@ function record(value: unknown): value is Record<string, unknown> {
 
 /** The same six Desktop built-ins or an integrity-bound existing project LUT. */
 export function readColorLutPatch(value: unknown): ColorLutPatch {
-  if (
-    !record(value) ||
-    Object.keys(value).length === 0 ||
-    Object.keys(value).some((key) => !['builtIn', 'assetId', 'sha256', 'intensity'].includes(key))
-  )
+  if (!record(value) || Object.keys(value).length === 0) {
     fail(
       'EDIT_COLOR_LUT_INVALID',
-      'LUT parameters require a built-in or an existing project asset/hash, and optional intensity.',
+      `--lut must be a non-empty JSON object with builtIn (one of: ${BUILTIN_LUT_IDS.join(', ')}), reference (${VALID_BUILTIN_REFS}, or asset:<id>:<sha256>), or assetId + sha256, and optional intensity [0, 1].`,
     );
+  }
+  const allowedKeys = ['builtIn', 'reference', 'assetId', 'sha256', 'intensity'];
+  const unknownKeys = Object.keys(value).filter((key) => !allowedKeys.includes(key));
+  if (unknownKeys.length > 0) {
+    fail(
+      'EDIT_COLOR_LUT_INVALID',
+      `Unknown --lut field(s): ${unknownKeys.join(', ')}. Accepted fields: builtIn, reference, assetId, sha256, intensity. Valid built-ins: ${VALID_BUILTIN_REFS}.`,
+    );
+  }
   if (
     value.intensity !== undefined &&
     (typeof value.intensity !== 'number' ||
@@ -57,15 +64,48 @@ export function readColorLutPatch(value: unknown): ColorLutPatch {
       value.intensity < 0 ||
       value.intensity > 1)
   )
-    fail('EDIT_COLOR_LUT_INVALID', 'LUT intensity must be in [0, 1].');
+    fail('EDIT_COLOR_LUT_INVALID', '--lut.intensity must be a finite number in [0, 1].');
+
+  if (value.reference !== undefined) {
+    if (
+      value.builtIn !== undefined ||
+      value.assetId !== undefined ||
+      value.sha256 !== undefined
+    ) {
+      fail(
+        'EDIT_COLOR_LUT_INVALID',
+        '--lut.reference cannot be combined with builtIn, assetId, or sha256.',
+      );
+    }
+    const decoded =
+      typeof value.reference === 'string' ? decodeColorLutReference(value.reference) : undefined;
+    if (decoded === undefined) {
+      fail(
+        'EDIT_COLOR_LUT_INVALID',
+        `Invalid --lut.reference ${JSON.stringify(value.reference)}. Use one of: ${VALID_BUILTIN_REFS}, or asset:<id>:<sha256>.`,
+      );
+    }
+    return {
+      ...(decoded.builtIn !== undefined
+        ? { builtIn: decoded.builtIn }
+        : { assetId: decoded.assetId!, sha256: decoded.sha256! }),
+      ...(value.intensity === undefined ? {} : { intensity: value.intensity as number }),
+    };
+  }
   if (value.builtIn !== undefined) {
     if (
       typeof value.builtIn !== 'string' ||
-      !(BUILT_INS as readonly string[]).includes(value.builtIn) ||
-      value.assetId !== undefined ||
-      value.sha256 !== undefined
+      !(BUILT_INS as readonly string[]).includes(value.builtIn)
     )
-      fail('EDIT_COLOR_LUT_INVALID', 'Choose exactly one known built-in LUT identity.');
+      fail(
+        'EDIT_COLOR_LUT_INVALID',
+        `Invalid --lut.builtIn ${JSON.stringify(value.builtIn)}. Valid built-ins: ${BUILTIN_LUT_IDS.join(', ')} (${VALID_BUILTIN_REFS}).`,
+      );
+    if (value.assetId !== undefined || value.sha256 !== undefined)
+      fail(
+        'EDIT_COLOR_LUT_INVALID',
+        '--lut.builtIn cannot be combined with assetId or sha256.',
+      );
   } else if (value.assetId !== undefined || value.sha256 !== undefined) {
     if (
       typeof value.assetId !== 'string' ||
@@ -75,10 +115,13 @@ export function readColorLutPatch(value: unknown): ColorLutPatch {
     )
       fail(
         'EDIT_COLOR_LUT_INVALID',
-        'Custom LUT references require an exact asset ID and lowercase SHA-256.',
+        'Custom --lut references require an exact assetId and lowercase 64-char sha256 (or reference: "asset:<id>:<sha256>").',
       );
   } else if (value.intensity === undefined)
-    fail('EDIT_COLOR_LUT_INVALID', 'No LUT control was supplied.');
+    fail(
+      'EDIT_COLOR_LUT_INVALID',
+      `No LUT control was supplied. Use builtIn (${BUILTIN_LUT_IDS.join(', ')}), reference (${VALID_BUILTIN_REFS} or asset:<id>:<sha256>), or intensity [0, 1].`,
+    );
   return value as ColorLutPatch;
 }
 

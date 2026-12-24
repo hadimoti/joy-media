@@ -43,6 +43,7 @@ import type { CliFlags } from '../cli.js';
 import {
   probeHeadlessRenderBackend,
   renderHeadlessFixtureWithBackend,
+  resolvePackagedCompanionBinaries,
   type HeadlessRenderBackendReport,
   type ProbeHeadlessRenderBackendOptions,
 } from '../utils/windows-render-runtime.js';
@@ -1423,9 +1424,19 @@ export function buildCliHostDependencyReport(
     ...options.headlessBackendOptions,
   });
 
-  const resolvedRenderHostPath = options.renderHostPath ?? headlessBackend.executable ?? undefined;
-  const cliBundleStatus = inspectRegularBinary(options.cliBundlePath, platform, false);
-  const cliNodeStatus = inspectRegularBinary(options.companionNodePath, platform, true);
+  const allowAutoCompanionDiscovery =
+    (options.platform === undefined || options.platform === process.platform) &&
+    !(options.headlessBackendOptions && 'runtime' in options.headlessBackendOptions);
+  const autoCompanions = allowAutoCompanionDiscovery
+    ? resolvePackagedCompanionBinaries(options.moduleUrl ?? import.meta.url, platform)
+    : undefined;
+
+  const resolvedCliBundlePath = options.cliBundlePath ?? autoCompanions?.cliBundlePath;
+  const resolvedCompanionNodePath = options.companionNodePath ?? autoCompanions?.companionNodePath;
+  const resolvedRenderHostPath =
+    options.renderHostPath ?? headlessBackend.executable ?? autoCompanions?.renderHostPath;
+  const cliBundleStatus = inspectRegularBinary(resolvedCliBundlePath, platform, false);
+  const cliNodeStatus = inspectRegularBinary(resolvedCompanionNodePath, platform, true);
   const renderHostStatus = inspectRegularBinary(resolvedRenderHostPath, platform, true);
 
   const diagnostics: CliHostDiagnostic[] = [];
@@ -2004,9 +2015,11 @@ export async function handleRenderHeadlessProjectCommand(
   const sqlitePath = resolve(flags.sqlitePath ?? getDefaultSqlitePath({ provision: false }));
   try {
     let head: ReturnType<typeof readSavedProjectHead>;
+    let projectFolderRoot: string | undefined;
     let targetProjectId = projectId;
     if (flags.projectFolder !== undefined) {
-      const opened = await openProjectFolderDiscover(resolve(flags.projectFolder), 'read-only');
+      projectFolderRoot = resolve(flags.projectFolder);
+      const opened = await openProjectFolderDiscover(projectFolderRoot, 'read-only');
       if (!opened.ok) throw new Error(opened.message);
       try {
         targetProjectId = projectId ?? opened.value.projectId;
@@ -2024,6 +2037,7 @@ export async function handleRenderHeadlessProjectCommand(
     } else if (projectId !== undefined) {
       const folderRoot = locateFolderProject(sqlitePath, projectId);
       if (folderRoot !== undefined) {
+        projectFolderRoot = folderRoot;
         const opened = await openProjectFolder(folderRoot, projectId, 'read-only');
         if (!opened.ok) throw new Error(opened.message);
         try {
@@ -2050,6 +2064,8 @@ export async function handleRenderHeadlessProjectCommand(
     const timeUs = flags.at === undefined ? 0 : Math.max(0, Math.round(flags.at * 1_000_000));
     const receipt = await renderSavedProjectArtifact({
       project: head.bundle.visual,
+      bundle: head.bundle,
+      ...(projectFolderRoot === undefined ? {} : { projectFolderRoot }),
       projectId: head.projectId,
       revision: head.revision,
       preset,

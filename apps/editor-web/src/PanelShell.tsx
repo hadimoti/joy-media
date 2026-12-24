@@ -45,6 +45,8 @@ export interface PanelTabSpec {
   readonly ariaLabel?: string;
   /** Optional numeric count shown after the tab label. */
   readonly count?: number;
+  /** Optional formatted count text shown visually while keeping `count` numeric. */
+  readonly countLabel?: string;
   /** Optional native tooltip for compact icon-only tabs. */
   readonly tooltip?: string;
 }
@@ -140,14 +142,14 @@ function PanelSectionTab({
           aria-hidden="true"
         />
       ) : null}
-      {tab.count !== undefined || tab.tooltip !== undefined ? (
+      {tab.count !== undefined || tab.countLabel !== undefined || tab.tooltip !== undefined ? (
         <span className="joy-panel-tab-label">{tab.label}</span>
       ) : (
         tab.label
       )}
-      {tab.count !== undefined && (
+      {(tab.countLabel !== undefined || tab.count !== undefined) && (
         <span className="joy-panel-tab-count" aria-hidden="true">
-          {tab.count}
+          {tab.countLabel ?? tab.count}
         </span>
       )}
       {panelId !== undefined && panelId !== 'agent' && presence.active && (

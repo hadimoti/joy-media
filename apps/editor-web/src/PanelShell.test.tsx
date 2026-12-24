@@ -141,4 +141,28 @@ describe('PanelShell tab API extension', () => {
     expect(markup).toContain('joy-panel-tab-count');
     expect(markup).toContain('>12<');
   });
+
+  it('renders countLabel visually while keeping ariaLabel unchanged', () => {
+    const markup = renderToStaticMarkup(
+      <PanelShell
+        title="Assets"
+        tabs={[
+          {
+            id: 'image',
+            label: 'Images',
+            count: 16214,
+            countLabel: '16.2K',
+            ariaLabel: 'Images, 16214 assets',
+          },
+        ]}
+        activeTab="image"
+      >
+        <p>Body</p>
+      </PanelShell>,
+    );
+
+    expect(markup).toContain('aria-label="Images, 16214 assets"');
+    expect(markup).toContain('>16.2K<');
+    expect(markup).not.toContain('>16214<');
+  });
 });

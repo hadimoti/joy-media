@@ -122,6 +122,9 @@ it('keeps verified Library play, pointer scrubbing, focus keys and source cleanu
     container.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)!;
   try {
     await act(async () => root.render(<AssetLibraryPanel projectId="p" storage={storage} />));
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('button[data-panel-tab-id="audio"]')?.click();
+    });
     expect(container.querySelectorAll('.asset-card')).toHaveLength(2);
     const first = button('Play Left.wav');
     await act(async () => first.click());

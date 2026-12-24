@@ -356,6 +356,8 @@ async function renderPngSequenceCommand(args: string[], flags: CliFlags, signal?
     flags.replace ||
     flags.idempotencyKey !== undefined ||
     flags.preset !== undefined ||
+    flags.bitrate !== undefined ||
+    flags.crf !== undefined ||
     flags.out !== undefined ||
     flags.allowMissing ||
     flags.concurrency !== undefined ||
@@ -677,6 +679,8 @@ async function renderAudioBusCommand(args: string[], flags: CliFlags, signal?: A
     flags.replace ||
     flags.idempotencyKey !== undefined ||
     flags.preset !== undefined ||
+    flags.bitrate !== undefined ||
+    flags.crf !== undefined ||
     flags.out !== undefined ||
     flags.allowMissing ||
     flags.concurrency !== undefined ||
@@ -1011,6 +1015,8 @@ async function renderGifCommand(args: string[], flags: CliFlags, signal?: AbortS
     flags.replace ||
     flags.idempotencyKey !== undefined ||
     flags.preset !== undefined ||
+    flags.bitrate !== undefined ||
+    flags.crf !== undefined ||
     flags.out !== undefined ||
     flags.allowMissing ||
     flags.concurrency !== undefined ||
@@ -1314,6 +1320,54 @@ async function renderGifCommand(args: string[], flags: CliFlags, signal?: AbortS
   }
 }
 
+const MAX_VIDEO_BITRATE_BPS = 300_000_000;
+const MIN_VIDEO_BITRATE_BPS = 100_000;
+
+export function parseVideoBitrateFlag(raw: string): number {
+  const match = /^\s*(\d+(?:\.\d+)?)\s*(bps|k|kbps|m|mbps|g|gbps)?\s*$/iu.exec(raw);
+  if (match === null) {
+    throw new RenderEncodeError(
+      'usage',
+      `Invalid --bitrate "${raw}". Use bps (e.g. 15000000) or shorthand (e.g. 15M, 15Mbps, 8000k).`,
+      2,
+    );
+  }
+  const numeric = Number(match[1]);
+  const unit = (match[2] ?? 'bps').toLowerCase();
+  const multiplier =
+    unit === 'g' || unit === 'gbps'
+      ? 1_000_000_000
+      : unit === 'm' || unit === 'mbps'
+        ? 1_000_000
+        : unit === 'k' || unit === 'kbps'
+          ? 1_000
+          : 1;
+  const bps = Math.round(numeric * multiplier);
+  if (!Number.isSafeInteger(bps) || bps < MIN_VIDEO_BITRATE_BPS || bps > MAX_VIDEO_BITRATE_BPS) {
+    throw new RenderEncodeError(
+      'usage',
+      `--bitrate "${raw}" (${bps} bps) must be between ${MIN_VIDEO_BITRATE_BPS} and ${MAX_VIDEO_BITRATE_BPS} bps.`,
+      2,
+    );
+  }
+  return bps;
+}
+
+export const SUPPORTED_ENCODE_PRESET_IDS = [
+  'mp4',
+  'custom',
+  'social-h264-aac',
+  'reels-1080',
+  'shorts-1080',
+  'youtube-1080',
+  'high-bitrate',
+  'tiktok-1080',
+  'instagram-feed-4x5',
+  'square-1080',
+  'landscape-4k',
+  'prores',
+] as const;
+
 async function encodeCommand(args: string[], flags: CliFlags, humanSignal?: AbortSignal) {
   const signal = flags.machine?.signal ?? humanSignal;
   signal?.throwIfAborted();
@@ -1330,6 +1384,19 @@ async function encodeCommand(args: string[], flags: CliFlags, humanSignal?: Abor
   const userOutput = flags.output;
   const preset = (flags.preset ?? 'mp4').toLowerCase();
   const encoderPreset = preset === 'mp4' ? 'custom' : preset;
+  const videoBitrate =
+    flags.bitrate === undefined ? undefined : parseVideoBitrateFlag(flags.bitrate);
+  const crf = flags.crf;
+  if (crf !== undefined && (!Number.isInteger(crf) || crf < 0 || crf > 51)) {
+    throw new RenderEncodeError('usage', '--crf must be an integer between 0 and 51.', 2);
+  }
+  if (encoderPreset === 'prores' && (videoBitrate !== undefined || crf !== undefined)) {
+    throw new RenderEncodeError(
+      'usage',
+      '--bitrate and --crf apply only to H.264 MP4 presets, not prores.',
+      2,
+    );
+  }
   const key = flags.idempotencyKey;
   const range =
     flags.start !== undefined && flags.end !== undefined
@@ -1352,7 +1419,7 @@ async function encodeCommand(args: string[], flags: CliFlags, humanSignal?: Abor
   )
     throw new RenderEncodeError(
       'usage',
-      'Use render encode --project <id> --preset mp4|prores --output <file.mp4|file.mov> [--start <seconds> --end <seconds>].',
+      `Use render encode --project <id> --preset <${SUPPORTED_ENCODE_PRESET_IDS.join('|')}> --output <file.mp4|file.mov> [--bitrate <bps|15M|15Mbps>] [--crf <0-51>] [--start <seconds> --end <seconds>].`,
       2,
     );
 
@@ -1423,6 +1490,8 @@ async function encodeCommand(args: string[], flags: CliFlags, humanSignal?: Abor
     output,
     replace: flags.replace === true,
     ...(range === undefined ? {} : { range }),
+    ...(videoBitrate === undefined ? {} : { videoBitrate }),
+    ...(crf === undefined ? {} : { crf }),
   });
   const receiptDirectory = join(dirname(databasePath), 'encode-receipts');
   const receiptPath =
@@ -1505,6 +1574,8 @@ async function encodeCommand(args: string[], flags: CliFlags, humanSignal?: Abor
         expectedRevision: head.revision,
         preset: encoderPreset,
         ...(range === undefined ? {} : { range }),
+        ...(videoBitrate === undefined ? {} : { videoBitrate }),
+        ...(crf === undefined ? {} : { crf }),
       }),
       { flag: 'wx' },
     );

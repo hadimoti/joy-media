@@ -113,6 +113,10 @@ it('refreshes an unavailable media card after real exact recovery, but not on fa
       await Promise.resolve();
     });
     await act(async () => {
+      container.querySelector<HTMLButtonElement>('button[data-panel-tab-id="video"]')?.click();
+      await Promise.resolve();
+    });
+    await act(async () => {
       await vi.runOnlyPendingTimersAsync();
     });
     const card = () =>

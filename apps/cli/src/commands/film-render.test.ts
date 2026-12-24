@@ -777,9 +777,32 @@ describe('S4 film workprint, master & anti-stall qualification', () => {
     const cx = Math.round(capEvent!.xCenterPx);
     const cy = Math.round(capEvent!.yCenterPx);
     const off = (cy * plan.dimensions.width + cx) * 4;
-    // Frame 89 has the dark backing rect; frame 90 (t=3_750_000us) has pure [0,0,0] black.
-    expect(frame89.rgba[off]).toBeGreaterThan(0);
+    // Unrequested opaque plates are omitted for transparent captions; activeTextBoxes tracks rational boundary.
+    expect([frame89.rgba[off], frame89.rgba[off + 1], frame89.rgba[off + 2]]).toEqual([0, 0, 0]);
     expect([frame90.rgba[off], frame90.rgba[off + 1], frame90.rgba[off + 2]]).toEqual([0, 0, 0]);
+    expect(frame89.activeTextBoxes.some((b) => b.id === capEvent!.id)).toBe(true);
+    expect(frame90.activeTextBoxes.some((b) => b.id === capEvent!.id)).toBe(false);
+
+    // Explicit backgroundColor plates still align rationally on frame 89 vs frame 90.
+    const eventsWithBg = events.map((ev) =>
+      ev.id === capEvent!.id ? { ...ev, backgroundColor: { r: 14, g: 16, b: 22, a: 200 } } : ev,
+    );
+    const bg89 = composeFilmFrameAtIndex(
+      cleanCanvasBundle as never,
+      plan,
+      predecoded,
+      eventsWithBg,
+      89,
+    );
+    const bg90 = composeFilmFrameAtIndex(
+      cleanCanvasBundle as never,
+      plan,
+      predecoded,
+      eventsWithBg,
+      90,
+    );
+    expect(bg89.rgba[off]).toBeGreaterThan(0);
+    expect([bg90.rgba[off], bg90.rgba[off + 1], bg90.rgba[off + 2]]).toEqual([0, 0, 0]);
   });
 
   it('floors ASS subtitle timestamps so sub-centisecond starts (125_000us) never lag their backing plate', () => {
