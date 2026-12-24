@@ -154,6 +154,33 @@ export function professionalTrackName(
 const REDUNDANT_DEFAULT_TRACK_NAME_RE =
   /^(?:v|a|cc|s|video|visual|audio|caption|captions|script|track)\s*\d+$/i;
 
+function stripConflictingFamilyLanePrefix(
+  name: string,
+  family: ProfessionalTrackFamily,
+  code: string,
+): string {
+  const familyPrefixRe =
+    family === 'audio'
+      ? /^(?:a|audio|track)\s*\d+(?:\s*[-–—:·|/]\s*|\s+(?=(?:a|audio|track)\s*\d+\b))/iu
+      : /^(?:v|video|visual|track)\s*\d+(?:\s*[-–—:·|/]\s*|\s+(?=(?:v|video|visual|track)\s*\d+\b))/iu;
+  const exactCodeSpaceRe = new RegExp(`^${code}\\s+`, 'iu');
+  let cleaned = name.trim();
+  for (let pass = 0; pass < 4; pass += 1) {
+    const afterFamily = cleaned.replace(familyPrefixRe, '').trim();
+    if (afterFamily !== cleaned) {
+      cleaned = afterFamily;
+      continue;
+    }
+    const afterExact = cleaned.replace(exactCodeSpaceRe, '').trim();
+    if (afterExact !== cleaned) {
+      cleaned = afterExact;
+      continue;
+    }
+    break;
+  }
+  return cleaned;
+}
+
 export function professionalTrackLabel(
   tracks: readonly Track[],
   trackId: string,
@@ -180,10 +207,10 @@ export function professionalTrackLabel(
     }
     if (track.id !== trackId) continue;
     const code = professionalTrackCode(family, numberInFamily);
-    const name = track.name?.trim();
-    return name !== undefined && name.length > 0 && !REDUNDANT_DEFAULT_TRACK_NAME_RE.test(name)
-      ? name
-      : code;
+    const rawName = track.name?.trim();
+    if (rawName === undefined || rawName.length === 0) return code;
+    const cleaned = stripConflictingFamilyLanePrefix(rawName, family, code);
+    return cleaned.length > 0 && !REDUNDANT_DEFAULT_TRACK_NAME_RE.test(cleaned) ? cleaned : code;
   }
   return undefined;
 }

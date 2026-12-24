@@ -370,4 +370,62 @@ describe('6D-04: inline live public parts with clean collapsible conversation rh
     expect(formatRelativeTurnTime('2026-12-15T12:00:00.000Z', refNow)).toBe('4d ago');
     expect(formatRelativeTurnTime(undefined, refNow)).toBeUndefined();
   });
+
+  it('keeps Hermes tool-call step rows visibly interleaved between prose blocks during long streaming turns (BUG-P11-JC-05)', async () => {
+    const host = document.createElement('div');
+    document.body.append(host);
+    const root = createRoot(host);
+    activeRoots.push({ root, host });
+
+    const turns: PublicConversationTurn[] = [
+      {
+        id: 'a-stream-interleaved',
+        role: 'assistant',
+        isLive: true,
+        workingElapsedSeconds: 88,
+        completedTools: [
+          {
+            id: 'tc-1',
+            label: 'Bash',
+            status: 'completed',
+            argsSummary: JSON.stringify({ command: 'node render.mjs' }),
+            resultSummary: JSON.stringify({ exitCode: 0 }),
+          },
+        ],
+        timeline: [
+          { kind: 'prose', id: 'prose-1', text: 'Step 1: rendering 3D hero frames.' },
+          {
+            kind: 'tool',
+            id: 'tc-1',
+            tool: {
+              id: 'tc-1',
+              label: 'Bash',
+              status: 'completed',
+              argsSummary: JSON.stringify({ command: 'node render.mjs' }),
+              resultSummary: JSON.stringify({ exitCode: 0 }),
+            },
+          },
+          { kind: 'prose', id: 'prose-2', text: 'Step 2: encoding master MP4.' },
+        ],
+        text: 'Step 1: rendering 3D hero frames.Step 2: encoding master MP4.',
+      },
+    ];
+
+    await act(async () => {
+      root.render(<PublicPartsConversationView turns={turns} />);
+    });
+
+    const liveTurn = host.querySelector('[data-joy-live-turn="true"]')!;
+    const sequence = [
+      ...liveTurn.querySelectorAll(
+        '.joy-public-assistant-prose, [data-part-kind="inline-tool-step"]',
+      ),
+    ];
+    expect(sequence).toHaveLength(3);
+    expect(sequence[0]?.textContent).toContain('Step 1: rendering 3D hero frames.');
+    expect(sequence[1]?.getAttribute('data-part-kind')).toBe('inline-tool-step');
+    expect(sequence[1]?.textContent).toContain('Run');
+    expect(sequence[1]?.textContent).toContain('node render.mjs');
+    expect(sequence[2]?.textContent).toContain('Step 2: encoding master MP4.');
+  });
 });

@@ -95,6 +95,8 @@ import { createJoyAcpBridge } from './acp/joy-acp-bridge.js';
 import {
   attachDesktopSkillWindowLifecycle,
   createLiveProjectHeadRpcExecutor,
+  matchesActiveProjectAlias,
+  stageLiveMcpFolderAsset,
   startJoyLiveMcpBridge,
   type DesktopSkillWindowLifecycle,
   type JoyLiveMcpBridge,
@@ -937,13 +939,11 @@ if (invalidManagedProfile) {
   });
   const acpSkillCoordinator = createDesktopSkillCoordinator();
   let lastExportDirectory: string | undefined;
-  const readActiveBoundProjectFolderRoot = (): string | undefined => {
-    const activeProjectId = acpSkillCoordinator.getActiveWindowBinding()?.projectId;
-    if (!activeProjectId) return undefined;
+  const resolveBoundProjectFolderRoot = (targetProjectId: string): string | undefined => {
     try {
       const catalog = new SqliteProjectFolderCatalog(paths.databaseFile, { readOnly: true });
       try {
-        const disposition = catalog.projectDisposition(activeProjectId);
+        const disposition = catalog.projectDisposition(targetProjectId);
         return disposition.kind === 'bound' ? disposition.record.root : undefined;
       } finally {
         catalog.close();
@@ -951,6 +951,10 @@ if (invalidManagedProfile) {
     } catch {
       return undefined;
     }
+  };
+  const readActiveBoundProjectFolderRoot = (): string | undefined => {
+    const activeProjectId = acpSkillCoordinator.getActiveWindowBinding()?.projectId;
+    return activeProjectId ? resolveBoundProjectFolderRoot(activeProjectId) : undefined;
   };
   const mediaChannel = createMediaChannelHandlers({
     nativeRestoreDatabasePath: paths.databaseFile,
@@ -983,9 +987,10 @@ if (invalidManagedProfile) {
         configuredProjectsRoot,
         downloadsDirectory: app.getPath('downloads'),
       });
+      const safeFilename = path.basename(filename).trim() || 'joy-media-export.mp4';
       const result = await dialog.showSaveDialog(mainWindow, {
         title: 'Export MP4',
-        defaultPath: join(defaultDir, filename),
+        defaultPath: join(defaultDir, safeFilename),
         filters: [{ name: 'MP4', extensions: ['mp4'] }],
       });
       if (result.canceled || !result.filePath) return undefined;
@@ -1023,22 +1028,22 @@ if (invalidManagedProfile) {
       commit: async (request) =>
         folderPorts.heads.commit(request as Parameters<typeof folderPorts.heads.commit>[0]),
     },
-    resolveProjectFolderRoot: (projectId) => {
-      try {
-        const disp = folderCatalog.projectDisposition(projectId);
-        return disp.kind === 'bound' ? disp.record.root : undefined;
-      } catch {
-        return undefined;
-      }
-    },
+    resolveProjectFolderRoot: (projectId) => resolveBoundProjectFolderRoot(projectId),
+    stageFolderAsset: (input) =>
+      stageLiveMcpFolderAsset({
+        ...input,
+        restoreStream: (targetProjectId, request, mode) =>
+          folderControl.restoreStream(targetProjectId, request, mode),
+      }),
     registerLocalAsset: (asset, filePath) => {
       localDatabase.localAssets.registerStored(asset as never, filePath);
     },
-    onHeadCommitted: ({ projectId, revision }) => {
+    onHeadCommitted: ({ projectId, revision, mediaImported }) => {
       mainWindowDelivery.sendToCurrentMainFrame(ACP_STREAM_EVENT_CHANNEL, {
         kind: 'live-project-head-updated',
         projectId,
         revision,
+        ...(mediaImported ? { mediaImported: true } : {}),
       });
     },
   });
@@ -1074,6 +1079,12 @@ if (invalidManagedProfile) {
       acpBridge.requestLiveProposalApproval(proposal, signal),
     // PA-Q fail-closed spend gate: chargeable Runway/Kling jobs require explicit operator approval.
     isSpendDigestApproved: () => false,
+    resolveActiveProjectAlias: (requestedProjectId, activeProjectId) => {
+      const folderRoot = resolveBoundProjectFolderRoot(activeProjectId);
+      return folderRoot
+        ? matchesActiveProjectAlias(requestedProjectId, [path.basename(folderRoot)])
+        : false;
+    },
     rpc: liveRpc,
   })
     .then((bridge) => {

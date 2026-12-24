@@ -528,4 +528,99 @@ describe('4D-01..08 & 4B-04/08/12: Contextual Inspector Text, Caption, Transitio
     expect(committedObjects).toEqual([{ id: 'txt-hero-1', text: 'Updated Beat 1 without blur' }]);
     expect(committedNumbers).toEqual([{ targetId: 'txt-hero-1', next: 484 }]);
   });
+
+  it('preserves multiline paste/edit in Inspector Text Content and colors a single accent word via custom hex picker in Span Overrides (BUG-P11-JC-22)', async () => {
+    const singleRunTitle: VisualObjectV1 = {
+      ...TEXT_OBJECT,
+      id: 'txt-jc22',
+      text: 'You are not the result.',
+      textDocument: {
+        version: 1,
+        blocks: [{ id: 'b1', runs: [{ text: 'You are not the result.' }] }],
+      },
+    };
+    const committed: Array<{ readonly next: VisualObjectV1; readonly label: string }> = [];
+    let currentObj: VisualObjectV1 = singleRunTitle;
+
+    host = document.createElement('div');
+    document.body.appendChild(host);
+    root = createRoot(host);
+
+    const renderObj = async (obj: VisualObjectV1) => {
+      currentObj = obj;
+      await act(async () => {
+        root!.render(
+          <InspectorTextReceiver
+            object={currentObj}
+            project={INITIAL_EDITOR_PROJECT}
+            isOpen={() => true}
+            onToggleOpen={() => undefined}
+            onCommitObject={(next, label) => {
+              committed.push({ next, label });
+              currentObj = next;
+            }}
+          />,
+        );
+      });
+    };
+
+    await renderObj(singleRunTitle);
+
+    // 1. Multiline paste/edit preserves \n and splits into blocks cleanly.
+    const textarea = host.querySelector<HTMLTextAreaElement>(
+      '[data-testid="inspector-text-content-input"]',
+    )!;
+    expect(textarea.tagName).toBe('TEXTAREA');
+    expect(textarea.rows).toBeGreaterThanOrEqual(2);
+    const taSetter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!;
+    await act(async () => {
+      textarea.focus();
+      taSetter.call(textarea, 'You are not\nthe result.');
+      textarea.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => {
+      textarea.blur();
+    });
+    expect(committed.at(-1)?.next.text).toBe('You are not\nthe result.');
+    expect(committed.at(-1)?.next.textDocument?.blocks).toHaveLength(2);
+    expect(committed.at(-1)?.next.textDocument?.blocks[0]?.runs[0]?.text).toBe('You are not');
+    expect(committed.at(-1)?.next.textDocument?.blocks[1]?.runs[0]?.text).toBe('the result.');
+
+    await renderObj(currentObj);
+
+    // 2. Per-word custom hex color picker inside Span Overrides isolates a single accent word ("result") with #ea3943.
+    const wordSelect = host.querySelector<HTMLSelectElement>(
+      '[data-testid="inspector-span-word-select"]',
+    );
+    expect(wordSelect).not.toBeNull();
+    const hexInput = host.querySelector<HTMLInputElement>(
+      '[data-testid="inspector-span-color-hex"]',
+    );
+    expect(hexInput).not.toBeNull();
+    const applyWordBtn = host.querySelector<HTMLButtonElement>(
+      '[data-testid="inspector-span-apply-word-color"]',
+    );
+    expect(applyWordBtn).not.toBeNull();
+
+    const selSetter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!;
+    const inSetter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+    await act(async () => {
+      selSetter.call(wordSelect!, 'result');
+      wordSelect!.dispatchEvent(new Event('change', { bubbles: true }));
+      inSetter.call(hexInput!, '#EA3943');
+      hexInput!.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => {
+      applyWordBtn!.click();
+    });
+
+    const styledObj = committed.at(-1)!.next;
+    expect(styledObj.text).toBe('You are not\nthe result.');
+    const block2Runs = styledObj.textDocument?.blocks[1]?.runs ?? [];
+    expect(block2Runs).toEqual([
+      { text: 'the ' },
+      { text: 'result', style: { highlightColor: '#ea3943' } },
+      { text: '.' },
+    ]);
+  });
 });

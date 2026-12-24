@@ -311,14 +311,16 @@ import {
   type JoyCodeMessageKey,
 } from './joy-code-messages.js';
 import { JoyCodeFailureCard } from './joy-code-failure-card.js';
-import { JoyCodeInlineText, JoyCodeMarkdown } from './joy-code-inline-marks.js';
 import {
-  acpLiveTurnStore,
-  type AcpCompletedTurnMeta,
-} from './joy-agent/acp-live-turn-store.js';
+  appendStreamedProseChunk,
+  JoyCodeInlineText,
+  JoyCodeMarkdown,
+} from './joy-code-inline-marks.js';
+import { acpLiveTurnStore, type AcpCompletedTurnMeta } from './joy-agent/acp-live-turn-store.js';
 import {
   deriveCleanConversationTitle,
   formatPermissionRequestSummary,
+  formatToolStep,
 } from './joy-agent/tool-step-formatter.js';
 import { JoyCodeMediaParts, type JoyCodeMediaPartsProps } from './joy-code-media-parts.js';
 import { readQcReportView, type QcReportView } from './joy-code-qc-report.js';
@@ -448,6 +450,7 @@ import {
   shouldAutoScrollConversation,
   type PublicTaskStepItem,
   type PublicToolPartItem,
+  type PublicTurnTimelineSegment,
 } from './joy-agent/public-parts-view.js';
 import type {
   PersistedJoySessionRecord,
@@ -1392,6 +1395,10 @@ export function AgentPanel({
   const [liveToolParts, setLiveToolParts] = useState<readonly PublicToolPartItem[]>([]);
   const [livePlanSteps, setLivePlanSteps] = useState<readonly PublicTaskStepItem[]>([]);
   const [liveElapsedSeconds, setLiveElapsedSeconds] = useState(0);
+  const activeTurnTimerOriginRef = useRef<{
+    readonly key: string;
+    readonly startedAtMs: number;
+  } | null>(null);
   const isNearBottomRef = useRef(true);
   const updateGenerationPartEvent = useEffectEvent(updateGenerationPart);
   useEffect(() => {
@@ -2830,6 +2837,10 @@ export function AgentPanel({
     ).joyDesktop.channels.includes('desktop.acp.prompt');
   const activeAcpEditReady =
     activeAcpSelection !== null && privacyMode !== 'local-only' && acpPromptChannelAvailable;
+  const acpPausedByLocalOnly = activeAcpSelection !== null && privacyMode === 'local-only';
+  const editReadinessText = acpPausedByLocalOnly
+    ? 'Local-only mode is on (ACP paused). Turn off Local-only mode in Joy Code Settings under Safety and limits to resume edits.'
+    : readinessText;
   const [pendingNextRunModel, setPendingNextRunModel] = useState<
     QuickPickerSelectionCommit | undefined
   >(undefined);
@@ -3906,11 +3917,15 @@ export function AgentPanel({
   // No model is connected: one calm card says so once, on every Joy Code
   // surface. The other disconnected states keep their own wording, because
   // there the user has to know what is wrong with the model they connected.
-  const showConnectCard = capability === undefined && creativeSkillDeps !== undefined;
+  const showConnectCard =
+    capability === undefined && !acpPausedByLocalOnly && creativeSkillDeps !== undefined;
   let recipeReadinessText = '';
   if (creativeSkillDeps === undefined) {
     recipeReadinessText =
       'The JOY recipe runner is unavailable in this editor session. Open Joy Code Settings to check the connection.';
+  } else if (acpPausedByLocalOnly) {
+    recipeReadinessText =
+      'Local-only mode is on (ACP paused). Turn off Local-only mode in Joy Code Settings under Safety and limits to run recipes.';
   } else if (capability === undefined) {
     recipeReadinessText =
       'Connect a model with JOY edit tools in Joy Code Settings to run recipes.';
@@ -3936,6 +3951,9 @@ export function AgentPanel({
   if (creativeSkillDeps === undefined) {
     lookReadinessText =
       'The JOY Looks runner is unavailable in this editor session. Open Joy Code Settings to check the connection.';
+  } else if (acpPausedByLocalOnly) {
+    lookReadinessText =
+      'Local-only mode is on (ACP paused). Turn off Local-only mode in Joy Code Settings under Safety and limits to use Looks.';
   } else if (capability === undefined) {
     lookReadinessText =
       'Ask JOY for Looks needs a model with JOY edit tools. Connect one in Joy Code Settings.';
@@ -5448,7 +5466,40 @@ export function AgentPanel({
       let currentActiveTool: PublicToolPartItem | undefined;
       let currentCompletedTools: PublicToolPartItem[] = [];
       let currentSteps: PublicTaskStepItem[] = [];
+      let currentTimeline: PublicTurnTimelineSegment[] = [];
       let finalized = false;
+
+      const appendTimelineProse = (chunk: string) => {
+        if (chunk.length === 0) return;
+        const last = currentTimeline[currentTimeline.length - 1];
+        if (last !== undefined && last.kind === 'prose') {
+          currentTimeline = [
+            ...currentTimeline.slice(0, -1),
+            { ...last, text: appendStreamedProseChunk(last.text, chunk) },
+          ];
+        } else {
+          currentTimeline = [
+            ...currentTimeline.slice(-511),
+            { kind: 'prose', id: `prose-${currentTimeline.length + 1}`, text: chunk },
+          ];
+        }
+      };
+
+      const upsertTimelineTool = (toolItem: PublicToolPartItem) => {
+        const existingIdx = currentTimeline.findIndex(
+          (seg) => seg.kind === 'tool' && seg.id === toolItem.id,
+        );
+        if (existingIdx >= 0) {
+          currentTimeline = currentTimeline.map((seg, i) =>
+            i === existingIdx ? { kind: 'tool', id: toolItem.id, tool: toolItem } : seg,
+          );
+        } else {
+          currentTimeline = [
+            ...currentTimeline.slice(-511),
+            { kind: 'tool', id: toolItem.id, tool: toolItem },
+          ];
+        }
+      };
 
       const buildTurnMeta = (): AcpCompletedTurnMeta | undefined => {
         const thoughtTrimmed = collectedThought.trim();
@@ -5463,6 +5514,7 @@ export function AgentPanel({
           ...(thoughtTrimmed.length > 0 ? { reasoning: thoughtTrimmed } : {}),
           ...(currentCompletedTools.length > 0 ? { completedTools: currentCompletedTools } : {}),
           ...(currentSteps.length >= 2 ? { steps: currentSteps } : {}),
+          ...(currentTimeline.length > 0 ? { timeline: currentTimeline } : {}),
         };
       };
 
@@ -5478,6 +5530,7 @@ export function AgentPanel({
             ...(currentActiveTool !== undefined ? { activeTool: currentActiveTool } : {}),
             completedTools: currentCompletedTools,
             steps: currentSteps,
+            ...(currentTimeline.length > 0 ? { timeline: currentTimeline } : {}),
             startedAtMs,
           },
           stopNow,
@@ -5523,6 +5576,18 @@ export function AgentPanel({
             idx >= 0
               ? currentCompletedTools.map((item, i) => (i === idx ? settled : item))
               : [...currentCompletedTools.slice(-255), settled];
+          upsertTimelineTool(settled);
+          if (currentActiveTool === undefined) {
+            acpPresenceBridge.emitActivity({
+              revision: latestSessionRef.current.historyCursorSequence,
+              phase: 'planning',
+              stepLabel: `Working in ${acpLabel}`,
+              operationKind: 'acp.working',
+              targetSurface: 'composer',
+              autoOpenTarget: false,
+              canStop: true,
+            });
+          }
         } else {
           currentActiveTool = {
             id: callId,
@@ -5530,6 +5595,12 @@ export function AgentPanel({
             status: 'running',
             ...(argsSummary !== undefined ? { argsSummary } : {}),
           };
+          upsertTimelineTool(currentActiveTool);
+          const formattedTool = formatToolStep({
+            label: title,
+            status: 'running',
+            argsSummary,
+          });
           // BUG-DESKTOP-v123-07: Classify targetSurface strictly from the tool name,
           // never from filenames or words like "render"/".glb" inside Bash/Read args,
           // so the floating activity pill stays docked outside Program Monitor.
@@ -5546,11 +5617,17 @@ export function AgentPanel({
           } else if (/^joy_scene_|^joy_render\b/i.test(title)) {
             surface = 'monitor';
             phase = 'previewing';
+          } else if (formattedTool.kind === 'render') {
+            phase = 'previewing';
+          } else if (formattedTool.kind === 'run' || formattedTool.kind === 'write') {
+            phase = 'applying';
+          } else if (formattedTool.kind === 'wait' || formattedTool.kind === 'task') {
+            phase = 'planning';
           }
           acpPresenceBridge.emitActivity({
             revision: latestSessionRef.current.historyCursorSequence,
             phase,
-            stepLabel: title.slice(0, 72),
+            stepLabel: formattedTool.fullTitle.slice(0, 72),
             operationKind: `acp.tool.${title.replace(/[^a-zA-Z0-9_.-]/g, '_').slice(0, 32)}`,
             targetSurface: surface,
             autoOpenTarget: false,
@@ -5566,7 +5643,13 @@ export function AgentPanel({
               if (finalized || ev['requestId'] !== reqId) return;
               if (ev['type'] === 'part' && typeof ev['text'] === 'string') {
                 if (ev['kind'] === 'text') {
-                  collectedText += ev['text'];
+                  const separatedByTool =
+                    currentTimeline.length > 0 &&
+                    currentTimeline[currentTimeline.length - 1]?.kind === 'tool';
+                  collectedText = appendStreamedProseChunk(collectedText, ev['text'], {
+                    separatedByTool,
+                  });
+                  appendTimelineProse(ev['text']);
                   syncLiveState();
                 } else if (ev['kind'] === 'summary') {
                   collectedThought += ev['text'];
@@ -5650,15 +5733,14 @@ export function AgentPanel({
       ) => {
         const meta = buildTurnMeta();
         const shouldAppend =
-          outcome !== 'cancelled' ||
-          bodyText.trim().length > 0 ||
-          currentCompletedTools.length > 0;
+          outcome !== 'cancelled' || bodyText.trim().length > 0 || currentCompletedTools.length > 0;
         if (!shouldAppend) return;
 
         if (coordinator.isLeaseCurrent(acpLease)) {
           const appended = coordinator.append(acpLease, { role: 'assistant', body: bodyText });
           if (appended.ok) {
-            if (meta !== undefined) acpLiveTurnStore.saveCompletedTurnMeta(appended.messageId, meta);
+            if (meta !== undefined)
+              acpLiveTurnStore.saveCompletedTurnMeta(appended.messageId, meta);
             coordinator.finish(acpLease, outcome);
             if (activeTurnLeaseRef.current === acpLease) activeTurnLeaseRef.current = undefined;
             return;
@@ -9283,18 +9365,50 @@ export function AgentPanel({
     }
   }, []);
 
+  const acpTurnStartedAtMs = acpLiveTurn?.startedAtMs;
+  const acpTurnKey = acpLiveTurn?.reqId;
+  const isTurnTimerActive = isProcessing || acpLiveTurn !== undefined;
+  const timerRunKey = acpTurnKey ?? activeRunId ?? (isTurnTimerActive ? 'active-turn' : undefined);
+
   useEffect(() => {
-    if (!isProcessing) {
-      setLiveElapsedSeconds(0);
+    if (!isTurnTimerActive) {
+      if (!hasApprovalCards) {
+        activeTurnTimerOriginRef.current = null;
+        setLiveElapsedSeconds(0);
+      }
       return;
     }
-    const startedAt = Date.now();
-    setLiveElapsedSeconds(0);
-    const timer = window.setInterval(() => {
-      setLiveElapsedSeconds(Math.max(0, Math.floor((Date.now() - startedAt) / 1000)));
-    }, 1000);
+    let originMs: number;
+    if (acpTurnStartedAtMs !== undefined) {
+      originMs = acpTurnStartedAtMs;
+      activeTurnTimerOriginRef.current = {
+        key: acpTurnKey ?? 'acp-turn',
+        startedAtMs: acpTurnStartedAtMs,
+      };
+    } else if (
+      activeTurnTimerOriginRef.current !== null &&
+      (timerRunKey === undefined ||
+        activeTurnTimerOriginRef.current.key === timerRunKey ||
+        activeTurnTimerOriginRef.current.key === 'active-turn')
+    ) {
+      originMs = activeTurnTimerOriginRef.current.startedAtMs;
+      if (timerRunKey !== undefined && activeTurnTimerOriginRef.current.key === 'active-turn') {
+        activeTurnTimerOriginRef.current = { key: timerRunKey, startedAtMs: originMs };
+      }
+    } else {
+      originMs = Date.now();
+      activeTurnTimerOriginRef.current = {
+        key: timerRunKey ?? 'active-turn',
+        startedAtMs: originMs,
+      };
+    }
+    const updateElapsed = () => {
+      setLiveElapsedSeconds(Math.max(0, Math.floor((Date.now() - originMs) / 1000)));
+    };
+    updateElapsed();
+    const timer = window.setInterval(updateElapsed, 1000);
     return () => window.clearInterval(timer);
-  }, [isProcessing, activeRunId]);
+  }, [isTurnTimerActive, hasApprovalCards, acpTurnStartedAtMs, acpTurnKey, timerRunKey]);
 
   const livePauseBridge = useMemo(
     () =>
@@ -10516,6 +10630,9 @@ export function AgentPanel({
                     ...(acpMeta.completedTools !== undefined && acpMeta.completedTools.length > 0
                       ? { completedTools: acpMeta.completedTools }
                       : {}),
+                    ...(acpMeta.timeline !== undefined && acpMeta.timeline.length > 0
+                      ? { timeline: acpMeta.timeline }
+                      : {}),
                     createdAt: message.createdAt,
                     onBranch: () => void branchJoyCodeSessionFromMessage(message.id),
                     branchDisabled: sessionTransition,
@@ -10779,6 +10896,9 @@ export function AgentPanel({
                       ...(liveAcp.activeTool !== undefined
                         ? { activeTool: liveAcp.activeTool }
                         : {}),
+                      ...(liveAcp.timeline !== undefined && liveAcp.timeline.length > 0
+                        ? { timeline: liveAcp.timeline }
+                        : {}),
                       ...(liveAcp.text.trim().length > 0 ? { text: liveAcp.text } : {}),
                     }}
                     isLast
@@ -10895,99 +11015,100 @@ export function AgentPanel({
           >
             {hasDecisionCards && (
               <div className="joy-code-decision-cards">
-                {acpPendingForActiveThread !== undefined && (() => {
-                  const permSummary = formatPermissionRequestSummary(acpPendingForActiveThread);
-                  return (
-                    <section
-                      className={`joy-code-plan-card joy-code-approval-card${permSummary.isDestructive ? ' is-destructive' : ''}`}
-                      aria-label="ACP tool permission request"
-                    >
-                      <div className="joy-code-plan-head joy-code-approval-head">
-                        <div className="joy-code-approval-title-group">
-                          <span className="joy-code-approval-kicker">
-                            Tool permission request
+                {acpPendingForActiveThread !== undefined &&
+                  (() => {
+                    const permSummary = formatPermissionRequestSummary(acpPendingForActiveThread);
+                    return (
+                      <section
+                        className={`joy-code-plan-card joy-code-approval-card${permSummary.isDestructive ? ' is-destructive' : ''}`}
+                        aria-label="ACP tool permission request"
+                      >
+                        <div className="joy-code-plan-head joy-code-approval-head">
+                          <div className="joy-code-approval-title-group">
+                            <span className="joy-code-approval-kicker">
+                              Tool permission request
+                            </span>
+                            <strong className="joy-code-approval-heading" dir="auto">
+                              {permSummary.heading}
+                            </strong>
+                          </div>
+                          <span
+                            className={`joy-code-approval-risk${permSummary.isDestructive ? ' is-destructive' : ''}`}
+                          >
+                            {permSummary.riskLabel}
                           </span>
-                          <strong className="joy-code-approval-heading" dir="auto">
-                            {permSummary.heading}
-                          </strong>
                         </div>
-                        <span
-                          className={`joy-code-approval-risk${permSummary.isDestructive ? ' is-destructive' : ''}`}
-                        >
-                          {permSummary.riskLabel}
-                        </span>
-                      </div>
-                      {permSummary.rows.length > 0 && (
-                        <dl className="joy-code-approval-meta">
-                          {permSummary.rows.map((row) => (
-                            <div key={row.label} className="joy-code-approval-meta-row">
-                              <dt>{row.label}</dt>
-                              <dd className={row.mono ? 'is-mono' : undefined} dir="ltr">
-                                {row.value}
-                              </dd>
-                            </div>
-                          ))}
-                        </dl>
-                      )}
-                      {permSummary.jsonPreview !== undefined && (
-                        <details className="joy-code-approval-payload">
-                          <summary>View payload</summary>
-                          <pre dir="ltr">
-                            <code>{permSummary.jsonPreview}</code>
-                          </pre>
-                        </details>
-                      )}
-                      <div className="joy-code-plan-actions joy-code-approval-actions">
-                        <button
-                          type="button"
-                          className="is-auto-approve"
-                          aria-label="Auto approve tool actions"
-                          onClick={() => {
-                            const permId = acpPendingForActiveThread.permissionId;
-                            acpSelectionStore.setAutoApprove(true);
-                            acpLiveTurnStore.clearPermissionById(permId);
-                            void window.joyDesktop?.invoke?.('desktop.acp.permission', {
-                              permissionId: permId,
-                              outcome: 'allow_always',
-                            });
-                          }}
-                        >
-                          Auto Approve
-                        </button>
-                        <button
-                          type="button"
-                          className="is-subtle"
-                          aria-label="Reject tool action"
-                          onClick={() => {
-                            const permId = acpPendingForActiveThread.permissionId;
-                            acpLiveTurnStore.clearPermissionById(permId);
-                            void window.joyDesktop?.invoke?.('desktop.acp.permission', {
-                              permissionId: permId,
-                              outcome: 'reject_once',
-                            });
-                          }}
-                        >
-                          Reject
-                        </button>
-                        <button
-                          type="button"
-                          className="is-primary"
-                          aria-label="Allow tool action"
-                          onClick={() => {
-                            const permId = acpPendingForActiveThread.permissionId;
-                            acpLiveTurnStore.clearPermissionById(permId);
-                            void window.joyDesktop?.invoke?.('desktop.acp.permission', {
-                              permissionId: permId,
-                              outcome: 'allow_once',
-                            });
-                          }}
-                        >
-                          Allow
-                        </button>
-                      </div>
-                    </section>
-                  );
-                })()}
+                        {permSummary.rows.length > 0 && (
+                          <dl className="joy-code-approval-meta">
+                            {permSummary.rows.map((row) => (
+                              <div key={row.label} className="joy-code-approval-meta-row">
+                                <dt>{row.label}</dt>
+                                <dd className={row.mono ? 'is-mono' : undefined} dir="ltr">
+                                  {row.value}
+                                </dd>
+                              </div>
+                            ))}
+                          </dl>
+                        )}
+                        {permSummary.jsonPreview !== undefined && (
+                          <details className="joy-code-approval-payload">
+                            <summary>View payload</summary>
+                            <pre dir="ltr">
+                              <code>{permSummary.jsonPreview}</code>
+                            </pre>
+                          </details>
+                        )}
+                        <div className="joy-code-plan-actions joy-code-approval-actions">
+                          <button
+                            type="button"
+                            className="is-auto-approve"
+                            aria-label="Auto approve tool actions"
+                            onClick={() => {
+                              const permId = acpPendingForActiveThread.permissionId;
+                              acpSelectionStore.setAutoApprove(true);
+                              acpLiveTurnStore.clearPermissionById(permId);
+                              void window.joyDesktop?.invoke?.('desktop.acp.permission', {
+                                permissionId: permId,
+                                outcome: 'allow_always',
+                              });
+                            }}
+                          >
+                            Auto Approve
+                          </button>
+                          <button
+                            type="button"
+                            className="is-subtle"
+                            aria-label="Reject tool action"
+                            onClick={() => {
+                              const permId = acpPendingForActiveThread.permissionId;
+                              acpLiveTurnStore.clearPermissionById(permId);
+                              void window.joyDesktop?.invoke?.('desktop.acp.permission', {
+                                permissionId: permId,
+                                outcome: 'reject_once',
+                              });
+                            }}
+                          >
+                            Reject
+                          </button>
+                          <button
+                            type="button"
+                            className="is-primary"
+                            aria-label="Allow tool action"
+                            onClick={() => {
+                              const permId = acpPendingForActiveThread.permissionId;
+                              acpLiveTurnStore.clearPermissionById(permId);
+                              void window.joyDesktop?.invoke?.('desktop.acp.permission', {
+                                permissionId: permId,
+                                outcome: 'allow_once',
+                              });
+                            }}
+                          >
+                            Allow
+                          </button>
+                        </div>
+                      </section>
+                    );
+                  })()}
                 {generationCostRequest !== undefined && (
                   <section
                     className="joy-code-plan-card joy-code-generation-cost-card"
@@ -11350,7 +11471,7 @@ export function AgentPanel({
                 {isDisconnected && !activeAcpEditReady && (
                   <JoyCodeReadinessSlot
                     showConnectCard={showConnectCard}
-                    readinessText={readinessText}
+                    readinessText={editReadinessText}
                     ariaLabel="Edit readiness"
                     onOpenSettings={onOpenSettings}
                   />
@@ -11954,7 +12075,40 @@ export function AgentPanel({
                             sendTitle={
                               isThinking ? 'Processing…' : pending === undefined ? 'Send' : 'Stop'
                             }
-                            stopAriaLabel={`Stop Joy Code ${liveAgentPhase ?? 'run'}`}
+                            stopAriaLabel={(() => {
+                              if (acpLiveTurn !== undefined) {
+                                if (acpLiveTurn.activeTool !== undefined) {
+                                  const activeStep = formatToolStep({
+                                    label: acpLiveTurn.activeTool.label,
+                                    status: acpLiveTurn.activeTool.status,
+                                    argsSummary: acpLiveTurn.activeTool.argsSummary,
+                                  });
+                                  if (activeStep.kind === 'render') {
+                                    return 'Stop Joy Code rendering';
+                                  }
+                                  if (activeStep.kind === 'run') {
+                                    return 'Stop Joy Code running command';
+                                  }
+                                  if (activeStep.kind === 'write') {
+                                    return 'Stop Joy Code editing files';
+                                  }
+                                  if (activeStep.kind === 'timeline') {
+                                    return 'Stop Joy Code applying edit';
+                                  }
+                                  if (activeStep.kind === 'wait') {
+                                    return 'Stop Joy Code waiting on task';
+                                  }
+                                  if (activeStep.kind === 'search') {
+                                    return 'Stop Joy Code searching';
+                                  }
+                                  if (activeStep.kind === 'read') {
+                                    return 'Stop Joy Code inspecting';
+                                  }
+                                }
+                                return 'Stop Joy Code working';
+                              }
+                              return `Stop Joy Code ${liveAgentPhase ?? 'run'}`;
+                            })()}
                             stopTitle="Stop"
                             attachAriaLabel={attachLabel}
                             attachTitle={attachLabel}
@@ -12005,52 +12159,57 @@ export function AgentPanel({
                                       title="Auto Approve is ON — click to require manual approval"
                                       onClick={() => acpSelectionStore.setAutoApprove(false)}
                                     >
-                                      <span className="joy-composer-auto-approve-dot" aria-hidden="true" />
+                                      <span
+                                        className="joy-composer-auto-approve-dot"
+                                        aria-hidden="true"
+                                      />
                                       <span>Auto Approve</span>
                                     </button>
                                   )}
-                                  {activeSessionShare !== undefined && activeThread !== undefined && (
-                                    <button
-                                      type="button"
-                                      className="joy-composer-remote-pill"
-                                      data-testid="joy-telegram-remote-pill"
-                                      aria-expanded={visibleRcCard?.kind === 'active'}
-                                      title={`Remote Control active as "${activeSessionShare.alias}" — click to manage`}
-                                      onClick={() => {
-                                        setHistoryPopoverOpen(false);
-                                        setModelPickerOpen(false);
-                                        setRcCard((current) =>
-                                          current?.kind === 'active' &&
-                                          current.sessionId === activeThread.id
-                                            ? undefined
-                                            : {
-                                                kind: 'active',
-                                                sessionId: activeThread.id,
-                                                grantId: activeSessionShare.grantId,
-                                                alias: activeSessionShare.alias,
-                                                modelLabel: activeSessionShare.modelLabel,
-                                                ...(activeSessionShare.continuationMode === undefined
-                                                  ? {}
-                                                  : {
-                                                      continuationMode:
-                                                        activeSessionShare.continuationMode,
-                                                    }),
-                                              },
-                                        );
-                                      }}
-                                    >
-                                      <img
-                                        src="/assets/ai-icons/telegram.svg"
-                                        width={12}
-                                        height={12}
-                                        alt=""
-                                        aria-hidden="true"
-                                        draggable={false}
-                                        className="joy-composer-remote-icon"
-                                      />
-                                      <span>Remote</span>
-                                    </button>
-                                  )}
+                                  {activeSessionShare !== undefined &&
+                                    activeThread !== undefined && (
+                                      <button
+                                        type="button"
+                                        className="joy-composer-remote-pill"
+                                        data-testid="joy-telegram-remote-pill"
+                                        aria-expanded={visibleRcCard?.kind === 'active'}
+                                        title={`Remote Control active as "${activeSessionShare.alias}" — click to manage`}
+                                        onClick={() => {
+                                          setHistoryPopoverOpen(false);
+                                          setModelPickerOpen(false);
+                                          setRcCard((current) =>
+                                            current?.kind === 'active' &&
+                                            current.sessionId === activeThread.id
+                                              ? undefined
+                                              : {
+                                                  kind: 'active',
+                                                  sessionId: activeThread.id,
+                                                  grantId: activeSessionShare.grantId,
+                                                  alias: activeSessionShare.alias,
+                                                  modelLabel: activeSessionShare.modelLabel,
+                                                  ...(activeSessionShare.continuationMode ===
+                                                  undefined
+                                                    ? {}
+                                                    : {
+                                                        continuationMode:
+                                                          activeSessionShare.continuationMode,
+                                                      }),
+                                                },
+                                          );
+                                        }}
+                                      >
+                                        <img
+                                          src="/assets/ai-icons/telegram.svg"
+                                          width={12}
+                                          height={12}
+                                          alt=""
+                                          aria-hidden="true"
+                                          draggable={false}
+                                          className="joy-composer-remote-icon"
+                                        />
+                                        <span>Remote</span>
+                                      </button>
+                                    )}
                                 </>
                               ) : undefined
                             }

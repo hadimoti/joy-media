@@ -2783,4 +2783,184 @@ describe('JOY Agent Settings sign-in state', () => {
     );
     expect(routeAfterScan?.textContent).not.toContain('· Ready');
   });
+
+  it('exposes standard InvokePattern button semantics on Use <Harness>, uses custom styled model pickers for small ACP catalogs, and reveals ACP from Connections quick-jump (BUG-P11-JC-02, BUG-P11-JC-03)', async () => {
+    const scrollIntoViewSpy = vi.fn();
+    Element.prototype.scrollIntoView = scrollIntoViewSpy;
+    const invoke = vi.fn().mockImplementation(async (channel: string) => {
+      if (channel === 'desktop.provider-profile.list') return [];
+      if (channel === 'desktop.agent-slots.list') return [];
+      if (channel === 'desktop.acp.list-agents') {
+        return [
+          {
+            id: 'qwen',
+            name: 'Qwen Code',
+            summary: 'Qwen coding harness',
+            installed: true,
+            authReady: true,
+            configOptions: [
+              {
+                id: 'model',
+                name: 'Model',
+                category: 'model',
+                currentValue: 'qwen4-max',
+                options: [
+                  { value: 'qwen4-max', name: 'Qwen4-Max' },
+                  { value: 'qwen3.8-max', name: 'Qwen3.8-Max' },
+                  { value: 'qwen3.8-flash', name: 'Qwen3.8-Flash' },
+                ],
+              },
+            ],
+          },
+          {
+            id: 'grok',
+            name: 'Grok Build',
+            summary: 'Grok coding harness',
+            installed: true,
+            authReady: true,
+            configOptions: [
+              {
+                id: 'model',
+                name: 'Model',
+                category: 'model',
+                currentValue: 'grok-4.7',
+                options: [
+                  { value: 'grok-4.7', name: 'Grok 4.7' },
+                  { value: 'grok-4.6', name: 'Grok 4.6' },
+                ],
+              },
+            ],
+          },
+        ];
+      }
+      return undefined;
+    });
+    window.joyDesktop = {
+      channels: [
+        'desktop.provider-profile.list',
+        'desktop.agent-slots.list',
+        'desktop.acp.list-agents',
+      ],
+      invoke,
+    } as unknown as NonNullable<typeof window.joyDesktop>;
+
+    container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+    await act(async () => {
+      root?.render(
+        <Fragment>
+          <JoyAgentSettingsDialog
+            policy={DEFAULT_AGENT_POLICY}
+            onPolicyChange={vi.fn()}
+            engineClient={client()}
+            onOpenModelDrawer={vi.fn()}
+            onClose={vi.fn()}
+          />
+          <AppDialogHost />
+        </Fragment>,
+      );
+    });
+
+    // Quick-jump action sits beside "Browse models and connections" and opens + scrolls to ACP.
+    const jumpBtn = container.querySelector<HTMLButtonElement>(
+      '[data-testid="joy-settings-jump-acp"]',
+    );
+    expect(jumpBtn).not.toBeNull();
+    expect(jumpBtn?.textContent?.trim()).toBe('Local Harnesses (ACP)');
+
+    await act(async () => {
+      jumpBtn?.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const acpAccordion = container.querySelector('[data-testid="joy-acp-harnesses-accordion"]');
+    expect(acpAccordion?.classList.contains('is-open')).toBe(true);
+
+    // BUG-P11-JC-03: Use Qwen Code must NOT carry aria-pressed (which forces UIA TogglePattern instead of InvokePattern).
+    const useQwenBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Use Qwen Code"]',
+    );
+    expect(useQwenBtn).not.toBeNull();
+    expect(useQwenBtn?.getAttribute('aria-pressed')).toBeNull();
+    expect(useQwenBtn?.getAttribute('data-acp-active')).toBe('false');
+
+    // BUG-P11-JC-02: Qwen Code (3 models) & Grok Build (2 models) render the custom styled picker button, NOT raw native <select>.
+    const qwenRow = container.querySelector('li[data-acp-agent-id="qwen"]');
+    expect(qwenRow?.querySelector('select')).toBeNull();
+    const qwenPickerBtn = qwenRow?.querySelector<HTMLButtonElement>(
+      'button.joy-acp-model-picker-trigger[aria-label="Qwen Code model"]',
+    );
+    expect(qwenPickerBtn).not.toBeNull();
+    expect(qwenPickerBtn?.textContent).toContain('Qwen4-Max');
+    expect(qwenPickerBtn?.textContent).toContain('3 models');
+
+    const grokRow = container.querySelector('li[data-acp-agent-id="grok"]');
+    expect(grokRow?.querySelector('select')).toBeNull();
+    expect(
+      grokRow?.querySelector('button.joy-acp-model-picker-trigger[aria-label="Grok Build model"]'),
+    ).not.toBeNull();
+
+    // Opening Qwen's custom picker lets the user select another model cleanly.
+    await act(async () => {
+      qwenPickerBtn?.click();
+    });
+    const optionBtn = [
+      ...(qwenRow?.querySelectorAll<HTMLButtonElement>('.joy-acp-model-option-btn') ?? []),
+    ].find((btn) => btn.textContent?.includes('Qwen3.8-Max'));
+    expect(optionBtn).not.toBeNull();
+    await act(async () => {
+      optionBtn?.click();
+    });
+    expect(qwenPickerBtn?.textContent).toContain('Qwen3.8-Max');
+
+    // Clicking Use Qwen Code activates it and switches label cleanly without aria-pressed.
+    await act(async () => {
+      useQwenBtn?.click();
+    });
+    expect(acpSelectionStore.getSnapshot()?.agentId).toBe('qwen');
+    expect(acpSelectionStore.getSnapshot()?.modelOptionId).toBe('qwen3.8-max');
+    const deactivateBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Deactivate Qwen Code"]',
+    );
+    expect(deactivateBtn).not.toBeNull();
+    expect(deactivateBtn?.getAttribute('aria-pressed')).toBeNull();
+    expect(deactivateBtn?.getAttribute('data-acp-active')).toBe('true');
+  });
+
+  it('scrolls Privacy accordion into view when expanded under Safety and limits so Local-only mode clears the footer (BUG-P11-JC-06)', async () => {
+    const scrollIntoViewSpy = vi.fn();
+    Element.prototype.scrollIntoView = scrollIntoViewSpy;
+    const rafSpy = vi
+      .spyOn(window, 'requestAnimationFrame')
+      .mockImplementation((cb: FrameRequestCallback) => {
+        cb(0);
+        return 1;
+      });
+    try {
+      const rendered = await render(client());
+      await act(async () => buttonByText(rendered, 'Safety and limits').click());
+
+      const privacyAccordion = rendered.querySelector<HTMLElement>(
+        '[data-testid="joy-settings-privacy-accordion"]',
+      );
+      expect(privacyAccordion).not.toBeNull();
+      const privacyTrigger =
+        privacyAccordion?.querySelector<HTMLButtonElement>('.joy-accordion-trigger');
+      expect(privacyTrigger?.getAttribute('aria-expanded')).toBe('false');
+
+      await act(async () => {
+        privacyTrigger?.click();
+      });
+
+      expect(privacyTrigger?.getAttribute('aria-expanded')).toBe('true');
+      expect(
+        privacyAccordion?.querySelector<HTMLInputElement>('input[type="checkbox"]'),
+      ).not.toBeNull();
+      expect(scrollIntoViewSpy).toHaveBeenCalledWith({ block: 'nearest' });
+    } finally {
+      rafSpy.mockRestore();
+    }
+  });
 });

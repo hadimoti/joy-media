@@ -12,7 +12,9 @@ import { detachReplacedVideoMasks } from './masking.js';
 import {
   folderMediaPreview,
   restoreFolderMedia,
+  importFolderMedia,
   importFolderReplacement,
+  inspectFolderMediaImport,
   folderReplacementLimit,
   MAX_RESTORE_BYTES,
   type FolderRestoreControls,
@@ -29,6 +31,7 @@ import {
   requiresFolderRecovery,
   canExactRelink,
   canDifferentFile,
+  canFolderStreamReplace,
   type BatchMatchResult,
   type MissingMediaEntry,
 } from './missing-media.js';
@@ -301,10 +304,12 @@ async function fetchShippedFile(url: string): Promise<Blob> {
   return response.blob();
 }
 
-function randomId(folderOwned: boolean): string {
-  const bytes = new Uint8Array(8);
+function randomId(folderOwned: boolean, folderStreamImport = false): string {
+  const bytes = new Uint8Array(folderStreamImport ? 16 : 8);
   crypto.getRandomValues(bytes);
-  return `${folderOwned ? 'folder-replacement' : 'replacement'}-${Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('')}`;
+  const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
+  if (folderStreamImport) return `folder-import-${hex}`;
+  return `${folderOwned ? 'folder-replacement' : 'replacement'}-${hex}`;
 }
 
 /** What a recovery checks again after each wait: the same host generation, project and entry. */
@@ -613,9 +618,12 @@ export function createMissingMediaHost(
   ): Promise<UseDifferentFileOutcome> => {
     if (!isEntryCurrent(entry)) return { ok: false, reason: 'stale-entry' };
     const folder = requiresFolderRecovery(entry);
+    const folderStreamImport = canFolderStreamReplace(entry);
     if (!canDifferentFile(entry)) return { ok: false, reason: 'folder-recovery-unavailable' };
     if (controls?.signal?.aborted) return { ok: false, reason: 'cancelled' };
-    if (folder && file.size > folderReplacementLimit())
+    if (folder && !folderStreamImport && file.size > folderReplacementLimit())
+      return { ok: false, reason: 'folder-replacement-too-large' };
+    if (folderStreamImport && file.size > 5 * 1024 ** 3)
       return { ok: false, reason: 'folder-replacement-too-large' };
     if (!stillCurrent(fence, entry)) return { ok: false, reason: 'stale' };
     if (hasAuthoredSpeedSource(session.timelineProject, entry.assetId))
@@ -643,7 +651,7 @@ export function createMissingMediaHost(
     const conflicts = kindConflicts(entry.record.kind, usesFor(entry.assetId));
     if (conflicts.length > 0)
       return { ok: false, reason: 'kind-conflict', uses: conflicts.map(useLabel) };
-    const replacementId = randomId(folder);
+    const replacementId = randomId(folder, folderStreamImport);
     let record: AssetRecordV1;
     try {
       record = await buildReplacementAsset(entry.record, replacementId, file, controls?.signal);
@@ -653,7 +661,11 @@ export function createMissingMediaHost(
     if (controls?.signal?.aborted) return { ok: false, reason: 'cancelled' };
     // Hashing and metadata probing can outlast the original row.
     if (!stillCurrent(fence, entry)) return { ok: false, reason: 'stale' };
-    if (folder && record.sha256 === entry.record.sha256)
+    if (
+      folder &&
+      entry.folderExactRestoreRevision !== undefined &&
+      record.sha256 === entry.record.sha256
+    )
       return { ok: false, reason: 'folder-replacement-same-original' };
     let checkedTimeline = session.timelineProject;
     let checkedVisual = session.visualProject;
@@ -676,7 +688,44 @@ export function createMissingMediaHost(
     if (refusal !== undefined) return { ok: false, reason: refusal };
     let store: RelinkCache | undefined;
     let cleanupWarning = false;
-    if (folder) {
+    if (folder && folderStreamImport) {
+      if (
+        (record.kind !== 'audio' &&
+          record.kind !== 'video' &&
+          record.kind !== 'image' &&
+          record.kind !== 'lut') ||
+        typeof record.sha256 !== 'string' ||
+        typeof record.bytes !== 'number' ||
+        typeof record.descriptor?.mimeType !== 'string'
+      ) {
+        return { ok: false, reason: 'write-failed' };
+      }
+      const inspected = await inspectFolderMediaImport(session.visualProject.id);
+      if (inspected.kind !== 'ready') {
+        return { ok: false, reason: 'folder-recovery-unavailable' };
+      }
+      const imported = await importFolderMedia(
+        session.visualProject.id,
+        inspected.revision,
+        {
+          id: replacementId,
+          kind: record.kind,
+          displayName: record.displayName,
+          sha256: record.sha256,
+          bytes: record.bytes,
+          mimeType: record.descriptor.mimeType,
+        },
+        file,
+        () => stillCurrent(fence, entry) && sourceRefusal() === undefined,
+        controls,
+      );
+      if (imported === 'stale' || imported === 'cancelled') return { ok: false, reason: imported };
+      if (imported === 'unconfirmed')
+        return { ok: false, reason: 'folder-replacement-unconfirmed' };
+      if (imported !== 'restored' && imported !== 'restored-cleanup-pending')
+        return { ok: false, reason: 'write-failed' };
+      cleanupWarning = imported === 'restored-cleanup-pending';
+    } else if (folder) {
       const result = await importFolderReplacement(
         session.visualProject.id,
         entry.assetId,

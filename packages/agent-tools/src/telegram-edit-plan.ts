@@ -677,7 +677,13 @@ function resolveTextObjectBinding(
 }
 
 function isPlacementPreset(value: unknown): value is JoyCodePlacementPreset {
-  return value === 'center' || value === 'top' || value === 'bottom' || value === 'lower-third';
+  return (
+    value === 'center' ||
+    value === 'top' ||
+    value === 'upper' ||
+    value === 'bottom' ||
+    value === 'lower-third'
+  );
 }
 
 /**

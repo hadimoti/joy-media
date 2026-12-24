@@ -17,6 +17,8 @@ import {
 import { browserRemuxArgs } from '@joy-media/export-core';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  ASS_CSS_FONT_SCALE,
+  ASS_TOP_ANCHOR_LEADING_RATIO,
   buildAssSubtitleScript,
   composeFilmFrameAtIndex,
   decodeAudioFileWithFfmpeg,
@@ -26,7 +28,10 @@ import {
   resolveOccludedTextEventIds,
 } from './film-render-compositor.js';
 import { executeFilmRenderPipeline } from './film-render-worker.js';
-import { encodeDeterministicPng, renderSavedProjectArtifact } from '../mcp/headless-project-render.js';
+import {
+  encodeDeterministicPng,
+  renderSavedProjectArtifact,
+} from '../mcp/headless-project-render.js';
 import { filmTools } from './film-render-tools.js';
 
 const execFileAsync = promisify(execFile);
@@ -46,7 +51,12 @@ afterEach(() => {
 });
 
 /** Generate a 48 kHz stereo 16-bit PCM WAV buffer with a pure sine wave at `freqHz` and `dbFs`. */
-function buildStereoPcmS16Wav(freqHz: number, dbFs: number, durationSec: number, sampleRate = 48_000): Buffer {
+function buildStereoPcmS16Wav(
+  freqHz: number,
+  dbFs: number,
+  durationSec: number,
+  sampleRate = 48_000,
+): Buffer {
   const frames = Math.round(durationSec * sampleRate);
   const dataBytes = frames * 4; // 2 channels * 2 bytes/sample
   const buf = Buffer.alloc(44 + dataBytes);
@@ -181,8 +191,20 @@ describe('BUG-CLIMCP-v123 rendering, audio, Z-order, color tags & duration regre
       visual: {
         ...base.visual,
         assets: {
-          a1: { id: 'a1', kind: 'audio' as const, displayName: 'a1.wav', sha256: sha1, bytes: wav1Bytes.length },
-          a2: { id: 'a2', kind: 'audio' as const, displayName: 'a2.wav', sha256: sha2, bytes: wav2Bytes.length },
+          a1: {
+            id: 'a1',
+            kind: 'audio' as const,
+            displayName: 'a1.wav',
+            sha256: sha1,
+            bytes: wav1Bytes.length,
+          },
+          a2: {
+            id: 'a2',
+            kind: 'audio' as const,
+            displayName: 'a2.wav',
+            sha256: sha2,
+            bytes: wav2Bytes.length,
+          },
         },
         compositions: {
           ...base.visual.compositions,
@@ -197,7 +219,16 @@ describe('BUG-CLIMCP-v123 rendering, audio, Z-order, color tags & duration regre
                 order: 1,
                 enabled: true,
                 locked: false,
-                clips: [{ id: 'c1', kind: 'video' as const, assetId: 'a1', startUs: 0, durationUs: 1_000_000, sourceInUs: 0 }],
+                clips: [
+                  {
+                    id: 'c1',
+                    kind: 'video' as const,
+                    assetId: 'a1',
+                    startUs: 0,
+                    durationUs: 1_000_000,
+                    sourceInUs: 0,
+                  },
+                ],
               },
               {
                 id: 'track-a2',
@@ -207,7 +238,16 @@ describe('BUG-CLIMCP-v123 rendering, audio, Z-order, color tags & duration regre
                 order: 2,
                 enabled: true,
                 locked: false,
-                clips: [{ id: 'c2', kind: 'video' as const, assetId: 'a2', startUs: 0, durationUs: 1_000_000, sourceInUs: 0 }],
+                clips: [
+                  {
+                    id: 'c2',
+                    kind: 'video' as const,
+                    assetId: 'a2',
+                    startUs: 0,
+                    durationUs: 1_000_000,
+                    sourceInUs: 0,
+                  },
+                ],
               },
             ],
           },
@@ -343,13 +383,24 @@ describe('BUG-CLIMCP-v123 rendering, audio, Z-order, color tags & duration regre
                 order: 0,
                 enabled: true,
                 locked: false,
-                clips: [{ id: 'clip-a1', kind: 'video' as const, assetId: 'wav-1', startUs: 0, durationUs: 1_000_000, sourceInUs: 0 }],
+                clips: [
+                  {
+                    id: 'clip-a1',
+                    kind: 'video' as const,
+                    assetId: 'wav-1',
+                    startUs: 0,
+                    durationUs: 1_000_000,
+                    sourceInUs: 0,
+                  },
+                ],
               },
             ],
           },
         },
         audio: {
-          clips: { 'clip-a1': { gain: 1, pan: 0, mute: false, solo: false, fadeInUs: 0, fadeOutUs: 0 } },
+          clips: {
+            'clip-a1': { gain: 1, pan: 0, mute: false, solo: false, fadeInUs: 0, fadeOutUs: 0 },
+          },
           buses: [{ id: 'master', name: 'Master', gain: 1, pan: 0, mute: false }],
           effects: [],
         },
@@ -373,7 +424,20 @@ describe('BUG-CLIMCP-v123 rendering, audio, Z-order, color tags & duration regre
 
     const { stdout } = await execFileAsync(
       filmTools().ffmpeg,
-      ['-v', 'error', '-i', result.outputPath, '-vn', '-f', 'f32le', '-ac', '1', '-ar', '48000', 'pipe:1'],
+      [
+        '-v',
+        'error',
+        '-i',
+        result.outputPath,
+        '-vn',
+        '-f',
+        'f32le',
+        '-ac',
+        '1',
+        '-ar',
+        '48000',
+        'pipe:1',
+      ],
       { encoding: 'buffer', maxBuffer: 8 * 1024 * 1024 },
     );
     const mono = new Float32Array(Math.floor(stdout.byteLength / 4));
@@ -411,7 +475,16 @@ describe('BUG-CLIMCP-v123 rendering, audio, Z-order, color tags & duration regre
                 order: 0,
                 enabled: true,
                 locked: false,
-                clips: [{ id: 'clip-t1', kind: 'video' as const, assetId: 'none', startUs: 0, durationUs: 1_000_000, sourceInUs: 0 }],
+                clips: [
+                  {
+                    id: 'clip-t1',
+                    kind: 'video' as const,
+                    assetId: 'none',
+                    startUs: 0,
+                    durationUs: 1_000_000,
+                    sourceInUs: 0,
+                  },
+                ],
               },
             ],
           },
@@ -595,7 +668,16 @@ describe('BUG-CLIMCP-v123 rendering, audio, Z-order, color tags & duration regre
                 order: 0,
                 enabled: true,
                 locked: false,
-                clips: [{ id: 'clip-t-low', kind: 'video' as const, assetId: 'none', startUs: 0, durationUs: 1_000_000, sourceInUs: 0 }],
+                clips: [
+                  {
+                    id: 'clip-t-low',
+                    kind: 'video' as const,
+                    assetId: 'none',
+                    startUs: 0,
+                    durationUs: 1_000_000,
+                    sourceInUs: 0,
+                  },
+                ],
               },
               {
                 id: 'track-v2-overlay',
@@ -605,7 +687,16 @@ describe('BUG-CLIMCP-v123 rendering, audio, Z-order, color tags & duration regre
                 order: 2,
                 enabled: true,
                 locked: false,
-                clips: [{ id: 'clip-red', kind: 'video' as const, assetId: 'red-img', startUs: 0, durationUs: 1_000_000, sourceInUs: 0 }],
+                clips: [
+                  {
+                    id: 'clip-red',
+                    kind: 'video' as const,
+                    assetId: 'red-img',
+                    startUs: 0,
+                    durationUs: 1_000_000,
+                    sourceInUs: 0,
+                  },
+                ],
               },
             ],
           },
@@ -634,9 +725,15 @@ describe('BUG-CLIMCP-v123 rendering, audio, Z-order, color tags & duration regre
         pluginData: { 'joy.clipObjects': { 'clip-t-low': 'text-low' } },
       },
     };
-    const plan = planFilmProgramAndRange(bundle as never, { preset: 'master', width: 320, height: 180 });
+    const plan = planFilmProgramAndRange(bundle as never, {
+      preset: 'master',
+      width: 320,
+      height: 180,
+    });
     const textEvents = extractTextOverlayEvents(bundle as never, plan);
-    expect(resolveOccludedTextEventIds(bundle as never, plan, textEvents).has('text-low')).toBe(true);
+    expect(resolveOccludedTextEventIds(bundle as never, plan, textEvents).has('text-low')).toBe(
+      true,
+    );
 
     const outMp4 = join(dir, 'zorder.mp4');
     const result = await executeFilmRenderPipeline({
@@ -656,7 +753,19 @@ describe('BUG-CLIMCP-v123 rendering, audio, Z-order, color tags & duration regre
     });
     const { stdout: frameRaw } = await execFileAsync(
       filmTools().ffmpeg,
-      ['-v', 'error', '-i', result.outputPath, '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'rgba', 'pipe:1'],
+      [
+        '-v',
+        'error',
+        '-i',
+        result.outputPath,
+        '-frames:v',
+        '1',
+        '-f',
+        'rawvideo',
+        '-pix_fmt',
+        'rgba',
+        'pipe:1',
+      ],
       { encoding: 'buffer', maxBuffer: 4 * 1024 * 1024 },
     );
     // Every pixel in the center text region must be red (no white text bleeding over V2 overlay).
@@ -691,5 +800,144 @@ describe('BUG-CLIMCP-v123 rendering, audio, Z-order, color tags & duration regre
     const crfIdx = args.indexOf('-crf');
     expect(crfIdx).toBeGreaterThanOrEqual(0);
     expect(args[crfIdx + 1]).toBe('22');
+  });
+
+  it('BUG-P11-CLI-01: aligns libass text anchor, top-leading, and CSS-em glyph scale within <= 4 px of Pixi/Mediabunny', async () => {
+    const dir = makeTempDir('joy-p11-cli01-');
+    const base = makeBundle({
+      projectId: 'p11-text-parity',
+      width: 1080,
+      height: 1920,
+      fps: 30,
+      compDurationUs: 2_000_000,
+      clipDurationUs: 1_000_000,
+    });
+    const rootId = base.visual.rootCompositionId;
+    const bundle = {
+      ...base,
+      visual: {
+        ...base.visual,
+        compositions: {
+          ...base.visual.compositions,
+          [rootId]: {
+            ...base.visual.compositions[rootId]!,
+            tracks: [
+              {
+                id: 'track-text',
+                kind: 'video' as const,
+                family: 'visual' as const,
+                name: 'Text',
+                order: 1,
+                enabled: true,
+                locked: false,
+                clips: [
+                  {
+                    id: 'clip-hw',
+                    kind: 'video' as const,
+                    assetId: 'joy.text:highlight-word',
+                    startUs: 0,
+                    durationUs: 1_000_000,
+                    sourceInUs: 0,
+                  },
+                ],
+              },
+            ],
+          },
+        },
+        visualObjects: {
+          'text-hw': {
+            id: 'text-hw',
+            kind: 'text' as const,
+            transform: { x: 540, y: 384, scaleX: 1, scaleY: 1, rotationDeg: 0, opacity: 1 },
+            text: 'A red result\ncan leave.',
+            textDocument: {
+              blocks: [
+                {
+                  id: 'b0',
+                  runs: [
+                    { text: 'A red ' },
+                    { text: 'result', style: { highlightColor: '#EA3943' } },
+                    { text: '\ncan leave.' },
+                  ],
+                },
+              ],
+            },
+            textStyle: {
+              fontFamily: 'Inter Variable',
+              fontSizePx: 68,
+              fontWeight: 750,
+              italic: false,
+              lineHeight: 1.2,
+              tracking: 0,
+              direction: 'ltr' as const,
+              align: 'center' as const,
+              fill: { kind: 'solid' as const, color: '#FFFFFF' },
+              blendMode: 'normal' as const,
+              opacity: 1,
+            },
+          },
+        },
+        pluginData: { 'joy.clipObjects': { 'clip-hw': 'text-hw' } },
+      },
+    };
+    const plan = planFilmProgramAndRange(bundle as never, { preset: 'master' });
+    const events = extractTextOverlayEvents(bundle as never, plan);
+    expect(events).toHaveLength(1);
+    expect(events[0]?.assAlignment).toBe(8);
+    expect(events[0]?.verticalAnchor).toBe('top');
+    expect(events[0]?.xCenterPx).toBe(540);
+    expect(events[0]?.yCenterPx).toBe(384);
+
+    const ass = buildAssSubtitleScript(plan, events, { staticZeroBased: true })!;
+    const expectedFs = Math.round(68 * ASS_CSS_FONT_SCALE);
+    const expectedPosY = Math.round(384 + 68 * ASS_TOP_ANCHOR_LEADING_RATIO);
+    expect(ass).toContain(`\\an8\\pos(540,${expectedPosY})\\fs${expectedFs}`);
+
+    const assPath = join(dir, 'parity.ass');
+    writeFileSync(assPath, ass, 'utf8');
+    const { stdout: raw } = await execFileAsync(
+      filmTools().ffmpeg,
+      [
+        '-v',
+        'error',
+        '-f',
+        'lavfi',
+        '-i',
+        'color=c=black:s=1080x1920:d=0.1:r=10,format=rgba',
+        '-vf',
+        'ass=parity.ass',
+        '-frames:v',
+        '1',
+        '-f',
+        'rawvideo',
+        '-pix_fmt',
+        'rgba',
+        'pipe:1',
+      ],
+      { cwd: dir, encoding: 'buffer', maxBuffer: 20 * 1024 * 1024 },
+    );
+    let minY = 1920;
+    let maxY = -1;
+    let redPx = 0;
+    for (let py = 0; py < 1920; py += 1) {
+      for (let px = 0; px < 1080; px += 1) {
+        const o = (py * 1080 + px) * 4;
+        const r = raw[o]!;
+        const g = raw[o + 1]!;
+        const b = raw[o + 2]!;
+        if (r > 40 || g > 40 || b > 40) {
+          if (py < minY) minY = py;
+          if (py > maxY) maxY = py;
+          if (r > 150 && g < 100 && b < 100) redPx += 1;
+        }
+      }
+    }
+    const cy = (minY + maxY) / 2;
+    // Matches Mediabunny/Pixi ground truth (Y = 402..531, cy = 466.5, redPixels = 3701) within <= 4 px.
+    expect(Math.abs(minY - 402)).toBeLessThanOrEqual(4);
+    expect(Math.abs(maxY - 531)).toBeLessThanOrEqual(4);
+    expect(Math.abs(cy - 466.5)).toBeLessThanOrEqual(4);
+    expect(redPx).toBeGreaterThanOrEqual(3300);
+    expect(redPx).toBeLessThanOrEqual(4100);
   });
 });

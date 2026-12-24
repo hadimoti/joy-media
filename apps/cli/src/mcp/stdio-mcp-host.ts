@@ -80,7 +80,14 @@ import {
 } from '../scene-sidecar/discovery.js';
 import { getDefaultSqlitePath } from '../utils/config.js';
 import { listFolderLocations, locateFolderProject } from '../utils/project-folder-route.js';
+import { projectInspectClipsAndObjects } from '../utils/project-inspect-projection.js';
 import { CommandFailure } from '../utils/project-loader.js';
+import {
+  DEFAULT_SQLITE_BUSY_TIMEOUT_MS,
+  ensureWalJournalModeIfNeeded,
+  isSqliteBusyError,
+  runWithSqliteBusyRetrySync,
+} from '../utils/sqlite-busy-retry.js';
 import { HeadlessRenderError, renderSavedProjectArtifact } from './headless-project-render.js';
 
 export interface JoyStdioMcpHostOptions {
@@ -441,16 +448,40 @@ function resolveConfinedNodePath(
   );
 }
 
+const MCP_TABLE_NAMES = [
+  'mcp_opened_folders',
+  'mcp_operation_receipts',
+  'mcp_undo_stack',
+  'mcp_render_jobs',
+] as const;
+
 function ensureHostSqlite(sqlitePath: string): DatabaseSync {
   mkdirSync(dirname(sqlitePath), { recursive: true });
-  const db = new DatabaseSync(sqlitePath);
-  db.exec('PRAGMA busy_timeout = 5000;');
-  db.exec('PRAGMA journal_mode = WAL;');
-  ensureMcpTables(db);
-  return db;
+  return runWithSqliteBusyRetrySync(() => {
+    const db = new DatabaseSync(sqlitePath, { timeout: DEFAULT_SQLITE_BUSY_TIMEOUT_MS });
+    try {
+      db.exec(`PRAGMA busy_timeout = ${DEFAULT_SQLITE_BUSY_TIMEOUT_MS};`);
+      ensureWalJournalModeIfNeeded(db);
+      ensureMcpTables(db);
+      return db;
+    } catch (error) {
+      try {
+        db.close();
+      } catch {
+        // ignore close cleanup errors
+      }
+      throw error;
+    }
+  });
 }
 
 function ensureMcpTables(db: DatabaseSync): void {
+  const existing = db
+    .prepare(
+      `SELECT count(*) AS count FROM sqlite_master WHERE type = 'table' AND name IN (${MCP_TABLE_NAMES.map(() => '?').join(',')})`,
+    )
+    .get(...MCP_TABLE_NAMES) as { readonly count?: number } | undefined;
+  if (Number(existing?.count ?? 0) === MCP_TABLE_NAMES.length) return;
   db.exec(`
     CREATE TABLE IF NOT EXISTS mcp_opened_folders (
       project_id TEXT PRIMARY KEY,
@@ -546,21 +577,11 @@ function buildInspection(
     locked: track.locked === true,
     clipCount: track.clips.length,
   }));
-  const clips = tracksSource.flatMap((track) =>
-    track.clips.map((clip) => ({
-      id: clip.id,
-      compositionId: tlComp?.id ?? visual.rootCompositionId,
-      trackId: track.id,
-      kind: clip.kind,
-      startUs: clip.startUs,
-      durationUs: clip.durationUs,
-    })),
+  const { clips, visualObjects } = projectInspectClipsAndObjects(
+    visual,
+    tracksSource,
+    tlComp?.id ?? visual.rootCompositionId,
   );
-  const visualObjects = Object.values(visual.visualObjects).map((obj) => ({
-    id: obj.id,
-    kind: obj.kind,
-    ...(obj.text === undefined ? {} : { text: obj.text }),
-  }));
   const captionClipByDoc = new Map<string, string>();
   for (const comp of Object.values(visual.compositions)) {
     for (const track of comp.tracks) {
@@ -687,25 +708,12 @@ function buildTargetsDiscovery(
         locked: track.locked === true,
       }))
     : [];
-  const allClips = include('clips')
-    ? tracksSource.flatMap((track) =>
-        track.clips.map((clip) => ({
-          id: clip.id,
-          compositionId: compId,
-          trackId: track.id,
-          kind: clip.kind,
-          startUs: clip.startUs,
-          durationUs: clip.durationUs,
-        })),
-      )
-    : [];
-  const allObjects = include('objects')
-    ? Object.values(visual.visualObjects).map((obj) => ({
-        id: obj.id,
-        kind: obj.kind,
-        ...(obj.text === undefined ? {} : { text: obj.text }),
-      }))
-    : [];
+  const projected =
+    include('clips') || include('objects')
+      ? projectInspectClipsAndObjects(visual, tracksSource, compId)
+      : undefined;
+  const allClips = include('clips') ? (projected?.clips ?? []) : [];
+  const allObjects = include('objects') ? (projected?.visualObjects ?? []) : [];
   const allMarkers = include('markers')
     ? visual.markers.map((marker) => ({
         id: marker.id,
@@ -851,6 +859,15 @@ function translateHostError(error: unknown): never {
         -32002,
       );
     }
+    if (error.code === 'DATABASE_LOCKED') {
+      throw new JoyMcpError(
+        JOY_MCP_ERROR_CODES.DATABASE_LOCKED,
+        scrubMcpSecrets(error.message),
+        'tool',
+        -32002,
+        { retryable: true, sqliteCode: 'SQLITE_BUSY', ...(error.details ?? {}) },
+      );
+    }
     if (error.code === 'JOB_CANCELED') {
       throw new JoyMcpError(
         JOY_MCP_ERROR_CODES.JOB_CANCELED,
@@ -894,6 +911,15 @@ function translateHostError(error: unknown): never {
       scrubMcpSecrets(error.message),
       'tool',
       -32002,
+    );
+  }
+  if (isSqliteBusyError(error)) {
+    throw new JoyMcpError(
+      JOY_MCP_ERROR_CODES.DATABASE_LOCKED,
+      'SQLite catalog or project database is temporarily locked (SQLITE_BUSY). Retry shortly.',
+      'tool',
+      -32002,
+      { retryable: true, sqliteCode: 'SQLITE_BUSY' },
     );
   }
   const msg = error instanceof Error ? error.message : String(error);
@@ -1084,9 +1110,11 @@ export function createNodeJoyMcpAdapter(options: JoyStdioMcpHostOptions = {}): J
           });
         }
 
-        folderDb = new DatabaseSync(openedFolder.databasePath);
-        folderDb.exec('PRAGMA busy_timeout = 5000;');
-        ensureMcpTables(folderDb);
+        folderDb = new DatabaseSync(openedFolder.databasePath, {
+          timeout: DEFAULT_SQLITE_BUSY_TIMEOUT_MS,
+        });
+        folderDb.exec(`PRAGMA busy_timeout = ${DEFAULT_SQLITE_BUSY_TIMEOUT_MS};`);
+        runWithSqliteBusyRetrySync(() => ensureMcpTables(folderDb!));
         const store = new SqliteProjectHeadStore({ database: folderDb });
         return await fn({
           projectId,
@@ -1784,14 +1812,16 @@ export function createNodeJoyMcpAdapter(options: JoyStdioMcpHostOptions = {}): J
               elapsedMs: delivered.elapsedMs,
               replayed: delivered.replayed,
             };
-            const db = ensureHostSqlite(sqlitePath);
-            try {
-              db.prepare(
-                "UPDATE mcp_render_jobs SET status = 'completed', receipt_json = ? WHERE job_id = ?",
-              ).run(JSON.stringify(receipt), delivered.jobId);
-            } finally {
-              db.close();
-            }
+            runWithSqliteBusyRetrySync(() => {
+              const db = ensureHostSqlite(sqlitePath);
+              try {
+                db.prepare(
+                  "UPDATE mcp_render_jobs SET status = 'completed', receipt_json = ? WHERE job_id = ?",
+                ).run(JSON.stringify(receipt), delivered.jobId);
+              } finally {
+                db.close();
+              }
+            });
             const active = activeJobs.get(delivered.jobId);
             if (active !== undefined) {
               active.status = 'completed';
@@ -2019,23 +2049,25 @@ export function createNodeJoyMcpAdapter(options: JoyStdioMcpHostOptions = {}): J
             requestDigest,
             replayed: wp.replayed,
           };
-          const db = ensureHostSqlite(sqlitePath);
-          try {
-            db.prepare(
-              `INSERT OR REPLACE INTO mcp_render_jobs
-               (job_id, project_id, idempotency_key, request_digest, status, receipt_json, created_at)
-               VALUES (?, ?, ?, ?, 'completed', ?, ?)`,
-            ).run(
-              wpReceipt.jobId,
-              loaded.head.projectId,
-              idempotencyKey,
-              requestDigest,
-              JSON.stringify(wpReceipt),
-              Date.now(),
-            );
-          } finally {
-            db.close();
-          }
+          runWithSqliteBusyRetrySync(() => {
+            const db = ensureHostSqlite(sqlitePath);
+            try {
+              db.prepare(
+                `INSERT OR REPLACE INTO mcp_render_jobs
+                 (job_id, project_id, idempotency_key, request_digest, status, receipt_json, created_at)
+                 VALUES (?, ?, ?, ?, 'completed', ?, ?)`,
+              ).run(
+                wpReceipt.jobId,
+                loaded.head.projectId,
+                idempotencyKey,
+                requestDigest,
+                JSON.stringify(wpReceipt),
+                Date.now(),
+              );
+            } finally {
+              db.close();
+            }
+          });
           return wpReceipt;
         }
 
@@ -2071,24 +2103,26 @@ export function createNodeJoyMcpAdapter(options: JoyStdioMcpHostOptions = {}): J
               ? {}
               : { errorMessage: submitted.errorMessage }),
           };
-          const db = ensureHostSqlite(sqlitePath);
-          try {
-            db.prepare(
-              `INSERT OR REPLACE INTO mcp_render_jobs
-               (job_id, project_id, idempotency_key, request_digest, status, receipt_json, created_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?)`,
-            ).run(
-              masterReceipt.jobId,
-              loaded.head.projectId,
-              idempotencyKey,
-              requestDigest,
-              masterReceipt.status,
-              JSON.stringify(masterReceipt),
-              Date.now(),
-            );
-          } finally {
-            db.close();
-          }
+          runWithSqliteBusyRetrySync(() => {
+            const db = ensureHostSqlite(sqlitePath);
+            try {
+              db.prepare(
+                `INSERT OR REPLACE INTO mcp_render_jobs
+                 (job_id, project_id, idempotency_key, request_digest, status, receipt_json, created_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?)`,
+              ).run(
+                masterReceipt.jobId,
+                loaded.head.projectId,
+                idempotencyKey,
+                requestDigest,
+                masterReceipt.status,
+                JSON.stringify(masterReceipt),
+                Date.now(),
+              );
+            } finally {
+              db.close();
+            }
+          });
           if (masterReceipt.status === 'running') {
             activeJobs.set(masterReceipt.jobId, {
               jobId: masterReceipt.jobId,

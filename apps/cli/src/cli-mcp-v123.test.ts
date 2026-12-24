@@ -2,18 +2,23 @@ import { spawnSync } from 'node:child_process';
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { JOY_MCP_ERROR_CODES, JOY_MCP_HOST_VERSION, JoyMcpError } from '@joy-media/agent-tools';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { printCommandHelp, printHelp, runCli } from './cli.js';
-import {
-  buildCliHostDependencyReport,
-} from './commands/render-cmd.js';
-import {
-  parseVideoBitrateFlag,
-  SUPPORTED_ENCODE_PRESET_IDS,
-} from './commands/render-encode.js';
+import { CLI_VERSION } from './version.js';
+import { buildCliHostDependencyReport } from './commands/render-cmd.js';
+import { parseVideoBitrateFlag, SUPPORTED_ENCODE_PRESET_IDS } from './commands/render-encode.js';
 import { readColorLutPatch } from './commands/appearance-lut.js';
 import { parseScopedAppearanceOperation } from './commands/appearance-scoped-edit.js';
 import { createNodeJoyMcpAdapter } from './mcp/stdio-mcp-host.js';
+import { projectInspectClipsAndObjects } from './utils/project-inspect-projection.js';
+import {
+  checkpointSqliteWalQuietly,
+  ensureWalJournalModeIfNeeded,
+  isSqliteBusyError,
+  runWithSqliteBusyRetrySync,
+} from './utils/sqlite-busy-retry.js';
 
 const tempDirs: string[] = [];
 function makeTempDir(prefix: string): string {
@@ -29,7 +34,9 @@ afterEach(() => {
   }
 });
 
-async function runCliJson(args: string[]): Promise<{ code: number; json: Record<string, unknown> }> {
+async function runCliJson(
+  args: string[],
+): Promise<{ code: number; json: Record<string, unknown> }> {
   const lines: string[] = [];
   const logSpy = vi.spyOn(console, 'log').mockImplementation((...parts: unknown[]) => {
     lines.push(parts.map(String).join(' '));
@@ -219,7 +226,9 @@ describe('BUG-CLIMCP-v123-09 & 10: project create --native --projects-root, list
     ]);
     expect(listed.code).toBe(0);
     const items = listed.json.items as Array<Record<string, unknown>>;
-    expect(items.some((item) => item.projectId === projectId && item.sourceKind === 'joyproj-folder')).toBe(true);
+    expect(
+      items.some((item) => item.projectId === projectId && item.sourceKind === 'joyproj-folder'),
+    ).toBe(true);
 
     const inspected = await runCliJson([
       'project',
@@ -312,82 +321,264 @@ describe('BUG-CLIMCP-v123-12 & 13: mcp --help exit 0 and clean command help surf
   });
 });
 
-describe.skipIf(process.platform !== 'win32')('BUG-CLIMCP-v123-16: space-safe Windows joy-media.cmd', () => {
-  it('invokes generated joy-media.cmd from a space-containing folder with quoted space args', () => {
-    const base = makeTempDir('joy-v123-shim-');
-    const installRoot = join(base, 'JOY Media');
-    const binDir = join(installRoot, 'bin');
-    const cliDir = join(installRoot, 'resources', 'app', 'cli');
-    mkdirSync(binDir, { recursive: true });
-    mkdirSync(cliDir, { recursive: true });
+describe.skipIf(process.platform !== 'win32')(
+  'BUG-CLIMCP-v123-16: space-safe Windows joy-media.cmd',
+  () => {
+    it('invokes generated joy-media.cmd from a space-containing folder with quoted space args', () => {
+      const base = makeTempDir('joy-v123-shim-');
+      const installRoot = join(base, 'JOY Media');
+      const binDir = join(installRoot, 'bin');
+      const cliDir = join(installRoot, 'resources', 'app', 'cli');
+      mkdirSync(binDir, { recursive: true });
+      mkdirSync(cliDir, { recursive: true });
 
-    const installerSrc = readFileSync(
-      resolve(process.cwd(), 'apps/desktop/scripts/package-installer.mjs'),
-      'utf8',
-    );
-    expect(installerSrc).toContain('setlocal DisableDelayedExpansion');
-    expect(installerSrc).toContain('set "JOY_BIN_DIR=%~dp0"');
-    expect(installerSrc).toContain("resolve(cliBinDir, 'joy-media.ps1')");
+      const installerSrc = readFileSync(
+        resolve(process.cwd(), 'apps/desktop/scripts/package-installer.mjs'),
+        'utf8',
+      );
+      expect(installerSrc).toContain('setlocal DisableDelayedExpansion');
+      expect(installerSrc).toContain('set "JOY_BIN_DIR=%~dp0"');
+      expect(installerSrc).toContain("resolve(cliBinDir, 'joy-media.ps1')");
 
-    copyFileSync(process.execPath, join(binDir, 'joy-cli-node.exe'));
-    writeFileSync(
-      join(cliDir, 'joy-media-bundle.mjs'),
-      'console.log(JSON.stringify(process.argv.slice(2)));\n',
-    );
-    const cmdPath = join(binDir, 'joy-media.cmd');
-    writeFileSync(
-      cmdPath,
-      [
-        '@echo off',
-        'setlocal DisableDelayedExpansion',
-        'set "ELECTRON_RUN_AS_NODE="',
-        'set "JOY_BIN_DIR=%~dp0"',
-        '"%JOY_BIN_DIR%joy-cli-node.exe" "%JOY_BIN_DIR%..\\resources\\app\\cli\\joy-media-bundle.mjs" %*',
-        'exit /b %ERRORLEVEL%',
-        '',
-      ].join('\r\n'),
-      'utf8',
-    );
-    const ps1Path = join(binDir, 'joy-media.ps1');
-    writeFileSync(
-      ps1Path,
-      [
-        '$ErrorActionPreference = "Stop"',
-        'Remove-Item Env:ELECTRON_RUN_AS_NODE -ErrorAction SilentlyContinue',
-        '$joyBin = $PSScriptRoot',
-        '& (Join-Path $joyBin "joy-cli-node.exe") (Join-Path $joyBin "..\\resources\\app\\cli\\joy-media-bundle.mjs") @args',
-        'exit $LASTEXITCODE',
-        '',
-      ].join('\r\n'),
-      'utf8',
-    );
-    const argWithSpaces = join(base, 'My Projects Root');
+      copyFileSync(process.execPath, join(binDir, 'joy-cli-node.exe'));
+      writeFileSync(
+        join(cliDir, 'joy-media-bundle.mjs'),
+        'console.log(JSON.stringify(process.argv.slice(2)));\n',
+      );
+      const cmdPath = join(binDir, 'joy-media.cmd');
+      writeFileSync(
+        cmdPath,
+        [
+          '@echo off',
+          'setlocal DisableDelayedExpansion',
+          'set "ELECTRON_RUN_AS_NODE="',
+          'set "JOY_BIN_DIR=%~dp0"',
+          '"%JOY_BIN_DIR%joy-cli-node.exe" "%JOY_BIN_DIR%..\\resources\\app\\cli\\joy-media-bundle.mjs" %*',
+          'exit /b %ERRORLEVEL%',
+          '',
+        ].join('\r\n'),
+        'utf8',
+      );
+      const ps1Path = join(binDir, 'joy-media.ps1');
+      writeFileSync(
+        ps1Path,
+        [
+          '$ErrorActionPreference = "Stop"',
+          'Remove-Item Env:ELECTRON_RUN_AS_NODE -ErrorAction SilentlyContinue',
+          '$joyBin = $PSScriptRoot',
+          '& (Join-Path $joyBin "joy-cli-node.exe") (Join-Path $joyBin "..\\resources\\app\\cli\\joy-media-bundle.mjs") @args',
+          'exit $LASTEXITCODE',
+          '',
+        ].join('\r\n'),
+        'utf8',
+      );
+      const argWithSpaces = join(base, 'My Projects Root');
 
-    // 1. cmd.exe /d /s /c with windowsVerbatimArguments preserves outer quotes for space-containing cmd & arg
-    const cmdRes = spawnSync(
-      'cmd.exe',
-      ['/d', '/s', '/c', `""${cmdPath}" --projects-root "${argWithSpaces}""`],
-      { windowsVerbatimArguments: true, encoding: 'utf8' },
-    );
-    expect(cmdRes.status, cmdRes.stderr).toBe(0);
-    expect(JSON.parse(cmdRes.stdout.trim())).toEqual(['--projects-root', argWithSpaces]);
+      // 1. cmd.exe /d /s /c with windowsVerbatimArguments preserves outer quotes for space-containing cmd & arg
+      const cmdRes = spawnSync(
+        'cmd.exe',
+        ['/d', '/s', '/c', `""${cmdPath}" --projects-root "${argWithSpaces}""`],
+        { windowsVerbatimArguments: true, encoding: 'utf8' },
+      );
+      expect(cmdRes.status, cmdRes.stderr).toBe(0);
+      expect(JSON.parse(cmdRes.stdout.trim())).toEqual(['--projects-root', argWithSpaces]);
 
-    // 2. PowerShell wrapper avoids cmd.exe quote stripping completely
-    const psRes = spawnSync(
-      'powershell.exe',
-      ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ps1Path, '--projects-root', argWithSpaces],
-      { encoding: 'utf8' },
-    );
-    expect(psRes.status, psRes.stderr).toBe(0);
-    expect(JSON.parse(psRes.stdout.trim())).toEqual(['--projects-root', argWithSpaces]);
+      // 2. PowerShell wrapper avoids cmd.exe quote stripping completely
+      const psRes = spawnSync(
+        'powershell.exe',
+        [
+          '-NoProfile',
+          '-ExecutionPolicy',
+          'Bypass',
+          '-File',
+          ps1Path,
+          '--projects-root',
+          argWithSpaces,
+        ],
+        { encoding: 'utf8' },
+      );
+      expect(psRes.status, psRes.stderr).toBe(0);
+      expect(JSON.parse(psRes.stdout.trim())).toEqual(['--projects-root', argWithSpaces]);
 
-    // 3. Direct joy-cli-node.exe invocation (shell: false) works without any shell wrapper
-    const directRes = spawnSync(
-      join(binDir, 'joy-cli-node.exe'),
-      [join(cliDir, 'joy-media-bundle.mjs'), '--projects-root', argWithSpaces],
-      { shell: false, encoding: 'utf8' },
+      // 3. Direct joy-cli-node.exe invocation (shell: false) works without any shell wrapper
+      const directRes = spawnSync(
+        join(binDir, 'joy-cli-node.exe'),
+        [join(cliDir, 'joy-media-bundle.mjs'), '--projects-root', argWithSpaces],
+        { shell: false, encoding: 'utf8' },
+      );
+      expect(directRes.status, directRes.stderr).toBe(0);
+      expect(JSON.parse(directRes.stdout.trim())).toEqual(['--projects-root', argWithSpaces]);
+    });
+  },
+);
+
+describe('BUG-P11-CLI-03..07: SQLite lock handling, inspect clip kinds/bindings, v1.2.3 version, and help padding', () => {
+  it('BUG-P11-CLI-03: retries transient SQLITE_BUSY and returns prompt retryable DATABASE_LOCKED on held lock', async () => {
+    const root = makeTempDir('joy-p11-cli03-');
+    const sqlitePath = join(root, 'catalog.sqlite');
+    const projectsRoot = join(root, 'projects');
+    const outputRoot = join(root, 'outputs');
+    mkdirSync(projectsRoot, { recursive: true });
+    mkdirSync(outputRoot, { recursive: true });
+
+    let attempts = 0;
+    const recovered = runWithSqliteBusyRetrySync(
+      () => {
+        attempts += 1;
+        if (attempts < 3) throw new Error('database is locked');
+        return 'ok';
+      },
+      { maxAttempts: 4, baseDelayMs: 10, maxTotalMs: 500 },
     );
-    expect(directRes.status, directRes.stderr).toBe(0);
-    expect(JSON.parse(directRes.stdout.trim())).toEqual(['--projects-root', argWithSpaces]);
+    expect(recovered).toBe('ok');
+    expect(attempts).toBe(3);
+
+    const holder = new DatabaseSync(sqlitePath);
+    try {
+      ensureWalJournalModeIfNeeded(holder);
+      holder.exec('CREATE TABLE lock_probe (id INTEGER PRIMARY KEY);');
+      holder.exec('BEGIN EXCLUSIVE; INSERT INTO lock_probe VALUES (1);');
+
+      const adapter = createNodeJoyMcpAdapter({
+        sqlitePath,
+        allowedProjectRoots: [projectsRoot],
+        allowedOutputRoots: [outputRoot],
+      });
+      const startedAt = Date.now();
+      let caught: unknown;
+      try {
+        await adapter.openProject({ projectId: 'proj-locked' });
+      } catch (error) {
+        caught = error;
+      }
+      const elapsedMs = Date.now() - startedAt;
+      expect(elapsedMs).toBeLessThan(15_000);
+      expect(caught).toBeInstanceOf(JoyMcpError);
+      const mcpErr = caught as JoyMcpError;
+      expect(mcpErr.code).toBe(JOY_MCP_ERROR_CODES.DATABASE_LOCKED);
+      expect(mcpErr.code).not.toBe(JOY_MCP_ERROR_CODES.OPERATION_VALIDATION_FAILED);
+      expect(mcpErr.details).toMatchObject({ retryable: true, sqliteCode: 'SQLITE_BUSY' });
+      expect(isSqliteBusyError({ errcode: 5, message: 'database is locked' })).toBe(true);
+    } finally {
+      try {
+        holder.exec('ROLLBACK;');
+      } catch {
+        // ignore rollback cleanup
+      }
+      holder.close();
+    }
+    checkpointSqliteWalQuietly(sqlitePath);
+  }, 20_000);
+
+  it('BUG-P11-CLI-04 & 07: projects true clip kinds (audio/image/text/video) and bidirectional visualObjectId bindings', () => {
+    const visual = {
+      assets: {
+        a1: { id: 'a1', kind: 'audio', displayName: 'music.wav' },
+        img1: { id: 'img1', kind: 'image', displayName: 'beat1.png' },
+        vid1: { id: 'vid1', kind: 'video', displayName: 'bg.mp4' },
+      },
+      visualObjects: {
+        'media-controller-p11-b1-asset-0': { id: 'media-controller-p11-b1-asset-0', kind: 'image' },
+        'media-controller-p11-v1-asset-0': { id: 'media-controller-p11-v1-asset-0', kind: 'null' },
+        'text-bold-stack-plan1-0': { id: 'text-bold-stack-plan1-0', kind: 'text', text: 'Title' },
+      },
+      pluginData: {
+        'joy.clipObjects': { 'clip-text-bold-stack-plan1-0': 'text-bold-stack-plan1-0' },
+        'joy.timelineElementKinds': { 'clip-text-bold-stack-plan1-0': 'text' },
+      },
+    };
+    const tracks = [
+      {
+        id: 'track-0',
+        kind: 'video',
+        family: 'visual',
+        clips: [
+          {
+            id: 'p11-v1-asset-0',
+            kind: 'video',
+            assetId: 'vid1',
+            startUs: 0,
+            durationUs: 5_000_000,
+          },
+        ],
+      },
+      {
+        id: 'track-v3',
+        kind: 'video',
+        family: 'visual',
+        clips: [
+          {
+            id: 'p11-b1-asset-0',
+            kind: 'video',
+            assetId: 'img1',
+            startUs: 0,
+            durationUs: 2_200_000,
+          },
+        ],
+      },
+      {
+        id: 'track-text',
+        kind: 'video',
+        family: 'visual',
+        clips: [
+          {
+            id: 'clip-text-bold-stack-plan1-0',
+            kind: 'video',
+            assetId: 'joy.text:bold-stack',
+            startUs: 1_000_000,
+            durationUs: 2_000_000,
+          },
+        ],
+      },
+      {
+        id: 'track-1',
+        kind: 'video',
+        family: 'audio',
+        clips: [
+          {
+            id: 'p11-a1-asset-0',
+            kind: 'video',
+            assetId: 'a1',
+            startUs: 0,
+            durationUs: 24_000_000,
+          },
+        ],
+      },
+    ];
+    const { clips, visualObjects } = projectInspectClipsAndObjects(visual as never, tracks, 'root');
+    const clipById = new Map(clips.map((clip) => [clip.id, clip]));
+    const objById = new Map(visualObjects.map((obj) => [obj.id, obj]));
+
+    expect(clipById.get('p11-a1-asset-0')?.kind).toBe('audio');
+    expect(clipById.get('p11-a1-asset-0')?.visualObjectId).toBeUndefined();
+    expect(clipById.get('p11-b1-asset-0')?.kind).toBe('image');
+    expect(clipById.get('p11-b1-asset-0')?.visualObjectId).toBe('media-controller-p11-b1-asset-0');
+    expect(clipById.get('p11-v1-asset-0')?.kind).toBe('video');
+    expect(clipById.get('p11-v1-asset-0')?.visualObjectId).toBe('media-controller-p11-v1-asset-0');
+    expect(clipById.get('clip-text-bold-stack-plan1-0')?.kind).toBe('text');
+    expect(clipById.get('clip-text-bold-stack-plan1-0')?.visualObjectId).toBe(
+      'text-bold-stack-plan1-0',
+    );
+    expect(objById.get('media-controller-p11-b1-asset-0')).toMatchObject({
+      clipId: 'p11-b1-asset-0',
+      trackId: 'track-v3',
+      startUs: 0,
+      durationUs: 2_200_000,
+    });
+  });
+
+  it('BUG-P11-CLI-05: reports version 1.2.3 across CLI_VERSION and JOY_MCP_HOST_VERSION', () => {
+    expect(CLI_VERSION).toBe('1.2.3');
+    expect(JOY_MCP_HOST_VERSION).toBe('1.2.3');
+  });
+
+  it('BUG-P11-CLI-06: caps joy-media edit --help column padding at <= 48 chars without 100+ space runs', () => {
+    const editHelp = captureHelp(() => printCommandHelp('edit'));
+    expect(editHelp).toContain('text.insertTemplate');
+    expect(editHelp).toContain('--x-px');
+    expect(editHelp).toContain('--y-px');
+    for (const line of editHelp.split('\n')) {
+      expect(line).not.toMatch(/ {50,}/u);
+    }
   });
 });

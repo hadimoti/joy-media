@@ -17,6 +17,7 @@ import {
 import {
   folderReplacementLimit,
   supportsFolderReplacement,
+  supportsFolderStreamImport,
   type FolderProbe,
 } from './folder-media-preview.js';
 import { flattenRootTimelineVideoClips } from './timeline-nested-playback.js';
@@ -82,14 +83,28 @@ export function canExactRelink(entry: MissingMediaEntry): boolean {
   return !requiresFolderRecovery(entry) || entry.folderExactRestoreRevision !== undefined;
 }
 
-/** Only a verified missing saved revision and a packaged native capability permit a folder replacement. */
+/**
+ * True when a folder-backed desktop project supports streaming a new owned asset
+ * into the project folder to replace an unavailable/missing original (`BUG-P11-JC-19`).
+ */
+export function canFolderStreamReplace(entry: MissingMediaEntry): boolean {
+  return (
+    requiresFolderRecovery(entry) &&
+    entry.reason === 'folder-unavailable' &&
+    entry.folderExactRestoreRevision === undefined &&
+    supportsFolderStreamImport()
+  );
+}
+
+/** Only a verified missing saved revision or desktop folder-stream import permits a folder replacement. */
 export function canDifferentFile(entry: MissingMediaEntry): boolean {
   return (
     !requiresFolderRecovery(entry) ||
     (entry.folderExactRestoreRevision !== undefined &&
       supportsFolderReplacement() &&
       typeof entry.record.bytes === 'number' &&
-      entry.record.bytes <= folderReplacementLimit())
+      entry.record.bytes <= folderReplacementLimit()) ||
+    canFolderStreamReplace(entry)
   );
 }
 

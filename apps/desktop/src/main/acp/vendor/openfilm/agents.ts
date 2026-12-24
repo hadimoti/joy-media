@@ -1920,7 +1920,7 @@ export const REMOTE_PLAN_ONLY_CLIENT_CAPABILITIES = {
 export const CLIENT_INFO = {
   name: 'joy-media-desktop',
   title: 'JOY Media',
-  version: '1.2.2',
+  version: '1.2.3',
 } as const;
 
 const MODEL_STALL_MS = 5 * 60_000;

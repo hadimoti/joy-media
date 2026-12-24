@@ -1851,8 +1851,26 @@ export class WorkspaceToolExecutor {
         });
       };
 
+      let processExited = false;
+      let exitedCode: number | null = null;
+      let stdioClosed = false;
+
       child.on('error', (err) => finish(null, err.message));
-      child.on('close', (code) => finish(code));
+      // BUG-P11-JC-07: Track process exit explicitly so a premature stdio `close` event can
+      // never report job completion while the child process is still running.
+      child.once('exit', (code) => {
+        processExited = true;
+        exitedCode = code;
+        if (stdioClosed) {
+          finish(code);
+        }
+      });
+      child.once('close', (code) => {
+        stdioClosed = true;
+        if (processExited || child.exitCode !== null || child.signalCode !== null) {
+          finish(exitedCode ?? code ?? child.exitCode);
+        }
+      });
     });
   }
 }

@@ -252,6 +252,7 @@ import {
 import { TimelineGapSlot } from './TimelineGapSlot.js';
 import {
   cleanTimelineClipDisplayName,
+  clipSupportsSpeedBadge,
   computeClipHeaderVisibility,
   timelineClipGeometryForKind,
 } from './timeline-clip-chrome.js';
@@ -679,7 +680,8 @@ function TimelineClip({
     [],
   );
   const pxPerUs = viewport.pixelsPerSecond / 1_000_000;
-  const rateBadge = clipRateLabel(clip);
+  const clipChromeKind = clip.kind === 'composition' ? 'composition' : elementKind;
+  const rateBadge = clipSupportsSpeedBadge(clipChromeKind) ? clipRateLabel(clip) : undefined;
 
   const splitTimeFromClientX = (clientX: number, target: HTMLElement): number | undefined => {
     const rect = target.getBoundingClientRect();

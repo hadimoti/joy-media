@@ -9,7 +9,7 @@ export function discoverReadOnlyClipTargets(
     readonly id: string;
     readonly compositionId: string;
     readonly trackId: string;
-    readonly kind: 'video' | 'composition' | 'caption';
+    readonly kind: 'video' | 'audio' | 'image' | 'text' | 'composition' | 'caption';
   }[];
   readonly nextOffset?: number;
 } {
@@ -39,7 +39,7 @@ export function discoverReadOnlyClipTargets(
       !validId(id) ||
       !validId(compositionId) ||
       !validId(trackId) ||
-      !['video', 'composition', 'caption'].includes(kind)
+      !['video', 'audio', 'image', 'text', 'composition', 'caption'].includes(kind)
     )
       throw new Error('Clip index contains an unsafe target');
     return { id, compositionId, trackId, kind };

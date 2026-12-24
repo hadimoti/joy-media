@@ -597,6 +597,16 @@ export function acpEmptySlotsOverrideExplanation(acpLabel?: string): string {
   return `${harness} (ACP) is active and overrides these saved provider slots. You can leave them empty while using ACP, or save provider presets here without changing ACP.`;
 }
 
+/** Label for the quick-jump action in Connections that reveals Local Coding Harnesses (ACP). */
+export function acpQuickJumpButtonLabel(): string {
+  return 'Local Harnesses (ACP)';
+}
+
+/** Status line in AI models banner when an ACP harness is selected while Local-only mode is on. */
+export function acpPausedByLocalOnlyBannerStatus(): string {
+  return 'Local-only mode is on (ACP paused)';
+}
+
 /** Formats the active local ACP route label shown in Telegram Continuation settings. */
 export function formatTelegramAcpRouteLabel(routeLabel: string): string {
   return `${routeLabel} (ACP)`;

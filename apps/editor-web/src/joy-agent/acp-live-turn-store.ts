@@ -2,6 +2,7 @@ import type { JoyCodeSessionCoordinator } from './session-coordinator.js';
 import type {
   PublicTaskStepItem,
   PublicToolPartItem,
+  PublicTurnTimelineSegment,
 } from './public-parts-view.js';
 
 export interface AcpPendingPermissionState {
@@ -25,6 +26,7 @@ export interface AcpLiveTurnState {
   readonly activeTool?: PublicToolPartItem | undefined;
   readonly completedTools: readonly PublicToolPartItem[];
   readonly steps: readonly PublicTaskStepItem[];
+  readonly timeline?: readonly PublicTurnTimelineSegment[] | undefined;
   readonly startedAtMs: number;
 }
 
@@ -32,6 +34,7 @@ export interface AcpCompletedTurnMeta {
   readonly reasoning?: string | undefined;
   readonly completedTools?: readonly PublicToolPartItem[] | undefined;
   readonly steps?: readonly PublicTaskStepItem[] | undefined;
+  readonly timeline?: readonly PublicTurnTimelineSegment[] | undefined;
 }
 
 export interface AcpPendingCompletedDelivery {
@@ -66,7 +69,10 @@ class AcpLiveTurnStore {
   #pendingPermissionByThread = new Map<string, AcpPendingPermissionState>();
   #completedMetaByMessageId = new Map<string, AcpCompletedTurnMeta>();
   #pendingDeliveries = new Map<string, AcpPendingCompletedDelivery>();
-  #activeStopHandlers = new Map<string, (opts?: { readonly keepPresenceForPause?: boolean }) => void>();
+  #activeStopHandlers = new Map<
+    string,
+    (opts?: { readonly keepPresenceForPause?: boolean }) => void
+  >();
   #hostCoordinators = new Map<string, JoyCodeSessionCoordinator>();
   #listeners = new Set<Listener>();
   #snapshot: AcpLiveTurnStoreSnapshot = {

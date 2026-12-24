@@ -237,9 +237,14 @@ export function createDesktopJoyCodeProjectSessionNativeHost(options: {
         });
         return { head, response };
       };
-      // Autosave can advance the head between inspecting it and reading the session index.
+      // Autosave or live joy_edit bursts can advance the head between inspecting it and reading
+      // the session index (BUG-P11-JC-14); re-read against the fresh head up to 3 times.
       let { head, response } = await read();
-      if (isRecord(response) && response.status === 'stale-project') {
+      for (
+        let retryAttempt = 0;
+        isRecord(response) && response.status === 'stale-project' && retryAttempt < 3;
+        retryAttempt += 1
+      ) {
         ({ head, response } = await read());
       }
       if (
@@ -520,10 +525,30 @@ export async function commitJoyCodeProjectWithExactRetry(
     return undefined;
   };
 
+  // BUG-P11-JC-14: When the caller did NOT fence a specific projectRevision (e.g. Stage 2
+  // terminal turn save after concurrent `joy_edit` commits), retry `stale-project` against the
+  // fresh project head without changing indexRevision CAS semantics. When `expectedProjectRevision`
+  // IS pinned by the caller, stay strictly fail-closed on `stale-project`.
+  const maxStaleProjectAttempts = options.expectedProjectRevision === undefined ? 4 : 1;
   try {
-    const first = await options.host.commitProject(baseRequest);
-    const classified = classifyResponse(first);
-    if (classified !== undefined) return classified;
+    for (let attempt = 0; attempt < maxStaleProjectAttempts; attempt += 1) {
+      if (attempt > 0 && options.isCurrent !== undefined && options.isCurrent() !== true) {
+        return { status: 'uncertain', reason: 'scope-changed' };
+      }
+      const first = await options.host.commitProject(baseRequest);
+      const classified = classifyResponse(first);
+      if (classified !== undefined) {
+        if (
+          classified.status === 'stale-project' &&
+          options.expectedProjectRevision === undefined &&
+          attempt + 1 < maxStaleProjectAttempts
+        ) {
+          continue;
+        }
+        return classified;
+      }
+      break;
+    }
   } catch {
     // Transport dropped or timed out; reconcile via authoritative native readback below.
   }

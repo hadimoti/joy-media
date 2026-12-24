@@ -245,10 +245,20 @@ export function JoyComposer({
   };
 
   const providerName = composerProviderLabel(providerId);
+  const selectorProviderLabel =
+    harnessLabel !== undefined && harnessLabel !== null && harnessLabel.trim().length > 0
+      ? harnessLabel.trim()
+      : providerName;
   const displayModel =
     modelLabel !== undefined && modelLabel !== null && modelLabel.trim().length > 0
       ? modelLabel.trim()
       : 'Select model';
+  const effortLabel =
+    reasoningEffort !== undefined ? COMPOSER_EFFORT_LABELS[reasoningEffort] : undefined;
+  const modelSelectorAriaLabel =
+    effortLabel !== undefined
+      ? `Model selector: ${selectorProviderLabel} ${displayModel} ${effortLabel}`
+      : `Model selector: ${selectorProviderLabel} ${displayModel}`;
 
   return (
     <div
@@ -373,7 +383,7 @@ export function JoyComposer({
           <button
             type="button"
             className="joy-composer-model-trigger"
-            aria-label={`Model selector: ${providerName} ${displayModel}`}
+            aria-label={modelSelectorAriaLabel}
             aria-controls={modelPickerOpen ? 'joy-model-quick-picker' : undefined}
             data-composer-provider-id={providerId ?? ''}
             data-composer-harness={harnessLabel ?? ''}
@@ -389,9 +399,11 @@ export function JoyComposer({
             {providerIcon ?? (
               <ProviderLogo providerId={providerId} modelId={modelLabel} size={15} />
             )}
-            {harnessLabel !== undefined && harnessLabel !== null && harnessLabel.trim().length > 0 && (
-              <span className="joy-composer-harness-tag">{harnessLabel.trim()}</span>
-            )}
+            {harnessLabel !== undefined &&
+              harnessLabel !== null &&
+              harnessLabel.trim().length > 0 && (
+                <span className="joy-composer-harness-tag">{harnessLabel.trim()}</span>
+              )}
             <span>{displayModel}</span>
             {reasoningEffort !== undefined && (
               <span className="joy-composer-effort-tag">

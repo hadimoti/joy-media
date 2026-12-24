@@ -222,4 +222,45 @@ describe('universal Timeline projection', () => {
       ]),
     );
   });
+
+  it('BUG-P11-JC-12: derives elementKind audio for audio-family SpikeProject tracks without asset maps', () => {
+    const spikeProject = {
+      schemaVersion: 0 as const,
+      id: 'proj-audio-family',
+      rootCompositionId: 'root',
+      compositions: {
+        root: {
+          id: 'root',
+          name: 'Root',
+          width: 1080,
+          height: 1920,
+          frameRate: { num: 30, den: 1 },
+          durationUs: 5_000_000,
+          tracks: [
+            {
+              id: 'track-1',
+              kind: 'video' as const,
+              family: 'audio' as const,
+              name: 'Audio 1',
+              order: 0,
+              enabled: true,
+              clips: [
+                {
+                  id: 'audio-clip-1',
+                  kind: 'video' as const,
+                  assetId: 'wav-1',
+                  startUs: 0,
+                  durationUs: 3_000_000,
+                  sourceInUs: 0,
+                },
+              ],
+            },
+          ],
+        },
+      },
+    };
+    const projected = normalizeUniversalTimeline(spikeProject);
+    expect(projected.items).toHaveLength(1);
+    expect(projected.items[0]?.elementKind).toBe('audio');
+  });
 });

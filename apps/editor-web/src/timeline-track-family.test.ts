@@ -162,4 +162,15 @@ describe('professional timeline track families', () => {
     expect(professionalTrackLabel(tracks, 'A2')).toBe('A1');
     expect(professionalTrackLabel(tracks, 'A1')).toBe('A2');
   });
+
+  it('strips conflicting leading lane prefixes like "V3 - Mode B Cards" and "A2 - Foley" (BUG-P11-JC-10)', () => {
+    const tracks = [
+      { ...track('track-v3', 2, 'visual'), name: 'V3 - Mode B Cards' },
+      { ...track('track-v1', 1, 'visual'), name: 'Visual 1' },
+      { ...track('track-a2', 0, 'audio'), name: 'A2 - Foley' },
+    ];
+    expect(professionalTrackLabel(tracks, 'track-v3')).toBe('Mode B Cards');
+    expect(professionalTrackLabel(tracks, 'track-v1')).toBe('V1');
+    expect(professionalTrackLabel(tracks, 'track-a2')).toBe('Foley');
+  });
 });

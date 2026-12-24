@@ -52,6 +52,59 @@ function defaultHumanTrackName(kind: TimelineTrackKind, index: number): string {
   return `Video ${index}`;
 }
 
+function lanePrefixPatternForKind(kind: TimelineTrackKind): RegExp {
+  if (kind === 'audio') {
+    return /^(?:a|audio|track)\s*\d+(?:\s*[-–—:·|/]\s*|\s+(?=(?:a|audio|track)\s*\d+\b))/iu;
+  }
+  if (kind === 'caption') {
+    return /^(?:cc|caption|captions|track)\s*\d+(?:\s*[-–—:·|/]\s*|\s+(?=(?:cc|caption|captions|track)\s*\d+\b))/iu;
+  }
+  if (kind === 'script') {
+    return /^(?:s|script|track)\s*\d+(?:\s*[-–—:·|/]\s*|\s+(?=(?:s|script|track)\s*\d+\b))/iu;
+  }
+  return /^(?:v|video|visual|track)\s*\d+(?:\s*[-–—:·|/]\s*|\s+(?=(?:v|video|visual|track)\s*\d+\b))/iu;
+}
+
+/**
+ * Strips redundant or conflicting leading lane prefixes (e.g. `V3 - Mode B Cards`,
+ * `A2 - Foley`, `V2 V3 - Cards`, or exact duplicate `V2 Titles` on lane `V2`) so
+ * the header never renders duplicated/conflicting lane indices like `V2 V3 - ...`.
+ */
+export function normalizeTimelineTrackCustomName(
+  name: string | undefined,
+  code: string,
+  kind: TimelineTrackKind,
+  index: number,
+  trackId: string,
+): string | undefined {
+  if (name === undefined) return undefined;
+  let cleaned = name.trim();
+  if (cleaned === '') return undefined;
+
+  const familyPrefixRe = lanePrefixPatternForKind(kind);
+  const exactCodeSpaceRe = new RegExp(`^${code}\\s+`, 'iu');
+
+  // Strip repeated leading lane prefixes cleanly (e.g. "V2 V3 - Mode B Cards" -> "Mode B Cards").
+  for (let pass = 0; pass < 4; pass += 1) {
+    const afterFamily = cleaned.replace(familyPrefixRe, '').trim();
+    if (afterFamily !== cleaned) {
+      cleaned = afterFamily;
+      continue;
+    }
+    const afterExact = cleaned.replace(exactCodeSpaceRe, '').trim();
+    if (afterExact !== cleaned) {
+      cleaned = afterExact;
+      continue;
+    }
+    break;
+  }
+
+  if (isRedundantDefaultName(cleaned, code, kind, index, trackId)) {
+    return undefined;
+  }
+  return cleaned;
+}
+
 function isRedundantDefaultName(
   name: string | undefined,
   code: string,
@@ -129,14 +182,13 @@ export function buildStableTimelineTrackDisplay(
     }
 
     const code = timelineTrackCode(track.kind, numberInFamily);
-    const redundant = isRedundantDefaultName(
+    const customName = normalizeTimelineTrackCustomName(
       track.name,
       code,
       track.kind,
       numberInFamily,
       track.id,
     );
-    const customName = redundant ? undefined : track.name!.trim();
     const displayLabel = customName === undefined ? code : `${code} · ${customName}`;
 
     const activeDspCount = countActiveTrackDsp(track);

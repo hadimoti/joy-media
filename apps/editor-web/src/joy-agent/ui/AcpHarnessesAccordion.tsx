@@ -44,7 +44,8 @@ function AcpModelPicker({ agentName, options, value, onChange }: AcpModelPickerP
   }, [open]);
 
   const currentOption = options.find((opt) => opt.value === value);
-  const trimmedQuery = query.trim().toLowerCase();
+  const showSearch = options.length > SEARCHABLE_MODEL_THRESHOLD;
+  const trimmedQuery = showSearch ? query.trim().toLowerCase() : '';
   const filtered = useMemo(() => {
     if (!trimmedQuery) return options;
     const tokens = trimmedQuery.split(/\s+/).filter(Boolean);
@@ -74,7 +75,9 @@ function AcpModelPicker({ agentName, options, value, onChange }: AcpModelPickerP
           {currentOption?.name ?? value}
         </span>
         <span className="joy-acp-model-picker-meta">
-          <span className="joy-acp-model-count">{options.length} models</span>
+          <span className="joy-acp-model-count">
+            {options.length} {options.length === 1 ? 'model' : 'models'}
+          </span>
           <span className="joy-acp-model-chevron" aria-hidden="true">
             <ChevronDownIcon />
           </span>
@@ -83,17 +86,19 @@ function AcpModelPicker({ agentName, options, value, onChange }: AcpModelPickerP
 
       {open && (
         <div className="joy-acp-model-drawer" role="dialog" aria-label={`${agentName} models`}>
-          <div className="joy-acp-model-search-row">
-            <input
-              ref={inputRef}
-              type="search"
-              className="joy-acp-model-search-input"
-              aria-label={`Search ${agentName} models`}
-              placeholder={`Search ${options.length} models…`}
-              value={query}
-              onChange={(event) => setQuery(event.currentTarget.value)}
-            />
-          </div>
+          {showSearch && (
+            <div className="joy-acp-model-search-row">
+              <input
+                ref={inputRef}
+                type="search"
+                className="joy-acp-model-search-input"
+                aria-label={`Search ${agentName} models`}
+                placeholder={`Search ${options.length} models…`}
+                value={query}
+                onChange={(event) => setQuery(event.currentTarget.value)}
+              />
+            </div>
+          )}
           <ul className="joy-acp-model-options" role="listbox" aria-label={`${agentName} models`}>
             {visible.length === 0 ? (
               <li className="joy-acp-model-empty">
@@ -194,6 +199,8 @@ export interface AcpHarnessesAccordionProps {
   readonly onSelectAcpAgent?: ((selection: AcpSelectionState) => void) | undefined;
   readonly onUpdateAcpSelection?: ((selection: AcpSelectionState) => void) | undefined;
   readonly onAgentsLoaded?: ((agents: readonly AcpInstalledAgentInfo[]) => void) | undefined;
+  /** Incrementing token that expands and scrolls the ACP section into view (BUG-P11-JC-03). */
+  readonly forceOpenToken?: number | undefined;
 }
 
 const FEATURED_ORDER: readonly AcpAgentId[] = [
@@ -321,6 +328,7 @@ export function AcpHarnessesAccordion({
   onSelectAcpAgent,
   onUpdateAcpSelection,
   onAgentsLoaded,
+  forceOpenToken,
 }: AcpHarnessesAccordionProps) {
   const effectiveActiveAgentId = activeAcpSelection?.agentId ?? activeAcpAgentId;
   const [open, setOpen] = useState(false);
@@ -396,6 +404,18 @@ export function AcpHarnessesAccordion({
       setLoading(false);
     }
   }, []);
+
+  useEffect(() => {
+    if (forceOpenToken === undefined || forceOpenToken === 0) return;
+    setOpen(true);
+    const frameId = requestAnimationFrame(() => {
+      const el = accordionRef.current;
+      if (el !== null && typeof el.scrollIntoView === 'function') {
+        el.scrollIntoView({ block: 'start' });
+      }
+    });
+    return () => cancelAnimationFrame(frameId);
+  }, [forceOpenToken]);
 
   useEffect(() => {
     if (!open || desktopInvoke === undefined) return;
@@ -642,7 +662,7 @@ export function AcpHarnessesAccordion({
                               aria-label={
                                 isActive ? `Deactivate ${agent.name}` : `Use ${agent.name}`
                               }
-                              aria-pressed={isActive}
+                              data-acp-active={isActive ? 'true' : 'false'}
                               onClick={() =>
                                 onSelectAcpAgent({
                                   agentId: agent.id,
@@ -667,64 +687,27 @@ export function AcpHarnessesAccordion({
 
                       {modelOption !== undefined && modelOption.options.length > 0 && (
                         <div className="joy-acp-model-row">
-                          {modelOption.options.length > SEARCHABLE_MODEL_THRESHOLD ? (
-                            <AcpModelPicker
-                              agentName={agent.name}
-                              options={modelOption.options}
-                              value={chosenModel ?? ''}
-                              onChange={(nextVal) => {
-                                const nextName =
-                                  modelOption.options.find((opt) => opt.value === nextVal)?.name ??
-                                  nextVal;
-                                setSelectedModels((prev) => ({ ...prev, [agent.id]: nextVal }));
-                                if (isActive && onUpdateAcpSelection !== undefined) {
-                                  onUpdateAcpSelection({
-                                    ...(activeAcpSelection ?? {}),
-                                    agentId: agent.id,
-                                    agentName: agent.name,
-                                    modelOptionId: nextVal,
-                                    modelName: nextName,
-                                    writeApprovalPolicy: writePolicy,
-                                  });
-                                }
-                              }}
-                            />
-                          ) : (
-                            <>
-                              <select
-                                className="joy-acp-select"
-                                aria-label={`${agent.name} model`}
-                                value={chosenModel ?? ''}
-                                onChange={(event) => {
-                                  const nextVal = event.currentTarget.value;
-                                  const nextName =
-                                    modelOption.options.find((opt) => opt.value === nextVal)
-                                      ?.name ?? nextVal;
-                                  setSelectedModels((prev) => ({ ...prev, [agent.id]: nextVal }));
-                                  if (isActive && onUpdateAcpSelection !== undefined) {
-                                    onUpdateAcpSelection({
-                                      ...(activeAcpSelection ?? {}),
-                                      agentId: agent.id,
-                                      agentName: agent.name,
-                                      modelOptionId: nextVal,
-                                      modelName: nextName,
-                                      writeApprovalPolicy: writePolicy,
-                                    });
-                                  }
-                                }}
-                              >
-                                {modelOption.options.map((opt) => (
-                                  <option key={opt.value} value={opt.value}>
-                                    {opt.name}
-                                  </option>
-                                ))}
-                              </select>
-                              <span className="joy-acp-model-count" aria-hidden="true">
-                                {modelOption.options.length}{' '}
-                                {modelOption.options.length === 1 ? 'model' : 'models'}
-                              </span>
-                            </>
-                          )}
+                          <AcpModelPicker
+                            agentName={agent.name}
+                            options={modelOption.options}
+                            value={chosenModel ?? ''}
+                            onChange={(nextVal) => {
+                              const nextName =
+                                modelOption.options.find((opt) => opt.value === nextVal)?.name ??
+                                nextVal;
+                              setSelectedModels((prev) => ({ ...prev, [agent.id]: nextVal }));
+                              if (isActive && onUpdateAcpSelection !== undefined) {
+                                onUpdateAcpSelection({
+                                  ...(activeAcpSelection ?? {}),
+                                  agentId: agent.id,
+                                  agentName: agent.name,
+                                  modelOptionId: nextVal,
+                                  modelName: nextName,
+                                  writeApprovalPolicy: writePolicy,
+                                });
+                              }
+                            }}
+                          />
                         </div>
                       )}
                     </li>

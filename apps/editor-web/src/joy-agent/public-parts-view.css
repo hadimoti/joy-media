@@ -480,6 +480,20 @@
   background: transparent;
 }
 
+.joy-public-inline-tool-step {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  max-width: 100%;
+  padding: 0.18rem 0.45rem;
+  border-radius: 6px;
+  border: 1px solid var(--joy-border-subtle, rgba(255, 255, 255, 0.08));
+  background: var(--joy-bg-panel, #161618);
+  color: var(--joy-text-secondary, #b2b2bc);
+  font-size: 0.8rem;
+  line-height: 1.38;
+}
+
 .joy-public-tool-icon {
   width: 13px;
   height: 13px;

@@ -73,6 +73,7 @@ import {
   openSelectedFolder,
 } from '../utils/project-folder-route.js';
 import { selectFolderSnapshot } from '../utils/folder-project-snapshot.js';
+import { projectInspectClipsAndObjects } from '../utils/project-inspect-projection.js';
 import {
   c,
   logError,
@@ -3353,15 +3354,10 @@ async function runShow(
     };
     const compositionFps = root ? root.frameRate.num / root.frameRate.den : 30;
     const compositionId = root?.id ?? res.project.rootCompositionId;
-    const clips = (root?.tracks ?? []).flatMap((track) =>
-      track.clips.map((clip) => ({
-        id: clip.id,
-        compositionId,
-        trackId: track.id,
-        kind: clip.kind,
-        startUs: clip.startUs,
-        durationUs: clip.durationUs,
-      })),
+    const { clips, visualObjects } = projectInspectClipsAndObjects(
+      res.project,
+      root?.tracks ?? [],
+      compositionId,
     );
     const scenes = Object.values(res.project.sceneDocuments ?? {}).map((scene) => ({
       sceneId: scene.id,
@@ -3399,6 +3395,7 @@ async function runShow(
         durationUs: root?.durationUs ?? 0,
       },
       clips,
+      visualObjects,
       scenes,
       assets,
       capabilities: {

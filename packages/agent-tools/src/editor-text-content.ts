@@ -71,6 +71,8 @@ export interface TextStyleEditOperation {
   readonly accentWord?: string;
   readonly accentColor?: string;
   readonly highlightSpans?: readonly TextHighlightSpanV1[];
+  readonly xPx?: number;
+  readonly yPx?: number;
 }
 
 function isValidShadow(shadow: TextShadowV1): boolean {
@@ -116,14 +118,16 @@ export function compileTextStyleEdit(
     operation.shadow !== undefined ||
     operation.accentWord !== undefined ||
     operation.accentColor !== undefined ||
-    operation.highlightSpans !== undefined;
+    operation.highlightSpans !== undefined ||
+    operation.xPx !== undefined ||
+    operation.yPx !== undefined;
   if (!hasAnyControl) {
     return {
       ok: false,
       error: {
         code: 'JOY_CODE_TEXT_STYLE_INVALID',
         message:
-          'text style requires at least one of fontSizePx, color, fontFamily, fontWeight, maxWidthPx, shadow, accentWord, or highlightSpans',
+          'text style requires at least one of fontSizePx, color, fontFamily, fontWeight, maxWidthPx, shadow, accentWord, highlightSpans, xPx, or yPx',
       },
     };
   }
@@ -192,12 +196,41 @@ export function compileTextStyleEdit(
       },
     };
   }
-  if (operation.shadow !== undefined && operation.shadow !== null && !isValidShadow(operation.shadow)) {
+  if (
+    operation.shadow !== undefined &&
+    operation.shadow !== null &&
+    !isValidShadow(operation.shadow)
+  ) {
     return {
       ok: false,
       error: {
         code: 'JOY_CODE_TEXT_STYLE_INVALID',
-        message: 'shadow requires valid hex color, offsetX/offsetY (-512..512), blurPx (0..512), and opacity (0..1)',
+        message:
+          'shadow requires valid hex color, offsetX/offsetY (-512..512), blurPx (0..512), and opacity (0..1)',
+      },
+    };
+  }
+  if (
+    operation.xPx !== undefined &&
+    (!Number.isFinite(operation.xPx) || Math.abs(operation.xPx) > 100_000)
+  ) {
+    return {
+      ok: false,
+      error: {
+        code: 'JOY_CODE_TEXT_STYLE_INVALID',
+        message: 'xPx must be a finite number between -100000 and 100000',
+      },
+    };
+  }
+  if (
+    operation.yPx !== undefined &&
+    (!Number.isFinite(operation.yPx) || Math.abs(operation.yPx) > 100_000)
+  ) {
+    return {
+      ok: false,
+      error: {
+        code: 'JOY_CODE_TEXT_STYLE_INVALID',
+        message: 'yPx must be a finite number between -100000 and 100000',
       },
     };
   }
@@ -260,6 +293,15 @@ export function compileTextStyleEdit(
           ...object,
           ...(nextTextDocument === undefined ? {} : { textDocument: nextTextDocument }),
           textStyle: nextStyle,
+          ...(operation.xPx === undefined && operation.yPx === undefined
+            ? {}
+            : {
+                transform: {
+                  ...object.transform,
+                  ...(operation.xPx === undefined ? {} : { x: operation.xPx }),
+                  ...(operation.yPx === undefined ? {} : { y: operation.yPx }),
+                },
+              }),
         },
       },
     },

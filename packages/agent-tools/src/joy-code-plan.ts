@@ -178,6 +178,8 @@ export interface JoyCodeInsertTemplateOperationV1 extends JoyCodeOperationBase {
   readonly accentWord?: string;
   readonly accentColor?: string;
   readonly highlightSpans?: readonly TextHighlightSpanV1[];
+  readonly xPx?: number;
+  readonly yPx?: number;
 }
 
 export interface JoyCodeSetTextContentOperationV1 extends JoyCodeOperationBase {
@@ -412,6 +414,8 @@ export interface JoyMcpSetTextStyleOperationV1 {
   readonly accentWord?: string;
   readonly accentColor?: string;
   readonly highlightSpans?: readonly TextHighlightSpanV1[];
+  readonly xPx?: number;
+  readonly yPx?: number;
 }
 
 export type JoyCodePlanOperationV1 =
@@ -865,6 +869,8 @@ function parseOperation(
         'accentWord',
         'accentColor',
         'highlightSpans',
+        'xPx',
+        'yPx',
       ],
       errors,
       path,
@@ -908,12 +914,40 @@ function parseOperation(
         path + '.durationUs',
       );
     }
+    const xPx = value.xPx;
+    if (
+      xPx !== undefined &&
+      (typeof xPx !== 'number' || !Number.isFinite(xPx) || Math.abs(xPx) > 100_000)
+    ) {
+      error(
+        errors,
+        'invalid-placement',
+        'xPx must be a finite number within [-100000, 100000]',
+        path + '.xPx',
+      );
+    }
+    const yPx = value.yPx;
+    if (
+      yPx !== undefined &&
+      (typeof yPx !== 'number' || !Number.isFinite(yPx) || Math.abs(yPx) > 100_000)
+    ) {
+      error(
+        errors,
+        'invalid-placement',
+        'yPx must be a finite number within [-100000, 100000]',
+        path + '.yPx',
+      );
+    }
     if (
       templateId === undefined ||
       content === undefined ||
       startUs === undefined ||
       durationUs === undefined ||
-      !JOY_CODE_PLACEMENT_PRESETS.includes(placementPreset as JoyCodePlacementPreset)
+      !JOY_CODE_PLACEMENT_PRESETS.includes(placementPreset as JoyCodePlacementPreset) ||
+      (xPx !== undefined &&
+        (typeof xPx !== 'number' || !Number.isFinite(xPx) || Math.abs(xPx) > 100_000)) ||
+      (yPx !== undefined &&
+        (typeof yPx !== 'number' || !Number.isFinite(yPx) || Math.abs(yPx) > 100_000))
     )
       return undefined;
     return {
@@ -925,6 +959,8 @@ function parseOperation(
       durationUs,
       placementPreset: placementPreset as JoyCodePlacementPreset,
       ...(outputRef === undefined ? {} : { outputRef }),
+      ...(xPx === undefined ? {} : { xPx }),
+      ...(yPx === undefined ? {} : { yPx }),
     };
   }
 

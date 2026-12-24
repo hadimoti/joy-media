@@ -295,10 +295,17 @@ export function segmentCompositionIntoScenes(
 // Element and Asset Summarization
 // ============================================================================
 
-function clipKindToSemanticKind(clip: ClipV1): SemanticElementSummaryV1['kind'] {
+function clipKindToSemanticKind(
+  clip: ClipV1,
+  assets: Readonly<Record<string, AssetRecordV1>>,
+): SemanticElementSummaryV1['kind'] {
   switch (clip.kind) {
-    case 'video':
+    case 'video': {
+      const assetKind = assets[clip.assetId]?.kind;
+      if (assetKind === 'audio') return 'audio-clip';
+      if (assetKind === 'image') return 'image';
       return 'video-clip';
+    }
     case 'composition':
       return 'composition-clip';
     case 'caption':
@@ -343,7 +350,7 @@ function createClipElements(
     if (hasAudio || hasVisual || clip.kind === 'caption') {
       let element: SemanticElementSummaryV1 = {
         id: clip.id,
-        kind: clipKindToSemanticKind(clip),
+        kind: clipKindToSemanticKind(clip, assets),
         startUs: clip.startUs,
         durationUs: clip.durationUs,
         hasAudio,

@@ -9953,7 +9953,11 @@ describe('native edit command', () => {
         },
         transform: {
           x: expectedX,
-          y: before.bundle.visual.compositions.root!.height * 0.72,
+          y:
+            before.bundle.visual.compositions.root!.height >
+            before.bundle.visual.compositions.root!.width
+              ? Math.round(before.bundle.visual.compositions.root!.height * (1320 / 1920))
+              : Math.round(before.bundle.visual.compositions.root!.height * 0.72),
         },
       });
       // Replaying the exact applied plan is idempotent and preserves the saved head.

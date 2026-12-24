@@ -15,7 +15,7 @@ import type { JsonSchema } from './types.js';
 export const JOY_MCP_SUPPORTED_PROTOCOL_VERSIONS = ['2024-11-05', '2025-03-26'] as const;
 export type JoyMcpProtocolVersion = (typeof JOY_MCP_SUPPORTED_PROTOCOL_VERSIONS)[number];
 export const JOY_MCP_DEFAULT_PROTOCOL_VERSION: JoyMcpProtocolVersion = '2025-03-26';
-export const JOY_MCP_HOST_VERSION = '1.2.2' as const;
+export const JOY_MCP_HOST_VERSION = '1.2.3' as const;
 export const JOY_MCP_MAX_MESSAGE_BYTES = 4 * 1024 * 1024;
 
 export const JOY_MCP_ERROR_CODES = {
@@ -35,6 +35,7 @@ export const JOY_MCP_ERROR_CODES = {
   JOB_NOT_CANCELLABLE: 'JOB_NOT_CANCELLABLE',
   JOB_CANCELED: 'JOB_CANCELED',
   RENDER_FAILED: 'RENDER_FAILED',
+  DATABASE_LOCKED: 'DATABASE_LOCKED',
 } as const;
 
 export type JoyMcpErrorCode = (typeof JOY_MCP_ERROR_CODES)[keyof typeof JOY_MCP_ERROR_CODES];
@@ -137,11 +138,16 @@ export interface JoyMcpProjectInspection extends JoyMcpProjectSnapshot {
     readonly kind: string;
     readonly startUs: number;
     readonly durationUs: number;
+    readonly visualObjectId?: string;
   }[];
   readonly visualObjects: readonly {
     readonly id: string;
     readonly kind: string;
     readonly text?: string;
+    readonly clipId?: string;
+    readonly trackId?: string;
+    readonly startUs?: number;
+    readonly durationUs?: number;
   }[];
   readonly captions: readonly {
     readonly documentId: string;
@@ -223,11 +229,16 @@ export interface JoyMcpProjectTargetsDiscoveryResult {
     readonly kind: string;
     readonly startUs: number;
     readonly durationUs: number;
+    readonly visualObjectId?: string;
   }[];
   readonly objects: readonly {
     readonly id: string;
     readonly kind: string;
     readonly text?: string;
+    readonly clipId?: string;
+    readonly trackId?: string;
+    readonly startUs?: number;
+    readonly durationUs?: number;
   }[];
   readonly markers: readonly {
     readonly id: string;

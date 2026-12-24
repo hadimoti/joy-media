@@ -30,6 +30,7 @@
 .inspector-receiver-field > input[type='number'],
 .inspector-receiver-field > input[type='text'],
 .inspector-receiver-field > select,
+.inspector-receiver-hex-input,
 .inspector-receiver-textarea {
   width: 100%;
   min-width: 0;
@@ -42,6 +43,11 @@
   line-height: 1.35;
 }
 
+.inspector-receiver-hex-input {
+  width: 84px;
+  font-family: var(--font-mono, ui-monospace, monospace);
+}
+
 .inspector-receiver-textarea {
   min-height: 64px;
   resize: vertical;
@@ -50,6 +56,7 @@
 .inspector-receiver-field > input[type='number']:focus-visible:not([data-joy-pointer-focus]),
 .inspector-receiver-field > input[type='text']:focus-visible:not([data-joy-pointer-focus]),
 .inspector-receiver-field > select:focus-visible:not([data-joy-pointer-focus]),
+.inspector-receiver-hex-input:focus-visible:not([data-joy-pointer-focus]),
 .inspector-receiver-textarea:focus-visible:not([data-joy-pointer-focus]),
 .inspector-receiver-btn:focus-visible:not([data-joy-pointer-focus]),
 .inspector-receiver-chip:focus-visible:not([data-joy-pointer-focus]) {

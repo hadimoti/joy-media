@@ -137,6 +137,8 @@ export interface CliFlags {
   accentWord?: string | undefined;
   accentColor?: string | undefined;
   highlightSpans?: string | undefined;
+  xPx?: number | undefined;
+  yPx?: number | undefined;
   color?: string | undefined;
   lift?: number | undefined;
   gamma?: number | undefined;
@@ -310,6 +312,8 @@ export const CLI_OPTIONS = {
   'accent-word': { type: 'string' },
   'accent-color': { type: 'string' },
   'highlight-spans': { type: 'string' },
+  'x-px': { type: 'string', numeric: true },
+  'y-px': { type: 'string', numeric: true },
   color: { type: 'string' },
   lift: { type: 'string', numeric: true },
   gamma: { type: 'string', numeric: true },
@@ -936,10 +940,7 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
         '--bitrate <bps|15M|15Mbps>',
         'Encode only (H.264 MP4): override target video bitrate (100000..300000000 bps)',
       ],
-      [
-        '--crf <0-51>',
-        'Encode only (H.264 MP4): constant rate factor quality override',
-      ],
+      ['--crf <0-51>', 'Encode only (H.264 MP4): constant rate factor quality override'],
       [
         '--out <dir|file>',
         'Plan/fixture: manifest directory (default ./renders). Headless: output file path.',
@@ -987,7 +988,8 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
   },
   verify: {
     summary: 'Independent local MP4 and ProRes MOV verification',
-    usage: 'joy-media verify export <file.mp4|file.mov> [--expected-frames <positive-integer>] [--json]',
+    usage:
+      'joy-media verify export <file.mp4|file.mov> [--expected-frames <positive-integer>] [--json]',
     subcommands: [
       [
         'export <file.mp4|file.mov>',
@@ -1316,12 +1318,12 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
         'Prepare a scoped clip removal',
       ],
       [
-        'prepare text.insertTemplate <template-id> <text> --start <seconds> --duration <seconds> [--preset center|top|upper|bottom|lower-third] [--font-family <name>] [--font-weight <100..900>] [--font-size <8..512>] [--color <#RGB|#RRGGBB>] [--max-width <16..8192>] [--text-shadow <JSON>] [--accent-word <word>] [--accent-color <#RGB|#RRGGBB>] [--highlight-spans <JSON>]',
-        'Insert a styled title object from a catalog template with optional typography and word highlights',
+        'prepare text.insertTemplate <template-id> <text> --start <seconds> --duration <seconds> [--preset center|top|upper|bottom|lower-third] [--x-px <px>] [--y-px <px>] [--font-family <name>] [--font-weight <100..900>] [--font-size <8..512>] [--color <#RGB|#RRGGBB>] [--max-width <16..8192>] [--text-shadow <JSON>] [--accent-word <word>] [--accent-color <#RGB|#RRGGBB>] [--highlight-spans <JSON>]',
+        'Insert a styled title object from a catalog template with optional typography, numeric placement, and word highlights',
       ],
       [
-        'prepare text.setStyle <object-id> [--font-size <8..512>] [--color <#RGB|#RRGGBB>] [--font-family <name>] [--font-weight <100..900>] [--max-width <16..8192>] [--text-shadow <JSON|none>] [--accent-word <word>] [--accent-color <#RGB|#RRGGBB>] [--highlight-spans <JSON>]',
-        'Update title typography, color, shadow, wrap width, and per-word/span highlights',
+        'prepare text.setStyle <object-id> [--font-size <8..512>] [--color <#RGB|#RRGGBB>] [--font-family <name>] [--font-weight <100..900>] [--max-width <16..8192>] [--text-shadow <JSON|none>] [--accent-word <word>] [--accent-color <#RGB|#RRGGBB>] [--highlight-spans <JSON>] [--x-px <px>] [--y-px <px>]',
+        'Update title typography, color, shadow, wrap width, numeric placement, and per-word/span highlights',
       ],
       [
         'prepare timeline.insertExistingAsset --track <id> --asset <id> --start <seconds> --duration <seconds>',
@@ -1578,27 +1580,38 @@ export function printHelp(): void {
 export function printCommandHelp(command: string): boolean {
   const help = Object.hasOwn(COMMAND_HELP, command) ? COMMAND_HELP[command] : undefined;
   if (!help) return false;
-  const pad = (rows: ReadonlyArray<readonly [string, string]>): number =>
-    Math.max(...rows.map(([left]) => left.length)) + 2;
+  const maxInlineWidth = 48;
+  const pad = (rows: ReadonlyArray<readonly [string, string]>): number => {
+    const inlineMax = rows.reduce(
+      (max, [left]) => (left.length + 2 <= maxInlineWidth ? Math.max(max, left.length) : max),
+      0,
+    );
+    return Math.min(maxInlineWidth, Math.max(inlineMax + 2, 16));
+  };
+  const printRows = (rows: ReadonlyArray<readonly [string, string]>, colorLeft: boolean): void => {
+    const width = pad(rows);
+    for (const [left, right] of rows) {
+      if (left.length + 2 > width) {
+        console.log(`  ${colorLeft ? c(left, 'cyan') : left}`);
+        console.log(`      ${right}`);
+      } else {
+        console.log(`  ${colorLeft ? c(left.padEnd(width), 'cyan') : left.padEnd(width)}${right}`);
+      }
+    }
+  };
   console.log(`${c('Usage:', 'bold')} ${help.usage}\n`);
   console.log(`${help.summary}\n`);
   if (help.subcommands?.length) {
-    const width = pad(help.subcommands);
     console.log(c('Subcommands:', 'bold'));
-    for (const [left, right] of help.subcommands) {
-      console.log(`  ${c(left.padEnd(width), 'cyan')}${right}`);
-    }
+    printRows(help.subcommands, true);
     console.log();
   }
   const options: ReadonlyArray<readonly [string, string]> = [
     ...(help.options ?? []),
     ['--help, -h', 'Show this help'],
   ];
-  const width = pad(options);
   console.log(c('Options:', 'bold'));
-  for (const [left, right] of options) {
-    console.log(`  ${left.padEnd(width)}${right}`);
-  }
+  printRows(options, false);
   for (const note of help.notes ?? []) console.log(`\n${note}`);
   console.log();
   return true;
@@ -1670,6 +1683,8 @@ function parseFlags(v: Record<string, string | boolean | undefined>): CliFlags {
     accentWord: str('accent-word'),
     accentColor: str('accent-color'),
     highlightSpans: str('highlight-spans'),
+    xPx: parseFloatFlag('x-px', v['x-px'], { min: -100_000, max: 100_000 }),
+    yPx: parseFloatFlag('y-px', v['y-px'], { min: -100_000, max: 100_000 }),
     color: str('color'),
     lift: parseFloatFlag('lift', v.lift, { min: -1, max: 1 }),
     gamma: parseFloatFlag('gamma', v.gamma, { min: 0.1, max: 4 }),

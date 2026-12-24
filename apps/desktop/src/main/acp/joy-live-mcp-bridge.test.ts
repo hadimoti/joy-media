@@ -13,11 +13,15 @@ import {
   attachDesktopSkillWindowLifecycle,
   buildLiveProjectHeadInspection,
   createLiveProjectHeadRpcExecutor,
+  matchesActiveProjectAlias,
+  stageLiveMcpFolderAsset,
   startJoyLiveMcpBridge,
   type JoyLiveMcpBridge,
   type LiveEditorRpcAdapter,
   type LiveProjectHeadLike,
 } from './joy-live-mcp-bridge.js';
+import { validateJoyProjectV1, validateSpikeProject } from '@joy-media/project-schema';
+import { parseFolderRecoveryRequest } from '../../store/project-folder-recovery.js';
 
 function createMockWindow() {
   const win = new EventEmitter() as EventEmitter & {
@@ -142,7 +146,7 @@ describe('JoyLiveMcpBridge (WP-1.1)', () => {
     expect(init.status).toBe(200);
     expect((init.json['result'] as Record<string, unknown>)['serverInfo']).toEqual({
       name: 'joy-media-live',
-      version: '1.2.2',
+      version: '1.2.3',
     });
 
     const list = await rpcCall(bridge, { jsonrpc: '2.0', id: 3, method: 'tools/list' });
@@ -1068,5 +1072,1497 @@ describe('JoyLiveMcpBridge (WP-1.1)', () => {
     expect(win2.webContents.listenerCount('did-finish-load')).toBe(0);
     expect(win2.webContents.listenerCount('render-process-gone')).toBe(0);
     expect(coordinator.getWindowBinding(18)?.active).toBe(false);
+  });
+
+  it('BUG-P11-JC-11 & BUG-P11-JC-09: stages media.import into .joyproj/assets/<sha256>.bin + joy_folder_assets, writes AssetRecordV1 bytes/descriptor, returns consistent receipt, and notifies mediaImported', async () => {
+    const { existsSync, mkdtempSync, rmSync, writeFileSync } = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const { DatabaseSync } = await import('node:sqlite');
+
+    const tmpRoot = mkdtempSync(join(tmpdir(), 'joy-live-p11-jc11-'));
+    try {
+      const folderRoot = join(tmpRoot, 'hadii-p11-v123-not-that-candle-26934de2879f0335.joyproj');
+      const sourceWav = join(tmpRoot, 'v123-music-ambience-a1.wav');
+      writeFileSync(sourceWav, Buffer.from('RIFF....WAVEfmt audio-bytes-for-jc11'));
+
+      // Seed a realistic .joyproj SQLite with joy_folder_assets table
+      const { mkdirSync } = await import('node:fs');
+      mkdirSync(join(folderRoot, 'assets'), { recursive: true });
+      const sqlitePath = join(folderRoot, 'project.sqlite');
+      const seedDb = new DatabaseSync(sqlitePath);
+      seedDb.exec(
+        'CREATE TABLE joy_folder_assets (asset_id TEXT PRIMARY KEY, kind TEXT NOT NULL, display_name TEXT NOT NULL, sha256 TEXT NOT NULL, bytes INTEGER NOT NULL, relative_path TEXT NOT NULL, mime_type TEXT)',
+      );
+      seedDb.close();
+
+      const coordinator = createDesktopSkillCoordinator();
+      coordinator.bindWindow({
+        windowId: 111,
+        title: 'JOY Media — hadii-p11-v123-not-that-candle',
+        projectId: 'd4babffe-3657-4669-a29f-54446afa8308',
+        workspaceState: 'Writable',
+        browserWindow: createMockWindow(),
+      });
+
+      let currentHead: LiveProjectHeadLike = {
+        projectId: 'd4babffe-3657-4669-a29f-54446afa8308',
+        revision: 'rev-1',
+        bundle: {
+          visual: {
+            schemaVersion: 1,
+            id: 'd4babffe-3657-4669-a29f-54446afa8308',
+            title: 'hadii-p11-v123-not-that-candle',
+            rootCompositionId: 'root',
+            assets: {},
+            visualObjects: {},
+            compositions: {
+              root: {
+                id: 'root',
+                name: 'Main',
+                width: 1080,
+                height: 1920,
+                frameRate: { num: 30, den: 1 },
+                durationUs: 24_000_000,
+                tracks: [
+                  {
+                    id: 'track-0',
+                    kind: 'video',
+                    family: 'visual',
+                    name: 'Visual 1',
+                    order: 1,
+                    enabled: true,
+                    locked: false,
+                    clips: [],
+                  },
+                  {
+                    id: 'track-1',
+                    kind: 'video',
+                    family: 'audio',
+                    name: 'Audio 1',
+                    order: 0,
+                    enabled: true,
+                    locked: false,
+                    clips: [],
+                  },
+                ],
+              },
+            },
+          },
+          timeline: {
+            schemaVersion: 0,
+            id: 'd4babffe-3657-4669-a29f-54446afa8308',
+            title: 'hadii-p11-v123-not-that-candle',
+            rootCompositionId: 'root',
+            compositions: {
+              root: {
+                id: 'root',
+                name: 'Main',
+                width: 1080,
+                height: 1920,
+                frameRate: { num: 30, den: 1 },
+                durationUs: 24_000_000,
+                tracks: [
+                  {
+                    id: 'track-0',
+                    kind: 'video',
+                    family: 'visual',
+                    name: 'Visual 1',
+                    order: 1,
+                    enabled: true,
+                    clips: [],
+                  },
+                  {
+                    id: 'track-1',
+                    kind: 'video',
+                    family: 'audio',
+                    name: 'Audio 1',
+                    order: 0,
+                    enabled: true,
+                    clips: [],
+                  },
+                ],
+              },
+            },
+          },
+        },
+      };
+
+      const commitEvents: Array<{
+        projectId: string;
+        revision: string;
+        mediaImported?: boolean | undefined;
+      }> = [];
+      const execRpc = createLiveProjectHeadRpcExecutor({
+        coordinator,
+        projectsRoot: tmpRoot,
+        heads: {
+          readHead: async (pid) => (pid === currentHead.projectId ? currentHead : undefined),
+          commit: async (req) => {
+            const nextRev = `rev-${Number(currentHead.revision.split('-')[1]) + 1}`;
+            currentHead = {
+              projectId: req.projectId,
+              revision: nextRev,
+              bundle: req.bundle as NonNullable<LiveProjectHeadLike['bundle']>,
+            };
+            return { resultingRevision: nextRev };
+          },
+        },
+        resolveProjectFolderRoot: (pid) => (pid === currentHead.projectId ? folderRoot : undefined),
+        onHeadCommitted: (ev) => commitEvents.push(ev),
+      });
+
+      const controller = new AbortController();
+      // Pass project title/slug instead of UUID (BUG-P11-JC-09)
+      const receipt = await execRpc.applyEdit(
+        {
+          projectId: 'hadii-p11-v123-not-that-candle',
+          operation: {
+            kind: 'media.import',
+            filePath: sourceWav,
+            trackId: 'track-1',
+            startUs: 0,
+            durationUs: 10_000_000,
+          },
+        },
+        controller.signal,
+      );
+
+      expect(receipt['ok']).toBe(true);
+      expect(receipt['projectId']).toBe('d4babffe-3657-4669-a29f-54446afa8308');
+      expect(receipt['assetId']).toMatch(/^folder-import-[a-f0-9]{32}$/u);
+      expect(receipt['clipId']).toMatch(/^clip-/);
+      expect(receipt['trackId']).toBe('track-1');
+      expect(receipt['revision']).toBe('rev-2');
+      expect(typeof receipt['stagedPath']).toBe('string');
+      expect(String(receipt['stagedPath'])).toContain(
+        join('assets', `${String(receipt['sha256'])}.bin`),
+      );
+      expect(existsSync(String(receipt['stagedPath']))).toBe(true);
+      expect(commitEvents).toEqual([
+        {
+          projectId: 'd4babffe-3657-4669-a29f-54446afa8308',
+          revision: 'rev-2',
+          mediaImported: true,
+        },
+      ]);
+
+      // Verify joy_folder_assets row was written with exact relative_path
+      const verifyDb = new DatabaseSync(sqlitePath);
+      const rows = verifyDb
+        .prepare(
+          'SELECT asset_id, kind, sha256, bytes, relative_path, mime_type FROM joy_folder_assets',
+        )
+        .all() as Array<Record<string, unknown>>;
+      verifyDb.close();
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({
+        asset_id: receipt['assetId'],
+        kind: 'audio',
+        sha256: receipt['sha256'],
+        relative_path: `assets/${String(receipt['sha256'])}.bin`,
+        mime_type: 'audio/wav',
+      });
+
+      // Verify AssetRecordV1 uses `bytes` + `descriptor` (not legacy `byteLength`)
+      const assetRecord = (
+        currentHead.bundle!.visual!['assets'] as Record<string, Record<string, unknown>>
+      )[String(receipt['assetId'])]!;
+      expect(assetRecord['bytes']).toBe(receipt['bytes']);
+      expect(assetRecord['descriptor']).toMatchObject({
+        mimeType: 'audio/wav',
+        durationUs: 10_000_000,
+      });
+
+      // Unrelated projectId still fails closed with actionable activeProjectId hint (BUG-P11-JC-09)
+      const badProj = await execRpc.applyEdit(
+        {
+          projectId: 'unrelated-other-project',
+          operation: { kind: 'composition.setDuration', durationUs: 5_000_000 },
+        },
+        controller.signal,
+      );
+      expect(badProj['ok']).toBe(false);
+      expect(badProj['code']).toBe('PROJECT_NOT_FOUND');
+      expect(badProj['activeProjectId']).toBe('d4babffe-3657-4669-a29f-54446afa8308');
+      expect(String(badProj['message'])).toContain('d4babffe-3657-4669-a29f-54446afa8308');
+
+      // Verify stageLiveMcpFolderAsset atomic begin-import -> append -> finish stream helper
+      const calls: string[] = [];
+      const token = 'a'.repeat(48);
+      const streamed = await stageLiveMcpFolderAsset({
+        projectId: currentHead.projectId,
+        expectedRevision: 'rev-2',
+        assetId: String(receipt['assetId']),
+        kind: 'audio',
+        displayName: 'v123-music-ambience-a1.wav',
+        mimeType: 'audio/wav',
+        sha256: String(receipt['sha256']),
+        bytes: Number(receipt['bytes']),
+        filePath: sourceWav,
+        folderRoot,
+        restoreStream: async (_pid, req, mode) => {
+          expect(mode).toBe('import');
+          expect(parseFolderRecoveryRequest(req)).toBeDefined();
+          calls.push(req.action);
+          if (req.action === 'begin-import') {
+            return {
+              kind: 'begun',
+              token,
+              revision: 'rev-2',
+              sha256: req.sha256,
+              bytes: req.bytes,
+              assetId: req.assetId,
+            };
+          }
+          if (req.action === 'append') {
+            return {
+              kind: 'appended',
+              nextOffset: req.offset + Buffer.from(req.dataBase64, 'base64').byteLength,
+            };
+          }
+          if (req.action === 'finish') {
+            return {
+              kind: 'added',
+              revision: 'rev-2',
+              sha256: receipt['sha256'],
+              bytes: receipt['bytes'],
+              assetId: receipt['assetId'],
+            };
+          }
+          return { kind: 'discarded' };
+        },
+      });
+      expect(streamed.ok).toBe(true);
+      expect(calls).toEqual(['begin-import', 'append', 'finish']);
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('BUG-P11-JC-13: text.insertTemplate and text.setContent emit schema-valid flat transform + textStyle and pass validateJoyProjectV1/validateSpikeProject', async () => {
+    const coordinator = createDesktopSkillCoordinator();
+    coordinator.bindWindow({
+      windowId: 112,
+      title: 'JOY Media — Text Validation',
+      projectId: 'proj-text-valid',
+      workspaceState: 'Writable',
+      browserWindow: createMockWindow(),
+    });
+
+    let currentHead: LiveProjectHeadLike = {
+      projectId: 'proj-text-valid',
+      revision: 'rev-1',
+      bundle: {
+        visual: {
+          schemaVersion: 1,
+          id: 'proj-text-valid',
+          title: 'Text Validation',
+          rootCompositionId: 'root',
+          assets: {},
+          visualObjects: {},
+          variables: {},
+          markers: [],
+          captionDocuments: {},
+          pluginData: {},
+          compositions: {
+            root: {
+              id: 'root',
+              name: 'Main',
+              width: 1080,
+              height: 1920,
+              pixelAspectRatio: { num: 1, den: 1 },
+              frameRate: { num: 30, den: 1 },
+              durationUs: 24_000_000,
+              tracks: [
+                {
+                  id: 'track-v3',
+                  kind: 'video',
+                  family: 'visual',
+                  name: 'V3 - Mode B Cards',
+                  order: 2,
+                  enabled: true,
+                  locked: false,
+                  clips: [],
+                },
+              ],
+            },
+          },
+        },
+        timeline: {
+          schemaVersion: 0,
+          id: 'proj-text-valid',
+          title: 'Text Validation',
+          rootCompositionId: 'root',
+          compositions: {
+            root: {
+              id: 'root',
+              name: 'Main',
+              width: 1080,
+              height: 1920,
+              frameRate: { num: 30, den: 1 },
+              durationUs: 24_000_000,
+              tracks: [
+                {
+                  id: 'track-v3',
+                  kind: 'video',
+                  family: 'visual',
+                  name: 'V3 - Mode B Cards',
+                  order: 2,
+                  enabled: true,
+                  clips: [],
+                },
+              ],
+            },
+          },
+        },
+      },
+    };
+
+    const execRpc = createLiveProjectHeadRpcExecutor({
+      coordinator,
+      projectsRoot: null,
+      heads: {
+        readHead: async () => currentHead,
+        commit: async (req) => {
+          const bundle = req.bundle as { visual: unknown; timeline: unknown };
+          expect(validateJoyProjectV1(bundle.visual)).toEqual([]);
+          expect(validateSpikeProject(bundle.timeline as never)).toEqual([]);
+          const nextRev = `rev-${Number(currentHead.revision.split('-')[1]) + 1}`;
+          currentHead = {
+            projectId: req.projectId,
+            revision: nextRev,
+            bundle: req.bundle as NonNullable<LiveProjectHeadLike['bundle']>,
+          };
+          return { resultingRevision: nextRev };
+        },
+      },
+    });
+
+    const controller = new AbortController();
+    const inserted = await execRpc.applyEdit(
+      {
+        operation: {
+          kind: 'text.insertTemplate',
+          trackId: 'track-v3',
+          templateId: 'clean-title',
+          content: 'NOT THAT CANDLE',
+          startUs: 0,
+          durationUs: 3_500_000,
+          xPx: 540,
+          yPx: 320,
+          fontFamily: 'Inter',
+          fontWeight: 800,
+          fontSizePx: 72,
+          color: '#F5F0E8',
+          maxWidthPx: 880,
+          accentWord: 'CANDLE',
+          accentColor: '#E5A93B',
+        },
+      },
+      controller.signal,
+    );
+    expect(inserted['ok']).toBe(true);
+    const objectId = String(inserted['objectId']);
+    const visualObj = (
+      currentHead.bundle!.visual!['visualObjects'] as Record<string, Record<string, unknown>>
+    )[objectId]!;
+    expect(visualObj['transform']).toEqual({
+      x: 540,
+      y: 320,
+      scaleX: 1,
+      scaleY: 1,
+      rotationDeg: 0,
+      opacity: 1,
+      anchorX: 0.5,
+      anchorY: 0.5,
+      crop: { left: 0, top: 0, right: 0, bottom: 0 },
+    });
+    expect(visualObj['textStyle']).toMatchObject({
+      fontFamily: 'Inter Variable',
+      fontSizePx: 72,
+      maxWidth: 880,
+      fontWeight: 800,
+      italic: false,
+      tracking: 0,
+      blendMode: 'normal',
+      opacity: 1,
+      fill: { kind: 'solid', color: '#F5F0E8' },
+    });
+    const textDoc = visualObj['textDocument'] as {
+      blocks: Array<{ runs: Array<{ text: string; style?: { highlightColor?: string } }> }>;
+    };
+    expect(
+      textDoc.blocks[0]!.runs.some(
+        (r) => r.text === 'CANDLE' && r.style?.highlightColor === '#E5A93B',
+      ),
+    ).toBe(true);
+
+    const updated = await execRpc.applyEdit(
+      {
+        operation: {
+          kind: 'text.setContent',
+          objectId,
+          content: 'WAIT FOR THE SPARK',
+          xPx: 540,
+          yPx: 1320,
+          maxWidthPx: 900,
+          accentWord: 'SPARK',
+          accentColor: '#FFAA00',
+        },
+      },
+      controller.signal,
+    );
+    expect(updated['ok']).toBe(true);
+    const updatedObj = (
+      currentHead.bundle!.visual!['visualObjects'] as Record<string, Record<string, unknown>>
+    )[objectId]!;
+    expect((updatedObj['transform'] as Record<string, unknown>)['y']).toBe(1320);
+    expect((updatedObj['transform'] as Record<string, unknown>)['position']).toBeUndefined();
+  });
+
+  it('BUG-P11-JC-12: stamps audio tracks & clips with kind="audio" and keeps A1 (Audio 1) ordered above A2', async () => {
+    const { mkdtempSync, rmSync, writeFileSync } = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const tmpDir = mkdtempSync(join(tmpdir(), 'joy-live-p11-jc12-'));
+    try {
+      const a1Wav = join(tmpDir, 'music-a1.wav');
+      const a2Wav = join(tmpDir, 'foley-a2.wav');
+      writeFileSync(a1Wav, Buffer.from('RIFF....WAVEfmt a1'));
+      writeFileSync(a2Wav, Buffer.from('RIFF....WAVEfmt a2'));
+
+      const coordinator = createDesktopSkillCoordinator();
+      coordinator.bindWindow({
+        windowId: 113,
+        title: 'JOY Media — Audio Track Ordering',
+        projectId: 'proj-audio-order',
+        workspaceState: 'Writable',
+        browserWindow: createMockWindow(),
+      });
+
+      let currentHead: LiveProjectHeadLike = {
+        projectId: 'proj-audio-order',
+        revision: 'rev-1',
+        bundle: {
+          visual: {
+            schemaVersion: 1,
+            id: 'proj-audio-order',
+            title: 'Audio Track Ordering',
+            rootCompositionId: 'root',
+            assets: {},
+            visualObjects: {},
+            variables: {},
+            markers: [],
+            captionDocuments: {},
+            pluginData: {},
+            compositions: {
+              root: {
+                id: 'root',
+                name: 'Main',
+                width: 1080,
+                height: 1920,
+                pixelAspectRatio: { num: 1, den: 1 },
+                frameRate: { num: 30, den: 1 },
+                durationUs: 24_000_000,
+                tracks: [
+                  {
+                    id: 'track-0',
+                    kind: 'video',
+                    family: 'visual',
+                    name: 'Visual 1',
+                    order: 1,
+                    enabled: true,
+                    locked: false,
+                    clips: [],
+                  },
+                  {
+                    id: 'track-1',
+                    kind: 'video',
+                    family: 'audio',
+                    name: 'Audio 1',
+                    order: 0,
+                    enabled: true,
+                    locked: false,
+                    clips: [],
+                  },
+                ],
+              },
+            },
+          },
+          timeline: {
+            schemaVersion: 0,
+            id: 'proj-audio-order',
+            title: 'Audio Track Ordering',
+            rootCompositionId: 'root',
+            compositions: {
+              root: {
+                id: 'root',
+                name: 'Main',
+                width: 1080,
+                height: 1920,
+                frameRate: { num: 30, den: 1 },
+                durationUs: 24_000_000,
+                tracks: [
+                  {
+                    id: 'track-0',
+                    kind: 'video',
+                    family: 'visual',
+                    name: 'Visual 1',
+                    order: 1,
+                    enabled: true,
+                    clips: [],
+                  },
+                  {
+                    id: 'track-1',
+                    kind: 'video',
+                    family: 'audio',
+                    name: 'Audio 1',
+                    order: 0,
+                    enabled: true,
+                    clips: [],
+                  },
+                ],
+              },
+            },
+          },
+        },
+      };
+
+      const execRpc = createLiveProjectHeadRpcExecutor({
+        coordinator,
+        projectsRoot: null,
+        heads: {
+          readHead: async () => currentHead,
+          commit: async (req) => {
+            const bundle = req.bundle as { visual: unknown; timeline: unknown };
+            expect(validateJoyProjectV1(bundle.visual)).toEqual([]);
+            expect(validateSpikeProject(bundle.timeline as never)).toEqual([]);
+            const nextRev = `rev-${Number(currentHead.revision.split('-')[1]) + 1}`;
+            currentHead = {
+              projectId: req.projectId,
+              revision: nextRev,
+              bundle: req.bundle as NonNullable<LiveProjectHeadLike['bundle']>,
+            };
+            return { resultingRevision: nextRev };
+          },
+        },
+      });
+
+      const controller = new AbortController();
+      await execRpc.applyEdit(
+        {
+          operation: {
+            kind: 'timeline.addTrack',
+            trackId: 'track-a2',
+            name: 'A2 - Foley',
+            family: 'audio',
+          },
+        },
+        controller.signal,
+      );
+      await execRpc.applyEdit(
+        {
+          operation: {
+            kind: 'media.import',
+            filePath: a1Wav,
+            trackId: 'track-1',
+            startUs: 0,
+            durationUs: 5_000_000,
+          },
+        },
+        controller.signal,
+      );
+      await execRpc.applyEdit(
+        {
+          operation: {
+            kind: 'media.import',
+            filePath: a2Wav,
+            trackId: 'track-a2',
+            startUs: 0,
+            durationUs: 5_000_000,
+          },
+        },
+        controller.signal,
+      );
+
+      const tlTracks = (
+        currentHead.bundle!.timeline!['compositions'] as Record<string, Record<string, unknown>>
+      )['root']!['tracks'] as Array<Record<string, unknown>>;
+      const visTracks = (
+        currentHead.bundle!.visual!['compositions'] as Record<string, Record<string, unknown>>
+      )['root']!['tracks'] as Array<Record<string, unknown>>;
+      const tlA1 = tlTracks.find((t) => t['id'] === 'track-1')!;
+      const tlA2 = tlTracks.find((t) => t['id'] === 'track-a2')!;
+      const visA1 = visTracks.find((t) => t['id'] === 'track-1')!;
+      const visA2 = visTracks.find((t) => t['id'] === 'track-a2')!;
+      // v0 SpikeProject / @joy-media/commands requires track.kind='video' with family='audio'
+      expect(tlA1['kind']).toBe('video');
+      expect(tlA1['family']).toBe('audio');
+      expect(tlA2['kind']).toBe('video');
+      expect(tlA2['family']).toBe('audio');
+      // v1 JoyProjectV1 uses track.kind='audio' with family='audio'
+      expect(visA1['kind']).toBe('audio');
+      expect(visA1['family']).toBe('audio');
+      expect(visA2['kind']).toBe('audio');
+      expect(visA2['family']).toBe('audio');
+      expect(Number(tlA1['order'])).toBeGreaterThan(Number(tlA2['order']));
+      expect(Number(tlA2['order'])).toBeGreaterThanOrEqual(0);
+      expect(Number(visA1['order'])).toBeGreaterThan(Number(visA2['order']));
+      expect(Number(visA2['order'])).toBeGreaterThanOrEqual(0);
+      // Persisted wire format keeps clip.kind='video' discriminant while universalTimeline,
+      // visual.assets, and joy_project_inspect project true kind='audio' (aligned with v0/v1 schema).
+      expect((tlA1['clips'] as Array<Record<string, unknown>>)[0]!['kind']).toBe('video');
+      expect((tlA2['clips'] as Array<Record<string, unknown>>)[0]!['kind']).toBe('video');
+      const universalItems = (
+        currentHead.bundle!.visual!['universalTimeline'] as {
+          items: Array<Record<string, unknown>>;
+        }
+      ).items;
+      expect(universalItems.every((i) => i['elementKind'] === 'audio')).toBe(true);
+      const inspected = await execRpc.inspectProject({}, controller.signal);
+      const inspectedTracks = inspected['tracks'] as Array<{
+        id: string;
+        family: string;
+        clips: Array<{ kind: string }>;
+      }>;
+      expect(inspectedTracks.find((t) => t.id === 'track-1')!.family).toBe('audio');
+      expect(inspectedTracks.find((t) => t.id === 'track-a2')!.family).toBe('audio');
+      expect(inspectedTracks.find((t) => t.id === 'track-1')!.clips[0]!.kind).toBe('audio');
+      expect(inspectedTracks.find((t) => t.id === 'track-a2')!.clips[0]!.kind).toBe('audio');
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('BUG-P11-JC-09: matchesActiveProjectAlias resolves title/slug aliases while rejecting unrelated project IDs', () => {
+    expect(
+      matchesActiveProjectAlias('hadii-p11-v123-not-that-candle', [
+        'JOY Media — hadii-p11-v123-not-that-candle',
+      ]),
+    ).toBe(true);
+    expect(
+      matchesActiveProjectAlias('hadii-p11-v123-not-that-candle', [
+        'hadii-p11-v123-not-that-candle-26934de2879f0335.joyproj',
+      ]),
+    ).toBe(true);
+    expect(
+      matchesActiveProjectAlias('other-project-id', ['JOY Media — hadii-p11-v123-not-that-candle']),
+    ).toBe(false);
+    // Distinct 16-hex folder-hash suffixes must never alias across sibling projects with the same stem
+    expect(
+      matchesActiveProjectAlias('my-film-2222222222222222.joyproj', [
+        'my-film-1111111111111111.joyproj',
+      ]),
+    ).toBe(false);
+    expect(
+      matchesActiveProjectAlias('my-film-2222222222222222', ['my-film-1111111111111111.joyproj']),
+    ).toBe(false);
+    expect(
+      matchesActiveProjectAlias('my-film-1111111111111111.joyproj', [
+        'my-film-1111111111111111.joyproj',
+      ]),
+    ).toBe(true);
+    expect(
+      matchesActiveProjectAlias('my-film-1111111111111111', ['my-film-1111111111111111.joyproj']),
+    ).toBe(true);
+  });
+
+  it('BUG-P11-JC-11: live media.import passes real parseFolderRecoveryRequest, sanitizes displayName, rejects 0-byte files, and reuses existing assets idempotently', async () => {
+    const { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+
+    const tmpRoot = mkdtempSync(join(tmpdir(), 'joy-live-p11-jc11-recovery-'));
+    try {
+      const folderRoot = join(tmpRoot, 'recovery-check-1111111111111111.joyproj');
+      mkdirSync(join(folderRoot, 'assets'), { recursive: true });
+      const sourceWav = join(tmpRoot, 'clip.wav');
+      const emptyWav = join(tmpRoot, 'empty.wav');
+      const wavBytes = Buffer.from('RIFF....WAVEfmt live-recovery-check');
+      writeFileSync(sourceWav, wavBytes);
+      writeFileSync(emptyWav, Buffer.alloc(0));
+
+      const coordinator = createDesktopSkillCoordinator();
+      coordinator.bindWindow({
+        windowId: 114,
+        title: 'JOY Media — Recovery Check',
+        projectId: 'proj-recovery-check',
+        workspaceState: 'Writable',
+        browserWindow: createMockWindow(),
+      });
+
+      let currentHead: LiveProjectHeadLike = {
+        projectId: 'proj-recovery-check',
+        revision: 'rev-1',
+        bundle: {
+          visual: {
+            schemaVersion: 1,
+            id: 'proj-recovery-check',
+            title: 'Recovery Check',
+            rootCompositionId: 'root',
+            assets: {},
+            visualObjects: {},
+            variables: {},
+            markers: [],
+            captionDocuments: {},
+            pluginData: {},
+            compositions: {
+              root: {
+                id: 'root',
+                name: 'Main',
+                width: 1080,
+                height: 1920,
+                pixelAspectRatio: { num: 1, den: 1 },
+                frameRate: { num: 30, den: 1 },
+                durationUs: 10_000_000,
+                tracks: [
+                  {
+                    id: 'track-a1',
+                    kind: 'audio',
+                    family: 'audio',
+                    name: 'Audio 1',
+                    order: 0,
+                    enabled: true,
+                    locked: false,
+                    clips: [],
+                  },
+                ],
+              },
+            },
+          },
+          timeline: {
+            schemaVersion: 0,
+            id: 'proj-recovery-check',
+            title: 'Recovery Check',
+            rootCompositionId: 'root',
+            compositions: {
+              root: {
+                id: 'root',
+                name: 'Main',
+                width: 1080,
+                height: 1920,
+                frameRate: { num: 30, den: 1 },
+                durationUs: 10_000_000,
+                tracks: [
+                  {
+                    id: 'track-a1',
+                    kind: 'audio',
+                    family: 'audio',
+                    name: 'Audio 1',
+                    order: 0,
+                    enabled: true,
+                    clips: [],
+                  },
+                ],
+              },
+            },
+          },
+        },
+      };
+
+      const stageCalls: Array<{ action: string; assetId?: string; displayName?: string }> = [];
+      let stageFolderAssetInvocations = 0;
+
+      const execRpc = createLiveProjectHeadRpcExecutor({
+        coordinator,
+        projectsRoot: tmpRoot,
+        resolveProjectFolderRoot: () => folderRoot,
+        stageFolderAsset: async (input) => {
+          stageFolderAssetInvocations++;
+          return stageLiveMcpFolderAsset({
+            ...input,
+            restoreStream: async (_pid, req, mode) => {
+              expect(mode).toBe('import');
+              // Must pass the real IPC schema validator used by ProjectFolderRecovery!
+              const parsed = parseFolderRecoveryRequest(req);
+              expect(parsed).toBeDefined();
+              stageCalls.push({
+                action: req.action,
+                ...(req.action === 'begin-import'
+                  ? { assetId: req.assetId, displayName: req.displayName }
+                  : {}),
+              });
+              const token = 'b'.repeat(48);
+              if (req.action === 'begin-import') {
+                // Real savedIdentity rejects duplicate assetId in head.bundle.visual.assets
+                const existingAssets = currentHead.bundle!.visual!['assets'] as Record<
+                  string,
+                  unknown
+                >;
+                expect(Object.hasOwn(existingAssets, req.assetId)).toBe(false);
+                return {
+                  kind: 'begun',
+                  token,
+                  revision: req.expectedRevision,
+                  sha256: req.sha256,
+                  bytes: req.bytes,
+                  assetId: req.assetId,
+                };
+              }
+              if (req.action === 'append') {
+                return {
+                  kind: 'appended',
+                  nextOffset: req.offset + Buffer.from(req.dataBase64, 'base64').byteLength,
+                };
+              }
+              if (req.action === 'finish') {
+                writeFileSync(join(folderRoot, 'assets', `${input.sha256}.bin`), wavBytes);
+                return {
+                  kind: 'added',
+                  revision: input.expectedRevision,
+                  sha256: input.sha256,
+                  bytes: input.bytes,
+                  assetId: input.assetId,
+                };
+              }
+              return { kind: 'discarded' };
+            },
+          });
+        },
+        heads: {
+          readHead: async () => currentHead,
+          commit: async (req) => {
+            const bundle = req.bundle as { visual: unknown; timeline: unknown };
+            expect(validateJoyProjectV1(bundle.visual)).toEqual([]);
+            expect(validateSpikeProject(bundle.timeline as never)).toEqual([]);
+            const nextRev = `rev-${Number(currentHead.revision.split('-')[1]) + 1}`;
+            currentHead = {
+              projectId: req.projectId,
+              revision: nextRev,
+              bundle: req.bundle as NonNullable<LiveProjectHeadLike['bundle']>,
+            };
+            return { resultingRevision: nextRev };
+          },
+        },
+      });
+
+      const controller = new AbortController();
+
+      // 0-byte file must be rejected before calling stageFolderAsset
+      await expect(
+        execRpc.applyEdit(
+          {
+            operation: {
+              kind: 'media.import',
+              filePath: emptyWav,
+              trackId: 'track-a1',
+            },
+          },
+          controller.signal,
+        ),
+      ).rejects.toThrow(/empty|0 bytes/i);
+      expect(stageFolderAssetInvocations).toBe(0);
+
+      // First import with dirty displayName (slashes, NUL, >255 chars) must sanitize & pass parseFolderRecoveryRequest
+      const dirtyDisplayName = `nested/path\\${'a'.repeat(300)}\u0000.wav`;
+      const first = await execRpc.applyEdit(
+        {
+          operation: {
+            kind: 'media.import',
+            filePath: sourceWav,
+            displayName: dirtyDisplayName,
+            trackId: 'track-a1',
+            startUs: 0,
+            durationUs: 2_000_000,
+          },
+        },
+        controller.signal,
+      );
+      expect(first['ok']).toBe(true);
+      expect(String(first['assetId'])).toMatch(/^folder-import-[a-f0-9]{32}$/u);
+      expect(stageFolderAssetInvocations).toBe(1);
+      expect(stageCalls.map((c) => c.action)).toEqual(['begin-import', 'append', 'finish']);
+      expect(stageCalls[0]!.displayName!.length).toBeLessThanOrEqual(255);
+      expect(stageCalls[0]!.displayName!).not.toMatch(/[\\/]/u);
+      expect(stageCalls[0]!.displayName!.includes('\0')).toBe(false);
+      expect(existsSync(String(first['stagedPath']))).toBe(true);
+
+      // Second import of identical file must reuse existing assetId without re-calling stageFolderAsset
+      const second = await execRpc.applyEdit(
+        {
+          operation: {
+            kind: 'media.import',
+            filePath: sourceWav,
+            trackId: 'track-a1',
+            startUs: 2_000_000,
+            durationUs: 2_000_000,
+          },
+        },
+        controller.signal,
+      );
+      expect(second['ok']).toBe(true);
+      expect(second['assetId']).toBe(first['assetId']);
+      expect(stageFolderAssetInvocations).toBe(1);
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('BUG-P11-JC-13: aligns portrait 9:16 placementPreset Y with prepared-title, clamps xPx/yPx to ±100_000, and resolves joy-project-<sha256> projectFonts', async () => {
+    const coordinator = createDesktopSkillCoordinator();
+    coordinator.bindWindow({
+      windowId: 115,
+      title: 'JOY Media — Text Preset Bounds',
+      projectId: 'proj-text-bounds',
+      workspaceState: 'Writable',
+      browserWindow: createMockWindow(),
+    });
+
+    const fontSha = 'c'.repeat(64);
+    const projectFontFamily = `joy-project-${fontSha}`;
+    let currentHead: LiveProjectHeadLike = {
+      projectId: 'proj-text-bounds',
+      revision: 'rev-1',
+      bundle: {
+        visual: {
+          schemaVersion: 1,
+          id: 'proj-text-bounds',
+          title: 'Text Preset Bounds',
+          rootCompositionId: 'root',
+          assets: {
+            'asset-font-1': {
+              id: 'asset-font-1',
+              kind: 'other',
+              displayName: 'Custom.ttf',
+              sha256: fontSha,
+              bytes: 1024,
+              descriptor: { mimeType: 'font/ttf' },
+            },
+          },
+          projectFonts: {
+            'font-custom': {
+              id: 'font-custom',
+              assetId: 'asset-font-1',
+              sha256: fontSha,
+              family: 'Custom Display',
+            },
+          },
+          visualObjects: {},
+          variables: {},
+          markers: [],
+          captionDocuments: {},
+          pluginData: {},
+          compositions: {
+            root: {
+              id: 'root',
+              name: 'Main',
+              width: 1080,
+              height: 1920,
+              pixelAspectRatio: { num: 1, den: 1 },
+              frameRate: { num: 30, den: 1 },
+              durationUs: 15_000_000,
+              tracks: [
+                {
+                  id: 'track-v1',
+                  kind: 'video',
+                  family: 'visual',
+                  name: 'V1',
+                  order: 0,
+                  enabled: true,
+                  locked: false,
+                  clips: [],
+                },
+              ],
+            },
+          },
+        },
+        timeline: {
+          schemaVersion: 0,
+          id: 'proj-text-bounds',
+          title: 'Text Preset Bounds',
+          rootCompositionId: 'root',
+          compositions: {
+            root: {
+              id: 'root',
+              name: 'Main',
+              width: 1080,
+              height: 1920,
+              frameRate: { num: 30, den: 1 },
+              durationUs: 15_000_000,
+              tracks: [
+                {
+                  id: 'track-v1',
+                  kind: 'video',
+                  family: 'visual',
+                  name: 'V1',
+                  order: 0,
+                  enabled: true,
+                  clips: [],
+                },
+              ],
+            },
+          },
+        },
+      },
+    };
+
+    const execRpc = createLiveProjectHeadRpcExecutor({
+      coordinator,
+      projectsRoot: null,
+      heads: {
+        readHead: async () => currentHead,
+        commit: async (req) => {
+          const bundle = req.bundle as { visual: unknown; timeline: unknown };
+          expect(validateJoyProjectV1(bundle.visual)).toEqual([]);
+          expect(validateSpikeProject(bundle.timeline as never)).toEqual([]);
+          const nextRev = `rev-${Number(currentHead.revision.split('-')[1]) + 1}`;
+          currentHead = {
+            projectId: req.projectId,
+            revision: nextRev,
+            bundle: req.bundle as NonNullable<LiveProjectHeadLike['bundle']>,
+          };
+          return { resultingRevision: nextRev };
+        },
+      },
+    });
+
+    const controller = new AbortController();
+    const expectedPresets: ReadonlyArray<readonly [string, number]> = [
+      ['top', 240],
+      ['upper', 320],
+      ['center', 960],
+      ['lower-third', 1320],
+      ['bottom', 1360],
+    ];
+    for (const [preset, expectedY] of expectedPresets) {
+      const res = await execRpc.applyEdit(
+        {
+          operation: {
+            kind: 'text.insertTemplate',
+            trackId: 'track-v1',
+            content: `Preset ${preset}`,
+            placementPreset: preset,
+            fontFamily: projectFontFamily,
+            startUs: 0,
+            durationUs: 1_000_000,
+          },
+        },
+        controller.signal,
+      );
+      expect(res['ok']).toBe(true);
+      const obj = (
+        currentHead.bundle!.visual!['visualObjects'] as Record<string, Record<string, unknown>>
+      )[String(res['objectId'])]!;
+      expect((obj['transform'] as Record<string, unknown>)['y']).toBe(expectedY);
+      expect((obj['textStyle'] as Record<string, unknown>)['fontFamily']).toBe(projectFontFamily);
+    }
+
+    // Out-of-range xPx / yPx must clamp to ±100_000 and still pass validateJoyProjectV1
+    const clamped = await execRpc.applyEdit(
+      {
+        operation: {
+          kind: 'text.insertTemplate',
+          trackId: 'track-v1',
+          content: 'Clamped',
+          xPx: 250_000,
+          yPx: -250_000,
+          startUs: 0,
+          durationUs: 1_000_000,
+        },
+      },
+      controller.signal,
+    );
+    expect(clamped['ok']).toBe(true);
+    const clampedObj = (
+      currentHead.bundle!.visual!['visualObjects'] as Record<string, Record<string, unknown>>
+    )[String(clamped['objectId'])]!;
+    expect((clampedObj['transform'] as Record<string, unknown>)['x']).toBe(100_000);
+    expect((clampedObj['transform'] as Record<string, unknown>)['y']).toBe(-100_000);
+  });
+
+  it('P0-1, P1-3 & P2-1: supports schema-valid PropertyAnimationV2 motion keyframes, timeline.splitClip, text.setStyle with highlightSpans, and inspect parity', async () => {
+    const coordinator = createDesktopSkillCoordinator();
+    coordinator.bindWindow({
+      windowId: 116,
+      title: 'JOY Media — Motion Split Style Parity',
+      projectId: 'proj-motion-split',
+      workspaceState: 'Writable',
+      browserWindow: createMockWindow(),
+    });
+
+    let currentHead: LiveProjectHeadLike = {
+      projectId: 'proj-motion-split',
+      revision: 'rev-1',
+      bundle: {
+        visual: {
+          schemaVersion: 1,
+          id: 'proj-motion-split',
+          title: 'Motion Split Style Parity',
+          rootCompositionId: 'root',
+          assets: {
+            'asset-video-1': {
+              id: 'asset-video-1',
+              kind: 'video',
+              displayName: 'shot-01.mp4',
+              sha256: 'd'.repeat(64),
+              bytes: 4096,
+              descriptor: { mimeType: 'video/mp4', durationUs: 6_000_000 },
+            },
+          },
+          visualObjects: {
+            'media-controller-clip-hero': {
+              id: 'media-controller-clip-hero',
+              kind: 'image',
+              assetId: 'asset-video-1',
+              transform: {
+                x: 540,
+                y: 960,
+                scaleX: 1,
+                scaleY: 1,
+                rotationDeg: 0,
+                opacity: 1,
+                crop: { left: 0, top: 0, right: 0, bottom: 0 },
+              },
+            },
+          },
+          variables: {},
+          markers: [],
+          captionDocuments: {},
+          pluginData: {},
+          compositions: {
+            root: {
+              id: 'root',
+              name: 'Main',
+              width: 1080,
+              height: 1920,
+              pixelAspectRatio: { num: 1, den: 1 },
+              frameRate: { num: 30, den: 1 },
+              durationUs: 10_000_000,
+              tracks: [
+                {
+                  id: 'track-v1',
+                  kind: 'video',
+                  family: 'visual',
+                  name: 'V1',
+                  order: 1,
+                  enabled: true,
+                  locked: false,
+                  clips: [
+                    {
+                      id: 'clip-hero',
+                      kind: 'video',
+                      assetId: 'asset-video-1',
+                      startUs: 1_000_000,
+                      durationUs: 4_000_000,
+                      sourceInUs: 500_000,
+                    },
+                  ],
+                },
+                {
+                  id: 'track-a1',
+                  kind: 'audio',
+                  family: 'audio',
+                  name: 'Audio 1',
+                  order: 0,
+                  enabled: true,
+                  locked: false,
+                  clips: [
+                    {
+                      id: 'clip-audio-unlinked',
+                      kind: 'video',
+                      assetId: 'missing-audio-asset',
+                      startUs: 0,
+                      durationUs: 2_000_000,
+                      sourceInUs: 0,
+                    },
+                  ],
+                },
+              ],
+            },
+          },
+          universalTimeline: {
+            schemaVersion: 1,
+            items: [
+              {
+                id: 'clip-hero',
+                compositionId: 'root',
+                trackId: 'track-v1',
+                elementKind: 'video',
+                startUs: 1_000_000,
+                durationUs: 4_000_000,
+                sourceInUs: 500_000,
+                source: { kind: 'asset', id: 'asset-video-1' },
+                withinTrackOrder: 0,
+              },
+            ],
+          },
+        },
+        timeline: {
+          schemaVersion: 0,
+          id: 'proj-motion-split',
+          title: 'Motion Split Style Parity',
+          rootCompositionId: 'root',
+          compositions: {
+            root: {
+              id: 'root',
+              name: 'Main',
+              width: 1080,
+              height: 1920,
+              frameRate: { num: 30, den: 1 },
+              durationUs: 10_000_000,
+              tracks: [
+                {
+                  id: 'track-v1',
+                  kind: 'video',
+                  family: 'visual',
+                  name: 'V1',
+                  order: 1,
+                  enabled: true,
+                  clips: [
+                    {
+                      id: 'clip-hero',
+                      kind: 'video',
+                      assetId: 'asset-video-1',
+                      startUs: 1_000_000,
+                      durationUs: 4_000_000,
+                      sourceInUs: 500_000,
+                    },
+                  ],
+                },
+                {
+                  id: 'track-a1',
+                  kind: 'video',
+                  family: 'audio',
+                  name: 'Audio 1',
+                  order: 0,
+                  enabled: true,
+                  clips: [
+                    {
+                      id: 'clip-audio-unlinked',
+                      kind: 'video',
+                      assetId: 'missing-audio-asset',
+                      startUs: 0,
+                      durationUs: 2_000_000,
+                      sourceInUs: 0,
+                    },
+                  ],
+                },
+              ],
+            },
+          },
+        },
+      },
+    };
+
+    const execRpc = createLiveProjectHeadRpcExecutor({
+      coordinator,
+      projectsRoot: null,
+      heads: {
+        readHead: async () => currentHead,
+        commit: async (req) => {
+          const bundle = req.bundle as { visual: unknown; timeline: unknown };
+          expect(validateJoyProjectV1(bundle.visual)).toEqual([]);
+          expect(validateSpikeProject(bundle.timeline as never)).toEqual([]);
+          const nextRev = `rev-${Number(currentHead.revision.split('-')[1]) + 1}`;
+          currentHead = {
+            projectId: req.projectId,
+            revision: nextRev,
+            bundle: req.bundle as NonNullable<LiveProjectHeadLike['bundle']>,
+          };
+          return { resultingRevision: nextRev };
+        },
+      },
+    });
+
+    const controller = new AbortController();
+
+    // 1. Canonical MCP motion.setKeyframe payload (with binding + key + bezier)
+    const kf1 = await execRpc.applyEdit(
+      {
+        operation: {
+          kind: 'motion.setKeyframe',
+          binding: {
+            ownerKind: 'visual-object',
+            ownerId: 'media-controller-clip-hero',
+            propertyId: 'opacity',
+            timeDomain: 'composition',
+          },
+          key: {
+            kind: 'scalar',
+            timeUs: 1_000_000,
+            value: 0,
+            interpolation: 'bezier',
+            bezier: { x1: 0.25, y1: 0.1, x2: 0.25, y2: 1 },
+          },
+        },
+      },
+      controller.signal,
+    );
+    expect(kf1['ok']).toBe(true);
+
+    // 2. Shorthand flat motion.setKeyframe resolving clipId -> media-controller-<clipId> + ease-out -> eased
+    const kf2 = await execRpc.applyEdit(
+      {
+        operation: {
+          kind: 'motion.setKeyframe',
+          clipId: 'clip-hero',
+          property: 'opacity',
+          timeUs: 2_500_000,
+          value: 1,
+          interpolation: 'ease-out',
+        },
+      },
+      controller.signal,
+    );
+    expect(kf2['ok']).toBe(true);
+    expect(kf2['ownerId']).toBe('media-controller-clip-hero');
+
+    const propAnims = currentHead.bundle!.visual!['propertyAnimations'] as Record<
+      string,
+      Record<string, unknown>
+    >;
+    expect(Array.isArray(propAnims)).toBe(false);
+    const opacityKey = 'visual-object::media-controller-clip-hero::opacity::composition';
+    expect(propAnims[opacityKey]).toBeDefined();
+    const opacityKeyframes = (
+      (propAnims[opacityKey]!['value'] as Record<string, unknown>)['curve'] as {
+        keyframes: Array<Record<string, unknown>>;
+      }
+    ).keyframes;
+    expect(opacityKeyframes).toEqual([
+      {
+        timeUs: 1_000_000,
+        value: 0,
+        interpolation: 'bezier',
+        bezier: { x1: 0.25, y1: 0.1, x2: 0.25, y2: 1 },
+      },
+      {
+        timeUs: 2_500_000,
+        value: 1,
+        interpolation: 'eased',
+      },
+    ]);
+
+    // 3. Inspection parity: visualObjectId, animations, audio fallback kind, visualObjects clip binding
+    const inspected = await execRpc.inspectProject({}, controller.signal);
+    const inspectedTracks = inspected['tracks'] as Array<{
+      id: string;
+      clips: Array<Record<string, unknown>>;
+    }>;
+    const heroClip = inspectedTracks.find((t) => t.id === 'track-v1')!.clips[0]!;
+    expect(heroClip['visualObjectId']).toBe('media-controller-clip-hero');
+    expect(heroClip['animations']).toHaveLength(1);
+    const unlinkedAudioClip = inspectedTracks.find((t) => t.id === 'track-a1')!.clips[0]!;
+    expect(unlinkedAudioClip['kind']).toBe('audio');
+    const inspectedVOs = inspected['visualObjects'] as Array<Record<string, unknown>>;
+    const heroVO = inspectedVOs.find((vo) => vo['id'] === 'media-controller-clip-hero')!;
+    expect(heroVO).toMatchObject({
+      id: 'media-controller-clip-hero',
+      clipId: 'clip-hero',
+      trackId: 'track-v1',
+      startUs: 1_000_000,
+      durationUs: 4_000_000,
+    });
+    expect(heroVO['animations']).toHaveLength(1);
+
+    // 4. Remove both keyframes -> map entry deleted so normalizeCurveV1 never sees empty array
+    await execRpc.applyEdit(
+      {
+        operation: {
+          kind: 'motion.removeKeyframe',
+          clipId: 'clip-hero',
+          property: 'opacity',
+          timeUs: 1_000_000,
+        },
+      },
+      controller.signal,
+    );
+    await execRpc.applyEdit(
+      {
+        operation: {
+          kind: 'motion.removeKeyframe',
+          binding: {
+            ownerKind: 'visual-object',
+            ownerId: 'media-controller-clip-hero',
+            propertyId: 'opacity',
+            timeDomain: 'composition',
+          },
+          timeUs: 2_500_000,
+        },
+      },
+      controller.signal,
+    );
+    expect(
+      Object.keys(currentHead.bundle!.visual!['propertyAnimations'] as Record<string, unknown>),
+    ).toEqual([]);
+
+    // 5. timeline.splitClip splits clip cleanly across timeline, visual, and universalTimeline
+    const split = await execRpc.applyEdit(
+      {
+        operation: {
+          kind: 'timeline.splitClip',
+          clipId: 'clip-hero',
+          atUs: 2_500_000,
+          newClipId: 'clip-hero-part2',
+        },
+      },
+      controller.signal,
+    );
+    expect(split['ok']).toBe(true);
+    expect(split['newClipId']).toBe('clip-hero-part2');
+    const tlV1Clips = (
+      (currentHead.bundle!.timeline!['compositions'] as Record<string, Record<string, unknown>>)[
+        'root'
+      ]!['tracks'] as Array<Record<string, unknown>>
+    ).find((t) => t['id'] === 'track-v1')!['clips'] as Array<Record<string, unknown>>;
+    expect(tlV1Clips).toHaveLength(2);
+    expect(tlV1Clips[0]).toMatchObject({
+      id: 'clip-hero',
+      startUs: 1_000_000,
+      durationUs: 1_500_000,
+      sourceInUs: 500_000,
+    });
+    expect(tlV1Clips[1]).toMatchObject({
+      id: 'clip-hero-part2',
+      startUs: 2_500_000,
+      durationUs: 2_500_000,
+      sourceInUs: 2_000_000,
+    });
+
+    // 6. text.insertTemplate + text.setStyle with highlightSpans
+    const insertedText = await execRpc.applyEdit(
+      {
+        operation: {
+          kind: 'text.insertTemplate',
+          trackId: 'track-v1',
+          content: 'IGNITE THE FRAME NOW',
+          startUs: 0,
+          durationUs: 2_000_000,
+        },
+      },
+      controller.signal,
+    );
+    expect(insertedText['ok']).toBe(true);
+    const textObjId = String(insertedText['objectId']);
+    const styled = await execRpc.applyEdit(
+      {
+        operation: {
+          kind: 'text.setStyle',
+          objectId: textObjId,
+          fontSizePx: 84,
+          fontWeight: 900,
+          color: '#FFFFFF',
+          highlightSpans: [{ word: 'FRAME', color: '#E5A93B' }],
+        },
+      },
+      controller.signal,
+    );
+    expect(styled['ok']).toBe(true);
+    expect(styled['operationKind']).toBe('text.setStyle');
+    const styledObj = (
+      currentHead.bundle!.visual!['visualObjects'] as Record<string, Record<string, unknown>>
+    )[textObjId]!;
+    expect((styledObj['textStyle'] as Record<string, unknown>)['fontSizePx']).toBe(84);
+    const styledBlocks = (
+      styledObj['textDocument'] as {
+        blocks: Array<{ runs: Array<{ text: string; style?: { highlightColor?: string } }> }>;
+      }
+    ).blocks;
+    expect(
+      styledBlocks[0]!.runs.some(
+        (r) => r.text === 'FRAME' && r.style?.highlightColor === '#E5A93B',
+      ),
+    ).toBe(true);
   });
 });

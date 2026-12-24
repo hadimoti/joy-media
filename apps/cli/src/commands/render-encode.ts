@@ -34,6 +34,7 @@ import {
 import type { CliFlags } from '../cli.js';
 import { folderProfile, openSelectedFolder } from '../utils/project-folder-route.js';
 import { CommandFailure } from '../utils/project-loader.js';
+import { checkpointSqliteWalQuietly } from '../utils/sqlite-busy-retry.js';
 import {
   resolveWindowsRenderRuntime,
   type WindowsRenderRuntime,
@@ -1628,6 +1629,7 @@ async function encodeCommand(args: string[], flags: CliFlags, humanSignal?: Abor
   } finally {
     if (!keepRecoveryFiles)
       await rm(directory, { recursive: true, force: true }).catch(() => undefined);
+    checkpointSqliteWalQuietly(databasePath);
   }
 }
 

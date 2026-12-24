@@ -696,9 +696,11 @@ export function createJoyCodeSessionCoordinator(
         const nextIndexRevision = makeIndexRevision();
         const opId = commitOptions?.operationId ?? makeOperationId();
         let response: unknown;
-        // BUG-DESKTOP-v123-10: A live joy_edit or autosave can advance projectRevision
-        // without changing indexRevision; retry stale-project against the fresh head.
-        for (let attempt = 0; attempt < 3; attempt += 1) {
+        // BUG-DESKTOP-v123-10 / BUG-P11-JC-14: A live joy_edit burst or autosave can advance
+        // projectRevision (stale-project) or briefly hold SQLite write locks (STORAGE_UNAVAILABLE)
+        // without changing indexRevision; retry boundedly against the fresh head while keeping
+        // genuine competing-writer `stale` / `conflict` / `RECEIPT_LIMIT_REACHED` fail-closed.
+        for (let attempt = 0; attempt < 5; attempt += 1) {
           response = await host.commitProject({
             expectedIndexRevision,
             indexRevision: nextIndexRevision,
@@ -709,7 +711,20 @@ export function createJoyCodeSessionCoordinator(
             result = { ok: false, code: 'SCOPE_CHANGED' };
             throw new Error('native session scope changed');
           }
-          if (isRecord(response) && response.status === 'stale-project' && attempt < 2) {
+          if (isRecord(response) && response.status === 'stale-project' && attempt < 4) {
+            continue;
+          }
+          if (
+            isRecord(response) &&
+            response.status === 'unavailable' &&
+            response.code === 'STORAGE_UNAVAILABLE' &&
+            attempt < 3
+          ) {
+            await new Promise<void>((resolveDelay) => setTimeout(resolveDelay, 20 * (attempt + 1)));
+            if (disposed || !isWriterActive() || nativeSessionHost !== host) {
+              result = { ok: false, code: 'SCOPE_CHANGED' };
+              throw new Error('native session scope changed');
+            }
             continue;
           }
           break;
@@ -1814,10 +1829,25 @@ export function createJoyCodeSessionCoordinator(
               recoveryNotice ?? persistenceNotice ?? 'Native session writes are blocked.',
             );
           }
-          const capacityCheck = await checkJoyCodeProjectTurnCapacity(
+          let capacityCheck = await checkJoyCodeProjectTurnCapacity(
             host,
             JOY_CODE_TURN_REQUIRED_RECEIPTS,
           );
+          for (
+            let capAttempt = 0;
+            !capacityCheck.ok &&
+            capacityCheck.reason === 'stale-project' &&
+            capAttempt < 2 &&
+            isLeaseCurrent(lease) &&
+            nativeSessionHost === host &&
+            !turnAbort.signal.aborted;
+            capAttempt += 1
+          ) {
+            capacityCheck = await checkJoyCodeProjectTurnCapacity(
+              host,
+              JOY_CODE_TURN_REQUIRED_RECEIPTS,
+            );
+          }
           if (!isLeaseCurrent(lease) || nativeSessionHost !== host || turnAbort.signal.aborted) {
             finalLeaseOutcome = 'cancelled';
             return Object.freeze({
@@ -3080,7 +3110,10 @@ export function createJoyCodeSessionCoordinator(
       return Object.freeze({ ok: false, notice: 'Native session scope mismatch.' });
     }
     try {
-      const response = await host.readProject();
+      let response = await host.readProject();
+      if (isRecord(response) && response.status === 'stale-project') {
+        response = await host.readProject();
+      }
       if (disposed || !isWriterActive()) return Object.freeze({ ok: false });
       if (!isRecord(response)) throw new Error('Invalid native session read');
       const readCapacity = extractReceiptCapacity(response);
@@ -3105,7 +3138,10 @@ export function createJoyCodeSessionCoordinator(
           const saved = await commitNativeSessionContract(contract, { mirrorIfCurrent: true });
           return saved.ok
             ? Object.freeze({ ok: true })
-            : Object.freeze({ ok: false, ...(persistenceNotice ? { notice: persistenceNotice } : {}) });
+            : Object.freeze({
+                ok: false,
+                ...(persistenceNotice ? { notice: persistenceNotice } : {}),
+              });
         }
         return Object.freeze({ ok: true });
       }
@@ -3123,6 +3159,37 @@ export function createJoyCodeSessionCoordinator(
       }
 
       const browserRecord = mapContractProjectId(response.record, host.browserProjectId);
+
+      // BUG-P11-JC-17: Explicit `Reload session` accepts the authoritative native snapshot and
+      // clears the conflict/write-block deadlock immediately without forcing a re-commit that
+      // could fail and re-lock New session / Send message.
+      if (mode === 'reload') {
+        nativeIndexRevision = response.indexRevision;
+        nativeLastCommitted = JSON.stringify(browserRecord);
+        nativeWritesBlocked = false;
+        autoResubmitBlocked = false;
+        nativeMode = 'ready';
+        nativeRecoveryAvailable = false;
+        contract = browserRecord;
+        const selected = getActiveSession(browserRecord, storage, browserProjectId, now);
+        liveDraft = selected.draft ?? '';
+        persistenceNotice = undefined;
+        recoveryNotice = undefined;
+        try {
+          localSessionIndexRaw = saveJoyCodeLocalSessionProject(
+            storage,
+            browserProjectId,
+            browserRecord,
+            undefined,
+            true,
+          );
+        } catch {
+          // Keep reloaded record in memory.
+        }
+        publish();
+        return Object.freeze({ ok: true });
+      }
+
       const localRecord = contractWithCurrentDraft();
       const merged =
         mergeSessionsPreservingLocalMessages(browserRecord, localRecord) ?? browserRecord;
@@ -3153,10 +3220,39 @@ export function createJoyCodeSessionCoordinator(
           // Keep merged record in memory.
         }
         publish();
-        const saved = await commitNativeSessionContract(merged, { mirrorIfCurrent: true });
+        let saved = await commitNativeSessionContract(merged, { mirrorIfCurrent: true });
+        if (!saved.ok && saved.code === 'CAS_FAILED' && !disposed && isWriterActive()) {
+          // One clean re-read + re-merge pass if another write raced right during Retry save.
+          const fresh = await host.readProject();
+          if (
+            !disposed &&
+            isWriterActive() &&
+            isRecord(fresh) &&
+            fresh.status === 'ready' &&
+            fresh.projectId === host.catalogProjectId &&
+            (fresh.indexRevision === null || typeof fresh.indexRevision === 'string') &&
+            isJoyCodeProjectSessionContract(fresh.record, host.catalogProjectId)
+          ) {
+            const freshBrowser = mapContractProjectId(fresh.record, host.browserProjectId);
+            const remerged =
+              mergeSessionsPreservingLocalMessages(freshBrowser, merged) ?? freshBrowser;
+            nativeIndexRevision = fresh.indexRevision;
+            nativeLastCommitted = JSON.stringify(freshBrowser);
+            nativeWritesBlocked = false;
+            autoResubmitBlocked = false;
+            contract = remerged;
+            persistenceNotice = undefined;
+            recoveryNotice = undefined;
+            publish();
+            saved = await commitNativeSessionContract(remerged, { mirrorIfCurrent: true });
+          }
+        }
         return saved.ok
           ? Object.freeze({ ok: true })
-          : Object.freeze({ ok: false, ...(persistenceNotice ? { notice: persistenceNotice } : {}) });
+          : Object.freeze({
+              ok: false,
+              ...(persistenceNotice ? { notice: persistenceNotice } : {}),
+            });
       }
 
       try {

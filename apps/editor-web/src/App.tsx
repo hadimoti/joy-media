@@ -1006,6 +1006,7 @@ interface SelectionExportBatch {
   readonly codec: 'h264' | 'hevc' | 'vp9';
   readonly normalize: boolean;
   readonly rateChoice: 'preset' | 'project' | 'ntsc';
+  readonly filenameStem?: string;
   readonly id: string;
   readonly entryIds: string[];
   index: number;
@@ -3561,6 +3562,7 @@ function EditorWorkspace({
         readonly sourceRange: StudioMarkedRange | undefined;
         readonly owner: MarkedExportOwner;
         readonly batch?: SelectionExportBatch;
+        readonly suggestedFilename?: string;
       }
     | undefined
   >(undefined);
@@ -3633,6 +3635,16 @@ function EditorWorkspace({
     }[]
   >([]);
   const [keyboardShortcutsOpen, setKeyboardShortcutsOpen] = useState(false);
+  useEffect(() => {
+    if (!keyboardShortcutsOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return;
+      event.preventDefault();
+      setKeyboardShortcutsOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [keyboardShortcutsOpen]);
   const [shortcutOverrides, setShortcutOverrides] = useState<ShortcutOverrides>(() => {
     try {
       return parseShortcutOverrides(localStorage.getItem(SHORTCUT_STORAGE_KEY));
@@ -4442,6 +4454,7 @@ function EditorWorkspace({
   nativeConfirmedRevisionRef.current = nativeConfirmedRevision;
   const exportStatusRef = useRef(exportStatus);
   exportStatusRef.current = exportStatus;
+  const refreshLiveMediaResolverRef = useRef<(() => void) | undefined>(undefined);
   useEffect(() => {
     const reopen = nativeSave?.reopen;
     const matchesSavedDraft = nativeSave?.matchesSavedDraft;
@@ -4458,6 +4471,10 @@ function EditorWorkspace({
     return onAcpStreamEvent((ev) => {
       if (ev['kind'] !== 'live-project-head-updated' || ev['projectId'] !== projectId) return;
       const incomingRevision = typeof ev['revision'] === 'string' ? ev['revision'] : undefined;
+      const mediaImported = ev['mediaImported'] === true;
+      if (mediaImported) {
+        refreshLiveMediaResolverRef.current?.();
+      }
       // Already projected in this editor session (e.g. via atomic Telegram / JoyCode native commit).
       if (
         incomingRevision !== undefined &&
@@ -4483,6 +4500,7 @@ function EditorWorkspace({
         )
           .then((clean) => {
             if (clean) {
+              refreshLiveMediaResolverRef.current?.();
               reopen();
             } else {
               showToast(
@@ -4494,6 +4512,7 @@ function EditorWorkspace({
           .catch(() => undefined);
         return;
       }
+      refreshLiveMediaResolverRef.current?.();
       reopen();
     });
   }, [nativeSave?.matchesSavedDraft, nativeSave?.reopen, projectId, showToast]);
@@ -5289,6 +5308,10 @@ function EditorWorkspace({
   // Published from a layout effect (never during render), and the missing-media list reloads with it.
   const refreshMissingMedia = useCallback(() => setMissingMediaTick((tick) => tick + 1), []);
   usePublishedValue(missingMediaResolvers, session, mediaResolver, refreshMissingMedia);
+  refreshLiveMediaResolverRef.current = () => {
+    invalidateMediaResolver();
+    refreshMissingMedia();
+  };
   const observationWorkerRef = useRef<ObservationWorkerClient | undefined>(undefined);
   const getObservationWorker = useCallback((): ObservationWorkerClient => {
     const existing = observationWorkerRef.current;
@@ -10076,80 +10099,91 @@ function EditorWorkspace({
     [currentExportOwner],
   );
 
-  const handleStillExport = useCallback(async () => {
-    if (exportInFlightRef.current || selectionBatchRef.current !== undefined) return;
-    exportInFlightRef.current = true;
-    setExporting(true);
-    const controller = new AbortController();
-    exportAbortRef.current = controller;
-    let resolver: ReturnType<typeof mediaResolver.forkForProject> | undefined;
-    try {
-      const timeUs = stateRef.current.playheadUs;
-      window.clearTimeout(exportToastTimerRef.current);
-      setExportStatus('Preparing PNG still…');
-      const revision = await flushSaveForExport(controller.signal);
-      controller.signal.throwIfAborted();
-      const visualProject = structuredClone(session.visualProject);
-      const timelineProject = structuredClone(session.timelineProject);
-      const projectRevision = session.projectRevisionId;
-      const historyRevision = session.historyCursorSequence;
-      const activeResolver = mediaResolver.forkForProject(visualProject, undefined, revision);
-      resolver = activeResolver;
-      const matchesSavedDraft = nativeSave?.matchesSavedDraft;
-      const assertCurrent = (signal: AbortSignal) =>
-        assertSavedProjectExportCurrent({
-          projectId,
-          revision,
-          signal,
-          isSessionCurrent: () =>
-            visualProject.id === projectId &&
-            timelineProject.id === projectId &&
-            session.visualProject.id === projectId &&
-            session.timelineProject.id === projectId &&
-            session.projectRevisionId === projectRevision &&
-            session.historyCursorSequence === historyRevision,
-          matchesSavedDraft:
-            matchesSavedDraft === undefined
-              ? undefined
-              : (savedRevision) =>
-                  matchesSavedDraft(savedRevision, () => readCompleteEditorSessionBundle(session)),
-          assertOriginalsCurrent: (currentSignal) =>
-            activeResolver.assertExportOriginalsCurrent(currentSignal),
+  const handleStillExport = useCallback(
+    async (suggestedFilename?: string) => {
+      if (exportInFlightRef.current || selectionBatchRef.current !== undefined) return;
+      exportInFlightRef.current = true;
+      setExporting(true);
+      const controller = new AbortController();
+      exportAbortRef.current = controller;
+      let resolver: ReturnType<typeof mediaResolver.forkForProject> | undefined;
+      try {
+        const timeUs = stateRef.current.playheadUs;
+        window.clearTimeout(exportToastTimerRef.current);
+        setExportStatus('Preparing PNG still…');
+        const revision = await flushSaveForExport(controller.signal);
+        controller.signal.throwIfAborted();
+        const visualProject = structuredClone(session.visualProject);
+        const timelineProject = structuredClone(session.timelineProject);
+        const projectRevision = session.projectRevisionId;
+        const historyRevision = session.historyCursorSequence;
+        const activeResolver = mediaResolver.forkForProject(visualProject, undefined, revision);
+        resolver = activeResolver;
+        const matchesSavedDraft = nativeSave?.matchesSavedDraft;
+        const assertCurrent = (signal: AbortSignal) =>
+          assertSavedProjectExportCurrent({
+            projectId,
+            revision,
+            signal,
+            isSessionCurrent: () =>
+              visualProject.id === projectId &&
+              timelineProject.id === projectId &&
+              session.visualProject.id === projectId &&
+              session.timelineProject.id === projectId &&
+              session.projectRevisionId === projectRevision &&
+              session.historyCursorSequence === historyRevision,
+            matchesSavedDraft:
+              matchesSavedDraft === undefined
+                ? undefined
+                : (savedRevision) =>
+                    matchesSavedDraft(savedRevision, () =>
+                      readCompleteEditorSessionBundle(session),
+                    ),
+            assertOriginalsCurrent: (currentSignal) =>
+              activeResolver.assertExportOriginalsCurrent(currentSignal),
+          });
+        await exportSavedStillPng({
+          visualProject,
+          timelineProject,
+          timeUs,
+          signal: controller.signal,
+          assertCurrent,
+          cspSafe: true,
+          filename:
+            suggestedFilename !== undefined && suggestedFilename.trim().length > 0
+              ? suggestedFilename.trim()
+              : `${exportProjectFilenameStem(visualProject.title) ?? `joy-still-${crypto.randomUUID()}`}.png`,
+          download: triggerBrowserDownload,
+          loadProjectAssetBlob: async (assetId) => {
+            const source = await activeResolver.resolveForExport(assetId);
+            if (
+              source.provenance !== 'project-folder-original' ||
+              source.savedRevision !== revision
+            )
+              throw new Error('Still export requires a verified saved original.');
+            const response = await fetch(source.url, { signal: controller.signal });
+            if (!response.ok) throw new Error('A saved original is unavailable.');
+            return response.blob();
+          },
         });
-      await exportSavedStillPng({
-        visualProject,
-        timelineProject,
-        timeUs,
-        signal: controller.signal,
-        assertCurrent,
-        cspSafe: true,
-        filename: `${exportProjectFilenameStem(visualProject.title) ?? `joy-still-${crypto.randomUUID()}`}.png`,
-        download: triggerBrowserDownload,
-        loadProjectAssetBlob: async (assetId) => {
-          const source = await activeResolver.resolveForExport(assetId);
-          if (source.provenance !== 'project-folder-original' || source.savedRevision !== revision)
-            throw new Error('Still export requires a verified saved original.');
-          const response = await fetch(source.url, { signal: controller.signal });
-          if (!response.ok) throw new Error('A saved original is unavailable.');
-          return response.blob();
-        },
-      });
-      setExportStatus('PNG download started.');
-    } catch (error) {
-      setExportStatus(
-        controller.signal.aborted
-          ? 'PNG export canceled.'
-          : `Still export failed: ${error instanceof Error ? error.message : String(error)}`,
-      );
-    } finally {
-      resolver?.clear();
-      if (exportAbortRef.current === controller) exportAbortRef.current = null;
-      exportInFlightRef.current = false;
-      setExporting(false);
-      window.clearTimeout(exportToastTimerRef.current);
-      exportToastTimerRef.current = window.setTimeout(() => setExportStatus(undefined), 8_000);
-    }
-  }, [flushSaveForExport, mediaResolver, nativeSave, projectId, session]);
+        setExportStatus('PNG download started.');
+      } catch (error) {
+        setExportStatus(
+          controller.signal.aborted
+            ? 'PNG export canceled.'
+            : `Still export failed: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      } finally {
+        resolver?.clear();
+        if (exportAbortRef.current === controller) exportAbortRef.current = null;
+        exportInFlightRef.current = false;
+        setExporting(false);
+        window.clearTimeout(exportToastTimerRef.current);
+        exportToastTimerRef.current = window.setTimeout(() => setExportStatus(undefined), 8_000);
+      }
+    },
+    [flushSaveForExport, mediaResolver, nativeSave, projectId, session],
+  );
 
   const handleExport = useCallback(
     async (
@@ -10159,6 +10193,11 @@ function EditorWorkspace({
         readonly sourceRange?: StudioMarkedRange;
         readonly owner?: MarkedExportOwner;
         readonly batch?: SelectionExportBatch;
+        readonly suggestedFilename?: string;
+        readonly presetOverride?: ExportPresetId;
+        readonly videoCodecOverride?: 'h264' | 'hevc' | 'vp9';
+        readonly normalizeOverride?: boolean;
+        readonly markedRangeOverride?: boolean;
       },
     ) => {
       if (exportInFlightRef.current) return;
@@ -10190,13 +10229,14 @@ function EditorWorkspace({
         setExportStatus('Export retry failed: the saved preset is no longer supported.');
         return;
       }
-      const activeExportPreset = retryPreset ?? options?.batch?.preset ?? exportPreset;
+      const activeExportPreset =
+        retryPreset ?? options?.batch?.preset ?? options?.presetOverride ?? exportPreset;
       const audioNormalization = exportAudioNormalization(
-        options?.batch?.normalize ?? normalizeExportLoudness,
+        options?.batch?.normalize ?? options?.normalizeOverride ?? normalizeExportLoudness,
         retryEntry?.manifest,
       );
       const videoCodec = exportVideoCodec(
-        options?.batch?.codec ?? exportVideoFormat,
+        options?.batch?.codec ?? options?.videoCodecOverride ?? exportVideoFormat,
         retryEntry?.manifest,
       );
       const marks = monitorTransportRef.current.marks;
@@ -10258,7 +10298,7 @@ function EditorWorkspace({
         sourceRangeInput = retryEntry.manifest.sourceRangeInput ?? retryEntry.manifest.sourceRange;
       else if (options?.batch !== undefined) sourceRangeInput = options.sourceRange;
       else if (options?.allowMissing) sourceRangeInput = options.sourceRange;
-      else if (exportMarkedRange) {
+      else if (options?.markedRangeOverride ?? exportMarkedRange) {
         const owner = monitorMarksOwnerRef.current;
         if (
           owner.projectId !== projectId ||
@@ -10507,6 +10547,9 @@ function EditorWorkspace({
           sourceRange: sourceRangeInput,
           owner: promptOwner,
           ...(options?.batch === undefined ? {} : { batch: options.batch }),
+          ...(options?.suggestedFilename === undefined
+            ? {}
+            : { suggestedFilename: options.suggestedFilename }),
         });
         return 'prompt' as const;
       }
@@ -10542,9 +10585,13 @@ function EditorWorkspace({
       const exportFilename =
         retryEntry?.filename ??
         (options?.batch === undefined
-          ? (exportProjectFilenameStem(exportVisualProject.title)?.concat('.mp4') ??
-            `joy-media-export-${Date.now()}.mp4`)
-          : `joy-${options.batch.id}-${String(options.batch.index + 1).padStart(2, '0')}-${sourceRangeInput!.startUs}-${sourceRangeInput!.endUs}us.mp4`);
+          ? options?.suggestedFilename && options.suggestedFilename.trim().length > 0
+            ? options.suggestedFilename.trim()
+            : (exportProjectFilenameStem(exportVisualProject.title)?.concat('.mp4') ??
+              `joy-media-export-${Date.now()}.mp4`)
+          : options.batch.filenameStem !== undefined && options.batch.filenameStem.trim().length > 0
+            ? `${options.batch.filenameStem.trim()}-${String(options.batch.index + 1).padStart(2, '0')}.mp4`
+            : `joy-${options.batch.id}-${String(options.batch.index + 1).padStart(2, '0')}-${sourceRangeInput!.startUs}-${sourceRangeInput!.endUs}us.mp4`);
       let retryManifest: ExportRetryManifest | undefined;
       let exportFingerprint: string | undefined;
       let retryInputsAccepted = retryEntry === undefined;
@@ -12191,75 +12238,100 @@ function EditorWorkspace({
     [currentExportOwner, handleExport],
   );
 
-  const startRequestedExport = useCallback(async () => {
-    if (!exportSelectedRanges) {
-      void handleExport();
-      return;
-    }
-    if (exportInFlightRef.current || selectionBatchRef.current !== undefined) return;
-    exportInFlightRef.current = true;
-    try {
-      if (
-        activeTimelineLocation.compositionId !== session.timelineProject.rootCompositionId ||
-        activeTimelineLocation.instancePath.length !== 0
-      )
-        throw new Error('Select clips on the root timeline before exporting selected ranges.');
-      const ranges = selectedRootExportRanges(
-        session.timelineProject,
-        session.visualProject,
-        stateRef.current.selectedIds,
-      );
-      const controller = new AbortController();
-      exportAbortRef.current = controller;
-      setExporting(true);
-      window.clearTimeout(exportToastTimerRef.current);
-      setExportStatus('Confirming the project save…');
-      try {
-        await flushSaveForExport(controller.signal);
-        controller.signal.throwIfAborted();
-      } catch (error) {
-        if (!controller.signal.aborted) throw error;
-        setExportStatus('Export canceled.');
+  const startRequestedExport = useCallback(
+    async (approved?: {
+      readonly filename?: string;
+      readonly filenameStem?: string;
+      readonly rangeMode?: 'full' | 'in-out' | 'selected';
+      readonly presetId?: ExportPresetId;
+      readonly videoCodec?: 'h264' | 'hevc' | 'vp9';
+      readonly normalize?: boolean;
+    }) => {
+      const useSelectedRanges =
+        approved?.rangeMode !== undefined
+          ? approved.rangeMode === 'selected'
+          : exportSelectedRanges;
+      if (!useSelectedRanges) {
+        void handleExport(undefined, {
+          ...(approved?.filename === undefined ? {} : { suggestedFilename: approved.filename }),
+          ...(approved?.presetId === undefined ? {} : { presetOverride: approved.presetId }),
+          ...(approved?.videoCodec === undefined
+            ? {}
+            : { videoCodecOverride: approved.videoCodec }),
+          ...(approved?.normalize === undefined ? {} : { normalizeOverride: approved.normalize }),
+          ...(approved?.rangeMode === undefined
+            ? {}
+            : { markedRangeOverride: approved.rangeMode === 'in-out' }),
+        });
         return;
-      } finally {
-        if (exportAbortRef.current === controller) exportAbortRef.current = null;
-        setExporting(false);
       }
-      const batch: SelectionExportBatch = {
-        owner: currentExportOwner(),
-        ranges,
-        controller,
-        signal: controller.signal,
-        preset: exportPreset,
-        codec: exportVideoFormat,
-        normalize: normalizeExportLoudness,
-        rateChoice: exportFrameRateChoice,
-        id: `selection-${crypto.randomUUID()}`,
-        index: 0,
-        entryIds: [],
-        running: false,
-      };
-      selectionBatchRef.current = batch;
-      exportInFlightRef.current = false;
-      void runSelectionExport(batch);
-    } catch (error) {
-      setExportStatus(`Export failed: ${error instanceof Error ? error.message : String(error)}`);
-    } finally {
-      if (selectionBatchRef.current === undefined) exportInFlightRef.current = false;
-    }
-  }, [
-    activeTimelineLocation,
-    currentExportOwner,
-    exportFrameRateChoice,
-    exportPreset,
-    exportSelectedRanges,
-    exportVideoFormat,
-    flushSaveForExport,
-    handleExport,
-    normalizeExportLoudness,
-    runSelectionExport,
-    session,
-  ]);
+      if (exportInFlightRef.current || selectionBatchRef.current !== undefined) return;
+      exportInFlightRef.current = true;
+      try {
+        if (
+          activeTimelineLocation.compositionId !== session.timelineProject.rootCompositionId ||
+          activeTimelineLocation.instancePath.length !== 0
+        )
+          throw new Error('Select clips on the root timeline before exporting selected ranges.');
+        const ranges = selectedRootExportRanges(
+          session.timelineProject,
+          session.visualProject,
+          stateRef.current.selectedIds,
+        );
+        const controller = new AbortController();
+        exportAbortRef.current = controller;
+        setExporting(true);
+        window.clearTimeout(exportToastTimerRef.current);
+        setExportStatus('Confirming the project save…');
+        try {
+          await flushSaveForExport(controller.signal);
+          controller.signal.throwIfAborted();
+        } catch (error) {
+          if (!controller.signal.aborted) throw error;
+          setExportStatus('Export canceled.');
+          return;
+        } finally {
+          if (exportAbortRef.current === controller) exportAbortRef.current = null;
+          setExporting(false);
+        }
+        const batch: SelectionExportBatch = {
+          owner: currentExportOwner(),
+          ranges,
+          controller,
+          signal: controller.signal,
+          preset: approved?.presetId ?? exportPreset,
+          codec: approved?.videoCodec ?? exportVideoFormat,
+          normalize: approved?.normalize ?? normalizeExportLoudness,
+          rateChoice: exportFrameRateChoice,
+          ...(approved?.filenameStem === undefined ? {} : { filenameStem: approved.filenameStem }),
+          id: `selection-${crypto.randomUUID()}`,
+          index: 0,
+          entryIds: [],
+          running: false,
+        };
+        selectionBatchRef.current = batch;
+        exportInFlightRef.current = false;
+        void runSelectionExport(batch);
+      } catch (error) {
+        setExportStatus(`Export failed: ${error instanceof Error ? error.message : String(error)}`);
+      } finally {
+        if (selectionBatchRef.current === undefined) exportInFlightRef.current = false;
+      }
+    },
+    [
+      activeTimelineLocation,
+      currentExportOwner,
+      exportFrameRateChoice,
+      exportPreset,
+      exportSelectedRanges,
+      exportVideoFormat,
+      flushSaveForExport,
+      handleExport,
+      normalizeExportLoudness,
+      runSelectionExport,
+      session,
+    ],
+  );
 
   const cancelExport = useCallback(() => {
     const batch = selectionBatchRef.current;
@@ -13664,6 +13736,35 @@ function EditorWorkspace({
                   trackId: track.id,
                   clipId: clip.id,
                   ...(change.timeRemap === undefined ? {} : { timeRemap: change.timeRemap }),
+                },
+              },
+            ],
+          });
+          context.showToast(label, 'success');
+          return;
+        }
+        const requestedDurationUs = (change as { readonly durationUs?: number | undefined })
+          .durationUs;
+        if (
+          requestedDurationUs !== undefined &&
+          Number.isFinite(requestedDurationUs) &&
+          requestedDurationUs > 0
+        ) {
+          const newEndUs = Math.max(
+            clip.startUs + 1,
+            Math.round(clip.startUs + requestedDurationUs),
+          );
+          if (newEndUs === clip.startUs + clip.durationUs) return;
+          context.dispatchTimeline({
+            label,
+            commands: [
+              {
+                type: 'timeline.trimClipEnd',
+                payload: {
+                  compositionId: composition.id,
+                  trackId: track.id,
+                  clipId: clip.id,
+                  newEndUs,
                 },
               },
             ],
@@ -17154,9 +17255,16 @@ function EditorWorkspace({
                 setExportSelectedRanges(approval.rangeMode === 'selected');
                 setExportDialogOpen(false);
                 if (approval.targetKind === 'still-png') {
-                  void handleStillExport();
+                  void handleStillExport(approval.filename);
                 } else {
-                  void startRequestedExport();
+                  void startRequestedExport({
+                    filename: approval.filename,
+                    filenameStem: approval.filenameStem,
+                    rangeMode: approval.rangeMode,
+                    presetId: approval.presetId,
+                    videoCodec: approval.manifest.videoCodec ?? 'h264',
+                    normalize: approval.manifest.audioNormalization === 'ebu-r128',
+                  });
                 }
                 return { ok: true };
               }}
@@ -17179,6 +17287,7 @@ function EditorWorkspace({
                 const sourceRange = missingExportPrompt.sourceRange;
                 const owner = missingExportPrompt.owner;
                 const batch = missingExportPrompt.batch;
+                const suggestedFilename = missingExportPrompt.suggestedFilename;
                 setMissingExportPrompt(undefined);
                 if (batch !== undefined) void runSelectionExport(batch, true);
                 else
@@ -17186,6 +17295,7 @@ function EditorWorkspace({
                     allowMissing: true,
                     owner,
                     ...(sourceRange === undefined ? {} : { sourceRange }),
+                    ...(suggestedFilename === undefined ? {} : { suggestedFilename }),
                   });
               }}
               onCancel={() => {

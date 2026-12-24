@@ -29,6 +29,8 @@ export interface TextInsertTemplateOperation {
   readonly accentWord?: string;
   readonly accentColor?: string;
   readonly highlightSpans?: readonly TextHighlightSpanV1[];
+  readonly xPx?: number;
+  readonly yPx?: number;
 }
 
 export function compileTitleInsertion(
@@ -200,10 +202,7 @@ export function compileTitleInsertion(
       'fontSizePx must be an integer between 8 and 512.',
     );
   }
-  if (
-    operation.color !== undefined &&
-    !/^#(?:[\da-f]{3}|[\da-f]{6})$/iu.test(operation.color)
-  ) {
+  if (operation.color !== undefined && !/^#(?:[\da-f]{3}|[\da-f]{6})$/iu.test(operation.color)) {
     throw new PreparedEditError('EDIT_TEXT_STYLE_INVALID', 'color must be #RGB or #RRGGBB.');
   }
   if (
@@ -215,6 +214,24 @@ export function compileTitleInsertion(
     throw new PreparedEditError(
       'EDIT_TEXT_STYLE_INVALID',
       'maxWidthPx must be a number between 16 and 8192.',
+    );
+  }
+  if (
+    operation.xPx !== undefined &&
+    (!Number.isFinite(operation.xPx) || Math.abs(operation.xPx) > 100_000)
+  ) {
+    throw new PreparedEditError(
+      'EDIT_TEXT_STYLE_INVALID',
+      'xPx must be a finite number between -100000 and 100000.',
+    );
+  }
+  if (
+    operation.yPx !== undefined &&
+    (!Number.isFinite(operation.yPx) || Math.abs(operation.yPx) > 100_000)
+  ) {
+    throw new PreparedEditError(
+      'EDIT_TEXT_STYLE_INVALID',
+      'yPx must be a finite number between -100000 and 100000.',
     );
   }
   const scaledTextStyle = {
@@ -283,6 +300,23 @@ export function compileTitleInsertion(
                 ? 'right'
                 : 'left'
               : 'center';
+  const isVerticalCanvas = visualComposition.height > visualComposition.width;
+  const presetX =
+    physicalAlign === 'right'
+      ? Math.round(visualComposition.width * 0.9)
+      : physicalAlign === 'left'
+        ? Math.round(visualComposition.width * 0.1)
+        : visualComposition.width / 2;
+  const presetY =
+    operation.placementPreset === 'upper'
+      ? Math.round(visualComposition.height * (isVerticalCanvas ? 320 / 1920 : 0.2))
+      : operation.placementPreset === 'top'
+        ? Math.round(visualComposition.height * (isVerticalCanvas ? 240 / 1920 : 0.12))
+        : operation.placementPreset === 'bottom'
+          ? Math.round(visualComposition.height * (isVerticalCanvas ? 1360 / 1920 : 0.8))
+          : operation.placementPreset === 'lower-third'
+            ? Math.round(visualComposition.height * (isVerticalCanvas ? 1320 / 1920 : 0.72))
+            : visualComposition.height / 2;
   const object = {
     id: objectId,
     kind: 'text' as const,
@@ -290,22 +324,8 @@ export function compileTitleInsertion(
     textDocument,
     textStyle: scaledTextStyle,
     transform: {
-      x:
-        physicalAlign === 'right'
-          ? Math.round(visualComposition.width * 0.9)
-          : physicalAlign === 'left'
-            ? Math.round(visualComposition.width * 0.1)
-            : visualComposition.width / 2,
-      y:
-        operation.placementPreset === 'upper'
-          ? Math.round(visualComposition.height * 0.2)
-          : operation.placementPreset === 'top'
-            ? visualComposition.height * 0.2
-            : operation.placementPreset === 'bottom'
-              ? visualComposition.height * 0.8
-              : operation.placementPreset === 'lower-third'
-                ? visualComposition.height * 0.72
-                : visualComposition.height / 2,
+      x: operation.xPx ?? presetX,
+      y: operation.yPx ?? presetY,
       scaleX: 1,
       scaleY: 1,
       rotationDeg: 0,

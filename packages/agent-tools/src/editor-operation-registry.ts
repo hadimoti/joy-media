@@ -337,6 +337,8 @@ function createTextStyleProperties(): Readonly<Record<string, JsonSchema>> {
     accentWord: { type: 'string', minLength: 1, maxLength: 200 },
     accentColor: { type: 'string', minLength: 4, maxLength: 7 },
     highlightSpans: createTextHighlightSpansSchema(),
+    xPx: { type: 'number', minimum: -100000, maximum: 100000 },
+    yPx: { type: 'number', minimum: -100000, maximum: 100000 },
   };
 }
 

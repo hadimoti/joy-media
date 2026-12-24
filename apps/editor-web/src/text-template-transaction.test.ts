@@ -81,6 +81,42 @@ describe('text template insertion', () => {
     expect(template.style.fontSizePx).toBe(102);
   });
 
+  it('keeps startUs at playhead and clamps duration to remaining timeline space instead of shifting backward (BUG-P11-JC-24)', () => {
+    const timeline = emptySpikeProject({ trackCount: 1, durationUs: 24_000_000 });
+    const template = TEXT_TEMPLATES.find((entry) => entry.id === 'clean-title')!;
+
+    // Playhead at 20.5s on a 24.0s timeline: 5.0s template must stay at 20.5s and clamp to 3.5s.
+    const clamped = prepareTextTemplateInsertion(
+      timeline,
+      INITIAL_EDITOR_PROJECT,
+      template,
+      20_500_000,
+      'jc24-fit',
+    );
+    expect(clamped).toBeDefined();
+    const insertCmd = clamped!.timeline.commands.find((c) => c.type === 'timeline.insertClip');
+    expect(insertCmd?.type).toBe('timeline.insertClip');
+    if (insertCmd?.type === 'timeline.insertClip') {
+      expect(insertCmd.payload.clip.startUs).toBe(20_500_000);
+      expect(insertCmd.payload.clip.durationUs).toBe(3_500_000);
+    }
+
+    // Playhead at exact timeline end (24.0s): no room left, so fall back to fitting at tail.
+    const atEnd = prepareTextTemplateInsertion(
+      timeline,
+      INITIAL_EDITOR_PROJECT,
+      template,
+      24_000_000,
+      'jc24-end',
+    );
+    expect(atEnd).toBeDefined();
+    const endCmd = atEnd!.timeline.commands.find((c) => c.type === 'timeline.insertClip');
+    if (endCmd?.type === 'timeline.insertClip') {
+      expect(endCmd.payload.clip.startUs).toBe(19_000_000);
+      expect(endCmd.payload.clip.durationUs).toBe(5_000_000);
+    }
+  });
+
   it('creates a native object, clip binding, and timeline item as one compound edit', () => {
     const session = new EditorSession(
       memoryStorage(),

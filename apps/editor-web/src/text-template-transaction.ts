@@ -66,10 +66,14 @@ export function prepareTextTemplateInsertion(
   const objectId = `text-${template.id}-${idSuffix}`;
   const clipId = `clip-${objectId}`;
   const requestedDurationUs = durationOverrideUs ?? 5_000_000;
-  const startUs = Math.max(
-    0,
-    Math.min(playheadUs, Math.max(0, composition.durationUs - requestedDurationUs)),
-  );
+  const clampedPlayheadUs = Math.max(0, Math.min(playheadUs, composition.durationUs));
+  const remainingUs = composition.durationUs - clampedPlayheadUs;
+  // Minimum visible title duration (100ms) when clamping against timeline end (BUG-P11-JC-24).
+  const minClampedDurationUs = Math.min(requestedDurationUs, 100_000);
+  const startUs =
+    remainingUs >= minClampedDurationUs
+      ? clampedPlayheadUs
+      : Math.max(0, composition.durationUs - requestedDurationUs);
   const durationUs = Math.min(requestedDurationUs, composition.durationUs - startUs);
   if (durationUs <= 0) return undefined;
   const scaledTextStyle = textTemplateStyleForCanvas(

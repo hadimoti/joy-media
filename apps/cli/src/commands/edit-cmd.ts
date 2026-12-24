@@ -338,6 +338,8 @@ interface TextStyleOperation {
   readonly accentWord?: string;
   readonly accentColor?: string;
   readonly highlightSpans?: readonly TextHighlightSpanV1[];
+  readonly xPx?: number;
+  readonly yPx?: number;
 }
 
 function isValidTextShadowRecord(value: unknown): value is TextShadowV1 {
@@ -1689,6 +1691,8 @@ export function compileMcpEditorOperation(
           ...(operation.highlightSpans === undefined
             ? {}
             : { highlightSpans: operation.highlightSpans }),
+          ...(operation.xPx === undefined ? {} : { xPx: operation.xPx }),
+          ...(operation.yPx === undefined ? {} : { yPx: operation.yPx }),
         },
         requestKey,
       );
@@ -1715,6 +1719,8 @@ export function compileMcpEditorOperation(
           ...(operation.highlightSpans === undefined
             ? {}
             : { highlightSpans: operation.highlightSpans }),
+          ...(operation.xPx === undefined ? {} : { xPx: operation.xPx }),
+          ...(operation.yPx === undefined ? {} : { yPx: operation.yPx }),
         },
         requestKey,
       );
@@ -8247,6 +8253,8 @@ function parseOperation(
     const accentColor = flags.accentColor;
     const shadow = parseTextShadowFlag(flags.textShadow);
     const highlightSpans = parseHighlightSpansFlag(flags.highlightSpans);
+    const xPx = flags.xPx;
+    const yPx = flags.yPx;
     const hasAnyControl =
       flags.fontSize !== undefined ||
       color !== undefined ||
@@ -8256,7 +8264,9 @@ function parseOperation(
       shadow !== undefined ||
       accentWord !== undefined ||
       accentColor !== undefined ||
-      highlightSpans !== undefined;
+      highlightSpans !== undefined ||
+      xPx !== undefined ||
+      yPx !== undefined;
     if (
       args.length === 3 &&
       typeof objectId === 'string' &&
@@ -8277,9 +8287,11 @@ function parseOperation(
         ...(accentWord === undefined ? {} : { accentWord }),
         ...(accentColor === undefined ? {} : { accentColor }),
         ...(highlightSpans === undefined ? {} : { highlightSpans }),
+        ...(xPx === undefined ? {} : { xPx }),
+        ...(yPx === undefined ? {} : { yPx }),
       };
     throw usageFailure(
-      'Usage: joy-media edit prepare text.setStyle <object-id> [--font-size <8..512>] [--color <#RGB|#RRGGBB>] [--font-family <name>] [--font-weight <100..900>] [--max-width <16..8192>] [--text-shadow <JSON|none>] [--accent-word <word>] [--accent-color <#RGB|#RRGGBB>] [--highlight-spans <JSON>] --project <catalog-id>.',
+      'Usage: joy-media edit prepare text.setStyle <object-id> [--font-size <8..512>] [--color <#RGB|#RRGGBB>] [--font-family <name>] [--font-weight <100..900>] [--max-width <16..8192>] [--text-shadow <JSON|none>] [--accent-word <word>] [--accent-color <#RGB|#RRGGBB>] [--highlight-spans <JSON>] [--x-px <px>] [--y-px <px>] --project <catalog-id>.',
     );
   }
   if (kind === 'text.insertTemplate') {
@@ -8298,7 +8310,8 @@ function parseOperation(
       durationUs !== undefined &&
       ['center', 'top', 'upper', 'bottom', 'lower-third'].includes(placementPreset) &&
       (flags.color === undefined || /^#(?:[\da-f]{3}|[\da-f]{6})$/iu.test(flags.color)) &&
-      (flags.accentColor === undefined || /^#(?:[\da-f]{3}|[\da-f]{6})$/iu.test(flags.accentColor)) &&
+      (flags.accentColor === undefined ||
+        /^#(?:[\da-f]{3}|[\da-f]{6})$/iu.test(flags.accentColor)) &&
       shadow !== null
     )
       return {
@@ -8317,9 +8330,11 @@ function parseOperation(
         ...(flags.accentWord === undefined ? {} : { accentWord: flags.accentWord }),
         ...(flags.accentColor === undefined ? {} : { accentColor: flags.accentColor }),
         ...(highlightSpans === undefined ? {} : { highlightSpans }),
+        ...(flags.xPx === undefined ? {} : { xPx: flags.xPx }),
+        ...(flags.yPx === undefined ? {} : { yPx: flags.yPx }),
       };
     throw usageFailure(
-      'Usage: joy-media edit prepare text.insertTemplate <template-id> <text> --start <seconds> --duration <seconds> [--preset center|top|upper|bottom|lower-third] [--font-family <name>] [--font-weight <100..900>] [--font-size <8..512>] [--color <#RGB|#RRGGBB>] [--max-width <16..8192>] [--text-shadow <JSON>] [--accent-word <word>] [--accent-color <#RGB|#RRGGBB>] [--highlight-spans <JSON>] --project <catalog-id>.',
+      'Usage: joy-media edit prepare text.insertTemplate <template-id> <text> --start <seconds> --duration <seconds> [--preset center|top|upper|bottom|lower-third] [--x-px <px>] [--y-px <px>] [--font-family <name>] [--font-weight <100..900>] [--font-size <8..512>] [--color <#RGB|#RRGGBB>] [--max-width <16..8192>] [--text-shadow <JSON>] [--accent-word <word>] [--accent-color <#RGB|#RRGGBB>] [--highlight-spans <JSON>] --project <catalog-id>.',
     );
   }
   if (kind === 'timeline.splitClip') {
@@ -9107,12 +9122,22 @@ function operationFromPlan(
         Number.isFinite(value.maxWidthPx) &&
         value.maxWidthPx >= 16 &&
         value.maxWidthPx <= 8192)) &&
-    (value.shadow === undefined || value.shadow === null || isValidTextShadowRecord(value.shadow)) &&
+    (value.shadow === undefined ||
+      value.shadow === null ||
+      isValidTextShadowRecord(value.shadow)) &&
     (value.accentWord === undefined || typeof value.accentWord === 'string') &&
     (value.accentColor === undefined ||
       (typeof value.accentColor === 'string' &&
         /^#(?:[\da-f]{3}|[\da-f]{6})$/iu.test(value.accentColor))) &&
     (value.highlightSpans === undefined || isValidHighlightSpansArray(value.highlightSpans)) &&
+    (value.xPx === undefined ||
+      (typeof value.xPx === 'number' &&
+        Number.isFinite(value.xPx) &&
+        Math.abs(value.xPx) <= 100_000)) &&
+    (value.yPx === undefined ||
+      (typeof value.yPx === 'number' &&
+        Number.isFinite(value.yPx) &&
+        Math.abs(value.yPx) <= 100_000)) &&
     (value.fontSizePx !== undefined ||
       value.color !== undefined ||
       value.fontFamily !== undefined ||
@@ -9121,7 +9146,9 @@ function operationFromPlan(
       value.shadow !== undefined ||
       value.accentWord !== undefined ||
       value.accentColor !== undefined ||
-      value.highlightSpans !== undefined) &&
+      value.highlightSpans !== undefined ||
+      value.xPx !== undefined ||
+      value.yPx !== undefined) &&
     Object.keys(value).every((key) =>
       [
         'kind',
@@ -9135,6 +9162,8 @@ function operationFromPlan(
         'accentWord',
         'accentColor',
         'highlightSpans',
+        'xPx',
+        'yPx',
       ].includes(key),
     )
   )
@@ -9152,6 +9181,8 @@ function operationFromPlan(
       ...(value.highlightSpans === undefined
         ? {}
         : { highlightSpans: value.highlightSpans as readonly TextHighlightSpanV1[] }),
+      ...(value.xPx === undefined ? {} : { xPx: value.xPx as number }),
+      ...(value.yPx === undefined ? {} : { yPx: value.yPx as number }),
     };
 
   if (
@@ -9173,6 +9204,8 @@ function operationFromPlan(
         'accentWord',
         'accentColor',
         'highlightSpans',
+        'xPx',
+        'yPx',
       ].includes(key),
     ) &&
     isSafeIdentifier(value.templateId) &&
@@ -9205,7 +9238,15 @@ function operationFromPlan(
     (value.accentColor === undefined ||
       (typeof value.accentColor === 'string' &&
         /^#(?:[\da-f]{3}|[\da-f]{6})$/iu.test(value.accentColor))) &&
-    (value.highlightSpans === undefined || isValidHighlightSpansArray(value.highlightSpans))
+    (value.highlightSpans === undefined || isValidHighlightSpansArray(value.highlightSpans)) &&
+    (value.xPx === undefined ||
+      (typeof value.xPx === 'number' &&
+        Number.isFinite(value.xPx) &&
+        Math.abs(value.xPx) <= 100_000)) &&
+    (value.yPx === undefined ||
+      (typeof value.yPx === 'number' &&
+        Number.isFinite(value.yPx) &&
+        Math.abs(value.yPx) <= 100_000))
   )
     return {
       kind: value.kind,
@@ -9225,6 +9266,8 @@ function operationFromPlan(
       ...(value.highlightSpans === undefined
         ? {}
         : { highlightSpans: value.highlightSpans as readonly TextHighlightSpanV1[] }),
+      ...(value.xPx === undefined ? {} : { xPx: value.xPx as number }),
+      ...(value.yPx === undefined ? {} : { yPx: value.yPx as number }),
     };
 
   if (

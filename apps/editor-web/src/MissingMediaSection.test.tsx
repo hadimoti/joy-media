@@ -217,6 +217,45 @@ describe('MissingMediaSection review dialog', () => {
     expect(buttonNamed(dialog, 'Use stored file')).toBeUndefined();
   });
 
+  it('exposes a working replacement file picker on folder-backed desktop projects when a saved folder original is unavailable (BUG-P11-JC-19)', async () => {
+    vi.spyOn(folderPreview, 'supportsFolderStreamImport').mockReturnValue(true);
+    const entry: MissingMediaEntry = {
+      ...entriesOf(1)[0]!,
+      state: 'unverified',
+      reason: 'folder-unavailable',
+      folderRecoveryUnavailable: true,
+    };
+    const useDifferentFile = vi.fn<MissingMediaHost['useDifferentFile']>(async () => ({
+      ok: true as const,
+      replacementId: 'folder-import-' + 'a'.repeat(32),
+      clipCount: 1,
+      repointed: ['Timeline clip 1'],
+      leftUnchanged: [],
+    }));
+    const mounted = await mount({
+      ...hostWith([entry]),
+      useDifferentFile,
+      isEntryCurrent: () => true,
+    });
+    await act(async () => buttonNamed(mounted, 'Review')?.click());
+    const dialog = document.querySelector<HTMLElement>(
+      '[role="dialog"][aria-label="Missing media"]',
+    )!;
+    expect(dialog.textContent).not.toContain(
+      'Folder recovery is not available in this preview route.',
+    );
+    const picker = dialog.querySelector<HTMLInputElement>(
+      'input[type="file"][aria-label="Choose replacement file for clip-0.mp4"]',
+    );
+    expect(picker).not.toBeNull();
+    const file = new File(['video-bytes'], 'v123-hero-3d.mp4', { type: 'video/mp4' });
+    Object.defineProperty(picker!, 'files', { configurable: true, value: [file] });
+    await act(async () => picker!.dispatchEvent(new Event('change', { bubbles: true })));
+    expect(useDifferentFile).toHaveBeenCalledTimes(1);
+    expect(useDifferentFile.mock.calls[0]?.[0]).toEqual(entry);
+    expect(useDifferentFile.mock.calls[0]?.[1]).toBe(file);
+  });
+
   it('offers only exact original restore for a restorable saved folder row', async () => {
     const entry: MissingMediaEntry = {
       ...entriesOf(1)[0]!,

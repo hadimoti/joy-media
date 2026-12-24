@@ -15,6 +15,7 @@ import {
 } from '@joy-media/project-schema';
 import { SectionAccordion } from '../components/SectionAccordion.js';
 import { ColorSwatchPicker } from '../ColorPickerPopover.js';
+import { normalizeHex } from '../color-convert.js';
 import type { InspectorAccordionSectionId } from '../inspector-contextual-shell.js';
 import './inspector-receivers.css';
 
@@ -46,7 +47,7 @@ function buildDocumentFromObject(object: VisualObjectV1): TextDocumentV1 {
 }
 
 /**
- * Replaces plain text while preserving existing block/run span styles where possible (`4D-01`, `4D-04`).
+ * Replaces plain text while preserving existing block/run span styles where possible (`4D-01`, `4D-04`, `BUG-P11-JC-22`).
  */
 export function applyDraftTextPreservingSpans(
   object: VisualObjectV1,
@@ -59,6 +60,10 @@ export function applyDraftTextPreservingSpans(
   const lines = draftText.split(/\r?\n/);
   const blocks = lines.map((line, blockIndex) => {
     const prevBlock = existing.blocks[blockIndex];
+    const prevBlockText = prevBlock?.runs.map((r) => r.text).join('');
+    if (prevBlock !== undefined && prevBlockText === line) {
+      return prevBlock;
+    }
     const firstStyle = prevBlock?.runs[0]?.style;
     const run: TextRunV1 =
       firstStyle === undefined ? { text: line } : { text: line, style: firstStyle };
@@ -75,6 +80,84 @@ export function applyDraftTextPreservingSpans(
     text: draftText,
     textDocument: { version: 1 as const, blocks },
   };
+}
+
+function escapeRegExp(literal: string): string {
+  return literal.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
+}
+
+function extractUniqueTextWords(document: TextDocumentV1): readonly string[] {
+  const seen = new Set<string>();
+  const words: string[] = [];
+  for (const block of document.blocks) {
+    const line = block.runs.map((run) => run.text).join('');
+    const matches = line.match(/[\p{L}\p{N}]+(?:['’-][\p{L}\p{N}]+)*/gu) ?? [];
+    for (const word of matches) {
+      const key = word.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        words.push(word);
+      }
+    }
+  }
+  return words;
+}
+
+/**
+ * Isolates a single word inside `document` into its own run and applies `highlightColor` (`BUG-P11-JC-22`).
+ * Preserves newlines, existing blocks, and every other run's overrides.
+ */
+function applyWordHighlightColor(
+  document: TextDocumentV1,
+  word: string,
+  color: string,
+): { readonly document: TextDocumentV1; readonly matchedKey: string | undefined } {
+  const trimmedWord = word.trim();
+  if (trimmedWord.length === 0) return { document, matchedKey: undefined };
+  const escaped = escapeRegExp(trimmedWord);
+  const boundaryRe = new RegExp(`(?<![\\p{L}\\p{N}])${escaped}(?![\\p{L}\\p{N}])`, 'iu');
+
+  let matchedKey: string | undefined;
+  const blocks = document.blocks.map((block, blockIndex) => {
+    if (matchedKey !== undefined) return block;
+    const nextRuns: TextRunV1[] = [];
+    for (const run of block.runs) {
+      if (matchedKey !== undefined) {
+        nextRuns.push(run);
+        continue;
+      }
+      const match = boundaryRe.exec(run.text);
+      if (match === null) {
+        nextRuns.push(run);
+        continue;
+      }
+      const start = match.index;
+      const end = start + match[0].length;
+      const before = run.text.slice(0, start);
+      const target = run.text.slice(start, end);
+      const after = run.text.slice(end);
+      if (before.length > 0) {
+        nextRuns.push(
+          run.style === undefined ? { text: before } : { text: before, style: run.style },
+        );
+      }
+      const targetRunIndex = nextRuns.length;
+      nextRuns.push({
+        text: target,
+        style: { ...(run.style ?? {}), highlightColor: color },
+      });
+      matchedKey = `${blockIndex}:${targetRunIndex}`;
+      if (after.length > 0) {
+        nextRuns.push(
+          run.style === undefined ? { text: after } : { text: after, style: run.style },
+        );
+      }
+    }
+    return matchedKey === undefined ? block : { ...block, runs: nextRuns };
+  });
+
+  if (matchedKey === undefined) return { document, matchedKey: undefined };
+  return { document: { ...document, blocks }, matchedKey };
 }
 
 /**
@@ -103,6 +186,8 @@ export function InspectorTextReceiver({
 
   const [draftText, setDraftText] = useState(canonicalText);
   const [selectedRunKey, setSelectedRunKey] = useState('0:0');
+  const [selectedAccentWord, setSelectedAccentWord] = useState('');
+  const [spanColorHexDraft, setSpanColorHexDraft] = useState('#ea3943');
   const [fontStatus, setFontStatus] = useState<string | undefined>(undefined);
   const latestDraftRef = useRef({ object, draftText, disabled, onCommitObject });
   if (latestDraftRef.current.object.id === object.id) {
@@ -191,6 +276,25 @@ export function InspectorTextReceiver({
     [document],
   );
   const selectedRun = textRuns.find((entry) => entry.key === selectedRunKey) ?? textRuns[0];
+  const uniqueWords = useMemo(() => extractUniqueTextWords(document), [document]);
+  const effectiveAccentWord =
+    selectedAccentWord.length > 0 && uniqueWords.includes(selectedAccentWord)
+      ? selectedAccentWord
+      : (uniqueWords[0] ?? '');
+  const selectedRunAccentHex =
+    selectedRun?.run.style?.highlightColor ??
+    (selectedRun?.run.style?.fill?.kind === 'solid'
+      ? selectedRun.run.style.fill.color
+      : undefined) ??
+    normalizeHex(spanColorHexDraft) ??
+    '#ea3943';
+
+  useEffect(() => {
+    const runColor = selectedRun?.run.style?.highlightColor;
+    if (runColor !== undefined) {
+      setSpanColorHexDraft(runColor);
+    }
+  }, [selectedRun?.key, selectedRun?.run.style?.highlightColor]);
 
   const updateSelectedRun = (mapper: (run: TextRunV1) => TextRunV1, label: string) => {
     if (selectedRun === undefined) return;
@@ -270,6 +374,8 @@ export function InspectorTextReceiver({
             className="inspector-receiver-textarea"
             data-testid="inspector-text-content-input"
             aria-label="Inspector text content"
+            rows={3}
+            wrap="soft"
             dir={style.direction}
             disabled={disabled}
             value={draftText}
@@ -281,6 +387,11 @@ export function InspectorTextReceiver({
               const nextValue = event.currentTarget.value;
               setDraftText(nextValue);
               commitDraftText(nextValue);
+            }}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter') {
+                event.stopPropagation();
+              }
             }}
             onChange={(event) => {
               const nextValue = event.currentTarget.value;
@@ -704,6 +815,92 @@ export function InspectorTextReceiver({
               ))}
             </select>
           </div>
+          <div className="inspector-receiver-row">
+            <span className="inspector-receiver-label">Span color</span>
+            <div className="inspector-receiver-chip-group">
+              <ColorSwatchPicker
+                label="Span accent color"
+                value={selectedRunAccentHex}
+                disabled={disabled || selectedRun === undefined}
+                onChange={(hex) => {
+                  setSpanColorHexDraft(hex);
+                  updateSelectedRunStyle({ highlightColor: hex }, 'Set span accent color');
+                }}
+              />
+              <input
+                type="text"
+                className="inspector-receiver-hex-input"
+                data-testid="inspector-span-color-hex"
+                aria-label="Span accent hex color"
+                placeholder="#EA3943"
+                disabled={disabled}
+                value={spanColorHexDraft}
+                onChange={(event) => {
+                  const raw = event.currentTarget.value;
+                  setSpanColorHexDraft(raw);
+                }}
+                onBlur={() => {
+                  const normalized = normalizeHex(spanColorHexDraft);
+                  if (normalized !== undefined) {
+                    setSpanColorHexDraft(normalized);
+                  }
+                }}
+              />
+            </div>
+          </div>
+          {uniqueWords.length > 0 && (
+            <div className="inspector-receiver-two-up">
+              <div className="inspector-receiver-field">
+                <label htmlFor={`${idPrefix}-span-word`}>Accent word</label>
+                <select
+                  id={`${idPrefix}-span-word`}
+                  data-testid="inspector-span-word-select"
+                  aria-label="Accent word"
+                  disabled={disabled}
+                  value={effectiveAccentWord}
+                  onChange={(event) => setSelectedAccentWord(event.currentTarget.value)}
+                >
+                  {uniqueWords.map((word) => (
+                    <option key={word} value={word}>
+                      {word}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="inspector-receiver-field">
+                <label htmlFor={`${idPrefix}-span-apply-word`}>Word color</label>
+                <button
+                  id={`${idPrefix}-span-apply-word`}
+                  type="button"
+                  className="inspector-receiver-btn"
+                  data-testid="inspector-span-apply-word-color"
+                  disabled={disabled || effectiveAccentWord.length === 0}
+                  onClick={() => {
+                    const normalized = normalizeHex(spanColorHexDraft);
+                    if (normalized === undefined) return;
+                    const applied = applyWordHighlightColor(
+                      document,
+                      effectiveAccentWord,
+                      normalized,
+                    );
+                    if (applied.matchedKey === undefined) return;
+                    setSpanColorHexDraft(normalized);
+                    setSelectedRunKey(applied.matchedKey);
+                    commitObject(
+                      {
+                        ...object,
+                        text: textDocumentToString(applied.document),
+                        textDocument: applied.document,
+                      },
+                      `Color word "${effectiveAccentWord}"`,
+                    );
+                  }}
+                >
+                  Color word
+                </button>
+              </div>
+            </div>
+          )}
           <div className="inspector-receiver-chip-group">
             <button
               type="button"

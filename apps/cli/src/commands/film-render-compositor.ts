@@ -117,6 +117,17 @@ export interface AssOpacitySegment {
   readonly targetOpacity: number;
 }
 
+/**
+ * CSS/Canvas 2D `fontSizePx` sets the 1-em square, whereas libass/VSFilter `\fs` sets
+ * `(WinAscent + WinDescent)`. Scaling by 1.15 aligns libass glyph scale with Pixi/Canvas 2D.
+ */
+export const ASS_CSS_FONT_SCALE = 1.15;
+/**
+ * Vertical top-leading offset ratio matching Pixi `CanvasTextMetrics` (`anchorY = 0`)
+ * glyph placement relative to libass `\an7`/`\an8`/`\an9`.
+ */
+export const ASS_TOP_ANCHOR_LEADING_RATIO = 0.075;
+
 export interface AssTextOverlayEvent {
   readonly id: string;
   readonly text: string;
@@ -130,6 +141,10 @@ export interface AssTextOverlayEvent {
   readonly widthPx: number;
   readonly heightPx: number;
   readonly colorHexBgr: string;
+  /** ASS numpad alignment (`5` = middle-center for captions, `7`/`8`/`9` = top-left/center/right for text objects). */
+  readonly assAlignment?: 5 | 7 | 8 | 9;
+  /** Vertical anchor semantics (`'top'` matches Pixi `anchorY = 0`; `'center'` matches centered caption cues). */
+  readonly verticalAnchor?: 'center' | 'top';
   readonly fontFamily?: string;
   readonly fontWeight?: number;
   readonly strokeWidthPx?: number;
@@ -390,7 +405,8 @@ export function collectObjectTrackOrders(
   for (let idx = 0; idx < allTracks.length; idx += 1) {
     const track = allTracks[idx]!;
     if (!track.enabled) continue;
-    const trackOrder = typeof track.order === 'number' && Number.isFinite(track.order) ? track.order : idx;
+    const trackOrder =
+      typeof track.order === 'number' && Number.isFinite(track.order) ? track.order : idx;
     for (const clip of track.clips) {
       let boundId =
         'visualObjectId' in clip && typeof clip.visualObjectId === 'string'
@@ -1406,7 +1422,11 @@ function parseHexColorRgb(
 function hexColorToAssBgr(raw: string | undefined, fallback = 'FFFFFF'): string {
   const rgb = parseHexColorRgb(raw);
   if (rgb === undefined) return fallback;
-  const toHex = (n: number) => Math.max(0, Math.min(255, Math.round(n))).toString(16).toUpperCase().padStart(2, '0');
+  const toHex = (n: number) =>
+    Math.max(0, Math.min(255, Math.round(n)))
+      .toString(16)
+      .toUpperCase()
+      .padStart(2, '0');
   return `${toHex(rgb.b)}${toHex(rgb.g)}${toHex(rgb.r)}`;
 }
 
@@ -1453,7 +1473,8 @@ export function extractTextOverlayEvents(
     if (eUs <= sUs) continue;
     const t = obj.transform;
     const rawFontSize = obj.textStyle?.fontSizePx ?? 48;
-    const fontSizePx = Math.max(12, Math.round(rawFontSize * scaleY));
+    const effectiveScaleY = scaleY * Math.abs(t.scaleY || 1);
+    const fontSizePx = Math.max(12, Math.round(rawFontSize * effectiveScaleY));
     const baseRequestedDirection = obj.textStyle?.direction ?? 'auto';
     const textLines = text.split(/\r\n|\n|\r/u);
     let lineDirections: readonly ('ltr' | 'rtl')[] | undefined;
@@ -1480,19 +1501,35 @@ export function extractTextOverlayEvents(
         ? obj.textDocument.blocks[0].direction
         : baseRequestedDirection;
     const direction = resolveCaptionTextDirection(text, singleBlockDirection);
+    const rawAlign: string | undefined = obj.textStyle?.align;
+    const assAlignment: 7 | 8 | 9 =
+      rawAlign === 'center'
+        ? 8
+        : rawAlign === 'left'
+          ? 7
+          : rawAlign === 'right'
+            ? 9
+            : rawAlign === 'end'
+              ? direction === 'rtl'
+                ? 7
+                : 9
+              : rawAlign === 'start'
+                ? direction === 'rtl'
+                  ? 9
+                  : 7
+                : 8;
+    const longestLineLen = textLines.reduce((max, line) => Math.max(max, line.length), 0);
+    const lineHeightFactor = obj.textStyle?.lineHeight ?? 1.25;
     const widthPx = Math.min(
       plan.dimensions.width * 0.85,
-      Math.max(fontSizePx * 4, Math.round(text.length * fontSizePx * 0.58)),
+      Math.max(fontSizePx * 4, Math.round(longestLineLen * fontSizePx * 0.58)),
     );
-    const heightPx = Math.max(fontSizePx + 14, Math.round(fontSizePx * 1.45));
-    const xCenterPx = Math.max(
-      Math.round(widthPx / 2 + 12),
-      Math.min(plan.dimensions.width - Math.round(widthPx / 2 + 12), Math.round(t.x * scaleX)),
+    const heightPx = Math.max(
+      fontSizePx + 14,
+      Math.round(fontSizePx * lineHeightFactor * Math.max(1, textLines.length)),
     );
-    const yCenterPx = Math.max(
-      Math.round(heightPx / 2 + 12),
-      Math.min(plan.dimensions.height - Math.round(heightPx / 2 + 12), Math.round(t.y * scaleY)),
-    );
+    const xCenterPx = Math.max(0, Math.min(plan.dimensions.width, Math.round(t.x * scaleX)));
+    const yCenterPx = Math.max(0, Math.min(plan.dimensions.height, Math.round(t.y * scaleY)));
     const opacityAnim = buildTextOpacityAnimation(
       visual,
       obj,
@@ -1511,7 +1548,9 @@ export function extractTextOverlayEvents(
         ? Math.max(0, Math.round(obj.textStyle.stroke.widthPx * scaleY * 10) / 10)
         : undefined;
     const strokeColorHexBgr =
-      strokeWidthPx !== undefined ? hexColorToAssBgr(obj.textStyle?.stroke?.color, '000000') : undefined;
+      strokeWidthPx !== undefined
+        ? hexColorToAssBgr(obj.textStyle?.stroke?.color, '000000')
+        : undefined;
     const shadowPx =
       obj.textStyle?.shadow !== undefined &&
       (obj.textStyle.shadow.blurPx > 0 ||
@@ -1530,12 +1569,12 @@ export function extractTextOverlayEvents(
           )
         : undefined;
     // Only draw a backing plate when explicitly authored on the text style.
-    const rawBg = (
-      obj.textStyle as unknown as {
-        readonly background?: { readonly color?: string; readonly opacity?: number } | string;
-        readonly backgroundColor?: string;
-      } | undefined
-    );
+    const rawBg = obj.textStyle as unknown as
+      | {
+          readonly background?: { readonly color?: string; readonly opacity?: number } | string;
+          readonly backgroundColor?: string;
+        }
+      | undefined;
     let backgroundColor: AssTextOverlayEvent['backgroundColor'];
     if (typeof rawBg?.backgroundColor === 'string') {
       const parsed = parseHexColorRgb(rawBg.backgroundColor);
@@ -1543,7 +1582,11 @@ export function extractTextOverlayEvents(
     } else if (typeof rawBg?.background === 'string') {
       const parsed = parseHexColorRgb(rawBg.background);
       if (parsed !== undefined && parsed.a > 0) backgroundColor = parsed;
-    } else if (rawBg?.background && typeof rawBg.background === 'object' && typeof rawBg.background.color === 'string') {
+    } else if (
+      rawBg?.background &&
+      typeof rawBg.background === 'object' &&
+      typeof rawBg.background.color === 'string'
+    ) {
       const parsed = parseHexColorRgb(rawBg.background.color);
       const alphaFactor =
         typeof rawBg.background.opacity === 'number' && Number.isFinite(rawBg.background.opacity)
@@ -1565,8 +1608,7 @@ export function extractTextOverlayEvents(
         for (const run of block.runs) {
           const runFill = run.style?.fill;
           const runColorHex =
-            run.style?.highlightColor ??
-            (runFill?.kind === 'solid' ? runFill.color : undefined);
+            run.style?.highlightColor ?? (runFill?.kind === 'solid' ? runFill.color : undefined);
           const runColorBgr =
             runColorHex !== undefined ? hexColorToAssBgr(runColorHex, colorHexBgr) : undefined;
           if (runColorBgr !== undefined && runColorBgr !== colorHexBgr) {
@@ -1597,6 +1639,8 @@ export function extractTextOverlayEvents(
       widthPx,
       heightPx,
       colorHexBgr,
+      assAlignment,
+      verticalAnchor: 'top',
       ...(obj.textStyle?.fontFamily === undefined ? {} : { fontFamily: obj.textStyle.fontFamily }),
       ...(obj.textStyle?.fontWeight === undefined ? {} : { fontWeight: obj.textStyle.fontWeight }),
       ...(strokeWidthPx === undefined ? {} : { strokeWidthPx }),
@@ -1618,7 +1662,8 @@ export function extractTextOverlayEvents(
   if (rootComp !== undefined) {
     const captionClipTrackOrder = new Map<string, number>();
     rootComp.tracks.forEach((track, idx) => {
-      const order = typeof track.order === 'number' && Number.isFinite(track.order) ? track.order : idx;
+      const order =
+        typeof track.order === 'number' && Number.isFinite(track.order) ? track.order : idx;
       for (const clip of track.clips) captionClipTrackOrder.set(clip.id, order);
     });
     const captionCueIntervals = new Map<string, AssTextOverlayEvent[]>();
@@ -1714,7 +1759,8 @@ export function resolveOccludedTextEventIds(
   for (let idx = 0; idx < allTracks.length; idx += 1) {
     const track = allTracks[idx]!;
     if (!track.enabled || ('family' in track && track.family === 'audio')) continue;
-    const trackOrder = typeof track.order === 'number' && Number.isFinite(track.order) ? track.order : idx;
+    const trackOrder =
+      typeof track.order === 'number' && Number.isFinite(track.order) ? track.order : idx;
     for (const clip of track.clips) {
       if (hidden.has(clip.id) || clip.kind === 'caption') continue;
       let boundId =
@@ -1777,7 +1823,9 @@ function formatAssEventText(ev: AssTextOverlayEvent): string {
       const dir = ev.lineDirections?.[lineIndex] ?? currentLineDir;
       lineIndex += 1;
       const body = currentLineChunks.join('');
-      out.push(dir === 'rtl' ? `\u202B\u200F${body}\u200F\u202C` : `\u202A\u200E${body}\u200E\u202C`);
+      out.push(
+        dir === 'rtl' ? `\u202B\u200F${body}\u200F\u202C` : `\u202A\u200E${body}\u200E\u202C`,
+      );
       currentLineChunks = [];
       currentLineDir = ev.direction;
     };
@@ -1876,7 +1924,15 @@ export function buildAssSubtitleScript(
       styleParts.push(`\\shad${ev.shadowPx}`);
       styleParts.push('\\4c&H80000000&');
     }
-    const override = `{\\an5\\pos(${ev.xCenterPx},${ev.yCenterPx})\\fs${ev.fontSizePx}\\c&H00${ev.colorHexBgr}&${styleParts.join('')}${alphaParts.join('')}}`;
+    const assAlignment = ev.assAlignment ?? 5;
+    const isTopAnchored = ev.verticalAnchor === 'top';
+    const assFontSize = isTopAnchored
+      ? Math.max(12, Math.round(ev.fontSizePx * ASS_CSS_FONT_SCALE))
+      : ev.fontSizePx;
+    const assPosY = isTopAnchored
+      ? Math.round(ev.yCenterPx + ev.fontSizePx * ASS_TOP_ANCHOR_LEADING_RATIO)
+      : ev.yCenterPx;
+    const override = `{\\an${assAlignment}\\pos(${ev.xCenterPx},${assPosY})\\fs${assFontSize}\\c&H00${ev.colorHexBgr}&${styleParts.join('')}${alphaParts.join('')}}`;
     lines.push(`Dialogue: 10,${startStr},${endStr},JoyText,,0,0,0,,${override}${escapedText}`);
   }
   return `${lines.join('\n')}\n`;
@@ -2069,8 +2125,20 @@ export function composeFilmFrameAtIndex(
       if (layer === undefined || relUs < ev.startUs || relUs >= ev.endUs) return;
       const opacity = evaluateOverlayOpacityAtUs(ev, relUs);
       if (ev.backgroundColor !== undefined) {
-        const x0 = Math.max(0, Math.round(ev.xCenterPx - ev.widthPx / 2));
-        const y0 = Math.max(0, Math.round(ev.yCenterPx - ev.heightPx / 2));
+        const x0 = Math.max(
+          0,
+          Math.round(
+            ev.assAlignment === 7
+              ? ev.xCenterPx
+              : ev.assAlignment === 9
+                ? ev.xCenterPx - ev.widthPx
+                : ev.xCenterPx - ev.widthPx / 2,
+          ),
+        );
+        const y0 = Math.max(
+          0,
+          Math.round(ev.verticalAnchor === 'top' ? ev.yCenterPx : ev.yCenterPx - ev.heightPx / 2),
+        );
         const backingAlpha = Math.round(ev.backgroundColor.a * opacity);
         if (backingAlpha > 0) {
           drawFilledRect(pixels, targetW, targetH, x0, y0, ev.widthPx, ev.heightPx, {
@@ -2290,8 +2358,20 @@ export function composeFilmFrameAtIndex(
 
   for (const ev of textEvents) {
     if (relUs < ev.startUs || relUs >= ev.endUs) continue;
-    const x0 = Math.max(0, Math.round(ev.xCenterPx - ev.widthPx / 2));
-    const y0 = Math.max(0, Math.round(ev.yCenterPx - ev.heightPx / 2));
+    const x0 = Math.max(
+      0,
+      Math.round(
+        ev.assAlignment === 7
+          ? ev.xCenterPx
+          : ev.assAlignment === 9
+            ? ev.xCenterPx - ev.widthPx
+            : ev.xCenterPx - ev.widthPx / 2,
+      ),
+    );
+    const y0 = Math.max(
+      0,
+      Math.round(ev.verticalAnchor === 'top' ? ev.yCenterPx : ev.yCenterPx - ev.heightPx / 2),
+    );
     if (ev.backgroundColor !== undefined && !textEventLayers?.has(ev.id)) {
       const backingAlpha = Math.round(ev.backgroundColor.a * evaluateOverlayOpacityAtUs(ev, relUs));
       if (backingAlpha > 0) {

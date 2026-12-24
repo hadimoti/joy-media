@@ -14,7 +14,11 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import joyCodeStateGifUrl from '../brand-assets/joycode-state.gif';
 import joyCodeStateStaticUrl from '../brand-assets/joycode-state-static.png';
 import { JoyCodeMarkdown } from '../joy-code-inline-marks.js';
-import { formatToolStep, type FormattedToolStep, type ToolStepKind } from './tool-step-formatter.js';
+import {
+  formatToolStep,
+  type FormattedToolStep,
+  type ToolStepKind,
+} from './tool-step-formatter.js';
 import './public-parts-view.css';
 
 function prefersReducedMotionNow(): boolean {
@@ -62,6 +66,18 @@ export interface PublicTaskStepItem {
   readonly status: 'done' | 'in_progress' | 'pending' | 'failed';
 }
 
+export type PublicTurnTimelineSegment =
+  | {
+      readonly kind: 'prose';
+      readonly id: string;
+      readonly text: string;
+    }
+  | {
+      readonly kind: 'tool';
+      readonly id: string;
+      readonly tool: PublicToolPartItem;
+    };
+
 export type PublicConversationTurn =
   | {
       readonly id: string;
@@ -76,6 +92,7 @@ export type PublicConversationTurn =
       readonly steps?: readonly PublicTaskStepItem[];
       readonly completedTools?: readonly PublicToolPartItem[];
       readonly activeTool?: PublicToolPartItem;
+      readonly timeline?: readonly PublicTurnTimelineSegment[];
       readonly workingElapsedSeconds?: number;
       readonly isLive?: boolean;
       readonly errorMessage?: string;
@@ -188,7 +205,15 @@ function PublicToolIcon({ kind }: { readonly kind: ToolStepKind }) {
   if (kind === 'task') {
     return (
       <svg className="joy-public-tool-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-        <rect x="2.5" y="2.5" width="11" height="11" rx="2" stroke="currentColor" strokeWidth="1.3" />
+        <rect
+          x="2.5"
+          y="2.5"
+          width="11"
+          height="11"
+          rx="2"
+          stroke="currentColor"
+          strokeWidth="1.3"
+        />
         <path
           d="M5.3 8.1L7.1 9.9L10.7 6.2"
           stroke="currentColor"
@@ -219,7 +244,12 @@ function PublicToolIcon({ kind }: { readonly kind: ToolStepKind }) {
     return (
       <svg className="joy-public-tool-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
         <circle cx="8" cy="8" r="5.5" stroke="currentColor" strokeWidth="1.3" />
-        <path d="M8 4.8V8.2L10.4 9.7" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
+        <path
+          d="M8 4.8V8.2L10.4 9.7"
+          stroke="currentColor"
+          strokeWidth="1.3"
+          strokeLinecap="round"
+        />
       </svg>
     );
   }
@@ -601,56 +631,110 @@ export function InlinePublicAssistantTurn({
         </div>
       )}
 
-      {turn.text !== undefined && turn.text.trim().length > 0 && (
-        <div className="joy-public-assistant-prose" dir="auto">
-          <JoyCodeMarkdown
-            text={turn.text}
-            lang={/[\u0600-\u06ff]/u.test(turn.text) ? 'fa' : undefined}
-          />
-        </div>
-      )}
-
-      {turn.activeTool && (() => {
-        const activeRow = formatPublicToolRow(turn.activeTool);
-        const safeActiveArgs = redactFullToolPayload(turn.activeTool.argsSummary);
+      {(() => {
+        const timeline = turn.timeline;
+        const hasInterleavedTimeline =
+          timeline !== undefined &&
+          timeline.some((seg) => seg.kind === 'tool') &&
+          timeline.some((seg) => seg.kind === 'prose' && seg.text.trim().length > 0);
+        if (hasInterleavedTimeline) {
+          return timeline.map((seg, segIdx) => {
+            if (seg.kind === 'prose') {
+              if (seg.text.trim().length === 0) return null;
+              return (
+                <div key={seg.id} className="joy-public-assistant-prose" dir="auto">
+                  <JoyCodeMarkdown
+                    text={seg.text}
+                    lang={/[\u0600-\u06ff]/u.test(seg.text) ? 'fa' : undefined}
+                  />
+                </div>
+              );
+            }
+            // Avoid duplicating the active running pill when it is already the trailing live row.
+            const isTrailingActive =
+              turn.isLive === true &&
+              turn.activeTool?.id === seg.tool.id &&
+              segIdx === timeline.length - 1;
+            if (isTrailingActive) return null;
+            const row = formatPublicToolRow(seg.tool);
+            return (
+              <div
+                key={seg.id}
+                className="joy-public-inline-tool-step"
+                data-part-kind="inline-tool-step"
+                data-tool-id={seg.tool.id}
+                data-tool-status={seg.tool.status}
+                dir="auto"
+              >
+                <PublicToolIcon kind={row.kind} />
+                <span className="joy-public-tool-verb">{row.verb}</span>
+                {row.target && <span className="joy-public-tool-subject">{row.target}</span>}
+                {row.badge && (
+                  <span
+                    className={`joy-public-tool-badge${row.badgeTone === 'ok' ? ' is-ok' : row.badgeTone === 'fail' ? ' is-fail' : ''}`}
+                  >
+                    {row.badge}
+                  </span>
+                )}
+              </div>
+            );
+          });
+        }
         return (
-          <div className="joy-public-live-row">
-            <div
-              className="joy-public-live-pill"
-              data-part-kind="active-tool"
-              role="status"
-              aria-live="polite"
-            >
-              <JoyThinkingSpinner />
-              <span className="joy-public-active-verb" dir="auto">
-                {activeRow.verb}
-              </span>
-              {activeRow.target && (
-                <span className="joy-public-tool-subject" dir="auto">
-                  {activeRow.target}
-                </span>
-              )}
-              {activeRow.badge && (
-                <span
-                  className={`joy-public-tool-badge${activeRow.badgeTone === 'ok' ? ' is-ok' : activeRow.badgeTone === 'fail' ? ' is-fail' : ''}`}
-                >
-                  {activeRow.badge}
-                </span>
-              )}
-              {elapsedLabel && <span className="joy-public-elapsed">{elapsedLabel}</span>}
+          turn.text !== undefined &&
+          turn.text.trim().length > 0 && (
+            <div className="joy-public-assistant-prose" dir="auto">
+              <JoyCodeMarkdown
+                text={turn.text}
+                lang={/[\u0600-\u06ff]/u.test(turn.text) ? 'fa' : undefined}
+              />
             </div>
-            {safeActiveArgs && (
-              <details className="joy-public-active-details">
-                <summary className="joy-public-active-details-toggle">Details</summary>
-                <pre className="joy-public-tool-pre" dir="ltr">
-                  <code>{safeActiveArgs}</code>
-                </pre>
-              </details>
-            )}
-            {liveAction}
-          </div>
+          )
         );
       })()}
+
+      {turn.activeTool &&
+        (() => {
+          const activeRow = formatPublicToolRow(turn.activeTool);
+          const safeActiveArgs = redactFullToolPayload(turn.activeTool.argsSummary);
+          return (
+            <div className="joy-public-live-row">
+              <div
+                className="joy-public-live-pill"
+                data-part-kind="active-tool"
+                role="status"
+                aria-live="polite"
+              >
+                <JoyThinkingSpinner />
+                <span className="joy-public-active-verb" dir="auto">
+                  {activeRow.verb}
+                </span>
+                {activeRow.target && (
+                  <span className="joy-public-tool-subject" dir="auto">
+                    {activeRow.target}
+                  </span>
+                )}
+                {activeRow.badge && (
+                  <span
+                    className={`joy-public-tool-badge${activeRow.badgeTone === 'ok' ? ' is-ok' : activeRow.badgeTone === 'fail' ? ' is-fail' : ''}`}
+                  >
+                    {activeRow.badge}
+                  </span>
+                )}
+                {elapsedLabel && <span className="joy-public-elapsed">{elapsedLabel}</span>}
+              </div>
+              {safeActiveArgs && (
+                <details className="joy-public-active-details">
+                  <summary className="joy-public-active-details-toggle">Details</summary>
+                  <pre className="joy-public-tool-pre" dir="ltr">
+                    <code>{safeActiveArgs}</code>
+                  </pre>
+                </details>
+              )}
+              {liveAction}
+            </div>
+          );
+        })()}
 
       {showInlineWorking && (
         <div className="joy-public-live-row">

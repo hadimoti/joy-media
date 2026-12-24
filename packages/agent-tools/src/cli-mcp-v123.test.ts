@@ -4,13 +4,14 @@ import { compileTextStyleEdit } from './editor-text-content.js';
 import {
   createJoyMcpServer,
   JOY_MCP_ERROR_CODES,
+  JOY_MCP_HOST_VERSION,
   validateJoyMcpOperation,
   type JoyMcpHostAdapter,
 } from './mcp-server.js';
 
 function createStubAdapter(overrides: Partial<JoyMcpHostAdapter> = {}): JoyMcpHostAdapter {
   return {
-    hostVersion: '1.2.2',
+    hostVersion: '1.2.3',
     available: true,
     platform: 'win32',
     allowedProjectRoots: ['C:\\projects'],
@@ -164,7 +165,11 @@ describe('BUG-CLIMCP-v123-03: joy_render deliver: true without dummy CAS/idempot
     });
     expect(response?.error).toBeUndefined();
     const text = (response?.result as { content: Array<{ text: string }> }).content[0]!.text;
-    expect(JSON.parse(text)).toMatchObject({ ok: true, jobId: 'job-master-1', status: 'completed' });
+    expect(JSON.parse(text)).toMatchObject({
+      ok: true,
+      jobId: 'job-master-1',
+      status: 'completed',
+    });
     expect(adapter.renderProject).toHaveBeenCalledWith(
       expect.objectContaining({
         projectId: 'proj-1',
@@ -372,5 +377,73 @@ describe('BUG-CLIMCP-v123-14: motion.setKeyframe shorthand normalization & diagn
         key: { timeUs: 0, value: 0, interpolation: 'linear' },
       }),
     ).toThrow(/ownerKind.*propertyId.*timeDomain.*key:.*kind/u);
+  });
+});
+
+describe('BUG-P11-CLI-02, 03 & 05: numeric xPx/yPx text placement, DATABASE_LOCKED code, and v1.2.3 version', () => {
+  it('validates optional xPx/yPx on text.insertTemplate and text.setStyle and compiles transform updates', () => {
+    const inserted = validateJoyMcpOperation({
+      kind: 'text.insertTemplate',
+      templateId: 'highlight-word',
+      content: 'Exact placement',
+      startUs: 0,
+      durationUs: 2_000_000,
+      placementPreset: 'upper',
+      xPx: 540,
+      yPx: 320,
+    });
+    expect(inserted).toMatchObject({ kind: 'text.insertTemplate', xPx: 540, yPx: 320 });
+
+    const styled = validateJoyMcpOperation({
+      kind: 'text.setStyle',
+      objectId: 'title-1',
+      xPx: 540,
+      yPx: 1320,
+    });
+    expect(styled).toMatchObject({
+      kind: 'text.setStyle',
+      objectId: 'title-1',
+      xPx: 540,
+      yPx: 1320,
+    });
+
+    const { visual } = createEmptyEditorProject({
+      projectId: 'text-xy-1',
+      title: 'Text XY',
+      now: '2026-12-24T00:00:00.000Z',
+      width: 1080,
+      height: 1920,
+      fps: 30,
+      durationUs: 6_000_000,
+    });
+    const project = {
+      ...visual,
+      visualObjects: {
+        't-xy': {
+          id: 't-xy',
+          kind: 'text' as const,
+          text: 'Reels card',
+          transform: {
+            x: 540,
+            y: 384,
+            scaleX: 1,
+            scaleY: 1,
+            rotationDeg: 0,
+            opacity: 1,
+            crop: { left: 0, top: 0, right: 0, bottom: 0 },
+          },
+        },
+      },
+    };
+    const res = compileTextStyleEdit(project, { objectId: 't-xy', yPx: 1320 });
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.document.visualObjects['t-xy']?.transform.x).toBe(540);
+    expect(res.document.visualObjects['t-xy']?.transform.y).toBe(1320);
+  });
+
+  it('exposes DATABASE_LOCKED error code and v1.2.3 MCP host version', () => {
+    expect(JOY_MCP_ERROR_CODES.DATABASE_LOCKED).toBe('DATABASE_LOCKED');
+    expect(JOY_MCP_HOST_VERSION).toBe('1.2.3');
   });
 });

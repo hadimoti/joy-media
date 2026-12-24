@@ -280,4 +280,35 @@ describe('ExportDialog (7B.1-01..04 integrated UI behavior)', () => {
     });
     expect(onApprove).toHaveBeenCalledTimes(1);
   });
+
+  it('BUG-P11-JC-25: passes user-edited Output stem cleanly as approval.filename for Save As defaultPath', async () => {
+    const approvals: FrozenExportApproval[] = [];
+    const onApprove = vi.fn((approval: FrozenExportApproval) => {
+      approvals.push(approval);
+      return { ok: true };
+    });
+    mount({
+      stage: makeStage({ projectTitle: 'hadii-p11-v123-not-that-candle' }),
+      onApprove,
+    });
+
+    const input = container!.querySelector<HTMLInputElement>('input[type="text"]')!;
+    expect(input.value).toBe('hadii-p11-v123-not-that-candle');
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+    act(() => {
+      setter.call(input, 'project11-v123-final');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+
+    const submit = container!.querySelector<HTMLButtonElement>(
+      '[data-testid="export-dialog-submit"]',
+    )!;
+    await act(async () => {
+      submit.click();
+    });
+
+    expect(approvals).toHaveLength(1);
+    expect(approvals[0]!.filenameStem).toBe('project11-v123-final');
+    expect(approvals[0]!.filename).toBe('project11-v123-final.mp4');
+  });
 });

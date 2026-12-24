@@ -797,7 +797,7 @@ describe('KIT-02-T2 Desktop MCP/IPC skill session coordinator & bilingual smoke 
       const init = await client.initialize({ name: 'joy-desktop-smoke', version: '1.1.4' });
       expect(init).toMatchObject({
         protocolVersion: '2025-03-26',
-        serverInfo: { name: 'joy-media', version: '1.2.2' },
+        serverInfo: { name: 'joy-media', version: '1.2.3' },
       });
       const tools = await client.listTools();
       expect(tools.map((t) => t.name)).toContain('joy_edit');

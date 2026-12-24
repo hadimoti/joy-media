@@ -1,11 +1,39 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
-import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, statSync } from 'node:fs';
+import {
+  closeSync,
+  copyFileSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  readSync,
+} from 'node:fs';
 import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import { basename, extname, join, resolve } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import {
   isDestructiveTimelineOperationRequest,
   type AcpWriteApprovalPolicy,
 } from '@joy-media/joy-agent-engine';
+import {
+  buildTextDocumentWithHighlights,
+  canonicalBindingKey,
+  isContentFontFamily,
+  PROPERTY_OWNER_KINDS,
+  PROPERTY_TIME_DOMAINS,
+  resolveContentFontFamily,
+  type BezierHandlesV1,
+  type KeyframeV1,
+  type PropertyBindingV2,
+  type TextDocumentV1,
+  type TextHighlightSpanV1,
+} from '@joy-media/project-schema';
+import {
+  MAX_RECOVERY_CHUNK_BYTES,
+  RECOVERY_TOKEN,
+  type FolderRecoveryRequest,
+} from '../../store/project-folder-recovery.js';
 import {
   DesktopSkillSessionError,
   isVerifiedJoyWindowTitle,
@@ -114,6 +142,75 @@ export interface JoyLiveMcpBridgeOptions {
       }) => void)
     | undefined;
   readonly nowMs?: (() => number) | undefined;
+  /** Optional fallback matcher allowing title/slug aliases for the active bound projectId (`BUG-P11-JC-09`). */
+  readonly resolveActiveProjectAlias?:
+    ((requestedProjectId: string, activeProjectId: string) => boolean) | undefined;
+}
+
+const FOLDER_HASH_SUFFIX_RE = /-[0-9a-f]{16}(?:\.joyproj)?$/i;
+
+function stripJoyWindowTitleChrome(title: string): string {
+  return title
+    .replace(/^JOY Media\s*[—–-]\s*/i, '')
+    .replace(/\s*[—–-]\s*JOY Media$/i, '')
+    .replace(/\.joyproj$/i, '')
+    .replace(/-[0-9a-f]{16}$/i, '')
+    .trim();
+}
+
+function stripJoyWindowTitleChromeKeepHash(title: string): string {
+  return title
+    .replace(/^JOY Media\s*[—–-]\s*/i, '')
+    .replace(/\s*[—–-]\s*JOY Media$/i, '')
+    .replace(/\.joyproj$/i, '')
+    .trim();
+}
+
+function slugifyProjectLabel(value: string): string {
+  return stripJoyWindowTitleChrome(value)
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+}
+
+/**
+ * Matches a caller-supplied project title or slug against the active bound project's title/folder
+ * labels (`BUG-P11-JC-09`) without weakening cross-project isolation for unrelated IDs.
+ * When `requestedProjectId` carries an explicit 16-hex folder-hash suffix, the hash is preserved
+ * and must match exactly (never stripped to bare stem).
+ */
+export function matchesActiveProjectAlias(
+  requestedProjectId: string,
+  candidates: readonly (string | undefined)[],
+): boolean {
+  const reqTrimmed = requestedProjectId.trim();
+  if (!reqTrimmed) return false;
+  if (FOLDER_HASH_SUFFIX_RE.test(reqTrimmed)) {
+    const reqExact = stripJoyWindowTitleChromeKeepHash(reqTrimmed).toLowerCase();
+    for (const rawCandidate of candidates) {
+      if (typeof rawCandidate !== 'string' || rawCandidate.trim().length === 0) continue;
+      const candExact = stripJoyWindowTitleChromeKeepHash(rawCandidate).toLowerCase();
+      if (candExact === reqExact) {
+        return true;
+      }
+    }
+    return false;
+  }
+  const reqLower = reqTrimmed.toLowerCase();
+  const reqSlug = slugifyProjectLabel(reqTrimmed);
+  for (const rawCandidate of candidates) {
+    if (typeof rawCandidate !== 'string' || rawCandidate.trim().length === 0) continue;
+    const stripped = stripJoyWindowTitleChrome(rawCandidate);
+    if (!stripped) continue;
+    if (stripped.toLowerCase() === reqLower || rawCandidate.trim().toLowerCase() === reqLower) {
+      return true;
+    }
+    const candSlug = slugifyProjectLabel(stripped);
+    if (reqSlug.length > 0 && candSlug.length > 0 && candSlug === reqSlug) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function readOperationKind(op: unknown): string {
@@ -492,10 +589,17 @@ export async function startJoyLiveMcpBridge(
       );
     }
 
-    const projectId =
+    const requestedProjectId =
       typeof rawArgs['projectId'] === 'string' && rawArgs['projectId'].trim().length > 0
         ? rawArgs['projectId'].trim()
-        : active.projectId;
+        : undefined;
+    const projectId =
+      requestedProjectId === undefined ||
+      requestedProjectId === active.projectId ||
+      matchesActiveProjectAlias(requestedProjectId, [active.title]) ||
+      options.resolveActiveProjectAlias?.(requestedProjectId, active.projectId) === true
+        ? active.projectId
+        : requestedProjectId;
     const requestId = `live-mcp-${randomUUID()}`;
 
     // PA-Q Spend Gate for Runway / Kling chargeable generation submissions
@@ -638,7 +742,7 @@ export async function startJoyLiveMcpBridge(
         });
         return toolResultPayload(data, false);
       } catch (error) {
-        return formatBridgeError(error);
+        return formatBridgeError(error, active.projectId);
       }
     }
 
@@ -664,7 +768,7 @@ export async function startJoyLiveMcpBridge(
         });
         return toolResultPayload(data, false);
       } catch (error) {
-        return formatBridgeError(error);
+        return formatBridgeError(error, active.projectId);
       }
     }
 
@@ -685,7 +789,7 @@ export async function startJoyLiveMcpBridge(
         });
         return toolResultPayload(data, false);
       } catch (error) {
-        return formatBridgeError(error);
+        return formatBridgeError(error, active.projectId);
       }
     }
 
@@ -700,7 +804,7 @@ export async function startJoyLiveMcpBridge(
         });
         return toolResultPayload(data, false);
       } catch (error) {
-        return formatBridgeError(error);
+        return formatBridgeError(error, active.projectId);
       }
     }
 
@@ -835,7 +939,7 @@ export async function startJoyLiveMcpBridge(
         });
         return toolResultPayload(data, false);
       } catch (error) {
-        return formatBridgeError(error);
+        return formatBridgeError(error, active.projectId);
       }
     }
 
@@ -957,7 +1061,7 @@ export async function startJoyLiveMcpBridge(
         result: {
           protocolVersion: JOY_LIVE_MCP_PROTOCOL_VERSION,
           capabilities: { tools: {} },
-          serverInfo: { name: 'joy-media-live', version: '1.2.2' },
+          serverInfo: { name: 'joy-media-live', version: '1.2.3' },
         },
       });
       return;
@@ -1050,12 +1154,17 @@ function canonicalJson(value: unknown): string {
   return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalJson(record[k])}`).join(',')}}`;
 }
 
-function formatBridgeError(error: unknown): Record<string, unknown> {
+function formatBridgeError(error: unknown, activeProjectId?: string): Record<string, unknown> {
   if (error instanceof DesktopSkillSessionError) {
+    const activeHint =
+      error.code === 'PROJECT_MISMATCH' && activeProjectId
+        ? ` Active bound projectId is "${activeProjectId}" (or omit projectId).`
+        : '';
     return toolResultPayload(
       {
         code: error.code,
-        message: error.message,
+        message: `${error.message}${activeHint}`,
+        ...(error.code === 'PROJECT_MISMATCH' && activeProjectId ? { activeProjectId } : {}),
         ...(error.details ? { details: error.details } : {}),
       },
       true,
@@ -1256,21 +1365,53 @@ export async function buildLiveProjectHeadInspection(options: {
     }
   }
 
-  const propertyAnimations = Array.isArray(visualDoc?.['propertyAnimations'])
-    ? (visualDoc['propertyAnimations'] as Array<Record<string, unknown>>)
-    : [];
+  const rawPropertyAnimations = visualDoc?.['propertyAnimations'];
+  const normalizedPropertyAnimationEntries: Array<{
+    readonly key?: string | undefined;
+    readonly anim: Record<string, unknown>;
+  }> = [];
+  if (Array.isArray(rawPropertyAnimations)) {
+    for (const entry of rawPropertyAnimations) {
+      if (isPlainRecord(entry)) {
+        normalizedPropertyAnimationEntries.push({ anim: entry });
+      }
+    }
+  } else if (isPlainRecord(rawPropertyAnimations)) {
+    for (const [key, entry] of Object.entries(rawPropertyAnimations)) {
+      if (isPlainRecord(entry)) {
+        normalizedPropertyAnimationEntries.push({ key, anim: entry });
+      }
+    }
+  }
   const extractAnimationsForOwner = (ownerIds: readonly string[]) => {
     const matches: Array<Record<string, unknown>> = [];
-    for (const anim of propertyAnimations) {
-      const binding = anim['binding'] as Record<string, unknown> | undefined;
+    for (const { key, anim } of normalizedPropertyAnimationEntries) {
+      const binding = isPlainRecord(anim['binding']) ? anim['binding'] : undefined;
       const ownerId = typeof binding?.['ownerId'] === 'string' ? binding['ownerId'] : '';
       if (!ownerId || !ownerIds.includes(ownerId)) continue;
+      const propertyId =
+        typeof binding?.['propertyId'] === 'string' && binding['propertyId'].length > 0
+          ? binding['propertyId']
+          : typeof binding?.['property'] === 'string'
+            ? binding['property']
+            : undefined;
+      const animValue = isPlainRecord(anim['value']) ? anim['value'] : undefined;
+      const animCurve = isPlainRecord(animValue?.['curve']) ? animValue['curve'] : undefined;
+      const keyframes = Array.isArray(animCurve?.['keyframes'])
+        ? animCurve['keyframes']
+        : Array.isArray(anim['keyframes'])
+          ? anim['keyframes']
+          : [];
       matches.push({
-        id: anim['id'],
+        id: anim['id'] ?? key,
+        ...(key !== undefined ? { bindingKey: key } : {}),
         ownerKind: binding?.['ownerKind'],
         ownerId,
-        property: binding?.['property'],
-        keyframes: Array.isArray(anim['keyframes']) ? anim['keyframes'] : [],
+        ...(propertyId !== undefined ? { propertyId, property: propertyId } : {}),
+        ...(typeof binding?.['timeDomain'] === 'string'
+          ? { timeDomain: binding['timeDomain'] }
+          : {}),
+        keyframes,
       });
     }
     return matches;
@@ -1313,7 +1454,21 @@ export async function buildLiveProjectHeadInspection(options: {
   let clipsCount = 0;
   const canvasDurationUs = typeof comp?.['durationUs'] === 'number' ? comp['durationUs'] : 0;
   let clipsMaxEndUs = 0;
+  const objectToClipBinding = new Map<
+    string,
+    {
+      readonly clipId: string;
+      readonly trackId: string;
+      readonly startUs: number;
+      readonly durationUs: number;
+    }
+  >();
   const tracks = rawTracks.map((track) => {
+    const trackId = String(track['id'] ?? '');
+    const trackFamily =
+      track['family'] === 'audio' || track['kind'] === 'audio'
+        ? 'audio'
+        : (track['family'] ?? track['kind'] ?? 'visual');
     const rawClips = Array.isArray(track['clips'])
       ? (track['clips'] as Array<Record<string, unknown>>)
       : [];
@@ -1325,19 +1480,29 @@ export async function buildLiveProjectHeadInspection(options: {
       if (startUs + durationUs > clipsMaxEndUs) clipsMaxEndUs = startUs + durationUs;
       const assetId = typeof clip['assetId'] === 'string' ? clip['assetId'] : undefined;
       const assetRecord = assetId ? assets[assetId] : undefined;
-      const boundObjId = clipObjectMap[clipId];
+      const mediaControllerObjId = `media-controller-${clipId}`;
+      const boundObjId =
+        clipObjectMap[clipId] ??
+        (Object.hasOwn(visualObjects, mediaControllerObjId) ? mediaControllerObjId : undefined);
       const boundObj = boundObjId ? visualObjects[boundObjId] : undefined;
+      if (boundObjId && !objectToClipBinding.has(boundObjId)) {
+        objectToClipBinding.set(boundObjId, { clipId, trackId, startUs, durationUs });
+      }
       const resolvedText = extractBoundText(boundObj);
       const textDoc = boundObj?.['textDocument'] as Record<string, unknown> | undefined;
       const anims = extractAnimationsForOwner(boundObjId ? [clipId, boundObjId] : [clipId]);
+      const clipKind =
+        boundObj?.['kind'] ??
+        assetRecord?.['kind'] ??
+        (trackFamily === 'audio' ? 'audio' : (clip['kind'] ?? 'video'));
       return {
         id: clipId,
-        kind: boundObj?.['kind'] ?? assetRecord?.['kind'] ?? clip['kind'] ?? 'video',
+        kind: clipKind,
         startUs,
         durationUs,
         ...(typeof clip['sourceInUs'] === 'number' ? { sourceInUs: clip['sourceInUs'] } : {}),
         ...(assetId ? { assetId } : {}),
-        ...(boundObjId ? { objectId: boundObjId } : {}),
+        ...(boundObjId ? { objectId: boundObjId, visualObjectId: boundObjId } : {}),
         ...(typeof assetRecord?.['displayName'] === 'string'
           ? { displayName: assetRecord['displayName'] }
           : {}),
@@ -1354,7 +1519,7 @@ export async function buildLiveProjectHeadInspection(options: {
     return {
       id: track['id'],
       name: track['name'],
-      family: track['family'] ?? track['kind'] ?? 'visual',
+      family: trackFamily,
       order: track['order'],
       muted: track['muted'] === true,
       locked: track['locked'] === true,
@@ -1367,9 +1532,18 @@ export async function buildLiveProjectHeadInspection(options: {
   const visualObjectList = Object.entries(visualObjects).map(([id, obj]) => {
     const resolvedText = extractBoundText(obj);
     const anims = extractAnimationsForOwner([id]);
+    const clipBinding = objectToClipBinding.get(id);
     return {
       id,
       kind: obj['kind'],
+      ...(clipBinding
+        ? {
+            clipId: clipBinding.clipId,
+            trackId: clipBinding.trackId,
+            startUs: clipBinding.startUs,
+            durationUs: clipBinding.durationUs,
+          }
+        : {}),
       ...(typeof obj['templateId'] === 'string' ? { templateId: obj['templateId'] } : {}),
       ...(resolvedText !== undefined ? { text: resolvedText } : {}),
       ...(obj['textStyle'] !== undefined ? { textStyle: obj['textStyle'] } : {}),
@@ -1426,6 +1600,7 @@ export const LIVE_EDIT_SUPPORTED_OPERATIONS = Object.freeze([
   'timeline.splitClip',
   'text.insertTemplate',
   'text.setContent',
+  'text.setStyle',
   'motion.setKeyframe',
   'motion.removeKeyframe',
   'marker.add',
@@ -1441,9 +1616,323 @@ export interface LiveImportedAssetMetadata {
   readonly sha256: string;
   readonly bytes: number;
   readonly mimeType: string;
+  readonly stagedPath?: string | undefined;
   readonly durationUs?: number | undefined;
   readonly width?: number | undefined;
   readonly height?: number | undefined;
+}
+
+const MAX_LIVE_TEXT_COORD_PX = 100_000;
+
+function clampLiveTextCoord(value: number): number {
+  return Math.max(-MAX_LIVE_TEXT_COORD_PX, Math.min(MAX_LIVE_TEXT_COORD_PX, Math.round(value)));
+}
+
+function resolveLiveTextFontFamily(
+  rawFont: unknown,
+  visual: Readonly<Record<string, unknown>>,
+): string {
+  const projectFonts = visual['projectFonts'];
+  const declaredProjectFonts = new Set<string>();
+  const projectFontAliases = new Map<string, string>();
+  const registerProjectFont = (entry: unknown, key?: string): void => {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return;
+    const rec = entry as Record<string, unknown>;
+    const sha256 =
+      typeof rec['sha256'] === 'string' && /^[a-f0-9]{64}$/iu.test(rec['sha256'])
+        ? rec['sha256'].toLowerCase()
+        : undefined;
+    if (sha256 !== undefined) {
+      const canonical = `joy-project-${sha256}`;
+      declaredProjectFonts.add(canonical);
+      if (key) projectFontAliases.set(key.toLowerCase(), canonical);
+      if (typeof rec['family'] === 'string' && rec['family'].trim().length > 0) {
+        projectFontAliases.set(rec['family'].trim().toLowerCase(), canonical);
+      }
+      if (typeof rec['displayName'] === 'string' && rec['displayName'].trim().length > 0) {
+        projectFontAliases.set(rec['displayName'].trim().toLowerCase(), canonical);
+      }
+    }
+  };
+  if (Array.isArray(projectFonts)) {
+    for (const entry of projectFonts) {
+      registerProjectFont(entry);
+    }
+  } else if (projectFonts && typeof projectFonts === 'object') {
+    for (const [key, entry] of Object.entries(projectFonts as Record<string, unknown>)) {
+      registerProjectFont(entry, key);
+    }
+  }
+  if (typeof rawFont !== 'string' || rawFont.trim().length === 0) {
+    return 'Inter Variable';
+  }
+  const trimmed = rawFont.trim();
+  if (declaredProjectFonts.has(trimmed)) return trimmed;
+  const aliasedProjectFont = projectFontAliases.get(trimmed.toLowerCase());
+  if (aliasedProjectFont !== undefined) return aliasedProjectFont;
+  if (/^inter$/i.test(trimmed)) return 'Inter Variable';
+  if (/^vazirmatn$/i.test(trimmed)) return 'Vazirmatn Variable';
+  if (/^(?:system|system-ui|sans-serif)$/i.test(trimmed)) return 'system-ui';
+  if (isContentFontFamily(trimmed)) return trimmed;
+  return resolveContentFontFamily(trimmed);
+}
+
+const HEX_HIGHLIGHT_COLOR_RE = /^#(?:[\da-f]{3}|[\da-f]{6})$/iu;
+
+function parseLiveHighlightSpans(rawSpans: unknown): TextHighlightSpanV1[] {
+  if (!Array.isArray(rawSpans)) return [];
+  const valid: TextHighlightSpanV1[] = [];
+  for (const entry of rawSpans) {
+    if (!isPlainRecord(entry)) continue;
+    const rawColor = typeof entry['color'] === 'string' ? entry['color'].trim() : '';
+    if (!HEX_HIGHLIGHT_COLOR_RE.test(rawColor)) continue;
+    if (typeof entry['word'] === 'string' && entry['word'].trim().length > 0) {
+      valid.push({ word: entry['word'].trim(), color: rawColor });
+    } else if (
+      typeof entry['start'] === 'number' &&
+      typeof entry['end'] === 'number' &&
+      Number.isInteger(entry['start']) &&
+      Number.isInteger(entry['end']) &&
+      entry['start'] >= 0 &&
+      entry['end'] > entry['start']
+    ) {
+      valid.push({ start: entry['start'], end: entry['end'], color: rawColor });
+    }
+  }
+  return valid;
+}
+
+function buildLiveTextDocument(
+  content: string,
+  accentWord?: string,
+  accentColor?: string,
+  rawHighlightSpans?: unknown,
+): TextDocumentV1 {
+  const safeAccentWord =
+    typeof accentWord === 'string' && accentWord.trim().length > 0 ? accentWord.trim() : undefined;
+  const safeAccentColor =
+    typeof accentColor === 'string' && HEX_HIGHLIGHT_COLOR_RE.test(accentColor.trim())
+      ? accentColor.trim()
+      : undefined;
+  const highlightSpans = parseLiveHighlightSpans(rawHighlightSpans);
+  if (safeAccentWord !== undefined || highlightSpans.length > 0) {
+    return buildTextDocumentWithHighlights(content, 'block-1', {
+      ...(safeAccentWord !== undefined ? { accentWord: safeAccentWord } : {}),
+      ...(safeAccentColor !== undefined ? { accentColor: safeAccentColor } : {}),
+      ...(highlightSpans.length > 0 ? { highlightSpans } : {}),
+    });
+  }
+  const lines = content.split(/\r?\n/u);
+  return {
+    version: 1,
+    blocks: lines.map((line, i) => ({
+      id: `block-${i + 1}`,
+      runs: [{ text: line }],
+    })),
+  };
+}
+
+function resolveLiveTextAlign(rawAlign: unknown): 'start' | 'center' | 'end' {
+  if (rawAlign === 'start' || rawAlign === 'left') return 'start';
+  if (rawAlign === 'end' || rawAlign === 'right') return 'end';
+  return 'center';
+}
+
+function resolveLiveTextDirection(rawDir: unknown): 'ltr' | 'rtl' | 'auto' {
+  if (rawDir === 'ltr' || rawDir === 'rtl' || rawDir === 'auto') return rawDir;
+  return 'auto';
+}
+
+function resolveLiveTextPlacementY(
+  rawOp: Readonly<Record<string, unknown>>,
+  compWidth: number,
+  compHeight: number,
+): number {
+  if (typeof rawOp['yPx'] === 'number' && Number.isFinite(rawOp['yPx'])) {
+    return clampLiveTextCoord(rawOp['yPx']);
+  }
+  const pos = rawOp['position'] as { x?: unknown; y?: unknown } | undefined;
+  if (typeof pos?.y === 'number' && Number.isFinite(pos.y)) {
+    return clampLiveTextCoord(pos.y);
+  }
+  const isVerticalCanvas = compHeight > compWidth;
+  switch (rawOp['placementPreset']) {
+    case 'top':
+      return Math.round(compHeight * (isVerticalCanvas ? 240 / 1920 : 0.12));
+    case 'upper':
+      return Math.round(compHeight * (isVerticalCanvas ? 320 / 1920 : 0.2));
+    case 'center':
+      return Math.round(compHeight / 2);
+    case 'lower-third':
+      return Math.round(compHeight * (isVerticalCanvas ? 1320 / 1920 : 0.72));
+    case 'bottom':
+      return Math.round(compHeight * (isVerticalCanvas ? 1360 / 1920 : 0.8));
+    default:
+      return Math.round(compHeight / 2);
+  }
+}
+
+function resolveLiveTextPlacementX(
+  rawOp: Readonly<Record<string, unknown>>,
+  compWidth: number,
+): number {
+  if (typeof rawOp['xPx'] === 'number' && Number.isFinite(rawOp['xPx'])) {
+    return clampLiveTextCoord(rawOp['xPx']);
+  }
+  const pos = rawOp['position'] as { x?: unknown; y?: unknown } | undefined;
+  if (typeof pos?.x === 'number' && Number.isFinite(pos.x)) {
+    return clampLiveTextCoord(pos.x);
+  }
+  return Math.round(compWidth / 2);
+}
+
+function isAudioTrackRecord(track: Readonly<Record<string, unknown>>): boolean {
+  return track['family'] === 'audio' || track['kind'] === 'audio';
+}
+
+/** v0 `SpikeProject` (`bundle.timeline`) requires `track.kind === 'video'` even for `family: 'audio'` (`@joy-media/commands` `isTrackPayload`). */
+function normalizeV0AudioTrack(track: Record<string, unknown>): void {
+  if (isAudioTrackRecord(track)) {
+    track['kind'] = 'video';
+    track['family'] = 'audio';
+  }
+}
+
+/** v1 `JoyProjectV1` (`bundle.visual`) carries `track.kind === 'audio'` alongside `family: 'audio'`. */
+function normalizeV1AudioTrack(track: Record<string, unknown>): void {
+  if (isAudioTrackRecord(track)) {
+    track['kind'] = 'audio';
+    track['family'] = 'audio';
+  }
+}
+
+function normalizeLiveKeyframeInterpolation(
+  rawInterp: unknown,
+  rawBezier: unknown,
+): {
+  readonly interpolation: KeyframeV1['interpolation'];
+  readonly bezier?: BezierHandlesV1 | undefined;
+} {
+  let bezier: BezierHandlesV1 | undefined;
+  if (isPlainRecord(rawBezier)) {
+    const x1 = rawBezier['x1'];
+    const y1 = rawBezier['y1'];
+    const x2 = rawBezier['x2'];
+    const y2 = rawBezier['y2'];
+    if (
+      typeof x1 === 'number' &&
+      typeof y1 === 'number' &&
+      typeof x2 === 'number' &&
+      typeof y2 === 'number' &&
+      Number.isFinite(x1) &&
+      Number.isFinite(y1) &&
+      Number.isFinite(x2) &&
+      Number.isFinite(y2) &&
+      x1 >= 0 &&
+      x1 <= 1 &&
+      x2 >= 0 &&
+      x2 <= 1
+    ) {
+      bezier = { x1, y1, x2, y2 };
+    }
+  }
+  const interpStr = typeof rawInterp === 'string' ? rawInterp.trim().toLowerCase() : '';
+  if (interpStr === 'hold') {
+    return { interpolation: 'hold' };
+  }
+  if (interpStr === 'bezier' && bezier !== undefined) {
+    return { interpolation: 'bezier', bezier };
+  }
+  if (
+    interpStr === 'ease' ||
+    interpStr === 'ease-in' ||
+    interpStr === 'ease-out' ||
+    interpStr === 'ease-in-out' ||
+    interpStr === 'eased'
+  ) {
+    return { interpolation: 'eased' };
+  }
+  return { interpolation: 'linear' };
+}
+
+function sanitizeLiveCurveKeyframes(rawKeyframes: unknown): KeyframeV1[] {
+  if (!Array.isArray(rawKeyframes)) return [];
+  const byTime = new Map<number, KeyframeV1>();
+  for (const raw of rawKeyframes) {
+    if (!isPlainRecord(raw)) continue;
+    const rawTime = raw['timeUs'];
+    const rawVal = raw['value'];
+    if (
+      typeof rawTime !== 'number' ||
+      !Number.isFinite(rawTime) ||
+      typeof rawVal !== 'number' ||
+      !Number.isFinite(rawVal)
+    ) {
+      continue;
+    }
+    const timeUs = Math.max(0, Math.trunc(rawTime));
+    const { interpolation, bezier } = normalizeLiveKeyframeInterpolation(
+      raw['interpolation'],
+      raw['bezier'],
+    );
+    byTime.set(
+      timeUs,
+      bezier !== undefined
+        ? { timeUs, value: rawVal, interpolation, bezier }
+        : { timeUs, value: rawVal, interpolation },
+    );
+  }
+  return [...byTime.values()].sort((a, b) => a.timeUs - b.timeUs);
+}
+
+function normalizePropertyAnimationsMap(
+  rawAnims: unknown,
+): Record<string, Record<string, unknown>> {
+  const result: Record<string, Record<string, unknown>> = {};
+  if (isPlainRecord(rawAnims)) {
+    for (const [key, entry] of Object.entries(rawAnims)) {
+      if (isPlainRecord(entry)) {
+        result[key] = entry;
+      }
+    }
+    return result;
+  }
+  if (Array.isArray(rawAnims)) {
+    for (const entry of rawAnims) {
+      if (!isPlainRecord(entry) || !isPlainRecord(entry['binding'])) continue;
+      const rawBinding = entry['binding'];
+      const ownerId = typeof rawBinding['ownerId'] === 'string' ? rawBinding['ownerId'].trim() : '';
+      const propertyId =
+        typeof rawBinding['propertyId'] === 'string' && rawBinding['propertyId'].trim().length > 0
+          ? rawBinding['propertyId'].trim()
+          : typeof rawBinding['property'] === 'string'
+            ? rawBinding['property'].trim()
+            : '';
+      if (!ownerId || !propertyId) continue;
+      const ownerKind = (PROPERTY_OWNER_KINDS as readonly string[]).includes(
+        String(rawBinding['ownerKind']),
+      )
+        ? (rawBinding['ownerKind'] as PropertyBindingV2['ownerKind'])
+        : 'visual-object';
+      const timeDomain = (PROPERTY_TIME_DOMAINS as readonly string[]).includes(
+        String(rawBinding['timeDomain']),
+      )
+        ? (rawBinding['timeDomain'] as PropertyBindingV2['timeDomain'])
+        : 'composition';
+      const keyframes = sanitizeLiveCurveKeyframes(entry['keyframes']);
+      if (keyframes.length === 0) continue;
+      const binding: PropertyBindingV2 = { ownerKind, ownerId, propertyId, timeDomain };
+      const key = canonicalBindingKey(binding);
+      result[key] = {
+        binding,
+        value: {
+          kind: propertyId === 'rotationDeg' ? 'angle' : 'scalar',
+          curve: { keyframes },
+        },
+      };
+    }
+  }
+  return result;
 }
 
 export interface LiveBundleEditOutcome {
@@ -1565,20 +2054,83 @@ export function mutateLiveBundleForOperation(
     if (tlTracks.some((t) => t['id'] === trackId) || visTracks.some((t) => t['id'] === trackId)) {
       throw new Error(`Track "${trackId}" already exists.`);
     }
-    const order =
-      typeof rawOp['order'] === 'number' && Number.isSafeInteger(rawOp['order'])
+    const deck = (visual['timelineTrackDeck'] as { schemaVersion?: number; rows?: unknown[] }) ?? {
+      schemaVersion: 1,
+      rows: [],
+    };
+    const rows = Array.isArray(deck.rows) ? (deck.rows as Array<Record<string, unknown>>) : [];
+    const explicitOrder =
+      typeof rawOp['order'] === 'number' &&
+      Number.isSafeInteger(rawOp['order']) &&
+      rawOp['order'] >= 0
         ? rawOp['order']
-        : tlTracks.length;
+        : undefined;
+    let order: number;
+    if (explicitOrder !== undefined) {
+      order = explicitOrder;
+    } else if (family === 'audio') {
+      // UI sorts tracks by descending `order` (BUG-P11-JC-12), while schema requires non-negative
+      // safe integer orders. Keeping A1 at a higher order than newly appended A2..An guarantees A1
+      // always displays above A2.
+      const existingAudioTracks = tlTracks.filter(isAudioTrackRecord);
+      for (const t of existingAudioTracks) normalizeV0AudioTrack(t);
+      for (const t of visTracks) normalizeV1AudioTrack(t);
+      if (existingAudioTracks.length === 0) {
+        order = 0;
+      } else {
+        const minAudioOrder = existingAudioTracks.reduce((min, t) => {
+          const ord =
+            typeof t['order'] === 'number' && Number.isSafeInteger(t['order']) ? t['order'] : 0;
+          return Math.min(min, ord);
+        }, Number.POSITIVE_INFINITY);
+        if (minAudioOrder <= 0) {
+          for (const t of tlTracks) {
+            if (isAudioTrackRecord(t)) {
+              const ord =
+                typeof t['order'] === 'number' && Number.isSafeInteger(t['order']) ? t['order'] : 0;
+              t['order'] = ord + 1;
+            }
+          }
+          for (const t of visTracks) {
+            if (isAudioTrackRecord(t)) {
+              const ord =
+                typeof t['order'] === 'number' && Number.isSafeInteger(t['order']) ? t['order'] : 0;
+              t['order'] = ord + 1;
+            }
+          }
+          for (const row of rows) {
+            if (row['compositionId'] === compId && row['family'] === 'audio') {
+              const ord =
+                typeof row['order'] === 'number' && Number.isSafeInteger(row['order'])
+                  ? row['order']
+                  : 0;
+              row['order'] = ord + 1;
+            }
+          }
+          order = 0;
+        } else {
+          order = minAudioOrder - 1;
+        }
+      }
+    } else {
+      const maxVisualOrder = tlTracks.reduce((max, t) => {
+        if (isAudioTrackRecord(t)) return max;
+        const ord =
+          typeof t['order'] === 'number' && Number.isSafeInteger(t['order']) ? t['order'] : -1;
+        return Math.max(max, ord);
+      }, -1);
+      order = maxVisualOrder + 1;
+    }
     const name =
       typeof rawOp['name'] === 'string' && rawOp['name'].trim().length > 0
         ? rawOp['name'].trim()
         : family === 'audio'
-          ? `A${tlTracks.filter((t) => (t['family'] ?? t['kind']) === 'audio').length + 1}`
-          : `V${tlTracks.filter((t) => (t['family'] ?? t['kind']) !== 'audio').length + 1}`;
+          ? `A${tlTracks.filter((t) => isAudioTrackRecord(t)).length + 1}`
+          : `V${tlTracks.filter((t) => !isAudioTrackRecord(t)).length + 1}`;
     if (tlComp) {
       tlTracks.push({
         id: trackId,
-        kind: family === 'audio' ? 'audio' : 'video',
+        kind: 'video',
         family,
         name,
         order,
@@ -1601,11 +2153,6 @@ export function mutateLiveBundleForOperation(
       });
       visComp['tracks'] = visTracks;
     }
-    const deck = (visual['timelineTrackDeck'] as { schemaVersion?: number; rows?: unknown[] }) ?? {
-      schemaVersion: 1,
-      rows: [],
-    };
-    const rows = Array.isArray(deck.rows) ? (deck.rows as Array<Record<string, unknown>>) : [];
     rows.push({
       compositionId: compId,
       trackId,
@@ -1620,7 +2167,7 @@ export function mutateLiveBundleForOperation(
     return {
       bundle,
       operationKind: 'timeline.addTrack',
-      receiptExtras: { compositionId: compId, trackId, name, family },
+      receiptExtras: { compositionId: compId, trackId, name, family, order },
     };
   }
 
@@ -1633,17 +2180,44 @@ export function mutateLiveBundleForOperation(
       string,
       unknown
     >;
-    assets[imported.assetId] = {
-      id: imported.assetId,
-      kind: imported.kind,
-      displayName: imported.displayName,
-      mimeType: imported.mimeType,
-      sha256: imported.sha256,
-      byteLength: imported.bytes,
-      ...(imported.durationUs !== undefined ? { durationUs: imported.durationUs } : {}),
-      ...(imported.width !== undefined ? { width: imported.width } : {}),
-      ...(imported.height !== undefined ? { height: imported.height } : {}),
-    };
+    const existingAsset = Object.hasOwn(assets, imported.assetId)
+      ? (assets[imported.assetId] as Record<string, unknown> | undefined)
+      : undefined;
+    if (existingAsset && typeof existingAsset === 'object' && !Array.isArray(existingAsset)) {
+      const existingDesc =
+        existingAsset['descriptor'] &&
+        typeof existingAsset['descriptor'] === 'object' &&
+        !Array.isArray(existingAsset['descriptor'])
+          ? (existingAsset['descriptor'] as Record<string, unknown>)
+          : {};
+      existingAsset['descriptor'] = {
+        ...existingDesc,
+        ...(existingDesc['mimeType'] === undefined ? { mimeType: imported.mimeType } : {}),
+        ...(existingDesc['durationUs'] === undefined && imported.durationUs !== undefined
+          ? { durationUs: imported.durationUs }
+          : {}),
+        ...(existingDesc['width'] === undefined && imported.width !== undefined
+          ? { width: imported.width }
+          : {}),
+        ...(existingDesc['height'] === undefined && imported.height !== undefined
+          ? { height: imported.height }
+          : {}),
+      };
+    } else {
+      assets[imported.assetId] = {
+        id: imported.assetId,
+        kind: imported.kind,
+        displayName: imported.displayName,
+        sha256: imported.sha256,
+        bytes: imported.bytes,
+        descriptor: {
+          mimeType: imported.mimeType,
+          ...(imported.durationUs !== undefined ? { durationUs: imported.durationUs } : {}),
+          ...(imported.width !== undefined ? { width: imported.width } : {}),
+          ...(imported.height !== undefined ? { height: imported.height } : {}),
+        },
+      };
+    }
     visual['assets'] = assets;
 
     const requestedTrackId =
@@ -1662,6 +2236,10 @@ export function mutateLiveBundleForOperation(
       const tlTracks = (tlComp?.['tracks'] as Array<Record<string, unknown>> | undefined) ?? [];
       const tlTrack = tlTracks.find((t) => t['id'] === requestedTrackId);
       if (!tlTrack) throw new Error(`Track "${requestedTrackId}" was not found.`);
+      normalizeV0AudioTrack(tlTrack);
+      // Persisted v0/v1 asset-backed clips keep `kind: 'video'` as the media-clip discriminant
+      // (audio vs image vs video is carried on `assets[assetId].kind`, `track.family`, and
+      // `universalTimeline.items[].elementKind`) so audio playback, relink, and export never skip them.
       const tlClips = (tlTrack['clips'] as Array<Record<string, unknown>>) ?? [];
       tlClips.push({
         id: placedClipId,
@@ -1676,6 +2254,7 @@ export function mutateLiveBundleForOperation(
       const visTracks = (visComp?.['tracks'] as Array<Record<string, unknown>> | undefined) ?? [];
       const visTrack = visTracks.find((t) => t['id'] === requestedTrackId);
       if (visTrack) {
+        normalizeV1AudioTrack(visTrack);
         const visClips = (visTrack['clips'] as Array<Record<string, unknown>>) ?? [];
         visClips.push({
           id: placedClipId,
@@ -1709,7 +2288,12 @@ export function mutateLiveBundleForOperation(
       receiptExtras: {
         assetId: imported.assetId,
         sha256: imported.sha256,
-        ...(placedClipId ? { clipId: placedClipId, trackId: requestedTrackId } : {}),
+        bytes: imported.bytes,
+        kind: imported.kind,
+        displayName: imported.displayName,
+        stagedPath: imported.stagedPath ?? null,
+        clipId: placedClipId ?? null,
+        trackId: requestedTrackId ?? null,
       },
     };
   }
@@ -1737,13 +2321,16 @@ export function mutateLiveBundleForOperation(
     const sourceInUs =
       typeof rawOp['sourceInUs'] === 'number' ? Math.max(0, Math.trunc(rawOp['sourceInUs'])) : 0;
     const clipId = `clip-${idPrefix}`;
+    normalizeV0AudioTrack(targetTrack);
     const clipObj = { id: clipId, kind: 'video', assetId, startUs, durationUs, sourceInUs };
     ((targetTrack['clips'] as unknown[]) ?? (targetTrack['clips'] = [])).push(clipObj);
     const visTrack = (
       (visComp?.['tracks'] as Array<Record<string, unknown>> | undefined) ?? []
     ).find((t) => t['id'] === trackId);
-    if (visTrack)
+    if (visTrack) {
+      normalizeV1AudioTrack(visTrack);
       ((visTrack['clips'] as unknown[]) ?? (visTrack['clips'] = [])).push({ ...clipObj });
+    }
     const items = ensureUniversalItems();
     items.push({
       id: clipId,
@@ -1897,6 +2484,130 @@ export function mutateLiveBundleForOperation(
     return { bundle, operationKind: 'timeline.removeClip', receiptExtras: { clipId } };
   }
 
+  if (rawKind === 'timeline.splitClip') {
+    const clipId = typeof rawOp['clipId'] === 'string' ? rawOp['clipId'].trim() : '';
+    const rawAtUs =
+      typeof rawOp['atUs'] === 'number'
+        ? rawOp['atUs']
+        : typeof rawOp['splitTimeUs'] === 'number'
+          ? rawOp['splitTimeUs']
+          : Number.NaN;
+    if (!clipId || !Number.isFinite(rawAtUs)) {
+      throw new Error('timeline.splitClip requires clipId and numeric atUs (or splitTimeUs).');
+    }
+    const splitAtUs = Math.trunc(rawAtUs);
+    const searchComp = tlComp ?? visComp;
+    const searchTracks =
+      (searchComp?.['tracks'] as Array<Record<string, unknown>> | undefined) ?? [];
+    let sourceClip: Record<string, unknown> | undefined;
+    let sourceTrackId: string | undefined;
+    for (const tr of searchTracks) {
+      const clips = (tr['clips'] as Array<Record<string, unknown>> | undefined) ?? [];
+      const found = clips.find((c) => c['id'] === clipId);
+      if (found) {
+        sourceClip = found;
+        sourceTrackId = String(tr['id'] ?? '');
+        break;
+      }
+    }
+    if (!sourceClip || !sourceTrackId) {
+      throw new Error(`Clip "${clipId}" was not found.`);
+    }
+    const oldStartUs = typeof sourceClip['startUs'] === 'number' ? sourceClip['startUs'] : 0;
+    const oldDurationUs =
+      typeof sourceClip['durationUs'] === 'number' ? sourceClip['durationUs'] : 0;
+    const oldEndUs = oldStartUs + oldDurationUs;
+    if (splitAtUs <= oldStartUs || splitAtUs >= oldEndUs) {
+      throw new Error(
+        `timeline.splitClip requires atUs strictly inside clip range (${oldStartUs} < ${splitAtUs} < ${oldEndUs}).`,
+      );
+    }
+    const rightClipId =
+      typeof rawOp['newClipId'] === 'string' && rawOp['newClipId'].trim().length > 0
+        ? rawOp['newClipId'].trim()
+        : `${clipId}-split-${idPrefix}`;
+    for (const docComp of [tlComp, visComp]) {
+      const tracks = (docComp?.['tracks'] as Array<Record<string, unknown>> | undefined) ?? [];
+      for (const tr of tracks) {
+        const clips = (tr['clips'] as Array<Record<string, unknown>> | undefined) ?? [];
+        if (clips.some((c) => c['id'] === rightClipId)) {
+          throw new Error(`Clip "${rightClipId}" already exists.`);
+        }
+      }
+    }
+    const leftDurationUs = splitAtUs - oldStartUs;
+    const rightDurationUs = oldEndUs - splitAtUs;
+    const rate =
+      typeof sourceClip['playbackRate'] === 'number' &&
+      Number.isFinite(sourceClip['playbackRate']) &&
+      sourceClip['playbackRate'] > 0
+        ? sourceClip['playbackRate']
+        : 1;
+    const oldSourceInUs =
+      typeof sourceClip['sourceInUs'] === 'number' && Number.isFinite(sourceClip['sourceInUs'])
+        ? sourceClip['sourceInUs']
+        : 0;
+    const rightSourceInUs = oldSourceInUs + Math.round((splitAtUs - oldStartUs) * rate);
+
+    for (const docComp of [tlComp, visComp]) {
+      const tracks = (docComp?.['tracks'] as Array<Record<string, unknown>> | undefined) ?? [];
+      for (const tr of tracks) {
+        const clips = (tr['clips'] as Array<Record<string, unknown>> | undefined) ?? [];
+        const idx = clips.findIndex((c) => c['id'] === clipId);
+        if (idx >= 0) {
+          const leftClip = clips[idx]!;
+          const rightClip = structuredClone(leftClip);
+          leftClip['durationUs'] = leftDurationUs;
+          rightClip['id'] = rightClipId;
+          rightClip['startUs'] = splitAtUs;
+          rightClip['durationUs'] = rightDurationUs;
+          if (typeof leftClip['sourceInUs'] === 'number') {
+            rightClip['sourceInUs'] = rightSourceInUs;
+          }
+          clips.splice(idx + 1, 0, rightClip);
+          break;
+        }
+      }
+    }
+
+    const items = ensureUniversalItems();
+    const itemIdx = items.findIndex((i) => i['id'] === clipId);
+    if (itemIdx >= 0) {
+      const leftItem = items[itemIdx]!;
+      const rightItem = structuredClone(leftItem);
+      leftItem['durationUs'] = leftDurationUs;
+      rightItem['id'] = rightClipId;
+      rightItem['startUs'] = splitAtUs;
+      rightItem['durationUs'] = rightDurationUs;
+      if (typeof leftItem['sourceInUs'] === 'number') {
+        rightItem['sourceInUs'] = rightSourceInUs;
+      }
+      rightItem['withinTrackOrder'] = items.filter(
+        (i) => i['trackId'] === leftItem['trackId'],
+      ).length;
+      items.push(rightItem);
+    }
+
+    const clipObjects = ensureClipObjects();
+    if (clipObjects[clipId]) {
+      clipObjects[rightClipId] = clipObjects[clipId];
+    }
+
+    visual['updatedAt'] = new Date().toISOString();
+    return {
+      bundle,
+      operationKind: 'timeline.splitClip',
+      receiptExtras: {
+        clipId,
+        newClipId: rightClipId,
+        trackId: sourceTrackId,
+        atUs: splitAtUs,
+        leftDurationUs,
+        rightDurationUs,
+      },
+    };
+  }
+
   if (rawKind === 'text.insertTemplate') {
     const content = String(rawOp['content'] ?? rawOp['text'] ?? 'Title');
     const templateId =
@@ -1928,58 +2639,103 @@ export function mutateLiveBundleForOperation(
       typeof (visComp ?? tlComp)?.['height'] === 'number'
         ? Number((visComp ?? tlComp)!['height'])
         : 1920;
-    const pos = rawOp['position'] as { x?: number; y?: number } | undefined;
-    const posX = typeof pos?.x === 'number' ? pos.x : Math.round(compWidth / 2);
-    const posY = typeof pos?.y === 'number' ? pos.y : Math.round(compHeight * 0.22);
-    const color = typeof rawOp['color'] === 'string' ? rawOp['color'] : '#F5F0E8';
-    const fontFamily = typeof rawOp['fontFamily'] === 'string' ? rawOp['fontFamily'] : 'Inter';
-    const fontSizePx = typeof rawOp['fontSizePx'] === 'number' ? rawOp['fontSizePx'] : 64;
-    const fontWeight = typeof rawOp['fontWeight'] === 'number' ? rawOp['fontWeight'] : 800;
-
-    const lines = content.split(/\r?\n/u);
-    const blocks = lines.map((line, i) => ({
-      id: `block-${i + 1}`,
-      runs: [{ text: line }],
-    }));
+    const posX = resolveLiveTextPlacementX(rawOp, compWidth);
+    const posY = resolveLiveTextPlacementY(rawOp, compWidth, compHeight);
+    const color =
+      typeof rawOp['color'] === 'string' && rawOp['color'].trim().length > 0
+        ? rawOp['color'].trim()
+        : '#F5F0E8';
+    const fontFamily = resolveLiveTextFontFamily(rawOp['fontFamily'], visual);
+    const fontSizePx =
+      typeof rawOp['fontSizePx'] === 'number' &&
+      Number.isFinite(rawOp['fontSizePx']) &&
+      rawOp['fontSizePx'] > 0
+        ? rawOp['fontSizePx']
+        : 64;
+    const rawWeight =
+      typeof rawOp['fontWeight'] === 'number' && Number.isFinite(rawOp['fontWeight'])
+        ? Math.round(rawOp['fontWeight'])
+        : 800;
+    const fontWeight = Math.min(1000, Math.max(100, rawWeight));
+    const rawMaxWidth =
+      typeof rawOp['maxWidthPx'] === 'number'
+        ? rawOp['maxWidthPx']
+        : typeof rawOp['maxWidth'] === 'number'
+          ? rawOp['maxWidth']
+          : undefined;
+    const maxWidth =
+      rawMaxWidth !== undefined && Number.isFinite(rawMaxWidth) && rawMaxWidth > 0
+        ? rawMaxWidth
+        : undefined;
+    const lineHeight =
+      typeof rawOp['lineHeight'] === 'number' &&
+      Number.isFinite(rawOp['lineHeight']) &&
+      rawOp['lineHeight'] > 0
+        ? rawOp['lineHeight']
+        : 1.18;
+    const tracking =
+      typeof rawOp['tracking'] === 'number' && Number.isFinite(rawOp['tracking'])
+        ? rawOp['tracking']
+        : typeof rawOp['letterSpacingPx'] === 'number' && Number.isFinite(rawOp['letterSpacingPx'])
+          ? rawOp['letterSpacingPx']
+          : 0;
+    const italic = rawOp['italic'] === true || rawOp['fontStyle'] === 'italic';
+    const align = resolveLiveTextAlign(rawOp['align']);
+    const direction = resolveLiveTextDirection(rawOp['direction']);
+    const accentWord = typeof rawOp['accentWord'] === 'string' ? rawOp['accentWord'] : undefined;
+    const accentColor = typeof rawOp['accentColor'] === 'string' ? rawOp['accentColor'] : undefined;
+    const textDocument = buildLiveTextDocument(
+      content,
+      accentWord,
+      accentColor,
+      rawOp['highlightSpans'],
+    );
+    const firstLine = content.split(/\r?\n/u)[0] ?? 'Text';
 
     const visualObjects = ((visual['visualObjects'] as Record<string, unknown> | undefined) ??
       {}) as Record<string, unknown>;
     visualObjects[objectId] = {
       id: objectId,
       kind: 'text',
-      name: lines[0]?.slice(0, 36) || 'Text',
+      name: firstLine.slice(0, 36) || 'Text',
       templateId,
       text: content,
-      textDocument: { version: 1, blocks },
+      textDocument,
       textStyle: {
         fontFamily,
         fontSizePx,
+        ...(maxWidth !== undefined ? { maxWidth } : {}),
         fontWeight,
-        fontStyle: 'normal',
-        lineHeight: 1.18,
-        letterSpacingPx: -1,
-        align: 'center',
-        direction: 'auto',
+        italic,
+        lineHeight,
+        tracking,
+        align,
+        direction,
         fill: { kind: 'solid', color },
+        blendMode: 'normal',
+        opacity: 1,
       },
       transform: {
-        position: { x: posX, y: posY },
-        scale: { x: 1, y: 1 },
+        x: posX,
+        y: posY,
+        scaleX: 1,
+        scaleY: 1,
         rotationDeg: 0,
-        anchor: { x: 0.5, y: 0.5 },
         opacity: 1,
+        anchorX: 0.5,
+        anchorY: 0.5,
+        crop: { left: 0, top: 0, right: 0, bottom: 0 },
       },
     };
     visual['visualObjects'] = visualObjects;
     const clipObjects = ensureClipObjects();
     clipObjects[clipId] = objectId;
 
-    const assetKeys = Object.keys((visual['assets'] as Record<string, unknown> | undefined) ?? {});
-    const fallbackAssetId = assetKeys[0] ?? 'seed-asset';
+    const textClipAssetId = `joy.text:${templateId}`;
     ((targetTrack['clips'] as unknown[]) ?? (targetTrack['clips'] = [])).push({
       id: clipId,
       kind: 'video',
-      assetId: fallbackAssetId,
+      assetId: textClipAssetId,
       startUs,
       durationUs,
       sourceInUs: 0,
@@ -1987,11 +2743,11 @@ export function mutateLiveBundleForOperation(
     const visTrack = (
       (visComp?.['tracks'] as Array<Record<string, unknown>> | undefined) ?? []
     ).find((t) => t['id'] === trackId);
-    if (visTrack && assetKeys.length > 0) {
+    if (visTrack) {
       ((visTrack['clips'] as unknown[]) ?? (visTrack['clips'] = [])).push({
         id: clipId,
         kind: 'video',
-        assetId: assetKeys[0]!,
+        assetId: textClipAssetId,
         startUs,
         durationUs,
         sourceInUs: 0,
@@ -2016,7 +2772,7 @@ export function mutateLiveBundleForOperation(
     };
   }
 
-  if (rawKind === 'text.setContent') {
+  if (rawKind === 'text.setContent' || rawKind === 'text.setStyle') {
     const visualObjects = ((visual['visualObjects'] as
       Record<string, Record<string, unknown>> | undefined) ?? {}) as Record<
       string,
@@ -2030,92 +2786,258 @@ export function mutateLiveBundleForOperation(
       (typeof rawOp['clipId'] === 'string' ? clipObjects[rawOp['clipId']] : undefined);
     const obj = targetObjId ? visualObjects[targetObjId] : undefined;
     if (!obj || !targetObjId) throw new Error('Target text object was not found.');
+    const accentWord = typeof rawOp['accentWord'] === 'string' ? rawOp['accentWord'] : undefined;
+    const accentColor = typeof rawOp['accentColor'] === 'string' ? rawOp['accentColor'] : undefined;
+    const hasHighlightSpans = Array.isArray(rawOp['highlightSpans']);
     if (typeof rawOp['content'] === 'string' || typeof rawOp['text'] === 'string') {
       const nextText = String(rawOp['content'] ?? rawOp['text']);
       obj['text'] = nextText;
-      obj['textDocument'] = {
-        version: 1,
-        blocks: nextText.split(/\r?\n/u).map((line, idx) => ({
-          id: `block-${idx + 1}`,
-          runs: [{ text: line }],
-        })),
-      };
+      obj['textDocument'] = buildLiveTextDocument(
+        nextText,
+        accentWord,
+        accentColor,
+        rawOp['highlightSpans'],
+      );
+    } else if ((accentWord !== undefined || hasHighlightSpans) && typeof obj['text'] === 'string') {
+      obj['textDocument'] = buildLiveTextDocument(
+        obj['text'],
+        accentWord,
+        accentColor,
+        rawOp['highlightSpans'],
+      );
     }
     const style = ((obj['textStyle'] as Record<string, unknown> | undefined) ?? {}) as Record<
       string,
       unknown
     >;
-    if (typeof rawOp['fontFamily'] === 'string') style['fontFamily'] = rawOp['fontFamily'];
-    if (typeof rawOp['fontSizePx'] === 'number') style['fontSizePx'] = rawOp['fontSizePx'];
-    if (typeof rawOp['fontWeight'] === 'number') style['fontWeight'] = rawOp['fontWeight'];
-    if (typeof rawOp['color'] === 'string')
-      style['fill'] = { kind: 'solid', color: rawOp['color'] };
+    if (typeof rawOp['fontFamily'] === 'string') {
+      style['fontFamily'] = resolveLiveTextFontFamily(rawOp['fontFamily'], visual);
+    }
+    if (
+      typeof rawOp['fontSizePx'] === 'number' &&
+      Number.isFinite(rawOp['fontSizePx']) &&
+      rawOp['fontSizePx'] > 0
+    ) {
+      style['fontSizePx'] = rawOp['fontSizePx'];
+    }
+    if (typeof rawOp['fontWeight'] === 'number' && Number.isFinite(rawOp['fontWeight'])) {
+      style['fontWeight'] = Math.min(1000, Math.max(100, Math.round(rawOp['fontWeight'])));
+    }
+    if (
+      typeof rawOp['lineHeight'] === 'number' &&
+      Number.isFinite(rawOp['lineHeight']) &&
+      rawOp['lineHeight'] > 0
+    ) {
+      style['lineHeight'] = rawOp['lineHeight'];
+    }
+    if (typeof rawOp['tracking'] === 'number' && Number.isFinite(rawOp['tracking'])) {
+      style['tracking'] = rawOp['tracking'];
+    } else if (
+      typeof rawOp['letterSpacingPx'] === 'number' &&
+      Number.isFinite(rawOp['letterSpacingPx'])
+    ) {
+      style['tracking'] = rawOp['letterSpacingPx'];
+    }
+    if (typeof rawOp['italic'] === 'boolean') {
+      style['italic'] = rawOp['italic'];
+    } else if (rawOp['fontStyle'] === 'italic' || rawOp['fontStyle'] === 'normal') {
+      style['italic'] = rawOp['fontStyle'] === 'italic';
+    }
+    if (typeof rawOp['align'] === 'string') {
+      style['align'] = resolveLiveTextAlign(rawOp['align']);
+    }
+    if (typeof rawOp['direction'] === 'string') {
+      style['direction'] = resolveLiveTextDirection(rawOp['direction']);
+    }
+    const rawMaxWidth =
+      typeof rawOp['maxWidthPx'] === 'number'
+        ? rawOp['maxWidthPx']
+        : typeof rawOp['maxWidth'] === 'number'
+          ? rawOp['maxWidth']
+          : undefined;
+    if (rawMaxWidth !== undefined && Number.isFinite(rawMaxWidth) && rawMaxWidth > 0) {
+      style['maxWidth'] = rawMaxWidth;
+    }
+    if (typeof rawOp['color'] === 'string' && rawOp['color'].trim().length > 0) {
+      style['fill'] = { kind: 'solid', color: rawOp['color'].trim() };
+    }
+    if (typeof rawOp['opacity'] === 'number' && Number.isFinite(rawOp['opacity'])) {
+      style['opacity'] = Math.min(1, Math.max(0, rawOp['opacity']));
+    }
+    if (typeof style['italic'] !== 'boolean') style['italic'] = false;
+    if (typeof style['tracking'] !== 'number' || !Number.isFinite(style['tracking'])) {
+      style['tracking'] = 0;
+    }
+    if (typeof style['blendMode'] !== 'string') style['blendMode'] = 'normal';
+    if (typeof style['opacity'] !== 'number' || !Number.isFinite(style['opacity'])) {
+      style['opacity'] = 1;
+    }
     obj['textStyle'] = style;
-    if (rawOp['position'] && typeof rawOp['position'] === 'object') {
-      const tf = ((obj['transform'] as Record<string, unknown> | undefined) ?? {}) as Record<
-        string,
-        unknown
-      >;
-      tf['position'] = {
-        ...(tf['position'] as Record<string, unknown>),
-        ...(rawOp['position'] as object),
-      };
+    const pos =
+      rawOp['position'] && typeof rawOp['position'] === 'object'
+        ? (rawOp['position'] as { x?: unknown; y?: unknown })
+        : undefined;
+    const nextX =
+      typeof rawOp['xPx'] === 'number' && Number.isFinite(rawOp['xPx'])
+        ? clampLiveTextCoord(rawOp['xPx'])
+        : typeof pos?.x === 'number' && Number.isFinite(pos.x)
+          ? clampLiveTextCoord(pos.x)
+          : undefined;
+    const nextY =
+      typeof rawOp['yPx'] === 'number' && Number.isFinite(rawOp['yPx'])
+        ? clampLiveTextCoord(rawOp['yPx'])
+        : typeof pos?.y === 'number' && Number.isFinite(pos.y)
+          ? clampLiveTextCoord(pos.y)
+          : undefined;
+    if (nextX !== undefined || nextY !== undefined) {
+      const tf = ((obj['transform'] as Record<string, unknown> | undefined) ?? {
+        x: 0,
+        y: 0,
+        scaleX: 1,
+        scaleY: 1,
+        rotationDeg: 0,
+        opacity: 1,
+        crop: { left: 0, top: 0, right: 0, bottom: 0 },
+      }) as Record<string, unknown>;
+      if (nextX !== undefined) tf['x'] = nextX;
+      if (nextY !== undefined) tf['y'] = nextY;
+      delete tf['position'];
       obj['transform'] = tf;
     }
     visual['updatedAt'] = new Date().toISOString();
     return {
       bundle,
-      operationKind: 'text.setContent',
+      operationKind: rawKind,
       receiptExtras: { objectId: targetObjId },
     };
   }
 
   if (rawKind === 'motion.setKeyframe' || rawKind === 'motion.removeKeyframe') {
     const clipObjects = ensureClipObjects();
+    const visualObjects = isPlainRecord(visual['visualObjects']) ? visual['visualObjects'] : {};
+    const rawBinding = isPlainRecord(rawOp['binding']) ? rawOp['binding'] : undefined;
+    const rawKey = isPlainRecord(rawOp['key']) ? rawOp['key'] : undefined;
+
+    const rawOwnerKind = rawBinding?.['ownerKind'] ?? rawOp['ownerKind'];
+    const ownerKind: PropertyBindingV2['ownerKind'] = (
+      PROPERTY_OWNER_KINDS as readonly string[]
+    ).includes(String(rawOwnerKind))
+      ? (rawOwnerKind as PropertyBindingV2['ownerKind'])
+      : 'visual-object';
+
+    const rawTimeDomain = rawBinding?.['timeDomain'] ?? rawOp['timeDomain'];
+    const timeDomain: PropertyBindingV2['timeDomain'] = (
+      PROPERTY_TIME_DOMAINS as readonly string[]
+    ).includes(String(rawTimeDomain))
+      ? (rawTimeDomain as PropertyBindingV2['timeDomain'])
+      : 'composition';
+
+    const resolveClipToOwner = (rawClipId: unknown): string | undefined => {
+      if (typeof rawClipId !== 'string' || rawClipId.trim().length === 0) return undefined;
+      const cid = rawClipId.trim();
+      if (clipObjects[cid]) return clipObjects[cid];
+      const mediaControllerId = `media-controller-${cid}`;
+      return Object.hasOwn(visualObjects, mediaControllerId) ? mediaControllerId : cid;
+    };
+
+    const nonEmptyStr = (v: unknown): string | undefined =>
+      typeof v === 'string' && v.trim().length > 0 ? v.trim() : undefined;
+
     const ownerId =
-      (typeof rawOp['objectId'] === 'string' ? rawOp['objectId'] : undefined) ??
-      (typeof rawOp['clipId'] === 'string'
-        ? (clipObjects[rawOp['clipId']] ?? rawOp['clipId'])
-        : undefined);
-    const property = typeof rawOp['property'] === 'string' ? rawOp['property'] : 'opacity';
-    const timeUs = Math.max(0, Math.trunc(Number(rawOp['timeUs'] ?? 0)));
-    if (!ownerId) throw new Error(`${rawKind} requires objectId or clipId.`);
-    const anims = Array.isArray(visual['propertyAnimations'])
-      ? (visual['propertyAnimations'] as Array<Record<string, unknown>>)
-      : [];
-    let anim = anims.find((a) => {
-      const b = a['binding'] as Record<string, unknown> | undefined;
-      return b?.['ownerId'] === ownerId && b?.['property'] === property;
-    });
-    if (rawKind === 'motion.setKeyframe') {
-      const value = Number(rawOp['value'] ?? 1);
-      const interpolation =
-        typeof rawOp['interpolation'] === 'string' ? rawOp['interpolation'] : 'ease-out';
-      if (!anim) {
-        anim = {
-          id: `anim-${idPrefix}`,
-          binding: { ownerKind: 'visual-object', ownerId, property, timeDomain: 'composition' },
-          keyframes: [],
-        };
-        anims.push(anim);
-      }
-      const kfs = (anim['keyframes'] as Array<Record<string, unknown>>) ?? [];
-      const existingIdx = kfs.findIndex((k) => k['timeUs'] === timeUs);
-      const kf = { id: `kf-${idPrefix}-${kfs.length}`, timeUs, value, interpolation };
-      if (existingIdx >= 0) kfs[existingIdx] = kf;
-      else kfs.push(kf);
-      kfs.sort((a, b) => Number(a['timeUs']) - Number(b['timeUs']));
-      anim['keyframes'] = kfs;
-    } else if (anim) {
-      const kfs = (anim['keyframes'] as Array<Record<string, unknown>>) ?? [];
-      anim['keyframes'] = kfs.filter((k) => k['timeUs'] !== timeUs);
+      nonEmptyStr(rawBinding?.['ownerId']) ??
+      nonEmptyStr(rawBinding?.['objectId']) ??
+      nonEmptyStr(rawOp['objectId']) ??
+      nonEmptyStr(rawOp['ownerId']) ??
+      resolveClipToOwner(rawBinding?.['clipId'] ?? rawOp['clipId']);
+    if (!ownerId) {
+      throw new Error(`${rawKind} requires binding.ownerId, objectId, or clipId.`);
     }
-    visual['propertyAnimations'] = anims;
+
+    const propertyId =
+      nonEmptyStr(rawBinding?.['propertyId']) ??
+      nonEmptyStr(rawBinding?.['property']) ??
+      nonEmptyStr(rawOp['propertyId']) ??
+      nonEmptyStr(rawOp['property']) ??
+      'opacity';
+
+    const rawTimeUs = rawKey?.['timeUs'] ?? rawOp['timeUs'] ?? 0;
+    const timeUs =
+      typeof rawTimeUs === 'number' && Number.isFinite(rawTimeUs)
+        ? Math.max(0, Math.trunc(rawTimeUs))
+        : 0;
+
+    const binding: PropertyBindingV2 = { ownerKind, ownerId, propertyId, timeDomain };
+    const bindingKey = canonicalBindingKey(binding);
+    const animMap = normalizePropertyAnimationsMap(visual['propertyAnimations']);
+    const existingEntry = animMap[bindingKey];
+    const existingValue = isPlainRecord(existingEntry?.['value'])
+      ? existingEntry['value']
+      : undefined;
+    const existingCurve = isPlainRecord(existingValue?.['curve'])
+      ? existingValue['curve']
+      : undefined;
+    const currentKeyframes = sanitizeLiveCurveKeyframes(existingCurve?.['keyframes']);
+
+    if (rawKind === 'motion.setKeyframe') {
+      const rawVal = rawKey?.['value'] ?? rawOp['value'];
+      const numericValue =
+        typeof rawVal === 'number' && Number.isFinite(rawVal) ? rawVal : Number(rawVal ?? 1);
+      if (!Number.isFinite(numericValue)) {
+        throw new Error('motion.setKeyframe requires a finite numeric value.');
+      }
+      const { interpolation, bezier } = normalizeLiveKeyframeInterpolation(
+        rawKey?.['interpolation'] ?? rawOp['interpolation'],
+        rawKey?.['bezier'] ?? rawOp['bezier'],
+      );
+      const nextKeyframe: KeyframeV1 =
+        bezier !== undefined
+          ? { timeUs, value: numericValue, interpolation, bezier }
+          : { timeUs, value: numericValue, interpolation };
+      const nextKeyframes = currentKeyframes
+        .filter((k) => k.timeUs !== timeUs)
+        .concat(nextKeyframe)
+        .sort((a, b) => a.timeUs - b.timeUs);
+      const rawValueKind = rawKey?.['kind'] ?? existingValue?.['kind'];
+      const valueKind: 'scalar' | 'angle' | 'hue' =
+        rawValueKind === 'angle' || rawValueKind === 'hue' || rawValueKind === 'scalar'
+          ? rawValueKind
+          : propertyId === 'rotationDeg'
+            ? 'angle'
+            : 'scalar';
+      animMap[bindingKey] = {
+        binding,
+        value: {
+          kind: valueKind,
+          curve: { keyframes: nextKeyframes },
+        },
+      };
+    } else if (existingEntry !== undefined) {
+      const remainingKeyframes = currentKeyframes.filter((k) => k.timeUs !== timeUs);
+      if (remainingKeyframes.length === 0) {
+        delete animMap[bindingKey];
+      } else {
+        const valueKind =
+          existingValue?.['kind'] === 'angle' || existingValue?.['kind'] === 'hue'
+            ? existingValue['kind']
+            : propertyId === 'rotationDeg'
+              ? 'angle'
+              : 'scalar';
+        animMap[bindingKey] = {
+          binding,
+          value: {
+            kind: valueKind,
+            curve: { keyframes: remainingKeyframes },
+          },
+        };
+      }
+    }
+
+    visual['propertyAnimations'] = animMap;
     visual['updatedAt'] = new Date().toISOString();
     return {
       bundle,
       operationKind: rawKind,
-      receiptExtras: { ownerId, property, timeUs },
+      receiptExtras: { bindingKey, ownerId, propertyId, property: propertyId, timeUs },
     };
   }
 
@@ -2213,11 +3135,287 @@ export interface LiveProjectHeadPortLike {
   }): Promise<{ readonly resultingRevision: string }>;
 }
 
+export interface LiveStageFolderAssetInput {
+  readonly projectId: string;
+  readonly expectedRevision: string;
+  readonly assetId: string;
+  readonly kind: 'video' | 'audio' | 'image';
+  readonly displayName: string;
+  readonly mimeType: string;
+  readonly sha256: string;
+  readonly bytes: number;
+  readonly filePath: string;
+  readonly folderRoot: string;
+}
+
+export interface LiveStageFolderAssetResult {
+  readonly ok: boolean;
+  readonly stagedPath?: string | undefined;
+  readonly error?: string | undefined;
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Stages a local media file into a `.joyproj` project folder through the folder worker's
+ * atomic `media.recovery` (`begin-import` -> `append` -> `finish`) stream so `<folder>/assets/<sha256>.bin`
+ * and `joy_folder_assets` stay authoritative and immediately playable (`BUG-P11-JC-11`).
+ */
+export async function stageLiveMcpFolderAsset(
+  input: LiveStageFolderAssetInput & {
+    readonly restoreStream: (
+      projectId: string,
+      request: FolderRecoveryRequest,
+      mode: 'import',
+    ) => Promise<unknown>;
+  },
+): Promise<LiveStageFolderAssetResult> {
+  let token: string | undefined;
+  let finishSent = false;
+  try {
+    const begun = await input.restoreStream(
+      input.projectId,
+      {
+        action: 'begin-import',
+        assetId: input.assetId,
+        expectedRevision: input.expectedRevision,
+        sha256: input.sha256,
+        bytes: input.bytes,
+        mediaKind: input.kind,
+        displayName: input.displayName,
+        mimeType: input.mimeType,
+      },
+      'import',
+    );
+    if (
+      !isPlainRecord(begun) ||
+      begun['kind'] !== 'begun' ||
+      typeof begun['token'] !== 'string' ||
+      !RECOVERY_TOKEN.test(begun['token'])
+    ) {
+      return {
+        ok: false,
+        error: `Folder asset staging refused for "${input.displayName}" (${String(isPlainRecord(begun) ? begun['kind'] : 'unavailable')}).`,
+      };
+    }
+    token = begun['token'];
+
+    const fd = openSync(input.filePath, 'r');
+    try {
+      const chunkBuf = Buffer.allocUnsafe(
+        Math.min(MAX_RECOVERY_CHUNK_BYTES, Math.max(1, input.bytes)),
+      );
+      let offset = 0;
+      while (offset < input.bytes) {
+        const toRead = Math.min(chunkBuf.byteLength, input.bytes - offset);
+        const bytesRead = readSync(fd, chunkBuf, 0, toRead, offset);
+        if (bytesRead <= 0) {
+          return { ok: false, error: `Unexpected EOF while staging "${input.displayName}".` };
+        }
+        const slice =
+          bytesRead === chunkBuf.byteLength ? chunkBuf : chunkBuf.subarray(0, bytesRead);
+        const appended = await input.restoreStream(
+          input.projectId,
+          {
+            action: 'append',
+            token,
+            offset,
+            dataBase64: slice.toString('base64'),
+          },
+          'import',
+        );
+        if (
+          !isPlainRecord(appended) ||
+          appended['kind'] !== 'appended' ||
+          appended['nextOffset'] !== offset + bytesRead
+        ) {
+          return {
+            ok: false,
+            error: `Folder asset chunk append failed for "${input.displayName}".`,
+          };
+        }
+        offset += bytesRead;
+      }
+    } finally {
+      closeSync(fd);
+    }
+
+    finishSent = true;
+    const finished = await input.restoreStream(
+      input.projectId,
+      { action: 'finish', token },
+      'import',
+    );
+    if (
+      !isPlainRecord(finished) ||
+      finished['kind'] !== 'added' ||
+      finished['assetId'] !== input.assetId ||
+      finished['sha256'] !== input.sha256 ||
+      finished['bytes'] !== input.bytes
+    ) {
+      return {
+        ok: false,
+        error: `Folder asset publication failed for "${input.displayName}" (${String(isPlainRecord(finished) ? finished['kind'] : 'unavailable')}).`,
+      };
+    }
+    return {
+      ok: true,
+      stagedPath: join(input.folderRoot, 'assets', `${input.sha256}.bin`),
+    };
+  } catch (error) {
+    return {
+      ok: false,
+      error: error instanceof Error ? error.message : String(error),
+    };
+  } finally {
+    if (token !== undefined && !finishSent) {
+      try {
+        await input.restoreStream(input.projectId, { action: 'abort', token }, 'import');
+      } catch {
+        /* best-effort abort */
+      }
+    }
+  }
+}
+
+function stageFolderAssetDirectly(input: {
+  readonly folderRoot: string;
+  readonly sourcePath: string;
+  readonly assetId: string;
+  readonly kind: 'video' | 'audio' | 'image';
+  readonly displayName: string;
+  readonly sha256: string;
+  readonly bytes: number;
+  readonly mimeType: string;
+}): string {
+  const assetsDir = join(input.folderRoot, 'assets');
+  mkdirSync(assetsDir, { recursive: true });
+  const dest = join(assetsDir, `${input.sha256}.bin`);
+  if (!existsSync(dest)) {
+    copyFileSync(input.sourcePath, dest);
+  }
+  const sqlitePath = join(input.folderRoot, 'project.sqlite');
+  if (existsSync(sqlitePath)) {
+    const db = new DatabaseSync(sqlitePath);
+    try {
+      const table = db
+        .prepare(
+          "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'joy_folder_assets'",
+        )
+        .get() as { name?: string } | undefined;
+      if (table?.name === 'joy_folder_assets') {
+        const cols = db.prepare('PRAGMA table_info(joy_folder_assets)').all() as Array<{
+          name?: string;
+        }>;
+        const hasMime = cols.some((c) => c.name === 'mime_type');
+        const relativePath = `assets/${input.sha256}.bin`;
+        if (hasMime) {
+          db.prepare(
+            'INSERT OR IGNORE INTO joy_folder_assets (asset_id, kind, display_name, sha256, bytes, relative_path, mime_type) VALUES (?, ?, ?, ?, ?, ?, ?)',
+          ).run(
+            input.assetId,
+            input.kind,
+            input.displayName,
+            input.sha256,
+            input.bytes,
+            relativePath,
+            input.mimeType,
+          );
+        } else {
+          db.prepare(
+            'INSERT OR IGNORE INTO joy_folder_assets (asset_id, kind, display_name, sha256, bytes, relative_path) VALUES (?, ?, ?, ?, ?, ?)',
+          ).run(
+            input.assetId,
+            input.kind,
+            input.displayName,
+            input.sha256,
+            input.bytes,
+            relativePath,
+          );
+        }
+      }
+    } finally {
+      db.close();
+    }
+  }
+  return dest;
+}
+
+function sanitizeLiveMediaDisplayName(rawDisplayName: unknown, fallbackFilePath: string): string {
+  const clean = (value: string): string => {
+    const normalized = value.trim().replace(/[\\/]+/gu, '/');
+    const lastSegment =
+      normalized
+        .split('/')
+        .filter((seg) => seg.length > 0)
+        .at(-1) ?? '';
+    let out = '';
+    for (const ch of lastSegment) {
+      const code = ch.charCodeAt(0);
+      if (code < 0x20 || code === 0x7f) continue;
+      out += ch;
+    }
+    return out.trim().slice(0, 255);
+  };
+  if (typeof rawDisplayName === 'string' && rawDisplayName.trim().length > 0) {
+    const candidate = clean(rawDisplayName);
+    if (candidate.length > 0) return candidate;
+  }
+  const fallback = clean(fallbackFilePath);
+  return fallback.length > 0 ? fallback : 'media-asset';
+}
+
+function inferLiveMediaMimeType(kind: 'video' | 'audio' | 'image', ext: string): string {
+  if (kind === 'audio') {
+    switch (ext) {
+      case '.mp3':
+        return 'audio/mpeg';
+      case '.m4a':
+        return 'audio/mp4';
+      case '.aac':
+        return 'audio/aac';
+      case '.flac':
+        return 'audio/flac';
+      case '.ogg':
+      case '.opus':
+        return 'audio/ogg';
+      default:
+        return 'audio/wav';
+    }
+  }
+  if (kind === 'image') {
+    switch (ext) {
+      case '.png':
+        return 'image/png';
+      case '.webp':
+        return 'image/webp';
+      case '.gif':
+        return 'image/gif';
+      default:
+        return 'image/jpeg';
+    }
+  }
+  switch (ext) {
+    case '.webm':
+      return 'video/webm';
+    case '.mov':
+      return 'video/quicktime';
+    case '.mkv':
+      return 'video/x-matroska';
+    default:
+      return 'video/mp4';
+  }
+}
+
 export function createLiveProjectHeadRpcExecutor(deps: {
   readonly coordinator: DesktopSkillCoordinator;
   readonly projectsRoot: string | null;
   readonly heads: LiveProjectHeadPortLike;
   readonly resolveProjectFolderRoot?: ((projectId: string) => string | undefined) | undefined;
+  readonly stageFolderAsset?:
+    ((input: LiveStageFolderAssetInput) => Promise<LiveStageFolderAssetResult>) | undefined;
   readonly registerLocalAsset?:
     | ((
         asset: {
@@ -2232,7 +3430,12 @@ export function createLiveProjectHeadRpcExecutor(deps: {
       ) => void)
     | undefined;
   readonly onHeadCommitted?:
-    ((info: { readonly projectId: string; readonly revision: string }) => void) | undefined;
+    | ((info: {
+        readonly projectId: string;
+        readonly revision: string;
+        readonly mediaImported?: boolean | undefined;
+      }) => void)
+    | undefined;
 }): Pick<LiveEditorRpcAdapter, 'inspectProject' | 'discoverTargets' | 'applyEdit' | 'undoEdit'> {
   const undoStacks = new Map<
     string,
@@ -2242,6 +3445,58 @@ export function createLiveProjectHeadRpcExecutor(deps: {
       readonly baseBundle: Record<string, unknown>;
     }>
   >();
+
+  const resolveHeadForArgs = async (
+    args: Readonly<Record<string, unknown>>,
+  ): Promise<
+    | { readonly ok: true; readonly projectId: string; readonly head: LiveProjectHeadLike }
+    | {
+        readonly ok: false;
+        readonly requestedProjectId: string;
+        readonly activeProjectId?: string | undefined;
+      }
+  > => {
+    const active = deps.coordinator.getActiveWindowBinding();
+    const requestedProjectId =
+      typeof args['projectId'] === 'string' && args['projectId'].trim().length > 0
+        ? args['projectId'].trim()
+        : undefined;
+    const directProjectId = requestedProjectId ?? active?.projectId ?? 'local-editor-project';
+    const directHead = await deps.heads.readHead(directProjectId);
+    if (directHead && directHead.bundle) {
+      return { ok: true, projectId: directProjectId, head: directHead };
+    }
+    if (requestedProjectId && active?.projectId && requestedProjectId !== active.projectId) {
+      const activeHead = await deps.heads.readHead(active.projectId);
+      if (activeHead && activeHead.bundle) {
+        const visualTitle =
+          typeof activeHead.bundle.visual?.['title'] === 'string'
+            ? activeHead.bundle.visual['title']
+            : undefined;
+        const timelineTitle =
+          typeof activeHead.bundle.timeline?.['title'] === 'string'
+            ? activeHead.bundle.timeline['title']
+            : undefined;
+        const folderRoot = deps.resolveProjectFolderRoot?.(active.projectId);
+        const folderName = folderRoot ? basename(folderRoot) : undefined;
+        if (
+          matchesActiveProjectAlias(requestedProjectId, [
+            active.title,
+            visualTitle,
+            timelineTitle,
+            folderName,
+          ])
+        ) {
+          return { ok: true, projectId: active.projectId, head: activeHead };
+        }
+      }
+    }
+    return {
+      ok: false,
+      requestedProjectId: directProjectId,
+      ...(active?.projectId ? { activeProjectId: active.projectId } : {}),
+    };
+  };
 
   const inspectActiveProject = async () => {
     const active = deps.coordinator.getActiveWindowBinding();
@@ -2258,19 +3513,19 @@ export function createLiveProjectHeadRpcExecutor(deps: {
     inspectProject: inspectActiveProject,
     discoverTargets: inspectActiveProject,
     applyEdit: async (args) => {
-      const active = deps.coordinator.getActiveWindowBinding();
-      const projectId =
-        typeof args['projectId'] === 'string' && args['projectId'].trim().length > 0
-          ? args['projectId'].trim()
-          : (active?.projectId ?? 'local-editor-project');
-      const head = await deps.heads.readHead(projectId);
-      if (!head || !head.bundle) {
+      const resolved = await resolveHeadForArgs(args);
+      if (!resolved.ok) {
+        const activeHint = resolved.activeProjectId
+          ? ` Active projectId is "${resolved.activeProjectId}" (omit projectId or pass the active UUID/title).`
+          : '';
         return {
           ok: false,
           code: 'PROJECT_NOT_FOUND',
-          message: `Project "${projectId}" has no saved head.`,
+          ...(resolved.activeProjectId ? { activeProjectId: resolved.activeProjectId } : {}),
+          message: `Project "${resolved.requestedProjectId}" has no saved head.${activeHint}`,
         };
       }
+      const { projectId, head } = resolved;
       const expectedRevision =
         typeof args['expectedRevision'] === 'string' && args['expectedRevision'].trim().length > 0
           ? args['expectedRevision'].trim()
@@ -2305,41 +3560,94 @@ export function createLiveProjectHeadRpcExecutor(deps: {
           throw new Error('media.import rejects symlinks and non-regular files.');
         }
         const bytesBuf = readFileSync(resolvedFile);
+        const sourceByteCount = bytesBuf.byteLength;
+        if (sourceByteCount < 1) {
+          throw new Error(`Media file "${basename(resolvedFile)}" is empty (0 bytes).`);
+        }
         const sha256 = createHash('sha256').update(bytesBuf).digest('hex');
         const ext = extname(resolvedFile).toLowerCase();
         const inferredKind: 'video' | 'audio' | 'image' =
-          rawOp['mediaKind'] === 'audio' || /\.(?:wav|mp3|aac|flac|m4a|ogg)$/i.test(ext)
+          rawOp['mediaKind'] === 'audio' || /\.(?:wav|mp3|aac|flac|m4a|ogg|opus)$/i.test(ext)
             ? 'audio'
             : rawOp['mediaKind'] === 'image' || /\.(?:png|jpe?g|webp|gif)$/i.test(ext)
               ? 'image'
               : 'video';
-        const mimeType =
-          inferredKind === 'audio'
-            ? ext === '.mp3'
-              ? 'audio/mpeg'
-              : 'audio/wav'
-            : inferredKind === 'image'
-              ? ext === '.png'
-                ? 'image/png'
-                : 'image/jpeg'
-              : 'video/mp4';
-        const assetId = `asset-${sha256.slice(0, 16)}`;
-        const displayName =
-          typeof rawOp['displayName'] === 'string' && rawOp['displayName'].trim().length > 0
-            ? rawOp['displayName'].trim()
-            : basename(resolvedFile);
-        let stagedPath = resolvedFile;
-        const folderRoot = deps.resolveProjectFolderRoot?.(projectId);
-        if (folderRoot && existsSync(folderRoot)) {
-          const originalsDir = join(folderRoot, 'originals');
-          mkdirSync(originalsDir, { recursive: true });
-          const dest = join(originalsDir, `${assetId}${ext || '.bin'}`);
-          if (!existsSync(dest)) {
-            copyFileSync(resolvedFile, dest);
+        const mimeType = inferLiveMediaMimeType(inferredKind, ext);
+        const displayName = sanitizeLiveMediaDisplayName(rawOp['displayName'], resolvedFile);
+        const rawVisualAssets = head.bundle?.visual?.['assets'];
+        const existingVisualAssets =
+          rawVisualAssets && typeof rawVisualAssets === 'object' && !Array.isArray(rawVisualAssets)
+            ? (rawVisualAssets as Record<string, unknown>)
+            : {};
+        let reusedAssetId: string | undefined;
+        for (const [existingId, rawAsset] of Object.entries(existingVisualAssets)) {
+          if (!rawAsset || typeof rawAsset !== 'object' || Array.isArray(rawAsset)) continue;
+          const assetRec = rawAsset as Record<string, unknown>;
+          if (
+            assetRec['sha256'] === sha256 &&
+            assetRec['bytes'] === sourceByteCount &&
+            assetRec['kind'] === inferredKind &&
+            assetRec['originalIdentity'] === undefined
+          ) {
+            reusedAssetId = existingId;
+            break;
           }
-          stagedPath = dest;
         }
-        const byteCount = statSync(stagedPath).size;
+        const folderRoot = deps.resolveProjectFolderRoot?.(projectId);
+        const folderAssetBinPath =
+          folderRoot && existsSync(folderRoot)
+            ? join(folderRoot, 'assets', `${sha256}.bin`)
+            : undefined;
+        const canReuseExisting =
+          reusedAssetId !== undefined &&
+          (folderAssetBinPath === undefined || existsSync(folderAssetBinPath));
+        let assetId: string;
+        if (canReuseExisting) {
+          assetId = reusedAssetId!;
+        } else {
+          do {
+            assetId = `folder-import-${randomBytes(16).toString('hex')}`;
+          } while (Object.hasOwn(existingVisualAssets, assetId));
+        }
+        let stagedPath = resolvedFile;
+        if (canReuseExisting) {
+          if (folderAssetBinPath !== undefined) {
+            stagedPath = folderAssetBinPath;
+          }
+        } else if (folderRoot && existsSync(folderRoot)) {
+          if (deps.stageFolderAsset) {
+            const staged = await deps.stageFolderAsset({
+              projectId,
+              expectedRevision: head.revision,
+              assetId,
+              kind: inferredKind,
+              displayName,
+              mimeType,
+              sha256,
+              bytes: sourceByteCount,
+              filePath: resolvedFile,
+              folderRoot,
+            });
+            if (!staged.ok) {
+              throw new Error(
+                staged.error ?? `Failed to stage "${displayName}" into project folder.`,
+              );
+            }
+            stagedPath = staged.stagedPath ?? join(folderRoot, 'assets', `${sha256}.bin`);
+          } else {
+            stagedPath = stageFolderAssetDirectly({
+              folderRoot,
+              sourcePath: resolvedFile,
+              assetId,
+              kind: inferredKind,
+              displayName,
+              sha256,
+              bytes: sourceByteCount,
+              mimeType,
+            });
+          }
+        }
+        const byteCount = sourceByteCount;
         deps.registerLocalAsset?.(
           {
             id: assetId,
@@ -2358,6 +3666,7 @@ export function createLiveProjectHeadRpcExecutor(deps: {
           sha256,
           bytes: byteCount,
           mimeType,
+          stagedPath,
           ...(typeof rawOp['durationUs'] === 'number'
             ? { durationUs: Math.trunc(rawOp['durationUs']) }
             : {}),
@@ -2394,7 +3703,11 @@ export function createLiveProjectHeadRpcExecutor(deps: {
       if (stack.length > 32) stack.shift();
       undoStacks.set(projectId, stack);
 
-      deps.onHeadCommitted?.({ projectId, revision: committed.resultingRevision });
+      deps.onHeadCommitted?.({
+        projectId,
+        revision: committed.resultingRevision,
+        ...(importedAsset ? { mediaImported: true } : {}),
+      });
       return {
         ok: true,
         projectId,
@@ -2405,19 +3718,19 @@ export function createLiveProjectHeadRpcExecutor(deps: {
       };
     },
     undoEdit: async (args) => {
-      const active = deps.coordinator.getActiveWindowBinding();
-      const projectId =
-        typeof args['projectId'] === 'string' && args['projectId'].trim().length > 0
-          ? args['projectId'].trim()
-          : (active?.projectId ?? 'local-editor-project');
-      const head = await deps.heads.readHead(projectId);
-      if (!head) {
+      const resolved = await resolveHeadForArgs(args);
+      if (!resolved.ok) {
+        const activeHint = resolved.activeProjectId
+          ? ` Active projectId is "${resolved.activeProjectId}".`
+          : '';
         return {
           ok: false,
           code: 'PROJECT_NOT_FOUND',
-          message: `Project "${projectId}" not found.`,
+          ...(resolved.activeProjectId ? { activeProjectId: resolved.activeProjectId } : {}),
+          message: `Project "${resolved.requestedProjectId}" not found.${activeHint}`,
         };
       }
+      const { projectId, head } = resolved;
       if (
         typeof args['expectedRevision'] === 'string' &&
         args['expectedRevision'].trim().length > 0 &&

@@ -160,6 +160,20 @@ export function timelineClipGeometryForKind(
     : TIMELINE_CLIP_KIND_GEOMETRY.video;
 }
 
+const NON_TIMED_SPEED_BADGE_KINDS: ReadonlySet<TimelineClipChromeKind> = new Set([
+  'text',
+  'caption',
+  'image',
+  'adjust',
+  'effect',
+  'filter',
+]);
+
+/** True only for timed media clips where a playback speed badge (e.g. `2×`) is meaningful (`BUG-P11-JC-21`). */
+export function clipSupportsSpeedBadge(kind: TimelineClipChromeKind): boolean {
+  return !NON_TIMED_SPEED_BADGE_KINDS.has(kind);
+}
+
 export interface ClipHeaderVisibility {
   readonly showIcon: boolean;
   readonly showName: boolean;

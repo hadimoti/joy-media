@@ -78,12 +78,12 @@ describe('parseSha256Sums (PLAN-v4 7b)', () => {
 });
 
 describe('release tag and download links', () => {
-  it('defaults to the version in apps/site/package.json (v1.2.2)', () => {
+  it('defaults to the version in apps/site/package.json (v1.2.3)', () => {
     const pkg = JSON.parse(readFileSync(join(SITE_DIR, 'package.json'), 'utf8')) as {
       version: string;
     };
     expect(DEFAULT_RELEASE_TAG).toBe(`v${pkg.version}`);
-    expect(DEFAULT_RELEASE_TAG).toBe('v1.2.2');
+    expect(DEFAULT_RELEASE_TAG).toBe('v1.2.3');
   });
 
   it('rejects tags that are not vX.Y.Z', () => {

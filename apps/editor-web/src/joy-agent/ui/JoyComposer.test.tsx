@@ -90,7 +90,9 @@ describe('6C-01 shared compact black JoyComposer', () => {
     const modelTrigger = container.querySelector<HTMLButtonElement>('.joy-composer-model-trigger');
     expect(modelTrigger?.textContent).toContain('claude-sonnet-4-5');
     expect(modelTrigger?.textContent).toContain('High');
-    expect(modelTrigger?.getAttribute('aria-label')).toContain('Claude (Anthropic)');
+    expect(modelTrigger?.getAttribute('aria-label')).toBe(
+      'Model selector: Claude (Anthropic) claude-sonnet-4-5 High',
+    );
     await act(async () => modelTrigger?.click());
     expect(onOpenModelPicker).toHaveBeenCalledTimes(1);
 
@@ -116,5 +118,33 @@ describe('6C-01 shared compact black JoyComposer', () => {
     expect(stopBtn?.getAttribute('aria-label')).toBe('Stop response');
     await act(async () => stopBtn?.click());
     expect(onStop).toHaveBeenCalledTimes(1);
+  });
+
+  it('uses active ACP harness display name and effort level in composer model selector aria-label (BUG-P11-JC-16)', async () => {
+    container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+
+    await act(async () => {
+      root?.render(
+        <JoyComposer
+          value=""
+          onChange={() => undefined}
+          onSubmit={() => undefined}
+          providerId="grok"
+          harnessLabel="Grok Build"
+          modelLabel="Grok 4.7"
+          reasoningEffort="high"
+        />,
+      );
+    });
+
+    const modelTrigger = container.querySelector<HTMLButtonElement>('.joy-composer-model-trigger');
+    expect(modelTrigger?.textContent).toContain('Grok Build');
+    expect(modelTrigger?.textContent).toContain('Grok 4.7');
+    expect(modelTrigger?.textContent).toContain('High');
+    expect(modelTrigger?.getAttribute('aria-label')).toBe(
+      'Model selector: Grok Build Grok 4.7 High',
+    );
   });
 });

@@ -1109,5 +1109,62 @@ describe('native Joy Code session migration adapter', () => {
       currentProjectRevision: 'head-2',
     });
     expect(fencedCommitCalls).toBe(1);
+
+    // Case 7 (BUG-P11-JC-14): Unfenced terminal save retries `stale-project` when concurrent
+    // `joy_edit` commits advance the project head without altering session indexRevision.
+    let unfencedHead = 'head-10';
+    let unfencedAttempts = 0;
+    const hostConcurrentJoyEdit = createDesktopJoyCodeProjectSessionNativeHost({
+      browserProjectId: 'browser-id',
+      catalogProjectId: 'catalog-id',
+      resolveNativeHead: async () => ({
+        browserProjectId: 'browser-id',
+        catalogProjectId: 'catalog-id',
+        projectRevision: unfencedHead,
+        mappingVerified: true,
+      }),
+      bridge: {
+        async invoke(channel) {
+          if (channel === 'desktop.joy-code.project.commit') {
+            unfencedAttempts += 1;
+            if (unfencedAttempts < 3) {
+              unfencedHead = `head-${10 + unfencedAttempts}`;
+              return {
+                schemaVersion: 1,
+                status: 'stale-project',
+                currentProjectRevision: unfencedHead,
+              };
+            }
+            return {
+              schemaVersion: 1,
+              status: 'committed',
+              projectRevision: unfencedHead,
+              indexRevision: 'idx-term-7',
+            };
+          }
+          return {
+            schemaVersion: 1,
+            status: 'missing',
+            projectId: 'catalog-id',
+            projectRevision: unfencedHead,
+            receiptCapacity: { used: 0, limit: 256, remaining: 256 },
+          };
+        },
+      },
+    });
+    await expect(
+      commitJoyCodeProjectWithExactRetry({
+        host: hostConcurrentJoyEdit,
+        expectedIndexRevision: null,
+        indexRevision: 'idx-term-7',
+        operationId: 'op-term-7',
+        record: nextRecord,
+      }),
+    ).resolves.toEqual({
+      status: 'committed',
+      indexRevision: 'idx-term-7',
+      recoveredByReadback: false,
+    });
+    expect(unfencedAttempts).toBe(3);
   });
 });

@@ -473,7 +473,7 @@ class StreamableHttpMcpClient {
     await this.rpc('initialize', {
       protocolVersion: '2025-03-26',
       capabilities: {},
-      clientInfo: { name: 'JOY Media Desktop', version: '1.2.2' },
+      clientInfo: { name: 'JOY Media Desktop', version: '1.2.3' },
     });
     try {
       await this.rpc('notifications/initialized', undefined, true);

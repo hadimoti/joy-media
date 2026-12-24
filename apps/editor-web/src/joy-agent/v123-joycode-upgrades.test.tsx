@@ -9,10 +9,7 @@ import { buildEditorContext } from '@joy-media/agent-tools';
 import { buildReferenceSpikeProject } from '@joy-media/test-fixtures';
 import { AgentPanel } from '../AgentPanel.js';
 import { DEFAULT_AGENT_POLICY } from '../agent-policy-settings.js';
-import {
-  anchorPointForSurface,
-  clampOverlayPointToSafeArea,
-} from '../agent-presence-flight.js';
+import { anchorPointForSurface, clampOverlayPointToSafeArea } from '../agent-presence-flight.js';
 import { EditorSession } from '../editor-session.js';
 import { INITIAL_EDITOR_PROJECT } from '../editor-project.js';
 import {
@@ -221,6 +218,28 @@ describe('JOY Media v1.2.3 Joy Code upgrades & desktop bug fixes', () => {
       target: 'assembleTimeline(project5)',
     });
 
+    // BUG-P11-JC-05: raw JS boilerplate lines like `const runs = await Promise.allSettled([` must become concise human labels.
+    const jsStep = formatToolStep({
+      label: 'CodeMode',
+      status: 'completed',
+      argsSummary: JSON.stringify({
+        code: 'const runs = await Promise.allSettled([\n  joy_edit({ operation: { kind: "media.import" } }),\n]);',
+      }),
+    });
+    expect(jsStep).toMatchObject({
+      kind: 'run',
+      verb: 'Execute timeline script',
+      target: 'parallel timeline edits',
+    });
+    expect(jsStep.fullTitle).not.toContain('Promise.allSettled');
+
+    const rawLabelJsStep = formatToolStep({
+      label: 'Execute timeline script const runs = await Promise.allSettled([',
+      status: 'completed',
+    });
+    expect(rawLabelJsStep.verb).toBe('Execute timeline script');
+    expect(rawLabelJsStep.fullTitle).not.toContain('const runs');
+
     expect(
       formatToolStep({
         label: 'CodeModeWait',
@@ -255,7 +274,8 @@ describe('JOY Media v1.2.3 Joy Code upgrades & desktop bug fixes', () => {
 
   it('builds structured permission summaries with payload details and cleans auto-titles (BUG-05, BUG-11)', () => {
     const summary = formatPermissionRequestSummary({
-      title: 'joy_edit: Staged destructive edit (composition.setDuration) awaiting operator approval',
+      title:
+        'joy_edit: Staged destructive edit (composition.setDuration) awaiting operator approval',
       toolKind: 'edit',
       toolName: 'joy_edit',
       destructive: true,
@@ -271,8 +291,12 @@ describe('JOY Media v1.2.3 Joy Code upgrades & desktop bug fixes', () => {
     expect(summary.heading).toBe('Timeline edit · composition.setDuration');
     expect(summary.isDestructive).toBe(true);
     expect(summary.riskLabel).toBe('Destructive edit');
-    expect(summary.rows.some((r) => r.label === 'Duration' && r.value.includes('22.0s (22,000,000 µs)'))).toBe(true);
-    expect(summary.rows.some((r) => r.label === 'CAS revision' && r.value === 'rev-local-001')).toBe(true);
+    expect(
+      summary.rows.some((r) => r.label === 'Duration' && r.value.includes('22.0s (22,000,000 µs)')),
+    ).toBe(true);
+    expect(
+      summary.rows.some((r) => r.label === 'CAS revision' && r.value === 'rev-local-001'),
+    ).toBe(true);
     expect(summary.jsonPreview).toContain('"durationUs": 22000000');
 
     expect(
@@ -298,11 +322,11 @@ describe('JOY Media v1.2.3 Joy Code upgrades & desktop bug fixes', () => {
     const monitor = document.createElement('div');
     monitor.className = 'monitor-canvas';
     monitor.getBoundingClientRect = () =>
-      ({ left: 200, top: 80, right: 800, bottom: 780, width: 600, height: 700 } as DOMRect);
+      ({ left: 200, top: 80, right: 800, bottom: 780, width: 600, height: 700 }) as DOMRect;
     const approval = document.createElement('div');
     approval.className = 'joy-code-approval-card';
     approval.getBoundingClientRect = () =>
-      ({ left: 900, top: 500, right: 1200, bottom: 680, width: 300, height: 180 } as DOMRect);
+      ({ left: 900, top: 500, right: 1200, bottom: 680, width: 300, height: 180 }) as DOMRect;
     root.append(monitor, approval);
 
     const safeFromMonitor = clampOverlayPointToSafeArea({ x: 500, y: 400 }, root);
@@ -387,7 +411,8 @@ describe('JOY Media v1.2.3 Joy Code upgrades & desktop bug fixes', () => {
         requestId: payload.requestId,
         permissionId: 'perm-1',
         callId: 'tc-1',
-        title: 'joy_edit: Staged destructive edit (composition.setDuration) awaiting operator approval',
+        title:
+          'joy_edit: Staged destructive edit (composition.setDuration) awaiting operator approval',
         toolKind: 'edit',
         toolName: 'joy_edit',
         destructive: true,
@@ -404,7 +429,9 @@ describe('JOY Media v1.2.3 Joy Code upgrades & desktop bug fixes', () => {
     expect(card.textContent).toContain('22.0s (22,000,000 µs)');
     expect(card.textContent).toContain('rev-42');
 
-    const actionButtons = [...card.querySelectorAll<HTMLButtonElement>('.joy-code-approval-actions button')];
+    const actionButtons = [
+      ...card.querySelectorAll<HTMLButtonElement>('.joy-code-approval-actions button'),
+    ];
     expect(actionButtons.map((b) => b.textContent?.trim())).toEqual([
       'Auto Approve',
       'Reject',
@@ -616,9 +643,9 @@ describe('JOY Media v1.2.3 Joy Code upgrades & desktop bug fixes', () => {
     await reopened.waitForNativeReady();
     await reopened.flushNativeCommits();
     expect(
-      reopened.getSnapshot().activeConversation.messages.some((m) =>
-        m.body.includes('Final Turn 2 summary!'),
-      ),
+      reopened
+        .getSnapshot()
+        .activeConversation.messages.some((m) => m.body.includes('Final Turn 2 summary!')),
     ).toBe(true);
     expect(reopened.getSnapshot().nativeWritesBlocked).toBe(false);
 
@@ -631,5 +658,247 @@ describe('JOY Media v1.2.3 Joy Code upgrades & desktop bug fixes', () => {
 
     reopened.dispose();
     coord.dispose();
+  });
+
+  it('shows "Local-only mode is on (ACP paused)" instead of "No model connected" when ACP is active under local-only privacy, while preserving No model connected when no model is selected (BUG-P11-JC-01)', () => {
+    installAcpBridgeMock();
+    const project = buildReferenceSpikeProject();
+    const session = new EditorSession(memoryStorage(), project, INITIAL_EDITOR_PROJECT);
+    const onOpenSettings = vi.fn();
+    const disconnectedEngineClient = {
+      getStatus: () => undefined,
+      subscribeStatus: () => () => undefined,
+    } as unknown as NonNullable<Parameters<typeof AgentPanel>[0]['joyAgentEngineClient']>;
+    activeContainer = document.createElement('div');
+    document.body.append(activeContainer);
+    activeRoot = createRoot(activeContainer);
+
+    // 1. Active ACP harness + local-only mode ON -> must explain ACP is paused by local-only mode, NOT "No model connected".
+    acpSelectionStore.select({
+      agentId: 'qwen',
+      agentName: 'Qwen Code',
+      modelOptionId: 'qwen4-max',
+      modelName: 'Qwen4-Max',
+      reasoningEffort: 'high',
+      writeApprovalPolicy: 'staged-proposal',
+    });
+    act(() => {
+      activeRoot!.render(
+        <AgentPanel
+          project={project}
+          selectedClipIds={[]}
+          playheadUs={0}
+          agentContext={buildEditorContext(project)}
+          onUndo={() => undefined}
+          session={session}
+          joyAgentEngineClient={disconnectedEngineClient}
+          settings={{ ...DEFAULT_AGENT_POLICY, privacyMode: 'local-only' }}
+          storage={memoryStorage() as never}
+          onOpenSettings={onOpenSettings}
+          creativeBriefOptedIn
+        />,
+      );
+    });
+
+    const editReadiness = activeContainer.querySelector('[aria-label="Edit readiness"]');
+    expect(editReadiness).not.toBeNull();
+    expect(editReadiness?.textContent).toContain('Local-only mode is on (ACP paused)');
+    expect(editReadiness?.textContent).not.toContain('No model connected');
+    const settingsBtn = editReadiness?.querySelector<HTMLButtonElement>('button');
+    expect(settingsBtn?.textContent).toContain('Open Joy Code Settings');
+    act(() => settingsBtn?.click());
+    expect(onOpenSettings).toHaveBeenCalledTimes(1);
+
+    // 2. No ACP harness & no BYOK model -> preserves existing "No model connected" card.
+    acpSelectionStore.select(null);
+    act(() => {
+      activeRoot!.render(
+        <AgentPanel
+          project={project}
+          selectedClipIds={[]}
+          playheadUs={0}
+          agentContext={buildEditorContext(project)}
+          onUndo={() => undefined}
+          session={session}
+          joyAgentEngineClient={disconnectedEngineClient}
+          settings={{ ...DEFAULT_AGENT_POLICY, privacyMode: 'local-only' }}
+          storage={memoryStorage() as never}
+          onOpenSettings={onOpenSettings}
+          creativeBriefOptedIn
+        />,
+      );
+    });
+
+    const noModelReadiness = activeContainer.querySelector('[aria-label="Edit readiness"]');
+    expect(noModelReadiness?.textContent).toContain('No model connected');
+    expect(noModelReadiness?.textContent).toContain('Connect a model');
+  });
+
+  it('updates Stop button aria-label dynamically by active tool, preserves interleaved Hermes tool rows between prose blocks, and keeps Working elapsed timer monotonic across sub-steps and remounts (BUG-P11-JC-05, BUG-P11-JC-08)', async () => {
+    vi.useFakeTimers();
+    try {
+      const harness = installAcpBridgeMock();
+      acpSelectionStore.select({
+        agentId: 'qwen',
+        agentName: 'Qwen Code',
+        modelOptionId: 'qwen4-max',
+        modelName: 'Qwen4-Max',
+        reasoningEffort: 'high',
+        writeApprovalPolicy: 'staged-proposal',
+      });
+
+      const storage = memoryStorage();
+      const project = buildReferenceSpikeProject();
+      const session = new EditorSession(storage, project, INITIAL_EDITOR_PROJECT);
+      activeContainer = document.createElement('div');
+      document.body.append(activeContainer);
+      activeRoot = createRoot(activeContainer);
+
+      const renderPanel = () => {
+        act(() => {
+          activeRoot!.render(
+            <AgentPanel
+              project={project}
+              selectedClipIds={[]}
+              playheadUs={0}
+              agentContext={buildEditorContext(project)}
+              onUndo={() => undefined}
+              session={session}
+              settings={DEFAULT_AGENT_POLICY}
+              storage={storage as never}
+              creativeBriefOptedIn
+            />,
+          );
+        });
+      };
+
+      renderPanel();
+      typeAndSend(activeContainer, 'Build hero render and assemble timeline');
+      const promptCall = harness.invokeCalls.find((c) => c.channel === 'desktop.acp.prompt')!;
+      const payload = promptCall.payload as { requestId: string; conversationId: string };
+
+      // Advance 65s -> timer shows 1:05.
+      act(() => {
+        vi.advanceTimersByTime(65_000);
+      });
+      expect(activeContainer.querySelector('.joy-public-elapsed')?.textContent).toBe('1:05');
+
+      // Prose block 1 -> Shell build tool (Stop label must say running command, NOT inspecting).
+      act(() => {
+        harness.emitStream({
+          requestId: payload.requestId,
+          type: 'part',
+          kind: 'text',
+          text: 'Starting hero 3D render.',
+        });
+        harness.emitUi({
+          kind: 'tool-call',
+          conversationId: payload.conversationId,
+          requestId: payload.requestId,
+          toolCall: {
+            callId: 'tc-bash-1',
+            title: 'Bash',
+            status: 'in_progress',
+            input: { command: 'node render.mjs --all' },
+          },
+        });
+      });
+
+      const stopDuringBash = activeContainer.querySelector<HTMLButtonElement>(
+        'button[data-composer-action="stop"]',
+      );
+      expect(stopDuringBash?.getAttribute('aria-label')).toBe('Stop Joy Code running command');
+
+      // Advance 30s (total 95s -> 1:35), complete Bash, start joy_edit, complete joy_edit, stream Prose block 2.
+      act(() => {
+        vi.advanceTimersByTime(30_000);
+        harness.emitUi({
+          kind: 'tool-call-update',
+          conversationId: payload.conversationId,
+          requestId: payload.requestId,
+          toolCall: {
+            callId: 'tc-bash-1',
+            title: 'Bash',
+            status: 'completed',
+            input: { command: 'node render.mjs --all' },
+            output: { exitCode: 0 },
+          },
+        });
+        harness.emitUi({
+          kind: 'tool-call',
+          conversationId: payload.conversationId,
+          requestId: payload.requestId,
+          toolCall: {
+            callId: 'tc-edit-1',
+            title: 'joy_edit',
+            status: 'in_progress',
+            input: { operation: { kind: 'media.import' } },
+          },
+        });
+      });
+
+      expect(
+        activeContainer
+          .querySelector<HTMLButtonElement>('button[data-composer-action="stop"]')
+          ?.getAttribute('aria-label'),
+      ).toBe('Stop Joy Code applying edit');
+
+      act(() => {
+        harness.emitUi({
+          kind: 'tool-call-update',
+          conversationId: payload.conversationId,
+          requestId: payload.requestId,
+          toolCall: {
+            callId: 'tc-edit-1',
+            title: 'joy_edit',
+            status: 'completed',
+            input: { operation: { kind: 'media.import' } },
+          },
+        });
+        harness.emitStream({
+          requestId: payload.requestId,
+          type: 'part',
+          kind: 'text',
+          text: 'Render imported onto V1.',
+        });
+      });
+
+      // Between tools while working: Stop label says working, timer NEVER reset (still 1:35).
+      expect(
+        activeContainer
+          .querySelector<HTMLButtonElement>('button[data-composer-action="stop"]')
+          ?.getAttribute('aria-label'),
+      ).toBe('Stop Joy Code working');
+      expect(activeContainer.querySelector('.joy-public-elapsed')?.textContent).toBe('1:35');
+
+      // Hermes tool-call step rows remain visibly interleaved between prose block 1 and prose block 2.
+      const liveTurn = activeContainer.querySelector('[data-joy-live-turn="true"]')!;
+      const orderedParts = [
+        ...liveTurn.querySelectorAll(
+          '.joy-public-assistant-prose, [data-part-kind="inline-tool-step"]',
+        ),
+      ];
+      expect(orderedParts.map((el) => el.getAttribute('data-part-kind') ?? 'prose')).toEqual([
+        'prose',
+        'inline-tool-step',
+        'inline-tool-step',
+        'prose',
+      ]);
+
+      // Simulate App.tsx reopen unmount/remount after 10 more seconds (total 105s -> 1:45): timer MUST NOT reset!
+      act(() => {
+        vi.advanceTimersByTime(10_000);
+        activeRoot!.unmount();
+      });
+      activeRoot = createRoot(activeContainer);
+      renderPanel();
+      expect(activeContainer.querySelector('.joy-public-elapsed')?.textContent).toBe('1:45');
+
+      await act(async () => {
+        harness.resolvePrompt({ accepted: true, stopReason: 'end_turn' });
+      });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

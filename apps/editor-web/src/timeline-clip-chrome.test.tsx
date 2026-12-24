@@ -193,4 +193,56 @@ describe('5B-07: Per-kind clip heights, headers and sticky visible names', () =>
     expect(narrowVisibleLabel).toBeNull();
     vi.unstubAllGlobals();
   });
+
+  it('suppresses playback speed badges on text and non-media clips even when playbackRate !== 1 while keeping video speed badges (BUG-P11-JC-21)', async () => {
+    vi.stubGlobal('ResizeObserver', undefined);
+    const base = emptySpikeProject({ trackCount: 1, durationUs: 15_000_000 });
+    const composition = base.compositions.root!;
+    const textClip = { ...makeVideoClip('text-1', 0, 4_000_000), playbackRate: 2.27 };
+    const videoClip = { ...makeVideoClip('vid-1', 5_000_000, 5_000_000), playbackRate: 2 };
+    const project = {
+      ...base,
+      compositions: {
+        root: {
+          ...composition,
+          tracks: [{ ...composition.tracks[0]!, clips: [textClip, videoClip] }],
+        },
+      },
+    };
+    mountedHost = document.createElement('div');
+    document.body.appendChild(mountedHost);
+    mountedRoot = createRoot(mountedHost);
+    const noop = vi.fn();
+    await act(async () => {
+      mountedRoot?.render(
+        <TimelinePanel
+          project={project}
+          playheadUs={0}
+          playing={false}
+          selectedIds={[]}
+          viewport={{ originUs: 0, pixelsPerSecond: 60 }}
+          elementKinds={{ 'text-1': 'text', 'vid-1': 'video' }}
+          assetDisplayNames={{
+            [textClip.assetId]: 'Clean Title',
+          }}
+          onViewportChange={noop}
+          autoFit={false}
+          onAutoFitChange={noop}
+          onTogglePlayback={noop}
+          onSeek={noop}
+          onToggleSelection={noop}
+          onClearSelection={noop}
+          onDispatch={noop}
+        />,
+      );
+    });
+
+    const textEl = mountedHost.querySelector<HTMLElement>('[data-clip-id="text-1"]')!;
+    expect(textEl.querySelector('.timeline-clip-badge')).toBeNull();
+    expect(textEl.textContent).not.toContain('2.27');
+
+    const vidEl = mountedHost.querySelector<HTMLElement>('[data-clip-id="vid-1"]')!;
+    expect(vidEl.querySelector('.timeline-clip-badge')?.textContent).toContain('2×');
+    vi.unstubAllGlobals();
+  });
 });

@@ -9,16 +9,7 @@
  */
 
 export type ToolStepKind =
-  | 'read'
-  | 'write'
-  | 'search'
-  | 'run'
-  | 'task'
-  | 'timeline'
-  | 'render'
-  | 'web'
-  | 'wait'
-  | 'error';
+  'read' | 'write' | 'search' | 'run' | 'task' | 'timeline' | 'render' | 'web' | 'wait' | 'error';
 
 export interface FormattedToolStep {
   readonly kind: ToolStepKind;
@@ -69,7 +60,8 @@ const SECRET_PATTERNS: readonly [RegExp, string][] = [
   [/local-revision:v\d+:[^\s"',;)]+/giu, '[revision]'],
 ];
 
-const ABS_PATH_RE = /(?:[A-Za-z]:[\\/][^\s"'`(),;]+|\/(?:Users|home|var|private|Volumes|tmp|opt|etc)\/[^\s"'`(),;]+)/gu;
+const ABS_PATH_RE =
+  /(?:[A-Za-z]:[\\/][^\s"'`(),;]+|\/(?:Users|home|var|private|Volumes|tmp|opt|etc)\/[^\s"'`(),;]+)/gu;
 
 function stripSecrets(text: string): string {
   let out = text;
@@ -93,10 +85,7 @@ export function compactDisplayPath(raw: string): string {
   const parts = normalized.split('/').filter((segment) => segment.length > 0);
   if (parts.length === 0) return normalized;
   const last = parts[parts.length - 1] ?? normalized;
-  if (
-    /^(?:[A-Za-z]:|Users|home|var|private|Volumes)$/iu.test(parts[0] ?? '') &&
-    parts.length > 2
-  ) {
+  if (/^(?:[A-Za-z]:|Users|home|var|private|Volumes)$/iu.test(parts[0] ?? '') && parts.length > 2) {
     const parent = parts[parts.length - 2] ?? '';
     return parent && parent.length <= 20 ? `${parent}/${last}` : last;
   }
@@ -125,7 +114,10 @@ function parseRecord(raw: string | undefined): Record<string, unknown> | undefin
   }
 }
 
-function firstString(obj: Record<string, unknown> | undefined, keys: readonly string[]): string | undefined {
+function firstString(
+  obj: Record<string, unknown> | undefined,
+  keys: readonly string[],
+): string | undefined {
   if (obj === undefined) return undefined;
   for (const key of keys) {
     const val = obj[key];
@@ -134,7 +126,10 @@ function firstString(obj: Record<string, unknown> | undefined, keys: readonly st
   return undefined;
 }
 
-function firstNumber(obj: Record<string, unknown> | undefined, keys: readonly string[]): number | undefined {
+function firstNumber(
+  obj: Record<string, unknown> | undefined,
+  keys: readonly string[],
+): number | undefined {
   if (obj === undefined) return undefined;
   for (const key of keys) {
     const val = obj[key];
@@ -188,9 +183,10 @@ function formatDurationMicros(us: number): string {
   return `${formattedSeconds} (${Math.round(us).toLocaleString('en-US')} µs)`;
 }
 
-function readOperationSummary(
-  args: Record<string, unknown> | undefined,
-): { readonly kind?: string; readonly detail?: string } {
+function readOperationSummary(args: Record<string, unknown> | undefined): {
+  readonly kind?: string;
+  readonly detail?: string;
+} {
   if (args === undefined) return {};
   const op =
     args['operation'] !== null &&
@@ -217,9 +213,70 @@ function readOperationSummary(
   };
 }
 
-function finish(
-  step: Omit<FormattedToolStep, 'fullTitle'>,
-): FormattedToolStep {
+function isRawJsBoilerplateLine(line: string): boolean {
+  const trimmed = line.trim();
+  if (trimmed.length === 0) return true;
+  if (
+    /^(?:const|let|var|import|export|async|function|try|catch|finally|for|while|if|else|switch|return|throw|new|class)\b/u.test(
+      trimmed,
+    )
+  ) {
+    return true;
+  }
+  if (/^(?:await\s+)?Promise\./u.test(trimmed)) return true;
+  if (/^[[{()}\];,]/u.test(trimmed)) return true;
+  if (/[[{(,;=>]$/u.test(trimmed)) return true;
+  if (
+    trimmed.includes('=>') ||
+    trimmed.includes('JSON.stringify(') ||
+    trimmed.includes('require(')
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function summarizeCodeScriptTarget(code: string): string | undefined {
+  const lines = code
+    .split(/\r?\n/u)
+    .map((line) => line.trim())
+    .filter(
+      (line) =>
+        line.length > 0 &&
+        !line.startsWith('//') &&
+        !line.startsWith('#') &&
+        !line.startsWith('/*') &&
+        !line.startsWith('*'),
+    );
+  const firstCodeLine = lines[0];
+  if (firstCodeLine !== undefined && !isRawJsBoilerplateLine(firstCodeLine)) {
+    return truncate(compactPathsInText(firstCodeLine), 48);
+  }
+  const lowerCode = code.toLowerCase();
+  const isParallel = /\bpromise\.all(?:settled)?\s*\(/iu.test(code);
+  const touchesTimeline =
+    /\bjoy_edit\b|\bmedia\.import\b|\btext\.inserttemplate\b|\bcomposition\.|\btimeline\./iu.test(
+      lowerCode,
+    );
+  const touchesRender = /\bffmpeg\b|\bffprobe\b|\brender\.mjs\b|\bjoy_render\b/iu.test(lowerCode);
+  const touchesFs = /\breadfilesync\b|\bwritefilesync\b|\bfs\.promises\b|\bfs\./iu.test(lowerCode);
+
+  if (touchesTimeline) {
+    return isParallel ? 'parallel timeline edits' : 'timeline operations';
+  }
+  if (touchesRender) {
+    return isParallel ? 'parallel media & render tasks' : 'media & render script';
+  }
+  if (isParallel) {
+    return 'parallel tool batch';
+  }
+  if (touchesFs) {
+    return 'workspace file script';
+  }
+  return undefined;
+}
+
+function finish(step: Omit<FormattedToolStep, 'fullTitle'>): FormattedToolStep {
   const bits = [step.verb];
   if (step.target) bits.push(step.target);
   if (step.badge) bits.push(`· ${step.badge}`);
@@ -251,7 +308,11 @@ export function formatToolStep(tool: ToolStepInput): FormattedToolStep {
         : {};
 
   // Existing Joy Code internal context probe wording (preserved for backward parity).
-  if (args !== undefined && typeof args['domain'] === 'string' && args['domain'].trim().length > 0) {
+  if (
+    args !== undefined &&
+    typeof args['domain'] === 'string' &&
+    args['domain'].trim().length > 0
+  ) {
     const domain = args['domain'].trim();
     const query = typeof args['query'] === 'string' ? args['query'].trim() : '';
     if (query.length > 0) {
@@ -295,7 +356,14 @@ export function formatToolStep(tool: ToolStepInput): FormattedToolStep {
     normalized === 'create_file' ||
     normalized === 'save_file'
   ) {
-    const pathVal = firstString(args, ['file_path', 'path', 'Path', 'filePath', 'TargetFile', 'file']);
+    const pathVal = firstString(args, [
+      'file_path',
+      'path',
+      'Path',
+      'filePath',
+      'TargetFile',
+      'file',
+    ]);
     return finish({
       kind: failed ? 'error' : 'write',
       verb: 'Write',
@@ -316,7 +384,14 @@ export function formatToolStep(tool: ToolStepInput): FormattedToolStep {
     normalized === 'replace_file_content' ||
     normalized === 'notebookedit'
   ) {
-    const pathVal = firstString(args, ['file_path', 'path', 'Path', 'filePath', 'TargetFile', 'file']);
+    const pathVal = firstString(args, [
+      'file_path',
+      'path',
+      'Path',
+      'filePath',
+      'TargetFile',
+      'file',
+    ]);
     return finish({
       kind: failed ? 'error' : 'write',
       verb: 'Edit',
@@ -386,7 +461,7 @@ export function formatToolStep(tool: ToolStepInput): FormattedToolStep {
     const cmd = firstString(args, ['command', 'CommandLine', 'cmd', 'script']);
     const desc = firstString(args, ['description', 'toolSummary', 'summary', 'title']);
     const preview = cmd ? truncate(compactPathsInText(cmd), 56) : undefined;
-    const target = desc ? truncate(compactPathsInText(desc), 48) : preview ?? 'command';
+    const target = desc ? truncate(compactPathsInText(desc), 48) : (preview ?? 'command');
     return finish({
       kind: failed ? 'error' : 'run',
       verb: 'Run',
@@ -454,14 +529,10 @@ export function formatToolStep(tool: ToolStepInput): FormattedToolStep {
   ) {
     const desc = firstString(args, ['description', 'summary', 'title', 'label']);
     const code = firstString(args, ['code', 'script']);
-    const firstCodeLine = code
-      ?.split(/\r?\n/u)
-      .map((line) => line.trim())
-      .find((line) => line.length > 0 && !line.startsWith('//') && !line.startsWith('#'));
     const preview = desc
       ? truncate(compactPathsInText(desc), 48)
-      : firstCodeLine
-        ? truncate(compactPathsInText(firstCodeLine), 48)
+      : code
+        ? summarizeCodeScriptTarget(code)
         : undefined;
     return finish({
       kind: failed ? 'error' : 'run',
@@ -510,7 +581,10 @@ export function formatToolStep(tool: ToolStepInput): FormattedToolStep {
     const domain = firstString(args, ['domain', 'scope', 'projectId']);
     return finish({
       kind: failed ? 'error' : 'read',
-      verb: normalized === 'joy_targets_discover' ? 'Discover timeline targets' : 'Inspect live project',
+      verb:
+        normalized === 'joy_targets_discover'
+          ? 'Discover timeline targets'
+          : 'Inspect live project',
       ...(domain ? { target: truncate(domain, 32) } : {}),
     });
   }
@@ -562,7 +636,11 @@ export function formatToolStep(tool: ToolStepInput): FormattedToolStep {
   }
 
   // Command-like raw label (e.g. `ffmpeg -i frames/%04d.png`)
-  if (/^(?:ffmpeg|ffprobe|node|python|pnpm|npm|git|pwsh|powershell|curl|ls|dir|cat)\b/iu.test(rawLabel)) {
+  if (
+    /^(?:ffmpeg|ffprobe|node|python|pnpm|npm|git|pwsh|powershell|curl|ls|dir|cat)\b/iu.test(
+      rawLabel,
+    )
+  ) {
     const compact = truncate(compactPathsInText(rawLabel), 56);
     return finish({
       kind: failed ? 'error' : 'run',
@@ -590,6 +668,18 @@ export function formatToolStep(tool: ToolStepInput): FormattedToolStep {
   }
   if (lower.startsWith('searching ') || lower.startsWith('finding ')) {
     return finish({ kind: 'search', verb: compactPathsInText(rawLabel) });
+  }
+
+  // Guard against raw JS snippets sent directly as a tool label (BUG-P11-JC-05)
+  const embeddedScript = rawLabel.replace(/^execute timeline script\s+/iu, '');
+  if (isRawJsBoilerplateLine(embeddedScript)) {
+    const summary = summarizeCodeScriptTarget(embeddedScript);
+    return finish({
+      kind: failed ? 'error' : 'run',
+      verb: 'Execute timeline script',
+      ...(summary ? { target: summary } : {}),
+      ...exitBadge,
+    });
   }
 
   return finish({
@@ -639,11 +729,9 @@ export function formatPermissionRequestSummary(
       : argsObj;
 
   const inferredToolName =
-    input.toolName ??
-    (/^([a-z0-9_.:-]+)\s*:/iu.exec(input.title)?.[1]?.trim() || undefined);
+    input.toolName ?? (/^([a-z0-9_.:-]+)\s*:/iu.exec(input.title)?.[1]?.trim() || undefined);
   const titleOpMatch = /\(([a-z0-9_.-]+)\)/iu.exec(input.title)?.[1];
-  const operationKind =
-    firstString(opObj, ['kind', 'type', 'op', 'action']) ?? titleOpMatch;
+  const operationKind = firstString(opObj, ['kind', 'type', 'op', 'action']) ?? titleOpMatch;
 
   const isDestructive =
     input.destructive === true ||
@@ -744,9 +832,7 @@ export function deriveCleanConversationTitle(
   if (explicitTitle !== undefined && explicitTitle.trim().length > 0) {
     return explicitTitle.trim();
   }
-  const firstUser = messages.find(
-    (msg) => msg.role === 'user' && msg.body.trim().length > 0,
-  );
+  const firstUser = messages.find((msg) => msg.role === 'user' && msg.body.trim().length > 0);
   if (firstUser === undefined) return 'New conversation';
 
   // Pick the first substantive line (skip bare markdown separators or empty headings).
